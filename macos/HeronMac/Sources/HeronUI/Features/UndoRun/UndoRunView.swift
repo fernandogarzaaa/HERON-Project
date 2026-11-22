@@ -122,9 +122,50 @@ private struct ChangeRow<Trailing: View>: View {
     }
 }
 
+/// The two buttons of the conflict confirmation, as data, so a test can pin which one Return triggers. "Keep my version"
+/// is the default action (Return) and the cancel role; "Restore anyway" is destructive and has no keyboard shortcut.
+enum UndoConflictChoice: CaseIterable {
+    case keepMine, restoreAnyway
+
+    var title: String {
+        switch self {
+        case .keepMine: "Keep my version"
+        case .restoreAnyway: "Restore anyway"
+        }
+    }
+
+    var role: ButtonRole {
+        switch self {
+        case .keepMine: .cancel
+        case .restoreAnyway: .destructive
+        }
+    }
+
+    /// The shortcut the button carries. Only "Keep my version" has one: Return.
+    var shortcut: KeyboardShortcut? {
+        switch self {
+        case .keepMine: .defaultAction
+        case .restoreAnyway: nil
+        }
+    }
+}
+
+private struct UndoConflictButton: View {
+    let choice: UndoConflictChoice
+    let action: () -> Void
+
+    var body: some View {
+        if let shortcut = choice.shortcut {
+            Button(choice.title, role: choice.role, action: action).keyboardShortcut(shortcut)
+        } else {
+            Button(choice.title, role: choice.role, action: action)
+        }
+    }
+}
+
 extension View {
-    /// The confirmation before a file that changed after the run is restored anyway. Return doesn't confirm: "Keep my version"
-    /// is the cancel role and the default.
+    /// The confirmation before a file that changed after the run is restored anyway. Return doesn't confirm a restore:
+    /// "Keep my version" is the default action, and "Restore anyway" is destructive with no shortcut.
     @MainActor
     func undoConflictConfirmation(model: AppModel) -> some View {
         let undo = model.undoRun
@@ -135,8 +176,8 @@ extension View {
                                                        set: { if !$0, let run { undo.keepConflictingFile(run) } }),
                                   titleVisibility: .visible) {
             if let run {
-                Button("Restore anyway", role: .destructive) { Task { await undo.restoreAnyway(run) } }
-                Button("Keep my version", role: .cancel) { undo.keepConflictingFile(run) }
+                UndoConflictButton(choice: .restoreAnyway) { Task { await undo.restoreAnyway(run) } }
+                UndoConflictButton(choice: .keepMine) { undo.keepConflictingFile(run) }
             }
         } message: {
             Text("Restoring it replaces your later changes with the version from before the run. Heron keeps a copy of the current file beside it.")
