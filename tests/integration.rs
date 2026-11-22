@@ -1497,6 +1497,172 @@ async fn api_run_record_survives_a_dropped_stream() {
     assert_eq!((record["status"].as_str(), record["audit_ids"].as_array().map(Vec::len), record["checkpoints"].as_array().map(Vec::len)), (Some("done"), Some(1), Some(1)), "{record}");
 }
 
+/// One turn on a new conversation, answering every approval with `once`; the run's events.
+async fn run_approving(api: &Api, message: &str) -> Vec<Value> {
+    let mut chat = api.chat(json!({"message": message})).await;
+    let mut events = vec![];
+    while let Some(event) = chat.next().await {
+        if event["type"] == "approval" {
+            api.approve(&event["id"], "once").await;
+        }
+        events.push(event);
+    }
+    assert_eq!(types(&events).last().copied(), Some("run_end"), "{:?}", types(&events));
+    events
+}
+
+fn run_id_of(events: &[Value]) -> String {
+    events[0]["run_id"].as_str().unwrap_or_else(|| panic!("no run_id in {}", events[0])).to_string()
+}
+
+fn read_in(app: &App, name: &str) -> Option<String> {
+    std::fs::read_to_string(app.workspace.join(name)).ok()
+}
+
+/// A run writes over one file and creates another. `undo-files` restores the newest first, so both
+/// are back as before the run, and a second call finds nothing left to restore. A file the owner
+/// edited afterwards stops the undo until "restore anyway" quotes its `confirm` back.
+#[tokio::test]
+async fn api_undo_files_restores_a_runs_files() {
+    let dir = tempfile::tempdir().unwrap();
+    let script = vec![write_call("a.txt", "Heron a"), write_call("b.txt", "Heron b"), Message::assistant("Wrote both."), write_call("c.txt", "Heron c"), Message::assistant("Wrote c.")];
+    let app = scripted_app(dir.path(), script, |_| {}).await;
+    heron::risk_notice::accept_current(&app.store).unwrap();
+    std::fs::create_dir_all(&app.workspace).unwrap();
+    std::fs::write(app.workspace.join("a.txt"), "the owner's a").unwrap();
+    let api = serve(app.clone()).await;
+
+    let run = run_id_of(&run_approving(&api, "write a and b").await);
+    assert_eq!((read_in(&app, "a.txt").as_deref(), read_in(&app, "b.txt").as_deref()), (Some("Heron a"), Some("Heron b")));
+    let path = format!("/runs/{run}/undo-files");
+
+    let undone = api.post_json(&path, json!({})).await;
+    assert_eq!(undone["undone"], json!(["b.txt", "a.txt"]), "newest first: {undone}");
+    assert_eq!((&undone["skipped"], &undone["conflict"], &undone["also_changed"], &undone["cannot_undo"]), (&json!([]), &Value::Null, &json!([]), &json!([])), "{undone}");
+    assert_eq!((read_in(&app, "a.txt").as_deref(), read_in(&app, "b.txt")), (Some("the owner's a"), None), "the folder is as before the run");
+
+    // Each call appends one audit row in the run's session; the chain stays intact.
+    let session = saved_record(&app, &run)["session_id"].as_str().unwrap().to_string();
+    let rows = |app: &App| app.store.audit_log(1000).unwrap().into_iter().filter(|r| r.tool == "undo_run").collect::<Vec<_>>();
+    let first = rows(&app);
+    assert_eq!(first.len(), 1);
+    assert_eq!((first[0].session_id.as_str(), first[0].decision.as_str(), first[0].result.as_str()), (session.as_str(), "user", "restored 2 files"));
+    assert_eq!(serde_json::from_str::<Value>(&first[0].args).unwrap(), json!({"run_id": run}));
+    let again = api.post_json(&path, json!({})).await;
+    assert_eq!(again["undone"], json!([]), "{again}");
+    assert_eq!(again["skipped"], json!([{"path": "b.txt", "why": "already undone or replaced"}, {"path": "a.txt", "why": "already undone or replaced"}]));
+    assert_eq!((read_in(&app, "a.txt").as_deref(), read_in(&app, "b.txt")), (Some("the owner's a"), None), "nothing was written twice");
+    assert_eq!(rows(&app).len(), 2);
+    assert_eq!(app.store.verify_audit().unwrap().1, None, "the hash chain only grows");
+
+    // A later run writes c.txt, and the owner edits it afterwards: the undo stops there.
+    let second = run_id_of(&run_approving(&api, "write c").await);
+    std::fs::write(app.workspace.join("c.txt"), "the owner's later edit").unwrap();
+    let second_path = format!("/runs/{second}/undo-files");
+    let stopped = api.post_json(&second_path, json!({})).await;
+    assert_eq!(stopped["undone"], json!([]), "{stopped}");
+    assert_eq!((stopped["conflict"]["path"].as_str(), stopped["conflict"]["why"].as_str()), (Some("c.txt"), Some("changed after this run")), "{stopped}");
+    assert_eq!(read_in(&app, "c.txt").as_deref(), Some("the owner's later edit"));
+    let confirm = stopped["conflict"]["confirm"].as_str().expect("a conflict names its confirmation").to_string();
+    let anyway = api.post_json(&second_path, json!({"restore_anyway": confirm})).await;
+    assert_eq!((&anyway["undone"], &anyway["conflict"]), (&json!(["c.txt"]), &Value::Null), "{anyway}");
+    assert_eq!(read_in(&app, "c.txt"), None, "c.txt did not exist before the run");
+    let kept: Vec<String> = std::fs::read_dir(&app.workspace).unwrap().filter_map(|e| e.ok()).map(|e| e.file_name().to_string_lossy().into_owned()).filter(|n| n.starts_with("c.txt.before-undo-")).collect();
+    assert_eq!(kept.len(), 1, "the owner's version is kept beside the file: {kept:?}");
+
+    // Unknown and unfinished runs are refused, and the token is required.
+    let unknown = api.post("/runs/no-such-run/undo-files").json(&json!({})).send().await.unwrap();
+    assert_eq!(unknown.status(), 404);
+    assert_eq!(unknown.json::<Value>().await.unwrap()["error"], "unknown_run");
+    assert_eq!(api.http.post(format!("{}/api{path}", api.base)).json(&json!({})).send().await.unwrap().status(), 401);
+}
+
+/// Checkpoint ids are handed out again once an undo deletes a row. A run's record that still names
+/// the old id must not restore, or delete, the checkpoint that now has it.
+#[tokio::test]
+async fn api_undo_files_ignores_a_reused_checkpoint_id() {
+    let dir = tempfile::tempdir().unwrap();
+    let script = vec![write_call("a.txt", "Heron a"), Message::assistant("Wrote a."), write_call("b.txt", "Heron b"), Message::assistant("Wrote b.")];
+    let app = scripted_app(dir.path(), script, |_| {}).await;
+    heron::risk_notice::accept_current(&app.store).unwrap();
+    std::fs::create_dir_all(&app.workspace).unwrap();
+    std::fs::write(app.workspace.join("a.txt"), "original").unwrap();
+    let api = serve(app.clone()).await;
+
+    let first = run_approving(&api, "write a").await;
+    let (first_run, first_session) = (run_id_of(&first), first[0]["id"].as_str().unwrap().to_string());
+    let first_checkpoint = find(&first, "tool_end")["checkpoint"].clone();
+
+    // The owner undoes that change on its own (`/undo`), which deletes its checkpoint row.
+    let undone = api.post_json("/undo", json!({"session_id": first_session})).await;
+    assert!(undone["undone"].is_string(), "{undone}");
+    assert_eq!(read_in(&app, "a.txt").as_deref(), Some("original"));
+
+    // The next run's checkpoint takes the id.
+    let second = run_approving(&api, "write b").await;
+    let second_run = run_id_of(&second);
+    let second_checkpoint = find(&second, "tool_end")["checkpoint"].clone();
+    assert_eq!(second_checkpoint["id"], first_checkpoint["id"], "ids are reused once a row is deleted: {first_checkpoint} {second_checkpoint}");
+    assert_ne!(second_checkpoint["path"], first_checkpoint["path"]);
+
+    // Undoing the first run now finds its checkpoint replaced: it skips the file, and touches nothing.
+    let stale = api.post_json(&format!("/runs/{first_run}/undo-files"), json!({})).await;
+    assert_eq!((&stale["undone"], &stale["conflict"]), (&json!([]), &Value::Null), "{stale}");
+    assert_eq!(stale["skipped"], json!([{"path": "a.txt", "why": "already undone or replaced"}]), "{stale}");
+    assert_eq!((read_in(&app, "a.txt").as_deref(), read_in(&app, "b.txt").as_deref()), (Some("original"), Some("Heron b")), "neither file was touched");
+
+    // The second run's checkpoint is still its own, and still undoes its file.
+    let restored = api.post_json(&format!("/runs/{second_run}/undo-files"), json!({})).await;
+    assert_eq!((&restored["undone"], &restored["skipped"], &restored["conflict"]), (&json!(["b.txt"]), &json!([]), &Value::Null), "{restored}");
+    assert_eq!(read_in(&app, "b.txt"), None);
+}
+
+/// Besides its files a run may change Heron's own state or run a command. Undo lists both and
+/// reverts neither: `remember` is `also_changed`, `shell` is `cannot_undo`, and the file tools are in neither.
+#[tokio::test]
+async fn api_undo_files_lists_what_it_cannot_undo() {
+    let dir = tempfile::tempdir().unwrap();
+    let script = vec![
+        write_call("a.txt", "Heron a"),
+        ScriptedLlm::tool_call("remember", json!({"content": "The user likes green tea"})),
+        ScriptedLlm::tool_call("shell", json!({"command": "cp a.txt shell-copy.txt"})),
+        ScriptedLlm::tool_call("read_file", json!({"path": "a.txt"})),
+        Message::assistant("Done."),
+    ];
+    let app = scripted_app(dir.path(), script, |_| {}).await;
+    heron::risk_notice::accept_current(&app.store).unwrap();
+    let api = serve(app.clone()).await;
+
+    let events = run_approving(&api, "do several things").await;
+    let run = run_id_of(&events);
+    let record = saved_record(&app, &run);
+    let audit_ids: Vec<i64> = record["audit_ids"].as_array().unwrap().iter().map(|v| v.as_i64().unwrap()).collect();
+    assert_eq!(audit_ids.len(), 4, "{record}");
+    let entries = app.store.audit_entries(&audit_ids).unwrap();
+    let tools: Vec<&str> = entries.iter().map(|(_, e)| e.tool.as_str()).collect();
+    assert_eq!(tools, ["write_file", "remember", "shell", "read_file"], "{record}");
+    let id_of = |tool: &str| entries.iter().find(|(_, e)| e.tool == tool).unwrap().0;
+    let ts_of = |tool: &str| entries.iter().find(|(_, e)| e.tool == tool).unwrap().1.ts;
+
+    let v = api.post_json(&format!("/runs/{run}/undo-files"), json!({})).await;
+    assert_eq!((&v["undone"], &v["conflict"]), (&json!(["a.txt"]), &Value::Null), "{v}");
+    assert_eq!(read_in(&app, "a.txt"), None);
+
+    let also = v["also_changed"].as_array().unwrap();
+    assert_eq!(also.len(), 1, "only remember: {v}");
+    assert_eq!((also[0]["audit_id"].as_i64(), also[0]["tool"].as_str(), also[0]["ts"].as_i64()), (Some(id_of("remember")), Some("remember"), Some(ts_of("remember"))), "{v}");
+    assert!(also[0]["summary"].as_str().unwrap().contains("green tea"), "{v}");
+    let cannot = v["cannot_undo"].as_array().unwrap();
+    assert_eq!(cannot.len(), 1, "only shell: {v}");
+    assert_eq!((cannot[0]["audit_id"].as_i64(), cannot[0]["tool"].as_str(), cannot[0]["ts"].as_i64()), (Some(id_of("shell")), Some("shell"), Some(ts_of("shell"))), "{v}");
+    assert!(cannot[0]["summary"].as_str().unwrap().contains("cp a.txt shell-copy.txt"), "{v}");
+
+    // Listing is all it does: the memory is still saved, and the run's audit rows are untouched.
+    let memories = api.get_json("/memories").await;
+    assert!(memories.to_string().contains("green tea"), "{memories}");
+    assert_eq!(app.store.audit_entries(&audit_ids).unwrap().len(), 4);
+}
+
 // ---------- the recorded API fixtures (U4 decodes these) ----------
 
 const FIXTURES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/api");
@@ -1779,6 +1945,32 @@ async fn api_fixtures_match_the_live_core() {
         check_response_fixture(name, live, &folders);
     }
     check_stream_fixture("events-approval.jsonl", &normalize_stream(&approval_run, &folders));
+
+    // F4: `POST /api/runs/{id}/undo-files`, after the lists above were read (it appends an audit row
+    // and restores a file). The run's record is extended so every part of the answer has an item:
+    // a file restored, one skipped as replaced, a conflict, and a call in each list.
+    let run_id = approval_run[0]["run_id"].as_str().unwrap().to_string();
+    let ctx = app.agent(Arc::new(heron::permissions::DenyAll)).tool_ctx(&sid);
+    let ((), extra) = heron::tools::saving_checkpoint(async {
+        app.tools.get("write_file").unwrap().call(&json!({"path": "extra.txt", "content": "extra"}), &ctx).await.unwrap();
+    })
+    .await;
+    let extra = extra.expect("write_file saves a checkpoint");
+    let row = |tool: &str, args: &str| app.store.audit_row(&heron::store::AuditRow { session_id: &sid, tool, args, decision: "approved", result: "ok", provider: "demo", cli_version: "" }).unwrap();
+    let side_effects = [row("remember", r#"{"content":"The user plays the cello"}"#), row("shell", r#"{"command":"sed -i s/a/b/ notes.md"}"#)];
+    let mut record: heron::runs::RunRecord = serde_json::from_str(&app.store.kv_get(&format!("run:{run_id}")).unwrap()).unwrap();
+    // Newest first: the replaced one is skipped, `extra.txt` restored, and `plan.md` (edited below) stops it.
+    let replaced = heron::store::RecordedCheckpoint { id: 9_999, path: ctx.workspace.join("old.md").to_string_lossy().into_owned(), after_hash: None, ts: 1, prev_hash: "absent".into() };
+    record.checkpoints.extend([extra, replaced]);
+    record.audit_ids.extend(side_effects);
+    app.store.kv_set(&format!("run:{run_id}"), &serde_json::to_string(&record).unwrap()).unwrap();
+    std::fs::write(app.workspace.join("plan.md"), "the owner's later edit").unwrap();
+    let undo_files = api.post_json(&format!("/runs/{run_id}/undo-files"), json!({})).await;
+    for list in ["undone", "skipped", "also_changed", "cannot_undo"] {
+        assert!(!undo_files[list].as_array().unwrap().is_empty(), "undo-files has no {list} to record: {undo_files}");
+    }
+    assert!(undo_files["conflict"].is_object(), "{undo_files}");
+    check_response_fixture("undo-files.json", &undo_files, &folders);
 
     // A second core, whose model fails its first call: the turn ends with `error` and `run_end`.
     let failing_store = Store::open(&dir.path().join("failing-home/heron.db")).unwrap();
