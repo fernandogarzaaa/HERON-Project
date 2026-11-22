@@ -17,7 +17,7 @@
       "claim_token": "0bef503cc9474c23942cdfb5fa80f5f2",
       "claimed_at": "2026-11-22T23:44:52.374565+00:00",
       "holder": "agent-3",
-      "last_heartbeat": "2026-11-22T23:48:24.701900+00:00",
+      "last_heartbeat": "2026-11-22T23:49:54.971215+00:00",
       "node_version": 2,
       "ttl_seconds": 1800,
       "worker_id": "agent-3"
@@ -42,7 +42,7 @@
     "shipped": {},
     "status": "in_progress",
     "title": "Multi-account: all Rust changes",
-    "version": 13,
+    "version": 16,
     "worktree": {
       "base_branch": "feat/multi-account",
       "base_commit": "6296272af194e8bb682b9d9f316687d399a0a6e1",
@@ -68,7 +68,7 @@
       "claim_token": "e92f4a8c3b684e1e8b3b67298ad71cbf",
       "claimed_at": "2026-11-22T23:44:53.129232+00:00",
       "holder": "agent-1",
-      "last_heartbeat": "2026-11-22T23:48:25.665753+00:00",
+      "last_heartbeat": "2026-11-22T23:49:56.086939+00:00",
       "node_version": 2,
       "ttl_seconds": 1800,
       "worker_id": "agent-1"
@@ -93,7 +93,7 @@
     "shipped": {},
     "status": "in_progress",
     "title": "Multi-account: Mac app",
-    "version": 12,
+    "version": 15,
     "worktree": {
       "base_branch": "feat/multi-account",
       "base_commit": "bca397b9fb405e535bcbd2c55838d8c2d2282476",
@@ -123,15 +123,15 @@
     ],
     "change_policy": "warn",
     "claim": {
-      "attempt_id": null,
-      "base_branch": null,
-      "claim_token": null,
-      "claimed_at": null,
-      "holder": null,
-      "last_heartbeat": null,
-      "node_version": null,
-      "ttl_seconds": null,
-      "worker_id": null
+      "attempt_id": "9b6efe84acc8440f8d225c78b1566c95",
+      "base_branch": "feat/multi-account",
+      "claim_token": "62bf22ec86584d3597f84434ada08d7f",
+      "claimed_at": "2026-11-22T23:49:56.346805+00:00",
+      "holder": "agent-2",
+      "last_heartbeat": "2026-11-22T23:49:56.346805+00:00",
+      "node_version": 12,
+      "ttl_seconds": 1800,
+      "worker_id": "agent-2"
     },
     "depends_on": [],
     "evidence": [
@@ -160,12 +160,12 @@
     "rejected_count": 0,
     "removed": false,
     "result": null,
-    "retry_at": "2026-11-22T23:49:56.205713+00:00",
+    "retry_at": null,
     "retry_backoff_seconds": 60.0,
     "shipped": {},
-    "status": "unclaimed",
+    "status": "claimed",
     "title": "Multi-account: owner sign-in guide",
-    "version": 12,
+    "version": 13,
     "worktree": {
       "base_branch": "feat/multi-account",
       "base_commit": "d81b94a687fa2d6d7c9f6b581ad58e238b432788",
