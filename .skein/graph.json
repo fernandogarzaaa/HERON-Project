@@ -144,11 +144,12 @@
     "shipped": {},
     "status": "claimed",
     "title": "Multi-account: owner sign-in guide",
-    "version": 3,
+    "version": 4,
     "worktree": {
       "base_branch": "feat/multi-account",
-      "branch": null,
-      "path": null
+      "base_commit": "d81b94a687fa2d6d7c9f6b581ad58e238b432788",
+      "branch": "skein/MA3",
+      "path": "/Users/inan/Documents/PERSONAL/HERON-Project/.claude/worktrees/cranky-herschel-26c8ef/.skein/worktrees/MA3"
     }
   },
   "MAverify": {
