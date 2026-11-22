@@ -19,6 +19,7 @@ struct RunsView: View {
             }
         }
         .task { await runs.load() }
+        .undoConflictConfirmation(model: model)
     }
 
     private func group(_ title: String, _ items: [RunRecord]) -> some View {
@@ -28,6 +29,7 @@ struct RunsView: View {
                 ForEach(Array(items.enumerated()), id: \.element.id) { i, run in
                     if i > 0 { RowDivider() }
                     RunRow(run: run) { model.open(run: run) }
+                    if model.undoRun.canUndo(run) { UndoRunPanel(model: model, run: run) }
                 }
             }
         }
