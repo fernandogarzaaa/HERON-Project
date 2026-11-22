@@ -42,11 +42,12 @@
     "shipped": {},
     "status": "claimed",
     "title": "Multi-account: all Rust changes",
-    "version": 5,
+    "version": 6,
     "worktree": {
       "base_branch": "feat/multi-account",
-      "branch": null,
-      "path": null
+      "base_commit": "6296272af194e8bb682b9d9f316687d399a0a6e1",
+      "branch": "skein/MA1",
+      "path": "/Users/inan/Documents/PERSONAL/HERON-Project/.claude/worktrees/cranky-herschel-26c8ef/.skein/worktrees/MA1"
     }
   },
   "MA2": {
