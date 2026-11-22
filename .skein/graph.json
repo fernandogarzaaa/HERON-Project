@@ -128,7 +128,7 @@
     "id": "MA3",
     "integration_for": null,
     "intent": {
-      "completion": "",
+      "completion": "grep -q 'auth/audience' packaging/macos/README-google-signin.md && grep -q 'AzureADandPersonalMicrosoftAccount' packaging/macos/README-google-signin.md && grep -q 'backups' packaging/macos/README-google-signin.md && grep -q 'before-multi-account' packaging/macos/README-google-signin.md && ! grep -nE 'GOCSPX-|client_secret=' packaging/macos/README-google-signin.md",
       "constraints": "Non-Goals of the design doc. No new crates or Swift packages. No secrets in code, tests or fixtures (use made-up tokens like refresh-a). Every test the check requires must run on every OS: no #[ignore] and no #[cfg(target_os)] on them. Keep existing behaviour for anything the doc does not change. Do not commit: skein commits when the check passes. Do not edit docs/designs/**. Conventional naming as in the doc; test names exactly as the doc lists them.",
       "context": "Spec: docs/designs/heron-multi-account.md (approved 2026-11-23). It is the single source of truth; read the Terms, the section(s) named in the goal, Test seams, and the Verification Plan before writing code. Its file:line citations are from PR #72 at 614d681; PR #72 has since merged into main as c5bed91 with more commits (it added a mail_local Mac Mail source), so re-locate every cited symbol by name in the current tree rather than trusting line numbers.",
       "goal": "Create packaging/macos/README-google-signin.md per Detailed Implementation Plan item 12: adding a Gmail test user on the Google Auth Platform Audience page (console.cloud.google.com/auth/audience?project=<project-id>, the project that owns the Heron Mac client; do not write the real project ID), the weekly 7-day sign-in, the Workspace admin trust step, the Microsoft registration plan of section 12, a note that Disconnect does not purge ~/.heron/backups/, and that the before-multi-account copy is only for the downgrade steps of section 8. Plain English for a non-technical owner."
@@ -142,7 +142,7 @@
     "shipped": {},
     "status": "unclaimed",
     "title": "Multi-account: owner sign-in guide",
-    "version": 1,
+    "version": 2,
     "worktree": {
       "base_branch": null,
       "branch": null,
