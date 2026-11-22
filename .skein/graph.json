@@ -26,7 +26,7 @@
       "claim_token": "09533ea4fe2b4858a0a3761319dbfa81",
       "claimed_at": "2026-11-22T23:52:28.306760+00:00",
       "holder": "agent-3",
-      "last_heartbeat": "2026-11-22T23:54:29.528346+00:00",
+      "last_heartbeat": "2026-11-22T23:54:59.576429+00:00",
       "node_version": 20,
       "ttl_seconds": 1800,
       "worker_id": "agent-3"
@@ -63,7 +63,7 @@
     "shipped": {},
     "status": "in_progress",
     "title": "Multi-account: all Rust changes",
-    "version": 26,
+    "version": 27,
     "worktree": {
       "base_branch": "feat/multi-account",
       "base_commit": "6296272af194e8bb682b9d9f316687d399a0a6e1",
@@ -181,15 +181,15 @@
     ],
     "change_policy": "warn",
     "claim": {
-      "attempt_id": null,
-      "base_branch": null,
-      "claim_token": null,
-      "claimed_at": null,
-      "holder": null,
-      "last_heartbeat": null,
-      "node_version": null,
-      "ttl_seconds": null,
-      "worker_id": null
+      "attempt_id": "5ab5611f003a4af7acd2d50bc8529c46",
+      "base_branch": "feat/multi-account",
+      "claim_token": "acf4e69c043646f3b6db1e4589c34270",
+      "claimed_at": "2026-11-22T23:55:00.378901+00:00",
+      "holder": "agent-2",
+      "last_heartbeat": "2026-11-22T23:55:00.378901+00:00",
+      "node_version": 21,
+      "ttl_seconds": 1800,
+      "worker_id": "agent-2"
     },
     "depends_on": [],
     "evidence": [
@@ -218,12 +218,12 @@
     "rejected_count": 0,
     "removed": false,
     "result": null,
-    "retry_at": "2026-11-22T23:55:00.274914+00:00",
+    "retry_at": null,
     "retry_backoff_seconds": 60.0,
     "shipped": {},
-    "status": "unclaimed",
+    "status": "claimed",
     "title": "Multi-account: owner sign-in guide",
-    "version": 21,
+    "version": 22,
     "worktree": {
       "base_branch": "feat/multi-account",
       "base_commit": "d81b94a687fa2d6d7c9f6b581ad58e238b432788",
