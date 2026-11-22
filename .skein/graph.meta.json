@@ -1,8 +1,8 @@
 {
-  "event_count": 4645,
-  "generated_at": "2026-11-22T23:43:44.372418+00:00",
-  "graph_digest": "31296cd71e55c3e11b34dbf124a071b6a725a915034d406e5d6e7c8ded4e12bc",
-  "last_event_id": "58270119f3b3472f8ef0d2f747e4bb4f",
-  "log_digest": "ec71313443d2a12e759d5340d91fdde8f7b97a9dd243dd5800b1a4b443aab278",
+  "event_count": 4646,
+  "generated_at": "2026-11-22T23:43:44.648480+00:00",
+  "graph_digest": "e0d64a65cb13fc15eed1725c012fa4344bba79092ae87555a2a9dde85d055b63",
+  "last_event_id": "391836bee30240849a76013650e5bd5e",
+  "log_digest": "6255c74f3e867533b08670fa075dcbae68e046e572626c0d9b9f7a232cc84041",
   "schema_version": 1
 }
