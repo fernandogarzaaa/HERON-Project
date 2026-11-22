@@ -201,6 +201,7 @@ pub fn router_with(app: Arc<App>, token: String, loopback_only: bool) -> Router 
         .route("/settings", get(get_settings).post(set_settings))
         .route("/events", get(get_events))
         .route("/runs", get(list_runs))
+        .route("/runs/{run_id}/undo-files", post(undo_run_files))
         .route("/risk-notice", get(get_risk_notice).post(accept_risk_notice))
         .route("/providers", get(list_providers))
         .route("/providers/{id}/accept-version", post(accept_provider_version))
@@ -884,6 +885,101 @@ async fn undo(State(st): S, Json(b): Json<UndoBody>) -> ApiResult {
         Undo::Conflict { id, why } => json!({"undone": null, "conflict": why, "checkpoint": id}),
         Undo::Stale(why) => json!({"undone": null, "stale": why}),
     }))
+}
+
+#[derive(Deserialize)]
+struct UndoFilesBody {
+    /// The `confirm` string a previous conflict returned: restore that one file anyway.
+    #[serde(default)]
+    restore_anyway: Option<String>,
+}
+
+/// Tools whose changes the app lets the owner retire or remove on the Memory, Tasks or Schedules
+/// screen, so an undo of a run lists them as `also_changed`.
+const ALSO_CHANGED_TOOLS: &[&str] = &["remember", "forget", "task_add", "task_update", "schedule_add", "schedule_remove", "save_automation", "save_skill", "update_persona"];
+
+/// `POST /api/runs/{run_id}/undo-files` (F4): restore the files the run's file tools edited,
+/// newest first, stopping at the first conflict, and list what else the run changed or ran.
+async fn undo_run_files(State(st): S, Path(run_id): Path<String>, Json(b): Json<UndoFilesBody>) -> std::result::Result<Response, ApiError> {
+    use crate::tools::fs::{self, Undo};
+    let Some(saved) = st.app.store.kv_get(&format!("run:{run_id}")) else {
+        return Ok(coded(StatusCode::NOT_FOUND, "unknown_run", "There is no run with that id."));
+    };
+    let record: crate::runs::RunRecord = serde_json::from_str(&saved).map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, format!("the record of run {run_id} cannot be read: {e}")))?;
+    if matches!(record.status.as_str(), "running" | "waiting") {
+        return Ok(coded(StatusCode::CONFLICT, "run_active", "This run is still going. Stop it or wait for it to finish first."));
+    }
+    let agent = st.app.agent(Arc::new(crate::permissions::DenyAll));
+    let ctx = agent.tool_ctx(&record.session_id);
+    let shown = |path: &str| std::path::Path::new(path).strip_prefix(&ctx.workspace).map(|p| p.to_string_lossy().into_owned()).unwrap_or_else(|_| path.to_string());
+    let (mut undone, mut skipped, mut conflict, mut failure) = (vec![], vec![], Value::Null, None);
+    for cp in record.checkpoints.iter().rev() {
+        // "Restore anyway" applies to the one change it names, and to no other.
+        let outcome = match b.restore_anyway.as_deref() {
+            Some(asked) => fs::recorded_confirmation(&ctx.store, cp).and_then(|name| fs::undo_recorded(&ctx, cp, name.as_deref().filter(|n| *n == asked))),
+            None => fs::undo_recorded(&ctx, cp, None),
+        };
+        match outcome {
+            Ok(Undo::Done(_)) => undone.push(shown(&cp.path)),
+            Ok(Undo::Stale(_) | Undo::Nothing) => skipped.push(json!({"path": shown(&cp.path), "why": fs::ALREADY_UNDONE})),
+            Ok(Undo::Conflict { id, .. }) => {
+                conflict = json!({"path": shown(&cp.path), "why": "changed after this run", "confirm": id});
+                break;
+            }
+            Err(e) => {
+                failure = Some(e);
+                break;
+            }
+        }
+    }
+    // One row for every call that reached the files, even one an error cut short: what was
+    // restored before it stays restored.
+    st.app.store.audit(&record.session_id, "undo_run", &json!({"run_id": run_id}).to_string(), "user", &format!("restored {} files", undone.len()));
+    if let Some(e) = failure {
+        return Err(e.into());
+    }
+    let (also_changed, cannot_undo) = run_side_effects(&st.app, &ctx, &record.audit_ids)?;
+    Ok(Json(json!({"undone": undone, "skipped": skipped, "conflict": conflict, "also_changed": also_changed, "cannot_undo": cannot_undo})).into_response())
+}
+
+/// The run's executed tool calls other than its file edits, as `(also_changed, cannot_undo)`:
+/// the first are changes to Heron's own state that the app can retire, the second every other call
+/// that changed or sent something. Calls that only read are left out. A call whose tool is no longer
+/// known, or whose recorded arguments no longer parse (they are cut short and redacted), cannot be
+/// shown to only read, so it is listed as `cannot_undo`.
+fn run_side_effects(app: &App, ctx: &crate::tools::ToolCtx, audit_ids: &[i64]) -> Result<(Vec<Value>, Vec<Value>)> {
+    let (mut also_changed, mut cannot_undo) = (vec![], vec![]);
+    for (audit_id, entry) in app.store.audit_entries(audit_ids)? {
+        // Refused calls did nothing.
+        if entry.decision.starts_with("denied") || entry.decision.starts_with("refused") {
+            continue;
+        }
+        let tool = app.tools.get(&entry.tool);
+        let args = serde_json::from_str::<Value>(&entry.args).ok().filter(Value::is_object);
+        let summary = match (&tool, &args) {
+            (Some(t), Some(a)) => t.summary(a),
+            _ => entry.args.clone(),
+        };
+        let item = json!({"audit_id": audit_id, "tool": entry.tool, "summary": crate::util::preview(&summary, 200), "ts": entry.ts});
+        if matches!(entry.tool.as_str(), "write_file" | "edit_file") {
+            continue;
+        }
+        if ALSO_CHANGED_TOOLS.contains(&entry.tool.as_str()) {
+            also_changed.push(item);
+            continue;
+        }
+        let changes = match (&tool, &args) {
+            (Some(t), Some(a)) => {
+                let effect = t.risk(a, ctx);
+                effect.mutates() || effect.sends_out()
+            }
+            _ => true,
+        };
+        if changes {
+            cannot_undo.push(item);
+        }
+    }
+    Ok((also_changed, cannot_undo))
 }
 
 // ---------- memory / tasks / schedules / inbox / audit ----------
@@ -1951,6 +2047,206 @@ mod tests {
             let keys: std::collections::BTreeSet<&str> = r.as_object().unwrap().keys().map(String::as_str).collect();
             assert_eq!(keys, ["ended", "origin", "run_id", "session_id", "started", "status", "title", "tool_calls"].into_iter().collect(), "no checkpoints or audit_ids: {r}");
         }
+    }
+
+    /// `write_file` through the file tool in conversation `sid`, as a run's call would, and the
+    /// checkpoint it saved as the run record lists it.
+    async fn wrote_in(h: &Harness, sid: &str, path: &str, content: &str) -> crate::store::RecordedCheckpoint {
+        let ctx = h.app.agent(Arc::new(crate::permissions::DenyAll)).tool_ctx(sid);
+        let tool = h.app.tools.get("write_file").unwrap();
+        let args = json!({"path": path, "content": content});
+        let (out, saved) = crate::tools::saving_checkpoint(tool.call(&args, &ctx)).await;
+        out.unwrap();
+        saved.expect("write_file saves a checkpoint")
+    }
+
+    /// Save the record F3 keeps for a run in `sid` with this status, checkpoints and audit rows.
+    fn save_run(h: &Harness, run_id: &str, sid: &str, status: &str, checkpoints: Vec<crate::store::RecordedCheckpoint>, audit_ids: Vec<i64>) {
+        let ended = (!matches!(status, "running" | "waiting")).then_some(crate::util::now_ts());
+        let rec = crate::runs::RunRecord { run_id: run_id.into(), session_id: sid.into(), title: "t".into(), origin: "user".into(), status: status.into(), started: 1, ended, tool_calls: checkpoints.len() as u64, checkpoints, audit_ids };
+        h.app.store.kv_set(&format!("run:{run_id}"), &serde_json::to_string(&rec).unwrap()).unwrap();
+    }
+
+    fn ws_read(h: &Harness, name: &str) -> Option<String> {
+        std::fs::read_to_string(h.app.workspace.join(name)).ok()
+    }
+
+    /// Every audit row, oldest first.
+    fn audit_rows(h: &Harness) -> Vec<crate::store::AuditEntry> {
+        let mut rows = h.app.store.audit_log(100_000).unwrap();
+        rows.reverse();
+        rows
+    }
+
+    /// A real run writes three files; the owner edits the middle one. The undo restores the newest,
+    /// stops at the edited one, and "restore anyway" with its `confirm` restores it and carries on.
+    #[tokio::test]
+    async fn restore_anyway_restores_one_and_continues() {
+        let h = harness(scripted(vec![write("a.txt", "Heron a"), write("b.txt", "Heron b"), write("c.txt", "Heron c"), Message::assistant("Done.")]), true, |cfg| cfg.permissions.mode = "yolo".into()).await;
+        std::fs::write(h.app.workspace.join("a.txt"), "owner a").unwrap();
+        std::fs::write(h.app.workspace.join("b.txt"), "owner b").unwrap();
+        let events = h.chat(json!({"message": "write three files"})).await.all().await;
+        assert_eq!(find(&events, "done")["text"], "Done.", "{:?}", types(&events));
+        let run = find(&events, "session")["run_id"].as_str().unwrap().to_string();
+        let path = format!("/runs/{run}/undo-files");
+        std::fs::write(h.app.workspace.join("b.txt"), "the owner's later edit").unwrap();
+
+        let first = h.json("POST", &path, json!({})).await;
+        assert_eq!((&first["undone"], &first["skipped"]), (&json!(["c.txt"]), &json!([])), "{first}");
+        assert_eq!((first["conflict"]["path"].as_str(), first["conflict"]["why"].as_str()), (Some("b.txt"), Some("changed after this run")), "{first}");
+        let confirm = first["conflict"]["confirm"].as_str().unwrap().to_string();
+        assert_eq!((ws_read(&h, "a.txt").as_deref(), ws_read(&h, "b.txt").as_deref(), ws_read(&h, "c.txt")), (Some("Heron a"), Some("the owner's later edit"), None), "it stopped at b.txt");
+
+        // A confirmation that names no change here restores nothing anyway.
+        let wrong = h.json("POST", &path, json!({"restore_anyway": "0123456789abcdef"})).await;
+        assert_eq!(wrong["undone"], json!([]), "{wrong}");
+        assert_eq!(wrong["conflict"]["confirm"].as_str(), Some(confirm.as_str()));
+        assert_eq!(ws_read(&h, "b.txt").as_deref(), Some("the owner's later edit"));
+
+        let second = h.json("POST", &path, json!({"restore_anyway": confirm})).await;
+        assert_eq!(second["undone"], json!(["b.txt", "a.txt"]), "{second}");
+        assert_eq!(second["skipped"], json!([{"path": "c.txt", "why": "already undone or replaced"}]));
+        assert_eq!(second["conflict"], Value::Null);
+        assert_eq!((ws_read(&h, "a.txt").as_deref(), ws_read(&h, "b.txt").as_deref()), (Some("owner a"), Some("owner b")));
+        let kept: Vec<_> = std::fs::read_dir(&h.app.workspace).unwrap().filter_map(|e| e.ok()).filter(|e| e.file_name().to_string_lossy().starts_with("b.txt.before-undo-")).collect();
+        assert_eq!(kept.len(), 1, "the owner's version is kept beside the file");
+        assert_eq!(std::fs::read_to_string(kept[0].path()).unwrap(), "the owner's later edit");
+    }
+
+    #[tokio::test]
+    async fn undo_lists_other_changes_and_what_it_cannot_undo() {
+        let h = harness(scripted(vec![]), true, |_| {}).await;
+        let sid = h.app.store.create_session("t", "user").unwrap();
+        let cp = wrote_in(&h, &sid, "a.txt", "x").await;
+        let row = |tool: &str, args: &str, decision: &str| h.app.store.audit_row(&crate::store::AuditRow { session_id: &sid, tool, args, decision, result: "ok", provider: "", cli_version: "" }).unwrap();
+        let shell_args = json!({"command": "sed -i s/a/b/ notes.md"});
+        let ids = vec![
+            row("write_file", r#"{"path":"a.txt","content":"x"}"#, "allowed"),
+            row("remember", r#"{"content":"likes tea"}"#, "allowed"),
+            row("read_file", r#"{"path":"a.txt"}"#, "allowed"),
+            row("shell", &shell_args.to_string(), "approved"),
+            row("schedule_add", r#"{"when":"every day at 9:00","prompt":"walk"}"#, "approved-for-conversation"),
+            row("shell", r#"{"command":"rm -rf x"}"#, "denied-by-user"),
+            row("forget", r#"{"id":3}"#, "denied-by-policy"),
+            row("mcp__mail__send", r#"{"to":"a@example.com"}"#, "allowed"),
+            row("shell", r#"{"command":"curl https://example.com/x …"#, "approved-later"),
+            // Sends only, changes nothing here: still listed.
+            row("web_search", r#"{"query":"tea shops"}"#, "allowed"),
+            row("remember", r#"{"content":"from a server"}"#, "refused-mcp"),
+        ];
+        let mut audit_ids = ids.clone();
+        audit_ids.push(999_999);
+        save_run(&h, "r1", &sid, "done", vec![cp], audit_ids);
+
+        let v = h.json("POST", "/runs/r1/undo-files", json!({})).await;
+        assert_eq!(v["undone"], json!(["a.txt"]), "{v}");
+        let ts = |id: i64| h.app.store.audit_entries(&[id]).unwrap()[0].1.ts;
+        let remember = crate::util::preview(&h.app.tools.get("remember").unwrap().summary(&json!({"content": "likes tea"})), 200);
+        let schedule = crate::util::preview(&h.app.tools.get("schedule_add").unwrap().summary(&json!({"when": "every day at 9:00", "prompt": "walk"})), 200);
+        assert_eq!(
+            v["also_changed"],
+            json!([
+                {"audit_id": ids[1], "tool": "remember", "summary": remember, "ts": ts(ids[1])},
+                {"audit_id": ids[4], "tool": "schedule_add", "summary": schedule, "ts": ts(ids[4])},
+            ]),
+            "{v}"
+        );
+        let sed = crate::util::preview(&h.app.tools.get("shell").unwrap().summary(&shell_args), 200);
+        assert!(sed.contains("sed -i"), "{sed}");
+        let search = crate::util::preview(&h.app.tools.get("web_search").unwrap().summary(&json!({"query": "tea shops"})), 200);
+        assert_eq!(
+            v["cannot_undo"],
+            json!([
+                {"audit_id": ids[3], "tool": "shell", "summary": sed, "ts": ts(ids[3])},
+                // A tool that is no longer known, and arguments cut short, can't be shown to only read.
+                {"audit_id": ids[7], "tool": "mcp__mail__send", "summary": r#"{"to":"a@example.com"}"#, "ts": ts(ids[7])},
+                {"audit_id": ids[8], "tool": "shell", "summary": r#"{"command":"curl https://example.com/x …"#, "ts": ts(ids[8])},
+                {"audit_id": ids[9], "tool": "web_search", "summary": search, "ts": ts(ids[9])},
+            ]),
+            "{v}"
+        );
+        // Nothing in the lists was reverted.
+        assert_eq!(h.app.store.audit_entries(&ids).unwrap().len(), ids.len());
+    }
+
+    #[tokio::test]
+    async fn undo_unknown_and_active_runs() {
+        let h = harness(scripted(vec![]), true, |_| {}).await;
+        let sid = h.app.store.create_session("t", "user").unwrap();
+        let cp = wrote_in(&h, &sid, "a.txt", "Heron a").await;
+        let rows = audit_rows(&h).len();
+
+        let reply = h.send("POST", "/runs/no-such-run/undo-files", json!({})).await;
+        let status = reply.status;
+        let v = reply.json().await;
+        assert_eq!((status, v["error"].as_str()), (404, Some("unknown_run")), "{v}");
+
+        for status in ["running", "waiting"] {
+            save_run(&h, "r1", &sid, status, vec![cp.clone()], vec![]);
+            let reply = h.send("POST", "/runs/r1/undo-files", json!({})).await;
+            let code = reply.status;
+            let v = reply.json().await;
+            assert_eq!((code, v["error"].as_str()), (409, Some("run_active")), "{status}: {v}");
+            assert_eq!(ws_read(&h, "a.txt").as_deref(), Some("Heron a"), "{status}: nothing was restored");
+            assert!(h.app.store.checkpoint_matches(&cp));
+        }
+        assert_eq!(audit_rows(&h).len(), rows, "a refused call appends no audit row");
+
+        // Once the run has ended, however it ended, the files come back.
+        save_run(&h, "r1", &sid, "cancelled", vec![cp.clone()], vec![]);
+        let v = h.json("POST", "/runs/r1/undo-files", json!({})).await;
+        assert_eq!((&v["undone"], &v["conflict"]), (&json!(["a.txt"]), &Value::Null), "{v}");
+        assert_eq!(ws_read(&h, "a.txt"), None);
+    }
+
+    #[tokio::test]
+    async fn undo_appends_one_audit_row() {
+        let h = harness(scripted(vec![]), true, |_| {}).await;
+        let sid = h.app.store.create_session("t", "user").unwrap();
+        let cps = vec![wrote_in(&h, &sid, "a.txt", "a").await, wrote_in(&h, &sid, "b.txt", "b").await];
+        save_run(&h, "r-undo", &sid, "done", cps, vec![]);
+        let before = audit_rows(&h);
+
+        h.json("POST", "/runs/r-undo/undo-files", json!({})).await;
+        let after = audit_rows(&h);
+        assert_eq!(after.len(), before.len() + 1, "one row per call");
+        let row = after.last().unwrap();
+        assert_eq!((row.session_id.as_str(), row.tool.as_str(), row.decision.as_str(), row.result.as_str()), (sid.as_str(), "undo_run", "user", "restored 2 files"));
+        assert_eq!(serde_json::from_str::<Value>(&row.args).unwrap(), json!({"run_id": "r-undo"}));
+        assert_eq!(&after[..before.len()], &before[..], "earlier rows are untouched");
+
+        // A second call restores nothing, and still says so in one row.
+        h.json("POST", "/runs/r-undo/undo-files", json!({})).await;
+        let again = audit_rows(&h);
+        assert_eq!(again.len(), after.len() + 1);
+        assert_eq!((again.last().unwrap().tool.as_str(), again.last().unwrap().result.as_str()), ("undo_run", "restored 0 files"));
+    }
+
+    #[tokio::test]
+    async fn audit_chain_intact_after_undo() {
+        let h = harness(scripted(vec![]), true, |_| {}).await;
+        let sid = h.app.store.create_session("t", "user").unwrap();
+        let mut last = h.app.store.audit_row(&crate::store::AuditRow { session_id: &sid, tool: "read_file", args: "{}", decision: "allowed", result: "ok", provider: "", cli_version: "" }).unwrap();
+        let cps = vec![wrote_in(&h, &sid, "a.txt", "a").await, wrote_in(&h, &sid, "b.txt", "b").await];
+        save_run(&h, "r1", &sid, "done", cps, vec![]);
+        std::fs::write(h.app.workspace.join("b.txt"), "edited").unwrap();
+        let (mut checked, broken) = h.app.store.verify_audit().unwrap();
+        assert_eq!(broken, None);
+        // A call that stops at a conflict, one that restores anyway, and one with nothing left.
+        let confirm = h.json("POST", "/runs/r1/undo-files", json!({})).await["conflict"]["confirm"].clone();
+        assert!(confirm.is_string());
+        for body in [None, Some(json!({"restore_anyway": confirm})), Some(json!({}))] {
+            if let Some(body) = body {
+                h.json("POST", "/runs/r1/undo-files", body).await;
+            }
+            let (now_checked, broken) = h.app.store.verify_audit().unwrap();
+            assert_eq!((now_checked, broken), (checked + 1, None), "the chain grows by one row and stays intact");
+            let appended = h.app.store.audit_entries(&[last + 1, last + 2]).unwrap();
+            assert_eq!(appended.iter().map(|(id, e)| (*id, e.tool.as_str())).collect::<Vec<_>>(), vec![(last + 1, "undo_run")], "one row, appended at the end");
+            (checked, last) = (now_checked, last + 1);
+        }
+        assert_eq!(ws_read(&h, "b.txt"), None, "the edited file was restored anyway");
+        assert_eq!(ws_read(&h, "a.txt"), None);
     }
 
     #[tokio::test]

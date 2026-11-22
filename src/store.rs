@@ -54,6 +54,29 @@ pub struct RecordedCheckpoint {
     pub prev_hash: String,
 }
 
+/// One checkpoint row whole: `prev` is the file's earlier contents, None if it did not exist.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CheckpointRow {
+    pub id: i64,
+    pub ts: i64,
+    pub path: String,
+    pub prev: Option<Vec<u8>>,
+    pub after_hash: Option<String>,
+}
+
+impl CheckpointRow {
+    /// The row as a run record lists it (see [`RecordedCheckpoint`]).
+    pub fn recorded(&self) -> RecordedCheckpoint {
+        RecordedCheckpoint {
+            id: self.id,
+            path: self.path.clone(),
+            after_hash: self.after_hash.clone(),
+            ts: self.ts,
+            prev_hash: self.prev.as_deref().map(crate::tools::fs::content_hash).unwrap_or_else(|| "absent".into()),
+        }
+    }
+}
+
 #[derive(Clone)]
 pub struct Store {
     conn: Arc<Mutex<Connection>>,
@@ -176,7 +199,7 @@ pub struct Suggestion {
     pub session_id: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct AuditEntry {
     pub ts: i64,
     pub session_id: String,
@@ -1374,6 +1397,21 @@ impl Store {
         Ok(v)
     }
 
+    /// The activity log entries with these ids, in the order given, each with its id. Ids with no
+    /// entry are left out.
+    pub fn audit_entries(&self, ids: &[i64]) -> Result<Vec<(i64, AuditEntry)>> {
+        let db = self.db();
+        let mut st = db.prepare("SELECT ts, session_id, tool, args, decision, result, provider, cli_version FROM audit WHERE id=?")?;
+        let mut out = Vec::with_capacity(ids.len());
+        for &id in ids {
+            let entry = st
+                .query_row([id], |r| Ok(AuditEntry { ts: r.get(0)?, session_id: r.get(1)?, tool: r.get(2)?, args: r.get(3)?, decision: r.get(4)?, result: r.get(5)?, provider: r.get(6)?, cli_version: r.get(7)? }))
+                .optional()?;
+            out.extend(entry.map(|e| (id, e)));
+        }
+        Ok(out)
+    }
+
     // ---------- checkpoints (undo for file writes) ----------
 
     /// Note a file change that is about to be made: what was there (`prev`), and a hash of what the
@@ -1403,23 +1441,44 @@ impl Store {
         Ok(row.map(|(id, path, existed, prev, after)| (id, path, if existed != 0 { Some(prev.unwrap_or_default()) } else { None }, after)))
     }
 
-    /// One checkpoint as a run record lists it, or None if it is gone. `prev_hash` is the hash of the
-    /// file's earlier contents, `absent` if there were none (the hash `fs::confirmation` uses).
-    pub fn checkpoint_row(&self, id: i64) -> Option<RecordedCheckpoint> {
+    /// One checkpoint row whole, earlier contents included, or None if it is gone.
+    pub fn checkpoint_by_id(&self, id: i64) -> Result<Option<CheckpointRow>> {
         type Row = (i64, i64, String, i64, Option<Vec<u8>>, Option<String>);
         let row: Option<Row> = self
             .db()
             .query_row("SELECT id, ts, path, existed, prev, after_hash FROM checkpoints WHERE id=?", [id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)))
-            .optional()
-            .ok()
-            .flatten();
-        row.map(|(id, ts, path, existed, prev, after_hash)| RecordedCheckpoint {
-            id,
-            path,
-            after_hash,
-            ts,
-            prev_hash: if existed != 0 { crate::tools::fs::content_hash(&prev.unwrap_or_default()) } else { "absent".into() },
-        })
+            .optional()?;
+        Ok(row.map(|(id, ts, path, existed, prev, after_hash)| CheckpointRow { id, ts, path, prev: if existed != 0 { Some(prev.unwrap_or_default()) } else { None }, after_hash }))
+    }
+
+    /// One checkpoint as a run record lists it, or None if it is gone. `prev_hash` is the hash of the
+    /// file's earlier contents, `absent` if there were none (the hash `fs::confirmation` uses).
+    pub fn checkpoint_row(&self, id: i64) -> Option<RecordedCheckpoint> {
+        self.checkpoint_by_id(id).ok().flatten().map(|row| row.recorded())
+    }
+
+    /// Whether the checkpoint a run record lists is still that very row: all five fields compared.
+    /// Ids are handed to new rows once an undo deletes the old one, and a same-second rewrite of the
+    /// same path to the same contents can match `path`, `after_hash` and `ts`, so `prev_hash` too.
+    pub fn checkpoint_matches(&self, cp: &RecordedCheckpoint) -> bool {
+        self.checkpoint_row(cp.id).as_ref() == Some(cp)
+    }
+
+    /// The newest checkpoint for `path` made at or after `after_ts` (seconds) whose id is not in
+    /// `excluding`, or None. Rows of the same second can be older or newer: while a row exists, a
+    /// row made after it has the larger id (ids are plain row ids, never below the largest kept),
+    /// so a caller asking "newer than checkpoint `c`" also requires `id > c.id`.
+    pub fn newer_checkpoint_for(&self, path: &str, after_ts: i64, excluding: &[i64]) -> Result<Option<RecordedCheckpoint>> {
+        let ids: Vec<i64> = {
+            let db = self.db();
+            let mut st = db.prepare("SELECT id FROM checkpoints WHERE path=? AND ts>=? ORDER BY id DESC")?;
+            let ids = st.query_map(params![path, after_ts], |r| r.get(0))?.collect::<rusqlite::Result<Vec<i64>>>()?;
+            ids
+        };
+        match ids.into_iter().find(|id| !excluding.contains(id)) {
+            Some(id) => Ok(self.checkpoint_by_id(id)?.map(|row| row.recorded())),
+            None => Ok(None),
+        }
     }
 
     /// The conversation's newest checkpoint as a run record lists it (see [`Store::checkpoint_row`]).

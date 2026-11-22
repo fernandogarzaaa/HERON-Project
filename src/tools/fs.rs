@@ -545,7 +545,26 @@ pub fn undo(ctx: &ToolCtx, restore_anyway: Option<&str>) -> Result<Undo> {
     if restore_anyway.is_some_and(|confirmed| confirmed != name) {
         return Ok(Undo::Stale("Heron has changed another file since you were asked, so this is no longer the change you agreed to restore. Nothing was restored; choose Undo again to see what would be undone now.".into()));
     }
-    let force = restore_anyway.is_some();
+    restore_checked(ctx, Restore { id, path, prev, after, name, force: restore_anyway.is_some() })
+}
+
+/// One checkpoint about to be restored by [`restore_checked`]: the row's id, path, earlier
+/// contents and hash after Heron's change, the change's [`confirmation`] name, and whether the person
+/// has said "restore anyway" for exactly this change.
+struct Restore {
+    id: i64,
+    path: String,
+    prev: Option<Vec<u8>>,
+    after: Option<String>,
+    name: String,
+    force: bool,
+}
+
+/// The check both undos share: restore the checkpoint only while the file is still as Heron left
+/// it, or, with `force`, keep the current version beside it first. The checkpoint is removed only
+/// after the restore has succeeded.
+fn restore_checked(ctx: &ToolCtx, r: Restore) -> Result<Undo> {
+    let Restore { id, path, prev, after, name, force } = r;
     let file = Path::new(&path);
     let current = read_if_there(file)?;
     // The file is already what it was before Heron's change (the change never landed, or someone put
@@ -610,6 +629,44 @@ pub fn undo(ctx: &ToolCtx, restore_anyway: Option<&str>) -> Result<Undo> {
     };
     ctx.store.drop_checkpoint(id)?;
     Ok(Undo::Done(said))
+}
+
+/// What [`undo_recorded`] says when the recorded checkpoint is no longer that row.
+pub const ALREADY_UNDONE: &str = "already undone or replaced";
+
+/// The name a "restore anyway" of this recorded checkpoint has to quote back (see
+/// [`confirmation`]), or None if the row is gone or is no longer the one recorded.
+pub fn recorded_confirmation(store: &crate::store::Store, cp: &crate::store::RecordedCheckpoint) -> Result<Option<String>> {
+    Ok(store.checkpoint_by_id(cp.id)?.filter(|row| row.recorded() == *cp).map(|row| confirmation(row.id, row.ts, &row.path, &row.prev, &row.after_hash)))
+}
+
+/// Undo one checkpoint a run record lists (F4), with [`undo`]'s check. It restores the file only
+/// while all of these hold:
+/// * the checkpoint row is still the recorded one, all five fields compared
+///   ([`crate::store::Store::checkpoint_matches`]): ids are reused once an undo deletes a row;
+/// * the file is still as Heron left it;
+/// * no newer checkpoint for the same path exists. Undo a run newest first: its own newer ones are
+///   restored, and so removed, by then, so any left came from outside the run.
+///
+/// A row that is gone or changed is [`Undo::Stale`] with [`ALREADY_UNDONE`]. The other two are an
+/// [`Undo::Conflict`] whose `id` a "restore anyway" quotes back; that restores this one file, keeping
+/// the current version beside it. A `restore_anyway` naming another change restores nothing.
+pub fn undo_recorded(ctx: &ToolCtx, cp: &crate::store::RecordedCheckpoint, restore_anyway: Option<&str>) -> Result<Undo> {
+    // One read gives both what is compared and what is restored, so no reused id slips in between.
+    let Some(row) = ctx.store.checkpoint_by_id(cp.id)?.filter(|row| row.recorded() == *cp) else {
+        return Ok(Undo::Stale(ALREADY_UNDONE.into()));
+    };
+    let name = confirmation(row.id, row.ts, &row.path, &row.prev, &row.after_hash);
+    if restore_anyway.is_some_and(|confirmed| confirmed != name) {
+        return Ok(Undo::Stale("That is not the change you were asked about. Nothing was restored.".into()));
+    }
+    let force = restore_anyway.is_some();
+    let newer = ctx.store.newer_checkpoint_for(&row.path, row.ts, &[row.id])?.filter(|n| n.id > row.id);
+    if newer.is_some() && !force {
+        return Ok(Undo::Conflict { id: name, why: format!("{} was changed again after this run, so undoing would overwrite that later change. Nothing was restored.", row.path) });
+    }
+    let crate::store::CheckpointRow { id, path, prev, after_hash, .. } = row;
+    restore_checked(ctx, Restore { id, path, prev, after: after_hash, name, force })
 }
 
 /// Undo the most recent file change made in a session. Returns a description, or None if nothing to undo.
@@ -1333,6 +1390,184 @@ mod undo_tests {
             write_file(&json!({"path": "run.sh", "content": "#!/bin/sh\necho hi\n"}), &c).await.unwrap();
             assert_eq!(std::fs::metadata(&script).unwrap().permissions().mode() & 0o777, 0o755);
         }
+    }
+}
+
+#[cfg(test)]
+mod undo_recorded_tests {
+    use super::*;
+    use crate::config::Config;
+    use crate::memory::Memory;
+    use crate::store::{RecordedCheckpoint, Store};
+    use std::sync::Arc;
+
+    fn ctx(ws: &Path) -> ToolCtx {
+        let store = Store::in_memory().unwrap();
+        ToolCtx { workspace: dunce::canonicalize(ws).unwrap(), memory: Memory::new(store.clone(), None), store, session_id: "run".into(), cfg: Arc::new(Config::default()), tainted: Default::default(), seen_urls: Default::default() }
+    }
+
+    /// The same store and folder, as another conversation (another run).
+    fn other(c: &ToolCtx, session: &str) -> ToolCtx {
+        ToolCtx { session_id: session.into(), ..c.clone() }
+    }
+
+    /// `write_file` through `c`, and the checkpoint it saved as a run record lists it.
+    async fn wrote(c: &ToolCtx, path: &str, content: &str) -> RecordedCheckpoint {
+        let ((), saved) = crate::tools::saving_checkpoint(async { write_file(&json!({"path": path, "content": content}), c).await.map(|_| ()).unwrap() }).await;
+        saved.expect("write_file saves a checkpoint")
+    }
+
+    fn read(c: &ToolCtx, name: &str) -> Option<String> {
+        std::fs::read_to_string(c.workspace.join(name)).ok()
+    }
+
+    fn stale() -> Undo {
+        Undo::Stale(ALREADY_UNDONE.into())
+    }
+
+    #[tokio::test]
+    async fn undo_recorded_restores_files_newest_first() {
+        let dir = tempfile::tempdir().unwrap();
+        let c = ctx(dir.path());
+        std::fs::write(c.workspace.join("a.md"), "the owner's a").unwrap();
+        let run = vec![wrote(&c, "a.md", "Heron's a, first").await, wrote(&c, "b.md", "Heron's b").await, wrote(&c, "a.md", "Heron's a, second").await];
+        assert_eq!(run[0].prev_hash, content_hash(b"the owner's a"));
+        assert_eq!(run[1].prev_hash, "absent");
+
+        // Oldest first is refused: the run's own later change to a.md is still in place.
+        assert!(matches!(undo_recorded(&c, &run[0], None).unwrap(), Undo::Conflict { .. }));
+        assert_eq!(read(&c, "a.md").as_deref(), Some("Heron's a, second"), "nothing was touched");
+        assert!(c.store.checkpoint_matches(&run[0]));
+
+        // Newest first, each one restores, and the folder is as it was before the run.
+        for cp in run.iter().rev() {
+            assert!(matches!(undo_recorded(&c, cp, None).unwrap(), Undo::Done(_)), "{cp:?}");
+            assert!(!c.store.checkpoint_matches(cp), "a restored checkpoint is deleted");
+        }
+        assert_eq!((read(&c, "a.md").as_deref(), read(&c, "b.md")), (Some("the owner's a"), None));
+        assert_eq!(c.store.last_checkpoint("run").unwrap(), None);
+        // A second undo of the same run restores nothing.
+        for cp in &run {
+            assert_eq!(undo_recorded(&c, cp, None).unwrap(), stale());
+        }
+        assert_eq!(read(&c, "a.md").as_deref(), Some("the owner's a"));
+    }
+
+    #[tokio::test]
+    async fn undo_recorded_ignores_a_reused_id() {
+        let dir = tempfile::tempdir().unwrap();
+        let c = ctx(dir.path());
+        std::fs::write(c.workspace.join("a.md"), "original").unwrap();
+        let recorded = wrote(&c, "a.md", "Heron's a").await;
+        // The owner undoes that change one at a time, and the id is handed to the next checkpoint.
+        assert!(matches!(undo(&c, None).unwrap(), Undo::Done(_)));
+        let later = wrote(&other(&c, "later"), "b.md", "Heron's b").await;
+        assert_eq!(later.id, recorded.id, "ids are reused once a row is deleted");
+
+        assert!(!c.store.checkpoint_matches(&recorded));
+        assert_eq!(recorded_confirmation(&c.store, &recorded).unwrap(), None);
+        assert_eq!(undo_recorded(&c, &recorded, None).unwrap(), stale());
+        // Quoting the reused row's own name back restores nothing either.
+        let reused_name = recorded_confirmation(&c.store, &later).unwrap().expect("the later row is there");
+        assert!(matches!(undo_recorded(&c, &recorded, Some(&reused_name)).unwrap(), Undo::Stale(_)));
+        assert_eq!((read(&c, "a.md").as_deref(), read(&c, "b.md").as_deref()), (Some("original"), Some("Heron's b")), "neither file was touched");
+        assert!(c.store.checkpoint_matches(&later), "the other conversation's checkpoint is kept");
+    }
+
+    #[tokio::test]
+    async fn undo_recorded_ignores_a_same_second_rewrite_with_other_prev() {
+        let dir = tempfile::tempdir().unwrap();
+        let c = ctx(dir.path());
+        std::fs::write(c.workspace.join("a.md"), "first").unwrap();
+        let recorded = wrote(&c, "a.md", "Heron's a").await;
+        assert!(matches!(undo(&c, None).unwrap(), Undo::Done(_)));
+        // The same path rewritten to the same contents, from other earlier contents, under the same id.
+        std::fs::write(c.workspace.join("a.md"), "second").unwrap();
+        let now = wrote(&other(&c, "later"), "a.md", "Heron's a").await;
+        assert_eq!((now.id, &now.path, &now.after_hash), (recorded.id, &recorded.path, &recorded.after_hash));
+        assert_ne!(now.prev_hash, recorded.prev_hash);
+        // Within one second `ts` matches too: only `prev_hash` tells the rows apart.
+        let same_second = RecordedCheckpoint { prev_hash: recorded.prev_hash.clone(), ..now.clone() };
+        assert!(!c.store.checkpoint_matches(&same_second));
+        assert_eq!(undo_recorded(&c, &same_second, None).unwrap(), stale());
+        assert_eq!(read(&c, "a.md").as_deref(), Some("Heron's a"), "nothing was touched");
+        assert!(c.store.checkpoint_matches(&now), "and the row is kept");
+
+        // Each of the five fields alone decides.
+        let changed = [
+            RecordedCheckpoint { id: now.id + 1000, ..now.clone() },
+            RecordedCheckpoint { path: format!("{}.other", now.path), ..now.clone() },
+            RecordedCheckpoint { after_hash: Some(content_hash(b"something else")), ..now.clone() },
+            RecordedCheckpoint { after_hash: None, ..now.clone() },
+            RecordedCheckpoint { ts: now.ts + 1, ..now.clone() },
+            RecordedCheckpoint { prev_hash: "absent".into(), ..now.clone() },
+        ];
+        for cp in &changed {
+            assert!(!c.store.checkpoint_matches(cp), "{cp:?}");
+            assert_eq!(undo_recorded(&c, cp, None).unwrap(), stale(), "{cp:?}");
+        }
+        assert_eq!(read(&c, "a.md").as_deref(), Some("Heron's a"));
+        // The row as it really is restores what it really replaced.
+        assert!(matches!(undo_recorded(&c, &now, None).unwrap(), Undo::Done(_)));
+        assert_eq!(read(&c, "a.md").as_deref(), Some("second"));
+    }
+
+    #[tokio::test]
+    async fn undo_recorded_stops_at_a_later_runs_change() {
+        let dir = tempfile::tempdir().unwrap();
+        let c = ctx(dir.path());
+        let (earlier, later) = (other(&c, "earlier"), other(&c, "later"));
+        std::fs::write(c.workspace.join("a.md"), "original").unwrap();
+        // An earlier run's change to b.md, in the same second: older, so it blocks nothing.
+        wrote(&earlier, "b.md", "earlier b").await;
+        let run_a = wrote(&c, "a.md", "Heron's a").await;
+        let run_b = wrote(&c, "b.md", "Heron's b").await;
+        // A later run writes a.md again, to the very contents this run left, and writes c.md.
+        let later_a = wrote(&later, "a.md", "Heron's a").await;
+        wrote(&later, "c.md", "c").await;
+        assert!(later_a.id > run_a.id && later_a.ts >= run_a.ts);
+
+        assert!(matches!(undo_recorded(&c, &run_b, None).unwrap(), Undo::Done(_)), "a later change to other files blocks nothing");
+        assert_eq!(read(&c, "b.md").as_deref(), Some("earlier b"));
+        let Undo::Conflict { id, why } = undo_recorded(&c, &run_a, None).unwrap() else { panic!("expected a conflict") };
+        assert!(why.contains("after this run"), "{why}");
+        assert_eq!(read(&c, "a.md").as_deref(), Some("Heron's a"), "the file still matches, and is left alone");
+        assert!(c.store.checkpoint_matches(&run_a), "the checkpoint is kept");
+        assert_eq!(recorded_confirmation(&c.store, &run_a).unwrap().as_deref(), Some(id.as_str()));
+        // "Restore anyway" with the name it gave restores that file.
+        assert!(matches!(undo_recorded(&c, &run_a, Some(&id)).unwrap(), Undo::Done(_)));
+        assert_eq!(read(&c, "a.md").as_deref(), Some("original"));
+        assert!(!c.store.checkpoint_matches(&run_a) && c.store.checkpoint_matches(&later_a), "only this run's checkpoint is used up");
+    }
+
+    #[tokio::test]
+    async fn undo_recorded_stops_at_an_edited_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let c = ctx(dir.path());
+        let file = c.workspace.join("a.md");
+        std::fs::write(&file, "original").unwrap();
+        let cp = wrote(&c, "a.md", "Heron's a").await;
+        std::fs::write(&file, "the owner's edit").unwrap();
+        let Undo::Conflict { id, why } = undo_recorded(&c, &cp, None).unwrap() else { panic!("expected a conflict") };
+        assert!(why.contains("changed since"), "{why}");
+        assert_eq!(read(&c, "a.md").as_deref(), Some("the owner's edit"), "nothing was touched");
+        assert!(c.store.checkpoint_matches(&cp));
+        // A "restore anyway" naming another change restores nothing.
+        assert!(matches!(undo_recorded(&c, &cp, Some("0123456789abcdef")).unwrap(), Undo::Stale(_)));
+        assert_eq!(read(&c, "a.md").as_deref(), Some("the owner's edit"));
+        // With the name it gave, the owner's version is kept beside the file, then the original is back.
+        assert!(matches!(undo_recorded(&c, &cp, Some(&id)).unwrap(), Undo::Done(_)));
+        assert_eq!(read(&c, "a.md").as_deref(), Some("original"));
+        let kept: Vec<_> = std::fs::read_dir(&c.workspace).unwrap().filter_map(|e| e.ok()).filter(|e| e.file_name().to_string_lossy().starts_with("a.md.before-undo-")).collect();
+        assert_eq!(kept.len(), 1);
+        assert_eq!(std::fs::read_to_string(kept[0].path()).unwrap(), "the owner's edit");
+
+        // A file removed since Heron edited it is reported, not recreated.
+        std::fs::write(c.workspace.join("b.md"), "the owner's b").unwrap();
+        let made = wrote(&c, "b.md", "Heron's b").await;
+        std::fs::remove_file(c.workspace.join("b.md")).unwrap();
+        assert!(matches!(undo_recorded(&c, &made, None).unwrap(), Undo::Conflict { why, .. } if why.contains("removed or moved")));
+        assert_eq!(read(&c, "b.md"), None);
     }
 }
 
