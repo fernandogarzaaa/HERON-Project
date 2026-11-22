@@ -1,0 +1,32 @@
+{
+  "also_changed": [
+    {
+      "audit_id": 2,
+      "summary": "The user plays the cello",
+      "tool": "remember",
+      "ts": 1795340998
+    }
+  ],
+  "cannot_undo": [
+    {
+      "audit_id": 3,
+      "summary": "sed -i s/a/b/ notes.md",
+      "tool": "shell",
+      "ts": 1795340998
+    }
+  ],
+  "conflict": {
+    "confirm": "0123456789abcdef",
+    "path": "plan.md",
+    "why": "changed after this run"
+  },
+  "skipped": [
+    {
+      "path": "old.md",
+      "why": "already undone or replaced"
+    }
+  ],
+  "undone": [
+    "extra.txt"
+  ]
+}
