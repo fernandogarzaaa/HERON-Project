@@ -183,7 +183,7 @@
     "id": "MAverify",
     "integration_for": null,
     "intent": {
-      "completion": "",
+      "completion": "cargo test --locked && cargo build --locked --features desktop --bins && cargo test --locked --features desktop --bin heron-desktop && cargo clippy --locked --all-targets -- -D warnings && swift test --package-path macos/HeronMac && cargo test --locked --lib -- --ignored --exact oauth::tests::reconnecting_the_same_account_keeps_its_data_vault_live config::tests::connector_vault_live_round_trip && testteeth run --lang rust --base multi-account-base --fail-under 70 -q src/oauth.rs src/sources.rs src/memory.rs src/server.rs src/store.rs src/config.rs",
       "constraints": "Non-Goals of the design doc. No new crates or Swift packages. No secrets in code, tests or fixtures (use made-up tokens like refresh-a). Every test the check requires must run on every OS: no #[ignore] and no #[cfg(target_os)] on them. Keep existing behaviour for anything the doc does not change. Do not commit: skein commits when the check passes. Do not edit docs/designs/**. Conventional naming as in the doc; test names exactly as the doc lists them.",
       "context": "Spec: docs/designs/heron-multi-account.md (approved 2026-11-23). It is the single source of truth; read the Terms, the section(s) named in the goal, Test seams, and the Verification Plan before writing code. Its file:line citations are from PR #72 at 614d681; PR #72 has since merged into main as c5bed91 with more commits (it added a mail_local Mac Mail source), so re-locate every cited symbol by name in the current tree rather than trusting line numbers.",
       "goal": "On the merged result of MA1, MA2 and MA3, make the full check pass: the whole Rust suite, the desktop build and tests, clippy, swift test, the two live-vault tests, and testteeth at 70 or more on the changed Rust files against the multi-account-base tag. If tests or mutants fail, add or fix tests that assert behaviour from the spec (boundaries, error paths, idempotency, races), not implementation details. Fix product code only for a real defect the spec describes. Spec sections: Verification Plan and Work units row verify."
@@ -197,7 +197,7 @@
     "shipped": {},
     "status": "unclaimed",
     "title": "Multi-account: full suite and test-quality gate",
-    "version": 1,
+    "version": 2,
     "worktree": {
       "base_branch": null,
       "branch": null,
