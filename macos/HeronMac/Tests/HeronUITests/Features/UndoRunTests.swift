@@ -230,6 +230,18 @@ final class UndoRunTests: XCTestCase {
         XCTAssertEqual(client.calls.last?.restoreAnyway, "def456", "each file is confirmed with its own string")
     }
 
+    func test_returnKeepsTheOwnersVersion() {
+        // Return is the default action. Exactly one button carries it, and it is "Keep my version", not the restore.
+        let withReturn = UndoConflictChoice.allCases.filter { $0.shortcut == .defaultAction }
+        XCTAssertEqual(withReturn, [.keepMine])
+        XCTAssertEqual(UndoConflictChoice.keepMine.title, "Keep my version")
+        XCTAssertEqual(UndoConflictChoice.keepMine.role, .cancel)
+        // "Restore anyway" is destructive and has no keyboard shortcut at all.
+        XCTAssertEqual(UndoConflictChoice.restoreAnyway.title, "Restore anyway")
+        XCTAssertEqual(UndoConflictChoice.restoreAnyway.role, .destructive)
+        XCTAssertNil(UndoConflictChoice.restoreAnyway.shortcut)
+    }
+
     // MARK: Words
 
     func test_summaryNamesWhatHappened() {
