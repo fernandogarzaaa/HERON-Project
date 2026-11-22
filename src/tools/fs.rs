@@ -6,6 +6,7 @@ use crate::permissions::{classify_path, resolve_path, stricter, unresolvable, wi
 use crate::util::preview;
 use anyhow::{anyhow, bail, Context, Result};
 use serde_json::{json, Value};
+use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 
 const MAX_READ_BYTES: u64 = 10 * 1024 * 1024;
@@ -68,58 +69,58 @@ pub(crate) fn content_hash(bytes: &[u8]) -> String {
 /// Replace a file in one step: the new content is written beside it and renamed over it, so a crash
 /// or a full disk can never leave half a file, and a link put in its place is replaced, not followed.
 fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
-    let tmp = stage_new_version(path, bytes)?;
-    let dir = path
+    let parent = path
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or(Path::new("."));
-    let done = std::fs::rename(&tmp, path);
+    let Some(name) = path.file_name() else {
+        bail!("cannot write {}: it does not name a file", path.display());
+    };
+    // The folder is found as a plain path names it, links included, as an ordinary write does.
+    let dir = Dir::open(parent, true).with_context(|| format!("cannot write {}", path.display()))?;
+    let like = std::fs::metadata(path).ok().map(|m| m.permissions());
+    let tmp = stage_new_version(&dir, name, like, bytes)?;
+    let done = dir.rename(&tmp, name);
     if done.is_err() {
-        let _ = std::fs::remove_file(&tmp);
+        let _ = dir.remove(&tmp);
     }
     done.with_context(|| format!("cannot write {}", path.display()))?;
-    sync_dir(dir);
+    dir.sync();
     Ok(())
 }
 
-/// Write `bytes` beside `path` under a name nothing else has, with the original's permissions, and
-/// return that name. The new version is on disk, fsynced, before this returns; the caller decides
-/// how it takes the file's place.
-fn stage_new_version(path: &Path, bytes: &[u8]) -> Result<PathBuf> {
+/// Write `bytes` into `dir` beside `name` under a name nothing else has, readable by no more people
+/// than `like` (the permissions of the file being replaced) allows, and return that name. The new
+/// version is on disk, fsynced, before this returns; the caller decides how it takes the file's place.
+fn stage_new_version(dir: &Dir, name: &OsStr, like: Option<std::fs::Permissions>, bytes: &[u8]) -> Result<OsString> {
     use std::io::Write;
-    let dir = path
-        .parent()
-        .filter(|p| !p.as_os_str().is_empty())
-        .unwrap_or(Path::new("."));
-    let name = path
-        .file_name()
-        .map(|n| n.to_string_lossy().to_string())
-        .unwrap_or_default();
-    let tmp = dir.join(format!(
-        ".{name}.heron-{}-{}",
+    let tmp = OsString::from(format!(
+        ".{}.heron-{}-{}",
+        name.to_string_lossy(),
         std::process::id(),
         uuid::Uuid::new_v4().simple()
     ));
     // The file being replaced decides who may read the new one, from the first byte: a private file's
     // new content must never sit beside it readable by others, even for a moment.
-    let like = std::fs::metadata(path).ok().map(|m| m.permissions());
-    let mut f = create_new_like(&tmp, like.as_ref())?;
+    let shown = || format!("cannot write {}", dir.join(name).display());
+    let mut f = dir.create_new(&tmp, like.as_ref()).with_context(shown)?;
     let written = f.write_all(bytes).and_then(|_| f.sync_all());
+    // Keep the file's permissions exactly (an executable script stays executable).
+    if let (Ok(()), Some(perms)) = (&written, like) {
+        let _ = f.set_permissions(perms);
+    }
     drop(f);
     if let Err(e) = written {
-        let _ = std::fs::remove_file(&tmp);
-        return Err(e).with_context(|| format!("cannot write {}", path.display()));
-    }
-    // Keep the file's permissions exactly (an executable script stays executable).
-    if let Some(perms) = like {
-        let _ = std::fs::set_permissions(&tmp, perms);
+        let _ = dir.remove(&tmp);
+        return Err(e).with_context(shown);
     }
     Ok(tmp)
 }
 
-/// Replace `path` with `bytes`, but only if the file still holds `expected`: `Some` bytes it must
-/// still contain, `None` that it must still be absent. Returns `true` when the file was replaced
-/// and `false` when it had changed (or vanished, or appeared) and nothing was touched.
+/// Replace `name` in `dir` with `bytes`, but only if the file still holds `expected`: `Some` bytes it
+/// must still contain, `None` that it must still be absent. Returns `true` when the file was replaced
+/// and `false` when it had changed (or vanished, or appeared) and nothing was touched. Every step
+/// goes through `dir`, so a folder on the way swapped for a link meanwhile does not send it elsewhere.
 ///
 /// The replacement is an atomic exchange, not a check followed by a rename: the new version and
 /// the old one change places in one operating-system step, and what was displaced is then read
@@ -134,31 +135,27 @@ fn stage_new_version(path: &Path, bytes: &[u8]) -> Result<PathBuf> {
 /// left in place (never deleted) so the version survives on disk. A writer holding the file
 /// open and writing in place between the verification and the cleanup can still lose that one
 /// write; editors save by renaming, so they are not affected.
-fn replace_if_unchanged(path: &Path, bytes: &[u8], expected: &Option<Vec<u8>>) -> Result<bool> {
-    let tmp = stage_new_version(path, bytes)?;
-    let dir = path
-        .parent()
-        .filter(|p| !p.as_os_str().is_empty())
-        .unwrap_or(Path::new("."));
+fn replace_if_unchanged(dir: &Dir, name: &OsStr, bytes: &[u8], expected: &Option<Vec<u8>>) -> Result<bool> {
+    let tmp = stage_new_version(dir, name, dir.permissions_of(name), bytes)?;
     // After a successful exchange, `tmp` holds the displaced content on Unix (the staged
     // version moved into the target). Deleting it on an error after that point would destroy
     // the user's version, so the exchange paths set `retain_displaced` when the displaced
     // file must survive, and the cleanup below respects it.
     let mut retain_displaced = false;
     let done = (|| -> Result<bool> {
-        match atomic_replace(path, &tmp)? {
+        match atomic_replace(dir, name, &tmp)? {
             Some(displaced) => {
-                let was = match read_if_there(&displaced) {
+                let was = match read_if_there(dir, &displaced) {
                     Ok(was) => was,
                     Err(e) => {
                         // The new version is installed but the displaced content cannot be
                         // read to verify it. Roll back so the file is as it was, and report
                         // the error. If the rollback fails, the displaced file is left in
                         // place (not deleted) so the version survives on disk.
-                        if let Err(restore_err) = atomic_restore(path, &displaced, bytes) {
+                        if let Err(restore_err) = atomic_restore(dir, name, &displaced, bytes) {
                             retain_displaced = true;
                             return Err(restore_err).with_context(|| {
-                                format!("the displaced version was kept at {}", displaced.display())
+                                format!("the displaced version was kept at {}", dir.join(&displaced).display())
                             });
                         }
                         return Err(e);
@@ -167,71 +164,64 @@ fn replace_if_unchanged(path: &Path, bytes: &[u8], expected: &Option<Vec<u8>>) -
                 if was == *expected {
                     // The exchange displaced exactly what was expected: the new version is in
                     // place and the displaced copy is no longer needed.
-                    let _ = std::fs::remove_file(&displaced);
-                    sync_dir(dir);
+                    let _ = dir.remove(&displaced);
+                    dir.sync();
                     Ok(true)
                 } else {
                     // The file changed before the exchange: put it back and report that
                     // nothing was replaced. If the rollback fails, the displaced file is
                     // left in place so the version survives on disk.
-                    if let Err(restore_err) = atomic_restore(path, &displaced, bytes) {
+                    if let Err(restore_err) = atomic_restore(dir, name, &displaced, bytes) {
                         retain_displaced = true;
                         return Err(restore_err).with_context(|| {
-                            format!("the displaced version was kept at {}", displaced.display())
+                            format!("the displaced version was kept at {}", dir.join(&displaced).display())
                         });
                     }
-                    let _ = std::fs::remove_file(&tmp);
+                    let _ = dir.remove(&tmp);
                     Ok(false)
                 }
             }
             None => {
                 // No exchange here: read the file once more and only rename when it still
                 // holds what was expected.
-                if read_if_there(path)? == *expected {
-                    std::fs::rename(&tmp, path)?;
-                    sync_dir(dir);
+                if read_if_there(dir, name)? == *expected {
+                    dir.rename(&tmp, name)?;
+                    dir.sync();
                     Ok(true)
                 } else {
-                    let _ = std::fs::remove_file(&tmp);
+                    let _ = dir.remove(&tmp);
                     Ok(false)
                 }
             }
         }
     })();
     if done.is_err() && !retain_displaced {
-        let _ = std::fs::remove_file(&tmp);
+        let _ = dir.remove(&tmp);
     }
-    done.with_context(|| format!("cannot write {}", path.display()))
+    done.with_context(|| format!("cannot write {}", dir.join(name).display()))
 }
 
-/// Atomically install the staged file `tmp` at `path`, and return the path now holding what was
-/// displaced, or `None` when this platform or filesystem cannot do the exchange and the caller
-/// should fall back to a plain rename after re-checking.
+/// Atomically install the staged file `tmp` at `name` in `dir`, and return the name now holding
+/// what was displaced, or `None` when this platform or filesystem cannot do the exchange and the
+/// caller should fall back to a plain rename after re-checking.
 #[cfg(any(target_os = "linux", target_os = "macos"))]
-fn atomic_replace(path: &Path, tmp: &Path) -> Result<Option<PathBuf>> {
-    if swap_files(path, tmp)? {
-        return Ok(Some(tmp.to_path_buf()));
+fn atomic_replace(dir: &Dir, name: &OsStr, tmp: &OsStr) -> Result<Option<OsString>> {
+    if dir.exchange(name, tmp)? {
+        return Ok(Some(tmp.to_os_string()));
     }
     Ok(None)
 }
 
-/// Atomically install the staged file `tmp` at `path` on Windows: `ReplaceFileW` replaces the
-/// target and moves what was displaced to a backup path beside it, which is returned. `None`
+/// Atomically install the staged file `tmp` at `name` on Windows: `ReplaceFileW` replaces the
+/// target and moves what was displaced to a backup name beside it, which is returned. `None`
 /// when the target is missing or the replacement cannot be done here.
 #[cfg(windows)]
-fn atomic_replace(path: &Path, tmp: &Path) -> Result<Option<PathBuf>> {
+fn atomic_replace(dir: &Dir, name: &OsStr, tmp: &OsStr) -> Result<Option<OsString>> {
     use std::os::windows::ffi::OsStrExt;
     use windows_sys::Win32::Storage::FileSystem::ReplaceFileW;
-    let name = path
-        .file_name()
-        .map(|n| n.to_string_lossy().to_string())
-        .unwrap_or_default();
-    let dir = path
-        .parent()
-        .filter(|p| !p.as_os_str().is_empty())
-        .unwrap_or(Path::new("."));
-    let backup = dir.join(format!(
-        ".{name}.heron-backup-{}",
+    let backup = OsString::from(format!(
+        ".{}.heron-backup-{}",
+        name.to_string_lossy(),
         uuid::Uuid::new_v4().simple()
     ));
     let wide = |p: &Path| {
@@ -240,9 +230,9 @@ fn atomic_replace(path: &Path, tmp: &Path) -> Result<Option<PathBuf>> {
             .chain(std::iter::once(0))
             .collect::<Vec<u16>>()
     };
-    let replaced = wide(path);
-    let replacement = wide(tmp);
-    let backup_wide = wide(&backup);
+    let replaced = wide(&dir.join(name));
+    let replacement = wide(&dir.join(tmp));
+    let backup_wide = wide(&dir.join(&backup));
     // SAFETY: the three pointers are null-terminated UTF-16 strings that live for the call, and
     // the last two arguments are null. ReplaceFileW only reads them.
     let ok = unsafe {
@@ -265,65 +255,61 @@ fn atomic_replace(path: &Path, tmp: &Path) -> Result<Option<PathBuf>> {
 }
 
 #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
-fn atomic_replace(path: &Path, tmp: &Path) -> Result<Option<PathBuf>> {
-    let _ = (path, tmp);
+fn atomic_replace(dir: &Dir, name: &OsStr, tmp: &OsStr) -> Result<Option<OsString>> {
+    let _ = (dir, name, tmp);
     Ok(None)
 }
 
-/// Put the displaced content back at `path` after a failed verification, so the file is exactly
+/// Put the displaced content back at `name` after a failed verification, so the file is exactly
 /// as it was before the exchange. The rollback only happens while the target still holds what
 /// the first exchange installed: a save that landed since is never moved into the displaced
-/// path and deleted. On Unix the two files change places again and the staged file is removed,
+/// name and deleted. On Unix the two files change places again and the staged file is removed,
 /// and a save that landed between the check and the swap is put back at the target instead of
 /// being deleted; on Windows the displaced backup is moved back over the target, unless the
 /// target no longer holds what was installed, in which case a writer has saved over it and the
 /// writer's version is left standing.
 #[cfg(any(target_os = "linux", target_os = "macos"))]
-fn atomic_restore(path: &Path, displaced: &Path, installed: &[u8]) -> Result<()> {
+fn atomic_restore(dir: &Dir, name: &OsStr, displaced: &OsStr, installed: &[u8]) -> Result<()> {
     // Roll back only while the target still holds what the first exchange installed. A save
-    // that landed since would be moved into the displaced path by the swap and deleted with
+    // that landed since would be moved into the displaced name by the swap and deleted with
     // it, so the writer's version stands instead and the displaced copy is discarded.
-    if read_if_there(path)? != Some(installed.to_vec()) {
-        let _ = std::fs::remove_file(displaced);
-        if let Some(dir) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
-            sync_dir(dir);
-        }
+    if read_if_there(dir, name)? != Some(installed.to_vec()) {
+        let _ = dir.remove(displaced);
+        dir.sync();
         return Ok(());
     }
-    if !swap_files(path, displaced)? {
+    if !dir.exchange(name, displaced)? {
         bail!(
             "could not put back {} after a changed restore",
-            path.display()
+            dir.join(name).display()
         );
     }
-    // The swap put what was at the target into the displaced path. It should be the staged
+    // The swap put what was at the target into the displaced name. It should be the staged
     // version, which is no longer needed. If a save landed between the check above and the
     // swap, it is there instead: put it back at the target rather than deleting it.
-    if read_if_there(displaced)? != Some(installed.to_vec()) {
-        std::fs::rename(displaced, path)
-            .with_context(|| format!("could not put back {}", path.display()))?;
+    if read_if_there(dir, displaced)? != Some(installed.to_vec()) {
+        dir.rename(displaced, name)
+            .with_context(|| format!("could not put back {}", dir.join(name).display()))?;
     } else {
-        let _ = std::fs::remove_file(displaced);
+        let _ = dir.remove(displaced);
     }
-    if let Some(dir) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
-        sync_dir(dir);
-    }
+    dir.sync();
     Ok(())
 }
 
 #[cfg(windows)]
-fn atomic_restore(path: &Path, displaced: &Path, installed: &[u8]) -> Result<()> {
+fn atomic_restore(dir: &Dir, name: &OsStr, displaced: &OsStr, installed: &[u8]) -> Result<()> {
     use std::os::windows::ffi::OsStrExt;
     use windows_sys::Win32::Storage::FileSystem::ReplaceFileW;
-    if read_if_there(path)? == Some(installed.to_vec()) {
+    if read_if_there(dir, name)? == Some(installed.to_vec()) {
         let wide = |p: &Path| {
             p.as_os_str()
                 .encode_wide()
                 .chain(std::iter::once(0))
                 .collect::<Vec<u16>>()
         };
-        let replaced = wide(path);
-        let replacement = wide(displaced);
+        let replaced = wide(&dir.join(name));
+        let replacement = wide(&dir.join(displaced));
         // SAFETY: the pointers are null-terminated UTF-16 strings that live for the call, and
         // the last three arguments are null. ReplaceFileW only reads them.
         let ok = unsafe {
@@ -338,134 +324,304 @@ fn atomic_restore(path: &Path, displaced: &Path, installed: &[u8]) -> Result<()>
         };
         if ok == 0 {
             return Err(std::io::Error::last_os_error())
-                .with_context(|| format!("could not put back {}", path.display()));
+                .with_context(|| format!("could not put back {}", dir.join(name).display()));
         }
     } else {
         // A writer saved over the target after the exchange: restoring would destroy their
         // save, so their version stands and the displaced copy is discarded.
-        let _ = std::fs::remove_file(displaced);
+        let _ = dir.remove(displaced);
     }
-    if let Some(dir) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
-        sync_dir(dir);
-    }
+    dir.sync();
     Ok(())
 }
 
 #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
-fn atomic_restore(path: &Path, displaced: &Path, _installed: &[u8]) -> Result<()> {
-    let _ = std::fs::remove_file(displaced);
-    let _ = path;
+fn atomic_restore(dir: &Dir, name: &OsStr, displaced: &OsStr, _installed: &[u8]) -> Result<()> {
+    let _ = dir.remove(displaced);
+    let _ = name;
     Ok(())
 }
 
-/// Atomically exchange the files at `a` and `b`. Returns `Ok(true)` when the exchange happened,
-/// `Ok(false)` when the target is missing or the filesystem cannot exchange (the caller falls
-/// back to a plain rename after re-checking), and `Err` for anything else. The displaced content
-/// ends up at the other path, so the caller can verify it is what was expected.
-#[cfg(target_os = "linux")]
-fn swap_files(a: &Path, b: &Path) -> Result<bool> {
-    use std::ffi::CString;
-    use std::os::unix::ffi::OsStrExt;
-    let a = CString::new(a.as_os_str().as_bytes())?;
-    let b = CString::new(b.as_os_str().as_bytes())?;
-    // SAFETY: both pointers are valid C strings that live for the call, and the call only
-    // reads them.
-    let rc = unsafe {
-        libc::renameat2(
-            libc::AT_FDCWD,
-            a.as_ptr(),
-            libc::AT_FDCWD,
-            b.as_ptr(),
-            libc::RENAME_EXCHANGE,
-        )
-    };
-    if rc == 0 {
-        return Ok(true);
-    }
-    let err = std::io::Error::last_os_error();
-    match err.raw_os_error() {
-        // The target is missing, or the filesystem does not support the exchange: fall back.
-        Some(libc::ENOENT) | Some(libc::ENOSYS) | Some(libc::EINVAL) => Ok(false),
-        _ => Err(err.into()),
-    }
-}
-
-#[cfg(target_os = "macos")]
-fn swap_files(a: &Path, b: &Path) -> Result<bool> {
-    use std::ffi::CString;
-    use std::os::unix::ffi::OsStrExt;
-    let a = CString::new(a.as_os_str().as_bytes())?;
-    let b = CString::new(b.as_os_str().as_bytes())?;
-    // SAFETY: both pointers are valid C strings that live for the call, and the call only
-    // reads them.
-    let rc = unsafe { libc::renamex_np(a.as_ptr(), b.as_ptr(), libc::RENAME_SWAP) };
-    if rc == 0 {
-        return Ok(true);
-    }
-    let err = std::io::Error::last_os_error();
-    match err.raw_os_error() {
-        // The target is missing, or the filesystem does not support the exchange: fall back.
-        Some(libc::ENOENT) | Some(libc::EINVAL) | Some(libc::ENOTSUP) => Ok(false),
-        _ => Err(err.into()),
-    }
-}
-
-/// Make a change to a folder's list of names (a new file, a rename, a removal) survive a power cut.
-/// Writing a file's content to disk does not do this by itself on Linux and macOS. Windows has no
-/// equivalent and needs none here. Failure is not reported: the change itself has already happened.
-fn sync_dir(dir: &Path) {
+/// A folder opened once. On Unix every name read, created, renamed or removed through it afterwards
+/// is in that very folder, even if the path that named it is swapped for a link in the meantime, so
+/// a late swap cannot send a write, an exchange or a removal anywhere else. Elsewhere it holds only
+/// the path, and the operations go by path as they always have.
+struct Dir {
+    path: PathBuf,
     #[cfg(unix)]
-    if let Ok(d) = std::fs::File::open(dir) {
-        let _ = d.sync_all();
-    }
-    #[cfg(not(unix))]
-    let _ = dir;
+    fd: std::os::fd::OwnedFd,
 }
 
-/// Create a file that must not exist yet, readable by no more people than `like` allows. Without
-/// `like` the system's usual default applies. Fails if something is already there.
-fn create_new_like(path: &Path, like: Option<&std::fs::Permissions>) -> std::io::Result<std::fs::File> {
-    let mut open = std::fs::OpenOptions::new();
-    open.write(true).create_new(true);
+#[cfg(unix)]
+fn c_name(name: &OsStr) -> std::io::Result<std::ffi::CString> {
+    use std::os::unix::ffi::OsStrExt;
+    std::ffi::CString::new(name.as_bytes()).map_err(|_| std::io::Error::new(std::io::ErrorKind::InvalidInput, "a file name holds a NUL byte"))
+}
+
+/// Success, or the error the failed system call that returned `rc` left.
+#[cfg(unix)]
+fn os_result(rc: libc::c_int) -> std::io::Result<()> {
+    if rc == 0 {
+        Ok(())
+    } else {
+        Err(std::io::Error::last_os_error())
+    }
+}
+
+impl Dir {
+    /// Open the folder at `path`. With `follow` false a link at its own name is refused (`ELOOP`,
+    /// or `ENOTDIR` on some systems) instead of followed.
+    fn open(path: &Path, follow: bool) -> std::io::Result<Dir> {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            let mut open = std::fs::OpenOptions::new();
+            open.read(true).custom_flags(libc::O_DIRECTORY | if follow { 0 } else { libc::O_NOFOLLOW });
+            Ok(Dir { path: path.to_path_buf(), fd: open.open(path)?.into() })
+        }
+        #[cfg(not(unix))]
+        {
+            let meta = if follow { std::fs::metadata(path)? } else { std::fs::symlink_metadata(path)? };
+            if !meta.is_dir() {
+                return Err(std::io::Error::other(format!("{} is not a folder", path.display())));
+            }
+            Ok(Dir { path: path.to_path_buf() })
+        }
+    }
+
+    /// The path `name` in this folder had when the folder was opened, for messages.
+    fn join(&self, name: impl AsRef<Path>) -> PathBuf {
+        self.path.join(name)
+    }
+
     #[cfg(unix)]
-    if let Some(perms) = like {
-        use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
-        open.mode(perms.mode() & 0o777);
+    fn open_at(&self, name: &OsStr, flags: libc::c_int, mode: libc::c_uint) -> std::io::Result<std::fs::File> {
+        use std::os::fd::{AsRawFd, FromRawFd};
+        let name = c_name(name)?;
+        // SAFETY: the name is a valid C string that lives for the call; the folder is open.
+        let fd = unsafe { libc::openat(self.fd.as_raw_fd(), name.as_ptr(), flags | libc::O_CLOEXEC, mode) };
+        if fd < 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        // SAFETY: `fd` was just opened and nothing else owns it.
+        Ok(unsafe { std::fs::File::from_raw_fd(fd) })
     }
-    #[cfg(not(unix))]
-    let _ = like;
-    open.open(path)
+
+    /// Whether this open folder is still the one at `path`: on macOS and Linux its real path as the
+    /// system reports it for the open folder, elsewhere its device and inode.
+    fn is_at(&self, path: &Path) -> std::io::Result<bool> {
+        #[cfg(target_os = "macos")]
+        {
+            use std::os::fd::AsRawFd;
+            use std::os::unix::ffi::OsStrExt;
+            let mut buf = vec![0u8; libc::PATH_MAX as usize + 1];
+            // SAFETY: F_GETPATH writes at most PATH_MAX bytes, NUL included, into the buffer.
+            let rc = unsafe { libc::fcntl(self.fd.as_raw_fd(), libc::F_GETPATH, buf.as_mut_ptr()) };
+            if rc == -1 {
+                return Err(std::io::Error::last_os_error());
+            }
+            let len = buf.iter().position(|&b| b == 0).unwrap_or(buf.len());
+            Ok(Path::new(OsStr::from_bytes(&buf[..len])) == path)
+        }
+        #[cfg(target_os = "linux")]
+        {
+            use std::os::fd::AsRawFd;
+            Ok(std::fs::read_link(format!("/proc/self/fd/{}", self.fd.as_raw_fd()))? == path)
+        }
+        #[cfg(all(unix, not(any(target_os = "macos", target_os = "linux"))))]
+        {
+            use std::os::unix::fs::MetadataExt;
+            let open = std::fs::File::from(self.fd.try_clone()?).metadata()?;
+            let named = std::fs::symlink_metadata(path)?;
+            Ok(open.dev() == named.dev() && open.ino() == named.ino())
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = path;
+            Ok(true)
+        }
+    }
+
+    /// What `name` in this folder holds, read without following a link at it. A link there, or
+    /// something that is not a plain file of its own, is [`OnDisk::Diverted`]: a hard link to a
+    /// file elsewhere (a key, say) is a plain file to every check made by name, so a file with more
+    /// than one name is refused too.
+    fn read(&self, name: &OsStr) -> std::io::Result<OnDisk> {
+        use std::io::Read;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            // Not blocking: a pipe put there must not stall the read before it is seen not to be a file.
+            let mut f = match self.open_at(name, libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_NONBLOCK, 0) {
+                Ok(f) => f,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(OnDisk::There(None)),
+                // A link put there after the checks made by name is still not followed.
+                Err(e) if e.raw_os_error() == Some(libc::ELOOP) => return Ok(OnDisk::Diverted),
+                Err(e) => return Err(e),
+            };
+            let meta = f.metadata()?;
+            if !meta.is_file() || meta.nlink() > 1 {
+                return Ok(OnDisk::Diverted);
+            }
+            let mut bytes = vec![];
+            f.read_to_end(&mut bytes)?;
+            Ok(OnDisk::There(Some(bytes)))
+        }
+        #[cfg(not(unix))]
+        {
+            let file = self.join(name);
+            match std::fs::symlink_metadata(&file) {
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(OnDisk::There(None)),
+                Err(e) => return Err(e),
+                Ok(meta) if !meta.is_file() => return Ok(OnDisk::Diverted),
+                Ok(_) => {}
+            }
+            let mut bytes = vec![];
+            std::fs::File::open(&file)?.read_to_end(&mut bytes)?;
+            Ok(OnDisk::There(Some(bytes)))
+        }
+    }
+
+    /// The permissions of the plain file `name` in this folder, not following a link; None if
+    /// there is none.
+    fn permissions_of(&self, name: &OsStr) -> Option<std::fs::Permissions> {
+        #[cfg(unix)]
+        {
+            use std::os::fd::AsRawFd;
+            use std::os::unix::fs::PermissionsExt;
+            let name = c_name(name).ok()?;
+            // SAFETY: an all-zero `stat` is a valid value for fstatat to fill in.
+            let mut st: libc::stat = unsafe { std::mem::zeroed() };
+            // SAFETY: the name is a valid C string and `st` a valid `stat`, both live for the call.
+            os_result(unsafe { libc::fstatat(self.fd.as_raw_fd(), name.as_ptr(), &mut st, libc::AT_SYMLINK_NOFOLLOW) }).ok()?;
+            (st.st_mode & libc::S_IFMT == libc::S_IFREG).then(|| std::fs::Permissions::from_mode(u32::from(st.st_mode)))
+        }
+        #[cfg(not(unix))]
+        {
+            std::fs::symlink_metadata(self.join(name)).ok().filter(|m| m.is_file()).map(|m| m.permissions())
+        }
+    }
+
+    /// Create `name` in this folder, which must not exist yet, readable by no more people than
+    /// `like` allows. Without `like` the system's usual default applies.
+    fn create_new(&self, name: &OsStr, like: Option<&std::fs::Permissions>) -> std::io::Result<std::fs::File> {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = like.map(|p| p.mode() & 0o777).unwrap_or(0o666);
+            self.open_at(name, libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL | libc::O_NOFOLLOW, mode)
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = like;
+            std::fs::OpenOptions::new().write(true).create_new(true).open(self.join(name))
+        }
+    }
+
+    /// Rename `from` to `to`, both in this folder.
+    fn rename(&self, from: &OsStr, to: &OsStr) -> std::io::Result<()> {
+        #[cfg(unix)]
+        {
+            use std::os::fd::AsRawFd;
+            let (from, to, fd) = (c_name(from)?, c_name(to)?, self.fd.as_raw_fd());
+            // SAFETY: both names are valid C strings that live for the call.
+            os_result(unsafe { libc::renameat(fd, from.as_ptr(), fd, to.as_ptr()) })
+        }
+        #[cfg(not(unix))]
+        {
+            std::fs::rename(self.join(from), self.join(to))
+        }
+    }
+
+    /// Remove the file `name` from this folder.
+    fn remove(&self, name: &OsStr) -> std::io::Result<()> {
+        #[cfg(unix)]
+        {
+            use std::os::fd::AsRawFd;
+            let name = c_name(name)?;
+            // SAFETY: the name is a valid C string that lives for the call.
+            os_result(unsafe { libc::unlinkat(self.fd.as_raw_fd(), name.as_ptr(), 0) })
+        }
+        #[cfg(not(unix))]
+        {
+            std::fs::remove_file(self.join(name))
+        }
+    }
+
+    /// Make a change to this folder's list of names (a new file, a rename, a removal) survive a
+    /// power cut. Writing a file's content to disk does not do this by itself on Linux and macOS.
+    /// Windows has no equivalent and needs none here. Failure is not reported: the change itself
+    /// has already happened.
+    fn sync(&self) {
+        #[cfg(unix)]
+        {
+            use std::os::fd::AsRawFd;
+            // SAFETY: the folder is open for as long as `self` lives.
+            let _ = unsafe { libc::fsync(self.fd.as_raw_fd()) };
+        }
+    }
+
+    /// Atomically exchange `a` and `b`, both in this folder. Returns `Ok(true)` when the exchange
+    /// happened, `Ok(false)` when the target is missing or the filesystem cannot exchange (the
+    /// caller falls back to a plain rename after re-checking), and `Err` for anything else. The
+    /// displaced content ends up at the other name, so the caller can verify it is what was expected.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    fn exchange(&self, a: &OsStr, b: &OsStr) -> Result<bool> {
+        use std::os::fd::AsRawFd;
+        let (a, b, fd) = (c_name(a)?, c_name(b)?, self.fd.as_raw_fd());
+        // SAFETY: both names are valid C strings that live for the call, and the call only reads them.
+        #[cfg(target_os = "linux")]
+        let rc = unsafe { libc::renameat2(fd, a.as_ptr(), fd, b.as_ptr(), libc::RENAME_EXCHANGE) };
+        // SAFETY: as above.
+        #[cfg(target_os = "macos")]
+        let rc = unsafe { libc::renameatx_np(fd, a.as_ptr(), fd, b.as_ptr(), libc::RENAME_SWAP) };
+        if rc == 0 {
+            return Ok(true);
+        }
+        let err = std::io::Error::last_os_error();
+        match err.raw_os_error() {
+            // The target is missing, or the filesystem does not support the exchange: fall back.
+            #[cfg(target_os = "linux")]
+            Some(libc::ENOENT) | Some(libc::ENOSYS) | Some(libc::EINVAL) => Ok(false),
+            #[cfg(target_os = "macos")]
+            Some(libc::ENOENT) | Some(libc::EINVAL) | Some(libc::ENOTSUP) => Ok(false),
+            _ => Err(err.into()),
+        }
+    }
 }
 
-/// Save `bytes` beside `original` under a name nothing else has, with the original's permissions, and
-/// return that name. An earlier saved copy is never replaced: if the name is taken, the next is tried.
-/// The copy is on disk, name and all, before this returns.
-fn save_copy_beside(original: &Path, bytes: &[u8]) -> Result<String> {
+/// Save `bytes` in `dir` beside `name` under a name nothing else has, with the original's
+/// permissions, and return its path. An earlier saved copy is never replaced: if the name is taken,
+/// the next is tried. The copy is on disk, name and all, before this returns.
+fn save_copy_beside(dir: &Dir, name: &OsStr, bytes: &[u8]) -> Result<String> {
     use std::io::Write;
-    let like = std::fs::symlink_metadata(original).ok().filter(|m| !m.file_type().is_symlink()).map(|m| m.permissions());
-    let stem = format!("{}.before-undo-{}", original.display(), crate::util::now_ts());
+    let like = dir.permissions_of(name);
+    let mut stem = name.to_os_string();
+    stem.push(format!(".before-undo-{}", crate::util::now_ts()));
     for n in 1..=1000 {
-        let name = if n == 1 { stem.clone() } else { format!("{stem}-{n}") };
-        let mut f = match create_new_like(Path::new(&name), like.as_ref()) {
+        let mut copy = stem.clone();
+        if n > 1 {
+            copy.push(format!("-{n}"));
+        }
+        let shown = dir.join(&copy).display().to_string();
+        let mut f = match dir.create_new(&copy, like.as_ref()) {
             Ok(f) => f,
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
-            Err(e) => return Err(e).with_context(|| format!("cannot keep a copy as {name}")),
+            Err(e) => return Err(e).with_context(|| format!("cannot keep a copy as {shown}")),
         };
         let written = f.write_all(bytes).and_then(|_| f.sync_all());
+        if let (Ok(()), Some(perms)) = (&written, &like) {
+            let _ = f.set_permissions(perms.clone());
+        }
         drop(f);
         if let Err(e) = written {
-            let _ = std::fs::remove_file(&name);
-            return Err(e).with_context(|| format!("cannot keep a copy as {name}"));
+            let _ = dir.remove(&copy);
+            return Err(e).with_context(|| format!("cannot keep a copy as {shown}"));
         }
-        if let Some(perms) = like {
-            let _ = std::fs::set_permissions(&name, perms);
-        }
-        if let Some(dir) = Path::new(&name).parent() {
-            sync_dir(dir);
-        }
-        return Ok(name);
+        dir.sync();
+        return Ok(shown);
     }
-    bail!("cannot keep a copy of {}: too many saved copies with the same name", original.display())
+    bail!("cannot keep a copy of {}: too many saved copies with the same name", dir.join(name).display())
 }
 
 /// Change a file so that the change can be undone: keep what was there together with what the file
@@ -480,7 +636,7 @@ fn write_with_checkpoint(ctx: &ToolCtx, path: &Path, bytes: &[u8]) -> Result<()>
     let saved = ctx.store.checkpoint_row(id);
     if let Err(e) = write_atomic(path, bytes) {
         if let Some(saved) = &saved {
-            let _ = ctx.store.drop_checkpoint(saved.id, saved.ts, &saved.path);
+            let _ = ctx.store.drop_checkpoint(saved.id, saved.ts, &saved.path, &ctx.session_id, saved.after_hash.as_deref());
         }
         return Err(e);
     }
@@ -533,71 +689,101 @@ fn confirmation_now(store: &crate::store::Store, row: &crate::store::CheckpointR
     Ok(confirmation(row, store.newest_checkpoint_for(&row.path)?, now))
 }
 
-/// Read a file without following a link at its own name: a link there is an error (`ELOOP` on
-/// Unix), never the file it points at. None if nothing is there.
-fn read_no_follow(file: &Path) -> std::io::Result<Option<Vec<u8>>> {
-    use std::io::Read;
-    let mut open = std::fs::OpenOptions::new();
-    open.read(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        open.custom_flags(libc::O_NOFOLLOW);
+/// What `name` in `dir` holds, for a check made while a file is being replaced: None if nothing is
+/// there. A link, or something that is not a plain file of its own, is an error, never an absence
+/// or a difference a caller might act on.
+fn read_if_there(dir: &Dir, name: &OsStr) -> Result<Option<Vec<u8>>> {
+    let shown = || dir.join(name).display().to_string();
+    match dir.read(name).with_context(|| format!("cannot read {}", shown()))? {
+        OnDisk::There(bytes) => Ok(bytes),
+        OnDisk::Diverted => bail!("{} is a link or is not a file of its own, so it is not read", shown()),
     }
-    let mut f = match open.open(file) {
-        Ok(f) => f,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(e) => return Err(e),
-    };
-    let mut bytes = vec![];
-    f.read_to_end(&mut bytes)?;
-    Ok(Some(bytes))
-}
-
-fn read_if_there(file: &Path) -> Result<Option<Vec<u8>>> {
-    read_no_follow(file).with_context(|| format!("cannot read {}", file.display()))
 }
 
 /// What is at a checkpoint's path now, seen without following any link.
 #[derive(Debug)]
 enum OnDisk {
-    /// The path is a link, or a folder on the way to it is a link or is no longer the folder the
-    /// path names. Nothing there is read or restored, and "restore anyway" does not change that: a
-    /// link planted there (to a key, say) would make undo copy the key into the working folder, or
-    /// write and remove files somewhere else entirely.
+    /// The path is a link, or a file with more than one name (a hard link), or not a plain file, or
+    /// a folder on the way to it is a link or is no longer the folder the path names. Nothing there
+    /// is read or restored, and "restore anyway" does not change that: a link planted there (to a
+    /// key, say) would make undo copy the key into the working folder, or write and remove files
+    /// somewhere else entirely.
     Diverted,
     /// The file's contents, or None if nothing is there.
     There(Option<Vec<u8>>),
 }
 
+/// What [`look`] found: what is at the path, and the folder it is in, opened once and checked to be
+/// the recorded one (None when that folder is gone or diverted). Everything undo then reads or
+/// changes goes through that folder.
+struct Seen {
+    now: OnDisk,
+    dir: Option<Dir>,
+}
+
+/// Tests only: what a test runs at each moment [`at`] marks, given its name.
+#[cfg(test)]
+type Hook = Box<dyn FnMut(&str)>;
+
+#[cfg(test)]
+thread_local! {
+    /// Tests only: called with the name of each moment [`at`] marks, so a test can change the
+    /// folder exactly then (swap a file for a link, a folder for a link, edit the file).
+    static AT: std::cell::RefCell<Option<Hook>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Mark a moment in undo a test can act at (see [`AT`]). Does nothing outside tests.
+fn at(point: &str) {
+    #[cfg(test)]
+    AT.with(|hook| {
+        if let Some(f) = hook.borrow_mut().as_mut() {
+            f(point);
+        }
+    });
+    #[cfg(not(test))]
+    let _ = point;
+}
+
 /// Look at `file` as undo may: refuse a link at its name, and a parent folder whose real path is
 /// not the one recorded (checkpoint paths are recorded with links resolved, see
-/// [`crate::permissions::resolve_path`]), then read it without following a link.
-fn look(file: &Path) -> Result<OnDisk> {
+/// [`crate::permissions::resolve_path`]), then open that folder once, without following a link,
+/// check it is still the recorded one, and read the file through it without following a link.
+fn look(file: &Path) -> Result<Seen> {
+    let diverted = || -> Result<Seen> { Ok(Seen { now: OnDisk::Diverted, dir: None }) };
     if std::fs::symlink_metadata(file).is_ok_and(|m| m.file_type().is_symlink()) {
-        return Ok(OnDisk::Diverted);
+        return diverted();
     }
-    if let Some(parent) = file.parent() {
-        // The deepest part of the folder that is still there, found without following links: a
-        // folder removed since is not a link, a link left dangling is.
-        let mut existing = parent;
-        while std::fs::symlink_metadata(existing).is_err() {
-            match existing.parent() {
-                Some(up) => existing = up,
-                None => break,
-            }
-        }
-        if !dunce::canonicalize(existing).is_ok_and(|real| real == existing) {
-            return Ok(OnDisk::Diverted);
+    let (Some(parent), Some(name)) = (file.parent(), file.file_name()) else {
+        bail!("cannot undo {}: it does not name a file", file.display());
+    };
+    // The deepest part of the folder that is still there, found without following links: a
+    // folder removed since is not a link, a link left dangling is.
+    let mut existing = parent;
+    while std::fs::symlink_metadata(existing).is_err() {
+        match existing.parent() {
+            Some(up) => existing = up,
+            None => break,
         }
     }
-    match read_no_follow(file) {
-        Ok(bytes) => Ok(OnDisk::There(bytes)),
-        // A link put there after the check above is still not followed.
+    if !dunce::canonicalize(existing).is_ok_and(|real| real == existing) {
+        return diverted();
+    }
+    at("look:checked");
+    let dir = match Dir::open(parent, false) {
+        Ok(dir) => dir,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Seen { now: OnDisk::There(None), dir: None }),
+        // The folder became a link (or something else) after the check above.
         #[cfg(unix)]
-        Err(e) if e.raw_os_error() == Some(libc::ELOOP) => Ok(OnDisk::Diverted),
-        Err(e) => Err(e).with_context(|| format!("cannot read {}", file.display())),
+        Err(e) if matches!(e.raw_os_error(), Some(libc::ELOOP) | Some(libc::ENOTDIR)) => return diverted(),
+        Err(e) => return Err(e).with_context(|| format!("cannot read {}", file.display())),
+    };
+    // A folder further up swapped for a link after the check would have opened another folder.
+    if !dir.is_at(parent).with_context(|| format!("cannot read {}", file.display()))? {
+        return diverted();
     }
+    let now = dir.read(name).with_context(|| format!("cannot read {}", file.display()))?;
+    at("look:read");
+    Ok(Seen { now, dir: Some(dir) })
 }
 
 /// Undo the most recent file change Heron made in a conversation.
@@ -607,9 +793,9 @@ fn look(file: &Path) -> Result<OnDisk> {
 /// checkpoint stays. The answer names the change. Passing that name back as `restore_anyway` means
 /// "I have seen that, restore it regardless": the current content is first saved beside the file and
 /// then the old version is restored. If the latest checkpoint, or the file, is by then different,
-/// nothing is done, because that is not what was agreed to. A file replaced by a link, or behind a
-/// linked or moved folder, is never read or restored, even when asked to restore anyway. The
-/// checkpoint is removed only after the restore has succeeded.
+/// nothing is done, because that is not what was agreed to. A file replaced by a link or a hard link,
+/// or behind a linked or moved folder, is never read or restored, even when asked to restore anyway.
+/// The checkpoint is removed only after the restore has succeeded.
 pub fn undo(ctx: &ToolCtx, restore_anyway: Option<&str>) -> Result<Undo> {
     let gone = || match restore_anyway {
         Some(_) => Undo::Stale("That change has already been undone. Nothing was restored.".into()),
@@ -625,56 +811,80 @@ pub fn undo(ctx: &ToolCtx, restore_anyway: Option<&str>) -> Result<Undo> {
         ctx,
         Restore {
             row,
-            restore_anyway,
+            anyway: Anyway::from(restore_anyway),
             stale: "Heron has changed another file, or the file has changed, since you were asked, so this is no longer the change you agreed to restore. Nothing was restored; choose Undo again to see what would be undone now.",
             newer: None,
         },
     )
 }
 
-/// One checkpoint about to be restored by [`restore_checked`]: the whole row, the `restore_anyway`
-/// the person gave (if any), what to answer when it names another change, and, from
+/// What the person said about restoring a changed file anyway.
+#[derive(Clone, Copy)]
+enum Anyway<'a> {
+    /// Nothing: restore only a file that is still as Heron left it.
+    No,
+    /// Restore this change anyway. A name that is not this change's as it stands now is stale.
+    This(&'a str),
+    /// Restore anyway only if this is this change's name as it stands now; otherwise, as with `No`.
+    /// A "restore anyway" for one change among a run's, where it is not known which.
+    IfNamed(&'a str),
+}
+
+impl<'a> From<Option<&'a str>> for Anyway<'a> {
+    fn from(restore_anyway: Option<&'a str>) -> Self {
+        restore_anyway.map_or(Anyway::No, Anyway::This)
+    }
+}
+
+/// One checkpoint about to be restored by [`restore_checked`]: the whole row, what the person said
+/// about restoring anyway, what to answer when it names another change, and, from
 /// [`undo_recorded`], why to stop unless the person said "restore anyway" (a newer checkpoint).
 struct Restore<'a> {
     row: crate::store::CheckpointRow,
-    restore_anyway: Option<&'a str>,
+    anyway: Anyway<'a>,
     stale: &'static str,
     newer: Option<String>,
 }
 
 /// The check both undos share: restore the checkpoint only while the file is still as Heron left
-/// it, or, with a `restore_anyway` that names this change as it stands now (see [`confirmation`]),
-/// keep the current version beside it first. A link at the path, or a linked or moved folder on the
-/// way to it, is refused either way, and nothing is read through it. The checkpoint is removed only
-/// after the restore has succeeded.
+/// it, or, with a "restore anyway" that names this change as it stands now (see [`confirmation`]),
+/// keep the current version beside it first. The file is read once, and that one read decides both
+/// the name and what is restored. A link or a hard link at the path, or a linked or moved folder on
+/// the way to it, is refused either way, and nothing is read through it. Every change is made through
+/// the folder [`look`] opened. The checkpoint is removed only after the restore has succeeded.
 fn restore_checked(ctx: &ToolCtx, r: Restore) -> Result<Undo> {
-    let Restore { row, restore_anyway, stale, newer } = r;
-    let seen = look(Path::new(&row.path))?;
+    let Restore { row, anyway, stale, newer } = r;
+    let Seen { now: seen, dir } = look(Path::new(&row.path))?;
     let name = confirmation_now(&ctx.store, &row, &seen)?;
-    if restore_anyway.is_some_and(|confirmed| confirmed != name) {
-        return Ok(Undo::Stale(stale.into()));
-    }
-    let force = restore_anyway.is_some();
+    let force = match anyway {
+        Anyway::No => false,
+        Anyway::This(asked) | Anyway::IfNamed(asked) if asked == name => true,
+        Anyway::IfNamed(_) => false,
+        Anyway::This(_) => return Ok(Undo::Stale(stale.into())),
+    };
     let OnDisk::There(current) = seen else {
         return Ok(Undo::Conflict {
             id: name,
-            why: format!("{} has been replaced by a link, or a folder on the way to it has been moved or replaced by a link, since Heron edited it. Heron does not read or restore through links, even when asked to restore anyway. Nothing was restored.", row.path),
+            why: format!("{} has been replaced by a link or by something that is not a file of its own, or a folder on the way to it has been moved or replaced by a link, since Heron edited it. Heron does not read or restore through links, even when asked to restore anyway. Nothing was restored.", row.path),
         });
     };
     if let Some(why) = newer.filter(|_| !force) {
         return Ok(Undo::Conflict { id: name, why });
     }
-    let crate::store::CheckpointRow { id, ts, path, prev, after_hash: after } = row;
-    let file = Path::new(&path);
+    let crate::store::CheckpointRow { id, ts, session_id, path, prev, after_hash: after } = row;
+    let used_up = || ctx.store.drop_checkpoint(id, ts, &path, &session_id, after.as_deref());
     // The file is already what it was before Heron's change (the change never landed, or someone put
     // it back by hand): there is nothing to restore.
     if current == prev && after.is_some() {
-        ctx.store.drop_checkpoint(id, ts, &path)?;
+        used_up()?;
         return Ok(Undo::Done(match current {
             Some(_) => format!("{path} is already as it was before Heron's change"),
             None => format!("{path} was already removed"),
         }));
     }
+    // The folder it is in, as `look` opened it. It is only missing when the folder is gone.
+    let file_name = Path::new(&path).file_name().unwrap_or_default();
+    let folder = || dir.as_ref().with_context(|| format!("cannot restore {path}: the folder it was in is gone"));
     // Checkpoints from before this check existed have no hash and are restored as they always were.
     let untouched = match (&after, &current) {
         (None, _) => true,
@@ -694,7 +904,7 @@ fn restore_checked(ctx: &ToolCtx, r: Restore) -> Result<Undo> {
                 });
             }
             (Some(bytes), true) => {
-                let copy = save_copy_beside(file, bytes)?;
+                let copy = save_copy_beside(folder()?, file_name, bytes)?;
                 kept = format!(" The version that was there is kept as {copy}.");
             }
             (None, true) => {}
@@ -704,29 +914,27 @@ fn restore_checked(ctx: &ToolCtx, r: Restore) -> Result<Undo> {
     // replace_if_unchanged), so a save that lands before it is caught and undone. Removing a
     // file has no such primitive: it is still asked at the last moment whether the file is
     // still what was just looked at, and stops if it changed.
-    let still_as_seen = || read_if_there(file).map(|now| now == current).unwrap_or(false);
     let changed_meanwhile = || Undo::Conflict { id: name.clone(), why: format!("{path} changed while it was being restored. Nothing was restored.{kept}") };
     let said = match prev {
         Some(bytes) => {
-            if !replace_if_unchanged(file, &bytes, &current)? {
+            if !replace_if_unchanged(folder()?, file_name, &bytes, &current)? {
                 return Ok(changed_meanwhile());
             }
             format!("restored {path}.{kept}")
         }
         None => {
             if current.is_some() {
-                if !still_as_seen() {
+                let dir = folder()?;
+                if !read_if_there(dir, file_name).is_ok_and(|now| now == current) {
                     return Ok(changed_meanwhile());
                 }
-                std::fs::remove_file(file).with_context(|| format!("cannot remove {path}"))?;
-                if let Some(dir) = file.parent() {
-                    sync_dir(dir);
-                }
+                dir.remove(file_name).with_context(|| format!("cannot remove {path}"))?;
+                dir.sync();
             }
             format!("removed {path} (it did not exist before).{kept}")
         }
     };
-    ctx.store.drop_checkpoint(id, ts, &path)?;
+    used_up()?;
     Ok(Undo::Done(said))
 }
 
@@ -740,7 +948,7 @@ pub fn recorded_confirmation(store: &crate::store::Store, cp: &crate::store::Rec
         return Ok(None);
     };
     let seen = look(Path::new(&row.path))?;
-    Ok(Some(confirmation_now(store, &row, &seen)?))
+    Ok(Some(confirmation_now(store, &row, &seen.now)?))
 }
 
 /// Undo one checkpoint a run record lists (F4), with [`undo`]'s check. It restores the file only
@@ -754,9 +962,21 @@ pub fn recorded_confirmation(store: &crate::store::Store, cp: &crate::store::Rec
 /// A row that is gone or changed is [`Undo::Stale`] with [`ALREADY_UNDONE`]. The other two are an
 /// [`Undo::Conflict`] whose `id` a "restore anyway" quotes back; that restores this one file, keeping
 /// the current version beside it. A `restore_anyway` naming another change, or this change before
-/// the file or its newest checkpoint changed, restores nothing. A link at the path, or a linked or
-/// moved folder on the way to it, is a conflict "restore anyway" does not override.
+/// the file or its newest checkpoint changed, restores nothing. A link or a hard link at the path, or
+/// a linked or moved folder on the way to it, is a conflict "restore anyway" does not override.
 pub fn undo_recorded(ctx: &ToolCtx, cp: &crate::store::RecordedCheckpoint, restore_anyway: Option<&str>) -> Result<Undo> {
+    undo_recorded_as(ctx, cp, Anyway::from(restore_anyway))
+}
+
+/// [`undo_recorded`] for a "restore anyway" that names one change among a run's, not known which:
+/// it applies to `cp` only if `asked` is `cp`'s name as things stand now, and otherwise this is a
+/// plain [`undo_recorded`]. The name is worked out from the same single read of the file as the
+/// restore, so a file that changes while this runs is a conflict, never "already undone".
+pub fn undo_recorded_if_named(ctx: &ToolCtx, cp: &crate::store::RecordedCheckpoint, asked: &str) -> Result<Undo> {
+    undo_recorded_as(ctx, cp, Anyway::IfNamed(asked))
+}
+
+fn undo_recorded_as(ctx: &ToolCtx, cp: &crate::store::RecordedCheckpoint, anyway: Anyway) -> Result<Undo> {
     // One read gives both what is compared and what is restored, so no reused id slips in between.
     let Some(row) = ctx.store.checkpoint_by_id(cp.id)?.filter(|row| row.recorded() == *cp) else {
         return Ok(Undo::Stale(ALREADY_UNDONE.into()));
@@ -766,7 +986,7 @@ pub fn undo_recorded(ctx: &ToolCtx, cp: &crate::store::RecordedCheckpoint, resto
         .newer_checkpoint_for(&row.path, row.ts, &[row.id])?
         .filter(|n| n.id > row.id)
         .map(|_| format!("{} was changed again after this run, so undoing would overwrite that later change. Nothing was restored.", row.path));
-    restore_checked(ctx, Restore { row, restore_anyway, stale: "That is not the change you were asked about. Nothing was restored.", newer })
+    restore_checked(ctx, Restore { row, anyway, stale: "That is not the change you were asked about. Nothing was restored.", newer })
 }
 
 /// Undo the most recent file change made in a session. Returns a description, or None if nothing to undo.
@@ -1174,6 +1394,11 @@ mod undo_tests {
         ToolCtx { workspace: dunce::canonicalize(ws).unwrap(), memory: Memory::new(store.clone(), None), store, session_id: "s".into(), cfg: Arc::new(Config::default()), tainted: Default::default(), seen_urls: Default::default() }
     }
 
+    /// The folder `file` is in, opened as undo opens it, and the file's name in it.
+    fn beside(file: &Path) -> (Dir, &OsStr) {
+        (Dir::open(file.parent().unwrap(), false).unwrap(), file.file_name().unwrap())
+    }
+
     #[tokio::test]
     async fn undo_restores_only_what_is_still_as_heron_left_it() {
         let dir = tempfile::tempdir().unwrap();
@@ -1272,7 +1497,7 @@ mod undo_tests {
 
         // The helper itself refuses to write over anything.
         std::fs::write(c.workspace.join("taken"), "do not replace").unwrap();
-        assert!(create_new_like(&c.workspace.join("taken"), None).is_err());
+        assert!(Dir::open(&c.workspace, false).unwrap().create_new("taken".as_ref(), None).is_err());
         assert_eq!(std::fs::read_to_string(c.workspace.join("taken")).unwrap(), "do not replace");
     }
 
@@ -1362,7 +1587,7 @@ mod undo_tests {
         // old version takes its place. Nothing is replaced.
         std::fs::write(&file, "saved from an editor just now").unwrap();
         let replaced =
-            replace_if_unchanged(&file, b"old version", &Some(b"original".to_vec())).unwrap();
+            replace_if_unchanged(&beside(&file).0, beside(&file).1, b"old version", &Some(b"original".to_vec())).unwrap();
         assert!(!replaced);
         assert_eq!(
             std::fs::read_to_string(&file).unwrap(),
@@ -1391,7 +1616,7 @@ mod undo_tests {
         // The file holds what was expected: the new version takes its place.
         std::fs::write(&file, "as Heron left it").unwrap();
         assert!(
-            replace_if_unchanged(&file, b"old version", &Some(b"as Heron left it".to_vec()))
+            replace_if_unchanged(&beside(&file).0, beside(&file).1, b"old version", &Some(b"as Heron left it".to_vec()))
                 .unwrap()
         );
         assert_eq!(std::fs::read_to_string(&file).unwrap(), "old version");
@@ -1401,7 +1626,7 @@ mod undo_tests {
         // is left exactly as it is.
         std::fs::write(&file, "saved from an editor just now").unwrap();
         assert!(
-            !replace_if_unchanged(&file, b"old version", &Some(b"as Heron left it".to_vec()))
+            !replace_if_unchanged(&beside(&file).0, beside(&file).1, b"old version", &Some(b"as Heron left it".to_vec()))
                 .unwrap()
         );
         assert_eq!(
@@ -1413,14 +1638,14 @@ mod undo_tests {
         // The file is gone although it was expected to be there: nothing is installed.
         std::fs::remove_file(&file).unwrap();
         assert!(
-            !replace_if_unchanged(&file, b"old version", &Some(b"as Heron left it".to_vec()))
+            !replace_if_unchanged(&beside(&file).0, beside(&file).1, b"old version", &Some(b"as Heron left it".to_vec()))
                 .unwrap()
         );
         assert!(!file.exists());
         assert_eq!(stray(), 0);
 
         // The file is gone and was expected to be gone: the old version is installed.
-        assert!(replace_if_unchanged(&file, b"old version", &None).unwrap());
+        assert!(replace_if_unchanged(&beside(&file).0, beside(&file).1, b"old version", &None).unwrap());
         assert_eq!(std::fs::read_to_string(&file).unwrap(), "old version");
         assert_eq!(stray(), 0);
     }
@@ -1436,7 +1661,7 @@ mod undo_tests {
         // version back and the staged file is gone.
         std::fs::write(&file, "staged").unwrap();
         std::fs::write(&displaced, "old").unwrap();
-        atomic_restore(&file, &displaced, b"staged").unwrap();
+        atomic_restore(&beside(&file).0, beside(&file).1, displaced.file_name().unwrap(), b"staged").unwrap();
         assert_eq!(std::fs::read_to_string(&file).unwrap(), "old");
         assert!(!displaced.exists());
 
@@ -1444,7 +1669,7 @@ mod undo_tests {
         // the displaced copy is discarded, not the writer's save.
         std::fs::write(&file, "the editor's newest save").unwrap();
         std::fs::write(&displaced, "old").unwrap();
-        atomic_restore(&file, &displaced, b"staged").unwrap();
+        atomic_restore(&beside(&file).0, beside(&file).1, displaced.file_name().unwrap(), b"staged").unwrap();
         assert_eq!(
             std::fs::read_to_string(&file).unwrap(),
             "the editor's newest save"
@@ -1464,7 +1689,7 @@ mod undo_tests {
         // and the target is untouched.
         std::fs::create_dir(&file).unwrap();
         std::fs::write(&displaced, "old").unwrap();
-        assert!(atomic_restore(&file, &displaced, b"staged").is_err());
+        assert!(atomic_restore(&beside(&file).0, beside(&file).1, displaced.file_name().unwrap(), b"staged").is_err());
         assert!(file.is_dir());
         assert_eq!(std::fs::read_to_string(&displaced).unwrap(), "old");
     }
@@ -1713,7 +1938,7 @@ mod undo_recorded_tests {
         // A later run replaces the file with a link to a key.
         std::fs::remove_file(&file).unwrap();
         std::os::unix::fs::symlink(&key, &file).unwrap();
-        assert!(read_no_follow(&file).is_err(), "the read itself refuses a link, should one appear after the check");
+        assert!(matches!(Dir::open(&c.workspace.join("notes"), false).unwrap().read("a.md".as_ref()).unwrap(), OnDisk::Diverted), "the read itself refuses a link, should one appear after the check");
         let before = tree(&c.workspace);
         refused_even_when_forced(&c, &cp);
         let Undo::Conflict { id, .. } = undo(&c, None).unwrap() else { panic!("expected a conflict") };
@@ -1793,16 +2018,211 @@ mod undo_recorded_tests {
         assert_eq!((read(&c, "a.md").as_deref(), kept()), (Some("original"), 1));
     }
 
+    /// Run `then` once, the first time undo on this thread reaches `point` (see [`at`]).
+    fn once_at(point: &'static str, then: impl FnOnce() + 'static) {
+        let mut then = Some(then);
+        AT.with(|hook| {
+            *hook.borrow_mut() = Some(Box::new(move |reached: &str| {
+                if reached == point {
+                    if let Some(f) = then.take() {
+                        f();
+                    }
+                }
+            }))
+        });
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn undo_refuses_a_hard_linked_file() {
+        let (dir, outside) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let c = ctx(dir.path());
+        let key = dunce::canonicalize(outside.path()).unwrap().join("id_ed25519");
+        std::fs::write(&key, "PRIVATE KEY").unwrap();
+        std::fs::create_dir(c.workspace.join("notes")).unwrap();
+        let file = c.workspace.join("notes/a.md");
+        std::fs::write(&file, "original").unwrap();
+        let cp = wrote(&c, "notes/a.md", "Heron's a").await;
+
+        // A later run replaces the file with a second name for the key: a plain file to a link
+        // check and to a read that does not follow links.
+        std::fs::remove_file(&file).unwrap();
+        std::fs::hard_link(&key, &file).unwrap();
+        let before = tree(&c.workspace);
+        refused_even_when_forced(&c, &cp);
+        let Undo::Conflict { id, .. } = undo(&c, None).unwrap() else { panic!("expected a conflict") };
+        assert!(matches!(undo(&c, Some(&id)).unwrap(), Undo::Conflict { .. }), "the plain undo refuses it too");
+        assert_eq!(tree(&c.workspace), before, "nothing in the working folder changed: no copy of the key beside it");
+        assert_eq!(std::fs::read(&key).unwrap(), b"PRIVATE KEY");
+
+        // The same when the key holds byte for byte what Heron left there.
+        std::fs::write(&key, "Heron's a").unwrap();
+        let before = tree(&c.workspace);
+        refused_even_when_forced(&c, &cp);
+        assert_eq!(tree(&c.workspace), before);
+        use std::os::unix::fs::MetadataExt;
+        assert_eq!(std::fs::metadata(&file).unwrap().ino(), std::fs::metadata(&key).unwrap().ino(), "the second name is left in place");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_parent_swapped_after_the_check_is_not_followed() {
+        let (dir, outside) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let c = ctx(dir.path());
+        let out = dunce::canonicalize(outside.path()).unwrap();
+        std::fs::create_dir(c.workspace.join("notes")).unwrap();
+        std::fs::create_dir(c.workspace.join("docs")).unwrap();
+        std::fs::write(c.workspace.join("docs/a.md"), "original").unwrap();
+        // One file Heron created (undo removes it) and one it overwrote (undo writes it).
+        let made = wrote(&c, "notes/new.md", "Heron's new").await;
+        let changed = wrote(&c, "docs/a.md", "Heron's a").await;
+
+        // Right after undo has checked and read the file, the folder is moved away and a link to
+        // another folder takes its place, holding a file of the same name and contents.
+        let swap_later = |folder: &'static str, name: &'static str, content: &'static str| {
+            let (ws, out) = (c.workspace.clone(), out.clone());
+            once_at("look:read", move || {
+                std::fs::rename(ws.join(folder), out.join(format!("{folder}-moved"))).unwrap();
+                std::fs::create_dir(out.join(format!("{folder}-victim"))).unwrap();
+                std::fs::write(out.join(format!("{folder}-victim")).join(name), content).unwrap();
+                std::os::unix::fs::symlink(out.join(format!("{folder}-victim")), ws.join(folder)).unwrap();
+            });
+        };
+
+        swap_later("notes", "new.md", "Heron's new");
+        assert!(matches!(undo_recorded(&c, &made, None).unwrap(), Undo::Done(_)));
+        assert_eq!(tree(&out.join("notes-victim")), vec![(out.join("notes-victim/new.md"), Some(b"Heron's new".to_vec()))], "the other folder's file is not removed");
+        assert!(!out.join("notes-moved/new.md").exists(), "the file Heron made is removed from its own folder");
+
+        // "Restore anyway": the copy kept beside it and the restored file both go to the file's own folder.
+        std::fs::write(c.workspace.join("docs/a.md"), "the owner's edit").unwrap();
+        let Undo::Conflict { id, .. } = undo_recorded(&c, &changed, None).unwrap() else { panic!("expected a conflict") };
+        swap_later("docs", "a.md", "the owner's edit");
+        assert!(matches!(undo_recorded(&c, &changed, Some(&id)).unwrap(), Undo::Done(_)));
+        assert_eq!(tree(&out.join("docs-victim")), vec![(out.join("docs-victim/a.md"), Some(b"the owner's edit".to_vec()))], "nothing was written in the other folder");
+        let moved = tree(&out.join("docs-moved"));
+        assert_eq!(moved.len(), 2, "{moved:?}");
+        assert_eq!(std::fs::read_to_string(out.join("docs-moved/a.md")).unwrap(), "original");
+        assert!(moved.iter().any(|(p, held)| p.to_string_lossy().contains("a.md.before-undo-") && held.as_deref() == Some(&b"the owner's edit"[..])));
+    }
+
+    /// A folder further up swapped for a link during the check opens another folder than the one
+    /// recorded, and that is refused, even though the folder opened looks the same.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_folder_swapped_during_the_check_is_refused() {
+        let (dir, outside) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let c = ctx(dir.path());
+        let out = dunce::canonicalize(outside.path()).unwrap();
+        std::fs::create_dir_all(c.workspace.join("top/notes")).unwrap();
+        std::fs::write(c.workspace.join("top/notes/a.md"), "original").unwrap();
+        let cp = wrote(&c, "top/notes/a.md", "Heron's a").await;
+        let ws = c.workspace.clone();
+        let moved = out.join("top");
+        let m = moved.clone();
+        once_at("look:checked", move || {
+            std::fs::rename(ws.join("top"), &m).unwrap();
+            std::os::unix::fs::symlink(&m, ws.join("top")).unwrap();
+        });
+        assert!(matches!(undo_recorded(&c, &cp, None).unwrap(), Undo::Conflict { why, .. } if why.contains("link")));
+        assert_eq!(std::fs::read_to_string(moved.join("notes/a.md")).unwrap(), "Heron's a", "nothing was restored");
+        assert!(c.store.checkpoint_matches(&cp));
+    }
+
+    #[tokio::test]
+    async fn a_file_changed_during_the_undo_is_a_conflict() {
+        let dir = tempfile::tempdir().unwrap();
+        let c = ctx(dir.path());
+        let file = c.workspace.join("a.md");
+        std::fs::write(&file, "original").unwrap();
+        let cp = wrote(&c, "a.md", "Heron's a").await;
+        std::fs::write(&file, "the owner's first edit").unwrap();
+        let Undo::Conflict { id, .. } = undo_recorded(&c, &cp, None).unwrap() else { panic!("expected a conflict") };
+
+        // The owner says "restore anyway" to that edit, and saves again right after undo has read the file.
+        let edited = file.clone();
+        once_at("look:read", move || std::fs::write(&edited, "the owner's second edit").unwrap());
+        let outcome = undo_recorded_if_named(&c, &cp, &id).unwrap();
+        assert!(matches!(outcome, Undo::Conflict { .. }), "a conflict, not 'already undone': {outcome:?}");
+        assert_eq!(read(&c, "a.md").as_deref(), Some("the owner's second edit"), "the later save is kept");
+        assert!(c.store.checkpoint_matches(&cp), "the checkpoint is kept");
+
+        // A name that is not this change's is a plain undo: a conflict, never a restore.
+        assert!(matches!(undo_recorded_if_named(&c, &cp, "0123456789abcdef").unwrap(), Undo::Conflict { .. }));
+        assert_eq!(read(&c, "a.md").as_deref(), Some("the owner's second edit"));
+        // Named as it stands now, it restores.
+        let Undo::Conflict { id, .. } = undo_recorded(&c, &cp, None).unwrap() else { panic!("expected a conflict") };
+        assert!(matches!(undo_recorded_if_named(&c, &cp, &id).unwrap(), Undo::Done(_)));
+        assert_eq!(read(&c, "a.md").as_deref(), Some("original"));
+    }
+
+    /// The read that follows the checks refuses a link put at the name after them (`ELOOP`).
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_link_put_there_after_the_check_is_not_followed() {
+        let (dir, outside) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let c = ctx(dir.path());
+        let key = dunce::canonicalize(outside.path()).unwrap().join("id_ed25519");
+        std::fs::write(&key, "Heron's a").unwrap();
+        let file = c.workspace.join("a.md");
+        std::fs::write(&file, "original").unwrap();
+        let cp = wrote(&c, "a.md", "Heron's a").await;
+        let (f, k) = (file.clone(), key.clone());
+        once_at("look:checked", move || {
+            std::fs::remove_file(&f).unwrap();
+            std::os::unix::fs::symlink(&k, &f).unwrap();
+        });
+        assert!(matches!(undo_recorded(&c, &cp, None).unwrap(), Undo::Conflict { why, .. } if why.contains("link")));
+        assert_eq!(std::fs::read_link(&file).unwrap(), key, "the link is left alone");
+        assert_eq!(std::fs::read(&key).unwrap(), b"Heron's a");
+        assert!(c.store.checkpoint_matches(&cp));
+    }
+
+    /// A link the first check sees is refused, even if a plain file holding what Heron left has
+    /// taken its place by the time the file would be read.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_link_seen_by_the_check_is_refused_even_if_gone_by_the_read() {
+        let (dir, outside) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let c = ctx(dir.path());
+        let key = dunce::canonicalize(outside.path()).unwrap().join("id_ed25519");
+        std::fs::write(&key, "PRIVATE KEY").unwrap();
+        let file = c.workspace.join("a.md");
+        std::fs::write(&file, "original").unwrap();
+        let cp = wrote(&c, "a.md", "Heron's a").await;
+        std::fs::remove_file(&file).unwrap();
+        std::os::unix::fs::symlink(&key, &file).unwrap();
+        let f = file.clone();
+        once_at("look:checked", move || {
+            std::fs::remove_file(&f).unwrap();
+            std::fs::write(&f, "Heron's a").unwrap();
+        });
+        assert!(matches!(undo_recorded(&c, &cp, None).unwrap(), Undo::Conflict { why, .. } if why.contains("link")));
+        assert_eq!(std::fs::read_link(&file).unwrap(), key, "nothing was restored over it");
+        assert!(c.store.checkpoint_matches(&cp));
+    }
+
     #[tokio::test]
     async fn a_checkpoint_is_deleted_only_with_its_own_time_and_path() {
         let dir = tempfile::tempdir().unwrap();
         let c = ctx(dir.path());
         let cp = wrote(&c, "a.md", "Heron's a").await;
-        assert!(!c.store.drop_checkpoint(cp.id, cp.ts + 1, &cp.path).unwrap());
-        assert!(!c.store.drop_checkpoint(cp.id, cp.ts, &format!("{}.other", cp.path)).unwrap());
-        assert!(c.store.checkpoint_matches(&cp), "a row with that id but another time or path is kept");
-        assert!(c.store.drop_checkpoint(cp.id, cp.ts, &cp.path).unwrap());
+        let after = cp.after_hash.as_deref();
+        assert!(!c.store.drop_checkpoint(cp.id, cp.ts + 1, &cp.path, "run", after).unwrap());
+        assert!(!c.store.drop_checkpoint(cp.id, cp.ts, &format!("{}.other", cp.path), "run", after).unwrap());
+        assert!(!c.store.drop_checkpoint(cp.id, cp.ts, &cp.path, "another conversation", after).unwrap());
+        assert!(!c.store.drop_checkpoint(cp.id, cp.ts, &cp.path, "run", Some(&content_hash(b"something else"))).unwrap());
+        assert!(!c.store.drop_checkpoint(cp.id, cp.ts, &cp.path, "run", None).unwrap());
+        assert!(c.store.checkpoint_matches(&cp), "a row with that id but another time, path, conversation or hash is kept");
+        assert!(c.store.drop_checkpoint(cp.id, cp.ts, &cp.path, "run", after).unwrap());
         assert!(!c.store.checkpoint_matches(&cp));
+
+        // A checkpoint from before the hash was kept has none, and is deleted with none.
+        let old = c.store.save_checkpoint("run", &c.workspace.join("old.md").to_string_lossy(), Some(b"before"), None).unwrap();
+        let row = c.store.checkpoint_by_id(old).unwrap().unwrap();
+        assert!(!c.store.drop_checkpoint(row.id, row.ts, &row.path, "run", Some(&content_hash(b"before"))).unwrap());
+        assert!(c.store.drop_checkpoint(row.id, row.ts, &row.path, "run", None).unwrap());
+        assert_eq!(c.store.checkpoint_by_id(old).unwrap(), None);
     }
 }
 

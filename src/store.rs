@@ -59,6 +59,8 @@ pub struct RecordedCheckpoint {
 pub struct CheckpointRow {
     pub id: i64,
     pub ts: i64,
+    /// The conversation that saved it.
+    pub session_id: String,
     pub path: String,
     pub prev: Option<Vec<u8>>,
     pub after_hash: Option<String>,
@@ -1423,11 +1425,12 @@ impl Store {
     }
 
     /// Delete one checkpoint: the change turned out not to happen (the write failed), or it has been
-    /// undone. The row must still have the `ts` and `path` the caller read with `id`: ids are handed
-    /// to new rows once one is deleted, so the id alone could name another change. Returns whether
-    /// a row was deleted.
-    pub fn drop_checkpoint(&self, id: i64, ts: i64, path: &str) -> Result<bool> {
-        Ok(self.db().execute("DELETE FROM checkpoints WHERE id=? AND ts=? AND path=?", params![id, ts, path])? > 0)
+    /// undone. The row must still have the `ts`, `path`, `session_id` and `after_hash` the caller
+    /// read with `id`: ids are handed to new rows once one is deleted, so the id alone could name
+    /// another change. Returns whether a row was deleted.
+    pub fn drop_checkpoint(&self, id: i64, ts: i64, path: &str, session_id: &str, after_hash: Option<&str>) -> Result<bool> {
+        // `IS`, not `=`: checkpoints from before the hash existed hold NULL, which `=` never matches.
+        Ok(self.db().execute("DELETE FROM checkpoints WHERE id=? AND ts=? AND path=? AND session_id=? AND after_hash IS ?", params![id, ts, path, session_id, after_hash])? > 0)
     }
 
     /// The newest checkpoint for `path` from any conversation, as (id, ts), or None.
@@ -1450,12 +1453,12 @@ impl Store {
 
     /// One checkpoint row whole, earlier contents included, or None if it is gone.
     pub fn checkpoint_by_id(&self, id: i64) -> Result<Option<CheckpointRow>> {
-        type Row = (i64, i64, String, i64, Option<Vec<u8>>, Option<String>);
+        type Row = (i64, i64, String, String, i64, Option<Vec<u8>>, Option<String>);
         let row: Option<Row> = self
             .db()
-            .query_row("SELECT id, ts, path, existed, prev, after_hash FROM checkpoints WHERE id=?", [id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)))
+            .query_row("SELECT id, ts, session_id, path, existed, prev, after_hash FROM checkpoints WHERE id=?", [id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?)))
             .optional()?;
-        Ok(row.map(|(id, ts, path, existed, prev, after_hash)| CheckpointRow { id, ts, path, prev: if existed != 0 { Some(prev.unwrap_or_default()) } else { None }, after_hash }))
+        Ok(row.map(|(id, ts, session_id, path, existed, prev, after_hash)| CheckpointRow { id, ts, session_id, path, prev: if existed != 0 { Some(prev.unwrap_or_default()) } else { None }, after_hash }))
     }
 
     /// One checkpoint as a run record lists it, or None if it is gone. `prev_hash` is the hash of the

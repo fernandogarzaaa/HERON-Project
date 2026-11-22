@@ -932,9 +932,10 @@ async fn undo_run_files(State(st): S, Path(run_id): Path<String>, Json(b): Json<
     let shown = |path: &str| std::path::Path::new(path).strip_prefix(&ctx.workspace).map(|p| p.to_string_lossy().into_owned()).unwrap_or_else(|_| path.to_string());
     let (mut undone, mut skipped, mut conflict, mut failure) = (vec![], vec![], Value::Null, None);
     for cp in record.checkpoints.iter().rev() {
-        // "Restore anyway" applies to the one change it names, and to no other.
+        // "Restore anyway" applies to the one change it names, and to no other. Whether it names
+        // this one is decided from the same read of the file as the restore itself.
         let outcome = match b.restore_anyway.as_deref() {
-            Some(asked) => fs::recorded_confirmation(&ctx.store, cp).and_then(|name| fs::undo_recorded(&ctx, cp, name.as_deref().filter(|n| *n == asked))),
+            Some(asked) => fs::undo_recorded_if_named(&ctx, cp, asked),
             None => fs::undo_recorded(&ctx, cp, None),
         };
         match outcome {
