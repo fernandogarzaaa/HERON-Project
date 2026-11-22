@@ -17,7 +17,7 @@
       "claim_token": "0bef503cc9474c23942cdfb5fa80f5f2",
       "claimed_at": "2026-11-22T23:44:52.374565+00:00",
       "holder": "agent-3",
-      "last_heartbeat": "2026-11-22T23:44:52.374565+00:00",
+      "last_heartbeat": "2026-11-22T23:48:24.701900+00:00",
       "node_version": 2,
       "ttl_seconds": 1800,
       "worker_id": "agent-3"
@@ -40,9 +40,9 @@
     "retry_at": null,
     "retry_backoff_seconds": 60.0,
     "shipped": {},
-    "status": "claimed",
+    "status": "in_progress",
     "title": "Multi-account: all Rust changes",
-    "version": 6,
+    "version": 13,
     "worktree": {
       "base_branch": "feat/multi-account",
       "base_commit": "6296272af194e8bb682b9d9f316687d399a0a6e1",
@@ -68,7 +68,7 @@
       "claim_token": "e92f4a8c3b684e1e8b3b67298ad71cbf",
       "claimed_at": "2026-11-22T23:44:53.129232+00:00",
       "holder": "agent-1",
-      "last_heartbeat": "2026-11-22T23:44:53.129232+00:00",
+      "last_heartbeat": "2026-11-22T23:48:25.665753+00:00",
       "node_version": 2,
       "ttl_seconds": 1800,
       "worker_id": "agent-1"
@@ -91,9 +91,9 @@
     "retry_at": null,
     "retry_backoff_seconds": 60.0,
     "shipped": {},
-    "status": "claimed",
+    "status": "in_progress",
     "title": "Multi-account: Mac app",
-    "version": 5,
+    "version": 12,
     "worktree": {
       "base_branch": "feat/multi-account",
       "base_commit": "bca397b9fb405e535bcbd2c55838d8c2d2282476",
@@ -102,7 +102,16 @@
     }
   },
   "MA3": {
-    "attempts": [],
+    "attempts": [
+      {
+        "attempt_id": "438d0ff737bc4574841a714dcb54326b",
+        "ended_at": "2026-11-22T23:48:43.146234+00:00",
+        "error": "completion command failed (adapter exit=1); see evidence",
+        "holder": "agent-2",
+        "outcome": "failed",
+        "started_at": "2026-11-22T23:44:54.393117+00:00"
+      }
+    ],
     "attempts_used": 0,
     "backend": "claude_build_rust",
     "backend_config": {
@@ -114,19 +123,31 @@
     ],
     "change_policy": "warn",
     "claim": {
-      "attempt_id": "438d0ff737bc4574841a714dcb54326b",
-      "base_branch": "feat/multi-account",
-      "claim_token": "629b68c337d24007856c1bd13c0eaca9",
-      "claimed_at": "2026-11-22T23:44:54.393117+00:00",
-      "holder": "agent-2",
-      "last_heartbeat": "2026-11-22T23:44:54.393117+00:00",
-      "node_version": 2,
-      "ttl_seconds": 1800,
-      "worker_id": "agent-2"
+      "attempt_id": null,
+      "base_branch": null,
+      "claim_token": null,
+      "claimed_at": null,
+      "holder": null,
+      "last_heartbeat": null,
+      "node_version": null,
+      "ttl_seconds": null,
+      "worker_id": null
     },
     "depends_on": [],
-    "evidence": [],
-    "handoff_note": null,
+    "evidence": [
+      {
+        "command": "grep -q 'auth/audience' packaging/macos/README-google-signin.md && grep -q 'AzureADandPersonalMicrosoftAccount' packaging/macos/README-google-signin.md && grep -q 'backups' packaging/macos/README-google-signin.md && grep -q 'before-multi-account' packaging/macos/README-google-signin.md && ! grep -nE 'GOCSPX-|client_secret=' packaging/macos/README-google-signin.md",
+        "duration_ms": 289,
+        "exit_code": 2,
+        "output_ref": "/Users/inan/Documents/PERSONAL/HERON-Project/.claude/worktrees/cranky-herschel-26c8ef/.skein/evidence/MA3_20261122T234842803309_0.log"
+      },
+      {
+        "command": "<adapter:claude_build_rust>",
+        "exit_code": 1,
+        "output_ref": "/Users/inan/Documents/PERSONAL/HERON-Project/.claude/worktrees/cranky-herschel-26c8ef/.skein/evidence/MA3_20261122T234843101928_adapter.log"
+      }
+    ],
+    "handoff_note": "completion command failed (adapter exit=1); see evidence",
     "id": "MA3",
     "integration_for": null,
     "intent": {
@@ -139,12 +160,12 @@
     "rejected_count": 0,
     "removed": false,
     "result": null,
-    "retry_at": null,
+    "retry_at": "2026-11-22T23:49:56.205713+00:00",
     "retry_backoff_seconds": 60.0,
     "shipped": {},
-    "status": "claimed",
+    "status": "unclaimed",
     "title": "Multi-account: owner sign-in guide",
-    "version": 4,
+    "version": 12,
     "worktree": {
       "base_branch": "feat/multi-account",
       "base_commit": "d81b94a687fa2d6d7c9f6b581ad58e238b432788",
