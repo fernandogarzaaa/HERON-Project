@@ -63,6 +63,7 @@ public final class AppModel {
     public let features: FeaturesSettingsStore
     public let runs: RunsStore
     public let runNotifier: RunNotifier
+    public let undoRun: UndoRunStore
 
     public var selection: Destination = .today
     public var settingsTab: SettingsTab = .general
@@ -99,6 +100,7 @@ public final class AppModel {
                 userFirstName: String? = nil, now: @escaping () -> Date = Date.init,
                 features featuresClient: (any FeaturesClientProtocol)? = nil,
                 runs runsClient: (any RunsClientProtocol)? = nil,
+                undoRun undoRunClient: (any UndoRunClientProtocol)? = nil,
                 defaults: UserDefaults = .standard,
                 poster: any NotificationPoster = SystemNotificationPoster(),
                 windowIsFrontmost: @escaping @MainActor () -> Bool = { RunNotifier.mainWindowIsFrontmost() },
@@ -136,6 +138,16 @@ public final class AppModel {
         } else {
             runsBackend = RunsClient(endpoint: { [client] in client.endpoint })
         }
+        let undoBackend: any UndoRunClientProtocol
+        if let undoRunClient {
+            undoBackend = undoRunClient
+        } else if client is PreviewCoreClient {
+            undoBackend = PreviewUndoRunClient()
+        } else {
+            undoBackend = UndoRunClient(endpoint: { [client] in client.endpoint })
+        }
+        // The undo store registers its switch's default (on) first, as the runs store does, so the Features list reads it as on.
+        undoRun = UndoRunStore(client: undoBackend, defaults: defaults)
         // The runs store registers the switch's default (on) first, so the Features list reads it as on.
         let runsStore = RunsStore(client: runsBackend, defaults: defaults)
         runs = runsStore
@@ -153,7 +165,10 @@ public final class AppModel {
         }
         // The switch lives in `UserDefaults`, written by the Features list; follow it.
         defaultsObserver = NotificationCenter.default.addObserver(forName: UserDefaults.didChangeNotification, object: defaults, queue: .main) { [weak self] _ in
-            Task { @MainActor in self?.applyRunsSetting() }
+            Task { @MainActor in
+                self?.undoRun.refreshEnabled()
+                self?.applyRunsSetting()
+            }
         }
     }
 

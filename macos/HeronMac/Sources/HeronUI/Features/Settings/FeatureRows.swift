@@ -7,5 +7,7 @@ public enum FeatureRows {
         FeatureRow(key: "runs", title: "Runs and notifications", kind: .app(defaultsKey: RunsSetting.defaultsKey),
                    permission: FeatureRow.notificationsPermission,
                    settingsPane: URL(string: "x-apple.systempreferences:com.apple.Notifications-Settings.extension")),
+        // F4: the undo button on a finished run. On once done; it needs no macOS permission.
+        FeatureRow(key: "undo_files", title: "Undo a run's file edits", kind: .app(defaultsKey: UndoRunSetting.defaultsKey)),
     ]
 }
