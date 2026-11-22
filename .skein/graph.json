@@ -63,7 +63,7 @@
     "shipped": {},
     "status": "claimed",
     "title": "Multi-account: all Rust changes",
-    "version": 21,
+    "version": 22,
     "worktree": {
       "base_branch": "feat/multi-account",
       "base_commit": "6296272af194e8bb682b9d9f316687d399a0a6e1",
