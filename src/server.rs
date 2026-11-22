@@ -898,10 +898,28 @@ struct UndoFilesBody {
 /// screen, so an undo of a run lists them as `also_changed`.
 const ALSO_CHANGED_TOOLS: &[&str] = &["remember", "forget", "task_add", "task_update", "schedule_add", "schedule_remove", "save_automation", "save_skill", "update_persona"];
 
+/// The lock an undo of `run_id`'s files holds while it reads and restores them (F4), so two calls
+/// for the same run at once restore each file once: the second waits, then finds them undone.
+/// Entries go once no call holds them.
+fn undo_run_lock(run_id: &str) -> Arc<tokio::sync::Mutex<()>> {
+    type Locks = std::sync::Mutex<HashMap<String, std::sync::Weak<tokio::sync::Mutex<()>>>>;
+    static LOCKS: std::sync::OnceLock<Locks> = std::sync::OnceLock::new();
+    let mut locks = LOCKS.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner());
+    locks.retain(|_, held| held.strong_count() > 0);
+    if let Some(lock) = locks.get(run_id).and_then(std::sync::Weak::upgrade) {
+        return lock;
+    }
+    let lock = Arc::new(tokio::sync::Mutex::new(()));
+    locks.insert(run_id.to_string(), Arc::downgrade(&lock));
+    lock
+}
+
 /// `POST /api/runs/{run_id}/undo-files` (F4): restore the files the run's file tools edited,
 /// newest first, stopping at the first conflict, and list what else the run changed or ran.
 async fn undo_run_files(State(st): S, Path(run_id): Path<String>, Json(b): Json<UndoFilesBody>) -> std::result::Result<Response, ApiError> {
     use crate::tools::fs::{self, Undo};
+    let lock = undo_run_lock(&run_id);
+    let _undoing = lock.lock().await;
     let Some(saved) = st.app.store.kv_get(&format!("run:{run_id}")) else {
         return Ok(coded(StatusCode::NOT_FOUND, "unknown_run", "There is no run with that id."));
     };
@@ -2220,6 +2238,70 @@ mod tests {
         let again = audit_rows(&h);
         assert_eq!(again.len(), after.len() + 1);
         assert_eq!((again.last().unwrap().tool.as_str(), again.last().unwrap().result.as_str()), ("undo_run", "restored 0 files"));
+    }
+
+    #[tokio::test]
+    async fn restore_anyway_forces_only_its_own_file() {
+        let h = harness(scripted(vec![]), true, |_| {}).await;
+        let sid = h.app.store.create_session("t", "user").unwrap();
+        std::fs::write(h.app.workspace.join("a.txt"), "owner a").unwrap();
+        std::fs::write(h.app.workspace.join("b.txt"), "owner b").unwrap();
+        let cps = vec![wrote_in(&h, &sid, "a.txt", "Heron a").await, wrote_in(&h, &sid, "b.txt", "Heron b").await];
+        save_run(&h, "r-two", &sid, "done", cps, vec![]);
+        // The owner edits both files after the run.
+        std::fs::write(h.app.workspace.join("a.txt"), "the owner's later a").unwrap();
+        std::fs::write(h.app.workspace.join("b.txt"), "the owner's later b").unwrap();
+        let path = "/runs/r-two/undo-files";
+        let kept = |name: &str| std::fs::read_dir(&h.app.workspace).unwrap().filter_map(|e| e.ok()).filter(|e| e.file_name().to_string_lossy().starts_with(&format!("{name}.before-undo-"))).count();
+
+        let first = h.json("POST", path, json!({})).await;
+        assert_eq!((&first["undone"], first["conflict"]["path"].as_str()), (&json!([]), Some("b.txt")), "{first}");
+        let about_b = first["conflict"]["confirm"].as_str().unwrap().to_string();
+
+        // "Restore anyway" for b.txt restores b.txt, then stops at a.txt with its own question.
+        let second = h.json("POST", path, json!({"restore_anyway": about_b})).await;
+        assert_eq!((&second["undone"], second["conflict"]["path"].as_str()), (&json!(["b.txt"]), Some("a.txt")), "{second}");
+        let about_a = second["conflict"]["confirm"].as_str().unwrap().to_string();
+        assert_ne!(about_a, about_b);
+        assert_eq!((ws_read(&h, "a.txt").as_deref(), kept("a.txt")), (Some("the owner's later a"), 0), "a.txt was not forced");
+        assert_eq!((ws_read(&h, "b.txt").as_deref(), kept("b.txt")), (Some("owner b"), 1));
+
+        // Sent again, b.txt's answer still does not force a.txt.
+        let third = h.json("POST", path, json!({"restore_anyway": about_b})).await;
+        assert_eq!((&third["undone"], third["conflict"]["confirm"].as_str()), (&json!([]), Some(about_a.as_str())), "{third}");
+        assert_eq!((ws_read(&h, "a.txt").as_deref(), kept("a.txt")), (Some("the owner's later a"), 0));
+
+        // a.txt's own answer restores it.
+        let fourth = h.json("POST", path, json!({"restore_anyway": about_a})).await;
+        assert_eq!((&fourth["undone"], &fourth["conflict"]), (&json!(["a.txt"]), &Value::Null), "{fourth}");
+        assert_eq!((ws_read(&h, "a.txt").as_deref(), kept("a.txt")), (Some("owner a"), 1));
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn concurrent_undo_calls_restore_once() {
+        let h = harness(scripted(vec![]), true, |_| {}).await;
+        let sid = h.app.store.create_session("t", "user").unwrap();
+        let names: Vec<String> = (0..30).map(|i| format!("f{i:02}.txt")).collect();
+        let mut cps = vec![];
+        for name in &names {
+            cps.push(wrote_in(&h, &sid, name, "Heron's version").await);
+        }
+        save_run(&h, "r-twice", &sid, "done", cps, vec![]);
+        let before = audit_rows(&h).len();
+
+        // Four undo calls for the same run at once: each file is restored by exactly one of them.
+        let replies = futures_util::future::join_all((0..4).map(|_| h.json("POST", "/runs/r-twice/undo-files", json!({})))).await;
+        let mut undone: Vec<String> = replies.iter().flat_map(|v| v["undone"].as_array().unwrap().iter().map(|p| p.as_str().unwrap().to_string())).collect();
+        undone.sort();
+        assert_eq!(undone, names, "{replies:?}");
+        for v in &replies {
+            assert_eq!(v["conflict"], Value::Null, "{v}");
+        }
+        assert!(names.iter().all(|name| ws_read(&h, name).is_none()));
+        let rows = audit_rows(&h);
+        assert_eq!(rows.len(), before + 4, "one audit row per call");
+        let restored: usize = rows[before..].iter().map(|r| r.result.trim_start_matches("restored ").trim_end_matches(" files").parse::<usize>().unwrap()).sum();
+        assert_eq!(restored, names.len());
     }
 
     #[tokio::test]

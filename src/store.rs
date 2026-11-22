@@ -1422,10 +1422,17 @@ impl Store {
         Ok(db.last_insert_rowid())
     }
 
-    /// The change turned out not to happen (the write failed): there is nothing to undo.
-    pub fn drop_checkpoint(&self, id: i64) -> Result<()> {
-        self.db().execute("DELETE FROM checkpoints WHERE id=?", [id])?;
-        Ok(())
+    /// Delete one checkpoint: the change turned out not to happen (the write failed), or it has been
+    /// undone. The row must still have the `ts` and `path` the caller read with `id`: ids are handed
+    /// to new rows once one is deleted, so the id alone could name another change. Returns whether
+    /// a row was deleted.
+    pub fn drop_checkpoint(&self, id: i64, ts: i64, path: &str) -> Result<bool> {
+        Ok(self.db().execute("DELETE FROM checkpoints WHERE id=? AND ts=? AND path=?", params![id, ts, path])? > 0)
+    }
+
+    /// The newest checkpoint for `path` from any conversation, as (id, ts), or None.
+    pub fn newest_checkpoint_for(&self, path: &str) -> Result<Option<(i64, i64)>> {
+        Ok(self.db().query_row("SELECT id, ts FROM checkpoints WHERE path=? ORDER BY id DESC LIMIT 1", [path], |r| Ok((r.get(0)?, r.get(1)?))).optional()?)
     }
 
     /// The most recent checkpoint of a conversation, left in place:

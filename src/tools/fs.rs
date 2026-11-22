@@ -442,7 +442,7 @@ fn create_new_like(path: &Path, like: Option<&std::fs::Permissions>) -> std::io:
 /// The copy is on disk, name and all, before this returns.
 fn save_copy_beside(original: &Path, bytes: &[u8]) -> Result<String> {
     use std::io::Write;
-    let like = std::fs::metadata(original).ok().map(|m| m.permissions());
+    let like = std::fs::symlink_metadata(original).ok().filter(|m| !m.file_type().is_symlink()).map(|m| m.permissions());
     let stem = format!("{}.before-undo-{}", original.display(), crate::util::now_ts());
     for n in 1..=1000 {
         let name = if n == 1 { stem.clone() } else { format!("{stem}-{n}") };
@@ -475,13 +475,16 @@ fn save_copy_beside(original: &Path, bytes: &[u8]) -> Result<String> {
 fn write_with_checkpoint(ctx: &ToolCtx, path: &Path, bytes: &[u8]) -> Result<()> {
     let prev = if path.exists() { Some(std::fs::read(path)?) } else { None };
     let id = ctx.store.save_checkpoint(&ctx.session_id, &path.to_string_lossy(), prev.as_deref(), Some(&content_hash(bytes)))?;
-    if let Err(e) = write_atomic(path, bytes) {
-        let _ = ctx.store.drop_checkpoint(id);
-        return Err(e);
-    }
     // The run record (F3) lists exactly this checkpoint for the call that saved it, read now: a row
     // id can be handed to a later row once an undo deletes this one.
-    if let Some(saved) = ctx.store.checkpoint_row(id) {
+    let saved = ctx.store.checkpoint_row(id);
+    if let Err(e) = write_atomic(path, bytes) {
+        if let Some(saved) = &saved {
+            let _ = ctx.store.drop_checkpoint(saved.id, saved.ts, &saved.path);
+        }
+        return Err(e);
+    }
+    if let Some(saved) = saved {
         super::note_saved_checkpoint(saved);
     }
     Ok(())
@@ -504,22 +507,95 @@ pub enum Undo {
 /// The name a "restore anyway" has to quote back. It is made from what the change is (which file,
 /// what was there before, what Heron left, when), not only from the checkpoint's row number: the
 /// database hands a deleted row's number to the next row, so a number alone could come to mean a
-/// different change while an old question is still on someone's screen.
-fn confirmation(id: i64, made_at: i64, path: &str, prev: &Option<Vec<u8>>, after: &Option<String>) -> String {
+/// different change while an old question is still on someone's screen. It also holds the newest
+/// checkpoint for the path (`newest`, as id and time) and what the file holds now (`now`), so a
+/// later change to the file, or a later checkpoint for it, makes an old answer stop matching
+/// instead of letting "restore anyway" overwrite that later write unseen.
+fn confirmation(row: &crate::store::CheckpointRow, newest: Option<(i64, i64)>, now: &OnDisk) -> String {
     use sha2::{Digest, Sha256};
     let mut h = Sha256::new();
-    let before = prev.as_ref().map(|bytes| content_hash(bytes)).unwrap_or_else(|| "absent".into());
-    for field in [id.to_string(), made_at.to_string(), path.to_string(), before, after.clone().unwrap_or_else(|| "none".into())] {
+    let before = row.prev.as_ref().map(|bytes| content_hash(bytes)).unwrap_or_else(|| "absent".into());
+    let newest = newest.map(|(id, ts)| format!("{id}@{ts}")).unwrap_or_else(|| "none".into());
+    let now = match now {
+        OnDisk::Diverted => "link".to_string(),
+        OnDisk::There(None) => "absent".to_string(),
+        OnDisk::There(Some(bytes)) => content_hash(bytes),
+    };
+    for field in [row.id.to_string(), row.ts.to_string(), row.path.clone(), before, row.after_hash.clone().unwrap_or_else(|| "none".into()), newest, now] {
         h.update((field.len() as u64).to_le_bytes());
         h.update(field.as_bytes());
     }
     h.finalize().iter().take(16).map(|b| format!("{b:02x}")).collect()
 }
 
+/// [`confirmation`] for `row` as things stand: the path's newest checkpoint now, and `now`.
+fn confirmation_now(store: &crate::store::Store, row: &crate::store::CheckpointRow, now: &OnDisk) -> Result<String> {
+    Ok(confirmation(row, store.newest_checkpoint_for(&row.path)?, now))
+}
+
+/// Read a file without following a link at its own name: a link there is an error (`ELOOP` on
+/// Unix), never the file it points at. None if nothing is there.
+fn read_no_follow(file: &Path) -> std::io::Result<Option<Vec<u8>>> {
+    use std::io::Read;
+    let mut open = std::fs::OpenOptions::new();
+    open.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        open.custom_flags(libc::O_NOFOLLOW);
+    }
+    let mut f = match open.open(file) {
+        Ok(f) => f,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e),
+    };
+    let mut bytes = vec![];
+    f.read_to_end(&mut bytes)?;
+    Ok(Some(bytes))
+}
+
 fn read_if_there(file: &Path) -> Result<Option<Vec<u8>>> {
-    match std::fs::read(file) {
-        Ok(bytes) => Ok(Some(bytes)),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+    read_no_follow(file).with_context(|| format!("cannot read {}", file.display()))
+}
+
+/// What is at a checkpoint's path now, seen without following any link.
+#[derive(Debug)]
+enum OnDisk {
+    /// The path is a link, or a folder on the way to it is a link or is no longer the folder the
+    /// path names. Nothing there is read or restored, and "restore anyway" does not change that: a
+    /// link planted there (to a key, say) would make undo copy the key into the working folder, or
+    /// write and remove files somewhere else entirely.
+    Diverted,
+    /// The file's contents, or None if nothing is there.
+    There(Option<Vec<u8>>),
+}
+
+/// Look at `file` as undo may: refuse a link at its name, and a parent folder whose real path is
+/// not the one recorded (checkpoint paths are recorded with links resolved, see
+/// [`crate::permissions::resolve_path`]), then read it without following a link.
+fn look(file: &Path) -> Result<OnDisk> {
+    if std::fs::symlink_metadata(file).is_ok_and(|m| m.file_type().is_symlink()) {
+        return Ok(OnDisk::Diverted);
+    }
+    if let Some(parent) = file.parent() {
+        // The deepest part of the folder that is still there, found without following links: a
+        // folder removed since is not a link, a link left dangling is.
+        let mut existing = parent;
+        while std::fs::symlink_metadata(existing).is_err() {
+            match existing.parent() {
+                Some(up) => existing = up,
+                None => break,
+            }
+        }
+        if !dunce::canonicalize(existing).is_ok_and(|real| real == existing) {
+            return Ok(OnDisk::Diverted);
+        }
+    }
+    match read_no_follow(file) {
+        Ok(bytes) => Ok(OnDisk::There(bytes)),
+        // A link put there after the check above is still not followed.
+        #[cfg(unix)]
+        Err(e) if e.raw_os_error() == Some(libc::ELOOP) => Ok(OnDisk::Diverted),
         Err(e) => Err(e).with_context(|| format!("cannot read {}", file.display())),
     }
 }
@@ -530,47 +606,70 @@ fn read_if_there(file: &Path) -> Result<Option<Vec<u8>>> {
 /// removed it since, restoring the old version would destroy their work, so nothing is touched and the
 /// checkpoint stays. The answer names the change. Passing that name back as `restore_anyway` means
 /// "I have seen that, restore it regardless": the current content is first saved beside the file and
-/// then the old version is restored. If the latest checkpoint is by then a different one, nothing is
-/// done, because that is not what was agreed to. The checkpoint is removed only after the restore has
-/// succeeded.
+/// then the old version is restored. If the latest checkpoint, or the file, is by then different,
+/// nothing is done, because that is not what was agreed to. A file replaced by a link, or behind a
+/// linked or moved folder, is never read or restored, even when asked to restore anyway. The
+/// checkpoint is removed only after the restore has succeeded.
 pub fn undo(ctx: &ToolCtx, restore_anyway: Option<&str>) -> Result<Undo> {
-    let Some((id, path, prev, after)) = ctx.store.last_checkpoint(&ctx.session_id)? else {
-        return Ok(match restore_anyway {
-            Some(_) => Undo::Stale("That change has already been undone. Nothing was restored.".into()),
-            None => Undo::Nothing,
-        });
+    let gone = || match restore_anyway {
+        Some(_) => Undo::Stale("That change has already been undone. Nothing was restored.".into()),
+        None => Undo::Nothing,
     };
-    let made_at = ctx.store.checkpoint_made_at(id)?.unwrap_or(0);
-    let name = confirmation(id, made_at, &path, &prev, &after);
-    if restore_anyway.is_some_and(|confirmed| confirmed != name) {
-        return Ok(Undo::Stale("Heron has changed another file since you were asked, so this is no longer the change you agreed to restore. Nothing was restored; choose Undo again to see what would be undone now.".into()));
-    }
-    restore_checked(ctx, Restore { id, path, prev, after, name, force: restore_anyway.is_some() })
+    let Some((id, ..)) = ctx.store.last_checkpoint(&ctx.session_id)? else {
+        return Ok(gone());
+    };
+    let Some(row) = ctx.store.checkpoint_by_id(id)? else {
+        return Ok(gone());
+    };
+    restore_checked(
+        ctx,
+        Restore {
+            row,
+            restore_anyway,
+            stale: "Heron has changed another file, or the file has changed, since you were asked, so this is no longer the change you agreed to restore. Nothing was restored; choose Undo again to see what would be undone now.",
+            newer: None,
+        },
+    )
 }
 
-/// One checkpoint about to be restored by [`restore_checked`]: the row's id, path, earlier
-/// contents and hash after Heron's change, the change's [`confirmation`] name, and whether the person
-/// has said "restore anyway" for exactly this change.
-struct Restore {
-    id: i64,
-    path: String,
-    prev: Option<Vec<u8>>,
-    after: Option<String>,
-    name: String,
-    force: bool,
+/// One checkpoint about to be restored by [`restore_checked`]: the whole row, the `restore_anyway`
+/// the person gave (if any), what to answer when it names another change, and, from
+/// [`undo_recorded`], why to stop unless the person said "restore anyway" (a newer checkpoint).
+struct Restore<'a> {
+    row: crate::store::CheckpointRow,
+    restore_anyway: Option<&'a str>,
+    stale: &'static str,
+    newer: Option<String>,
 }
 
 /// The check both undos share: restore the checkpoint only while the file is still as Heron left
-/// it, or, with `force`, keep the current version beside it first. The checkpoint is removed only
+/// it, or, with a `restore_anyway` that names this change as it stands now (see [`confirmation`]),
+/// keep the current version beside it first. A link at the path, or a linked or moved folder on the
+/// way to it, is refused either way, and nothing is read through it. The checkpoint is removed only
 /// after the restore has succeeded.
 fn restore_checked(ctx: &ToolCtx, r: Restore) -> Result<Undo> {
-    let Restore { id, path, prev, after, name, force } = r;
+    let Restore { row, restore_anyway, stale, newer } = r;
+    let seen = look(Path::new(&row.path))?;
+    let name = confirmation_now(&ctx.store, &row, &seen)?;
+    if restore_anyway.is_some_and(|confirmed| confirmed != name) {
+        return Ok(Undo::Stale(stale.into()));
+    }
+    let force = restore_anyway.is_some();
+    let OnDisk::There(current) = seen else {
+        return Ok(Undo::Conflict {
+            id: name,
+            why: format!("{} has been replaced by a link, or a folder on the way to it has been moved or replaced by a link, since Heron edited it. Heron does not read or restore through links, even when asked to restore anyway. Nothing was restored.", row.path),
+        });
+    };
+    if let Some(why) = newer.filter(|_| !force) {
+        return Ok(Undo::Conflict { id: name, why });
+    }
+    let crate::store::CheckpointRow { id, ts, path, prev, after_hash: after } = row;
     let file = Path::new(&path);
-    let current = read_if_there(file)?;
     // The file is already what it was before Heron's change (the change never landed, or someone put
     // it back by hand): there is nothing to restore.
     if current == prev && after.is_some() {
-        ctx.store.drop_checkpoint(id)?;
+        ctx.store.drop_checkpoint(id, ts, &path)?;
         return Ok(Undo::Done(match current {
             Some(_) => format!("{path} is already as it was before Heron's change"),
             None => format!("{path} was already removed"),
@@ -627,17 +726,21 @@ fn restore_checked(ctx: &ToolCtx, r: Restore) -> Result<Undo> {
             format!("removed {path} (it did not exist before).{kept}")
         }
     };
-    ctx.store.drop_checkpoint(id)?;
+    ctx.store.drop_checkpoint(id, ts, &path)?;
     Ok(Undo::Done(said))
 }
 
 /// What [`undo_recorded`] says when the recorded checkpoint is no longer that row.
 pub const ALREADY_UNDONE: &str = "already undone or replaced";
 
-/// The name a "restore anyway" of this recorded checkpoint has to quote back (see
-/// [`confirmation`]), or None if the row is gone or is no longer the one recorded.
+/// The name a "restore anyway" of this recorded checkpoint has to quote back as things stand now
+/// (see [`confirmation`]), or None if the row is gone or is no longer the one recorded.
 pub fn recorded_confirmation(store: &crate::store::Store, cp: &crate::store::RecordedCheckpoint) -> Result<Option<String>> {
-    Ok(store.checkpoint_by_id(cp.id)?.filter(|row| row.recorded() == *cp).map(|row| confirmation(row.id, row.ts, &row.path, &row.prev, &row.after_hash)))
+    let Some(row) = store.checkpoint_by_id(cp.id)?.filter(|row| row.recorded() == *cp) else {
+        return Ok(None);
+    };
+    let seen = look(Path::new(&row.path))?;
+    Ok(Some(confirmation_now(store, &row, &seen)?))
 }
 
 /// Undo one checkpoint a run record lists (F4), with [`undo`]'s check. It restores the file only
@@ -650,23 +753,20 @@ pub fn recorded_confirmation(store: &crate::store::Store, cp: &crate::store::Rec
 ///
 /// A row that is gone or changed is [`Undo::Stale`] with [`ALREADY_UNDONE`]. The other two are an
 /// [`Undo::Conflict`] whose `id` a "restore anyway" quotes back; that restores this one file, keeping
-/// the current version beside it. A `restore_anyway` naming another change restores nothing.
+/// the current version beside it. A `restore_anyway` naming another change, or this change before
+/// the file or its newest checkpoint changed, restores nothing. A link at the path, or a linked or
+/// moved folder on the way to it, is a conflict "restore anyway" does not override.
 pub fn undo_recorded(ctx: &ToolCtx, cp: &crate::store::RecordedCheckpoint, restore_anyway: Option<&str>) -> Result<Undo> {
     // One read gives both what is compared and what is restored, so no reused id slips in between.
     let Some(row) = ctx.store.checkpoint_by_id(cp.id)?.filter(|row| row.recorded() == *cp) else {
         return Ok(Undo::Stale(ALREADY_UNDONE.into()));
     };
-    let name = confirmation(row.id, row.ts, &row.path, &row.prev, &row.after_hash);
-    if restore_anyway.is_some_and(|confirmed| confirmed != name) {
-        return Ok(Undo::Stale("That is not the change you were asked about. Nothing was restored.".into()));
-    }
-    let force = restore_anyway.is_some();
-    let newer = ctx.store.newer_checkpoint_for(&row.path, row.ts, &[row.id])?.filter(|n| n.id > row.id);
-    if newer.is_some() && !force {
-        return Ok(Undo::Conflict { id: name, why: format!("{} was changed again after this run, so undoing would overwrite that later change. Nothing was restored.", row.path) });
-    }
-    let crate::store::CheckpointRow { id, path, prev, after_hash, .. } = row;
-    restore_checked(ctx, Restore { id, path, prev, after: after_hash, name, force })
+    let newer = ctx
+        .store
+        .newer_checkpoint_for(&row.path, row.ts, &[row.id])?
+        .filter(|n| n.id > row.id)
+        .map(|_| format!("{} was changed again after this run, so undoing would overwrite that later change. Nothing was restored.", row.path));
+    restore_checked(ctx, Restore { row, restore_anyway, stale: "That is not the change you were asked about. Nothing was restored.", newer })
 }
 
 /// Undo the most recent file change made in a session. Returns a description, or None if nothing to undo.
@@ -1568,6 +1668,141 @@ mod undo_recorded_tests {
         std::fs::remove_file(c.workspace.join("b.md")).unwrap();
         assert!(matches!(undo_recorded(&c, &made, None).unwrap(), Undo::Conflict { why, .. } if why.contains("removed or moved")));
         assert_eq!(read(&c, "b.md"), None);
+    }
+
+    /// Every file under `dir`, links not followed, with what it holds (None for a link).
+    #[cfg(unix)]
+    fn tree(dir: &Path) -> Vec<(PathBuf, Option<Vec<u8>>)> {
+        let mut out = vec![];
+        for entry in std::fs::read_dir(dir).unwrap().filter_map(|e| e.ok()) {
+            let (path, kind) = (entry.path(), entry.file_type().unwrap());
+            if kind.is_symlink() {
+                out.push((path, None));
+            } else if kind.is_dir() {
+                out.extend(tree(&path));
+            } else {
+                out.push((path.clone(), Some(std::fs::read(&path).unwrap())));
+            }
+        }
+        out.sort();
+        out
+    }
+
+    /// Ask, then say "restore anyway" with the name the question gave, through both undos. Each
+    /// answer must be a conflict: nothing is restored through a link.
+    #[cfg(unix)]
+    fn refused_even_when_forced(c: &ToolCtx, cp: &RecordedCheckpoint) {
+        let Undo::Conflict { id, why } = undo_recorded(c, cp, None).unwrap() else { panic!("expected a conflict for {}", cp.path) };
+        assert!(why.contains("link"), "{why}");
+        assert!(matches!(undo_recorded(c, cp, Some(&id)).unwrap(), Undo::Conflict { why, .. } if why.contains("link")), "restore anyway does not override it");
+        assert!(c.store.checkpoint_matches(cp), "the checkpoint is kept");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn undo_never_reads_through_a_symlink() {
+        let (dir, outside) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let c = ctx(dir.path());
+        let key = dunce::canonicalize(outside.path()).unwrap().join("id_ed25519");
+        std::fs::write(&key, "PRIVATE KEY").unwrap();
+        std::fs::create_dir(c.workspace.join("notes")).unwrap();
+        let file = c.workspace.join("notes/a.md");
+        std::fs::write(&file, "original").unwrap();
+        let cp = wrote(&c, "notes/a.md", "Heron's a").await;
+
+        // A later run replaces the file with a link to a key.
+        std::fs::remove_file(&file).unwrap();
+        std::os::unix::fs::symlink(&key, &file).unwrap();
+        assert!(read_no_follow(&file).is_err(), "the read itself refuses a link, should one appear after the check");
+        let before = tree(&c.workspace);
+        refused_even_when_forced(&c, &cp);
+        let Undo::Conflict { id, .. } = undo(&c, None).unwrap() else { panic!("expected a conflict") };
+        assert!(matches!(undo(&c, Some(&id)).unwrap(), Undo::Conflict { .. }), "the plain undo refuses it too");
+        assert_eq!(tree(&c.workspace), before, "nothing in the working folder changed: no copy of the key, the link kept");
+        assert_eq!(std::fs::read_link(&file).unwrap(), key);
+        assert_eq!(std::fs::read(&key).unwrap(), b"PRIVATE KEY");
+
+        // The same when what the link points at is byte for byte what Heron left there.
+        std::fs::write(&key, "Heron's a").unwrap();
+        refused_even_when_forced(&c, &cp);
+        assert_eq!((tree(&c.workspace), std::fs::read(&key).unwrap()), (before, b"Heron's a".to_vec()));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn undo_refuses_a_symlinked_parent() {
+        let (dir, outside) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let c = ctx(dir.path());
+        let elsewhere = dunce::canonicalize(outside.path()).unwrap().join("notes");
+        std::fs::create_dir(c.workspace.join("notes")).unwrap();
+        std::fs::write(c.workspace.join("notes/a.md"), "original").unwrap();
+        // One file Heron overwrote (undo would write it) and one it created (undo would remove it).
+        let run = [wrote(&c, "notes/a.md", "Heron's a").await, wrote(&c, "notes/new.md", "Heron's new").await];
+
+        // The folder is moved elsewhere, holding exactly what Heron left, and a link takes its place.
+        std::fs::rename(c.workspace.join("notes"), &elsewhere).unwrap();
+        std::os::unix::fs::symlink(&elsewhere, c.workspace.join("notes")).unwrap();
+        let (here, there) = (tree(&c.workspace), tree(&elsewhere));
+        for cp in run.iter().rev() {
+            refused_even_when_forced(&c, cp);
+        }
+        let Undo::Conflict { id, .. } = undo(&c, None).unwrap() else { panic!("expected a conflict") };
+        assert!(matches!(undo(&c, Some(&id)).unwrap(), Undo::Conflict { .. }));
+        assert_eq!((tree(&c.workspace), tree(&elsewhere)), (here, there), "nothing was written or removed, here or elsewhere");
+        assert_eq!(std::fs::read_to_string(elsewhere.join("new.md")).unwrap(), "Heron's new");
+        assert_eq!(std::fs::read_to_string(elsewhere.join("a.md")).unwrap(), "Heron's a");
+
+        // A link further up, left dangling, is refused too; a folder simply removed is not a link.
+        std::fs::remove_dir_all(&elsewhere).unwrap();
+        refused_even_when_forced(&c, &run[1]);
+        std::fs::remove_file(c.workspace.join("notes")).unwrap();
+        assert!(matches!(undo_recorded(&c, &run[1], None).unwrap(), Undo::Done(said) if said.contains("already removed")));
+    }
+
+    #[tokio::test]
+    async fn a_stale_confirmation_restores_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let c = ctx(dir.path());
+        let file = c.workspace.join("a.md");
+        std::fs::write(&file, "original").unwrap();
+        let cp = wrote(&c, "a.md", "Heron's a").await;
+        let kept = || std::fs::read_dir(&c.workspace).unwrap().filter_map(|e| e.ok()).filter(|e| e.file_name().to_string_lossy().contains("before-undo")).count();
+
+        // The owner edits the file and is asked; before the answer, they edit it again.
+        std::fs::write(&file, "the owner's first edit").unwrap();
+        let Undo::Conflict { id: first, .. } = undo_recorded(&c, &cp, None).unwrap() else { panic!("expected a conflict") };
+        assert_eq!(recorded_confirmation(&c.store, &cp).unwrap().as_deref(), Some(first.as_str()));
+        std::fs::write(&file, "the owner's second edit").unwrap();
+        assert!(matches!(undo_recorded(&c, &cp, Some(&first)).unwrap(), Undo::Stale(_)), "the answer was about the first edit");
+        assert!(matches!(undo(&c, Some(&first)).unwrap(), Undo::Stale(_)), "and the plain undo agrees");
+        assert_eq!((read(&c, "a.md").as_deref(), kept()), (Some("the owner's second edit"), 0), "nothing was touched");
+
+        // Asked again, then another conversation saves a checkpoint for the file, writing the very
+        // bytes it already holds: only the newest checkpoint differs, and the answer is stale again.
+        let Undo::Conflict { id: second, .. } = undo_recorded(&c, &cp, None).unwrap() else { panic!("expected a conflict") };
+        assert_ne!(second, first);
+        let later = wrote(&other(&c, "later"), "a.md", "the owner's second edit").await;
+        assert!(matches!(undo_recorded(&c, &cp, Some(&second)).unwrap(), Undo::Stale(_)), "the answer predates that checkpoint");
+        assert!(matches!(undo(&c, Some(&second)).unwrap(), Undo::Stale(_)));
+        assert_eq!((read(&c, "a.md").as_deref(), kept()), (Some("the owner's second edit"), 0));
+        assert!(c.store.checkpoint_matches(&cp) && c.store.checkpoint_matches(&later), "both checkpoints are kept");
+
+        // An answer to the question as it stands now still restores.
+        let Undo::Conflict { id: now, .. } = undo_recorded(&c, &cp, None).unwrap() else { panic!("expected a conflict") };
+        assert!(matches!(undo_recorded(&c, &cp, Some(&now)).unwrap(), Undo::Done(_)));
+        assert_eq!((read(&c, "a.md").as_deref(), kept()), (Some("original"), 1));
+    }
+
+    #[tokio::test]
+    async fn a_checkpoint_is_deleted_only_with_its_own_time_and_path() {
+        let dir = tempfile::tempdir().unwrap();
+        let c = ctx(dir.path());
+        let cp = wrote(&c, "a.md", "Heron's a").await;
+        assert!(!c.store.drop_checkpoint(cp.id, cp.ts + 1, &cp.path).unwrap());
+        assert!(!c.store.drop_checkpoint(cp.id, cp.ts, &format!("{}.other", cp.path)).unwrap());
+        assert!(c.store.checkpoint_matches(&cp), "a row with that id but another time or path is kept");
+        assert!(c.store.drop_checkpoint(cp.id, cp.ts, &cp.path).unwrap());
+        assert!(!c.store.checkpoint_matches(&cp));
     }
 }
 
