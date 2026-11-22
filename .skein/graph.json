@@ -78,7 +78,7 @@
     "id": "MA2",
     "integration_for": null,
     "intent": {
-      "completion": "",
+      "completion": "swift test --package-path macos/HeronMac && L=\"$(swift test list --package-path macos/HeronMac)\" && for t in testAddsASecondGoogleAccount testAddingAListedAccountShowsRenewed testDisconnectRemovesOnlyThatAccount testFailedSignInShowsTheCoreMessage testFailedFirstSyncShowsTheMessage testCapDisablesAddAnotherAccount testSignInAgainSendsTheAccountID testCancelStopsWaitingLocally testUpgradePendingShowsTheNotice testOAuthProvidersDecodeTheContractLiterals testConnectionsTabWithTwoGoogleAccountsLight ; do printf '%s\\n' \"$L\" | grep -q \"$t\" || exit 1; done",
       "constraints": "Non-Goals of the design doc. No new crates or Swift packages. No secrets in code, tests or fixtures (use made-up tokens like refresh-a). Every test the check requires must run on every OS: no #[ignore] and no #[cfg(target_os)] on them. Keep existing behaviour for anything the doc does not change. Do not commit: skein commits when the check passes. Do not edit docs/designs/**. Conventional naming as in the doc; test names exactly as the doc lists them.",
       "context": "Spec: docs/designs/heron-multi-account.md (approved 2026-11-23). It is the single source of truth; read the Terms, the section(s) named in the goal, Test seams, and the Verification Plan before writing code. Its file:line citations are from PR #72 at 614d681; PR #72 has since merged into main as c5bed91 with more commits (it added a mail_local Mac Mail source), so re-locate every cited symbol by name in the current tree rather than trusting line numbers.",
       "goal": "Implement Detailed Implementation Plan items 9-11 of the spec in macos/HeronMac: models, wire decoders (the section 9 JSON literals are the contract), CoreClient and protocol, ManagedCoreClient, PreviewCoreClient controls, SettingsStore (provider(_:), accounts(_:), PendingDisconnect, polling with first_sync, local Cancel), ProviderSection and account rows in ConnectionsViews, SourceCopy strings, all named tests, and re-recorded snapshot references (delete the affected PNGs, run swift test once to record, run again). Spec sections: 5, 5a, 8 upgrade notice, 9, 10, plan items 9-11, Work units row U2."
@@ -92,7 +92,7 @@
     "shipped": {},
     "status": "unclaimed",
     "title": "Multi-account: Mac app",
-    "version": 1,
+    "version": 2,
     "worktree": {
       "base_branch": null,
       "branch": null,
