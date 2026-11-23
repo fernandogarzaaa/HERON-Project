@@ -474,15 +474,15 @@
     ],
     "change_policy": "warn",
     "claim": {
-      "attempt_id": null,
-      "base_branch": null,
-      "claim_token": null,
-      "claimed_at": null,
-      "holder": null,
-      "last_heartbeat": null,
-      "node_version": null,
-      "ttl_seconds": null,
-      "worker_id": null
+      "attempt_id": "88e366a34f834cfbb5ad1e941fc8de22",
+      "base_branch": "skein/MAverify__integrate-base",
+      "claim_token": "7734bc4368ee4313a485a559b200e3df",
+      "claimed_at": "2026-11-23T06:33:56.141240+00:00",
+      "holder": "agent-2",
+      "last_heartbeat": "2026-11-23T06:33:56.141240+00:00",
+      "node_version": 4,
+      "ttl_seconds": 1800,
+      "worker_id": "agent-2"
     },
     "depends_on": [
       "MA1",
@@ -506,9 +506,9 @@
     "retry_at": null,
     "retry_backoff_seconds": 600.0,
     "shipped": {},
-    "status": "unclaimed",
+    "status": "claimed",
     "title": "Multi-account: full suite and test-quality gate",
-    "version": 4,
+    "version": 5,
     "worktree": {
       "base_branch": "skein/MAverify__integrate-base",
       "branch": null,
