@@ -529,7 +529,7 @@
     "shipped": {},
     "status": "claimed",
     "title": "Multi-account: full suite and test-quality gate",
-    "version": 262,
+    "version": 263,
     "worktree": {
       "base_branch": "skein/MAverify__integrate-base",
       "base_commit": "4f34ec966940085ef4604302f1eb7acc5b28f1b3",
