@@ -167,7 +167,7 @@
     "shipped": {},
     "status": "claimed",
     "title": "Multi-account: Mac app",
-    "version": 37,
+    "version": 38,
     "worktree": {
       "base_branch": "feat/multi-account",
       "base_commit": "bca397b9fb405e535bcbd2c55838d8c2d2282476",
