@@ -237,15 +237,15 @@
     ],
     "change_policy": "warn",
     "claim": {
-      "attempt_id": null,
-      "base_branch": null,
-      "claim_token": null,
-      "claimed_at": null,
-      "holder": null,
-      "last_heartbeat": null,
-      "node_version": null,
-      "ttl_seconds": null,
-      "worker_id": null
+      "attempt_id": "abe3fbc22c23437caa96a2db5b5678b0",
+      "base_branch": "feat/multi-account",
+      "claim_token": "f94570aaf6774212b09b1f3ad518f130",
+      "claimed_at": "2026-11-23T04:02:06.753996+00:00",
+      "holder": "agent-2",
+      "last_heartbeat": "2026-11-23T04:02:06.753996+00:00",
+      "node_version": 32,
+      "ttl_seconds": 1800,
+      "worker_id": "agent-2"
     },
     "depends_on": [],
     "evidence": [
@@ -277,9 +277,9 @@
     "retry_at": null,
     "retry_backoff_seconds": 600.0,
     "shipped": {},
-    "status": "unclaimed",
+    "status": "claimed",
     "title": "Multi-account: owner sign-in guide",
-    "version": 32,
+    "version": 33,
     "worktree": {
       "base_branch": "feat/multi-account",
       "base_commit": "d81b94a687fa2d6d7c9f6b581ad58e238b432788",
