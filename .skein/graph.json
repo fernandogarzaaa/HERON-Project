@@ -279,7 +279,7 @@
     "shipped": {},
     "status": "claimed",
     "title": "Multi-account: owner sign-in guide",
-    "version": 33,
+    "version": 34,
     "worktree": {
       "base_branch": "feat/multi-account",
       "base_commit": "d81b94a687fa2d6d7c9f6b581ad58e238b432788",
