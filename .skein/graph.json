@@ -508,11 +508,12 @@
     "shipped": {},
     "status": "claimed",
     "title": "Multi-account: full suite and test-quality gate",
-    "version": 5,
+    "version": 6,
     "worktree": {
       "base_branch": "skein/MAverify__integrate-base",
-      "branch": null,
-      "path": null
+      "base_commit": "4f34ec966940085ef4604302f1eb7acc5b28f1b3",
+      "branch": "skein/MAverify",
+      "path": "/Users/inan/Documents/PERSONAL/HERON-Project/.claude/worktrees/cranky-herschel-26c8ef/.skein/worktrees/MAverify"
     }
   },
   "MAverify__integrate": {
