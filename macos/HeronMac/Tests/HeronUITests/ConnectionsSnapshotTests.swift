@@ -28,16 +28,40 @@ final class ConnectionsSnapshotTests: XCTestCase {
 
     func testConnectionsTabWhenThisBuildHasNoGoogleClientLight() async throws {
         let (model, _) = await model { $0.setOAuthConfigured(.google, false) }
-        XCTAssertFalse(model.settings.account(.google).clientConfigured)
+        XCTAssertFalse(model.settings.provider(.google).clientConfigured)
         try assertScrollingSnapshot(SettingsTabContent(model: model, tab: .connections), name: "connections-tab-not-configured-light", size: WindowMinimum.settingsPage, dark: false)
     }
 
     func testConnectionsTabWithAGoogleAccountConnectedLight() async throws {
         let (model, client) = await model()
         client.completeSignIn(afterPolls: 1, address: "sam@gmail.com")
+        model.settings.pollInterval = .milliseconds(10)
         await model.settings.beginSignIn(.google) { _ in true }.value
-        XCTAssertEqual(model.settings.account(.google).account, "sam@gmail.com")
+        XCTAssertEqual(model.settings.accounts(.google).map(\.label), ["sam@gmail.com"])
         try assertScrollingSnapshot(SettingsTabContent(model: model, tab: .connections), name: "connections-tab-google-connected-light", size: WindowMinimum.settingsPage, dark: false)
+    }
+
+    /// The personal Gmail is connected and the work Gmail has been signed out by Google (the weekly expiry).
+    func testConnectionsTabWithTwoGoogleAccountsLight() async throws {
+        let (model, _) = await model {
+            $0.seedOAuthAccounts(.google, [
+                OAuthAccount(id: PreviewCoreClient.accountID(.google, address: "sam@gmail.com"), label: "sam@gmail.com", connected: true, needsSignIn: false),
+                OAuthAccount(id: PreviewCoreClient.accountID(.google, address: "sam@northwind.example"), label: "sam@northwind.example", connected: false, needsSignIn: true),
+            ])
+        }
+        XCTAssertEqual(model.settings.accounts(.google).count, 2)
+        XCTAssertFalse(model.settings.isAtCap(.google))
+        try assertScrollingSnapshot(SettingsTabContent(model: model, tab: .connections), name: "connections-tab-two-google-accounts-light", size: WindowMinimum.settingsPage, dark: false)
+    }
+
+    /// The upgrade notice, with the account that hasn't finished moving listed as signed out.
+    func testConnectionsTabWithAnUpgradePendingLight() async throws {
+        let (model, _) = await model {
+            $0.setUpgradePending(.google, true)
+            $0.seedOAuthAccounts(.google, [OAuthAccount(id: PreviewCoreClient.accountID(.google, address: "sam@gmail.com"), label: nil, connected: false, needsSignIn: true)])
+        }
+        XCTAssertTrue(model.settings.provider(.google).upgradePending)
+        try assertScrollingSnapshot(SettingsTabContent(model: model, tab: .connections), name: "connections-tab-upgrade-pending-light", size: WindowMinimum.settingsPage, dark: false)
     }
 
     func testConnectionsTabWhileWaitingForTheBrowserLight() async throws {
@@ -46,8 +70,8 @@ final class ConnectionsSnapshotTests: XCTestCase {
         let store = SettingsStore(client: client, localCalendar: SystemCalendarAccess(), sleep: { _ in try await Task.sleep(for: .seconds(60)) })
         await store.load()
         let waiting = store.beginSignIn(.google) { _ in true }
-        for _ in 0..<200 where store.signingIn == nil { await Task.yield() }
-        XCTAssertEqual(store.signingIn, .google)
+        for _ in 0..<20_000 where store.signingIn?.attempt == nil { await Task.yield() }
+        XCTAssertEqual(store.signingIn?.provider, .google)
         let page = ConnectionsPanel(store: store).padding(Spacing.s6)
         try assertSnapshot(page, name: "connections-waiting-light", size: CGSize(width: 720, height: 0), dark: false)
         store.cancelSignIn()

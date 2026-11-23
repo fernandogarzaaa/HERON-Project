@@ -220,34 +220,61 @@ final class CoreClientTests: XCTestCase {
     }
 
     func testOAuthRoutes() async throws {
-        let status = #"{"providers":[{"provider":"google","connected":false,"client_configured":true,"read_only":true}]}"#
+        let id = "68c0b45ff8d4a21e5bb2430d4507a770"
+        let status = #"{"providers":[{"provider":"google","client_configured":true,"read_only":true,"connected":true,"max_accounts":5,"upgrade_pending":false,"accounts":[{"id":"\#(id)","label":"you@gmail.com","connected":true,"needs_sign_in":false}]}]}"#
         var client = makeClient { _ in .init(200, json: status) }
-        let accounts = try await client.oauthAccounts()
-        XCTAssertEqual(accounts.map(\.provider), [.google])
+        let providers = try await client.oauthProviders()
+        XCTAssertEqual(providers.map(\.provider), [.google])
+        XCTAssertEqual(providers.first?.accounts.map(\.id), [id])
         var seen = try XCTUnwrap(StubProtocol.seen.first)
         XCTAssertEqual([seen.method, seen.path, seen.token ?? ""], ["GET", "/api/oauth", "secret-token"])
 
-        client = makeClient { _ in .init(200, json: #"{"provider":"google","authorization_url":"https://accounts.google.com/o/oauth2/v2/auth?state=s","expires_in_seconds":600}"#) }
-        let url = try await client.startOAuth(provider: .google)
-        XCTAssertEqual(url.host, "accounts.google.com")
+        // Add: no account_id in the body.
+        let start = #"{"provider":"google","authorization_url":"https://accounts.google.com/o/oauth2/v2/auth?state=s","attempt":"att-1","expires_in_seconds":600}"#
+        client = makeClient { _ in .init(200, json: start) }
+        let add = try await client.startOAuth(provider: .google, accountID: nil)
+        XCTAssertEqual(add.url.host, "accounts.google.com")
+        XCTAssertEqual(add.attempt, "att-1")
         seen = try XCTUnwrap(StubProtocol.seen.first)
         XCTAssertEqual([seen.method, seen.path], ["POST", "/api/oauth/google/start"])
         XCTAssertEqual(seen.contentType, "application/json", "the core's Json extractor needs a body")
+        XCTAssertFalse(try XCTUnwrap(seen.body).contains("account_id"), "Add names no account")
 
-        client = makeClient { _ in .init(200, json: #"{"emails":3,"events":4}"#) }
-        try await client.syncOAuth(provider: .microsoft)
+        // Sign in again: the account's ID goes in the body.
+        client = makeClient { _ in .init(200, json: start) }
+        _ = try await client.startOAuth(provider: .google, accountID: id)
         seen = try XCTUnwrap(StubProtocol.seen.first)
-        XCTAssertEqual([seen.method, seen.path], ["POST", "/api/oauth/microsoft/sync"])
+        XCTAssertEqual(seen.path, "/api/oauth/google/start")
+        let body = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(try XCTUnwrap(seen.body).utf8)) as? [String: Any])
+        XCTAssertEqual(body["account_id"] as? String, id)
 
-        client = makeClient { _ in .init(200, json: #"{"removed_items":1,"removed_memories":0}"#) }
-        try await client.disconnectOAuth(provider: .google)
+        client = makeClient { _ in .init(200, json: #"{"status":"added","provider":"google","account_id":"\#(id)","label":"you@gmail.com","message":null,"first_sync":"running","first_sync_message":null}"#) }
+        let polled = try await client.signInStatus(attempt: "att-1")
+        XCTAssertEqual(polled.status, .added)
+        XCTAssertEqual(polled.accountID, id)
         seen = try XCTUnwrap(StubProtocol.seen.first)
-        XCTAssertEqual([seen.method, seen.path], ["DELETE", "/api/oauth/google"])
+        XCTAssertEqual([seen.method, seen.path], ["GET", "/api/oauth/sign-ins/att-1"])
+
+        client = makeClient { _ in .init(200, json: #"{"provider":"google","account_id":"\#(id)","removed_items":1,"removed_memories":0}"#) }
+        let removed = try await client.disconnectOAuth(provider: .google, accountID: id)
+        XCTAssertEqual(removed, DisconnectResult(removedItems: 1, removedMemories: 0))
+        seen = try XCTUnwrap(StubProtocol.seen.first)
+        XCTAssertEqual([seen.method, seen.path], ["DELETE", "/api/oauth/google/accounts/\(id)"])
+    }
+
+    func testAnAccountThatIsNotListedIsNotFound() async throws {
+        let client = makeClient { _ in .init(404, json: #"{"error":"No such account."}"#) }
+        do { _ = try await client.disconnectOAuth(provider: .google, accountID: "0123456789abcdef0123456789abcdef"); XCTFail("expected the failure") } catch {
+            XCTAssertEqual(error as? CoreError, .notFound)
+        }
+        do { _ = try await client.startOAuth(provider: .google, accountID: "0123456789abcdef0123456789abcdef"); XCTFail("expected the failure") } catch {
+            XCTAssertEqual(error as? CoreError, .notFound)
+        }
     }
 
     func testAnOAuthStartThatTheCoreRefusesCarriesItsSentence() async throws {
         let client = makeClient { _ in .init(400, json: #"{"error":"This build has no public desktop OAuth client ID."}"#) }
-        do { _ = try await client.startOAuth(provider: .google); XCTFail("expected the failure") } catch {
+        do { _ = try await client.startOAuth(provider: .google, accountID: nil); XCTFail("expected the failure") } catch {
             XCTAssertEqual(error as? CoreError, .failed("This build has no public desktop OAuth client ID."))
         }
     }
