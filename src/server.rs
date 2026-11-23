@@ -40,18 +40,21 @@ pub struct ServerState {
     /// True unless the user deliberately bound the server to a non-loopback address.
     pub loopback_only: bool,
     approvals: Mutex<HashMap<String, PendingApproval>>,
-    /// One-time, ten-minute OAuth authorization attempts. Never persisted or exposed to the model.
-    oauth_pending: Mutex<HashMap<String, crate::oauth::Pending>>,
-    /// Serialize callback token installation with account disconnect.
+    /// Sign-in records by their `attempt` handle: waiting, then the result. At most 16, each kept
+    /// ten minutes. Never persisted or exposed to the model. Polling takes only this mutex.
+    oauth_pending: Mutex<HashMap<String, SignIn>>,
+    /// Serialize sign-in start, callback token installation and account disconnect.
     oauth_transition: tokio::sync::Mutex<()>,
+    /// How the provider is reached: the network, or a test's fake.
+    oauth_http: crate::oauth::ProviderHttp,
     /// Runs in progress, by conversation, with their run id: a run that is finishing can never
     /// clear the entry of the one that followed it. Only `POST /api/cancel` aborts a run.
     running: Mutex<HashMap<String, (String, tokio::task::JoinHandle<()>)>>,
 }
 
 impl ServerState {
-    fn new(app: Arc<App>, token: String, loopback_only: bool) -> Arc<ServerState> {
-        Arc::new(ServerState { app, token, loopback_only, approvals: Default::default(), oauth_pending: Default::default(), oauth_transition: Default::default(), running: Default::default() })
+    fn new(app: Arc<App>, token: String, loopback_only: bool, oauth_http: crate::oauth::ProviderHttp) -> Arc<ServerState> {
+        Arc::new(ServerState { app, token, loopback_only, approvals: Default::default(), oauth_pending: Default::default(), oauth_transition: Default::default(), oauth_http, running: Default::default() })
     }
 
     /// The run is over: clear its entry. False when a cancel got there first, in which case the
@@ -145,7 +148,17 @@ pub fn router(app: Arc<App>, token: String) -> Router {
 
 /// The router, with loopback-only checking as given (from the address actually bound).
 pub fn router_with(app: Arc<App>, token: String, loopback_only: bool) -> Router {
-    let state = ServerState::new(app, token, loopback_only);
+    build_router(app, token, loopback_only, crate::oauth::ProviderHttp::Live)
+}
+
+/// Tests only: the router with a scripted OAuth provider.
+#[cfg(test)]
+pub(crate) fn router_with_http(app: Arc<App>, token: String, loopback_only: bool, http: crate::oauth::ProviderHttp) -> Router {
+    build_router(app, token, loopback_only, http)
+}
+
+fn build_router(app: Arc<App>, token: String, loopback_only: bool, http: crate::oauth::ProviderHttp) -> Router {
+    let state = ServerState::new(app, token, loopback_only, http);
     let api = Router::new()
         .route("/state", get(get_state))
         .route("/sessions", get(list_sessions).post(new_session))
@@ -188,8 +201,10 @@ pub fn router_with(app: Arc<App>, token: String, loopback_only: bool) -> Router 
         .route("/usage", get(get_usage).post(set_usage))
         .route("/sources", get(get_sources))
         .route("/oauth", get(get_oauth_status))
+        .route("/oauth/sign-ins/{attempt}", get(get_sign_in))
         .route("/oauth/{provider}/start", post(start_oauth))
         .route("/oauth/{provider}/sync", post(sync_oauth))
+        .route("/oauth/{provider}/accounts/{id}", delete(disconnect_account))
         .route("/oauth/{provider}", delete(disconnect_oauth))
         .route("/sources/{name}", post(connect_source).delete(disconnect_source))
         .route("/sources/{name}/learn", post(learn_source))
@@ -1350,71 +1365,197 @@ async fn remove_telegram(State(st): S) -> ApiResult {
 }
 
 
-// ---------- optional Google / Microsoft OAuth 2.0 ----------
+// ---------- optional Google / Microsoft OAuth 2.0, several accounts per provider ----------
+
+/// How long a waiting sign-in lasts, and how long a finished one stays for a late poll.
+const SIGN_IN_TTL: Duration = Duration::from_secs(600);
+/// The most sign-in records kept, finished ones included.
+const MAX_SIGN_INS: usize = 16;
+
+/// One sign-in, from start until ten minutes after it finished.
+struct SignIn {
+    provider: crate::oauth::Provider,
+    started: std::time::Instant,
+    finished: Option<std::time::Instant>,
+    /// For Sign in again: the account it must renew.
+    requested: Option<String>,
+    phase: SignInPhase,
+}
+
+enum SignInPhase {
+    /// Waiting for the provider's callback. `pending` is taken while the callback redeems the code
+    /// (internal only: a poll still says `waiting`).
+    Waiting { state: String, pending: Option<crate::oauth::Pending> },
+    Done(SignInDone),
+}
+
+struct SignInDone {
+    status: &'static str,
+    account_id: Option<String>,
+    label: Option<String>,
+    message: Option<String>,
+    first_sync: Option<&'static str>,
+    first_sync_message: Option<String>,
+}
+
+impl SignIn {
+    fn expired(&self) -> bool {
+        match (&self.phase, self.finished) {
+            (_, Some(at)) => at.elapsed() > SIGN_IN_TTL,
+            // A code being redeemed is never dropped under the callback.
+            (SignInPhase::Waiting { pending: None, .. }, None) => false,
+            _ => self.started.elapsed() > SIGN_IN_TTL,
+        }
+    }
+
+    fn finish(&mut self, done: SignInDone) {
+        self.phase = SignInPhase::Done(done);
+        self.finished = Some(std::time::Instant::now());
+    }
+
+    fn fail(&mut self, message: String) {
+        self.finish(SignInDone { status: "failed", account_id: self.requested.clone(), label: None, message: Some(message), first_sync: None, first_sync_message: None });
+    }
+
+    /// The record as `GET /api/oauth/sign-ins/{attempt}` shows it. Every key is always there.
+    fn json(&self) -> Value {
+        match &self.phase {
+            SignInPhase::Waiting { .. } => json!({"status": "waiting", "provider": self.provider.name(), "account_id": self.requested, "label": null,
+                "message": null, "first_sync": null, "first_sync_message": null}),
+            SignInPhase::Done(d) => json!({"status": d.status, "provider": self.provider.name(), "account_id": d.account_id, "label": d.label,
+                "message": d.message, "first_sync": d.first_sync, "first_sync_message": d.first_sync_message}),
+        }
+    }
+}
+
+/// An unknown or expired handle: not an error, a status.
+fn expired_sign_in() -> Value {
+    json!({"status": "expired", "provider": null, "account_id": null, "label": null, "message": null, "first_sync": null, "first_sync_message": null})
+}
+
+/// A vault read error is HTTP 503 with its fixed message; anything else is the default 400.
+fn vault_aware(e: anyhow::Error) -> ApiError {
+    match e.downcast_ref::<crate::config::VaultReadError>() {
+        Some(read) => ApiError(StatusCode::SERVICE_UNAVAILABLE, read.to_string()),
+        None => ApiError::from(e),
+    }
+}
+
+fn unknown_account() -> ApiError {
+    ApiError(StatusCode::NOT_FOUND, "That account isn't in Heron.".into())
+}
+
+/// The listed account named in a path or body, or 404.
+fn listed_account(cfg: &Config, provider: crate::oauth::Provider, id: &str) -> std::result::Result<crate::oauth::AccountRef, ApiError> {
+    let account = crate::oauth::AccountRef::parse(provider, id).ok_or_else(unknown_account)?;
+    if !crate::oauth::is_listed(cfg, &account).map_err(vault_aware)? {
+        return Err(unknown_account());
+    }
+    Ok(account)
+}
 
 async fn get_oauth_status(State(st): S) -> ApiResult {
     let cfg = st.app.cfg();
-    let providers: Vec<Value> = [crate::oauth::Provider::Google, crate::oauth::Provider::Microsoft]
-        .iter().map(|p| json!({
-            "provider": p.name(), "connected": p.connected(&cfg),
-            "client_configured": cfg.secret(&format!("oauth_{}_client_id", p.name())).is_some() || match p {
-                crate::oauth::Provider::Google => option_env!("HERON_GOOGLE_OAUTH_CLIENT_ID").is_some(),
-                crate::oauth::Provider::Microsoft => option_env!("HERON_MICROSOFT_OAUTH_CLIENT_ID").is_some(),
-            },
-            "account": if p.connected(&cfg) { crate::oauth::account_name(&cfg, *p) } else { None },
-            "read_only": true
-        })).collect();
+    let mut providers = vec![];
+    for p in crate::oauth::Provider::ALL {
+        let accounts = crate::oauth::accounts(&cfg, p).map_err(vault_aware)?;
+        let client_configured = crate::oauth::bundled_client_id(&cfg, p).is_some() || crate::oauth::stored_client_id(&cfg, p).map_err(vault_aware)?.is_some();
+        providers.push(json!({
+            "provider": p.name(), "client_configured": client_configured, "read_only": true,
+            "connected": accounts.iter().any(|a| a.connected),
+            "max_accounts": crate::oauth::MAX_ACCOUNTS_PER_PROVIDER,
+            "upgrade_pending": crate::oauth::upgrade_pending(&cfg, p).map_err(vault_aware)?,
+            "accounts": accounts,
+        }));
+    }
     Ok(Json(json!({"providers": providers})))
 }
 
-/// A local, authenticated request starts a PKCE authorization. No arbitrary redirect URI or
-/// provider-controlled OAuth URL is accepted. The returned URL must be opened by the user.
+/// A local, authenticated request starts a PKCE authorization: Add (no `account_id`), or Sign in
+/// again for a listed account. No arbitrary redirect URI or provider-controlled OAuth URL is
+/// accepted. The returned URL must be opened by the user; `attempt` is polled for the result.
 async fn start_oauth(State(st): S, Path(provider): Path<String>, headers: HeaderMap, Json(body): Json<Value>) -> ApiResult {
     if !st.loopback_only || !request_is_local(&headers) {
         return Err(ApiError(StatusCode::FORBIDDEN, "OAuth desktop connections require a loopback-only server.".into()));
     }
+    let cfg = st.app.cfg();
     // OAuth account tokens must not be persisted through the legacy plaintext
     // fallback. Until a verified Linux Secret Service backend exists, do not
     // initiate a consent flow that could never be stored securely.
-    if !cfg!(any(target_os = "macos", windows)) {
+    if !(cfg!(any(target_os = "macos", windows)) || cfg.test_vault_enrolled()) {
         return Err(ApiError(StatusCode::NOT_IMPLEMENTED,
             "Google/Microsoft OAuth requires a verified native credential vault (macOS Keychain or Windows Credential Manager).".into()));
     }
     let provider = crate::oauth::Provider::parse(&provider)?;
-    let cfg = st.app.cfg();
-    // Public desktop client IDs may be bundled by the HERON distributor (no secret).
-    // Let a user override them with their own app registration for self-hosted use.
-    let bundled = match provider {
-        crate::oauth::Provider::Google => option_env!("HERON_GOOGLE_OAUTH_CLIENT_ID"),
-        crate::oauth::Provider::Microsoft => option_env!("HERON_MICROSOFT_OAUTH_CLIENT_ID"),
+    let requested = match body.get("account_id") {
+        None | Some(Value::Null) => None,
+        Some(id) => Some(listed_account(&cfg, provider, id.as_str().unwrap_or_default())?),
     };
-    let client_id = body.get("client_id").and_then(Value::as_str).map(str::trim)
-        .filter(|s| !s.is_empty()).map(str::to_string)
-        .or_else(|| cfg.secret(&format!("oauth_{}_client_id", provider.name())))
-        .or_else(|| bundled.map(str::to_string))
-        .ok_or_else(|| bad("This build has no public desktop OAuth client ID. Add your own client ID or ask the HERON distributor to register an app."))?;
+    let record = match &requested {
+        Some(account) => crate::oauth::read_record(&cfg, account).map_err(vault_aware)?,
+        None => None,
+    };
+    // Public desktop client IDs may be bundled by the HERON distributor (no secret). Sign in again
+    // uses the account's own client ID; otherwise the body's, then the newest listed account's,
+    // then the bundled one.
+    let client_id = match record.as_ref().and_then(|r| r.client_id.clone()).filter(|c| !c.is_empty()) {
+        Some(own) => own,
+        None => match body.get("client_id").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()) {
+            Some(given) => given.to_string(),
+            None => match crate::oauth::stored_client_id(&cfg, provider).map_err(vault_aware)? {
+                Some(stored) => stored,
+                None => crate::oauth::bundled_client_id(&cfg, provider)
+                    .ok_or_else(|| bad("This build has no public desktop OAuth client ID. Add your own client ID or ask the HERON distributor to register an app."))?,
+            },
+        },
+    };
+    let hint = record.and_then(|r| r.label);
     let host = headers.get(header::HOST).and_then(|v| v.to_str().ok()).unwrap_or_default();
     let port = host.rsplit_once(':').and_then(|(_, p)| p.parse::<u16>().ok())
         .ok_or_else(|| bad("Cannot find this local server's OAuth callback port."))?;
     let callback_host = if provider == crate::oauth::Provider::Google { "127.0.0.1" } else { "localhost" };
     let redirect_uri = format!("http://{callback_host}:{port}/oauth/callback/{}", provider.name());
-    let (state, pending, url) = crate::oauth::begin(provider, &client_id, &redirect_uri)?;
-    // Linearize sign-in admission with Disconnect, which removes all
-    // pending states for this provider. Without this transition lock,
-    // Disconnect can clear the map and a concurrently starting request
-    // can insert a stale authorization afterwards.
+    let (state, mut pending, url) = crate::oauth::begin(provider, &client_id, &redirect_uri, hint.as_deref())?;
+    pending.requested = requested.map(|a| a.id);
+    // Linearize sign-in start with Disconnect, which cancels this provider's waiting sign-ins.
     let _transition = st.oauth_transition.lock().await;
-    // Reconnecting is allowed: finishing the sign-in admits only the account already connected.
-    let mut waiting = st.oauth_pending.lock().unwrap_or_else(|e| e.into_inner());
-    waiting.retain(|_, p| !p.expired());
-    if waiting.len() >= 8 {
-        return Err(ApiError(StatusCode::TOO_MANY_REQUESTS, "Too many unfinished sign-ins. Try again later.".into()));
+    let attempt = new_token();
+    {
+        let mut sign_ins = st.oauth_pending.lock().unwrap_or_else(|e| e.into_inner());
+        sign_ins.retain(|_, s| !s.expired());
+        if sign_ins.len() >= MAX_SIGN_INS {
+            return Err(ApiError(StatusCode::TOO_MANY_REQUESTS, "Too many unfinished sign-ins. Try again later.".into()));
+        }
+        let requested = pending.requested.clone();
+        sign_ins.insert(attempt.clone(), SignIn { provider, started: std::time::Instant::now(), finished: None, requested, phase: SignInPhase::Waiting { state, pending: Some(pending) } });
     }
-    waiting.insert(state, pending);
-    Ok(Json(json!({"provider": provider.name(), "authorization_url": url.as_str(), "expires_in_seconds": 600})))
+    Ok(Json(json!({"provider": provider.name(), "authorization_url": url.as_str(), "attempt": attempt, "expires_in_seconds": 600})))
 }
 
-/// The provider sends a GET through the system browser. Its code is never rendered or logged.
+/// Poll a sign-in. Takes only the records' own mutex, never the transition lock.
+async fn get_sign_in(State(st): S, Path(attempt): Path<String>) -> ApiResult {
+    let sign_ins = st.oauth_pending.lock().unwrap_or_else(|e| e.into_inner());
+    Ok(Json(sign_ins.get(&attempt).filter(|s| !s.expired()).map(SignIn::json).unwrap_or_else(expired_sign_in)))
+}
+
+fn escape_html(text: &str) -> String {
+    text.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
+}
+
+fn callback_page(status: StatusCode, heading: &str, text: &str) -> Response {
+    (status, Html(format!("<!doctype html><meta charset='utf-8'><title>HERON</title><h1>{}</h1><p>{}</p>", escape_html(heading), escape_html(text)))).into_response()
+}
+
+/// Set the result of the sign-in record `attempt`, if it is still there.
+fn update_sign_in(st: &ServerState, attempt: &str, change: impl FnOnce(&mut SignIn)) {
+    let mut sign_ins = st.oauth_pending.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(sign_in) = sign_ins.get_mut(attempt) {
+        change(sign_in);
+    }
+}
+
+/// The provider sends a GET through the system browser. Its code is never rendered or logged, and
+/// neither is any text it sends (`error_description`): only fixed messages and `AADSTS` digits.
 /// Each state can be redeemed only once. We do not infer success from a browser navigation alone.
 async fn oauth_callback(State(st): S, Path(provider): Path<String>, headers: HeaderMap, Query(query): Query<HashMap<String, String>>) -> Response {
     if !st.loopback_only || !request_is_local(&headers) {
@@ -1426,51 +1567,123 @@ async fn oauth_callback(State(st): S, Path(provider): Path<String>, headers: Hea
     let Some(state) = query.get("state") else {
         return (StatusCode::BAD_REQUEST, Html("Missing OAuth state. Start sign-in in HERON again.")).into_response();
     };
-    // Disconnect invalidates pending states and waits for any callback already underway.
+    // Disconnect cancels waiting sign-ins and waits for any callback already underway.
     let _transition = st.oauth_transition.lock().await;
-    let pending = {
-        let mut waiting = st.oauth_pending.lock().unwrap_or_else(|e| e.into_inner());
-        waiting.remove(state)
+    let taken = {
+        let mut sign_ins = st.oauth_pending.lock().unwrap_or_else(|e| e.into_inner());
+        sign_ins.iter_mut().find_map(|(attempt, sign_in)| match &mut sign_in.phase {
+            SignInPhase::Waiting { state: s, pending } if s == state && pending.is_some() => pending.take().map(|p| (attempt.clone(), p)),
+            _ => None,
+        })
     };
-    let Some(pending) = pending else {
+    let Some((attempt, pending)) = taken else {
         return (StatusCode::BAD_REQUEST, Html("OAuth sign-in expired or was already used. Start again in HERON.")).into_response();
     };
+    let failed = |message: String| {
+        update_sign_in(&st, &attempt, |s| s.fail(message.clone()));
+        callback_page(StatusCode::BAD_REQUEST, "Sign-in not completed", &message)
+    };
     if pending.provider != provider || pending.expired() {
-        return (StatusCode::BAD_REQUEST, Html("OAuth sign-in expired or did not match the provider.")).into_response();
+        return failed(crate::oauth::GENERIC_FAILURE.into());
+    }
+    if let Some(error) = query.get("error") {
+        return failed(crate::oauth::describe_failure(provider, Some(error), query.get("error_description").map(String::as_str)));
     }
     let Some(code) = query.get("code") else {
-        return (StatusCode::BAD_REQUEST, Html("Account permission was declined. You can close this tab.")).into_response();
+        return failed(crate::oauth::GENERIC_FAILURE.into());
     };
-    match crate::oauth::finish(&st.app.cfg(), pending, code).await {
-        Ok(()) => {
-            // Import independently of the browser redirect; a temporary Graph/Gmail
-            // error must not roll back a valid consent. The user may retry via /sync.
-            let app = st.app.clone();
-            tokio::spawn(async move { let _ = crate::oauth::sync(&app, provider).await; });
-            (StatusCode::OK, Html("<!doctype html><meta charset='utf-8'><title>HERON connected</title><h1>Account connected</h1><p>HERON has started a read-only sync. You can close this tab and return to HERON.</p>")).into_response()
+    match crate::oauth::finish_with(&st.app.cfg(), &st.oauth_http, pending, code).await {
+        Ok(result) => {
+            let renewed = result.outcome == crate::oauth::Admission::Renewed;
+            update_sign_in(&st, &attempt, |s| s.finish(SignInDone {
+                status: if renewed { "renewed" } else { "added" }, account_id: Some(result.account.id.clone()), label: result.label.clone(),
+                message: None, first_sync: Some("running"), first_sync_message: None,
+            }));
+            // Import that account only, independently of the browser redirect; a temporary
+            // Graph/Gmail error must not roll back a valid consent. Background sync retries.
+            let (st2, account) = (st.clone(), result.account.clone());
+            tokio::spawn(async move {
+                let outcome = crate::oauth::sync_with(&st2.app, &st2.oauth_http, &account).await;
+                update_sign_in(&st2, &attempt, |s| {
+                    if let SignInPhase::Done(done) = &mut s.phase {
+                        match outcome {
+                            Ok(_) => done.first_sync = Some("done"),
+                            Err(e) => {
+                                done.first_sync = Some("failed");
+                                done.first_sync_message = Some(e.to_string());
+                            }
+                        }
+                    }
+                });
+            });
+            callback_page(StatusCode::OK, if renewed { "Account renewed" } else { "Account connected" }, "You can close this tab and return to Heron.")
         }
-        Err(_) => (StatusCode::BAD_REQUEST, Html("Account sign-in could not be completed. Check your OAuth app registration, then retry in HERON.")).into_response(),
+        Err(e) => failed(e.message()),
     }
 }
 
+/// Kept for the Slint app: sync every connected account of the provider in turn. If any fails, the
+/// first error is returned after every account was tried; the ones that succeeded keep their data.
 async fn sync_oauth(State(st): S, Path(provider): Path<String>) -> ApiResult {
     let provider = crate::oauth::Provider::parse(&provider)?;
-    let (emails, events) = crate::oauth::sync(&st.app, provider).await?;
+    let accounts = crate::oauth::connected_accounts(&st.app.cfg(), provider).map_err(vault_aware)?;
+    let (mut emails, mut events, mut first_error) = (0, 0, None);
+    for account in &accounts {
+        match crate::oauth::sync_with(&st.app, &st.oauth_http, account).await {
+            Ok((e, v)) => {
+                emails += e;
+                events += v;
+            }
+            Err(e) => {
+                first_error.get_or_insert(e);
+            }
+        }
+    }
+    if let Some(e) = first_error {
+        return Err(vault_aware(e));
+    }
     Ok(Json(json!({"provider": provider.name(), "emails": emails, "events": events})))
 }
 
+/// Every waiting sign-in of the provider fails: a waiting sign-in can't be tied to an account
+/// until its callback arrives, so none may re-add the account being removed.
+fn cancel_waiting_sign_ins(st: &ServerState, provider: crate::oauth::Provider) {
+    let mut sign_ins = st.oauth_pending.lock().unwrap_or_else(|e| e.into_inner());
+    for sign_in in sign_ins.values_mut() {
+        if sign_in.provider == provider && matches!(sign_in.phase, SignInPhase::Waiting { .. }) {
+            sign_in.fail(crate::oauth::cancelled_message(provider));
+        }
+    }
+}
+
+/// Disconnect one account: its record, items, memories and registry entry.
+async fn disconnect_account(State(st): S, Path((provider, id)): Path<(String, String)>) -> ApiResult {
+    let provider = crate::oauth::Provider::parse(&provider)?;
+    let account = listed_account(&st.app.cfg(), provider, &id)?;
+    let _transition = st.oauth_transition.lock().await;
+    cancel_waiting_sign_ins(&st, provider);
+    // Wait for any provider-derived memory already being embedded/saved before deleting the
+    // account's index and memories. No learning can commit after its record is gone.
+    let _learning = crate::oauth::OAUTH_LEARNING_COMMIT.lock().await;
+    let (items, memories) = crate::oauth::disconnect(&st.app, &account).map_err(vault_aware)?;
+    Ok(Json(json!({"provider": provider.name(), "account_id": account.id, "removed_items": items, "removed_memories": memories})))
+}
+
+/// Kept for the Slint app, which knows one account per provider: with none listed it removes what
+/// is left from before the upgrade, with one it disconnects it, and with several it refuses.
 async fn disconnect_oauth(State(st): S, Path(provider): Path<String>) -> ApiResult {
     let provider = crate::oauth::Provider::parse(&provider)?;
     let _transition = st.oauth_transition.lock().await;
-    {
-        let mut pending = st.oauth_pending.lock().unwrap_or_else(|e| e.into_inner());
-        pending.retain(|_, sign_in| sign_in.provider != provider);
+    let listed = crate::oauth::read_registry(&st.app.cfg(), provider).map_err(vault_aware)?;
+    if listed.len() > 1 {
+        return Err(ApiError(StatusCode::CONFLICT, format!("Several {} accounts are set up in Heron. Disconnect them one at a time in the Heron Mac app's Settings.", provider.label())));
     }
-    // Wait for any provider-derived memory already being embedded/saved
-    // before deleting that account's index and memories. No new provider
-    // learning can commit after the connection has been removed.
+    cancel_waiting_sign_ins(&st, provider);
     let _learning = crate::oauth::OAUTH_LEARNING_COMMIT.lock().await;
-    let (items, memories) = crate::oauth::disconnect(&st.app, provider)?;
+    let (items, memories) = match listed.first() {
+        Some(id) => crate::oauth::disconnect(&st.app, &crate::oauth::AccountRef::new(provider, id.as_str())),
+        None => crate::oauth::disconnect_old_data(&st.app, provider),
+    }.map_err(vault_aware)?;
     Ok(Json(json!({"provider": provider.name(), "removed_items": items, "removed_memories": memories})))
 }
 
@@ -1481,10 +1694,12 @@ async fn get_sources(State(st): S) -> ApiResult {
     let store = &st.app.store;
     let learned = |source: &str| store.memories_by_source(source, 500).map(|m| m.len()).unwrap_or(0);
     let hosts: Vec<String> = crate::sources::calendar_links(&cfg).iter().filter_map(|l| url::Url::parse(&crate::sources::normalize_calendar_url(l)).ok()).filter_map(|u| u.host_str().map(String::from)).collect();
-    let google = crate::oauth::Provider::Google.connected(&cfg);
-    let microsoft = crate::oauth::Provider::Microsoft.connected(&cfg);
-    let oauth_email_count = store.knowledge_count("google_email") + store.knowledge_count("microsoft_email");
-    let oauth_calendar_count = store.knowledge_count("google_calendar") + store.knowledge_count("microsoft_calendar");
+    // Any account connected; counts add up every account's sources by family.
+    let google = !crate::oauth::connected_accounts(&cfg, crate::oauth::Provider::Google).map_err(vault_aware)?.is_empty();
+    let microsoft = !crate::oauth::connected_accounts(&cfg, crate::oauth::Provider::Microsoft).map_err(vault_aware)?.is_empty();
+    let family = |bases: &[&str]| bases.iter().map(|b| store.knowledge_count_family(b)).sum::<i64>();
+    let oauth_email_count = family(&["google_email", "microsoft_email"]);
+    let oauth_calendar_count = family(&["google_calendar", "microsoft_calendar"]);
     Ok(Json(json!({
         "onboarded": store.kv_get("onboarded").is_some(),
         "demo": crate::llm::is_demo(&cfg),
@@ -1589,18 +1804,32 @@ async fn disconnect_source(State(st): S, Path(name): Path<String>) -> ApiResult 
     if !crate::sources::SOURCES.contains(&name.as_str()) {
         return Err(ApiError(StatusCode::NOT_FOUND, "Unknown source.".into()));
     }
-    // A provider-specific source cannot be safely removed through the
-    // legacy route: its OAuth credentials and background sync remain live.
-    // Only the OAuth disconnect endpoint acquires the transition/learning
-    // gates, revokes local credentials and erases both associated sources.
-    if matches!(name.as_str(), "google_email" | "google_calendar" |
-                             "microsoft_email" | "microsoft_calendar") {
-        return Err(bad("Disconnect Google or Microsoft under Settings > Google and Microsoft accounts to remove its data."));
-    }
     let cfg = st.app.cfg();
+    // A bare OAuth name belongs to no account. While the provider's upgrade is incomplete the
+    // migration still needs those rows, so only the OAuth disconnect may remove them. Once it is
+    // done no listed account uses bare names, so what is left (rows brought back by restoring a
+    // backup from before the upgrade) may be erased here.
+    if let Some(provider) = crate::oauth::Provider::of_base(&name) {
+        if crate::oauth::upgrade_pending(&cfg, provider).map_err(vault_aware)? {
+            return Err(bad("Disconnect Google or Microsoft under Settings > Google and Microsoft accounts to remove its data."));
+        }
+        let items = st.app.store.clear_knowledge(&name)?;
+        let memories = st.app.store.delete_memories_by_source(&name)?;
+        return Ok(Json(json!({"removed_items": items, "removed_memories": memories})));
+    }
+    // OAuth consent covers both mail and calendar. Do not silently claim that clicking a legacy
+    // source's Disconnect button removed an account: refused while any account of either provider
+    // is listed, a signed-out one included.
+    if name == "email" || name == "calendar" {
+        for provider in crate::oauth::Provider::ALL {
+            if crate::oauth::any_listed(&cfg, provider).map_err(vault_aware)? {
+                return Err(bad("An OAuth account is still connected. Disconnect Google or Microsoft under Settings > Google and Microsoft accounts first."));
+            }
+        }
+    }
     // The password-based mailbox and the link-based calendar are their own sources. Disconnecting them touches only
-    // what they hold ("email" and "calendar" rows), never a signed-in Google or Microsoft account, which has
-    // its own Disconnect and its own sources (google_email, microsoft_calendar, ...).
+    // what they hold ("email" and "calendar" rows), never a Google or Microsoft account, which has
+    // its own Disconnect and its own sources (google_email:<id>, microsoft_calendar:<id>, ...).
     match name.as_str() {
         "email" => cfg.store_secret("email_password", "")?,
         "calendar" => cfg.store_secret("calendar_links", "")?,
@@ -1684,23 +1913,35 @@ mod tests {
     }
 
     /// The server over `router`, with the given model. `accept` accepts the risk notice first.
+    /// Its home uses the test vault, so OAuth state never reaches the real Keychain.
     async fn harness(llm: Arc<dyn Llm>, accept: bool, tweak: impl FnOnce(&mut Config)) -> Harness {
+        harness_with_http(llm, accept, tweak, crate::oauth::ProviderHttp::Live).await
+    }
+
+    async fn harness_with_http(llm: Arc<dyn Llm>, accept: bool, tweak: impl FnOnce(&mut Config), http: crate::oauth::ProviderHttp) -> Harness {
         let dir = tempfile::tempdir().unwrap();
         let mut cfg = Config { home: dir.path().join("home"), ..Default::default() };
         cfg.agent.auto_memory = false;
         tweak(&mut cfg);
         cfg.ensure_home().unwrap();
+        cfg.enroll_test_vault();
         let app = Arc::new(App::assemble(cfg, dir.path().join("ws"), Store::in_memory().unwrap(), llm).await.unwrap());
         if accept {
             crate::risk_notice::accept_current(&app.store).unwrap();
         }
-        serve_app(dir, app)
+        serve_app_with_http(dir, app, http)
     }
 
     /// The server over `router` for an app that is already built.
     fn serve_app(dir: tempfile::TempDir, app: Arc<App>) -> Harness {
+        serve_app_with_http(dir, app, crate::oauth::ProviderHttp::Live)
+    }
+
+    fn serve_app_with_http(dir: tempfile::TempDir, app: Arc<App>, http: crate::oauth::ProviderHttp) -> Harness {
         let (connect, incoming) = tokio::sync::mpsc::unbounded_channel();
-        let served = router(app.clone(), "test-token".into());
+        let bind = app.cfg().server.bind.clone();
+        let loopback_only = matches!(bind.as_str(), "127.0.0.1" | "localhost" | "::1");
+        let served = router_with_http(app.clone(), "test-token".into(), loopback_only, http);
         tokio::spawn(async move { axum::serve(Pipes(incoming), served).await });
         Harness { dir, app, connect }
     }
@@ -1719,7 +1960,7 @@ mod tests {
         assert_eq!((after["mail_local"]["connected"].clone(), after["mail_local"]["indexed"].clone()), (json!(true), json!(1)));
         assert_eq!(after["email"]["imap_connected"], false, "it is not the IMAP mailbox");
         // Untrusted: facts learned from it start unconfirmed, same as google_email.
-        assert!(crate::memory::OUTSIDE_SOURCES.contains(&"mail_local") && crate::memory::OUTSIDE_SOURCES.contains(&"google_email"));
+        assert!(crate::memory::is_outside("mail_local") && crate::memory::is_outside("google_email"));
         assert_eq!(h.send("POST", "/sources/mail_local", json!({"messages": "nope"})).await.status, 400);
         assert_eq!(h.send("POST", "/sources/mail_local", json!({})).await.status, 400, "no messages key is not a sync");
         let gone = h.json("DELETE", "/sources/mail_local", Value::Null).await;
@@ -1741,8 +1982,8 @@ mod tests {
         let after = h.json("GET", "/sources", Value::Null).await;
         assert_eq!(after["calendar_local"]["connected"], true);
         assert_eq!(after["calendar_local"]["indexed"], 1);
-        // Outside content: its learned facts start unconfirmed (OUTSIDE_SOURCES), and the events are never in the prompt.
-        assert!(crate::memory::OUTSIDE_SOURCES.contains(&"calendar_local"));
+        // Outside content: its learned facts start unconfirmed (memory::is_outside), and the events are never in the prompt.
+        assert!(crate::memory::is_outside("calendar_local"));
         let bad_shape = h.send("POST", "/sources/calendar_local", json!({"events": "nope"})).await;
         assert_eq!(bad_shape.status, 400);
         assert_eq!(h.send("POST", "/sources/calendar_local", json!({})).await.status, 400, "no events key is not a sync");
@@ -1754,16 +1995,17 @@ mod tests {
     }
 
     /// A signed-in Google account and a password-based mailbox side by side: connecting the second is
-    /// not refused, each reports its own state, they are searched together, and each disconnects alone.
+    /// not refused, each reports its own state, and they are searched together. The mailbox's own
+    /// Disconnect waits until no account is listed, so it never seems to remove the account.
     #[tokio::test]
     async fn password_mailbox_and_oauth_account_coexist_with_independent_state() {
         let h = harness(scripted(vec![]), true, |_| {}).await;
         let cfg = (*h.app.cfg()).clone();
-        let _forget = (ForgetSecret(cfg.clone(), "oauth_google_refresh_token"), ForgetSecret(cfg.clone(), "email_password"));
-        cfg.store_secret("oauth_google_refresh_token", "refresh").unwrap();
+        let _forget = ForgetSecret(cfg.clone(), "email_password");
+        let account = add_google_account(&h, "user-1", "refresh-a", Some("a@example.com"));
         let now = crate::util::now_ts();
-        h.app.store.upsert_knowledge("google_email", "g1", "Invoice from Acme", "Please pay the Acme invoice", now).unwrap();
-        h.app.store.upsert_knowledge("google_calendar", "g2", "Acme review", "When: soon", now + 60).unwrap();
+        h.app.store.upsert_knowledge(&account.mail_source(), "g1", "Invoice from Acme", "Please pay the Acme invoice", now).unwrap();
+        h.app.store.upsert_knowledge(&account.calendar_source(), "g2", "Acme review", "When: soon", now + 60).unwrap();
         let before = h.json("GET", "/sources", Value::Null).await;
         assert_eq!(before["email"]["connected"], true, "the combined flag still counts the account");
         assert_eq!(before["email"]["imap_connected"], false, "but the password mailbox is not connected");
@@ -1779,22 +2021,440 @@ mod tests {
         h.app.store.upsert_knowledge("email", "m1", "Invoice from Beta", "Please pay the Beta invoice", now).unwrap();
         // Both mailboxes are read together.
         let found = crate::sources::search(&h.app.store, "invoice", Some("email"), 10).unwrap();
-        assert!(found.contains("[google_email] Invoice from Acme") && found.contains("[email] Invoice from Beta"), "{found}");
+        assert!(found.contains(&format!("[{}] Invoice from Acme", account.mail_source())) && found.contains("[email] Invoice from Beta"), "{found}");
         assert!(crate::sources::search(&h.app.store, "invoice", None, 10).unwrap().contains("Acme"));
 
-        // Disconnecting the mailbox leaves the Google account, its data and its connection.
-        assert_eq!(h.send("DELETE", "/sources/email", Value::Null).await.status, 200, "no longer refused because an account is connected");
+        // While an account is listed, the mailbox's and the link calendar's Disconnect are refused.
+        assert_eq!(h.send("DELETE", "/sources/email", Value::Null).await.status, 400);
+        assert_eq!(h.send("DELETE", "/sources/calendar", Value::Null).await.status, 400);
+        assert_eq!(h.app.store.knowledge_count("email"), 1);
+        // The account's own Disconnect touches only the account; then the mailbox disconnects alone.
+        h.json("DELETE", &format!("/oauth/google/accounts/{}", account.id), Value::Null).await;
+        assert_eq!(h.json("GET", "/sources", Value::Null).await["email"]["imap_connected"], true, "the mailbox is untouched");
+        assert_eq!(h.send("DELETE", "/sources/email", Value::Null).await.status, 200);
         let after = h.json("GET", "/sources", Value::Null).await;
         assert_eq!(after["email"]["imap_connected"], false);
-        assert_eq!(after["oauth"]["google"], true);
         assert_eq!(h.app.store.knowledge_count("email"), 0);
-        assert_eq!(h.app.store.knowledge_count("google_email"), 1);
-        assert_eq!(h.app.store.knowledge_count("google_calendar"), 1);
-        // The link calendar is just as independent of the account calendars.
         h.app.store.upsert_knowledge("calendar", "c1", "Dentist", "When: soon", now + 120).unwrap();
         assert_eq!(h.send("DELETE", "/sources/calendar", Value::Null).await.status, 200);
         assert_eq!(h.app.store.knowledge_count("calendar"), 0);
-        assert_eq!(h.app.store.knowledge_count("google_calendar"), 1);
+    }
+
+    // ---------- several OAuth accounts ----------
+
+    use crate::oauth::{AccountRef, FakeProvider, Provider, ProviderHttp};
+
+    const ID_A: &str = "68c0b45ff8d4a21e5bb2430d4507a770";
+    const SIGN_IN_KEYS: [&str; 7] = ["account_id", "first_sync", "first_sync_message", "label", "message", "provider", "status"];
+
+    fn google_token(client: &str, refresh: &str, sub: &str, email: Option<&str>) -> Value {
+        use base64::Engine as _;
+        let mut claims = json!({"aud": client, "sub": sub});
+        if let Some(email) = email {
+            claims["email"] = json!(email);
+        }
+        let id_token = format!("e30.{}.signature", base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(claims.to_string()));
+        json!({"access_token": format!("access-{refresh}"), "refresh_token": refresh, "id_token": id_token,
+               "scope": "openid email https://www.googleapis.com/auth/gmail.readonly https://www.googleapis.com/auth/calendar.readonly"})
+    }
+
+    fn add_account(h: &Harness, provider: Provider, client: &str, sub: &str, refresh: &str, email: Option<&str>) -> AccountRef {
+        crate::oauth::install(&h.app.cfg(), provider, client, &google_token(client, refresh, sub, email), None).unwrap().account
+    }
+
+    fn add_google_account(h: &Harness, sub: &str, refresh: &str, email: Option<&str>) -> AccountRef {
+        add_account(h, Provider::Google, "cid", sub, refresh, email)
+    }
+
+    fn sign_out(h: &Harness, account: &AccountRef) {
+        let cfg = h.app.cfg();
+        let mut record = crate::oauth::read_record(&cfg, account).unwrap().unwrap();
+        record.needs_sign_in = true;
+        crate::oauth::write_record(&cfg, account, &record).unwrap();
+    }
+
+    /// A server over a scripted provider, with no bundled client ID for either provider.
+    async fn oauth_harness() -> (Harness, Arc<FakeProvider>) {
+        let fake = FakeProvider::new();
+        let h = harness_with_http(scripted(vec![]), true, |_| {}, ProviderHttp::Fake(fake.clone())).await;
+        for p in Provider::ALL {
+            crate::oauth::set_test_bundled_client_id(&h.app.cfg(), p, None);
+        }
+        (h, fake)
+    }
+
+    fn query_of(url: &str) -> HashMap<String, String> {
+        url::Url::parse(url).unwrap().query_pairs().into_owned().collect()
+    }
+
+    fn keys(v: &Value) -> Vec<String> {
+        let mut k: Vec<String> = v.as_object().unwrap().keys().cloned().collect();
+        k.sort();
+        k
+    }
+
+    /// Start a sign-in that must be accepted: its attempt handle, its OAuth state and its URL's query.
+    async fn start_sign_in(h: &Harness, provider: &str, body: Value) -> (String, String, HashMap<String, String>) {
+        let started = h.json("POST", &format!("/oauth/{provider}/start"), body).await;
+        assert_eq!(keys(&started), vec!["attempt", "authorization_url", "expires_in_seconds", "provider"]);
+        assert_eq!(started["expires_in_seconds"], 600);
+        let query = query_of(started["authorization_url"].as_str().unwrap());
+        (started["attempt"].as_str().unwrap().to_string(), query["state"].clone(), query)
+    }
+
+    /// The provider's redirect to the callback: its status and its page.
+    async fn callback(h: &Harness, provider: &str, pairs: &[(&str, &str)]) -> (u16, String) {
+        let query = url::form_urlencoded::Serializer::new(String::new()).extend_pairs(pairs).finish();
+        let reply = h.send_raw("GET", &format!("/oauth/callback/{provider}?{query}")).await;
+        let status = reply.status;
+        (status, reply.text().await)
+    }
+
+    async fn poll(h: &Harness, attempt: &str) -> Value {
+        let record = h.json("GET", &format!("/oauth/sign-ins/{attempt}"), Value::Null).await;
+        assert_eq!(keys(&record), SIGN_IN_KEYS.to_vec(), "{record}");
+        record
+    }
+
+    async fn poll_until_synced(h: &Harness, attempt: &str) -> Value {
+        for _ in 0..500 {
+            let record = poll(h, attempt).await;
+            if record["first_sync"] != "running" {
+                return record;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        panic!("the first sync never ended");
+    }
+
+    #[tokio::test]
+    async fn i6_provider_error_text_is_never_shown() {
+        let (h, fake) = oauth_harness().await;
+        let secret = "PROVIDER-TEXT <b>do not show</b>";
+        // Google sends an error back.
+        let (attempt, state, _) = start_sign_in(&h, "google", json!({"client_id": "cid"})).await;
+        let (status, page) = callback(&h, "google", &[("state", &state), ("error", "admin_policy_enforced"), ("error_description", secret)]).await;
+        let want = crate::oauth::describe_failure(Provider::Google, Some("admin_policy_enforced"), None);
+        assert_eq!(status, 400);
+        assert!(page.contains(&escape_html(&want)), "{page}");
+        let record = poll(&h, &attempt).await;
+        assert_eq!((record["status"].as_str(), record["message"].as_str()), (Some("failed"), Some(want.as_str())));
+        // Microsoft: only the AADSTS digits are kept.
+        let (attempt, state, _) = start_sign_in(&h, "microsoft", json!({"client_id": "ms-cid"})).await;
+        let (status, ms_page) = callback(&h, "microsoft", &[("state", &state), ("error", "invalid_request"), ("error_description", &format!("AADSTS65001: {secret}"))]).await;
+        assert_eq!(status, 400);
+        assert!(ms_page.contains("AADSTS65001"), "{ms_page}");
+        let ms_record = poll(&h, &attempt).await;
+        assert!(ms_record["message"].as_str().unwrap().contains("needs an admin to approve Heron"));
+        // A refusal from the token endpoint: its description is dropped too.
+        fake.token("code-x", 400, json!({"error": "invalid_grant", "error_description": secret}));
+        let (attempt, state, _) = start_sign_in(&h, "google", json!({"client_id": "cid"})).await;
+        let (status, token_page) = callback(&h, "google", &[("state", &state), ("code", "code-x")]).await;
+        assert_eq!(status, 400);
+        assert!(token_page.contains("(HTTP 400)"), "{token_page}");
+        let token_record = poll(&h, &attempt).await;
+        for shown in [page, ms_page, token_page, record.to_string(), ms_record.to_string(), token_record.to_string()] {
+            assert!(!shown.contains("PROVIDER-TEXT") && !shown.contains("do not show"), "provider text was shown: {shown}");
+        }
+    }
+
+    #[tokio::test]
+    async fn i7_oauth_status_lists_accounts_without_secrets() {
+        let (h, _) = oauth_harness().await;
+        let a = add_google_account(&h, "user-1", "refresh-a", Some("you@gmail.com"));
+        let b = add_google_account(&h, "user-2", "refresh-b", None);
+        sign_out(&h, &b);
+        let cfg = h.app.cfg();
+        let epochs: Vec<String> = [&a, &b].iter().map(|x| crate::oauth::read_record(&cfg, x).unwrap().unwrap().epoch).collect();
+        let status = h.json("GET", "/oauth", Value::Null).await;
+        let provider_keys = vec!["accounts", "client_configured", "connected", "max_accounts", "provider", "read_only", "upgrade_pending"];
+        let google = &status["providers"][0];
+        assert_eq!(keys(google), provider_keys);
+        assert_eq!((google["provider"].as_str(), google["connected"].as_bool(), google["max_accounts"].as_u64(), google["upgrade_pending"].as_bool(), google["client_configured"].as_bool(), google["read_only"].as_bool()),
+            (Some("google"), Some(true), Some(5), Some(false), Some(true), Some(true)));
+        assert_eq!(google["accounts"], json!([
+            {"id": a.id, "label": "you@gmail.com", "connected": true, "needs_sign_in": false},
+            {"id": b.id, "label": null, "connected": false, "needs_sign_in": true},
+        ]));
+        for account in google["accounts"].as_array().unwrap() {
+            assert_eq!(keys(account), vec!["connected", "id", "label", "needs_sign_in"]);
+        }
+        let microsoft = &status["providers"][1];
+        assert_eq!(keys(microsoft), provider_keys);
+        assert_eq!((microsoft["provider"].as_str(), microsoft["connected"].as_bool(), microsoft["accounts"].clone()), (Some("microsoft"), Some(false), json!([])));
+        let text = status.to_string();
+        for secret in ["refresh-a", "refresh-b", "user-1", "user-2", epochs[0].as_str(), epochs[1].as_str()] {
+            assert!(!text.contains(secret), "{secret} in {text}");
+        }
+        // The sources view says only whether any account is connected.
+        let sources = h.json("GET", "/sources", Value::Null).await;
+        assert_eq!(sources["oauth"], json!({"google": true, "microsoft": false}));
+        assert!(!sources.to_string().contains("refresh-a"));
+    }
+
+    #[tokio::test]
+    async fn provider_level_delete_refuses_when_two_accounts_exist() {
+        let (h, _) = oauth_harness().await;
+        let a = add_google_account(&h, "user-1", "refresh-a", None);
+        add_google_account(&h, "user-2", "refresh-b", None);
+        h.app.store.upsert_knowledge(&a.mail_source(), "m1", "Invoice", "Pay", 1).unwrap();
+        let reply = h.send("DELETE", "/oauth/google", Value::Null).await;
+        assert_eq!(reply.status, 409);
+        assert_eq!(reply.json().await["error"], "Several Google accounts are set up in Heron. Disconnect them one at a time in the Heron Mac app's Settings.");
+        assert_eq!(crate::oauth::read_registry(&h.app.cfg(), Provider::Google).unwrap().len(), 2, "nothing was disconnected");
+        assert_eq!(h.app.store.knowledge_count(&a.mail_source()), 1);
+        // The other provider is unaffected.
+        assert_eq!(h.json("DELETE", "/oauth/microsoft", Value::Null).await["removed_items"], 0);
+    }
+
+    #[tokio::test]
+    async fn provider_level_sync_and_delete_with_zero_and_one_account() {
+        let (h, fake) = oauth_harness().await;
+        let cfg = h.app.cfg();
+        // No account: nothing to sync; the delete removes what is left from before the upgrade.
+        assert_eq!(h.json("POST", "/oauth/google/sync", json!({})).await, json!({"provider": "google", "emails": 0, "events": 0}));
+        cfg.store_vault_only_secret("oauth_google_refresh_token", "refresh-old").unwrap();
+        h.app.store.upsert_knowledge("google_email", "old", "Old", "From before", 1).unwrap();
+        assert_eq!(h.json("DELETE", "/oauth/google", Value::Null).await, json!({"provider": "google", "removed_items": 1, "removed_memories": 0}));
+        assert!(!crate::oauth::upgrade_pending(&cfg, Provider::Google).unwrap());
+        assert_eq!(h.json("DELETE", "/oauth/google", Value::Null).await, json!({"provider": "google", "removed_items": 0, "removed_memories": 0}));
+        // One account: it syncs, and the delete disconnects it.
+        let a = add_google_account(&h, "user-1", "refresh-a", None);
+        fake.token("refresh-a", 200, json!({"access_token": "access-a"}));
+        fake.api("access-a", crate::oauth::GMAIL_MESSAGES, json!({"messages": [{"id": "m1"}]}));
+        fake.api("access-a", &format!("{}/m1", crate::oauth::GMAIL_MESSAGES), json!({"payload": {"headers": [{"name": "Subject", "value": "Invoice"}]}, "snippet": "Pay", "internalDate": "1000000"}));
+        fake.api("access-a", crate::oauth::GOOGLE_EVENTS, json!({"items": [{"id": "e1", "summary": "Review", "start": {"dateTime": "2030-01-01T10:00:00Z"}}]}));
+        assert_eq!(h.json("POST", "/oauth/google/sync", json!({})).await, json!({"provider": "google", "emails": 1, "events": 1}));
+        // A second account that fails doesn't undo the first: the error comes after both were tried.
+        let b = add_google_account(&h, "user-2", "refresh-b", None);
+        h.app.store.clear_knowledge(&a.mail_source()).unwrap();
+        assert_eq!(h.send("POST", "/oauth/google/sync", json!({})).await.status, 400);
+        assert_eq!(h.app.store.knowledge_count(&a.mail_source()), 1, "the account that succeeded keeps its new data");
+        h.json("DELETE", &format!("/oauth/google/accounts/{}", b.id), Value::Null).await;
+        assert_eq!(h.json("DELETE", "/oauth/google", Value::Null).await, json!({"provider": "google", "removed_items": 2, "removed_memories": 0}));
+        assert!(crate::oauth::read_registry(&cfg, Provider::Google).unwrap().is_empty());
+        assert_eq!(h.app.store.knowledge_count_family("google_email"), 0);
+    }
+
+    #[tokio::test]
+    async fn sign_in_records_report_added_renewed_and_failed() {
+        let (h, fake) = oauth_harness().await;
+        // Waiting.
+        let (attempt, state, _) = start_sign_in(&h, "google", json!({"client_id": "cid"})).await;
+        let waiting = poll(&h, &attempt).await;
+        assert_eq!(waiting, json!({"status": "waiting", "provider": "google", "account_id": null, "label": null, "message": null, "first_sync": null, "first_sync_message": null}));
+        // Added, and its first sync for that account only.
+        fake.token("code-1", 200, google_token("cid", "refresh-a", "user-1", Some("you@gmail.com")));
+        fake.token("refresh-a", 200, json!({"access_token": "access-a"}));
+        let (status, page) = callback(&h, "google", &[("state", &state), ("code", "code-1")]).await;
+        assert_eq!(status, 200);
+        assert!(page.contains("Account connected") && page.contains("You can close this tab and return to Heron."), "{page}");
+        let added = poll_until_synced(&h, &attempt).await;
+        assert_eq!(added, json!({"status": "added", "provider": "google", "account_id": ID_A, "label": "you@gmail.com", "message": null, "first_sync": "done", "first_sync_message": null}));
+        // The same state again: expired or already used.
+        let (status, page) = callback(&h, "google", &[("state", &state), ("code", "code-1")]).await;
+        assert!(status == 400 && page.contains("expired or was already used"), "{page}");
+        // Renewed.
+        let (attempt, state, _) = start_sign_in(&h, "google", json!({})).await;
+        fake.token("code-2", 200, google_token("cid", "refresh-a2", "user-1", None));
+        fake.token("refresh-a2", 200, json!({"access_token": "access-a2"}));
+        let (status, page) = callback(&h, "google", &[("state", &state), ("code", "code-2")]).await;
+        assert!(status == 200 && page.contains("Account renewed"), "{page}");
+        let renewed = poll_until_synced(&h, &attempt).await;
+        assert_eq!((renewed["status"].as_str(), renewed["label"].as_str(), renewed["first_sync"].as_str()), (Some("renewed"), Some("you@gmail.com"), Some("done")));
+        // Signed in, but the first read failed.
+        let (attempt, state, _) = start_sign_in(&h, "google", json!({})).await;
+        fake.token("code-3", 200, google_token("cid", "refresh-a3", "user-1", None));
+        callback(&h, "google", &[("state", &state), ("code", "code-3")]).await;
+        let synced = poll_until_synced(&h, &attempt).await;
+        assert_eq!((synced["status"].as_str(), synced["first_sync"].as_str()), (Some("renewed"), Some("failed")));
+        assert!(synced["first_sync_message"].as_str().is_some_and(|m| !m.contains("refresh-a3")), "{synced}");
+        // Failed: the code was refused.
+        let (attempt, state, _) = start_sign_in(&h, "google", json!({})).await;
+        let (status, _) = callback(&h, "google", &[("state", &state), ("code", "code-unknown")]).await;
+        assert_eq!(status, 400);
+        let failed = poll(&h, &attempt).await;
+        assert_eq!((failed["status"].as_str(), failed["account_id"].clone(), failed["first_sync"].clone()), (Some("failed"), Value::Null, Value::Null));
+        assert!(failed["message"].as_str().unwrap().contains("(HTTP 400)"));
+        // Failed: neither a code nor an error, and a callback on the other provider's path.
+        for path in ["google", "microsoft"] {
+            let (attempt, state, _) = start_sign_in(&h, "google", json!({})).await;
+            let pairs: Vec<(&str, &str)> = if path == "google" { vec![("state", &state)] } else { vec![("state", &state), ("code", "code-1")] };
+            assert_eq!(callback(&h, path, &pairs).await.0, 400);
+            let record = poll(&h, &attempt).await;
+            assert_eq!((record["status"].as_str(), record["message"].as_str()), (Some("failed"), Some(crate::oauth::GENERIC_FAILURE)), "{path}");
+        }
+        // An unknown handle is expired, not an error.
+        assert_eq!(poll(&h, "no-such-attempt").await["status"], "expired");
+    }
+
+    #[tokio::test]
+    async fn start_picks_the_client_id_in_order() {
+        let (h, _) = oauth_harness().await;
+        let cfg = h.app.cfg();
+        let client = |q: &HashMap<String, String>| q["client_id"].clone();
+        // Nothing at all: the existing error.
+        let reply = h.send("POST", "/oauth/google/start", json!({})).await;
+        assert_eq!(reply.status, 400);
+        assert!(reply.json().await["error"].as_str().unwrap().contains("no public desktop OAuth client ID"));
+        // The bundled ID.
+        crate::oauth::set_test_bundled_client_id(&cfg, Provider::Google, Some("bundled-cid"));
+        assert_eq!(client(&start_sign_in(&h, "google", json!({})).await.2), "bundled-cid");
+        // A listed account's stored ID beats it: the most recently added one that has one.
+        let a = add_account(&h, Provider::Google, "old-cid", "user-1", "refresh-a", Some("you@gmail.com"));
+        assert_eq!(client(&start_sign_in(&h, "google", json!({})).await.2), "old-cid");
+        add_account(&h, Provider::Google, "new-cid", "user-2", "refresh-b", None);
+        assert_eq!(client(&start_sign_in(&h, "google", json!({})).await.2), "new-cid");
+        // The body's ID beats them all.
+        let q = start_sign_in(&h, "google", json!({"client_id": " body-cid "})).await.2;
+        assert_eq!(client(&q), "body-cid");
+        assert_eq!(q.get("prompt").map(String::as_str), Some("select_account consent"), "Add shows the account chooser");
+        // Sign in again: the account's own ID, and its address as the hint.
+        let q = start_sign_in(&h, "google", json!({"account_id": a.id, "client_id": "body-cid"})).await.2;
+        assert_eq!(client(&q), "old-cid");
+        assert_eq!((q.get("login_hint").map(String::as_str), q.get("prompt").map(String::as_str)), (Some("you@gmail.com"), Some("consent")));
+        // Sign in again for an account whose record has no client ID: the Add order.
+        let mut record = crate::oauth::read_record(&cfg, &a).unwrap().unwrap();
+        record.client_id = None;
+        crate::oauth::write_record(&cfg, &a, &record).unwrap();
+        assert_eq!(client(&start_sign_in(&h, "google", json!({"account_id": a.id})).await.2), "new-cid");
+        assert_eq!(client(&start_sign_in(&h, "google", json!({"account_id": a.id, "client_id": "body-cid"})).await.2), "body-cid");
+    }
+
+    #[tokio::test]
+    async fn start_with_an_unknown_account_id_is_404() {
+        let (h, _) = oauth_harness().await;
+        let a = add_google_account(&h, "user-1", "refresh-a", None);
+        let unlisted = crate::oauth::account_id(Provider::Google, "user-9");
+        for id in [json!(unlisted), json!("not-an-id"), json!(a.id.to_uppercase()), json!(5)] {
+            let reply = h.send("POST", "/oauth/google/start", json!({"account_id": id, "client_id": "cid"})).await;
+            assert_eq!(reply.status, 404, "{id}");
+        }
+        assert_eq!(h.send("POST", "/oauth/microsoft/start", json!({"account_id": a.id, "client_id": "cid"})).await.status, 404, "listed for Google only");
+        assert_eq!(h.send("POST", "/oauth/yahoo/start", json!({"client_id": "cid"})).await.status, 400);
+        assert_eq!(h.send("DELETE", &format!("/oauth/google/accounts/{unlisted}"), Value::Null).await.status, 404);
+        assert_eq!(h.send("DELETE", "/oauth/google/accounts/not-an-id", Value::Null).await.status, 404);
+        start_sign_in(&h, "google", json!({"account_id": a.id, "client_id": "cid"})).await;
+    }
+
+    #[tokio::test]
+    async fn the_sign_in_map_refuses_a_seventeenth_record() {
+        let (h, _) = oauth_harness().await;
+        let mut started = vec![];
+        for _ in 0..16 {
+            started.push(start_sign_in(&h, "google", json!({"client_id": "cid"})).await);
+        }
+        let mut attempts: Vec<&String> = started.iter().map(|(a, _, _)| a).collect();
+        attempts.sort();
+        attempts.dedup();
+        assert_eq!(attempts.len(), 16, "every attempt has its own handle");
+        let reply = h.send("POST", "/oauth/google/start", json!({"client_id": "cid"})).await;
+        assert_eq!(reply.status, 429);
+        assert_eq!(reply.json().await["error"], "Too many unfinished sign-ins. Try again later.");
+        // A finished record still counts, so a late poll can see it.
+        let (attempt, state, _) = &started[0];
+        callback(&h, "google", &[("state", state), ("error", "access_denied")]).await;
+        assert_eq!(poll(&h, attempt).await["status"], "failed");
+        assert_eq!(h.send("POST", "/oauth/google/start", json!({"client_id": "cid"})).await.status, 429);
+        assert_eq!(poll(&h, &started[15].0).await["status"], "waiting");
+    }
+
+    #[tokio::test]
+    async fn disconnect_fails_waiting_sign_ins_with_a_message() {
+        let (h, fake) = oauth_harness().await;
+        let a = add_google_account(&h, "user-1", "refresh-a", None);
+        let (google_attempt, google_state, _) = start_sign_in(&h, "google", json!({"client_id": "cid"})).await;
+        let (microsoft_attempt, _, _) = start_sign_in(&h, "microsoft", json!({"client_id": "ms-cid"})).await;
+        let gone = h.json("DELETE", &format!("/oauth/google/accounts/{}", a.id), Value::Null).await;
+        assert_eq!(gone, json!({"provider": "google", "account_id": a.id, "removed_items": 0, "removed_memories": 0}));
+        let cancelled = poll(&h, &google_attempt).await;
+        assert_eq!((cancelled["status"].as_str(), cancelled["message"].as_str()), (Some("failed"), Some(crate::oauth::cancelled_message(Provider::Google).as_str())));
+        assert_eq!(poll(&h, &microsoft_attempt).await["status"], "waiting", "the other provider's sign-in goes on");
+        // The cancelled sign-in's late callback can't bring the account back.
+        fake.token("code-late", 200, google_token("cid", "refresh-late", "user-1", None));
+        let (status, page) = callback(&h, "google", &[("state", &google_state), ("code", "code-late")]).await;
+        assert!(status == 400 && page.contains("expired or was already used"), "{page}");
+        assert!(crate::oauth::read_registry(&h.app.cfg(), Provider::Google).unwrap().is_empty());
+        assert_eq!(h.send("DELETE", &format!("/oauth/google/accounts/{}", a.id), Value::Null).await.status, 404);
+    }
+
+    #[tokio::test]
+    async fn disconnect_source_refuses_legacy_email_while_a_signed_out_account_is_listed() {
+        let (h, _) = oauth_harness().await;
+        let a = add_google_account(&h, "user-1", "refresh-a", None);
+        sign_out(&h, &a);
+        assert_eq!(h.json("GET", "/sources", Value::Null).await["oauth"]["google"], false, "signed out, so not connected");
+        h.app.store.upsert_knowledge("email", "m1", "IMAP", "x", 1).unwrap();
+        for name in ["email", "calendar"] {
+            let reply = h.send("DELETE", &format!("/sources/{name}"), Value::Null).await;
+            assert_eq!(reply.status, 400, "{name}");
+            assert!(reply.json().await["error"].as_str().unwrap().contains("Disconnect Google or Microsoft"));
+        }
+        assert_eq!(h.app.store.knowledge_count("email"), 1);
+        assert_eq!(h.send("DELETE", "/sources/documents", Value::Null).await.status, 200, "other sources are not refused");
+        h.json("DELETE", &format!("/oauth/google/accounts/{}", a.id), Value::Null).await;
+        // A Microsoft account counts the same way.
+        let m = add_account(&h, Provider::Microsoft, "ms-cid", "user-2", "refresh-m", None);
+        assert_eq!(h.send("DELETE", "/sources/email", Value::Null).await.status, 400);
+        h.json("DELETE", &format!("/oauth/microsoft/accounts/{}", m.id), Value::Null).await;
+        assert_eq!(h.json("DELETE", "/sources/email", Value::Null).await["removed_items"], 1);
+    }
+
+    #[tokio::test]
+    async fn oauth_status_reports_upgrade_pending_and_client_configured() {
+        let (h, _) = oauth_harness().await;
+        let cfg = h.app.cfg();
+        let status = || async { h.json("GET", "/oauth", Value::Null).await };
+        let field = |v: &Value, i: usize, k: &str| v["providers"][i][k].clone();
+        let now = status().await;
+        assert_eq!((field(&now, 0, "client_configured"), field(&now, 0, "upgrade_pending")), (json!(false), json!(false)));
+        // A bundled client ID.
+        crate::oauth::set_test_bundled_client_id(&cfg, Provider::Google, Some("bundled-cid"));
+        let now = status().await;
+        assert_eq!((field(&now, 0, "client_configured"), field(&now, 1, "client_configured")), (json!(true), json!(false)));
+        // Or a listed account's record with a client ID.
+        crate::oauth::set_test_bundled_client_id(&cfg, Provider::Google, None);
+        let a = add_google_account(&h, "user-1", "refresh-a", None);
+        assert_eq!(field(&status().await, 0, "client_configured"), json!(true));
+        let mut record = crate::oauth::read_record(&cfg, &a).unwrap().unwrap();
+        record.client_id = None;
+        crate::oauth::write_record(&cfg, &a, &record).unwrap();
+        assert_eq!(field(&status().await, 0, "client_configured"), json!(false));
+        // An old refresh token, in the vault or only in the fallback file, means the upgrade is pending.
+        cfg.store_vault_only_secret("oauth_google_refresh_token", "refresh-old").unwrap();
+        std::fs::write(cfg.home.join("secrets.json"), json!({"oauth_microsoft_refresh_token": "file-refresh"}).to_string()).unwrap();
+        let now = status().await;
+        assert_eq!((field(&now, 0, "upgrade_pending"), field(&now, 1, "upgrade_pending")), (json!(true), json!(true)));
+        assert_eq!(now["providers"][0]["accounts"].as_array().unwrap().len(), 1, "what the registry holds is still listed");
+        // A vault read error is a 503 with the fixed message, never an empty list.
+        for path in ["/oauth", "/sources"] {
+            cfg.fail_next_on(crate::config::VaultOp::Read, "oauth_google_accounts");
+            let reply = h.send("GET", path, Value::Null).await;
+            assert_eq!(reply.status, 503, "{path}");
+            assert_eq!(reply.json().await["error"], crate::config::VaultReadError.to_string());
+        }
+    }
+
+    #[tokio::test]
+    async fn bare_rows_can_be_erased_once_the_migration_is_done() {
+        let (h, _) = oauth_harness().await;
+        let cfg = h.app.cfg();
+        let a = add_google_account(&h, "user-1", "refresh-a", None);
+        h.app.store.upsert_knowledge(&a.mail_source(), "own", "Own", "x", 1).unwrap();
+        h.app.store.upsert_knowledge("google_email", "b1", "Bare", "x", 1).unwrap();
+        h.app.store.upsert_knowledge("google_email", "b2", "Bare", "y", 2).unwrap();
+        h.app.store.insert_memory("fact", "A bare fact", "", 0.5, "google_email", None, false, "hash-v1").unwrap();
+        // While the upgrade is pending, the migration still needs them.
+        cfg.store_vault_only_secret("oauth_google_refresh_token", "refresh-old").unwrap();
+        assert_eq!(h.send("DELETE", "/sources/google_email", Value::Null).await.status, 400);
+        assert_eq!(h.app.store.knowledge_count("google_email"), 2);
+        // The upgrade is done (as after a restore of an old backup): they can be erased.
+        cfg.delete_vault_only_secret("oauth_google_refresh_token").unwrap();
+        assert_eq!(h.json("DELETE", "/sources/google_email", Value::Null).await, json!({"removed_items": 2, "removed_memories": 1}));
+        assert_eq!(h.app.store.knowledge_count(&a.mail_source()), 1, "the listed account's rows stay");
+        assert!(crate::oauth::is_listed(&cfg, &a).unwrap());
+        // A per-account name is not a source on this route.
+        assert_eq!(h.send("DELETE", &format!("/sources/{}", a.mail_source()), Value::Null).await.status, 404);
     }
 
     #[test]
@@ -1838,6 +2498,12 @@ mod tests {
     }
 
     impl Reply {
+        async fn text(mut self) -> String {
+            let mut text = String::new();
+            tokio::time::timeout(Duration::from_secs(20), self.body.read_to_string(&mut text)).await.expect("the body stalled").unwrap();
+            text
+        }
+
         async fn json(mut self) -> Value {
             let mut text = String::new();
             tokio::time::timeout(Duration::from_secs(20), self.body.read_to_string(&mut text)).await.expect("the body stalled").unwrap();
@@ -1859,11 +2525,20 @@ mod tests {
 
         /// [`Harness::send`] with `token` as the `x-heron-token` header, or none.
         async fn send_with_token(&self, method: &str, path: &str, body: Value, token: Option<&str>) -> Reply {
+            let token = token.map(|t| format!("x-heron-token: {t}\r\n")).unwrap_or_default();
+            self.request(method, &format!("/api{path}"), body, &token).await
+        }
+
+        /// A request to a path outside `/api` (the OAuth callback), with no token.
+        async fn send_raw(&self, method: &str, full_path: &str) -> Reply {
+            self.request(method, full_path, Value::Null, "").await
+        }
+
+        async fn request(&self, method: &str, full_path: &str, body: Value, extra_headers: &str) -> Reply {
             let (mut client, server) = tokio::io::duplex(1 << 16);
             self.connect.send(server).unwrap();
             let body = if body.is_null() { String::new() } else { body.to_string() };
-            let token = token.map(|t| format!("x-heron-token: {t}\r\n")).unwrap_or_default();
-            let head = format!("{method} /api{path} HTTP/1.0\r\nHost: 127.0.0.1\r\n{token}content-type: application/json\r\ncontent-length: {}\r\n\r\n", body.len());
+            let head = format!("{method} {full_path} HTTP/1.0\r\nHost: 127.0.0.1:8080\r\n{extra_headers}content-type: application/json\r\ncontent-length: {}\r\n\r\n", body.len());
             client.write_all(format!("{head}{body}").as_bytes()).await.unwrap();
             let mut reader = BufReader::new(client);
             let mut status_line = String::new();
