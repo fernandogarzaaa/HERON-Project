@@ -50,7 +50,7 @@
       "claim_token": "699bb5ba2d6348e1a2a8562911be0e96",
       "claimed_at": "2026-11-23T03:47:06.456802+00:00",
       "holder": "agent-1",
-      "last_heartbeat": "2026-11-23T03:47:06.456802+00:00",
+      "last_heartbeat": "2026-11-23T04:01:38.315849+00:00",
       "node_version": 51,
       "ttl_seconds": 1800,
       "worker_id": "agent-1"
@@ -85,9 +85,9 @@
     "retry_at": null,
     "retry_backoff_seconds": 600.0,
     "shipped": {},
-    "status": "claimed",
+    "status": "in_progress",
     "title": "Multi-account: all Rust changes",
-    "version": 54,
+    "version": 83,
     "worktree": {
       "base_branch": "feat/multi-account",
       "base_commit": "6296272af194e8bb682b9d9f316687d399a0a6e1",
@@ -128,9 +128,17 @@
         "holder": "agent-1",
         "outcome": "failed",
         "started_at": "2026-11-23T00:05:29.612366+00:00"
+      },
+      {
+        "attempt_id": "572554d150714c9ebdbfbbb1ac6e7e7e",
+        "ended_at": "2026-11-23T04:02:06.612493+00:00",
+        "error": "completion command failed (adapter exit=0); see evidence",
+        "holder": "agent-2",
+        "outcome": "failed",
+        "started_at": "2026-11-23T03:47:06.616475+00:00"
       }
     ],
-    "attempts_used": 3,
+    "attempts_used": 4,
     "backend": "claude_build_swift",
     "backend_config": {
       "effort": "high",
@@ -141,31 +149,31 @@
     ],
     "change_policy": "warn",
     "claim": {
-      "attempt_id": "572554d150714c9ebdbfbbb1ac6e7e7e",
-      "base_branch": "feat/multi-account",
-      "claim_token": "3abf61c72b1f40fb9397a3f4bd45016e",
-      "claimed_at": "2026-11-23T03:47:06.616475+00:00",
-      "holder": "agent-2",
-      "last_heartbeat": "2026-11-23T03:47:06.616475+00:00",
-      "node_version": 47,
-      "ttl_seconds": 1800,
-      "worker_id": "agent-2"
+      "attempt_id": null,
+      "base_branch": null,
+      "claim_token": null,
+      "claimed_at": null,
+      "holder": null,
+      "last_heartbeat": null,
+      "node_version": null,
+      "ttl_seconds": null,
+      "worker_id": null
     },
     "depends_on": [],
     "evidence": [
       {
         "command": "swift test --package-path macos/HeronMac && L=\"$(swift test list --package-path macos/HeronMac)\" && for t in testAddsASecondGoogleAccount testAddingAListedAccountShowsRenewed testDisconnectRemovesOnlyThatAccount testFailedSignInShowsTheCoreMessage testFailedFirstSyncShowsTheMessage testCapDisablesAddAnotherAccount testSignInAgainSendsTheAccountID testCancelStopsWaitingLocally testUpgradePendingShowsTheNotice testOAuthProvidersDecodeTheContractLiterals testConnectionsTabWithTwoGoogleAccountsLight ; do printf '%s\\n' \"$L\" | grep -q \"$t\" || exit 1; done",
-        "duration_ms": 41898,
+        "duration_ms": 26206,
         "exit_code": 1,
-        "output_ref": "/Users/inan/Documents/PERSONAL/HERON-Project/.claude/worktrees/cranky-herschel-26c8ef/.skein/evidence/MA2_20261123T000840345581_0.log"
+        "output_ref": "/Users/inan/Documents/PERSONAL/HERON-Project/.claude/worktrees/cranky-herschel-26c8ef/.skein/evidence/MA2_20261123T040140379998_0.log"
       },
       {
         "command": "<adapter:claude_build_swift>",
-        "exit_code": 1,
-        "output_ref": "/Users/inan/Documents/PERSONAL/HERON-Project/.claude/worktrees/cranky-herschel-26c8ef/.skein/evidence/MA2_20261123T000922246670_adapter.log"
+        "exit_code": 0,
+        "output_ref": "/Users/inan/Documents/PERSONAL/HERON-Project/.claude/worktrees/cranky-herschel-26c8ef/.skein/evidence/MA2_20261123T040206590377_adapter.log"
       }
     ],
-    "handoff_note": "completion command failed (adapter exit=1); see evidence",
+    "handoff_note": "completion command failed (adapter exit=0); see evidence",
     "id": "MA2",
     "integration_for": null,
     "intent": {
@@ -178,12 +186,12 @@
     "rejected_count": 1,
     "removed": false,
     "result": null,
-    "retry_at": null,
+    "retry_at": "2026-11-23T06:31:32.419370+00:00",
     "retry_backoff_seconds": 600.0,
     "shipped": {},
-    "status": "claimed",
+    "status": "unclaimed",
     "title": "Multi-account: Mac app",
-    "version": 49,
+    "version": 79,
     "worktree": {
       "base_branch": "feat/multi-account",
       "base_commit": "bca397b9fb405e535bcbd2c55838d8c2d2282476",
