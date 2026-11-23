@@ -42,11 +42,12 @@
     "shipped": {},
     "status": "claimed",
     "title": "Multi-account: all Rust changes",
-    "version": 5,
+    "version": 6,
     "worktree": {
       "base_branch": "feat/multi-account",
-      "branch": null,
-      "path": null
+      "base_commit": "6296272af194e8bb682b9d9f316687d399a0a6e1",
+      "branch": "skein/MA1",
+      "path": "/Users/inan/Documents/PERSONAL/HERON-Project/.claude/worktrees/cranky-herschel-26c8ef/.skein/worktrees/MA1"
     }
   },
   "MA2": {
@@ -84,7 +85,7 @@
       "goal": "Implement Detailed Implementation Plan items 9-11 of the spec in macos/HeronMac: models, wire decoders (the section 9 JSON literals are the contract), CoreClient and protocol, ManagedCoreClient, PreviewCoreClient controls, SettingsStore (provider(_:), accounts(_:), PendingDisconnect, polling with first_sync, local Cancel), ProviderSection and account rows in ConnectionsViews, SourceCopy strings, all named tests, and re-recorded snapshot references (delete the affected PNGs, run swift test once to record, run again). Spec sections: 5, 5a, 8 upgrade notice, 9, 10, plan items 9-11, Work units row U2."
     },
     "max_retries": 3,
-    "rejected_count": 0,
+    "rejected_count": 1,
     "removed": false,
     "result": null,
     "retry_at": null,
@@ -92,7 +93,7 @@
     "shipped": {},
     "status": "claimed",
     "title": "Multi-account: Mac app",
-    "version": 3,
+    "version": 4,
     "worktree": {
       "base_branch": "feat/multi-account",
       "branch": null,
@@ -112,15 +113,15 @@
     ],
     "change_policy": "warn",
     "claim": {
-      "attempt_id": null,
-      "base_branch": null,
-      "claim_token": null,
-      "claimed_at": null,
-      "holder": null,
-      "last_heartbeat": null,
-      "node_version": null,
-      "ttl_seconds": null,
-      "worker_id": null
+      "attempt_id": "438d0ff737bc4574841a714dcb54326b",
+      "base_branch": "feat/multi-account",
+      "claim_token": "629b68c337d24007856c1bd13c0eaca9",
+      "claimed_at": "2026-11-22T23:44:54.393117+00:00",
+      "holder": "agent-2",
+      "last_heartbeat": "2026-11-22T23:44:54.393117+00:00",
+      "node_version": 2,
+      "ttl_seconds": 1800,
+      "worker_id": "agent-2"
     },
     "depends_on": [],
     "evidence": [],
@@ -140,11 +141,11 @@
     "retry_at": null,
     "retry_backoff_seconds": 60.0,
     "shipped": {},
-    "status": "unclaimed",
+    "status": "claimed",
     "title": "Multi-account: owner sign-in guide",
-    "version": 2,
+    "version": 3,
     "worktree": {
-      "base_branch": null,
+      "base_branch": "feat/multi-account",
       "branch": null,
       "path": null
     }
