@@ -508,9 +508,9 @@
     "shipped": {},
     "status": "unclaimed",
     "title": "Multi-account: full suite and test-quality gate",
-    "version": 3,
+    "version": 4,
     "worktree": {
-      "base_branch": null,
+      "base_branch": "skein/MAverify__integrate-base",
       "branch": null,
       "path": null
     }
