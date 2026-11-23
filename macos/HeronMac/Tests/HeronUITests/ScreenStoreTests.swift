@@ -8,7 +8,7 @@ final class ScreenStoreTests: XCTestCase {
     /// 2026-11-18 12:00 UTC (a Wednesday); the stub's relative dates and the stores' due tags use the same value.
     private let now = Date(timeIntervalSince1970: 1_795_003_200)
 
-    private func makeClient(accepted: Bool = true, backgroundOwner: Bool = true) async throws -> PreviewCoreClient {
+    func makeClient(accepted: Bool = true, backgroundOwner: Bool = true) async throws -> PreviewCoreClient {
         let endpoint = CoreEndpoint(port: 1, token: "t", backgroundOwner: backgroundOwner, version: "test")
         let client = PreviewCoreClient(endpoint: endpoint, now: now)
         if accepted { try await client.acceptRiskNotice(version: 3) }
@@ -505,7 +505,7 @@ final class ScreenStoreTests: XCTestCase {
         XCTAssertTrue(ok)
         XCTAssertEqual(client.sourceRequests, [.iCloudMail(address: "sam@icloud.com", password: "abcd-efgh-ijkl-mnop")])
         XCTAssertEqual(store.settings?.connections.first { $0.id == "email" }?.connected, true)
-        XCTAssertTrue(client.oauthSyncs.isEmpty, "no account was touched")
+        XCTAssertTrue(client.oauthStartRequests.isEmpty && client.oauthDisconnects.isEmpty, "no account was touched")
     }
 
     func testICloudCopyNamesWhereToMakeTheAppPassword() {
@@ -578,108 +578,16 @@ final class ScreenStoreTests: XCTestCase {
     }
 
     // MARK: Sign in with Google or Microsoft
+    //
+    // The several-accounts tests are in ScreenStoreOAuthTests.swift, as an extension of this class.
 
     /// Opened URLs, captured on the main actor.
-    @MainActor private final class Opened { var urls: [URL] = []; var canOpen = true }
+    @MainActor final class Opened { var urls: [URL] = []; var canOpen = true }
 
-    private func signInStore(_ client: PreviewCoreClient, calendar: FakeCalendar = FakeCalendar()) async -> SettingsStore {
+    func signInStore(_ client: PreviewCoreClient, calendar: FakeCalendar = FakeCalendar()) async -> SettingsStore {
         let store = SettingsStore(client: client, localCalendar: calendar, sleep: { _ in await Task.yield() })
         await store.load()
         return store
-    }
-
-    func testSignInOpensTheConsentPagePollsUntilConnectedThenReadsTheAccount() async throws {
-        let client = try await makeClient()
-        client.completeSignIn(afterPolls: 3, address: "sam@gmail.com")
-        let store = await signInStore(client)
-        XCTAssertFalse(store.account(.google).connected)
-        let opened = Opened()
-        await store.beginSignIn(.google) { opened.urls.append($0); return opened.canOpen }.value
-        XCTAssertEqual(opened.urls, [URL(string: "https://accounts.example.com/consent?provider=google")!], "the consent page went to the system browser")
-        XCTAssertTrue(store.account(.google).connected)
-        XCTAssertEqual(store.account(.google).account, "sam@gmail.com")
-        XCTAssertEqual(client.oauthSyncs, [.google], "the first read was triggered once connected")
-        XCTAssertNil(store.signingIn)
-        XCTAssertTrue(store.syncingAccounts.isEmpty)
-        XCTAssertNil(store.sourceErrors["google"])
-        XCTAssertFalse(store.account(.microsoft).connected, "one provider's sign-in doesn't touch the other")
-    }
-
-    func testWhileWaitingTheStoreSaysSoAndCancelStopsWithoutConnecting() async throws {
-        let client = try await makeClient()
-        client.completeSignIn(afterPolls: nil)   // the user never finishes
-        let store = SettingsStore(client: client, localCalendar: FakeCalendar(), sleep: { _ in try await Task.sleep(for: .seconds(60)) })
-        await store.load()
-        let task = store.beginSignIn(.google) { _ in true }
-        for _ in 0..<200 where store.signingIn == nil { await Task.yield() }
-        XCTAssertEqual(store.signingIn, .google, "waiting for the browser")
-        store.cancelSignIn()
-        XCTAssertNil(store.signingIn)
-        await task.value
-        XCTAssertFalse(store.account(.google).connected)
-        XCTAssertTrue(client.oauthSyncs.isEmpty, "nothing is read after a cancel")
-        XCTAssertNil(store.sourceErrors["google"], "cancelling is not an error")
-    }
-
-    func testSignInThatIsNotFinishedInTimeSaysSoAndStopsWaiting() async throws {
-        let client = try await makeClient()
-        client.completeSignIn(afterPolls: nil)
-        let store = await signInStore(client)
-        store.pollInterval = .seconds(2)
-        store.signInTimeout = .seconds(10)
-        await store.beginSignIn(.microsoft) { _ in true }.value
-        XCTAssertEqual(store.sourceErrors["microsoft"], SourceCopy.signInTimedOut)
-        XCTAssertNil(store.signingIn)
-    }
-
-    func testAProviderThisBuildCannotSignInToIsOffAndNeverStartsASignIn() async throws {
-        let client = try await makeClient()
-        client.setOAuthConfigured(.google, false)
-        let store = await signInStore(client)
-        XCTAssertFalse(store.account(.google).clientConfigured)
-        XCTAssertTrue(store.account(.microsoft).clientConfigured, "the other provider is unaffected")
-        let opened = Opened()
-        await store.beginSignIn(.google) { opened.urls.append($0); return true }.value
-        XCTAssertTrue(opened.urls.isEmpty, "nothing opens")
-        XCTAssertEqual(store.sourceErrors["google"], "Google sign-in isn't set up in this build yet.")
-        XCTAssertNil(store.signingIn)
-    }
-
-    func testAFailedStartAndABrowserThatWontOpenShowAMessage() async throws {
-        let client = try await makeClient()
-        let store = await signInStore(client)
-        client.failNextOAuthStart(with: .failed("Too many unfinished sign-ins. Try again later."))
-        await store.beginSignIn(.google) { _ in true }.value
-        XCTAssertEqual(store.sourceErrors["google"], "Too many unfinished sign-ins. Try again later.")
-        await store.beginSignIn(.google) { _ in false }.value
-        XCTAssertEqual(store.sourceErrors["google"], SourceCopy.browserWouldNotOpen)
-        XCTAssertNil(store.signingIn)
-    }
-
-    func testAFirstReadThatFailsKeepsTheAccountConnectedAndSaysWhat() async throws {
-        let client = try await makeClient()
-        client.completeSignIn(afterPolls: 1)
-        client.failNextOAuthSync(with: .failed("Read-only account sync failed (HTTP 403)."))
-        let store = await signInStore(client)
-        await store.beginSignIn(.google) { _ in true }.value
-        XCTAssertTrue(store.account(.google).connected, "the sign-in itself worked")
-        XCTAssertTrue(store.sourceErrors["google"]?.contains("Read-only account sync failed (HTTP 403).") ?? false)
-    }
-
-    func testDisconnectingAnAccountAsksFirstThenSignsOut() async throws {
-        let client = try await makeClient()
-        client.completeSignIn(afterPolls: 1)
-        let store = await signInStore(client)
-        await store.beginSignIn(.google) { _ in true }.value
-        store.askToDisconnect(account: .google)
-        XCTAssertEqual(store.pendingDisconnect?.id, "google")
-        XCTAssertTrue(SourceCopy.forgetSentence(try XCTUnwrap(store.pendingDisconnect)).contains("sign out of this account"))
-        XCTAssertTrue(store.account(.google).connected, "asking changes nothing")
-        await store.confirmDisconnect()
-        XCTAssertFalse(store.account(.google).connected)
-        XCTAssertNil(store.pendingDisconnect)
-        store.askToDisconnect(account: .microsoft)
-        XCTAssertNil(store.pendingDisconnect, "an account that isn't connected has nothing to disconnect")
     }
 
     // MARK: The Mac's Calendar (EventKit)

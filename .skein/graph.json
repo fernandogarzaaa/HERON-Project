@@ -34,7 +34,7 @@
       "goal": "Implement Detailed Implementation Plan items 1-8 of the spec: per-account vault records and registry, admission, per-account locks and epochs, the signed-out flag, the migration inside App::own_background_work, SignInError and describe_failure, ProviderHttp and FakeProvider, the config.rs checked reads, fallback-file read and test vault, sources.rs names/learning/family reads, memory.rs private OUTSIDE_SOURCES plus is_outside plus the per-account near-match rule, store.rs rename_sources/family queries/one-time backup, and server.rs routes, sign-in records, callback, shapes and test seam. Write every test the spec names for these files. Spec sections: Terms, 1-9, 5a, Security invariants, Test seams, Verification Plan, Work units row U1."
     },
     "max_retries": 3,
-    "rejected_count": 0,
+    "rejected_count": 2,
     "removed": false,
     "result": null,
     "retry_at": null,
@@ -42,7 +42,7 @@
     "shipped": {},
     "status": "claimed",
     "title": "Multi-account: all Rust changes",
-    "version": 3,
+    "version": 5,
     "worktree": {
       "base_branch": "feat/multi-account",
       "branch": null,
@@ -62,15 +62,15 @@
     ],
     "change_policy": "warn",
     "claim": {
-      "attempt_id": null,
-      "base_branch": null,
-      "claim_token": null,
-      "claimed_at": null,
-      "holder": null,
-      "last_heartbeat": null,
-      "node_version": null,
-      "ttl_seconds": null,
-      "worker_id": null
+      "attempt_id": "8a33b3ef5a1e4ee4b94f861323479e08",
+      "base_branch": "feat/multi-account",
+      "claim_token": "e92f4a8c3b684e1e8b3b67298ad71cbf",
+      "claimed_at": "2026-11-22T23:44:53.129232+00:00",
+      "holder": "agent-1",
+      "last_heartbeat": "2026-11-22T23:44:53.129232+00:00",
+      "node_version": 2,
+      "ttl_seconds": 1800,
+      "worker_id": "agent-1"
     },
     "depends_on": [],
     "evidence": [],
@@ -90,11 +90,11 @@
     "retry_at": null,
     "retry_backoff_seconds": 60.0,
     "shipped": {},
-    "status": "unclaimed",
+    "status": "claimed",
     "title": "Multi-account: Mac app",
-    "version": 2,
+    "version": 3,
     "worktree": {
-      "base_branch": null,
+      "base_branch": "feat/multi-account",
       "branch": null,
       "path": null
     }

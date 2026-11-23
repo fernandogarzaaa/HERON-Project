@@ -51,6 +51,40 @@ public final class PersonaStore {
 
 // MARK: Settings
 
+/// A sign-in that is waiting for the browser (Settings › Connections).
+public struct SigningIn: Equatable, Sendable {
+    public var provider: OAuthProviderID
+    /// The account being signed in again. Nil for "Add another account".
+    public var accountID: String?
+    /// The core's handle for the sign-in, once `start` has answered.
+    public var attempt: String?
+
+    public init(provider: OAuthProviderID, accountID: String? = nil, attempt: String? = nil) {
+        self.provider = provider
+        self.accountID = accountID
+        self.attempt = attempt
+    }
+}
+
+/// What the Disconnect confirm sheet is about: a source, or one account of Google or Microsoft.
+public enum PendingDisconnect: Equatable, Identifiable, Sendable {
+    case source(ConnectionInfo)
+    case account(OAuthProviderID, OAuthAccount)
+
+    /// A source's id, or an account's key (`"<provider>:<id>"`): what the busy set and the error map use for it.
+    public var id: String {
+        switch self {
+        case .source(let row): return row.id
+        case .account(let provider, let account): return provider.accountKey(account.id)
+        }
+    }
+}
+
+public extension OAuthProviderID {
+    /// The key the store's busy set, error map and notices use for one account: `"google:<id>"`.
+    func accountKey(_ accountID: String) -> String { "\(rawValue):\(accountID)" }
+}
+
 public enum SettingsTab: String, CaseIterable, Sendable, Identifiable {
     case general, heron, appearance, model, permissions, connections, usage
     public var id: String { rawValue }
@@ -84,17 +118,21 @@ public final class SettingsStore {
     public private(set) var neverError: String?
     public private(set) var isRemovingNever = false
     /// Sources whose connect or disconnect request is in flight (`ConnectionInfo.id`), for the per-row spinner.
+    /// An account's key is `"<provider>:<id>"` (`OAuthProviderID.accountKey`).
     public private(set) var busySources: Set<String> = []
     /// The last connect or disconnect failure per source, in the core's own words, shown inline on that row or its sheet.
+    /// A provider's own line (a failed sign-in) is keyed by the provider (`google`); an account row's by its account key.
     public private(set) var sourceErrors: [String: String] = [:]
-    /// The source the user asked to disconnect; the confirm sheet shows while it is set.
-    public private(set) var pendingDisconnect: ConnectionInfo?
-    /// Google and Microsoft sign-ins (`GET /api/oauth`): each connects Email and Calendar, read-only.
-    public private(set) var oauthAccounts: [OAuthAccount] = []
-    /// The provider whose sign-in page is open in the browser while Heron waits for it to finish.
-    public private(set) var signingIn: OAuthProviderID?
-    /// Accounts that just signed in and are being read for the first time.
-    public private(set) var syncingAccounts: Set<OAuthProviderID> = []
+    /// What the user asked to disconnect, a source or one account; the confirm sheet shows while it is set.
+    public private(set) var pendingDisconnect: PendingDisconnect?
+    /// Google and Microsoft (`GET /api/oauth`): each provider with its accounts. One sign-in connects Email and Calendar, read-only.
+    public private(set) var oauthProviders: [OAuthProviderStatus] = []
+    /// The one sign-in that is waiting for the browser, across every provider. Nil when none is.
+    public private(set) var signingIn: SigningIn?
+    /// Accounts (keyed `"<provider>:<id>"`) that just signed in and are being read for the first time.
+    public private(set) var syncingAccounts: Set<String> = []
+    /// What the last sign-in of an account said when it worked ("Signed in again as…"), keyed by account key.
+    public private(set) var accountNotices: [String: String] = [:]
     /// True after "Use your Mac's Calendar" was refused: the row then offers System Settings.
     public private(set) var localCalendarDenied = false
     public let localCalendar: any LocalCalendarAccess
@@ -136,7 +174,7 @@ public final class SettingsStore {
             (state, settings, providers, grants, usage) = try await (s, st, p, g, u)
             loadState = .loaded
         } catch { loadState = .failed(describe(error)) }
-        if let accounts = try? await client.oauthAccounts() { oauthAccounts = accounts }
+        if let providers = try? await client.oauthProviders() { oauthProviders = providers }
         // Its own request: a core that can't list "never" rules still lets the rest of Settings load.
         do { nevers = try await client.nevers(); neverError = nil } catch { neverError = describe(error) }
     }
@@ -180,7 +218,7 @@ public final class SettingsStore {
     public func reloadConnections() async -> Bool {
         var refreshed = false
         if let fresh = try? await client.settings() { settings = fresh; refreshed = true }
-        if let accounts = try? await client.oauthAccounts() { oauthAccounts = accounts }
+        if let providers = try? await client.oauthProviders() { oauthProviders = providers }
         return refreshed
     }
 
@@ -192,64 +230,129 @@ public final class SettingsStore {
 
     // MARK: Sign in with Google or Microsoft
 
-    /// The provider's state, or "unknown, so try it" when the core didn't list it.
-    public func account(_ provider: OAuthProviderID) -> OAuthAccount {
-        oauthAccounts.first { $0.provider == provider } ?? OAuthAccount(provider: provider, connected: false, clientConfigured: true)
+    /// The provider's state, or "unknown, so try it" when the core didn't list it: no accounts, a configured client, five at most.
+    public func provider(_ provider: OAuthProviderID) -> OAuthProviderStatus {
+        oauthProviders.first { $0.provider == provider }
+            ?? OAuthProviderStatus(provider: provider, clientConfigured: true, readOnly: true, connected: false,
+                                   maxAccounts: defaultMaxOAuthAccounts, upgradePending: false, accounts: [])
     }
 
-    /// "Sign in with Google": asks the core to start the sign-in, opens the consent page it returns in the system
-    /// browser through `open`, then polls until the core has finished the sign-in and reads the account once.
+    /// The provider's accounts, in the order the core lists them.
+    public func accounts(_ provider: OAuthProviderID) -> [OAuthAccount] { self.provider(provider).accounts }
+
+    /// The provider holds as many accounts as the core allows: "Add another account" is off.
+    public func isAtCap(_ provider: OAuthProviderID) -> Bool {
+        let status = self.provider(provider)
+        return status.accounts.count >= status.maxAccounts
+    }
+
+    /// The hint for a block the provider never redirects back from: shown while waiting, and again after the timeout.
+    public func showsBlockedHint(_ provider: OAuthProviderID) -> Bool {
+        signingIn?.provider == provider || sourceErrors[provider.rawValue] == SourceCopy.signInTimedOut
+    }
+
+    public func clearAccountNotice(_ key: String) { accountNotices[key] = nil }
+
+    /// "Sign in with Google", "Add another Google account" (`accountID` nil) or "Sign in again" (`accountID` of a signed-out
+    /// account): asks the core to start the sign-in, opens the consent page it returns in the system browser through `open`,
+    /// then polls the sign-in until the core says how it ended, and until the account's first read is over.
     /// Returns the running task so a caller (or a test) can wait for it. Only one sign-in runs at a time.
     @discardableResult
-    public func beginSignIn(_ provider: OAuthProviderID, open: @escaping @MainActor (URL) -> Bool) -> Task<Void, Never> {
+    public func beginSignIn(_ provider: OAuthProviderID, accountID: String? = nil, open: @escaping @MainActor (URL) -> Bool) -> Task<Void, Never> {
         cancelSignIn()
-        let task = Task { await signIn(provider, open: open) }
+        let task = Task { await signIn(provider, accountID: accountID, open: open) }
         signInTask = task
         return task
     }
 
-    /// "Cancel" while waiting. If the user finishes in the browser anyway, the account shows up the next time the page loads.
+    /// "Cancel" while waiting. It stops polling and clears the waiting state, and asks the core for nothing: the core's sign-in
+    /// record expires by itself after ten minutes. If the user finishes in the browser anyway, the account is added, and shows
+    /// up the next time the page loads.
     public func cancelSignIn() {
         signInTask?.cancel()
         signInTask = nil
         signingIn = nil
     }
 
-    private func signIn(_ provider: OAuthProviderID, open: @MainActor (URL) -> Bool) async {
-        let id = provider.rawValue
-        sourceErrors[id] = nil
-        guard account(provider).clientConfigured else { sourceErrors[id] = SourceCopy.signInNotSetUp(provider); return }
-        signingIn = provider
-        defer { if signingIn == provider { signingIn = nil } }
-        let url: URL
-        do { url = try await client.startOAuth(provider: provider) } catch { sourceErrors[id] = describe(error); return }
+    private func signIn(_ provider: OAuthProviderID, accountID: String?, open: @MainActor (URL) -> Bool) async {
+        let line = provider.rawValue
+        sourceErrors[line] = nil
+        for key in accountNotices.keys where key.hasPrefix(line + ":") { accountNotices[key] = nil }
+        if let accountID { sourceErrors[provider.accountKey(accountID)] = nil }
+        guard self.provider(provider).clientConfigured else { sourceErrors[line] = SourceCopy.signInNotSetUp(provider); return }
+        signingIn = SigningIn(provider: provider, accountID: accountID, attempt: nil)
+        // A sign-in that was cancelled has been replaced or cleared by whoever cancelled it: it never clears the new one.
+        defer { if !Task.isCancelled { signingIn = nil } }
+        let start: SignInStart
+        do { start = try await client.startOAuth(provider: provider, accountID: accountID) } catch { sourceErrors[line] = describe(error); return }
         if Task.isCancelled { return }
-        guard open(url) else { sourceErrors[id] = SourceCopy.browserWouldNotOpen; return }
+        signingIn?.attempt = start.attempt
+        guard open(start.url) else { sourceErrors[line] = SourceCopy.browserWouldNotOpen; return }
+
         var waited = Duration.zero
+        var latest: SignInStatus?
         while !Task.isCancelled {
             do { if let sleep { try await sleep(pollInterval) } else { try await Task.sleep(for: pollInterval) } } catch { return }
             waited += pollInterval
-            if let accounts = try? await client.oauthAccounts() {
-                oauthAccounts = accounts
-                if accounts.first(where: { $0.provider == provider })?.connected == true { break }
+            if let status = try? await client.signInStatus(attempt: start.attempt), status.status != .waiting {
+                latest = status
+                break
             }
-            if waited >= signInTimeout { sourceErrors[id] = SourceCopy.signInTimedOut; return }
+            if waited >= signInTimeout { sourceErrors[line] = SourceCopy.signInTimedOut; return }
+        }
+        guard var result = latest, !Task.isCancelled else { return }
+        signingIn = nil
+
+        switch result.status {
+        case .waiting:
+            return
+        case .failed:
+            sourceErrors[line] = result.message ?? SourceCopy.signInFailedFallback
+            return
+        case .expired:
+            // The core forgot the sign-in: it may have ended after the last poll, so read the accounts again.
+            sourceErrors[line] = SourceCopy.signInTimedOut
+            await reloadConnections()
+            return
+        case .added, .renewed:
+            break
+        }
+
+        // The account is signed in: its row appears now, and its first read of mail and calendar runs in the core.
+        await reloadConnections()
+        guard let id = result.accountID else { return }
+        let key = provider.accountKey(id)
+        let address = result.label ?? accounts(provider).first { $0.id == id }?.label ?? SourceCopy.genericAccountName(provider)
+        if result.status == .renewed {
+            accountNotices[key] = accountID == nil ? SourceCopy.alreadyInHeron(address) : SourceCopy.signedInAgain(address)
+        }
+        guard result.firstSync == .running else {
+            if result.firstSync == .failed { sourceErrors[key] = SourceCopy.firstSyncFailed(result.firstSyncMessage ?? SourceCopy.signInFailedFallback) }
+            return
+        }
+        syncingAccounts.insert(key)
+        defer { syncingAccounts.remove(key) }
+        // The app doesn't start the read: it keeps asking until the core says the read is over (or forgets the sign-in).
+        waited = .zero
+        while result.firstSync == .running, !Task.isCancelled {
+            do { if let sleep { try await sleep(pollInterval) } else { try await Task.sleep(for: pollInterval) } } catch { return }
+            waited += pollInterval
+            if waited >= signInTimeout { break }
+            guard let next = try? await client.signInStatus(attempt: start.attempt) else { continue }
+            if next.status == .expired { break }
+            result = next
         }
         if Task.isCancelled { return }
-        signingIn = nil
-        syncingAccounts.insert(provider)
-        defer { syncingAccounts.remove(provider) }
-        do { try await client.syncOAuth(provider: provider) } catch {
-            sourceErrors[id] = SourceCopy.firstSyncFailed(describe(error))
+        if result.firstSync == .failed {
+            sourceErrors[key] = SourceCopy.firstSyncFailed(result.firstSyncMessage ?? SourceCopy.signInFailedFallback)
         }
         await reloadConnections()
     }
 
-    /// Disconnect an account: asks first, like every source.
-    public func askToDisconnect(account provider: OAuthProviderID) {
-        let row = account(provider)
-        guard row.connected, !busySources.contains(provider.rawValue) else { return }
-        pendingDisconnect = ConnectionInfo(id: provider.rawValue, name: provider.displayName, connected: true, detail: row.account ?? "")
+    /// Disconnect one account: asks first, like every source. A signed-out account can be disconnected too.
+    public func askToDisconnect(_ account: OAuthAccount, of provider: OAuthProviderID) {
+        guard accounts(provider).contains(where: { $0.id == account.id }), !busySources.contains(provider.accountKey(account.id)) else { return }
+        pendingDisconnect = .account(provider, account)
     }
 
     // MARK: The Mac's Calendar app
@@ -370,25 +473,31 @@ public final class SettingsStore {
     /// Disconnect asks first: this opens the confirm sheet and changes nothing yet.
     public func askToDisconnect(_ id: String) {
         guard !busySources.contains(id), let row = settings?.connections.first(where: { $0.id == id }) else { return }
-        pendingDisconnect = row
+        pendingDisconnect = .source(row)
     }
 
     public func cancelDisconnect() { pendingDisconnect = nil }
 
+    /// The confirmed disconnect: a source goes to `disconnectSource`, one account to `disconnectOAuth(provider:accountID:)`.
+    /// Either way the rows are read again, so the page shows what the core holds.
     public func confirmDisconnect() async {
-        guard let row = pendingDisconnect, !busySources.contains(row.id) else { return }
+        guard let pending = pendingDisconnect, !busySources.contains(pending.id) else { return }
+        let key = pending.id
         pendingDisconnect = nil
-        busySources.insert(row.id)
-        sourceErrors[row.id] = nil
-        defer { busySources.remove(row.id) }
+        busySources.insert(key)
+        sourceErrors[key] = nil
+        accountNotices[key] = nil
+        defer { busySources.remove(key) }
         do {
-            if let provider = OAuthProviderID(rawValue: row.id) {
-                if signingIn == provider { cancelSignIn() }
-                try await client.disconnectOAuth(provider: provider)
-            } else {
+            switch pending {
+            case .source(let row):
                 try await client.disconnectSource(id: row.id)
+            case .account(let provider, let account):
+                // The core cancels every waiting sign-in of the provider; so does the app.
+                if signingIn?.provider == provider { cancelSignIn() }
+                _ = try await client.disconnectOAuth(provider: provider, accountID: account.id)
             }
-        } catch { sourceErrors[row.id] = describe(error) }
+        } catch { sourceErrors[key] = describe(error) }
         await reloadConnections()
     }
 
