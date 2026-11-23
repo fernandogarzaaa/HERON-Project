@@ -516,30 +516,45 @@
     }
   },
   "MAverify__integrate": {
-    "attempts": [],
+    "attempts": [
+      {
+        "attempt_id": "c200cce0854b4034accfb3425505df05",
+        "ended_at": "2026-11-23T06:33:55.912710+00:00",
+        "error": "",
+        "holder": "skein-auto-merge",
+        "outcome": "done",
+        "started_at": "2026-11-23T06:33:54.643462+00:00"
+      }
+    ],
     "attempts_used": 0,
     "backend": "claude_code",
     "backend_config": {},
     "blast_radius": [],
     "change_policy": "warn",
     "claim": {
-      "attempt_id": "c200cce0854b4034accfb3425505df05",
-      "base_branch": "skein/MAverify__integrate__integrate-base",
-      "claim_token": "5a72cb1bfb204c4d8a287a2669585feb",
-      "claimed_at": "2026-11-23T06:33:54.643462+00:00",
-      "holder": "skein-auto-merge",
-      "last_heartbeat": "2026-11-23T06:33:54.643462+00:00",
-      "node_version": 1,
-      "ttl_seconds": 1800,
-      "worker_id": "skein-auto-merge"
+      "attempt_id": null,
+      "base_branch": null,
+      "claim_token": null,
+      "claimed_at": null,
+      "holder": null,
+      "last_heartbeat": null,
+      "node_version": null,
+      "ttl_seconds": null,
+      "worker_id": null
     },
     "depends_on": [
       "MA1",
       "MA2",
       "MA3"
     ],
-    "evidence": [],
-    "handoff_note": null,
+    "evidence": [
+      {
+        "command": "git merge 641d5dc0f7896e69df185f2ac0e9e19a035145c4 a1c66a0fc62567d90a870d09e8bd41d9b377368e",
+        "exit_code": 0,
+        "output_ref": null
+      }
+    ],
+    "handoff_note": "Auto-merged ['69b8694a7ea02cdfd5a7622eca8974a1bb0cbde4', '641d5dc0f7896e69df185f2ac0e9e19a035145c4', 'a1c66a0fc62567d90a870d09e8bd41d9b377368e'] into skein/MAverify__integrate-base.",
     "id": "MAverify__integrate",
     "integration_for": "MAverify",
     "intent": {
@@ -551,16 +566,21 @@
     "max_retries": 3,
     "rejected_count": 0,
     "removed": false,
-    "result": null,
+    "result": {
+      "base_commit": "69b8694a7ea02cdfd5a7622eca8974a1bb0cbde4",
+      "changed_files": [],
+      "commit": "4f34ec966940085ef4604302f1eb7acc5b28f1b3",
+      "diff_stats": {}
+    },
     "retry_at": null,
     "retry_backoff_seconds": 60.0,
     "shipped": {},
-    "status": "claimed",
+    "status": "done",
     "title": "Integrate parents of MAverify",
-    "version": 2,
+    "version": 3,
     "worktree": {
-      "base_branch": "skein/MAverify__integrate__integrate-base",
-      "branch": null,
+      "base_branch": "69b8694a7ea02cdfd5a7622eca8974a1bb0cbde4",
+      "branch": "skein/MAverify__integrate-base",
       "path": null
     }
   },
