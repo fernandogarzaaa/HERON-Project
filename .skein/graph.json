@@ -50,7 +50,7 @@
       "claim_token": "699bb5ba2d6348e1a2a8562911be0e96",
       "claimed_at": "2026-11-23T03:47:06.456802+00:00",
       "holder": "agent-1",
-      "last_heartbeat": "2026-11-23T04:01:38.315849+00:00",
+      "last_heartbeat": "2026-11-23T04:05:08.666588+00:00",
       "node_version": 51,
       "ttl_seconds": 1800,
       "worker_id": "agent-1"
@@ -87,7 +87,7 @@
     "shipped": {},
     "status": "in_progress",
     "title": "Multi-account: all Rust changes",
-    "version": 83,
+    "version": 90,
     "worktree": {
       "base_branch": "feat/multi-account",
       "base_commit": "6296272af194e8bb682b9d9f316687d399a0a6e1",
@@ -183,7 +183,7 @@
       "goal": "Implement Detailed Implementation Plan items 9-11 of the spec in macos/HeronMac: models, wire decoders (the section 9 JSON literals are the contract), CoreClient and protocol, ManagedCoreClient, PreviewCoreClient controls, SettingsStore (provider(_:), accounts(_:), PendingDisconnect, polling with first_sync, local Cancel), ProviderSection and account rows in ConnectionsViews, SourceCopy strings, all named tests, and re-recorded snapshot references (delete the affected PNGs, run swift test once to record, run again). Spec sections: 5, 5a, 8 upgrade notice, 9, 10, plan items 9-11, Work units row U2."
     },
     "max_retries": 6,
-    "rejected_count": 1,
+    "rejected_count": 2,
     "removed": false,
     "result": null,
     "retry_at": "2026-11-23T06:31:32.419370+00:00",
@@ -191,7 +191,7 @@
     "shipped": {},
     "status": "unclaimed",
     "title": "Multi-account: Mac app",
-    "version": 79,
+    "version": 80,
     "worktree": {
       "base_branch": "feat/multi-account",
       "base_commit": "bca397b9fb405e535bcbd2c55838d8c2d2282476",
@@ -224,6 +224,14 @@
         "holder": "agent-2",
         "outcome": "failed",
         "started_at": "2026-11-22T23:55:00.378901+00:00"
+      },
+      {
+        "attempt_id": "abe3fbc22c23437caa96a2db5b5678b0",
+        "ended_at": "2026-11-23T04:05:36.547642+00:00",
+        "error": "",
+        "holder": "agent-2",
+        "outcome": "done",
+        "started_at": "2026-11-23T04:02:06.753996+00:00"
       }
     ],
     "attempts_used": 2,
@@ -237,31 +245,31 @@
     ],
     "change_policy": "warn",
     "claim": {
-      "attempt_id": "abe3fbc22c23437caa96a2db5b5678b0",
-      "base_branch": "feat/multi-account",
-      "claim_token": "f94570aaf6774212b09b1f3ad518f130",
-      "claimed_at": "2026-11-23T04:02:06.753996+00:00",
-      "holder": "agent-2",
-      "last_heartbeat": "2026-11-23T04:02:06.753996+00:00",
-      "node_version": 32,
-      "ttl_seconds": 1800,
-      "worker_id": "agent-2"
+      "attempt_id": null,
+      "base_branch": null,
+      "claim_token": null,
+      "claimed_at": null,
+      "holder": null,
+      "last_heartbeat": null,
+      "node_version": null,
+      "ttl_seconds": null,
+      "worker_id": null
     },
     "depends_on": [],
     "evidence": [
       {
         "command": "grep -q 'auth/audience' packaging/macos/README-google-signin.md && grep -q 'AzureADandPersonalMicrosoftAccount' packaging/macos/README-google-signin.md && grep -q 'backups' packaging/macos/README-google-signin.md && grep -q 'before-multi-account' packaging/macos/README-google-signin.md && ! grep -nE 'GOCSPX-|client_secret=' packaging/macos/README-google-signin.md",
-        "duration_ms": 249,
-        "exit_code": 2,
-        "output_ref": "/Users/inan/Documents/PERSONAL/HERON-Project/.claude/worktrees/cranky-herschel-26c8ef/.skein/evidence/MA3_20261122T235807602521_0.log"
+        "duration_ms": 238,
+        "exit_code": 0,
+        "output_ref": "/Users/inan/Documents/PERSONAL/HERON-Project/.claude/worktrees/cranky-herschel-26c8ef/.skein/evidence/MA3_20261123T040536205351_0.log"
       },
       {
         "command": "<adapter:claude_build_rust>",
-        "exit_code": 1,
-        "output_ref": "/Users/inan/Documents/PERSONAL/HERON-Project/.claude/worktrees/cranky-herschel-26c8ef/.skein/evidence/MA3_20261122T235807891693_adapter.log"
+        "exit_code": 0,
+        "output_ref": "/Users/inan/Documents/PERSONAL/HERON-Project/.claude/worktrees/cranky-herschel-26c8ef/.skein/evidence/MA3_20261123T040536444836_adapter.log"
       }
     ],
-    "handoff_note": "completion command failed (adapter exit=1); see evidence",
+    "handoff_note": "Done. Verification passed. Last output: Next: when the design doc is next edited, update \u00a712 to match these two points.",
     "id": "MA3",
     "integration_for": null,
     "intent": {
@@ -273,13 +281,26 @@
     "max_retries": 6,
     "rejected_count": 1,
     "removed": false,
-    "result": null,
+    "result": {
+      "attempt_id": "abe3fbc22c23437caa96a2db5b5678b0",
+      "base_commit": "d81b94a687fa2d6d7c9f6b581ad58e238b432788",
+      "changed_files": [
+        "packaging/macos/README-google-signin.md"
+      ],
+      "commit": "a1c66a0fc62567d90a870d09e8bd41d9b377368e",
+      "diff_stats": {
+        "packaging/macos/README-google-signin.md": {
+          "added": 131,
+          "deleted": 0
+        }
+      }
+    },
     "retry_at": null,
     "retry_backoff_seconds": 600.0,
     "shipped": {},
-    "status": "claimed",
+    "status": "done",
     "title": "Multi-account: owner sign-in guide",
-    "version": 34,
+    "version": 41,
     "worktree": {
       "base_branch": "feat/multi-account",
       "base_commit": "d81b94a687fa2d6d7c9f6b581ad58e238b432788",
