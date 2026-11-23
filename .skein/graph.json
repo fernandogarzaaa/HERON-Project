@@ -461,7 +461,16 @@
     }
   },
   "MAverify": {
-    "attempts": [],
+    "attempts": [
+      {
+        "attempt_id": "88e366a34f834cfbb5ad1e941fc8de22",
+        "ended_at": "2026-11-23T08:41:38.775177+00:00",
+        "error": "completion command failed (adapter exit=0); see evidence",
+        "holder": "agent-2",
+        "outcome": "failed",
+        "started_at": "2026-11-23T06:33:56.141240+00:00"
+      }
+    ],
     "attempts_used": 0,
     "backend": "claude_build_swift",
     "backend_config": {
@@ -474,23 +483,35 @@
     ],
     "change_policy": "warn",
     "claim": {
-      "attempt_id": "88e366a34f834cfbb5ad1e941fc8de22",
-      "base_branch": "skein/MAverify__integrate-base",
-      "claim_token": "7734bc4368ee4313a485a559b200e3df",
-      "claimed_at": "2026-11-23T06:33:56.141240+00:00",
-      "holder": "agent-2",
-      "last_heartbeat": "2026-11-23T06:33:56.141240+00:00",
-      "node_version": 4,
-      "ttl_seconds": 1800,
-      "worker_id": "agent-2"
+      "attempt_id": null,
+      "base_branch": null,
+      "claim_token": null,
+      "claimed_at": null,
+      "holder": null,
+      "last_heartbeat": null,
+      "node_version": null,
+      "ttl_seconds": null,
+      "worker_id": null
     },
     "depends_on": [
       "MA1",
       "MA2",
       "MA3"
     ],
-    "evidence": [],
-    "handoff_note": null,
+    "evidence": [
+      {
+        "command": "cargo test --locked && cargo build --locked --features desktop --bins && cargo test --locked --features desktop --bin heron-desktop && cargo clippy --locked --all-targets -- -D warnings && swift test --package-path macos/HeronMac && cargo test --locked --lib -- --ignored --exact oauth::tests::reconnecting_the_same_account_keeps_its_data_vault_live config::tests::connector_vault_live_round_trip && testteeth run --lang rust --base multi-account-base --fail-under 70 -q src/oauth.rs src/sources.rs src/memory.rs src/server.rs src/store.rs src/config.rs",
+        "duration_ms": 7200121,
+        "exit_code": 124,
+        "output_ref": "/Users/inan/Documents/PERSONAL/HERON-Project/.claude/worktrees/cranky-herschel-26c8ef/.skein/evidence/MAverify_20261123T064138607002_0.log"
+      },
+      {
+        "command": "<adapter:claude_build_swift>",
+        "exit_code": 0,
+        "output_ref": "/Users/inan/Documents/PERSONAL/HERON-Project/.claude/worktrees/cranky-herschel-26c8ef/.skein/evidence/MAverify_20261123T084138754097_adapter.log"
+      }
+    ],
+    "handoff_note": "completion command failed (adapter exit=0); see evidence",
     "id": "MAverify",
     "integration_for": null,
     "intent": {
@@ -503,12 +524,12 @@
     "rejected_count": 0,
     "removed": false,
     "result": null,
-    "retry_at": null,
+    "retry_at": "2026-11-23T08:53:20.512976+00:00",
     "retry_backoff_seconds": 600.0,
     "shipped": {},
-    "status": "claimed",
+    "status": "unclaimed",
     "title": "Multi-account: full suite and test-quality gate",
-    "version": 6,
+    "version": 261,
     "worktree": {
       "base_branch": "skein/MAverify__integrate-base",
       "base_commit": "4f34ec966940085ef4604302f1eb7acc5b28f1b3",
