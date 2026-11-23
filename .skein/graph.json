@@ -469,6 +469,14 @@
         "holder": "agent-2",
         "outcome": "failed",
         "started_at": "2026-11-23T06:33:56.141240+00:00"
+      },
+      {
+        "attempt_id": "44ffe443aefa4c9ca99026b3b478314c",
+        "ended_at": "2026-11-23T10:27:22.001627+00:00",
+        "error": "",
+        "holder": "agent-2",
+        "outcome": "done",
+        "started_at": "2026-11-23T08:53:20.593675+00:00"
       }
     ],
     "attempts_used": 0,
@@ -483,15 +491,15 @@
     ],
     "change_policy": "warn",
     "claim": {
-      "attempt_id": "44ffe443aefa4c9ca99026b3b478314c",
-      "base_branch": "skein/MAverify__integrate-base",
-      "claim_token": "f4b113242bf14c359ca620fd4f1f9e6d",
-      "claimed_at": "2026-11-23T08:53:20.593675+00:00",
-      "holder": "agent-2",
-      "last_heartbeat": "2026-11-23T08:53:20.593675+00:00",
-      "node_version": 261,
-      "ttl_seconds": 1800,
-      "worker_id": "agent-2"
+      "attempt_id": null,
+      "base_branch": null,
+      "claim_token": null,
+      "claimed_at": null,
+      "holder": null,
+      "last_heartbeat": null,
+      "node_version": null,
+      "ttl_seconds": null,
+      "worker_id": null
     },
     "depends_on": [
       "MA1",
@@ -501,17 +509,17 @@
     "evidence": [
       {
         "command": "cargo test --locked && cargo build --locked --features desktop --bins && cargo test --locked --features desktop --bin heron-desktop && cargo clippy --locked --all-targets -- -D warnings && swift test --package-path macos/HeronMac && cargo test --locked --lib -- --ignored --exact oauth::tests::reconnecting_the_same_account_keeps_its_data_vault_live config::tests::connector_vault_live_round_trip && testteeth run --lang rust --base multi-account-base --fail-under 70 -q src/oauth.rs src/sources.rs src/memory.rs src/server.rs src/store.rs src/config.rs",
-        "duration_ms": 7200121,
-        "exit_code": 124,
-        "output_ref": "/Users/inan/Documents/PERSONAL/HERON-Project/.claude/worktrees/cranky-herschel-26c8ef/.skein/evidence/MAverify_20261123T064138607002_0.log"
+        "duration_ms": 5564791,
+        "exit_code": 0,
+        "output_ref": "/Users/inan/Documents/PERSONAL/HERON-Project/.claude/worktrees/cranky-herschel-26c8ef/.skein/evidence/MAverify_20261123T085437120691_0.log"
       },
       {
         "command": "<adapter:claude_build_swift>",
         "exit_code": 0,
-        "output_ref": "/Users/inan/Documents/PERSONAL/HERON-Project/.claude/worktrees/cranky-herschel-26c8ef/.skein/evidence/MAverify_20261123T084138754097_adapter.log"
+        "output_ref": "/Users/inan/Documents/PERSONAL/HERON-Project/.claude/worktrees/cranky-herschel-26c8ef/.skein/evidence/MAverify_20261123T102721935146_adapter.log"
       }
     ],
-    "handoff_note": "completion command failed (adapter exit=0); see evidence",
+    "handoff_note": "Done. Verification passed. Last output: **Next:** run the completion check from your own terminal, outside the sandbox, in this worktree. If `testteeth` reports a score under 70, run `testteeth suggest` and send me the surviving mutants. I'll write spec-driven tests for them.",
     "id": "MAverify",
     "integration_for": null,
     "intent": {
@@ -523,13 +531,19 @@
     "max_retries": 4,
     "rejected_count": 0,
     "removed": false,
-    "result": null,
+    "result": {
+      "attempt_id": "44ffe443aefa4c9ca99026b3b478314c",
+      "base_commit": "4f34ec966940085ef4604302f1eb7acc5b28f1b3",
+      "changed_files": [],
+      "commit": "4f34ec966940085ef4604302f1eb7acc5b28f1b3",
+      "diff_stats": {}
+    },
     "retry_at": null,
     "retry_backoff_seconds": 600.0,
     "shipped": {},
-    "status": "claimed",
+    "status": "done",
     "title": "Multi-account: full suite and test-quality gate",
-    "version": 263,
+    "version": 451,
     "worktree": {
       "base_branch": "skein/MAverify__integrate-base",
       "base_commit": "4f34ec966940085ef4604302f1eb7acc5b28f1b3",
