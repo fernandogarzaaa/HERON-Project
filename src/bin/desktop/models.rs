@@ -212,21 +212,57 @@ fn turn_index(chat: &view::ChatView, turn_id: u64) -> Option<usize> {
     })
 }
 
-/// Make `model` hold exactly `rows` without replacing it: changed rows are updated, new ones are
-/// added at the end, and rows past the end are removed. False when the model is not a `VecModel`.
-fn update_in_place<T: Clone + PartialEq + 'static>(model: &ModelRc<T>, rows: &[T]) -> bool {
+/// One change to a list that is on screen.
+#[derive(Debug, PartialEq)]
+enum Change<T> {
+    Update(usize, T),
+    Insert(usize, T),
+    Remove(usize),
+}
+
+/// The changes that turn `shown` into `rows`. Two rows are the same row only when `id` says so, and
+/// a row is never rewritten into a different one: the part of the window built for it, and a press
+/// under way on it, would then belong to the other row. A row that is gone is removed, and the ones
+/// after it move up as themselves.
+fn changes<T: Clone + PartialEq, K: PartialEq>(shown: &[T], rows: &[T], id: impl Fn(&T) -> K) -> Vec<Change<T>> {
+    let mut now = shown.to_vec();
+    let mut out = Vec::new();
+    for (index, row) in rows.iter().enumerate() {
+        while index < now.len() && id(&now[index]) != id(row) && now[index + 1..].iter().any(|later| id(later) == id(row)) {
+            now.remove(index);
+            out.push(Change::Remove(index));
+        }
+        if index < now.len() && id(&now[index]) == id(row) {
+            if now[index] != *row {
+                now[index] = row.clone();
+                out.push(Change::Update(index, row.clone()));
+            }
+        } else {
+            now.insert(index, row.clone());
+            out.push(Change::Insert(index, row.clone()));
+        }
+    }
+    for index in (rows.len()..now.len()).rev() {
+        out.push(Change::Remove(index));
+    }
+    out
+}
+
+/// Make `model` hold exactly `rows` without replacing it, by the `changes` between them. False when
+/// the model is not a `VecModel`.
+fn update_in_place<T: Clone + PartialEq + 'static, K: PartialEq>(model: &ModelRc<T>, rows: &[T], id: impl Fn(&T) -> K) -> bool {
     let Some(shown) = model.as_any().downcast_ref::<VecModel<T>>() else {
         return false;
     };
-    for (index, row) in rows.iter().enumerate() {
-        match shown.row_data(index) {
-            Some(current) if current == *row => {}
-            Some(_) => shown.set_row_data(index, row.clone()),
-            None => shown.push(row.clone()),
+    let on_screen: Vec<T> = shown.iter().collect();
+    for change in changes(&on_screen, rows, id) {
+        match change {
+            Change::Update(index, row) => shown.set_row_data(index, row),
+            Change::Insert(index, row) => shown.insert(index, row),
+            Change::Remove(index) => {
+                shown.remove(index);
+            }
         }
-    }
-    while shown.row_count() > rows.len() {
-        shown.remove(shown.row_count() - 1);
     }
     true
 }
@@ -240,15 +276,15 @@ fn sync_turn(window: &MainWindow, chat: &view::ChatView, turn_id: u64) {
             let mut row = chat_msg_from_item(&chat.thread[index]);
             // Slint rebuilds every row of a list whose model is replaced. A rebuilt step or approval
             // card starts its fade again, and a card loses a button press that is under way. Keep the
-            // row's own models and change them in place, so what is on screen stays there and only
-            // a new step or card arrives.
+            // row's own models and change them in place, row for row by id, so what is on screen
+            // stays what it was and only a new step or card arrives.
             if let Some(shown) = model.row_data(index) {
                 let steps: Vec<ToolStep> = row.steps.iter().collect();
-                if update_in_place(&shown.steps, &steps) {
+                if update_in_place(&shown.steps, &steps, |step| step.id.clone()) {
                     row.steps = shown.steps;
                 }
                 let approvals: Vec<ApprovalRow> = row.approvals.iter().collect();
-                if update_in_place(&shown.approvals, &approvals) {
+                if update_in_place(&shown.approvals, &approvals, |card| card.id.clone()) {
                     row.approvals = shown.approvals;
                 }
             }
@@ -541,16 +577,35 @@ mod tests {
     }
 
     #[test]
-    fn update_in_place_changes_adds_and_removes_rows() {
+    fn a_row_that_stays_is_never_rewritten_into_another_row() {
+        let same = |row: &(&'static str, u8)| row.0;
+        let (a, b, c) = (("a", 1), ("b", 1), ("c", 1));
+        // The first approval was answered while a second waits: the second moves up as itself.
+        // Writing its data over the first card would hand it a press that began on the first.
+        assert_eq!(changes(&[a, b], &[b], same), vec![Change::Remove(0)]);
+        assert_eq!(changes(&[a, b, c], &[a, c], same), vec![Change::Remove(1)]);
+        assert_eq!(changes(&[a, b, c], &[c], same), vec![Change::Remove(0), Change::Remove(0)]);
+        // The same row with new data is updated where it is.
+        assert_eq!(changes(&[a, b], &[a, ("b", 2)], same), vec![Change::Update(1, ("b", 2))]);
+        // A new row arrives at the end, or where it belongs.
+        assert_eq!(changes(&[a], &[a, b], same), vec![Change::Insert(1, b)]);
+        assert_eq!(changes(&[b], &[a, b], same), vec![Change::Insert(0, a)]);
+        // A different row in the same place replaces it: the old one goes, it is not renamed.
+        assert_eq!(changes(&[a], &[b], same), vec![Change::Insert(0, b), Change::Remove(1)]);
+        assert_eq!(changes(&[a, b], &[a, b], same), vec![]);
+        assert_eq!(changes(&[a, b], &[], same), vec![Change::Remove(1), Change::Remove(0)]);
+    }
+
+    #[test]
+    fn update_in_place_leaves_the_model_holding_the_new_rows() {
+        let same = |n: &i32| *n;
         let model: ModelRc<i32> = ModelRc::new(VecModel::from(vec![1, 2, 3]));
-        assert!(update_in_place(&model, &[1, 5]));
-        assert_eq!(model.iter().collect::<Vec<_>>(), vec![1, 5]);
-        assert!(update_in_place(&model, &[1, 5, 8, 9]));
-        assert_eq!(model.iter().collect::<Vec<_>>(), vec![1, 5, 8, 9]);
-        assert!(update_in_place(&model, &[]));
-        assert_eq!(model.row_count(), 0);
+        for rows in [vec![1, 5], vec![1, 5, 8, 9], vec![9, 1], vec![3], vec![]] {
+            assert!(update_in_place(&model, &rows, same));
+            assert_eq!(model.iter().collect::<Vec<_>>(), rows);
+        }
         // A model Rust did not build cannot be changed in place; the caller replaces it instead.
         let mapped: ModelRc<i32> = ModelRc::new(slint::MapModel::new(VecModel::from(vec![1]), |n| n + 1));
-        assert!(!update_in_place(&mapped, &[2]));
+        assert!(!update_in_place(&mapped, &[2], same));
     }
 }
