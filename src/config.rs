@@ -850,6 +850,29 @@ impl Config {
         vault::get(&self.home, name).is_some()
     }
 
+    /// Make reads of a saved secret fail, as they do while the Keychain is locked, or work again.
+    /// Where there is no OS vault the secrets file stands in: it is swapped for a damaged one.
+    #[cfg(test)]
+    pub(crate) fn fail_secret_reads_for_test(&self, name: &str, fail: bool) {
+        #[cfg(any(target_os = "macos", windows))]
+        {
+            vault_backend::fail_reads(&vault_entry_key(&self.home, name), fail);
+            if let Some(legacy) = legacy_vault_entry_key(&self.home, name) {
+                vault_backend::fail_reads(&legacy, fail);
+            }
+        }
+        #[cfg(not(any(target_os = "macos", windows)))]
+        {
+            let (path, aside) = (self.secrets_path(), self.home.join("secrets.json.unreadable"));
+            if fail {
+                std::fs::rename(&path, &aside).unwrap();
+                std::fs::write(&path, "{damaged").unwrap();
+            } else {
+                std::fs::rename(&aside, &path).unwrap();
+            }
+        }
+    }
+
     pub fn stored_api_key(&self) -> Option<String> {
         self.secret("api_key")
     }
@@ -1119,6 +1142,16 @@ mod vault_backend {
         match std::fs::remove_file(path(key)) {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.to_string()),
             _ => Ok(()),
+        }
+    }
+    /// Make every read of `key` fail, as a locked Keychain does, or work again.
+    pub fn fail_reads(key: &str, fail: bool) {
+        let marker = path(key).with_extension("unreadable");
+        if fail {
+            std::fs::create_dir_all(marker.parent().unwrap()).unwrap();
+            std::fs::write(marker, b"").unwrap();
+        } else {
+            let _ = std::fs::remove_file(marker);
         }
     }
 }

@@ -1305,6 +1305,35 @@ mod tests {
         );
     }
 
+    /// A saved token that cannot be read right now (a locked Keychain) is not a replaced token: the
+    /// gateway keeps polling and delivering, and still stops once the token reads back different.
+    #[tokio::test]
+    async fn gateway_keeps_running_while_the_saved_token_cannot_be_read() {
+        let (base, paths) = mock_telegram_with_send_delay(Duration::ZERO, false).await;
+        let count = |suffix: &str| paths.lock().unwrap().iter().filter(|p| p.ends_with(suffix)).count();
+        let dir = tempfile::tempdir().unwrap();
+        let app = paired_heron(dir.path()).await;
+        let token = "LOCKED-VAULT";
+        app.cfg().store_secret("telegram_token", token).unwrap();
+        let gateway = tokio::spawn(run(app.clone(), base, token.into()));
+        until("the gateway polls", || count("/getUpdates") > 0).await;
+
+        app.cfg().fail_secret_reads_for_test("telegram_token", true);
+        let polls = count("/getUpdates");
+        until("polling goes on while the token cannot be read", || count("/getUpdates") > polls + 3).await;
+        queue_test_replies(&app, token, 1);
+        until("a queued reply goes out while the token cannot be read", || count("/sendMessage") > 0).await;
+        assert!(!gateway.is_finished(), "an unreadable token is not a changed token");
+
+        app.cfg().fail_secret_reads_for_test("telegram_token", false);
+        let polls = count("/getUpdates");
+        until("polling goes on once the token reads back", || count("/getUpdates") > polls + 3).await;
+        assert!(!gateway.is_finished());
+
+        app.cfg().store_secret("telegram_token", "REPLACED").unwrap();
+        until("a token that reads back different stops the gateway", || gateway.is_finished()).await;
+    }
+
     #[tokio::test]
     async fn bump_generation_reports_sqlite_write_failure() {
         let dir = tempfile::tempdir().unwrap();
