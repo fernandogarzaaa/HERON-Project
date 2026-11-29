@@ -1010,70 +1010,116 @@ impl crate::credential_transaction::CredentialStore for NativeCredential<'_> {
 
 #[cfg(any(target_os = "macos", windows))]
 mod vault {
+    use super::vault_backend as backend;
     use std::path::Path;
 
-    pub const NAME: &str = if cfg!(windows) { "Windows Credential Manager" } else { "macOS Keychain" };
+    pub use backend::NAME;
 
-    fn entry(home: &Path, name: &str) -> Option<keyring::Entry> {
-        keyring::Entry::new("Heron", &super::vault_entry_key(home, name)).ok()
-    }
-    fn legacy_entry(home: &Path, name: &str) -> Option<keyring::Entry> {
-        super::legacy_vault_entry_key(home, name)
-            .and_then(|key| keyring::Entry::new("Heron", &key).ok())
+    fn key(home: &Path, name: &str) -> String {
+        super::vault_entry_key(home, name)
     }
     pub fn get(home: &Path, name: &str) -> Option<String> {
         // Never start a gateway from an alias-specific legacy token. It may
         // differ from another alias's old entry; explicit replacement can
         // migrate the current alias through get_checked below.
-        entry(home, name)?.get_password().ok().filter(|v| !v.is_empty())
+        backend::read(&key(home, name)).ok().flatten().filter(|v| !v.is_empty())
     }
     pub fn set(home: &Path, name: &str, value: &str) -> bool {
         // Legacy model keys may fall back to an owner-only file.
         set_verified(home, name, value).is_ok()
     }
     pub fn get_checked(home: &Path, name: &str) -> Result<Option<String>, String> {
-        let e = entry(home, name).ok_or_else(|| "OS vault entry cannot be opened".to_string())?;
-        match e.get_password() {
-            Ok(value) => Ok(Some(value).filter(|v| !v.is_empty())),
-            Err(keyring::Error::NoEntry) => match legacy_entry(home, name) {
-                Some(legacy) => match legacy.get_password() {
-                    Ok(value) => Ok(Some(value).filter(|v| !v.is_empty())),
-                    Err(keyring::Error::NoEntry) => Ok(None),
-                    Err(error) => Err(error.to_string()),
-                },
+        match backend::read(&key(home, name))? {
+            Some(value) => Ok(Some(value).filter(|v| !v.is_empty())),
+            None => match super::legacy_vault_entry_key(home, name) {
+                Some(legacy) => Ok(backend::read(&legacy)?.filter(|v| !v.is_empty())),
                 None => Ok(None),
             },
-            Err(error) => Err(error.to_string()),
         }
     }
     pub fn set_verified(home: &Path, name: &str, value: &str) -> Result<(), String> {
-        let e = entry(home, name).ok_or_else(|| "OS vault entry cannot be opened".to_string())?;
-        e.set_password(value).map_err(|error| format!("OS credential write rejected: {error}"))?;
-        let saved = e.get_password().map_err(|error| format!("OS credential read-back failed after write: {error}"))?;
-        if saved != value {
+        let key = key(home, name);
+        backend::write(&key, value).map_err(|error| format!("OS credential write rejected: {error}"))?;
+        let saved = backend::read(&key).map_err(|error| format!("OS credential read-back failed after write: {error}"))?;
+        if saved.as_deref() != Some(value) {
             return Err("OS credential read-back did not match the attempted value.".into());
         }
-        if let Some(legacy) = legacy_entry(home, name) {
-            match legacy.delete_credential() {
-                Ok(()) | Err(keyring::Error::NoEntry) => {}
-                Err(error) => return Err(format!("legacy OS credential cleanup rejected: {error}")),
-            }
+        if let Some(legacy) = super::legacy_vault_entry_key(home, name) {
+            backend::delete(&legacy).map_err(|error| format!("legacy OS credential cleanup rejected: {error}"))?;
         }
         Ok(())
-    }
-    fn delete_entry(entry: Option<keyring::Entry>) -> Result<(), String> {
-        match entry.map(|e| e.delete_credential()) {
-            Some(Ok(())) | Some(Err(keyring::Error::NoEntry)) => Ok(()),
-            None => Err("OS vault entry cannot be opened".into()),
-            Some(Err(error)) => Err(error.to_string()),
-        }
     }
     pub fn delete(home: &Path, name: &str) -> Result<(), String> {
-        delete_entry(entry(home, name))?;
-        if let Some(legacy) = legacy_entry(home, name) {
-            delete_entry(Some(legacy))?;
+        backend::delete(&key(home, name))?;
+        if let Some(legacy) = super::legacy_vault_entry_key(home, name) {
+            backend::delete(&legacy)?;
         }
         Ok(())
+    }
+}
+
+/// The operating system's credential store, addressed by entry key. Missing is `Ok(None)`; any
+/// other failure (a locked Keychain, say) is an error.
+#[cfg(all(not(test), any(target_os = "macos", windows)))]
+mod vault_backend {
+    pub const NAME: &str = if cfg!(windows) { "Windows Credential Manager" } else { "macOS Keychain" };
+
+    fn entry(key: &str) -> Result<keyring::Entry, String> {
+        keyring::Entry::new("Heron", key).map_err(|_| "OS vault entry cannot be opened".to_string())
+    }
+    pub fn read(key: &str) -> Result<Option<String>, String> {
+        match entry(key)?.get_password() {
+            Ok(value) => Ok(Some(value)),
+            Err(keyring::Error::NoEntry) => Ok(None),
+            Err(error) => Err(error.to_string()),
+        }
+    }
+    pub fn write(key: &str, value: &str) -> Result<(), String> {
+        entry(key)?.set_password(value).map_err(|error| error.to_string())
+    }
+    pub fn delete(key: &str) -> Result<(), String> {
+        match entry(key)?.delete_credential() {
+            Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
+            Err(error) => Err(error.to_string()),
+        }
+    }
+}
+
+/// Unit tests never touch the real credential store. Entries are files in one folder under the
+/// system temporary directory, so a child test process sees what its parent saved.
+#[cfg(all(test, any(target_os = "macos", windows)))]
+mod vault_backend {
+    use std::path::PathBuf;
+
+    pub const NAME: &str = if cfg!(windows) { "Windows Credential Manager" } else { "macOS Keychain" };
+
+    fn path(key: &str) -> PathBuf {
+        std::env::temp_dir().join("heron-test-vault").join(key)
+    }
+    fn reads_fail(key: &str) -> bool {
+        path(key).with_extension("unreadable").exists()
+    }
+    pub fn read(key: &str) -> Result<Option<String>, String> {
+        if reads_fail(key) {
+            return Err("the test vault is locked".into());
+        }
+        match std::fs::read_to_string(path(key)) {
+            Ok(value) => Ok(Some(value)),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(e.to_string()),
+        }
+    }
+    pub fn write(key: &str, value: &str) -> Result<(), String> {
+        let path = path(key);
+        std::fs::create_dir_all(path.parent().unwrap()).map_err(|e| e.to_string())?;
+        let tmp = path.with_extension(format!("tmp-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::write(&tmp, value).and_then(|_| std::fs::rename(&tmp, &path)).map_err(|e| e.to_string())
+    }
+    pub fn delete(key: &str) -> Result<(), String> {
+        match std::fs::remove_file(path(key)) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.to_string()),
+            _ => Ok(()),
+        }
     }
 }
 

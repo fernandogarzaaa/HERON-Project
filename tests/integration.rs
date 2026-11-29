@@ -454,10 +454,10 @@ async fn telegram_gateway_pairs_one_chat_ignores_strangers_and_asks_before_actin
     let mut cfg = Config { home: dir.path().join("home"), ..Default::default() };
     cfg.agent.auto_memory = false;
     cfg.agent.ambient_context = false;
-    // The public gateway runner now verifies its token against configuration.
-    // Keep this synthetic transport fixture self-contained in its temporary home;
-    // production startup still requires the native credential vault.
-    cfg.store_secret("telegram_token", "TESTTOKEN").unwrap();
+    // The gateway checks its token against the saved one. Save it in the temporary home's secrets
+    // file: Config::store_secret would write a real Keychain entry from this test binary.
+    cfg.ensure_home().unwrap();
+    std::fs::write(cfg.home.join("secrets.json"), json!({"telegram_token": "TESTTOKEN"}).to_string()).unwrap();
     let llm = Arc::new(ScriptedLlm::new(vec![ScriptedLlm::tool_call("write_file", json!({"path": "phone.txt", "content": "from my phone"})), Message::assistant("Saved it."), ScriptedLlm::tool_call("write_file", json!({"path": "second.txt", "content": "never written"})), Message::assistant("This reply must never be sent.")]));
     let app = Arc::new(App::assemble(cfg, dir.path().join("ws"), Store::in_memory().unwrap(), llm.clone()).await.unwrap());
     heron::risk_notice::accept_current(&app.store).unwrap();
