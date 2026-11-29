@@ -58,7 +58,7 @@ pub struct UsageTokens {
     pub completion_tokens: u64,
 }
 
-/// `GET /memories` item. Search results add `score`.
+/// `GET /memories` item. Search results add `score` and `matched`.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct MemoryItem {
     pub id: i64,
@@ -77,6 +77,9 @@ pub struct MemoryItem {
     pub confirmed: bool,
     #[serde(default)]
     pub score: Option<f64>,
+    /// Which of the search's rankings found this result. Empty in the list of all memories.
+    #[serde(default)]
+    pub matched: Vec<String>,
 }
 
 /// `GET /tasks` item.
@@ -645,7 +648,7 @@ pub fn unconfirmed_origin_label(source: &str) -> &'static str {
 /// The meta line under a memory row. Mirrors `loadMemory` exactly,
 /// including the "not used in over a month" rule.
 pub fn memory_meta(item: &MemoryItem, now_ts: i64) -> String {
-    if item.confirmed {
+    let mut meta = if item.confirmed {
         let mut meta = format!(
             "{}, {}",
             confirmed_source_label(&item.source),
@@ -660,7 +663,26 @@ pub fn memory_meta(item: &MemoryItem, now_ts: i64) -> String {
             "Picked up from {}, not confirmed by you. Heron treats it as possibly wrong.",
             unconfirmed_origin_label(&item.source)
         )
+    };
+    // A search result says which of the search's rankings found it. The score cannot tell a close
+    // match from a loose one: it also grows with importance and recency. Two kinds of evidence that
+    // agree can: a word in common, and text that is alike overall. `likeness` and `spelling` are
+    // both the second kind (the built-in model's likeness is the spelling measure), so the rule
+    // reads the same whichever model is in use. The list of all memories has no rankings, so it
+    // gets no note.
+    if item.matched.is_empty() {
+        return meta;
     }
+    let found_by = |rankings: &[&str]| item.matched.iter().any(|m| rankings.contains(&m.as_str()));
+    let note = if found_by(&["words"]) && found_by(&["likeness", "spelling"]) {
+        "Recalled because it was close to your search"
+    } else {
+        "Recalled as a loose match for your search"
+    };
+    // The unconfirmed line already ends its sentence.
+    meta.push_str(if meta.ends_with('.') { " " } else { ". " });
+    meta.push_str(note);
+    meta
 }
 
 /// The meta line under a task row: owner badge, due date, notes, joined
@@ -1155,6 +1177,26 @@ mod tests {
         m.confirmed = false;
         m.source = "email".to_string();
         assert!(memory_meta(&m, now).starts_with("Picked up from your email"));
+        // A score alone says nothing about closeness: the search's own scores stay under 0.1.
+        m.score = Some(0.05);
+        assert!(memory_meta(&m, now).ends_with("Heron treats it as possibly wrong."));
+        m.matched = vec!["words".to_string(), "likeness".to_string()];
+        assert!(memory_meta(&m, now).ends_with("possibly wrong. Recalled because it was close to your search"));
+        m.matched = vec!["likeness".to_string()];
+        assert!(memory_meta(&m, now).ends_with("possibly wrong. Recalled as a loose match for your search"));
+        // With a neural model a third ranking runs. Alike in meaning and in spelling, with no word
+        // in common, is still one kind of evidence; a shared word with either likeness is two.
+        m.matched = vec!["likeness".to_string(), "spelling".to_string()];
+        assert!(memory_meta(&m, now).ends_with("Recalled as a loose match for your search"));
+        m.matched = vec!["words".to_string(), "spelling".to_string()];
+        assert!(memory_meta(&m, now).ends_with("Recalled because it was close to your search"));
+        m.matched = vec!["words".to_string()];
+        assert!(memory_meta(&m, now).ends_with("Recalled as a loose match for your search"));
+        m.matched = vec!["likeness".to_string()];
+        m.confirmed = true;
+        m.uses = 3;
+        m.updated_at = now;
+        assert_eq!(memory_meta(&m, now), "Saved, Nov 13, 2:13 AM. Recalled as a loose match for your search");
     }
 
     #[test]
