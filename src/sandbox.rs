@@ -894,8 +894,9 @@ mod tests {
     #[test]
     #[cfg(target_os = "macos")]
     fn a_sandbox_exec_earlier_on_path_is_not_used() {
-        if available() != Kind::Seatbelt {
-            return skip_seatbelt_test("Seatbelt is not in effect here");
+        // `active`, as `wrap` uses: with the sandbox switched off there is nothing to wrap.
+        if active(&Config::default()) != Kind::Seatbelt {
+            return skip_seatbelt_test(&format!("Seatbelt is not in effect here ({})", active(&Config::default()).name()));
         }
         let dir = tempfile::tempdir().unwrap();
         let marker = dir.path().join("fake-ran");
