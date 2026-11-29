@@ -178,27 +178,52 @@ fn open_private_spool_file(path: &Path) -> Result<std::fs::File> {
     Ok(file)
 }
 
-/// Make sure the spool is a private regular file, opening it here as rarely as possible.
+/// Make sure the spool is a private regular file, without opening it unless it has to be created.
 ///
 /// Closing any handle on a file drops every lock this process holds on it, another SQLite
 /// connection's included (sqlite.org/howtocorrupt.html, section 2.2): a second Heron could then
-/// write the spool in the middle of this one's transaction. So a spool that is already private is
-/// left alone, and one that has to be created or have its mode fixed is opened under a lock, once:
-/// the next caller finds it private. A new spool has no connection yet, and an old one with a wide
-/// mode is fixed by the first open after an upgrade, before another connection exists.
+/// write the spool in the middle of this one's transaction. So a spool that exists is only looked
+/// at by name: it is refused, left alone, or has its mode set without following a link. Only a
+/// spool that does not exist yet, which no connection can hold, is opened here.
 #[cfg(unix)]
 fn prepare_private_spool(path: &Path) -> Result<()> {
     use std::os::unix::fs::MetadataExt;
 
     static PREPARING: std::sync::Mutex<()> = std::sync::Mutex::new(());
     let _one_at_a_time = PREPARING.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-    let private = std::fs::symlink_metadata(path)
-        .is_ok_and(|meta| meta.is_file() && meta.nlink() == 1 && meta.mode() & 0o777 == 0o600);
-    if private {
-        return Ok(());
+    match std::fs::symlink_metadata(path) {
+        Ok(meta) => {
+            anyhow::ensure!(meta.is_file(), "The channel spool must be a regular file");
+            anyhow::ensure!(meta.nlink() == 1, "The channel spool must not be hard-linked");
+            if meta.mode() & 0o777 == 0o600 || set_private_mode_by_name(path)? {
+                return Ok(());
+            }
+        }
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+        Err(err) => return Err(err.into()),
     }
     let file = open_private_spool_file(path)?;
     set_private_spool_permissions(&file)
+}
+
+/// Set mode 0600 on `path` itself, never on what a symlink there points at, and without a handle.
+/// False where the system cannot do that (an older Linux): the caller falls back to a handle.
+#[cfg(unix)]
+fn set_private_mode_by_name(path: &Path) -> Result<bool> {
+    use std::os::unix::ffi::OsStrExt;
+
+    let name = std::ffi::CString::new(path.as_os_str().as_bytes())?;
+    // SAFETY: `name` is a valid NUL-terminated path that outlives the call.
+    let done = unsafe { libc::fchmodat(libc::AT_FDCWD, name.as_ptr(), 0o600, libc::AT_SYMLINK_NOFOLLOW) } == 0;
+    if done {
+        return Ok(true);
+    }
+    let err = std::io::Error::last_os_error();
+    let code = err.raw_os_error().unwrap_or(0);
+    if code == libc::ENOTSUP || code == libc::EOPNOTSUPP {
+        return Ok(false);
+    }
+    Err(err.into())
 }
 
 #[cfg(unix)]
@@ -1226,13 +1251,15 @@ mod tests {
         let Some(path) = std::env::var_os("HERON_TEST_LOCKED_SPOOL") else { return };
         let db = Connection::open(path).unwrap();
         db.busy_timeout(std::time::Duration::ZERO).unwrap();
-        let taken = db.execute_batch("BEGIN EXCLUSIVE");
-        assert!(taken.is_err(), "another process took the spool while a connection was reading it");
+        let refused = db.execute_batch("BEGIN EXCLUSIVE").expect_err("another process took the spool while a connection was reading it");
+        assert_eq!(refused.sqlite_error_code(), Some(rusqlite::ErrorCode::DatabaseBusy), "{refused}");
     }
 
     #[cfg(unix)]
     #[test]
     fn preparing_the_spool_again_keeps_another_connections_lock() {
+        use std::os::unix::fs::PermissionsExt;
+
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("channels.db");
         let reader = ChannelStore::open(&path).unwrap();
@@ -1240,21 +1267,34 @@ mod tests {
         let db = reader.db.lock().unwrap();
         db.execute_batch("BEGIN").unwrap();
         let _: i64 = db.query_row("SELECT COUNT(*) FROM channel_inbox", [], |r| r.get(0)).unwrap();
+        // Another process still finds the spool locked. Its own run must have happened: a filter
+        // that matches no test also exits with success.
+        let still_locked = |after: &str| {
+            let other_process = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "channel::tests::the_spool_is_locked_by_another_process", "--ignored", "--nocapture"])
+                .env("HERON_TEST_LOCKED_SPOOL", &path)
+                .output()
+                .unwrap();
+            let said = String::from_utf8_lossy(&other_process.stdout).to_string();
+            assert!(other_process.status.success() && said.contains("1 passed"), "the reader's lock was dropped by {after}:\n{said}");
+        };
 
         // The settings handlers open the spool again in the same process. This is the part of
         // that open which runs before SQLite waits its turn for the lock.
         prepare_private_spool(&path).unwrap();
+        still_locked("opening a private spool again");
 
-        let other_process = std::process::Command::new(std::env::current_exe().unwrap())
-            .args(["--exact", "channel::tests::the_spool_is_locked_by_another_process", "--ignored", "--nocapture"])
-            .env("HERON_TEST_LOCKED_SPOOL", &path)
-            .output()
-            .unwrap();
-        assert!(
-            other_process.status.success(),
-            "the reader's lock was dropped by opening the spool again:\n{}",
-            String::from_utf8_lossy(&other_process.stdout)
-        );
+        // Its mode was widened from outside while the gateway is connected.
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+        prepare_private_spool(&path).unwrap();
+        assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
+        still_locked("making the spool private again");
+
+        // A hard link appeared: refused, and refusing it is not what lets another process in.
+        std::fs::hard_link(&path, dir.path().join("link.db")).unwrap();
+        let refused = prepare_private_spool(&path).expect_err("a hard-linked spool is refused");
+        assert!(refused.to_string().contains("hard-linked"), "{refused}");
+        still_locked("refusing a hard-linked spool");
         db.execute_batch("COMMIT").unwrap();
     }
 
