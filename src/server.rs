@@ -4927,6 +4927,7 @@ mod tests {
     }
 
     /// A Telegram endpoint that accepts any bot token and has no messages.
+    #[cfg(any(target_os = "macos", windows))]
     async fn accepting_telegram() -> String {
         let api = axum::Router::new().fallback(|uri: axum::http::Uri| async move {
             if uri.path().ends_with("/getMe") {
@@ -4941,6 +4942,7 @@ mod tests {
         base
     }
 
+    #[cfg(any(target_os = "macos", windows))]
     const BOT_TOKEN: &str = "123456789:AAEXAMPLEexampleEXAMPLEexample00";
 
     /// Saving the bot token while the saved one cannot be read (a locked Keychain) fails without
