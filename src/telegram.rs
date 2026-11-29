@@ -1601,6 +1601,79 @@ mod tests {
         }
     }
 
+    /// A paired Heron, its risk notice accepted, whose model never answers. The flag turns true
+    /// once a turn reaches the model.
+    async fn paired_waiting_heron(root: &std::path::Path) -> (Arc<App>, Arc<std::sync::atomic::AtomicBool>) {
+        let mut cfg = Config { home: root.join("home"), ..Default::default() };
+        cfg.agent.auto_memory = false;
+        cfg.ensure_home().unwrap();
+        let entered = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let store = Store::open(&root.join("home/heron.db")).unwrap();
+        let app = Arc::new(App::assemble(cfg, root.join("ws"), store, Arc::new(Waits(entered.clone()))).await.unwrap());
+        crate::risk_notice::accept_current(&app.store).unwrap();
+        let _ = pairing_epoch(&app);
+        app.store.kv_set("telegram_chat", "42").unwrap();
+        (app, entered)
+    }
+
+    /// Telegram answering every poll with the same updates from the owner, chat 42. Heron takes
+    /// each update once: a repeat is a duplicate of the one it already accepted.
+    fn owner_update(id: i64, text: &str) -> Value {
+        json!({"update_id": id, "message": {"message_id": id, "chat": {"id": 42, "type": "private"}, "from": {"id": 42}, "text": text}})
+    }
+
+    /// How many accepted updates the next start would report as possibly interrupted.
+    fn open_requests(app: &App, token: &str) -> usize {
+        let spool = ChannelStore::open(&app.cfg().home.join("channels.db")).unwrap();
+        spool.mark_interrupted(ChannelKind::Telegram, &token_account_id(token), crate::util::now_ts()).unwrap()
+    }
+
+    /// The gateway stops (settings replaced the token, the app quit) while a phone turn is in its
+    /// model call. The turn may have used tools already, so the next start must say so.
+    #[tokio::test]
+    async fn a_turn_cut_short_by_a_dropped_gateway_is_reported_on_the_next_start() {
+        let (base, _) = mock_telegram(|path| match path.rsplit('/').next() {
+            Some("getUpdates") => (200, json!({"ok": true, "result": [owner_update(7, "summarize my notes")]})),
+            _ => (200, json!({"ok": true, "result": {"message_id": 1}})),
+        }).await;
+        let dir = tempfile::tempdir().unwrap();
+        let (app, entered) = paired_waiting_heron(dir.path()).await;
+        let gateway = tokio::spawn(run_test(app.clone(), base, "CUT-SHORT".into()));
+        until("the turn reaches the model", || entered.load(std::sync::atomic::Ordering::SeqCst)).await;
+        gateway.abort();
+        let _ = gateway.await;
+        assert_eq!(open_requests(&app, "CUT-SHORT"), 1, "a turn the gateway dropped was recorded as finished");
+    }
+
+    /// A command takes effect at once. When its reply cannot be queued, Heron takes the update and
+    /// moves on (a repeat would be a duplicate, so there is no retry), and leaves the request open
+    /// so the next start tells the owner a request went unanswered.
+    #[tokio::test]
+    async fn a_command_whose_reply_cannot_be_queued_stays_open_for_the_next_start() {
+        let (base, _) = mock_telegram(|path| match path.rsplit('/').next() {
+            Some("getUpdates") => (200, json!({"ok": true, "result": [owner_update(9, "/new")]})),
+            _ => (200, json!({"ok": true, "result": {"message_id": 1}})),
+        }).await;
+        let dir = tempfile::tempdir().unwrap();
+        let (app, _) = paired_waiting_heron(dir.path()).await;
+        let before = session_for(&app, false).unwrap().id;
+        let spool_path = app.cfg().home.join("channels.db");
+        drop(ChannelStore::open(&spool_path).unwrap());
+        rusqlite::Connection::open(&spool_path).unwrap().execute_batch(
+            "CREATE TRIGGER reject_replies BEFORE INSERT ON channel_outbox
+             BEGIN SELECT RAISE(ABORT, 'injected outbox failure'); END;",
+        ).unwrap();
+
+        let token = "NO-REPLY";
+        let gateway = tokio::spawn(run_test(app.clone(), base, token.into()));
+        let cursor = offset_key(&token_account_id(token));
+        until("the update is taken", || app.store.kv_get(&cursor).as_deref() == Some("10")).await;
+        gateway.abort();
+        let _ = gateway.await;
+        assert_ne!(session_for(&app, false).unwrap().id, before, "/new took effect");
+        assert_eq!(open_requests(&app, token), 1, "an unanswered command was recorded as finished");
+    }
+
     #[tokio::test]
     async fn telegram_stop_ends_the_run_on_the_bus() {
         use crate::events::Item;
