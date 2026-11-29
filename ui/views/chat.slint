@@ -49,12 +49,16 @@ export component ComposerView inherits FocusScope {
     callback send-message(string);
     callback cancel-reply();
     callback new-session();
+    callback open-palette();
     // When the Send/Stop button holds keyboard focus, events must be
     // handled here: ChatView is a sibling, not an ancestor, now that the
     // composer is anchored by the shell. TextEdit handles its own keys.
     key-pressed(event) => {
         if (event.text == "n" && (event.modifiers.control || event.modifiers.meta)) {
             root.new-session();
+            accept
+        } else if (event.text == "k" && (event.modifiers.control || event.modifiers.meta)) {
+            root.open-palette();
             accept
         } else if (event.text == Key.Escape && root.busy) {
             root.cancel-reply();
@@ -95,13 +99,16 @@ export component ComposerView inherits FocusScope {
                     placeholder-text: "Ask Heron to do something";
                     wrap: word-wrap;
                     key-pressed(event) => {
-                        if (event.text == "n" && (event.modifiers.control || event.modifiers.meta)) {
-                            root.new-session();
-                            accept
-                        } else if (event.text == Key.Escape && root.busy) {
-                            root.cancel-reply();
-                            accept
-                        } else if ((event.text == Key.Return || event.text == "\n")
+        if (event.text == "n" && (event.modifiers.control || event.modifiers.meta)) {
+            root.new-session();
+            accept
+        } else if (event.text == "k" && (event.modifiers.control || event.modifiers.meta)) {
+            root.open-palette();
+            accept
+        } else if (event.text == Key.Escape && root.busy) {
+            root.cancel-reply();
+            accept
+        } else if ((event.text == Key.Return || event.text == "\n")
                                    && !event.modifiers.shift && !event.modifiers.control
                                    && !event.modifiers.meta) {
                             // Ignore repeated Enter and never submit while busy.
@@ -152,7 +159,7 @@ component StarterCard inherits TouchArea {
         animate border-color { duration: reduce-motion ? 0ms : 150ms; easing: ease-in-out; }
         HorizontalBox {
             spacing: 10px;
-            Rectangle { width: 4px; background: Theme.talon; border-radius: 2px; }
+            Rectangle { width: 4px; background: Theme.slate; border-radius: 2px; }
             WrapText { text: prompt; font-size: 14px; color: Theme.ink; }
         }
     }
@@ -173,6 +180,10 @@ component EmptyStateView inherits VerticalBox {
     spacing: 12px;
     vertical-stretch: 0;
     alignment: start;
+    property <float> appear: reduce-motion ? 1 : 0;
+    opacity: appear;
+    init => { appear = 1; }
+    animate appear { duration: reduce-motion ? 0ms : 360ms; easing: cubic-bezier(0.2, 0.8, 0.2, 1); }
     in property <bool> has-key;
     in property <bool> demo;
     in property <bool> paused;
@@ -186,13 +197,14 @@ component EmptyStateView inherits VerticalBox {
     callback use-starter(string);
     // Banners size to their text, so a narrow window wraps the message
     // instead of clipping the buttons. The first action is primary.
+    // Setup notices use the card chrome. Gold is only "waiting for you".
     if !has-key && !demo: Rectangle {
         vertical-stretch: 0;
-        background: Theme.talon-soft; border-color: Theme.talon; border-width: 1px; border-radius: 10px;
+        background: Theme.raised; border-color: Theme.border-strong; border-width: 1px; border-radius: 10px;
         VerticalLayout {
             padding: 14px;
             spacing: 12px;
-            WrapText { text: "Heron needs an AI model before it can reply. Add an API key, or point it at a model running on this computer."; color: Theme.talon-ink; }
+            WrapText { text: "Heron needs an AI model before it can reply. Add an API key, or point it at a model running on this computer."; color: Theme.ink; }
             HorizontalLayout {
                 alignment: start;
                 spacing: 8px;
@@ -203,11 +215,11 @@ component EmptyStateView inherits VerticalBox {
     }
     if demo: Rectangle {
         vertical-stretch: 0;
-        background: Theme.talon-soft; border-color: Theme.talon; border-width: 1px; border-radius: 10px;
+        background: Theme.raised; border-color: Theme.border-strong; border-width: 1px; border-radius: 10px;
         VerticalLayout {
             padding: 14px;
             spacing: 12px;
-            WrapText { text: "Demo mode: replies are canned, but the actions are real, so you can try approvals, memory and reminders. Connect a model for real answers."; color: Theme.talon-ink; }
+            WrapText { text: "Demo mode: replies are canned, but the actions are real, so you can try approvals, memory and reminders. Connect a model for real answers."; color: Theme.ink; }
             HorizontalLayout {
                 alignment: start;
                 ActionButton { width: 156px; label: "Connect a model"; kind: "primary"; reduce-motion: reduce-motion; clicked => { root.open-settings(); } }
@@ -294,6 +306,9 @@ export component ChatView inherits FocusScope {
         if (event.text == "n" && (event.modifiers.control || event.modifiers.meta)) {
             root.new-session();
             accept
+        } else if (event.text == "k" && (event.modifiers.control || event.modifiers.meta)) {
+            root.open-palette();
+            accept
         } else if (event.text == Key.Escape && busy) {
             root.cancel-reply();
             accept
@@ -312,6 +327,7 @@ export component ChatView inherits FocusScope {
     callback open-link(string);
     callback open-settings();
     callback new-session();
+    callback open-palette();
     callback continue-turn();
     callback use-starter(string);
     callback try-demo();
