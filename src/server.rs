@@ -1598,7 +1598,9 @@ async fn set_telegram(State(st): S, Json(b): Json<Value>) -> ApiResult {
     cfg.ensure_home()?;
     let _interprocess_transition =
         acquire_telegram_credential_transition_lock(cfg.home.clone()).await?;
-    let old_token = cfg.secret("telegram_token");
+    // A saved token that cannot be read is not "no token": taking it as one would revoke the pairing
+    // below. A token an older build saved under an alias spelling of the home counts as saved.
+    let old_token = cfg.secret_checked("telegram_token")?;
     let replacing = old_token.as_deref() != Some(token);
     // A wrong or revoked token would otherwise unpair the phone and leave a gateway that never connects.
     if replacing {
@@ -1626,7 +1628,8 @@ async fn set_telegram(State(st): S, Json(b): Json<Value>) -> ApiResult {
         }
         // No plaintext-file fallback is permitted for bot credentials.
         if let Err(err) = cfg.store_vault_only_secret("telegram_token", token) {
-            // The old credential remains the configured identity if installation fails.
+            // The pairing is already revoked. The old token stays configured, so the old bot
+            // restarts unpaired and Settings shows a new pairing code.
             crate::telegram::spawn_if_configured(&st.app);
             return Err(err.into());
         }
@@ -1666,7 +1669,8 @@ async fn remove_telegram(State(st): S) -> ApiResult {
         return Err(err.into());
     }
     // Remove the legacy plaintext copy first. If the file is damaged or cannot
-    // be rewritten, retain the native credential so the gateway can recover.
+    // be rewritten, keep the native credential so the gateway can recover. From
+    // here on the pairing is already revoked: a failure restarts the bot unpaired.
     if let Err(err) = cfg.clear_legacy_secret("telegram_token") {
         crate::telegram::spawn_if_configured(&st.app);
         return Err(err.into());
