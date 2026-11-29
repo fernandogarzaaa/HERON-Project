@@ -166,9 +166,8 @@ fn is_busy(err: &anyhow::Error) -> bool {
 fn open_private_spool_file(path: &Path) -> Result<std::fs::File> {
     use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 
-    // Open the final spool component without following a symlink. Keep the
-    // handle open through SQLite initialization so permissions are applied
-    // to this inode, not to a later pathname replacement.
+    // Open the final spool component without following a symlink, so permissions
+    // are applied to this inode, not to a later pathname replacement.
     let mut options = std::fs::OpenOptions::new();
     options.read(true).write(true).create(true).mode(0o600)
         .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC);
@@ -177,6 +176,29 @@ fn open_private_spool_file(path: &Path) -> Result<std::fs::File> {
     anyhow::ensure!(metadata.is_file(), "The channel spool must be a regular file");
     anyhow::ensure!(metadata.nlink() == 1, "The channel spool must not be hard-linked");
     Ok(file)
+}
+
+/// Make sure the spool is a private regular file, opening it here as rarely as possible.
+///
+/// Closing any handle on a file drops every lock this process holds on it, another SQLite
+/// connection's included (sqlite.org/howtocorrupt.html, section 2.2): a second Heron could then
+/// write the spool in the middle of this one's transaction. So a spool that is already private is
+/// left alone, and one that has to be created or have its mode fixed is opened under a lock, once:
+/// the next caller finds it private. A new spool has no connection yet, and an old one with a wide
+/// mode is fixed by the first open after an upgrade, before another connection exists.
+#[cfg(unix)]
+fn prepare_private_spool(path: &Path) -> Result<()> {
+    use std::os::unix::fs::MetadataExt;
+
+    static PREPARING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _one_at_a_time = PREPARING.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let private = std::fs::symlink_metadata(path)
+        .is_ok_and(|meta| meta.is_file() && meta.nlink() == 1 && meta.mode() & 0o777 == 0o600);
+    if private {
+        return Ok(());
+    }
+    let file = open_private_spool_file(path)?;
+    set_private_spool_permissions(&file)
 }
 
 #[cfg(unix)]
@@ -262,9 +284,7 @@ impl ChannelStore {
         // the pathname again. SQLite's NOFOLLOW flag closes the remaining final-
         // component symlink window between this preparation and its own open.
         #[cfg(unix)]
-        let spool_file = open_private_spool_file(&path)?;
-        #[cfg(unix)]
-        set_private_spool_permissions(&spool_file)?;
+        prepare_private_spool(&path)?;
         #[cfg(windows)]
         let spool_file = open_private_spool_file(&path)?;
 
@@ -283,7 +303,7 @@ impl ChannelStore {
                     | OpenFlags::SQLITE_OPEN_NOFOLLOW,
             )?),
         );
-        #[cfg(any(unix, windows))]
+        #[cfg(windows)]
         drop(spool_file);
         result
     }
@@ -1195,6 +1215,69 @@ mod tests {
             0o644,
             "replacing the spool pathname must not chmod the symlink target"
         );
+    }
+
+    /// Run by `preparing_the_spool_again_keeps_another_connections_lock` in a second process, where
+    /// this process's locks are someone else's. Passes only while the spool is locked.
+    #[cfg(unix)]
+    #[test]
+    #[ignore = "helper: needs HERON_TEST_LOCKED_SPOOL, set by the test that starts it"]
+    fn the_spool_is_locked_by_another_process() {
+        let Some(path) = std::env::var_os("HERON_TEST_LOCKED_SPOOL") else { return };
+        let db = Connection::open(path).unwrap();
+        db.busy_timeout(std::time::Duration::ZERO).unwrap();
+        let taken = db.execute_batch("BEGIN EXCLUSIVE");
+        assert!(taken.is_err(), "another process took the spool while a connection was reading it");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn preparing_the_spool_again_keeps_another_connections_lock() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("channels.db");
+        let reader = ChannelStore::open(&path).unwrap();
+        // A read in progress holds a lock on the file, as the gateway's connection does mid-work.
+        let db = reader.db.lock().unwrap();
+        db.execute_batch("BEGIN").unwrap();
+        let _: i64 = db.query_row("SELECT COUNT(*) FROM channel_inbox", [], |r| r.get(0)).unwrap();
+
+        // The settings handlers open the spool again in the same process. This is the part of
+        // that open which runs before SQLite waits its turn for the lock.
+        prepare_private_spool(&path).unwrap();
+
+        let other_process = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "channel::tests::the_spool_is_locked_by_another_process", "--ignored", "--nocapture"])
+            .env("HERON_TEST_LOCKED_SPOOL", &path)
+            .output()
+            .unwrap();
+        assert!(
+            other_process.status.success(),
+            "the reader's lock was dropped by opening the spool again:\n{}",
+            String::from_utf8_lossy(&other_process.stdout)
+        );
+        db.execute_batch("COMMIT").unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_spool_with_a_wide_mode_is_made_private_and_a_private_one_is_not_reopened() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("channels.db");
+        drop(ChannelStore::open(&path).unwrap());
+        let mode = |path: &Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode(&path), 0o600, "a new spool is private");
+
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+        drop(ChannelStore::open(&path).unwrap());
+        assert_eq!(mode(&path), 0o600, "a spool from an older Heron is made private");
+
+        // A hard link is still refused, private or not.
+        let link = dir.path().join("link.db");
+        std::fs::hard_link(&path, &link).unwrap();
+        let refused = ChannelStore::open(&path).err().expect("a hard-linked spool is refused");
+        assert!(refused.to_string().contains("hard-linked"), "{refused}");
     }
 
     #[cfg(windows)]
