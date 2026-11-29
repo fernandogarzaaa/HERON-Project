@@ -58,7 +58,7 @@ pub struct UsageTokens {
     pub completion_tokens: u64,
 }
 
-/// `GET /memories` item. Search results add `score`.
+/// `GET /memories` item. Search results add `score` and `matched`.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct MemoryItem {
     pub id: i64,
@@ -77,6 +77,9 @@ pub struct MemoryItem {
     pub confirmed: bool,
     #[serde(default)]
     pub score: Option<f64>,
+    /// Which of the search's rankings found this result. Empty in the list of all memories.
+    #[serde(default)]
+    pub matched: Vec<String>,
 }
 
 /// `GET /tasks` item.
@@ -661,14 +664,17 @@ pub fn memory_meta(item: &MemoryItem, now_ts: i64) -> String {
             unconfirmed_origin_label(&item.source)
         )
     };
-    // Search results carry a score. The list of all memories does not.
-    if let Some(score) = item.score {
-        meta.push_str(if score >= 0.75 {
-            ". Recalled because it was close to your search"
-        } else {
-            ". Recalled as a loose match for your search"
-        });
-    }
+    // A search result says which of the search's rankings found it. The score cannot tell a close
+    // match from a loose one: it also grows with importance and recency. Two rankings that agree
+    // can. The list of all memories has no rankings, so it gets no note.
+    let note = match item.matched.len() {
+        0 => return meta,
+        1 => "Recalled as a loose match for your search",
+        _ => "Recalled because it was close to your search",
+    };
+    // The unconfirmed line already ends its sentence.
+    meta.push_str(if meta.ends_with('.') { " " } else { ". " });
+    meta.push_str(note);
     meta
 }
 
@@ -1164,10 +1170,17 @@ mod tests {
         m.confirmed = false;
         m.source = "email".to_string();
         assert!(memory_meta(&m, now).starts_with("Picked up from your email"));
-        m.score = Some(0.9);
-        assert!(memory_meta(&m, now).ends_with("close to your search"));
-        m.score = Some(0.4);
-        assert!(memory_meta(&m, now).ends_with("a loose match for your search"));
+        // A score alone says nothing about closeness: the search's own scores stay under 0.1.
+        m.score = Some(0.05);
+        assert!(memory_meta(&m, now).ends_with("Heron treats it as possibly wrong."));
+        m.matched = vec!["words".to_string(), "likeness".to_string()];
+        assert!(memory_meta(&m, now).ends_with("possibly wrong. Recalled because it was close to your search"));
+        m.matched = vec!["likeness".to_string()];
+        assert!(memory_meta(&m, now).ends_with("possibly wrong. Recalled as a loose match for your search"));
+        m.confirmed = true;
+        m.uses = 3;
+        m.updated_at = now;
+        assert_eq!(memory_meta(&m, now), "Saved, Nov 13, 2:13 AM. Recalled as a loose match for your search");
     }
 
     #[test]
