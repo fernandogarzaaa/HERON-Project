@@ -22,6 +22,7 @@ final class StubProtocol: URLProtocol, @unchecked Sendable {
         var token: String?
         var contentType: String?
         var body: String?
+        var timeout: TimeInterval = 0
     }
 
     nonisolated(unsafe) static var handler: (@Sendable (Seen) -> Reply)?
@@ -66,7 +67,7 @@ final class StubProtocol: URLProtocol, @unchecked Sendable {
         let seen = Seen(method: request.httpMethod ?? "GET", path: url.path, query: url.query(percentEncoded: true),
                         token: request.value(forHTTPHeaderField: "x-heron-token"),
                         contentType: request.value(forHTTPHeaderField: "Content-Type"),
-                        body: body.map { String(decoding: $0, as: UTF8.self) })
+                        body: body.map { String(decoding: $0, as: UTF8.self) }, timeout: request.timeoutInterval)
         let reply: Reply = Self.lock.withLock {
             Self.requests.append(seen)
             return Self.handler?(seen) ?? Reply(404)
@@ -388,6 +389,24 @@ final class CoreClientTests: XCTestCase {
         XCTAssertEqual(try body(seen[4])["due"] as? String, "2026-11-30")
     }
 
+    func testCLIModelIsSavedAsCliModel() async throws {
+        let client = makeClient { _ in .init(200, json: "{}") }
+        try await client.setCLIModel("opencode/deepseek-v4.1-flash-free")
+        let seen = StubProtocol.seen
+        XCTAssertEqual(seen.map(\.path), ["/api/settings"])
+        XCTAssertEqual(seen[0].method, "POST")
+        XCTAssertEqual(try body(seen[0]) as NSDictionary, ["cli_model": "opencode/deepseek-v4.1-flash-free"] as NSDictionary)
+    }
+
+    func testApprovingAParkedActionWaitsAsLongAsTheActionMayRun() async throws {
+        let client = makeClient { _ in .init(200, json: #"{"result":"ok"}"#) }
+        try await client.answerParked(id: 2, action: .approve)
+        try await client.setTaskDone(id: 3, done: true)
+        let seen = StubProtocol.seen
+        XCTAssertGreaterThanOrEqual(seen[0].timeout, 30 * 60, "an approved build or test run is not cut off after a minute")
+        XCTAssertLessThan(seen[1].timeout, 30 * 60, "other requests keep the short timeout")
+    }
+
     func testSettingsRoutes() async throws {
         let client = makeClient { _ in .init(200, json: "{}") }
         try await client.selectProvider(id: "codex-cli")
@@ -417,6 +436,55 @@ final class CoreClientTests: XCTestCase {
         let s = try await client.settings()
         XCTAssertEqual(s.connections, [])
         XCTAssertFalse(s.awareness)
+    }
+
+    func testSandboxSettingsPostEveryValueToTheSettingsRoute() async throws {
+        let client = makeClient { _ in .init(200, json: "{}") }
+        try await client.setSandbox(egress: "open", hosts: ["github.com", "*.crates.io"], denyPorts: [5432], maxRepeats: 0)
+        let seen = try XCTUnwrap(StubProtocol.seen.first)
+        XCTAssertEqual([seen.method, seen.path], ["POST", "/api/settings"])
+        let sent = try body(seen)
+        XCTAssertEqual(sent["egress"] as? String, "open")
+        XCTAssertEqual(sent["egress_allow"] as? [String], ["github.com", "*.crates.io"])
+        XCTAssertEqual(sent["deny_local_ports"] as? [Int], [5432])
+        XCTAssertEqual(sent["max_repeats"] as? Int, 0)
+    }
+
+    func testSettingsReadTheSandboxFieldsAndDefaultThemForAnOlderCore() async throws {
+        let withFields = #"{"workspace":"~/Work","mode":"ask","rule_notices":[],"allow_unattended_subscription":false,"egress":"open","egress_allow":["a.example.com"],"deny_local_ports":[9000],"max_repeats":0}"#
+        var s = try await makeClient { _ in .init(200, json: withFields) }.settings()
+        XCTAssertEqual([s.egress, s.egressAllow.joined(), s.denyLocalPorts.map(String.init).joined(), String(s.maxRepeats)], ["open", "a.example.com", "9000", "0"])
+        let without = #"{"workspace":"~/Work","mode":"ask","rule_notices":[],"allow_unattended_subscription":false}"#
+        s = try await makeClient { _ in .init(200, json: without) }.settings()
+        XCTAssertEqual([s.egress, String(s.egressAllow.count), String(s.denyLocalPorts.count), String(s.maxRepeats)], ["allowlist", "0", "0", "4"])
+    }
+
+    func testToolchainReadsAChangedStateAndTrustSendsTheSinceItShowed() async throws {
+        let changed = #"{"state":"changed","toolchains":["stable-x"],"files":["bin/rustc"],"since":1763900000,"during":"cargo install --path ."}"#
+        let client = makeClient { seen in seen.method == "GET" ? .init(200, json: changed) : .init(200, json: #"{"state":"trusted"}"#) }
+        let status = try await client.toolchain()
+        XCTAssertEqual(status, ToolchainStatus(state: .changed, toolchains: ["stable-x"], files: ["bin/rustc"], since: 1763900000, during: "cargo install --path ."))
+        let trusted = try await client.trustToolchain(since: status.since)
+        XCTAssertEqual(trusted, ToolchainStatus(state: .trusted))
+        let seen = StubProtocol.seen
+        XCTAssertEqual(seen.map(\.path), ["/api/toolchain", "/api/toolchain/trust"])
+        XCTAssertEqual(try body(seen[1])["since"] as? Int, 1763900000)
+    }
+
+    func testTrustWithoutASinceSendsNull() async throws {
+        let client = makeClient { _ in .init(200, json: #"{"state":"no_baseline"}"#) }
+        let status = try await client.trustToolchain(since: nil)
+        XCTAssertEqual(status.state, .noBaseline)
+        XCTAssertTrue(try body(try XCTUnwrap(StubProtocol.seen.first))["since"] is NSNull)
+    }
+
+    func testTrustRefusedForAStaleSinceCarriesTheCoresSentence() async throws {
+        let sentence = "The toolchain changed again since you looked. Check it again before you trust it."
+        let client = makeClient { _ in .init(409, json: #"{"error":"\#(sentence)"}"#) }
+        do {
+            _ = try await client.trustToolchain(since: 1)
+            XCTFail("a stale trust must throw")
+        } catch { XCTAssertEqual(error as? CoreError, .failed(sentence)) }
     }
 
     func testPausingASingleScheduleIsAKnownGap() async throws {

@@ -1,5 +1,17 @@
 import Foundation
 
+/// One `setSandbox` call the preview client saw (a test hook).
+public struct PreviewSandboxRequest: Sendable, Equatable {
+    public var egress: String
+    public var hosts: [String]
+    public var denyPorts: [Int]
+    public var maxRepeats: Int
+
+    public init(egress: String, hosts: [String], denyPorts: [Int], maxRepeats: Int) {
+        self.egress = egress; self.hosts = hosts; self.denyPorts = denyPorts; self.maxRepeats = maxRepeats
+    }
+}
+
 /// A `CoreClientProtocol` backed by in-memory sample data. It drives the app shell in U4a, and stays for
 /// previews and tests after U4b adds the live client. Replies are scripted: ask for a "draft" or a "file"
 /// and a tool call waits for approval; say "fail" and the run ends with an `error`.
@@ -47,7 +59,7 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
     /// returns, as a real core can deliver events before its `/api/chat` response.
     public func runBeforeSendReturns(_ body: (@Sendable (String) async -> Void)?) { lock.withLock { beforeSendReturns = body } }
 
-    /// Runs `body` before `state()` answers, as a real core's scheduler can publish while the app is still loading.
+    /// Runs `body` once, before the next `state()` answers. A real core's scheduler can publish while the app is still loading. Later `state()` calls do not run it again.
     public func runBeforeStateReturns(_ body: (@Sendable () async -> Void)?) { lock.withLock { beforeStateReturns = body } }
 
     /// Publishes a `notification` event, as the core does for a finished job.
@@ -141,7 +153,12 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
     // MARK: State and conversations
 
     public func state() async throws -> CoreState {
-        if let hook = lock.withLock({ beforeStateReturns }) { await hook() }
+        let hook = lock.withLock { () -> (@Sendable () async -> Void)? in
+            let hook = beforeStateReturns
+            beforeStateReturns = nil
+            return hook
+        }
+        if let hook { await hook() }
         return with { d in
             CoreState(name: d.persona.name, version: "1.0.0-preview", model: d.activeModel, modelLabel: d.servesModelLabel ? (d.modelLabel ?? d.activeModel) : nil, mode: d.mode,
                       workspace: d.workspace, paused: d.paused, waiting: d.parked.filter { $0.status == "pending" }.count,
@@ -314,10 +331,11 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
         }
     }
 
-    public func addMemory(content: String, kind: String) async throws -> Int {
+    public func addMemory(content: String, kind: String, source: String, confirmed: Bool) async throws -> Int {
         with { d in
             let id = (d.memories.map(\.id).max() ?? 0) + 1
-            d.memories.append(Memory(id: id, kind: kind, content: content, source: "user", confirmed: true, uses: 0, createdAt: now))
+            let trusted = confirmed && ["user", "onboarding", "about", "agent", "auto"].contains(source)
+            d.memories.append(Memory(id: id, kind: kind, content: content, source: source, confirmed: trusted, uses: 0, createdAt: now))
             return id
         }
     }
@@ -414,6 +432,8 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
     public func selectProvider(id: String) async throws {
         try with { d in
             guard let p = d.providers.first(where: { $0.id == id }) else { throw CoreError.notFound }
+            // As the core does: a model name belongs to the CLI it was set for.
+            if !p.isActive { d.cliModel = "" }
             for i in d.providers.indices { d.providers[i].isActive = d.providers[i].id == id }
             d.activeModel = p.displayName
         }
@@ -428,11 +448,13 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
             if let failure = d.settingsFailure { d.settingsFailure = nil; throw failure }
             return CoreSettings(workspace: d.workspace, mode: d.mode, ruleNotices: d.ruleNotices,
                          allowSubscriptionUnattended: d.allowSubscriptionUnattended, connections: d.connections,
-                         awareness: d.awareness, phoneConnected: false)
+                         awareness: d.awareness, phoneConnected: false, cliModel: d.cliModel,
+                         egress: d.egress, egressAllow: d.egressAllow, denyLocalPorts: d.denyLocalPorts, maxRepeats: d.maxRepeats)
         }
     }
 
     public func setUnattendedSubscription(_ allowed: Bool) async throws { with { $0.allowSubscriptionUnattended = allowed } }
+    public func setCLIModel(_ model: String) async throws { with { $0.cliModel = model } }
     public func setAwareness(_ enabled: Bool) async throws { with { $0.awareness = enabled } }
     public func grants() async throws -> [Grant] { with { $0.grants } }
 
@@ -536,6 +558,68 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
     }
 
     public func usage() async throws -> UsageReport { with { $0.usage } }
+
+    // MARK: Sandbox
+
+    /// Sets what `GET /api/toolchain` serves (a test hook).
+    public func setToolchain(_ status: ToolchainStatus) { with { $0.toolchain = status } }
+
+    /// Every `since` a `trustToolchain` call carried, in order (a test hook).
+    public var toolchainTrustRequests: [Int?] { with { $0.toolchainTrustRequests } }
+
+    /// Every `setSandbox` call, in order (a test hook).
+    public var sandboxRequests: [PreviewSandboxRequest] { with { $0.sandboxRequests } }
+
+    public func toolchain() async throws -> ToolchainStatus {
+        try with { d in
+            if let failure = d.toolchainFailure { d.toolchainFailure = nil; throw failure }
+            return d.toolchain
+        }
+    }
+
+    /// Makes the next `toolchain()` read fail with `error` (a test hook).
+    public func failNextToolchainRead(with error: CoreError) { with { $0.toolchainFailure = error } }
+
+    /// As the core does: a `since` that is no longer the recorded one is refused with its sentence, and the toolchain stays as it was.
+    public func trustToolchain(since: Int?) async throws -> ToolchainStatus {
+        try with { d in
+            d.toolchainTrustRequests.append(since)
+            if let recorded = d.toolchain.since, d.toolchain.state == .changed, since != recorded {
+                throw CoreError.failed("The toolchain changed again since you looked. Check it again before you trust it.")
+            }
+            d.toolchain = ToolchainStatus(state: .trusted)
+            return d.toolchain
+        }
+    }
+
+    /// Checks the fields as the core does (same sentences), then keeps them.
+    public func setSandbox(egress: String, hosts: [String], denyPorts: [Int], maxRepeats: Int) async throws {
+        try with { d in
+            d.sandboxRequests.append(PreviewSandboxRequest(egress: egress, hosts: hosts, denyPorts: denyPorts, maxRepeats: maxRepeats))
+            guard egress == "allowlist" || egress == "open" else { throw CoreError.failed("egress must be \"allowlist\" or \"open\".") }
+            guard maxRepeats != 1, maxRepeats >= 0 else { throw CoreError.failed("max_repeats must be 0 or at least 2.") }
+            guard !denyPorts.contains(0) else { throw CoreError.failed("Port 0 can't be denied.") }
+            guard denyPorts.allSatisfy({ $0 <= 65535 }) else { throw CoreError.failed("deny_local_ports must be a list of port numbers.") }
+            for host in hosts where !Self.isHostName(host) { throw CoreError.failed("Not a host name: \(host).") }
+            d.egress = egress
+            d.egressAllow = hosts
+            d.denyLocalPorts = denyPorts
+            d.maxRepeats = maxRepeats
+        }
+    }
+
+    /// The core's rule for an allowlist entry: dot-separated letters, digits and hyphens, or `*.` and a name of two labels or more.
+    static func isHostName(_ entry: String) -> Bool {
+        let wildcard = entry.hasPrefix("*.")
+        let name = wildcard ? String(entry.dropFirst(2)) : entry
+        let labels = name.split(separator: ".", omittingEmptySubsequences: false)
+        func labelOK(_ l: Substring) -> Bool {
+            !l.isEmpty && l.count <= 63 && !l.hasPrefix("-") && !l.hasSuffix("-")
+                && l.unicodeScalars.allSatisfy { $0.isASCII && (CharacterSet.alphanumerics.contains($0) || $0 == "-") }
+        }
+        return name.count <= 253 && labels.allSatisfy(labelOK)
+            && !(labels.last?.allSatisfy(\.isNumber) ?? true) && (!wildcard || labels.count >= 2)
+    }
 
     // MARK: Scripted runs
 
