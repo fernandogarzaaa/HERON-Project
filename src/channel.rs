@@ -183,8 +183,10 @@ fn open_private_spool_file(path: &Path) -> Result<std::fs::File> {
 /// Closing any handle on a file drops every lock this process holds on it, another SQLite
 /// connection's included (sqlite.org/howtocorrupt.html, section 2.2): a second Heron could then
 /// write the spool in the middle of this one's transaction. So a spool that exists is only looked
-/// at by name: it is refused, left alone, or has its mode set without following a link. Only a
-/// spool that does not exist yet, which no connection can hold, is opened here.
+/// at by name: it is refused, left alone, or has its mode set without following a link. A spool
+/// that does not exist yet, which no connection can hold, is opened here. So is one with a wide
+/// mode on a system that cannot set a mode by name without following links: there the mode is
+/// fixed through a handle, once, by the first open after an upgrade.
 #[cfg(unix)]
 fn prepare_private_spool(path: &Path) -> Result<()> {
     use std::os::unix::fs::MetadataExt;
@@ -207,23 +209,15 @@ fn prepare_private_spool(path: &Path) -> Result<()> {
 }
 
 /// Set mode 0600 on `path` itself, never on what a symlink there points at, and without a handle.
-/// False where the system cannot do that (an older Linux): the caller falls back to a handle.
+/// False where that did not work: an older Linux refuses the request, and one without `/proc`
+/// cannot carry it out. The caller then uses a handle, which reports a real failure itself.
 #[cfg(unix)]
 fn set_private_mode_by_name(path: &Path) -> Result<bool> {
     use std::os::unix::ffi::OsStrExt;
 
     let name = std::ffi::CString::new(path.as_os_str().as_bytes())?;
     // SAFETY: `name` is a valid NUL-terminated path that outlives the call.
-    let done = unsafe { libc::fchmodat(libc::AT_FDCWD, name.as_ptr(), 0o600, libc::AT_SYMLINK_NOFOLLOW) } == 0;
-    if done {
-        return Ok(true);
-    }
-    let err = std::io::Error::last_os_error();
-    let code = err.raw_os_error().unwrap_or(0);
-    if code == libc::ENOTSUP || code == libc::EOPNOTSUPP {
-        return Ok(false);
-    }
-    Err(err.into())
+    Ok(unsafe { libc::fchmodat(libc::AT_FDCWD, name.as_ptr(), 0o600, libc::AT_SYMLINK_NOFOLLOW) } == 0)
 }
 
 #[cfg(unix)]
