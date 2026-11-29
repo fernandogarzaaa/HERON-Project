@@ -1701,6 +1701,34 @@ mod tests {
         assert_eq!(open_requests(&app, "CUT-SHORT"), 1, "a turn the gateway dropped was recorded as finished");
     }
 
+    /// A turn the owner ends with /stop or /pause was ended on purpose: the next start must not ask
+    /// them to resend it.
+    #[tokio::test]
+    async fn a_turn_the_owner_stopped_is_not_reported_on_the_next_start() {
+        async fn stopped_with(base: String, command: &str) -> usize {
+            let dir = tempfile::tempdir().unwrap();
+            let (app, _) = paired_waiting_heron(dir.path()).await;
+            let token = format!("STOPPED-{}", &command[1..]);
+            let gateway = tokio::spawn(run_test(app.clone(), base, token.clone()));
+            let cursor = offset_key(&token_account_id(&token));
+            until("both updates are taken", || app.store.kv_get(&cursor).as_deref() == Some("9")).await;
+            assert_eq!(app.paused(), command == "/pause");
+            gateway.abort();
+            let _ = gateway.await;
+            open_requests(&app, &token)
+        }
+        let (stop, _) = mock_telegram(|path| match path.rsplit('/').next() {
+            Some("getUpdates") => (200, json!({"ok": true, "result": [owner_update(7, "summarize my notes"), owner_update(8, "/stop")]})),
+            _ => (200, json!({"ok": true, "result": {"message_id": 1}})),
+        }).await;
+        let (pause, _) = mock_telegram(|path| match path.rsplit('/').next() {
+            Some("getUpdates") => (200, json!({"ok": true, "result": [owner_update(7, "summarize my notes"), owner_update(8, "/pause")]})),
+            _ => (200, json!({"ok": true, "result": {"message_id": 1}})),
+        }).await;
+        assert_eq!(stopped_with(stop, "/stop").await, 0, "a turn ended with /stop was left open");
+        assert_eq!(stopped_with(pause, "/pause").await, 0, "a turn ended with /pause was left open");
+    }
+
     /// A command takes effect at once. When its reply cannot be queued, Heron takes the update and
     /// moves on (a repeat would be a duplicate, so there is no retry), and leaves the request open
     /// so the next start tells the owner a request went unanswered.
