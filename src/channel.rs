@@ -201,7 +201,7 @@ impl ChannelStore {
     }
 
     #[cfg(test)]
-    fn in_memory() -> Result<Self> {
+    pub(crate) fn in_memory() -> Result<Self> {
         Self::init(Connection::open_in_memory()?)
     }
 

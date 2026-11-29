@@ -281,6 +281,8 @@ struct Running {
     handle: tokio::task::AbortHandle,
     /// Resolves once the reply's task has stopped, however it stopped.
     done: oneshot::Receiver<()>,
+    /// The update this reply answers.
+    accepted: Accepted,
 }
 
 impl Shared {
@@ -314,11 +316,12 @@ impl Shared {
 }
 
 /// `/stop` and `/pause`: halt the reply in progress and end its run on the bus with `cancelled`
-/// and `run_end`, once its task has stopped, so nothing of that run follows `run_end`. True if
-/// there was one.
+/// and `run_end`, once its task has stopped, so nothing of that run follows `run_end`. The owner
+/// ended it on purpose, so the update it answers is done. True if there was one.
 async fn stop_reply(app: &App, shared: &Shared) -> bool {
     let Some(r) = shared.halt(true) else { return false };
     let _ = r.done.await;
+    r.accepted.close();
     app.events.publish(&r.session_id, &r.run_id, json!({"type": "cancelled"}));
     app.publish_run_end(&r.session_id, &r.run_id);
     true
@@ -706,7 +709,7 @@ fn start_reply(app: &Arc<App>, bot: &Bot, shared: &Arc<Shared>, chat: i64, mut s
     let (app, bot, shared) = (app.clone(), bot.clone(), shared.clone());
     let (session_id, bus_run) = (sid.clone(), run_id.clone());
     let (stopped, done) = oneshot::channel::<()>();
-    let answers = accepted;
+    let answers = accepted.clone();
     let task = tokio::spawn(async move {
         // Dropped when this task ends, however it ends: that is what a stop waits for.
         let _stopped = stopped;
@@ -737,7 +740,7 @@ fn start_reply(app: &Arc<App>, bot: &Bot, shared: &Arc<Shared>, chat: i64, mut s
         };
         bot.answer(chat, &reply, &answers).await;
     });
-    Running { n, session_id, run_id: bus_run, handle: task.abort_handle(), done }
+    Running { n, session_id, run_id: bus_run, handle: task.abort_handle(), done, accepted }
 }
 
 /// Forward results of scheduled and self-started work to the paired chat.
@@ -1657,6 +1660,15 @@ mod tests {
         Accepted { spool: bot.spool.clone(), identity, provider_message_id }
     }
 
+    /// An accepted update in a journal of its own, for a reply built by hand.
+    fn throwaway_accepted() -> Accepted {
+        let spool = ChannelStore::in_memory().unwrap();
+        let identity = ChannelIdentity { kind: ChannelKind::Telegram, account_id: "bot".into(), chat_id: "42".into(), sender_id: "42".into() };
+        let event = InboundMessage { identity: identity.clone(), provider_message_id: "1".into(), thread_id: None, text: "message".into() };
+        assert!(spool.accept_inbound(&identity, &event, crate::util::now_ts()).unwrap());
+        Accepted { spool, identity, provider_message_id: "1".into() }
+    }
+
     /// A paired Heron, its risk notice accepted, whose model never answers. The flag turns true
     /// once a turn reaches the model.
     async fn paired_waiting_heron(root: &std::path::Path) -> (Arc<App>, Arc<std::sync::atomic::AtomicBool>) {
@@ -1885,7 +1897,7 @@ mod tests {
                 let _stopped = stopped;
                 let _ = task.await;
             });
-            *shared.running.lock().unwrap() = Some(Running { n: 1, session_id: "s".into(), run_id: run.into(), handle, done });
+            *shared.running.lock().unwrap() = Some(Running { n: 1, session_id: "s".into(), run_id: run.into(), handle, done, accepted: throwaway_accepted() });
             row
         };
         let last_row = || -> i64 { app.store.with_conn(|c| Ok(c.query_row("SELECT MAX(id) FROM effects", [], |r| r.get(0))?)).unwrap() };
@@ -1916,7 +1928,7 @@ mod tests {
             tokio::time::sleep(Duration::from_secs(120)).await;
         });
         let (_stopped, done) = oneshot::channel();
-        *shared.running.lock().unwrap() = Some(Running { n: 1, session_id: "s".into(), run_id: "r".into(), handle: task.abort_handle(), done });
+        *shared.running.lock().unwrap() = Some(Running { n: 1, session_id: "s".into(), run_id: "r".into(), handle: task.abort_handle(), done, accepted: throwaway_accepted() });
         let guard = AbortAgentsOnDrop(shared.clone(), crate::events::EventBus::new());
         drop(guard);
         assert!(task.await.unwrap_err().is_cancelled());
