@@ -666,13 +666,15 @@ pub fn memory_meta(item: &MemoryItem, now_ts: i64) -> String {
     };
     // A search result says which of the search's rankings found it. The score cannot tell a close
     // match from a loose one: it also grows with importance and recency. Two kinds of evidence that
-    // agree can: the wording (a shared word, a similar spelling) and the text as a whole. The list
-    // of all memories has no rankings, so it gets no note.
+    // agree can: a word in common, and text that is alike overall. `likeness` and `spelling` are
+    // both the second kind (the built-in model's likeness is the spelling measure), so the rule
+    // reads the same whichever model is in use. The list of all memories has no rankings, so it
+    // gets no note.
     if item.matched.is_empty() {
         return meta;
     }
     let found_by = |rankings: &[&str]| item.matched.iter().any(|m| rankings.contains(&m.as_str()));
-    let note = if found_by(&["words", "spelling"]) && found_by(&["likeness"]) {
+    let note = if found_by(&["words"]) && found_by(&["likeness", "spelling"]) {
         "Recalled because it was close to your search"
     } else {
         "Recalled as a loose match for your search"
@@ -1182,11 +1184,14 @@ mod tests {
         assert!(memory_meta(&m, now).ends_with("possibly wrong. Recalled because it was close to your search"));
         m.matched = vec!["likeness".to_string()];
         assert!(memory_meta(&m, now).ends_with("possibly wrong. Recalled as a loose match for your search"));
-        // A shared word and a similar spelling are one kind of evidence, not two.
-        m.matched = vec!["words".to_string(), "spelling".to_string()];
-        assert!(memory_meta(&m, now).ends_with("Recalled as a loose match for your search"));
+        // With a neural model a third ranking runs. Alike in meaning and in spelling, with no word
+        // in common, is still one kind of evidence; a shared word with either likeness is two.
         m.matched = vec!["likeness".to_string(), "spelling".to_string()];
+        assert!(memory_meta(&m, now).ends_with("Recalled as a loose match for your search"));
+        m.matched = vec!["words".to_string(), "spelling".to_string()];
         assert!(memory_meta(&m, now).ends_with("Recalled because it was close to your search"));
+        m.matched = vec!["words".to_string()];
+        assert!(memory_meta(&m, now).ends_with("Recalled as a loose match for your search"));
         m.matched = vec!["likeness".to_string()];
         m.confirmed = true;
         m.uses = 3;
