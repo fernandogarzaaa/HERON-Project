@@ -767,6 +767,20 @@ impl Config {
         vault::get(&self.home, name).or_else(|| self.file_secrets().get(name).and_then(|k| k.as_str()).filter(|k| !k.is_empty()).map(|k| k.to_string()))
     }
 
+    /// [`Config::secret`], except that a store that cannot be read right now (a locked Keychain, a
+    /// damaged secrets file) is an error instead of "no secret". A Telegram token still saved under
+    /// its pre-canonical alias key counts as saved.
+    pub fn secret_checked(&self, name: &str) -> Result<Option<String>> {
+        if cfg!(any(target_os = "macos", windows)) {
+            let saved = vault::get_checked(&self.home, name)
+                .map_err(|e| anyhow::anyhow!("could not read '{name}' from {}: {e}", vault::NAME))?;
+            if saved.is_some() {
+                return Ok(saved);
+            }
+        }
+        Ok(self.read_file_secrets()?.get(name).and_then(|k| k.as_str()).filter(|k| !k.is_empty()).map(str::to_string))
+    }
+
     /// Save (or with an empty value, remove) a secret.
     pub fn store_secret(&self, name: &str, value: &str) -> Result<()> {
         // Serialize both same-process and cross-process read-modify-write operations.

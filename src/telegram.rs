@@ -721,8 +721,34 @@ pub fn bump_generation(app: &App) -> Result<()> {
     Ok(())
 }
 
-fn token_matches_configuration(app: &App, token: &str, enforce: bool) -> bool {
-    !enforce || app.cfg().secret("telegram_token").as_deref() == Some(token)
+/// What a gateway was started with. It is superseded once its token is replaced or removed: the
+/// generation moved, or the saved token reads back different or absent. A saved token that cannot
+/// be read right now (a locked Keychain) is not a change, so the gateway and its outbox keep going.
+struct Fence {
+    started: String,
+    token: String,
+    unreadable: std::sync::atomic::AtomicBool,
+}
+
+impl Fence {
+    fn superseded(&self, app: &App) -> bool {
+        use std::sync::atomic::Ordering::Relaxed;
+        if generation(app) != self.started {
+            return true;
+        }
+        match app.cfg().secret_checked("telegram_token") {
+            Ok(saved) => {
+                self.unreadable.store(false, Relaxed);
+                saved.as_deref() != Some(self.token.as_str())
+            }
+            Err(err) => {
+                if !self.unreadable.swap(true, Relaxed) {
+                    eprintln!("HERON Telegram: the saved bot token cannot be read right now ({err:#}); the gateway keeps running.");
+                }
+                false
+            }
+        }
+    }
 }
 
 fn generation(app: &App) -> String {
@@ -747,16 +773,11 @@ fn open_gateway_lock(home: &std::path::Path) -> Result<std::fs::File> {
 
 /// One gateway per Heron home, across processes: two readers of one bot split its updates and
 /// race the spool. Waits for the current holder to stop, and gives up if the token changes first.
-async fn take_gateway_lock(
-    app: &App,
-    started: &str,
-    token: &str,
-    enforce_token_match: bool,
-) -> Option<std::fs::File> {
+async fn take_gateway_lock(app: &App, fence: &Fence) -> Option<std::fs::File> {
     // A gateway can be spawned with a captured token and not be polled until
     // after another process has replaced that token. Reject stale snapshots
     // before opening or acquiring the shared gateway lock.
-    if generation(app) != started || !token_matches_configuration(app, token, enforce_token_match) {
+    if fence.superseded(app) {
         return None;
     }
     let cfg = app.cfg();
@@ -773,7 +794,7 @@ async fn take_gateway_lock(
             Ok(()) => {
                 // The generation may change between the pre-lock check and
                 // acquiring the lock. Drop the lock rather than run stale credentials.
-                if generation(app) != started || !token_matches_configuration(app, token, enforce_token_match) {
+                if fence.superseded(app) {
                     return None;
                 }
                 return Some(file);
@@ -784,7 +805,7 @@ async fn take_gateway_lock(
                 return None;
             }
         }
-        if generation(app) != started || !token_matches_configuration(app, token, enforce_token_match) {
+        if fence.superseded(app) {
             return None;
         }
         if !told {
@@ -822,18 +843,13 @@ pub fn run(
     // Tokio first polls it. The token may already have been read by the caller.
     let started = generation(&app);
     async move {
-        run_with_generation(app, api_base, token, started, true).await;
+        run_with_generation(app, api_base, token, started).await;
     }
 }
 
-async fn run_with_generation(
-    app: Arc<App>,
-    api_base: String,
-    token: String,
-    started: String,
-    enforce_token_match: bool,
-) {
-    let Some(_gateway_lock) = take_gateway_lock(&app, &started, &token, enforce_token_match).await else { return };
+async fn run_with_generation(app: Arc<App>, api_base: String, token: String, started: String) {
+    let fence = Fence { started, token: token.clone(), unreadable: Default::default() };
+    let Some(_gateway_lock) = take_gateway_lock(&app, &fence).await else { return };
     let spool = match ChannelStore::open(&app.cfg().home.join("channels.db")) {
         Ok(spool) => spool,
         Err(err) => {
@@ -903,7 +919,7 @@ async fn run_with_generation(
     let mut offset = read_offset(&app.store, &bot.account_id);
     let poll_secs = if api_base.contains("127.0.0.1") { 0 } else { 25 };
     loop {
-        if generation(&app) != started || !token_matches_configuration(&app, &token, enforce_token_match) {
+        if fence.superseded(&app) {
             eprintln!("HERON Telegram: the bot token changed; this gateway stopped.");
             return;
         }
@@ -915,12 +931,12 @@ async fn run_with_generation(
             }
         };
         // A long poll can return after the token was replaced: those messages were sent to the old bot.
-        if generation(&app) != started || !token_matches_configuration(&app, &token, enforce_token_match) {
+        if fence.superseded(&app) {
             eprintln!("HERON Telegram: the bot token changed; this gateway stopped.");
             return;
         }
         for u in updates.as_array().cloned().unwrap_or_default() {
-            if generation(&app) != started || !token_matches_configuration(&app, &token, enforce_token_match) {
+            if fence.superseded(&app) {
                 eprintln!("HERON Telegram: the bot token changed; this gateway stopped.");
                 return;
             }
@@ -1017,7 +1033,7 @@ pub fn spawn_if_configured(app: &Arc<App>) -> bool {
     let started = generation(app);
     match cfg.secret("telegram_token") {
         Some(token) => {
-            let task = tokio::spawn(run_with_generation(app.clone(), cfg.telegram.api_base.clone(), token, started, true));
+            let task = tokio::spawn(run_with_generation(app.clone(), cfg.telegram.api_base.clone(), token, started));
             *app.telegram_task.lock().unwrap() = Some(task.abort_handle());
             true
         }
@@ -1206,15 +1222,14 @@ mod tests {
         ).await.unwrap())
     }
 
+    /// The gateway as Heron starts it, with `token` saved as the configured bot token.
     fn run_test(
         app: Arc<App>,
         api_base: String,
         token: String,
     ) -> impl std::future::Future<Output = ()> + Send + 'static {
-        let started = generation(&app);
-        async move {
-            run_with_generation(app, api_base, token, started, false).await;
-        }
+        app.cfg().store_secret("telegram_token", &token).unwrap();
+        run(app, api_base, token)
     }
 
     async fn until(what: &str, check: impl Fn() -> bool) {
@@ -1291,11 +1306,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let app = heron_process(dir.path()).await;
         app.cfg().store_secret("telegram_token", "NEW-TOKEN").unwrap();
-        let started = generation(&app);
-
-        let gateway = tokio::spawn(run_with_generation(
-            app.clone(), base, "OLD-TOKEN".into(), started, true,
-        ));
+        let gateway = tokio::spawn(run(app.clone(), base, "OLD-TOKEN".into()));
         tokio::time::sleep(Duration::from_millis(100)).await;
 
         assert!(gateway.is_finished(), "a gateway with a superseded credential must exit");
@@ -1487,6 +1498,8 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn one_gateway_per_home_and_a_replaced_token_stops_the_other_process() {
         let (base, paths) = mock_telegram(|_| (200, json!({"ok": true, "result": []}))).await;
+        // The second process runs the same bot. Its own Telegram endpoint tells its polls apart.
+        let (second_base, second_paths) = mock_telegram(|_| (200, json!({"ok": true, "result": []}))).await;
         let polls = |bot: &str| {
             let prefix = format!("/bot{bot}/getUpdates");
             paths.lock().unwrap().iter().filter(|p| **p == prefix).count()
@@ -1497,9 +1510,9 @@ mod tests {
 
         let old = tokio::spawn(run_test(daemon.clone(), base.clone(), "OLD".into()));
         until("the first gateway polls", || polls("OLD") > 0).await;
-        let second = tokio::spawn(run_test(serve.clone(), base.clone(), "SECOND".into()));
+        let second = tokio::spawn(run(serve.clone(), second_base, "OLD".into()));
         tokio::time::sleep(Duration::from_millis(600)).await;
-        assert_eq!(polls("SECOND"), 0, "a second gateway polled while the first was running");
+        assert!(second_paths.lock().unwrap().is_empty(), "a second gateway polled while the first was running");
         second.abort();
 
         // What set_telegram does in the other process when the owner pastes a new token.
