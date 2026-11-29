@@ -212,13 +212,41 @@ fn turn_index(chat: &view::ChatView, turn_id: u64) -> Option<usize> {
     })
 }
 
+/// Make `model` hold exactly `rows` without replacing it: changed rows are updated, new ones are
+/// added at the end, and rows past the end are removed. False when the model is not a `VecModel`.
+fn update_in_place<T: Clone + PartialEq + 'static>(model: &ModelRc<T>, rows: &[T]) -> bool {
+    let Some(shown) = model.as_any().downcast_ref::<VecModel<T>>() else {
+        return false;
+    };
+    for (index, row) in rows.iter().enumerate() {
+        match shown.row_data(index) {
+            Some(current) if current == *row => {}
+            Some(_) => shown.set_row_data(index, row.clone()),
+            None => shown.push(row.clone()),
+        }
+    }
+    while shown.row_count() > rows.len() {
+        shown.remove(shown.row_count() - 1);
+    }
+    true
+}
+
 /// Re-render one turn's row. A no-op when the turn is gone.
 fn sync_turn(window: &MainWindow, chat: &view::ChatView, turn_id: u64) {
     if let Some(index) = turn_index(chat, turn_id) {
         let messages = message_model(window);
         let model = vec_model(&messages);
         if index < model.row_count() {
-            let row = chat_msg_from_item(&chat.thread[index]);
+            let mut row = chat_msg_from_item(&chat.thread[index]);
+            // Slint rebuilds every row of a list whose model is replaced, and a rebuilt step row
+            // starts its fade again. Keep the row's own steps model and change it in place, so a
+            // step that is on screen stays there and only a new one arrives.
+            if let Some(shown) = model.row_data(index) {
+                let steps: Vec<ToolStep> = row.steps.iter().collect();
+                if update_in_place(&shown.steps, &steps) {
+                    row.steps = shown.steps;
+                }
+            }
             model.set_row_data(index, row);
             bump_thread_version(window);
         }
@@ -396,5 +424,104 @@ pub fn answer_approval(
     });
     if let Some(turn_id) = found {
         sync_turn(window, chat, turn_id);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use slint::platform::software_renderer::{MinimalSoftwareWindow, PremultipliedRgbaColor, RepaintBufferType};
+    use slint::platform::{Platform, WindowAdapter};
+    use slint::{ComponentHandle, PhysicalSize, PlatformError};
+    use std::cell::Cell;
+    use std::rc::Rc;
+    use std::time::Duration;
+
+    const WIDTH: u32 = 1100;
+    const HEIGHT: u32 = 700;
+
+    thread_local!(static NOW: Cell<Duration> = const { Cell::new(Duration::ZERO) });
+
+    /// A headless window whose clock moves only when the test moves it, so a fade is at a known point.
+    struct Clocked(Rc<MinimalSoftwareWindow>);
+
+    impl Platform for Clocked {
+        fn create_window_adapter(&self) -> Result<Rc<dyn WindowAdapter>, PlatformError> {
+            Ok(self.0.clone())
+        }
+
+        fn duration_since_start(&self) -> Duration {
+            NOW.with(Cell::get)
+        }
+    }
+
+    fn wait(ms: u64) {
+        NOW.with(|now| now.set(now.get() + Duration::from_millis(ms)));
+        slint::platform::update_timers_and_animations();
+    }
+
+    fn frame(window: &MinimalSoftwareWindow) -> Vec<PremultipliedRgbaColor> {
+        window.request_redraw();
+        let mut pixels = vec![PremultipliedRgbaColor::default(); (WIDTH * HEIGHT) as usize];
+        window.draw_if_needed(|renderer| {
+            renderer.render(&mut pixels, WIDTH as usize);
+        });
+        pixels
+    }
+
+    fn changed(before: &[PremultipliedRgbaColor], after: &[PremultipliedRgbaColor]) -> usize {
+        before.iter().zip(after).filter(|(a, b)| (a.red, a.green, a.blue, a.alpha) != (b.red, b.green, b.blue, b.alpha)).count()
+    }
+
+    #[test]
+    fn steps_on_screen_stay_there_when_a_later_event_changes_nothing() {
+        let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+        slint::platform::set_platform(Box::new(Clocked(window.clone()))).expect("headless platform installs");
+        let ui = MainWindow::new().expect("main window builds");
+        ui.show().expect("main window shows");
+        window.set_size(PhysicalSize::new(WIDTH, HEIGHT));
+        ui.set_reduce_motion(false);
+        ui.set_current_view("chat".into());
+        ui.set_messages(ModelRc::new(VecModel::<ChatMsg>::default()));
+
+        let mut chat = view::ChatView::new();
+        let turn = begin_send(&ui, &mut chat, "Summarise yesterday's notes.");
+        for id in ["a", "b"] {
+            apply_chat_event(&ui, &mut chat, turn, ChatEvent::ToolStart { id: id.into(), name: "read_file".into(), summary: "notes/yesterday.md".into(), risk: "low".into() });
+            apply_chat_event(&ui, &mut chat, turn, ChatEvent::ToolEnd { id: id.into(), name: "read_file".into(), ok: true, preview: "Met Maya about the launch.".into() });
+        }
+        frame(&window);
+        wait(2_000);
+        let settled = frame(&window);
+
+        // The steps are drawn at all: without them the frame is a different one.
+        let steps = vec_model(&message_model(&ui)).row_data(1).expect("the reply row").steps;
+        assert_eq!(steps.row_count(), 2);
+
+        // Token counts arrive mid-turn and show nowhere in the thread. No time passes before the
+        // next frame, so a step that started its fade again would be drawn fainter here.
+        apply_chat_event(&ui, &mut chat, turn, ChatEvent::Usage { prompt: 120, completion: 8 });
+        let after_event = frame(&window);
+        assert_eq!(changed(&settled, &after_event), 0, "an event that changes nothing redrew the thread differently");
+
+        // A third step joins the two that are there. They keep their rows; only the new one arrives.
+        apply_chat_event(&ui, &mut chat, turn, ChatEvent::ToolStart { id: "c".into(), name: "read_file".into(), summary: "notes/plan.md".into(), risk: "low".into() });
+        let shown = vec_model(&message_model(&ui)).row_data(1).expect("the reply row").steps;
+        assert!(shown == steps, "the reply's steps were replaced, which rebuilds every step row");
+        assert_eq!(shown.row_count(), 3);
+    }
+
+    #[test]
+    fn update_in_place_changes_adds_and_removes_rows() {
+        let model: ModelRc<i32> = ModelRc::new(VecModel::from(vec![1, 2, 3]));
+        assert!(update_in_place(&model, &[1, 5]));
+        assert_eq!(model.iter().collect::<Vec<_>>(), vec![1, 5]);
+        assert!(update_in_place(&model, &[1, 5, 8, 9]));
+        assert_eq!(model.iter().collect::<Vec<_>>(), vec![1, 5, 8, 9]);
+        assert!(update_in_place(&model, &[]));
+        assert_eq!(model.row_count(), 0);
+        // A model Rust did not build cannot be changed in place; the caller replaces it instead.
+        let mapped: ModelRc<i32> = ModelRc::new(slint::MapModel::new(VecModel::from(vec![1]), |n| n + 1));
+        assert!(!update_in_place(&mapped, &[2]));
     }
 }
