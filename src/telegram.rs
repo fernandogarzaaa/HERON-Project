@@ -1741,6 +1741,26 @@ mod tests {
         assert_eq!(stopped_with(pause, "/pause").await, 0, "a turn ended with /pause was left open");
     }
 
+    /// Revoking the pairing (a replaced or removed token) ends a turn on purpose too. Its update
+    /// is deleted with the old pairing's journal, so re-pairing the same bot sends no notice.
+    #[tokio::test]
+    async fn a_turn_ended_by_revoking_the_pairing_is_not_reported_after_re_pairing() {
+        let (base, _) = mock_telegram(|path| match path.rsplit('/').next() {
+            Some("getUpdates") => (200, json!({"ok": true, "result": [owner_update(7, "summarize my notes")]})),
+            _ => (200, json!({"ok": true, "result": {"message_id": 1}})),
+        }).await;
+        let dir = tempfile::tempdir().unwrap();
+        let (app, entered) = paired_waiting_heron(dir.path()).await;
+        let token = "REVOKED";
+        let gateway = tokio::spawn(run_test(app.clone(), base, token.into()));
+        until("the turn reaches the model", || entered.load(std::sync::atomic::Ordering::SeqCst)).await;
+        // What remove_telegram does: stop the gateway, then revoke the pairing.
+        gateway.abort();
+        let _ = gateway.await;
+        unpair(&app).unwrap();
+        assert_eq!(open_requests(&app, token), 0, "a revoked pairing's turn was left open");
+    }
+
     /// A command takes effect at once. When its reply cannot be queued, Heron takes the update and
     /// moves on (a repeat would be a duplicate, so there is no retry), and leaves the request open
     /// so the next start tells the owner a request went unanswered.
