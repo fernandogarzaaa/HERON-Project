@@ -877,10 +877,15 @@ impl Config {
         }
         #[cfg(not(any(target_os = "macos", windows)))]
         {
+            // The file holds every secret, so all of them become unreadable, not only `name`.
+            let _ = name;
+            // Each swap is one rename, so a reader never finds the file missing in between.
             let (path, aside) = (self.secrets_path(), self.home.join("secrets.json.unreadable"));
             if fail {
-                std::fs::rename(&path, &aside).unwrap();
-                std::fs::write(&path, "{damaged").unwrap();
+                std::fs::copy(&path, &aside).unwrap();
+                let damaged = self.home.join("secrets.json.damaged");
+                std::fs::write(&damaged, "{damaged").unwrap();
+                std::fs::rename(&damaged, &path).unwrap();
             } else {
                 std::fs::rename(&aside, &path).unwrap();
             }
@@ -889,7 +894,7 @@ impl Config {
 
     /// Save a Telegram token the way builds before the canonical vault key did: under the key for
     /// this home's own spelling, which differs from the canonical key when the home is an alias.
-    #[cfg(all(test, any(target_os = "macos", windows)))]
+    #[cfg(all(test, target_os = "macos"))]
     pub(crate) fn store_legacy_alias_secret_for_test(&self, name: &str, value: &str) {
         let legacy = legacy_vault_entry_key(&self.home, name).expect("the home is an alias");
         vault_backend::write(&legacy, value).unwrap();
