@@ -238,13 +238,18 @@ fn sync_turn(window: &MainWindow, chat: &view::ChatView, turn_id: u64) {
         let model = vec_model(&messages);
         if index < model.row_count() {
             let mut row = chat_msg_from_item(&chat.thread[index]);
-            // Slint rebuilds every row of a list whose model is replaced, and a rebuilt step row
-            // starts its fade again. Keep the row's own steps model and change it in place, so a
-            // step that is on screen stays there and only a new one arrives.
+            // Slint rebuilds every row of a list whose model is replaced. A rebuilt step or approval
+            // card starts its fade again, and a card loses a button press that is under way. Keep the
+            // row's own models and change them in place, so what is on screen stays there and only
+            // a new step or card arrives.
             if let Some(shown) = model.row_data(index) {
                 let steps: Vec<ToolStep> = row.steps.iter().collect();
                 if update_in_place(&shown.steps, &steps) {
                     row.steps = shown.steps;
+                }
+                let approvals: Vec<ApprovalRow> = row.approvals.iter().collect();
+                if update_in_place(&shown.approvals, &approvals) {
+                    row.approvals = shown.approvals;
                 }
             }
             model.set_row_data(index, row);
@@ -503,6 +508,30 @@ mod tests {
         apply_chat_event(&ui, &mut chat, turn, ChatEvent::Usage { prompt: 120, completion: 8 });
         let after_event = frame(&window);
         assert_eq!(changed(&settled, &after_event), 0, "an event that changes nothing redrew the thread differently");
+
+        // The same holds for an approval card: it fades in once, then stays while events arrive.
+        apply_chat_event(
+            &ui,
+            &mut chat,
+            turn,
+            ChatEvent::Approval {
+                id: "ask".into(),
+                tool: "write_file".into(),
+                summary: "notes/yesterday.md".into(),
+                risk: "medium".into(),
+                detail: "notes/yesterday.md".into(),
+                always_rule: None,
+                can_always: false,
+                can_session: true,
+                tainted: false,
+            },
+        );
+        frame(&window);
+        wait(2_000);
+        let with_card = frame(&window);
+        assert!(changed(&settled, &with_card) > 0, "the approval card is drawn");
+        apply_chat_event(&ui, &mut chat, turn, ChatEvent::Usage { prompt: 140, completion: 9 });
+        assert_eq!(changed(&with_card, &frame(&window)), 0, "an event that changes nothing redrew the approval card");
 
         // A third step joins the two that are there. They keep their rows; only the new one arrives.
         apply_chat_event(&ui, &mut chat, turn, ChatEvent::ToolStart { id: "c".into(), name: "read_file".into(), summary: "notes/plan.md".into(), risk: "low".into() });
