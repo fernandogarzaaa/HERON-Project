@@ -1756,8 +1756,7 @@ mod tests {
     #[tokio::test]
     async fn unpair_reports_transaction_failure_without_partially_revoking_pairing() {
         let dir = tempfile::tempdir().unwrap();
-        let mut cfg = Config::default();
-        cfg.home = dir.path().join("home");
+        let cfg = Config { home: dir.path().join("home"), ..Default::default() };
         let app = App::assemble(
             cfg,
             dir.path().join("ws"),
@@ -1782,8 +1781,7 @@ mod tests {
     #[tokio::test]
     async fn cursor_initialization_failure_does_not_revoke_current_pairing() {
         let dir = tempfile::tempdir().unwrap();
-        let mut cfg = Config::default();
-        cfg.home = dir.path().join("home");
+        let cfg = Config { home: dir.path().join("home"), ..Default::default() };
         let app = App::assemble(
             cfg,
             dir.path().join("ws"),

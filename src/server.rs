@@ -60,9 +60,7 @@ fn open_telegram_credential_transition_lock(home: std::path::PathBuf) -> Result<
 async fn acquire_telegram_credential_transition_lock(
     home: std::path::PathBuf,
 ) -> Result<std::fs::File> {
-    Ok(tokio::task::spawn_blocking(move || {
-        open_telegram_credential_transition_lock(home)
-    }).await??)
+    tokio::task::spawn_blocking(move || open_telegram_credential_transition_lock(home)).await?
 }
 
 /// A live approval waiting for `POST /api/approve`.

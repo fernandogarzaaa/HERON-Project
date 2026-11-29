@@ -994,9 +994,8 @@ impl crate::credential_transaction::CredentialStore for NativeCredential<'_> {
     }
 }
 
-/// The operating system's credential store. Entries are namespaced by the Heron folder so that
-/// separate profiles (and tests) never see each other's secrets.
-
+// The operating system's credential store. Entries are namespaced by the Heron folder so that
+// separate profiles (and tests) never see each other's secrets.
  // Telegram's transition lock and SQLite state are shared by processes that may
  // reach one HERON_HOME through different path spellings. Keep this namespace
  // stable for the Telegram credential only; OAuth and legacy model-key entries
@@ -1540,8 +1539,7 @@ mod legacy_secret_cleanup_tests {
     #[test]
     fn clear_legacy_secret_removes_only_the_requested_file_entry() {
         let dir = tempfile::tempdir().unwrap();
-        let mut cfg = Config::default();
-        cfg.home = dir.path().to_path_buf();
+        let cfg = Config { home: dir.path().to_path_buf(), ..Default::default() };
         std::fs::create_dir_all(&cfg.home).unwrap();
         std::fs::write(
             cfg.secrets_path(),
@@ -1561,8 +1559,7 @@ mod legacy_secret_cleanup_tests {
     #[test]
     fn clear_legacy_secret_fails_closed_on_a_damaged_file() {
         let dir = tempfile::tempdir().unwrap();
-        let mut cfg = Config::default();
-        cfg.home = dir.path().to_path_buf();
+        let cfg = Config { home: dir.path().to_path_buf(), ..Default::default() };
         std::fs::create_dir_all(&cfg.home).unwrap();
         let path = cfg.secrets_path();
         std::fs::write(&path, "{damaged").unwrap();
@@ -1579,8 +1576,7 @@ mod legacy_secret_cleanup_tests {
         ) else {
             return;
         };
-        let mut cfg = Config::default();
-        cfg.home = PathBuf::from(home);
+        let cfg = Config { home: PathBuf::from(home), ..Default::default() };
         std::fs::write(cfg.home.join(format!("{action}-started")), b"started").unwrap();
         match action.as_str() {
             "store" => cfg.store_secret("email_password", "replacement").unwrap(),
@@ -1629,8 +1625,7 @@ mod legacy_secret_cleanup_tests {
     #[test]
     fn secrets_json_writers_are_serialized_across_processes() {
         let dir = tempfile::tempdir().unwrap();
-        let mut cfg = Config::default();
-        cfg.home = dir.path().to_path_buf();
+        let cfg = Config { home: dir.path().to_path_buf(), ..Default::default() };
         cfg.ensure_home().unwrap();
         std::fs::write(
             cfg.secrets_path(),
