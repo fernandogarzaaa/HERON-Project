@@ -4922,6 +4922,69 @@ mod tests {
         assert!(listed(&h.json("GET", "/sessions?archived=true", Value::Null).await).is_empty());
     }
 
+    /// A Telegram endpoint that accepts any bot token and has no messages.
+    async fn accepting_telegram() -> String {
+        let api = axum::Router::new().fallback(|uri: axum::http::Uri| async move {
+            if uri.path().ends_with("/getMe") {
+                Json(json!({"ok": true, "result": {"id": 1, "is_bot": true}}))
+            } else {
+                Json(json!({"ok": true, "result": []}))
+            }
+        });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, api).await.unwrap() });
+        base
+    }
+
+    const BOT_TOKEN: &str = "123456789:AAEXAMPLEexampleEXAMPLEexample00";
+
+    /// Saving the bot token while the saved one cannot be read (a locked Keychain) fails without
+    /// revoking the pairing: Heron cannot tell whether this is a replacement.
+    #[cfg(any(target_os = "macos", windows))]
+    #[tokio::test]
+    async fn saving_the_bot_token_while_the_saved_one_is_unreadable_keeps_the_pairing() {
+        let api = accepting_telegram().await;
+        let h = harness(scripted(vec![]), true, |c| c.telegram.api_base = api).await;
+        h.app.cfg().store_secret("telegram_token", BOT_TOKEN).unwrap();
+        h.app.store.kv_set("telegram_chat", "42").unwrap();
+        h.app.cfg().fail_secret_reads_for_test("telegram_token", true);
+
+        let status = h.send("POST", "/telegram", json!({"token": BOT_TOKEN})).await.status;
+        h.app.cfg().fail_secret_reads_for_test("telegram_token", false);
+        assert!(status >= 400, "an unreadable saved token must not be taken as no token: {status}");
+        assert_eq!(crate::telegram::paired_chat(&h.app), Some(42), "the phone was unpaired");
+        assert_eq!(h.app.cfg().secret("telegram_token").as_deref(), Some(BOT_TOKEN));
+    }
+
+    /// A token saved by an older build under an alias spelling of the home is not visible to the
+    /// gateway, so Settings asks for it again. Pasting the same token moves it to the canonical
+    /// key and keeps the phone paired.
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    async fn re_saving_a_token_from_an_alias_home_keeps_the_pairing() {
+        let api = accepting_telegram().await;
+        let dir = tempfile::tempdir().unwrap();
+        let real = std::fs::canonicalize(dir.path()).unwrap().join("home");
+        std::fs::create_dir_all(&real).unwrap();
+        let alias = dir.path().join("home-alias");
+        std::os::unix::fs::symlink(&real, &alias).unwrap();
+        let mut cfg = Config { home: alias, ..Default::default() };
+        cfg.agent.auto_memory = false;
+        cfg.telegram.api_base = api;
+        cfg.ensure_home().unwrap();
+        cfg.store_legacy_alias_secret_for_test("telegram_token", BOT_TOKEN);
+        assert!(!cfg.vault_only_secret_present("telegram_token"), "the gateway does not see the old entry");
+        let app = Arc::new(App::assemble(cfg, dir.path().join("ws"), Store::in_memory().unwrap(), scripted(vec![])).await.unwrap());
+        app.store.kv_set("telegram_chat", "42").unwrap();
+        let h = serve_app(dir, app);
+
+        let reply = h.send("POST", "/telegram", json!({"token": BOT_TOKEN})).await;
+        assert_eq!(reply.status, 200);
+        assert_eq!(crate::telegram::paired_chat(&h.app), Some(42), "re-saving the same token unpaired the phone");
+        assert!(h.app.cfg().vault_only_secret_present("telegram_token"), "the token is now under the canonical key");
+    }
+
     #[tokio::test]
     async fn telegram_credential_set_and_remove_transitions_are_serialized() {
         let first = TELEGRAM_CREDENTIAL_TRANSITION.lock().await;

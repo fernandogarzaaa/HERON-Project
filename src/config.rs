@@ -887,6 +887,14 @@ impl Config {
         }
     }
 
+    /// Save a Telegram token the way builds before the canonical vault key did: under the key for
+    /// this home's own spelling, which differs from the canonical key when the home is an alias.
+    #[cfg(all(test, any(target_os = "macos", windows)))]
+    pub(crate) fn store_legacy_alias_secret_for_test(&self, name: &str, value: &str) {
+        let legacy = legacy_vault_entry_key(&self.home, name).expect("the home is an alias");
+        vault_backend::write(&legacy, value).unwrap();
+    }
+
     pub fn stored_api_key(&self) -> Option<String> {
         self.secret("api_key")
     }
