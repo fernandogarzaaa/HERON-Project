@@ -1,9 +1,9 @@
 //! Configuration: `~/.heron/config.toml` + environment overrides.
 
-use anyhow::{Context, Result};
+use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 // Serialize read-modify-write operations on the legacy secrets file.
 static LEGACY_SECRETS_WRITE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
@@ -20,6 +20,23 @@ pub struct Config {
     pub telegram: TelegramConfig,
     #[serde(skip)]
     pub home: PathBuf,
+    /// The standing rules as [`Config::read_saved`] read them from `config.toml`; None when these
+    /// settings were not read from the file (built in memory, or no file yet). A core starts from
+    /// these as what it last read there, so a rule revoked while it starts is taken out at its first
+    /// reload.
+    #[serde(skip)]
+    pub loaded_rules: Option<SavedRules>,
+    /// Which settings `App` held when this copy was taken from it. A whole copy is saved only while
+    /// that is still current (see `App::update_config`).
+    #[serde(skip)]
+    pub revision: u64,
+}
+
+/// `permissions.allow` and `permissions.deny` as they are in `config.toml`.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct SavedRules {
+    pub allow: Vec<String>,
+    pub deny: Vec<String>,
 }
 
 /// Messaging gateway. The bot token itself is kept with the other secrets.
@@ -99,14 +116,45 @@ pub struct LlmConfig {
     /// choice, and the CLI still runs in a throwaway directory, never the
     /// workspace.
     pub cli_allow_agent_tools: bool,
-    /// Allow API-key variables into the CLI child's environment. Off by
-    /// default: for subscription providers they are removed, so a stray
-    /// OPENAI_API_KEY cannot flip a ChatGPT subscription turn into metered
-    /// API billing.
-    pub cli_allow_api_key: bool,
+    /// Which CLI providers may receive their API-key variables (`ANTHROPIC_API_KEY`,
+    /// `OPENAI_API_KEY`, ...). `false` (the default) for none, a list of provider ids such as
+    /// `["gemini-cli"]` for those, or `true` for every provider. A provider not allowed never sees
+    /// them, so a stray key cannot flip a subscription turn into metered API billing.
+    pub cli_allow_api_key: ApiKeyAllow,
+    /// Let scheduled and other unattended work call a CLI provider that is a subscription login.
+    /// Off by default: such work waits for the user instead.
+    pub allow_unattended_subscription: bool,
     /// Extra argv for "custom-cli", with {prompt} and {model} placeholders.
     /// If no arg contains {prompt}, the prompt is appended as the last arg.
     pub cli_args: Vec<String>,
+    /// Per CLI provider: is it a subscription login? A provider that is missing counts as one. Set
+    /// `false` for a CLI that routes to an API key or a local model. (Last, because it is a table.)
+    pub cli_subscription: BTreeMap<String, bool>,
+}
+
+/// `[llm] cli_allow_api_key`: `true`, `false`, or a list of provider ids. Kept in the form it was
+/// written, so old configs that say `true` or `false` load and save unchanged.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum ApiKeyAllow {
+    Bool(bool),
+    List(Vec<String>),
+}
+
+impl Default for ApiKeyAllow {
+    fn default() -> Self {
+        ApiKeyAllow::Bool(false)
+    }
+}
+
+impl ApiKeyAllow {
+    /// May this provider receive its API-key variables?
+    pub fn allows(&self, id: &str) -> bool {
+        match self {
+            ApiKeyAllow::Bool(all) => *all,
+            ApiKeyAllow::List(ids) => ids.iter().any(|i| i == id),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -172,6 +220,17 @@ pub struct AgentConfig {
     /// "auto": send short, simple requests to `fast_model` when one is set, and move to the main model
     /// if the request turns out to need real work. "off": always use the main model.
     pub routing: String,
+    /// How many times in a row one block of 1 to 3 calls may repeat with the same results before the
+    /// turn stops. 0 turns the stop off and keeps the nudge. 1 is refused.
+    pub max_repeats: u32,
+    /// "allowlist" (default): a sandboxed command reaches only the hosts in `egress_allow`. "open": no
+    /// network rules beyond the socket rules.
+    pub egress: String,
+    /// Hosts a sandboxed command may reach under `egress = "allowlist"`. Each is an exact host name or
+    /// `*.` followed by at least two labels. A list set here replaces the default.
+    pub egress_allow: Vec<String>,
+    /// Local ports a sandboxed command may not connect to, on top of Heron's own API ports.
+    pub deny_local_ports: Vec<u16>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -192,6 +251,8 @@ pub struct PermissionConfig {
 pub struct ServerConfig {
     pub bind: String,
     pub port: u16,
+    /// How long a live approval waits for an answer before it is parked for later.
+    pub approval_timeout_secs: u64,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -221,6 +282,8 @@ impl Default for Config {
             sources: SourcesConfig::default(),
             telegram: TelegramConfig::default(),
             home: default_home(),
+            loaded_rules: None,
+            revision: 0,
         }
     }
 }
@@ -242,7 +305,9 @@ impl Default for LlmConfig {
             cli_model: String::new(),
             cli_config_dir: String::new(),
             cli_allow_agent_tools: false,
-            cli_allow_api_key: false,
+            cli_allow_api_key: ApiKeyAllow::default(),
+            cli_subscription: BTreeMap::new(),
+            allow_unattended_subscription: false,
             cli_args: vec![],
         }
     }
@@ -276,8 +341,52 @@ impl Default for AgentConfig {
             daily_token_limit: 0,
             monthly_token_limit: 0,
             routing: "auto".into(),
+            max_repeats: 4,
+            egress: "allowlist".into(),
+            egress_allow: crate::egress::DEFAULT_ALLOW.iter().map(|h| h.to_string()).collect(),
+            deny_local_ports: vec![],
         }
     }
+}
+
+impl AgentConfig {
+    /// The loop guard and sandbox-network settings, checked as a whole. The settings API reports the
+    /// same messages.
+    pub fn validate_safety(&self) -> Result<()> {
+        if self.max_repeats == 1 {
+            bail!("max_repeats must be 0 or at least 2.");
+        }
+        if !matches!(self.egress.as_str(), "allowlist" | "open") {
+            bail!("egress must be \"allowlist\" or \"open\".");
+        }
+        for entry in &self.egress_allow {
+            validate_egress_host(entry)?;
+        }
+        if self.deny_local_ports.contains(&0) {
+            bail!("Port 0 can't be denied.");
+        }
+        Ok(())
+    }
+}
+
+/// An egress allowlist entry: an exact host name, or `*.` followed by at least two labels. An IP
+/// address, a port, a URL or an empty entry is not a host name.
+pub fn validate_egress_host(entry: &str) -> Result<()> {
+    let refused = || anyhow::anyhow!("Not a host name: {entry}.");
+    let (wildcard, name) = match entry.strip_prefix("*.") {
+        Some(rest) => (true, rest),
+        None => (false, entry),
+    };
+    if name.is_empty() || name.len() > 253 || name.parse::<std::net::IpAddr>().is_ok() {
+        return Err(refused());
+    }
+    let labels: Vec<&str> = name.split('.').collect();
+    let well_formed = |l: &&str| (1..=63).contains(&l.len()) && l.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') && !l.starts_with('-') && !l.ends_with('-');
+    let numeric_tail = labels.last().is_some_and(|l| l.bytes().all(|b| b.is_ascii_digit()));
+    if !labels.iter().all(well_formed) || numeric_tail || (wildcard && labels.len() < 2) {
+        return Err(refused());
+    }
+    Ok(())
 }
 
 impl Default for PermissionConfig {
@@ -288,8 +397,124 @@ impl Default for PermissionConfig {
 
 impl Default for ServerConfig {
     fn default() -> Self {
-        ServerConfig { bind: "127.0.0.1".into(), port: 7878 }
+        ServerConfig { bind: "127.0.0.1".into(), port: 7878, approval_timeout_secs: 900 }
     }
+}
+
+/// Set in `saved` every value that differs between `old` and `new`, leaving the rest of `saved` alone.
+/// Tables are compared key by key. A list is written whole when `saved` still holds `old`; otherwise
+/// only the items `new` adds to or removes from `old` are applied to `saved`. Any other value (a
+/// string, a number) is changed as a whole.
+fn apply_changes(saved: &mut toml::Value, old: &toml::Value, new: &toml::Value) {
+    use toml::Value;
+    if old == new {
+        return;
+    }
+    if let (Value::Array(old_items), Value::Array(new_items), Value::Array(saved_items)) = (old, new, &mut *saved) {
+        // Another Heron on this home may have changed the list since this one read it: apply only
+        // what this one added and removed, so its stale copy of the rest is never written back.
+        if old != &Value::Array(saved_items.clone()) {
+            saved_items.retain(|v| !(old_items.contains(v) && !new_items.contains(v)));
+            for v in new_items.iter().filter(|v| !old_items.contains(v)) {
+                if !saved_items.contains(v) {
+                    saved_items.push(v.clone());
+                }
+            }
+            return;
+        }
+    }
+    let (Value::Table(old), Value::Table(new)) = (old, new) else {
+        *saved = new.clone();
+        return;
+    };
+    if !saved.is_table() {
+        *saved = Value::Table(Default::default());
+    }
+    let Value::Table(saved) = saved else { return };
+    for key in old.keys().chain(new.keys().filter(|k| !old.contains_key(*k))) {
+        match (old.get(key), new.get(key)) {
+            (Some(o), Some(n)) => match saved.get_mut(key) {
+                Some(s) => apply_changes(s, o, n),
+                None if o != n => {
+                    saved.insert(key.clone(), n.clone());
+                }
+                None => {}
+            },
+            (None, Some(n)) => {
+                saved.insert(key.clone(), n.clone());
+            }
+            (Some(_), None) => {
+                saved.remove(key);
+            }
+            (None, None) => {}
+        }
+    }
+}
+
+/// The value at a dotted path (`"permissions.mode"`) in a table of settings.
+fn toml_get<'a>(value: &'a toml::Value, path: &str) -> Option<&'a toml::Value> {
+    path.split('.').try_fold(value, |v, key| v.get(key))
+}
+
+/// Set the value at a dotted path, creating the tables on the way.
+fn toml_set(value: &mut toml::Value, path: &str, new: toml::Value) {
+    let mut keys: Vec<&str> = path.split('.').collect();
+    let Some(last) = keys.pop() else { return };
+    let mut at = value;
+    for key in keys {
+        let Some(table) = at.as_table_mut() else { return };
+        at = table.entry(key).or_insert_with(|| toml::Value::Table(Default::default()));
+    }
+    if let Some(table) = at.as_table_mut() {
+        table.insert(last.to_string(), new);
+    }
+}
+
+/// How long anything waits for `config.lock` before it gives up.
+pub const CONFIG_LOCK_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// A held `config.lock`, released when this is dropped. A lock belongs to the open file, not to this
+/// handle: a child process that another thread starts holds a copy of every open file between `fork`
+/// and `exec`, and the lock stays held until that copy closes, even after this handle has been
+/// dropped. So it is released explicitly, which frees it for every copy at once, and the next owner
+/// can take it the moment this one is gone.
+#[derive(Debug)]
+pub(crate) struct ConfigLock(std::fs::File);
+
+impl ConfigLock {
+    /// `file`, `config.lock` opened by [`Config::open_lock_file`], which the caller has just locked.
+    pub(crate) fn held(file: std::fs::File) -> Self {
+        Self(file)
+    }
+}
+
+impl Drop for ConfigLock {
+    fn drop(&mut self) {
+        let _ = self.0.unlock();
+    }
+}
+
+/// Take the lock on `file` (`config.lock`), waiting at most `wait`. False when another program
+/// still holds it after that.
+pub(crate) fn lock_within(file: &std::fs::File, wait: std::time::Duration) -> std::io::Result<bool> {
+    let deadline = std::time::Instant::now() + wait;
+    loop {
+        match file.try_lock() {
+            Ok(()) => return Ok(true),
+            Err(std::fs::TryLockError::WouldBlock) => {}
+            Err(std::fs::TryLockError::Error(e)) => return Err(e),
+        }
+        let now = std::time::Instant::now();
+        if now >= deadline {
+            return Ok(false);
+        }
+        std::thread::sleep((deadline - now).min(std::time::Duration::from_millis(20)));
+    }
+}
+
+/// The error for a change that gave up waiting for `config.lock`.
+pub(crate) fn lock_timed_out(wait: std::time::Duration) -> anyhow::Error {
+    anyhow::anyhow!("config.lock is still held by another program after {} s (perhaps a Heron that stopped in the middle of a save), so nothing was changed; try again, or close the other Heron", wait.as_secs())
 }
 
 pub fn default_home() -> PathBuf {
@@ -302,29 +527,7 @@ pub fn default_home() -> PathBuf {
 impl Config {
     /// Load config from `$HERON_HOME/config.toml` (defaults if absent), then apply env overrides.
     pub fn load() -> Result<Config> {
-        let home = default_home();
-        let path = home.join("config.toml");
-        let mut cfg: Config = if path.exists() {
-            let text = std::fs::read_to_string(&path).with_context(|| format!("reading {}", path.display()))?;
-            toml::from_str(&text).with_context(|| {
-                let previous = home.join("config.toml.previous");
-                if previous.exists() {
-                    format!("parsing {} (the settings from before the last save are in {}; copy that file over it to go back)", path.display(), previous.display())
-                } else {
-                    format!("parsing {}", path.display())
-                }
-            })?
-        } else {
-            let mut c = Config::default();
-            // Sensible auto-detection when there is no config file yet.
-            if std::env::var("OPENROUTER_API_KEY").is_err() && std::env::var("OPENAI_API_KEY").is_ok() {
-                c.llm.base_url = "https://api.openai.com/v1".into();
-                c.llm.api_key_env = "OPENAI_API_KEY".into();
-                c.llm.model = "gpt-5.5".into();
-            }
-            c
-        };
-        cfg.home = home;
+        let mut cfg = Self::read_saved(&default_home())?;
         if let Ok(v) = std::env::var("HERON_MODEL") {
             cfg.llm.model = v;
         }
@@ -346,6 +549,130 @@ impl Config {
         Ok(cfg)
     }
 
+    /// The settings as saved in `<home>/config.toml` (defaults if absent), without the overrides from
+    /// the environment or the command line.
+    pub fn read_saved(home: &Path) -> Result<Config> {
+        let home = home.to_path_buf();
+        let path = home.join("config.toml");
+        let mut cfg: Config = if path.exists() {
+            let text = std::fs::read_to_string(&path).with_context(|| format!("reading {}", path.display()))?;
+            let mut cfg: Config = toml::from_str(&text).with_context(|| {
+                let previous = home.join("config.toml.previous");
+                if previous.exists() {
+                    format!("parsing {} (the settings from before the last save are in {}; copy that file over it to go back)", path.display(), previous.display())
+                } else {
+                    format!("parsing {}", path.display())
+                }
+            })?;
+            cfg.agent.validate_safety().with_context(|| format!("checking {}", path.display()))?;
+            cfg.loaded_rules = Some(SavedRules { allow: cfg.permissions.allow.clone(), deny: cfg.permissions.deny.clone() });
+            cfg
+        } else {
+            let mut c = Config::default();
+            // Sensible auto-detection when there is no config file yet.
+            if std::env::var("OPENROUTER_API_KEY").is_err() && std::env::var("OPENAI_API_KEY").is_ok() {
+                c.llm.base_url = "https://api.openai.com/v1".into();
+                c.llm.api_key_env = "OPENAI_API_KEY".into();
+                c.llm.model = "gpt-5.5".into();
+            }
+            c
+        };
+        cfg.home = home;
+        Ok(cfg)
+    }
+
+    /// Apply `heron --mode` and `--model`. They hold for this run only: [`Config::save_changes`]
+    /// never writes them.
+    pub fn with_cli_overrides(mut self, mode: Option<&str>, model: Option<&str>) -> Result<Config> {
+        if let Some(m) = mode {
+            crate::permissions::Mode::parse(m)?;
+            self.permissions.mode = m.to_string();
+        }
+        if let Some(m) = model {
+            self.llm.model = m.to_string();
+        }
+        Ok(self)
+    }
+
+    /// Save the settings that differ between `before` and `self`, and only those: the file is read
+    /// again and each changed field is set in it. A value that came from the command line or the
+    /// environment (`--mode yolo`, `--model`, `HERON_MODEL`) is in both and is never written.
+    ///
+    /// `chosen` names fields the user set explicitly (`"permissions.mode"`): they are written as they
+    /// are in `self` even when `before` already held the same value, as it does under an override.
+    /// A list field is merged (see [`apply_changes`]), so this never writes back a whole list that
+    /// another Heron on this home has changed since. The file is read and written under
+    /// [`Config::lock_file`]. Returns the settings as written.
+    pub fn save_changes(&self, before: &Config, chosen: &[&str]) -> Result<Config> {
+        let _lock = self.lock_file()?;
+        self.save_changes_held(before, chosen, &[])
+    }
+
+    /// [`Config::save_changes`], with [`Config::lock_file`] already held. Each of `members` is
+    /// `(list, item, present)`: after the merge, `item` is put in the list at the dotted path `list`
+    /// when `present` (at the end, if it is not there yet) and taken out of it otherwise, whatever
+    /// `before` held. A choice the user just made is written this way even when this copy of the
+    /// settings already matched it and another Heron has changed the file since.
+    ///
+    /// The "never" rules in `self` are not written for being in memory: `App` passes the ones saved
+    /// in `heron.db` as `members`, so a copy that is out of date cannot put back a lifted one.
+    pub(crate) fn save_changes_held(&self, before: &Config, chosen: &[&str], members: &[(&str, &str, bool)]) -> Result<Config> {
+        let (old, new) = (toml::Value::try_from(before)?, toml::Value::try_from(self)?);
+        let mut saved = toml::Value::try_from(Self::read_saved(&self.home)?)?;
+        apply_changes(&mut saved, &old, &new);
+        for path in chosen {
+            if let Some(value) = toml_get(&new, path) {
+                toml_set(&mut saved, path, value.clone());
+            }
+        }
+        for (path, item, present) in members {
+            let mut list = toml_get(&saved, path).and_then(|v| v.as_array()).cloned().unwrap_or_default();
+            let item = toml::Value::String(item.to_string());
+            if *present {
+                if !list.contains(&item) {
+                    list.push(item);
+                }
+            } else {
+                list.retain(|v| *v != item);
+            }
+            toml_set(&mut saved, path, toml::Value::Array(list));
+        }
+        let mut merged: Config = saved.try_into().context("the changed settings could not be combined with the saved ones; nothing was saved")?;
+        merged.home = self.home.clone();
+        merged.write_file()?;
+        Ok(merged)
+    }
+
+    /// Hold the lock that every Heron on this home takes to read-and-write `config.toml`, until the
+    /// returned guard is dropped (see [`ConfigLock`]). It is a file of its own: `config.toml` is
+    /// replaced by a rename on each save, so a lock on it would not outlive the save. A second handle
+    /// on it blocks even within one program, so whoever holds it calls [`Config::save_changes_held`],
+    /// not `save_changes`.
+    ///
+    /// It is waited for at most [`CONFIG_LOCK_WAIT`]: a Heron stopped in the middle of a save must not
+    /// stall every other one. Still held after that, it is an error, and nothing is saved.
+    pub(crate) fn lock_file(&self) -> Result<ConfigLock> {
+        self.lock_file_within(CONFIG_LOCK_WAIT)
+    }
+
+    /// [`Config::lock_file`], waiting at most `wait`.
+    pub(crate) fn lock_file_within(&self, wait: std::time::Duration) -> Result<ConfigLock> {
+        let file = self.open_lock_file()?;
+        let path = self.home.join("config.lock");
+        if !lock_within(&file, wait).with_context(|| format!("locking {}", path.display()))? {
+            return Err(lock_timed_out(wait));
+        }
+        Ok(ConfigLock::held(file))
+    }
+
+    /// The file [`Config::lock_file`] locks, opened (and the home folder made) but not yet locked,
+    /// for a caller that waits for it in its own way.
+    pub(crate) fn open_lock_file(&self) -> Result<std::fs::File> {
+        self.ensure_home()?;
+        let path = self.home.join("config.lock");
+        std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(&path).with_context(|| format!("opening {}", path.display()))
+    }
+
     pub fn api_key(&self) -> Option<String> {
         // An empty variable counts as unset, so it cannot hide the next source.
         let env = |name: &str| std::env::var(name).ok().filter(|k| !k.trim().is_empty());
@@ -354,6 +681,30 @@ impl Config {
 
     fn secrets_path(&self) -> PathBuf {
         self.home.join("secrets.json")
+    }
+
+    /// Lock every cross-process read-modify-write of secrets.json. Keep this
+    /// owner-only lock file in place: unlinking a locked inode can split the
+    /// lock domain between processes sharing the same HERON_HOME.
+    fn lock_legacy_secrets_file(&self) -> Result<std::fs::File> {
+        self.ensure_home()?;
+        let home = std::fs::canonicalize(&self.home)?;
+        let path = home.join("secrets-json-write.lock");
+        let mut options = std::fs::OpenOptions::new();
+        options.read(true).write(true).create(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        let file = options.open(&path)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
+        }
+        file.lock().with_context(|| format!("could not lock {}", path.display()))?;
+        Ok(file)
     }
 
     /// The fallback secrets file. A file that is there but cannot be read or understood is an error,
@@ -416,10 +767,25 @@ impl Config {
         vault::get(&self.home, name).or_else(|| self.file_secrets().get(name).and_then(|k| k.as_str()).filter(|k| !k.is_empty()).map(|k| k.to_string()))
     }
 
+    /// [`Config::secret`], except that a store that cannot be read right now (a locked Keychain, a
+    /// damaged secrets file) is an error instead of "no secret". A Telegram token still saved under
+    /// its pre-canonical alias key counts as saved.
+    pub fn secret_checked(&self, name: &str) -> Result<Option<String>> {
+        if cfg!(any(target_os = "macos", windows)) {
+            let saved = vault::get_checked(&self.home, name)
+                .map_err(|e| anyhow::anyhow!("could not read '{name}' from {}: {e}", vault::NAME))?;
+            if saved.is_some() {
+                return Ok(saved);
+            }
+        }
+        Ok(self.read_file_secrets()?.get(name).and_then(|k| k.as_str()).filter(|k| !k.is_empty()).map(str::to_string))
+    }
+
     /// Save (or with an empty value, remove) a secret.
     pub fn store_secret(&self, name: &str, value: &str) -> Result<()> {
-        // Serialize read-modify-write operations so concurrent saves cannot lose keys.
+        // Serialize both same-process and cross-process read-modify-write operations.
         let _one_at_a_time = LEGACY_SECRETS_WRITE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _file_lock = self.lock_legacy_secrets_file()?;
         self.ensure_home()?;
         let value = value.trim();
         let mut file = self.read_file_secrets()?;
@@ -439,6 +805,7 @@ impl Config {
     /// so a failed file cleanup cannot leave a stale plaintext credential.
     pub fn clear_legacy_secret(&self, name: &str) -> Result<()> {
         let _one_at_a_time = LEGACY_SECRETS_WRITE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _file_lock = self.lock_legacy_secrets_file()?;
         self.ensure_home()?;
         let mut file = self.read_file_secrets()?;
         if file.remove(name).is_some() {
@@ -463,6 +830,7 @@ impl Config {
         if !cfg!(any(target_os = "macos", windows)) {
             anyhow::bail!("Secure connector vault is not available on this OS. A native Secret Service or encrypted vault must be configured first.");
         }
+        let _file_lock = self.lock_legacy_secrets_file()?;
         self.ensure_home()?;
         // Inspect the legacy store BEFORE writing to Keychain/Credential
         // Manager. A damaged file must never turn a failed API response into
@@ -496,6 +864,37 @@ impl Config {
         vault::get(&self.home, name).is_some()
     }
 
+    /// Make reads of a saved secret fail, as they do while the Keychain is locked, or work again.
+    /// Where there is no OS vault the secrets file stands in: it is swapped for a damaged one.
+    #[cfg(test)]
+    pub(crate) fn fail_secret_reads_for_test(&self, name: &str, fail: bool) {
+        #[cfg(any(target_os = "macos", windows))]
+        {
+            vault_backend::fail_reads(&vault_entry_key(&self.home, name), fail);
+            if let Some(legacy) = legacy_vault_entry_key(&self.home, name) {
+                vault_backend::fail_reads(&legacy, fail);
+            }
+        }
+        #[cfg(not(any(target_os = "macos", windows)))]
+        {
+            let (path, aside) = (self.secrets_path(), self.home.join("secrets.json.unreadable"));
+            if fail {
+                std::fs::rename(&path, &aside).unwrap();
+                std::fs::write(&path, "{damaged").unwrap();
+            } else {
+                std::fs::rename(&aside, &path).unwrap();
+            }
+        }
+    }
+
+    /// Save a Telegram token the way builds before the canonical vault key did: under the key for
+    /// this home's own spelling, which differs from the canonical key when the home is an alias.
+    #[cfg(all(test, any(target_os = "macos", windows)))]
+    pub(crate) fn store_legacy_alias_secret_for_test(&self, name: &str, value: &str) {
+        let legacy = legacy_vault_entry_key(&self.home, name).expect("the home is an alias");
+        vault_backend::write(&legacy, value).unwrap();
+    }
+
     pub fn stored_api_key(&self) -> Option<String> {
         self.secret("api_key")
     }
@@ -511,6 +910,12 @@ impl Config {
     /// with. The settings that were there are kept as `config.toml.previous`, so one bad save can be
     /// taken back by hand. Nothing is written unless it reads back as valid settings.
     pub fn save(&self) -> Result<()> {
+        let _lock = self.lock_file()?;
+        self.write_file()
+    }
+
+    /// [`Config::save`], with the lock already held.
+    fn write_file(&self) -> Result<()> {
         use std::io::Write;
         self.ensure_home()?;
         let path = self.home.join("config.toml");
@@ -611,51 +1016,163 @@ impl crate::credential_transaction::CredentialStore for NativeCredential<'_> {
     }
 }
 
-/// The operating system's credential store. Entries are namespaced by the Heron folder so that
-/// separate profiles (and tests) never see each other's secrets.
+// The operating system's credential store. Entries are namespaced by the Heron folder so that
+// separate profiles (and tests) never see each other's secrets.
+ // Telegram's transition lock and SQLite state are shared by processes that may
+ // reach one HERON_HOME through different path spellings. Keep this namespace
+ // stable for the Telegram credential only; OAuth and legacy model-key entries
+ // retain their existing path-scoped names. Read/delete also recognize the old
+ // raw-path key during explicit replacement/deletion. Ordinary reads use only
+// the canonical key so two aliases cannot select divergent bot credentials.
+ #[cfg(any(target_os = "macos", windows, test))]
+ fn vault_entry_key_for_path(home: &std::path::Path, name: &str) -> String {
+     let mut h: u64 = 0xcbf29ce484222325;
+     for b in home.to_string_lossy().as_bytes() {
+         h = (h ^ *b as u64).wrapping_mul(0x100000001b3);
+     }
+     format!("{name}@{h:x}")
+ }
+
+ #[cfg(any(target_os = "macos", windows, test))]
+ fn vault_entry_key(home: &std::path::Path, name: &str) -> String {
+     let identity = if name == "telegram_token" {
+         std::fs::canonicalize(home).unwrap_or_else(|_| home.to_path_buf())
+     } else {
+         home.to_path_buf()
+     };
+     vault_entry_key_for_path(&identity, name)
+ }
+
+ #[cfg(any(target_os = "macos", windows, test))]
+ fn legacy_vault_entry_key(home: &std::path::Path, name: &str) -> Option<String> {
+     if name != "telegram_token" {
+         return None;
+     }
+     let canonical = std::fs::canonicalize(home).ok()?;
+     (canonical.as_path() != home).then(|| vault_entry_key_for_path(home, name))
+ }
+
 #[cfg(any(target_os = "macos", windows))]
 mod vault {
+    use super::vault_backend as backend;
     use std::path::Path;
 
-    pub const NAME: &str = if cfg!(windows) { "Windows Credential Manager" } else { "macOS Keychain" };
+    pub use backend::NAME;
 
-    fn entry(home: &Path, name: &str) -> Option<keyring::Entry> {
-        let mut h: u64 = 0xcbf29ce484222325;
-        for b in home.to_string_lossy().as_bytes() {
-            h = (h ^ *b as u64).wrapping_mul(0x100000001b3);
-        }
-        keyring::Entry::new("Heron", &format!("{name}@{h:x}")).ok()
+    fn key(home: &Path, name: &str) -> String {
+        super::vault_entry_key(home, name)
     }
     pub fn get(home: &Path, name: &str) -> Option<String> {
-        entry(home, name)?.get_password().ok().filter(|v| !v.is_empty())
+        // Never start a gateway from an alias-specific legacy token. It may
+        // differ from another alias's old entry; explicit replacement can
+        // migrate the current alias through get_checked below.
+        backend::read(&key(home, name)).ok().flatten().filter(|v| !v.is_empty())
     }
     pub fn set(home: &Path, name: &str, value: &str) -> bool {
         // Legacy model keys may fall back to an owner-only file.
         set_verified(home, name, value).is_ok()
     }
     pub fn get_checked(home: &Path, name: &str) -> Result<Option<String>, String> {
-        let e = entry(home, name).ok_or_else(|| "OS vault entry cannot be opened".to_string())?;
-        match e.get_password() {
-            Ok(value) => Ok(Some(value).filter(|v| !v.is_empty())),
-            Err(keyring::Error::NoEntry) => Ok(None),
-            Err(error) => Err(error.to_string()),
+        match backend::read(&key(home, name))? {
+            Some(value) => Ok(Some(value).filter(|v| !v.is_empty())),
+            None => match super::legacy_vault_entry_key(home, name) {
+                Some(legacy) => Ok(backend::read(&legacy)?.filter(|v| !v.is_empty())),
+                None => Ok(None),
+            },
         }
     }
     pub fn set_verified(home: &Path, name: &str, value: &str) -> Result<(), String> {
-        let e = entry(home, name).ok_or_else(|| "OS vault entry cannot be opened".to_string())?;
-        e.set_password(value).map_err(|error| format!("OS credential write rejected: {error}"))?;
-        let saved = e.get_password().map_err(|error| format!("OS credential read-back failed after write: {error}"))?;
-        if saved != value {
+        let key = key(home, name);
+        backend::write(&key, value).map_err(|error| format!("OS credential write rejected: {error}"))?;
+        let saved = backend::read(&key).map_err(|error| format!("OS credential read-back failed after write: {error}"))?;
+        if saved.as_deref() != Some(value) {
             return Err("OS credential read-back did not match the attempted value.".into());
+        }
+        if let Some(legacy) = super::legacy_vault_entry_key(home, name) {
+            backend::delete(&legacy).map_err(|error| format!("legacy OS credential cleanup rejected: {error}"))?;
         }
         Ok(())
     }
     pub fn delete(home: &Path, name: &str) -> Result<(), String> {
-        match entry(home, name).map(|e| e.delete_credential()) {
-            // Nothing saved under that name is what the caller wanted anyway.
-            Some(Ok(())) | Some(Err(keyring::Error::NoEntry)) => Ok(()),
-            None => Err("OS vault entry cannot be opened".into()),
-            Some(Err(e)) => Err(e.to_string()),
+        backend::delete(&key(home, name))?;
+        if let Some(legacy) = super::legacy_vault_entry_key(home, name) {
+            backend::delete(&legacy)?;
+        }
+        Ok(())
+    }
+}
+
+/// The operating system's credential store, addressed by entry key. Missing is `Ok(None)`; any
+/// other failure (a locked Keychain, say) is an error.
+#[cfg(all(not(test), any(target_os = "macos", windows)))]
+mod vault_backend {
+    pub const NAME: &str = if cfg!(windows) { "Windows Credential Manager" } else { "macOS Keychain" };
+
+    fn entry(key: &str) -> Result<keyring::Entry, String> {
+        keyring::Entry::new("Heron", key).map_err(|_| "OS vault entry cannot be opened".to_string())
+    }
+    pub fn read(key: &str) -> Result<Option<String>, String> {
+        match entry(key)?.get_password() {
+            Ok(value) => Ok(Some(value)),
+            Err(keyring::Error::NoEntry) => Ok(None),
+            Err(error) => Err(error.to_string()),
+        }
+    }
+    pub fn write(key: &str, value: &str) -> Result<(), String> {
+        entry(key)?.set_password(value).map_err(|error| error.to_string())
+    }
+    pub fn delete(key: &str) -> Result<(), String> {
+        match entry(key)?.delete_credential() {
+            Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
+            Err(error) => Err(error.to_string()),
+        }
+    }
+}
+
+/// Unit tests never touch the real credential store. Entries are files in one folder under the
+/// system temporary directory, so a child test process sees what its parent saved.
+#[cfg(all(test, any(target_os = "macos", windows)))]
+mod vault_backend {
+    use std::path::PathBuf;
+
+    pub const NAME: &str = if cfg!(windows) { "Windows Credential Manager" } else { "macOS Keychain" };
+
+    fn path(key: &str) -> PathBuf {
+        std::env::temp_dir().join("heron-test-vault").join(key)
+    }
+    fn reads_fail(key: &str) -> bool {
+        path(key).with_extension("unreadable").exists()
+    }
+    pub fn read(key: &str) -> Result<Option<String>, String> {
+        if reads_fail(key) {
+            return Err("the test vault is locked".into());
+        }
+        match std::fs::read_to_string(path(key)) {
+            Ok(value) => Ok(Some(value)),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(e.to_string()),
+        }
+    }
+    pub fn write(key: &str, value: &str) -> Result<(), String> {
+        let path = path(key);
+        std::fs::create_dir_all(path.parent().unwrap()).map_err(|e| e.to_string())?;
+        let tmp = path.with_extension(format!("tmp-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::write(&tmp, value).and_then(|_| std::fs::rename(&tmp, &path)).map_err(|e| e.to_string())
+    }
+    pub fn delete(key: &str) -> Result<(), String> {
+        match std::fs::remove_file(path(key)) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.to_string()),
+            _ => Ok(()),
+        }
+    }
+    /// Make every read of `key` fail, as a locked Keychain does, or work again.
+    pub fn fail_reads(key: &str, fail: bool) {
+        let marker = path(key).with_extension("unreadable");
+        if fail {
+            std::fs::create_dir_all(marker.parent().unwrap()).unwrap();
+            std::fs::write(marker, b"").unwrap();
+        } else {
+            let _ = std::fs::remove_file(marker);
         }
     }
 }
@@ -716,7 +1233,7 @@ name = "Heron"
 max_steps = 40
 context_tokens = 100000
 auto_memory = true
-notify_command = ""                  # e.g. 'notify-send Heron "$HERON_MESSAGE"'
+notify_command = ""                  # e.g. 'notify-send Heron "$HERON_MESSAGE"'; without it, only the Mac app shows banners
 shell_env = []                       # extra variables commands may see, e.g. ["GITHUB_TOKEN"]; others are withheld
 daily_token_limit = 0                # your own cap per day; 0 = none. Heron economises as it runs down
 monthly_token_limit = 0              # the same, per calendar month
@@ -752,8 +1269,7 @@ mod tests {
     #[ignore = "requires an authorized, unlocked native credential vault"]
     fn connector_vault_live_round_trip() {
         let dir = tempfile::tempdir().unwrap();
-        let mut cfg = Config::default();
-        cfg.home = dir.path().join("native-vault-qualification");
+        let cfg = Config { home: dir.path().join("native-vault-qualification"), ..Default::default() };
         let name = format!("connector_{}_api_key", uuid::Uuid::new_v4().simple());
         cfg.store_vault_only_secret(&name, "disposable-first").unwrap();
         let first = vault::get_checked(&cfg.home, &name).unwrap();
@@ -769,6 +1285,36 @@ mod tests {
         assert_eq!(std::fs::read(cfg.home.join("secrets.json")).unwrap(), b"{broken");
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn telegram_vault_identity_is_shared_by_real_and_symlinked_home_paths() {
+        use std::os::unix::fs::symlink;
+
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("home");
+        let alias = dir.path().join("home-alias");
+        std::fs::create_dir(&home).unwrap();
+        // macOS temporary directories may be reached through /var -> /private/var.
+        // Use the canonical real path so this tests the explicit symlink alias,
+        // not an OS-level alias in the temporary-directory prefix.
+        let home = std::fs::canonicalize(&home).unwrap();
+        symlink(&home, &alias).unwrap();
+
+        assert_eq!(
+            vault_entry_key(&home, "telegram_token"),
+            vault_entry_key(&alias, "telegram_token"),
+            "Telegram credentials must share the same native-vault identity across home aliases"
+        );
+        let legacy_alias_key = legacy_vault_entry_key(&alias, "telegram_token").unwrap();
+        assert_ne!(legacy_alias_key, vault_entry_key(&alias, "telegram_token"));
+        assert!(legacy_vault_entry_key(&home, "telegram_token").is_none());
+        assert_ne!(
+            vault_entry_key(&home, "oauth_google_refresh_token"),
+            vault_entry_key(&alias, "oauth_google_refresh_token"),
+            "this Telegram-only fix must not rewrite OAuth vault namespaces"
+        );
+    }
+
     #[test]
     fn default_config_text_parses_to_defaults() {
         let parsed: Config = toml::from_str(DEFAULT_CONFIG).unwrap();
@@ -779,10 +1325,96 @@ mod tests {
     }
 
     #[test]
+    fn agent_safety_settings_are_validated() {
+        let d = AgentConfig::default();
+        assert_eq!((d.max_repeats, d.egress.as_str(), d.deny_local_ports.as_slice()), (4, "allowlist", [].as_slice()));
+        assert_eq!(d.egress_allow, crate::egress::DEFAULT_ALLOW);
+        d.validate_safety().unwrap();
+
+        let with = |edit: fn(&mut AgentConfig)| {
+            let mut a = AgentConfig::default();
+            edit(&mut a);
+            a.validate_safety().map_err(|e| e.to_string())
+        };
+        assert!(with(|a| a.max_repeats = 0).is_ok());
+        assert!(with(|a| a.max_repeats = 2).is_ok());
+        assert_eq!(with(|a| a.max_repeats = 1).unwrap_err(), "max_repeats must be 0 or at least 2.");
+        assert!(with(|a| a.egress = "open".into()).is_ok());
+        assert_eq!(with(|a| a.egress = "closed".into()).unwrap_err(), "egress must be \"allowlist\" or \"open\".");
+        assert_eq!(with(|a| a.egress = String::new()).unwrap_err(), "egress must be \"allowlist\" or \"open\".");
+        assert!(with(|a| a.deny_local_ports = vec![1, 8080, 65535]).is_ok());
+        assert_eq!(with(|a| a.deny_local_ports = vec![8080, 0]).unwrap_err(), "Port 0 can't be denied.");
+        assert!(with(|a| a.egress_allow = vec![]).is_ok());
+
+        for good in ["example.com", "Index.Crates.io", "a-b.example.co.uk", "*.crates.io", "*.a.b", "localhost", "xn--bcher-kva.example"] {
+            validate_egress_host(good).unwrap_or_else(|e| panic!("{good}: {e}"));
+        }
+        for bad in ["", " ", "*", "*.", "*.io", "*.*.io", "10.0.0.1", "::1", "[::1]", "1.2.3", "*.10.0.0.1", "example.com:443", "https://example.com", "example.com/path", "exa mple.com", "example.com.", ".example.com", "a..b", "-a.com", "a-.com", "a_b.com", "*example.com", "ex*.com"] {
+            assert_eq!(validate_egress_host(bad).unwrap_err().to_string(), format!("Not a host name: {bad}."), "{bad:?}");
+        }
+        let long = format!("{}.com", "a".repeat(64));
+        assert!(validate_egress_host(&long).is_err());
+        assert!(with(|a| a.egress_allow = vec!["good.com".into(), "10.0.0.1".into()]).unwrap_err().contains("Not a host name: 10.0.0.1."));
+        for host in crate::egress::DEFAULT_ALLOW {
+            validate_egress_host(host).unwrap();
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("config.toml"), "[agent]\nmax_repeats = 1\n").unwrap();
+        let err = format!("{:#}", Config::read_saved(dir.path()).unwrap_err());
+        assert!(err.contains("max_repeats must be 0 or at least 2."), "{err}");
+        std::fs::write(dir.path().join("config.toml"), "[agent]\nmax_repeats = 0\negress = \"open\"\negress_allow = [\"*.example.com\"]\ndeny_local_ports = [9000]\n").unwrap();
+        let saved = Config::read_saved(dir.path()).unwrap().agent;
+        assert_eq!((saved.max_repeats, saved.egress.as_str(), saved.egress_allow, saved.deny_local_ports), (0, "open", vec!["*.example.com".to_string()], vec![9000]));
+    }
+
+    #[test]
+    fn a_saved_list_takes_only_this_ones_changes() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut first = Config { home: dir.path().join("home"), ..Default::default() };
+        first.permissions.allow = vec!["shell:git *".into(), "shell:make *".into()];
+        first.save().unwrap();
+        let on_disk = || Config::read_saved(&first.home).unwrap();
+        // Two Herons read the same settings. One removes a rule.
+        let stale = first.clone();
+        let mut a = first.clone();
+        a.permissions.allow = vec!["shell:make *".into()];
+        a.save_changes(&first, &[]).unwrap();
+        // The other never read that change. It removes the second rule from its old copy: the first
+        // stays removed, and only its own removal is applied.
+        let mut b = stale.clone();
+        b.permissions.allow = vec!["shell:git *".into()];
+        let written = b.save_changes(&stale, &[]).unwrap();
+        assert!(on_disk().permissions.allow.is_empty(), "{:?}", on_disk().permissions.allow);
+        assert_eq!(written.permissions.allow, on_disk().permissions.allow);
+        // What it adds from its old copy is added to what is there.
+        let mut c = b.clone();
+        c.permissions.allow.push("shell:ls *".into());
+        c.save_changes(&b, &[]).unwrap();
+        assert_eq!(on_disk().permissions.allow, vec!["shell:ls *".to_string()]);
+
+        // When nobody else changed it, a list is written as given, order included.
+        let before = on_disk();
+        let mut d = before.clone();
+        d.permissions.deny = vec!["write_file:*".into(), "shell:*".into()];
+        d.save_changes(&before, &[]).unwrap();
+        let mut e = d.clone();
+        e.permissions.deny = vec!["shell:*".into(), "write_file:*".into()];
+        e.save_changes(&d, &[]).unwrap();
+        assert_eq!(on_disk().permissions.deny, vec!["shell:*".to_string(), "write_file:*".to_string()]);
+
+        // A field named as chosen is written even when it is unchanged in memory.
+        let held = on_disk().with_cli_overrides(Some("yolo"), None).unwrap();
+        held.save_changes(&held, &[]).unwrap();
+        assert_eq!(on_disk().permissions.mode, "ask", "an override is not written");
+        held.save_changes(&held, &["permissions.mode"]).unwrap();
+        assert_eq!(on_disk().permissions.mode, "yolo", "a choice is");
+    }
+
+    #[test]
     fn saving_settings_replaces_the_file_whole_and_keeps_the_previous_one() {
         let dir = tempfile::tempdir().unwrap();
-        let mut cfg = Config::default();
-        cfg.home = dir.path().join("home");
+        let mut cfg = Config { home: dir.path().join("home"), ..Default::default() };
         cfg.llm.model = "first-model".into();
         cfg.save().unwrap();
         let path = cfg.home.join("config.toml");
@@ -805,8 +1437,7 @@ mod tests {
         // and cleans up after itself.
         let blocked = dir.path().join("blocked");
         std::fs::create_dir_all(blocked.join("config.toml")).unwrap();
-        let mut other = Config::default();
-        other.home = blocked.clone();
+        let other = Config { home: blocked.clone(), ..Default::default() };
         assert!(other.save().is_err());
         assert!(blocked.join("config.toml").is_dir());
         let stray: Vec<_> = std::fs::read_dir(&blocked).unwrap().filter_map(|e| e.ok()).filter(|e| e.file_name().to_string_lossy().contains(".tmp-")).collect();
@@ -814,10 +1445,35 @@ mod tests {
     }
 
     #[test]
+    fn a_held_config_lock_is_waited_for_a_bounded_time() {
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = Config { home: dir.path().join("home"), ..Default::default() };
+        let held = cfg.lock_file().unwrap();
+        // Still held after the wait (none at all here, so the test does not sleep): an error, not a hang.
+        let said = format!("{:#}", cfg.lock_file_within(std::time::Duration::ZERO).expect_err("the lock is held"));
+        assert!(said.contains("config.lock") && said.contains("nothing was changed"), "{said}");
+        drop(held);
+        cfg.lock_file_within(std::time::Duration::ZERO).unwrap();
+    }
+
+    /// A child process another thread starts holds a copy of config.lock between `fork` and `exec`
+    /// (a duplicated handle here, which shares the lock the same way). Dropping the guard still frees
+    /// the lock at once, so the next Heron or restore can take it.
+    #[test]
+    fn a_dropped_config_lock_is_free_while_a_copy_is_open() {
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = Config { home: dir.path().join("home"), ..Default::default() };
+        let held = cfg.lock_file().unwrap();
+        let childs_copy = held.0.try_clone().unwrap();
+        drop(held);
+        cfg.lock_file_within(std::time::Duration::ZERO).expect("free once the guard is dropped");
+        drop(childs_copy);
+    }
+
+    #[test]
     fn secrets_round_trip_and_never_touch_the_config_file() {
         let dir = tempfile::tempdir().unwrap();
-        let mut cfg = Config::default();
-        cfg.home = dir.path().join("home");
+        let cfg = Config { home: dir.path().join("home"), ..Default::default() };
         assert_eq!(cfg.secret("api_key"), None);
         cfg.store_secret("api_key", "  sk-test-123  ").unwrap();
         cfg.store_secret("email_password", "app pass").unwrap();
@@ -826,8 +1482,7 @@ mod tests {
         cfg.save().unwrap();
         assert!(!std::fs::read_to_string(cfg.home.join("config.toml")).unwrap().contains("sk-test"));
         // a different profile cannot see them
-        let mut other = Config::default();
-        other.home = dir.path().join("other");
+        let other = Config { home: dir.path().join("other"), ..Default::default() };
         assert_eq!(other.secret("api_key"), None);
         // removing one leaves the other
         cfg.store_secret("api_key", "").unwrap();
@@ -856,8 +1511,7 @@ mod tests {
     #[cfg(not(any(target_os = "macos", windows)))]
     fn connector_vault_fails_closed_without_an_os_backend() {
         let tmp = tempfile::tempdir().unwrap();
-        let mut cfg = Config::default();
-        cfg.home = tmp.path().join("home");
+        let cfg = Config { home: tmp.path().join("home"), ..Config::default() };
         assert!(cfg.store_vault_only_secret("connector_test_api_key", "never-write-me").is_err());
         assert!(!cfg.vault_only_secret_present("connector_test_api_key"));
         assert!(!cfg.home.join("secrets.json").exists());
@@ -866,8 +1520,7 @@ mod tests {
     #[test]
     fn a_damaged_secrets_file_is_never_overwritten() {
         let dir = tempfile::tempdir().unwrap();
-        let mut cfg = Config::default();
-        cfg.home = dir.path().join("home");
+        let cfg = Config { home: dir.path().join("home"), ..Default::default() };
         cfg.ensure_home().unwrap();
         let path = cfg.home.join("secrets.json");
         std::fs::write(&path, "{\"email_password\": \"keep me\", ").unwrap(); // cut off mid-write
@@ -886,8 +1539,7 @@ mod tests {
     #[test]
     fn an_empty_key_variable_does_not_hide_the_configured_one() {
         let dir = tempfile::tempdir().unwrap();
-        let mut cfg = Config::default();
-        cfg.home = dir.path().join("home");
+        let mut cfg = Config { home: dir.path().join("home"), ..Default::default() };
         cfg.llm.api_key_env = "HERON_TEST_CONFIGURED_KEY".into();
         std::env::set_var("HERON_TEST_CONFIGURED_KEY", "sk-configured");
         let had = std::env::var("HERON_API_KEY").ok();
@@ -909,8 +1561,7 @@ mod legacy_secret_cleanup_tests {
     #[test]
     fn clear_legacy_secret_removes_only_the_requested_file_entry() {
         let dir = tempfile::tempdir().unwrap();
-        let mut cfg = Config::default();
-        cfg.home = dir.path().to_path_buf();
+        let cfg = Config { home: dir.path().to_path_buf(), ..Default::default() };
         std::fs::create_dir_all(&cfg.home).unwrap();
         std::fs::write(
             cfg.secrets_path(),
@@ -930,13 +1581,91 @@ mod legacy_secret_cleanup_tests {
     #[test]
     fn clear_legacy_secret_fails_closed_on_a_damaged_file() {
         let dir = tempfile::tempdir().unwrap();
-        let mut cfg = Config::default();
-        cfg.home = dir.path().to_path_buf();
+        let cfg = Config { home: dir.path().to_path_buf(), ..Default::default() };
         std::fs::create_dir_all(&cfg.home).unwrap();
         let path = cfg.secrets_path();
         std::fs::write(&path, "{damaged").unwrap();
 
         assert!(cfg.clear_legacy_secret("telegram_token").is_err());
         assert_eq!(std::fs::read_to_string(path).unwrap(), "{damaged");
+    }
+
+    #[test]
+    fn legacy_secret_lock_child_process() {
+        let (Ok(home), Ok(action)) = (
+            std::env::var("HERON_LEGACY_SECRET_LOCK_TEST_HOME"),
+            std::env::var("HERON_LEGACY_SECRET_LOCK_TEST_ACTION"),
+        ) else {
+            return;
+        };
+        let cfg = Config { home: PathBuf::from(home), ..Default::default() };
+        std::fs::write(cfg.home.join(format!("{action}-started")), b"started").unwrap();
+        match action.as_str() {
+            "store" => cfg.store_secret("email_password", "replacement").unwrap(),
+            "clear" => cfg.clear_legacy_secret("telegram_token").unwrap(),
+            _ => panic!("unknown child action: {action}"),
+        }
+        std::fs::write(cfg.home.join(format!("{action}-complete")), b"done").unwrap();
+    }
+
+    fn assert_secret_writer_waits_for_process_lock(cfg: &Config, action: &str) {
+        let lock = cfg.lock_legacy_secrets_file().unwrap();
+        let started = cfg.home.join(format!("{action}-started"));
+        let completed = cfg.home.join(format!("{action}-complete"));
+        let executable = std::env::current_exe().unwrap();
+        let mut child = std::process::Command::new(executable)
+            .args([
+                "--exact",
+                "config::legacy_secret_cleanup_tests::legacy_secret_lock_child_process",
+                "--nocapture",
+            ])
+            .env("HERON_LEGACY_SECRET_LOCK_TEST_HOME", &cfg.home)
+            .env("HERON_LEGACY_SECRET_LOCK_TEST_ACTION", action)
+            .spawn()
+            .unwrap();
+
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while !started.exists() {
+            if let Some(status) = child.try_wait().unwrap() {
+                panic!("secret writer child exited before attempting the lock: {status}");
+            }
+            assert!(std::time::Instant::now() < deadline, "secret writer child did not start");
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        assert!(
+            child.try_wait().unwrap().is_none(),
+            "{action} must wait while another process owns the secrets-file lock"
+        );
+
+        drop(lock);
+        let status = child.wait().unwrap();
+        assert!(status.success(), "secret writer child failed: {status}");
+        assert!(completed.exists(), "child did not complete {action}");
+    }
+
+    #[test]
+    fn secrets_json_writers_are_serialized_across_processes() {
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = Config { home: dir.path().to_path_buf(), ..Default::default() };
+        cfg.ensure_home().unwrap();
+        std::fs::write(
+            cfg.secrets_path(),
+            serde_json::json!({
+                "telegram_token": "legacy-token",
+                "email_password": "old-password",
+                "other_secret": "keep-me"
+            }).to_string(),
+        ).unwrap();
+
+        // Exercise both kinds of writer while a different process owns the
+        // lock. Without the OS lock these children would complete immediately.
+        assert_secret_writer_waits_for_process_lock(&cfg, "store");
+        assert_secret_writer_waits_for_process_lock(&cfg, "clear");
+
+        let remaining = cfg.read_file_secrets().unwrap();
+        assert!(!remaining.contains_key("telegram_token"));
+        assert_eq!(cfg.secret("email_password").as_deref(), Some("replacement"));
+        assert_eq!(remaining.get("other_secret").and_then(|v| v.as_str()), Some("keep-me"));
     }
 }

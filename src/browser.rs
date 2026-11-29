@@ -53,7 +53,7 @@ pub fn find(cfg: &Config) -> Option<PathBuf> {
             }
         }
     } else if cfg!(windows) {
-        for root in ["ProgramFiles", "ProgramFiles(x86)", "LocalAppData"].iter().filter_map(|v| std::env::var_os(v)) {
+        for root in ["ProgramFiles", "ProgramFiles(x86)", "LocalAppData"].iter().filter_map(std::env::var_os) {
             for tail in [r"Google\Chrome\Application\chrome.exe", r"Microsoft\Edge\Application\msedge.exe", r"BraveSoftware\Brave-Browser\Application\brave.exe", r"Chromium\Application\chrome.exe"] {
                 places.push(Path::new(&root).join(tail));
             }
@@ -152,7 +152,7 @@ impl Conn {
     async fn eval(&self, script: &str) -> Result<Value> {
         let r = self.call("Runtime.evaluate", json!({"expression": script, "returnByValue": true, "awaitPromise": true})).await?;
         if let Some(problem) = r.get("exceptionDetails") {
-            bail!("the page reported an error: {}", crate::util::preview(&problem["exception"]["description"].as_str().unwrap_or("script failed").to_string(), 200));
+            bail!("the page reported an error: {}", crate::util::preview(problem["exception"]["description"].as_str().unwrap_or("script failed"), 200));
         }
         Ok(r["result"]["value"].clone())
     }
@@ -255,7 +255,7 @@ async fn start(cfg: &Config) -> Result<Live> {
 
 #[cfg(unix)]
 fn is_root() -> bool {
-    std::process::Command::new("id").arg("-u").output().map(|o| String::from_utf8_lossy(&o.stdout).trim() == "0").unwrap_or(false)
+    unsafe { libc::geteuid() == 0 }
 }
 
 async fn attach(conn: Arc<Conn>, child: Option<tokio::process::Child>) -> Result<Live> {
@@ -326,7 +326,7 @@ where
 // ---------------- pages ----------------
 
 fn local_allowed() -> bool {
-    std::env::var("HERON_ALLOW_LOCAL_FETCH").is_ok()
+    crate::permissions::local_web_fetch_allowed()
 }
 
 async fn goto(b: &mut Live, url: &url::Url) -> Result<()> {
@@ -542,6 +542,7 @@ pub fn tools() -> Vec<FnTool> {
             risk: |a, c| if a.get("url").and_then(|u| u.as_str()).map(|u| c.seen_urls.contains(u)).unwrap_or(false) { Effect::NetworkRead } else { Effect::NetworkEgress },
             detail: None,
             untrusted: true,
+            target: None,
             run: |a, c| Box::pin(open(a, c)),
         },
         FnTool {
@@ -552,6 +553,7 @@ pub fn tools() -> Vec<FnTool> {
             risk: |_, _| Effect::LocalRead,
             detail: None,
             untrusted: true,
+            target: None,
             run: |a, c| Box::pin(read(a, c)),
         },
         FnTool {
@@ -572,6 +574,7 @@ pub fn tools() -> Vec<FnTool> {
                 None => format!("Click the {} on the page open in the browser", describe(a)),
             }),
             untrusted: true,
+            target: None,
             run: |a, c| Box::pin(click(a, c)),
         },
         FnTool {
@@ -582,7 +585,27 @@ pub fn tools() -> Vec<FnTool> {
             risk: |_, _| Effect::ExternalWrite,
             detail: Some(|a, _| format!("Type this into the {} on the page open in the browser{}:\n\n{}", describe(a), if a.get("submit").and_then(|s| s.as_bool()).unwrap_or(false) { ", then press Enter" } else { "" }, a.get("text").and_then(|t| t.as_str()).unwrap_or(""))),
             untrusted: true,
+            target: None,
             run: |a, c| Box::pin(type_into(a, c)),
         },
     ]
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn local_pages_need_an_explicit_yes() {
+        // "0" means no: the same as leaving it unset, so other tests are unaffected.
+        std::env::set_var("HERON_ALLOW_LOCAL_FETCH", "0");
+        assert!(!super::local_allowed());
+        std::env::remove_var("HERON_ALLOW_LOCAL_FETCH");
+        assert!(!super::local_allowed());
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn is_root_matches_the_effective_user() {
+        let id = std::process::Command::new("/usr/bin/id").arg("-u").output().unwrap();
+        assert_eq!(super::is_root(), String::from_utf8_lossy(&id.stdout).trim() == "0");
+    }
 }
