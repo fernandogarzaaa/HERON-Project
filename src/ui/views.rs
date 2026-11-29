@@ -665,12 +665,17 @@ pub fn memory_meta(item: &MemoryItem, now_ts: i64) -> String {
         )
     };
     // A search result says which of the search's rankings found it. The score cannot tell a close
-    // match from a loose one: it also grows with importance and recency. Two rankings that agree
-    // can. The list of all memories has no rankings, so it gets no note.
-    let note = match item.matched.len() {
-        0 => return meta,
-        1 => "Recalled as a loose match for your search",
-        _ => "Recalled because it was close to your search",
+    // match from a loose one: it also grows with importance and recency. Two kinds of evidence that
+    // agree can: the wording (a shared word, a similar spelling) and the text as a whole. The list
+    // of all memories has no rankings, so it gets no note.
+    if item.matched.is_empty() {
+        return meta;
+    }
+    let found_by = |rankings: &[&str]| item.matched.iter().any(|m| rankings.contains(&m.as_str()));
+    let note = if found_by(&["words", "spelling"]) && found_by(&["likeness"]) {
+        "Recalled because it was close to your search"
+    } else {
+        "Recalled as a loose match for your search"
     };
     // The unconfirmed line already ends its sentence.
     meta.push_str(if meta.ends_with('.') { " " } else { ". " });
@@ -1177,6 +1182,12 @@ mod tests {
         assert!(memory_meta(&m, now).ends_with("possibly wrong. Recalled because it was close to your search"));
         m.matched = vec!["likeness".to_string()];
         assert!(memory_meta(&m, now).ends_with("possibly wrong. Recalled as a loose match for your search"));
+        // A shared word and a similar spelling are one kind of evidence, not two.
+        m.matched = vec!["words".to_string(), "spelling".to_string()];
+        assert!(memory_meta(&m, now).ends_with("Recalled as a loose match for your search"));
+        m.matched = vec!["likeness".to_string(), "spelling".to_string()];
+        assert!(memory_meta(&m, now).ends_with("Recalled because it was close to your search"));
+        m.matched = vec!["likeness".to_string()];
         m.confirmed = true;
         m.uses = 3;
         m.updated_at = now;
