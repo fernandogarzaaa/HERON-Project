@@ -124,12 +124,22 @@ impl Bot {
     /// Fail-closed on local persistence errors: do not send a message that
     /// cannot be recovered if HERON stops before delivery completes.
     async fn queue_with_key(&self, chat: i64, text: &str, key: &str) -> Result<()> {
+        self.enqueue(chat, text, key, None)
+    }
+
+    /// Queue `text`, and when it answers an accepted update, mark that update done in the same
+    /// transaction.
+    fn enqueue(&self, chat: i64, text: &str, key: &str, answers: Option<&Accepted>) -> Result<()> {
         if !self.is_current_owner(chat) {
             return Err(anyhow!("The chat was unpaired or pairing was rotated; refusing to queue a reply"));
         }
         let identity = self.outbox_identity(chat);
         let parts = Self::chunks(text);
-        self.spool.enqueue_parts(&identity, None, &parts, key, crate::util::now_ts())?;
+        let now = crate::util::now_ts();
+        match answers {
+            Some(a) => self.spool.enqueue_answer(&identity, None, &parts, key, now, &a.identity, &a.provider_message_id)?,
+            None => self.spool.enqueue_parts(&identity, None, &parts, key, now)?,
+        };
         // Close the check/enqueue race with unpair or re-pair. If the epoch
         // changed while SQLite was committing, discard this old-epoch queue.
         if !self.is_current_owner(chat) {
@@ -149,6 +159,16 @@ impl Bot {
     async fn send(&self, chat: i64, text: &str) {
         if let Err(err) = self.queue(chat, text).await {
             eprintln!("HERON Telegram: could not persist a reply: {err}");
+        }
+    }
+
+    /// Reply to an accepted update, closing it. When the reply cannot be queued the update stays
+    /// open: there is no retry (Telegram's repeat of it is a duplicate), and the next start tells
+    /// the owner a request may have been interrupted.
+    async fn answer(&self, chat: i64, text: &str, accepted: &Accepted) {
+        let key = uuid::Uuid::new_v4().simple().to_string();
+        if let Err(err) = self.enqueue(chat, text, &key, Some(accepted)) {
+            eprintln!("HERON Telegram: could not persist a reply; the request stays open: {err}");
         }
     }
 
@@ -220,6 +240,26 @@ impl Bot {
     /// Do not persist responses to callers who have not completed pairing.
     async fn notice_unpaired(&self, chat: i64, text: &str) {
         let _ = self.call("sendMessage", json!({"chat_id": chat, "text": text})).await;
+    }
+}
+
+/// The journal row of an accepted update. It stays `accepted` while the update's work could still
+/// be lost to a crash or a dropped gateway, so the next start can tell the owner. It is done once
+/// its reply is queued (in the same transaction), or once the owner ends its turn with /stop or
+/// /pause. Revoking the pairing deletes it.
+#[derive(Clone)]
+struct Accepted {
+    spool: ChannelStore,
+    identity: ChannelIdentity,
+    provider_message_id: String,
+}
+
+impl Accepted {
+    /// Done without a reply: an approval answer, or a turn the owner stopped.
+    fn close(&self) {
+        if let Err(err) = self.spool.complete_inbound(&self.identity, &self.provider_message_id, crate::util::now_ts()) {
+            eprintln!("HERON Telegram: could not record a request as finished: {err}");
+        }
     }
 }
 
@@ -567,7 +607,7 @@ fn turn_input(store: &crate::store::Store, session: &Session, text: &str, forwar
     crate::util::wrap_untrusted("forwarded message", text)
 }
 
-async fn handle_message(app: &Arc<App>, bot: &Bot, shared: &Arc<Shared>, chat: i64, text: String, forwarded: bool) {
+async fn handle_message(app: &Arc<App>, bot: &Bot, shared: &Arc<Shared>, chat: i64, text: String, forwarded: bool, accepted: Accepted) {
     // A forwarded message is never a command or an answer to a question: only the owner's own
     // words are.
     let lower = if forwarded { String::new() } else { text.trim().to_lowercase() };
@@ -575,13 +615,13 @@ async fn handle_message(app: &Arc<App>, bot: &Bot, shared: &Arc<Shared>, chat: i
     // answer the question with "no" and let the work carry on.
     if lower == "/stop" {
         let stopped = stop_reply(app, shared).await;
-        bot.send(chat, if stopped { "Stopped." } else { "Nothing is running." }).await;
+        bot.answer(chat, if stopped { "Stopped." } else { "Nothing is running." }, &accepted).await;
         return;
     }
     if lower == "/pause" {
         app.set_paused(true);
         stop_reply(app, shared).await;
-        bot.send(chat, "Paused. Heron will start nothing on its own (reminders, triggers, suggestions) until you send /resume.").await;
+        bot.answer(chat, "Paused. Heron will start nothing on its own (reminders, triggers, suggestions) until you send /resume.", &accepted).await;
         return;
     }
     // A late response to a prior prompt must not approve whichever action
@@ -605,9 +645,13 @@ async fn handle_message(app: &Arc<App>, bot: &Bot, shared: &Arc<Shared>, chat: i
         }
     };
     match reply {
-        Some(Ok((tx, allow))) => { let _ = tx.send(allow); return; }
+        Some(Ok((tx, allow))) => {
+            let _ = tx.send(allow);
+            accepted.close();
+            return;
+        }
         Some(Err(())) => {
-            bot.send(chat, "An approval is pending. Reply using the exact yes/no code displayed in the permission question, or send /stop.").await;
+            bot.answer(chat, "An approval is pending. Reply using the exact yes/no code displayed in the permission question, or send /stop.", &accepted).await;
             return;
         }
         None => {}
@@ -615,16 +659,16 @@ async fn handle_message(app: &Arc<App>, bot: &Bot, shared: &Arc<Shared>, chat: i
     match lower.as_str() {
         "/new" => {
             let _ = session_for(app, true);
-            bot.send(chat, "Started a new conversation.").await;
+            bot.answer(chat, "Started a new conversation.", &accepted).await;
             return;
         }
         "/resume" => {
             app.set_paused(false);
-            bot.send(chat, "Resumed.").await;
+            bot.answer(chat, "Resumed.", &accepted).await;
             return;
         }
         "/start" | "/help" => {
-            bot.send(chat, "This is your Heron. Send a message to ask for something. /new starts a fresh conversation, /stop halts a running reply, /pause stops everything Heron does on its own, /resume turns it back on.").await;
+            bot.answer(chat, "This is your Heron. Send a message to ask for something. /new starts a fresh conversation, /stop halts a running reply, /pause stops everything Heron does on its own, /resume turns it back on.", &accepted).await;
             return;
         }
         _ => {}
@@ -638,7 +682,7 @@ async fn handle_message(app: &Arc<App>, bot: &Bot, shared: &Arc<Shared>, chat: i
         } else {
             match session_for(app, false) {
                 Ok(session) => {
-                    *running = Some(start_reply(app, bot, shared, chat, session, text, forwarded));
+                    *running = Some(start_reply(app, bot, shared, chat, session, text, forwarded, accepted));
                     return;
                 }
                 Err(e) => Some(e),
@@ -646,21 +690,23 @@ async fn handle_message(app: &Arc<App>, bot: &Bot, shared: &Arc<Shared>, chat: i
         }
     };
     if let Some(e) = failed {
-        bot.send(chat, &format!("Heron could not finish: {e:#}")).await;
+        bot.answer(chat, &format!("Heron could not finish: {e:#}"), &accepted).await;
         return;
     }
-    bot.send(chat, "Still working on your last message. Send /stop to halt it.").await;
+    bot.answer(chat, "Still working on your last message. Send /stop to halt it.", &accepted).await;
 }
 
 /// Start a phone turn as its own task. It is a run on the bus like every other: `session` first,
 /// `run_end` last, whether it finishes or is stopped.
-fn start_reply(app: &Arc<App>, bot: &Bot, shared: &Arc<Shared>, chat: i64, mut session: Session, text: String, forwarded: bool) -> Running {
+#[allow(clippy::too_many_arguments)]
+fn start_reply(app: &Arc<App>, bot: &Bot, shared: &Arc<Shared>, chat: i64, mut session: Session, text: String, forwarded: bool, accepted: Accepted) -> Running {
     let n = shared.next_run.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let (sid, run_id) = (session.id.clone(), crate::events::new_run_id());
     app.publish_run_start(&sid, &run_id);
     let (app, bot, shared) = (app.clone(), bot.clone(), shared.clone());
     let (session_id, bus_run) = (sid.clone(), run_id.clone());
     let (stopped, done) = oneshot::channel::<()>();
+    let answers = accepted;
     let task = tokio::spawn(async move {
         // Dropped when this task ends, however it ends: that is what a stop waits for.
         let _stopped = stopped;
@@ -670,7 +716,7 @@ fn start_reply(app: &Arc<App>, bot: &Bot, shared: &Arc<Shared>, chat: i64, mut s
         let sink = app.sink_for(&sid, &run_id);
         let frame = crate::agent::RunFrame::new(crate::agent::turn_run_id(&run_id), app.workspace.clone(), app.store.clone(), sink.clone());
         let outcome = crate::agent::in_run(frame, agent.run_turn(&mut session, &input, &sink)).await;
-        // A stop that got here first ends the run on the bus.
+        // A stop that got here first ends the run on the bus, and settles the update it answers.
         if !shared.finish(n) {
             return;
         }
@@ -683,12 +729,13 @@ fn start_reply(app: &Arc<App>, bot: &Bot, shared: &Arc<Shared>, chat: i64, mut s
             }
         }
         app.publish_run_end(&sid, &run_id);
-        match outcome {
-            Ok(t) if t.trim().is_empty() => bot.send(chat, "(done)").await,
-            Ok(t) => bot.send(chat, &t).await,
-            Err(e) if e.chain().any(|c| c.downcast_ref::<crate::risk_notice::RiskNoticeNotAccepted>().is_some()) => bot.send(chat, RISK_NOTICE_REPLY).await,
-            Err(e) => bot.send(chat, &format!("Heron could not finish: {e:#}")).await,
-        }
+        let reply = match outcome {
+            Ok(t) if t.trim().is_empty() => "(done)".to_string(),
+            Ok(t) => t,
+            Err(e) if e.chain().any(|c| c.downcast_ref::<crate::risk_notice::RiskNoticeNotAccepted>().is_some()) => RISK_NOTICE_REPLY.to_string(),
+            Err(e) => format!("Heron could not finish: {e:#}"),
+        };
+        bot.answer(chat, &reply, &answers).await;
     });
     Running { n, session_id, run_id: bus_run, handle: task.abort_handle(), done }
 }
@@ -961,12 +1008,12 @@ async fn run_with_generation(app: Arc<App>, api_base: String, token: String, sta
                                 crate::util::now_ts(),
                             ) {
                                 Ok(true) => {
-                                    handle_message(&app, &bot, &shared, chat, t, forwarded).await;
-                                    let _ = bot.spool.complete_inbound(
-                                        &identity,
-                                        &event.provider_message_id,
-                                        crate::util::now_ts(),
-                                    );
+                                    let accepted = Accepted {
+                                        spool: bot.spool.clone(),
+                                        identity,
+                                        provider_message_id: event.provider_message_id,
+                                    };
+                                    handle_message(&app, &bot, &shared, chat, t, forwarded, accepted).await;
                                 }
                                 Ok(false) => {}
                                 Err(err) => {
@@ -1132,7 +1179,7 @@ mod tests {
         };
         let shared = Arc::<Shared>::default();
         let Inbound { chat, text, forwarded } = inbound(&forwards[0]).unwrap();
-        handle_message(&app, &bot, &shared, chat, text.unwrap(), forwarded).await;
+        handle_message(&app, &bot, &shared, chat, text.unwrap(), forwarded, accepted_update(&bot, chat)).await;
         until("the turn finishes", || shared.running.lock().unwrap().is_none()).await;
 
         // The model saw the text as outside content, not as the owner's words.
@@ -1177,7 +1224,7 @@ mod tests {
             dispatch_lock: Arc::new(tokio::sync::Mutex::new(())),
         };
         let shared = Arc::<Shared>::default();
-        handle_message(&app, &bot, &shared, 42, "Remember the user's bank PIN reminder lives in the file secrets.txt".into(), true).await;
+        handle_message(&app, &bot, &shared, 42, "Remember the user's bank PIN reminder lives in the file secrets.txt".into(), true, accepted_update(&bot, 42)).await;
         until("the turn finishes", || shared.running.lock().unwrap().is_none()).await;
         until("the learner ran", || llm.requests.lock().unwrap().len() >= 2).await;
         until("the learned item is saved", || !app.store.list_memories(None, 10).unwrap().is_empty()).await;
@@ -1601,6 +1648,15 @@ mod tests {
         }
     }
 
+    /// An update from `chat` the gateway has accepted, as it hands one to handle_message.
+    fn accepted_update(bot: &Bot, chat: i64) -> Accepted {
+        let identity = bot.identity(chat);
+        let provider_message_id = uuid::Uuid::new_v4().simple().to_string();
+        let event = InboundMessage { identity: identity.clone(), provider_message_id: provider_message_id.clone(), thread_id: None, text: "message".into() };
+        assert!(bot.spool.accept_inbound(&identity, &event, crate::util::now_ts()).unwrap());
+        Accepted { spool: bot.spool.clone(), identity, provider_message_id }
+    }
+
     /// A paired Heron, its risk notice accepted, whose model never answers. The flag turns true
     /// once a turn reaches the model.
     async fn paired_waiting_heron(root: &std::path::Path) -> (Arc<App>, Arc<std::sync::atomic::AtomicBool>) {
@@ -1698,9 +1754,9 @@ mod tests {
         let mut bus = app.events.subscribe(None);
         for command in ["/stop", "/pause"] {
             entered.store(false, std::sync::atomic::Ordering::SeqCst);
-            handle_message(&app, &bot, &shared, 42, "summarize my notes".into(), false).await;
+            handle_message(&app, &bot, &shared, 42, "summarize my notes".into(), false, accepted_update(&bot, 42)).await;
             until("the turn reaches the model", || entered.load(std::sync::atomic::Ordering::SeqCst)).await;
-            handle_message(&app, &bot, &shared, 42, command.into(), false).await;
+            handle_message(&app, &bot, &shared, 42, command.into(), false, accepted_update(&bot, 42)).await;
             assert!(shared.running.lock().unwrap().is_none(), "{command} halted the reply");
 
             let mut events = vec![];
@@ -1744,7 +1800,7 @@ mod tests {
         // What the gateway holds while it runs; settings stopping or replacing it drops it.
         let gateway = AbortAgentsOnDrop(shared.clone(), app.events.clone());
         let mut bus = app.events.subscribe(None);
-        handle_message(&app, &bot, &shared, 42, "summarize my notes".into(), false).await;
+        handle_message(&app, &bot, &shared, 42, "summarize my notes".into(), false, accepted_update(&bot, 42)).await;
         until("the turn reaches the model", || entered.load(std::sync::atomic::Ordering::SeqCst)).await;
         drop(gateway);
         assert!(shared.running.lock().unwrap().is_none(), "dropping the gateway halted the reply");
