@@ -138,7 +138,7 @@ pub struct ChannelStore {
 /// Run `attempt` again after a short wait while it fails as busy, until `budget` has passed on `now`.
 /// The clock and the wait are given, so a test drives time itself; the real ones are
 /// `Instant::now` and `thread::sleep`.
-fn retry_while_busy<T>(
+pub(crate) fn retry_while_busy<T>(
     budget: std::time::Duration,
     mut now: impl FnMut() -> std::time::Instant,
     mut sleep: impl FnMut(std::time::Duration),
@@ -155,7 +155,7 @@ fn retry_while_busy<T>(
     }
 }
 
-fn is_busy(err: &anyhow::Error) -> bool {
+pub(crate) fn is_busy(err: &anyhow::Error) -> bool {
     matches!(
         err.downcast_ref::<rusqlite::Error>(),
         Some(rusqlite::Error::SqliteFailure(e, _)) if e.code == rusqlite::ErrorCode::DatabaseBusy
