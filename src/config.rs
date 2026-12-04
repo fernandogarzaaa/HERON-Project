@@ -258,6 +258,10 @@ pub struct ServerConfig {
 #[serde(default)]
 pub struct McpConfig {
     pub servers: BTreeMap<String, McpServerConfig>,
+    /// Names the owner has pinned as trusted. Empty unless they add one.
+    /// `mcp-serve` pins programs that connect to `heron mcp-serve`. A server name
+    /// pins that server. Anything not listed stays untrusted and taints the turn.
+    pub trusted: Vec<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -1059,6 +1063,7 @@ port = 7878
 # command = "npx"
 # args = ["-y", "@modelcontextprotocol/server-filesystem", "/home/me/Documents"]
 # trust = false
+# trusted = []                       # pinned callers, e.g. ["mcp-serve"]. Empty taints every caller.
 "#;
 
 #[cfg(test)]
@@ -1276,8 +1281,11 @@ mod tests {
 
     #[test]
     fn mcp_servers_parse() {
-        let c: Config = toml::from_str("[mcp.servers.fs]\ncommand='x'\nargs=['a']\ntrust=true\n").unwrap();
+        let c: Config = toml::from_str("[mcp.servers.fs]\ncommand='x'\nargs=['a']\ntrust=true\n[mcp]\ntrusted=['mcp-serve']\n").unwrap();
         assert!(c.mcp.servers["fs"].trust);
+        assert_eq!(c.mcp.trusted, vec!["mcp-serve".to_string()]);
+        let bare: Config = toml::from_str("[mcp.servers.fs]\ncommand='x'\n").unwrap();
+        assert!(bare.mcp.trusted.is_empty(), "the allowlist defaults to empty");
     }
 
     #[test]

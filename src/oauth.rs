@@ -486,8 +486,14 @@ async fn google_calendar(http: &reqwest::Client, token: &str) -> Result<Vec<Reco
     for item in list["items"].as_array().into_iter().flatten().take(50) {
         let id = string(item, "id"); if id.is_empty() { continue; }
         let start = item["start"]["dateTime"].as_str().or_else(|| item["start"]["date"].as_str()).unwrap_or_default();
+        let organizer = &item["organizer"];
+        let marker = if organizer["self"].as_bool().unwrap_or(false) {
+            "\nOrganizer: self".to_string()
+        } else {
+            crate::sources::organizer_marker(organizer["email"].as_str().unwrap_or(""), &[])
+        };
         out.push(Record {id, title: preview(&string(item, "summary"), 250),
-            body: format!("When: {}\nWhere: {}\nNotes: {}", start, preview(&string(item, "location"), 300), preview(&string(item, "description"), 1000)),
+            body: format!("When: {}\nWhere: {}\nNotes: {}{marker}", start, preview(&string(item, "location"), 300), preview(&string(item, "description"), 1000)),
             timestamp: parse_time(start)});
     }
     Ok(out)
@@ -510,13 +516,18 @@ async fn microsoft_calendar(http: &reqwest::Client, token: &str) -> Result<Vec<R
     let start = from.to_rfc3339();
     let end = until.to_rfc3339();
     let list = get_json(http, token, "https://graph.microsoft.com/v1.0/me/calendarView",
-        &[("startDateTime", &start), ("endDateTime", &end), ("$top", "50"), ("$select", "id,subject,start,end,location")]).await?;
+        &[("startDateTime", &start), ("endDateTime", &end), ("$top", "50"), ("$select", "id,subject,start,end,location,isOrganizer,organizer")]).await?;
     let mut out = vec![];
     for item in list["value"].as_array().into_iter().flatten().take(50) {
         let id = string(item, "id"); if id.is_empty() { continue; }
         let when = item["start"]["dateTime"].as_str().unwrap_or_default();
+        let marker = if item["isOrganizer"].as_bool().unwrap_or(false) {
+            "\nOrganizer: self".to_string()
+        } else {
+            crate::sources::organizer_marker(item["organizer"]["emailAddress"]["address"].as_str().unwrap_or(""), &[])
+        };
         out.push(Record {id, title: preview(&string(item, "subject"), 250),
-            body: format!("When: {} ({})\nWhere: {}", when, item["start"]["timeZone"].as_str().unwrap_or("UTC"), preview(item["location"]["displayName"].as_str().unwrap_or_default(), 300)),
+            body: format!("When: {} ({})\nWhere: {}{marker}", when, item["start"]["timeZone"].as_str().unwrap_or("UTC"), preview(item["location"]["displayName"].as_str().unwrap_or_default(), 300)),
             timestamp: parse_time(when)});
     }
     Ok(out)
