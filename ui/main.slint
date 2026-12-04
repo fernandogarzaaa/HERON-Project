@@ -474,6 +474,8 @@ export component MainWindow inherits Window {
     // through the arboard crate (see the bridge contract).
     callback copy-requested(string);
     callback copy-conversation();
+    in-out property <bool> listening: false;
+    callback talk();
 
     MenuBar {
         Menu {
@@ -590,6 +592,8 @@ export component MainWindow inherits Window {
                     starters: root.starters;
                     thread-version: root.thread-version;
                     reduce-motion: root.reduce-motion;
+                    listening <=> root.listening;
+                    talk => { root.talk(); }
                     send-message(t) => { root.send-message(t); }
                     cancel-reply => { root.cancel-reply(); }
                     undo => { root.undo(); }

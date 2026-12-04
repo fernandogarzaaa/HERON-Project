@@ -522,6 +522,13 @@ fn main() {
         window.on_copy_requested(move |text| copy_to_clipboard(&clipboard_for_text, &text));
         let clipboard_for_chat = clipboard;
         let weak = window.as_weak();
+        let voice = std::rc::Rc::new(std::cell::RefCell::new(heron::voice::LiveVoice::new()));
+        let weak_for_talk = window.as_weak();
+        window.on_talk(move || {
+            let Some(window) = weak_for_talk.upgrade() else { return };
+            let open = voice.borrow_mut().toggle();
+            window.set_listening(open);
+        });
         window.on_copy_conversation(move || {
             let Some(window) = weak.upgrade() else { return };
             let text = models::transcript(&window.get_messages());
