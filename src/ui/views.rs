@@ -889,6 +889,7 @@ pub trait ViewsBridge: Send + Sync {
     async fn list_tasks(&self) -> BridgeResult<Vec<TaskItem>>;
     async fn add_task(&self, title: &str) -> BridgeResult<i64>;
     async fn set_task_status(&self, id: i64, status: &str) -> BridgeResult<()>;
+    async fn rename_task(&self, id: i64, title: &str) -> BridgeResult<()>;
     async fn delete_task(&self, id: i64) -> BridgeResult<()>;
 
     // Reminders
