@@ -35,6 +35,8 @@ export struct McpLine {
     text: string,
     name: string,
     changed: bool,
+    // True when its tools are switched off until the person turns them on.
+    off: bool,
 }
 
 /// Safe directory metadata. No credentials, raw responses or tools are
@@ -174,6 +176,7 @@ export component SettingsView inherits Rectangle {
     callback revoke-grant(string, string);
     callback remove-skill(string);
     callback accept_mcp(string);
+    callback set-mcp-enabled(string, bool);
     callback connect-oauth(string, string);
     callback sync-oauth(string);
     callback disconnect-oauth(string);
@@ -474,6 +477,10 @@ export component SettingsView inherits Rectangle {
                     if line.changed: Button { reduce-motion: root.reduce-motion;
                         text: "Accept the changed tools";
                         clicked => { root.accept_mcp(line.name); }
+                    }
+                    Button { reduce-motion: root.reduce-motion;
+                        text: line.off ? "Turn on" : "Turn off";
+                        clicked => { root.set-mcp-enabled(line.name, line.off); }
                     }
                 }
                 if mcp_note != "": WrapText {

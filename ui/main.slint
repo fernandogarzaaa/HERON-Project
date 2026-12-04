@@ -422,6 +422,7 @@ export component MainWindow inherits Window {
     callback settings-revoke-grant(string, string);
     callback settings-remove-skill(string);
     callback settings-accept-mcp(string);
+    callback settings-set-mcp-enabled(string, bool);
     callback settings-connect-oauth(string, string);
     callback settings-sync-oauth(string);
     callback settings-disconnect-oauth(string);
@@ -906,6 +907,7 @@ export component MainWindow inherits Window {
                     revoke-grant(session, rule) => { root.settings-revoke-grant(session, rule); }
                     remove-skill(name) => { root.settings-remove-skill(name); }
                     accept-mcp(name) => { root.settings-accept-mcp(name); }
+                    set-mcp-enabled(name, enabled) => { root.settings-set-mcp-enabled(name, enabled); }
                     connect-oauth(p, id) => { root.settings-connect-oauth(p, id); }
                     sync-oauth(p) => { root.settings-sync-oauth(p); }
                     disconnect-oauth(p) => { root.settings-disconnect-oauth(p); }

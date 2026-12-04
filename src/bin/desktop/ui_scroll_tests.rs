@@ -275,7 +275,7 @@ fn fill_with_long_content(ui: &MainWindow) {
     ));
     ui.set_settings_mcp_lines(model(
         (0..10)
-            .map(|i| crate::McpLine { text: format!("github-{i}: npx -y @modelcontextprotocol/server-github").into(), name: format!("github-{i}").into(), changed: true })
+            .map(|i| crate::McpLine { text: format!("github-{i}: npx -y @modelcontextprotocol/server-github").into(), name: format!("github-{i}").into(), changed: true, off: false })
             .collect(),
     ));
     ui.set_settings_connector_lines(model(

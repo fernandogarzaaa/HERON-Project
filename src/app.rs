@@ -782,6 +782,11 @@ impl App {
         let mut mcp_status = vec![];
         let mut mcp_pending = std::collections::BTreeMap::new();
         for (name, server) in &cfg.mcp.servers {
+            let off_key = format!("mcp_off:{name}");
+            if store.kv_get(&off_key).is_some() {
+                mcp_status.push(format!("{name}: disconnected — its tools are off until you turn it back on"));
+                continue;
+            }
             let pin_key = format!("mcp_pin:{name}");
             let pinned = store.kv_get(&pin_key);
             match crate::mcp::attach(&mut registry, name, server, pinned.as_deref()).await {

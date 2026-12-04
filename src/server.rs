@@ -169,6 +169,7 @@ pub fn router_with(app: Arc<App>, token: String, loopback_only: bool) -> Router 
         .route("/audit", get(get_audit))
         .route("/awareness", get(get_awareness).post(set_awareness).delete(clear_awareness))
         .route("/mcp/{name}/accept", post(accept_mcp))
+        .route("/mcp/{name}/enabled", post(set_mcp_enabled))
         // Connector directory is metadata only. Creating registrations or
         // storing API keys never activates a remote tool or exposes a key.
         .route("/connectors", get(list_connectors))
@@ -1275,6 +1276,28 @@ async fn accept_mcp(State(st): S, Path(name): Path<String>) -> ApiResult {
     let fingerprint = st.app.mcp_pending.get(&name).ok_or_else(|| ApiError(StatusCode::NOT_FOUND, "Nothing to accept for that app.".into()))?;
     st.app.store.kv_set(&format!("mcp_pin:{name}"), fingerprint)?;
     Ok(Json(json!({"accepted": true, "note": "Restart Heron for the change to take effect."})))
+}
+
+/// Turn one connected app's tools off or back on. The change applies after a restart.
+/// Off means Heron does not register those tools. It does not delete the app from settings.
+async fn set_mcp_enabled(State(st): S, Path(name): Path<String>, Json(b): Json<Value>) -> ApiResult {
+    let enabled = b.get("enabled").and_then(|v| v.as_bool()).ok_or_else(|| bad("Say whether this app should be on."))?;
+    if !mcp_name_ok(&name) || !st.app.cfg().mcp.servers.contains_key(&name) {
+        return Err(ApiError(StatusCode::NOT_FOUND, "That connected app is not in settings.".into()));
+    }
+    let key = format!("mcp_off:{name}");
+    if enabled {
+        st.app.store.kv_delete(&key)?;
+    } else {
+        st.app.store.kv_set(&key, "1")?;
+    }
+    Ok(Json(json!({"enabled": enabled, "note": "Restart Heron for this to take effect."})))
+}
+
+fn mcp_name_ok(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 80
+        && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
 }
 
 // ---------- character, pause, waiting approvals, per-tool settings, today ----------
@@ -2472,6 +2495,25 @@ mod tests {
         let rest = chat.all().await;
         assert_eq!(types(&rest).last(), Some(&"run_end"));
         assert_eq!(h.json("GET", "/approvals/live", Value::Null).await, json!([]), "an answered approval is no longer live");
+    }
+
+    #[tokio::test]
+    async fn turning_an_mcp_app_off_is_remembered_until_it_is_turned_on() {
+        let h = harness(scripted(vec![]), true, |c| {
+            c.mcp.servers.insert(
+                "notes".into(),
+                crate::config::McpServerConfig { command: "heron-mcp-not-installed".into(), ..Default::default() },
+            );
+        })
+        .await;
+        let off = h.json("POST", "/mcp/notes/enabled", json!({"enabled": false})).await;
+        assert_eq!(off["enabled"], false);
+        assert_eq!(h.app.store.kv_get("mcp_off:notes").as_deref(), Some("1"));
+        assert_eq!(h.send("POST", "/mcp/missing/enabled", json!({"enabled": false})).await.status, 404);
+        assert_eq!(h.send("POST", "/mcp/../enabled", json!({"enabled": false})).await.status, 404);
+        let on = h.json("POST", "/mcp/notes/enabled", json!({"enabled": true})).await;
+        assert_eq!(on["enabled"], true);
+        assert!(h.app.store.kv_get("mcp_off:notes").is_none());
     }
 
     #[tokio::test]
