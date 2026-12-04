@@ -32,6 +32,9 @@ export component RemindersView inherits Rectangle {
     callback show-last-run(int);
     callback fill-daily-briefing();
     callback fill-inbox-watch();
+    callback fill-file-watch();
+    callback preview-when(string);
+    in property <string> when-preview: "";
 
     out property <length> overflow-x: scroll.overflow-x;
     out property <length> overflow-y: scroll.overflow-y;
@@ -66,6 +69,13 @@ export component RemindersView inherits Rectangle {
             LineEdit {
                 placeholder-text: "tomorrow 9:00";
                 text <=> root.new-when;
+                edited(text) => { root.preview-when(text); }
+            }
+            if root.when-preview != "": Text {
+                text: root.when-preview;
+                font-size: 13px;
+                color: Theme.ink;
+                wrap: TextWrap.word-wrap;
             }
             Text {
                 text: "A time: “in 30m”, “tomorrow 9:00”, “daily 08:00”, “every 2h”. Or an event: “when notes/*.md changes”, “when a file changes in Drafts”, “when an email arrives from Maria”.";
@@ -106,6 +116,10 @@ export component RemindersView inherits Rectangle {
                 Button { reduce-motion: root.reduce-motion;
                     text: "Fill in an inbox watch";
                     clicked => { root.fill-inbox-watch(); }
+                }
+                Button { reduce-motion: root.reduce-motion;
+                    text: "Fill in a file watch";
+                    clicked => { root.fill-file-watch(); }
                 }
             }
             if root.form-error != "": Text {

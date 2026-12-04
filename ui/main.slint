@@ -246,6 +246,9 @@ export component MainWindow inherits Window {
     callback reminders-show-last-run(int);
     callback reminders-fill-daily-briefing();
     callback reminders-fill-inbox-watch();
+    callback reminders-fill-file-watch();
+    callback reminders-preview-when(string);
+    in-out property <string> reminders-when-preview: "";
     // Awareness.
     in-out property <bool> awareness-reduce-motion: root.reduce-motion;
     in-out property <bool> awareness-paused: false;
@@ -746,7 +749,10 @@ export component MainWindow inherits Window {
                     run-schedule-now(a0) => { root.reminders-run-schedule-now(a0); }
                     set-schedule-may(a0, a1) => { root.reminders-set-schedule-may(a0, a1); }
                     show-last-run(a0) => { root.reminders-show-last-run(a0); }
+                    when-preview: root.reminders-when-preview;
                     fill-daily-briefing() => { root.reminders-fill-daily-briefing(); }
+                    fill-file-watch() => { root.reminders-fill-file-watch(); }
+                    preview-when(text) => { root.reminders-preview-when(text); }
                     fill-inbox-watch() => { root.reminders-fill-inbox-watch(); }
                 }
             }

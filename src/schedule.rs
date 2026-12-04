@@ -201,6 +201,35 @@ pub fn parse_trigger(expr: &str) -> Option<String> {
     Some(if target.contains(['*', '?']) || target.rsplit('/').next().map(|f| f.contains('.')).unwrap_or(false) { format!("@file:{target}") } else { format!("@file:{target}/**") })
 }
 
+/// What the Reminders form should say about a phrase before it is saved.
+/// An event phrase is described as the trigger it becomes. A clock phrase
+/// says whether it repeats. An empty phrase says nothing.
+pub fn explain_phrase(text: &str, now: DateTime<Local>) -> String {
+    let text = text.trim();
+    if text.is_empty() {
+        return String::new();
+    }
+    if let Some(trigger) = parse_trigger(text) {
+        return describe_trigger(&trigger);
+    }
+    match parse_when(text, now) {
+        Ok(when) if when.cron.is_empty() => format!("Once, at {}", fmt_local(when.next_run, &now)),
+        Ok(when) => match next_run(&when.cron, now) {
+            Some(ts) => format!("Repeats. Next: {}", fmt_local(ts, &now)),
+            None => "Repeats.".into(),
+        },
+        Err(err) => err.to_string(),
+    }
+}
+
+fn fmt_local(ts: i64, now: &DateTime<Local>) -> String {
+    now.timezone()
+        .timestamp_opt(ts, 0)
+        .single()
+        .map(|t| t.format("%b %d, %H:%M").to_string())
+        .unwrap_or_else(|| "that time".into())
+}
+
 /// Plain description of a stored trigger, for display.
 pub fn describe_trigger(trigger: &str) -> String {
     match trigger.split_once(':') {
@@ -373,6 +402,12 @@ mod tests {
         assert_eq!(parse_trigger("when I feel like it"), None);
         assert_eq!(describe_trigger("@email:maria"), "When an email arrives from or about \"maria\"");
         assert_eq!(describe_trigger("@file:notes/**"), "When notes/** changes");
+        let now = at("2026-11-12 10:00");
+        assert_eq!(explain_phrase("  ", now), "");
+        assert_eq!(explain_phrase("when notes/*.md changes", now), "When notes/*.md changes");
+        assert_eq!(explain_phrase("when an email arrives", now), "When a new email arrives");
+        assert!(explain_phrase("daily 08:00", now).starts_with("Repeats. Next: "));
+        assert!(explain_phrase("not a time", now).contains("Could not understand"));
     }
 
     #[test]
