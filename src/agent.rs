@@ -1881,6 +1881,10 @@ pub(crate) mod tests {
         struct Asks(Mutex<Vec<String>>);
         #[async_trait::async_trait]
         impl Approver for Asks {
+            fn live(&self) -> bool {
+                true
+            }
+
             async fn approve(&self, req: &ApprovalRequest) -> Approval {
                 self.0.lock().unwrap().push(req.summary.clone());
                 assert!(req.always_rule.is_none(), "an ask rule offers no standing allow");
