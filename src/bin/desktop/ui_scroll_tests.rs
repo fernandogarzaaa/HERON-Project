@@ -157,7 +157,7 @@ fn fill_with_long_content(ui: &MainWindow) {
     ui.set_tasks_save_error(both("Save error"));
     ui.set_agents_rows(model(
         (0..30)
-            .map(|i| crate::AgentCard { id: format!("agent-{i}").into(), name: both(&format!("Agent {i}")), detail: both("ask · garden") })
+            .map(|i| crate::AgentCard { id: format!("agent-{i}").into(), name: both(&format!("Agent {i}")), detail: both("ask · garden"), instructions: both("Instructions"), ceiling: "ask".into() })
             .collect(),
     ));
     ui.set_agents_save_error(both("Save error"));

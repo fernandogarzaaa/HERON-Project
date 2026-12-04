@@ -145,6 +145,8 @@ pub struct AgentItem {
     pub mode_ceiling: String,
     #[serde(default)]
     pub call_names: Vec<String>,
+    #[serde(default)]
+    pub instructions: String,
 }
 
 /// `GET /schedules` item, with the three computed fields the server adds.
@@ -907,6 +909,7 @@ pub trait ViewsBridge: Send + Sync {
     async fn list_agents(&self) -> BridgeResult<Vec<AgentItem>>;
     async fn add_agent(&self, name: &str) -> BridgeResult<()>;
     async fn archive_agent(&self, id: &str) -> BridgeResult<()>;
+    async fn edit_agent(&self, id: &str, instructions: &str, ceiling: &str) -> BridgeResult<()>;
 
     // Reminders
     async fn list_schedules(&self) -> BridgeResult<Vec<ScheduleItem>>;

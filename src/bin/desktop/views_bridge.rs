@@ -217,6 +217,14 @@ impl logic::ViewsBridge for HeronViewsBridge {
         Ok(())
     }
 
+    async fn edit_agent(&self, id: &str, instructions: &str, ceiling: &str) -> logic::BridgeResult<()> {
+        self.client
+            .api(Method::POST, &format!("/api/agents/{id}"), Some(serde_json::json!({"instructions": instructions, "mode_ceiling": ceiling})))
+            .await
+            .map_err(err)?;
+        Ok(())
+    }
+
     async fn list_schedules(&self) -> logic::BridgeResult<Vec<logic::ScheduleItem>> {
         let value = self
             .client

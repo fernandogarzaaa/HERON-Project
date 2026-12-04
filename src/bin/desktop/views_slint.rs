@@ -430,7 +430,13 @@ pub fn refresh_agents(ui: Weak<MainWindow>, ctrl: &Arc<ViewsController>) {
             .iter()
             .map(|a| {
                 let calls = if a.call_names.is_empty() { String::new() } else { format!(" · {}", a.call_names.join(", ")) };
-                AgentCard { id: a.id.clone().into(), name: a.name.clone().into(), detail: format!("{}{calls}", a.mode_ceiling).into() }
+                AgentCard {
+                    id: a.id.clone().into(),
+                    name: a.name.clone().into(),
+                    detail: format!("{}{calls}", a.mode_ceiling).into(),
+                    instructions: a.instructions.clone().into(),
+                    ceiling: a.mode_ceiling.clone().into(),
+                }
             })
             .collect();
         let empty: SharedString = if items.is_empty() { "No agents yet.".into() } else { SharedString::default() };
@@ -1194,6 +1200,33 @@ pub fn bind_window(window: &MainWindow, ctrl: &Arc<ViewsController>) {
                         window.set_agents_save_error(SharedString::default());
                     } else {
                         window.set_agents_save_error(SharedString::from("Could not add that agent. The name may already be in use."));
+                    }
+                }
+            });
+            if succeeded {
+                refresh_agents(weak, &ctrl);
+            }
+        });
+    });
+    let agents_weak = window.as_weak();
+    let agents = ctrl.clone();
+    window.on_agents_save_edit(move |id, instructions, ceiling| {
+        let id = id.to_string();
+        let instructions = instructions.to_string();
+        let ceiling = ceiling.to_string();
+        let ctrl = agents.clone();
+        let rt = ctrl.rt.clone();
+        let weak = agents_weak.clone();
+        rt.spawn(async move {
+            let succeeded = ctrl.bridge.edit_agent(&id, &instructions, &ceiling).await.is_ok();
+            let weak_for_feedback = weak.clone();
+            let _ = slint::invoke_from_event_loop(move || {
+                if let Some(window) = weak_for_feedback.upgrade() {
+                    if succeeded {
+                        window.set_agents_editing_id(SharedString::default());
+                        window.set_agents_save_error(SharedString::default());
+                    } else {
+                        window.set_agents_save_error(SharedString::from("Could not save that agent."));
                     }
                 }
             });
