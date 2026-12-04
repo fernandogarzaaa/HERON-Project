@@ -98,6 +98,12 @@ export component OnboardingView inherits Rectangle {
                 progress: progress;
                 reduce-motion: reduce-motion;
             }
+            Text {
+                text: current_step == 0 ? "Step 1 of 4. Connect a model, or use the demo." : current_step == 1 ? "Step 2 of 4. A few sentences are enough. You can change them later under Memory." : current_step == 2 ? "Step 3 of 4. Each connection stays on this computer until you press Learn from it." : "Step 4 of 4. You can change this later under Awareness.";
+                font-size: 15px;
+                color: Theme.ink;
+                wrap: word-wrap;
+            }
 
             // Step 1: connect a model. The only step that gates moving on.
             if current_step == 0: VerticalBox {
