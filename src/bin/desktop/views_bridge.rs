@@ -457,4 +457,46 @@ impl logic::ViewsBridge for HeronViewsBridge {
             .map_err(err)?;
         from_value(value)
     }
+
+    async fn list_standing_grants(&self) -> logic::BridgeResult<Vec<logic::StandingGrant>> {
+        let value = self
+            .client
+            .api(Method::GET, "/api/grants", None)
+            .await
+            .map_err(err)?;
+        from_value(value)
+    }
+
+    async fn list_session_grants(&self) -> logic::BridgeResult<Vec<logic::SessionGrant>> {
+        let value = self
+            .client
+            .api(Method::GET, "/api/session-grants", None)
+            .await
+            .map_err(err)?;
+        from_value(value)
+    }
+
+    async fn revoke_standing_grant(&self, rule: &str) -> logic::BridgeResult<()> {
+        self.client
+            .api(
+                Method::DELETE,
+                "/api/grants",
+                Some(serde_json::json!({"rule": rule})),
+            )
+            .await
+            .map_err(err)?;
+        Ok(())
+    }
+
+    async fn revoke_session_grant(&self, session_id: &str, rule: &str) -> logic::BridgeResult<()> {
+        self.client
+            .api(
+                Method::DELETE,
+                "/api/session-grants",
+                Some(serde_json::json!({"session_id": session_id, "rule": rule})),
+            )
+            .await
+            .map_err(err)?;
+        Ok(())
+    }
 }
