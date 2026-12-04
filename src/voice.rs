@@ -1,9 +1,10 @@
-//! Live voice, the part that does not need a microphone yet.
+//! Live voice.
 //!
 //! Audio stays in the session and is never written to disk. A spoken word cannot
 //! approve an action. Turn-taking is half-duplex: while Heron is speaking, what the
-//! owner says is held and becomes the next turn when Heron finishes. Barge-in, the
-//! microphone, and the Talk button come with the Mac audio pipeline.
+//! owner says is held and becomes the next turn when Heron finishes. The Talk
+//! button opens and closes the session. The microphone hands samples to that
+//! session and keeps only a count and a peak.
 
 use anyhow::{bail, Result};
 
@@ -23,14 +24,54 @@ pub enum Heard {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LiveVoice {
+    open: bool,
     phase: VoicePhase,
     transcript: Vec<String>,
     held: Option<String>,
+    samples: usize,
+    peak: u16,
 }
 
 impl LiveVoice {
     pub fn new() -> Self {
-        LiveVoice { phase: VoicePhase::Listening, transcript: vec![], held: None }
+        LiveVoice { open: false, phase: VoicePhase::Listening, transcript: vec![], held: None, samples: 0, peak: 0 }
+    }
+
+    pub fn is_open(&self) -> bool {
+        self.open
+    }
+
+    /// The Talk button. Opening starts a listening session. Closing drops held speech.
+    pub fn toggle(&mut self) -> bool {
+        if self.open {
+            self.open = false;
+            self.phase = VoicePhase::Listening;
+            self.held = None;
+        } else {
+            self.open = true;
+            self.phase = VoicePhase::Listening;
+        }
+        self.open
+    }
+
+    pub fn samples(&self) -> usize {
+        self.samples
+    }
+
+    pub fn peak(&self) -> u16 {
+        self.peak
+    }
+
+    /// Microphone samples. They stay in this session. Nothing is written.
+    pub fn push_samples(&mut self, pcm: &[i16]) -> Result<()> {
+        if !self.open {
+            bail!("talk is off");
+        }
+        for sample in pcm {
+            self.peak = self.peak.max(sample.unsigned_abs());
+        }
+        self.samples += pcm.len();
+        Ok(())
     }
 
     pub fn phase(&self) -> VoicePhase {
@@ -92,6 +133,20 @@ impl Default for LiveVoice {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_microphone_keeps_samples_in_memory_and_cannot_approve() {
+        let mut voice = LiveVoice::new();
+        assert!(voice.push_samples(&[1, -2, 3]).is_err());
+        assert!(voice.toggle());
+        voice.push_samples(&[1, -40, 3]).unwrap();
+        assert_eq!((voice.samples(), voice.peak(), voice.is_open()), (3, 40, true));
+        assert!(!voice.toggle());
+        assert_eq!(voice.samples(), 3);
+        let err = voice.persist_audio(&[1, 2, 3, 4]).unwrap_err();
+        assert!(err.to_string().contains("not written to disk"));
+        assert!(voice.approval_from_speech("yes").unwrap_err().to_string().contains("cannot approve"));
+    }
 
     #[test]
     fn audio_is_not_written_and_speech_cannot_approve() {
