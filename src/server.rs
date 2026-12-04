@@ -1503,6 +1503,7 @@ async fn get_usage(State(st): S) -> ApiResult {
     let report = crate::usage::report(&st.app.store, &cfg, st.app.background_budget().0);
     let mut out = serde_json::to_value(&report).map_err(anyhow::Error::from)?;
     out["session"] = serde_json::to_value(st.app.usage.lock().unwrap().clone()).unwrap_or_default();
+    out["background_owner"] = json!(st.app.holds_background_work());
     out["demo"] = json!(crate::llm::is_demo(&cfg));
     // Where the provider can say how much credit is left, show that too (OpenRouter can).
     if cfg.llm.base_url.contains("openrouter.ai") {

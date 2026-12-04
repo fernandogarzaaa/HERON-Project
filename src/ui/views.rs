@@ -374,6 +374,9 @@ pub struct UsageReport {
     pub background_today: u64,
     #[serde(default)]
     pub background_limit: u64,
+    /// True when this Heron holds the lock for reminders and scheduled jobs.
+    #[serde(default)]
+    pub background_owner: bool,
     #[serde(default)]
     pub session: UsageTokens,
     #[serde(default)]
@@ -834,6 +837,15 @@ pub fn suggestion_title(item: &Suggestion) -> String {
         "prepared" => format!("Prepared: {}", item.title),
         "failed" => format!("Could not finish: {}", item.title),
         _ => item.title.clone(),
+    }
+}
+
+/// Who is running reminders and scheduled jobs, as Usage shows it.
+pub fn background_owner_note(owner: bool) -> &'static str {
+    if owner {
+        "This Heron is running reminders and scheduled jobs."
+    } else {
+        "Another Heron on this computer is running reminders and scheduled jobs. This one takes over if that one stops."
     }
 }
 
@@ -1393,6 +1405,11 @@ mod tests {
     }
 
     #[test]
+    fn background_owner_note_names_who_runs_scheduled_work() {
+        assert!(background_owner_note(true).starts_with("This Heron is running"));
+        assert!(background_owner_note(false).starts_with("Another Heron"));
+    }
+
     fn sidebar_footer_matches_the_frontend() {
         let s = AppState {
             model: "claude-sonnet".into(),

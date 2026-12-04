@@ -2142,6 +2142,11 @@ impl App {
     /// must leave those records alone: the work they describe may be going on right now.
     ///
     /// Returns whether this program owns background work. Safe to call repeatedly.
+    /// Whether this program already holds the background-work lock. Does not try to take it.
+    pub fn holds_background_work(&self) -> bool {
+        self.background.lock().unwrap_or_else(|e| e.into_inner()).is_some()
+    }
+
     pub fn own_background_work(&self) -> bool {
         let mut held = self.background.lock().unwrap_or_else(|e| e.into_inner());
         if held.is_some() {
