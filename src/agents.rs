@@ -69,6 +69,9 @@ pub fn validate(agent: &NamedAgent) -> Result<()> {
     if Mode::parse(&agent.mode_ceiling).is_err() {
         bail!("bad_agent mode_ceiling");
     }
+    if reserved(&agent.name) || agent.call_names.iter().any(|c| reserved(c)) {
+        bail!("bad_agent reserved");
+    }
     let mut seen = Vec::new();
     for rule in &agent.rules {
         if rule.verdict != "never" && rule.verdict != "ask" {
@@ -104,7 +107,7 @@ pub fn list(store: &Store) -> Result<Vec<NamedAgent>> {
 pub fn save(store: &Store, agent: &NamedAgent) -> Result<()> {
     validate(agent)?;
     let mut agents = load(store)?;
-    if agents.iter().any(|a| a.id != agent.id && a.name.trim().eq_ignore_ascii_case(agent.name.trim())) {
+    if agents.iter().any(|a| a.id != agent.id && names_clash(a, agent)) {
         bail!("name_taken");
     }
     if let Some(existing) = agents.iter_mut().find(|a| a.id == agent.id) {
@@ -128,6 +131,168 @@ pub fn remove(store: &Store, id: &str) -> Result<bool> {
     }
     store_all(store, &agents)?;
     Ok(true)
+}
+
+fn reserved(word: &str) -> bool {
+    matches!(word.trim().to_ascii_lowercase().as_str(), "hey" | "all" | "everyone" | "heron")
+}
+
+fn names_clash(a: &NamedAgent, b: &NamedAgent) -> bool {
+    let mut left = vec![a.name.trim().to_string()];
+    left.extend(a.call_names.iter().map(|c| c.trim().to_string()));
+    let mut right = vec![b.name.trim().to_string()];
+    right.extend(b.call_names.iter().map(|c| c.trim().to_string()));
+    left.iter().any(|l| right.iter().any(|r| l.eq_ignore_ascii_case(r)))
+}
+
+/// Who a message is for, and the text with the address removed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Addressed {
+    pub agent_id: String,
+    pub text: String,
+}
+
+/// Where a chat message should run.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChatRoute {
+    pub session_id: String,
+    pub agent_id: String,
+    pub text: String,
+    /// The thread this message left, when it opened a new one for a different agent.
+    pub from_session: Option<String>,
+}
+
+/// `chat` matches `@Name` at the start. `voice` matches `Name,` / `Name:` or `hey Name`.
+/// A mention later in the text does not route. `None` means the thread's current agent.
+pub fn address(text: &str, surface: &str, agents: &[NamedAgent]) -> Option<Addressed> {
+    let text = text.trim_start();
+    let names = call_names(agents);
+    match surface {
+        "voice" => address_voice(text, &names),
+        _ => address_chat(text, &names),
+    }
+}
+
+fn call_names(agents: &[NamedAgent]) -> Vec<(String, String)> {
+    let mut names = vec![("heron".into(), "heron".into())];
+    for agent in agents {
+        names.push((agent.id.clone(), agent.name.clone()));
+        for call in &agent.call_names {
+            names.push((agent.id.clone(), call.clone()));
+        }
+    }
+    names.sort_by(|a, b| b.1.chars().count().cmp(&a.1.chars().count()).then(a.1.cmp(&b.1)));
+    names
+}
+
+fn address_chat(text: &str, names: &[(String, String)]) -> Option<Addressed> {
+    let after = text.strip_prefix('@')?;
+    let (id, rest) = match_name(after, names, true)?;
+    Some(Addressed { agent_id: id, text: rest.trim().to_string() })
+}
+
+fn address_voice(text: &str, names: &[(String, String)]) -> Option<Addressed> {
+    if let Some(after_hey) = strip_word(text, "hey") {
+        if let Some((id, rest)) = match_name(after_hey.trim_start(), names, true) {
+            return Some(Addressed { agent_id: id, text: rest.trim().to_string() });
+        }
+    }
+    let (id, rest) = match_name(text, names, false)?;
+    Some(Addressed { agent_id: id, text: rest.trim().to_string() })
+}
+
+/// `any_boundary` is chat and "hey Name": white space or punctuation ends the name.
+/// Voice without "hey" accepts only a comma or a colon.
+fn match_name(text: &str, names: &[(String, String)], any_boundary: bool) -> Option<(String, String)> {
+    for (id, name) in names {
+        let Some(rest) = strip_word(text, name) else { continue };
+        let boundary = if any_boundary {
+            rest.is_empty() || rest.starts_with(|c: char| c.is_whitespace() || matches!(c, ',' | ':' | ';' | '.' | '!' | '?'))
+        } else {
+            rest.starts_with([',', ':'])
+        };
+        if !boundary {
+            continue;
+        }
+        let rest = if rest.is_empty() { "" } else { strip_one_boundary(rest) };
+        return Some((id.clone(), rest.to_string()));
+    }
+    None
+}
+
+fn strip_word<'a>(text: &'a str, word: &str) -> Option<&'a str> {
+    let mut chars = text.chars();
+    for expected in word.chars() {
+        let got = chars.next()?;
+        if !got.eq_ignore_ascii_case(&expected) {
+            return None;
+        }
+    }
+    Some(chars.as_str())
+}
+
+fn strip_one_boundary(rest: &str) -> &str {
+    let mut chars = rest.chars();
+    if chars.next().is_some_and(|c| c.is_whitespace() || matches!(c, ',' | ':' | ';' | '.' | '!' | '?')) {
+        chars.as_str()
+    } else {
+        rest
+    }
+}
+
+fn resolve_explicit(agents: &[NamedAgent], explicit: &str) -> Result<String> {
+    if explicit.eq_ignore_ascii_case("heron") {
+        return Ok("heron".into());
+    }
+    agents.iter().find(|a| a.id == explicit).map(|a| a.id.clone()).ok_or_else(|| anyhow::anyhow!("unknown_agent"))
+}
+
+pub fn session_agent(store: &Store, id: &str) -> String {
+    store.kv_get(&format!("session_agent:{id}")).filter(|s| !s.is_empty()).unwrap_or_else(|| "heron".into())
+}
+
+pub fn session_from(store: &Store, id: &str) -> Option<String> {
+    store.kv_get(&format!("session_from:{id}")).filter(|s| !s.is_empty())
+}
+
+pub fn agent_label(store: &Store, id: &str) -> String {
+    if id.is_empty() || id == "heron" {
+        return "Heron".into();
+    }
+    list(store).ok().and_then(|all| all.into_iter().find(|a| a.id == id).map(|a| a.name)).unwrap_or_else(|| "Heron".into())
+}
+
+/// Pick the agent and the thread for one typed message. An explicit agent wins over `@Name`.
+/// A message for a different agent than the thread opens a new thread and keeps a link back.
+pub fn route_chat(store: &Store, session_id: Option<&str>, message: &str, explicit: Option<&str>) -> Result<ChatRoute> {
+    let agents = load(store)?;
+    let (agent_id, text) = if let Some(explicit) = explicit.map(str::trim).filter(|s| !s.is_empty()) {
+        (resolve_explicit(&agents, explicit)?, message.trim().to_string())
+    } else if let Some(hit) = address(message, "chat", &agents) {
+        (hit.agent_id, hit.text)
+    } else {
+        let current = session_id.filter(|s| !s.is_empty()).map(|id| session_agent(store, id)).unwrap_or_else(|| "heron".into());
+        (current, message.trim().to_string())
+    };
+    if text.trim().is_empty() {
+        bail!("empty");
+    }
+    let text = text.trim().to_string();
+    let (session_id, from_session) = match session_id.filter(|s| !s.is_empty()) {
+        None => (crate::agent::Session::create(store, "")?.id, None),
+        Some(id) => {
+            crate::agent::Session::load(store, id)?;
+            if session_agent(store, id) == agent_id {
+                (id.to_string(), None)
+            } else {
+                let opened = crate::agent::Session::create(store, "")?;
+                store.kv_set(&format!("session_from:{}", opened.id), id)?;
+                (opened.id, Some(id.to_string()))
+            }
+        }
+    };
+    store.kv_set(&format!("session_agent:{session_id}"), &agent_id)?;
+    Ok(ChatRoute { session_id, agent_id, text, from_session })
 }
 
 /// Apply an agent's never and ask rules onto a policy. Allow rules are not a thing an agent has.
@@ -196,5 +361,75 @@ mod tests {
         apply_rules(&policy, &agent).unwrap();
         assert_eq!(decide_for(&policy, "shell", "git push origin main", Effect::ProcessExec, false), Verdict::Ask);
         assert!(matches!(decide_for(&policy, "shell", "sudo reboot", Effect::ProcessExec, false), Verdict::Deny(_)));
+    }
+
+    fn roster() -> Vec<NamedAgent> {
+        let mut lux = mango();
+        lux.id = "lux".into();
+        lux.name = "Lux".into();
+        lux.call_names = vec!["Lux".into(), "Lux Two".into()];
+        vec![mango(), lux]
+    }
+
+    #[test]
+    fn chat_addresses_the_longest_call_name_at_the_start_only() {
+        let agents = roster();
+        assert_eq!(
+            address("@Lux Two, water the beds", "chat", &agents),
+            Some(Addressed { agent_id: "lux".into(), text: "water the beds".into() })
+        );
+        assert_eq!(address("  @mango? ", "chat", &agents), Some(Addressed { agent_id: "mango".into(), text: String::new() }));
+        assert_eq!(address("ask @Lux later", "chat", &agents), None);
+        assert_eq!(address("@Luxhello", "chat", &agents), None);
+        assert_eq!(address("@heron status", "chat", &agents).unwrap().agent_id, "heron");
+    }
+
+    #[test]
+    fn voice_addresses_a_name_with_a_comma_or_hey() {
+        let agents = roster();
+        assert_eq!(
+            address("Mango, what's on tomorrow", "voice", &agents),
+            Some(Addressed { agent_id: "mango".into(), text: "what's on tomorrow".into() })
+        );
+        assert_eq!(address("Mango smoothies are good", "voice", &agents), None);
+        assert_eq!(
+            address("Hey Mango smoothies", "voice", &agents),
+            Some(Addressed { agent_id: "mango".into(), text: "smoothies".into() })
+        );
+    }
+
+    #[test]
+    fn a_message_for_another_agent_opens_a_new_thread() {
+        let store = Store::in_memory().unwrap();
+        save(&store, &mango()).unwrap();
+        let first = route_chat(&store, None, "hello", None).unwrap();
+        assert_eq!(first.agent_id, "heron");
+        assert!(first.from_session.is_none());
+        let next = route_chat(&store, Some(&first.session_id), "@Mango water the beds", None).unwrap();
+        assert_eq!(next.agent_id, "mango");
+        assert_eq!(next.text, "water the beds");
+        assert_eq!(next.from_session.as_deref(), Some(first.session_id.as_str()));
+        assert_eq!(session_from(&store, &next.session_id).as_deref(), Some(first.session_id.as_str()));
+        let stayed = route_chat(&store, Some(&next.session_id), "and the paths", None).unwrap();
+        assert_eq!(stayed.session_id, next.session_id);
+        let picked = route_chat(&store, Some(&next.session_id), "@Mango ignored", Some("heron")).unwrap();
+        assert_eq!(picked.agent_id, "heron");
+        assert_eq!(picked.text, "@Mango ignored");
+        assert!(route_chat(&store, None, "@Mango?", None).unwrap_err().to_string() == "empty");
+        assert!(route_chat(&store, None, "hi", Some("missing")).unwrap_err().to_string() == "unknown_agent");
+    }
+
+    #[test]
+    fn reserved_words_and_call_names_cannot_clash() {
+        let mut agent = mango();
+        agent.call_names = vec!["hey".into()];
+        assert!(validate(&agent).unwrap_err().to_string().contains("reserved"));
+        let store = Store::in_memory().unwrap();
+        save(&store, &mango()).unwrap();
+        let mut other = mango();
+        other.id = "other".into();
+        other.name = "Other".into();
+        other.call_names = vec!["mango".into()];
+        assert!(save(&store, &other).unwrap_err().to_string().contains("name_taken"));
     }
 }
