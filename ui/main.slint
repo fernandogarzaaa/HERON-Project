@@ -206,10 +206,15 @@ export component MainWindow inherits Window {
     in-out property <string> memory-new-kind: "fact";
     in-out property <string> memory-empty-text: "";
     in-out property <string> memory-save-error: "";
+    in-out property <string> memory-kind-filter: "";
+    in-out property <int> memory-editing-id: -1;
+    in-out property <string> memory-edit-text: "";
     callback memory-add-memory(string, string);
     callback memory-delete-memory(int);
     callback memory-confirm-memory(int);
+    callback memory-edit-memory(int, string);
     callback memory-search-changed(string);
+    callback memory-kind-filter-changed(string);
     // Tasks.
     in-out property <bool> tasks-reduce-motion: root.reduce-motion;
     in-out property <[TaskRow]> tasks-rows: [];
@@ -679,10 +684,15 @@ export component MainWindow inherits Window {
                     new-kind <=> root.memory-new-kind;
                     empty-text: root.memory-empty-text;
                     save-error: root.memory-save-error;
+                    kind-filter <=> root.memory-kind-filter;
+                    editing-id <=> root.memory-editing-id;
+                    edit-text <=> root.memory-edit-text;
                     add-memory(a0, a1) => { root.memory-add-memory(a0, a1); }
                     delete-memory(a0) => { root.memory-delete-memory(a0); }
                     confirm-memory(a0) => { root.memory-confirm-memory(a0); }
+                    edit-memory(a0, a1) => { root.memory-edit-memory(a0, a1); }
                     search-changed(a0) => { root.memory-search-changed(a0); }
+                    kind-filter-changed(a0) => { root.memory-kind-filter-changed(a0); }
                 }
             }
             VerticalLayout {

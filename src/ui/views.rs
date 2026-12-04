@@ -622,6 +622,33 @@ pub fn kind_label(kind: &str) -> &'static str {
     }
 }
 
+/// The Memory view's category chip, as the stored kind. `None` is every category.
+/// "Fact" also covers a kind the view would label as a fact.
+pub fn memory_kind_key(label: &str) -> Option<&'static str> {
+    match label.trim() {
+        "" | "All" => None,
+        "About me" | "profile" => Some("profile"),
+        "Preference" | "preference" => Some("preference"),
+        "How I like things done" | "workflow" => Some("workflow"),
+        "Project" | "project" => Some("project"),
+        "Person" | "person" => Some("person"),
+        "Fact" | "fact" => Some("fact"),
+        _ => None,
+    }
+}
+
+/// Whether a memory belongs under the category chip the view has selected.
+pub fn memory_matches_kind(item: &MemoryItem, label: &str) -> bool {
+    match memory_kind_key(label) {
+        None => true,
+        Some("fact") => !matches!(
+            item.kind.as_str(),
+            "profile" | "preference" | "workflow" | "project" | "person"
+        ),
+        Some(kind) => item.kind == kind,
+    }
+}
+
 /// Where a confirmed memory came from, as the Memory view shows it.
 pub fn confirmed_source_label(source: &str) -> &'static str {
     match source {
@@ -806,6 +833,8 @@ pub trait ViewsBridge: Send + Sync {
     async fn add_memory(&self, content: &str, kind: &str) -> BridgeResult<i64>;
     async fn delete_memory(&self, id: i64) -> BridgeResult<()>;
     async fn confirm_memory(&self, id: i64) -> BridgeResult<()>;
+    /// Replace the wording of one memory. The previous wording is kept as history.
+    async fn edit_memory(&self, id: i64, content: &str) -> BridgeResult<i64>;
 
     // Tasks
     async fn list_tasks(&self) -> BridgeResult<Vec<TaskItem>>;
@@ -866,6 +895,8 @@ pub struct ViewsState {
     pub current_session: Option<String>,
     pub memories: Vec<MemoryItem>,
     pub memory_query: String,
+    /// Category chip on the Memory view. Empty shows every kind.
+    pub memory_kind: String,
     pub tasks: Vec<TaskItem>,
     /// Every schedule, including paused ones. A paused job stays in the list.
     pub schedules: Vec<ScheduleItem>,
@@ -1160,6 +1191,34 @@ mod tests {
             may_text("write_file:*\nedit_file:*\nshell:*"),
             "may edit files and run commands"
         );
+    }
+
+    #[test]
+    fn memory_kind_chips_keep_facts_together() {
+        let fact = MemoryItem {
+            id: 1,
+            kind: "fact".into(),
+            content: "tea".into(),
+            tags: String::new(),
+            importance: 0.5,
+            created_at: 0,
+            updated_at: 0,
+            uses: 0,
+            source: "user".into(),
+            confirmed: true,
+            score: None,
+            matched: Vec::new(),
+        };
+        let mut note = fact.clone();
+        note.kind = "note".into();
+        let mut person = fact.clone();
+        person.kind = "person".into();
+        assert!(memory_matches_kind(&fact, ""));
+        assert!(memory_matches_kind(&fact, "Fact"));
+        assert!(memory_matches_kind(&note, "Fact"));
+        assert!(!memory_matches_kind(&person, "Fact"));
+        assert!(memory_matches_kind(&person, "Person"));
+        assert_eq!(memory_kind_key("All"), None);
     }
 
     #[test]

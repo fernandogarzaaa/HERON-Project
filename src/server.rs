@@ -156,7 +156,7 @@ pub fn router_with(app: Arc<App>, token: String, loopback_only: bool) -> Router 
         .route("/undo", post(undo))
         .route("/mode", post(set_mode))
         .route("/memories", get(list_memories).post(add_memory))
-        .route("/memories/{id}", delete(delete_memory))
+        .route("/memories/{id}", post(edit_memory).delete(delete_memory))
         .route("/memories/{id}/confirm", post(confirm_memory))
         .route("/tasks", get(list_tasks).post(add_task))
         .route("/tasks/{id}", post(update_task).delete(delete_task))
@@ -1024,6 +1024,26 @@ async fn add_memory(State(st): S, Json(b): Json<Value>) -> ApiResult {
 
 async fn confirm_memory(State(st): S, Path(id): Path<i64>) -> ApiResult {
     Ok(Json(json!({"confirmed": st.app.store.confirm_memory(id)?})))
+}
+
+/// Replace one memory's wording. The previous wording stays as history.
+/// The person at the computer is the source, so the new wording is confirmed.
+async fn edit_memory(State(st): S, Path(id): Path<i64>, Json(b): Json<Value>) -> ApiResult {
+    let content = b
+        .get("content")
+        .and_then(|c| c.as_str())
+        .map(str::trim)
+        .filter(|c| c.len() >= 3)
+        .ok_or_else(|| bad("Write what Heron should remember."))?;
+    let existing = st.app.store.get_memory(id)?.ok_or_else(|| {
+        ApiError(StatusCode::NOT_FOUND, "That memory is no longer saved.".into())
+    })?;
+    let saved = st
+        .app
+        .memory
+        .save_replacing(content, &existing.kind, "", existing.importance, "user", Some(id))
+        .await?;
+    Ok(Json(json!({"id": saved.id()})))
 }
 
 async fn delete_memory(State(st): S, Path(id): Path<i64>) -> ApiResult {
@@ -2396,6 +2416,24 @@ mod tests {
         let rest = chat.all().await;
         assert_eq!(types(&rest).last(), Some(&"run_end"));
         assert_eq!(h.json("GET", "/approvals/live", Value::Null).await, json!([]), "an answered approval is no longer live");
+    }
+
+    #[tokio::test]
+    async fn editing_a_memory_keeps_the_previous_wording() {
+        let h = harness(scripted(vec![]), true, |_| {}).await;
+        let id = h.json("POST", "/memories", json!({"content": "I drink tea", "kind": "fact"})).await["id"]
+            .as_i64()
+            .unwrap();
+        let edited = h.json("POST", &format!("/memories/{id}"), json!({"content": "I drink green tea"})).await;
+        let new_id = edited["id"].as_i64().unwrap();
+        let items = h.json("GET", "/memories", Value::Null).await;
+        let texts: Vec<&str> = items.as_array().unwrap().iter().map(|m| m["content"].as_str().unwrap()).collect();
+        assert_eq!(texts, vec!["I drink green tea"]);
+        assert!(items.as_array().unwrap().iter().all(|m| m["confirmed"] == true));
+        let history = h.app.store.memory_history(new_id).unwrap();
+        assert!(history.iter().any(|c| c == "I drink tea"), "{history:?}");
+        assert_eq!(h.send("POST", "/memories/99999", json!({"content": "no such row here"})).await.status, 404);
+        assert_eq!(h.send("POST", &format!("/memories/{new_id}"), json!({"content": "x"})).await.status, 400);
     }
 
     #[tokio::test]
