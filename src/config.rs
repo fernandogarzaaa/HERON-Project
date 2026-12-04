@@ -230,6 +230,8 @@ pub struct PermissionConfig {
     /// Glob rules "tool:summary", e.g. "shell:git status*", "write_file:notes/**".
     pub allow: Vec<String>,
     pub deny: Vec<String>,
+    /// Globs that ask every time, in every mode. Losing one would loosen Heron, the way a never rule does.
+    pub ask: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -333,7 +335,7 @@ impl Default for AgentConfig {
 
 impl Default for PermissionConfig {
     fn default() -> Self {
-        PermissionConfig { mode: "ask".into(), daemon_mode: "ask".into(), allow: vec![], deny: vec![] }
+        PermissionConfig { mode: "ask".into(), daemon_mode: "ask".into(), allow: vec![], deny: vec![], ask: vec![] }
     }
 }
 
@@ -990,6 +992,7 @@ mode = "ask"                         # readonly | ask | auto | yolo
 daemon_mode = "ask"                  # unattended jobs: anything needing approval waits for you
 allow = []                           # e.g. ["shell:git status*", "shell:cargo *"]
 deny = []                            # e.g. ["shell:*sudo*"]
+ask = []                             # e.g. ["shell:*git push*"]; asks every time, even in yolo
 
 [server]
 bind = "127.0.0.1"

@@ -647,10 +647,12 @@ impl Agent {
                     return format!("Permission denied: {reason}. Do not retry or work around this; tell the user.");
                 }
                 // Already allowed for this conversation by the user (never for risky actions, never once
-                // outside content is present, and never for anything chained after the approved command).
-                Verdict::Ask if may_grant_for_conversation(name, risk, tainted) && session_grant(ctx, name, &summary, target.as_deref()) => "approved-for-conversation",
+                // outside content is present, never for an ask rule, and never for anything chained
+                // after the approved command).
+                Verdict::Ask if !self.policy.once_only(name, &summary) && may_grant_for_conversation(name, risk, tainted) && session_grant(ctx, name, &summary, target.as_deref()) => "approved-for-conversation",
                 Verdict::Ask => {
-                    let req = ApprovalRequest { tool: name.into(), summary: summary.clone(), risk, detail: tool.detail(&args, ctx), tainted, args: args.clone(), session_id: ctx.session_id.clone(), always_rule: always_rule(name, &summary, target.as_deref()) };
+                    let standing = if self.policy.once_only(name, &summary) { None } else { always_rule(name, &summary, target.as_deref()) };
+                    let req = ApprovalRequest { tool: name.into(), summary: summary.clone(), risk, detail: tool.detail(&args, ctx), tainted, args: args.clone(), session_id: ctx.session_id.clone(), always_rule: standing };
                     match self.approver.approve(&req).await {
                         Approval::Once => "approved",
                         Approval::Always => {
@@ -1585,6 +1587,33 @@ mod tests {
         for tool in ["recall_unconfirmed", "recent_activity"] {
             assert!(!crate::mcp::SERVED_TOOLS.contains(&tool), "{tool} is not offered to other programs");
         }
+    }
+
+    /// An ask rule is once only: a conversation grant for `git *` does not cover `git push`.
+    #[tokio::test]
+    async fn an_ask_rule_is_not_satisfied_by_a_conversation_grant() {
+        struct Asks(Mutex<Vec<String>>);
+        #[async_trait::async_trait]
+        impl Approver for Asks {
+            async fn approve(&self, req: &ApprovalRequest) -> Approval {
+                self.0.lock().unwrap().push(req.summary.clone());
+                assert!(req.always_rule.is_none(), "an ask rule offers no standing allow");
+                Approval::Deny(None)
+            }
+        }
+        let ws = tempfile::tempdir().unwrap();
+        let llm = ScriptedLlm::new(vec![
+            ScriptedLlm::tool_call("shell", json!({"command": "cargo test"})),
+            Message::assistant("I did not run it."),
+        ]);
+        let asked = Arc::new(Asks(Mutex::new(vec![])));
+        let (agent, _) = agent_with(llm, Mode::Yolo, asked.clone(), ws.path());
+        agent.policy.add_ask("shell:*cargo test*").unwrap();
+        let mut s = Session::create(&agent.store, "").unwrap();
+        agent.store.kv_set(&format!("grants:{}", s.id), &serde_json::json!(["shell:cargo *"]).to_string()).unwrap();
+        agent.run_turn(&mut s, "run the tests", &null_sink()).await.unwrap();
+        assert_eq!(asked.0.lock().unwrap().as_slice(), ["cargo test"]);
+        assert!(s.messages.iter().any(|m| m.text().starts_with("Permission denied")));
     }
 
     /// M-1: in Ask mode, an instruction planted in a working-folder file cannot make Heron read a
