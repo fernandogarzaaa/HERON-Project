@@ -20,6 +20,23 @@ fn audit_hash_v2(prev: &str, ts: i64, row: &AuditRow) -> String {
     hash_fields(&[prev, &ts.to_string(), row.session_id, row.tool, row.args, row.decision, row.result, row.provider, row.cli_version])
 }
 
+/// Append one activity log entry. The read of the last hash and the append are one write
+/// transaction, so another Heron on this database cannot chain from the same row in between.
+fn append_audit(db: &mut Connection, row: &AuditRow) -> Result<()> {
+    let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    let ts = now_ts();
+    let prev: String = tx
+        .query_row("SELECT COALESCE(hash,'') FROM audit ORDER BY id DESC LIMIT 1", [], |r| r.get(0))
+        .unwrap_or_default();
+    let hash = audit_hash_v2(&prev, ts, row);
+    tx.execute(
+        "INSERT INTO audit(ts, session_id, tool, args, decision, result, provider, cli_version, hash_version, hash) VALUES (?,?,?,?,?,?,?,?,2,?)",
+        params![ts, row.session_id, row.tool, row.args, row.decision, row.result, row.provider, row.cli_version, hash],
+    )?;
+    tx.commit()?;
+    Ok(())
+}
+
 fn hash_fields(fields: &[&str]) -> String {
     use sha2::{Digest, Sha256};
     let mut h = Sha256::new();
@@ -1463,17 +1480,17 @@ impl Store {
     pub fn audit_row(&self, row: &AuditRow) {
         let mut db = self.db();
         // The read of the last hash and the append are one write transaction, so another Heron
-        // process on the same database cannot chain from the same row in between.
-        let Ok(tx) = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate) else { return };
-        let ts = now_ts();
-        let prev: String = tx.query_row("SELECT COALESCE(hash,'') FROM audit ORDER BY id DESC LIMIT 1", [], |r| r.get(0)).unwrap_or_default();
-        let hash = audit_hash_v2(&prev, ts, row);
-        let inserted = tx.execute(
-            "INSERT INTO audit(ts, session_id, tool, args, decision, result, provider, cli_version, hash_version, hash) VALUES (?,?,?,?,?,?,?,?,2,?)",
-            params![ts, row.session_id, row.tool, row.args, row.decision, row.result, row.provider, row.cli_version, hash],
+        // process on the same database cannot chain from the same row in between. On Windows a
+        // write can be refused as busy at once, and one five-second attempt is the whole budget
+        // SQLite itself waits, so the append waits longer than that one attempt.
+        let appended = crate::channel::retry_while_busy(
+            std::time::Duration::from_secs(30),
+            std::time::Instant::now,
+            std::thread::sleep,
+            || append_audit(&mut db, row),
         );
-        if inserted.is_ok() {
-            let _ = tx.commit();
+        if let Err(err) = appended {
+            eprintln!("heron: an activity log entry for {} could not be written: {err:#}", row.tool);
         }
     }
 
