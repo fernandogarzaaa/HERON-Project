@@ -805,7 +805,7 @@ impl App {
         }
 
         let mode = Mode::parse(&cfg.permissions.mode)?;
-        let policy = Policy::new(mode, &cfg.permissions.allow, &cfg.permissions.deny);
+        let policy = Policy::new(mode, &cfg.permissions.allow, &cfg.permissions.deny).with_ask(&cfg.permissions.ask);
         let saved = parse_rules(store.kv_get(RULES_KEY).as_deref());
         for r in &saved {
             // A rule that may not be a standing rule (a too-broad folder) is skipped here and
@@ -1591,12 +1591,13 @@ impl App {
         self.reload_rules();
         let cfg = self.cfg();
         let grants: Vec<String> = job.allow.split('\n').map(str::trim).filter(|r| !r.is_empty()).map(String::from).collect();
+        let ask = self.policy.ask_rules();
         let policy = if grants.is_empty() {
             // The settings' rules are standing rules: one revoked while the job runs no longer opens
             // a read for it, though this policy was built before (see `Policy::with_standing`).
-            Policy::new(Mode::parse(&cfg.permissions.daemon_mode).unwrap_or(Mode::Ask), &cfg.permissions.allow, &self.policy.deny_rules()).with_standing(&cfg.permissions.allow)
+            Policy::new(Mode::parse(&cfg.permissions.daemon_mode).unwrap_or(Mode::Ask), &cfg.permissions.allow, &self.policy.deny_rules()).with_standing(&cfg.permissions.allow).with_ask(&ask)
         } else {
-            Policy::new(Mode::Ask, &grants, &self.policy.deny_rules())
+            Policy::new(Mode::Ask, &grants, &self.policy.deny_rules()).with_ask(&ask)
         };
         let mut agent = self.agent(Arc::new(crate::permissions::ParkingApprover { store: self.store.clone(), origin: job.name.clone() }));
         agent.policy = Arc::new(policy);
@@ -2194,7 +2195,8 @@ impl App {
         // Permission rules for an attended conversation do not automatically
         // authorize a background connection to someone else's service.
         let deny = proactive_deny_rules(&self.policy.deny_rules());
-        let policy = if takeover { Policy::new(Mode::Ask, &cfg.agent.proactive_allow, &deny) } else { Policy::new(Mode::ReadOnly, &[], &deny) };
+        let ask = self.policy.ask_rules();
+        let policy = if takeover { Policy::new(Mode::Ask, &cfg.agent.proactive_allow, &deny).with_ask(&ask) } else { Policy::new(Mode::ReadOnly, &[], &deny).with_ask(&ask) };
         // In takeover mode, steps beyond what was granted wait for the user instead of being lost.
         let mut agent = self.agent(Arc::new(crate::permissions::ParkingApprover { store: self.store.clone(), origin: s.title.clone() }));
         agent.policy = Arc::new(policy);
