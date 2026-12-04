@@ -1,0 +1,80 @@
+// Named agents. The owner adds one by name and archives it here.
+// Heron, the default agent, is always listed and cannot be archived.
+
+import { VerticalBox, HorizontalBox } from "std-widgets.slint";
+import { PageScroll } from "../components/page_scroll.slint";
+import { LineEdit } from "../components/line_edit.slint";
+import { Button } from "../components/button.slint";
+import { SectionTitle, SectionIntro, RowMeta, EmptyNote, RowCard } from "common.slint";
+import { Theme } from "../components/theme.slint";
+
+export struct AgentCard {
+    id: string,
+    name: string,
+    detail: string,
+}
+
+export component AgentsView inherits Rectangle {
+    in property <[AgentCard]> rows;
+    in-out property <string> new-name: "";
+    in property <string> empty-text: "";
+    in property <string> save-error: "";
+    in property <bool> reduce-motion: false;
+    callback add-agent(string);
+    callback archive-agent(string);
+
+    out property <length> overflow-x: scroll.overflow-x;
+    out property <length> overflow-y: scroll.overflow-y;
+    public function scroll-to-end() { scroll.content-y = -scroll.overflow-y; }
+
+    scroll := PageScroll {
+        width: parent.width;
+        height: parent.height;
+        VerticalBox {
+            width: parent.width;
+            padding: 28px;
+            alignment: start;
+            spacing: 14px;
+            SectionTitle { title: "Agents"; }
+            SectionIntro { body: "A named agent has its own instructions and a permission ceiling. Start a message with @Name to talk to one."; }
+            HorizontalBox {
+                padding: 0px;
+                spacing: 8px;
+                LineEdit {
+                    placeholder-text: "Name a new agent";
+                    text <=> root.new-name;
+                    horizontal-stretch: 1;
+                    accepted => { root.add-agent(root.new-name); }
+                }
+                Button {
+                    reduce-motion: root.reduce-motion;
+                    text: "Add agent";
+                    primary: true;
+                    clicked => { root.add-agent(root.new-name); }
+                }
+            }
+            if root.save-error != "": Text { text: root.save-error; color: Theme.danger; wrap: word-wrap; }
+            if root.empty-text != "": EmptyNote { body: root.empty-text; }
+            for row in root.rows: RowCard {
+                reduce-motion: root.reduce-motion;
+                HorizontalBox {
+                    width: parent.width;
+                    padding: 10px;
+                    spacing: 10px;
+                    VerticalBox {
+                        padding: 0px;
+                        horizontal-stretch: 1;
+                        spacing: 2px;
+                        Text { text: row.name; font-size: 15px; color: Theme.ink; wrap: word-wrap; }
+                        if row.detail != "": RowMeta { body: row.detail; }
+                    }
+                    if row.id != "heron": Button {
+                        reduce-motion: root.reduce-motion;
+                        text: "Archive";
+                        clicked => { root.archive-agent(row.id); }
+                    }
+                }
+            }
+        }
+    }
+}

@@ -937,7 +937,7 @@ mod window_layout_tests {
         ui.set_backend_status("Ready".into());
         ui.set_reduce_motion(true);
         let views = [
-            "chat", "onboarding", "awareness", "memory", "tasks", "reminders", "usage", "activity", "settings",
+            "chat", "onboarding", "awareness", "memory", "tasks", "reminders", "usage", "activity", "agents", "settings",
         ];
         for state in ["empty", "populated"] {
             if state == "populated" {
