@@ -282,6 +282,7 @@ impl SettingsSync {
                             text: l.text.clone().into(),
                             name: l.name.clone().into(),
                             changed: l.changed,
+                            off: l.off,
                         })
                         .collect()
                 })
@@ -1343,6 +1344,33 @@ fn bind_settings(window: &MainWindow, bridge: &Bridge, driver: &SetupDriver) {
                 let snap = {
                     let mut st = set_task.lock().await;
                     let _ = st.accept_mcp(&name).await;
+                    SettingsSync::from(&st)
+                };
+                let _ = weak_task.upgrade_in_event_loop(move |window| {
+                    let draft = SettingsFormInput::read(&window);
+                    snap.apply(&window);
+                    draft.restore_to(&window);
+                    window.set_settings_busy(false);
+                });
+            });
+        });
+    }
+
+    // Turn a connected app's tools off or back on. The tools stay as
+    // they are until Heron is restarted, which the note says.
+    {
+        let set = driver.settings.clone();
+        let bridge = bridge.clone();
+        let weak = window.as_weak();
+        window.on_settings_set_mcp_enabled(move |name, enabled| {
+            let Some(w) = weak.upgrade() else { return };
+            w.set_settings_busy(true);
+            let weak_task = weak.clone();
+            let set_task = set.clone();
+            bridge.spawn(async move {
+                let snap = {
+                    let mut st = set_task.lock().await;
+                    let _ = st.set_mcp_enabled(&name, enabled).await;
                     SettingsSync::from(&st)
                 };
                 let _ = weak_task.upgrade_in_event_loop(move |window| {

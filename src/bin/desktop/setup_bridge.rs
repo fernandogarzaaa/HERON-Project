@@ -242,6 +242,19 @@ impl SetupBridge for HeronSetupBridge {
         Ok(parse_mcp_note(&v))
     }
 
+    async fn set_mcp_enabled(&self, name: &str, enabled: bool) -> Result<String, String> {
+        let v = self
+            .client
+            .api(
+                Method::POST,
+                &format!("/api/mcp/{name}/enabled"),
+                Some(serde_json::json!({"enabled": enabled})),
+            )
+            .await
+            .map_err(err)?;
+        Ok(parse_mcp_note(&v))
+    }
+
     async fn load_telegram(&self) -> Result<TelegramSnapshot, String> {
         let v = self
             .client
