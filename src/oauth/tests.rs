@@ -191,9 +191,11 @@ fn the_signed_in_account_comes_from_a_valid_provider_id_token() {
         (G, with(G, "azp", json!("other-app")), DifferentApp),
         (G, with(G, "exp", json!(now - 1)), InvalidIdToken),
         (G, with(G, "exp", json!(now)), InvalidIdToken),
-        (G, with(G, "iat", json!(now + 301)), InvalidIdToken),
+        // `now` here is read before the check reads its own clock, so the margins leave ten
+        // seconds: one past the limit would pass the check if a second ticked in between.
+        (G, with(G, "iat", json!(now + 310)), InvalidIdToken),
         (G, with(G, "iat", json!(now + 7200)), InvalidIdToken),
-        (M, with(M, "nbf", json!(now + 61)), InvalidIdToken),
+        (M, with(M, "nbf", json!(now + 70)), InvalidIdToken),
         (M, with(M, "nbf", json!(now + 3600)), InvalidIdToken),
         (M, with(M, "nbf", json!("tomorrow")), NoAccount),
         (G, without(G, "exp"), NoAccount),
