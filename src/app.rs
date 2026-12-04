@@ -789,7 +789,8 @@ impl App {
             }
             let pin_key = format!("mcp_pin:{name}");
             let pinned = store.kv_get(&pin_key);
-            match crate::mcp::attach(&mut registry, name, server, pinned.as_deref()).await {
+            let owner_trusted = crate::mcp::caller_is_pinned(&cfg, name);
+            match crate::mcp::attach(&mut registry, name, server, pinned.as_deref(), owner_trusted).await {
                 Ok(a) if a.changed => {
                     mcp_status.push(format!("{name}: its tools CHANGED since you connected it — every use needs your approval until you accept the change"));
                     mcp_pending.insert(name.clone(), a.fingerprint);

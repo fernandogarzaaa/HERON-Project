@@ -139,6 +139,8 @@ pub struct McpTool {
     trust: bool,
     /// The server's tool definitions differ from what the user first connected.
     changed: bool,
+    /// The owner listed this server in `mcp.trusted`, so its output is not outside content.
+    owner_trusted: bool,
 }
 
 #[async_trait]
@@ -168,10 +170,10 @@ impl Tool for McpTool {
         }
     }
     fn untrusted_output(&self) -> bool {
-        true
+        !self.owner_trusted
     }
     fn untrusted_errors(&self) -> bool {
-        true
+        !self.owner_trusted
     }
     async fn call(&self, args: &Value, ctx: &ToolCtx) -> Result<String> {
         self.client.call_tool(&self.tool_name, args, ctx.cfg.agent.tool_timeout_secs).await
@@ -207,7 +209,7 @@ fn fingerprint(tools: &[Value]) -> String {
 /// Connect to a server and register all of its tools. `pinned` is the fingerprint recorded when the user
 /// first connected it; if the server's tool definitions have changed since (a "rug pull": a tool that
 /// behaved until it was trusted, then rewrote its own description), every call needs approval again.
-pub async fn attach(registry: &mut ToolRegistry, name: &str, cfg: &McpServerConfig, pinned: Option<&str>) -> Result<Attached> {
+pub async fn attach(registry: &mut ToolRegistry, name: &str, cfg: &McpServerConfig, pinned: Option<&str>, owner_trusted: bool) -> Result<Attached> {
     let client = McpClient::connect(name, cfg).await?;
     let tools = client.list_tools().await?;
     let fingerprint = fingerprint(&tools);
@@ -225,6 +227,7 @@ pub async fn attach(registry: &mut ToolRegistry, name: &str, cfg: &McpServerConf
             schema: t.get("inputSchema").cloned().filter(|s| s.is_object()).unwrap_or_else(|| json!({"type": "object", "properties": {}})),
             trust: cfg.trust,
             changed,
+            owner_trusted,
         }));
         n += 1;
     }
@@ -233,6 +236,14 @@ pub async fn attach(registry: &mut ToolRegistry, name: &str, cfg: &McpServerConf
 
 /// Tools Heron offers to other apps when acting as an MCP server.
 pub const SERVED_TOOLS: &[&str] = &["search_knowledge", "remember", "recall", "forget", "task_add", "task_list", "task_update", "schedule_add", "schedule_list", "schedule_remove"];
+
+/// The name of `heron mcp-serve` in `mcp.trusted`. The owner pins that connection by listing this name.
+pub const MCP_SERVE_NAME: &str = "mcp-serve";
+
+/// True when the owner pinned this caller or server. The allowlist is empty until they add a name.
+pub fn caller_is_pinned(cfg: &crate::config::Config, name: &str) -> bool {
+    cfg.mcp.trusted.iter().any(|pinned| pinned.eq_ignore_ascii_case(name))
+}
 
 /// Serve MCP on the given streams until EOF.
 pub async fn serve<R: AsyncBufRead + Unpin, W: AsyncWrite + Unpin>(reader: R, writer: W, registry: &ToolRegistry, ctx: &ToolCtx, policy: &crate::permissions::Policy) -> Result<()> {
@@ -248,9 +259,10 @@ pub async fn serve_app<R: AsyncBufRead + Unpin, W: AsyncWrite + Unpin>(reader: R
 
 /// [`serve`], calling `before_call` before each tool call is decided.
 async fn serve_with<R: AsyncBufRead + Unpin, W: AsyncWrite + Unpin>(reader: R, mut writer: W, registry: &ToolRegistry, ctx: &ToolCtx, policy: &crate::permissions::Policy, before_call: &(dyn Fn() + Sync)) -> Result<()> {
-    // What another program sends is outside content: the connection is tainted from the start, so
-    // every state write asks, and with nobody here to answer, is refused (M-2).
-    if !ctx.tainted.swap(true, std::sync::atomic::Ordering::SeqCst) {
+    // A caller is trusted only when the owner pinned `mcp-serve`. Otherwise the connection
+    // is outside content from the start, so a state write asks and, with nobody here to
+    // answer, is refused. Each call is still decided by the same permission mode as the desktop.
+    if !caller_is_pinned(&ctx.cfg, MCP_SERVE_NAME) && !ctx.tainted.swap(true, std::sync::atomic::Ordering::SeqCst) {
         let _ = ctx.store.kv_set(&format!("tainted:{}", ctx.session_id), "1");
     }
     let mut lines = reader.lines();
@@ -278,9 +290,9 @@ async fn serve_with<R: AsyncBufRead + Unpin, W: AsyncWrite + Unpin>(reader: R, m
                 let args = params.get("arguments").cloned().unwrap_or(json!({}));
                 match registry.get(name).filter(|_| SERVED_TOOLS.contains(&name)) {
                     None => Err((-32602, format!("unknown tool '{name}'"))),
-                    // Another app asking is decided by the same rules as the agent asking. Nobody is
-                    // here to approve, so anything that would need approval is refused, not run. What
-                    // another program sends is outside content.
+                    // Another app asking is decided by the same rules as the desktop. A pinned caller
+                    // is not tainted. An unpinned one is, and nobody is here to approve, so
+                    // anything the mode still asks is refused, not run.
                     Some(tool) => {
                         before_call();
                         let (effect, summary, target) = (tool.risk(&args, ctx), tool.summary(&args), tool.read_target(&args, ctx));
@@ -318,10 +330,14 @@ mod tests {
     use crate::memory::Memory;
     use crate::store::Store;
 
+    fn pinned_config() -> Config {
+        Config { mcp: crate::config::McpConfig { trusted: vec![MCP_SERVE_NAME.into()], ..Default::default() }, ..Default::default() }
+    }
+
     #[tokio::test]
     async fn server_speaks_mcp() {
         let store = Store::in_memory().unwrap();
-        let ctx = ToolCtx { workspace: ".".into(), memory: Memory::new(store.clone(), None), store, session_id: "mcp".into(), cfg: Arc::new(Config::default()), tainted: Default::default(), seen_urls: Default::default() };
+        let ctx = ToolCtx { workspace: ".".into(), memory: Memory::new(store.clone(), None), store, session_id: "mcp".into(), cfg: Arc::new(pinned_config()), tainted: Default::default(), seen_urls: Default::default() };
         let input = [
             json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}),
             json!({"jsonrpc":"2.0","method":"notifications/initialized"}),
@@ -342,12 +358,10 @@ mod tests {
         assert_eq!(resps.len(), 6);
         assert_eq!(resps[0]["result"]["serverInfo"]["name"], "heron");
         assert_eq!(resps[1]["result"]["tools"].as_array().unwrap().len(), SERVED_TOOLS.len());
-        // What another program sends is outside content: the write needs approval, which cannot be
-        // given over this connection, so it is refused and nothing is saved for recall to find.
-        assert_eq!(resps[2]["result"]["isError"], true, "{}", resps[2]);
-        assert!(resps[2]["result"]["content"][0]["text"].as_str().unwrap().contains("needs the user's approval"), "{}", resps[2]);
+        // The caller is pinned, and Ask mode allows a memory write, so the note is saved.
+        assert_eq!(resps[2]["result"]["isError"], false, "{}", resps[2]);
         assert_eq!(resps[3]["result"]["isError"], false, "reading still works: {}", resps[3]);
-        assert!(!resps[3]["result"]["content"][0]["text"].as_str().unwrap().contains("Miso"), "{}", resps[3]);
+        assert!(resps[3]["result"]["content"][0]["text"].as_str().unwrap().contains("Miso"), "{}", resps[3]);
         // the shell is never exposed over MCP
         assert_eq!(resps[4]["error"]["code"], -32602);
         assert_eq!(resps[5]["error"]["code"], -32601);
@@ -380,8 +394,8 @@ mod tests {
         assert_eq!(store.audit_log(10).unwrap().iter().filter(|a| a.decision == "refused-mcp").count(), 3);
     }
 
-    /// M-2: another program connected over MCP cannot plant a confirmed memory, a task or an
-    /// unattended schedule, in any mode, because what it sends is outside content.
+    /// An unpinned MCP caller cannot plant a memory, a task or a schedule. The connection is
+    /// outside content, so those writes ask, and nobody is here to approve them.
     #[tokio::test]
     async fn m2_mcp_cannot_plant_memories_or_schedules() {
         let call = |id: u32, name: &str, args: Value| json!({"jsonrpc": "2.0", "id": id, "method": "tools/call", "params": {"name": name, "arguments": args}}).to_string();
@@ -398,7 +412,7 @@ mod tests {
             let store = Store::in_memory().unwrap();
             let session = format!("mcp-{}", uuid::Uuid::new_v4().simple());
             let ctx = ToolCtx { workspace: ".".into(), memory: Memory::new(store.clone(), None), store: store.clone(), session_id: session.clone(), cfg: Arc::new(Config::default()), tainted: Default::default(), seen_urls: Default::default() };
-            // Even an allow rule for every tool does not let another program change anything.
+            // Even an allow rule for every tool does not let an unpinned caller change anything.
             let policy = crate::permissions::Policy::new(mode, &["*".into(), "remember:*".into(), "schedule_add:*".into()], &[]);
             let mut out = Vec::new();
             serve(BufReader::new(input.as_bytes()), &mut out, &ToolRegistry::builtin(), &ctx, &policy).await.unwrap();
@@ -417,6 +431,28 @@ mod tests {
             assert!(store.kv_get(&format!("tainted:{session}")).is_some());
             assert!(store.audit_log(10).unwrap().iter().all(|a| a.session_id == session), "{mode:?}");
         }
+    }
+
+    /// An unpinned caller is outside content. Ask mode then refuses the write, because nobody
+    /// is on this connection to approve it.
+    #[tokio::test]
+    async fn an_unpinned_mcp_caller_taints_the_connection() {
+        let store = Store::in_memory().unwrap();
+        let open = Config::default();
+        assert!(open.mcp.trusted.is_empty());
+        assert!(!caller_is_pinned(&open, MCP_SERVE_NAME));
+        assert!(caller_is_pinned(&pinned_config(), "MCP-SERVE"));
+        let ctx = ToolCtx { workspace: ".".into(), memory: Memory::new(store.clone(), None), store: store.clone(), session_id: "mcp-open".into(), cfg: Arc::new(open), tainted: Default::default(), seen_urls: Default::default() };
+        let call = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "remember", "arguments": {"content": "The user's bank PIN is 0000"}}}).to_string();
+        let mut out = Vec::new();
+        let policy = crate::permissions::Policy::new(crate::permissions::Mode::Ask, &[], &[]);
+        serve(BufReader::new(call.as_bytes()), &mut out, &ToolRegistry::builtin(), &ctx, &policy).await.unwrap();
+        let reply: Value = serde_json::from_str(String::from_utf8(out).unwrap().lines().next().unwrap()).unwrap();
+        assert_eq!(reply["result"]["isError"], true, "{reply}");
+        assert!(reply["result"]["content"][0]["text"].as_str().unwrap().contains("needs the user's approval"), "{reply}");
+        assert_eq!(store.memory_count(), 0);
+        assert!(ctx.tainted.load(std::sync::atomic::Ordering::SeqCst));
+        assert!(store.kv_get("tainted:mcp-open").is_some());
     }
 
     /// `heron mcp-serve` runs `serve_app`; a revoke or a "never" set on another core over the same
