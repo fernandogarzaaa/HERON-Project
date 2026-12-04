@@ -1207,6 +1207,43 @@ pub fn bind_window(window: &MainWindow, ctrl: &Arc<ViewsController>) {
     });
     let weak = window.as_weak();
     let c = ctrl.clone();
+    window.on_tasks_rename_task(move |id, title| {
+        let title = title.to_string();
+        if title.trim().is_empty() {
+            let weak = weak.clone();
+            let _ = slint::invoke_from_event_loop(move || {
+                if let Some(window) = weak.upgrade() {
+                    window.set_tasks_save_error(SharedString::from("Give the task a title."));
+                }
+            });
+            return;
+        }
+        let ctrl = c.clone();
+        let rt = ctrl.rt.clone();
+        let weak = weak.clone();
+        rt.spawn(async move {
+            let saved = ctrl.bridge.rename_task(id as i64, title.trim()).await.is_ok();
+            let weak_ui = weak.clone();
+            let _ = slint::invoke_from_event_loop(move || {
+                if let Some(window) = weak_ui.upgrade() {
+                    if saved {
+                        window.set_tasks_editing_id(-1);
+                        window.set_tasks_edit_title(SharedString::default());
+                        window.set_tasks_save_error(SharedString::default());
+                    } else {
+                        window.set_tasks_save_error(SharedString::from(
+                            "Could not rename that task. Check the connection and retry.",
+                        ));
+                    }
+                }
+            });
+            if saved {
+                refresh_tasks(weak, &ctrl);
+            }
+        });
+    });
+    let weak = window.as_weak();
+    let c = ctrl.clone();
     window.on_tasks_delete_task(move |id| {
         let ctrl = c.clone();
         let rt = ctrl.rt.clone();

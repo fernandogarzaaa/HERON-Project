@@ -223,7 +223,10 @@ export component MainWindow inherits Window {
     in-out property <string> tasks-save-error: "";
     callback tasks-add-task(string);
     callback tasks-set-task-done(int, bool);
+    callback tasks-rename-task(int, string);
     callback tasks-delete-task(int);
+    in-out property <int> tasks-editing-id: -1;
+    in-out property <string> tasks-edit-title: "";
     // Reminders.
     in-out property <bool> reminders-reduce-motion: root.reduce-motion;
     in-out property <[ScheduleRow]> reminders-schedules: [];
@@ -717,7 +720,10 @@ export component MainWindow inherits Window {
                     new-title <=> root.tasks-new-title;
                     empty-text: root.tasks-empty-text;
                     save-error: root.tasks-save-error;
+                    editing-id <=> root.tasks-editing-id;
+                    edit-title <=> root.tasks-edit-title;
                     add-task(a0) => { root.tasks-add-task(a0); }
+                    rename-task(a0, a1) => { root.tasks-rename-task(a0, a1); }
                     set-task-done(a0, a1) => { root.tasks-set-task-done(a0, a1); }
                     delete-task(a0) => { root.tasks-delete-task(a0); }
                 }

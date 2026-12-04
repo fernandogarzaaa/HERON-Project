@@ -182,6 +182,18 @@ impl logic::ViewsBridge for HeronViewsBridge {
         Ok(())
     }
 
+    async fn rename_task(&self, id: i64, title: &str) -> logic::BridgeResult<()> {
+        self.client
+            .api(
+                Method::POST,
+                &format!("/api/tasks/{id}"),
+                Some(serde_json::json!({"title": title})),
+            )
+            .await
+            .map_err(err)?;
+        Ok(())
+    }
+
     async fn delete_task(&self, id: i64) -> logic::BridgeResult<()> {
         self.client
             .api(Method::DELETE, &format!("/api/tasks/{id}"), None)
