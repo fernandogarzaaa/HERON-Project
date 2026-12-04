@@ -1,0 +1,965 @@
+{
+  "measured_on": {
+    "platform": "Linux-6.12.115+-x86_64-with-glibc2.39",
+    "machine": "x86_64",
+    "processor": "x86_64",
+    "python": "3.12.3",
+    "cpu_count": 4
+  },
+  "method": {
+    "rtf": "wall_seconds / audio_seconds",
+    "runs": 3,
+    "warmup_per_process": 1,
+    "intra_op_threads": "the listed thread count",
+    "inter_op_threads": 1,
+    "pauses": "Kokoro sentence and clause pauses set to 0"
+  },
+  "results": [
+    {
+      "engine": "kokoro-82m",
+      "measured": true,
+      "kind": "utterance",
+      "threads": 1,
+      "omp_num_threads": "1",
+      "files": {
+        "kokoro-v1.0.onnx": 325505369,
+        "voices-v1.0.bin": 28214398
+      },
+      "opset": [
+        {
+          "domain": "",
+          "version": 17
+        }
+      ],
+      "sample_rate": 24000,
+      "notes": "kokoro-onnx create_stream, voice af_heart, lang en-us, speed 1, sentence_pause 0, clause_pause 0. intra_op_num_threads is the thread count; inter_op_num_threads is 1. First audio is the first yielded chunk. Phonemization is inside the timed region. Silence padding is off so the audio duration is synthesized speech, not inserted pauses.",
+      "texts": [
+        {
+          "id": "short",
+          "chars": 35,
+          "rtf_median": 0.8313335356390414,
+          "first_audio_s_median": 1.5783597540000187,
+          "wall_s_median": 1.5784252729999935,
+          "audio_s_median": 1.8986666666666667,
+          "runs": 3,
+          "samples": [
+            {
+              "wall_s": 1.5784252729999935,
+              "first_audio_s": 1.5783597540000187,
+              "audio_s": 1.8986666666666667,
+              "rtf": 0.8313335356390414,
+              "peak_rss_kib": 490608
+            },
+            {
+              "wall_s": 1.6963928970000097,
+              "first_audio_s": 1.6963555300000053,
+              "audio_s": 1.8986666666666667,
+              "rtf": 0.8934653600772523,
+              "peak_rss_kib": 534204
+            },
+            {
+              "wall_s": 1.3900630660000388,
+              "first_audio_s": 1.3900336950000565,
+              "audio_s": 1.8986666666666667,
+              "rtf": 0.7321259125702452,
+              "peak_rss_kib": 535580
+            }
+          ]
+        },
+        {
+          "id": "medium",
+          "chars": 134,
+          "rtf_median": 0.6999172093910642,
+          "first_audio_s_median": 5.808339590999992,
+          "wall_s_median": 5.8083796149999785,
+          "audio_s_median": 8.277333333333333,
+          "runs": 3,
+          "samples": [
+            {
+              "wall_s": 5.8083796149999785,
+              "first_audio_s": 5.808339590999992,
+              "audio_s": 8.298666666666668,
+              "rtf": 0.6999172093910642,
+              "peak_rss_kib": 631440
+            },
+            {
+              "wall_s": 6.380760479000003,
+              "first_audio_s": 6.380708958000014,
+              "audio_s": 8.277333333333333,
+              "rtf": 0.7708715140544462,
+              "peak_rss_kib": 794208
+            },
+            {
+              "wall_s": 5.668430141000044,
+              "first_audio_s": 5.668371549000028,
+              "audio_s": 8.277333333333333,
+              "rtf": 0.6848135640705595,
+              "peak_rss_kib": 794956
+            }
+          ]
+        },
+        {
+          "id": "long",
+          "chars": 264,
+          "rtf_median": 0.7012976588541667,
+          "first_audio_s_median": 11.579515066000056,
+          "wall_s_median": 11.579826943,
+          "audio_s_median": 16.512,
+          "runs": 3,
+          "samples": [
+            {
+              "wall_s": 11.717314429999988,
+              "first_audio_s": 11.717263317000004,
+              "audio_s": 16.512,
+              "rtf": 0.7096241781734488,
+              "peak_rss_kib": 854408
+            },
+            {
+              "wall_s": 11.579826943,
+              "first_audio_s": 11.579515066000056,
+              "audio_s": 16.512,
+              "rtf": 0.7012976588541667,
+              "peak_rss_kib": 1164504
+            },
+            {
+              "wall_s": 10.43224847199997,
+              "first_audio_s": 10.432202220999955,
+              "audio_s": 16.512,
+              "rtf": 0.6317979937015485,
+              "peak_rss_kib": 1164516
+            }
+          ]
+        }
+      ],
+      "onnxruntime": "1.32.0",
+      "providers": [
+        "AzureExecutionProvider",
+        "CPUExecutionProvider"
+      ],
+      "peak_rss_kib_process": 1786928,
+      "numpy": "2.5.5"
+    },
+    {
+      "engine": "kokoro-82m",
+      "measured": true,
+      "kind": "utterance",
+      "threads": 2,
+      "omp_num_threads": "2",
+      "files": {
+        "kokoro-v1.0.onnx": 325505369,
+        "voices-v1.0.bin": 28214398
+      },
+      "opset": [
+        {
+          "domain": "",
+          "version": 17
+        }
+      ],
+      "sample_rate": 24000,
+      "notes": "kokoro-onnx create_stream, voice af_heart, lang en-us, speed 1, sentence_pause 0, clause_pause 0. intra_op_num_threads is the thread count; inter_op_num_threads is 1. First audio is the first yielded chunk. Phonemization is inside the timed region. Silence padding is off so the audio duration is synthesized speech, not inserted pauses.",
+      "texts": [
+        {
+          "id": "short",
+          "chars": 35,
+          "rtf_median": 0.3997890568820315,
+          "first_audio_s_median": 0.7590186990000234,
+          "wall_s_median": 0.7590661560000171,
+          "audio_s_median": 1.8986666666666667,
+          "runs": 3,
+          "samples": [
+            {
+              "wall_s": 0.7623399949999907,
+              "first_audio_s": 0.7622742000000358,
+              "audio_s": 1.8986666666666667,
+              "rtf": 0.40151334006319733,
+              "peak_rss_kib": 490888
+            },
+            {
+              "wall_s": 0.7590661560000171,
+              "first_audio_s": 0.7590186990000234,
+              "audio_s": 1.8986666666666667,
+              "rtf": 0.3997890568820315,
+              "peak_rss_kib": 534484
+            },
+            {
+              "wall_s": 0.7251670990000321,
+              "first_audio_s": 0.7251234990000057,
+              "audio_s": 1.8986666666666667,
+              "rtf": 0.38193491871490454,
+              "peak_rss_kib": 535188
+            }
+          ]
+        },
+        {
+          "id": "medium",
+          "chars": 134,
+          "rtf_median": 0.38587687669136306,
+          "first_audio_s_median": 3.1939754829999742,
+          "wall_s_median": 3.1940315339999756,
+          "audio_s_median": 8.277333333333333,
+          "runs": 3,
+          "samples": [
+            {
+              "wall_s": 2.923351548000028,
+              "first_audio_s": 2.9233120929999927,
+              "audio_s": 8.277333333333333,
+              "rtf": 0.35317552528995183,
+              "peak_rss_kib": 628724
+            },
+            {
+              "wall_s": 3.1940315339999756,
+              "first_audio_s": 3.1939754829999742,
+              "audio_s": 8.277333333333333,
+              "rtf": 0.38587687669136306,
+              "peak_rss_kib": 791256
+            },
+            {
+              "wall_s": 3.776775413999985,
+              "first_audio_s": 3.7765954230000034,
+              "audio_s": 8.277333333333333,
+              "rtf": 0.45627924621456006,
+              "peak_rss_kib": 793772
+            }
+          ]
+        },
+        {
+          "id": "long",
+          "chars": 264,
+          "rtf_median": 0.3939353978318771,
+          "first_audio_s_median": 6.504545303999976,
+          "wall_s_median": 6.504661288999955,
+          "audio_s_median": 16.512,
+          "runs": 3,
+          "samples": [
+            {
+              "wall_s": 6.743771902999981,
+              "first_audio_s": 6.74373125599999,
+              "audio_s": 16.512,
+              "rtf": 0.408416418544088,
+              "peak_rss_kib": 856968
+            },
+            {
+              "wall_s": 6.440622746000031,
+              "first_audio_s": 6.440557023999986,
+              "audio_s": 16.512,
+              "rtf": 0.3900570945978701,
+              "peak_rss_kib": 1163384
+            },
+            {
+              "wall_s": 6.504661288999955,
+              "first_audio_s": 6.504545303999976,
+              "audio_s": 16.512,
+              "rtf": 0.3939353978318771,
+              "peak_rss_kib": 1163396
+            }
+          ]
+        }
+      ],
+      "onnxruntime": "1.32.0",
+      "providers": [
+        "AzureExecutionProvider",
+        "CPUExecutionProvider"
+      ],
+      "peak_rss_kib_process": 1786372,
+      "numpy": "2.5.5"
+    },
+    {
+      "engine": "kokoro-82m",
+      "measured": true,
+      "kind": "utterance",
+      "threads": 4,
+      "omp_num_threads": "4",
+      "files": {
+        "kokoro-v1.0.onnx": 325505369,
+        "voices-v1.0.bin": 28214398
+      },
+      "opset": [
+        {
+          "domain": "",
+          "version": 17
+        }
+      ],
+      "sample_rate": 24000,
+      "notes": "kokoro-onnx create_stream, voice af_heart, lang en-us, speed 1, sentence_pause 0, clause_pause 0. intra_op_num_threads is the thread count; inter_op_num_threads is 1. First audio is the first yielded chunk. Phonemization is inside the timed region. Silence padding is off so the audio duration is synthesized speech, not inserted pauses.",
+      "texts": [
+        {
+          "id": "short",
+          "chars": 35,
+          "rtf_median": 0.28915857935394157,
+          "first_audio_s_median": 0.5489830110000185,
+          "wall_s_median": 0.5490157560000171,
+          "audio_s_median": 1.8986666666666667,
+          "runs": 3,
+          "samples": [
+            {
+              "wall_s": 0.520001977999982,
+              "first_audio_s": 0.5199639969999907,
+              "audio_s": 1.8986666666666667,
+              "rtf": 0.2738774462780804,
+              "peak_rss_kib": 491112
+            },
+            {
+              "wall_s": 0.5572698610000089,
+              "first_audio_s": 0.5572278020000567,
+              "audio_s": 1.8986666666666667,
+              "rtf": 0.2935058958918586,
+              "peak_rss_kib": 534704
+            },
+            {
+              "wall_s": 0.5490157560000171,
+              "first_audio_s": 0.5489830110000185,
+              "audio_s": 1.8986666666666667,
+              "rtf": 0.28915857935394157,
+              "peak_rss_kib": 536088
+            }
+          ]
+        },
+        {
+          "id": "medium",
+          "chars": 134,
+          "rtf_median": 0.2366867081057275,
+          "first_audio_s_median": 1.9641535240000394,
+          "wall_s_median": 1.9641840950000642,
+          "audio_s_median": 8.277333333333333,
+          "runs": 3,
+          "samples": [
+            {
+              "wall_s": 1.9267791620000025,
+              "first_audio_s": 1.9267380939999157,
+              "audio_s": 8.277333333333333,
+              "rtf": 0.2327777660277065,
+              "peak_rss_kib": 630364
+            },
+            {
+              "wall_s": 2.149352732000011,
+              "first_audio_s": 2.1493116340000142,
+              "audio_s": 8.277333333333333,
+              "rtf": 0.25966729204252714,
+              "peak_rss_kib": 795904
+            },
+            {
+              "wall_s": 1.9641840950000642,
+              "first_audio_s": 1.9641535240000394,
+              "audio_s": 8.298666666666668,
+              "rtf": 0.2366867081057275,
+              "peak_rss_kib": 799776
+            }
+          ]
+        },
+        {
+          "id": "long",
+          "chars": 264,
+          "rtf_median": 0.25548892926356587,
+          "first_audio_s_median": 4.218594522999979,
+          "wall_s_median": 4.218633199999999,
+          "audio_s_median": 16.512,
+          "runs": 3,
+          "samples": [
+            {
+              "wall_s": 3.857231273000025,
+              "first_audio_s": 3.857198992000008,
+              "audio_s": 16.512,
+              "rtf": 0.23360170015746273,
+              "peak_rss_kib": 859228
+            },
+            {
+              "wall_s": 5.076824292999959,
+              "first_audio_s": 5.076734837000004,
+              "audio_s": 16.512,
+              "rtf": 0.30746271154311766,
+              "peak_rss_kib": 1169544
+            },
+            {
+              "wall_s": 4.218633199999999,
+              "first_audio_s": 4.218594522999979,
+              "audio_s": 16.512,
+              "rtf": 0.25548892926356587,
+              "peak_rss_kib": 1169552
+            }
+          ]
+        }
+      ],
+      "onnxruntime": "1.32.0",
+      "providers": [
+        "AzureExecutionProvider",
+        "CPUExecutionProvider"
+      ],
+      "peak_rss_kib_process": 1792812,
+      "numpy": "2.5.5"
+    },
+    {
+      "engine": "pocket-tts",
+      "measured": true,
+      "kind": "utterance",
+      "threads": 1,
+      "omp_num_threads": "1",
+      "files": {},
+      "opset": null,
+      "sample_rate": 24000,
+      "notes": "pocket-tts 4.0.1 TTSModel.load_model(language='english'), catalog voice 'alba' prepared once outside the timed region. A wav URL was not used: that path requires the gated voice-cloning checkpoint. torch.set_num_threads is the requested count. generate_audio_stream also starts its own decoder thread, so a 1-thread setting still uses a second core for the codec. This engine is PyTorch, not ONNX. Weights are CC-BY-4.0.",
+      "texts": [
+        {
+          "id": "short",
+          "chars": 35,
+          "rtf_median": 0.5559625254999787,
+          "first_audio_s_median": 0.15483835499992438,
+          "wall_s_median": 1.1119250509999574,
+          "audio_s_median": 2.0,
+          "runs": 3,
+          "samples": [
+            {
+              "wall_s": 1.0529779490000237,
+              "first_audio_s": 0.18504335199997968,
+              "audio_s": 1.92,
+              "rtf": 0.5484260151041791,
+              "peak_rss_kib": 927424
+            },
+            {
+              "wall_s": 1.1119250509999574,
+              "first_audio_s": 0.149391494999918,
+              "audio_s": 2.0,
+              "rtf": 0.5559625254999787,
+              "peak_rss_kib": 927324
+            },
+            {
+              "wall_s": 1.247643448999952,
+              "first_audio_s": 0.15483835499992438,
+              "audio_s": 2.08,
+              "rtf": 0.5998285812499768,
+              "peak_rss_kib": 927152
+            }
+          ]
+        },
+        {
+          "id": "medium",
+          "chars": 134,
+          "rtf_median": 0.4578574166666566,
+          "first_audio_s_median": 0.18977108299998235,
+          "wall_s_median": 3.1866876199999297,
+          "audio_s_median": 6.96,
+          "runs": 3,
+          "samples": [
+            {
+              "wall_s": 3.5653683419999425,
+              "first_audio_s": 0.19131910399994467,
+              "audio_s": 6.8,
+              "rtf": 0.5243188738235209,
+              "peak_rss_kib": 976448
+            },
+            {
+              "wall_s": 3.1866876199999297,
+              "first_audio_s": 0.15555815999994138,
+              "audio_s": 6.96,
+              "rtf": 0.4578574166666566,
+              "peak_rss_kib": 972692
+            },
+            {
+              "wall_s": 3.1482922210000197,
+              "first_audio_s": 0.18977108299998235,
+              "audio_s": 7.04,
+              "rtf": 0.44720059957386643,
+              "peak_rss_kib": 979344
+            }
+          ]
+        },
+        {
+          "id": "long",
+          "chars": 264,
+          "rtf_median": 0.4078531954353928,
+          "first_audio_s_median": 0.12165011000001869,
+          "wall_s_median": 5.807829502999994,
+          "audio_s_median": 14.24,
+          "runs": 3,
+          "samples": [
+            {
+              "wall_s": 6.080906146999951,
+              "first_audio_s": 0.12165011000001869,
+              "audio_s": 14.16,
+              "rtf": 0.42944252450564624,
+              "peak_rss_kib": 977428
+            },
+            {
+              "wall_s": 5.807829502999994,
+              "first_audio_s": 0.12991323499988994,
+              "audio_s": 14.24,
+              "rtf": 0.4078531954353928,
+              "peak_rss_kib": 977656
+            },
+            {
+              "wall_s": 5.688622237999994,
+              "first_audio_s": 0.11720913900001051,
+              "audio_s": 14.56,
+              "rtf": 0.39070207678571384,
+              "peak_rss_kib": 980000
+            }
+          ]
+        }
+      ],
+      "onnxruntime": "1.32.0",
+      "providers": [
+        "AzureExecutionProvider",
+        "CPUExecutionProvider"
+      ],
+      "peak_rss_kib_process": 1041144,
+      "torch": "2.15.0+cpu",
+      "torch_threads": 1,
+      "weights_on_disk": {
+        "repo": "kyutai/pocket-tts-without-voice-cloning",
+        "revision": "a7056f505a4a8ca72d8b5fb1440071d6f1a35739",
+        "model.safetensors": 219029196,
+        "embeddings/alba.safetensors": 6244152,
+        "note": "stat of the Hugging Face cache after the run. The harness origin walk reported 0 because the package origin is a config file, not this directory."
+      }
+    },
+    {
+      "engine": "pocket-tts",
+      "measured": true,
+      "kind": "utterance",
+      "threads": 2,
+      "omp_num_threads": "2",
+      "files": {},
+      "opset": null,
+      "sample_rate": 24000,
+      "notes": "pocket-tts 4.0.1 TTSModel.load_model(language='english'), catalog voice 'alba' prepared once outside the timed region. A wav URL was not used: that path requires the gated voice-cloning checkpoint. torch.set_num_threads is the requested count. generate_audio_stream also starts its own decoder thread, so a 1-thread setting still uses a second core for the codec. This engine is PyTorch, not ONNX. Weights are CC-BY-4.0.",
+      "texts": [
+        {
+          "id": "short",
+          "chars": 35,
+          "rtf_median": 0.2873037554999769,
+          "first_audio_s_median": 0.08224141399989549,
+          "wall_s_median": 0.5746075109999538,
+          "audio_s_median": 2.0,
+          "runs": 3,
+          "samples": [
+            {
+              "wall_s": 0.532945813000083,
+              "first_audio_s": 0.08121354900004008,
+              "audio_s": 2.0,
+              "rtf": 0.2664729065000415,
+              "peak_rss_kib": 891876
+            },
+            {
+              "wall_s": 0.5746075109999538,
+              "first_audio_s": 0.08224141399989549,
+              "audio_s": 2.0,
+              "rtf": 0.2873037554999769,
+              "peak_rss_kib": 892564
+            },
+            {
+              "wall_s": 0.6729094539999778,
+              "first_audio_s": 0.09576935300003697,
+              "audio_s": 1.92,
+              "rtf": 0.3504736739583218,
+              "peak_rss_kib": 894584
+            }
+          ]
+        },
+        {
+          "id": "medium",
+          "chars": 134,
+          "rtf_median": 0.2834042736918586,
+          "first_audio_s_median": 0.09802629900002557,
+          "wall_s_median": 1.9498214029999872,
+          "audio_s_median": 6.88,
+          "runs": 3,
+          "samples": [
+            {
+              "wall_s": 1.9498214029999872,
+              "first_audio_s": 0.11143894299993917,
+              "audio_s": 6.88,
+              "rtf": 0.2834042736918586,
+              "peak_rss_kib": 943880
+            },
+            {
+              "wall_s": 1.8371771579999177,
+              "first_audio_s": 0.0847093559999621,
+              "audio_s": 6.8,
+              "rtf": 0.27017311147057615,
+              "peak_rss_kib": 937528
+            },
+            {
+              "wall_s": 2.0767534530000376,
+              "first_audio_s": 0.09802629900002557,
+              "audio_s": 7.04,
+              "rtf": 0.29499338821023263,
+              "peak_rss_kib": 937544
+            }
+          ]
+        },
+        {
+          "id": "long",
+          "chars": 264,
+          "rtf_median": 0.2888892156250004,
+          "first_audio_s_median": 0.08153266800002257,
+          "wall_s_median": 4.005600410999932,
+          "audio_s_median": 13.44,
+          "runs": 3,
+          "samples": [
+            {
+              "wall_s": 3.5653212769999527,
+              "first_audio_s": 0.0795140759998958,
+              "audio_s": 13.2,
+              "rtf": 0.2701000967424207,
+              "peak_rss_kib": 944672
+            },
+            {
+              "wall_s": 4.005600410999932,
+              "first_audio_s": 0.08153266800002257,
+              "audio_s": 13.44,
+              "rtf": 0.2980357448660664,
+              "peak_rss_kib": 944676
+            },
+            {
+              "wall_s": 4.160004705000006,
+              "first_audio_s": 0.09975543099994866,
+              "audio_s": 14.4,
+              "rtf": 0.2888892156250004,
+              "peak_rss_kib": 944484
+            }
+          ]
+        }
+      ],
+      "onnxruntime": "1.32.0",
+      "providers": [
+        "AzureExecutionProvider",
+        "CPUExecutionProvider"
+      ],
+      "peak_rss_kib_process": 1042024,
+      "torch": "2.15.0+cpu",
+      "torch_threads": 2,
+      "weights_on_disk": {
+        "repo": "kyutai/pocket-tts-without-voice-cloning",
+        "revision": "a7056f505a4a8ca72d8b5fb1440071d6f1a35739",
+        "model.safetensors": 219029196,
+        "embeddings/alba.safetensors": 6244152,
+        "note": "stat of the Hugging Face cache after the run. The harness origin walk reported 0 because the package origin is a config file, not this directory."
+      }
+    },
+    {
+      "engine": "pocket-tts",
+      "measured": true,
+      "kind": "utterance",
+      "threads": 4,
+      "omp_num_threads": "4",
+      "files": {},
+      "opset": null,
+      "sample_rate": 24000,
+      "notes": "pocket-tts 4.0.1 TTSModel.load_model(language='english'), catalog voice 'alba' prepared once outside the timed region. A wav URL was not used: that path requires the gated voice-cloning checkpoint. torch.set_num_threads is the requested count. generate_audio_stream also starts its own decoder thread, so a 1-thread setting still uses a second core for the codec. This engine is PyTorch, not ONNX. Weights are CC-BY-4.0.",
+      "texts": [
+        {
+          "id": "short",
+          "chars": 35,
+          "rtf_median": 0.33418045271735475,
+          "first_audio_s_median": 0.08491895299994212,
+          "wall_s_median": 0.657688367999981,
+          "audio_s_median": 1.92,
+          "runs": 3,
+          "samples": [
+            {
+              "wall_s": 0.6635961730000872,
+              "first_audio_s": 0.0962524139999914,
+              "audio_s": 2.0,
+              "rtf": 0.3317980865000436,
+              "peak_rss_kib": 895656
+            },
+            {
+              "wall_s": 0.657688367999981,
+              "first_audio_s": 0.08185285800004749,
+              "audio_s": 1.92,
+              "rtf": 0.3425460249999901,
+              "peak_rss_kib": 901524
+            },
+            {
+              "wall_s": 0.6148920329999328,
+              "first_audio_s": 0.08491895299994212,
+              "audio_s": 1.84,
+              "rtf": 0.33418045271735475,
+              "peak_rss_kib": 901144
+            }
+          ]
+        },
+        {
+          "id": "medium",
+          "chars": 134,
+          "rtf_median": 0.3181906995535603,
+          "first_audio_s_median": 0.09880581699997038,
+          "wall_s_median": 2.138241500999925,
+          "audio_s_median": 6.72,
+          "runs": 3,
+          "samples": [
+            {
+              "wall_s": 2.092053011999951,
+              "first_audio_s": 0.09519248100002642,
+              "audio_s": 6.8,
+              "rtf": 0.30765485470587517,
+              "peak_rss_kib": 943856
+            },
+            {
+              "wall_s": 2.138241500999925,
+              "first_audio_s": 0.09880581699997038,
+              "audio_s": 6.72,
+              "rtf": 0.3181906995535603,
+              "peak_rss_kib": 946716
+            },
+            {
+              "wall_s": 2.1427967329999547,
+              "first_audio_s": 0.11384159099998215,
+              "audio_s": 6.64,
+              "rtf": 0.32271035135541487,
+              "peak_rss_kib": 946204
+            }
+          ]
+        },
+        {
+          "id": "long",
+          "chars": 264,
+          "rtf_median": 0.3449413724719076,
+          "first_audio_s_median": 0.09907177100001263,
+          "wall_s_median": 4.819935101999931,
+          "audio_s_median": 13.92,
+          "runs": 3,
+          "samples": [
+            {
+              "wall_s": 4.911965143999964,
+              "first_audio_s": 0.09907177100001263,
+              "audio_s": 14.24,
+              "rtf": 0.3449413724719076,
+              "peak_rss_kib": 948012
+            },
+            {
+              "wall_s": 4.7140484029999925,
+              "first_audio_s": 0.10385803999997734,
+              "audio_s": 13.92,
+              "rtf": 0.3386529025143673,
+              "peak_rss_kib": 948720
+            },
+            {
+              "wall_s": 4.819935101999931,
+              "first_audio_s": 0.08591838899997128,
+              "audio_s": 13.84,
+              "rtf": 0.34826120679190253,
+              "peak_rss_kib": 948848
+            }
+          ]
+        }
+      ],
+      "onnxruntime": "1.32.0",
+      "providers": [
+        "AzureExecutionProvider",
+        "CPUExecutionProvider"
+      ],
+      "peak_rss_kib_process": 1042008,
+      "torch": "2.15.0+cpu",
+      "torch_threads": 4,
+      "weights_on_disk": {
+        "repo": "kyutai/pocket-tts-without-voice-cloning",
+        "revision": "a7056f505a4a8ca72d8b5fb1440071d6f1a35739",
+        "model.safetensors": 219029196,
+        "embeddings/alba.safetensors": 6244152,
+        "note": "stat of the Hugging Face cache after the run. The harness origin walk reported 0 because the package origin is a config file, not this directory."
+      }
+    },
+    {
+      "engine": "zonos3-mini-lm",
+      "measured": true,
+      "kind": "lm_decode_step",
+      "threads": 1,
+      "omp_num_threads": "1",
+      "files": {
+        "lm.onnx": 437652,
+        "lm.onnx.data": 3544682496
+      },
+      "opset": [
+        {
+          "domain": "",
+          "version": 18
+        }
+      ],
+      "sample_rate": null,
+      "notes": "ONNX language-model graph only (melser/ZONOS3-Mini-onnx models/fp32/lm.onnx). The published conversion does not include the tokenizer, text normalisation, sampler or speaker encoder, and this process did not load the 4 GiB codec decoder, so no audio was produced. RTF here is step time divided by 1/15 s, using the conversion card's 15 Hz frame rate. A step uses zero token ids and a zero speaker vector. inter_op_num_threads is 1.",
+      "texts": [
+        {
+          "id": "decode-step",
+          "chars": 0,
+          "rtf_median": 0.7155744300001743,
+          "first_audio_s_median": 0.04770496200001162,
+          "wall_s_median": 0.04770496200001162,
+          "audio_s_median": 0.06666666666666667,
+          "runs": 3,
+          "samples": [
+            {
+              "wall_s": 0.04770496200001162,
+              "first_audio_s": 0.04770496200001162,
+              "audio_s": 0.06666666666666667,
+              "rtf": 0.7155744300001743,
+              "peak_rss_kib": 515088
+            },
+            {
+              "wall_s": 0.049065752000046814,
+              "first_audio_s": 0.049065752000046814,
+              "audio_s": 0.06666666666666667,
+              "rtf": 0.7359862800007022,
+              "peak_rss_kib": 517548
+            },
+            {
+              "wall_s": 0.043707106999931966,
+              "first_audio_s": 0.043707106999931966,
+              "audio_s": 0.06666666666666667,
+              "rtf": 0.6556066049989795,
+              "peak_rss_kib": 519588
+            }
+          ]
+        }
+      ],
+      "onnxruntime": "1.32.0",
+      "providers": [
+        "AzureExecutionProvider",
+        "CPUExecutionProvider"
+      ],
+      "peak_rss_kib_process": 561584,
+      "frames_per_second_assumed": 15.0
+    },
+    {
+      "engine": "zonos3-mini-lm",
+      "measured": true,
+      "kind": "lm_decode_step",
+      "threads": 2,
+      "omp_num_threads": "2",
+      "files": {
+        "lm.onnx": 437652,
+        "lm.onnx.data": 3544682496
+      },
+      "opset": [
+        {
+          "domain": "",
+          "version": 18
+        }
+      ],
+      "sample_rate": null,
+      "notes": "ONNX language-model graph only (melser/ZONOS3-Mini-onnx models/fp32/lm.onnx). The published conversion does not include the tokenizer, text normalisation, sampler or speaker encoder, and this process did not load the 4 GiB codec decoder, so no audio was produced. RTF here is step time divided by 1/15 s, using the conversion card's 15 Hz frame rate. A step uses zero token ids and a zero speaker vector. inter_op_num_threads is 1.",
+      "texts": [
+        {
+          "id": "decode-step",
+          "chars": 0,
+          "rtf_median": 0.45585149999965324,
+          "first_audio_s_median": 0.030390099999976883,
+          "wall_s_median": 0.030390099999976883,
+          "audio_s_median": 0.06666666666666667,
+          "runs": 3,
+          "samples": [
+            {
+              "wall_s": 0.030390099999976883,
+              "first_audio_s": 0.030390099999976883,
+              "audio_s": 0.06666666666666667,
+              "rtf": 0.45585149999965324,
+              "peak_rss_kib": 515528
+            },
+            {
+              "wall_s": 0.031058472000040638,
+              "first_audio_s": 0.031058472000040638,
+              "audio_s": 0.06666666666666667,
+              "rtf": 0.46587708000060957,
+              "peak_rss_kib": 515692
+            },
+            {
+              "wall_s": 0.030379063999930622,
+              "first_audio_s": 0.030379063999930622,
+              "audio_s": 0.06666666666666667,
+              "rtf": 0.45568595999895933,
+              "peak_rss_kib": 520028
+            }
+          ]
+        }
+      ],
+      "onnxruntime": "1.32.0",
+      "providers": [
+        "AzureExecutionProvider",
+        "CPUExecutionProvider"
+      ],
+      "peak_rss_kib_process": 561852,
+      "frames_per_second_assumed": 15.0
+    },
+    {
+      "engine": "zonos3-mini-lm",
+      "measured": true,
+      "kind": "lm_decode_step",
+      "threads": 4,
+      "omp_num_threads": "4",
+      "files": {
+        "lm.onnx": 437652,
+        "lm.onnx.data": 3544682496
+      },
+      "opset": [
+        {
+          "domain": "",
+          "version": 18
+        }
+      ],
+      "sample_rate": null,
+      "notes": "ONNX language-model graph only (melser/ZONOS3-Mini-onnx models/fp32/lm.onnx). The published conversion does not include the tokenizer, text normalisation, sampler or speaker encoder, and this process did not load the 4 GiB codec decoder, so no audio was produced. RTF here is step time divided by 1/15 s, using the conversion card's 15 Hz frame rate. A step uses zero token ids and a zero speaker vector. inter_op_num_threads is 1.",
+      "texts": [
+        {
+          "id": "decode-step",
+          "chars": 0,
+          "rtf_median": 0.3721669949993611,
+          "first_audio_s_median": 0.024811132999957408,
+          "wall_s_median": 0.024811132999957408,
+          "audio_s_median": 0.06666666666666667,
+          "runs": 3,
+          "samples": [
+            {
+              "wall_s": 0.024811132999957408,
+              "first_audio_s": 0.024811132999957408,
+              "audio_s": 0.06666666666666667,
+              "rtf": 0.3721669949993611,
+              "peak_rss_kib": 515652
+            },
+            {
+              "wall_s": 0.024997256999995443,
+              "first_audio_s": 0.024997256999995443,
+              "audio_s": 0.06666666666666667,
+              "rtf": 0.37495885499993165,
+              "peak_rss_kib": 515824
+            },
+            {
+              "wall_s": 0.024001997000027586,
+              "first_audio_s": 0.024001997000027586,
+              "audio_s": 0.06666666666666667,
+              "rtf": 0.3600299550004138,
+              "peak_rss_kib": 520160
+            }
+          ]
+        }
+      ],
+      "onnxruntime": "1.32.0",
+      "providers": [
+        "AzureExecutionProvider",
+        "CPUExecutionProvider"
+      ],
+      "peak_rss_kib_process": 561812,
+      "frames_per_second_assumed": 15.0
+    }
+  ],
+  "ort_probe": {
+    "crate": "ort",
+    "version": "2.0.0-rc.15",
+    "ran_inference": false,
+    "kokoro_loaded": true,
+    "kokoro_inputs": [
+      "input_ids",
+      "style",
+      "speed"
+    ],
+    "zonos_lm_loaded": true,
+    "zonos_lm_inputs": [
+      "ids",
+      "speaker_vec",
+      "speaker_flag",
+      "cond_index",
+      "past_k",
+      "past_v",
+      "conv_state",
+      "gdn_state"
+    ]
+  }
+}
