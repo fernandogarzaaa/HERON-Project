@@ -133,6 +133,10 @@ pub struct MemoryItem {
     pub confirmed: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub score: Option<f64>,
+    /// For a search result, which of the search's rankings found it: `words` (it shares a word with
+    /// the question), `likeness` (its text is similar as a whole), `spelling` (it is spelled alike).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub matched: Vec<&'static str>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -637,6 +641,7 @@ fn row_to_memory(r: &rusqlite::Row) -> rusqlite::Result<MemoryItem> {
         source: r.get(8)?,
         confirmed: r.get::<_, i64>(9)? != 0,
         score: None,
+        matched: Vec::new(),
     })
 }
 const MEM_COLS: &str = "id, kind, content, tags, importance, created_at, updated_at, uses, source, confirmed";
