@@ -2713,7 +2713,8 @@ mod tests {
         let command = format!("Add-Content -LiteralPath '{}' -Value ($env:HERON_TITLE + '|' + $env:HERON_MESSAGE)", out.display());
         let app = plain_app(dir.path(), vec![], |c| c.agent.notify_command = command).await;
         let read_lines = |n: usize| {
-            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+            // A minute, not ten seconds: on a busy Windows runner PowerShell alone can take that long to start.
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
             loop {
                 let lines: Vec<String> = std::fs::read_to_string(&out).unwrap_or_default().lines().map(str::to_string).collect();
                 if lines.len() >= n {

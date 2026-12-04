@@ -1334,7 +1334,8 @@ async fn api_events_notify_flag_routes_notices() {
     heron::risk_notice::accept_current(&app.store).unwrap();
     let api = serve(app.clone()).await;
     let lines_after = |n: usize| {
-        let deadline = Instant::now() + Duration::from_secs(10);
+        // A minute, not ten seconds: on a busy Windows runner PowerShell alone can take that long to start.
+        let deadline = Instant::now() + Duration::from_secs(60);
         loop {
             let lines: Vec<String> = std::fs::read_to_string(&out).unwrap_or_default().lines().map(str::to_string).collect();
             if lines.len() >= n {
