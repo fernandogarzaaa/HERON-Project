@@ -1062,7 +1062,7 @@ async function loadSettings() {
 async function loadPhone(t) {
   t = t || await api('/telegram');
   $('#tg-form').hidden = t.configured; $('#tg-remove').hidden = !t.configured;
-  $('#tg-status').textContent = t.paired ? 'Paired with your phone. Only that chat is answered. Replies to permission questions can be given there, except for risky actions, which always need you here. Send /stop from your phone to halt Heron.'
+  $('#tg-status').textContent = t.paired ? 'Paired with your phone. Only that chat is answered. Permission questions use the same mode as this computer, and can be answered there. Send /stop from your phone to halt Heron.'
     : t.configured ? `Open your bot in Telegram and send it this code to pair your phone: ${t.code}. Until then it answers nobody.`
     : 'Talk to Heron through Telegram while this computer is on. In Telegram, message @BotFather, create a bot, and paste its token here. Your messages pass through Telegram\'s servers.';
 }
