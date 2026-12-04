@@ -1,6 +1,6 @@
 # Voices for named agents
 
-**Status:** Draft. Nothing in this document is built.
+**Status:** Approved by the owner on 2026-12-04. The voice field and the checksum gate are in. The ONNX runner is not linked yet.
 **Date:** 2026-12-04
 
 Heron should speak in a voice the owner can tell apart from a generic system voice, on the Mac, with the network off, and fast enough that Talk can be interrupted. Each named agent gets one chosen voice. A download is checked before it is used. Cloning someone else's voice stays off.

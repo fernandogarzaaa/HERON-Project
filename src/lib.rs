@@ -30,6 +30,7 @@ pub mod schedule;
 pub mod server;
 pub mod skills;
 pub mod sources;
+pub mod speech;
 pub mod store;
 pub mod telegram;
 pub mod toolchain;
