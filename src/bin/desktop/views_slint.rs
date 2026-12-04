@@ -46,7 +46,7 @@ use std::time::Duration;
 use slint::{ComponentHandle, ModelRc, SharedString, VecModel, Weak};
 
 use crate::{
-    AuditRow, GrantLine, InboxRow, MainWindow, MemoryRow, ModelRow, RunStepRow, ScheduleRow,
+    AuditRow, GrantLine, InboxRow, MainWindow, MemoryRow, ModelRow, RunStepRow, ScheduleRow, SkillLine,
     SessionRow, SimpleRow, SuggestionRow, TaskRow, UsageDayRow,
 };
 use heron::ui::views as logic;
@@ -902,6 +902,36 @@ pub fn refresh_activity(ui: Weak<MainWindow>, ctrl: &Arc<ViewsController>) {
 /// Wire every forwarded callback on the Window and load the first state.
 /// The Shell calls this once, after creating the MainWindow. The Shell
 /// also calls `refresh_sidebar_state` on its 30-second tick.
+/// Reload local skill names and descriptions into Settings.
+pub fn refresh_skills(ui: Weak<MainWindow>, ctrl: &Arc<ViewsController>) {
+    let ctrl = ctrl.clone();
+    let rt = ctrl.rt.clone();
+    rt.spawn(async move {
+        let Ok(items) = ctrl.bridge.list_skills().await else {
+            return;
+        };
+        let rows: Vec<SkillLine> = items
+            .into_iter()
+            .map(|skill| {
+                let detail = if skill.version.is_empty() {
+                    skill.description
+                } else {
+                    format!("{} ({})", skill.description, skill.version)
+                };
+                SkillLine {
+                    name: skill.name.into(),
+                    detail: detail.into(),
+                }
+            })
+            .collect();
+        let _ = slint::invoke_from_event_loop(move || {
+            if let Some(window) = ui.upgrade() {
+                window.set_settings_skills(model_of(rows));
+            }
+        });
+    });
+}
+
 /// Reload standing rules and conversation grants into Settings.
 pub fn refresh_grants(ui: Weak<MainWindow>, ctrl: &Arc<ViewsController>) {
     let ctrl = ctrl.clone();
@@ -958,7 +988,10 @@ pub fn bind_window(window: &MainWindow, ctrl: &Arc<ViewsController>) {
             "awareness" => refresh_awareness(weak.clone(), &c),
             "usage" => refresh_usage(weak.clone(), &c),
             "activity" => refresh_activity(weak.clone(), &c),
-            "settings" => refresh_grants(weak.clone(), &c),
+            "settings" => {
+                refresh_grants(weak.clone(), &c);
+                refresh_skills(weak.clone(), &c);
+            }
             _ => {}
         }
     });
@@ -1528,9 +1561,24 @@ pub fn bind_window(window: &MainWindow, ctrl: &Arc<ViewsController>) {
         });
     });
 
+    let weak = window.as_weak();
+    let c = ctrl.clone();
+    window.on_settings_remove_skill(move |name| {
+        let name = name.to_string();
+        let ctrl = c.clone();
+        let rt = ctrl.rt.clone();
+        let weak = weak.clone();
+        rt.spawn(async move {
+            if ctrl.bridge.remove_skill(&name).await.is_ok() {
+                refresh_skills(weak, &ctrl);
+            }
+        });
+    });
+
     ctrl.refresh_sidebar_state();
     refresh_memory(window.as_weak(), ctrl);
     refresh_grants(window.as_weak(), ctrl);
+    refresh_skills(window.as_weak(), ctrl);
     refresh_tasks(window.as_weak(), ctrl);
     refresh_reminders(window.as_weak(), ctrl);
     refresh_awareness(window.as_weak(), ctrl);

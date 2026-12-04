@@ -22,6 +22,12 @@ export struct GrantLine {
     session: string,
 }
 
+// One local skill. detail is the description, not the instructions.
+export struct SkillLine {
+    name: string,
+    detail: string,
+}
+
 // One connected app line. The Rust side splits the name from the line,
 // because Slint has no string split. changed is true when the app is in
 // the server's mcp_changed list.
@@ -112,6 +118,7 @@ export component SettingsView inherits Rectangle {
     in property <[ToolItem]> tools;
     in property <[string]> tool_settings; // "Ask as usual", "Never ask", "Never allow"
     in property <[GrantLine]> grants;
+    in property <[SkillLine]> skills;
     // Connected apps.
     in property <[McpLine]> mcp_lines;
     in property <string> mcp_note;
@@ -165,6 +172,7 @@ export component SettingsView inherits Rectangle {
     callback reset_persona();
     callback set_tool(string, int);
     callback revoke-grant(string, string);
+    callback remove-skill(string);
     callback accept_mcp(string);
     callback connect-oauth(string, string);
     callback sync-oauth(string);
@@ -410,6 +418,37 @@ export component SettingsView inherits Rectangle {
                         reduce-motion: root.reduce-motion;
                         text: "Revoke";
                         clicked => { root.revoke-grant(grant.session, grant.rule); }
+                    }
+                }
+            }
+
+            VerticalBox {
+                padding: 0px;
+                spacing: 14px;
+                SectionTitle { label: "Skills on this computer"; }
+                WrapText {
+                    text: "A skill is a set of instructions Heron can follow. It does not grant permission to use a tool. Removing one deletes that file from this computer.";
+                    font-size: 13px;
+                    color: Theme.muted;
+                }
+                if skills.length == 0: WrapText {
+                    text: "No skills saved yet. You can ask Heron to save one, and it will show you the text first.";
+                    color: Theme.muted;
+                }
+                for skill in skills: HorizontalBox {
+                    padding: 0px;
+                    spacing: 8px;
+                    VerticalBox {
+                        padding: 0px;
+                        spacing: 2px;
+                        horizontal-stretch: 1;
+                        Text { text: skill.name; font-weight: 600; color: Theme.ink; }
+                        WrapText { text: skill.detail; color: Theme.muted; }
+                    }
+                    Button {
+                        reduce-motion: root.reduce-motion;
+                        text: "Remove";
+                        clicked => { root.remove-skill(skill.name); }
                     }
                 }
             }

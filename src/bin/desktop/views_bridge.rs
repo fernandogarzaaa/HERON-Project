@@ -499,4 +499,21 @@ impl logic::ViewsBridge for HeronViewsBridge {
             .map_err(err)?;
         Ok(())
     }
+
+    async fn list_skills(&self) -> logic::BridgeResult<Vec<logic::SkillItem>> {
+        let value = self
+            .client
+            .api(Method::GET, "/api/skills", None)
+            .await
+            .map_err(err)?;
+        from_value(value)
+    }
+
+    async fn remove_skill(&self, name: &str) -> logic::BridgeResult<()> {
+        self.client
+            .api(Method::DELETE, &format!("/api/skills/{name}"), None)
+            .await
+            .map_err(err)?;
+        Ok(())
+    }
 }
