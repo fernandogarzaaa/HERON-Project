@@ -94,6 +94,7 @@ export component Sidebar inherits Rectangle {
             NavItem { icon: @image-url("../icons/reminders.svg"); label: root.unread-count > 0 ? "Reminders (" + root.unread-count + ")" : "Reminders"; selected: root.current-view == "reminders"; reduce-motion: root.reduce-motion; clicked => { root.navigate("reminders"); } }
             NavItem { icon: @image-url("../icons/usage.svg"); label: "Usage"; selected: root.current-view == "usage"; reduce-motion: root.reduce-motion; clicked => { root.navigate("usage"); } }
             NavItem { icon: @image-url("../icons/activity.svg"); label: "Activity log"; selected: root.current-view == "activity"; reduce-motion: root.reduce-motion; clicked => { root.navigate("activity"); } }
+            NavItem { icon: @image-url("../icons/sparkles.svg"); label: "Agents"; selected: root.current-view == "agents"; reduce-motion: root.reduce-motion; clicked => { root.navigate("agents"); } }
             NavItem { icon: @image-url("../icons/settings.svg"); label: "Settings"; selected: root.current-view == "settings"; reduce-motion: root.reduce-motion; clicked => { root.navigate("settings"); } }
         }
         Text {

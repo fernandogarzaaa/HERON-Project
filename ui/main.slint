@@ -22,6 +22,7 @@ import { TasksView } from "views/tasks.slint";
 import { RemindersView } from "views/reminders.slint";
 import { AwarenessView } from "views/awareness.slint";
 import { ActivityView } from "views/activity.slint";
+import { AgentsView, AgentCard } from "views/agents.slint";
 import { UsageView } from "views/usage.slint";
 import { OnboardingView } from "views/onboarding.slint";
 import { SettingsView, ToolItem, McpLine, ConnectorLine, GrantLine, SkillLine } from "views/settings.slint";
@@ -103,6 +104,7 @@ export component MainWindow inherits Window {
         root.current-view == "reminders" ? reminders-view.overflow-x :
         root.current-view == "usage" ? usage-view.overflow-x :
         root.current-view == "activity" ? activity-view.overflow-x :
+        root.current-view == "agents" ? agents-view.overflow-x :
         root.current-view == "onboarding" ? onboarding-view.overflow-x :
         root.current-view == "settings" ? settings-view.overflow-x :
         chat-view.thread-overflow-x;
@@ -113,6 +115,7 @@ export component MainWindow inherits Window {
         root.current-view == "reminders" ? reminders-view.overflow-y :
         root.current-view == "usage" ? usage-view.overflow-y :
         root.current-view == "activity" ? activity-view.overflow-y :
+        root.current-view == "agents" ? agents-view.overflow-y :
         root.current-view == "onboarding" ? onboarding-view.overflow-y :
         root.current-view == "settings" ? settings-view.overflow-y :
         chat-view.thread-overflow-y;
@@ -130,6 +133,7 @@ export component MainWindow inherits Window {
         if (root.current-view == "reminders") { reminders-view.scroll-to-end(); }
         if (root.current-view == "usage") { usage-view.scroll-to-end(); }
         if (root.current-view == "activity") { activity-view.scroll-to-end(); }
+        if (root.current-view == "agents") { agents-view.scroll-to-end(); }
         if (root.current-view == "onboarding") { onboarding-view.scroll-to-end(); }
         if (root.current-view == "settings") { settings-view.scroll-to-end(); }
     }
@@ -225,6 +229,14 @@ export component MainWindow inherits Window {
     callback tasks-set-task-done(int, bool);
     callback tasks-rename-task(int, string);
     callback tasks-delete-task(int);
+    // Agents.
+    in-out property <bool> agents-reduce-motion: root.reduce-motion;
+    in-out property <[AgentCard]> agents-rows: [];
+    in-out property <string> agents-new-name: "";
+    in-out property <string> agents-empty-text: "";
+    in-out property <string> agents-save-error: "";
+    callback agents-add-agent(string);
+    callback agents-archive-agent(string);
     in-out property <int> tasks-editing-id: -1;
     in-out property <string> tasks-edit-title: "";
     // Reminders.
@@ -824,6 +836,24 @@ export component MainWindow inherits Window {
                     seal-text: root.activity-seal-text;
                     seal-danger: root.activity-seal-danger;
                     empty-text: root.activity-empty-text;
+                }
+            }
+            VerticalLayout {
+                width: parent.width;
+                height: parent.height;
+                visible: root.current-view == "agents";
+                opacity: root.current-view == "agents" ? 1 : 0;
+                animate opacity { duration: root.view-motion; easing: cubic-bezier(0.2, 0.8, 0.2, 1); }
+                agents-view := AgentsView {
+                    horizontal-stretch: 1;
+                    vertical-stretch: 1;
+                    reduce-motion: root.agents-reduce-motion;
+                    rows: root.agents-rows;
+                    new-name <=> root.agents-new-name;
+                    empty-text: root.agents-empty-text;
+                    save-error: root.agents-save-error;
+                    add-agent(a0) => { root.agents-add-agent(a0); }
+                    archive-agent(a0) => { root.agents-archive-agent(a0); }
                 }
             }
             VerticalLayout {

@@ -46,7 +46,7 @@ use std::time::Duration;
 use slint::{ComponentHandle, ModelRc, SharedString, VecModel, Weak};
 
 use crate::{
-    AuditRow, GrantLine, InboxRow, MainWindow, MemoryRow, ModelRow, RunStepRow, ScheduleRow, SkillLine,
+    AgentCard, AuditRow, GrantLine, InboxRow, MainWindow, MemoryRow, ModelRow, RunStepRow, ScheduleRow, SkillLine,
     SessionRow, SimpleRow, SuggestionRow, TaskRow, UsageDayRow,
 };
 use heron::ui::views as logic;
@@ -418,6 +418,30 @@ pub fn refresh_memory(ui: Weak<MainWindow>, ctrl: &Arc<ViewsController>) {
 }
 
 // ---------- tasks ----------
+
+pub fn refresh_agents(ui: Weak<MainWindow>, ctrl: &Arc<ViewsController>) {
+    let ctrl = ctrl.clone();
+    let rt = ctrl.rt.clone();
+    rt.spawn(async move {
+        let Ok(items) = ctrl.bridge.list_agents().await else {
+            return;
+        };
+        let rows: Vec<AgentCard> = items
+            .iter()
+            .map(|a| {
+                let calls = if a.call_names.is_empty() { String::new() } else { format!(" · {}", a.call_names.join(", ")) };
+                AgentCard { id: a.id.clone().into(), name: a.name.clone().into(), detail: format!("{}{calls}", a.mode_ceiling).into() }
+            })
+            .collect();
+        let empty: SharedString = if items.is_empty() { "No agents yet.".into() } else { SharedString::default() };
+        let _ = slint::invoke_from_event_loop(move || {
+            if let Some(window) = ui.upgrade() {
+                window.set_agents_rows(model_of(rows));
+                window.set_agents_empty_text(empty);
+            }
+        });
+    });
+}
 
 pub fn refresh_tasks(ui: Weak<MainWindow>, ctrl: &Arc<ViewsController>) {
     let ctrl = ctrl.clone();
@@ -993,6 +1017,7 @@ pub fn bind_window(window: &MainWindow, ctrl: &Arc<ViewsController>) {
             "awareness" => refresh_awareness(weak.clone(), &c),
             "usage" => refresh_usage(weak.clone(), &c),
             "activity" => refresh_activity(weak.clone(), &c),
+            "agents" => refresh_agents(weak.clone(), &c),
             "settings" => {
                 refresh_grants(weak.clone(), &c);
                 refresh_skills(weak.clone(), &c);
@@ -1145,6 +1170,48 @@ pub fn bind_window(window: &MainWindow, ctrl: &Arc<ViewsController>) {
             st.memory_kind = label.to_string();
         }
         refresh_memory(weak.clone(), &c);
+    });
+
+    let agents_weak = window.as_weak();
+    let agents = ctrl.clone();
+    window.on_agents_add_agent(move |name| {
+        let name = name.to_string();
+        if name.trim().is_empty() {
+            return;
+        }
+        let ctrl = agents.clone();
+        let rt = ctrl.rt.clone();
+        let weak = agents_weak.clone();
+        rt.spawn(async move {
+            let succeeded = ctrl.bridge.add_agent(&name).await.is_ok();
+            let weak_for_feedback = weak.clone();
+            let _ = slint::invoke_from_event_loop(move || {
+                if let Some(window) = weak_for_feedback.upgrade() {
+                    if succeeded {
+                        window.set_agents_new_name(SharedString::default());
+                        window.set_agents_save_error(SharedString::default());
+                    } else {
+                        window.set_agents_save_error(SharedString::from("Could not add that agent. The name may already be in use."));
+                    }
+                }
+            });
+            if succeeded {
+                refresh_agents(weak, &ctrl);
+            }
+        });
+    });
+    let agents_weak = window.as_weak();
+    let agents = ctrl.clone();
+    window.on_agents_archive_agent(move |id| {
+        let id = id.to_string();
+        let ctrl = agents.clone();
+        let rt = ctrl.rt.clone();
+        let weak = agents_weak.clone();
+        rt.spawn(async move {
+            if ctrl.bridge.archive_agent(&id).await.is_ok() {
+                refresh_agents(weak, &ctrl);
+            }
+        });
     });
 
     let weak = window.as_weak();

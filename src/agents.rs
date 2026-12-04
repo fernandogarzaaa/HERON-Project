@@ -103,6 +103,33 @@ pub fn list(store: &Store) -> Result<Vec<NamedAgent>> {
     load(store)
 }
 
+/// A stable id from a display name: lowercase letters, digits and single hyphens.
+pub fn id_from_name(name: &str) -> String {
+    let mut id = String::new();
+    for c in name.chars() {
+        if c.is_ascii_alphanumeric() {
+            id.push(c.to_ascii_lowercase());
+        } else if (c == ' ' || c == '-') && !id.ends_with('-') && !id.is_empty() {
+            id.push('-');
+        }
+    }
+    id.trim_matches('-').chars().take(40).collect()
+}
+
+/// Save a new agent. The id comes from the name. A name already used is refused.
+pub fn create(store: &Store, name: &str, instructions: &str, mode_ceiling: &str, call_names: Vec<String>) -> Result<NamedAgent> {
+    let id = id_from_name(name);
+    if id.is_empty() || id == "heron" {
+        bail!("bad_agent name");
+    }
+    if load(store)?.iter().any(|a| a.id == id) {
+        bail!("name_taken");
+    }
+    let agent = NamedAgent { id, name: name.trim().to_string(), call_names, instructions: instructions.to_string(), mode_ceiling: mode_ceiling.to_string(), rules: vec![] };
+    save(store, &agent)?;
+    Ok(agent)
+}
+
 /// Insert or replace one agent. A second agent with the same name is refused.
 pub fn save(store: &Store, agent: &NamedAgent) -> Result<()> {
     validate(agent)?;

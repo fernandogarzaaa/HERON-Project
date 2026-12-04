@@ -158,6 +158,8 @@ pub fn router_with(app: Arc<App>, token: String, loopback_only: bool) -> Router 
         .route("/memories", get(list_memories).post(add_memory))
         .route("/memories/{id}", post(edit_memory).delete(delete_memory))
         .route("/memories/{id}/confirm", post(confirm_memory))
+        .route("/agents", get(list_named_agents).post(add_named_agent))
+        .route("/agents/{id}", delete(archive_named_agent))
         .route("/tasks", get(list_tasks).post(add_task))
         .route("/tasks/{id}", post(update_task).delete(delete_task))
         .route("/schedules", get(list_schedules).post(add_schedule))
@@ -1208,6 +1210,44 @@ async fn delete_memory(State(st): S, Path(id): Path<i64>) -> ApiResult {
     Ok(Json(json!({"deleted": st.app.store.delete_memory(id)?})))
 }
 
+fn agent_json(agent: &crate::agents::NamedAgent) -> Value {
+    json!({"id": agent.id, "name": agent.name, "call_names": agent.call_names, "instructions": agent.instructions, "mode_ceiling": agent.mode_ceiling})
+}
+
+async fn list_named_agents(State(st): S) -> ApiResult {
+    let mut rows = vec![json!({"id": "heron", "name": "Heron", "call_names": ["heron"], "instructions": "", "mode_ceiling": st.app.policy.mode().name()})];
+    for agent in crate::agents::list(&st.app.store)? {
+        rows.push(agent_json(&agent));
+    }
+    Ok(Json(json!(rows)))
+}
+
+async fn add_named_agent(State(st): S, Json(b): Json<Value>) -> ApiResult {
+    let name = b.get("name").and_then(|v| v.as_str()).unwrap_or("");
+    let instructions = b.get("instructions").and_then(|v| v.as_str()).unwrap_or("");
+    let ceiling = b.get("mode_ceiling").and_then(|v| v.as_str()).filter(|s| !s.is_empty()).unwrap_or("ask");
+    let call_names = b.get("call_names").and_then(|v| v.as_array()).map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_string)).collect()).unwrap_or_else(|| vec![name.trim().to_string()]);
+    match crate::agents::create(&st.app.store, name, instructions, ceiling, call_names) {
+        Ok(agent) => Ok(Json(agent_json(&agent))),
+        Err(e) => {
+            let msg = e.to_string();
+            if msg.contains("name_taken") {
+                Err(ApiError(StatusCode::CONFLICT, "An agent already uses that name.".into()))
+            } else {
+                Err(bad("Give the agent a name that is not reserved."))
+            }
+        }
+    }
+}
+
+async fn archive_named_agent(State(st): S, Path(id): Path<String>) -> ApiResult {
+    match crate::agents::remove(&st.app.store, &id) {
+        Ok(true) => Ok(Json(json!({"deleted": true}))),
+        Ok(false) => Err(ApiError(StatusCode::NOT_FOUND, "That agent is not on this computer.".into())),
+        Err(_) => Err(ApiError(StatusCode::CONFLICT, "Heron is the default agent and stays.".into())),
+    }
+}
+
 async fn list_tasks(State(st): S) -> ApiResult {
     Ok(Json(json!(st.app.store.list_tasks(None)?)))
 }
@@ -2218,6 +2258,19 @@ mod tests {
         let state = h.json("GET", "/state", Value::Null).await;
         assert_eq!(state["model"], "gpt-4o");
         assert_eq!(state["model_label"], "Claude Code");
+    }
+
+    #[tokio::test]
+    async fn agents_screen_lists_adds_and_archives() {
+        let h = harness(scripted(vec![]), true, |_| {}).await;
+        let listed = h.json("GET", "/agents", Value::Null).await;
+        assert_eq!(listed[0]["id"], "heron");
+        let made = h.json("POST", "/agents", json!({"name": "Mango", "instructions": "Garden notes."})).await;
+        assert_eq!((made["id"].as_str(), made["mode_ceiling"].as_str()), (Some("mango"), Some("ask")));
+        assert_eq!(h.send("POST", "/agents", json!({"name": "mango"})).await.status, 409);
+        assert_eq!(h.json("DELETE", "/agents/mango", Value::Null).await["deleted"], true);
+        assert_eq!(h.send("DELETE", "/agents/heron", Value::Null).await.status, 409);
+        assert_eq!(h.send("DELETE", "/agents/missing", Value::Null).await.status, 404);
     }
 
     fn scripted(answers: Vec<Message>) -> Arc<dyn Llm> {
