@@ -1325,7 +1325,11 @@ async fn api_chat_context_taints_the_session() {
 async fn api_events_notify_flag_routes_notices() {
     let dir = tempfile::tempdir().unwrap();
     let out = dir.path().join("notified.txt");
+    // The command runs under `sh` here and under PowerShell on Windows.
+    #[cfg(not(windows))]
     let command = format!("printf '%s|%s\\n' \"$HERON_TITLE\" \"$HERON_MESSAGE\" >> '{}'", out.display());
+    #[cfg(windows)]
+    let command = format!("Add-Content -LiteralPath '{}' -Value ($env:HERON_TITLE + '|' + $env:HERON_MESSAGE)", out.display());
     let app = scripted_app(dir.path(), vec![Message::assistant("Time to stretch.")], |c| c.agent.notify_command = command).await;
     heron::risk_notice::accept_current(&app.store).unwrap();
     let api = serve(app.clone()).await;
