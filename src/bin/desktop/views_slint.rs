@@ -56,6 +56,10 @@ use heron::ui::views as logic;
 /// fast typing from firing a request per letter.
 const SEARCH_DEBOUNCE: Duration = Duration::from_millis(300);
 
+fn when_preview(text: &str) -> String {
+    heron::schedule::explain_phrase(text, chrono::Local::now())
+}
+
 /// Run-now poll: 60 polls of 1.5 seconds, the same 90-second window the
 /// web UI uses before it gives up and reloads anyway.
 const RUN_POLL_COUNT: usize = 60;
@@ -1304,10 +1308,17 @@ pub fn bind_window(window: &MainWindow, ctrl: &Arc<ViewsController>) {
         show_last_run(weak.clone(), &c, id as i64);
     });
     let weak = window.as_weak();
+    window.on_reminders_preview_when(move |text| {
+        if let Some(window) = weak.upgrade() {
+            window.set_reminders_when_preview(when_preview(&text).into());
+        }
+    });
+    let weak = window.as_weak();
     window.on_reminders_fill_daily_briefing(move || {
         if let Some(window) = weak.upgrade() {
             window.set_reminders_new_what("Give me a short morning briefing: my open tasks by priority, anything due today, and what I was working on most recently in my folder.".into());
             window.set_reminders_new_when("daily 08:00".into());
+            window.set_reminders_when_preview(when_preview("daily 08:00").into());
             window.set_reminders_new_may("read".into());
             window.set_reminders_new_may_index(0);
             window.set_reminders_new_quiet(false);
@@ -1318,6 +1329,18 @@ pub fn bind_window(window: &MainWindow, ctrl: &Arc<ViewsController>) {
         if let Some(window) = weak.upgrade() {
             window.set_reminders_new_what("Look at the new email. If it needs a reply from me today, tell me who it is from, what they need and a suggested reply. Do not reply yourself.".into());
             window.set_reminders_new_when("when an email arrives".into());
+            window.set_reminders_when_preview(when_preview("when an email arrives").into());
+            window.set_reminders_new_may("read".into());
+            window.set_reminders_new_may_index(0);
+            window.set_reminders_new_quiet(true);
+        }
+    });
+    let weak = window.as_weak();
+    window.on_reminders_fill_file_watch(move || {
+        if let Some(window) = weak.upgrade() {
+            window.set_reminders_new_what("A file in my notes changed. Tell me the name and, in one sentence, what looks different. Do not edit the file.".into());
+            window.set_reminders_new_when("when notes/*.md changes".into());
+            window.set_reminders_when_preview(when_preview("when notes/*.md changes").into());
             window.set_reminders_new_may("read".into());
             window.set_reminders_new_may_index(0);
             window.set_reminders_new_quiet(true);
