@@ -436,7 +436,8 @@ pub fn refresh_agents(ui: Weak<MainWindow>, ctrl: &Arc<ViewsController>) {
         let empty: SharedString = if items.is_empty() { "No agents yet.".into() } else { SharedString::default() };
         let _ = slint::invoke_from_event_loop(move || {
             if let Some(window) = ui.upgrade() {
-                window.set_agents_rows(model_of(rows));
+                window.set_agents_rows(model_of(rows.clone()));
+                window.set_composer_agents(model_of(rows));
                 window.set_agents_empty_text(empty);
             }
         });
@@ -1001,6 +1002,7 @@ pub fn refresh_grants(ui: Weak<MainWindow>, ctrl: &Arc<ViewsController>) {
 
 pub fn bind_window(window: &MainWindow, ctrl: &Arc<ViewsController>) {
     *ctrl.window.lock().unwrap() = Some(window.as_weak());
+    refresh_agents(window.as_weak(), ctrl);
 
     let c = ctrl.clone();
     let weak = window.as_weak();
