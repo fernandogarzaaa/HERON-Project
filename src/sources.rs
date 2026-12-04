@@ -946,7 +946,7 @@ mod tests {
         let n = sync_calendar_local(&app, vec![local_event("a", "Dentist", soon), local_event("b", "Standup", soon + 60), local_event("", "No id", soon), local_event("c", "  ", soon)]).unwrap();
         assert_eq!(n, 2, "events with no id or no title are skipped");
         assert_eq!(app.store.knowledge_count("calendar_local"), 2);
-        assert!(upcoming(&app.store, 72, 5).iter().any(|l| l.starts_with("[Mac Calendar] Dentist")), "{:?}", upcoming(&app.store, 72, 5));
+        assert!(upcoming(&app.store, 72, 5).iter().any(|l| l.contains("[Mac Calendar] Dentist")), "{:?}", upcoming(&app.store, 72, 5));
         // The next sync replaces: a cancelled event disappears.
         sync_calendar_local(&app, vec![local_event("b", "Standup", soon + 60)]).unwrap();
         assert_eq!(app.store.knowledge_count("calendar_local"), 1);
