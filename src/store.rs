@@ -608,6 +608,22 @@ fn to_v4(conn: &Connection) -> Result<()> {
     crate::journal::sql::step(conn)
 }
 
+/// Append one activity log entry. The read of the last hash and the append are one write
+/// transaction, so another Heron process on the same database cannot chain from the same row in
+/// between.
+fn append_audit(db: &mut Connection, row: &AuditRow) -> Result<()> {
+    let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    let ts = now_ts();
+    let prev: String = tx.query_row("SELECT COALESCE(hash,'') FROM audit ORDER BY id DESC LIMIT 1", [], |r| r.get(0)).unwrap_or_default();
+    let hash = audit_hash_v2(&prev, ts, row);
+    tx.execute(
+        "INSERT INTO audit(ts, session_id, tool, args, decision, result, provider, cli_version, hash_version, hash) VALUES (?,?,?,?,?,?,?,?,2,?)",
+        params![ts, row.session_id, row.tool, row.args, row.decision, row.result, row.provider, row.cli_version, hash],
+    )?;
+    tx.commit()?;
+    Ok(())
+}
+
 fn row_to_memory(r: &rusqlite::Row) -> rusqlite::Result<MemoryItem> {
     Ok(MemoryItem {
         id: r.get(0)?,
@@ -1493,18 +1509,13 @@ impl Store {
     /// covers `provider` and `cli_version` too. The chain read and the append happen under one lock.
     pub fn audit_row(&self, row: &AuditRow) {
         let mut db = self.db();
-        // The read of the last hash and the append are one write transaction, so another Heron
-        // process on the same database cannot chain from the same row in between.
-        let Ok(tx) = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate) else { return };
-        let ts = now_ts();
-        let prev: String = tx.query_row("SELECT COALESCE(hash,'') FROM audit ORDER BY id DESC LIMIT 1", [], |r| r.get(0)).unwrap_or_default();
-        let hash = audit_hash_v2(&prev, ts, row);
-        let inserted = tx.execute(
-            "INSERT INTO audit(ts, session_id, tool, args, decision, result, provider, cli_version, hash_version, hash) VALUES (?,?,?,?,?,?,?,?,2,?)",
-            params![ts, row.session_id, row.tool, row.args, row.decision, row.result, row.provider, row.cli_version, hash],
-        );
-        if inserted.is_ok() {
-            let _ = tx.commit();
+        // A write can be refused as busy at once, without waiting on busy_timeout, while another
+        // Heron process is committing (Windows does this). SQLite's own wait is also five seconds,
+        // so one refused attempt can use up a five-second budget and drop the row. The activity log
+        // waits longer than that one attempt, so two Herons writing together do not leave a hole.
+        let appended = crate::channel::retry_while_busy(std::time::Duration::from_secs(30), std::time::Instant::now, std::thread::sleep, || append_audit(&mut db, row));
+        if let Err(err) = appended {
+            eprintln!("heron: an activity log entry for {} could not be written: {err:#}", row.tool);
         }
     }
 
@@ -1922,6 +1933,24 @@ mod tests {
         }
         let (checked, first_bad) = Store::open(&path).unwrap().verify_audit().unwrap();
         assert_eq!((checked, first_bad), (300, None), "two processes writing at once must not look like tampering");
+    }
+
+    #[test]
+    fn an_activity_log_entry_waits_for_a_busy_database_instead_of_being_dropped() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("heron.db");
+        let store = Store::open(&path).unwrap();
+        // As on Windows, where SQLite can refuse a write as busy at once: no waiting inside SQLite.
+        store.db().busy_timeout(std::time::Duration::ZERO).unwrap();
+        let other = Connection::open(&path).unwrap();
+        other.execute_batch("BEGIN IMMEDIATE").unwrap();
+        let release = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(300));
+            other.execute_batch("COMMIT").unwrap();
+        });
+        store.audit("s", "shell", "ls", "allowed", "ok");
+        release.join().unwrap();
+        assert_eq!(store.verify_audit().unwrap(), (1, None), "the entry written while the database was busy is missing");
     }
 
     #[test]
