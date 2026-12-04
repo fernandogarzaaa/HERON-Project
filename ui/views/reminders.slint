@@ -113,6 +113,11 @@ export component RemindersView inherits Rectangle {
                     text: "Fill in a daily briefing";
                     clicked => { root.fill-daily-briefing(); }
                 }
+            }
+            HorizontalBox {
+                alignment: start;
+                padding: 0px;
+                spacing: 8px;
                 Button { reduce-motion: root.reduce-motion;
                     text: "Fill in an inbox watch";
                     clicked => { root.fill-inbox-watch(); }
