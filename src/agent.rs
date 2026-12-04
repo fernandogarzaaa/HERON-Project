@@ -1974,6 +1974,10 @@ pub(crate) mod tests {
         struct Answers(Mutex<usize>);
         #[async_trait::async_trait]
         impl Approver for Answers {
+            fn live(&self) -> bool {
+                true
+            }
+
             async fn approve(&self, req: &ApprovalRequest) -> Approval {
                 assert_eq!(req.risk, Effect::SensitiveRead);
                 assert!(!req.can_always(), "a credential read is never a standing allow");
