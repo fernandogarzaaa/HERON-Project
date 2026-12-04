@@ -826,7 +826,7 @@ pub fn sandbox_note(sandbox: &str, os: &str) -> String {
 /// The status line for the Telegram section. Matches the web page text.
 pub fn telegram_status(t: &TelegramSnapshot) -> String {
     if t.paired {
-        "Paired with your phone. Only that chat is answered. Replies to permission questions can be given there, except for risky actions, which always need you here. Send /stop from your phone to halt Heron.".to_string()
+        "Paired with your phone. Only that chat is answered. Permission questions use the same mode as this computer, and can be answered there. Send /stop from your phone to halt Heron.".to_string()
     } else if t.configured {
         match &t.code {
             Some(code) => format!(
