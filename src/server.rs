@@ -706,6 +706,9 @@ impl Approver for WebApprover {
 struct ChatBody {
     session_id: Option<String>,
     message: String,
+    /// The composer picker. It beats an `@Name` at the start of the message.
+    #[serde(default)]
+    agent: Option<String>,
 }
 
 fn session_busy() -> Response {
@@ -721,15 +724,21 @@ async fn chat(State(st): S, Json(body): Json<ChatBody>) -> std::result::Result<R
     if crate::risk_notice::blocks(&st.app.store) {
         return Err(ApiError(StatusCode::PRECONDITION_REQUIRED, "risk_notice_not_accepted".into()));
     }
-    if let Some(id) = body.session_id.as_deref().filter(|s| !s.is_empty()) {
-        if st.running.lock().unwrap().contains_key(id) {
-            return Ok(session_busy());
+    let route = crate::agents::route_chat(&st.app.store, body.session_id.as_deref(), &message, body.agent.as_deref()).map_err(|e| {
+        let msg = e.to_string();
+        if msg == "empty" {
+            bad("Type a message first.")
+        } else if msg == "unknown_agent" {
+            ApiError(StatusCode::NOT_FOUND, "That agent is not on this computer.".into())
+        } else {
+            ApiError(StatusCode::BAD_REQUEST, msg)
         }
+    })?;
+    if st.running.lock().unwrap().contains_key(&route.session_id) {
+        return Ok(session_busy());
     }
-    let session = match body.session_id.as_deref().filter(|s| !s.is_empty()) {
-        Some(id) => Session::load(&st.app.store, id).map_err(|e| ApiError(StatusCode::NOT_FOUND, e.to_string()))?,
-        None => Session::create(&st.app.store, "")?,
-    };
+    let session = Session::load(&st.app.store, &route.session_id).map_err(|e| ApiError(StatusCode::NOT_FOUND, e.to_string()))?;
+    let message = route.text;
     let sid = session.id.clone();
     let run_id = crate::events::new_run_id();
     // Subscribed before the run's first event, so this response sees all of them.
