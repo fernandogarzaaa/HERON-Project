@@ -58,6 +58,11 @@ jobs:
     # The release gates' own code: pass rules, the gate checker, the runners and the containment check.
     name: Eval tests
     # macOS: the scripts these tests drive (discover-dirs.sh, owner-use.sh) use the Mac's own date and paths.
+    # Wait until the macOS app job finishes. Four macOS jobs at once leave two queued, and a job
+    # that never gets a runner is cancelled at 15 minutes. On a main push this job is skipped, so
+    # eval still runs.
+    needs: macos-app
+    if: ${{ !cancelled() && (needs.macos-app.result == 'success' || needs.macos-app.result == 'skipped') }}
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
@@ -77,6 +82,10 @@ jobs:
     # ONNX runtime builds and the model loads, without holding up everything else.
     name: Neural memory (${{ matrix.os }})
     continue-on-error: true
+    # Same runner queue as eval: start after the macOS app so the macOS leg is not cancelled
+    # while it waits for a runner. A skipped app job (push to main) still lets this run.
+    needs: macos-app
+    if: ${{ !cancelled() && (needs.macos-app.result == 'success' || needs.macos-app.result == 'skipped') }}
     strategy:
       fail-fast: false
       matrix:
