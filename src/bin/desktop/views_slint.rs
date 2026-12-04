@@ -46,8 +46,8 @@ use std::time::Duration;
 use slint::{ComponentHandle, ModelRc, SharedString, VecModel, Weak};
 
 use crate::{
-    AuditRow, InboxRow, MainWindow, MemoryRow, ModelRow, RunStepRow, ScheduleRow, SessionRow,
-    SimpleRow, SuggestionRow, TaskRow, UsageDayRow,
+    AuditRow, GrantLine, InboxRow, MainWindow, MemoryRow, ModelRow, RunStepRow, ScheduleRow,
+    SessionRow, SimpleRow, SuggestionRow, TaskRow, UsageDayRow,
 };
 use heron::ui::views as logic;
 
@@ -902,6 +902,44 @@ pub fn refresh_activity(ui: Weak<MainWindow>, ctrl: &Arc<ViewsController>) {
 /// Wire every forwarded callback on the Window and load the first state.
 /// The Shell calls this once, after creating the MainWindow. The Shell
 /// also calls `refresh_sidebar_state` on its 30-second tick.
+/// Reload standing rules and conversation grants into Settings.
+pub fn refresh_grants(ui: Weak<MainWindow>, ctrl: &Arc<ViewsController>) {
+    let ctrl = ctrl.clone();
+    let rt = ctrl.rt.clone();
+    rt.spawn(async move {
+        let (standing, session) = tokio::join!(
+            ctrl.bridge.list_standing_grants(),
+            ctrl.bridge.list_session_grants()
+        );
+        if standing.is_err() && session.is_err() {
+            return;
+        }
+        let mut rows: Vec<GrantLine> = Vec::new();
+        if let Ok(items) = standing {
+            rows.extend(items.into_iter().map(|g| GrantLine {
+                detail: logic::grant_detail(&g.rule, None).into(),
+                rule: g.rule.into(),
+                session: SharedString::default(),
+            }));
+        }
+        if let Ok(items) = session {
+            rows.extend(items.into_iter().map(|g| {
+                let detail = logic::grant_detail(&g.rule, Some(&g.title)).into();
+                GrantLine {
+                    rule: g.rule.into(),
+                    detail,
+                    session: g.session_id.into(),
+                }
+            }));
+        }
+        let _ = slint::invoke_from_event_loop(move || {
+            if let Some(window) = ui.upgrade() {
+                window.set_settings_grants(model_of(rows));
+            }
+        });
+    });
+}
+
 pub fn bind_window(window: &MainWindow, ctrl: &Arc<ViewsController>) {
     *ctrl.window.lock().unwrap() = Some(window.as_weak());
 
@@ -920,6 +958,7 @@ pub fn bind_window(window: &MainWindow, ctrl: &Arc<ViewsController>) {
             "awareness" => refresh_awareness(weak.clone(), &c),
             "usage" => refresh_usage(weak.clone(), &c),
             "activity" => refresh_activity(weak.clone(), &c),
+            "settings" => refresh_grants(weak.clone(), &c),
             _ => {}
         }
     });
@@ -1469,8 +1508,29 @@ pub fn bind_window(window: &MainWindow, ctrl: &Arc<ViewsController>) {
         });
     });
 
+    let weak = window.as_weak();
+    let c = ctrl.clone();
+    window.on_settings_revoke_grant(move |session, rule| {
+        let session = session.to_string();
+        let rule = rule.to_string();
+        let ctrl = c.clone();
+        let rt = ctrl.rt.clone();
+        let weak = weak.clone();
+        rt.spawn(async move {
+            let revoked = if session.is_empty() {
+                ctrl.bridge.revoke_standing_grant(&rule).await
+            } else {
+                ctrl.bridge.revoke_session_grant(&session, &rule).await
+            };
+            if revoked.is_ok() {
+                refresh_grants(weak, &ctrl);
+            }
+        });
+    });
+
     ctrl.refresh_sidebar_state();
     refresh_memory(window.as_weak(), ctrl);
+    refresh_grants(window.as_weak(), ctrl);
     refresh_tasks(window.as_weak(), ctrl);
     refresh_reminders(window.as_weak(), ctrl);
     refresh_awareness(window.as_weak(), ctrl);

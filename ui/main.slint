@@ -24,7 +24,7 @@ import { AwarenessView } from "views/awareness.slint";
 import { ActivityView } from "views/activity.slint";
 import { UsageView } from "views/usage.slint";
 import { OnboardingView } from "views/onboarding.slint";
-import { SettingsView, ToolItem, McpLine, ConnectorLine } from "views/settings.slint";
+import { SettingsView, ToolItem, McpLine, ConnectorLine, GrantLine } from "views/settings.slint";
 import { SourceItem } from "components/source_card.slint";
 import { CommandPalette } from "components/command_palette.slint";
 import { SessionRow, MemoryRow, TaskRow, ScheduleRow, RunStepRow, InboxRow, SuggestionRow, SimpleRow, AuditRow, UsageDayRow, ModelRow } from "views/common.slint";
@@ -380,6 +380,7 @@ export component MainWindow inherits Window {
     in-out property <bool> settings-browser-available: false;
     in-out property <string> settings-browser-note: "";
     in-out property <[ToolItem]> settings-tools: [];
+    in-out property <[GrantLine]> settings-grants: [];
     in-out property <[string]> settings-tool-settings: [];
     in-out property <[McpLine]> settings-mcp-lines: [];
     in-out property <string> settings-mcp-note: "";
@@ -414,6 +415,7 @@ export component MainWindow inherits Window {
     callback settings-save-persona();
     callback settings-reset-persona();
     callback settings-set-tool(string, int);
+    callback settings-revoke-grant(string, string);
     callback settings-accept-mcp(string);
     callback settings-connect-oauth(string, string);
     callback settings-sync-oauth(string);
@@ -841,6 +843,7 @@ export component MainWindow inherits Window {
                     browser-available: root.settings-browser-available;
                     browser-note: root.settings-browser-note;
                     tools: root.settings-tools;
+                    grants: root.settings-grants;
                     tool-settings: root.settings-tool-settings;
                     mcp-lines: root.settings-mcp-lines;
                     mcp-note: root.settings-mcp-note;
@@ -891,6 +894,7 @@ export component MainWindow inherits Window {
                     save-persona => { root.settings-save-persona(); }
                     reset-persona => { root.settings-reset-persona(); }
                     set-tool(name, index) => { root.settings-set-tool(name, index); }
+                    revoke-grant(session, rule) => { root.settings-revoke-grant(session, rule); }
                     accept-mcp(name) => { root.settings-accept-mcp(name); }
                     connect-oauth(p, id) => { root.settings-connect-oauth(p, id); }
                     sync-oauth(p) => { root.settings-sync-oauth(p); }
