@@ -159,7 +159,7 @@ pub fn router_with(app: Arc<App>, token: String, loopback_only: bool) -> Router 
         .route("/memories/{id}", post(edit_memory).delete(delete_memory))
         .route("/memories/{id}/confirm", post(confirm_memory))
         .route("/agents", get(list_named_agents).post(add_named_agent))
-        .route("/agents/{id}", delete(archive_named_agent))
+        .route("/agents/{id}", post(edit_named_agent).delete(archive_named_agent))
         .route("/tasks", get(list_tasks).post(add_task))
         .route("/tasks/{id}", post(update_task).delete(delete_task))
         .route("/schedules", get(list_schedules).post(add_schedule))
@@ -1240,6 +1240,28 @@ async fn add_named_agent(State(st): S, Json(b): Json<Value>) -> ApiResult {
     }
 }
 
+async fn edit_named_agent(State(st): S, Path(id): Path<String>, Json(b): Json<Value>) -> ApiResult {
+    let name = b.get("name").and_then(|v| v.as_str()).unwrap_or("");
+    let instructions = b.get("instructions").and_then(|v| v.as_str()).unwrap_or("");
+    let ceiling = b.get("mode_ceiling").and_then(|v| v.as_str()).filter(|s| !s.is_empty()).unwrap_or("ask");
+    let call_names = b.get("call_names").and_then(|v| v.as_array()).map(|names| names.iter().filter_map(|v| v.as_str().map(str::to_string)).collect()).unwrap_or_default();
+    match crate::agents::update(&st.app.store, &id, name, instructions, ceiling, call_names) {
+        Ok(agent) => Ok(Json(agent_json(&agent))),
+        Err(e) => {
+            let msg = e.to_string();
+            if msg.contains("unknown_agent") {
+                Err(ApiError(StatusCode::NOT_FOUND, "That agent is not on this computer.".into()))
+            } else if msg.contains("default_agent") {
+                Err(ApiError(StatusCode::CONFLICT, "Heron is edited in Settings.".into()))
+            } else if msg.contains("name_taken") {
+                Err(ApiError(StatusCode::CONFLICT, "An agent already uses that name.".into()))
+            } else {
+                Err(bad("That agent could not be saved."))
+            }
+        }
+    }
+}
+
 async fn archive_named_agent(State(st): S, Path(id): Path<String>) -> ApiResult {
     match crate::agents::remove(&st.app.store, &id) {
         Ok(true) => Ok(Json(json!({"deleted": true}))),
@@ -2271,6 +2293,11 @@ mod tests {
         assert_eq!(h.json("DELETE", "/agents/mango", Value::Null).await["deleted"], true);
         assert_eq!(h.send("DELETE", "/agents/heron", Value::Null).await.status, 409);
         assert_eq!(h.send("DELETE", "/agents/missing", Value::Null).await.status, 404);
+        let made = h.json("POST", "/agents", json!({"name": "Mango"})).await;
+        let edited = h.json("POST", "/agents/mango", json!({"instructions": "Keep the garden notes.", "mode_ceiling": "readonly"})).await;
+        assert_eq!((edited["instructions"].as_str(), edited["mode_ceiling"].as_str()), (Some("Keep the garden notes."), Some("readonly")));
+        assert_eq!(h.send("POST", "/agents/heron", json!({"instructions": "no"})).await.status, 409);
+        let _ = made;
     }
 
     fn scripted(answers: Vec<Message>) -> Arc<dyn Llm> {
