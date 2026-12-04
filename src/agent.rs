@@ -348,6 +348,20 @@ fn session_grant(ctx: &ToolCtx, tool: &str, summary: &str, target: Option<&Path>
     always_rule(tool, summary, target).is_some_and(|rule| grants.contains(&rule))
 }
 
+/// A stored-credential read or write is named in the audit log, so it cannot hide behind a generic
+/// "approved" or "allowed". Ask mode already returns [`Verdict::Ask`] for these effects, every time.
+fn credential_decision(risk: Effect, decision: &str) -> &str {
+    if !matches!(risk, Effect::SensitiveRead | Effect::SensitiveWrite) {
+        return decision;
+    }
+    match decision {
+        "approved" | "approved-always" | "approved-for-conversation" => "approved-credential",
+        "denied-by-user" | "denied-by-policy" => "denied-credential",
+        "allowed" => "allowed-credential",
+        other => other,
+    }
+}
+
 /// What "allow for this conversation" may cover. Never anything serious. Once outside content is
 /// present, only web searches: the user can let research continue without a prompt per query, and a
 /// query goes to the search provider, not to an address the page chose. Everything else that changes
@@ -868,7 +882,7 @@ impl Agent {
             let decision = match verdict {
                 Verdict::Deny(reason) => {
                     let reason = if risk == Effect::Refused { crate::permissions::refused_text(name, &args, ctx, reason) } else { reason };
-                    deny("denied-by-policy", &reason, format!("blocked: {reason}"));
+                    deny(credential_decision(risk, "denied-by-policy"), &reason, format!("blocked: {reason}"));
                     return format!("Permission denied: {reason}. Do not retry or work around this; tell the user.");
                 }
                 _ if gate.is_some() => {
@@ -928,7 +942,7 @@ impl Agent {
                         }
                         Approval::Deny(reason) => {
                             let reason = reason.unwrap_or_else(|| "the user declined this action".into());
-                            self.audit(&ctx.session_id, name, &audit_args, "denied-by-user", &reason);
+                            self.audit(&ctx.session_id, name, &audit_args, credential_decision(risk, "denied-by-user"), &reason);
                             sink(Event::ToolStart { id: call.id.clone(), name: name.into(), summary: preview(&summary, 160), risk });
                             sink(Event::ToolEnd { id: call.id.clone(), name: name.into(), ok: false, preview: "Not allowed, so this was not done.".into() });
                             return format!("Permission denied: {reason}. Do not retry or work around this; ask the user how they want to proceed.");
@@ -993,7 +1007,7 @@ impl Agent {
                 (false, true) => format!("Error: {}", wrap_untrusted(name, &text)),
                 (false, false) => format!("Error: {text}"),
             };
-            self.audit(&ctx.session_id, name, &audit_args, decision, &redact_secrets(&preview(&text, 300)));
+            self.audit(&ctx.session_id, name, &audit_args, credential_decision(risk, decision), &redact_secrets(&preview(&text, 300)));
             sink(Event::ToolEnd { id: call.id.clone(), name: name.into(), ok, preview: preview(&text, 200) });
             text
         })
@@ -1952,6 +1966,46 @@ pub(crate) mod tests {
             let v = p.decide(&Call { tool: "read_file", summary: &summary, effect: tool.risk(&args, &ctx), read_target: target.as_deref() }, &ctx);
             assert_eq!(v, Verdict::Ask, "{mode:?}");
         }
+    }
+
+    /// Ask mode reads a stored credential only after a per-use approval, and the audit log names it.
+    #[tokio::test]
+    async fn an_approved_credential_read_is_named_in_the_audit_log() {
+        struct Answers(Mutex<usize>);
+        #[async_trait::async_trait]
+        impl Approver for Answers {
+            async fn approve(&self, req: &ApprovalRequest) -> Approval {
+                assert_eq!(req.risk, Effect::SensitiveRead);
+                assert!(!req.can_always(), "a credential read is never a standing allow");
+                let n = {
+                    let mut n = self.0.lock().unwrap();
+                    let i = *n;
+                    *n += 1;
+                    i
+                };
+                if n == 0 { Approval::Once } else { Approval::Deny(None) }
+            }
+        }
+        let ws = tempfile::tempdir().unwrap();
+        // A credential-shaped path that is not a real file, so the test never reads a stored token.
+        let missing = ws.path().join("elsewhere/id_ed25519");
+        let path = missing.to_string_lossy().to_string();
+        let llm = ScriptedLlm::new(vec![
+            ScriptedLlm::tool_call("read_file", json!({"path": path})),
+            ScriptedLlm::tool_call("read_file", json!({"path": path})),
+            Message::assistant("I asked both times."),
+        ]);
+        let asked = Arc::new(Answers(Mutex::new(0)));
+        let (agent, _) = agent_with(llm, Mode::Ask, asked.clone(), ws.path());
+        let mut s = Session::create(&agent.store, "").unwrap();
+        agent.store.kv_set(&format!("grants:{}", s.id), &serde_json::json!(["read_file:*"]).to_string()).unwrap();
+        agent.run_turn(&mut s, "read the key", &null_sink()).await.unwrap();
+        let audit = agent.store.audit_log(10).unwrap();
+        let mut decisions: Vec<_> = audit.iter().map(|a| a.decision.as_str()).collect();
+        decisions.sort();
+        assert_eq!(decisions, ["approved-credential", "denied-credential"]);
+        assert!(audit.iter().all(|a| a.tool == "read_file"));
+        assert!(audit.iter().all(|a| !a.result.contains("BEGIN") && !a.result.contains("oauth_token")));
     }
 
     /// "Always" on a read outside the working folder stores one folder grant, which then covers the
