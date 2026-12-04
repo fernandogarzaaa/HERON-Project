@@ -556,10 +556,21 @@ mod tests {
             toolchains_dir(&self.home).join(toolchain).join(rel)
         }
 
+        /// Writes a file. A rewrite always gets a new modification time: the check trusts matching
+        /// stat data and only hashes a file whose stat data differs, and a same-size rewrite within
+        /// one tick of the filesystem clock (a few milliseconds on Linux) leaves the stat data as it
+        /// was, so the change went unseen and these tests passed or failed by timing.
         fn write(&self, toolchain: &str, rel: &str, body: &str) {
             let p = self.path(toolchain, rel);
             fs::create_dir_all(p.parent().unwrap()).unwrap();
-            fs::write(p, body).unwrap();
+            let before = fs::metadata(&p).and_then(|md| md.modified()).ok();
+            fs::write(&p, body).unwrap();
+            if let Some(before) = before {
+                let file = fs::OpenOptions::new().write(true).open(&p).unwrap();
+                if file.metadata().unwrap().modified().unwrap() <= before {
+                    file.set_modified(before + Duration::from_secs(1)).unwrap();
+                }
+            }
         }
 
         fn check(&self) -> ToolchainState {
