@@ -175,6 +175,8 @@ pub struct Policy {
     mode: RwLock<Mode>,
     allow: RwLock<Vec<(String, GlobMatcher)>>,
     deny: RwLock<Vec<(String, GlobMatcher)>>,
+    /// Globs that must ask every time, in every mode, including Yolo. A session grant does not cover them.
+    ask: RwLock<Vec<(String, GlobMatcher)>>,
     /// Allow rules that were found but not loaded (a `read:` folder that is too broad), kept so
     /// Settings can say why they do nothing.
     rejected: RwLock<Vec<String>>,
@@ -239,7 +241,13 @@ fn unloadable(rule: &str) -> Option<&'static str> {
 impl Policy {
     pub fn new(mode: Mode, allow: &[String], deny: &[String]) -> Self {
         let (rejected, kept): (Vec<String>, Vec<String>) = allow.iter().cloned().partition(|r| unloadable(r).is_some());
-        Policy { mode: RwLock::new(mode), allow: RwLock::new(compile(&kept)), deny: RwLock::new(compile(deny)), rejected: RwLock::new(rejected), standing: vec![] }
+        Policy { mode: RwLock::new(mode), allow: RwLock::new(compile(&kept)), deny: RwLock::new(compile(deny)), ask: RwLock::new(vec![]), rejected: RwLock::new(rejected), standing: vec![] }
+    }
+
+    /// The same policy, with ask rules loaded. An ask rule forces [`Verdict::Ask`] in every mode.
+    pub fn with_ask(self, ask: &[String]) -> Self {
+        *self.ask.write().unwrap() = compile(ask);
+        self
     }
 
     /// The same policy, for a run that started from a snapshot of the settings (a scheduled job):
@@ -290,6 +298,34 @@ impl Policy {
 
     pub fn deny_rules(&self) -> Vec<String> {
         self.deny.read().unwrap().iter().map(|(r, _)| r.clone()).collect()
+    }
+
+    pub fn ask_rules(&self) -> Vec<String> {
+        self.ask.read().unwrap().iter().map(|(r, _)| r.clone()).collect()
+    }
+
+    /// Add an ask rule. A rule that is not a valid glob is refused.
+    pub fn add_ask(&self, rule: &str) -> Result<()> {
+        let (rule, matcher) = compile_rule(rule).ok_or_else(|| anyhow!("'{rule}' is not a valid rule"))?;
+        let mut ask = self.ask.write().unwrap();
+        if !ask.iter().any(|(r, _)| *r == rule) {
+            ask.push((rule, matcher));
+        }
+        Ok(())
+    }
+
+    /// Remove an ask rule. True if it was there.
+    pub fn remove_ask(&self, rule: &str) -> bool {
+        let mut ask = self.ask.write().unwrap();
+        let before = ask.len();
+        ask.retain(|(r, _)| r != rule);
+        ask.len() != before
+    }
+
+    /// True when an ask rule matches this call, so a conversation grant must not cover it.
+    pub fn once_only(&self, tool: &str, summary: &str) -> bool {
+        let key = format!("{tool}:{summary}");
+        self.ask.read().unwrap().iter().any(|(_, g)| g.is_match(&key))
     }
 
     /// The user's standing choice for one tool: "ask" (follow the mode), "allow" (never ask; risky actions
@@ -394,6 +430,11 @@ impl Policy {
         // 4. Heron's own data, CLI logins and personal stores are never read or changed by a tool.
         if effect == Effect::Refused {
             return Verdict::Deny(format!("Heron never reads or changes {summary}: it holds Heron's own data, a CLI login or a personal store, so no mode or approval opens it."));
+        }
+        // 4b. An ask rule asks in every mode, Yolo included. It is once only: a conversation
+        //     grant does not satisfy it (see [`Policy::once_only`]). A never rule above still wins.
+        if self.ask.read().unwrap().iter().any(|(_, g)| g.is_match(&key)) {
+            return Verdict::Ask;
         }
         // 5. Secrets are shown only with the user's say-so, each time. That covers
         //    reading one and acting on one: a command that copies a credential
@@ -1496,6 +1537,32 @@ mod tests {
             let p = Policy::new(mode, &[], &[]);
             assert_eq!(decide_for(&p, "shell", "cp ~/.npmrc copied.txt", effect, false), Verdict::Ask, "{mode:?}");
         }
+    }
+
+    #[test]
+    fn an_ask_rule_asks_in_every_mode_and_a_never_rule_still_wins() {
+        let ask = ["shell:*git push*".to_string()];
+        for mode in [Mode::Ask, Mode::Auto, Mode::Yolo] {
+            let p = Policy::new(mode, &["shell:*".into(), "*".into()], &[]).with_ask(&ask);
+            assert_eq!(decide_for(&p, "shell", "git push origin main", Effect::ProcessExec, false), Verdict::Ask, "{mode:?}");
+            assert!(p.once_only("shell", "git push origin main"));
+            assert!(!p.once_only("shell", "git status"));
+        }
+        // Read-only still refuses a change, even when an ask rule names it.
+        let ro = Policy::new(Mode::ReadOnly, &[], &[]).with_ask(&ask);
+        assert!(matches!(decide_for(&ro, "shell", "git push origin main", Effect::ProcessExec, false), Verdict::Deny(_)));
+        // A command the ask rule does not name stays allowed in yolo.
+        let open = Policy::new(Mode::Yolo, &[], &[]).with_ask(&ask);
+        assert_eq!(decide_for(&open, "shell", "git status", Effect::ProcessExec, false), Verdict::Allow);
+        // Never still beats an ask rule.
+        let never = Policy::new(Mode::Yolo, &[], &["shell:*".into()]).with_ask(&ask);
+        assert!(matches!(decide_for(&never, "shell", "git push", Effect::ProcessExec, false), Verdict::Deny(_)));
+        // A bad glob is refused, and removing a rule drops it.
+        let p = Policy::new(Mode::Ask, &[], &[]);
+        assert!(p.add_ask("shell:[push").is_err());
+        p.add_ask("shell:*git push*").unwrap();
+        assert!(p.remove_ask("shell:*git push*"));
+        assert!(p.ask_rules().is_empty());
     }
 
     #[test]

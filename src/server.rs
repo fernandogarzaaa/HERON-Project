@@ -169,7 +169,7 @@ fn build_router(app: Arc<App>, token: String, loopback_only: bool, http: crate::
         .route("/undo", post(undo))
         .route("/mode", post(set_mode))
         .route("/memories", get(list_memories).post(add_memory))
-        .route("/memories/{id}", delete(delete_memory))
+        .route("/memories/{id}", post(edit_memory).delete(delete_memory))
         .route("/memories/{id}/confirm", post(confirm_memory))
         .route("/tasks", get(list_tasks).post(add_task))
         .route("/tasks/{id}", post(update_task).delete(delete_task))
@@ -182,6 +182,7 @@ fn build_router(app: Arc<App>, token: String, loopback_only: bool, http: crate::
         .route("/audit", get(get_audit))
         .route("/awareness", get(get_awareness).post(set_awareness).delete(clear_awareness))
         .route("/mcp/{name}/accept", post(accept_mcp))
+        .route("/mcp/{name}/enabled", post(set_mcp_enabled))
         // Connector directory is metadata only. Creating registrations or
         // storing API keys never activates a remote tool or exposes a key.
         .route("/connectors", get(list_connectors))
@@ -217,6 +218,9 @@ fn build_router(app: Arc<App>, token: String, loopback_only: bool, http: crate::
         .route("/providers", get(list_providers))
         .route("/providers/{id}/accept-version", post(accept_provider_version))
         .route("/grants", get(list_grants).delete(revoke_grant))
+        .route("/session-grants", get(list_session_grants).delete(revoke_session_grant))
+        .route("/skills", get(list_skills))
+        .route("/skills/{name}", delete(delete_skill))
         .route("/nevers", get(list_nevers).delete(remove_never))
         .route("/toolchain", get(get_toolchain))
         .route("/toolchain/trust", post(trust_toolchain))
@@ -1039,6 +1043,59 @@ async fn revoke_grant(State(st): S, Json(b): Json<GrantBody>) -> ApiResult {
     Ok(Json(json!({"ok": true, "rule": b.rule})))
 }
 
+#[derive(Deserialize)]
+struct SessionGrantBody {
+    session_id: String,
+    rule: String,
+}
+
+/// Grants that last for one conversation, not the standing rules from Settings.
+async fn list_session_grants(State(st): S) -> ApiResult {
+    let mut items = Vec::new();
+    for (session_id, rule) in st.app.store.session_grants()? {
+        let title = st.app.store.session_title(&session_id);
+        items.push(json!({"session_id": session_id, "title": title, "rule": rule}));
+    }
+    Ok(Json(json!(items)))
+}
+
+/// Local skill files. Descriptions only: a skill is not a permission.
+async fn list_skills(State(st): S) -> ApiResult {
+    let skills = crate::skills::load_all(&st.app.cfg().skills_dir());
+    let items: Vec<Value> = skills
+        .into_iter()
+        .map(|skill| {
+            json!({
+                "name": skill.name,
+                "description": skill.description,
+                "version": skill.version.unwrap_or_default(),
+            })
+        })
+        .collect();
+    Ok(Json(json!(items)))
+}
+
+/// Delete one local skill file. This does not change what Heron is allowed to do.
+async fn delete_skill(State(st): S, Path(name): Path<String>) -> ApiResult {
+    let removed = crate::skills::remove(&st.app.cfg().skills_dir(), &name)
+        .map_err(|err| ApiError(StatusCode::BAD_REQUEST, format!("{err:#}")))?;
+    if !removed {
+        return Err(ApiError(StatusCode::NOT_FOUND, "That skill is not on this computer.".into()));
+    }
+    Ok(Json(json!({"removed": true})))
+}
+
+/// Remove one conversation grant. Standing rules are unchanged.
+async fn revoke_session_grant(State(st): S, Json(b): Json<SessionGrantBody>) -> ApiResult {
+    if !st.app.store.revoke_session_grant(&b.session_id, &b.rule)? {
+        return Err(ApiError(
+            StatusCode::NOT_FOUND,
+            "That permission is not granted for that conversation.".into(),
+        ));
+    }
+    Ok(Json(json!({"ok": true})))
+}
+
 /// Every "never" rule in force, `[{"rule", "tool", "in_file"}]`, from the ones saved in heron.db;
 /// `in_file` says whether `config.toml` lists it. An error when they cannot be read. While heron.db
 /// keeps the damaged value of a rebuild that may have lost some, `x-heron-notice` says so.
@@ -1133,6 +1190,26 @@ async fn confirm_memory(State(st): S, Path(id): Path<i64>) -> ApiResult {
     Ok(Json(json!({"confirmed": st.app.store.confirm_memory(id)?})))
 }
 
+/// Replace one memory's wording. The previous wording stays as history.
+/// The person at the computer is the source, so the new wording is confirmed.
+async fn edit_memory(State(st): S, Path(id): Path<i64>, Json(b): Json<Value>) -> ApiResult {
+    let content = b
+        .get("content")
+        .and_then(|c| c.as_str())
+        .map(str::trim)
+        .filter(|c| c.len() >= 3)
+        .ok_or_else(|| bad("Write what Heron should remember."))?;
+    let existing = st.app.store.get_memory(id)?.ok_or_else(|| {
+        ApiError(StatusCode::NOT_FOUND, "That memory is no longer saved.".into())
+    })?;
+    let saved = st
+        .app
+        .memory
+        .save_replacing(content, &existing.kind, "", existing.importance, "user", Some(id))
+        .await?;
+    Ok(Json(json!({"id": saved.id()})))
+}
+
 async fn delete_memory(State(st): S, Path(id): Path<i64>) -> ApiResult {
     Ok(Json(json!({"deleted": st.app.store.delete_memory(id)?})))
 }
@@ -1152,10 +1229,18 @@ async fn add_task(State(st): S, Json(b): Json<Value>) -> ApiResult {
 
 async fn update_task(State(st): S, Path(id): Path<i64>, Json(b): Json<Value>) -> ApiResult {
     let s = |k: &str| b.get(k).and_then(|v| v.as_str());
+    let title = b.get("title").and_then(|v| v.as_str()).map(str::trim);
+    if b.get("title").is_some() && title.unwrap_or("").is_empty() {
+        return Err(bad("Give the task a title."));
+    }
     if let Some(owner) = s("owner") {
         st.app.store.set_task_owner(id, owner)?;
     }
-    Ok(Json(json!({"updated": st.app.store.update_task(id, s("title"), s("notes"), s("status"), b.get("priority").and_then(|p| p.as_i64()), s("due"))?})))
+    let updated = st.app.store.update_task(id, title, s("notes"), s("status"), b.get("priority").and_then(|p| p.as_i64()), s("due"))?;
+    if !updated {
+        return Err(ApiError(StatusCode::NOT_FOUND, "That task is no longer on the list.".into()));
+    }
+    Ok(Json(json!({"updated": true})))
 }
 
 async fn delete_task(State(st): S, Path(id): Path<i64>) -> ApiResult {
@@ -1306,6 +1391,28 @@ async fn accept_mcp(State(st): S, Path(name): Path<String>) -> ApiResult {
     let fingerprint = st.app.mcp_pending.get(&name).ok_or_else(|| ApiError(StatusCode::NOT_FOUND, "Nothing to accept for that app.".into()))?;
     st.app.store.kv_set(&format!("mcp_pin:{name}"), fingerprint)?;
     Ok(Json(json!({"accepted": true, "note": "Restart Heron for the change to take effect."})))
+}
+
+/// Turn one connected app's tools off or back on. The change applies after a restart.
+/// Off means Heron does not register those tools. It does not delete the app from settings.
+async fn set_mcp_enabled(State(st): S, Path(name): Path<String>, Json(b): Json<Value>) -> ApiResult {
+    let enabled = b.get("enabled").and_then(|v| v.as_bool()).ok_or_else(|| bad("Say whether this app should be on."))?;
+    if !mcp_name_ok(&name) || !st.app.cfg().mcp.servers.contains_key(&name) {
+        return Err(ApiError(StatusCode::NOT_FOUND, "That connected app is not in settings.".into()));
+    }
+    let key = format!("mcp_off:{name}");
+    if enabled {
+        st.app.store.kv_delete(&key)?;
+    } else {
+        st.app.store.kv_set(&key, "1")?;
+    }
+    Ok(Json(json!({"enabled": enabled, "note": "Restart Heron for this to take effect."})))
+}
+
+fn mcp_name_ok(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 80
+        && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
 }
 
 // ---------- character, pause, waiting approvals, per-tool settings, today ----------
@@ -1521,6 +1628,7 @@ async fn get_usage(State(st): S) -> ApiResult {
     let report = crate::usage::report(&st.app.store, &cfg, st.app.background_budget().0);
     let mut out = serde_json::to_value(&report).map_err(anyhow::Error::from)?;
     out["session"] = serde_json::to_value(st.app.usage.lock().unwrap().clone()).unwrap_or_default();
+    out["background_owner"] = json!(st.app.holds_background_work());
     out["demo"] = json!(crate::llm::is_demo(&cfg));
     // Where the provider can say how much credit is left, show that too (OpenRouter can).
     if cfg.llm.base_url.contains("openrouter.ai") {
@@ -3364,6 +3472,102 @@ mod tests {
         let rest = chat.all().await;
         assert_eq!(types(&rest).last(), Some(&"run_end"));
         assert_eq!(h.json("GET", "/approvals/live", Value::Null).await, json!([]), "an answered approval is no longer live");
+    }
+
+    #[tokio::test]
+    async fn turning_an_mcp_app_off_is_remembered_until_it_is_turned_on() {
+        let h = harness(scripted(vec![]), true, |c| {
+            c.mcp.servers.insert(
+                "notes".into(),
+                crate::config::McpServerConfig { command: "heron-mcp-not-installed".into(), ..Default::default() },
+            );
+        })
+        .await;
+        let off = h.json("POST", "/mcp/notes/enabled", json!({"enabled": false})).await;
+        assert_eq!(off["enabled"], false);
+        assert_eq!(h.app.store.kv_get("mcp_off:notes").as_deref(), Some("1"));
+        assert_eq!(h.send("POST", "/mcp/missing/enabled", json!({"enabled": false})).await.status, 404);
+        assert_eq!(h.send("POST", "/mcp/../enabled", json!({"enabled": false})).await.status, 404);
+        let on = h.json("POST", "/mcp/notes/enabled", json!({"enabled": true})).await;
+        assert_eq!(on["enabled"], true);
+        assert!(h.app.store.kv_get("mcp_off:notes").is_none());
+    }
+
+    #[tokio::test]
+    async fn a_local_skill_can_be_listed_and_removed() {
+        let h = harness(scripted(vec![]), true, |_| {}).await;
+        let dir = h.app.cfg().skills_dir();
+        std::fs::write(dir.join("standup.md"), "---\ndescription: Write the standup\nversion: 1\n---\n# Standup\n").unwrap();
+        let listed = h.json("GET", "/skills", Value::Null).await;
+        let listed = listed.as_array().unwrap();
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0]["name"], "standup");
+        assert_eq!(listed[0]["description"], "Write the standup");
+        assert!(listed[0].get("body").is_none());
+        h.json("DELETE", "/skills/standup", Value::Null).await;
+        assert_eq!(h.json("GET", "/skills", Value::Null).await.as_array().unwrap().len(), 0);
+        assert_eq!(h.send("DELETE", "/skills/standup", Value::Null).await.status, 404);
+        assert_eq!(h.send("DELETE", "/skills/..", Value::Null).await.status, 404);
+    }
+
+    #[tokio::test]
+    async fn a_conversation_grant_can_be_listed_and_revoked() {
+        let h = harness(scripted(vec![]), true, |_| {}).await;
+        h.app
+            .store
+            .kv_set(
+                "grants:chat-1",
+                &serde_json::to_string(&["web_search:*", "shell:ls *"]).unwrap(),
+            )
+            .unwrap();
+        h.app.store.kv_set("grants:not a session", "[]").unwrap();
+        let listed = h.json("GET", "/session-grants", Value::Null).await;
+        let listed = listed.as_array().unwrap();
+        assert_eq!(listed.len(), 2, "{listed:?}");
+        assert!(listed.iter().all(|row| row["session_id"] == "chat-1"));
+        h.json("DELETE", "/session-grants", json!({"session_id": "chat-1", "rule": "shell:ls *"})).await;
+        let left = h.json("GET", "/session-grants", Value::Null).await;
+        assert_eq!(left.as_array().unwrap().len(), 1);
+        assert_eq!(left[0]["rule"], "web_search:*");
+        assert!(h.app.store.kv_get("grants:not a session").is_some(), "a damaged key is left alone");
+        assert_eq!(
+            h.send("DELETE", "/session-grants", json!({"session_id": "a:b", "rule": "web_search:*"})).await.status,
+            400
+        );
+        assert_eq!(
+            h.send("DELETE", "/session-grants", json!({"session_id": "chat-1", "rule": "missing"})).await.status,
+            404
+        );
+    }
+
+    #[tokio::test]
+    async fn renaming_a_task_keeps_it_on_the_list() {
+        let h = harness(scripted(vec![]), true, |_| {}).await;
+        let id = h.json("POST", "/tasks", json!({"title": "Buy tea"})).await["id"].as_i64().unwrap();
+        h.json("POST", &format!("/tasks/{id}"), json!({"title": "  Buy green tea  "})).await;
+        let listed = h.json("GET", "/tasks", Value::Null).await;
+        let titles: Vec<&str> = listed.as_array().unwrap().iter().map(|t| t["title"].as_str().unwrap()).collect();
+        assert_eq!(titles, vec!["Buy green tea"]);
+        assert_eq!(h.send("POST", &format!("/tasks/{id}"), json!({"title": "   "})).await.status, 400);
+        assert_eq!(h.send("POST", "/tasks/99999", json!({"title": "Gone"})).await.status, 404);
+    }
+
+    #[tokio::test]
+    async fn editing_a_memory_keeps_the_previous_wording() {
+        let h = harness(scripted(vec![]), true, |_| {}).await;
+        let id = h.json("POST", "/memories", json!({"content": "I drink tea", "kind": "fact"})).await["id"]
+            .as_i64()
+            .unwrap();
+        let edited = h.json("POST", &format!("/memories/{id}"), json!({"content": "I drink green tea"})).await;
+        let new_id = edited["id"].as_i64().unwrap();
+        let items = h.json("GET", "/memories", Value::Null).await;
+        let texts: Vec<&str> = items.as_array().unwrap().iter().map(|m| m["content"].as_str().unwrap()).collect();
+        assert_eq!(texts, vec!["I drink green tea"]);
+        assert!(items.as_array().unwrap().iter().all(|m| m["confirmed"] == true));
+        let history = h.app.store.memory_history(new_id).unwrap();
+        assert!(history.iter().any(|c| c == "I drink tea"), "{history:?}");
+        assert_eq!(h.send("POST", "/memories/99999", json!({"content": "no such row here"})).await.status, 404);
+        assert_eq!(h.send("POST", &format!("/memories/{new_id}"), json!({"content": "x"})).await.status, 400);
     }
 
     #[tokio::test]

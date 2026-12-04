@@ -1984,6 +1984,50 @@ impl Store {
         Ok(())
     }
 
+    /// Conversation grants, as `(session id, rule)`. A damaged entry is skipped so the rest still show.
+    pub fn session_grants(&self) -> Result<Vec<(String, String)>> {
+        let db = self.db();
+        let mut st = db.prepare("SELECT k, v FROM kv WHERE substr(k, 1, 7) = 'grants:' ORDER BY k")?;
+        let rows = st
+            .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        let mut out = Vec::new();
+        for (key, value) in rows {
+            let Some(session_id) = key.strip_prefix("grants:") else { continue };
+            if !session_grant_id_ok(session_id) {
+                continue;
+            }
+            let Ok(rules) = serde_json::from_str::<Vec<String>>(&value) else { continue };
+            for rule in rules {
+                if grant_rule_ok(&rule) {
+                    out.push((session_id.to_string(), rule));
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    /// Drop one conversation grant. False when that conversation does not have it.
+    pub fn revoke_session_grant(&self, session_id: &str, rule: &str) -> Result<bool> {
+        if !session_grant_id_ok(session_id) || !grant_rule_ok(rule) {
+            anyhow::bail!("That conversation permission could not be read.");
+        }
+        let key = format!("grants:{session_id}");
+        let Some(raw) = self.kv_read(&key)? else { return Ok(false) };
+        let Ok(mut rules) = serde_json::from_str::<Vec<String>>(&raw) else { return Ok(false) };
+        let before = rules.len();
+        rules.retain(|existing| existing != rule);
+        if rules.len() == before {
+            return Ok(false);
+        }
+        if rules.is_empty() {
+            self.kv_delete(&key)?;
+        } else {
+            self.kv_set(&key, &serde_json::to_string(&rules)?)?;
+        }
+        Ok(true)
+    }
+
     /// Read a value and write what `change` makes of it, holding the database's write lock from the
     /// read to the write, so another program on the same database cannot write in between. Returns
     /// what was written.
@@ -1996,6 +2040,16 @@ impl Store {
         tx.commit()?;
         Ok(new)
     }
+}
+
+fn session_grant_id_ok(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 80
+        && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+}
+
+fn grant_rule_ok(rule: &str) -> bool {
+    !rule.is_empty() && rule.len() <= 2000 && !rule.chars().any(char::is_control)
 }
 
 #[cfg(test)]

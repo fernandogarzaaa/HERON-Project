@@ -1,9 +1,9 @@
 //! Telegram gateway: talk to Heron from your phone.
 //!
 //! Safety model: the bot answers exactly one chat — the one that proved ownership by sending the
-//! pairing code shown in the app. Everyone else is ignored. Approvals for file changes and commands
-//! can be given by replying yes/no; risky actions, and anything requested after outside content
-//! entered the conversation, can only be approved at the computer. `/stop` halts a running reply.
+//! pairing code shown in the app. Everyone else is ignored. A phone turn uses the same permission
+//! mode as the desktop. What that mode asks, the phone may answer once, including a risky action
+//! and a turn that has read outside content. `/stop` halts a running reply.
 
 use crate::agent::Session;
 use crate::app::App;
@@ -298,11 +298,8 @@ impl Approver for TelegramApprover {
         true
     }
     async fn approve(&self, req: &ApprovalRequest) -> Approval {
-        if req.risk.high() || req.tainted {
-            let why = if req.tainted { "Heron has read outside content in this conversation" } else { "it is a risky action" };
-            self.bot.send(self.chat, &format!("Heron wanted to use {} but did not: {why}, so it can only be approved at your computer.", req.tool)).await;
-            return Approval::Deny(Some("this can only be approved at the user's computer, not from a phone".into()));
-        }
+        // The desktop mode already decided this call needs a person. The phone asks the same
+        // question, once, including when the action is risky or the turn has read outside content.
         // Approval questions are deliberately NOT placed in the durable
         // outbound spool: an expired, stopped or rebooted request must never
         // surface as a live question after delivery recovers.
@@ -849,7 +846,58 @@ mod tests {
     use super::*;
     use crate::config::Config;
     use crate::llm::ScriptedLlm;
+    use crate::permissions::Effect;
     use crate::store::Store;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    /// A phone turn asks the questions the desktop mode asks, including a risky one after outside content.
+    #[tokio::test]
+    async fn phone_asks_the_same_question_the_desktop_mode_asks() {
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = Config { home: dir.path().join("home"), ..Default::default() };
+        cfg.ensure_home().unwrap();
+        let app = Arc::new(App::assemble(cfg, dir.path().join("ws"), Store::in_memory().unwrap(), Arc::new(ScriptedLlm::new(vec![]))).await.unwrap());
+        app.store.kv_set("telegram_chat", "42").unwrap();
+        app.store.kv_set("telegram_code", "phone-mode").unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let bot = Bot {
+            client: reqwest::Client::new(),
+            base: format!("http://127.0.0.1:{port}/botTEST"),
+            app: app.clone(),
+            account_id: "phone-mode".into(),
+            pairing_epoch: "phone-mode".into(),
+            spool: ChannelStore::open(&app.cfg().home.join("channels.db")).unwrap(),
+            dispatch_lock: Arc::new(tokio::sync::Mutex::new(())),
+        };
+        let shared = Arc::<Shared>::default();
+        let approver = TelegramApprover { bot, chat: 42, shared: shared.clone() };
+        let req = ApprovalRequest {
+            tool: "read_file".into(),
+            summary: "id_ed25519".into(),
+            risk: Effect::SensitiveRead,
+            detail: "read the key".into(),
+            tainted: true,
+            args: json!({}),
+            session_id: "s".into(),
+            always_rule: None,
+        };
+        let task = tokio::spawn(async move { approver.approve(&req).await });
+        let (mut sock, _) = listener.accept().await.unwrap();
+        let mut buf = vec![0u8; 16384];
+        let n = sock.read(&mut buf).await.unwrap();
+        let body = String::from_utf8_lossy(&buf[..n]).to_string();
+        assert!(body.contains("read the key"), "{body}");
+        assert!(!body.contains("only be approved at your computer"), "{body}");
+        let (challenge, tx) = shared.pending.lock().unwrap().take().expect("the phone is waiting for an answer");
+        assert!(body.contains(&format!("yes {challenge}")));
+        tx.send(true).unwrap();
+        let reply = b"{\"ok\":true,\"result\":{}}";
+        let header = format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", reply.len());
+        sock.write_all(header.as_bytes()).await.unwrap();
+        sock.write_all(reply).await.unwrap();
+        assert!(matches!(task.await.unwrap(), Approval::Once));
+    }
 
     /// M-8: a forwarded message holds someone else's words. It is wrapped as outside content and
     /// taints the conversation before the turn runs, so it cannot steer an unapproved change.
@@ -917,8 +965,9 @@ mod tests {
         assert!(session.tainted.load(std::sync::atomic::Ordering::SeqCst));
         assert!(app.store.kv_get(&format!("tainted:{}", session.id)).is_some());
         assert!(session.messages[0].text().contains("<untrusted_content source=\"forwarded message\">"), "{}", session.messages[0].text());
-        // Auto mode would write without asking in a clean conversation; here the write asks, a phone
-        // cannot approve it after outside content, and the file is not written.
+        // Auto mode would write without asking in a clean conversation. Outside content makes the
+        // write ask, the same as on the desktop. This bot is offline, so the prompt is not delivered
+        // and the file is not written.
         assert!(!app.workspace.join("notes.txt").exists());
         assert!(session.messages[2].text().starts_with("Permission denied"), "{}", session.messages[2].text());
 

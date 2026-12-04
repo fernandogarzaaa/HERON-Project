@@ -24,7 +24,7 @@ import { AwarenessView } from "views/awareness.slint";
 import { ActivityView } from "views/activity.slint";
 import { UsageView } from "views/usage.slint";
 import { OnboardingView } from "views/onboarding.slint";
-import { SettingsView, ToolItem, McpLine, ConnectorLine } from "views/settings.slint";
+import { SettingsView, ToolItem, McpLine, ConnectorLine, GrantLine, SkillLine } from "views/settings.slint";
 import { SourceItem } from "components/source_card.slint";
 import { CommandPalette } from "components/command_palette.slint";
 import { SessionRow, MemoryRow, TaskRow, ScheduleRow, RunStepRow, InboxRow, SuggestionRow, SimpleRow, AuditRow, UsageDayRow, ModelRow } from "views/common.slint";
@@ -206,10 +206,15 @@ export component MainWindow inherits Window {
     in-out property <string> memory-new-kind: "fact";
     in-out property <string> memory-empty-text: "";
     in-out property <string> memory-save-error: "";
+    in-out property <string> memory-kind-filter: "";
+    in-out property <int> memory-editing-id: -1;
+    in-out property <string> memory-edit-text: "";
     callback memory-add-memory(string, string);
     callback memory-delete-memory(int);
     callback memory-confirm-memory(int);
+    callback memory-edit-memory(int, string);
     callback memory-search-changed(string);
+    callback memory-kind-filter-changed(string);
     // Tasks.
     in-out property <bool> tasks-reduce-motion: root.reduce-motion;
     in-out property <[TaskRow]> tasks-rows: [];
@@ -218,7 +223,10 @@ export component MainWindow inherits Window {
     in-out property <string> tasks-save-error: "";
     callback tasks-add-task(string);
     callback tasks-set-task-done(int, bool);
+    callback tasks-rename-task(int, string);
     callback tasks-delete-task(int);
+    in-out property <int> tasks-editing-id: -1;
+    in-out property <string> tasks-edit-title: "";
     // Reminders.
     in-out property <bool> reminders-reduce-motion: root.reduce-motion;
     in-out property <[ScheduleRow]> reminders-schedules: [];
@@ -241,6 +249,9 @@ export component MainWindow inherits Window {
     callback reminders-show-last-run(int);
     callback reminders-fill-daily-briefing();
     callback reminders-fill-inbox-watch();
+    callback reminders-fill-file-watch();
+    callback reminders-preview-when(string);
+    in-out property <string> reminders-when-preview: "";
     // Awareness.
     in-out property <bool> awareness-reduce-motion: root.reduce-motion;
     in-out property <bool> awareness-paused: false;
@@ -375,6 +386,8 @@ export component MainWindow inherits Window {
     in-out property <bool> settings-browser-available: false;
     in-out property <string> settings-browser-note: "";
     in-out property <[ToolItem]> settings-tools: [];
+    in-out property <[GrantLine]> settings-grants: [];
+    in-out property <[SkillLine]> settings-skills: [];
     in-out property <[string]> settings-tool-settings: [];
     in-out property <[McpLine]> settings-mcp-lines: [];
     in-out property <string> settings-mcp-note: "";
@@ -409,7 +422,10 @@ export component MainWindow inherits Window {
     callback settings-save-persona();
     callback settings-reset-persona();
     callback settings-set-tool(string, int);
+    callback settings-revoke-grant(string, string);
+    callback settings-remove-skill(string);
     callback settings-accept-mcp(string);
+    callback settings-set-mcp-enabled(string, bool);
     callback settings-connect-oauth(string, string);
     callback settings-sync-oauth(string);
     callback settings-disconnect-oauth(string);
@@ -679,10 +695,15 @@ export component MainWindow inherits Window {
                     new-kind <=> root.memory-new-kind;
                     empty-text: root.memory-empty-text;
                     save-error: root.memory-save-error;
+                    kind-filter <=> root.memory-kind-filter;
+                    editing-id <=> root.memory-editing-id;
+                    edit-text <=> root.memory-edit-text;
                     add-memory(a0, a1) => { root.memory-add-memory(a0, a1); }
                     delete-memory(a0) => { root.memory-delete-memory(a0); }
                     confirm-memory(a0) => { root.memory-confirm-memory(a0); }
+                    edit-memory(a0, a1) => { root.memory-edit-memory(a0, a1); }
                     search-changed(a0) => { root.memory-search-changed(a0); }
+                    kind-filter-changed(a0) => { root.memory-kind-filter-changed(a0); }
                 }
             }
             VerticalLayout {
@@ -699,7 +720,10 @@ export component MainWindow inherits Window {
                     new-title <=> root.tasks-new-title;
                     empty-text: root.tasks-empty-text;
                     save-error: root.tasks-save-error;
+                    editing-id <=> root.tasks-editing-id;
+                    edit-title <=> root.tasks-edit-title;
                     add-task(a0) => { root.tasks-add-task(a0); }
+                    rename-task(a0, a1) => { root.tasks-rename-task(a0, a1); }
                     set-task-done(a0, a1) => { root.tasks-set-task-done(a0, a1); }
                     delete-task(a0) => { root.tasks-delete-task(a0); }
                 }
@@ -732,7 +756,10 @@ export component MainWindow inherits Window {
                     run-schedule-now(a0) => { root.reminders-run-schedule-now(a0); }
                     set-schedule-may(a0, a1) => { root.reminders-set-schedule-may(a0, a1); }
                     show-last-run(a0) => { root.reminders-show-last-run(a0); }
+                    when-preview: root.reminders-when-preview;
                     fill-daily-briefing() => { root.reminders-fill-daily-briefing(); }
+                    fill-file-watch() => { root.reminders-fill-file-watch(); }
+                    preview-when(text) => { root.reminders-preview-when(text); }
                     fill-inbox-watch() => { root.reminders-fill-inbox-watch(); }
                 }
             }
@@ -831,6 +858,8 @@ export component MainWindow inherits Window {
                     browser-available: root.settings-browser-available;
                     browser-note: root.settings-browser-note;
                     tools: root.settings-tools;
+                    grants: root.settings-grants;
+                    skills: root.settings-skills;
                     tool-settings: root.settings-tool-settings;
                     mcp-lines: root.settings-mcp-lines;
                     mcp-note: root.settings-mcp-note;
@@ -881,7 +910,10 @@ export component MainWindow inherits Window {
                     save-persona => { root.settings-save-persona(); }
                     reset-persona => { root.settings-reset-persona(); }
                     set-tool(name, index) => { root.settings-set-tool(name, index); }
+                    revoke-grant(session, rule) => { root.settings-revoke-grant(session, rule); }
+                    remove-skill(name) => { root.settings-remove-skill(name); }
                     accept-mcp(name) => { root.settings-accept-mcp(name); }
+                    set-mcp-enabled(name, enabled) => { root.settings-set-mcp-enabled(name, enabled); }
                     connect-oauth(p, id) => { root.settings-connect-oauth(p, id); }
                     sync-oauth(p) => { root.settings-sync-oauth(p); }
                     disconnect-oauth(p) => { root.settings-disconnect-oauth(p); }

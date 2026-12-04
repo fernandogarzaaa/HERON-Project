@@ -135,6 +135,19 @@ impl logic::ViewsBridge for HeronViewsBridge {
         Ok(())
     }
 
+    async fn edit_memory(&self, id: i64, content: &str) -> logic::BridgeResult<i64> {
+        let value = self
+            .client
+            .api(
+                Method::POST,
+                &format!("/api/memories/{id}"),
+                Some(serde_json::json!({"content": content})),
+            )
+            .await
+            .map_err(err)?;
+        id_of(&value)
+    }
+
     async fn list_tasks(&self) -> logic::BridgeResult<Vec<logic::TaskItem>> {
         let value = self
             .client
@@ -163,6 +176,18 @@ impl logic::ViewsBridge for HeronViewsBridge {
                 Method::POST,
                 &format!("/api/tasks/{id}"),
                 Some(serde_json::json!({"status": status})),
+            )
+            .await
+            .map_err(err)?;
+        Ok(())
+    }
+
+    async fn rename_task(&self, id: i64, title: &str) -> logic::BridgeResult<()> {
+        self.client
+            .api(
+                Method::POST,
+                &format!("/api/tasks/{id}"),
+                Some(serde_json::json!({"title": title})),
             )
             .await
             .map_err(err)?;
@@ -443,5 +468,64 @@ impl logic::ViewsBridge for HeronViewsBridge {
             .await
             .map_err(err)?;
         from_value(value)
+    }
+
+    async fn list_standing_grants(&self) -> logic::BridgeResult<Vec<logic::StandingGrant>> {
+        let value = self
+            .client
+            .api(Method::GET, "/api/grants", None)
+            .await
+            .map_err(err)?;
+        from_value(value)
+    }
+
+    async fn list_session_grants(&self) -> logic::BridgeResult<Vec<logic::SessionGrant>> {
+        let value = self
+            .client
+            .api(Method::GET, "/api/session-grants", None)
+            .await
+            .map_err(err)?;
+        from_value(value)
+    }
+
+    async fn revoke_standing_grant(&self, rule: &str) -> logic::BridgeResult<()> {
+        self.client
+            .api(
+                Method::DELETE,
+                "/api/grants",
+                Some(serde_json::json!({"rule": rule})),
+            )
+            .await
+            .map_err(err)?;
+        Ok(())
+    }
+
+    async fn revoke_session_grant(&self, session_id: &str, rule: &str) -> logic::BridgeResult<()> {
+        self.client
+            .api(
+                Method::DELETE,
+                "/api/session-grants",
+                Some(serde_json::json!({"session_id": session_id, "rule": rule})),
+            )
+            .await
+            .map_err(err)?;
+        Ok(())
+    }
+
+    async fn list_skills(&self) -> logic::BridgeResult<Vec<logic::SkillItem>> {
+        let value = self
+            .client
+            .api(Method::GET, "/api/skills", None)
+            .await
+            .map_err(err)?;
+        from_value(value)
+    }
+
+    async fn remove_skill(&self, name: &str) -> logic::BridgeResult<()> {
+        self.client
+            .api(Method::DELETE, &format!("/api/skills/{name}"), None)
+            .await
+            .map_err(err)?;
+        Ok(())
     }
 }

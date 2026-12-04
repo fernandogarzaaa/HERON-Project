@@ -241,6 +241,8 @@ pub struct PermissionConfig {
     /// Glob rules "tool:summary", e.g. "shell:git status*", "write_file:notes/**".
     pub allow: Vec<String>,
     pub deny: Vec<String>,
+    /// Globs that ask every time, in every mode. Losing one would loosen Heron, the way a never rule does.
+    pub ask: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -256,6 +258,10 @@ pub struct ServerConfig {
 #[serde(default)]
 pub struct McpConfig {
     pub servers: BTreeMap<String, McpServerConfig>,
+    /// Names the owner has pinned as trusted. Empty unless they add one.
+    /// `mcp-serve` pins programs that connect to `heron mcp-serve`. A server name
+    /// pins that server. Anything not listed stays untrusted and taints the turn.
+    pub trusted: Vec<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -388,7 +394,7 @@ pub fn validate_egress_host(entry: &str) -> Result<()> {
 
 impl Default for PermissionConfig {
     fn default() -> Self {
-        PermissionConfig { mode: "ask".into(), daemon_mode: "ask".into(), allow: vec![], deny: vec![] }
+        PermissionConfig { mode: "ask".into(), daemon_mode: "ask".into(), allow: vec![], deny: vec![], ask: vec![] }
     }
 }
 
@@ -1227,6 +1233,7 @@ mode = "ask"                         # readonly | ask | auto | yolo
 daemon_mode = "ask"                  # unattended jobs: anything needing approval waits for you
 allow = []                           # e.g. ["shell:git status*", "shell:cargo *"]
 deny = []                            # e.g. ["shell:*sudo*"]
+ask = []                             # e.g. ["shell:*git push*"]; asks every time, even in yolo
 
 [server]
 bind = "127.0.0.1"
@@ -1237,6 +1244,7 @@ port = 7878
 # command = "npx"
 # args = ["-y", "@modelcontextprotocol/server-filesystem", "/home/me/Documents"]
 # trust = false
+# trusted = []                       # pinned callers, e.g. ["mcp-serve"]. Empty taints every caller.
 "#;
 
 #[cfg(test)]
@@ -1485,8 +1493,11 @@ mod tests {
 
     #[test]
     fn mcp_servers_parse() {
-        let c: Config = toml::from_str("[mcp.servers.fs]\ncommand='x'\nargs=['a']\ntrust=true\n").unwrap();
+        let c: Config = toml::from_str("[mcp.servers.fs]\ncommand='x'\nargs=['a']\ntrust=true\n[mcp]\ntrusted=['mcp-serve']\n").unwrap();
         assert!(c.mcp.servers["fs"].trust);
+        assert_eq!(c.mcp.trusted, vec!["mcp-serve".to_string()]);
+        let bare: Config = toml::from_str("[mcp.servers.fs]\ncommand='x'\n").unwrap();
+        assert!(bare.mcp.trusted.is_empty(), "the allowlist defaults to empty");
     }
 
     #[test]

@@ -13,8 +13,8 @@ Each entry says what can go wrong, who it can affect, and where the engineering 
 **What can go wrong.** Messages you send to Heron from Telegram run with the same permission mode
 as the desktop app. In Auto or Yolo mode, Heron runs the actions those messages ask for, including
 shell commands, without asking first. Anyone who controls your paired Telegram account can do
-the same. Ask mode still asks before every change. High-risk requests, and requests that follow
-outside content such as a web page or an email, are approved only at the computer.
+the same. Ask mode still asks before every change. A question the desktop would ask, including a
+risky action and one that follows outside content, can be answered from the phone.
 
 **Who is exposed.** Anyone who pairs a Telegram account and uses Auto or Yolo mode. The risk
 grows if someone else gets into that Telegram account, or if your phone is lost while unlocked.
