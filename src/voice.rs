@@ -63,6 +63,11 @@ impl LiveVoice {
         self.peak
     }
 
+    /// Convert a device frame to the samples the session stores. Nothing is written.
+    pub fn samples_from_f32(frame: &[f32]) -> Vec<i16> {
+        frame.iter().map(|sample| (sample.clamp(-1.0, 1.0) * i16::MAX as f32) as i16).collect()
+    }
+
     /// Microphone samples. They stay in this session. Nothing is written.
     /// Returns whether the samples cut off Heron.
     pub fn push_samples(&mut self, pcm: &[i16]) -> Result<bool> {
@@ -179,5 +184,9 @@ mod tests {
         voice.begin_speaking("Sunday is free.");
         assert!(!voice.push_samples(&[100]).unwrap());
         assert_eq!(voice.phase(), VoicePhase::Speaking);
+        let pcm = LiveVoice::samples_from_f32(&[1.0, -0.5, 2.0]);
+        assert_eq!(pcm[0], i16::MAX);
+        assert!(pcm[1] < 0);
+        assert_eq!(pcm[2], i16::MAX);
     }
 }

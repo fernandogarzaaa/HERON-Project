@@ -9,6 +9,7 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 mod bridge;
+mod mic;
 mod models;
 mod setup;
 mod setup_bridge;
@@ -525,11 +526,25 @@ fn main() {
         window.on_copy_requested(move |text| copy_to_clipboard(&clipboard_for_text, &text));
         let clipboard_for_chat = clipboard;
         let weak = window.as_weak();
-        let voice = std::rc::Rc::new(std::cell::RefCell::new(heron::voice::LiveVoice::new()));
+        let voice = Arc::new(Mutex::new(heron::voice::LiveVoice::new()));
+        let mic_stream = std::rc::Rc::new(std::cell::RefCell::new(None::<cpal::Stream>));
         let weak_for_talk = window.as_weak();
         window.on_talk(move || {
             let Some(window) = weak_for_talk.upgrade() else { return };
-            let open = voice.borrow_mut().toggle();
+            let open = voice.lock().expect("voice").toggle();
+            if open {
+                match mic::open_default(voice.clone()) {
+                    Ok(stream) => *mic_stream.borrow_mut() = Some(stream),
+                    Err(err) => {
+                        voice.lock().expect("voice").toggle();
+                        eprintln!("heron: {err:#}");
+                        window.set_listening(false);
+                        return;
+                    }
+                }
+            } else {
+                *mic_stream.borrow_mut() = None;
+            }
             window.set_listening(open);
         });
         let weak_for_agent = window.as_weak();
