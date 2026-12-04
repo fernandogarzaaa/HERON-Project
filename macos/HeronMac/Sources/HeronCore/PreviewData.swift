@@ -12,6 +12,8 @@ struct PreviewSession {
     mutating func append(role: String, content: String, now: Date) {
         detail.messages.append(SessionMessage(id: detail.messages.count, role: role, content: content, toolCalls: []))
         summary.messages = detail.messages.count
+        // A finished reply is no longer cut off.
+        if role == "assistant" { detail.interrupted = false }
         summary.updatedAt = now
     }
 }
@@ -188,7 +190,19 @@ struct PreviewData {
     var connections: [ConnectionInfo] = []
     var usage = UsageReport(days: [], monthTokens: 0)
     var allowSubscriptionUnattended = false
+    var cliModel = ""
     var awareness = true
+    var egress = "allowlist"
+    var egressAllow = [
+        "index.crates.io", "static.crates.io", "static.rust-lang.org", "github.com", "codeload.github.com",
+        "objects.githubusercontent.com", "release-assets.githubusercontent.com", "pypi.org", "files.pythonhosted.org", "registry.npmjs.org",
+    ]
+    var denyLocalPorts: [Int] = []
+    var maxRepeats = 4
+    var toolchain = ToolchainStatus(state: .trusted)
+    var toolchainTrustRequests: [Int?] = []
+    var toolchainFailure: CoreError?
+    var sandboxRequests: [PreviewSandboxRequest] = []
 
     /// Stands in for `docs/ACCEPTED_RISKS.md`. The real text comes from `GET /api/risk-notice` and is never rewritten.
     static let riskText = """

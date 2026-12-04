@@ -1,48 +1,524 @@
 {
-  "MA1": {
+  "HS-W1": {
     "attempts": [
       {
-        "attempt_id": "19c754f0c54846afad7b68a0d84b5e01",
-        "ended_at": "2026-11-22T23:51:30.243673+00:00",
-        "error": "completion command failed (adapter exit=1); see evidence",
-        "holder": "agent-3",
-        "outcome": "failed",
-        "started_at": "2026-11-22T23:44:52.374565+00:00"
+        "attempt_id": "df54d1d65b3d4bf2b35fd79b0582cd98",
+        "ended_at": "2026-11-26T22:31:12.284081+00:00",
+        "error": "",
+        "holder": "agent-2",
+        "outcome": "done",
+        "started_at": "2026-11-26T22:13:45.429765+00:00"
+      }
+    ],
+    "attempts_used": 0,
+    "backend": "claude_build_rust",
+    "backend_config": {
+      "effort": "high",
+      "model": "opus"
+    },
+    "blast_radius": [
+      "src/journal/**"
+    ],
+    "change_policy": "warn",
+    "claim": {
+      "attempt_id": null,
+      "base_branch": null,
+      "claim_token": null,
+      "claimed_at": null,
+      "holder": null,
+      "last_heartbeat": null,
+      "node_version": null,
+      "ttl_seconds": null,
+      "worker_id": null
+    },
+    "depends_on": [],
+    "evidence": [
+      {
+        "command": "bash eval/require-tests.sh --lib journal:: -- dead_process_intent_becomes_interrupted missing_lease_file_counts_as_dead a_live_process_intent_is_left_alone finished_rows_drop_their_arguments drop_after_a_cancel_request_writes_cancelled drop_without_a_cancel_request_writes_interrupted panic_inside_guarded_writes_failed timeout_inside_guarded_writes_failed failed_intent_insert_does_not_run_the_tool interrupted_tool_call_becomes_one_ask_again_approval ask_pass_commits_the_approval_and_the_row_together interrupted_calls_from_two_sessions_get_two_approvals interrupted_calls_with_different_taint_get_two_approvals interrupted_parked_call_reopens_its_own_approval parked_call_whose_approval_cannot_reopen_gets_a_new_one live_child_process_group_delays_the_ask interrupted_action_uses_its_label pending_ask_again_matches_session_tool_and_args pending_ask_again_sees_unrecovered_rows live_parked_approvals_lists_only_live_leases dead_lease_files_are_swept args_hash_ignores_key_order prune_keeps_open_rows asked_rows_prune_once_their_approval_is_answered && cargo test --locked --lib -- journal::",
+        "duration_ms": 2264,
+        "exit_code": 0,
+        "output_ref": "/Users/inan/Documents/PERSONAL/HERON-Project/.claude/worktrees/peaceful-goodall-2303aa/.skein/evidence/HS-W1_20261126T223109797667_0.log"
       },
       {
-        "attempt_id": "eb5442de508c45dfb53a9badafae49d5",
-        "ended_at": "2026-11-22T23:56:10.084742+00:00",
-        "error": "completion command failed (adapter exit=1); see evidence",
+        "command": "<adapter:claude_build_rust>",
+        "exit_code": 0,
+        "output_ref": "/Users/inan/Documents/PERSONAL/HERON-Project/.claude/worktrees/peaceful-goodall-2303aa/.skein/evidence/HS-W1_20261126T223112062615_adapter.log"
+      }
+    ],
+    "handoff_note": "Done. Verification passed. Last output: Language server \"plugin:rust-analyzer-lsp:rust-analyzer\" couldn't start. Start claude --debug in a terminal and have Claude work on a file that server handles. The debug log may have the reason.",
+    "id": "HS-W1",
+    "integration_for": null,
+    "intent": {
+      "completion": "bash eval/require-tests.sh --lib journal:: -- dead_process_intent_becomes_interrupted missing_lease_file_counts_as_dead a_live_process_intent_is_left_alone finished_rows_drop_their_arguments drop_after_a_cancel_request_writes_cancelled drop_without_a_cancel_request_writes_interrupted panic_inside_guarded_writes_failed timeout_inside_guarded_writes_failed failed_intent_insert_does_not_run_the_tool interrupted_tool_call_becomes_one_ask_again_approval ask_pass_commits_the_approval_and_the_row_together interrupted_calls_from_two_sessions_get_two_approvals interrupted_calls_with_different_taint_get_two_approvals interrupted_parked_call_reopens_its_own_approval parked_call_whose_approval_cannot_reopen_gets_a_new_one live_child_process_group_delays_the_ask interrupted_action_uses_its_label pending_ask_again_matches_session_tool_and_args pending_ask_again_sees_unrecovered_rows live_parked_approvals_lists_only_live_leases dead_lease_files_are_swept args_hash_ignores_key_order prune_keeps_open_rows asked_rows_prune_once_their_approval_is_answered && cargo test --locked --lib -- journal::",
+      "constraints": "Toolchain: cargo, swift. No new dependencies unless the doc names them. Do not edit docs/designs/heron-harness-safety.md or other units' scopes. Owner invariants must hold: sandbox on by default; a tainted conversation's grants never reach shell; 'never' rules are lifted only in the app; memory never trusts outside content. Non-goals: heron-harness2.md's work, Linux/Windows sandboxes beyond not breaking them, opencode. No narrating comments. Each test must fail without the code it covers. ref/anchor-harness/ holds the anchor-harness sources at daed7ef for the ports.",
+      "context": "Spec: docs/designs/heron-harness-safety.md, Work units row W1, and the sections it cites. Read the whole spec section for your unit before writing code.",
+      "goal": "Effect journal module: SQL functions, process leases, `guarded`, two-pass recovery, ask-again texts, the `Resumer` hook (\u00a71, file 1)"
+    },
+    "max_retries": 1,
+    "rejected_count": 2,
+    "removed": false,
+    "result": {
+      "attempt_id": "df54d1d65b3d4bf2b35fd79b0582cd98",
+      "base_commit": "93a803d7819a4ed27e1dc9d03d46071aeff6e088",
+      "changed_files": [
+        "src/journal/lease.rs",
+        "src/journal/mod.rs",
+        "src/journal/sql.rs"
+      ],
+      "commit": "284799fd30cfe745835b4fcdd5003119eb2fcba8",
+      "diff_stats": {
+        "src/journal/lease.rs": {
+          "added": 205,
+          "deleted": 0
+        },
+        "src/journal/mod.rs": {
+          "added": 1230,
+          "deleted": 0
+        },
+        "src/journal/sql.rs": {
+          "added": 199,
+          "deleted": 2
+        }
+      }
+    },
+    "retry_at": null,
+    "retry_backoff_seconds": 60.0,
+    "shipped": {
+      "feat/harness-safety": {
+        "base_commit": "93a803d7819a4ed27e1dc9d03d46071aeff6e088",
+        "diverged": false,
+        "forced": false,
+        "merge_commit": "e76a9109c6985928b66085eb358042bb1dc77cab",
+        "result_commit": "284799fd30cfe745835b4fcdd5003119eb2fcba8",
+        "shipped_at": "2026-11-27T01:58:43.596858+00:00",
+        "target_branch": "feat/harness-safety"
+      }
+    },
+    "status": "done",
+    "title": "W1: Effect journal module: SQL functions, process leases, `guarded`, two-pass recove",
+    "version": 41,
+    "worktree": {
+      "base_branch": "feat/harness-safety",
+      "base_commit": "93a803d7819a4ed27e1dc9d03d46071aeff6e088",
+      "branch": "skein/HS-W1",
+      "path": "/Users/inan/Documents/PERSONAL/HERON-Project/.claude/worktrees/peaceful-goodall-2303aa/.skein/worktrees/HS-W1"
+    }
+  },
+  "HS-W2": {
+    "attempts": [
+      {
+        "attempt_id": "8f6f74782c28411ebdddd3b5dfd8b658",
+        "ended_at": "2026-11-26T22:15:40.486921+00:00",
+        "error": "",
         "holder": "agent-3",
-        "outcome": "failed",
-        "started_at": "2026-11-22T23:52:28.306760+00:00"
+        "outcome": "done",
+        "started_at": "2026-11-26T22:13:45.669298+00:00"
+      }
+    ],
+    "attempts_used": 0,
+    "backend": "claude_build_rust",
+    "backend_config": {
+      "effort": "high",
+      "model": "sonnet"
+    },
+    "blast_radius": [
+      "src/repeat/**"
+    ],
+    "change_policy": "warn",
+    "claim": {
+      "attempt_id": null,
+      "base_branch": null,
+      "claim_token": null,
+      "claimed_at": null,
+      "holder": null,
+      "last_heartbeat": null,
+      "node_version": null,
+      "ttl_seconds": null,
+      "worker_id": null
+    },
+    "depends_on": [],
+    "evidence": [
+      {
+        "command": "bash eval/require-tests.sh --lib repeat:: -- identical_calls_stop_at_the_limit any_difference_resets_the_count limit_zero_disables_and_one_stops_immediately a_repeating_block_of_calls_is_a_loop failures_that_differ_only_in_digits_are_repeats same_call_count_is_three_after_three_identical_calls same_call_count_ignores_results shell_exit_code_line_counts_as_failure shell_timeout_counts_as_failure stop_text_uses_one_template && cargo test --locked --lib -- repeat::",
+        "duration_ms": 872,
+        "exit_code": 0,
+        "output_ref": "/Users/inan/Documents/PERSONAL/HERON-Project/.claude/worktrees/peaceful-goodall-2303aa/.skein/evidence/HS-W2_20261126T221539486936_0.log"
       },
       {
-        "attempt_id": "e6c5a45c0090429c9ab3ae680fdd26f3",
-        "ended_at": "2026-11-23T00:01:28.264109+00:00",
-        "error": "completion command failed (adapter exit=1); see evidence",
-        "holder": "agent-3",
-        "outcome": "failed",
-        "started_at": "2026-11-22T23:57:41.089734+00:00"
-      },
+        "command": "<adapter:claude_build_rust>",
+        "exit_code": 0,
+        "output_ref": "/Users/inan/Documents/PERSONAL/HERON-Project/.claude/worktrees/peaceful-goodall-2303aa/.skein/evidence/HS-W2_20261126T221540360094_adapter.log"
+      }
+    ],
+    "handoff_note": "Done. Verification passed. Last output: Language server \"plugin:rust-analyzer-lsp:rust-analyzer\" couldn't start. Start claude --debug in a terminal and have Claude work on a file that server handles. The debug log may have the reason.",
+    "id": "HS-W2",
+    "integration_for": null,
+    "intent": {
+      "completion": "bash eval/require-tests.sh --lib repeat:: -- identical_calls_stop_at_the_limit any_difference_resets_the_count limit_zero_disables_and_one_stops_immediately a_repeating_block_of_calls_is_a_loop failures_that_differ_only_in_digits_are_repeats same_call_count_is_three_after_three_identical_calls same_call_count_ignores_results shell_exit_code_line_counts_as_failure shell_timeout_counts_as_failure stop_text_uses_one_template && cargo test --locked --lib -- repeat::",
+      "constraints": "Toolchain: cargo, swift. No new dependencies unless the doc names them. Do not edit docs/designs/heron-harness-safety.md or other units' scopes. Owner invariants must hold: sandbox on by default; a tainted conversation's grants never reach shell; 'never' rules are lifted only in the app; memory never trusts outside content. Non-goals: heron-harness2.md's work, Linux/Windows sandboxes beyond not breaking them, opencode. No narrating comments. Each test must fail without the code it covers. ref/anchor-harness/ holds the anchor-harness sources at daed7ef for the ports.",
+      "context": "Spec: docs/designs/heron-harness-safety.md, Work units row W2, and the sections it cites. Read the whole spec section for your unit before writing code.",
+      "goal": "`RepeatGuard` ported from anchor-harness `repeats.rs`, with the failure rule and one notice template (\u00a72, file 2)"
+    },
+    "max_retries": 1,
+    "rejected_count": 1,
+    "removed": false,
+    "result": {
+      "attempt_id": "8f6f74782c28411ebdddd3b5dfd8b658",
+      "base_commit": "730a48c5c1c0d3ed3f379c238c87f1ea22563485",
+      "changed_files": [
+        "src/repeat/mod.rs"
+      ],
+      "commit": "86f690240cbd352e88753f6ddcb13d90a4ade2cc",
+      "diff_stats": {
+        "src/repeat/mod.rs": {
+          "added": 281,
+          "deleted": 0
+        }
+      }
+    },
+    "retry_at": null,
+    "retry_backoff_seconds": 60.0,
+    "shipped": {
+      "feat/harness-safety": {
+        "base_commit": "730a48c5c1c0d3ed3f379c238c87f1ea22563485",
+        "diverged": true,
+        "forced": true,
+        "merge_commit": "bf41c10c4b3a17502500bfaa3dc526981bc03476",
+        "result_commit": "86f690240cbd352e88753f6ddcb13d90a4ade2cc",
+        "shipped_at": "2026-11-27T01:58:43.995379+00:00",
+        "target_branch": "feat/harness-safety"
+      }
+    },
+    "status": "done",
+    "title": "W2: `RepeatGuard` ported from anchor-harness `repeats.rs`, with the failure rule and",
+    "version": 9,
+    "worktree": {
+      "base_branch": "feat/harness-safety",
+      "base_commit": "730a48c5c1c0d3ed3f379c238c87f1ea22563485",
+      "branch": "skein/HS-W2",
+      "path": "/Users/inan/Documents/PERSONAL/HERON-Project/.claude/worktrees/peaceful-goodall-2303aa/.skein/worktrees/HS-W2"
+    }
+  },
+  "HS-W3": {
+    "attempts": [
       {
-        "attempt_id": "95f3248b2d1e442f8fe48f3f6e51c7ed",
-        "ended_at": "2026-11-23T00:08:20.975587+00:00",
-        "error": "completion command failed (adapter exit=1); see evidence",
-        "holder": "agent-3",
-        "outcome": "failed",
-        "started_at": "2026-11-23T00:04:43.017355+00:00"
-      },
-      {
-        "attempt_id": "290dd95b3fc245708eb3c2cc1da94a8b",
-        "ended_at": "2026-11-23T04:42:43.494851+00:00",
+        "attempt_id": "1c38979a8e1e4292901ac5d1d0612f79",
+        "ended_at": "2026-11-26T22:18:50.112040+00:00",
         "error": "",
         "holder": "agent-1",
         "outcome": "done",
-        "started_at": "2026-11-23T03:47:06.456802+00:00"
+        "started_at": "2026-11-26T22:13:45.903426+00:00"
       }
     ],
-    "attempts_used": 3,
+    "attempts_used": 0,
+    "backend": "claude_build_rust",
+    "backend_config": {
+      "effort": "high",
+      "model": "sonnet"
+    },
+    "blast_radius": [
+      "src/egress/**"
+    ],
+    "change_policy": "warn",
+    "claim": {
+      "attempt_id": null,
+      "base_branch": null,
+      "claim_token": null,
+      "claimed_at": null,
+      "holder": null,
+      "last_heartbeat": null,
+      "node_version": null,
+      "ttl_seconds": null,
+      "worker_id": null
+    },
+    "depends_on": [],
+    "evidence": [
+      {
+        "command": "bash eval/require-tests.sh --lib egress:: -- decisions head_parsing refuses_disallowed_tunnels_over_the_wire wildcard_needs_a_real_label_and_ips_are_refused_even_if_listed dropping_the_proxy_closes_its_port oversized_request_head_is_dropped sni_is_read_from_a_client_hello client_hello_parser_edges only_public_addresses_are_reachable allowlisted_names_resolving_to_internal_addresses_are_refused the_tls_server_name_must_match_the_connect_host rules_deny_outbound_ip_except_loopback deny_local_port_overrides_loopback rules_deny_the_resolver_socket daemon_sockets_are_denied blocked_hosts_are_named_once_with_their_reason default_list_excludes_crates_io host_entries_are_validated && cargo test --locked --lib -- egress::",
+        "duration_ms": 2388,
+        "exit_code": 0,
+        "output_ref": "/Users/inan/Documents/PERSONAL/HERON-Project/.claude/worktrees/peaceful-goodall-2303aa/.skein/evidence/HS-W3_20261126T221847602665_0.log"
+      },
+      {
+        "command": "<adapter:claude_build_rust>",
+        "exit_code": 0,
+        "output_ref": "/Users/inan/Documents/PERSONAL/HERON-Project/.claude/worktrees/peaceful-goodall-2303aa/.skein/evidence/HS-W3_20261126T221850002382_adapter.log"
+      }
+    ],
+    "handoff_note": "Done. Verification passed. Last output: Language server \"plugin:rust-analyzer-lsp:rust-analyzer\" couldn't start. Start claude --debug in a terminal and have Claude work on a file that server handles. The debug log may have the reason.",
+    "id": "HS-W3",
+    "integration_for": null,
+    "intent": {
+      "completion": "bash eval/require-tests.sh --lib egress:: -- decisions head_parsing refuses_disallowed_tunnels_over_the_wire wildcard_needs_a_real_label_and_ips_are_refused_even_if_listed dropping_the_proxy_closes_its_port oversized_request_head_is_dropped sni_is_read_from_a_client_hello client_hello_parser_edges only_public_addresses_are_reachable allowlisted_names_resolving_to_internal_addresses_are_refused the_tls_server_name_must_match_the_connect_host rules_deny_outbound_ip_except_loopback deny_local_port_overrides_loopback rules_deny_the_resolver_socket daemon_sockets_are_denied blocked_hosts_are_named_once_with_their_reason default_list_excludes_crates_io host_entries_are_validated && cargo test --locked --lib -- egress::",
+      "constraints": "Toolchain: cargo, swift. No new dependencies unless the doc names them. Do not edit docs/designs/heron-harness-safety.md or other units' scopes. Owner invariants must hold: sandbox on by default; a tainted conversation's grants never reach shell; 'never' rules are lifted only in the app; memory never trusts outside content. Non-goals: heron-harness2.md's work, Linux/Windows sandboxes beyond not breaking them, opencode. No narrating comments. Each test must fail without the code it covers. ref/anchor-harness/ holds the anchor-harness sources at daed7ef for the ports.",
+      "context": "Spec: docs/designs/heron-harness-safety.md, Work units row W3, and the sections it cites. Read the whole spec section for your unit before writing code.",
+      "goal": "Egress proxy ported from anchor-harness `proxy.rs`, Seatbelt network rules, proxy env, blocked-host notes (\u00a73.2, file 3). Supervisor"
+    },
+    "max_retries": 1,
+    "rejected_count": 0,
+    "removed": false,
+    "result": {
+      "attempt_id": "1c38979a8e1e4292901ac5d1d0612f79",
+      "base_commit": "122636bc958fab94a639dc98eb783c5796a9c6e7",
+      "changed_files": [
+        "src/egress/mod.rs",
+        "src/egress/proxy.rs",
+        "src/egress/proxy/net.rs"
+      ],
+      "commit": "19e69a982d25d3406a974149f70748be7a35b132",
+      "diff_stats": {
+        "src/egress/mod.rs": {
+          "added": 274,
+          "deleted": 0
+        },
+        "src/egress/proxy.rs": {
+          "added": 506,
+          "deleted": 0
+        },
+        "src/egress/proxy/net.rs": {
+          "added": 120,
+          "deleted": 0
+        }
+      }
+    },
+    "retry_at": null,
+    "retry_backoff_seconds": 60.0,
+    "shipped": {
+      "feat/harness-safety": {
+        "base_commit": "122636bc958fab94a639dc98eb783c5796a9c6e7",
+        "diverged": true,
+        "forced": true,
+        "merge_commit": "6ab9d897d31f32989fe7bca66339fe09c5540887",
+        "result_commit": "19e69a982d25d3406a974149f70748be7a35b132",
+        "shipped_at": "2026-11-27T01:58:44.417043+00:00",
+        "target_branch": "feat/harness-safety"
+      }
+    },
+    "status": "done",
+    "title": "W3: Egress proxy ported from anchor-harness `proxy.rs`, Seatbelt network rules, prox",
+    "version": 15,
+    "worktree": {
+      "base_branch": "feat/harness-safety",
+      "base_commit": "122636bc958fab94a639dc98eb783c5796a9c6e7",
+      "branch": "skein/HS-W3",
+      "path": "/Users/inan/Documents/PERSONAL/HERON-Project/.claude/worktrees/peaceful-goodall-2303aa/.skein/worktrees/HS-W3"
+    }
+  },
+  "HS-W4": {
+    "attempts": [
+      {
+        "attempt_id": "30b76b8bed7840b7b399fdd9a011186a",
+        "ended_at": "2026-11-26T22:30:49.147790+00:00",
+        "error": "",
+        "holder": "agent-3",
+        "outcome": "done",
+        "started_at": "2026-11-26T22:15:40.633334+00:00"
+      }
+    ],
+    "attempts_used": 0,
+    "backend": "claude_build_rust",
+    "backend_config": {
+      "effort": "high",
+      "model": "sonnet"
+    },
+    "blast_radius": [
+      "src/protect/**"
+    ],
+    "change_policy": "warn",
+    "claim": {
+      "attempt_id": null,
+      "base_branch": null,
+      "claim_token": null,
+      "claimed_at": null,
+      "holder": null,
+      "last_heartbeat": null,
+      "node_version": null,
+      "ttl_seconds": null,
+      "worker_id": null
+    },
+    "depends_on": [],
+    "evidence": [
+      {
+        "command": "bash eval/require-tests.sh --lib protect:: -- scan_finds_repos_and_names_at_any_depth_but_skips_big_dirs file_tools_refuse_protected_names_and_git apply_protects_existing_repos_and_names snapshots_see_changes_to_protected_entries_only a_new_repository_may_hold_only_samples_and_plain_config claude_home_items_and_mcp_servers_are_snapshotted git_config_keys_are_parsed git_config_keys_on_the_header_line_are_seen a_quote_in_a_repo_path_keeps_the_profile_valid protected_names_match_at_any_depth git_file_resolves_to_common_dir git_component_in_a_write_path_is_protected new_repo_with_sample_hooks_is_not_a_change cloned_repo_with_branch_and_remote_keys_is_not_a_change new_repo_with_hooks_path_is_a_change default_heron_home_files_are_protected_when_heron_home_is_overridden heron_home_folder_itself_is_not_protected rules_return_repo_paths_for_refused_ancestors hooks_rule_allows_sample_names workspace_path_is_escaped_in_rules home_rules_only_cover_paths_inside_writable_folders scan_stops_at_the_limit_and_says_so truncated_scan_is_a_change snapshot_leaves_out_heron_db_and_leases snapshot_diff_reports_paths_only refusal_for_names_the_path_and_label a_write_under_claude_worktrees_is_allowed && cargo test --locked --lib -- protect::",
+        "duration_ms": 1707,
+        "exit_code": 0,
+        "output_ref": "/Users/inan/Documents/PERSONAL/HERON-Project/.claude/worktrees/peaceful-goodall-2303aa/.skein/evidence/HS-W4_20261126T223047344918_0.log"
+      },
+      {
+        "command": "<adapter:claude_build_rust>",
+        "exit_code": 0,
+        "output_ref": "/Users/inan/Documents/PERSONAL/HERON-Project/.claude/worktrees/peaceful-goodall-2303aa/.skein/evidence/HS-W4_20261126T223049053512_adapter.log"
+      }
+    ],
+    "handoff_note": "Done. Verification passed. Last output: Language server \"plugin:rust-analyzer-lsp:rust-analyzer\" couldn't start. Start claude --debug in a terminal and have Claude work on a file that server handles. The debug log may have the reason.",
+    "id": "HS-W4",
+    "integration_for": null,
+    "intent": {
+      "completion": "bash eval/require-tests.sh --lib protect:: -- scan_finds_repos_and_names_at_any_depth_but_skips_big_dirs file_tools_refuse_protected_names_and_git apply_protects_existing_repos_and_names snapshots_see_changes_to_protected_entries_only a_new_repository_may_hold_only_samples_and_plain_config claude_home_items_and_mcp_servers_are_snapshotted git_config_keys_are_parsed git_config_keys_on_the_header_line_are_seen a_quote_in_a_repo_path_keeps_the_profile_valid protected_names_match_at_any_depth git_file_resolves_to_common_dir git_component_in_a_write_path_is_protected new_repo_with_sample_hooks_is_not_a_change cloned_repo_with_branch_and_remote_keys_is_not_a_change new_repo_with_hooks_path_is_a_change default_heron_home_files_are_protected_when_heron_home_is_overridden heron_home_folder_itself_is_not_protected rules_return_repo_paths_for_refused_ancestors hooks_rule_allows_sample_names workspace_path_is_escaped_in_rules home_rules_only_cover_paths_inside_writable_folders scan_stops_at_the_limit_and_says_so truncated_scan_is_a_change snapshot_leaves_out_heron_db_and_leases snapshot_diff_reports_paths_only refusal_for_names_the_path_and_label a_write_under_claude_worktrees_is_allowed && cargo test --locked --lib -- protect::",
+      "constraints": "Toolchain: cargo, swift. No new dependencies unless the doc names them. Do not edit docs/designs/heron-harness-safety.md or other units' scopes. Owner invariants must hold: sandbox on by default; a tainted conversation's grants never reach shell; 'never' rules are lifted only in the app; memory never trusts outside content. Non-goals: heron-harness2.md's work, Linux/Windows sandboxes beyond not breaking them, opencode. No narrating comments. Each test must fail without the code it covers. ref/anchor-harness/ holds the anchor-harness sources at daed7ef for the ports.",
+      "context": "Spec: docs/designs/heron-harness-safety.md, Work units row W4, and the sections it cites. Read the whole spec section for your unit before writing code.",
+      "goal": "Protected list ported from anchor-harness `protect.rs`, `is_protected`, Seatbelt write rules, the bounded scan, snapshots and diff (\u00a73.1, \u00a73.3, file 4). Supervisor"
+    },
+    "max_retries": 1,
+    "rejected_count": 0,
+    "removed": false,
+    "result": {
+      "attempt_id": "30b76b8bed7840b7b399fdd9a011186a",
+      "base_commit": "00b920abd11c62070cae9bf944853ec974c502fc",
+      "changed_files": [
+        "src/protect/mod.rs",
+        "src/protect/scan.rs"
+      ],
+      "commit": "b987ba1faa65d337d11e3f9c3e0396a274d70d3d",
+      "diff_stats": {
+        "src/protect/mod.rs": {
+          "added": 1197,
+          "deleted": 0
+        },
+        "src/protect/scan.rs": {
+          "added": 179,
+          "deleted": 0
+        }
+      }
+    },
+    "retry_at": null,
+    "retry_backoff_seconds": 60.0,
+    "shipped": {
+      "feat/harness-safety": {
+        "base_commit": "00b920abd11c62070cae9bf944853ec974c502fc",
+        "diverged": true,
+        "forced": true,
+        "merge_commit": "9d08ef018119e103023ce9fd0a536ec29c0054b3",
+        "result_commit": "b987ba1faa65d337d11e3f9c3e0396a274d70d3d",
+        "shipped_at": "2026-11-27T01:58:44.875560+00:00",
+        "target_branch": "feat/harness-safety"
+      }
+    },
+    "status": "done",
+    "title": "W4: Protected list ported from anchor-harness `protect.rs`, `is_protected`, Seatbelt",
+    "version": 35,
+    "worktree": {
+      "base_branch": "feat/harness-safety",
+      "base_commit": "00b920abd11c62070cae9bf944853ec974c502fc",
+      "branch": "skein/HS-W4",
+      "path": "/Users/inan/Documents/PERSONAL/HERON-Project/.claude/worktrees/peaceful-goodall-2303aa/.skein/worktrees/HS-W4"
+    }
+  },
+  "HS-W5": {
+    "attempts": [
+      {
+        "attempt_id": "bfa2ac3e8b46401e9dd6ea5ffd33394d",
+        "ended_at": "2026-11-26T22:23:58.992526+00:00",
+        "error": "",
+        "holder": "agent-1",
+        "outcome": "done",
+        "started_at": "2026-11-26T22:18:50.306301+00:00"
+      }
+    ],
+    "attempts_used": 0,
+    "backend": "claude_build_rust",
+    "backend_config": {
+      "effort": "high",
+      "model": "sonnet"
+    },
+    "blast_radius": [
+      "src/toolchain/**"
+    ],
+    "change_policy": "warn",
+    "claim": {
+      "attempt_id": null,
+      "base_branch": null,
+      "claim_token": null,
+      "claimed_at": null,
+      "holder": null,
+      "last_heartbeat": null,
+      "node_version": null,
+      "ttl_seconds": null,
+      "worker_id": null
+    },
+    "depends_on": [],
+    "evidence": [
+      {
+        "command": "bash eval/require-tests.sh --lib toolchain:: -- changed_binary_is_reported libexec_change_is_reported touch_without_content_change_stays_trusted new_toolchain_folder_is_a_change rust_src_and_docs_are_ignored names_rust_tool_finds_cargo_after_a_pipe names_rust_tool_skips_env_and_assignments changed_toolchain_is_read_denied no_baseline_adds_no_denies change_is_noticed_once trust_current_makes_state_trusted exported_baseline_imports_into_another_store export_without_a_baseline_fails import_refuses_a_malformed_or_existing_baseline trust_with_a_stale_since_is_refused stat_refresh_skips_a_file_that_changed_while_hashing && cargo test --locked --lib -- toolchain::",
+        "duration_ms": 888,
+        "exit_code": 0,
+        "output_ref": "/Users/inan/Documents/PERSONAL/HERON-Project/.claude/worktrees/peaceful-goodall-2303aa/.skein/evidence/HS-W5_20261126T222357881888_0.log"
+      },
+      {
+        "command": "<adapter:claude_build_rust>",
+        "exit_code": 0,
+        "output_ref": "/Users/inan/Documents/PERSONAL/HERON-Project/.claude/worktrees/peaceful-goodall-2303aa/.skein/evidence/HS-W5_20261126T222358771806_adapter.log"
+      }
+    ],
+    "handoff_note": "Done. Verification passed. Last output: Language server \"plugin:rust-analyzer-lsp:rust-analyzer\" couldn't start. Start claude --debug in a terminal and have Claude work on a file that server handles. The debug log may have the reason.",
+    "id": "HS-W5",
+    "integration_for": null,
+    "intent": {
+      "completion": "bash eval/require-tests.sh --lib toolchain:: -- changed_binary_is_reported libexec_change_is_reported touch_without_content_change_stays_trusted new_toolchain_folder_is_a_change rust_src_and_docs_are_ignored names_rust_tool_finds_cargo_after_a_pipe names_rust_tool_skips_env_and_assignments changed_toolchain_is_read_denied no_baseline_adds_no_denies change_is_noticed_once trust_current_makes_state_trusted exported_baseline_imports_into_another_store export_without_a_baseline_fails import_refuses_a_malformed_or_existing_baseline trust_with_a_stale_since_is_refused stat_refresh_skips_a_file_that_changed_while_hashing && cargo test --locked --lib -- toolchain::",
+      "constraints": "Toolchain: cargo, swift. No new dependencies unless the doc names them. Do not edit docs/designs/heron-harness-safety.md or other units' scopes. Owner invariants must hold: sandbox on by default; a tainted conversation's grants never reach shell; 'never' rules are lifted only in the app; memory never trusts outside content. Non-goals: heron-harness2.md's work, Linux/Windows sandboxes beyond not breaking them, opencode. No narrating comments. Each test must fail without the code it covers. ref/anchor-harness/ holds the anchor-harness sources at daed7ef for the ports.",
+      "context": "Spec: docs/designs/heron-harness-safety.md, Work units row W5, and the sections it cites. Read the whole spec section for your unit before writing code.",
+      "goal": "Toolchain manifest, stat-then-hash check, trust, `names_rust_tool`, `seatbelt_denies`, baseline export and import (\u00a73.4, file 5). Manual hold: added to the graph only after the owner answers OQ1, and only under its default (Pre-S3)"
+    },
+    "max_retries": 1,
+    "rejected_count": 0,
+    "removed": false,
+    "result": {
+      "attempt_id": "bfa2ac3e8b46401e9dd6ea5ffd33394d",
+      "base_commit": "c686205b5013d71404cb1f7fb90620e17b82983b",
+      "changed_files": [
+        "src/toolchain/mod.rs"
+      ],
+      "commit": "f229e237a98f3e0dee0588937c246dace0e1de24",
+      "diff_stats": {
+        "src/toolchain/mod.rs": {
+          "added": 756,
+          "deleted": 0
+        }
+      }
+    },
+    "retry_at": null,
+    "retry_backoff_seconds": 60.0,
+    "shipped": {
+      "feat/harness-safety": {
+        "base_commit": "c686205b5013d71404cb1f7fb90620e17b82983b",
+        "diverged": true,
+        "forced": true,
+        "merge_commit": "18f7076342e962456d12735cafc9a2b4042c1a40",
+        "result_commit": "f229e237a98f3e0dee0588937c246dace0e1de24",
+        "shipped_at": "2026-11-27T01:58:45.267751+00:00",
+        "target_branch": "feat/harness-safety"
+      }
+    },
+    "status": "done",
+    "title": "W5: Toolchain manifest, stat-then-hash check, trust, `names_rust_tool`, `seatbelt_de",
+    "version": 15,
+    "worktree": {
+      "base_branch": "feat/harness-safety",
+      "base_commit": "c686205b5013d71404cb1f7fb90620e17b82983b",
+      "branch": "skein/HS-W5",
+      "path": "/Users/inan/Documents/PERSONAL/HERON-Project/.claude/worktrees/peaceful-goodall-2303aa/.skein/worktrees/HS-W5"
+    }
+  },
+  "HS-W6a": {
+    "attempts": [
+      {
+        "attempt_id": "67edf00e469b4871b8869ab8a11765de",
+        "ended_at": "2026-11-26T23:01:14.657157+00:00",
+        "error": "backend timed out after 1800.0s (holder=agent-2); see evidence",
+        "holder": "agent-2",
+        "outcome": "timeout",
+        "started_at": "2026-11-26T22:31:13.650709+00:00"
+      },
+      {
+        "attempt_id": "45fff5deab0547c38610cd123eed871c",
+        "ended_at": "2026-11-26T23:09:31.904363+00:00",
+        "error": "",
+        "holder": "agent-2",
+        "outcome": "done",
+        "started_at": "2026-11-26T23:02:28.124367+00:00"
+      }
+    ],
+    "attempts_used": 0,
     "backend": "claude_build_rust",
     "backend_config": {
       "effort": "high",
@@ -63,503 +539,133 @@
       "ttl_seconds": null,
       "worker_id": null
     },
-    "depends_on": [],
-    "evidence": [
-      {
-        "command": "cargo test --locked --lib && cargo clippy --locked --all-targets -- -D warnings && [ \"$(git grep -c 'OUTSIDE_SOURCES.contains' -- src | awk -F: '{s+=$2} END {print s+0}')\" = 1 ] && git grep -q 'OUTSIDE_SOURCES.contains' -- src/memory.rs && ! git grep -q 'pub const OUTSIDE_SOURCES' -- src && L=\"$(cargo test --locked --lib -- --list 2>/dev/null)\" && I=\"$(cargo test --locked --lib -- --list --ignored 2>/dev/null)\" && for t in oauth::tests::i1_a_sign_in_writes_only_its_own_account oauth::tests::i2_a_sync_that_outlives_its_account_writes_nothing sources::tests::i2_learning_stops_when_its_account_changes oauth::tests::i3_disconnect_removes_one_account_and_keeps_the_other oauth::tests::i3_a_vault_read_error_never_empties_the_registry memory::tests::i4_every_account_source_counts_as_outside oauth::tests::i5_migration_can_stop_after_any_step_and_run_again oauth::tests::i5_migration_never_overwrites_an_existing_record oauth::tests::i5_disconnect_during_an_incomplete_upgrade_stays_disconnected server::tests::i6_provider_error_text_is_never_shown server::tests::i7_oauth_status_lists_accounts_without_secrets oauth::tests::i8_two_accounts_sync_at_once_with_their_own_tokens memory::tests::i9_a_fact_seen_in_two_accounts_stays_in_each oauth::tests::account_ids_are_stable_hashes_of_the_subject oauth::tests::admission_table_rows oauth::tests::begin_sends_the_prompt_and_hint_for_each_request oauth::tests::adding_a_listed_account_renews_it_and_keeps_its_data oauth::tests::sign_in_again_as_a_different_account_is_refused oauth::tests::the_cap_refuses_a_new_account_but_not_a_renewal oauth::tests::an_expired_grant_signs_the_account_out oauth::tests::a_stale_invalid_grant_never_signs_out_a_renewed_account oauth::tests::a_failed_record_write_keeps_the_old_entries oauth::tests::migration_files_a_fallback_file_token_as_signed_out oauth::tests::migration_files_a_connection_without_a_subject_under_a_fixed_id oauth::tests::migration_stops_on_an_unreadable_old_subject oauth::tests::failure_codes_map_to_fixed_messages config::tests::a_checked_read_of_a_missing_entry_is_none sources::tests::learn_one_refuses_a_bare_oauth_base store::tests::rename_sources_moves_rows_and_drops_duplicates store::tests::family_queries_match_bare_and_suffixed_names_only store::tests::the_first_migration_backup_survives_a_retry server::tests::provider_level_delete_refuses_when_two_accounts_exist server::tests::provider_level_sync_and_delete_with_zero_and_one_account server::tests::sign_in_records_report_added_renewed_and_failed server::tests::start_picks_the_client_id_in_order server::tests::start_with_an_unknown_account_id_is_404 server::tests::the_sign_in_map_refuses_a_seventeenth_record server::tests::disconnect_fails_waiting_sign_ins_with_a_message server::tests::oauth_status_reports_upgrade_pending_and_client_configured server::tests::bare_rows_can_be_erased_once_the_migration_is_done server::tests::disconnect_source_refuses_legacy_email_while_a_signed_out_account_is_listed ; do printf '%s\\n' \"$L\" | grep -qx \"$t: test\" || exit 1; ! printf '%s\\n' \"$I\" | grep -qx \"$t: test\" || exit 1; done && printf '%s\\n' \"$L\" | grep -qx 'oauth::tests::reconnecting_the_same_account_keeps_its_data_vault_live: test'",
-        "duration_ms": 44682,
-        "exit_code": 0,
-        "output_ref": "/Users/inan/Documents/PERSONAL/HERON-Project/.claude/worktrees/cranky-herschel-26c8ef/.skein/evidence/MA1_20261123T044158617046_0.log"
-      },
-      {
-        "command": "<adapter:claude_build_rust>",
-        "exit_code": 0,
-        "output_ref": "/Users/inan/Documents/PERSONAL/HERON-Project/.claude/worktrees/cranky-herschel-26c8ef/.skein/evidence/MA1_20261123T044243301068_adapter.log"
-      }
-    ],
-    "handoff_note": "Done. Verification passed. Last output: Language server \"plugin:rust-analyzer-lsp:rust-analyzer\" couldn't start. Start claude --debug in a terminal and have Claude work on a file that server handles. The debug log may have the reason.",
-    "id": "MA1",
-    "integration_for": null,
-    "intent": {
-      "completion": "cargo test --locked --lib && cargo clippy --locked --all-targets -- -D warnings && [ \"$(git grep -c 'OUTSIDE_SOURCES.contains' -- src | awk -F: '{s+=$2} END {print s+0}')\" = 1 ] && git grep -q 'OUTSIDE_SOURCES.contains' -- src/memory.rs && ! git grep -q 'pub const OUTSIDE_SOURCES' -- src && L=\"$(cargo test --locked --lib -- --list 2>/dev/null)\" && I=\"$(cargo test --locked --lib -- --list --ignored 2>/dev/null)\" && for t in oauth::tests::i1_a_sign_in_writes_only_its_own_account oauth::tests::i2_a_sync_that_outlives_its_account_writes_nothing sources::tests::i2_learning_stops_when_its_account_changes oauth::tests::i3_disconnect_removes_one_account_and_keeps_the_other oauth::tests::i3_a_vault_read_error_never_empties_the_registry memory::tests::i4_every_account_source_counts_as_outside oauth::tests::i5_migration_can_stop_after_any_step_and_run_again oauth::tests::i5_migration_never_overwrites_an_existing_record oauth::tests::i5_disconnect_during_an_incomplete_upgrade_stays_disconnected server::tests::i6_provider_error_text_is_never_shown server::tests::i7_oauth_status_lists_accounts_without_secrets oauth::tests::i8_two_accounts_sync_at_once_with_their_own_tokens memory::tests::i9_a_fact_seen_in_two_accounts_stays_in_each oauth::tests::account_ids_are_stable_hashes_of_the_subject oauth::tests::admission_table_rows oauth::tests::begin_sends_the_prompt_and_hint_for_each_request oauth::tests::adding_a_listed_account_renews_it_and_keeps_its_data oauth::tests::sign_in_again_as_a_different_account_is_refused oauth::tests::the_cap_refuses_a_new_account_but_not_a_renewal oauth::tests::an_expired_grant_signs_the_account_out oauth::tests::a_stale_invalid_grant_never_signs_out_a_renewed_account oauth::tests::a_failed_record_write_keeps_the_old_entries oauth::tests::migration_files_a_fallback_file_token_as_signed_out oauth::tests::migration_files_a_connection_without_a_subject_under_a_fixed_id oauth::tests::migration_stops_on_an_unreadable_old_subject oauth::tests::failure_codes_map_to_fixed_messages config::tests::a_checked_read_of_a_missing_entry_is_none sources::tests::learn_one_refuses_a_bare_oauth_base store::tests::rename_sources_moves_rows_and_drops_duplicates store::tests::family_queries_match_bare_and_suffixed_names_only store::tests::the_first_migration_backup_survives_a_retry server::tests::provider_level_delete_refuses_when_two_accounts_exist server::tests::provider_level_sync_and_delete_with_zero_and_one_account server::tests::sign_in_records_report_added_renewed_and_failed server::tests::start_picks_the_client_id_in_order server::tests::start_with_an_unknown_account_id_is_404 server::tests::the_sign_in_map_refuses_a_seventeenth_record server::tests::disconnect_fails_waiting_sign_ins_with_a_message server::tests::oauth_status_reports_upgrade_pending_and_client_configured server::tests::bare_rows_can_be_erased_once_the_migration_is_done server::tests::disconnect_source_refuses_legacy_email_while_a_signed_out_account_is_listed ; do printf '%s\\n' \"$L\" | grep -qx \"$t: test\" || exit 1; ! printf '%s\\n' \"$I\" | grep -qx \"$t: test\" || exit 1; done && printf '%s\\n' \"$L\" | grep -qx 'oauth::tests::reconnecting_the_same_account_keeps_its_data_vault_live: test'",
-      "constraints": "Non-Goals of the design doc. No new crates or Swift packages. No secrets in code, tests or fixtures (use made-up tokens like refresh-a). Every test the check requires must run on every OS: no #[ignore] and no #[cfg(target_os)] on them. Keep existing behaviour for anything the doc does not change. Do not commit: skein commits when the check passes. Do not edit docs/designs/**. Conventional naming as in the doc; test names exactly as the doc lists them.",
-      "context": "Spec: docs/designs/heron-multi-account.md (approved 2026-11-23). It is the single source of truth; read the Terms, the section(s) named in the goal, Test seams, and the Verification Plan before writing code. Its file:line citations are from PR #72 at 614d681; PR #72 has since merged into main as c5bed91 with more commits (it added a mail_local Mac Mail source), so re-locate every cited symbol by name in the current tree rather than trusting line numbers.",
-      "goal": "Implement Detailed Implementation Plan items 1-8 of the spec: per-account vault records and registry, admission, per-account locks and epochs, the signed-out flag, the migration inside App::own_background_work, SignInError and describe_failure, ProviderHttp and FakeProvider, the config.rs checked reads, fallback-file read and test vault, sources.rs names/learning/family reads, memory.rs private OUTSIDE_SOURCES plus is_outside plus the per-account near-match rule, store.rs rename_sources/family queries/one-time backup, and server.rs routes, sign-in records, callback, shapes and test seam. Write every test the spec names for these files. Spec sections: Terms, 1-9, 5a, Security invariants, Test seams, Verification Plan, Work units row U1."
-    },
-    "max_retries": 6,
-    "rejected_count": 3,
-    "removed": false,
-    "result": {
-      "attempt_id": "290dd95b3fc245708eb3c2cc1da94a8b",
-      "base_commit": "6296272af194e8bb682b9d9f316687d399a0a6e1",
-      "changed_files": [
-        "src/app.rs",
-        "src/config.rs",
-        "src/memory.rs",
-        "src/oauth.rs",
-        "src/server.rs",
-        "src/sources.rs",
-        "src/store.rs",
-        "src/oauth/tests.rs"
-      ],
-      "commit": "69b8694a7ea02cdfd5a7622eca8974a1bb0cbde4",
-      "diff_stats": {
-        "src/app.rs": {
-          "added": 4,
-          "deleted": 1
-        },
-        "src/config.rs": {
-          "added": 224,
-          "deleted": 12
-        },
-        "src/memory.rs": {
-          "added": 105,
-          "deleted": 8
-        },
-        "src/oauth.rs": {
-          "added": 839,
-          "deleted": 406
-        },
-        "src/oauth/tests.rs": {
-          "added": 852,
-          "deleted": 0
-        },
-        "src/server.rs": {
-          "added": 776,
-          "deleted": 101
-        },
-        "src/sources.rs": {
-          "added": 202,
-          "deleted": 68
-        },
-        "src/store.rs": {
-          "added": 184,
-          "deleted": 0
-        }
-      }
-    },
-    "retry_at": null,
-    "retry_backoff_seconds": 600.0,
-    "shipped": {},
-    "status": "done",
-    "title": "Multi-account: all Rust changes",
-    "version": 165,
-    "worktree": {
-      "base_branch": "feat/multi-account",
-      "base_commit": "6296272af194e8bb682b9d9f316687d399a0a6e1",
-      "branch": "skein/MA1",
-      "path": "/Users/inan/Documents/PERSONAL/HERON-Project/.claude/worktrees/cranky-herschel-26c8ef/.skein/worktrees/MA1"
-    }
-  },
-  "MA2": {
-    "attempts": [
-      {
-        "attempt_id": "8a33b3ef5a1e4ee4b94f861323479e08",
-        "ended_at": "2026-11-22T23:50:10.611555+00:00",
-        "error": "completion command failed (adapter exit=1); see evidence",
-        "holder": "agent-1",
-        "outcome": "failed",
-        "started_at": "2026-11-22T23:44:53.129232+00:00"
-      },
-      {
-        "attempt_id": "7d3df196bb034e918a102c269bd3c726",
-        "ended_at": "2026-11-22T23:54:55.807876+00:00",
-        "error": "completion command failed (adapter exit=1); see evidence",
-        "holder": "agent-1",
-        "outcome": "failed",
-        "started_at": "2026-11-22T23:51:15.185636+00:00"
-      },
-      {
-        "attempt_id": "67151294e7d3440ea3fae675607c70df",
-        "ended_at": "2026-11-23T00:00:38.528883+00:00",
-        "error": "completion command failed (adapter exit=1); see evidence",
-        "holder": "agent-1",
-        "outcome": "failed",
-        "started_at": "2026-11-22T23:56:46.730399+00:00"
-      },
-      {
-        "attempt_id": "84ef22e72e634d21822c31e8cfbd440b",
-        "ended_at": "2026-11-23T00:09:22.272096+00:00",
-        "error": "completion command failed (adapter exit=1); see evidence",
-        "holder": "agent-1",
-        "outcome": "failed",
-        "started_at": "2026-11-23T00:05:29.612366+00:00"
-      },
-      {
-        "attempt_id": "572554d150714c9ebdbfbbb1ac6e7e7e",
-        "ended_at": "2026-11-23T04:02:06.612493+00:00",
-        "error": "completion command failed (adapter exit=0); see evidence",
-        "holder": "agent-2",
-        "outcome": "failed",
-        "started_at": "2026-11-23T03:47:06.616475+00:00"
-      },
-      {
-        "attempt_id": "4cab9a211371416eb011b0d265f9cad3",
-        "ended_at": "2026-11-23T06:33:49.756973+00:00",
-        "error": "",
-        "holder": "agent-2",
-        "outcome": "done",
-        "started_at": "2026-11-23T06:31:32.779733+00:00"
-      }
-    ],
-    "attempts_used": 4,
-    "backend": "claude_build_swift",
-    "backend_config": {
-      "effort": "high",
-      "model": "sonnet"
-    },
-    "blast_radius": [
-      "macos/HeronMac/**"
-    ],
-    "change_policy": "warn",
-    "claim": {
-      "attempt_id": null,
-      "base_branch": null,
-      "claim_token": null,
-      "claimed_at": null,
-      "holder": null,
-      "last_heartbeat": null,
-      "node_version": null,
-      "ttl_seconds": null,
-      "worker_id": null
-    },
-    "depends_on": [],
-    "evidence": [
-      {
-        "command": "swift test --package-path macos/HeronMac && L=\"$(swift test list --package-path macos/HeronMac)\" && for t in testAddsASecondGoogleAccount testAddingAListedAccountShowsRenewed testDisconnectRemovesOnlyThatAccount testFailedSignInShowsTheCoreMessage testFailedFirstSyncShowsTheMessage testCapDisablesAddAnotherAccount testSignInAgainSendsTheAccountID testCancelStopsWaitingLocally testUpgradePendingShowsTheNotice testOAuthProvidersDecodeTheContractLiterals testConnectionsTabWithTwoGoogleAccountsLight ; do printf '%s\\n' \"$L\" | grep -q \"$t\" || exit 1; done",
-        "duration_ms": 30918,
-        "exit_code": 0,
-        "output_ref": "/Users/inan/Documents/PERSONAL/HERON-Project/.claude/worktrees/cranky-herschel-26c8ef/.skein/evidence/MA2_20261123T063317674136_0.log"
-      },
-      {
-        "command": "<adapter:claude_build_swift>",
-        "exit_code": 0,
-        "output_ref": "/Users/inan/Documents/PERSONAL/HERON-Project/.claude/worktrees/cranky-herschel-26c8ef/.skein/evidence/MA2_20261123T063348606797_adapter.log"
-      }
-    ],
-    "handoff_note": "Done. Verification passed. Last output: Next: run `swift test --package-path macos/HeronMac` outside the sandbox, then re-run the full completion check. If snapshots differ, delete the affected PNGs, run it once to record, and run it again. If compile errors show up, paste the first few and I'll fix them.",
-    "id": "MA2",
-    "integration_for": null,
-    "intent": {
-      "completion": "swift test --package-path macos/HeronMac && L=\"$(swift test list --package-path macos/HeronMac)\" && for t in testAddsASecondGoogleAccount testAddingAListedAccountShowsRenewed testDisconnectRemovesOnlyThatAccount testFailedSignInShowsTheCoreMessage testFailedFirstSyncShowsTheMessage testCapDisablesAddAnotherAccount testSignInAgainSendsTheAccountID testCancelStopsWaitingLocally testUpgradePendingShowsTheNotice testOAuthProvidersDecodeTheContractLiterals testConnectionsTabWithTwoGoogleAccountsLight ; do printf '%s\\n' \"$L\" | grep -q \"$t\" || exit 1; done",
-      "constraints": "Non-Goals of the design doc. No new crates or Swift packages. No secrets in code, tests or fixtures (use made-up tokens like refresh-a). Every test the check requires must run on every OS: no #[ignore] and no #[cfg(target_os)] on them. Keep existing behaviour for anything the doc does not change. Do not commit: skein commits when the check passes. Do not edit docs/designs/**. Conventional naming as in the doc; test names exactly as the doc lists them.",
-      "context": "Spec: docs/designs/heron-multi-account.md (approved 2026-11-23). It is the single source of truth; read the Terms, the section(s) named in the goal, Test seams, and the Verification Plan before writing code. Its file:line citations are from PR #72 at 614d681; PR #72 has since merged into main as c5bed91 with more commits (it added a mail_local Mac Mail source), so re-locate every cited symbol by name in the current tree rather than trusting line numbers.",
-      "goal": "Implement Detailed Implementation Plan items 9-11 of the spec in macos/HeronMac: models, wire decoders (the section 9 JSON literals are the contract), CoreClient and protocol, ManagedCoreClient, PreviewCoreClient controls, SettingsStore (provider(_:), accounts(_:), PendingDisconnect, polling with first_sync, local Cancel), ProviderSection and account rows in ConnectionsViews, SourceCopy strings, all named tests, and re-recorded snapshot references (delete the affected PNGs, run swift test once to record, run again). Spec sections: 5, 5a, 8 upgrade notice, 9, 10, plan items 9-11, Work units row U2."
-    },
-    "max_retries": 6,
-    "rejected_count": 3,
-    "removed": false,
-    "result": {
-      "attempt_id": "4cab9a211371416eb011b0d265f9cad3",
-      "base_commit": "bca397b9fb405e535bcbd2c55838d8c2d2282476",
-      "changed_files": [
-        "macos/HeronMac/Sources/HeronCore/CoreClient.swift",
-        "macos/HeronMac/Sources/HeronCore/CoreClientProtocol.swift",
-        "macos/HeronMac/Sources/HeronCore/ManagedCoreClient.swift",
-        "macos/HeronMac/Sources/HeronCore/Models.swift",
-        "macos/HeronMac/Sources/HeronCore/PreviewCoreClient.swift",
-        "macos/HeronMac/Sources/HeronCore/PreviewData.swift",
-        "macos/HeronMac/Sources/HeronCore/Wire.swift",
-        "macos/HeronMac/Sources/HeronUI/Stores/SettingsAndFirstRunStores.swift",
-        "macos/HeronMac/Sources/HeronUI/Views/ConnectionsViews.swift",
-        "macos/HeronMac/Tests/HeronCoreTests/CoreClientTests.swift",
-        "macos/HeronMac/Tests/HeronCoreTests/ModelDecodingTests.swift",
-        "macos/HeronMac/Tests/HeronUITests/ConnectionsSnapshotTests.swift",
-        "macos/HeronMac/Tests/HeronUITests/ScreenStoreTests.swift",
-        "macos/HeronMac/Tests/HeronUITests/__Snapshots__/connections-mail-connected-light.macos27.png",
-        "macos/HeronMac/Tests/HeronUITests/__Snapshots__/connections-mail-denied-light.macos27.png",
-        "macos/HeronMac/Tests/HeronUITests/__Snapshots__/connections-tab-dark.macos27.png",
-        "macos/HeronMac/Tests/HeronUITests/__Snapshots__/connections-tab-google-connected-light.macos27.png",
-        "macos/HeronMac/Tests/HeronUITests/__Snapshots__/connections-tab-light.macos27.png",
-        "macos/HeronMac/Tests/HeronUITests/__Snapshots__/connections-tab-not-configured-light.macos27.png",
-        "macos/HeronMac/Tests/HeronUITests/__Snapshots__/connections-waiting-light.macos27.png",
-        "macos/HeronMac/Tests/HeronUITests/__Snapshots__/first-run-sources-light.macos27.png",
-        "macos/HeronMac/Tests/HeronUITests/ScreenStoreOAuthTests.swift",
-        "macos/HeronMac/Tests/HeronUITests/__Snapshots__/connections-tab-two-google-accounts-light.macos27.png",
-        "macos/HeronMac/Tests/HeronUITests/__Snapshots__/connections-tab-upgrade-pending-light.macos27.png"
-      ],
-      "commit": "641d5dc0f7896e69df185f2ac0e9e19a035145c4",
-      "diff_stats": {
-        "macos/HeronMac/Sources/HeronCore/CoreClient.swift": {
-          "added": 13,
-          "deleted": 5
-        },
-        "macos/HeronMac/Sources/HeronCore/CoreClientProtocol.swift": {
-          "added": 11,
-          "deleted": 9
-        },
-        "macos/HeronMac/Sources/HeronCore/ManagedCoreClient.swift": {
-          "added": 8,
-          "deleted": 4
-        },
-        "macos/HeronMac/Sources/HeronCore/Models.swift": {
-          "added": 89,
-          "deleted": 6
-        },
-        "macos/HeronMac/Sources/HeronCore/PreviewCoreClient.swift": {
-          "added": 128,
-          "deleted": 33
-        },
-        "macos/HeronMac/Sources/HeronCore/PreviewData.swift": {
-          "added": 65,
-          "deleted": 10
-        },
-        "macos/HeronMac/Sources/HeronCore/Wire.swift": {
-          "added": 47,
-          "deleted": 8
-        },
-        "macos/HeronMac/Sources/HeronUI/Stores/SettingsAndFirstRunStores.swift": {
-          "added": 160,
-          "deleted": 51
-        },
-        "macos/HeronMac/Sources/HeronUI/Views/ConnectionsViews.swift": {
-          "added": 225,
-          "deleted": 35
-        },
-        "macos/HeronMac/Tests/HeronCoreTests/CoreClientTests.swift": {
-          "added": 40,
-          "deleted": 13
-        },
-        "macos/HeronMac/Tests/HeronCoreTests/ModelDecodingTests.swift": {
-          "added": 47,
-          "deleted": 8
-        },
-        "macos/HeronMac/Tests/HeronUITests/ConnectionsSnapshotTests.swift": {
-          "added": 28,
-          "deleted": 4
-        },
-        "macos/HeronMac/Tests/HeronUITests/ScreenStoreOAuthTests.swift": {
-          "added": 382,
-          "deleted": 0
-        },
-        "macos/HeronMac/Tests/HeronUITests/ScreenStoreTests.swift": {
-          "added": 6,
-          "deleted": 98
-        }
-      }
-    },
-    "retry_at": null,
-    "retry_backoff_seconds": 600.0,
-    "shipped": {},
-    "status": "done",
-    "title": "Multi-account: Mac app",
-    "version": 88,
-    "worktree": {
-      "base_branch": "feat/multi-account",
-      "base_commit": "bca397b9fb405e535bcbd2c55838d8c2d2282476",
-      "branch": "skein/MA2",
-      "path": "/Users/inan/Documents/PERSONAL/HERON-Project/.claude/worktrees/cranky-herschel-26c8ef/.skein/worktrees/MA2"
-    }
-  },
-  "MA3": {
-    "attempts": [
-      {
-        "attempt_id": "438d0ff737bc4574841a714dcb54326b",
-        "ended_at": "2026-11-22T23:48:43.146234+00:00",
-        "error": "completion command failed (adapter exit=1); see evidence",
-        "holder": "agent-2",
-        "outcome": "failed",
-        "started_at": "2026-11-22T23:44:54.393117+00:00"
-      },
-      {
-        "attempt_id": "9b6efe84acc8440f8d225c78b1566c95",
-        "ended_at": "2026-11-22T23:53:15.540601+00:00",
-        "error": "completion command failed (adapter exit=1); see evidence",
-        "holder": "agent-2",
-        "outcome": "failed",
-        "started_at": "2026-11-22T23:49:56.346805+00:00"
-      },
-      {
-        "attempt_id": "5ab5611f003a4af7acd2d50bc8529c46",
-        "ended_at": "2026-11-22T23:58:07.915929+00:00",
-        "error": "completion command failed (adapter exit=1); see evidence",
-        "holder": "agent-2",
-        "outcome": "failed",
-        "started_at": "2026-11-22T23:55:00.378901+00:00"
-      },
-      {
-        "attempt_id": "abe3fbc22c23437caa96a2db5b5678b0",
-        "ended_at": "2026-11-23T04:05:36.547642+00:00",
-        "error": "",
-        "holder": "agent-2",
-        "outcome": "done",
-        "started_at": "2026-11-23T04:02:06.753996+00:00"
-      }
-    ],
-    "attempts_used": 2,
-    "backend": "claude_build_rust",
-    "backend_config": {
-      "effort": "high",
-      "model": "opus"
-    },
-    "blast_radius": [
-      "packaging/macos/**"
-    ],
-    "change_policy": "warn",
-    "claim": {
-      "attempt_id": null,
-      "base_branch": null,
-      "claim_token": null,
-      "claimed_at": null,
-      "holder": null,
-      "last_heartbeat": null,
-      "node_version": null,
-      "ttl_seconds": null,
-      "worker_id": null
-    },
-    "depends_on": [],
-    "evidence": [
-      {
-        "command": "grep -q 'auth/audience' packaging/macos/README-google-signin.md && grep -q 'AzureADandPersonalMicrosoftAccount' packaging/macos/README-google-signin.md && grep -q 'backups' packaging/macos/README-google-signin.md && grep -q 'before-multi-account' packaging/macos/README-google-signin.md && ! grep -nE 'GOCSPX-|client_secret=' packaging/macos/README-google-signin.md",
-        "duration_ms": 238,
-        "exit_code": 0,
-        "output_ref": "/Users/inan/Documents/PERSONAL/HERON-Project/.claude/worktrees/cranky-herschel-26c8ef/.skein/evidence/MA3_20261123T040536205351_0.log"
-      },
-      {
-        "command": "<adapter:claude_build_rust>",
-        "exit_code": 0,
-        "output_ref": "/Users/inan/Documents/PERSONAL/HERON-Project/.claude/worktrees/cranky-herschel-26c8ef/.skein/evidence/MA3_20261123T040536444836_adapter.log"
-      }
-    ],
-    "handoff_note": "Done. Verification passed. Last output: Next: when the design doc is next edited, update \u00a712 to match these two points.",
-    "id": "MA3",
-    "integration_for": null,
-    "intent": {
-      "completion": "grep -q 'auth/audience' packaging/macos/README-google-signin.md && grep -q 'AzureADandPersonalMicrosoftAccount' packaging/macos/README-google-signin.md && grep -q 'backups' packaging/macos/README-google-signin.md && grep -q 'before-multi-account' packaging/macos/README-google-signin.md && ! grep -nE 'GOCSPX-|client_secret=' packaging/macos/README-google-signin.md",
-      "constraints": "Non-Goals of the design doc. No new crates or Swift packages. No secrets in code, tests or fixtures (use made-up tokens like refresh-a). Every test the check requires must run on every OS: no #[ignore] and no #[cfg(target_os)] on them. Keep existing behaviour for anything the doc does not change. Do not commit: skein commits when the check passes. Do not edit docs/designs/**. Conventional naming as in the doc; test names exactly as the doc lists them.",
-      "context": "Spec: docs/designs/heron-multi-account.md (approved 2026-11-23). It is the single source of truth; read the Terms, the section(s) named in the goal, Test seams, and the Verification Plan before writing code. Its file:line citations are from PR #72 at 614d681; PR #72 has since merged into main as c5bed91 with more commits (it added a mail_local Mac Mail source), so re-locate every cited symbol by name in the current tree rather than trusting line numbers.",
-      "goal": "Create packaging/macos/README-google-signin.md per Detailed Implementation Plan item 12: adding a Gmail test user on the Google Auth Platform Audience page (console.cloud.google.com/auth/audience?project=<project-id>, the project that owns the Heron Mac client; do not write the real project ID), the weekly 7-day sign-in, the Workspace admin trust step, the Microsoft registration plan of section 12, a note that Disconnect does not purge ~/.heron/backups/, and that the before-multi-account copy is only for the downgrade steps of section 8. Plain English for a non-technical owner."
-    },
-    "max_retries": 6,
-    "rejected_count": 1,
-    "removed": false,
-    "result": {
-      "attempt_id": "abe3fbc22c23437caa96a2db5b5678b0",
-      "base_commit": "d81b94a687fa2d6d7c9f6b581ad58e238b432788",
-      "changed_files": [
-        "packaging/macos/README-google-signin.md"
-      ],
-      "commit": "a1c66a0fc62567d90a870d09e8bd41d9b377368e",
-      "diff_stats": {
-        "packaging/macos/README-google-signin.md": {
-          "added": 131,
-          "deleted": 0
-        }
-      }
-    },
-    "retry_at": null,
-    "retry_backoff_seconds": 600.0,
-    "shipped": {},
-    "status": "done",
-    "title": "Multi-account: owner sign-in guide",
-    "version": 41,
-    "worktree": {
-      "base_branch": "feat/multi-account",
-      "base_commit": "d81b94a687fa2d6d7c9f6b581ad58e238b432788",
-      "branch": "skein/MA3",
-      "path": "/Users/inan/Documents/PERSONAL/HERON-Project/.claude/worktrees/cranky-herschel-26c8ef/.skein/worktrees/MA3"
-    }
-  },
-  "MAverify": {
-    "attempts": [
-      {
-        "attempt_id": "88e366a34f834cfbb5ad1e941fc8de22",
-        "ended_at": "2026-11-23T08:41:38.775177+00:00",
-        "error": "completion command failed (adapter exit=0); see evidence",
-        "holder": "agent-2",
-        "outcome": "failed",
-        "started_at": "2026-11-23T06:33:56.141240+00:00"
-      },
-      {
-        "attempt_id": "44ffe443aefa4c9ca99026b3b478314c",
-        "ended_at": "2026-11-23T10:27:22.001627+00:00",
-        "error": "",
-        "holder": "agent-2",
-        "outcome": "done",
-        "started_at": "2026-11-23T08:53:20.593675+00:00"
-      }
-    ],
-    "attempts_used": 0,
-    "backend": "claude_build_swift",
-    "backend_config": {
-      "effort": "high",
-      "model": "sonnet"
-    },
-    "blast_radius": [
-      "src/**",
-      "macos/HeronMac/**"
-    ],
-    "change_policy": "warn",
-    "claim": {
-      "attempt_id": null,
-      "base_branch": null,
-      "claim_token": null,
-      "claimed_at": null,
-      "holder": null,
-      "last_heartbeat": null,
-      "node_version": null,
-      "ttl_seconds": null,
-      "worker_id": null
-    },
     "depends_on": [
-      "MA1",
-      "MA2",
-      "MA3"
+      "HS-W1",
+      "HS-W2",
+      "HS-W4",
+      "HS-W5"
     ],
     "evidence": [
       {
-        "command": "cargo test --locked && cargo build --locked --features desktop --bins && cargo test --locked --features desktop --bin heron-desktop && cargo clippy --locked --all-targets -- -D warnings && swift test --package-path macos/HeronMac && cargo test --locked --lib -- --ignored --exact oauth::tests::reconnecting_the_same_account_keeps_its_data_vault_live config::tests::connector_vault_live_round_trip && testteeth run --lang rust --base multi-account-base --fail-under 70 -q src/oauth.rs src/sources.rs src/memory.rs src/server.rs src/store.rs src/config.rs",
-        "duration_ms": 5564791,
+        "command": "bash eval/harness-safety/check.sh w6a w6a-toolchain",
+        "duration_ms": 17343,
         "exit_code": 0,
-        "output_ref": "/Users/inan/Documents/PERSONAL/HERON-Project/.claude/worktrees/cranky-herschel-26c8ef/.skein/evidence/MAverify_20261123T085437120691_0.log"
+        "output_ref": "/Users/inan/Documents/PERSONAL/HERON-Project/.claude/worktrees/peaceful-goodall-2303aa/.skein/evidence/HS-W6a_20261126T230914449565_0.log"
       },
       {
-        "command": "<adapter:claude_build_swift>",
+        "command": "<adapter:claude_build_rust>",
         "exit_code": 0,
-        "output_ref": "/Users/inan/Documents/PERSONAL/HERON-Project/.claude/worktrees/cranky-herschel-26c8ef/.skein/evidence/MAverify_20261123T102721935146_adapter.log"
+        "output_ref": "/Users/inan/Documents/PERSONAL/HERON-Project/.claude/worktrees/peaceful-goodall-2303aa/.skein/evidence/HS-W6a_20261126T230931794062_adapter.log"
       }
     ],
-    "handoff_note": "Done. Verification passed. Last output: **Next:** run the completion check from your own terminal, outside the sandbox, in this worktree. If `testteeth` reports a score under 70, run `testteeth suggest` and send me the surviving mutants. I'll write spec-driven tests for them.",
-    "id": "MAverify",
+    "handoff_note": "Done. Verification passed. Last output: Next: watch whether the supervisor's run of `check.sh` passes those 7 tests.",
+    "id": "HS-W6a",
     "integration_for": null,
     "intent": {
-      "completion": "cargo test --locked && cargo build --locked --features desktop --bins && cargo test --locked --features desktop --bin heron-desktop && cargo clippy --locked --all-targets -- -D warnings && swift test --package-path macos/HeronMac && cargo test --locked --lib -- --ignored --exact oauth::tests::reconnecting_the_same_account_keeps_its_data_vault_live config::tests::connector_vault_live_round_trip && testteeth run --lang rust --base multi-account-base --fail-under 70 -q src/oauth.rs src/sources.rs src/memory.rs src/server.rs src/store.rs src/config.rs",
-      "constraints": "Non-Goals of the design doc. No new crates or Swift packages. No secrets in code, tests or fixtures (use made-up tokens like refresh-a). Every test the check requires must run on every OS: no #[ignore] and no #[cfg(target_os)] on them. Keep existing behaviour for anything the doc does not change. Do not commit: skein commits when the check passes. Do not edit docs/designs/**. Conventional naming as in the doc; test names exactly as the doc lists them.",
-      "context": "Spec: docs/designs/heron-multi-account.md (approved 2026-11-23). It is the single source of truth; read the Terms, the section(s) named in the goal, Test seams, and the Verification Plan before writing code. Its file:line citations are from PR #72 at 614d681; PR #72 has since merged into main as c5bed91 with more commits (it added a mail_local Mac Mail source), so re-locate every cited symbol by name in the current tree rather than trusting line numbers.",
-      "goal": "On the merged result of MA1, MA2 and MA3, make the full check pass: the whole Rust suite, the desktop build and tests, clippy, swift test, the two live-vault tests, and testteeth at 70 or more on the changed Rust files against the multi-account-base tag. If tests or mutants fail, add or fix tests that assert behaviour from the spec (boundaries, error paths, idempotency, races), not implementation details. Fix product code only for a real defect the spec describes. Spec sections: Verification Plan and Work units row verify."
+      "completion": "bash eval/harness-safety/check.sh w6a w6a-toolchain",
+      "constraints": "Toolchain: cargo, swift. No new dependencies unless the doc names them. Do not edit docs/designs/heron-harness-safety.md or other units' scopes. Owner invariants must hold: sandbox on by default; a tainted conversation's grants never reach shell; 'never' rules are lifted only in the app; memory never trusts outside content. Non-goals: heron-harness2.md's work, Linux/Windows sandboxes beyond not breaking them, opencode. No narrating comments. Each test must fail without the code it covers. ref/anchor-harness/ holds the anchor-harness sources at daed7ef for the ports.",
+      "context": "Spec: docs/designs/heron-harness-safety.md, Work units row W6a, and the sections it cites. Read the whole spec section for your unit before writing code.",
+      "goal": "Phase 1 wiring: `maintain` prune, `RunFrame`, `execute_call` journal, OQ9 gate and loop guard, transcript text, recovery calls, `run_parked` with `resume:` and the workspace check, `classify_path` and the protected-file text, the Stop flag, the toolchain in the shell and profile, the toolchain and dismiss API (files 6 to 12 and 15, W6a parts). Supervisor"
     },
-    "max_retries": 4,
+    "max_retries": 1,
     "rejected_count": 0,
     "removed": false,
     "result": {
-      "attempt_id": "44ffe443aefa4c9ca99026b3b478314c",
-      "base_commit": "4f34ec966940085ef4604302f1eb7acc5b28f1b3",
-      "changed_files": [],
-      "commit": "4f34ec966940085ef4604302f1eb7acc5b28f1b3",
-      "diff_stats": {}
+      "attempt_id": "45fff5deab0547c38610cd123eed871c",
+      "base_commit": "1a174ada29d4db9fb7e65a4ca3779d6215977f3b",
+      "changed_files": [
+        "src/agent.rs",
+        "src/app.rs",
+        "src/main.rs",
+        "src/permissions.rs",
+        "src/sandbox.rs",
+        "src/server.rs",
+        "src/store.rs",
+        "src/telegram.rs",
+        "src/toolchain/mod.rs",
+        "src/tools/fs.rs",
+        "src/tools/shell.rs"
+      ],
+      "commit": "bffb5f320049ae65234f1c432439ff5f4cf5c8ef",
+      "diff_stats": {
+        "src/agent.rs": {
+          "added": 716,
+          "deleted": 15
+        },
+        "src/app.rs": {
+          "added": 540,
+          "deleted": 21
+        },
+        "src/main.rs": {
+          "added": 3,
+          "deleted": 0
+        },
+        "src/permissions.rs": {
+          "added": 140,
+          "deleted": 0
+        },
+        "src/sandbox.rs": {
+          "added": 48,
+          "deleted": 7
+        },
+        "src/server.rs": {
+          "added": 212,
+          "deleted": 4
+        },
+        "src/store.rs": {
+          "added": 28,
+          "deleted": 0
+        },
+        "src/telegram.rs": {
+          "added": 77,
+          "deleted": 5
+        },
+        "src/toolchain/mod.rs": {
+          "added": 20,
+          "deleted": 0
+        },
+        "src/tools/fs.rs": {
+          "added": 9,
+          "deleted": 0
+        },
+        "src/tools/shell.rs": {
+          "added": 244,
+          "deleted": 8
+        }
+      }
     },
     "retry_at": null,
-    "retry_backoff_seconds": 600.0,
-    "shipped": {},
+    "retry_backoff_seconds": 60.0,
+    "shipped": {
+      "feat/harness-safety": {
+        "base_commit": "1a174ada29d4db9fb7e65a4ca3779d6215977f3b",
+        "diverged": true,
+        "forced": true,
+        "merge_commit": "408cdf699629542d773d902fc909ea4cf52fef0d",
+        "result_commit": "bffb5f320049ae65234f1c432439ff5f4cf5c8ef",
+        "shipped_at": "2026-11-27T01:59:11.152630+00:00",
+        "target_branch": "feat/harness-safety"
+      }
+    },
     "status": "done",
-    "title": "Multi-account: full suite and test-quality gate",
-    "version": 451,
+    "title": "W6a: Phase 1 wiring: `maintain` prune, `RunFrame`, `execute_call` journal, OQ9 gate a",
+    "version": 82,
     "worktree": {
-      "base_branch": "skein/MAverify__integrate-base",
-      "base_commit": "4f34ec966940085ef4604302f1eb7acc5b28f1b3",
-      "branch": "skein/MAverify",
-      "path": "/Users/inan/Documents/PERSONAL/HERON-Project/.claude/worktrees/cranky-herschel-26c8ef/.skein/worktrees/MAverify"
+      "base_branch": "skein/HS-W6a__integrate-base",
+      "base_commit": "1a174ada29d4db9fb7e65a4ca3779d6215977f3b",
+      "branch": "skein/HS-W6a",
+      "path": "/Users/inan/Documents/PERSONAL/HERON-Project/.claude/worktrees/peaceful-goodall-2303aa/.skein/worktrees/HS-W6a"
     }
   },
-  "MAverify__integrate": {
+  "HS-W6a__integrate": {
     "attempts": [
       {
-        "attempt_id": "c200cce0854b4034accfb3425505df05",
-        "ended_at": "2026-11-23T06:33:55.912710+00:00",
+        "attempt_id": "b8c1dc0c361c487ebe50e87269f16970",
+        "ended_at": "2026-11-26T22:31:13.545134+00:00",
         "error": "",
         "holder": "skein-auto-merge",
         "outcome": "done",
-        "started_at": "2026-11-23T06:33:54.643462+00:00"
+        "started_at": "2026-11-26T22:31:12.796197+00:00"
       }
     ],
     "attempts_used": 0,
@@ -579,44 +685,654 @@
       "worker_id": null
     },
     "depends_on": [
-      "MA1",
-      "MA2",
-      "MA3"
+      "HS-W1",
+      "HS-W2",
+      "HS-W4",
+      "HS-W5"
     ],
     "evidence": [
       {
-        "command": "git merge 641d5dc0f7896e69df185f2ac0e9e19a035145c4 a1c66a0fc62567d90a870d09e8bd41d9b377368e",
+        "command": "git merge 86f690240cbd352e88753f6ddcb13d90a4ade2cc b987ba1faa65d337d11e3f9c3e0396a274d70d3d f229e237a98f3e0dee0588937c246dace0e1de24",
         "exit_code": 0,
         "output_ref": null
       }
     ],
-    "handoff_note": "Auto-merged ['69b8694a7ea02cdfd5a7622eca8974a1bb0cbde4', '641d5dc0f7896e69df185f2ac0e9e19a035145c4', 'a1c66a0fc62567d90a870d09e8bd41d9b377368e'] into skein/MAverify__integrate-base.",
-    "id": "MAverify__integrate",
-    "integration_for": "MAverify",
+    "handoff_note": "Auto-merged ['284799fd30cfe745835b4fcdd5003119eb2fcba8', '86f690240cbd352e88753f6ddcb13d90a4ade2cc', 'b987ba1faa65d337d11e3f9c3e0396a274d70d3d', 'f229e237a98f3e0dee0588937c246dace0e1de24'] into skein/HS-W6a__integrate-base.",
+    "id": "HS-W6a__integrate",
+    "integration_for": "HS-W6a",
     "intent": {
       "completion": "git branch --list",
       "constraints": "Do not change parent branches; only produce the integration branch.",
       "context": "Use deterministic git merge; resolve conflicts if automatic merge fails.",
-      "goal": "Merge parent branches ['MA1', 'MA2', 'MA3'] into one base branch for MAverify."
+      "goal": "Merge parent branches ['HS-W1', 'HS-W2', 'HS-W4', 'HS-W5'] into one base branch for HS-W6a."
     },
     "max_retries": 3,
     "rejected_count": 0,
     "removed": false,
     "result": {
-      "base_commit": "69b8694a7ea02cdfd5a7622eca8974a1bb0cbde4",
+      "base_commit": "284799fd30cfe745835b4fcdd5003119eb2fcba8",
       "changed_files": [],
-      "commit": "4f34ec966940085ef4604302f1eb7acc5b28f1b3",
+      "commit": "1a174ada29d4db9fb7e65a4ca3779d6215977f3b",
       "diff_stats": {}
     },
     "retry_at": null,
     "retry_backoff_seconds": 60.0,
     "shipped": {},
     "status": "done",
-    "title": "Integrate parents of MAverify",
+    "title": "Integrate parents of HS-W6a",
     "version": 3,
     "worktree": {
-      "base_branch": "69b8694a7ea02cdfd5a7622eca8974a1bb0cbde4",
-      "branch": "skein/MAverify__integrate-base",
+      "base_branch": "284799fd30cfe745835b4fcdd5003119eb2fcba8",
+      "branch": "skein/HS-W6a__integrate-base",
+      "path": null
+    }
+  },
+  "HS-W6b": {
+    "attempts": [
+      {
+        "attempt_id": "5f04320f96f14521941a77d105d95ba0",
+        "ended_at": "2026-11-26T23:35:47.346080+00:00",
+        "error": "",
+        "holder": "agent-2",
+        "outcome": "done",
+        "started_at": "2026-11-26T23:09:32.841924+00:00"
+      }
+    ],
+    "attempts_used": 0,
+    "backend": "claude_build_rust",
+    "backend_config": {
+      "effort": "high",
+      "model": "opus"
+    },
+    "blast_radius": [
+      "src/**"
+    ],
+    "change_policy": "warn",
+    "claim": {
+      "attempt_id": null,
+      "base_branch": null,
+      "claim_token": null,
+      "claimed_at": null,
+      "holder": null,
+      "last_heartbeat": null,
+      "node_version": null,
+      "ttl_seconds": null,
+      "worker_id": null
+    },
+    "depends_on": [
+      "HS-W3",
+      "HS-W6a"
+    ],
+    "evidence": [
+      {
+        "command": "bash eval/harness-safety/check.sh w6a w6a-toolchain w6b",
+        "duration_ms": 17745,
+        "exit_code": 0,
+        "output_ref": "/Users/inan/Documents/PERSONAL/HERON-Project/.claude/worktrees/peaceful-goodall-2303aa/.skein/evidence/HS-W6b_20261126T233529480703_0.log"
+      },
+      {
+        "command": "<adapter:claude_build_rust>",
+        "exit_code": 0,
+        "output_ref": "/Users/inan/Documents/PERSONAL/HERON-Project/.claude/worktrees/peaceful-goodall-2303aa/.skein/evidence/HS-W6b_20261126T233547227969_adapter.log"
+      }
+    ],
+    "handoff_note": "Done. Verification passed. Last output: Language server \"plugin:rust-analyzer-lsp:rust-analyzer\" couldn't start. Start claude --debug in a terminal and have Claude work on a file that server handles. The debug log may have the reason.",
+    "id": "HS-W6b",
+    "integration_for": null,
+    "intent": {
+      "completion": "bash eval/harness-safety/check.sh w6a w6a-toolchain w6b",
+      "constraints": "Toolchain: cargo, swift. No new dependencies unless the doc names them. Do not edit docs/designs/heron-harness-safety.md or other units' scopes. Owner invariants must hold: sandbox on by default; a tainted conversation's grants never reach shell; 'never' rules are lifted only in the app; memory never trusts outside content. Non-goals: heron-harness2.md's work, Linux/Windows sandboxes beyond not breaking them, opencode. No narrating comments. Each test must fail without the code it covers. ref/anchor-harness/ holds the anchor-harness sources at daed7ef for the ports.",
+      "context": "Spec: docs/designs/heron-harness-safety.md, Work units row W6b, and the sections it cites. Read the whole spec section for your unit before writing code.",
+      "goal": "Phase 2 wiring, after PT-E1 passes: egress in the shell and profile, the Seatbelt protect rules, the run-end rehash and report, the egress settings and bound ports (files 7 to 12, W6b parts). Supervisor"
+    },
+    "max_retries": 1,
+    "rejected_count": 0,
+    "removed": false,
+    "result": {
+      "attempt_id": "5f04320f96f14521941a77d105d95ba0",
+      "base_commit": "1a13be5e73a20561b1697964ecb3d56ee4ad16c0",
+      "changed_files": [
+        "src/agent.rs",
+        "src/app.rs",
+        "src/sandbox.rs",
+        "src/server.rs",
+        "src/tools/shell.rs"
+      ],
+      "commit": "de9ba72cfc87a1a5c1fedbb55c530f151aacd425",
+      "diff_stats": {
+        "src/agent.rs": {
+          "added": 148,
+          "deleted": 21
+        },
+        "src/app.rs": {
+          "added": 42,
+          "deleted": 0
+        },
+        "src/sandbox.rs": {
+          "added": 114,
+          "deleted": 8
+        },
+        "src/server.rs": {
+          "added": 78,
+          "deleted": 3
+        },
+        "src/tools/shell.rs": {
+          "added": 224,
+          "deleted": 2
+        }
+      }
+    },
+    "retry_at": null,
+    "retry_backoff_seconds": 60.0,
+    "shipped": {
+      "feat/harness-safety": {
+        "base_commit": "1a13be5e73a20561b1697964ecb3d56ee4ad16c0",
+        "diverged": false,
+        "forced": false,
+        "merge_commit": "9ad6e431444b9b404759e631b677c593e88fdc22",
+        "result_commit": "de9ba72cfc87a1a5c1fedbb55c530f151aacd425",
+        "shipped_at": "2026-11-27T01:59:11.477838+00:00",
+        "target_branch": "feat/harness-safety"
+      }
+    },
+    "status": "done",
+    "title": "W6b: Phase 2 wiring, after PT-E1 passes: egress in the shell and profile, the Seatbel",
+    "version": 58,
+    "worktree": {
+      "base_branch": "skein/HS-W6b__integrate-base",
+      "base_commit": "1a13be5e73a20561b1697964ecb3d56ee4ad16c0",
+      "branch": "skein/HS-W6b",
+      "path": "/Users/inan/Documents/PERSONAL/HERON-Project/.claude/worktrees/peaceful-goodall-2303aa/.skein/worktrees/HS-W6b"
+    }
+  },
+  "HS-W6b__integrate": {
+    "attempts": [
+      {
+        "attempt_id": "17cd4d20a7a54b4c97ec709226a9e2fc",
+        "ended_at": "2026-11-26T23:09:32.740696+00:00",
+        "error": "",
+        "holder": "skein-auto-merge",
+        "outcome": "done",
+        "started_at": "2026-11-26T23:09:32.303334+00:00"
+      }
+    ],
+    "attempts_used": 0,
+    "backend": "claude_code",
+    "backend_config": {},
+    "blast_radius": [],
+    "change_policy": "warn",
+    "claim": {
+      "attempt_id": null,
+      "base_branch": null,
+      "claim_token": null,
+      "claimed_at": null,
+      "holder": null,
+      "last_heartbeat": null,
+      "node_version": null,
+      "ttl_seconds": null,
+      "worker_id": null
+    },
+    "depends_on": [
+      "HS-W3",
+      "HS-W6a"
+    ],
+    "evidence": [
+      {
+        "command": "git merge bffb5f320049ae65234f1c432439ff5f4cf5c8ef",
+        "exit_code": 0,
+        "output_ref": null
+      }
+    ],
+    "handoff_note": "Auto-merged ['19e69a982d25d3406a974149f70748be7a35b132', 'bffb5f320049ae65234f1c432439ff5f4cf5c8ef'] into skein/HS-W6b__integrate-base.",
+    "id": "HS-W6b__integrate",
+    "integration_for": "HS-W6b",
+    "intent": {
+      "completion": "git branch --list",
+      "constraints": "Do not change parent branches; only produce the integration branch.",
+      "context": "Use deterministic git merge; resolve conflicts if automatic merge fails.",
+      "goal": "Merge parent branches ['HS-W3', 'HS-W6a'] into one base branch for HS-W6b."
+    },
+    "max_retries": 3,
+    "rejected_count": 0,
+    "removed": false,
+    "result": {
+      "base_commit": "19e69a982d25d3406a974149f70748be7a35b132",
+      "changed_files": [],
+      "commit": "1a13be5e73a20561b1697964ecb3d56ee4ad16c0",
+      "diff_stats": {}
+    },
+    "retry_at": null,
+    "retry_backoff_seconds": 60.0,
+    "shipped": {},
+    "status": "done",
+    "title": "Integrate parents of HS-W6b",
+    "version": 3,
+    "worktree": {
+      "base_branch": "19e69a982d25d3406a974149f70748be7a35b132",
+      "branch": "skein/HS-W6b__integrate-base",
+      "path": null
+    }
+  },
+  "HS-W7": {
+    "attempts": [
+      {
+        "attempt_id": "da4bb62e0d1d48bda085d8e75335f761",
+        "ended_at": "2026-11-26T23:37:25.046030+00:00",
+        "error": "",
+        "holder": "agent-2",
+        "outcome": "done",
+        "started_at": "2026-11-26T23:35:47.486140+00:00"
+      }
+    ],
+    "attempts_used": 0,
+    "backend": "claude_build_rust",
+    "backend_config": {
+      "effort": "high",
+      "model": "sonnet"
+    },
+    "blast_radius": [
+      "docs/**"
+    ],
+    "change_policy": "warn",
+    "claim": {
+      "attempt_id": null,
+      "base_branch": null,
+      "claim_token": null,
+      "claimed_at": null,
+      "holder": null,
+      "last_heartbeat": null,
+      "node_version": null,
+      "ttl_seconds": null,
+      "worker_id": null
+    },
+    "depends_on": [
+      "HS-W6b"
+    ],
+    "evidence": [
+      {
+        "command": "bash eval/harness-safety/check-w7.sh",
+        "duration_ms": 247,
+        "exit_code": 0,
+        "output_ref": "/Users/inan/Documents/PERSONAL/HERON-Project/.claude/worktrees/peaceful-goodall-2303aa/.skein/evidence/HS-W7_20261126T233724683518_0.log"
+      },
+      {
+        "command": "<adapter:claude_build_rust>",
+        "exit_code": 0,
+        "output_ref": "/Users/inan/Documents/PERSONAL/HERON-Project/.claude/worktrees/peaceful-goodall-2303aa/.skein/evidence/HS-W7_20261126T233724932486_adapter.log"
+      }
+    ],
+    "handoff_note": "Done. Verification passed. Last output: Nothing is committed. Next: run `bash eval/harness-safety/check-w7.sh` yourself to confirm.",
+    "id": "HS-W7",
+    "integration_for": null,
+    "intent": {
+      "completion": "bash eval/harness-safety/check-w7.sh",
+      "constraints": "Toolchain: cargo, swift. No new dependencies unless the doc names them. Do not edit docs/designs/heron-harness-safety.md or other units' scopes. Owner invariants must hold: sandbox on by default; a tainted conversation's grants never reach shell; 'never' rules are lifted only in the app; memory never trusts outside content. Non-goals: heron-harness2.md's work, Linux/Windows sandboxes beyond not breaking them, opencode. No narrating comments. Each test must fail without the code it covers. ref/anchor-harness/ holds the anchor-harness sources at daed7ef for the ports.",
+      "context": "Spec: docs/designs/heron-harness-safety.md, Work units row W7, and the sections it cites. Read the whole spec section for your unit before writing code.",
+      "goal": "Threat-model entries, one per Risks row; the egress section of the CLI providers guide; Harness2's Pre-5 edits (file 14)"
+    },
+    "max_retries": 1,
+    "rejected_count": 0,
+    "removed": false,
+    "result": {
+      "attempt_id": "da4bb62e0d1d48bda085d8e75335f761",
+      "base_commit": "de9ba72cfc87a1a5c1fedbb55c530f151aacd425",
+      "changed_files": [
+        "docs/cli-providers.md",
+        "docs/designs/heron-harness2.md",
+        "docs/engineering/SECURITY_THREAT_MODEL.md"
+      ],
+      "commit": "44d232cb7ae5fc7cab08da0e759d89b0b946c0ce",
+      "diff_stats": {
+        "docs/cli-providers.md": {
+          "added": 49,
+          "deleted": 0
+        },
+        "docs/designs/heron-harness2.md": {
+          "added": 6,
+          "deleted": 1
+        },
+        "docs/engineering/SECURITY_THREAT_MODEL.md": {
+          "added": 152,
+          "deleted": 1
+        }
+      }
+    },
+    "retry_at": null,
+    "retry_backoff_seconds": 60.0,
+    "shipped": {
+      "feat/harness-safety": {
+        "base_commit": "de9ba72cfc87a1a5c1fedbb55c530f151aacd425",
+        "diverged": false,
+        "forced": false,
+        "merge_commit": "d7f8c0c8bd9ebc5c5c7e4c962a6fd72a4f095a6a",
+        "result_commit": "44d232cb7ae5fc7cab08da0e759d89b0b946c0ce",
+        "shipped_at": "2026-11-27T01:59:11.790426+00:00",
+        "target_branch": "feat/harness-safety"
+      }
+    },
+    "status": "done",
+    "title": "W7: Threat-model entries, one per Risks row; the egress section of the CLI providers",
+    "version": 8,
+    "worktree": {
+      "base_branch": "de9ba72cfc87a1a5c1fedbb55c530f151aacd425",
+      "base_commit": "de9ba72cfc87a1a5c1fedbb55c530f151aacd425",
+      "branch": "skein/HS-W7",
+      "path": "/Users/inan/Documents/PERSONAL/HERON-Project/.claude/worktrees/peaceful-goodall-2303aa/.skein/worktrees/HS-W7"
+    }
+  },
+  "HS-W8": {
+    "attempts": [
+      {
+        "attempt_id": "872ae70e670243faaef4b6618a0b32a1",
+        "ended_at": "2026-11-26T23:43:39.638815+00:00",
+        "error": "",
+        "holder": "agent-2",
+        "outcome": "done",
+        "started_at": "2026-11-26T23:37:25.179332+00:00"
+      }
+    ],
+    "attempts_used": 0,
+    "backend": "claude_build_swift",
+    "backend_config": {
+      "effort": "high",
+      "model": "sonnet"
+    },
+    "blast_radius": [
+      "macos/HeronMac/**"
+    ],
+    "change_policy": "warn",
+    "claim": {
+      "attempt_id": null,
+      "base_branch": null,
+      "claim_token": null,
+      "claimed_at": null,
+      "holder": null,
+      "last_heartbeat": null,
+      "node_version": null,
+      "ttl_seconds": null,
+      "worker_id": null
+    },
+    "depends_on": [
+      "HS-W6b"
+    ],
+    "evidence": [
+      {
+        "command": "bash eval/harness-safety/check-w8.sh default",
+        "duration_ms": 3446,
+        "exit_code": 0,
+        "output_ref": "/Users/inan/Documents/PERSONAL/HERON-Project/.claude/worktrees/peaceful-goodall-2303aa/.skein/evidence/HS-W8_20261126T234336080861_0.log"
+      },
+      {
+        "command": "<adapter:claude_build_swift>",
+        "exit_code": 0,
+        "output_ref": "/Users/inan/Documents/PERSONAL/HERON-Project/.claude/worktrees/peaceful-goodall-2303aa/.skein/evidence/HS-W8_20261126T234339528690_adapter.log"
+      }
+    ],
+    "handoff_note": "Done. Verification passed. Last output: Next: run `bash eval/harness-safety/check-w8.sh default` outside the sandbox. Expect the `never-long-rows-light` and `NotificationTests` failures above to show up in the full `swift test` run, not in the filtered one.",
+    "id": "HS-W8",
+    "integration_for": null,
+    "intent": {
+      "completion": "bash eval/harness-safety/check-w8.sh default",
+      "constraints": "Toolchain: cargo, swift. No new dependencies unless the doc names them. Do not edit docs/designs/heron-harness-safety.md or other units' scopes. Owner invariants must hold: sandbox on by default; a tainted conversation's grants never reach shell; 'never' rules are lifted only in the app; memory never trusts outside content. Non-goals: heron-harness2.md's work, Linux/Windows sandboxes beyond not breaking them, opencode. No narrating comments. Each test must fail without the code it covers. ref/anchor-harness/ holds the anchor-harness sources at daed7ef for the ports.",
+      "context": "Spec: docs/designs/heron-harness-safety.md, Work units row W8, and the sections it cites. Read the whole spec section for your unit before writing code.",
+      "goal": "Mac app Settings \u203a Sandbox: egress mode and lists, toolchain state and Trust, all three `CoreClientProtocol` conformers (file 13). Supervisor"
+    },
+    "max_retries": 1,
+    "rejected_count": 0,
+    "removed": false,
+    "result": {
+      "attempt_id": "872ae70e670243faaef4b6618a0b32a1",
+      "base_commit": "de9ba72cfc87a1a5c1fedbb55c530f151aacd425",
+      "changed_files": [
+        "macos/HeronMac/Sources/HeronCore/CoreClient.swift",
+        "macos/HeronMac/Sources/HeronCore/CoreClientProtocol.swift",
+        "macos/HeronMac/Sources/HeronCore/ManagedCoreClient.swift",
+        "macos/HeronMac/Sources/HeronCore/Models.swift",
+        "macos/HeronMac/Sources/HeronCore/PreviewCoreClient.swift",
+        "macos/HeronMac/Sources/HeronCore/PreviewData.swift",
+        "macos/HeronMac/Sources/HeronCore/Wire.swift",
+        "macos/HeronMac/Sources/HeronUI/Stores/SettingsAndFirstRunStores.swift",
+        "macos/HeronMac/Sources/HeronUI/Views/SettingsView.swift",
+        "macos/HeronMac/Tests/HeronCoreTests/CoreClientTests.swift",
+        "macos/HeronMac/Tests/HeronUITests/__Snapshots__/never-long-dark.macos27.png",
+        "macos/HeronMac/Sources/HeronUI/Views/SandboxViews.swift",
+        "macos/HeronMac/Tests/HeronUITests/SandboxSettingsTests.swift"
+      ],
+      "commit": "bd72e1cfb8b20ebb29ed34e638860d87c4af8814",
+      "diff_stats": {
+        "macos/HeronMac/Sources/HeronCore/CoreClient.swift": {
+          "added": 13,
+          "deleted": 0
+        },
+        "macos/HeronMac/Sources/HeronCore/CoreClientProtocol.swift": {
+          "added": 8,
+          "deleted": 0
+        },
+        "macos/HeronMac/Sources/HeronCore/ManagedCoreClient.swift": {
+          "added": 5,
+          "deleted": 0
+        },
+        "macos/HeronMac/Sources/HeronCore/Models.swift": {
+          "added": 40,
+          "deleted": 2
+        },
+        "macos/HeronMac/Sources/HeronCore/PreviewCoreClient.swift": {
+          "added": 76,
+          "deleted": 1
+        },
+        "macos/HeronMac/Sources/HeronCore/PreviewData.swift": {
+          "added": 11,
+          "deleted": 0
+        },
+        "macos/HeronMac/Sources/HeronCore/Wire.swift": {
+          "added": 16,
+          "deleted": 1
+        },
+        "macos/HeronMac/Sources/HeronUI/Stores/SettingsAndFirstRunStores.swift": {
+          "added": 97,
+          "deleted": 0
+        },
+        "macos/HeronMac/Sources/HeronUI/Views/SandboxViews.swift": {
+          "added": 159,
+          "deleted": 0
+        },
+        "macos/HeronMac/Sources/HeronUI/Views/SettingsView.swift": {
+          "added": 1,
+          "deleted": 0
+        },
+        "macos/HeronMac/Tests/HeronCoreTests/CoreClientTests.swift": {
+          "added": 49,
+          "deleted": 0
+        },
+        "macos/HeronMac/Tests/HeronUITests/SandboxSettingsTests.swift": {
+          "added": 110,
+          "deleted": 0
+        }
+      }
+    },
+    "retry_at": null,
+    "retry_backoff_seconds": 60.0,
+    "shipped": {
+      "feat/harness-safety": {
+        "base_commit": "de9ba72cfc87a1a5c1fedbb55c530f151aacd425",
+        "diverged": true,
+        "forced": true,
+        "merge_commit": "9552627d2dddf6241ccb8057a6e76998041a86ec",
+        "result_commit": "bd72e1cfb8b20ebb29ed34e638860d87c4af8814",
+        "shipped_at": "2026-11-27T01:59:12.212280+00:00",
+        "target_branch": "feat/harness-safety"
+      }
+    },
+    "status": "done",
+    "title": "W8: Mac app Settings \u203a Sandbox: egress mode and lists, toolchain state and Trust, al",
+    "version": 17,
+    "worktree": {
+      "base_branch": "de9ba72cfc87a1a5c1fedbb55c530f151aacd425",
+      "base_commit": "de9ba72cfc87a1a5c1fedbb55c530f151aacd425",
+      "branch": "skein/HS-W8",
+      "path": "/Users/inan/Documents/PERSONAL/HERON-Project/.claude/worktrees/peaceful-goodall-2303aa/.skein/worktrees/HS-W8"
+    }
+  },
+  "HS-verify": {
+    "attempts": [
+      {
+        "attempt_id": "66d71b2cb86341d99623c7dcfdb1d945",
+        "ended_at": "2026-11-27T00:54:04.962715+00:00",
+        "error": "completion command failed (adapter exit=0); see evidence",
+        "holder": "agent-2",
+        "outcome": "failed",
+        "started_at": "2026-11-26T23:43:40.666855+00:00"
+      },
+      {
+        "attempt_id": "f5da5176c236406890cd338c37a0c2ae",
+        "ended_at": "2026-11-27T01:57:03.106512+00:00",
+        "error": "completion command failed (adapter exit=0); see evidence",
+        "holder": "agent-2",
+        "outcome": "failed",
+        "started_at": "2026-11-27T00:55:19.099388+00:00"
+      }
+    ],
+    "attempts_used": 1,
+    "backend": "claude_build_rust",
+    "backend_config": {
+      "effort": "high",
+      "model": "sonnet"
+    },
+    "blast_radius": [
+      "src/**"
+    ],
+    "change_policy": "warn",
+    "claim": {
+      "attempt_id": null,
+      "base_branch": null,
+      "claim_token": null,
+      "claimed_at": null,
+      "holder": null,
+      "last_heartbeat": null,
+      "node_version": null,
+      "ttl_seconds": null,
+      "worker_id": null
+    },
+    "depends_on": [
+      "HS-W6b",
+      "HS-W7",
+      "HS-W8"
+    ],
+    "evidence": [
+      {
+        "command": "cargo test --locked && cargo build --locked --features desktop --bins && cargo clippy --locked --all-targets -- -D warnings && swift test --package-path macos/HeronMac && testteeth run --base main --fail-under 70",
+        "duration_ms": 3600036,
+        "exit_code": 124,
+        "output_ref": "/Users/inan/Documents/PERSONAL/HERON-Project/.claude/worktrees/peaceful-goodall-2303aa/.skein/evidence/HS-verify_20261127T005703018121_0.log"
+      },
+      {
+        "command": "<adapter:claude_build_rust>",
+        "exit_code": 0,
+        "output_ref": "/Users/inan/Documents/PERSONAL/HERON-Project/.claude/worktrees/peaceful-goodall-2303aa/.skein/evidence/HS-verify_20261127T015703068998_adapter.log"
+      }
+    ],
+    "handoff_note": "completion command failed (adapter exit=0); see evidence",
+    "id": "HS-verify",
+    "integration_for": null,
+    "intent": {
+      "completion": "cargo test --locked && cargo build --locked --features desktop --bins && cargo clippy --locked --all-targets -- -D warnings && swift test --package-path macos/HeronMac && testteeth run --base main --fail-under 70",
+      "constraints": "Toolchain: cargo, swift. No new dependencies unless the doc names them. Do not edit docs/designs/heron-harness-safety.md or other units' scopes. Owner invariants must hold: sandbox on by default; a tainted conversation's grants never reach shell; 'never' rules are lifted only in the app; memory never trusts outside content. Non-goals: heron-harness2.md's work, Linux/Windows sandboxes beyond not breaking them, opencode. No narrating comments. Each test must fail without the code it covers. ref/anchor-harness/ holds the anchor-harness sources at daed7ef for the ports.",
+      "context": "Spec: docs/designs/heron-harness-safety.md, Work units row verify, and the sections it cites. Read the whole spec section for your unit before writing code.",
+      "goal": "Full suites, the desktop build, lint, and the test-quality gate on the branch; adds tests for surviving mutants. Supervisor"
+    },
+    "max_retries": 1,
+    "rejected_count": 0,
+    "removed": false,
+    "result": null,
+    "retry_at": null,
+    "retry_backoff_seconds": 60.0,
+    "shipped": {},
+    "status": "failed",
+    "title": "verify: Full suites, the desktop build, lint, and the test-quality gate on the branch; a",
+    "version": 270,
+    "worktree": {
+      "base_branch": "skein/HS-verify__integrate-base",
+      "base_commit": "1c47275909a16462cc52d7cc64092d31d18a77d1",
+      "branch": "skein/HS-verify",
+      "path": "/Users/inan/Documents/PERSONAL/HERON-Project/.claude/worktrees/peaceful-goodall-2303aa/.skein/worktrees/HS-verify"
+    }
+  },
+  "HS-verify__integrate": {
+    "attempts": [
+      {
+        "attempt_id": "21bec2e0a4ed49358057d8a006a49cd0",
+        "ended_at": "2026-11-26T23:43:40.563684+00:00",
+        "error": "",
+        "holder": "skein-auto-merge",
+        "outcome": "done",
+        "started_at": "2026-11-26T23:43:40.052233+00:00"
+      }
+    ],
+    "attempts_used": 0,
+    "backend": "claude_code",
+    "backend_config": {},
+    "blast_radius": [],
+    "change_policy": "warn",
+    "claim": {
+      "attempt_id": null,
+      "base_branch": null,
+      "claim_token": null,
+      "claimed_at": null,
+      "holder": null,
+      "last_heartbeat": null,
+      "node_version": null,
+      "ttl_seconds": null,
+      "worker_id": null
+    },
+    "depends_on": [
+      "HS-W6b",
+      "HS-W7",
+      "HS-W8"
+    ],
+    "evidence": [
+      {
+        "command": "git merge 44d232cb7ae5fc7cab08da0e759d89b0b946c0ce bd72e1cfb8b20ebb29ed34e638860d87c4af8814",
+        "exit_code": 0,
+        "output_ref": null
+      }
+    ],
+    "handoff_note": "Auto-merged ['de9ba72cfc87a1a5c1fedbb55c530f151aacd425', '44d232cb7ae5fc7cab08da0e759d89b0b946c0ce', 'bd72e1cfb8b20ebb29ed34e638860d87c4af8814'] into skein/HS-verify__integrate-base.",
+    "id": "HS-verify__integrate",
+    "integration_for": "HS-verify",
+    "intent": {
+      "completion": "git branch --list",
+      "constraints": "Do not change parent branches; only produce the integration branch.",
+      "context": "Use deterministic git merge; resolve conflicts if automatic merge fails.",
+      "goal": "Merge parent branches ['HS-W6b', 'HS-W7', 'HS-W8'] into one base branch for HS-verify."
+    },
+    "max_retries": 3,
+    "rejected_count": 0,
+    "removed": false,
+    "result": {
+      "base_commit": "de9ba72cfc87a1a5c1fedbb55c530f151aacd425",
+      "changed_files": [],
+      "commit": "1c47275909a16462cc52d7cc64092d31d18a77d1",
+      "diff_stats": {}
+    },
+    "retry_at": null,
+    "retry_backoff_seconds": 60.0,
+    "shipped": {
+      "feat/harness-safety": {
+        "base_commit": "de9ba72cfc87a1a5c1fedbb55c530f151aacd425",
+        "diverged": true,
+        "forced": true,
+        "merge_commit": "d7950685134aad20e4d0cce4df59cfe036bc5f08",
+        "result_commit": "1c47275909a16462cc52d7cc64092d31d18a77d1",
+        "shipped_at": "2026-11-27T01:59:12.642014+00:00",
+        "target_branch": "feat/harness-safety"
+      }
+    },
+    "status": "done",
+    "title": "Integrate parents of HS-verify",
+    "version": 4,
+    "worktree": {
+      "base_branch": "de9ba72cfc87a1a5c1fedbb55c530f151aacd425",
+      "branch": "skein/HS-verify__integrate-base",
       "path": null
     }
   },

@@ -605,8 +605,8 @@ async fn learn_one(app: &App, source: &str) -> Result<Vec<String>> {
         let req = ChatRequest { messages: vec![Message::user(prompt)], tools: vec![], model: Some(cfg.fast_model().to_string()), max_tokens: Some(900) };
         let reply = app.llm.chat(req, &|_| {}).await?;
         let text = reply.message.text();
-        if let (Some(a), Some(b)) = (text.find('['), text.rfind(']')) {
-            for it in serde_json::from_str::<Vec<serde_json::Value>>(&text[a..=b]).unwrap_or_default().iter().take(8) {
+        if let Some(span) = crate::util::json_array_span(text) {
+            for it in serde_json::from_str::<Vec<serde_json::Value>>(span).unwrap_or_default().iter().take(8) {
                 let Some(content) = it["content"].as_str().filter(|c| c.len() > 10) else { continue };
                 let kind = it["kind"].as_str().filter(|k| ["profile", "preference", "workflow", "project", "person", "fact"].contains(k)).unwrap_or("fact");
                 // What the user wrote about themselves is trusted; what arrived from outside is capped lower.
@@ -1056,7 +1056,7 @@ mod tests {
         app.cfg().enroll_test_vault();
         let token = |refresh: &str| {
             use base64::Engine as _;
-            let claims = serde_json::json!({"aud": "cid", "sub": "user-1"}).to_string();
+            let claims = crate::oauth::test_id_claims(crate::oauth::Provider::Google, "cid", "user-1").to_string();
             serde_json::json!({"scope": "https://www.googleapis.com/auth/gmail.readonly https://www.googleapis.com/auth/calendar.readonly", "refresh_token": refresh,
                 "id_token": format!("e30.{}.s", base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(claims))})
         };

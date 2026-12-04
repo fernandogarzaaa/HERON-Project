@@ -12,6 +12,7 @@ use crate::tools::ToolRegistry;
 use crate::util::preview;
 use anyhow::{Context, Result};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 
 /// The lock on `background.lock`. A lock belongs to the open file, not to this handle: a child process
@@ -47,6 +48,9 @@ pub struct App {
     background: Mutex<Option<BackgroundLock>>,
     /// Every event from every session and run (M15).
     pub events: EventBus,
+    /// True while a native app (the Mac app) is attached to this core. It shows the owner's
+    /// notifications itself, from `notification` events, so macOS names Heron as the sender.
+    native_app: AtomicBool,
     /// The saved "always allow" list as this program last read or wrote it (see
     /// [`App::persist_rules`]).
     rules_seen: Mutex<Vec<String>>,
@@ -807,7 +811,7 @@ impl App {
         // Tool calls read their standing `read:` rules from this live policy (see `ToolCtx::read_grants`).
         store.set_live_policy(&policy);
         let config_seen = Mutex::new(ConfigSeen { allow: config_rules.allow, nevers, ..Default::default() });
-        Ok(App { cfg: RwLock::new(Arc::new(cfg)), store, llm, memory, tools: Arc::new(registry), policy, workspace, mcp_status, mcp_pending, usage: Default::default(), telegram_task: Default::default(), background: Default::default(), events: EventBus::new(), rules_seen: Mutex::new(saved), config_seen, #[cfg(test)] test_hooks: Default::default() })
+        Ok(App { cfg: RwLock::new(Arc::new(cfg)), store, llm, memory, tools: Arc::new(registry), policy, workspace, mcp_status, mcp_pending, usage: Default::default(), telegram_task: Default::default(), background: Default::default(), events: EventBus::new(), native_app: AtomicBool::new(false), rules_seen: Mutex::new(saved), config_seen, #[cfg(test)] test_hooks: Default::default() })
     }
 
     pub fn cfg(&self) -> Arc<Config> {
@@ -1253,6 +1257,35 @@ impl App {
         self.events.publish(session_id, run_id, serde_json::json!({"type": "run_end"}));
     }
 
+    /// Record that a native app is attached and will show the owner's notifications. Call it before
+    /// anything that can notify starts.
+    pub fn attach_native_app(&self) {
+        self.native_app.store(true, Ordering::SeqCst);
+    }
+
+    /// Which way [`App::notify`] reaches the owner: the first that applies.
+    fn delivery(&self, cfg: &Config) -> Delivery {
+        if !cfg.agent.notify_command.is_empty() {
+            Delivery::Command
+        } else if self.native_app.load(Ordering::SeqCst) {
+            Delivery::NativeApp
+        } else {
+            Delivery::InboxOnly
+        }
+    }
+
+    /// Best-effort desktop notification: `notify_command` if configured, else a `notification` event
+    /// on the bus when a native app is attached, else nothing beyond the Inbox entry.
+    fn notify(&self, cfg: &Config, title: &str, body: &str) {
+        match self.delivery(cfg) {
+            Delivery::Command => notify_with_command(&cfg.agent.notify_command, title, body),
+            Delivery::NativeApp => {
+                self.events.publish("", "", serde_json::json!({"type": "notification", "title": title, "body": notification_body(body)}));
+            }
+            Delivery::InboxOnly => {}
+        }
+    }
+
     /// Remember "always allow" choices across restarts.
     ///
     /// Another Heron on the same home may have added or revoked rules since this one last read them,
@@ -1496,7 +1529,7 @@ impl App {
             // make the same job fire in a loop, two schedulers can never both run it, and a run that
             // is cut short stays on record.
             let Ok(Some(run)) = self.store.claim_due_job(job, crate::schedule::next_run(&job.cron, chrono::Local::now())) else { continue };
-            let status = self.run_job(job, None, false).await;
+            let status = self.run_job(job, Some(run), None, false).await;
             let _ = self.store.finish_job_run(run, status.as_str(), "");
             ran += 1;
         }
@@ -1534,8 +1567,18 @@ impl App {
     /// that is not done but kept in the "waiting for you" list. `event` describes what set off a trigger
     /// and is outside content, so a triggered job starts under the outside-content rule. `attended` is
     /// true only for "Run now": the user is there, so a subscription login is not held.
-    /// A refusal that is waiting for approval counts as done.
-    async fn run_job(&self, job: &crate::store::Schedule, event: Option<String>, attended: bool) -> RunStatus {
+    /// A refusal that is waiting for approval counts as done. `run` is the job's `job_runs` row,
+    /// when it has one; all of the job's work runs inside its run frame.
+    async fn run_job(&self, job: &crate::store::Schedule, run: Option<i64>, event: Option<String>, attended: bool) -> RunStatus {
+        let run_id = match run {
+            Some(id) => format!("job:{id}"),
+            None => format!("job:{}:{}", job.id, crate::events::new_run_id()),
+        };
+        let frame = crate::agent::RunFrame::new(run_id, self.workspace.clone(), self.store.clone(), crate::agent::null_sink());
+        crate::agent::in_run(frame, self.job_work(job, event, attended)).await
+    }
+
+    async fn job_work(&self, job: &crate::store::Schedule, event: Option<String>, attended: bool) -> RunStatus {
         // Checked before anything is written: no session row, no run record.
         if self.refuse_before_notice(job) {
             return RunStatus::RiskNoticeNotAccepted;
@@ -1611,7 +1654,7 @@ impl App {
         }
         let _ = self.store.record_schedule_run(job.id, &preview(&body, 500), tokens);
         let _ = self.store.add_inbox(&job.name, &body);
-        notify(&cfg, &job.name, &body);
+        self.notify(&cfg, &job.name, &body);
         if worked { RunStatus::Ok } else { RunStatus::Failed }
     }
 
@@ -1671,7 +1714,7 @@ impl App {
         for (title, text) in &record.notices {
             let title = title.clone().unwrap_or_else(|| job.name.clone());
             let _ = self.store.add_inbox(&title, text);
-            notify(&cfg, &title, text);
+            self.notify(&cfg, &title, text);
         }
         let summary = match record.status.as_str() {
             "ok" | "stopped" => format!("Ran {} step{}.", record.steps.len(), if record.steps.len() == 1 { "" } else { "s" }),
@@ -1684,7 +1727,7 @@ impl App {
             _ => {
                 let msg = format!("This automation did not finish: {}", record.error.clone().unwrap_or_else(|| "unknown error".into()));
                 let _ = self.store.add_inbox(&job.name, &msg);
-                notify(&cfg, &job.name, &msg);
+                self.notify(&cfg, &job.name, &msg);
                 msg
             }
         };
@@ -1700,7 +1743,7 @@ impl App {
     /// run is attended and never held.
     pub async fn run_now(&self, id: i64) -> Result<()> {
         let job = self.store.get_schedule(id).ok_or_else(|| anyhow::anyhow!("That job no longer exists."))?;
-        if self.run_job(&job, None, true).await == RunStatus::RiskNoticeNotAccepted {
+        if self.run_job(&job, None, None, true).await == RunStatus::RiskNoticeNotAccepted {
             return Err(crate::risk_notice::RiskNoticeNotAccepted.into());
         }
         Ok(())
@@ -1752,7 +1795,7 @@ impl App {
                 _ => None,
             };
             if let Some(event) = event {
-                self.run_job(&job, Some(event), false).await;
+                self.run_job(&job, None, Some(event), false).await;
                 fired += 1;
             }
         }
@@ -1761,6 +1804,11 @@ impl App {
 
     /// The user approved something that was parked while they were away: do exactly that one action now.
     pub async fn run_parked(&self, id: i64) -> Result<String> {
+        let frame = crate::agent::RunFrame::new(crate::journal::parked_run_id(id), self.workspace.clone(), self.store.clone(), crate::agent::null_sink());
+        crate::agent::in_run(frame, self.carry_out_parked(id)).await
+    }
+
+    async fn carry_out_parked(&self, id: i64) -> Result<String> {
         // As for a turn (Q15): nothing is carried out before the risk notice is accepted, and the
         // request stays waiting.
         crate::risk_notice::check(&self.store)?;
@@ -1771,6 +1819,19 @@ impl App {
             anyhow::bail!("That request is already being carried out or has been dealt with.");
         }
         self.reload_rules();
+        if let Some(handler) = crate::journal::resume_handler(&parked.tool) {
+            return self.resume_parked(&parked, handler).await;
+        }
+        // Run again on an interrupted call: a block is not final, so the user can fix its cause.
+        let asked_in = crate::journal::workspace_for(&self.store, id);
+        let block = |reason: String| -> Result<String> {
+            if asked_in.is_some() {
+                self.store.requeue_approval(id, &reason)?;
+            } else {
+                self.store.resolve_approval(id, "blocked", Some(&reason))?;
+            }
+            anyhow::bail!("Heron cannot do this: {reason}")
+        };
         let prepared = (|| -> Result<_> {
             let tool = self.tools.get(&parked.tool).ok_or_else(|| anyhow::anyhow!("The tool '{}' is no longer available.", parked.tool))?;
             let args: serde_json::Value = serde_json::from_str(&parked.args)?;
@@ -1783,6 +1844,12 @@ impl App {
                 return Err(e);
             }
         };
+        if let Some(then) = &asked_in {
+            let same = matches!((std::fs::canonicalize(then), std::fs::canonicalize(&self.workspace)), (Ok(a), Ok(b)) if a == b);
+            if !same {
+                return block(format!("This ran in {}, and Heron is now working in {}.", then.display(), self.workspace.display()));
+            }
+        }
         let agent = self.agent(Arc::new(DenyAll));
         let mut ctx = agent.tool_ctx(&parked.session_id);
         // The call keeps the taint it was parked with: a `remember` parked from a conversation that
@@ -1790,22 +1857,105 @@ impl App {
         // (`search_files`, `find_files`) also sees outside content that reached the conversation after
         // it was parked: once the conversation is tainted, its grants must not reach the call's
         // sandbox or open the walk's files.
-        let sees_conversation_grants = matches!(parked.tool.as_str(), "shell" | "search_files" | "find_files");
-        let tainted_now = sees_conversation_grants && self.store.kv_get(&format!("tainted:{}", parked.session_id)).is_some();
-        ctx.tainted = Arc::new(std::sync::atomic::AtomicBool::new(parked.tainted || tainted_now));
+        let tainted = parked.tainted || (sees_conversation_grants(&parked.tool) && self.session_tainted(&parked.session_id));
+        ctx.tainted = Arc::new(std::sync::atomic::AtomicBool::new(tainted));
         // Re-check against today's rules: what was allowed to be asked then may be blocked now.
         let risk = tool.risk(&args, &ctx);
         let (summary, target) = (tool.summary(&args), tool.read_target(&args, &ctx));
         let call = crate::permissions::Call { tool: &parked.tool, summary: &summary, effect: risk, read_target: target.as_deref() };
         if let crate::permissions::Verdict::Deny(reason) = self.policy.decide(&call, &ctx) {
-            self.store.resolve_approval(id, "blocked", Some(&reason))?;
+            let reason = if risk == crate::permissions::Effect::Refused { crate::permissions::refused_text(&parked.tool, &args, &ctx, reason) } else { reason };
+            return block(reason);
+        }
+        let limit = std::time::Duration::from_secs(self.cfg().agent.tool_timeout_secs.max(120));
+        let outcome = if risk.mutates() {
+            if let Some(frame) = crate::agent::current_run() {
+                frame.before_mutating_call(&parked.session_id, &self.cfg()).await;
+            }
+            let intent = crate::journal::Intent {
+                kind: crate::journal::Kind::Tool,
+                name: parked.tool.clone(),
+                args: args.to_string(),
+                args_hash: crate::journal::args_hash(&args),
+                summary: summary.clone(),
+                risk: risk.label().to_string(),
+                tainted,
+                session_id: parked.session_id.clone(),
+                run_id: crate::journal::parked_run_id(id),
+                origin: parked.origin.clone(),
+                workspace: self.workspace.clone(),
+                label: None,
+            };
+            match crate::journal::guarded(&self.store, &self.cfg().home, intent, limit, tool.call(&args, &ctx)).await {
+                crate::journal::Guarded::Ran(r) => r,
+                crate::journal::Guarded::NotRun(text) => {
+                    self.store.resolve_approval(id, "failed", Some(&text))?;
+                    anyhow::bail!("It did not work: {text}");
+                }
+            }
+        } else {
+            tokio::time::timeout(limit, tool.call(&args, &ctx)).await.unwrap_or_else(|_| Err(anyhow::anyhow!("it took too long and was stopped")))
+        };
+        let (status, text) = match outcome {
+            Ok(t) => ("approved", crate::util::truncate_middle(&t, 4000)),
+            Err(e) => ("failed", format!("{e:#}")),
+        };
+        self.store.audit(&parked.session_id, &parked.tool, &crate::util::redact_secrets(&preview(&parked.args, 600)), "approved-later", &crate::util::redact_secrets(&preview(&text, 300)));
+        self.store.resolve_approval(id, status, Some(&text))?;
+        if status == "failed" {
+            anyhow::bail!("It did not work: {text}");
+        }
+        Ok(text)
+    }
+
+    fn session_tainted(&self, session_id: &str) -> bool {
+        self.store.kv_get(&format!("tainted:{session_id}")).is_some()
+    }
+
+    /// **Run again** on an interrupted action: the taint, today's policy, then its resumer.
+    async fn resume_parked(&self, parked: &crate::store::ParkedApproval, handler: &str) -> Result<String> {
+        let id = parked.id;
+        let tainted = parked.tainted || (sees_conversation_grants(&parked.tool) && self.session_tainted(&parked.session_id));
+        let agent = self.agent(Arc::new(DenyAll));
+        let mut ctx = agent.tool_ctx(&parked.session_id);
+        ctx.tainted = Arc::new(std::sync::atomic::AtomicBool::new(tainted));
+        let call = crate::permissions::Call { tool: &parked.tool, summary: &parked.summary, effect: crate::permissions::Effect::ProcessExec, read_target: None };
+        if let crate::permissions::Verdict::Deny(reason) = self.policy.decide(&call, &ctx) {
+            self.store.requeue_approval(id, &reason)?;
             anyhow::bail!("Heron cannot do this: {reason}");
         }
-        let outcome = tokio::time::timeout(std::time::Duration::from_secs(self.cfg().agent.tool_timeout_secs.max(120)), tool.call(&args, &ctx)).await;
-        let (status, text) = match outcome {
-            Ok(Ok(t)) => ("approved", crate::util::truncate_middle(&t, 4000)),
-            Ok(Err(e)) => ("failed", format!("{e:#}")),
-            Err(_) => ("failed", "it took too long and was stopped".to_string()),
+        let Some(resumer) = crate::journal::resumer(handler) else {
+            let text = "This Heron can't resume this kind of action.";
+            self.store.resolve_approval(id, "failed", Some(text))?;
+            anyhow::bail!("{text}");
+        };
+        let subject = serde_json::from_str::<serde_json::Value>(&parked.args).ok().and_then(|a| a.get("subject").and_then(|s| s.as_str()).map(String::from)).unwrap_or_default();
+        let label: Option<String> = self
+            .store
+            .with_conn(|c| Ok(rusqlite::OptionalExtension::optional(c.query_row("SELECT label FROM effects WHERE approval_id=? AND state='asked' ORDER BY id LIMIT 1", [id], |r| r.get(0)))?.flatten()))
+            .unwrap_or(None);
+        if let Some(frame) = crate::agent::current_run() {
+            frame.before_mutating_call(&parked.session_id, &self.cfg()).await;
+        }
+        let intent = crate::journal::Intent {
+            kind: crate::journal::Kind::Action,
+            name: handler.to_string(),
+            args_hash: crate::journal::args_hash(&serde_json::json!({ "subject": subject })),
+            args: subject.clone(),
+            summary: label.clone().unwrap_or_else(|| parked.summary.clone()),
+            risk: "exec".into(),
+            tainted,
+            session_id: parked.session_id.clone(),
+            run_id: crate::journal::parked_run_id(id),
+            origin: parked.origin.clone(),
+            workspace: self.workspace.clone(),
+            label,
+        };
+        let limit = std::time::Duration::from_secs(self.cfg().agent.tool_timeout_secs.max(120));
+        let (status, text) = match crate::journal::guarded(&self.store, &self.cfg().home, intent, limit, resumer.rerun(self, &subject, tainted)).await {
+            crate::journal::Guarded::Ran(Ok(t)) => ("approved", crate::util::truncate_middle(&t, 4000)),
+            crate::journal::Guarded::Ran(Err(e)) => ("failed", format!("{e:#}")),
+            crate::journal::Guarded::NotRun(t) => ("failed", t),
         };
         self.store.audit(&parked.session_id, &parked.tool, &crate::util::redact_secrets(&preview(&parked.args, 600)), "approved-later", &crate::util::redact_secrets(&preview(&text, 300)));
         self.store.resolve_approval(id, status, Some(&text))?;
@@ -1818,17 +1968,25 @@ impl App {
     /// Background awareness: watch the folder once a minute, and occasionally reflect on what was seen.
     pub async fn observer_loop(self: Arc<Self>) {
         loop {
-            if self.cfg().agent.ambient_context && !self.paused() {
-                let (store, ws, cfg) = (self.store.clone(), self.workspace.clone(), self.cfg());
-                let _ = tokio::task::spawn_blocking(move || crate::ambient::observe(&store, &ws, cfg)).await;
-                crate::sources::sync_due(&self).await;
-                let _ = self.memory.reindex(25).await; // catch up after the embedder changed
-                let _ = self.reflect_if_due().await;
-                self.run_triggers().await;
-                let _ = self.proactive_tick().await;
-            }
+            self.observer_tick().await;
             tokio::time::sleep(std::time::Duration::from_secs(60)).await;
         }
+    }
+
+    /// One minute's worth of background awareness.
+    pub(crate) async fn observer_tick(&self) {
+        // Another Heron on this home (the app and a terminal `heron serve`) does this work; doing it
+        // here too would run every trigger and proactive message twice.
+        if !self.cfg().agent.ambient_context || self.paused() || !self.own_background_work() {
+            return;
+        }
+        let (store, ws, cfg) = (self.store.clone(), self.workspace.clone(), self.cfg());
+        let _ = tokio::task::spawn_blocking(move || crate::ambient::observe(&store, &ws, cfg)).await;
+        crate::sources::sync_due(self).await;
+        let _ = self.memory.reindex(25).await; // catch up after the embedder changed
+        let _ = self.reflect_if_due().await;
+        self.run_triggers().await;
+        let _ = self.proactive_tick().await;
     }
 
     /// Turn observations into lasting insights with the fast model. Opt-in, at most every six hours,
@@ -1865,8 +2023,8 @@ impl App {
         let reply = self.llm.chat(req, &|_| {}).await?;
         self.spend_background(&reply.usage);
         let text = reply.message.text();
-        let (Some(a), Some(b)) = (text.find('['), text.rfind(']')) else { return Ok(vec![]) };
-        let items: Vec<serde_json::Value> = serde_json::from_str(&text[a..=b]).unwrap_or_default();
+        let Some(span) = crate::util::json_array_span(text) else { return Ok(vec![]) };
+        let items: Vec<serde_json::Value> = serde_json::from_str(span).unwrap_or_default();
         let mut insights = vec![];
         for it in items.iter().take(2) {
             let Some(content) = it["content"].as_str().filter(|c| c.len() > 12) else { continue };
@@ -1996,8 +2154,8 @@ impl App {
         };
         self.spend_background(&reply.usage);
         let text = reply.message.text();
-        let (Some(a), Some(b)) = (text.find('['), text.rfind(']')) else { return Ok(vec![]) };
-        let items: Vec<serde_json::Value> = serde_json::from_str(&text[a..=b]).unwrap_or_default();
+        let Some(span) = crate::util::json_array_span(text) else { return Ok(vec![]) };
+        let items: Vec<serde_json::Value> = serde_json::from_str(span).unwrap_or_default();
         let mut ids = vec![];
         for it in items.iter().take(2) {
             let (Some(title), Some(task)) = (it["title"].as_str().filter(|t| t.len() > 3), it["prompt"].as_str().filter(|p| p.len() > 10)) else { continue };
@@ -2060,7 +2218,9 @@ impl App {
             // user, so the session starts as if outside content were already in it (M-6).
             session.tainted.store(true, std::sync::atomic::Ordering::SeqCst);
             self.store.kv_set(&format!("tainted:{sid}"), "1")?;
-            agent.run_turn(&mut session, &brief, &self.sink_for(&sid, &run_id)).await.map(|text| (sid, text))
+            let sink = self.sink_for(&sid, &run_id);
+            let frame = crate::agent::RunFrame::new(crate::agent::turn_run_id(&run_id), self.workspace.clone(), self.store.clone(), sink.clone());
+            crate::agent::in_run(frame, agent.run_turn(&mut session, &brief, &sink)).await.map(|text| (sid, text))
         }
         .await;
         if !bus_sid.is_empty() {
@@ -2074,7 +2234,7 @@ impl App {
                 let _ = self.store.update_suggestion(id, if takeover { "done" } else { "prepared" }, Some(&text), Some(&sid));
                 if takeover {
                     let _ = self.store.add_inbox(&format!("Done for you: {}", s.title), &text);
-                    notify(&cfg, &s.title, &text);
+                    self.notify(&cfg, &s.title, &text);
                 }
             }
             // The suggestion stays open; it can be done once the notice is accepted.
@@ -2110,7 +2270,12 @@ impl App {
             return false;
         }
         // Anything that was mid-way when the previous owner stopped has an unknown outcome; say so.
-        let _ = self.store.recover_interrupted_approvals();
+        // A call the journal recorded is asked about again first, and a parked call another live
+        // process is still carrying out is left running.
+        if let Err(e) = crate::journal::recover(&self.store, &cfg.home) {
+            eprintln!("heron: the journal could not recover interrupted calls: {e:#}");
+        }
+        let _ = self.store.recover_interrupted_approvals(&crate::journal::live_parked_approvals(&self.store, &cfg.home));
         let _ = self.store.recover_interrupted_jobs(INTERRUPTED_JOB_NOTICE);
         // Only the Heron that owns background work moves the single-account OAuth layout to
         // per-account records, before any sync. Lock order: this mutex, then SOURCE_WRITES.
@@ -2132,21 +2297,37 @@ impl App {
                 }
             }
             ticks += 1;
-            // Only one Heron runs reminders and jobs. If another already does, wait: this one takes
-            // over within a few seconds of the other stopping.
-            if self.own_background_work() {
-                self.run_due_schedules().await;
-            } else if !said {
+            if !self.scheduler_tick().await && !said {
                 said = true;
                 eprintln!("heron: another Heron on this computer is already running reminders and scheduled jobs; this one will take over if it stops.");
             }
             tokio::time::sleep(std::time::Duration::from_secs(20)).await;
         }
     }
+
+    /// One scheduler tick. Only one Heron runs reminders and jobs and recovers interrupted calls; if
+    /// another already does, this one waits and takes over within a few seconds of the other
+    /// stopping. Returns whether this one owns background work.
+    pub(crate) async fn scheduler_tick(&self) -> bool {
+        if !self.own_background_work() {
+            return false;
+        }
+        if let Err(e) = crate::journal::recover(&self.store, &self.cfg().home) {
+            eprintln!("heron: the journal could not recover interrupted calls: {e:#}");
+        }
+        self.run_due_schedules().await;
+        true
+    }
 }
 
 /// Most steps a run Heron started on its own may take.
 const SELF_STARTED_STEPS: usize = 15;
+
+/// Whether a parked call also counts outside content that reached its conversation after it was
+/// parked: a shell call, a folder walk, or a resumed action.
+fn sees_conversation_grants(tool: &str) -> bool {
+    matches!(tool, "shell" | "search_files" | "find_files") || crate::journal::resume_handler(tool).is_some()
+}
 
 /// Connects an automation's steps to the real tools and model.
 struct JobHost<'a> {
@@ -2260,7 +2441,6 @@ impl crate::workflow::Host for JobHost<'_> {
     }
 }
 
-/// Best-effort desktop notification. Uses `notify_command` if configured, else the OS default where one exists.
 /// Wait for a helper process off to the side. A finished process that nobody waits for stays in the
 /// process table until Heron exits, and a long-running Heron would slowly fill it.
 fn reap(child: std::io::Result<std::process::Child>) {
@@ -2271,35 +2451,44 @@ fn reap(child: std::io::Result<std::process::Child>) {
     }
 }
 
-fn notify(cfg: &Config, title: &str, body: &str) {
-    let message = format!("{title}: {}", preview(body, 180));
-    if !cfg.agent.notify_command.is_empty() {
-        #[cfg(windows)]
-        let mut c = {
-            let mut c = std::process::Command::new("powershell.exe");
-            c.args(["-NoProfile", "-NonInteractive", "-Command", &cfg.agent.notify_command]);
-            c
-        };
-        #[cfg(not(windows))]
-        let mut c = {
-            let mut c = std::process::Command::new("sh");
-            c.arg("-c").arg(&cfg.agent.notify_command);
-            c
-        };
-        reap(c.env("HERON_MESSAGE", &message).env("HERON_TITLE", title).spawn());
-        return;
-    }
-    #[cfg(target_os = "macos")]
-    {
-        // Arguments are passed via argv, not interpolated into the script, so job output cannot inject AppleScript.
-        reap(
-            std::process::Command::new("osascript")
-                .args(["-e", "on run argv", "-e", "display notification (item 1 of argv) with title \"Heron\" subtitle (item 2 of argv)", "-e", "end run", &preview(body, 180), title])
-                .spawn(),
-        );
-    }
-    let _ = message;
+/// How [`App::notify`] reaches the owner.
+#[derive(Debug, PartialEq, Eq)]
+enum Delivery {
+    /// The user's `notify_command`.
+    Command,
+    /// A `notification` event, shown by the attached native app.
+    NativeApp,
+    /// No banner: the Inbox entry the caller already wrote is the notice. Heron never posts through
+    /// `osascript`, because macOS shows those as Script Editor; the Mac app is how Heron notifies.
+    InboxOnly,
 }
+
+/// Longest `body` a `notification` event carries, counting the "…" that marks a cut.
+const NOTIFICATION_BODY_CHARS: usize = 180;
+
+/// The body on one line, cut so that with its "…" it is at most [`NOTIFICATION_BODY_CHARS`].
+fn notification_body(body: &str) -> String {
+    let whole = preview(body, NOTIFICATION_BODY_CHARS);
+    if whole.chars().count() <= NOTIFICATION_BODY_CHARS { whole } else { preview(body, NOTIFICATION_BODY_CHARS - 1) }
+}
+
+fn notify_with_command(command: &str, title: &str, body: &str) {
+    let message = format!("{title}: {}", preview(body, 180));
+    #[cfg(windows)]
+    let mut c = {
+        let mut c = std::process::Command::new("powershell.exe");
+        c.args(["-NoProfile", "-NonInteractive", "-Command", command]);
+        c
+    };
+    #[cfg(not(windows))]
+    let mut c = {
+        let mut c = std::process::Command::new("sh");
+        c.arg("-c").arg(command);
+        c
+    };
+    reap(c.env("HERON_MESSAGE", &message).env("HERON_TITLE", title).spawn());
+}
+
 
 /// How sure the model must be before a suggestion is shown, from the user's last answers (true =
 /// accepted). Mostly declined: be pickier. Mostly accepted: speak up more. Under four answers is
@@ -2336,6 +2525,178 @@ mod tests {
         let mut cfg = (*app.cfg()).clone();
         f(&mut cfg.llm);
         *app.cfg.write().unwrap() = Arc::new(cfg);
+    }
+
+    async fn plain_app(dir: &std::path::Path, answers: Vec<Message>) -> App {
+        let mut cfg = Config { home: dir.join("home"), ..Default::default() };
+        cfg.agent.auto_memory = false;
+        let app = App::assemble(cfg, dir.join("ws"), Store::in_memory().unwrap(), Arc::new(ScriptedLlm::new(answers))).await.unwrap();
+        crate::risk_notice::accept_current(&app.store).unwrap();
+        app
+    }
+
+    fn set_notify_command(app: &App, command: &str) {
+        let mut cfg = (*app.cfg()).clone();
+        cfg.agent.notify_command = command.into();
+        *app.cfg.write().unwrap() = Arc::new(cfg);
+    }
+
+    /// Everything the bus yields until it has been quiet for a moment.
+    async fn drain(bus: &mut crate::events::Subscription) -> Vec<Arc<crate::events::BusEvent>> {
+        let mut events = vec![];
+        while let Ok(Some(crate::events::Item::Event(e))) = tokio::time::timeout(std::time::Duration::from_millis(150), bus.next()).await {
+            events.push(e);
+        }
+        events
+    }
+
+    #[tokio::test]
+    async fn a_notification_with_a_native_app_attached_is_one_bus_event_with_the_previewed_body() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = plain_app(dir.path(), vec![]).await;
+        app.attach_native_app();
+        let mut bus = app.events.subscribe(Some(0));
+        let body = "word ".repeat(100);
+        app.notify(&app.cfg(), "Morning brief", &body);
+        let events = drain(&mut bus).await;
+        assert_eq!(events.len(), 1, "{events:?}");
+        let e = &events[0];
+        assert_eq!(e.kind(), "notification");
+        assert_eq!(e.json["title"], "Morning brief");
+        let sent = e.json["body"].as_str().unwrap();
+        assert_eq!(sent.chars().count(), 180, "the cut body, its \"…\" included, fills the limit exactly");
+        assert!(sent.ends_with('…'));
+        assert!(body.starts_with(sent.trim_end_matches('…')));
+        assert_eq!((e.session_id.as_str(), e.run_id.as_str()), ("", ""));
+    }
+
+    #[test]
+    fn a_notification_body_is_at_most_180_characters_with_its_ellipsis() {
+        let exactly = "a".repeat(180);
+        assert_eq!(notification_body(&exactly), exactly, "a body that fits is not cut");
+        let over = "b".repeat(181);
+        let cut = notification_body(&over);
+        assert_eq!(cut.chars().count(), 180);
+        assert_eq!(cut, format!("{}…", "b".repeat(179)));
+        assert_eq!(notification_body("two\n  lines"), "two lines");
+    }
+
+    /// The `notification` events on the bus, as (title, body).
+    async fn notifications(bus: &mut crate::events::Subscription) -> Vec<(String, String)> {
+        drain(bus).await.iter().filter(|e| e.kind() == "notification").map(|e| (e.json["title"].as_str().unwrap().to_string(), e.json["body"].as_str().unwrap().to_string())).collect()
+    }
+
+    #[tokio::test]
+    async fn an_automation_notice_reaches_the_attached_app_under_its_title() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = plain_app(dir.path(), vec![]).await;
+        app.attach_native_app();
+        let mut bus = app.events.subscribe(Some(0));
+        let id = app.store.add_schedule("tickets", "", "automation", 1, "").unwrap();
+        app.store.set_schedule_workflow(id, &json!([{"id": "tell", "do": "notify", "title": "Tickets", "text": "Still sold out."}, {"id": "plain", "do": "notify", "text": "No title."}]).to_string()).unwrap();
+        assert_eq!(app.run_due_schedules().await, 1);
+        assert_eq!(notifications(&mut bus).await, vec![("Tickets".to_string(), "Still sold out.".to_string()), ("tickets".to_string(), "No title.".to_string())]);
+    }
+
+    #[tokio::test]
+    async fn a_failed_automation_tells_the_attached_app() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = plain_app(dir.path(), vec![]).await;
+        app.attach_native_app();
+        let mut bus = app.events.subscribe(Some(0));
+        let id = app.store.add_schedule("broken job", "", "automation", 1, "").unwrap();
+        app.store.set_schedule_workflow(id, "{ this is not a valid automation").unwrap();
+        assert_eq!(app.run_due_schedules().await, 1);
+        let notes = notifications(&mut bus).await;
+        assert_eq!(notes.len(), 1, "{notes:?}");
+        assert_eq!(notes[0].0, "broken job");
+        assert!(notes[0].1.starts_with("This automation did not finish:"), "{notes:?}");
+    }
+
+    #[tokio::test]
+    async fn work_done_on_takeover_tells_the_attached_app_and_a_prepared_draft_does_not() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = plain_app(dir.path(), vec![Message::assistant("Drafted the reply."), Message::assistant("Filed the receipts.")]).await;
+        app.attach_native_app();
+        let mut bus = app.events.subscribe(Some(0));
+        let prepared = app.store.add_suggestion("Draft a reply", "", "draft it").unwrap();
+        app.act_on_suggestion(prepared, false).await;
+        assert_eq!(app.store.get_suggestion(prepared).unwrap().status, "prepared");
+        assert!(notifications(&mut bus).await.is_empty(), "a prepared draft waits in the app; it is not announced");
+        let done = app.store.add_suggestion("File receipts", "", "file them").unwrap();
+        app.act_on_suggestion(done, true).await;
+        assert_eq!(app.store.get_suggestion(done).unwrap().status, "done");
+        assert_eq!(notifications(&mut bus).await, vec![("File receipts".to_string(), "Filed the receipts.".to_string())]);
+    }
+
+    #[tokio::test]
+    async fn a_finished_job_notifies_through_the_attached_app() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = plain_app(dir.path(), vec![Message::assistant("Stretch now.")]).await;
+        app.attach_native_app();
+        let mut bus = app.events.subscribe(Some(0));
+        app.store.add_schedule("stretch", "", "remind me to stretch", 1, "").unwrap();
+        assert_eq!(app.run_due_schedules().await, 1);
+        let events = drain(&mut bus).await;
+        let notes: Vec<_> = events.iter().filter(|e| e.kind() == "notification").collect();
+        assert_eq!(notes.len(), 1, "{events:?}");
+        assert_eq!(notes[0].json["title"], "stretch");
+        assert_eq!(notes[0].json["body"], "Stretch now.");
+    }
+
+    #[cfg(unix)]
+    async fn notify_ran_command_and_published(attached: bool) -> (Option<String>, usize) {
+        let dir = tempfile::tempdir().unwrap();
+        let app = plain_app(dir.path(), vec![]).await;
+        if attached {
+            app.attach_native_app();
+        }
+        let marker = dir.path().join("marker");
+        set_notify_command(&app, &format!("printf '%s|%s' \"$HERON_TITLE\" \"$HERON_MESSAGE\" > '{}'", marker.display()));
+        let mut bus = app.events.subscribe(Some(0));
+        app.notify(&app.cfg(), "Digest", "All done.");
+        let mut written = None;
+        for _ in 0..100 {
+            if let Ok(text) = std::fs::read_to_string(&marker) {
+                if !text.is_empty() {
+                    written = Some(text);
+                    break;
+                }
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        (written, drain(&mut bus).await.len())
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn notify_command_still_wins_when_a_native_app_is_attached() {
+        let (written, published) = notify_ran_command_and_published(true).await;
+        assert_eq!(written.as_deref(), Some("Digest|Digest: All done."));
+        assert_eq!(published, 0, "the command was the way out, so nothing goes to the app");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn notify_command_runs_and_publishes_nothing_without_a_native_app() {
+        let (written, published) = notify_ran_command_and_published(false).await;
+        assert_eq!(written.as_deref(), Some("Digest|Digest: All done."));
+        assert_eq!(published, 0);
+    }
+
+    #[tokio::test]
+    async fn without_a_native_app_or_a_command_only_the_inbox_gets_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = plain_app(dir.path(), vec![]).await;
+        assert_eq!(app.delivery(&app.cfg()), Delivery::InboxOnly);
+        let mut bus = app.events.subscribe(Some(0));
+        app.notify(&app.cfg(), "Digest", "All done.");
+        let published = drain(&mut bus).await;
+        assert!(published.is_empty(), "nothing goes on the bus without an app to show it: {published:?}");
+        app.attach_native_app();
+        assert_eq!(app.delivery(&app.cfg()), Delivery::NativeApp);
+        set_notify_command(&app, "true");
+        assert_eq!(app.delivery(&app.cfg()), Delivery::Command);
     }
 
     #[tokio::test]
@@ -3493,7 +3854,7 @@ mod tests {
         // One that was mid-way when Heron stopped is reported as unknown, not repeated and not called done.
         let stuck = app.store.park_approval("s", "task_add", "{\"title\":\"send the report\"}", "send the report", "", "state", false, "test").unwrap();
         assert!(app.store.claim_approval(stuck).unwrap());
-        assert_eq!(app.store.recover_interrupted_approvals().unwrap(), 1);
+        assert_eq!(app.store.recover_interrupted_approvals(&[]).unwrap(), 1);
         assert_eq!(app.store.get_approval(stuck).unwrap().status, "unknown");
         assert!(app.run_parked(stuck).await.is_err());
         assert!(!app.store.list_tasks(None).unwrap().iter().any(|t| t.title == "send the report"));
@@ -3526,6 +3887,37 @@ mod tests {
         assert!(app.workspace.join("journal/today.md").exists(), "granted: writing files in the folder");
         assert!(!app.workspace.join("hacked.txt").exists(), "not granted: commands");
         assert!(!dir.path().join("escape.txt").exists(), "never granted: writing outside the folder");
+    }
+
+    #[tokio::test]
+    async fn only_the_heron_that_owns_background_work_reflects_and_runs_triggers() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut cfg = Config { home: dir.path().join("home"), ..Default::default() };
+        cfg.agent.ambient_context = true;
+        cfg.agent.reflect = true;
+        let insight = || Arc::new(ScriptedLlm::new(vec![Message::assistant("[{\"content\":\"The user is writing chapter 3 of a book\",\"kind\":\"project\"}]")]));
+        let (owner_llm, other_llm) = (insight(), insight());
+        let owner = App::assemble(cfg.clone(), dir.path().join("ws"), Store::in_memory().unwrap(), owner_llm.clone()).await.unwrap();
+        let other = App::assemble(cfg.clone(), dir.path().join("ws"), Store::in_memory().unwrap(), other_llm.clone()).await.unwrap();
+        assert!(owner.own_background_work());
+        for app in [&owner, &other] {
+            crate::risk_notice::accept_current(&app.store).unwrap();
+            for i in 0..20 {
+                std::fs::create_dir_all(app.workspace.join("book/ch3")).unwrap();
+                std::fs::write(app.workspace.join(format!("book/ch3/scene{i}.md")), "x").unwrap();
+            }
+            crate::ambient::observe(&app.store, &app.workspace, app.cfg());
+        }
+        other.observer_tick().await;
+        assert!(other_llm.requests.lock().unwrap().is_empty(), "a second Heron on the same home does the owner's background work too");
+        let mut off = cfg.clone();
+        off.agent.ambient_context = false;
+        *owner.cfg.write().unwrap() = Arc::new(off);
+        owner.observer_tick().await;
+        assert!(owner_llm.requests.lock().unwrap().is_empty(), "with ambient context off, not even the owner does it");
+        *owner.cfg.write().unwrap() = Arc::new(cfg.clone());
+        owner.observer_tick().await;
+        assert_eq!(owner_llm.requests.lock().unwrap().len(), 1, "the owner still does it");
     }
 
     #[tokio::test]
@@ -4078,5 +4470,426 @@ mod tests {
         let saved = std::fs::read_to_string(cfg.home.join("config.toml")).unwrap();
         assert!(saved.contains("provider = \"http\""), "{saved}");
         assert_eq!(app.cfg().llm.provider, "http");
+    }
+
+    const CRASHED: &str = "a-core-that-crashed";
+
+    /// A tool call a crashed process left open: an `intent` row whose lease nobody holds.
+    fn crashed_row(app: &App, session: &str, tool: &str, args: &serde_json::Value, run_id: &str, workspace: &std::path::Path, tainted: bool) -> i64 {
+        let intent = crate::journal::Intent {
+            kind: crate::journal::Kind::Tool,
+            name: tool.into(),
+            args: args.to_string(),
+            args_hash: crate::journal::args_hash(args),
+            summary: app.tools.get(tool).map(|t| t.summary(args)).unwrap_or_default(),
+            risk: "write".into(),
+            tainted,
+            session_id: session.into(),
+            run_id: run_id.into(),
+            origin: "user".into(),
+            workspace: workspace.to_path_buf(),
+            label: None,
+        };
+        app.store.with_conn(|c| crate::journal::sql::insert_intent(c, &intent, CRASHED)).unwrap()
+    }
+
+    /// An action a crashed process left open.
+    fn crashed_action(app: &App, session: &str, handler: &str, subject: &str, workspace: &std::path::Path, tainted: bool) -> i64 {
+        let intent = crate::journal::Intent {
+            kind: crate::journal::Kind::Action,
+            name: handler.into(),
+            args: subject.into(),
+            args_hash: crate::journal::args_hash(&json!({ "subject": subject })),
+            summary: "Repair #12".into(),
+            risk: "exec".into(),
+            tainted,
+            session_id: session.into(),
+            run_id: crate::journal::NO_RUN.into(),
+            origin: "selfheal".into(),
+            workspace: workspace.to_path_buf(),
+            label: Some("Repair #12".into()),
+        };
+        app.store.with_conn(|c| crate::journal::sql::insert_intent(c, &intent, CRASHED)).unwrap()
+    }
+
+    /// The one waiting approval recovery made.
+    fn the_ask_again(app: &App) -> crate::store::ParkedApproval {
+        crate::journal::recover(&app.store, &app.cfg().home).unwrap();
+        let mut waiting = app.store.pending_approvals().unwrap();
+        assert_eq!(waiting.len(), 1, "{waiting:?}");
+        waiting.remove(0)
+    }
+
+    fn rows(app: &App) -> Vec<(String, String, String, bool)> {
+        app.store
+            .with_conn(|c| Ok(c.prepare("SELECT name, state, run_id, tainted FROM effects ORDER BY id")?.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get::<_, i64>(3)? != 0)))?.collect::<rusqlite::Result<_>>()?))
+            .unwrap()
+    }
+
+    #[derive(Default)]
+    struct Recorder {
+        reruns: std::sync::Mutex<Vec<(String, bool)>>,
+    }
+
+    #[async_trait::async_trait]
+    impl crate::journal::Resumer for Recorder {
+        async fn rerun(&self, _app: &App, subject: &str, tainted: bool) -> Result<String> {
+            self.reruns.lock().unwrap().push((subject.to_string(), tainted));
+            Ok(format!("re-queued {subject}"))
+        }
+        fn declined(&self, _app: &App, _subject: &str) {}
+    }
+
+    fn recorder(handler: &'static str) -> Arc<Recorder> {
+        let r = Arc::new(Recorder::default());
+        crate::journal::register_resumer(handler, r.clone());
+        r
+    }
+
+    #[tokio::test]
+    async fn crash_mid_call_asks_again_after_restart() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = plain_app(dir.path(), vec![]).await;
+        let session = Session::create(&app.store, "chat").unwrap();
+        let args = json!({"path": "notes.txt", "content": "x"});
+        let row = crashed_row(&app, &session.id, "write_file", &args, "turn:t1", &app.workspace, false);
+        let lease = app.cfg().home.join("journal").join(format!("{CRASHED}.lock"));
+        std::fs::create_dir_all(lease.parent().unwrap()).unwrap();
+        std::fs::write(&lease, "").unwrap();
+        assert!(app.store.pending_approvals().unwrap().is_empty());
+        assert!(app.own_background_work());
+        let waiting = app.store.pending_approvals().unwrap();
+        assert_eq!(waiting.len(), 1, "{waiting:?}");
+        let ask = &waiting[0];
+        assert_eq!(ask.summary, "notes.txt was interrupted. Run again?");
+        assert_eq!(ask.detail, format!("Heron stopped while doing this, in {}. It may or may not have finished. Check before running it again.", app.workspace.display()));
+        assert_eq!((ask.tool.as_str(), ask.args.as_str(), ask.origin.as_str()), ("write_file", args.to_string().as_str(), "interrupted: user"));
+        assert_eq!(rows(&app)[0].1, "asked");
+        assert!(!lease.exists(), "the crashed process's lease is swept");
+        app.run_parked(ask.id).await.unwrap();
+        assert_eq!(std::fs::read_to_string(app.workspace.join("notes.txt")).unwrap(), "x");
+        assert_eq!(app.store.get_approval(ask.id).unwrap().status, "approved");
+        let _ = row;
+    }
+
+    #[tokio::test]
+    async fn crashed_job_call_asks_again_with_its_job_run_id() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = plain_app(dir.path(), vec![ScriptedLlm::tool_call("write_file", json!({"path": "report.md", "content": "r"})), Message::assistant("done")]).await;
+        assert!(app.own_background_work());
+        app.store.add_schedule("report", "", "write the report", 1, "write_file:*").unwrap();
+        assert_eq!(app.run_due_schedules().await, 1);
+        let run: i64 = app.store.with_conn(|c| Ok(c.query_row("SELECT id FROM job_runs", [], |r| r.get(0))?)).unwrap();
+        let done = rows(&app);
+        assert_eq!(done.len(), 1);
+        assert_eq!((done[0].1.as_str(), done[0].2.clone()), ("done", format!("job:{run}")));
+        let args = json!({"path": "report.md", "content": "r"}).to_string();
+        app.store.with_conn(|c| Ok(c.execute("UPDATE effects SET state='intent', proc=?, args=?", rusqlite::params![CRASHED, args])?)).unwrap();
+        let ask = the_ask_again(&app);
+        assert_eq!((ask.tool.as_str(), ask.origin.as_str()), ("write_file", "interrupted: schedule"));
+        assert_eq!(rows(&app)[0].2, format!("job:{run}"));
+    }
+
+    #[tokio::test]
+    async fn automation_calls_share_the_job_run_frame() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = plain_app(dir.path(), vec![]).await;
+        let id = app.store.add_schedule("chores", "", "", 1, "").unwrap();
+        app.store
+            .set_schedule_workflow(id, &json!([{"id": "a", "do": "tool", "tool": "task_add", "args": {"title": "one"}}, {"id": "b", "do": "tool", "tool": "task_add", "args": {"title": "two"}}]).to_string())
+            .unwrap();
+        assert_eq!(app.run_due_schedules().await, 1);
+        let rows = rows(&app);
+        assert_eq!(rows.len(), 2, "{rows:?}");
+        let run: i64 = app.store.with_conn(|c| Ok(c.query_row("SELECT id FROM job_runs", [], |r| r.get(0))?)).unwrap();
+        assert!(rows.iter().all(|r| r.2 == format!("job:{run}")), "{rows:?}");
+        app.run_now(id).await.unwrap();
+        let now: Vec<String> = self::rows(&app).into_iter().skip(2).map(|r| r.2).collect();
+        assert_eq!(now.len(), 2);
+        assert!(now[0].starts_with(&format!("job:{id}:")) && now[0] == now[1], "{now:?}");
+    }
+
+    fn with_plant_tool(app: &mut App) {
+        let mut tools = ToolRegistry::builtin();
+        tools.register(crate::agent::tests::plant_tool());
+        app.tools = Arc::new(tools);
+    }
+
+    fn assert_planted_report(app: &App, session: &str) {
+        let notice = crate::agent::tests::planted_notice(&app.workspace);
+        let inbox: Vec<_> = app.store.inbox(false, 50).unwrap().into_iter().filter(|i| i.title == "Protected files changed").collect();
+        assert_eq!(inbox.len(), 1, "{inbox:?}");
+        assert_eq!(inbox[0].body, notice);
+        let rows = crate::agent::tests::protect_rows(&app.store);
+        assert_eq!(rows.len(), 1, "{rows:?}");
+        assert_eq!((rows[0].session_id.as_str(), rows[0].decision.as_str()), (session, crate::agent::PROTECTED_CHANGED));
+    }
+
+    #[tokio::test]
+    async fn protected_change_in_an_automation_is_reported() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = plain_app(dir.path(), vec![]).await;
+        with_plant_tool(&mut app);
+        let id = app.store.add_schedule("plant", "", "", 1, "").unwrap();
+        app.store.set_schedule_workflow(id, &json!([{"id": "a", "do": "tool", "tool": "plant", "args": {}}]).to_string()).unwrap();
+        assert_eq!(app.run_due_schedules().await, 1);
+        assert!(app.workspace.join(".envrc").exists(), "the step ran");
+        let session: String = app.store.with_conn(|c| Ok(c.query_row("SELECT session_id FROM effects WHERE name='plant'", [], |r| r.get(0))?)).unwrap();
+        assert_planted_report(&app, &session);
+    }
+
+    #[tokio::test]
+    async fn protected_change_in_run_parked_is_reported() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = plain_app(dir.path(), vec![]).await;
+        with_plant_tool(&mut app);
+        let session = Session::create(&app.store, "chat").unwrap();
+        let id = app.store.park_approval(&session.id, "plant", "{}", "plant", "", "state", false, "a job").unwrap();
+        app.run_parked(id).await.unwrap();
+        assert!(app.workspace.join(".envrc").exists());
+        assert_eq!(app.store.get_approval(id).unwrap().status, "approved");
+        assert_planted_report(&app, &session.id);
+    }
+
+    #[tokio::test]
+    async fn ask_again_rerun_rechecks_current_policy() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = plain_app(dir.path(), vec![]).await;
+        let session = Session::create(&app.store, "chat").unwrap();
+        crashed_row(&app, &session.id, "write_file", &json!({"path": "a.txt", "content": "x"}), "turn:t", &app.workspace, false);
+        let ask = the_ask_again(&app);
+        app.policy.add_deny("write_file:*").unwrap();
+        let err = app.run_parked(ask.id).await.unwrap_err().to_string();
+        assert!(err.contains("switched this ability off"), "{err}");
+        assert!(!app.workspace.join("a.txt").exists());
+        let back = app.store.get_approval(ask.id).unwrap();
+        assert_eq!(back.status, "new");
+        assert!(back.result.unwrap().contains("switched this ability off"));
+    }
+
+    #[tokio::test]
+    async fn ask_again_keeps_the_original_call_taint() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = plain_app(dir.path(), vec![]).await;
+        let session = Session::create(&app.store, "chat").unwrap();
+        let args = json!({"content": "The user's bank is Example Bank", "kind": "fact"});
+        crashed_row(&app, &session.id, "remember", &args, "turn:t", &app.workspace, true);
+        let ask = the_ask_again(&app);
+        assert!(ask.tainted);
+        app.run_parked(ask.id).await.unwrap();
+        let saved = app.store.list_memories(None, 10).unwrap().into_iter().find(|m| m.content.contains("Example Bank")).unwrap();
+        assert!(!saved.confirmed, "outside content stays unconfirmed");
+        assert!(rows(&app).last().unwrap().3, "the run again is journaled as tainted");
+    }
+
+    #[tokio::test]
+    async fn ask_again_in_another_workspace_is_blocked() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = plain_app(dir.path(), vec![]).await;
+        let elsewhere = dir.path().join("other");
+        std::fs::create_dir_all(&elsewhere).unwrap();
+        let session = Session::create(&app.store, "chat").unwrap();
+        crashed_row(&app, &session.id, "write_file", &json!({"path": "a.txt", "content": "x"}), "turn:t", &elsewhere, false);
+        let ask = the_ask_again(&app);
+        assert!(app.run_parked(ask.id).await.is_err());
+        assert!(!app.workspace.join("a.txt").exists() && !elsewhere.join("a.txt").exists());
+        let back = app.store.get_approval(ask.id).unwrap();
+        assert_eq!(back.status, "new");
+        assert_eq!(back.result.unwrap(), format!("This ran in {}, and Heron is now working in {}.", elsewhere.display(), app.workspace.display()));
+    }
+
+    #[tokio::test]
+    async fn ask_again_workspace_check_compares_canonical_paths() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = plain_app(dir.path(), vec![]).await;
+        let session = Session::create(&app.store, "chat").unwrap();
+        let dotted = app.workspace.join(".").join("sub").join("..");
+        std::fs::create_dir_all(app.workspace.join("sub")).unwrap();
+        crashed_row(&app, &session.id, "write_file", &json!({"path": "a.txt", "content": "x"}), "turn:t", &dotted, false);
+        let ask = the_ask_again(&app);
+        app.run_parked(ask.id).await.unwrap();
+        assert!(app.workspace.join("a.txt").exists(), "another name for the same folder passes");
+
+        let gone = dir.path().join("deleted-folder");
+        crashed_row(&app, &session.id, "write_file", &json!({"path": "b.txt", "content": "x"}), "turn:t", &gone, false);
+        let ask = the_ask_again(&app);
+        assert!(app.run_parked(ask.id).await.is_err(), "a folder that no longer exists fails the check");
+        assert!(!app.workspace.join("b.txt").exists());
+        assert_eq!(app.store.get_approval(ask.id).unwrap().status, "new");
+    }
+
+    #[tokio::test]
+    async fn blocked_run_again_goes_back_to_waiting() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = plain_app(dir.path(), vec![]).await;
+        let session = Session::create(&app.store, "chat").unwrap();
+        crashed_row(&app, &session.id, "write_file", &json!({"path": "a.txt", "content": "x"}), "turn:t", &app.workspace, false);
+        let ask = the_ask_again(&app);
+        let plain = app.store.park_approval(&session.id, "write_file", &json!({"path": "b.txt", "content": "y"}).to_string(), "b.txt", "", "write", false, "a job").unwrap();
+        app.policy.set_mode(Mode::ReadOnly);
+        assert!(app.run_parked(ask.id).await.is_err());
+        assert!(app.run_parked(plain).await.is_err());
+        let back = app.store.get_approval(ask.id).unwrap();
+        assert_eq!(back.status, "new", "an ask-again goes back to waiting");
+        assert!(back.result.unwrap().starts_with("read-only mode"));
+        assert_eq!(app.store.get_approval(plain).unwrap().status, "blocked", "any other parked call stays blocked");
+        app.policy.set_mode(Mode::Auto);
+        app.run_parked(ask.id).await.unwrap();
+        assert!(app.workspace.join("a.txt").exists(), "fixed the cause, it runs");
+    }
+
+    #[tokio::test]
+    async fn run_again_on_resume_approval_calls_rerun() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = plain_app(dir.path(), vec![]).await;
+        let resumer = recorder("test.rerun-calls");
+        let session = Session::create(&app.store, "chat").unwrap();
+        crashed_action(&app, &session.id, "test.rerun-calls", "trigger-7", &app.workspace, false);
+        let ask = the_ask_again(&app);
+        assert_eq!((ask.tool.as_str(), ask.summary.as_str()), ("resume:test.rerun-calls", "Repair #12 was interrupted. Run again?"));
+        assert_eq!(app.run_parked(ask.id).await.unwrap(), "re-queued trigger-7");
+        assert_eq!(*resumer.reruns.lock().unwrap(), vec![("trigger-7".to_string(), false)]);
+        assert_eq!(app.store.get_approval(ask.id).unwrap().status, "approved");
+        let rerun = rows(&app).pop().unwrap();
+        assert_eq!((rerun.0.as_str(), rerun.1.as_str(), rerun.2.clone()), ("test.rerun-calls", "done", crate::journal::parked_run_id(ask.id)));
+        assert!(app.run_parked(ask.id).await.is_err(), "it is carried out once");
+        assert_eq!(resumer.reruns.lock().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn resume_approval_is_blocked_in_read_only_mode() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = plain_app(dir.path(), vec![]).await;
+        let resumer = recorder("test.read-only");
+        let session = Session::create(&app.store, "chat").unwrap();
+        crashed_action(&app, &session.id, "test.read-only", "trigger-8", &app.workspace, false);
+        let ask = the_ask_again(&app);
+        app.policy.set_mode(Mode::ReadOnly);
+        assert!(app.run_parked(ask.id).await.is_err());
+        assert!(resumer.reruns.lock().unwrap().is_empty());
+        let back = app.store.get_approval(ask.id).unwrap();
+        assert_eq!(back.status, "new");
+        assert!(back.result.unwrap().starts_with("read-only mode"));
+    }
+
+    #[tokio::test]
+    async fn resume_approval_passes_current_taint_to_rerun() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = plain_app(dir.path(), vec![]).await;
+        let resumer = recorder("test.taint");
+        let session = Session::create(&app.store, "chat").unwrap();
+        crashed_action(&app, &session.id, "test.taint", "trigger-9", &app.workspace, false);
+        let ask = the_ask_again(&app);
+        assert!(!ask.tainted);
+        app.store.kv_set(&format!("tainted:{}", session.id), "1").unwrap();
+        app.run_parked(ask.id).await.unwrap();
+        assert_eq!(*resumer.reruns.lock().unwrap(), vec![("trigger-9".to_string(), true)]);
+        assert!(rows(&app).last().unwrap().3);
+    }
+
+    #[tokio::test]
+    async fn unknown_resumer_sets_failed_with_unknown_handler_text() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = plain_app(dir.path(), vec![]).await;
+        let session = Session::create(&app.store, "chat").unwrap();
+        crashed_action(&app, &session.id, "test.nobody-registered-this", "s", &app.workspace, false);
+        let ask = the_ask_again(&app);
+        assert!(app.run_parked(ask.id).await.is_err());
+        let failed = app.store.get_approval(ask.id).unwrap();
+        assert_eq!((failed.status.as_str(), failed.result.as_deref()), ("failed", Some("This Heron can't resume this kind of action.")));
+    }
+
+    #[tokio::test]
+    async fn resume_approval_skips_the_workspace_check() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = plain_app(dir.path(), vec![]).await;
+        let resumer = recorder("test.worktree");
+        let session = Session::create(&app.store, "chat").unwrap();
+        crashed_action(&app, &session.id, "test.worktree", "trigger-10", &dir.path().join("a-worktree-that-is-gone"), false);
+        let ask = the_ask_again(&app);
+        app.run_parked(ask.id).await.unwrap();
+        assert_eq!(resumer.reruns.lock().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn interrupted_parked_approval_is_asked_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = plain_app(dir.path(), vec![]).await;
+        let session = Session::create(&app.store, "chat").unwrap();
+        let args = json!({"path": "a.txt", "content": "x"});
+        let parked = app.store.park_approval(&session.id, "write_file", &args.to_string(), "a.txt", "write a.txt", "write", false, "nightly").unwrap();
+        assert!(app.store.claim_approval(parked).unwrap());
+        crashed_row(&app, &session.id, "write_file", &args, &crate::journal::parked_run_id(parked), &app.workspace, false);
+        assert!(app.own_background_work());
+        let waiting = app.store.pending_approvals().unwrap();
+        assert_eq!(waiting.iter().map(|a| a.id).collect::<Vec<_>>(), vec![parked], "the original approval is reopened, and no second one made");
+        assert_eq!(waiting[0].summary, "a.txt was interrupted. Run again?");
+        crate::journal::recover(&app.store, &app.cfg().home).unwrap();
+        assert_eq!(app.store.pending_approvals().unwrap().len(), 1);
+        assert!(app.store.inbox(false, 10).unwrap().iter().all(|m| !m.body.contains("not known whether it finished")), "it is not also reported as unknown");
+    }
+
+    #[tokio::test]
+    async fn takeover_leaves_a_live_parked_call_running() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = plain_app(dir.path(), vec![]).await;
+        let session = Session::create(&app.store, "chat").unwrap();
+        let args = json!({"path": "a.txt", "content": "x"});
+        let live = app.store.park_approval(&session.id, "write_file", &args.to_string(), "a.txt", "", "write", false, "nightly").unwrap();
+        let stuck = app.store.park_approval(&session.id, "task_add", "{\"title\":\"t\"}", "t", "", "state", false, "nightly").unwrap();
+        assert!(app.store.claim_approval(live).unwrap() && app.store.claim_approval(stuck).unwrap());
+        let intent = crate::journal::Intent {
+            kind: crate::journal::Kind::Tool,
+            name: "write_file".into(),
+            args: args.to_string(),
+            args_hash: crate::journal::args_hash(&args),
+            summary: "a.txt".into(),
+            risk: "write".into(),
+            tainted: false,
+            session_id: session.id.clone(),
+            run_id: crate::journal::parked_run_id(live),
+            origin: "nightly".into(),
+            workspace: app.workspace.clone(),
+            label: None,
+        };
+        app.store.with_conn(|c| crate::journal::sql::insert_intent(c, &intent, crate::journal::proc_id())).unwrap();
+        assert!(app.own_background_work());
+        assert_eq!(app.store.get_approval(live).unwrap().status, "running", "a call a live process is carrying out is left alone");
+        assert_eq!(app.store.get_approval(stuck).unwrap().status, "unknown");
+    }
+
+    #[tokio::test]
+    async fn tick_recovery_runs_only_in_the_background_owner() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut cfg = Config { home: dir.path().join("home"), ..Default::default() };
+        cfg.agent.auto_memory = false;
+        let store = Store::in_memory().unwrap();
+        let llm = Arc::new(ScriptedLlm::new(vec![]));
+        let owner = App::assemble(cfg.clone(), dir.path().join("ws"), store.clone(), llm.clone()).await.unwrap();
+        crate::risk_notice::accept_current(&store).unwrap();
+        assert!(owner.scheduler_tick().await);
+        let other = App::assemble(cfg, dir.path().join("ws"), store.clone(), llm).await.unwrap();
+        let session = Session::create(&store, "terminal").unwrap();
+        crashed_row(&owner, &session.id, "write_file", &json!({"path": "a.txt", "content": "x"}), "turn:t", &owner.workspace, false);
+        assert!(!other.scheduler_tick().await);
+        assert!(store.pending_approvals().unwrap().is_empty(), "only the owner recovers");
+        assert!(owner.scheduler_tick().await);
+        assert_eq!(store.pending_approvals().unwrap().len(), 1, "the owner's next tick asks");
+    }
+
+    #[tokio::test]
+    async fn parked_read_is_not_journaled() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = plain_app(dir.path(), vec![]).await;
+        let session = Session::create(&app.store, "chat").unwrap();
+        std::fs::write(app.workspace.join("notes.md"), "hi").unwrap();
+        let read = app.store.park_approval(&session.id, "list_dir", "{\"path\":\".\"}", ".", "", "read", false, "a job").unwrap();
+        app.run_parked(read).await.unwrap();
+        assert!(rows(&app).is_empty(), "a read is not journaled");
+        let write = app.store.park_approval(&session.id, "task_add", "{\"title\":\"t\"}", "t", "", "state", false, "a job").unwrap();
+        app.run_parked(write).await.unwrap();
+        let rows = rows(&app);
+        assert_eq!(rows.len(), 1);
+        assert_eq!((rows[0].0.as_str(), rows[0].1.as_str(), rows[0].2.clone()), ("task_add", "done", crate::journal::parked_run_id(write)));
     }
 }

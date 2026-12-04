@@ -89,6 +89,7 @@ fn chat_message(i: usize) -> crate::ChatMsg {
             can_always: true,
             session_label: "Allow for this conversation".into(),
             always_label: "Always allow".into(),
+            outside: false,
         }]
     } else {
         Vec::new()
@@ -166,6 +167,7 @@ fn fill_with_long_content(ui: &MainWindow) {
                 has_last_run: true,
                 uses_model: true,
                 may: "read".into(),
+                enabled: true,
             })
             .collect(),
     ));

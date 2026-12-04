@@ -8,6 +8,7 @@ use rusqlite::{params, Connection, OptionalExtension};
 use serde::Serialize;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 fn audit_hash(prev: &str, ts: i64, session: &str, tool: &str, args: &str, decision: &str, result: &str) -> String {
@@ -50,6 +51,61 @@ pub struct Store {
     path: Option<PathBuf>,
     /// The live permission policy of the app that owns this store (see [`Store::live_policy`]).
     live_policy: Arc<std::sync::RwLock<std::sync::Weak<crate::permissions::Policy>>>,
+    /// Bumped when a fact's vector or visibility changes. Shared by every clone of this store.
+    embed_generation: Arc<AtomicU64>,
+    /// Decoded embedding rows for one embedder, confirmed-filter, and vector length.
+    /// Valid only at `generation`. Length is part of the key: a model that starts returning a
+    /// new size must miss and queue the old rows, not replay them.
+    embed_cache: Arc<Mutex<HashMap<EmbedKey, EmbedSlot>>>,
+    /// Feature-hash vectors keyed by the exact text. A rewritten fact misses. Capped at 4096.
+    hash_cache: Arc<Mutex<HashMap<String, Vec<f32>>>>,
+}
+
+#[derive(Clone)]
+struct EmbedSlot {
+    generation: u64,
+    rows: Vec<(i64, Vec<f32>)>,
+}
+
+/// One cached decode. `dims` is the length the caller asked for, so a longer vector from the
+/// same embedder does not reuse a shorter one.
+#[derive(Clone, PartialEq, Eq, Hash)]
+struct EmbedKey {
+    embedder: String,
+    confirmed: i8,
+    dims: usize,
+}
+
+struct EmbedCaches {
+    generation: Arc<AtomicU64>,
+    vectors: Arc<Mutex<HashMap<EmbedKey, EmbedSlot>>>,
+    hashes: Arc<Mutex<HashMap<String, Vec<f32>>>>,
+}
+
+fn fresh_embed_caches() -> EmbedCaches {
+    EmbedCaches {
+        generation: Arc::new(AtomicU64::new(0)),
+        vectors: Arc::new(Mutex::new(HashMap::new())),
+        hashes: Arc::new(Mutex::new(HashMap::new())),
+    }
+}
+
+/// A mark the user puts on a conversation in the sidebar.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SessionFlag {
+    /// Listed first.
+    Pinned,
+    /// Left out of the list until unarchived.
+    Archived,
+}
+
+impl SessionFlag {
+    fn key(self, id: &str) -> String {
+        match self {
+            SessionFlag::Pinned => format!("pinned:{id}"),
+            SessionFlag::Archived => format!("archived:{id}"),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -77,6 +133,10 @@ pub struct MemoryItem {
     pub confirmed: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub score: Option<f64>,
+    /// For a search result, which of the search's rankings found it: `words` (it shares a word with
+    /// the question), `likeness` (its text is similar as a whole), `spelling` (it is spelled alike).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub matched: Vec<&'static str>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -187,7 +247,7 @@ pub const SCHEMA_VERSION: i64 = STEPS.len() as i64;
 type Step = fn(&Connection) -> Result<()>;
 
 /// One entry per data format, in order. Step N takes a database from format N-1 to format N.
-const STEPS: &[Step] = &[to_v1, to_v2, to_v3];
+const STEPS: &[Step] = &[to_v1, to_v2, to_v3, to_v4];
 
 /// Format 1: what Heron 0.1.0 shipped.
 const SCHEMA_V1: &str = r#"
@@ -553,6 +613,27 @@ fn to_v3(conn: &Connection) -> Result<()> {
     Ok(())
 }
 
+/// To format 4: the effect journal, which records each action before it runs.
+fn to_v4(conn: &Connection) -> Result<()> {
+    crate::journal::sql::step(conn)
+}
+
+/// Append one activity log entry. The read of the last hash and the append are one write
+/// transaction, so another Heron process on the same database cannot chain from the same row in
+/// between.
+fn append_audit(db: &mut Connection, row: &AuditRow) -> Result<()> {
+    let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    let ts = now_ts();
+    let prev: String = tx.query_row("SELECT COALESCE(hash,'') FROM audit ORDER BY id DESC LIMIT 1", [], |r| r.get(0)).unwrap_or_default();
+    let hash = audit_hash_v2(&prev, ts, row);
+    tx.execute(
+        "INSERT INTO audit(ts, session_id, tool, args, decision, result, provider, cli_version, hash_version, hash) VALUES (?,?,?,?,?,?,?,?,2,?)",
+        params![ts, row.session_id, row.tool, row.args, row.decision, row.result, row.provider, row.cli_version, hash],
+    )?;
+    tx.commit()?;
+    Ok(())
+}
+
 fn row_to_memory(r: &rusqlite::Row) -> rusqlite::Result<MemoryItem> {
     Ok(MemoryItem {
         id: r.get(0)?,
@@ -566,6 +647,7 @@ fn row_to_memory(r: &rusqlite::Row) -> rusqlite::Result<MemoryItem> {
         source: r.get(8)?,
         confirmed: r.get::<_, i64>(9)? != 0,
         score: None,
+        matched: Vec::new(),
     })
 }
 const MEM_COLS: &str = "id, kind, content, tags, importance, created_at, updated_at, uses, source, confirmed";
@@ -639,7 +721,8 @@ impl Store {
                 migrate(&mut conn, STEPS)?;
             }
         }
-        Ok(Store { conn: Arc::new(Mutex::new(conn)), path: Some(path.to_path_buf()), live_policy: Default::default() })
+        let caches = fresh_embed_caches();
+        Ok(Store { conn: Arc::new(Mutex::new(conn)), path: Some(path.to_path_buf()), live_policy: Default::default(), embed_generation: caches.generation, embed_cache: caches.vectors, hash_cache: caches.hashes })
     }
 
     #[cfg(test)]
@@ -652,7 +735,8 @@ impl Store {
         conn.busy_timeout(std::time::Duration::from_secs(5))?;
         conn.execute_batch(PRAGMAS)?;
         migrate(&mut conn, STEPS)?;
-        Ok(Store { conn: Arc::new(Mutex::new(conn)), path: None, live_policy: Default::default() })
+        let caches = fresh_embed_caches();
+        Ok(Store { conn: Arc::new(Mutex::new(conn)), path: None, live_policy: Default::default(), embed_generation: caches.generation, embed_cache: caches.vectors, hash_cache: caches.hashes })
     }
 
     /// The data format of the open database.
@@ -762,6 +846,7 @@ impl Store {
     /// Housekeeping for a long-running process: fold the write-ahead log back into the main file so it
     /// cannot grow without limit, and let SQLite refresh its query statistics.
     pub fn maintain(&self) -> Result<()> {
+        self.with_conn(|c| crate::journal::sql::prune(c, now_ts() - crate::journal::RETAIN_SECS))?;
         let db = self.db();
         // Statistics first (that is itself a write), then the fold, so the log ends up empty.
         db.execute_batch("PRAGMA optimize;")?;
@@ -783,6 +868,14 @@ impl Store {
 
     fn db(&self) -> MutexGuard<'_, Connection> {
         self.conn.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Run `f` on the connection while holding the store's lock, recovering a poisoned lock as
+    /// [`Store::db`] does. `f` must never call a `Store` method: the lock is a `std::sync::Mutex`,
+    /// which is not re-entrant, so such a call would deadlock.
+    #[allow(dead_code)]
+    pub(crate) fn with_conn<T>(&self, f: impl FnOnce(&mut Connection) -> Result<T>) -> Result<T> {
+        f(&mut self.db())
     }
 
     // ---------- sessions ----------
@@ -875,8 +968,77 @@ impl Store {
     }
 
     pub fn delete_session(&self, id: &str) -> Result<()> {
-        self.db().execute("DELETE FROM sessions WHERE id=?", [id])?;
+        let db = self.db();
+        db.execute("DELETE FROM sessions WHERE id=?", [id])?;
+        for flag in [SessionFlag::Pinned, SessionFlag::Archived] {
+            db.execute("DELETE FROM kv WHERE k=?", [flag.key(id)])?;
+        }
         Ok(())
+    }
+
+    /// Turns a conversation's pin or archive mark on or off. Kept in `kv`, so it needs no new column.
+    pub fn set_session_flag(&self, id: &str, flag: SessionFlag, on: bool) -> Result<()> {
+        if on { self.kv_set(&flag.key(id), "1") } else { self.kv_delete(&flag.key(id)) }
+    }
+
+    /// Every conversation id that has `flag` on.
+    pub fn sessions_with_flag(&self, flag: SessionFlag) -> Result<std::collections::HashSet<String>> {
+        let prefix = flag.key("");
+        let db = self.db();
+        let mut st = db.prepare("SELECT k FROM kv WHERE substr(k, 1, ?) = ?")?;
+        let keys = st.query_map(params![prefix.len() as i64, prefix], |r| r.get::<_, String>(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(keys.into_iter().map(|k| k[prefix.len()..].to_string()).collect())
+    }
+
+    pub(crate) fn embed_generation(&self) -> u64 {
+        self.embed_generation.load(Ordering::Relaxed)
+    }
+
+    fn invalidate_embed_cache(&self) {
+        self.embed_generation.fetch_add(1, Ordering::Relaxed);
+        if let Ok(mut cache) = self.embed_cache.lock() {
+            cache.clear();
+        }
+    }
+
+    fn confirmed_key(confirmed: Option<bool>) -> i8 {
+        match confirmed {
+            None => -1,
+            Some(false) => 0,
+            Some(true) => 1,
+        }
+    }
+
+    /// Decoded vectors from the last search with this filter and length, if nothing has been written since.
+    pub(crate) fn cached_embeddings(&self, embedder: &str, confirmed: Option<bool>, dims: usize, generation: u64) -> Option<Vec<(i64, Vec<f32>)>> {
+        let cache = self.embed_cache.lock().ok()?;
+        let slot = cache.get(&Self::embed_key(embedder, confirmed, dims))?;
+        if slot.generation == generation { Some(slot.rows.clone()) } else { None }
+    }
+
+    fn embed_key(embedder: &str, confirmed: Option<bool>, dims: usize) -> EmbedKey {
+        EmbedKey { embedder: embedder.to_string(), confirmed: Self::confirmed_key(confirmed), dims }
+    }
+
+    pub(crate) fn store_embeddings(&self, embedder: &str, confirmed: Option<bool>, dims: usize, generation: u64, rows: &[(i64, Vec<f32>)]) {
+        if self.embed_generation() != generation {
+            return;
+        }
+        if let Ok(mut cache) = self.embed_cache.lock() {
+            cache.insert(Self::embed_key(embedder, confirmed, dims), EmbedSlot { generation, rows: rows.to_vec() });
+        }
+    }
+
+    pub(crate) fn cached_hash_vector(&self, text: &str) -> Option<Vec<f32>> {
+        self.hash_cache.lock().ok()?.get(text).cloned()
+    }
+
+    pub(crate) fn store_hash_vector(&self, text: &str, vector: Vec<f32>) {
+        let Ok(mut cache) = self.hash_cache.lock() else { return };
+        if cache.len() >= 4096 && !cache.contains_key(text) {
+            cache.clear();
+        }
+        cache.insert(text.to_string(), vector);
     }
 
     // ---------- memories ----------
@@ -891,6 +1053,7 @@ impl Store {
             "INSERT INTO memories(kind, content, tags, importance, source, created_at, updated_at, embedding, confirmed, embedder) VALUES (?,?,?,?,?,?,?,?,?,?)",
             params![kind, content, tags, importance, source, now, now, embedding, confirmed as i64, embedder],
         )?;
+        self.invalidate_embed_cache();
         Ok(db.last_insert_rowid())
     }
 
@@ -900,6 +1063,7 @@ impl Store {
             "UPDATE memories SET content=?, tags=?, importance=?, embedding=?, confirmed=?, embedder=?, updated_at=? WHERE id=?",
             params![content, tags, importance, embedding, confirmed as i64, embedder, now_ts(), id],
         )?;
+        self.invalidate_embed_cache();
         Ok(())
     }
 
@@ -914,18 +1078,21 @@ impl Store {
     /// Flag a vector that no longer fits the current model, so it is made again.
     pub fn mark_embedding_stale(&self, id: i64) -> Result<()> {
         self.db().execute("UPDATE memories SET embedder='stale' WHERE id=?", [id])?;
+        self.invalidate_embed_cache();
         Ok(())
     }
 
     /// Replace only the vector of a memory (re-indexing leaves its text, date and standing untouched).
     pub fn set_memory_embedding(&self, id: i64, embedding: &[u8], embedder: &str) -> Result<()> {
         self.db().execute("UPDATE memories SET embedding=?, embedder=? WHERE id=?", params![embedding, embedder, id])?;
+        self.invalidate_embed_cache();
         Ok(())
     }
 
     /// Retire a fact in favour of a newer one.
     pub fn supersede_memory(&self, old_id: i64, new_id: i64) -> Result<()> {
         self.db().execute("UPDATE memories SET invalid_at=?, superseded_by=? WHERE id=? AND invalid_at IS NULL", params![now_ts(), new_id, old_id])?;
+        self.invalidate_embed_cache();
         Ok(())
     }
 
@@ -949,11 +1116,19 @@ impl Store {
 
     /// The user vouches for a fact that came from an outside source.
     pub fn confirm_memory(&self, id: i64) -> Result<bool> {
-        Ok(self.db().execute("UPDATE memories SET confirmed=1, importance=MAX(importance, 0.7) WHERE id=?", [id])? > 0)
+        let changed = self.db().execute("UPDATE memories SET confirmed=1, importance=MAX(importance, 0.7) WHERE id=?", [id])? > 0;
+        if changed {
+            self.invalidate_embed_cache();
+        }
+        Ok(changed)
     }
 
     pub fn delete_memory(&self, id: i64) -> Result<bool> {
-        Ok(self.db().execute("DELETE FROM memories WHERE id=?", [id])? > 0)
+        let changed = self.db().execute("DELETE FROM memories WHERE id=?", [id])? > 0;
+        if changed {
+            self.invalidate_embed_cache();
+        }
+        Ok(changed)
     }
 
     pub fn get_memory(&self, id: i64) -> Result<Option<MemoryItem>> {
@@ -1102,12 +1277,26 @@ impl Store {
     }
 
     /// Requests that were being carried out when Heron last stopped. Whether they finished is not
-    /// known, so they are neither repeated nor reported as done: the user is told and decides.
-    pub fn recover_interrupted_approvals(&self) -> Result<usize> {
-        Ok(self.db().execute(
-            "UPDATE approvals SET status='unknown', result='Heron stopped while doing this, so it is not known whether it finished. Check before asking for it again.' WHERE status='running'",
-            [],
-        )?)
+    /// known, so they are neither repeated nor reported as done: the user is told and decides. The
+    /// ones in `skip` are left `running`: another live process is carrying them out.
+    pub fn recover_interrupted_approvals(&self, skip: &[i64]) -> Result<usize> {
+        let holes = vec!["?"; skip.len()].join(",");
+        let sql = format!(
+            "UPDATE approvals SET status='unknown', result='Heron stopped while doing this, so it is not known whether it finished. Check before asking for it again.' WHERE status='running'{}",
+            if skip.is_empty() { String::new() } else { format!(" AND id NOT IN ({holes})") }
+        );
+        Ok(self.db().execute(&sql, rusqlite::params_from_iter(skip))?)
+    }
+
+    /// Dismiss a waiting request. Like [`Store::claim_approval`], exactly one caller wins and only
+    /// while the request is still new: one that is running or already answered is left as it is.
+    pub fn dismiss_approval(&self, id: i64) -> Result<bool> {
+        Ok(self.db().execute("UPDATE approvals SET status='dismissed' WHERE id=? AND status='new'", [id])? == 1)
+    }
+
+    /// Put a claimed request back to waiting, with `reason` in its result, when nothing ran.
+    pub fn requeue_approval(&self, id: i64, reason: &str) -> Result<bool> {
+        Ok(self.db().execute("UPDATE approvals SET status='new', result=? WHERE id=? AND status='running'", params![reason, id])? == 1)
     }
 
     pub fn get_approval(&self, id: i64) -> Option<ParkedApproval> {
@@ -1167,6 +1356,12 @@ impl Store {
     pub fn set_schedule_quiet(&self, id: i64, quiet: bool) -> Result<()> {
         self.db().execute("UPDATE schedules SET quiet=? WHERE id=?", params![quiet as i64, id])?;
         Ok(())
+    }
+
+    /// Pause or resume a job without deleting it. A paused job is not due.
+    /// Resume leaves its next time as it was, so an overdue job can run again.
+    pub fn set_schedule_enabled(&self, id: i64, enabled: bool) -> Result<bool> {
+        Ok(self.db().execute("UPDATE schedules SET enabled=? WHERE id=?", params![enabled as i64, id])? > 0)
     }
 
     pub fn record_schedule_run(&self, id: i64, result: &str, tokens: u64) -> Result<()> {
@@ -1300,6 +1495,20 @@ impl Store {
         Ok(v)
     }
 
+    /// Return the oldest inbox items after a durable consumer cursor.
+    ///
+    /// Unlike the user-facing inbox view (newest-first), background consumers
+    /// must page forward in ascending ID order so a backlog larger than one
+    /// batch cannot cause older notifications to be skipped.
+    pub fn inbox_after(&self, after_id: i64, limit: usize) -> Result<Vec<InboxItem>> {
+        let db = self.db();
+        let mut st = db.prepare("SELECT id, ts, title, body, read FROM inbox WHERE id>?1 ORDER BY id ASC LIMIT ?2")?;
+        let v = st
+            .query_map(params![after_id, limit as i64], |r| Ok(InboxItem { id: r.get(0)?, ts: r.get(1)?, title: r.get(2)?, body: r.get(3)?, read: r.get::<_, i64>(4)? != 0 }))?
+            .collect::<rusqlite::Result<_>>()?;
+        Ok(v)
+    }
+
     pub fn mark_inbox_read(&self) -> Result<()> {
         self.db().execute("UPDATE inbox SET read=1 WHERE read=0", [])?;
         Ok(())
@@ -1316,14 +1525,15 @@ impl Store {
     /// Append one entry that also says which model acted. New entries use hash version 2, which
     /// covers `provider` and `cli_version` too. The chain read and the append happen under one lock.
     pub fn audit_row(&self, row: &AuditRow) {
-        let db = self.db();
-        let ts = now_ts();
-        let prev: String = db.query_row("SELECT COALESCE(hash,'') FROM audit ORDER BY id DESC LIMIT 1", [], |r| r.get(0)).unwrap_or_default();
-        let hash = audit_hash_v2(&prev, ts, row);
-        let _ = db.execute(
-            "INSERT INTO audit(ts, session_id, tool, args, decision, result, provider, cli_version, hash_version, hash) VALUES (?,?,?,?,?,?,?,?,2,?)",
-            params![ts, row.session_id, row.tool, row.args, row.decision, row.result, row.provider, row.cli_version, hash],
-        );
+        let mut db = self.db();
+        // A write can be refused as busy at once, without waiting on busy_timeout, while another
+        // Heron process is committing (Windows does this). SQLite's own wait is also five seconds,
+        // so one refused attempt can use up a five-second budget and drop the row. The activity log
+        // waits longer than that one attempt, so two Herons writing together do not leave a hole.
+        let appended = crate::channel::retry_while_busy(std::time::Duration::from_secs(30), std::time::Instant::now, std::thread::sleep, || append_audit(&mut db, row));
+        if let Err(err) = appended {
+            eprintln!("heron: an activity log entry for {} could not be written: {err:#}", row.tool);
+        }
     }
 
     /// Check the activity log's hash chain. Returns how many entries were checked and the id of the
@@ -1662,6 +1872,7 @@ impl Store {
         }
         let deleted = tx.execute("DELETE FROM memories WHERE source=?", [source])?;
         tx.commit()?;
+        self.invalidate_embed_cache();
         Ok(deleted)
     }
 
@@ -1790,6 +2001,45 @@ impl Store {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_activity_log_chain_holds_when_two_herons_write_at_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("heron.db");
+        let writers: Vec<_> = (0..2)
+            .map(|w| {
+                let store = Store::open(&path).unwrap();
+                std::thread::spawn(move || {
+                    for i in 0..150 {
+                        store.audit("s", "shell", &format!("{w}-{i}"), "allowed", "ok");
+                    }
+                })
+            })
+            .collect();
+        for w in writers {
+            w.join().unwrap();
+        }
+        let (checked, first_bad) = Store::open(&path).unwrap().verify_audit().unwrap();
+        assert_eq!((checked, first_bad), (300, None), "two processes writing at once must not look like tampering");
+    }
+
+    #[test]
+    fn an_activity_log_entry_waits_for_a_busy_database_instead_of_being_dropped() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("heron.db");
+        let store = Store::open(&path).unwrap();
+        // As on Windows, where SQLite can refuse a write as busy at once: no waiting inside SQLite.
+        store.db().busy_timeout(std::time::Duration::ZERO).unwrap();
+        let other = Connection::open(&path).unwrap();
+        other.execute_batch("BEGIN IMMEDIATE").unwrap();
+        let release = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(300));
+            other.execute_batch("COMMIT").unwrap();
+        });
+        store.audit("s", "shell", "ls", "allowed", "ok");
+        release.join().unwrap();
+        assert_eq!(store.verify_audit().unwrap(), (1, None), "the entry written while the database was busy is missing");
+    }
 
     #[test]
     fn sessions_and_messages_roundtrip() {
@@ -1945,6 +2195,11 @@ mod tests {
         s.advance_schedule(sc, None).unwrap();
         assert!(s.due_schedules(i64::MAX).unwrap().is_empty());
         assert!(!s.list_schedules().unwrap()[0].enabled);
+        assert!(s.set_schedule_enabled(sc, true).unwrap());
+        assert!(s.list_schedules().unwrap()[0].enabled);
+        assert!(s.set_schedule_enabled(sc, false).unwrap());
+        assert!(s.due_schedules(i64::MAX).unwrap().is_empty(), "a paused job is not due");
+        assert!(!s.set_schedule_enabled(sc + 99, true).unwrap());
 
         let first = s.save_checkpoint("s", "/a", Some(b"old"), Some("abc")).unwrap();
         assert_eq!(s.last_checkpoint("s").unwrap(), Some((first, "/a".into(), Some(b"old".to_vec()), Some("abc".into()))));
@@ -2221,7 +2476,7 @@ mod upgrade_tests {
             conn.execute("INSERT INTO audit(ts, session_id, tool, args, decision, result, hash) VALUES (101, 'abc123', 'write_file', 'notes.md', 'approved', 'ok', ?)", [&second]).unwrap();
         }
         let s = Store::open(&db).unwrap();
-        assert_eq!(s.schema_version().unwrap(), 3);
+        assert_eq!(s.schema_version().unwrap(), SCHEMA_VERSION);
         for (table, column) in [("audit", "provider"), ("audit", "cli_version"), ("audit", "hash_version"), ("sessions", "origin")] {
             assert!(has_column(&s.db(), table, column), "{table}.{column}");
         }
@@ -2246,6 +2501,57 @@ mod upgrade_tests {
         assert_eq!(s.verify_audit().unwrap(), (3, None));
     }
 
+    #[test]
+    fn to_v4_adds_effects_and_keeps_rows() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("heron.db");
+        {
+            let mut conn = Connection::open(&db).unwrap();
+            migrate(&mut conn, &STEPS[..3]).unwrap();
+            assert_eq!(user_version(&conn).unwrap(), 3);
+            assert!(!has_column(&conn, "effects", "id"));
+            conn.execute_batch("INSERT INTO sessions(id, title, created_at, updated_at) VALUES ('abc123', 'Planning the trip', 100, 200);").unwrap();
+            conn.execute("INSERT INTO approvals(ts, session_id, tool, args, summary, detail, risk) VALUES (5, 'abc123', 'shell', '{}', 'ls', '', 'exec')", []).unwrap();
+        }
+        let s = Store::open(&db).unwrap();
+        assert_eq!(s.schema_version().unwrap(), 4);
+        assert_eq!(s.list_sessions(10).unwrap()[0].title, "Planning the trip");
+        assert_eq!(s.pending_approvals().unwrap()[0].summary, "ls");
+
+        let columns = "id started_at finished_at proc session_id run_id origin workspace kind name label args args_hash summary risk tainted child_pgid state outcome approval_id";
+        for column in columns.split(' ') {
+            assert!(has_column(&s.db(), "effects", column), "effects.{column}");
+        }
+        s.db()
+            .execute(
+                "INSERT INTO effects(started_at, proc, session_id, run_id, workspace, kind, name, args_hash, summary, risk) VALUES (1, 'p', 'abc123', 'r', '/w', 'tool', 'shell', 'h', 'ls', 'exec')",
+                [],
+            )
+            .unwrap();
+        let (state, origin, tainted, args): (String, String, i64, Option<String>) =
+            s.db().query_row("SELECT state, origin, tainted, args FROM effects", [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))).unwrap();
+        assert_eq!((state.as_str(), origin.as_str(), tainted, args), ("intent", "", 0, None));
+        let indexes: Vec<String> = s
+            .db()
+            .prepare("SELECT name FROM sqlite_master WHERE type='index' AND tbl_name='effects' AND name LIKE 'idx_%' ORDER BY name")
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        assert_eq!(indexes, ["idx_effects_approval", "idx_effects_call", "idx_effects_state"]);
+
+        let kept = copies(&db, "heron-before-upgrade-from-v3-");
+        assert_eq!(kept.len(), 1, "{kept:?}");
+        let old = Connection::open(&kept[0]).unwrap();
+        assert_eq!(user_version(&old).unwrap(), 3);
+        assert!(!has_column(&old, "effects", "id"));
+        assert_eq!(old.query_row("SELECT count(*) FROM approvals", [], |r| r.get::<_, i64>(0)).unwrap(), 1);
+
+        to_v4(&s.db()).unwrap();
+        assert_eq!(s.db().query_row("SELECT count(*) FROM effects", [], |r| r.get::<_, i64>(0)).unwrap(), 1);
+    }
+
     /// If this fails you changed the schema. Do not edit an existing step: add a new one to `STEPS`
     /// (which raises `SCHEMA_VERSION`), then update the two values below together.
     #[test]
@@ -2254,7 +2560,124 @@ mod upgrade_tests {
         let s = Store::in_memory().unwrap();
         let text = shape(&s.db()).join("\n");
         let fingerprint: String = Sha256::digest(text.as_bytes()).iter().take(8).map(|b| format!("{b:02x}")).collect();
-        assert_eq!((SCHEMA_VERSION, fingerprint.as_str()), (3, "878cc8a2270e5e69"), "the schema is now:\n{text}");
+        assert_eq!((SCHEMA_VERSION, fingerprint.as_str()), (4, "fe10053791e96db9"), "the schema is now:\n{text}");
+    }
+
+    fn parked(s: &Store, n: usize) -> i64 {
+        s.park_approval("s", "shell", &format!("{{\"n\":{n}}}"), &format!("job {n}"), "", "exec", false, "test").unwrap()
+    }
+
+    #[test]
+    fn with_conn_runs_on_the_stores_connection_and_survives_a_poisoned_lock() {
+        let s = Store::in_memory().unwrap();
+        let id = parked(&s, 1);
+        let status: String = s.with_conn(|c| Ok(c.query_row("SELECT status FROM approvals WHERE id=?", [id], |r| r.get(0))?)).unwrap();
+        assert_eq!(status, "new");
+        s.with_conn(|c| Ok(c.execute("UPDATE approvals SET status='running'", [])?)).unwrap();
+        assert_eq!(s.get_approval(id).unwrap().status, "running");
+        assert!(s.with_conn::<()>(|_| anyhow::bail!("nope")).is_err());
+
+        let poisoner = s.clone();
+        let _ = std::thread::spawn(move || {
+            let _held = poisoner.db();
+            panic!("poison the lock");
+        })
+        .join();
+        assert_eq!(s.with_conn(|c| Ok(c.query_row("SELECT count(*) FROM approvals", [], |r| r.get::<_, i64>(0))?)).unwrap(), 1);
+    }
+
+    #[test]
+    fn dismiss_approval_wins_only_while_new() {
+        let s = Store::in_memory().unwrap();
+        let id = parked(&s, 1);
+        assert!(s.dismiss_approval(id).unwrap());
+        assert_eq!(s.get_approval(id).unwrap().status, "dismissed");
+        assert!(!s.dismiss_approval(id).unwrap(), "a second dismiss loses");
+        assert!(!s.dismiss_approval(id + 100).unwrap(), "no such request");
+        assert!(!s.claim_approval(id).unwrap(), "a dismissed request cannot be claimed");
+        assert!(s.pending_approvals().unwrap().is_empty());
+    }
+
+    #[test]
+    fn dismiss_of_a_running_approval_is_refused() {
+        let s = Store::in_memory().unwrap();
+        let running = parked(&s, 1);
+        assert!(s.claim_approval(running).unwrap());
+        assert!(!s.dismiss_approval(running).unwrap());
+        assert_eq!(s.get_approval(running).unwrap().status, "running");
+
+        let answered = parked(&s, 2);
+        s.resolve_approval(answered, "approved", Some("done")).unwrap();
+        assert!(!s.dismiss_approval(answered).unwrap());
+        let kept = s.get_approval(answered).unwrap();
+        assert_eq!((kept.status.as_str(), kept.result.as_deref()), ("approved", Some("done")));
+    }
+
+    #[test]
+    fn requeue_approval_sets_running_back_to_new() {
+        let s = Store::in_memory().unwrap();
+        let id = parked(&s, 1);
+        assert!(!s.requeue_approval(id, "too early").unwrap(), "a waiting request is not running");
+        assert_eq!(s.get_approval(id).unwrap().result, None);
+
+        assert!(s.claim_approval(id).unwrap());
+        assert!(s.requeue_approval(id, "This ran in /a, and Heron is now working in /b.").unwrap());
+        let back = s.get_approval(id).unwrap();
+        assert_eq!((back.status.as_str(), back.result.as_deref()), ("new", Some("This ran in /a, and Heron is now working in /b.")));
+        assert_eq!(s.pending_approvals().unwrap().len(), 1);
+        assert!(s.claim_approval(id).unwrap(), "it can be run again");
+
+        assert!(!s.requeue_approval(id + 100, "x").unwrap(), "no such request");
+        let done = parked(&s, 2);
+        s.resolve_approval(done, "failed", Some("boom")).unwrap();
+        assert!(!s.requeue_approval(done, "x").unwrap(), "an answered request stays answered");
+        assert_eq!(s.get_approval(done).unwrap().result.as_deref(), Some("boom"));
+    }
+
+    #[test]
+    fn maintain_prunes_finished_rows_after_30_days() {
+        let s = Store::in_memory().unwrap();
+        let old = now_ts() - crate::journal::RETAIN_SECS - 60;
+        let recent = now_ts() - 60;
+        let waiting = parked(&s, 1);
+        let answered = parked(&s, 2);
+        s.resolve_approval(answered, "approved", None).unwrap();
+        let row = |state: &str, finished: i64, approval: Option<i64>| -> i64 {
+            s.with_conn(|c| {
+                c.execute(
+                    "INSERT INTO effects(started_at, finished_at, proc, session_id, run_id, workspace, kind, name, args_hash, summary, risk, state, approval_id) \
+                     VALUES (?1, ?1, 'p', 's', 'none', '/w', 'tool', 'shell', 'h', 'x', 'exec', ?2, ?3)",
+                    params![finished, state, approval],
+                )?;
+                Ok(c.last_insert_rowid())
+            })
+            .unwrap()
+        };
+        let gone = [row("done", old, None), row("failed", old, None), row("cancelled", old, None), row("asked", old, Some(answered)), row("asked", old, Some(9999))];
+        let kept = [row("done", recent, None), row("intent", old, None), row("interrupted", old, None), row("asked", old, Some(waiting))];
+        s.maintain().unwrap();
+        let ids: Vec<i64> = s.with_conn(|c| Ok(c.prepare("SELECT id FROM effects ORDER BY id")?.query_map([], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?)).unwrap();
+        assert_eq!(ids, kept.to_vec());
+        assert!(gone.iter().all(|g| !ids.contains(g)));
+    }
+
+    #[test]
+    fn recover_interrupted_approvals_skips_listed_ids() {
+        let s = Store::in_memory().unwrap();
+        let (a, b, c, waiting) = (parked(&s, 1), parked(&s, 2), parked(&s, 3), parked(&s, 4));
+        for id in [a, b, c] {
+            assert!(s.claim_approval(id).unwrap());
+        }
+        assert_eq!(s.recover_interrupted_approvals(&[b]).unwrap(), 2);
+        let status = |id| s.get_approval(id).unwrap().status;
+        assert_eq!((status(a).as_str(), status(b).as_str(), status(c).as_str(), status(waiting).as_str()), ("unknown", "running", "unknown", "new"));
+        assert!(s.get_approval(a).unwrap().result.unwrap().contains("not known whether it finished"));
+        assert_eq!(s.get_approval(b).unwrap().result, None);
+
+        assert_eq!(s.recover_interrupted_approvals(&[b, 9999]).unwrap(), 0, "a listed id stays running");
+        assert_eq!(s.recover_interrupted_approvals(&[]).unwrap(), 1);
+        assert_eq!(status(b), "unknown");
+        assert_eq!(status(waiting), "new");
     }
 
     #[test]
@@ -2509,5 +2932,33 @@ mod provider_snapshot_tests {
         assert_eq!(db.knowledge_of("google_email", true, 10).unwrap().len(), 1);
         db.replace_knowledge_snapshot("google_email", &[]).unwrap();
         assert_eq!(db.knowledge_count("google_email"), 0);
+    }
+}
+
+#[cfg(test)]
+mod inbox_cursor_tests {
+    use super::*;
+
+    #[test]
+    fn inbox_cursor_pages_oldest_unforwarded_items_without_skipping_backlog() {
+        let db = Store::in_memory().unwrap();
+        for i in 0..25 {
+            db.add_inbox(&format!("notification {i}"), "body").unwrap();
+        }
+
+        // The UI query intentionally returns the newest 20. A background
+        // consumer instead starts at the oldest ID after its cursor.
+        assert_eq!(db.inbox(false, 20).unwrap()[0].title, "notification 24");
+
+        let first = db.inbox_after(0, 20).unwrap();
+        assert_eq!(first.len(), 20);
+        assert_eq!(first.first().unwrap().title, "notification 0");
+        assert_eq!(first.last().unwrap().title, "notification 19");
+
+        let second = db.inbox_after(first.last().unwrap().id, 20).unwrap();
+        assert_eq!(second.len(), 5);
+        assert_eq!(second.first().unwrap().title, "notification 20");
+        assert_eq!(second.last().unwrap().title, "notification 24");
+        assert!(db.inbox_after(second.last().unwrap().id, 20).unwrap().is_empty());
     }
 }

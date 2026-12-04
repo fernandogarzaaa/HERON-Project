@@ -29,7 +29,7 @@ async fn test_app() -> TestApp {
 }
 
 fn token_for(client: &str, refresh: &str, sub: &str, email: Option<&str>) -> Value {
-    let mut claims = json!({"aud": client, "sub": sub});
+    let mut claims = test_id_claims(G, client, sub);
     if let Some(email) = email {
         claims["email"] = json!(email);
     }
@@ -139,18 +139,95 @@ fn a_refresh_request_carries_the_secret_the_same_way() {
     assert!(out.contains(&("client_secret", "s")));
 }
 
+const M: Provider = Provider::Microsoft;
+
+/// The subject Heron keeps for `sub` of the test tenant.
+fn ms_subject(sub: &str) -> String {
+    format!("heron-oidc-v1:https://login.microsoftonline.com/{TEST_TENANT}/v2.0:{sub}")
+}
+
 #[test]
-fn the_signed_in_account_comes_from_an_id_token_issued_to_this_app() {
-    let token = |claims| json!({"id_token": id_token(claims)});
-    assert_eq!(account_subject("app", &token(json!({"aud": "app", "sub": "user-1"}))).unwrap(), "user-1");
-    assert_eq!(account_subject("app", &token(json!({"aud": ["other", "app"], "sub": "user-1"}))).unwrap(), "user-1");
-    assert!(account_subject("app", &token(json!({"aud": "other", "sub": "user-1"}))).unwrap_err().to_string().contains("different app"));
-    assert!(account_subject("app", &token(json!({"aud": ["other"], "sub": "user-1"}))).is_err());
+fn the_signed_in_account_comes_from_a_valid_provider_id_token() {
+    use SignInError::{DifferentApp, InvalidIdToken, NoAccount, WrongIssuer};
+    let subject = |p: Provider, claims: Value| account_subject(p, "app", &json!({"id_token": id_token(claims)}));
+    let with = |p: Provider, key: &str, value: Value| {
+        let mut claims = test_id_claims(p, "app", "user-1");
+        claims[key] = value;
+        claims
+    };
+    let without = |p: Provider, key: &str| {
+        let mut claims = test_id_claims(p, "app", "user-1");
+        claims.as_object_mut().unwrap().remove(key);
+        claims
+    };
+    let now = Utc::now().timestamp();
+    let other_tenant = "https://login.microsoftonline.com/aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee/v2.0";
+
+    assert_eq!(subject(G, test_id_claims(G, "app", "user-1")), Ok("user-1".into()));
+    assert_eq!(subject(G, with(G, "iss", json!("accounts.google.com"))), Ok("user-1".into()), "Google's other issuer spelling");
+    assert_eq!(subject(M, test_id_claims(M, "app", "user-1")), Ok(ms_subject("user-1")));
+    assert_eq!(subject(G, with(G, "aud", json!(["app"]))), Ok("user-1".into()), "a list holding only this app");
+    assert_eq!(subject(G, with(G, "azp", json!("app"))), Ok("user-1".into()));
+    assert_eq!(subject(M, with(M, "nbf", json!(now - 1))), Ok(ms_subject("user-1")));
+    assert_eq!(subject(G, with(G, "iat", json!(now + 299))), Ok("user-1".into()), "five minutes of clock skew");
+
     let long = "x".repeat(256);
-    for bad in [json!({}), json!({"id_token": "no-dots"}), json!({"id_token": "a.!!!.c"}), json!({"id_token": "a.bm90LWpzb24.c"}),
-                token(json!({"aud": "app"})), token(json!({"aud": "app", "sub": ""})), token(json!({"aud": "app", "sub": long}))] {
-        assert!(account_subject("app", &bad).is_err(), "{bad}");
+    for (provider, claims, want) in [
+        (G, with(G, "iss", json!("https://attacker.example")), WrongIssuer),
+        (G, without(G, "iss"), WrongIssuer),
+        (G, with(G, "iss", json!(format!("https://login.microsoftonline.com/{TEST_TENANT}/v2.0"))), WrongIssuer),
+        (M, with(M, "iss", json!("https://accounts.google.com")), WrongIssuer),
+        (M, with(M, "iss", json!(other_tenant)), WrongIssuer),
+        (M, with(M, "iss", json!(format!("http://login.microsoftonline.com/{TEST_TENANT}/v2.0"))), WrongIssuer),
+        (M, with(M, "iss", json!(format!("https://login.microsoftonline.com.attacker.example/{TEST_TENANT}/v2.0"))), WrongIssuer),
+        (M, with(M, "iss", json!(format!("https://login.microsoftonline.com/{TEST_TENANT}/v1.0"))), WrongIssuer),
+        (M, with(M, "iss", json!(format!("https://login.microsoftonline.com/{TEST_TENANT}/v2.0?x=1"))), WrongIssuer),
+        (M, without(M, "tid"), WrongIssuer),
+        (M, with(M, "tid", json!("not-a-tenant")), WrongIssuer),
+        (G, with(G, "aud", json!("other")), DifferentApp),
+        (G, with(G, "aud", json!(["other", "app"])), DifferentApp),
+        (G, with(G, "aud", json!(["other"])), DifferentApp),
+        (G, without(G, "aud"), DifferentApp),
+        (G, with(G, "azp", json!("other-app")), DifferentApp),
+        (G, with(G, "exp", json!(now - 1)), InvalidIdToken),
+        (G, with(G, "exp", json!(now)), InvalidIdToken),
+        (G, with(G, "iat", json!(now + 301)), InvalidIdToken),
+        (G, with(G, "iat", json!(now + 7200)), InvalidIdToken),
+        (M, with(M, "nbf", json!(now + 61)), InvalidIdToken),
+        (M, with(M, "nbf", json!(now + 3600)), InvalidIdToken),
+        (M, with(M, "nbf", json!("tomorrow")), NoAccount),
+        (G, without(G, "exp"), NoAccount),
+        (G, without(G, "iat"), NoAccount),
+        (G, with(G, "sub", json!("")), NoAccount),
+        (G, with(G, "sub", json!(long)), NoAccount),
+        (G, without(G, "sub"), NoAccount),
+    ] {
+        assert_eq!(subject(provider, claims.clone()), Err(want), "{claims}");
     }
+    for bad in [json!({}), json!({"id_token": "no-dots"}), json!({"id_token": "a.!!!.c"}), json!({"id_token": "a.bm90LWpzb24.c"})] {
+        assert_eq!(account_subject(G, "app", &bad), Err(NoAccount), "{bad}");
+    }
+    assert!(WrongIssuer.message().contains("unexpected issuer"));
+    assert!(InvalidIdToken.message().contains("expired, not-yet-valid"));
+    assert!(DifferentApp.message().contains("different app"));
+}
+
+#[test]
+fn a_microsoft_account_is_keyed_by_its_tenant_and_its_subject() {
+    let subject = |claims: Value| account_subject(M, "app", &json!({"id_token": id_token(claims)})).unwrap();
+    let first = subject(test_id_claims(M, "app", "same-subject"));
+    let mut other_tenant = test_id_claims(M, "app", "same-subject");
+    other_tenant["tid"] = json!("aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee");
+    other_tenant["iss"] = json!("https://login.microsoftonline.com/aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee/v2.0");
+    let second = subject(other_tenant);
+    assert_ne!(first, second, "the same sub from another tenant is another account");
+    assert_ne!(account_id(M, &first), account_id(M, &second));
+    assert_ne!(account_id(M, &first), account_id(M, "same-subject"), "and neither is the account filed under the bare sub");
+
+    assert_eq!(bare_microsoft_subject(&first), Some("same-subject"));
+    assert_eq!(bare_microsoft_subject(&ms_subject("odd/v2.0:sub")), Some("odd/v2.0:sub"), "only the first separator ends the tenant");
+    assert_eq!(bare_microsoft_subject("same-subject"), None);
+    assert_eq!(bare_microsoft_subject("user-1"), None);
 }
 
 #[test]
@@ -350,7 +427,7 @@ async fn the_cap_refuses_a_new_account_but_not_a_renewal() {
     assert_eq!(read_registry(&app.cfg(), G).unwrap().len(), MAX_ACCOUNTS_PER_PROVIDER);
     assert_eq!(sign_in(app, "user-2", "refresh-2b", None, None).unwrap().outcome, Admission::Renewed, "a listed account still renews at the cap");
     // The cap is per provider.
-    let ms = install(&app.cfg(), Provider::Microsoft, "cid", &json!({"refresh_token": "ms", "id_token": id_token(json!({"aud": "cid", "sub": "user-5"}))}), None).unwrap();
+    let ms = install(&app.cfg(), Provider::Microsoft, "cid", &json!({"refresh_token": "ms", "id_token": id_token(test_id_claims(Provider::Microsoft, "cid", "user-5"))}), None).unwrap();
     assert_eq!(ms.outcome, Admission::Added);
 }
 
@@ -849,4 +926,99 @@ fn failure_codes_map_to_fixed_messages() {
     assert!(SignInError::DifferentAccount(None).message().starts_with("You signed in as a different account."));
     assert_eq!(signed_out_message(G), "Google signed Heron out of this account. Sign in again so Heron can keep reading it. Nothing Heron learned from it is lost.");
     assert_eq!(cancelled_message(ms), "This sign-in was cancelled because a Microsoft account was disconnected. Start the sign-in again.");
+}
+
+
+// ---------- a single-account connection, then a sign-in under the tenant-keyed identity ----------
+
+/// The old entries of a single-account connection of `provider`, filed under `subject`.
+fn plant_old_connection(app: &App, provider: Provider, subject: &str) {
+    let cfg = app.cfg();
+    cfg.store_vault_only_secret(&format!("oauth_{}_refresh_token", provider.name()), "refresh-old").unwrap();
+    for (field, value) in [("account_subject", subject), ("client_id", "cid"), ("account_label", "you@example.com"), ("account_epoch", "e1")] {
+        cfg.store_secret(&format!("oauth_{}_{field}", provider.name()), value).unwrap();
+    }
+}
+
+fn ms_token(refresh: &str, sub: &str) -> Value {
+    json!({"access_token": format!("access-{refresh}"), "refresh_token": refresh, "id_token": id_token(test_id_claims(M, "cid", sub))})
+}
+
+#[tokio::test]
+async fn a_migrated_google_account_signs_in_again_as_itself() {
+    let t = test_app().await;
+    let app = &t.app;
+    plant_old_connection(app, G, SUB_A);
+    migrate_legacy_accounts(app);
+    assert_eq!(read_registry(&app.cfg(), G).unwrap(), vec![ID_A.to_string()]);
+    let again = sign_in(app, SUB_A, "refresh-new", None, Some(ID_A)).unwrap();
+    assert_eq!((again.outcome, again.account), (Admission::Renewed, acct(SUB_A)));
+    assert_eq!(record(app, &acct(SUB_A)).unwrap().refresh_token.as_deref(), Some("refresh-new"));
+    assert_eq!(read_registry(&app.cfg(), G).unwrap(), vec![ID_A.to_string()], "still one account");
+}
+
+#[tokio::test]
+async fn a_migrated_microsoft_account_with_a_tenant_keyed_subject_signs_in_again_as_itself() {
+    let t = test_app().await;
+    let app = &t.app;
+    let cfg = app.cfg();
+    let stored = ms_subject("user-7");
+    plant_old_connection(app, M, &stored);
+    assert_eq!(legacy_entry(&cfg, M).unwrap().unwrap().subject.as_deref(), Some(stored.as_str()), "the long subject is read back whole");
+    migrate_legacy_accounts(app);
+    let account = AccountRef::new(M, account_id(M, &stored));
+    assert_eq!(read_registry(&cfg, M).unwrap(), vec![account.id.clone()]);
+    assert_eq!(record(app, &account).unwrap().refresh_token.as_deref(), Some("refresh-old"));
+
+    let again = install(&cfg, M, "cid", &ms_token("refresh-new", "user-7"), Some(&account.id)).unwrap();
+    assert_eq!((again.outcome, &again.account), (Admission::Renewed, &account));
+    assert_eq!(record(app, &account).unwrap().refresh_token.as_deref(), Some("refresh-new"));
+    assert_eq!(read_registry(&cfg, M).unwrap(), vec![account.id.clone()], "still one account");
+}
+
+#[tokio::test]
+async fn a_microsoft_account_filed_under_its_bare_subject_must_be_disconnected_first() {
+    let t = test_app().await;
+    let app = &t.app;
+    let cfg = app.cfg();
+    plant_old_connection(app, M, "user-7");
+    migrate_legacy_accounts(app);
+    let old = AccountRef::new(M, account_id(M, "user-7"));
+    assert_eq!(read_registry(&cfg, M).unwrap(), vec![old.id.clone()]);
+
+    // Neither Sign in again on that row nor Add account may bind it to a tenant or list it twice.
+    let before = entries(app);
+    for requested in [Some(old.id.as_str()), None] {
+        let err = install(&cfg, M, "cid", &ms_token("refresh-new", "user-7"), requested).unwrap_err();
+        assert_eq!(err, SignInError::LegacyIdentity, "{requested:?}");
+        assert!(err.message().contains("Disconnect it first"));
+    }
+    assert_eq!(entries(app), before, "a refused sign-in writes nothing");
+    assert_eq!(record(app, &old).unwrap().refresh_token.as_deref(), Some("refresh-old"));
+
+    // Someone else of the same provider is unaffected by that old account.
+    let other = install(&cfg, M, "cid", &ms_token("refresh-other", "user-8"), None).unwrap();
+    assert_eq!(other.outcome, Admission::Added);
+
+    // After the disconnect the message asks for, the account connects under its tenant.
+    disconnect(app, &old).unwrap();
+    let fresh = install(&cfg, M, "cid", &ms_token("refresh-new", "user-7"), None).unwrap();
+    assert_eq!((fresh.outcome, fresh.account.id.clone()), (Admission::Added, account_id(M, &ms_subject("user-7"))));
+    assert_eq!(read_registry(&cfg, M).unwrap(), vec![other.account.id, fresh.account.id]);
+}
+
+#[tokio::test]
+async fn the_bare_subject_rule_holds_while_the_upgrade_is_still_pending() {
+    let t = test_app().await;
+    let app = &t.app;
+    let cfg = app.cfg();
+    // The old entries are there and nothing has migrated them yet: the registry is empty.
+    plant_old_connection(app, M, "user-7");
+    assert!(upgrade_pending(&cfg, M).unwrap());
+    assert!(read_registry(&cfg, M).unwrap().is_empty());
+    let before = entries(app);
+    assert_eq!(install(&cfg, M, "cid", &ms_token("refresh-new", "user-7"), None).unwrap_err(), SignInError::LegacyIdentity);
+    assert_eq!(entries(app), before, "a refused sign-in writes nothing");
+    // The pending entry of another user doesn't stop this one.
+    assert_eq!(install(&cfg, M, "cid", &ms_token("refresh-other", "user-8"), None).unwrap().outcome, Admission::Added);
 }

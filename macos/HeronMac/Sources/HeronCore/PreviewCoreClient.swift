@@ -1,5 +1,17 @@
 import Foundation
 
+/// One `setSandbox` call the preview client saw (a test hook).
+public struct PreviewSandboxRequest: Sendable, Equatable {
+    public var egress: String
+    public var hosts: [String]
+    public var denyPorts: [Int]
+    public var maxRepeats: Int
+
+    public init(egress: String, hosts: [String], denyPorts: [Int], maxRepeats: Int) {
+        self.egress = egress; self.hosts = hosts; self.denyPorts = denyPorts; self.maxRepeats = maxRepeats
+    }
+}
+
 /// A `CoreClientProtocol` backed by in-memory sample data. It drives the app shell in U4a, and stays for
 /// previews and tests after U4b adds the live client. Replies are scripted: ask for a "draft" or a "file"
 /// and a tool call waits for approval; say "fail" and the run ends with an `error`.
@@ -20,6 +32,11 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
     /// Approvals a run is waiting on, as `GET /api/approvals/live` returns them.
     private var liveRequests: [String: ApprovalRequest] = [:]
     private var beforeSendReturns: (@Sendable (String) async -> Void)?
+    private var beforeStateReturns: (@Sendable () async -> Void)?
+    private var sendFailure: CoreError?
+    private var cancelFailure: CoreError?
+    private var pinned: Set<String> = []
+    private var archived: Set<String> = []
 
     /// - Parameters:
     ///   - pace: the pause between scripted events. Zero in tests, a little in the running app.
@@ -42,12 +59,42 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
     /// returns, as a real core can deliver events before its `/api/chat` response.
     public func runBeforeSendReturns(_ body: (@Sendable (String) async -> Void)?) { lock.withLock { beforeSendReturns = body } }
 
+    /// Runs `body` once, before the next `state()` answers. A real core's scheduler can publish while the app is still loading. Later `state()` calls do not run it again.
+    public func runBeforeStateReturns(_ body: (@Sendable () async -> Void)?) { lock.withLock { beforeStateReturns = body } }
+
+    /// Publishes a `notification` event, as the core does for a finished job.
+    public func publishNotification(title: String, body: String) {
+        publish("", "", .notification(title: title, body: body))
+    }
+
     /// The risk register changed while a screen was open.
     public func simulateRiskNoticeChange() {
         with { $0.riskNotice.version += 1; $0.riskNotice.acceptedVersion = nil }
     }
 
     public func setSandbox(_ kind: String) { with { $0.sandbox = kind } }
+
+    /// What a core restart does to a conversation mid-reply: the run is gone without a `run_end`, its live
+    /// approvals are gone, what it saved stays (so `session(id:)` reports it `interrupted`), and the event
+    /// stream comes back with `resync`.
+    public func simulateCoreRestart() {
+        let stranded = lock.withLock { () -> [CheckedContinuation<ApprovalDecision, Never>] in
+            for sid in activeRuns { data.sessions[sid]?.detail.interrupted = true }
+            activeRuns.removeAll()
+            liveRequests.removeAll()
+            defer { waiters.removeAll() }
+            return waiters.values.map(\.continuation)
+        }
+        // The scripted runs see they are no longer active and publish nothing more.
+        stranded.forEach { $0.resume(returning: .deny) }
+        publish(nil, nil, .resync(oldest: lock.withLock { seq } + 1))
+    }
+
+    /// Every `sendMessage` throws `error` until it is set back to nil.
+    public func failSends(with error: CoreError?) { lock.withLock { sendFailure = error } }
+
+    /// Every `cancel` throws `error` until it is set back to nil.
+    public func failCancels(with error: CoreError?) { lock.withLock { cancelFailure = error } }
 
     /// Sets what `/api/state` serves as `model` and `model_label` (`servesLabel: false` omits the label, as an older core does).
     public func setModel(_ model: String, label: String?, servesLabel: Bool = true) {
@@ -153,7 +200,13 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
     // MARK: State and conversations
 
     public func state() async throws -> CoreState {
-        with { d in
+        let hook = lock.withLock { () -> (@Sendable () async -> Void)? in
+            let hook = beforeStateReturns
+            beforeStateReturns = nil
+            return hook
+        }
+        if let hook { await hook() }
+        return with { d in
             CoreState(name: d.persona.name, version: "1.0.0-preview", model: d.activeModel, modelLabel: d.servesModelLabel ? (d.modelLabel ?? d.activeModel) : nil, mode: d.mode,
                       workspace: d.workspace, paused: d.paused, waiting: d.parked.filter { $0.status == "pending" }.count,
                       unread: d.inbox.filter { !$0.read }.count, memories: d.memories.count, onboarded: d.onboarded,
@@ -162,8 +215,35 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
         }
     }
 
-    public func sessions() async throws -> [SessionSummary] {
-        with { d in d.sessions.values.sorted { $0.summary.updatedAt > $1.summary.updatedAt }.map(\.summary) }
+    /// As the core lists them: no empty sessions, pinned first, then the most recent.
+    public func sessions() async throws -> [SessionSummary] { listed(archived: false) }
+
+    public func archivedSessions() async throws -> [SessionSummary] { listed(archived: true) }
+
+    private func listed(archived wanted: Bool) -> [SessionSummary] {
+        lock.withLock {
+            data.sessions.values
+                .filter { $0.summary.messages > 0 && archived.contains($0.summary.id) == wanted }
+                .sorted { $0.summary.updatedAt > $1.summary.updatedAt }
+                .map { s in
+                    var summary = s.summary
+                    summary.pinned = pinned.contains(summary.id)
+                    summary.archived = wanted
+                    return summary
+                }
+                .enumerated().sorted { ($0.element.pinned ? 0 : 1, $0.offset) < ($1.element.pinned ? 0 : 1, $1.offset) }.map(\.element)
+        }
+    }
+
+    public func updateSession(id: String, title: String?, pinned pin: Bool?, archived archive: Bool?) async throws {
+        let name = title?.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let name, name.isEmpty || name.count > 120 { throw CoreError.failed(name.isEmpty ? "A conversation needs a name." : "Keep the name to 120 characters.") }
+        try lock.withLock {
+            guard data.sessions[id] != nil else { throw CoreError.notFound }
+            if let name { data.sessions[id]?.summary.title = name; data.sessions[id]?.detail.title = name }
+            if let pin { if pin { pinned.insert(id) } else { pinned.remove(id) } }
+            if let archive { if archive { archived.insert(id) } else { archived.remove(id) } }
+        }
     }
 
     public func session(id: String) async throws -> SessionDetail {
@@ -178,10 +258,15 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
 
     public func deleteSession(id: String) async throws {
         if lock.withLock({ activeRuns.contains(id) }) { throw CoreError.failed("Stop the running reply before deleting this conversation.") }
-        with { _ = $0.sessions.removeValue(forKey: id) }
+        lock.withLock {
+            data.sessions.removeValue(forKey: id)
+            pinned.remove(id)
+            archived.remove(id)
+        }
     }
 
     public func sendMessage(sessionID: String?, message: String, title: String?) async throws -> ChatStart {
+        if let failure = lock.withLock({ sendFailure }) { throw failure }
         let accepted = with { $0.riskNotice.acceptedVersion == $0.riskNotice.version }
         guard accepted else { throw CoreError.riskNoticeNotAccepted }
         let sid = sessionID ?? "s-\(UUID().uuidString.prefix(8).lowercased())"
@@ -205,12 +290,17 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
     }
 
     public func cancel(sessionID: String) async throws -> Bool {
+        if let failure = lock.withLock({ cancelFailure }) { throw failure }
         let wasActive = lock.withLock { activeRuns.contains(sessionID) }
         guard wasActive else { return false }
         // Release a run that waits for an approval, then end it.
         let ids = lock.withLock { Array(waiters.keys) }
         for id in ids where lock.withLock({ waiters[id]?.sid == sessionID }) { resolveWaiter(id, .deny, event: "cancelled") }
-        _ = lock.withLock { activeRuns.remove(sessionID) }
+        // As on the core: the stopped reply is kept unfinished, so the conversation reopens as `interrupted`.
+        lock.withLock {
+            activeRuns.remove(sessionID)
+            data.sessions[sessionID]?.detail.interrupted = true
+        }
         publish(sessionID, nil, .cancelled)
         publish(sessionID, nil, .runEnd)
         return true
@@ -288,10 +378,11 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
         }
     }
 
-    public func addMemory(content: String, kind: String) async throws -> Int {
+    public func addMemory(content: String, kind: String, source: String, confirmed: Bool) async throws -> Int {
         with { d in
             let id = (d.memories.map(\.id).max() ?? 0) + 1
-            d.memories.append(Memory(id: id, kind: kind, content: content, source: "user", confirmed: true, uses: 0, createdAt: now))
+            let trusted = confirmed && ["user", "onboarding", "about", "agent", "auto"].contains(source)
+            d.memories.append(Memory(id: id, kind: kind, content: content, source: source, confirmed: trusted, uses: 0, createdAt: now))
             return id
         }
     }
@@ -388,6 +479,8 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
     public func selectProvider(id: String) async throws {
         try with { d in
             guard let p = d.providers.first(where: { $0.id == id }) else { throw CoreError.notFound }
+            // As the core does: a model name belongs to the CLI it was set for.
+            if !p.isActive { d.cliModel = "" }
             for i in d.providers.indices { d.providers[i].isActive = d.providers[i].id == id }
             d.activeModel = p.displayName
         }
@@ -402,11 +495,13 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
             if let failure = d.settingsFailure { d.settingsFailure = nil; throw failure }
             return CoreSettings(workspace: d.workspace, mode: d.mode, ruleNotices: d.ruleNotices,
                          allowSubscriptionUnattended: d.allowSubscriptionUnattended, connections: d.connections,
-                         awareness: d.awareness, phoneConnected: false)
+                         awareness: d.awareness, phoneConnected: false, cliModel: d.cliModel,
+                         egress: d.egress, egressAllow: d.egressAllow, denyLocalPorts: d.denyLocalPorts, maxRepeats: d.maxRepeats)
         }
     }
 
     public func setUnattendedSubscription(_ allowed: Bool) async throws { with { $0.allowSubscriptionUnattended = allowed } }
+    public func setCLIModel(_ model: String) async throws { with { $0.cliModel = model } }
     public func setAwareness(_ enabled: Bool) async throws { with { $0.awareness = enabled } }
     public func grants() async throws -> [Grant] { with { $0.grants } }
 
@@ -558,6 +653,68 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
     }
 
     public func usage() async throws -> UsageReport { with { $0.usage } }
+
+    // MARK: Sandbox
+
+    /// Sets what `GET /api/toolchain` serves (a test hook).
+    public func setToolchain(_ status: ToolchainStatus) { with { $0.toolchain = status } }
+
+    /// Every `since` a `trustToolchain` call carried, in order (a test hook).
+    public var toolchainTrustRequests: [Int?] { with { $0.toolchainTrustRequests } }
+
+    /// Every `setSandbox` call, in order (a test hook).
+    public var sandboxRequests: [PreviewSandboxRequest] { with { $0.sandboxRequests } }
+
+    public func toolchain() async throws -> ToolchainStatus {
+        try with { d in
+            if let failure = d.toolchainFailure { d.toolchainFailure = nil; throw failure }
+            return d.toolchain
+        }
+    }
+
+    /// Makes the next `toolchain()` read fail with `error` (a test hook).
+    public func failNextToolchainRead(with error: CoreError) { with { $0.toolchainFailure = error } }
+
+    /// As the core does: a `since` that is no longer the recorded one is refused with its sentence, and the toolchain stays as it was.
+    public func trustToolchain(since: Int?) async throws -> ToolchainStatus {
+        try with { d in
+            d.toolchainTrustRequests.append(since)
+            if let recorded = d.toolchain.since, d.toolchain.state == .changed, since != recorded {
+                throw CoreError.failed("The toolchain changed again since you looked. Check it again before you trust it.")
+            }
+            d.toolchain = ToolchainStatus(state: .trusted)
+            return d.toolchain
+        }
+    }
+
+    /// Checks the fields as the core does (same sentences), then keeps them.
+    public func setSandbox(egress: String, hosts: [String], denyPorts: [Int], maxRepeats: Int) async throws {
+        try with { d in
+            d.sandboxRequests.append(PreviewSandboxRequest(egress: egress, hosts: hosts, denyPorts: denyPorts, maxRepeats: maxRepeats))
+            guard egress == "allowlist" || egress == "open" else { throw CoreError.failed("egress must be \"allowlist\" or \"open\".") }
+            guard maxRepeats != 1, maxRepeats >= 0 else { throw CoreError.failed("max_repeats must be 0 or at least 2.") }
+            guard !denyPorts.contains(0) else { throw CoreError.failed("Port 0 can't be denied.") }
+            guard denyPorts.allSatisfy({ $0 <= 65535 }) else { throw CoreError.failed("deny_local_ports must be a list of port numbers.") }
+            for host in hosts where !Self.isHostName(host) { throw CoreError.failed("Not a host name: \(host).") }
+            d.egress = egress
+            d.egressAllow = hosts
+            d.denyLocalPorts = denyPorts
+            d.maxRepeats = maxRepeats
+        }
+    }
+
+    /// The core's rule for an allowlist entry: dot-separated letters, digits and hyphens, or `*.` and a name of two labels or more.
+    static func isHostName(_ entry: String) -> Bool {
+        let wildcard = entry.hasPrefix("*.")
+        let name = wildcard ? String(entry.dropFirst(2)) : entry
+        let labels = name.split(separator: ".", omittingEmptySubsequences: false)
+        func labelOK(_ l: Substring) -> Bool {
+            !l.isEmpty && l.count <= 63 && !l.hasPrefix("-") && !l.hasSuffix("-")
+                && l.unicodeScalars.allSatisfy { $0.isASCII && (CharacterSet.alphanumerics.contains($0) || $0 == "-") }
+        }
+        return name.count <= 253 && labels.allSatisfy(labelOK)
+            && !(labels.last?.allSatisfy(\.isNumber) ?? true) && (!wildcard || labels.count >= 2)
+    }
 
     // MARK: Scripted runs
 

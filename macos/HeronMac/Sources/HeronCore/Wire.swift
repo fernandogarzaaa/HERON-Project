@@ -54,8 +54,12 @@ public enum CoreWire {
     // MARK: Sessions
 
     public static func sessions(_ data: Data) throws -> [SessionSummary] {
-        struct DTO: Decodable { var id: String; var title: String; var updatedAt: Int; var messages: Int }
-        return try decode([DTO].self, data).map { SessionSummary(id: $0.id, title: $0.title, updatedAt: date($0.updatedAt), messages: $0.messages) }
+        // `pinned` and `archived` are missing from a core older than the sidebar's menu.
+        struct DTO: Decodable { var id: String; var title: String; var updatedAt: Int; var messages: Int; var pinned: Bool?; var archived: Bool? }
+        return try decode([DTO].self, data).map {
+            SessionSummary(id: $0.id, title: $0.title, updatedAt: date($0.updatedAt), messages: $0.messages,
+                           pinned: $0.pinned ?? false, archived: $0.archived ?? false)
+        }
     }
 
     /// `GET /api/sessions/{id}`. The core serves the model's raw transcript (user, assistant with `tool_calls`,
@@ -318,6 +322,8 @@ public enum CoreWire {
         struct Notice: Decodable { var rule: String; var notice: String }
         struct DTO: Decodable {
             var workspace: String; var mode: String; var ruleNotices: [Notice]; var allowUnattendedSubscription: Bool
+            var cliModel: String?
+            var egress: String?; var egressAllow: [String]?; var denyLocalPorts: [Int]?; var maxRepeats: Int?
         }
         let d = try decode(DTO.self, data)
         struct Awareness: Decodable { var enabled: Bool }
@@ -326,7 +332,22 @@ public enum CoreWire {
                             allowSubscriptionUnattended: d.allowUnattendedSubscription,
                             connections: sources.map(connections) ?? [],
                             awareness: (try? awareness.map { try decode(Awareness.self, $0).enabled }) ?? false,
-                            phoneConnected: (try? telegram.map { try decode(Telegram.self, $0).paired }) ?? false)
+                            phoneConnected: (try? telegram.map { try decode(Telegram.self, $0).paired }) ?? false,
+                            cliModel: d.cliModel ?? "",
+                            egress: d.egress ?? "allowlist", egressAllow: d.egressAllow ?? [], denyLocalPorts: d.denyLocalPorts ?? [],
+                            maxRepeats: d.maxRepeats ?? 4)
+    }
+
+    /// `GET /api/toolchain`: `{"state"}`, plus `toolchains`, `files`, `since` and `during` when it changed.
+    public static func toolchain(_ data: Data) throws -> ToolchainStatus {
+        struct DTO: Decodable {
+            var state: String; var toolchains: [String]?; var files: [String]?; var since: Int?; var during: String?
+        }
+        let d = try decode(DTO.self, data)
+        guard let state = ToolchainStatus.State(rawValue: d.state) else {
+            throw DecodingError.dataCorrupted(.init(codingPath: [], debugDescription: "unknown toolchain state \(d.state)"))
+        }
+        return ToolchainStatus(state: state, toolchains: d.toolchains ?? [], files: d.files ?? [], since: d.since, during: d.during)
     }
 
     /// `GET /api/sources` as rows: one per place Heron can learn from.
@@ -491,11 +512,12 @@ public enum CoreWire {
         case "usage": return make(.usage(prompt: o["prompt"] as? Int ?? 0, completion: o["completion"] as? Int ?? 0))
         case "model": return make(.model(name: try str("name"), why: o["why"] as? String ?? ""))
         case "notice": return make(.notice(try str("text")))
+        case "notification": return make(.notification(title: try str("title"), body: o["body"] as? String ?? ""))
         case "learned": return make(.learned(o["items"] as? [String] ?? []))
         case "done": return make(.done(text: o["text"] as? String ?? "", title: o["title"] as? String))
         case "cancelled": return make(.cancelled)
         case "error":
-            return make(.error(message: o["message"] as? String ?? "", code: o["code"] as? String, provider: o["provider"] as? String, version: o["version"] as? String))
+            return make(.error(message: o["message"] as? String ?? "", code: o["code"] as? String, provider: o["provider"] as? String, version: o["version"] as? String, login: o["login"] as? String, hint: o["hint"] as? String))
         case "run_end": return make(.runEnd)
         case "resync": return Envelope(seq: nil, event: CoreEvent(seq: 0, kind: .resync(oldest: try int("oldest"))))
         default: return Envelope(seq: seq, event: nil)

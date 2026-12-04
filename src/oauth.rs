@@ -108,6 +108,16 @@ pub fn is_account_id(id: &str) -> bool {
     id.len() == 32 && id.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
+/// What a Microsoft subject starts with since Heron keyed it by tenant: this, the tenant ID,
+/// `/v2.0:` and the `sub`. A stored subject without it is from before, and names no tenant.
+const MICROSOFT_SUBJECT_PREFIX: &str = "heron-oidc-v1:https://login.microsoftonline.com/";
+
+/// The `sub` inside a tenant-qualified Microsoft subject. The tenant is a UUID, so the first
+/// `/v2.0:` ends it.
+fn bare_microsoft_subject(subject: &str) -> Option<&str> {
+    subject.strip_prefix(MICROSOFT_SUBJECT_PREFIX)?.split_once("/v2.0:").map(|(_, sub)| sub)
+}
+
 /// The ID of the account `sub` of `provider`: the first 32 hex characters of a SHA-256. The same
 /// every time, and it never contains the raw `sub`.
 pub fn account_id(provider: Provider, sub: &str) -> String {
@@ -627,7 +637,13 @@ pub enum SignInError {
     GoogleConsentIncomplete,
     NoOfflineAccess,
     DifferentApp,
+    /// The ID token names an issuer other than the provider that was asked.
+    WrongIssuer,
+    /// The ID token is expired, not yet valid, or its times contradict each other.
+    InvalidIdToken,
     NoAccount,
+    /// A Microsoft account listed under its `sub` alone, from before its tenant was recorded.
+    LegacyIdentity,
     ExpiredCode,
     Cap(Provider),
     /// Sign in again finished as another account. Holds the requested account's label.
@@ -643,6 +659,9 @@ impl SignInError {
             Self::NoOfflineAccess => "No offline access was granted. Remove the existing app consent and connect again.".into(),
             Self::DifferentApp => "This sign-in was issued to a different app. Connect again.".into(),
             Self::NoAccount => "The provider did not say which account signed in. Connect again.".into(),
+            Self::WrongIssuer => "The provider returned an ID token from an unexpected issuer. Connect again.".into(),
+            Self::InvalidIdToken => "The provider returned an expired, not-yet-valid, or invalid ID token. Connect again.".into(),
+            Self::LegacyIdentity => "This Microsoft connection has a legacy tenant-unqualified identity. Disconnect it first, then reconnect; Heron cannot safely infer its original tenant.".into(),
             Self::ExpiredCode => "OAuth authorization expired or returned an invalid code. Please reconnect.".into(),
             Self::Cap(provider) => cap_message(*provider),
             Self::DifferentAccount(label) => format!("You signed in as a different account. Choose {} in the account chooser.", label.as_deref().unwrap_or("the account you meant to sign in again")),
@@ -749,21 +768,85 @@ pub async fn finish_with(cfg: &Config, http: &ProviderHttp, pending: Pending, co
 
 /// Who signed in, from the ID token the token endpoint returned over TLS (OpenID Connect Core
 /// 3.1.3.7 allows skipping the signature check then). It must have been issued to this app.
-fn account_subject(client_id: &str, token: &Value) -> Result<String, SignInError> {
+fn account_subject(provider: Provider, client_id: &str, token: &Value) -> Result<String, SignInError> {
     let payload = token.get("id_token").and_then(Value::as_str)
         .and_then(|jwt| jwt.split('.').nth(1)).ok_or(SignInError::NoAccount)?;
     let bytes = URL_SAFE_NO_PAD.decode(payload.trim_end_matches('=')).map_err(|_| SignInError::NoAccount)?;
     let claims: Value = serde_json::from_slice(&bytes).map_err(|_| SignInError::NoAccount)?;
-    let for_us = match &claims["aud"] {
-        Value::String(aud) => aud == client_id,
-        Value::Array(auds) => auds.iter().any(|aud| aud == client_id),
+
+    // The token endpoint is reached over authenticated TLS, which lets this
+    // public client rely on TLS for issuer authentication instead of fetching
+    // signing keys. OIDC still requires validating the issuer, audience and
+    // expiration claims before using the subject to bind a stored account.
+    let issuer = claims.get("iss").and_then(Value::as_str).unwrap_or_default();
+    let issuer_valid = match provider {
+        Provider::Google => matches!(issuer, "https://accounts.google.com" | "accounts.google.com"),
+        Provider::Microsoft => {
+            let tenant = claims.get("tid").and_then(Value::as_str).unwrap_or_default();
+            let parsed = Url::parse(issuer);
+            let segments = parsed.as_ref().ok()
+                .and_then(Url::path_segments)
+                .map(|parts| parts.collect::<Vec<_>>())
+                .unwrap_or_default();
+            uuid::Uuid::parse_str(tenant).is_ok()
+                && parsed.as_ref().is_ok_and(|url| {
+                    url.scheme() == "https"
+                        && url.host_str() == Some("login.microsoftonline.com")
+                        && url.port().is_none()
+                        && url.username().is_empty()
+                        && url.password().is_none()
+                        && url.query().is_none()
+                        && url.fragment().is_none()
+                })
+                && segments.len() == 2
+                && segments[0].eq_ignore_ascii_case(tenant)
+                && segments[1] == "v2.0"
+        }
+    };
+    if !issuer_valid {
+        return Err(SignInError::WrongIssuer);
+    }
+
+    let for_us = match claims.get("aud") {
+        Some(Value::String(aud)) => aud == client_id,
+        // This client trusts no additional audience. Reject multi-audience
+        // tokens rather than accepting an untrusted audience beside our ID.
+        Some(Value::Array(auds)) => auds.len() == 1 && auds[0].as_str() == Some(client_id),
         _ => false,
     };
-    if !for_us {
+    if !for_us || claims.get("azp").is_some_and(|azp| azp.as_str() != Some(client_id)) {
         return Err(SignInError::DifferentApp);
     }
-    claims["sub"].as_str().filter(|sub| !sub.is_empty() && sub.len() <= 255)
-        .map(str::to_string).ok_or(SignInError::NoAccount)
+
+    let now = Utc::now().timestamp();
+    let exp = claims.get("exp").and_then(Value::as_i64).ok_or(SignInError::NoAccount)?;
+    let iat = claims.get("iat").and_then(Value::as_i64).ok_or(SignInError::NoAccount)?;
+    let nbf = claims.get("nbf")
+        .map(|value| value.as_i64().ok_or(SignInError::NoAccount))
+        .transpose()?;
+    if exp <= now
+        || exp <= iat
+        || iat > now.saturating_add(300)
+        || nbf.is_some_and(|not_before| not_before > now.saturating_add(60) || not_before >= exp)
+    {
+        return Err(SignInError::InvalidIdToken);
+    }
+
+    let subject = claims["sub"].as_str()
+        .filter(|sub| !sub.is_empty() && sub.len() <= 255)
+        .ok_or(SignInError::NoAccount)?;
+    match provider {
+        // Google's issuer is global and stable; preserve existing Google
+        // subject keys so existing Google connections do not need migration.
+        Provider::Google => Ok(subject.to_string()),
+        // Microsoft uses tenant-specific issuers. OIDC sub is only unique
+        // within its issuer, so the account is keyed by the validated issuer and the subject.
+        Provider::Microsoft => {
+            let tenant = claims.get("tid").and_then(Value::as_str).ok_or(SignInError::NoAccount)?;
+            let tenant = uuid::Uuid::parse_str(tenant).map_err(|_| SignInError::NoAccount)?;
+            Ok(format!("{MICROSOFT_SUBJECT_PREFIX}{tenant}/v2.0:{subject}"))
+        }
+    }
 }
 
 /// The address to show for the account (not secret): the ID token's `email`, or Microsoft's
@@ -799,11 +882,22 @@ pub(crate) fn install(cfg: &Config, provider: Provider, client_id: &str, token: 
     }
     let refresh = token.get("refresh_token").and_then(Value::as_str)
         .filter(|s| !s.is_empty()).ok_or(SignInError::NoOfflineAccess)?;
-    let subject = account_subject(client_id, token)?;
+    let subject = account_subject(provider, client_id, token)?;
     let account = AccountRef::new(provider, account_id(provider, &subject));
     let label = account_label(token);
     let _guard = source_writes();
     let registry = read_registry(cfg, provider).map_err(|e| vault_failure(provider, e))?;
+    // An account connected before Heron tied a Microsoft identity to its tenant is filed under its
+    // bare `sub`. Heron cannot safely infer that account's tenant, so this sign-in is neither a
+    // renewal of it nor a second account beside it: the owner disconnects it first.
+    if let Some(bare) = bare_microsoft_subject(&subject) {
+        let old = AccountRef::new(provider, account_id(provider, bare));
+        let pending = legacy_entry(cfg, provider).map_err(|e| vault_failure(provider, e))?
+            .is_some_and(|legacy| legacy.target(provider) == old);
+        if pending || registry.contains(&old.id) {
+            return Err(SignInError::LegacyIdentity);
+        }
+    }
     let requested_differs = requested.is_some_and(|r| r != account.id);
     let requested_label = match requested.filter(|_| requested_differs) {
         Some(r) => read_record(cfg, &AccountRef::new(provider, r)).map_err(|e| vault_failure(provider, e))?.and_then(|rec| rec.label),
@@ -1129,6 +1223,25 @@ pub async fn sync_with(app: &App, http: &ProviderHttp, account: &AccountRef) -> 
     app.store.replace_knowledge_snapshot(&account.mail_source(), &rows(&email))?;
     app.store.replace_knowledge_snapshot(&account.calendar_source(), &rows(&calendar))?;
     Ok((email.len(), calendar.len()))
+}
+
+/// Tests only: the tenant in [`test_id_claims`] for Microsoft.
+#[cfg(test)]
+pub(crate) const TEST_TENANT: &str = "11111111-2222-3333-4444-555555555555";
+
+/// Tests only: ID-token claims that pass every sign-in check, for `subject` of `provider`.
+#[cfg(test)]
+pub(crate) fn test_id_claims(provider: Provider, client_id: &str, subject: &str) -> Value {
+    let now = Utc::now().timestamp();
+    let mut claims = serde_json::json!({"aud": client_id, "sub": subject, "iat": now, "exp": now + 3600});
+    match provider {
+        Provider::Google => claims["iss"] = serde_json::json!("https://accounts.google.com"),
+        Provider::Microsoft => {
+            claims["tid"] = serde_json::json!(TEST_TENANT);
+            claims["iss"] = serde_json::json!(format!("https://login.microsoftonline.com/{TEST_TENANT}/v2.0"));
+        }
+    }
+    claims
 }
 
 #[cfg(test)]
