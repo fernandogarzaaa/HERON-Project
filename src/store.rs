@@ -1510,9 +1510,10 @@ impl Store {
     pub fn audit_row(&self, row: &AuditRow) {
         let mut db = self.db();
         // A write can be refused as busy at once, without waiting on busy_timeout, while another
-        // Heron process is committing (Windows does this). A refused append would be a hole in the
-        // activity log, so it waits its turn the way busy_timeout would.
-        let appended = crate::channel::retry_while_busy(std::time::Duration::from_secs(5), std::time::Instant::now, std::thread::sleep, || append_audit(&mut db, row));
+        // Heron process is committing (Windows does this). SQLite's own wait is also five seconds,
+        // so one refused attempt can use up a five-second budget and drop the row. The activity log
+        // waits longer than that one attempt, so two Herons writing together do not leave a hole.
+        let appended = crate::channel::retry_while_busy(std::time::Duration::from_secs(30), std::time::Instant::now, std::thread::sleep, || append_audit(&mut db, row));
         if let Err(err) = appended {
             eprintln!("heron: an activity log entry for {} could not be written: {err:#}", row.tool);
         }

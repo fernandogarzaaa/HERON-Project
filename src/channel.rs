@@ -158,7 +158,9 @@ pub(crate) fn retry_while_busy<T>(
 pub(crate) fn is_busy(err: &anyhow::Error) -> bool {
     matches!(
         err.downcast_ref::<rusqlite::Error>(),
-        Some(rusqlite::Error::SqliteFailure(e, _)) if e.code == rusqlite::ErrorCode::DatabaseBusy
+        Some(rusqlite::Error::SqliteFailure(e, _))
+            if e.code == rusqlite::ErrorCode::DatabaseBusy
+                || e.code == rusqlite::ErrorCode::DatabaseLocked
     )
 }
 
@@ -785,6 +787,7 @@ mod tests {
     #[test]
     fn only_a_busy_database_counts_as_busy() {
         assert!(is_busy(&sqlite_error(rusqlite::ffi::SQLITE_BUSY)));
+        assert!(is_busy(&sqlite_error(rusqlite::ffi::SQLITE_LOCKED)));
         assert!(!is_busy(&sqlite_error(rusqlite::ffi::SQLITE_CONSTRAINT)));
         assert!(!is_busy(&anyhow::anyhow!("database is locked")));
     }
