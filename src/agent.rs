@@ -1311,7 +1311,7 @@ mod tests {
         let rec = record_of(&bus, &run);
         assert_eq!(std::fs::read_to_string(ws.path().join("notes.md")).unwrap(), "beta\n");
         // Every checkpoint the turn saved is listed, the sub-agents' included, in the order they were made.
-        let paths: Vec<&str> = rec.checkpoints.iter().map(|c| c.path.rsplit('/').next().unwrap()).collect();
+        let paths: Vec<&str> = rec.checkpoints.iter().map(|c| Path::new(&c.path).file_name().unwrap().to_str().unwrap()).collect();
         assert_eq!(paths, ["sub.txt", "notes.md", "own.txt"], "{rec:?}");
         for cp in &rec.checkpoints {
             assert_eq!(Some(cp.clone()), agent.store.checkpoint_row(cp.id));

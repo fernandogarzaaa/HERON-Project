@@ -2706,7 +2706,11 @@ mod tests {
     async fn notify_command_still_runs_when_a_client_notifies() {
         let dir = tempfile::tempdir().unwrap();
         let out = dir.path().join("notified.txt");
+        // The command runs under `sh` here and under PowerShell on Windows.
+        #[cfg(not(windows))]
         let command = format!("printf '%s|%s\\n' \"$HERON_TITLE\" \"$HERON_MESSAGE\" >> '{}'", out.display());
+        #[cfg(windows)]
+        let command = format!("Add-Content -LiteralPath '{}' -Value ($env:HERON_TITLE + '|' + $env:HERON_MESSAGE)", out.display());
         let app = plain_app(dir.path(), vec![], |c| c.agent.notify_command = command).await;
         let read_lines = |n: usize| {
             let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
