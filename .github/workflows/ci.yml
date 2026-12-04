@@ -55,14 +55,11 @@ jobs:
         if: runner.os == 'Linux'
         run: bash tests/linux-install-smoke.sh
   eval:
-    # The release gates' own code: pass rules, the gate checker, the runners and the containment check.
+    # On a pull request these tests run as steps of the macOS app job, which already holds a
+    # runner. A separate macOS job on that request is cancelled after 15 minutes in the queue.
+    # A push has no app job, so the suite still has its own job there.
     name: Eval tests
-    # macOS: the scripts these tests drive (discover-dirs.sh, owner-use.sh) use the Mac's own date and paths.
-    # Wait until the macOS app job finishes. Four macOS jobs at once leave two queued, and a job
-    # that never gets a runner is cancelled at 15 minutes. On a main push this job is skipped, so
-    # eval still runs.
-    needs: macos-app
-    if: ${{ !cancelled() && (needs.macos-app.result == 'success' || needs.macos-app.result == 'skipped') }}
+    if: github.event_name != 'pull_request'
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
@@ -71,25 +68,24 @@ jobs:
           python-version: "3.12"
       - name: Gate and runner tests
         working-directory: eval
-        # test_eve_driver is left out: its adapter never starts on the hosted runner (it passes on the
-        # owner's Mac), and EVE is the optional usability harness, not a release gate.
         run: python -m unittest tests.test_adapter tests.test_check_gate tests.test_check_tasks tests.test_g7 tests.test_genesis_verifier tests.test_pass_rules tests.test_runner tests.test_scripts
       - name: Containment check tests
         working-directory: eval
         run: python -m unittest discover -s containment -t . -p 'test_*.py'
+      - name: Memory evaluation with the neural model
+        continue-on-error: true
+        run: cargo test --locked --features neural --lib -- --ignored neural --nocapture
   neural:
     # The optional neural memory model. Informational for now: it tells us on which systems the
     # ONNX runtime builds and the model loads, without holding up everything else.
+    # macOS is a step on the macOS app job. A separate macOS job sits in the runner queue and is
+    # cancelled at 15 minutes when no runner is free.
     name: Neural memory (${{ matrix.os }})
     continue-on-error: true
-    # Same runner queue as eval: start after the macOS app so the macOS leg is not cancelled
-    # while it waits for a runner. A skipped app job (push to main) still lets this run.
-    needs: macos-app
-    if: ${{ !cancelled() && (needs.macos-app.result == 'success' || needs.macos-app.result == 'skipped') }}
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, macos-latest, windows-latest] # the bundled ONNX runtime needs glibc 2.38+ on Linux
+        os: [ubuntu-24.04, windows-latest] # the bundled ONNX runtime needs glibc 2.38+ on Linux
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -117,3 +113,20 @@ jobs:
         run: bash packaging/macos/build-app.sh --unsigned
       - name: Upgrade test
         run: bash packaging/macos/upgrade-test.sh
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Gate and runner tests
+        working-directory: eval
+        # Same suite the Eval tests job used to run. It stays on this runner: a second macOS
+        # job is cancelled at 15 minutes when it never gets a runner. test_eve_driver is left
+        # out: its adapter never starts on the hosted runner (it passes on the owner's Mac),
+        # and EVE is the optional usability harness, not a release gate.
+        run: python -m unittest tests.test_adapter tests.test_check_gate tests.test_check_tasks tests.test_g7 tests.test_genesis_verifier tests.test_pass_rules tests.test_runner tests.test_scripts
+      - name: Containment check tests
+        working-directory: eval
+        run: python -m unittest discover -s containment -t . -p 'test_*.py'
+      - name: Memory evaluation with the neural model
+        # Informational, matching the Neural memory job. A failure here does not fail the app job.
+        continue-on-error: true
+        run: cargo test --locked --features neural --lib -- --ignored neural --nocapture
