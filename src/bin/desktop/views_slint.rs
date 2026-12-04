@@ -810,7 +810,8 @@ pub fn refresh_usage(ui: Weak<MainWindow>, ctrl: &Arc<ViewsController>) {
             u.background_limit.to_string().into()
         };
         let bg_note: SharedString = format!(
-            "Suggestions, preparing ahead, taking over and reflection. {} used today. Reminders you set up yourself always run.",
+            "{} Suggestions, preparing ahead, taking over and reflection. {} used today. Reminders you set up yourself always run.",
+            logic::background_owner_note(u.background_owner),
             logic::fmt_int(u.background_today)
         )
         .into();
