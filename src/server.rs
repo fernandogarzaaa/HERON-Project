@@ -203,6 +203,8 @@ pub fn router_with(app: Arc<App>, token: String, loopback_only: bool) -> Router 
         .route("/providers/{id}/accept-version", post(accept_provider_version))
         .route("/grants", get(list_grants).delete(revoke_grant))
         .route("/session-grants", get(list_session_grants).delete(revoke_session_grant))
+        .route("/skills", get(list_skills))
+        .route("/skills/{name}", delete(delete_skill))
         .route("/nevers", get(list_nevers).delete(remove_never))
         .route("/toolchain", get(get_toolchain))
         .route("/toolchain/trust", post(trust_toolchain))
@@ -1039,6 +1041,32 @@ async fn list_session_grants(State(st): S) -> ApiResult {
         items.push(json!({"session_id": session_id, "title": title, "rule": rule}));
     }
     Ok(Json(json!(items)))
+}
+
+/// Local skill files. Descriptions only: a skill is not a permission.
+async fn list_skills(State(st): S) -> ApiResult {
+    let skills = crate::skills::load_all(&st.app.cfg().skills_dir());
+    let items: Vec<Value> = skills
+        .into_iter()
+        .map(|skill| {
+            json!({
+                "name": skill.name,
+                "description": skill.description,
+                "version": skill.version.unwrap_or_default(),
+            })
+        })
+        .collect();
+    Ok(Json(json!(items)))
+}
+
+/// Delete one local skill file. This does not change what Heron is allowed to do.
+async fn delete_skill(State(st): S, Path(name): Path<String>) -> ApiResult {
+    let removed = crate::skills::remove(&st.app.cfg().skills_dir(), &name)
+        .map_err(|err| ApiError(StatusCode::BAD_REQUEST, format!("{err:#}")))?;
+    if !removed {
+        return Err(ApiError(StatusCode::NOT_FOUND, "That skill is not on this computer.".into()));
+    }
+    Ok(Json(json!({"removed": true})))
 }
 
 /// Remove one conversation grant. Standing rules are unchanged.
@@ -2733,6 +2761,23 @@ mod tests {
         let rest = chat.all().await;
         assert_eq!(types(&rest).last(), Some(&"run_end"));
         assert_eq!(h.json("GET", "/approvals/live", Value::Null).await, json!([]), "an answered approval is no longer live");
+    }
+
+    #[tokio::test]
+    async fn a_local_skill_can_be_listed_and_removed() {
+        let h = harness(scripted(vec![]), true, |_| {}).await;
+        let dir = h.app.cfg().skills_dir();
+        std::fs::write(dir.join("standup.md"), "---\ndescription: Write the standup\nversion: 1\n---\n# Standup\n").unwrap();
+        let listed = h.json("GET", "/skills", Value::Null).await;
+        let listed = listed.as_array().unwrap();
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0]["name"], "standup");
+        assert_eq!(listed[0]["description"], "Write the standup");
+        assert!(listed[0].get("body").is_none());
+        h.json("DELETE", "/skills/standup", Value::Null).await;
+        assert_eq!(h.json("GET", "/skills", Value::Null).await.as_array().unwrap().len(), 0);
+        assert_eq!(h.send("DELETE", "/skills/standup", Value::Null).await.status, 404);
+        assert_eq!(h.send("DELETE", "/skills/..", Value::Null).await.status, 404);
     }
 
     #[tokio::test]
