@@ -24,6 +24,9 @@ pub struct NamedAgent {
     pub instructions: String,
     pub mode_ceiling: String,
     pub rules: Vec<AgentRule>,
+    /// Kokoro unless the owner picks another installed voice.
+    #[serde(default)]
+    pub voice: crate::voices::AgentVoice,
 }
 
 /// The stricter of the desktop mode and an agent's ceiling. A named agent cannot
@@ -69,6 +72,7 @@ pub fn validate(agent: &NamedAgent) -> Result<()> {
     if Mode::parse(&agent.mode_ceiling).is_err() {
         bail!("bad_agent mode_ceiling");
     }
+    crate::voices::validate_voice(&agent.voice, false)?;
     if reserved(&agent.name) || agent.call_names.iter().any(|c| reserved(c)) {
         bail!("bad_agent reserved");
     }
@@ -125,7 +129,7 @@ pub fn create(store: &Store, name: &str, instructions: &str, mode_ceiling: &str,
     if load(store)?.iter().any(|a| a.id == id) {
         bail!("name_taken");
     }
-    let agent = NamedAgent { id, name: name.trim().to_string(), call_names, instructions: instructions.to_string(), mode_ceiling: mode_ceiling.to_string(), rules: vec![] };
+    let agent = NamedAgent { id, name: name.trim().to_string(), call_names, instructions: instructions.to_string(), mode_ceiling: mode_ceiling.to_string(), rules: vec![], voice: crate::voices::AgentVoice::default() };
     save(store, &agent)?;
     Ok(agent)
 }
@@ -138,9 +142,33 @@ pub fn update(store: &Store, id: &str, name: &str, instructions: &str, mode_ceil
     let existing = load(store)?.into_iter().find(|agent| agent.id == id).ok_or_else(|| anyhow::anyhow!("unknown_agent"))?;
     let name = if name.trim().is_empty() { existing.name } else { name.trim().to_string() };
     let call_names = if call_names.is_empty() { existing.call_names } else { call_names };
-    let agent = NamedAgent { id: id.to_string(), name, call_names, instructions: instructions.to_string(), mode_ceiling: mode_ceiling.to_string(), rules: existing.rules };
+    let agent = NamedAgent { id: id.to_string(), name, call_names, instructions: instructions.to_string(), mode_ceiling: mode_ceiling.to_string(), rules: existing.rules, voice: existing.voice };
     save(store, &agent)?;
     Ok(agent)
+}
+
+pub fn owner_voice_recorded(store: &Store) -> bool {
+    store.kv_get("voice_owner_recorded").as_deref() == Some("1")
+}
+
+/// The owner's own recording. A short clip is refused. This does not point at a workspace file.
+pub fn record_owner_voice(store: &Store, samples: usize) -> Result<()> {
+    if samples < 8_000 {
+        bail!("record a little more of your own voice");
+    }
+    store.kv_set("voice_owner_recorded", "1")
+}
+
+/// Choose the voice for one saved agent. Kokoro ids are preset. `owner` works only after a recording.
+pub fn set_voice(store: &Store, id: &str, voice: crate::voices::AgentVoice) -> Result<()> {
+    if id == "heron" {
+        bail!("default_agent");
+    }
+    crate::voices::validate_voice(&voice, owner_voice_recorded(store))?;
+    let mut agents = load(store)?;
+    let Some(agent) = agents.iter_mut().find(|agent| agent.id == id) else { bail!("unknown_agent") };
+    agent.voice = voice;
+    store_all(store, &agents)
 }
 
 /// Insert or replace one agent. A second agent with the same name is refused.
@@ -361,6 +389,7 @@ mod tests {
             instructions: "You keep the garden notes.".into(),
             mode_ceiling: "ask".into(),
             rules: vec![AgentRule { pattern: "shell:*git push*".into(), verdict: "ask".into() }],
+            voice: crate::voices::AgentVoice::default(),
         }
     }
 
@@ -471,5 +500,18 @@ mod tests {
         other.name = "Other".into();
         other.call_names = vec!["mango".into()];
         assert!(save(&store, &other).unwrap_err().to_string().contains("name_taken"));
+    }
+
+    #[test]
+    fn an_agent_picks_a_kokoro_voice_and_cannot_clone_yet() {
+        let store = Store::in_memory().unwrap();
+        save(&store, &mango()).unwrap();
+        set_voice(&store, "mango", crate::voices::AgentVoice { engine: "kokoro".into(), voice_id: "bm_george".into() }).unwrap();
+        assert_eq!(list(&store).unwrap()[0].voice.voice_id, "bm_george");
+        let own = crate::voices::AgentVoice { engine: "pocket".into(), voice_id: "owner".into() };
+        assert!(set_voice(&store, "mango", own.clone()).is_err());
+        record_owner_voice(&store, 8_000).unwrap();
+        set_voice(&store, "mango", own).unwrap();
+        assert_eq!(list(&store).unwrap()[0].voice.voice_id, "owner");
     }
 }

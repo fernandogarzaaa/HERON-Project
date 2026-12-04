@@ -14,6 +14,7 @@ export struct AgentCard {
     detail: string,
     instructions: string,
     ceiling: string,
+    voice: string,
 }
 
 export component AgentsView inherits Rectangle {
@@ -27,7 +28,8 @@ export component AgentsView inherits Rectangle {
     in-out property <string> editing-id: "";
     in-out property <string> edit-instructions: "";
     in-out property <string> edit-ceiling: "ask";
-    callback save-edit(string, string, string);
+    in-out property <string> edit-voice: "kokoro:af_heart";
+    callback save-edit(string, string, string, string);
 
     out property <length> overflow-x: scroll.overflow-x;
     out property <length> overflow-y: scroll.overflow-y;
@@ -64,9 +66,10 @@ export component AgentsView inherits Rectangle {
                 spacing: 8px;
                 LineEdit { placeholder-text: "Instructions"; text <=> root.edit-instructions; horizontal-stretch: 1; }
                 LineEdit { placeholder-text: "Ceiling: readonly, ask, auto, or yolo"; text <=> root.edit-ceiling; horizontal-stretch: 1; }
+                LineEdit { placeholder-text: "Voice, such as kokoro:af_heart"; text <=> root.edit-voice; horizontal-stretch: 1; }
                 HorizontalBox {
                     spacing: 8px;
-                    Button { reduce-motion: root.reduce-motion; text: "Save"; primary: true; clicked => { root.save-edit(root.editing-id, root.edit-instructions, root.edit-ceiling); } }
+                    Button { reduce-motion: root.reduce-motion; text: "Save"; primary: true; clicked => { root.save-edit(root.editing-id, root.edit-instructions, root.edit-ceiling, root.edit-voice); } }
                     Button { reduce-motion: root.reduce-motion; text: "Cancel"; clicked => { root.editing-id = ""; } }
                 }
             }
@@ -93,6 +96,7 @@ export component AgentsView inherits Rectangle {
                                 root.editing-id = row.id;
                                 root.edit-instructions = row.instructions;
                                 root.edit-ceiling = row.ceiling;
+                                root.edit-voice = row.voice;
                             }
                         }
                         Button {
