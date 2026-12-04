@@ -476,6 +476,10 @@ export component MainWindow inherits Window {
     callback copy-conversation();
     in-out property <bool> listening: false;
     callback talk();
+    in-out property <string> composer-agent-id: "heron";
+    in-out property <string> composer-agent-name: "Heron";
+    in-out property <[AgentCard]> composer-agents: [{ id: "heron", name: "Heron", detail: "" }];
+    callback choose-agent(string, string);
 
     MenuBar {
         Menu {
@@ -991,6 +995,9 @@ export component MainWindow inherits Window {
                         ? "Heron is working. Press Esc or Stop to halt it."
                         : "Enter to send, Shift+Enter for a new line, Ctrl+K to go somewhere";
                     reduce-motion: root.reduce-motion;
+                    agent-name: root.composer-agent-name;
+                    agents: root.composer-agents;
+                    choose-agent(id, name) => { root.choose-agent(id, name); }
                     send-message(t) => { root.send-message(t); }
                     cancel-reply => { root.cancel-reply(); }
                     new-session => { root.new-session(); }

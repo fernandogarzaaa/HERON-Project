@@ -30,6 +30,7 @@ import { ActionButton } from "../components/action_button.slint";
 import { ChoiceChip } from "../components/atoms.slint";
 import { ChatMsg, MessageView } from "../components/message.slint";
 import { WrapText } from "../components/wrap_text.slint";
+import { AgentCard } from "agents.slint";
 
 component ModeButton inherits ChoiceChip {
     in property <string> mode;
@@ -46,6 +47,9 @@ export component ComposerView inherits FocusScope {
     in property <bool> busy;
     in property <string> hint;
     in property <bool> reduce-motion;
+    in property <string> agent-name: "Heron";
+    in property <[AgentCard]> agents;
+    callback choose-agent(string, string);
     callback send-message(string);
     callback cancel-reply();
     callback new-session();
@@ -86,6 +90,34 @@ export component ComposerView inherits FocusScope {
             height: 54px;
             alignment: stretch;
             spacing: 8px;
+            agent-chip := Button {
+                text: root.agent-name;
+                width: 88px;
+                clicked => { picker.show(); }
+            }
+            picker := PopupWindow {
+                x: 0px;
+                y: agent-chip.height;
+                close-policy: close-on-click-outside;
+                Rectangle {
+                    background: Theme.surface;
+                    border-width: 1px;
+                    border-color: Theme.line;
+                    border-radius: 8px;
+                    VerticalLayout {
+                        padding: 6px;
+                        spacing: 4px;
+                        for agent in root.agents: Button {
+                            text: agent.name;
+                            width: 160px;
+                            clicked => {
+                                root.choose-agent(agent.id, agent.name);
+                                picker.close();
+                            }
+                        }
+                    }
+                }
+            }
             Rectangle {
                 horizontal-stretch: 1;
                 height: 54px;
