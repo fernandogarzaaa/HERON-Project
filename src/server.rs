@@ -202,6 +202,7 @@ pub fn router_with(app: Arc<App>, token: String, loopback_only: bool) -> Router 
         .route("/providers", get(list_providers))
         .route("/providers/{id}/accept-version", post(accept_provider_version))
         .route("/grants", get(list_grants).delete(revoke_grant))
+        .route("/session-grants", get(list_session_grants).delete(revoke_session_grant))
         .route("/nevers", get(list_nevers).delete(remove_never))
         .route("/toolchain", get(get_toolchain))
         .route("/toolchain/trust", post(trust_toolchain))
@@ -1022,6 +1023,33 @@ async fn revoke_grant(State(st): S, Json(b): Json<GrantBody>) -> ApiResult {
         return Err(ApiError(StatusCode::NOT_FOUND, "That permission is not granted.".into()));
     }
     Ok(Json(json!({"ok": true, "rule": b.rule})))
+}
+
+#[derive(Deserialize)]
+struct SessionGrantBody {
+    session_id: String,
+    rule: String,
+}
+
+/// Grants that last for one conversation, not the standing rules from Settings.
+async fn list_session_grants(State(st): S) -> ApiResult {
+    let mut items = Vec::new();
+    for (session_id, rule) in st.app.store.session_grants()? {
+        let title = st.app.store.session_title(&session_id);
+        items.push(json!({"session_id": session_id, "title": title, "rule": rule}));
+    }
+    Ok(Json(json!(items)))
+}
+
+/// Remove one conversation grant. Standing rules are unchanged.
+async fn revoke_session_grant(State(st): S, Json(b): Json<SessionGrantBody>) -> ApiResult {
+    if !st.app.store.revoke_session_grant(&b.session_id, &b.rule)? {
+        return Err(ApiError(
+            StatusCode::NOT_FOUND,
+            "That permission is not granted for that conversation.".into(),
+        ));
+    }
+    Ok(Json(json!({"ok": true})))
 }
 
 /// Every "never" rule in force, `[{"rule", "tool", "in_file"}]`, from the ones saved in heron.db;
@@ -2705,6 +2733,36 @@ mod tests {
         let rest = chat.all().await;
         assert_eq!(types(&rest).last(), Some(&"run_end"));
         assert_eq!(h.json("GET", "/approvals/live", Value::Null).await, json!([]), "an answered approval is no longer live");
+    }
+
+    #[tokio::test]
+    async fn a_conversation_grant_can_be_listed_and_revoked() {
+        let h = harness(scripted(vec![]), true, |_| {}).await;
+        h.app
+            .store
+            .kv_set(
+                "grants:chat-1",
+                &serde_json::to_string(&["web_search:*", "shell:ls *"]).unwrap(),
+            )
+            .unwrap();
+        h.app.store.kv_set("grants:not a session", "[]").unwrap();
+        let listed = h.json("GET", "/session-grants", Value::Null).await;
+        let listed = listed.as_array().unwrap();
+        assert_eq!(listed.len(), 2, "{listed:?}");
+        assert!(listed.iter().all(|row| row["session_id"] == "chat-1"));
+        h.json("DELETE", "/session-grants", json!({"session_id": "chat-1", "rule": "shell:ls *"})).await;
+        let left = h.json("GET", "/session-grants", Value::Null).await;
+        assert_eq!(left.as_array().unwrap().len(), 1);
+        assert_eq!(left[0]["rule"], "web_search:*");
+        assert!(h.app.store.kv_get("grants:not a session").is_some(), "a damaged key is left alone");
+        assert_eq!(
+            h.send("DELETE", "/session-grants", json!({"session_id": "a:b", "rule": "web_search:*"})).await.status,
+            400
+        );
+        assert_eq!(
+            h.send("DELETE", "/session-grants", json!({"session_id": "chat-1", "rule": "missing"})).await.status,
+            404
+        );
     }
 
     #[tokio::test]

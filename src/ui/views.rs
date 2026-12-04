@@ -58,6 +58,34 @@ pub struct UsageTokens {
     pub completion_tokens: u64,
 }
 
+/// One standing allow rule from `GET /grants`.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct StandingGrant {
+    #[serde(default)]
+    pub kind: String,
+    pub rule: String,
+}
+
+/// One conversation grant from `GET /session-grants`.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct SessionGrant {
+    pub session_id: String,
+    #[serde(default)]
+    pub title: String,
+    pub rule: String,
+}
+
+/// The line Settings shows for a grant. The rule text stays exact.
+pub fn grant_detail(rule: &str, conversation: Option<&str>) -> String {
+    match conversation {
+        None => format!("{rule} — allowed until you revoke it"),
+        Some(title) if title.trim().is_empty() => {
+            format!("{rule} — allowed in one conversation, until you revoke it")
+        }
+        Some(title) => format!("{rule} — allowed in “{title}”, until you revoke it"),
+    }
+}
+
 /// `GET /memories` item. Search results add `score` and `matched`.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct MemoryItem {
@@ -881,6 +909,12 @@ pub trait ViewsBridge: Send + Sync {
 
     // Activity
     async fn get_audit(&self) -> BridgeResult<AuditLog>;
+
+    // Permissions in force, shown in Settings.
+    async fn list_standing_grants(&self) -> BridgeResult<Vec<StandingGrant>>;
+    async fn list_session_grants(&self) -> BridgeResult<Vec<SessionGrant>>;
+    async fn revoke_standing_grant(&self, rule: &str) -> BridgeResult<()>;
+    async fn revoke_session_grant(&self, session_id: &str, rule: &str) -> BridgeResult<()>;
 }
 
 // ---------- view state: what the components show ----------

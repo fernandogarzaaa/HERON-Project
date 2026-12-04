@@ -15,6 +15,13 @@ export struct ToolItem {
     setting: int, // 0 ask, 1 allow, 2 never
 }
 
+// One permission the person can revoke. session is empty for a standing rule.
+export struct GrantLine {
+    rule: string,
+    detail: string,
+    session: string,
+}
+
 // One connected app line. The Rust side splits the name from the line,
 // because Slint has no string split. changed is true when the app is in
 // the server's mcp_changed list.
@@ -104,6 +111,7 @@ export component SettingsView inherits Rectangle {
     in property <string> browser_note;
     in property <[ToolItem]> tools;
     in property <[string]> tool_settings; // "Ask as usual", "Never ask", "Never allow"
+    in property <[GrantLine]> grants;
     // Connected apps.
     in property <[McpLine]> mcp_lines;
     in property <string> mcp_note;
@@ -156,6 +164,7 @@ export component SettingsView inherits Rectangle {
     callback save_persona();
     callback reset_persona();
     callback set_tool(string, int);
+    callback revoke-grant(string, string);
     callback accept_mcp(string);
     callback connect-oauth(string, string);
     callback sync-oauth(string);
@@ -376,6 +385,31 @@ export component SettingsView inherits Rectangle {
                         model: tool_settings;
                         current-index: tool.setting;
                         selected => { root.set_tool(tool.name, self.current-index); }
+                    }
+                }
+            }
+
+            VerticalBox {
+                padding: 0px;
+                spacing: 14px;
+                SectionTitle { label: "Permissions in force"; }
+                WrapText {
+                    text: "Standing permissions last until you revoke them. A conversation permission ends with that conversation, or when you revoke it here.";
+                    font-size: 13px;
+                    color: Theme.muted;
+                }
+                if grants.length == 0: WrapText {
+                    text: "Nothing is allowed beyond the choice above.";
+                    color: Theme.muted;
+                }
+                for grant in grants: HorizontalBox {
+                    padding: 0px;
+                    spacing: 8px;
+                    WrapText { text: grant.detail; horizontal-stretch: 1; color: Theme.ink; }
+                    Button {
+                        reduce-motion: root.reduce-motion;
+                        text: "Revoke";
+                        clicked => { root.revoke-grant(grant.session, grant.rule); }
                     }
                 }
             }
