@@ -329,7 +329,7 @@ mod tests {
         assert_eq!(all[1].description, "Plan a trip");
         assert!(find(dir.path(), "TRIP").is_some());
         assert!(find(dir.path(), "nope").is_none());
-        assert!(remove(dir.path(), "../secret").unwrap() == false);
+        assert!(!remove(dir.path(), "../secret").unwrap());
         assert!(dir.path().join("standup.md").is_file());
         assert!(remove(dir.path(), "standup").unwrap());
         assert!(find(dir.path(), "standup").is_none());
