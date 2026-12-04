@@ -135,6 +135,19 @@ impl logic::ViewsBridge for HeronViewsBridge {
         Ok(())
     }
 
+    async fn edit_memory(&self, id: i64, content: &str) -> logic::BridgeResult<i64> {
+        let value = self
+            .client
+            .api(
+                Method::POST,
+                &format!("/api/memories/{id}"),
+                Some(serde_json::json!({"content": content})),
+            )
+            .await
+            .map_err(err)?;
+        id_of(&value)
+    }
+
     async fn list_tasks(&self) -> logic::BridgeResult<Vec<logic::TaskItem>> {
         let value = self
             .client

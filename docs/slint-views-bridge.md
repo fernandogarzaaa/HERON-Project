@@ -23,7 +23,7 @@ states what the views need, so the Shell can check its contract against it.
 | View | Sends (bridge call) | Receives |
 | --- | --- | --- |
 | Sidebar | `get_state`, `list_sessions` | badges (unread, suggestions, waiting), footer text, session rows |
-| Memory | `list_memories(query?)`, `add_memory`, `delete_memory`, `confirm_memory` | memory rows with kind label, meta line, confirmed flag |
+| Memory | `list_memories(query?)`, `add_memory`, `delete_memory`, `confirm_memory`, `edit_memory` | memory rows with kind label, meta line, confirmed flag |
 | Tasks | `list_tasks`, `add_task`, `set_task_status("done" / "open")`, `delete_task` | task rows with meta line, done flag |
 | Reminders | `list_schedules`, `add_schedule`, `set_schedule_may`, `run_schedule_now`, `schedule_runs`, `delete_schedule`, `get_inbox`, `read_inbox` | schedule rows, last-run steps, delivered inbox rows (Markdown body) |
 | Awareness | `get_awareness`, `set_awareness_enabled`, `set_awareness_reflect`, `set_awareness_proactive`, `clear_awareness`, `set_paused`, `list_suggestions`, `answer_suggestion` | awareness flags, proactive note, suggestion rows, right-now / insights / journal rows |
