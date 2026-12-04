@@ -379,14 +379,24 @@ pub fn refresh_memory(ui: Weak<MainWindow>, ctrl: &Arc<ViewsController>) {
         let Ok(items) = ctrl.bridge.list_memories(q).await else {
             return;
         };
+        let kind = {
+            let st = ctrl.state.lock().unwrap();
+            st.memory_kind.clone()
+        };
         let now = now_ts();
-        let rows: Vec<MemoryRow> = items.iter().filter_map(|m| memory_row(m, now)).collect();
+        let shown: Vec<&logic::MemoryItem> = items
+            .iter()
+            .filter(|m| logic::memory_matches_kind(m, &kind))
+            .collect();
+        let rows: Vec<MemoryRow> = shown.iter().filter_map(|m| memory_row(m, now)).collect();
         let empty: SharedString = if items.is_empty() {
             if query.trim().is_empty() {
                 "Nothing remembered yet. Tell Heron about yourself, or add something above.".into()
             } else {
                 format!("Nothing in memory matches \"{query}\".").into()
             }
+        } else if shown.is_empty() {
+            format!("Nothing saved under {kind}.").into()
         } else {
             SharedString::default()
         };
@@ -1009,6 +1019,55 @@ pub fn bind_window(window: &MainWindow, ctrl: &Arc<ViewsController>) {
             }
             refresh_memory(weak, &ctrl);
         });
+    });
+    let weak = window.as_weak();
+    let c = ctrl.clone();
+    window.on_memory_edit_memory(move |id, content| {
+        let content = content.to_string();
+        if content.trim().len() < 3 {
+            let weak = weak.clone();
+            let _ = slint::invoke_from_event_loop(move || {
+                if let Some(window) = weak.upgrade() {
+                    window.set_memory_save_error(SharedString::from(
+                        "Write a little more before saving the change.",
+                    ));
+                }
+            });
+            return;
+        }
+        let ctrl = c.clone();
+        let rt = ctrl.rt.clone();
+        let weak = weak.clone();
+        rt.spawn(async move {
+            let saved = ctrl.bridge.edit_memory(id as i64, &content).await.is_ok();
+            let weak_ui = weak.clone();
+            let _ = slint::invoke_from_event_loop(move || {
+                if let Some(window) = weak_ui.upgrade() {
+                    if saved {
+                        window.set_memory_editing_id(-1);
+                        window.set_memory_edit_text(SharedString::default());
+                        window.set_memory_save_error(SharedString::default());
+                    } else {
+                        window.set_memory_save_error(SharedString::from(
+                            "Could not save that change. Check the connection and retry.",
+                        ));
+                    }
+                }
+            });
+            if saved {
+                refresh_memory(weak, &ctrl);
+                ctrl.refresh_sidebar_state();
+            }
+        });
+    });
+    let weak = window.as_weak();
+    let c = ctrl.clone();
+    window.on_memory_kind_filter_changed(move |label| {
+        {
+            let mut st = c.state.lock().unwrap();
+            st.memory_kind = label.to_string();
+        }
+        refresh_memory(weak.clone(), &c);
     });
 
     let weak = window.as_weak();
