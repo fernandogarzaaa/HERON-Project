@@ -1214,10 +1214,18 @@ async fn add_task(State(st): S, Json(b): Json<Value>) -> ApiResult {
 
 async fn update_task(State(st): S, Path(id): Path<i64>, Json(b): Json<Value>) -> ApiResult {
     let s = |k: &str| b.get(k).and_then(|v| v.as_str());
+    let title = b.get("title").and_then(|v| v.as_str()).map(str::trim);
+    if b.get("title").is_some() && title.unwrap_or("").is_empty() {
+        return Err(bad("Give the task a title."));
+    }
     if let Some(owner) = s("owner") {
         st.app.store.set_task_owner(id, owner)?;
     }
-    Ok(Json(json!({"updated": st.app.store.update_task(id, s("title"), s("notes"), s("status"), b.get("priority").and_then(|p| p.as_i64()), s("due"))?})))
+    let updated = st.app.store.update_task(id, title, s("notes"), s("status"), b.get("priority").and_then(|p| p.as_i64()), s("due"))?;
+    if !updated {
+        return Err(ApiError(StatusCode::NOT_FOUND, "That task is no longer on the list.".into()));
+    }
+    Ok(Json(json!({"updated": true})))
 }
 
 async fn delete_task(State(st): S, Path(id): Path<i64>) -> ApiResult {
@@ -2851,6 +2859,18 @@ mod tests {
             h.send("DELETE", "/session-grants", json!({"session_id": "chat-1", "rule": "missing"})).await.status,
             404
         );
+    }
+
+    #[tokio::test]
+    async fn renaming_a_task_keeps_it_on_the_list() {
+        let h = harness(scripted(vec![]), true, |_| {}).await;
+        let id = h.json("POST", "/tasks", json!({"title": "Buy tea"})).await["id"].as_i64().unwrap();
+        h.json("POST", &format!("/tasks/{id}"), json!({"title": "  Buy green tea  "})).await;
+        let listed = h.json("GET", "/tasks", Value::Null).await;
+        let titles: Vec<&str> = listed.as_array().unwrap().iter().map(|t| t["title"].as_str().unwrap()).collect();
+        assert_eq!(titles, vec!["Buy green tea"]);
+        assert_eq!(h.send("POST", &format!("/tasks/{id}"), json!({"title": "   "})).await.status, 400);
+        assert_eq!(h.send("POST", "/tasks/99999", json!({"title": "Gone"})).await.status, 404);
     }
 
     #[tokio::test]
