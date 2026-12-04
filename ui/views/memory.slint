@@ -36,6 +36,20 @@ component MemoryEditor inherits VerticalBox {
     }
 }
 
+component KindChip inherits HorizontalBox {
+    in property <string> label;
+    in property <string> selected;
+    in property <bool> reduce-motion: false;
+    callback picked(string);
+    padding: 0px;
+    Button {
+        reduce-motion: root.reduce-motion;
+        text: root.label;
+        primary: (root.selected == "" && root.label == "All") || root.selected == root.label;
+        clicked => { root.picked(root.label == "All" ? "" : root.label); }
+    }
+}
+
 export component MemoryView inherits Rectangle {
     in property <[MemoryRow]> rows;
     in-out property <string> search-text: "";
@@ -96,17 +110,25 @@ export component MemoryView inherits Rectangle {
                 text <=> root.search-text;
                 edited(text) => { root.search-changed(text); }
             }
+            // Two rows: one line of every category is wider than an 880px window.
             HorizontalBox {
                 padding: 0px;
                 spacing: 8px;
-                for label in root.kind-filters: Button {
+                for label in ["All", "About me", "Preference", "Fact"]: KindChip {
                     reduce-motion: root.reduce-motion;
-                    text: label;
-                    primary: (root.kind-filter == "" && label == "All") || root.kind-filter == label;
-                    clicked => {
-                        root.kind-filter = label == "All" ? "" : label;
-                        root.kind-filter-changed(root.kind-filter);
-                    }
+                    label: label;
+                    selected: root.kind-filter;
+                    picked(value) => { root.kind-filter = value; root.kind-filter-changed(value); }
+                }
+            }
+            HorizontalBox {
+                padding: 0px;
+                spacing: 8px;
+                for label in ["How I like things done", "Project", "Person"]: KindChip {
+                    reduce-motion: root.reduce-motion;
+                    label: label;
+                    selected: root.kind-filter;
+                    picked(value) => { root.kind-filter = value; root.kind-filter-changed(value); }
                 }
             }
             if root.save-error != "": Text { text: root.save-error; color: Theme.danger; wrap: word-wrap; }
