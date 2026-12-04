@@ -1,4 +1,4 @@
-{"id":"session-1","run_id":"run-1","seq":1,"session_id":"session-1","type":"session"}
+{"agent":{"id":"heron","name":"Heron"},"id":"session-1","run_id":"run-1","seq":1,"session_id":"session-1","type":"session"}
 {"completion":0,"prompt":0,"run_id":"run-1","seq":2,"session_id":"session-1","type":"usage"}
 {"always_rule":"write_file:*","can_always":true,"can_session":true,"detail":"Create plan.md (75 bytes)\n# Plan\n\n1. Connect a real model in Settings\n2. Ask Heron for the real plan","id":"approval-1","risk":"write","run_id":"run-1","seq":3,"session_id":"session-1","summary":"plan.md","tainted":false,"tool":"write_file","type":"approval"}
 {"decision":"once","id":"approval-1","run_id":"run-1","seq":4,"session_id":"session-1","type":"approval_resolved"}
