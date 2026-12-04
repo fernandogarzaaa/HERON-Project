@@ -58,6 +58,15 @@ pub struct UsageTokens {
     pub completion_tokens: u64,
 }
 
+/// One local skill from `GET /skills`. The body is not included.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct SkillItem {
+    pub name: String,
+    pub description: String,
+    #[serde(default)]
+    pub version: String,
+}
+
 /// One standing allow rule from `GET /grants`.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct StandingGrant {
@@ -915,6 +924,10 @@ pub trait ViewsBridge: Send + Sync {
     async fn list_session_grants(&self) -> BridgeResult<Vec<SessionGrant>>;
     async fn revoke_standing_grant(&self, rule: &str) -> BridgeResult<()>;
     async fn revoke_session_grant(&self, session_id: &str, rule: &str) -> BridgeResult<()>;
+
+    // Local skill files. A skill is instructions, not a permission.
+    async fn list_skills(&self) -> BridgeResult<Vec<SkillItem>>;
+    async fn remove_skill(&self, name: &str) -> BridgeResult<()>;
 }
 
 // ---------- view state: what the components show ----------
