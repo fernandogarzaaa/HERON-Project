@@ -1410,6 +1410,7 @@ mod tests {
         assert!(background_owner_note(false).starts_with("Another Heron"));
     }
 
+    #[test]
     fn sidebar_footer_matches_the_frontend() {
         let s = AppState {
             model: "claude-sonnet".into(),
