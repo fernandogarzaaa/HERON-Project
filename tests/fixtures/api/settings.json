@@ -7,6 +7,11 @@
   "base_url": "demo",
   "browser": "Google Chrome",
   "browser_visible": false,
+  "channel_ceilings": {
+    "phone-call": "ask",
+    "room": "ask",
+    "telegram": "ask"
+  },
   "cli_allow_agent_tools": false,
   "cli_allow_api_key": false,
   "cli_command": "",

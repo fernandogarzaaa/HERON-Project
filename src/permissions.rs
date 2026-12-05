@@ -162,6 +162,38 @@ impl Mode {
             Mode::Yolo => "yolo",
         }
     }
+
+    fn rank(self) -> u8 {
+        match self {
+            Mode::ReadOnly => 0,
+            Mode::Ask => 1,
+            Mode::Auto => 2,
+            Mode::Yolo => 3,
+        }
+    }
+}
+
+/// Channels that can carry a turn from somewhere other than the desktop.
+/// A ceiling for one of these is stored in `channel_settings`.
+pub const CHANNELS: [&str; 3] = ["telegram", "phone-call", "room"];
+
+/// The stricter of two modes. Read-only is stricter than ask, then auto, then yolo.
+pub fn cap_mode(mode: Mode, ceiling: Mode) -> Mode {
+    if mode.rank() <= ceiling.rank() { mode } else { ceiling }
+}
+
+/// A channel ceiling. Yolo is not a ceiling: a phone cannot be less careful than the desktop asks it to be.
+pub fn parse_channel_ceiling(text: &str) -> Result<Mode> {
+    let mode = Mode::parse(text)?;
+    match mode {
+        Mode::ReadOnly | Mode::Ask | Mode::Auto => Ok(mode),
+        Mode::Yolo => bail!("a channel ceiling cannot be yolo (use readonly, ask, or auto)"),
+    }
+}
+
+/// A stored ceiling, or ask when the channel has no row or the stored value is not a ceiling.
+pub fn channel_ceiling_or_default(stored: Option<&str>) -> Mode {
+    stored.and_then(|text| parse_channel_ceiling(text).ok()).unwrap_or(Mode::Ask)
 }
 
 #[derive(Debug, Clone, PartialEq)]

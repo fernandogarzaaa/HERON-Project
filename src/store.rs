@@ -247,7 +247,7 @@ pub const SCHEMA_VERSION: i64 = STEPS.len() as i64;
 type Step = fn(&Connection) -> Result<()>;
 
 /// One entry per data format, in order. Step N takes a database from format N-1 to format N.
-const STEPS: &[Step] = &[to_v1, to_v2, to_v3, to_v4];
+const STEPS: &[Step] = &[to_v1, to_v2, to_v3, to_v4, to_v5];
 
 /// Format 1: what Heron 0.1.0 shipped.
 const SCHEMA_V1: &str = r#"
@@ -617,6 +617,12 @@ fn to_v3(conn: &Connection) -> Result<()> {
 /// To format 4: the effect journal, which records each action before it runs.
 fn to_v4(conn: &Connection) -> Result<()> {
     crate::journal::sql::step(conn)
+}
+
+/// To format 5: a ceiling per channel. Empty means the default, ask. Yolo is not stored.
+fn to_v5(conn: &Connection) -> Result<()> {
+    conn.execute_batch("CREATE TABLE IF NOT EXISTS channel_settings(channel TEXT PRIMARY KEY, ceiling TEXT NOT NULL);")?;
+    Ok(())
 }
 
 /// Append one activity log entry. The read of the last hash and the append are one write
@@ -1982,6 +1988,19 @@ impl Store {
         Ok(())
     }
 
+    /// The stored ceiling for `channel`, if one was saved. Missing means the caller uses ask.
+    pub fn channel_ceiling(&self, channel: &str) -> Result<Option<String>> {
+        Ok(self.db().query_row("SELECT ceiling FROM channel_settings WHERE channel=?", [channel], |r| r.get(0)).optional()?)
+    }
+
+    pub fn set_channel_ceiling(&self, channel: &str, ceiling: &str) -> Result<()> {
+        self.db().execute(
+            "INSERT INTO channel_settings(channel, ceiling) VALUES (?,?) ON CONFLICT(channel) DO UPDATE SET ceiling=excluded.ceiling",
+            params![channel, ceiling],
+        )?;
+        Ok(())
+    }
+
     /// Remove `k`, so it reads as no value at all.
     pub fn kv_delete(&self, k: &str) -> Result<()> {
         self.db().execute("DELETE FROM kv WHERE k=?", [k])?;
@@ -2599,7 +2618,7 @@ mod upgrade_tests {
             conn.execute("INSERT INTO approvals(ts, session_id, tool, args, summary, detail, risk) VALUES (5, 'abc123', 'shell', '{}', 'ls', '', 'exec')", []).unwrap();
         }
         let s = Store::open(&db).unwrap();
-        assert_eq!(s.schema_version().unwrap(), 4);
+        assert_eq!(s.schema_version().unwrap(), SCHEMA_VERSION);
         assert_eq!(s.list_sessions(10).unwrap()[0].title, "Planning the trip");
         assert_eq!(s.pending_approvals().unwrap()[0].summary, "ls");
 
@@ -2645,7 +2664,7 @@ mod upgrade_tests {
         let s = Store::in_memory().unwrap();
         let text = shape(&s.db()).join("\n");
         let fingerprint: String = Sha256::digest(text.as_bytes()).iter().take(8).map(|b| format!("{b:02x}")).collect();
-        assert_eq!((SCHEMA_VERSION, fingerprint.as_str()), (4, "fe10053791e96db9"), "the schema is now:\n{text}");
+        assert_eq!((SCHEMA_VERSION, fingerprint.as_str()), (5, "2854b5a6020d241a"), "the schema is now:\n{text}");
     }
 
     fn parked(s: &Store, n: usize) -> i64 {

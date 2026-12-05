@@ -397,7 +397,9 @@ async fn get_settings(State(st): S) -> ApiResult {
         "cli_config_dir": cfg.llm.cli_config_dir, "cli_allow_agent_tools": cfg.llm.cli_allow_agent_tools,
         "cli_allow_api_key": cfg.llm.cli_allow_api_key, "cli_subscription": cfg.llm.cli_subscription,
         "allow_unattended_subscription": cfg.llm.allow_unattended_subscription, "providers": providers,
-        "mode": st.app.policy.mode().name(), "daemon_mode": cfg.permissions.daemon_mode, "auto_memory": cfg.agent.auto_memory,
+        "mode": st.app.policy.mode().name(), "daemon_mode": cfg.permissions.daemon_mode,
+        "channel_ceilings": channel_ceilings_json(&st.app),
+        "auto_memory": cfg.agent.auto_memory,
         "neural_memory": cfg.agent.neural_memory, "neural_available": crate::embed::neural_built_in(),
         "browser": crate::browser::find(&cfg).map(|p| p.file_stem().map(|n| n.to_string_lossy().to_string()).unwrap_or_default()), "browser_visible": cfg.agent.browser_visible,
         "workspace": st.app.workspace.display().to_string(), "home": cfg.home.display().to_string(), "max_repeats": cfg.agent.max_repeats,
@@ -426,6 +428,9 @@ pub(crate) fn save_settings(app: &App, body: &Value) -> std::result::Result<bool
     // Applied to the settings as they are when they are saved, never to a copy held across an await.
     // A mode chosen here is made live under the save's lock, so it ends as the file says, and it is
     // the user's explicit choice, so it is written even when `--mode` already set the same one.
+    // Channel ceilings are stored for the desktop settings screen only. A channel turn
+    // cannot raise its own ceiling; it reads the row this endpoint writes.
+    let ceilings = channel_ceilings_from(body)?;
     let mode = text("mode").map(|v| Mode::parse(&v)).transpose()?;
     let chosen: &[&str] = if mode.is_some() { &["permissions.mode"] } else { &[] };
     let mut restart_browser = false;
@@ -433,7 +438,35 @@ pub(crate) fn save_settings(app: &App, body: &Value) -> std::result::Result<bool
         restart_browser = body.get("browser_visible").and_then(|v| v.as_bool()).is_some_and(|v| v != cfg.agent.browser_visible);
         apply_settings(body, cfg).map_err(|e| anyhow::anyhow!(e.1))
     }).setting_mode(mode), chosen)?;
+    for (channel, ceiling) in ceilings {
+        app.store.set_channel_ceiling(&channel, &ceiling).map_err(|e| bad(&e.to_string()))?;
+    }
     Ok(restart_browser)
+}
+
+/// Saved ceilings for the desktop settings screen. A channel with no row is ask.
+fn channel_ceilings_json(app: &App) -> Value {
+    let mut map = serde_json::Map::new();
+    for channel in crate::permissions::CHANNELS {
+        let stored = app.store.channel_ceiling(channel).ok().flatten();
+        map.insert(channel.to_string(), json!(crate::permissions::channel_ceiling_or_default(stored.as_deref()).name()));
+    }
+    Value::Object(map)
+}
+
+fn channel_ceilings_from(body: &Value) -> std::result::Result<Vec<(String, String)>, ApiError> {
+    let Some(value) = body.get("channel_ceilings") else { return Ok(vec![]) };
+    let map = value.as_object().ok_or_else(|| bad("channel_ceilings must be an object of channel names to readonly, ask, or auto."))?;
+    let mut parsed = Vec::new();
+    for (channel, ceiling) in map {
+        if !crate::permissions::CHANNELS.contains(&channel.as_str()) {
+            return Err(bad(&format!("Unknown channel '{channel}'.")));
+        }
+        let ceiling = ceiling.as_str().ok_or_else(|| bad("A channel ceiling must be readonly, ask, or auto."))?;
+        let mode = crate::permissions::parse_channel_ceiling(ceiling).map_err(|e| bad(&e.to_string()))?;
+        parsed.push((channel.clone(), mode.name().to_string()));
+    }
+    Ok(parsed)
 }
 
 /// Set in `cfg` what a `POST /api/settings` body asks for, or say what in it is wrong.

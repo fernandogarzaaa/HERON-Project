@@ -1235,6 +1235,15 @@ impl App {
         }
     }
 
+    /// The policy a channel turn runs under: the desktop mode, capped by that channel's ceiling.
+    /// No saved ceiling means ask. The allow, deny, and ask rules are the desktop's.
+    pub fn channel_policy(&self, channel: &str) -> Arc<Policy> {
+        let stored = self.store.channel_ceiling(channel).ok().flatten();
+        let ceiling = crate::permissions::channel_ceiling_or_default(stored.as_deref());
+        let mode = crate::permissions::cap_mode(self.policy.mode(), ceiling);
+        Arc::new(Policy::new(mode, &self.policy.allow_rules(), &self.policy.deny_rules()).with_ask(&self.policy.ask_rules()))
+    }
+
     /// A sink that publishes a run's events on the bus.
     pub fn sink_for(&self, session_id: &str, run_id: &str) -> EventSink {
         let (bus, sid, rid) = (self.events.clone(), session_id.to_string(), run_id.to_string());
