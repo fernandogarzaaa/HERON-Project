@@ -506,12 +506,23 @@ mod tests {
     fn an_agent_picks_a_kokoro_voice_and_cannot_clone_yet() {
         let store = Store::in_memory().unwrap();
         save(&store, &mango()).unwrap();
-        set_voice(&store, "mango", crate::voices::AgentVoice { engine: "kokoro".into(), voice_id: "bm_george".into() }).unwrap();
-        assert_eq!(list(&store).unwrap()[0].voice.voice_id, "bm_george");
+        let kokoro = crate::voices::AgentVoice { engine: "kokoro".into(), voice_id: "bm_george".into() };
+        if cfg!(feature = "kokoro") {
+            set_voice(&store, "mango", kokoro).unwrap();
+            assert_eq!(list(&store).unwrap()[0].voice.voice_id, "bm_george");
+        } else {
+            let err = set_voice(&store, "mango", kokoro).unwrap_err();
+            assert!(err.to_string().contains("not linked"), "{err}");
+        }
         let own = crate::voices::AgentVoice { engine: "pocket".into(), voice_id: "owner".into() };
-        assert!(set_voice(&store, "mango", own.clone()).is_err());
-        record_owner_voice(&store, 8_000).unwrap();
-        set_voice(&store, "mango", own).unwrap();
-        assert_eq!(list(&store).unwrap()[0].voice.voice_id, "owner");
+        if cfg!(feature = "pocket") {
+            assert!(set_voice(&store, "mango", own.clone()).is_err());
+            record_owner_voice(&store, 8_000).unwrap();
+            set_voice(&store, "mango", own).unwrap();
+            assert_eq!(list(&store).unwrap()[0].voice.voice_id, "owner");
+        } else {
+            let err = set_voice(&store, "mango", own).unwrap_err();
+            assert!(err.to_string().contains("not linked"), "{err}");
+        }
     }
 }
