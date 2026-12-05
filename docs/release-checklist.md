@@ -64,12 +64,13 @@ touches Keychain secrets, so check them once, on a real Mac.
 
 ## 4. Accepted-risk signatures
 
-- [ ] Confirm R-1 and C35-8 in [ACCEPTED_RISKS.md](ACCEPTED_RISKS.md) are signed (both were
-  signed on 2026-11-18):
+- [ ] Confirm R-1 in [ACCEPTED_RISKS.md](ACCEPTED_RISKS.md) is signed (signed on 2026-11-18).
+  C35-8 was retired when channel ceilings shipped; the register must not list it:
 
   ```sh
   ! grep -q "Awaiting the owner's signature" docs/ACCEPTED_RISKS.md
-  test "$(grep -c '^## R-' docs/ACCEPTED_RISKS.md)" -le 3
+  test "$(grep -c '^## R-' docs/ACCEPTED_RISKS.md)" -eq 1
+  test "$(grep -c '^## C35-8:' docs/ACCEPTED_RISKS.md)" -eq 0
   ```
 
 - [ ] If an entry was added since the last release, sign it, and raise the `Version:` line

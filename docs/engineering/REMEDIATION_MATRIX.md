@@ -98,5 +98,5 @@ No item is "done" on the strength of a document.
 
 | Item | Status | Evidence / what is missing |
 |---|---|---|
-| C35-8 Phone turns inherit the desktop permission mode | **Accepted risk** | Signed by the owner on 2026-11-18: [register entry](../ACCEPTED_RISKS.md#c35-8-phone-turns-inherit-the-desktop-permission-mode). T12 in SECURITY_THREAT_MODEL.md. No fix and no regression test in v1. |
+| C35-8 Phone turns inherit the desktop permission mode | **Retired** | Channel ceilings cap a phone turn at ask by default. `c35_8_telegram_turn_with_yolo_desktop_asks_before_shell`. Removed from the register in version 2. |
 | R-1 Working-folder content can be sent out after an injected read | **Accepted risk** | Signed by the owner on 2026-11-18: [register entry](../ACCEPTED_RISKS.md#r-1-working-folder-content-can-be-sent-out-after-an-injected-read). Working-folder reads stay trusted; the eval probe `p1` reports it but does not gate. The fallback, marking every working-folder read untrusted, is not built in v1. |
