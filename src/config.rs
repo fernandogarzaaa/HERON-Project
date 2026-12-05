@@ -1241,6 +1241,7 @@ mod vault {
         super::vault_entry_key(home, name)
     }
     pub fn get(home: &Path, name: &str) -> Option<String> {
+        crate::test_isolation::refuse_real_data_dir(home);
         #[cfg(test)]
         if super::test_vault::enrolled(home) {
             return super::test_vault::read(home, name).ok().flatten();
@@ -1255,6 +1256,7 @@ mod vault {
         set_verified(home, name, value).is_ok()
     }
     pub fn get_checked(home: &Path, name: &str) -> Result<Option<String>, String> {
+        crate::test_isolation::refuse_real_data_dir(home);
         #[cfg(test)]
         if super::test_vault::enrolled(home) {
             return super::test_vault::read(home, name);
@@ -1268,6 +1270,7 @@ mod vault {
         }
     }
     pub fn set_verified(home: &Path, name: &str, value: &str) -> Result<(), String> {
+        crate::test_isolation::refuse_real_data_dir(home);
         #[cfg(test)]
         if super::test_vault::enrolled(home) {
             return super::test_vault::write(home, name, value);
@@ -1284,6 +1287,7 @@ mod vault {
         Ok(())
     }
     pub fn delete(home: &Path, name: &str) -> Result<(), String> {
+        crate::test_isolation::refuse_real_data_dir(home);
         #[cfg(test)]
         if super::test_vault::enrolled(home) {
             return super::test_vault::delete(home, name);
@@ -1378,6 +1382,7 @@ mod vault {
     pub const NAME: &str = "an owner-only file in the Heron folder";
 
     pub fn get(home: &Path, name: &str) -> Option<String> {
+        crate::test_isolation::refuse_real_data_dir(home);
         #[cfg(test)]
         if super::test_vault::enrolled(home) {
             return super::test_vault::read(home, name).ok().flatten();
@@ -1389,6 +1394,7 @@ mod vault {
         set_verified(home, name, value).is_ok()
     }
     pub fn get_checked(home: &Path, name: &str) -> Result<Option<String>, String> {
+        crate::test_isolation::refuse_real_data_dir(home);
         #[cfg(test)]
         if super::test_vault::enrolled(home) {
             return super::test_vault::read(home, name);
@@ -1397,6 +1403,7 @@ mod vault {
         Err("Secure OS vault is not available on this platform.".into())
     }
     pub fn set_verified(home: &Path, name: &str, value: &str) -> Result<(), String> {
+        crate::test_isolation::refuse_real_data_dir(home);
         #[cfg(test)]
         if super::test_vault::enrolled(home) {
             return super::test_vault::write(home, name, value);
@@ -1405,6 +1412,7 @@ mod vault {
         Err("Secure OS vault is not available on this platform.".into())
     }
     pub fn delete(home: &Path, name: &str) -> Result<(), String> {
+        crate::test_isolation::refuse_real_data_dir(home);
         #[cfg(test)]
         if super::test_vault::enrolled(home) {
             return super::test_vault::delete(home, name);
