@@ -1012,6 +1012,52 @@ async fn a_microsoft_account_filed_under_its_bare_subject_must_be_disconnected_f
     assert_eq!(read_registry(&cfg, M).unwrap(), vec![other.account.id, fresh.account.id]);
 }
 
+#[test]
+fn google_sign_in_uses_the_owners_client_and_commits_no_secret() {
+    let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    // A real desktop secret, not the letters used in a check that looks for one.
+    let prefix = format!("{}{}", "GOCSPX", "-");
+    let secret_mark = regex::Regex::new(&format!(r"{prefix}[A-Za-z0-9_-]{{10,}}")).unwrap();
+    let old_client = concat!("781568", "400878");
+    let mut secrets = Vec::new();
+    let mut old_ids = Vec::new();
+    fn walk(dir: &std::path::Path, secret_mark: &regex::Regex, old_client: &str, secrets: &mut Vec<String>, old_ids: &mut Vec<String>) {
+        let entries = match std::fs::read_dir(dir) {
+            Ok(entries) => entries,
+            Err(_) => return,
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            if name == "target" || name == ".git" {
+                continue;
+            }
+            if path.is_dir() {
+                walk(&path, secret_mark, old_client, secrets, old_ids);
+                continue;
+            }
+            if path.ends_with("src/oauth/tests.rs") {
+                continue;
+            }
+            let Ok(text) = std::fs::read_to_string(&path) else { continue };
+            if secret_mark.is_match(&text) {
+                secrets.push(path.display().to_string());
+            }
+            if text.contains(old_client) {
+                old_ids.push(path.display().to_string());
+            }
+        }
+    }
+    walk(&root, &secret_mark, old_client, &mut secrets, &mut old_ids);
+    assert!(secrets.is_empty(), "a Google client secret is committed: {secrets:?}");
+    assert!(old_ids.is_empty(), "a Heron-owned Google client ID is still committed: {old_ids:?}");
+    let script = std::fs::read_to_string(root.join("packaging/macos/build-local-with-oauth.sh")).unwrap();
+    assert!(script.contains("HERON_GOOGLE_OAUTH_CLIENT_ID"));
+    assert!(!script.contains("apps.googleusercontent.com"));
+    assert!(!secret_mark.is_match(&script));
+}
+
 #[tokio::test]
 async fn the_bare_subject_rule_holds_while_the_upgrade_is_still_pending() {
     let t = test_app().await;

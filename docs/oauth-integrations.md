@@ -68,9 +68,10 @@ Consult:
 - https://learn.microsoft.com/en-us/azure/active-directory/develop/scenario-desktop-app-registration
 
 
-The distributor may bundle **public** Google and Microsoft desktop client IDs at compile time
+The owner supplies their own **public** Google and Microsoft desktop client IDs at compile time
 using `HERON_GOOGLE_OAUTH_CLIENT_ID` and `HERON_MICROSOFT_OAUTH_CLIENT_ID`.
-These values are not secrets. Without a bundled ID, the user can enter a public desktop
+Heron does not ship a client ID. These values are not secrets, and they are not committed.
+Without a compiled-in ID, the user can enter a public desktop
 client ID in the native Settings screen and that ID is remembered on successful consent.
 Microsoft public clients use no secret. Google's token endpoint can still ask a Desktop-app client
 for its `client_secret` even with PKCE, so the distributor may also bundle

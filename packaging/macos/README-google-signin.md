@@ -4,13 +4,23 @@ This guide is for the person who owns this copy of Heron. It explains the few st
 
 Heron can connect up to five Google accounts at once, such as a personal Gmail and a work Gmail. Each account shows as its own row in Heron's **Settings › Connections**, with its own **Disconnect** button.
 
-Nothing in this guide is secret. Never paste a client secret, password or token into this file or anywhere in the repository.
+Nothing in this guide is secret. Never paste a client secret, password or token into this file or anywhere in the repository. Heron does not ship a Google client ID. You create one in your own Google Cloud project.
+
+## 0. Create your own Google client (do this once)
+
+1. In Google Cloud, create a project you own, or open one you already own.
+2. Enable the Gmail API and the Google Calendar API.
+3. On the Google Auth Platform, create an OAuth client of type **Desktop**. Heron sends the browser back to `http://127.0.0.1` with a port it chooses and the path `/oauth/callback/google`.
+4. Copy the client ID. When you build Heron on your Mac, put it in `HERON_GOOGLE_OAUTH_CLIENT_ID` before running `packaging/macos/build-local-with-oauth.sh`. The client ID is public. Do not commit it, and do not put it in CI.
+5. Google's token endpoint can still ask a desktop client for its client secret. Put that secret in the macOS Keychain as a generic password, service `heron-google-oauth-client-secret`, account `heron`, or in `HERON_GOOGLE_OAUTH_CLIENT_SECRET` for that one build. The build script reads it and does not print it. Never commit it, never paste it into this file, and never put it in CI.
+
+Until you publish the client, Google keeps it in **Testing** mode. The steps below are for that client.
 
 ## 1. Let a new Gmail address sign in (do this once per address)
 
-Heron's Google sign-in, called "Heron Mac", is in Google's **Testing** mode. In Testing mode Google lets an address sign in only if it is on Heron's list of test users. So each Gmail address needs to be added to that list once, before its first sign-in.
+Your desktop client is in Google's **Testing** mode until you publish it. In Testing mode Google lets an address sign in only if it is on that project's list of test users. So each Gmail address needs to be added to that list once, before its first sign-in.
 
-1. Open the Google Auth Platform's **Audience** page for the Google Cloud project that owns the "Heron Mac" sign-in:
+1. Open the Google Auth Platform's **Audience** page for the Google Cloud project that owns your desktop client:
 
    `https://console.cloud.google.com/auth/audience?project=<project-id>`
 
@@ -28,7 +38,7 @@ If the address is already in Heron, nothing new is added. Heron shows "‹addres
 
 ## 2. The weekly sign-in
 
-Because Heron's Google sign-in is in Testing mode, Google ends each account's access **seven days** after you allowed it. This is Google's rule, and it happens to every Google account in Heron, every week.
+While your desktop client is in Testing mode, Google ends each account's access **seven days** after you allowed it. This is Google's rule, and it happens to every Google account in Heron, every week.
 
 When it happens:
 
@@ -56,11 +66,7 @@ Only the organisation's admin can fix this. Send them these steps:
 1. Open the **Google Admin console** (`admin.google.com`).
 2. Go to **Security › Access and data control › API controls**.
 3. Choose **Manage App Access**, then **Configure new app**.
-4. Search for Heron's client ID:
-
-   `781568400878-iqlns1buart5fht4464a9o483aq0h89v.apps.googleusercontent.com`
-
-   (A client ID is public. It is not a password.)
+4. Search for your desktop client's client ID, the value of `HERON_GOOGLE_OAUTH_CLIENT_ID` for this build. It ends in `.apps.googleusercontent.com`. A client ID is public. It is not a password. Do not send the client secret.
 5. Choose **Trusted** and save.
 
 While Heron's sign-in is in Testing mode, the work address must also be on the test-user list from section 1.
