@@ -95,6 +95,11 @@ enum Cmd {
     Audit,
     /// Show recent runs and the changes each one made
     Runs,
+    /// Keep the scheduler running after you quit (macOS login item)
+    Service {
+        #[command(subcommand)]
+        action: ServiceCmd,
+    },
     /// Show recent outbound network destinations
     Egress,
     /// Put back the files one run wrote or edited
@@ -120,6 +125,16 @@ enum Cmd {
         /// The copy to restore (one made by `heron backup`, or one Heron made before an upgrade)
         file: PathBuf,
     },
+}
+
+#[derive(Subcommand)]
+enum ServiceCmd {
+    /// Install the login item and start it
+    Install,
+    /// Stop the login item and remove it
+    Uninstall,
+    /// Say whether the login item is installed
+    Status,
 }
 
 #[derive(Subcommand)]
@@ -757,6 +772,7 @@ async fn run_standalone(cfg: &Config, command: &Cmd) -> Option<Result<()>> {
         Cmd::Backup { to } => backup(cfg, to.as_deref()),
         Cmd::Restore { file } => restore(cfg, file),
         Cmd::Providers => providers(cfg).await,
+        Cmd::Service { action } => service_cmd(cfg, action),
         Cmd::Eval { neural } => {
             if *neural && !heron::embed::neural_built_in() {
                 Err(anyhow::anyhow!("this build does not include the neural memory model; build with `cargo build --features neural`"))
@@ -767,6 +783,28 @@ async fn run_standalone(cfg: &Config, command: &Cmd) -> Option<Result<()>> {
         }
         _ => return None,
     })
+}
+
+/// `heron service install|uninstall|status`. The login item runs `heron daemon`.
+fn service_cmd(cfg: &Config, action: &ServiceCmd) -> Result<()> {
+    match action {
+        ServiceCmd::Status => {
+            println!("{}", if heron::service::login_item_installed() { "installed" } else { "not installed" });
+            Ok(())
+        }
+        ServiceCmd::Install => {
+            cfg.ensure_home()?;
+            heron::service::set_login_item(true, &cfg.home.join("daemon.log"))?;
+            println!("Heron will keep running its scheduler after you quit.");
+            println!("A job that needs a subscription login still waits until you allow that.");
+            Ok(())
+        }
+        ServiceCmd::Uninstall => {
+            heron::service::set_login_item(false, &cfg.home.join("daemon.log"))?;
+            println!("The login item is removed. Quit Heron and the scheduler stops with it.");
+            Ok(())
+        }
+    }
 }
 
 /// `heron backup [--to <file>]`.
@@ -970,7 +1008,7 @@ async fn real_main() -> Result<()> {
             // The rules are reloaded before each call, so a revoke or a "never" on another core holds.
             heron::mcp::serve_app(tokio::io::BufReader::new(tokio::io::stdin()), tokio::io::stdout(), &app, &ctx).await
         }
-        Cmd::Init | Cmd::Doctor { .. } | Cmd::Providers | Cmd::Eval { .. } | Cmd::Backup { .. } | Cmd::Restore { .. } => unreachable!(),
+        Cmd::Init | Cmd::Doctor { .. } | Cmd::Providers | Cmd::Eval { .. } | Cmd::Backup { .. } | Cmd::Restore { .. } | Cmd::Service { .. } => unreachable!(),
     }
 }
 

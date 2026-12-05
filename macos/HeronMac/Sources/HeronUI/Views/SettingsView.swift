@@ -65,9 +65,12 @@ private struct GeneralTab: View {
                 Text("Heron reads and writes here. Folders that hold secrets are refused in every mode.").font(HeronFont.callout).foregroundStyle(theme.ink2)
             }
             group("Startup") {
-                Toggle("Launch Heron at login", isOn: .constant(false)).disabled(true)
-                Text("Not in this preview. A login item arrives once unattended work through a subscription login is allowed.")
+                Toggle("Launch Heron at login", isOn: Binding(get: { model.settings.launchAtLogin }, set: { on in Task { await model.settings.setLaunchAtLogin(on) } }))
+                Text("Keeps the scheduler running after you quit. A job that needs a subscription login still waits until you allow that.")
                     .font(HeronFont.callout).foregroundStyle(theme.ink2)
+                if let error = model.settings.launchError {
+                    Text(error).font(HeronFont.callout).foregroundStyle(theme.danger)
+                }
                 Toggle("Show Heron in the menu bar", isOn: Bindable(model.preferences).showMenuBarExtra)
                 Text("The menu bar item keeps Heron, and its schedules, running when you close the window.").font(HeronFont.callout).foregroundStyle(theme.ink2)
             }
@@ -88,6 +91,7 @@ private struct GeneralTab: View {
                 }
             }
         }
+        .task { await model.settings.refreshLaunchAtLogin() }
     }
 
     private func chooseFolder() {

@@ -409,6 +409,18 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
 
     public func tasks() async throws -> [TaskItem] { with { $0.tasks } }
 
+    private var launchAtLogin = false
+
+    public func backgroundService() async throws -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        return launchAtLogin
+    }
+
+    public func setBackgroundService(_ on: Bool) async throws {
+        lock.lock(); defer { lock.unlock() }
+        launchAtLogin = on
+    }
+
     public func runs() async throws -> [RunSummary] {
         [RunSummary(id: "turn:preview", sessionID: "s", title: "Planning the trip", origin: "user", status: "done",
                     started: now, ended: now,

@@ -55,6 +55,8 @@ public protocol CoreClientProtocol: Sendable {
     func setScheduleEnabled(id: Int, enabled: Bool) async throws             // POST /api/schedules/{id}
     func audit() async throws -> AuditLog                                    // GET /api/audit
     func runs() async throws -> [RunSummary]                                 // GET /api/runs
+    func backgroundService() async throws -> Bool                            // GET /api/service
+    func setBackgroundService(_ on: Bool) async throws                       // POST /api/service
     /// `POST /api/runs/{id}/undo-files`. `restoreAnyway` quotes the confirmation a conflict returned.
     func undoRunFiles(id: String, restoreAnyway: String?) async throws -> RunUndoResult
 
