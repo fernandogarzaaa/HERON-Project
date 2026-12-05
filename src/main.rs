@@ -583,6 +583,12 @@ fn never_check(cfg: &Config, store: &heron::store::Store) -> (bool, String) {
         }
     };
     match kept {
+        // The rules in force are sound. Leftover junk in `deny_rules_damaged` (a test
+        // fixture, or a value already rebuilt from) is reported, not a hard failure.
+        Some(kept) if passed => (
+            true,
+            format!("{line}. Some \"never\" rules may have been lost: a damaged value is still kept in the database as `deny_rules_damaged`: {kept:?}. Check the list in Heron's settings and set \"never\" again for anything missing, then run `heron doctor --clear-damaged-nevers`"),
+        ),
         Some(kept) => (false, format!("{line}. Some \"never\" rules may have been lost: a rebuild could not use every source. The damaged value is kept in the database as `deny_rules_damaged`: {kept:?}. Check the list in Heron's settings and set \"never\" again for anything missing, then run `heron doctor --clear-damaged-nevers`")),
         None => (passed, line),
     }
@@ -973,12 +979,11 @@ mod tests {
         assert!(said.contains("never"), "{said}");
         // Kept after the first damaged value, not over it (35m).
         assert_eq!(Store::open(&cfg.db_path()).unwrap().kv_get("deny_rules_damaged").as_deref(), Some("{damaged\n{damaged again"));
-        // Sound now, but some rules may have been lost: it still fails, and says so (35m; 35k passed
-        // here), until the user clears the kept value.
-        let said = format!("{:#}", doctor(&cfg).await.expect_err("a kept damaged value fails `heron doctor`"));
-        assert!(said.contains("never"), "{said}");
+        // The rules in force are sound again. The leftover damaged value is reported and names
+        // the command that clears it, and doctor does not fail just because that junk is kept.
+        doctor(&cfg).await.expect("leftover deny_rules_damaged does not fail doctor once the rules are sound");
         let (passed, line) = never_check(&cfg, &Store::open(&cfg.db_path()).unwrap());
-        assert!(!passed && line.contains("may have been lost") && line.contains("{damaged again") && line.contains("--clear-damaged-nevers"), "{line}");
+        assert!(passed && line.contains("{damaged again") && line.contains("--clear-damaged-nevers") && line.contains("may have been lost"), "{line}");
         // A later rebuild from every source does not hide it either.
         let store = Store::open(&cfg.db_path()).unwrap();
         let mut saved = Config { home: cfg.home.clone(), ..Default::default() };
@@ -986,7 +991,7 @@ mod tests {
         saved.save().unwrap();
         store.kv_set("deny_rules", "{damaged once more").unwrap();
         let (passed, line) = never_check(&cfg, &store);
-        assert!(!passed && line.contains("rebuilt from config.toml and the last good copy") && line.contains("may have been lost") && line.contains("{damaged again"), "{line}");
+        assert!(passed && line.contains("rebuilt from config.toml and the last good copy") && line.contains("may have been lost") && line.contains("{damaged again") && line.contains("--clear-damaged-nevers"), "{line}");
         // Cleared with the command the line names, as typed.
         let typed = Cli::try_parse_from(["heron", "doctor", "--clear-damaged-nevers"]).unwrap().command.unwrap();
         assert!(matches!(typed, Cmd::Doctor { clear_damaged_nevers: true }));
@@ -1001,7 +1006,9 @@ mod tests {
         store.kv_set("deny_rules_last_good", "{gone").unwrap();
         let (passed, line) = never_check(&cfg, &store);
         assert!(!passed && line.contains("may have been lost") && line.contains(r#"`deny_rules_damaged`: """#), "{line}");
-        assert!(doctor(&cfg).await.is_err());
+        doctor(&cfg).await.expect("once the rules are rebuilt, a kept empty damaged value does not fail doctor");
+        let (passed, line) = never_check(&cfg, &Store::open(&cfg.db_path()).unwrap());
+        assert!(passed && line.contains("--clear-damaged-nevers") && line.contains(r#"`deny_rules_damaged`: """#), "{line}");
     }
 
     /// A doctor's home: demo model, no browser.

@@ -235,7 +235,9 @@ fn a_microsoft_account_is_keyed_by_its_tenant_and_its_subject() {
 #[test]
 fn only_google_sign_ins_must_show_both_gmail_and_calendar_consent() {
     // Each token fails before anything is stored, so no vault is touched.
-    let cfg = Config::default();
+    // The home is still a temporary directory: this is the test that used client id "cid".
+    let dir = tempfile::tempdir().unwrap();
+    let cfg = Config { home: dir.path().join("home"), ..Config::default() };
     let reason = |provider, token: Value| install(&cfg, provider, "cid", &token, None).unwrap_err().to_string();
     let gmail_only = json!({"scope": "openid https://www.googleapis.com/auth/gmail.readonly", "refresh_token": "r"});
     assert!(reason(Provider::Google, gmail_only).contains("consent was incomplete"));

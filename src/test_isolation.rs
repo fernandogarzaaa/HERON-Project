@@ -69,6 +69,11 @@ fn isolation_enabled() -> bool {
     if std::env::var_os("HERON_TEST_ISOLATION").is_some() {
         return true;
     }
+    // Cargo sets this for tests and benchmarks, and a `heron` binary started
+    // from those tests inherits it. `cargo run` does not set it.
+    if std::env::var_os("CARGO_TARGET_TMPDIR").is_some() {
+        return true;
+    }
     static HARNESS: OnceLock<bool> = OnceLock::new();
     *HARNESS.get_or_init(|| {
         // `cfg(test)` is set only while this crate is compiled as its own unit
@@ -80,15 +85,23 @@ fn isolation_enabled() -> bool {
 }
 
 fn data_roots() -> Vec<PathBuf> {
-    let Some(root) = real_data_dir() else {
-        return Vec::new();
-    };
-    let root = lexical_absolute(&root);
-    let mut roots = vec![root.clone()];
-    if let Ok(canon) = dunce::canonicalize(&root) {
-        push_unique(&mut roots, lexical_absolute(&canon));
-    } else if let Some(home) = account_home() {
-        if let Ok(canon_home) = dunce::canonicalize(home) {
+    let mut homes = Vec::new();
+    if let Some(home) = account_home() {
+        push_unique(&mut homes, home.to_path_buf());
+    }
+    // `dirs` can name the account home differently from the password database
+    // (and from `HOME`). Protect that spelling too, or a test that follows
+    // `dirs::home_dir()` writes the real directory while the guard looks elsewhere.
+    if let Some(home) = dirs::home_dir() {
+        push_unique(&mut homes, home);
+    }
+    let mut roots = Vec::new();
+    for home in homes {
+        let root = lexical_absolute(&home.join(".heron"));
+        push_unique(&mut roots, root.clone());
+        if let Ok(canon) = dunce::canonicalize(&root) {
+            push_unique(&mut roots, lexical_absolute(&canon));
+        } else if let Ok(canon_home) = dunce::canonicalize(&home) {
             push_unique(&mut roots, lexical_absolute(&canon_home.join(".heron")));
         }
     }
@@ -304,6 +317,20 @@ mod tests {
         conn.execute_batch(NO_NEVERS).unwrap();
         let blocked = conn.execute("UPDATE kv SET v = '[\"web_fetch:*\"]' WHERE k = 'deny_rules'", []);
         assert!(blocked.is_err(), "the fixture trigger still blocks deny_rules writes in a temporary database");
+    }
+
+    #[test]
+    fn a_test_build_panics_before_reading_a_secret_from_the_real_home() {
+        let root = real_data_dir().expect("the account home");
+        let cfg = crate::config::Config { home: root.clone(), ..crate::config::Config::default() };
+        let _restore = RestoreDir { dir: root.clone(), before: names_in(&root) };
+        let caught = std::panic::catch_unwind(|| {
+            let _ = cfg.secret("api_key");
+            let _ = cfg.vault_only_secret_checked("oauth_microsoft_client_id");
+        });
+        let text = panic_text(caught.expect_err("a secret read of the real home must panic"));
+        assert!(text.contains("refused to open") && text.contains(".heron"), "{text}");
+        assert_eq!(names_in(&root), _restore.before);
     }
 
     #[test]
