@@ -276,6 +276,7 @@ fn open_private_spool_file(path: &Path) -> Result<std::fs::File> {
 
 impl ChannelStore {
     pub fn open(path: &Path) -> Result<Self> {
+        crate::test_isolation::refuse_real_data_dir(path);
         let parent = path
             .parent()
             .filter(|parent| !parent.as_os_str().is_empty())
@@ -317,7 +318,7 @@ impl ChannelStore {
             std::time::Duration::from_secs(5),
             std::time::Instant::now,
             std::thread::sleep,
-            || Self::init(Connection::open_with_flags(
+            || Self::init(crate::test_isolation::open_connection_with_flags(
                 &path,
                 OpenFlags::SQLITE_OPEN_READ_WRITE
                     | OpenFlags::SQLITE_OPEN_CREATE
@@ -1045,7 +1046,7 @@ mod tests {
             let dir = tempfile::tempdir().unwrap();
             let path = dir.path().join("channels.db");
             ChannelStore::open(&path).unwrap();
-            Connection::open(&path).unwrap()
+            crate::test_isolation::open_connection(&path).unwrap()
                 .execute_batch("ALTER TABLE channel_outbox DROP COLUMN lease_token; ALTER TABLE channel_outbox DROP COLUMN message_key;")
                 .unwrap();
             let go = std::sync::Arc::new(std::sync::Barrier::new(2));
@@ -1070,7 +1071,7 @@ mod tests {
         let path = dir.path().join("channels.db");
         ChannelStore::open(&path).unwrap();
         // Another process in the middle of a commit: nobody may read or write until it finishes.
-        let writer = Connection::open(&path).unwrap();
+        let writer = crate::test_isolation::open_connection(&path).unwrap();
         writer.execute_batch("BEGIN EXCLUSIVE").unwrap();
         let release = std::thread::spawn(move || {
             std::thread::sleep(std::time::Duration::from_millis(300));
@@ -1087,7 +1088,7 @@ mod tests {
         let path = dir.path().join("channels.db");
         ChannelStore::open(&path).unwrap().enqueue_parts(&owner(), None, &["head".into(), "tail".into()], "old-reply", 100).unwrap();
         // What an older build left behind: no lease or message-key columns, and keys of every shape.
-        let old = Connection::open(&path).unwrap();
+        let old = crate::test_isolation::open_connection(&path).unwrap();
         old.execute_batch("ALTER TABLE channel_outbox DROP COLUMN lease_token; ALTER TABLE channel_outbox DROP COLUMN message_key;").unwrap();
         for key in ["note:x1", "note:", ":0", "plain"] {
             old.execute(
@@ -1098,7 +1099,7 @@ mod tests {
         }
         drop(old);
         let store = ChannelStore::open(&path).unwrap();
-        let raw = Connection::open(&path).unwrap();
+        let raw = crate::test_isolation::open_connection(&path).unwrap();
         let keys: Vec<(String, Option<String>)> = raw
             .prepare("SELECT idempotency_key, message_key FROM channel_outbox ORDER BY id").unwrap()
             .query_map([], |r| Ok((r.get(0)?, r.get(1)?))).unwrap()
@@ -1356,7 +1357,7 @@ mod tests {
     #[ignore = "helper: needs HERON_TEST_LOCKED_SPOOL, set by the test that starts it"]
     fn the_spool_is_locked_by_another_process() {
         let Some(path) = std::env::var_os("HERON_TEST_LOCKED_SPOOL") else { return };
-        let db = Connection::open(path).unwrap();
+        let db = crate::test_isolation::open_connection(path).unwrap();
         db.busy_timeout(std::time::Duration::ZERO).unwrap();
         let refused = db.execute_batch("BEGIN EXCLUSIVE").expect_err("another process took the spool while a connection was reading it");
         assert_eq!(refused.sqlite_error_code(), Some(rusqlite::ErrorCode::DatabaseBusy), "{refused}");
@@ -1546,7 +1547,7 @@ mod tests {
             store.delivered(outbound_id, &identity, &claim.lease, Some("legacy-remote"), recent_completion).unwrap();
         }
         // Simulate the schema immediately before terminal_at was introduced.
-        Connection::open(&path).unwrap().execute_batch(
+        crate::test_isolation::open_connection(&path).unwrap().execute_batch(
             "DROP INDEX IF EXISTS idx_channel_inbox_terminal_at;
              DROP INDEX IF EXISTS idx_channel_outbox_terminal_at;
              ALTER TABLE channel_inbox DROP COLUMN terminal_at;

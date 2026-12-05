@@ -5091,7 +5091,9 @@ mod tests {
         let a = yolo_core(&home, &ws).await;
         let h = serve_app(tempfile::tempdir().unwrap(), a.clone());
         // Every write of the saved "never" rules fails, as the review made it.
-        let db = rusqlite::Connection::open(a.cfg().db_path()).unwrap();
+        let db_path = a.cfg().db_path();
+        assert!(!crate::test_isolation::is_real_data_path(&db_path), "the no_nevers fixture must use a temporary database, not {}", db_path.display());
+        let db = crate::test_isolation::open_connection(&db_path).unwrap();
         db.execute_batch("CREATE TRIGGER no_nevers BEFORE UPDATE ON kv WHEN NEW.k = 'deny_rules' BEGIN SELECT RAISE(ABORT, 'the disk is full'); END;").unwrap();
         let config = home.join("config.toml");
         let file_before = std::fs::read_to_string(&config).unwrap();

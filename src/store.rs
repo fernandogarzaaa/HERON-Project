@@ -399,6 +399,7 @@ fn snapshot(conn: &Connection, db: &Path, label: &str) -> Result<PathBuf> {
 /// made by SQLite itself, so it is correct even while the database is in use, and it is private to
 /// the user from the moment it is created. It is checked before this returns.
 fn snapshot_to(conn: &Connection, to: &Path) -> Result<()> {
+    crate::test_isolation::refuse_real_data_dir(to);
     if let Some(parent) = to.parent().filter(|p| !p.as_os_str().is_empty()) {
         std::fs::create_dir_all(parent)?;
     }
@@ -413,7 +414,7 @@ fn snapshot_to(conn: &Connection, to: &Path) -> Result<()> {
     open.open(to).with_context(|| format!("cannot create {}", to.display()))?;
     let made = (|| -> Result<()> {
         conn.execute("VACUUM INTO ?1", [to.to_string_lossy().as_ref()])?;
-        let copy = Connection::open_with_flags(to, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        let copy = crate::test_isolation::open_connection_with_flags(to, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
         let problems = damage(&copy)?;
         if !problems.is_empty() {
             bail!("the copy did not pass its check ({})", problems.join("; "));
@@ -442,7 +443,7 @@ pub fn damaged_database_guidance(db: &Path) -> String {
 /// [`Store::open`] does: a read that gave up at once would be taken for a database that cannot be
 /// read.
 fn peek_connection(path: &Path) -> Result<Connection> {
-    let conn = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).with_context(|| format!("cannot open {}", path.display()))?;
+    let conn = crate::test_isolation::open_connection_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).with_context(|| format!("cannot open {}", path.display()))?;
     conn.busy_timeout(std::time::Duration::from_secs(5))?;
     Ok(conn)
 }
@@ -689,10 +690,11 @@ impl Store {
     }
 
     fn open_checked(path: &Path) -> Result<Store> {
+        crate::test_isolation::refuse_real_data_dir(path);
         if let Some(p) = path.parent() {
             std::fs::create_dir_all(p)?;
         }
-        let mut conn = Connection::open(path)?;
+        let mut conn = crate::test_isolation::open_connection(path)?;
         conn.busy_timeout(std::time::Duration::from_secs(5))?;
         let found = user_version(&conn)?;
         if found > SCHEMA_VERSION {
@@ -712,7 +714,7 @@ impl Store {
                 let copy = snapshot(&conn, path, &format!("before-upgrade-from-v{found}"))?;
                 // Another program may have finished the upgrade while the copy was being made. Then the
                 // copy is not "from before" anything and is not kept; the upgrade below finds nothing to do.
-                if Connection::open_with_flags(&copy, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).and_then(|c| c.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))).map(|v| v >= SCHEMA_VERSION).unwrap_or(false) {
+                if crate::test_isolation::open_connection_with_flags(&copy, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).and_then(|c| c.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))).map(|v| v >= SCHEMA_VERSION).unwrap_or(false) {
                     let _ = std::fs::remove_file(&copy);
                 }
                 migrate(&mut conn, STEPS).with_context(|| format!("upgrading {} failed and it was left as it was; a copy from before the attempt is at {}", path.display(), copy.display()))?;
@@ -773,7 +775,9 @@ impl Store {
     /// is replaced through SQLite, in one transaction, and then upgraded if it is from an older version. Returns where the previous database was saved
     /// (`None` if there was nothing there to save).
     pub fn restore(path: &Path, from: &Path) -> Result<Option<PathBuf>> {
-        let source = Connection::open_with_flags(from, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).with_context(|| format!("cannot open {}", from.display()))?;
+        crate::test_isolation::refuse_real_data_dir(path);
+        crate::test_isolation::refuse_real_data_dir(from);
+        let source = crate::test_isolation::open_connection_with_flags(from, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).with_context(|| format!("cannot open {}", from.display()))?;
         let Ok(version) = user_version(&source) else { bail!("{} is not a database", from.display()) };
         if !has_data(&source).unwrap_or(false) {
             bail!("{} is not a Heron database", from.display());
@@ -796,7 +800,7 @@ impl Store {
         // Save what is there now. A sound database is copied through SQLite. A damaged one cannot be
         // read that way (that is what damaged means), and it is exactly the case a restore is for: its
         // files are moved aside as they are, untouched, and the restore goes into a new file.
-        let previous = match Connection::open(path) {
+        let previous = match crate::test_isolation::open_connection(path) {
             Ok(live) => {
                 let sound = damage(&live).map(|d| d.is_empty()).unwrap_or(false);
                 match (sound, has_data(&live)) {
@@ -810,7 +814,7 @@ impl Store {
             }
             Err(_) => Some(set_aside_damaged(path)?),
         };
-        let mut live = Connection::open(path)?;
+        let mut live = crate::test_isolation::open_connection(path)?;
         live.busy_timeout(std::time::Duration::from_secs(5))?;
         {
             let copy = rusqlite::backup::Backup::new(&source, &mut live)?;
@@ -1830,7 +1834,7 @@ impl Store {
                 if !(name.starts_with("heron-before-multi-account-") && name.ends_with(".db")) {
                     continue;
                 }
-                let usable = Connection::open_with_flags(entry.path(), rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+                let usable = crate::test_isolation::open_connection_with_flags(entry.path(), rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
                     .ok()
                     .is_some_and(|c| damage(&c).is_ok_and(|d| d.is_empty()) && has_data(&c).unwrap_or(false));
                 if usable {
@@ -2111,7 +2115,7 @@ mod tests {
         let store = Store::open(&path).unwrap();
         // As on Windows, where SQLite can refuse a write as busy at once: no waiting inside SQLite.
         store.db().busy_timeout(std::time::Duration::ZERO).unwrap();
-        let other = Connection::open(&path).unwrap();
+        let other = crate::test_isolation::open_connection(&path).unwrap();
         other.execute_batch("BEGIN IMMEDIATE").unwrap();
         let release = std::thread::spawn(move || {
             std::thread::sleep(std::time::Duration::from_millis(300));
@@ -2377,7 +2381,7 @@ mod tests {
         s.rename_sources(&[("google_email", A)]).unwrap();
         assert_eq!(s.backup_before_multi_account().unwrap(), None);
         assert_eq!(multi_account_copies(&db), vec![first.clone()]);
-        let copy = Connection::open_with_flags(&first, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+        let copy = crate::test_isolation::open_connection_with_flags(&first, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
         let bare: i64 = copy.query_row("SELECT count(*) FROM knowledge WHERE source='google_email'", [], |r| r.get(0)).unwrap();
         assert_eq!(bare, 1, "the copy is from before the rename");
         // Other backups are no reason to skip it, and they do not prune it.
@@ -2394,7 +2398,7 @@ mod tests {
         let made = s.backup_before_multi_account().unwrap().expect("a real copy");
         assert!(planted.exists(), "the unusable copy is left where it is");
         assert_eq!(multi_account_copies(&db).len(), 2);
-        assert!(has_data(&Connection::open_with_flags(&made, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap()).unwrap());
+        assert!(has_data(&crate::test_isolation::open_connection_with_flags(&made, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap()).unwrap());
     }
 }
 
@@ -2407,7 +2411,7 @@ mod upgrade_tests {
 
     /// A database as 0.1.0 would have left it: its schema, no format number, and a little of everything in it.
     fn released_database(path: &Path) {
-        let conn = Connection::open(path).unwrap();
+        let conn = crate::test_isolation::open_connection(path).unwrap();
         // (Git on Windows may hand the file over with CRLF line endings; 0.1.0 itself never wrote those.)
         conn.execute_batch(&RELEASED.replace("\r\n", "\n")).unwrap();
         conn.execute_batch(
@@ -2486,7 +2490,7 @@ mod upgrade_tests {
         // One copy was made first, it is the database as it was, and only the user can read it.
         let kept = copies(&db, "heron-before-upgrade-from-v0-");
         assert_eq!(kept.len(), 1, "{kept:?}");
-        let old = Connection::open(&kept[0]).unwrap();
+        let old = crate::test_isolation::open_connection(&kept[0]).unwrap();
         assert_eq!(user_version(&old).unwrap(), 0);
         assert!(!has_column(&old, "usage", "day") && !has_column(&old, "checkpoints", "after_hash"), "the copy is from before the upgrade");
         assert_eq!(old.query_row("SELECT count(*) FROM schedules", [], |r| r.get::<_, i64>(0)).unwrap(), 2);
@@ -2519,14 +2523,14 @@ mod upgrade_tests {
         let new = elsewhere.path().join("new.db");
         drop(Store::open(&new).unwrap());
         assert!(copies(&new, "heron-").is_empty(), "a new, empty database has nothing to copy");
-        assert_eq!(shape(&Connection::open(&old).unwrap()), shape(&Connection::open(&new).unwrap()));
+        assert_eq!(shape(&crate::test_isolation::open_connection(&old).unwrap()), shape(&crate::test_isolation::open_connection(&new).unwrap()));
 
         // Builds made between 0.1.0 and the first numbered format already had the newer tables,
         // unnumbered. They upgrade too, keeping what is in them.
         let between = dir.path().join("between.db");
         released_database(&between);
         {
-            let conn = Connection::open(&between).unwrap();
+            let conn = crate::test_isolation::open_connection(&between).unwrap();
             conn.execute_batch(
                 "CREATE TABLE usage(day TEXT NOT NULL, model TEXT NOT NULL, prompt INTEGER NOT NULL DEFAULT 0, completion INTEGER NOT NULL DEFAULT 0, calls INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(day, model));
                  INSERT INTO usage VALUES ('2026-11-12', 'm', 100, 50, 3);
@@ -2546,7 +2550,7 @@ mod upgrade_tests {
         let db = dir.path().join("heron.db");
         // A database in data format 2, with a conversation and a chained activity log in it.
         {
-            let mut conn = Connection::open(&db).unwrap();
+            let mut conn = crate::test_isolation::open_connection(&db).unwrap();
             migrate(&mut conn, &STEPS[..2]).unwrap();
             assert_eq!(user_version(&conn).unwrap(), 2);
             assert!(!has_column(&conn, "audit", "provider") && !has_column(&conn, "sessions", "origin"));
@@ -2574,7 +2578,7 @@ mod upgrade_tests {
         // The upgrade kept a copy of the format-2 database first.
         let kept = copies(&db, "heron-before-upgrade-from-v2-");
         assert_eq!(kept.len(), 1, "{kept:?}");
-        let old = Connection::open(&kept[0]).unwrap();
+        let old = crate::test_isolation::open_connection(&kept[0]).unwrap();
         assert_eq!(user_version(&old).unwrap(), 2);
         assert!(!has_column(&old, "audit", "provider"));
         // Running the step again on an upgraded database changes nothing.
@@ -2587,7 +2591,7 @@ mod upgrade_tests {
         let dir = tempfile::tempdir().unwrap();
         let db = dir.path().join("heron.db");
         {
-            let mut conn = Connection::open(&db).unwrap();
+            let mut conn = crate::test_isolation::open_connection(&db).unwrap();
             migrate(&mut conn, &STEPS[..3]).unwrap();
             assert_eq!(user_version(&conn).unwrap(), 3);
             assert!(!has_column(&conn, "effects", "id"));
@@ -2624,7 +2628,7 @@ mod upgrade_tests {
 
         let kept = copies(&db, "heron-before-upgrade-from-v3-");
         assert_eq!(kept.len(), 1, "{kept:?}");
-        let old = Connection::open(&kept[0]).unwrap();
+        let old = crate::test_isolation::open_connection(&kept[0]).unwrap();
         assert_eq!(user_version(&old).unwrap(), 3);
         assert!(!has_column(&old, "effects", "id"));
         assert_eq!(old.query_row("SELECT count(*) FROM approvals", [], |r| r.get::<_, i64>(0)).unwrap(), 1);
@@ -2767,7 +2771,7 @@ mod upgrade_tests {
         let db = dir.path().join("heron.db");
         released_database(&db);
         {
-            let conn = Connection::open(&db).unwrap();
+            let conn = crate::test_isolation::open_connection(&db).unwrap();
             conn.execute_batch(&format!("CREATE TABLE something_new(x); PRAGMA user_version={};", SCHEMA_VERSION + 1)).unwrap();
         }
         let before = file_hash(&db);
@@ -2782,7 +2786,7 @@ mod upgrade_tests {
         let dir = tempfile::tempdir().unwrap();
         let db = dir.path().join("heron.db");
         released_database(&db);
-        let mut conn = Connection::open(&db).unwrap();
+        let mut conn = crate::test_isolation::open_connection(&db).unwrap();
         fn breaks(conn: &Connection) -> Result<()> {
             conn.execute_batch("CREATE TABLE half_done(x); DELETE FROM tasks; ALTER TABLE schedules ADD COLUMN extra TEXT;")?;
             bail!("the disk filled up")
@@ -2805,7 +2809,7 @@ mod upgrade_tests {
         released_database(&db);
         {
             // Enough rows to spread over many pages, then closed so everything is in the main file.
-            let conn = Connection::open(&db).unwrap();
+            let conn = crate::test_isolation::open_connection(&db).unwrap();
             for i in 0..400 {
                 conn.execute("INSERT INTO memories(kind, content, created_at, updated_at) VALUES ('fact', ?, 1, 1)", [format!("{i} {}", "padding ".repeat(60))]).unwrap();
             }
@@ -2892,11 +2896,11 @@ mod upgrade_tests {
         std::fs::write(&junk, "this is not a database at all, just some text that is long enough").unwrap();
         assert!(Store::restore(&db, &junk).is_err());
         let empty = dir.path().join("empty.db");
-        Connection::open(&empty).unwrap().execute_batch("CREATE TABLE unrelated(x);").unwrap();
+        crate::test_isolation::open_connection(&empty).unwrap().execute_batch("CREATE TABLE unrelated(x);").unwrap();
         assert!(Store::restore(&db, &empty).unwrap_err().to_string().contains("not a Heron database"));
         let newer = dir.path().join("newer.db");
         std::fs::copy(&elsewhere, &newer).unwrap();
-        Connection::open(&newer).unwrap().execute_batch(&format!("PRAGMA user_version={};", SCHEMA_VERSION + 5)).unwrap();
+        crate::test_isolation::open_connection(&newer).unwrap().execute_batch(&format!("PRAGMA user_version={};", SCHEMA_VERSION + 5)).unwrap();
         assert!(Store::restore(&db, &newer).unwrap_err().to_string().contains("newer version"));
         assert!(Store::restore(&db, &dir.path().join("missing.db")).is_err());
         assert_eq!(Store::open(&db).unwrap().list_tasks(None).unwrap().len(), before);

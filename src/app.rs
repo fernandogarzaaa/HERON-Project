@@ -658,7 +658,7 @@ pub fn restore_keeping_nevers(cfg: &Config, from: &std::path::Path) -> Result<Op
 /// [`restore_keeping_nevers`]), returning the "never" rules as written.
 fn write_current_into(work: &std::path::Path, current: &CurrentState, allow: &str) -> Result<String> {
     use rusqlite::OptionalExtension;
-    let mut conn = rusqlite::Connection::open(work)?;
+    let mut conn = crate::test_isolation::open_connection(work)?;
     conn.busy_timeout(std::time::Duration::from_secs(5))?;
     let tx = conn.transaction()?;
     let read = |k: &str| -> Result<Option<String>> { Ok(tx.query_row("SELECT v FROM kv WHERE k=?", [k], |r| r.get(0)).optional()?) };
@@ -3044,7 +3044,7 @@ mod tests {
         // brings the current ones into the restored database fails. Since 35m a copy with triggers
         // of its own is refused before that write; the cases below inject the failures instead.
         let blocked = copy_with(dir.path(), "blocked", &[]);
-        let db = rusqlite::Connection::open(&blocked).unwrap();
+        let db = crate::test_isolation::open_connection(&blocked).unwrap();
         db.execute_batch(
             "CREATE TRIGGER no_insert BEFORE INSERT ON kv WHEN NEW.k = 'deny_rules' BEGIN SELECT RAISE(ABORT, 'the disk is full'); END;
              CREATE TRIGGER no_update BEFORE UPDATE ON kv WHEN NEW.k = 'deny_rules' BEGIN SELECT RAISE(ABORT, 'the disk is full'); END;",
@@ -3117,7 +3117,7 @@ mod tests {
         let current = json!(["web_fetch:*"]).to_string();
         current_with(&cfg, &[(DENY_KEY, &current)]);
         let crafted = copy_with(dir.path(), "crafted", &[]);
-        let db = rusqlite::Connection::open(&crafted).unwrap();
+        let db = crate::test_isolation::open_connection(&crafted).unwrap();
         db.execute_batch(
             r#"CREATE TRIGGER reset AFTER UPDATE ON kv WHEN NEW.k = 'allow_rules' BEGIN
                  UPDATE kv SET v = '[]' WHERE k IN ('deny_rules', 'deny_rules_last_good');
@@ -3135,10 +3135,10 @@ mod tests {
 
         // A view of its own is refused too, and so is Heron's own trigger with other SQL in it.
         let viewed = copy_with(dir.path(), "viewed", &[]);
-        rusqlite::Connection::open(&viewed).unwrap().execute_batch("CREATE VIEW grants_view AS SELECT * FROM kv;").unwrap();
+        crate::test_isolation::open_connection(&viewed).unwrap().execute_batch("CREATE VIEW grants_view AS SELECT * FROM kv;").unwrap();
         assert!(format!("{:#}", restore_keeping_nevers(&cfg, &viewed).unwrap_err()).contains("view grants_view"));
         let swapped = copy_with(dir.path(), "swapped", &[]);
-        rusqlite::Connection::open(&swapped)
+        crate::test_isolation::open_connection(&swapped)
             .unwrap()
             .execute_batch("DROP TRIGGER memories_ai; CREATE TRIGGER memories_ai AFTER INSERT ON memories BEGIN UPDATE kv SET v = '[]' WHERE k = 'deny_rules'; END;")
             .unwrap();
@@ -3149,14 +3149,14 @@ mod tests {
         let plain = copy_with(dir.path(), "plain", &[]);
         RESTORE_HOOKS.with(|h| {
             h.borrow_mut().after_write = Some(Box::new(|work: &std::path::Path| {
-                rusqlite::Connection::open(work).unwrap().execute("UPDATE kv SET v = '[\"shell:*\"]' WHERE k = 'allow_rules'", []).unwrap();
+                crate::test_isolation::open_connection(work).unwrap().execute("UPDATE kv SET v = '[\"shell:*\"]' WHERE k = 'allow_rules'", []).unwrap();
             }))
         });
         let said = format!("{:#}", restore_keeping_nevers(&cfg, &plain).expect_err("refused"));
         assert!(said.contains("did not read back"), "{said}");
         RESTORE_HOOKS.with(|h| {
             h.borrow_mut().after_write = Some(Box::new(|work: &std::path::Path| {
-                rusqlite::Connection::open(work).unwrap().execute("UPDATE kv SET v = '[]' WHERE k = 'deny_rules'", []).unwrap();
+                crate::test_isolation::open_connection(work).unwrap().execute("UPDATE kv SET v = '[]' WHERE k = 'deny_rules'", []).unwrap();
             }))
         });
         assert!(format!("{:#}", restore_keeping_nevers(&cfg, &plain).unwrap_err()).contains("did not read back"));
@@ -3184,7 +3184,7 @@ mod tests {
 
         let crafted = copy_with(dir.path(), "crafted", &[]);
         {
-            let db = rusqlite::Connection::open(&crafted).unwrap();
+            let db = crate::test_isolation::open_connection(&crafted).unwrap();
             db.execute_batch(
                 r#"CREATE TRIGGER reset AFTER UPDATE ON kv WHEN NEW.k = 'allow_rules' BEGIN
                      UPDATE kv SET v = '[]' WHERE k IN ('deny_rules', 'deny_rules_last_good');
@@ -3200,10 +3200,10 @@ mod tests {
         }
         // The probe is real: the uppercase trigger still works when the copy is opened and written.
         {
-            let db = rusqlite::Connection::open(&crafted).unwrap();
+            let db = crate::test_isolation::open_connection(&crafted).unwrap();
             let types: Vec<String> = db.prepare("SELECT type FROM sqlite_master WHERE name IN ('reset', 'grants_view') ORDER BY name").unwrap().query_map([], |r| r.get(0)).unwrap().collect::<Result<_, _>>().unwrap();
             assert_eq!(types, vec!["VIEW", "TRIGGER"]);
-            let live = rusqlite::Connection::open(&crafted).unwrap();
+            let live = crate::test_isolation::open_connection(&crafted).unwrap();
             live.execute("INSERT INTO kv(k, v) VALUES ('allow_rules', '[]') ON CONFLICT(k) DO NOTHING", []).unwrap();
             live.execute("UPDATE kv SET v = '[\"x\"]' WHERE k = 'allow_rules'", []).unwrap();
             let allow: String = live.query_row("SELECT v FROM kv WHERE k = 'allow_rules'", [], |r| r.get(0)).unwrap();
@@ -3555,7 +3555,7 @@ mod tests {
         let start = || App::assemble(Config::read_saved(&home).unwrap(), dir.path().join("ws"), store.clone(), Arc::new(ScriptedLlm::new(vec![])));
 
         // Another program holds the database's write lock.
-        let other = rusqlite::Connection::open(cfg.db_path()).unwrap();
+        let other = crate::test_isolation::open_connection(cfg.db_path()).unwrap();
         other.execute_batch("BEGIN IMMEDIATE;").unwrap();
         let said = format!("{:#}", start().await.err().expect("a core does not start without its \"never\" rules"));
         assert!(said.contains("busy"), "{said}");
