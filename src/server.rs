@@ -158,6 +158,8 @@ pub fn router_with(app: Arc<App>, token: String, loopback_only: bool) -> Router 
         .route("/memories", get(list_memories).post(add_memory))
         .route("/memories/{id}", post(edit_memory).delete(delete_memory))
         .route("/memories/{id}/confirm", post(confirm_memory))
+        .route("/agents", get(list_named_agents).post(add_named_agent))
+        .route("/agents/{id}", post(edit_named_agent).delete(archive_named_agent))
         .route("/tasks", get(list_tasks).post(add_task))
         .route("/tasks/{id}", post(update_task).delete(delete_task))
         .route("/schedules", get(list_schedules).post(add_schedule))
@@ -706,6 +708,9 @@ impl Approver for WebApprover {
 struct ChatBody {
     session_id: Option<String>,
     message: String,
+    /// The composer picker. It beats an `@Name` at the start of the message.
+    #[serde(default)]
+    agent: Option<String>,
 }
 
 fn session_busy() -> Response {
@@ -721,15 +726,21 @@ async fn chat(State(st): S, Json(body): Json<ChatBody>) -> std::result::Result<R
     if crate::risk_notice::blocks(&st.app.store) {
         return Err(ApiError(StatusCode::PRECONDITION_REQUIRED, "risk_notice_not_accepted".into()));
     }
-    if let Some(id) = body.session_id.as_deref().filter(|s| !s.is_empty()) {
-        if st.running.lock().unwrap().contains_key(id) {
-            return Ok(session_busy());
+    let route = crate::agents::route_chat(&st.app.store, body.session_id.as_deref(), &message, body.agent.as_deref()).map_err(|e| {
+        let msg = e.to_string();
+        if msg == "empty" {
+            bad("Type a message first.")
+        } else if msg == "unknown_agent" {
+            ApiError(StatusCode::NOT_FOUND, "That agent is not on this computer.".into())
+        } else {
+            ApiError(StatusCode::BAD_REQUEST, msg)
         }
+    })?;
+    if st.running.lock().unwrap().contains_key(&route.session_id) {
+        return Ok(session_busy());
     }
-    let session = match body.session_id.as_deref().filter(|s| !s.is_empty()) {
-        Some(id) => Session::load(&st.app.store, id).map_err(|e| ApiError(StatusCode::NOT_FOUND, e.to_string()))?,
-        None => Session::create(&st.app.store, "")?,
-    };
+    let session = Session::load(&st.app.store, &route.session_id).map_err(|e| ApiError(StatusCode::NOT_FOUND, e.to_string()))?;
+    let message = route.text;
     let sid = session.id.clone();
     let run_id = crate::events::new_run_id();
     // Subscribed before the run's first event, so this response sees all of them.
@@ -1197,6 +1208,66 @@ async fn edit_memory(State(st): S, Path(id): Path<i64>, Json(b): Json<Value>) ->
 
 async fn delete_memory(State(st): S, Path(id): Path<i64>) -> ApiResult {
     Ok(Json(json!({"deleted": st.app.store.delete_memory(id)?})))
+}
+
+fn agent_json(agent: &crate::agents::NamedAgent) -> Value {
+    json!({"id": agent.id, "name": agent.name, "call_names": agent.call_names, "instructions": agent.instructions, "mode_ceiling": agent.mode_ceiling})
+}
+
+async fn list_named_agents(State(st): S) -> ApiResult {
+    let mut rows = vec![json!({"id": "heron", "name": "Heron", "call_names": ["heron"], "instructions": "", "mode_ceiling": st.app.policy.mode().name()})];
+    for agent in crate::agents::list(&st.app.store)? {
+        rows.push(agent_json(&agent));
+    }
+    Ok(Json(json!(rows)))
+}
+
+async fn add_named_agent(State(st): S, Json(b): Json<Value>) -> ApiResult {
+    let name = b.get("name").and_then(|v| v.as_str()).unwrap_or("");
+    let instructions = b.get("instructions").and_then(|v| v.as_str()).unwrap_or("");
+    let ceiling = b.get("mode_ceiling").and_then(|v| v.as_str()).filter(|s| !s.is_empty()).unwrap_or("ask");
+    let call_names = b.get("call_names").and_then(|v| v.as_array()).map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_string)).collect()).unwrap_or_else(|| vec![name.trim().to_string()]);
+    match crate::agents::create(&st.app.store, name, instructions, ceiling, call_names) {
+        Ok(agent) => Ok(Json(agent_json(&agent))),
+        Err(e) => {
+            let msg = e.to_string();
+            if msg.contains("name_taken") {
+                Err(ApiError(StatusCode::CONFLICT, "An agent already uses that name.".into()))
+            } else {
+                Err(bad("Give the agent a name that is not reserved."))
+            }
+        }
+    }
+}
+
+async fn edit_named_agent(State(st): S, Path(id): Path<String>, Json(b): Json<Value>) -> ApiResult {
+    let name = b.get("name").and_then(|v| v.as_str()).unwrap_or("");
+    let instructions = b.get("instructions").and_then(|v| v.as_str()).unwrap_or("");
+    let ceiling = b.get("mode_ceiling").and_then(|v| v.as_str()).filter(|s| !s.is_empty()).unwrap_or("ask");
+    let call_names = b.get("call_names").and_then(|v| v.as_array()).map(|names| names.iter().filter_map(|v| v.as_str().map(str::to_string)).collect()).unwrap_or_default();
+    match crate::agents::update(&st.app.store, &id, name, instructions, ceiling, call_names) {
+        Ok(agent) => Ok(Json(agent_json(&agent))),
+        Err(e) => {
+            let msg = e.to_string();
+            if msg.contains("unknown_agent") {
+                Err(ApiError(StatusCode::NOT_FOUND, "That agent is not on this computer.".into()))
+            } else if msg.contains("default_agent") {
+                Err(ApiError(StatusCode::CONFLICT, "Heron is edited in Settings.".into()))
+            } else if msg.contains("name_taken") {
+                Err(ApiError(StatusCode::CONFLICT, "An agent already uses that name.".into()))
+            } else {
+                Err(bad("That agent could not be saved."))
+            }
+        }
+    }
+}
+
+async fn archive_named_agent(State(st): S, Path(id): Path<String>) -> ApiResult {
+    match crate::agents::remove(&st.app.store, &id) {
+        Ok(true) => Ok(Json(json!({"deleted": true}))),
+        Ok(false) => Err(ApiError(StatusCode::NOT_FOUND, "That agent is not on this computer.".into())),
+        Err(_) => Err(ApiError(StatusCode::CONFLICT, "Heron is the default agent and stays.".into())),
+    }
 }
 
 async fn list_tasks(State(st): S) -> ApiResult {
@@ -2209,6 +2280,24 @@ mod tests {
         let state = h.json("GET", "/state", Value::Null).await;
         assert_eq!(state["model"], "gpt-4o");
         assert_eq!(state["model_label"], "Claude Code");
+    }
+
+    #[tokio::test]
+    async fn agents_screen_lists_adds_and_archives() {
+        let h = harness(scripted(vec![]), true, |_| {}).await;
+        let listed = h.json("GET", "/agents", Value::Null).await;
+        assert_eq!(listed[0]["id"], "heron");
+        let made = h.json("POST", "/agents", json!({"name": "Mango", "instructions": "Garden notes."})).await;
+        assert_eq!((made["id"].as_str(), made["mode_ceiling"].as_str()), (Some("mango"), Some("ask")));
+        assert_eq!(h.send("POST", "/agents", json!({"name": "mango"})).await.status, 409);
+        assert_eq!(h.json("DELETE", "/agents/mango", Value::Null).await["deleted"], true);
+        assert_eq!(h.send("DELETE", "/agents/heron", Value::Null).await.status, 409);
+        assert_eq!(h.send("DELETE", "/agents/missing", Value::Null).await.status, 404);
+        let made = h.json("POST", "/agents", json!({"name": "Mango"})).await;
+        let edited = h.json("POST", "/agents/mango", json!({"instructions": "Keep the garden notes.", "mode_ceiling": "readonly"})).await;
+        assert_eq!((edited["instructions"].as_str(), edited["mode_ceiling"].as_str()), (Some("Keep the garden notes."), Some("readonly")));
+        assert_eq!(h.send("POST", "/agents/heron", json!({"instructions": "no"})).await.status, 409);
+        let _ = made;
     }
 
     fn scripted(answers: Vec<Message>) -> Arc<dyn Llm> {
