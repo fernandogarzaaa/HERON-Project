@@ -48,6 +48,7 @@ public final class AppModel {
     public let schedules: SchedulesStore
     public let activity: ActivityStore
     public let agents: AgentsStore
+    public let voice: VoiceStore
     public let settings: SettingsStore
     public let persona: PersonaStore
     public let firstRun: FirstRunStore
@@ -96,10 +97,15 @@ public final class AppModel {
         schedules = SchedulesStore(client: client)
         activity = ActivityStore(client: client)
         agents = AgentsStore(client: client)
+        voice = VoiceStore()
         settings = SettingsStore(client: client)
         persona = PersonaStore(client: client)
         firstRun = FirstRunStore(client: client)
         chat.onOtherApproval = { [weak self] event in self?.addToFeed(event) }
+        voice.onUtterance = { [weak self] words in
+            guard let self else { return }
+            await self.voice.apply(words, chat: self.chat)
+        }
     }
 
     // MARK: Derived

@@ -276,8 +276,13 @@ public final class CoreClient: CoreClientProtocol, Sendable {
         try CoreWire.agent(try await send("POST", "/agents", body: ["name": name]))
     }
 
-    public func editAgent(id: String, instructions: String, ceiling: PermissionMode) async throws -> NamedAgent {
-        try CoreWire.agent(try await send("POST", "/agents/\(segment(id))", body: ["instructions": instructions, "mode_ceiling": ceiling.rawValue]))
+    public func editAgent(id: String, instructions: String, ceiling: PermissionMode, voice: AgentVoice?) async throws -> NamedAgent {
+        var body: [String: Any] = ["instructions": instructions, "mode_ceiling": ceiling.rawValue]
+        if let voice {
+            body["voice_engine"] = voice.engine
+            body["voice_id"] = voice.voiceID
+        }
+        return try CoreWire.agent(try await send("POST", "/agents/\(segment(id))", body: body))
     }
 
     public func archiveAgent(id: String) async throws {

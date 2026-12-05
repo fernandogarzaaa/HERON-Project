@@ -59,7 +59,8 @@ public protocol CoreClientProtocol: Sendable {
     func agents() async throws -> [NamedAgent]                               // GET /api/agents
     func addAgent(name: String) async throws -> NamedAgent                   // POST /api/agents
     /// `POST /api/agents/{id}`. The ceiling is the one the screen already clamped to the desktop mode.
-    func editAgent(id: String, instructions: String, ceiling: PermissionMode) async throws -> NamedAgent
+    /// `voice` is sent only when the screen chose one. Nil leaves the agent's voice as it is.
+    func editAgent(id: String, instructions: String, ceiling: PermissionMode, voice: AgentVoice?) async throws -> NamedAgent
     func archiveAgent(id: String) async throws                               // DELETE /api/agents/{id}
 
     // Persona and first run
@@ -127,5 +128,10 @@ public extension CoreClientProtocol {
     /// A message with no composer chip: the core keeps the thread's agent.
     func sendMessage(sessionID: String?, message: String, title: String?) async throws -> ChatStart {
         try await sendMessage(sessionID: sessionID, message: message, title: title, agent: nil)
+    }
+
+    /// Edit instructions and the ceiling and leave the voice as it is.
+    func editAgent(id: String, instructions: String, ceiling: PermissionMode) async throws -> NamedAgent {
+        try await editAgent(id: id, instructions: instructions, ceiling: ceiling, voice: nil)
     }
 }

@@ -80,6 +80,7 @@ struct AgentsView: View {
                 .labelsHidden()
                 Text(store.draftCeiling.sentence).font(HeronFont.callout).foregroundStyle(theme.ink2)
             }
+            VoicePickers(voice: Bindable(store).draftVoice)
             HStack(spacing: Spacing.s2) {
                 Button("Save") { Task { await store.saveEdit(desktop: desktop) } }.buttonStyle(HButtonStyle(.primary))
                 Button("Cancel") { store.cancelEdit() }.buttonStyle(HButtonStyle(.secondary))

@@ -149,8 +149,8 @@ public final class ManagedCoreClient: CoreClientProtocol, @unchecked Sendable {
     public func audit() async throws -> AuditLog { try await current().audit() }
     public func agents() async throws -> [NamedAgent] { try await current().agents() }
     public func addAgent(name: String) async throws -> NamedAgent { try await current().addAgent(name: name) }
-    public func editAgent(id: String, instructions: String, ceiling: PermissionMode) async throws -> NamedAgent {
-        try await current().editAgent(id: id, instructions: instructions, ceiling: ceiling)
+    public func editAgent(id: String, instructions: String, ceiling: PermissionMode, voice: AgentVoice?) async throws -> NamedAgent {
+        try await current().editAgent(id: id, instructions: instructions, ceiling: ceiling, voice: voice)
     }
     public func archiveAgent(id: String) async throws { try await current().archiveAgent(id: id) }
     public func persona() async throws -> Persona { try await current().persona() }

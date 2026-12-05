@@ -477,10 +477,16 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
         }
     }
 
-    public func editAgent(id: String, instructions: String, ceiling: PermissionMode) async throws -> NamedAgent {
+    public func editAgent(id: String, instructions: String, ceiling: PermissionMode, voice: AgentVoice?) async throws -> NamedAgent {
         try with { d in
             if id == NamedAgent.defaultID { throw CoreError.failed("Heron is edited in Settings.") }
             guard let index = d.namedAgents.firstIndex(where: { $0.id == id }) else { throw CoreError.notFound }
+            if let voice {
+                guard VoiceCatalog.isAllowed(voice) else {
+                    throw CoreError.failed(voice.voiceID == "owner" ? "Record your own voice before an agent can use it." : "Unknown voice.")
+                }
+                d.namedAgents[index].voice = voice
+            }
             d.namedAgents[index].instructions = instructions
             // The screen clamps first. The stub clamps again, so a direct call cannot raise the ceiling either.
             d.namedAgents[index].modeCeiling = ceiling.clamped(to: d.mode)

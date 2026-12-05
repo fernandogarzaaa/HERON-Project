@@ -15,6 +15,7 @@ public final class AgentsStore {
     public var editingID: String?
     public var draftInstructions = ""
     public var draftCeiling: PermissionMode = .ask
+    public var draftVoice: AgentVoice = .kokoroDefault
 
     public init(client: any CoreClientProtocol) { self.client = client }
 
@@ -50,6 +51,7 @@ public final class AgentsStore {
         editingID = agent.id
         draftInstructions = agent.instructions
         draftCeiling = agent.modeCeiling.clamped(to: desktop)
+        draftVoice = VoiceCatalog.normalized(agent.voice)
         saveError = nil
     }
 
@@ -63,8 +65,14 @@ public final class AgentsStore {
         guard let id = editingID, id != NamedAgent.defaultID else { return }
         let ceiling = draftCeiling.clamped(to: desktop)
         draftCeiling = ceiling
+        guard VoiceCatalog.isAllowed(draftVoice) else {
+            saveError = draftVoice.voiceID == "owner"
+                ? "Record your own voice before an agent can use it."
+                : "That voice isn't available. Kokoro's af_heart is the default. Pocket is optional."
+            return
+        }
         do {
-            _ = try await client.editAgent(id: id, instructions: draftInstructions, ceiling: ceiling)
+            _ = try await client.editAgent(id: id, instructions: draftInstructions, ceiling: ceiling, voice: draftVoice)
             editingID = nil
             saveError = nil
             await load()
