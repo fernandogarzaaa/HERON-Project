@@ -246,7 +246,9 @@ if grep -q "Awaiting the owner's signature" docs/ACCEPTED_RISKS.md; then
   fail "docs/ACCEPTED_RISKS.md still has an entry awaiting the owner's signature"
 fi
 R_COUNT="$(grep -c '^## R-' docs/ACCEPTED_RISKS.md || true)"
-[ "$R_COUNT" -le 3 ] || fail "docs/ACCEPTED_RISKS.md has $R_COUNT '## R-' headings; at most 3 are allowed"
+[ "$R_COUNT" -eq 1 ] || fail "docs/ACCEPTED_RISKS.md has $R_COUNT '## R-' headings; expected 1 (R-1)"
+C35_COUNT="$(grep -c '^## C35-8:' docs/ACCEPTED_RISKS.md || true)"
+[ "$C35_COUNT" -eq 0 ] || fail "docs/ACCEPTED_RISKS.md still lists C35-8"
 
 STEP="done"
 echo

@@ -106,6 +106,14 @@ mod tests {
     }
 
     #[test]
+    fn c35_8_is_retired_and_the_notice_version_moved() {
+        assert!(version() >= 2, "retiring an accepted risk must raise Version so the notice shows again");
+        assert!(!TEXT.contains("## C35-8:"), "C35-8 is no longer an accepted risk");
+        assert!(TEXT.contains("## R-1:"));
+        assert_eq!(TEXT.lines().filter(|line| line.starts_with("## R-")).count(), 1);
+    }
+
+    #[test]
     fn only_the_current_version_can_be_accepted() {
         let store = Store::in_memory().unwrap();
         assert_eq!(accepted_version(&store), None);

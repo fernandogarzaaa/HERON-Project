@@ -63,7 +63,7 @@ double-click.
 ## 3. Accept the risk notice
 
 On first launch Heron shows its research-preview risk notice. It lists each
-accepted risk by its ID (C35-8 and R-1 in this version) and tells you whether
+accepted risk by its ID (R-1 in this version) and tells you whether
 the sandbox is on. Read it, then accept it.
 
 Heron runs nothing until you accept: no chat, no schedules, no phone messages.

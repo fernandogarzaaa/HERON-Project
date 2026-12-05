@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Accepted risk C35-8 is retired. The risk notice is version 2, so it shows again. Phone turns are capped by the channel ceiling instead of inheriting a yolo desktop.
 - A Telegram turn uses the stricter of the desktop permission mode and that channel's ceiling. The ceiling defaults to ask and cannot be yolo, so a yolo desktop still asks before a phone shell. Ceilings are saved from the desktop settings endpoint.
 - A pure security-invariants test checks every surface, mode, taint flag, and effect. A tainted state change or egress is never allowed through, and a decider that skips that rule fails the same check.
 - Bundled SQLite is the one shipped with rusqlite 0.43, which closes RUSTSEC-2026-0459 (a crafted `-wal` file could disclose uninitialised memory on restore).
