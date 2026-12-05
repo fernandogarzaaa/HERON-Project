@@ -1,14 +1,15 @@
 //! Telegram gateway: talk to Heron from your phone.
 //!
 //! Safety model: the bot answers exactly one chat — the one that proved ownership by sending the
-//! pairing code shown in the app. Everyone else is ignored. A phone turn uses the same permission
-//! mode as the desktop. What that mode asks, the phone may answer once, including a risky action
-//! and a turn that has read outside content. `/stop` halts a running reply.
+//! pairing code shown in the app. Everyone else is ignored. A phone turn is capped by the channel
+//! ceiling. Only a local state write or a write inside the working folder can be allowed from the
+//! phone, once, with a signed button. High-risk actions and anything after outside content say
+//! to approve them at the Mac. `/stop` halts a running reply.
 
 use crate::agent::Session;
 use crate::app::App;
 use crate::channel::{ChannelIdentity, ChannelKind, ChannelStore, InboundMessage, RetryOutcome};
-use crate::permissions::{Approval, ApprovalRequest, Approver};
+use crate::permissions::{Approval, ApprovalRequest, Approver, Effect};
 use anyhow::{anyhow, Result};
 use async_trait::async_trait;
 use serde_json::{json, Value};
@@ -263,10 +264,23 @@ impl Accepted {
     }
 }
 
+struct PendingApproval {
+    /// The yes/no code printed in the question, for a typed reply.
+    challenge: String,
+    id: String,
+    chat: i64,
+    expiry: i64,
+    session_id: String,
+    tool: String,
+    tx: oneshot::Sender<bool>,
+}
+
 #[derive(Default)]
 struct Shared {
-    /// A question waiting for the owner's yes/no.
-    pending: Mutex<Option<(String, oneshot::Sender<bool>)>>,
+    /// A question waiting for the owner.
+    pending: Mutex<Option<PendingApproval>>,
+    /// Approval ids already accepted or rejected, so a callback cannot be replayed.
+    used_approvals: Mutex<std::collections::HashSet<String>>,
     /// The reply in progress.
     running: Mutex<Option<Running>>,
     next_run: std::sync::atomic::AtomicU64,
@@ -368,32 +382,49 @@ impl Approver for TelegramApprover {
         true
     }
     async fn approve(&self, req: &ApprovalRequest) -> Approval {
-        // The desktop mode already decided this call needs a person. The phone asks the same
-        // question, once, including when the action is risky or the turn has read outside content.
         // Approval questions are deliberately NOT placed in the durable
         // outbound spool: an expired, stopped or rebooted request must never
         // surface as a live question after delivery recovers.
         if !self.bot.is_current_owner(self.chat) {
             return Approval::Deny(Some("Telegram pairing was revoked before approval.".into()));
         }
+        if !phone_approvable(req) {
+            let _ = self.bot.call("sendMessage", json!({"chat_id": self.chat, "text": "Approve this at the Mac."})).await;
+            return Approval::Deny(Some("approve at the Mac".into()));
+        }
         let challenge = new_code().to_ascii_lowercase();
+        let id = approval_id();
+        let expiry = crate::util::now_ts() + PHONE_APPROVAL_SECS;
+        let key = approval_key(&self.bot.app.store);
+        let allow_data = callback_data("allow", &id, self.chat, expiry, &key);
+        let deny_data = callback_data("deny", &id, self.chat, expiry, &key);
         let (tx, rx) = oneshot::channel();
-        *self.shared.pending.lock().unwrap() = Some((challenge.clone(), tx));
+        *self.shared.pending.lock().unwrap() = Some(PendingApproval {
+            challenge: challenge.clone(),
+            id,
+            chat: self.chat,
+            expiry,
+            session_id: req.session_id.clone(),
+            tool: req.tool.clone(),
+            tx,
+        });
         let prompt = format!(
-            "Heron wants permission ({}):\n\n{}\n\nReply yes {challenge} or no {challenge}.",
-            req.tool, crate::util::truncate_middle(&req.detail, 1200)
+            "Heron wants permission ({}):\n\n{}\n\nAllow once or Deny. Or reply yes {challenge} or no {challenge}.",
+            req.tool, crate::util::truncate_middle(&req.detail, 900)
         );
+        let markup = json!({"inline_keyboard": [[
+            {"text": "Allow once", "callback_data": allow_data},
+            {"text": "Deny", "callback_data": deny_data}
+        ]]});
         if !self.bot.is_current_owner(self.chat) {
             self.shared.pending.lock().unwrap().take();
             return Approval::Deny(Some("Telegram pairing changed before prompt delivery.".into()));
         }
-        if self.bot.call("sendMessage", json!({"chat_id": self.chat, "text": prompt}))
-            .await.is_err()
-        {
+        if self.bot.call("sendMessage", json!({"chat_id": self.chat, "text": prompt, "reply_markup": markup})).await.is_err() {
             self.shared.pending.lock().unwrap().take();
             return Approval::Deny(Some("The permission prompt could not be delivered; no action was authorized.".into()));
         }
-        let answer = tokio::time::timeout(Duration::from_secs(600), rx).await;
+        let answer = tokio::time::timeout(Duration::from_secs(PHONE_APPROVAL_SECS as u64), rx).await;
         self.shared.pending.lock().unwrap().take();
         match answer {
             Ok(Ok(true)) if self.bot.is_current_owner(self.chat) => Approval::Once,
@@ -401,6 +432,151 @@ impl Approver for TelegramApprover {
             Err(_) => Approval::Deny(Some("no answer within ten minutes".into())),
         }
     }
+}
+
+const PHONE_APPROVAL_SECS: i64 = 600;
+
+/// Local notes and files inside the working folder can be allowed from the phone.
+/// Anything high-risk, or a turn that already read outside content, stays on the Mac.
+fn phone_approvable(req: &ApprovalRequest) -> bool {
+    if req.tainted || req.risk.high() {
+        return false;
+    }
+    match req.risk {
+        Effect::LocalStateWrite => true,
+        Effect::WorkspaceWrite => req.args.get("path").and_then(|v| v.as_str()).is_none_or(|path| !path.split(['/', '\\']).any(|part| part == "..")),
+        _ => false,
+    }
+}
+
+fn approval_id() -> String {
+    uuid::Uuid::new_v4().simple().to_string().chars().take(8).collect()
+}
+
+fn approval_key(store: &crate::store::Store) -> [u8; 32] {
+    if let Some(saved) = store.kv_get("telegram_approval_key") {
+        if let Some(key) = decode_key(&saved) {
+            return key;
+        }
+    }
+    let bytes = uuid::Uuid::new_v4();
+    let more = uuid::Uuid::new_v4();
+    let mut key = [0u8; 32];
+    key[..16].copy_from_slice(bytes.as_bytes());
+    key[16..].copy_from_slice(more.as_bytes());
+    let _ = store.kv_set("telegram_approval_key", &hex_encode(&key));
+    key
+}
+
+fn decode_key(text: &str) -> Option<[u8; 32]> {
+    if text.len() != 64 { return None; }
+    let mut out = [0u8; 32];
+    for (i, byte) in out.iter_mut().enumerate() {
+        *byte = u8::from_str_radix(&text[i * 2..i * 2 + 2], 16).ok()?;
+    }
+    Some(out)
+}
+
+fn hex_encode(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+fn hmac_sha256(key: &[u8], message: &[u8]) -> [u8; 32] {
+    use sha2::{Digest, Sha256};
+    let mut block = [0u8; 64];
+    if key.len() > 64 {
+        block[..32].copy_from_slice(&Sha256::digest(key));
+    } else {
+        block[..key.len()].copy_from_slice(key);
+    }
+    let mut ipad = [0x36u8; 64];
+    let mut opad = [0x5cu8; 64];
+    for i in 0..64 {
+        ipad[i] ^= block[i];
+        opad[i] ^= block[i];
+    }
+    let mut inner = Sha256::new();
+    inner.update(ipad);
+    inner.update(message);
+    let inner = inner.finalize();
+    let mut outer = Sha256::new();
+    outer.update(opad);
+    outer.update(inner);
+    let digest = outer.finalize();
+    let mut out = [0u8; 32];
+    out.copy_from_slice(&digest);
+    out
+}
+
+/// `decision.id.expiry.mac`, short enough for Telegram's 64-byte callback.
+fn callback_data(decision: &str, id: &str, chat: i64, expiry: i64, key: &[u8; 32]) -> String {
+    let mac = callback_mac(decision, id, chat, expiry, key);
+    let verb = if decision == "allow" { "a" } else { "d" };
+    format!("{verb}.{id}.{expiry}.{mac}")
+}
+
+fn callback_mac(decision: &str, id: &str, chat: i64, expiry: i64, key: &[u8; 32]) -> String {
+    let message = format!("{decision}|{id}|{chat}|{expiry}");
+    hex_encode(&hmac_sha256(key, message.as_bytes())[..16])
+}
+
+fn mac_eq(left: &str, right: &str) -> bool {
+    left.len() == right.len() && left.bytes().zip(right.bytes()).fold(0u8, |acc, (a, b)| acc | (a ^ b)) == 0
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum CallbackReject {
+    Replay,
+    WrongChat,
+    Expired,
+    Bad,
+}
+
+/// Check a button callback. A valid one is single-use.
+fn take_callback(shared: &Shared, store: &crate::store::Store, chat: i64, data: &str, now: i64) -> Result<bool, CallbackReject> {
+    let mut parts = data.split('.');
+    let verb = parts.next().ok_or(CallbackReject::Bad)?;
+    let id = parts.next().ok_or(CallbackReject::Bad)?.to_string();
+    let expiry: i64 = parts.next().ok_or(CallbackReject::Bad)?.parse().map_err(|_| CallbackReject::Bad)?;
+    let mac = parts.next().ok_or(CallbackReject::Bad)?.to_string();
+    if parts.next().is_some() {
+        return Err(CallbackReject::Bad);
+    }
+    let decision = match verb {
+        "a" => "allow",
+        "d" => "deny",
+        _ => return Err(CallbackReject::Bad),
+    };
+    if shared.used_approvals.lock().unwrap().contains(&id) {
+        return Err(CallbackReject::Replay);
+    }
+    let (pending_chat, pending_expiry, session_id, tool) = {
+        let pending = shared.pending.lock().unwrap();
+        let Some(pending) = pending.as_ref() else { return Err(CallbackReject::Replay) };
+        if pending.id != id {
+            return Err(CallbackReject::Bad);
+        }
+        (pending.chat, pending.expiry, pending.session_id.clone(), pending.tool.clone())
+    };
+    if pending_chat != chat {
+        return Err(CallbackReject::WrongChat);
+    }
+    if now > expiry || now > pending_expiry {
+        return Err(CallbackReject::Expired);
+    }
+    let key = approval_key(store);
+    let expected = callback_mac(decision, &id, pending_chat, pending_expiry, &key);
+    if !mac_eq(&mac, &expected) || expiry != pending_expiry {
+        return Err(CallbackReject::Bad);
+    }
+    shared.used_approvals.lock().unwrap().insert(id);
+    let pending = shared.pending.lock().unwrap().take().ok_or(CallbackReject::Replay)?;
+    let allow = decision == "allow";
+    if allow {
+        store.audit(&session_id, &tool, "", "approved-via-phone", "once");
+    }
+    let _ = pending.tx.send(allow);
+    Ok(allow)
 }
 
 /// Wrong codes allowed before pairing locks and the code is replaced.
@@ -575,6 +751,23 @@ struct Inbound {
     forwarded: bool,
 }
 
+struct CallbackQuery {
+    id: String,
+    chat: i64,
+    data: String,
+}
+
+fn callback_query(update: &Value) -> Option<CallbackQuery> {
+    let query = &update["callback_query"];
+    let id = query["id"].as_str()?.to_string();
+    let chat = query["message"]["chat"]["id"].as_i64()?;
+    if query["message"]["chat"]["type"].as_str() != Some("private") {
+        return None;
+    }
+    let data = query["data"].as_str()?.to_string();
+    Some(CallbackQuery { id, chat, data })
+}
+
 /// The message in an update, when it was sent in a private chat by that chat's own user. Groups are
 /// never answered: someone else could post a command.
 fn inbound(update: &Value) -> Option<Inbound> {
@@ -630,13 +823,17 @@ async fn handle_message(app: &Arc<App>, bot: &Bot, shared: &Arc<Shared>, chat: i
     let reply = {
         let mut pending = shared.pending.lock().unwrap();
         match pending.as_ref() {
-            Some((challenge, _)) => {
+            Some(waiting) => {
                 let words: Vec<_> = lower.split_whitespace().collect();
                 let is_yes = words.first().is_some_and(|w| matches!(*w, "yes" | "y" | "ok" | "allow"));
                 let is_no = words.first().is_some_and(|w| matches!(*w, "no" | "n" | "deny"));
-                if words.len() == 2 && words[1] == challenge && (is_yes || is_no) {
-                    let (_, tx) = pending.take().expect("approval pending was just checked");
-                    Some(Ok((tx, is_yes)))
+                if words.len() == 2 && words[1] == waiting.challenge && (is_yes || is_no) {
+                    let waiting = pending.take().expect("approval pending was just checked");
+                    shared.used_approvals.lock().unwrap().insert(waiting.id.clone());
+                    if is_yes {
+                        app.store.audit(&waiting.session_id, &waiting.tool, "", "approved-via-phone", "once");
+                    }
+                    Some(Ok((waiting.tx, is_yes)))
                 } else {
                     Some(Err(()))
                 }
@@ -972,7 +1169,7 @@ async fn run_with_generation(app: Arc<App>, api_base: String, token: String, sta
             eprintln!("HERON Telegram: the bot token changed; this gateway stopped.");
             return;
         }
-        let updates = match bot.call("getUpdates", json!({"offset": offset, "timeout": poll_secs, "allowed_updates": ["message"]})).await {
+        let updates = match bot.call("getUpdates", json!({"offset": offset, "timeout": poll_secs, "allowed_updates": ["message", "callback_query"]})).await {
             Ok(u) => u,
             Err(_) => {
                 tokio::time::sleep(Duration::from_secs(if poll_secs == 0 { 1 } else { 10 })).await;
@@ -993,6 +1190,13 @@ async fn run_with_generation(app: Arc<App>, api_base: String, token: String, sta
                 continue;
             };
             let next_offset = offset.max(update_id + 1);
+            if let Some(query) = callback_query(&u) {
+                let _ = take_callback(&shared, &app.store, query.chat, &query.data, crate::util::now_ts());
+                let _ = bot.call("answerCallbackQuery", json!({"callback_query_id": query.id})).await;
+                offset = next_offset;
+                let _ = app.store.kv_set(&offset_key, &offset.to_string());
+                continue;
+            }
             if let Some(Inbound { chat, text, forwarded }) = inbound(&u) {
                 match paired_chat(&app) {
                     Some(owner) if owner == chat => match text {
@@ -1144,16 +1348,73 @@ mod tests {
         let mut buf = vec![0u8; 16384];
         let n = sock.read(&mut buf).await.unwrap();
         let body = String::from_utf8_lossy(&buf[..n]).to_string();
-        assert!(body.contains("read the key"), "{body}");
-        assert!(!body.contains("only be approved at your computer"), "{body}");
-        let (challenge, tx) = shared.pending.lock().unwrap().take().expect("the phone is waiting for an answer");
-        assert!(body.contains(&format!("yes {challenge}")));
-        tx.send(true).unwrap();
+        assert!(body.contains("Approve this at the Mac."), "{body}");
+        assert!(!body.contains("Allow once"), "{body}");
         let reply = b"{\"ok\":true,\"result\":{}}";
         let header = format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", reply.len());
         sock.write_all(header.as_bytes()).await.unwrap();
         sock.write_all(reply).await.unwrap();
-        assert!(matches!(task.await.unwrap(), Approval::Once));
+        assert!(shared.pending.lock().unwrap().is_none());
+        assert!(matches!(task.await.unwrap(), Approval::Deny(Some(reason)) if reason == "approve at the Mac"));
+    }
+
+    #[test]
+    fn phone_buttons_reject_replay_wrong_chat_and_expiry() {
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = Config { home: dir.path().join("home"), ..Default::default() };
+        cfg.ensure_home().unwrap();
+        let store = Store::open(&cfg.db_path()).unwrap();
+        let key = approval_key(&store);
+        let shared = Shared::default();
+        let (tx, mut rx) = oneshot::channel();
+        let expiry = 1_000;
+        let id = "abcd1234".into();
+        *shared.pending.lock().unwrap() = Some(PendingApproval {
+            challenge: "code".into(),
+            id,
+            chat: 42,
+            expiry,
+            session_id: "s".into(),
+            tool: "remember".into(),
+            tx,
+        });
+        let data = callback_data("allow", "abcd1234", 42, expiry, &key);
+        assert!(matches!(take_callback(&shared, &store, 7, &data, expiry), Err(CallbackReject::WrongChat)));
+        assert!(matches!(take_callback(&shared, &store, 42, &data, expiry + 1), Err(CallbackReject::Expired)));
+        assert!(take_callback(&shared, &store, 42, &data, expiry).unwrap());
+        assert!(matches!(take_callback(&shared, &store, 42, &data, expiry), Err(CallbackReject::Replay)));
+        assert!(matches!(rx.try_recv(), Ok(true)));
+        assert!(store.audit_log(5).unwrap().iter().any(|row| row.decision == "approved-via-phone"));
+        assert!(!phone_approvable(&ApprovalRequest {
+            tool: "shell".into(),
+            summary: "echo".into(),
+            risk: Effect::ProcessExec,
+            detail: "echo".into(),
+            tainted: false,
+            args: json!({}),
+            session_id: "s".into(),
+            always_rule: None,
+        }));
+        assert!(phone_approvable(&ApprovalRequest {
+            tool: "remember".into(),
+            summary: "a note".into(),
+            risk: Effect::LocalStateWrite,
+            detail: "a note".into(),
+            tainted: false,
+            args: json!({}),
+            session_id: "s".into(),
+            always_rule: None,
+        }));
+        assert!(!phone_approvable(&ApprovalRequest {
+            tool: "remember".into(),
+            summary: "a note".into(),
+            risk: Effect::LocalStateWrite,
+            detail: "a note".into(),
+            tainted: true,
+            args: json!({}),
+            session_id: "s".into(),
+            always_rule: None,
+        }));
     }
 
     #[cfg(unix)]
