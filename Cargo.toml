@@ -40,6 +40,7 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 slint = { version = "=1.18.1", features = ["compat-1-18"], optional = true }
 arboard = { version = "3", optional = true }
+cpal = { version = "0.15", optional = true }
 rfd = { version = "0.18", optional = true }
 tokio = { version = "1", features = ["full"] }
 tokio-stream = "0.1"
@@ -66,7 +67,7 @@ strip = true
 # Native desktop window, now built with Slint (was a WebView via wry/tao/muda, removed
 # in the native rebuild). Every existing invocation keeps working: `cargo build --features
 # desktop --bins` and the packaging scripts all build the Slint window through this flag.
-desktop = ["dep:slint", "dep:slint-build", "dep:arboard", "dep:rfd"]
+desktop = ["dep:slint", "dep:slint-build", "dep:arboard", "dep:rfd", "dep:cpal"]
 # Neural memory search: a small sentence-embedding model (all-MiniLM-L6-v2) run locally.
 # Adds the ONNX runtime to the binary; the model itself (about 23 MB) is downloaded once, on first use,
 # and only if the user switches it on.

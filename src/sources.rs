@@ -27,6 +27,8 @@ pub struct Event {
     pub all_day: bool,
     pub location: String,
     pub repeats: String,
+    /// The organizer's address, when the feed names one. Empty when it does not.
+    pub organizer: String,
 }
 
 fn ics_time(value: &str) -> Option<(i64, bool)> {
@@ -68,7 +70,7 @@ pub fn parse_ics(text: &str, now: i64) -> Vec<Event> {
     for line in lines {
         if line == "BEGIN:VEVENT" {
             cancelled.clear();
-            cur = Some(Event { uid: String::new(), title: String::new(), start: 0, end: None, all_day: false, location: String::new(), repeats: String::new() });
+            cur = Some(Event { uid: String::new(), title: String::new(), start: 0, end: None, all_day: false, location: String::new(), repeats: String::new(), organizer: String::new() });
             rule.clear();
             continue;
         }
@@ -156,6 +158,7 @@ pub fn parse_ics(text: &str, now: i64) -> Vec<Event> {
                 }
             }
             "DTEND" => e.end = ics_time(value).map(|(t, _)| t),
+            "ORGANIZER" => e.organizer = organizer_email(value),
             _ => {}
         }
     }
@@ -188,7 +191,13 @@ pub async fn sync_calendar(app: &App) -> Result<usize> {
     // Replace rather than merge, so cancelled events disappear.
     app.store.clear_knowledge("calendar")?;
     for e in &all {
-        let body = format!("When: {}{}{}", when_text(e), if e.location.is_empty() { String::new() } else { format!("\nWhere: {}", e.location) }, if e.repeats.is_empty() { String::new() } else { format!("\nRepeats: {}", e.repeats) });
+        let body = format!(
+            "When: {}{}{}{}",
+            when_text(e),
+            if e.location.is_empty() { String::new() } else { format!("\nWhere: {}", e.location) },
+            if e.repeats.is_empty() { String::new() } else { format!("\nRepeats: {}", e.repeats) },
+            organizer_marker(&e.organizer, &owner_emails(&app.cfg()))
+        );
         app.store.upsert_knowledge("calendar", &format!("{}@{}", e.uid, e.start), &e.title, &body, e.start)?;
     }
     Ok(all.len())
@@ -207,14 +216,21 @@ pub struct LocalEvent {
     pub all_day: bool,
     #[serde(default)]
     pub location: String,
+    /// Set when the Mac app knows the owner created or organized this event.
+    #[serde(default)]
+    pub organizer_is_self: bool,
+    /// Someone else's address, when the owner did not organize the event.
+    #[serde(default)]
+    pub organizer: String,
 }
 
 /// The most events one sync keeps; the app sends a few months either side of today.
 pub const LOCAL_EVENT_LIMIT: usize = 2000;
 
-/// Replace the events from the Mac's Calendar app. Like every calendar source this is outside content:
-/// it lands in knowledge (read with `upcoming_events` and `search_knowledge`, which taint the
-/// conversation), and anything learned from it is saved unconfirmed (`OUTSIDE_SOURCES`).
+/// Replace the events from the Mac's Calendar app. An event is trusted only when the owner
+/// organized it (`organizer_is_self`). An invite stays untrusted, and `upcoming_events` taints
+/// the turn if one is in the list. `search_knowledge` still treats a mixed result as outside
+/// content, and anything learned from a calendar source is saved unconfirmed (`OUTSIDE_SOURCES`).
 pub fn sync_calendar_local(app: &App, events: Vec<LocalEvent>) -> Result<usize> {
     if events.len() > LOCAL_EVENT_LIMIT {
         bail!("That is more than {LOCAL_EVENT_LIMIT} events. Send a shorter date range.");
@@ -223,8 +239,9 @@ pub fn sync_calendar_local(app: &App, events: Vec<LocalEvent>) -> Result<usize> 
     app.store.clear_knowledge("calendar_local")?;
     let mut kept = 0;
     for e in events.iter().filter(|e| !e.uid.is_empty() && !e.title.trim().is_empty()) {
-        let event = Event { uid: clip(&e.uid, 200), title: clip(e.title.trim(), 200), start: e.start, end: e.end, all_day: e.all_day, location: clip(e.location.trim(), 200), repeats: String::new() };
-        let body = format!("When: {}{}", when_text(&event), if event.location.is_empty() { String::new() } else { format!("\nWhere: {}", event.location) });
+        let event = Event { uid: clip(&e.uid, 200), title: clip(e.title.trim(), 200), start: e.start, end: e.end, all_day: e.all_day, location: clip(e.location.trim(), 200), repeats: String::new(), organizer: String::new() };
+        let marker = if e.organizer_is_self { "\nOrganizer: self".to_string() } else { organizer_marker(&e.organizer, &[]) };
+        let body = format!("When: {}{}{marker}", when_text(&event), if event.location.is_empty() { String::new() } else { format!("\nWhere: {}", event.location) });
         app.store.upsert_knowledge("calendar_local", &format!("{}@{}", event.uid, event.start), &event.title, &body, event.start)?;
         kept += 1;
     }
@@ -319,9 +336,67 @@ pub fn upcoming(store: &Store, hours: i64, limit: usize) -> Vec<String> {
             "calendar_local" => "[Mac Calendar] ",
             _ => "",
         };
-        format!("{label}{} — {}", preview(&k.title, 80),
+        // An event is trusted only when its body says the owner organized it. Anything else,
+        // including an invite and an event with no organizer, is marked so the turn taints.
+        let invite = if organized_by_owner(&k.body) { "" } else { "(invite) " };
+        format!("{invite}{label}{} — {}", preview(&k.title, 80),
             preview(k.body.lines().next().unwrap_or("").trim_start_matches("When: "), 60))
     }).collect()
+}
+
+/// Addresses that belong to the owner: the mailbox they connected, and the Google or Microsoft
+/// account label, when that label is an email address.
+pub fn owner_emails(cfg: &crate::config::Config) -> Vec<String> {
+    let mut out = Vec::new();
+    if let Some(email) = &cfg.sources.email {
+        push_email(&mut out, &email.username);
+    }
+    for provider in [crate::oauth::Provider::Google, crate::oauth::Provider::Microsoft] {
+        if let Some(label) = crate::oauth::account_name(cfg, provider) {
+            push_email(&mut out, &label);
+        }
+    }
+    out.sort();
+    out.dedup();
+    out
+}
+
+fn push_email(out: &mut Vec<String>, raw: &str) {
+    let email = organizer_email(raw);
+    if !email.is_empty() && !out.iter().any(|have| have == &email) {
+        out.push(email);
+    }
+}
+
+/// The address in an ORGANIZER value (`mailto:a@b`, or a bare address).
+pub fn organizer_email(raw: &str) -> String {
+    let raw = raw.trim();
+    let value = raw.rsplit(':').next().unwrap_or(raw).trim();
+    let value = value.strip_prefix("mailto:").or_else(|| value.strip_prefix("MAILTO:")).unwrap_or(value).trim();
+    let value = value.trim_matches(|c: char| c == '<' || c == '>' || c == '"');
+    if value.contains('@') && value.len() <= 254 && !value.chars().any(char::is_control) { value.to_ascii_lowercase() } else { String::new() }
+}
+
+/// A body line the owner organized. Any other organizer, or none, is not the owner.
+pub fn organizer_marker(organizer: &str, owners: &[String]) -> String {
+    let email = organizer_email(organizer);
+    if email.is_empty() {
+        return String::new();
+    }
+    if owners.iter().any(|owner| owner == &email) { "\nOrganizer: self".into() } else { format!("\nOrganizer: {email}") }
+}
+
+/// True only when the stored event says the owner created or organized it.
+pub fn organized_by_owner(body: &str) -> bool {
+    body.lines().any(|line| line.trim().eq_ignore_ascii_case("Organizer: self"))
+}
+
+/// True when an `upcoming_events` listing contains an invite. The whole listing then taints the turn.
+pub fn upcoming_listing_is_untrusted(text: &str) -> bool {
+    text.lines().any(|line| {
+        let line = line.trim_start().trim_start_matches("- ").trim_start();
+        line.starts_with("(invite) ")
+    })
 }
 
 // ---------------- email ----------------
@@ -860,7 +935,7 @@ mod tests {
     }
 
     fn local_event(uid: &str, title: &str, start: i64) -> LocalEvent {
-        LocalEvent { uid: uid.into(), title: title.into(), start, end: Some(start + 1800), all_day: false, location: "Room 4".into() }
+        LocalEvent { uid: uid.into(), title: title.into(), start, end: Some(start + 1800), all_day: false, location: "Room 4".into(), organizer_is_self: false, organizer: String::new() }
     }
 
     #[tokio::test]
@@ -871,7 +946,7 @@ mod tests {
         let n = sync_calendar_local(&app, vec![local_event("a", "Dentist", soon), local_event("b", "Standup", soon + 60), local_event("", "No id", soon), local_event("c", "  ", soon)]).unwrap();
         assert_eq!(n, 2, "events with no id or no title are skipped");
         assert_eq!(app.store.knowledge_count("calendar_local"), 2);
-        assert!(upcoming(&app.store, 72, 5).iter().any(|l| l.starts_with("[Mac Calendar] Dentist")), "{:?}", upcoming(&app.store, 72, 5));
+        assert!(upcoming(&app.store, 72, 5).iter().any(|l| l.contains("[Mac Calendar] Dentist")), "{:?}", upcoming(&app.store, 72, 5));
         // The next sync replaces: a cancelled event disappears.
         sync_calendar_local(&app, vec![local_event("b", "Standup", soon + 60)]).unwrap();
         assert_eq!(app.store.knowledge_count("calendar_local"), 1);
@@ -972,15 +1047,37 @@ mod tests {
         assert_eq!(app.store.knowledge_count("computer"), 1);
         app.store.upsert_knowledge("calendar", "a", "Dentist", "When: Friday 2026-11-13 09:00–09:30", now_ts() + 3600).unwrap();
         app.store.upsert_knowledge("calendar", "b", "Far away", "When: later", now_ts() + 30 * DAY).unwrap();
-        assert_eq!(upcoming(&app.store, 72, 5), vec!["Dentist — Friday 2026-11-13 09:00–09:30"]);
+        assert_eq!(upcoming(&app.store, 72, 5), vec!["(invite) Dentist — Friday 2026-11-13 09:00–09:30"]);
         assert_eq!(connected_summary(&app.store), "2 calendar events");
         app.store.upsert_knowledge("google_calendar", "g", "Google visit", "When: Soon", now_ts() + 1800).unwrap();
         app.store.upsert_knowledge("microsoft_calendar", "m", "Microsoft visit", "When: Later", now_ts() + 7200).unwrap();
         let upcoming_items = upcoming(&app.store, 72, 2);
         assert_eq!(upcoming_items.len(), 2, "limit applies across all calendar providers");
-        assert!(upcoming_items[0].starts_with("[Google Calendar] Google visit"));
-        assert!(upcoming_items[1].starts_with("Dentist —"), "legacy calendar stays unprefixed");
+        assert!(upcoming_items[0].starts_with("(invite) [Google Calendar] Google visit"));
+        assert!(upcoming_items[1].starts_with("(invite) Dentist —"), "an event with no organizer is an invite");
         assert_eq!(connected_summary(&app.store), "4 calendar events");
+    }
+
+    #[test]
+    fn an_event_the_owner_organized_is_not_marked_as_an_invite() {
+        let store = Store::in_memory().unwrap();
+        let now = now_ts();
+        store.upsert_knowledge("calendar", "own", "Standup", "When: today\nOrganizer: self", now + 900).unwrap();
+        store.upsert_knowledge("calendar", "inv", "Launch review", "When: today\nOrganizer: sam@example.com", now + 1800).unwrap();
+        let lines = upcoming(&store, 48, 5);
+        assert_eq!(lines[0], "Standup — today");
+        assert!(lines[1].starts_with("(invite) Launch review —"), "{lines:?}");
+        assert!(!upcoming_listing_is_untrusted(&lines[0]));
+        assert!(upcoming_listing_is_untrusted(&lines.join("\n")));
+        assert!(upcoming_listing_is_untrusted("- (invite) Launch review — today"));
+        let ics = "BEGIN:VEVENT\r\nUID:1\r\nSUMMARY:Garden\r\nDTSTART:20261113T100000Z\r\nORGANIZER;CN=Me:mailto:me@example.com\r\nEND:VEVENT\r\n";
+        let parsed = parse_ics(ics, ts("2026-11-12 10:00"));
+        assert_eq!(parsed[0].organizer, "me@example.com");
+        assert_eq!(organizer_marker(&parsed[0].organizer, &["me@example.com".into()]), "\nOrganizer: self");
+        assert_eq!(organizer_marker("other@example.com", &["me@example.com".into()]), "\nOrganizer: other@example.com");
+        assert!(organized_by_owner("When: today\nOrganizer: self"));
+        assert!(!organized_by_owner("When: today\nOrganizer: other@example.com"));
+        assert!(!organized_by_owner("When: today"));
     }
 
     #[test]

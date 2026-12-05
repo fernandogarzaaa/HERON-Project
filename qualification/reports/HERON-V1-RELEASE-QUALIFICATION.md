@@ -196,3 +196,25 @@ No `v1.0.0-rc.1` tag, build or changelog entry was made. Pushing any `v*` tag wo
 4. Turn on branch protection requiring the six CI checks.
 5. Upgrade `rusqlite` to 0.41 in its own PR.
 6. Rerun `scripts/verify-local.sh` and this qualification against the new `main`.
+
+
+## 19. Owner decisions recorded 2026-12-04
+
+These replace the open questions in §17 for the items the owner decided. The November
+verdict above is the record of that run. The code now follows these decisions.
+
+1. **Ask mode and stored credentials (M-1).** A stored credential may be read only after an
+   explicit per-use approval. A conversation grant does not cover it, and the audit row is
+   `approved-credential` or `denied-credential`.
+2. **Phone turns (C35-8).** A phone turn uses the desktop permission mode. What that mode asks,
+   including a risky action and a turn that has read outside content, can be answered from the
+   phone. Auto and Yolo still run what those modes run, which remains accepted risk C35-8.
+3. **Trusted only where the owner said so.** An event is trusted only when the owner
+   organized it (`Organizer: self`). An invite, or an event with no organizer, stays
+   untrusted and `upcoming_events` taints the turn. Unconfirmed memories stay untrusted
+   until the owner confirms them. An MCP caller or server is trusted only when its name is
+   in `mcp.trusted`, which defaults to empty; `mcp-serve` is the name for `heron mcp-serve`.
+   Everyone else taints the turn. Email and document text from `search_knowledge`, and file
+   names from `recent_activity`, stay outside content. A never rule and read-only mode still
+   apply to an MCP caller. Facts learned from a calendar source stay unconfirmed until the
+   owner confirms them.

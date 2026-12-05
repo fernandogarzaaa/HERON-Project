@@ -366,7 +366,7 @@ async fn mcp_client_talks_to_a_real_server_and_detects_changed_tools() {
 
     // First connection: tools are discovered and usable.
     let mut registry = ToolRegistry::new();
-    let attached = heron::mcp::attach(&mut registry, "other-heron", &server, None).await.unwrap();
+    let attached = heron::mcp::attach(&mut registry, "other-heron", &server, None, false).await.unwrap();
     assert_eq!(attached.tools, heron::mcp::SERVED_TOOLS.len());
     assert!(!attached.changed);
     let store = Store::in_memory().unwrap();
@@ -375,21 +375,21 @@ async fn mcp_client_talks_to_a_real_server_and_detects_changed_tools() {
     let remember = registry.get("mcp__other-heron__remember").unwrap();
     assert_eq!(remember.risk(&json!({}), &ctx), heron::permissions::Effect::ExternalWrite, "an unknown app's tool is assumed able to change things elsewhere");
     assert!(remember.untrusted_output());
-    // Q12: writes over MCP ask, and MCP cannot be asked, so `remember` is refused and nothing is stored.
+    // The other Heron did not pin this caller, so the connection is tainted and the write is refused.
     let refused = remember.call(&json!({"content": "The user's dog is called Bean"}), &ctx).await.unwrap_err();
     assert!(refused.to_string().contains("needs the user's approval"), "{refused}");
     let recalled = registry.get("mcp__other-heron__recall").unwrap().call(&json!({"query": "dog name"}), &ctx).await.unwrap();
-    assert!(!recalled.contains("Bean"), "the refused write stored nothing: {recalled}");
-    // A tool that is allowed still reports its own errors as errors (`remember` is refused before its arguments are read).
+    assert!(!recalled.contains("Bean"), "an unpinned caller stored nothing: {recalled}");
+    // A tool that ran still reports its own errors as errors.
     let recall = registry.get("mcp__other-heron__recall").unwrap();
     let err = recall.call(&json!({}), &ctx).await.unwrap_err();
     assert!(err.to_string().contains("query"), "tool errors come back as errors: {err}");
 
     // Same definitions as pinned: unchanged. A different pin (the server changed its tools): flagged, always asks.
     let mut again = ToolRegistry::new();
-    assert!(!heron::mcp::attach(&mut again, "other-heron", &server, Some(&attached.fingerprint)).await.unwrap().changed);
+    assert!(!heron::mcp::attach(&mut again, "other-heron", &server, Some(&attached.fingerprint), false).await.unwrap().changed);
     let mut changed = ToolRegistry::new();
-    assert!(heron::mcp::attach(&mut changed, "other-heron", &server, Some("0000000000000000")).await.unwrap().changed);
+    assert!(heron::mcp::attach(&mut changed, "other-heron", &server, Some("0000000000000000"), false).await.unwrap().changed);
     assert_eq!(changed.get("mcp__other-heron__remember").unwrap().risk(&json!({}), &ctx), heron::permissions::Effect::Privileged);
 }
 

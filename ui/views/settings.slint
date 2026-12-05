@@ -15,6 +15,19 @@ export struct ToolItem {
     setting: int, // 0 ask, 1 allow, 2 never
 }
 
+// One permission the person can revoke. session is empty for a standing rule.
+export struct GrantLine {
+    rule: string,
+    detail: string,
+    session: string,
+}
+
+// One local skill. detail is the description, not the instructions.
+export struct SkillLine {
+    name: string,
+    detail: string,
+}
+
 // One connected app line. The Rust side splits the name from the line,
 // because Slint has no string split. changed is true when the app is in
 // the server's mcp_changed list.
@@ -22,6 +35,8 @@ export struct McpLine {
     text: string,
     name: string,
     changed: bool,
+    // True when its tools are switched off until the person turns them on.
+    off: bool,
 }
 
 /// Safe directory metadata. No credentials, raw responses or tools are
@@ -104,6 +119,8 @@ export component SettingsView inherits Rectangle {
     in property <string> browser_note;
     in property <[ToolItem]> tools;
     in property <[string]> tool_settings; // "Ask as usual", "Never ask", "Never allow"
+    in property <[GrantLine]> grants;
+    in property <[SkillLine]> skills;
     // Connected apps.
     in property <[McpLine]> mcp_lines;
     in property <string> mcp_note;
@@ -156,7 +173,10 @@ export component SettingsView inherits Rectangle {
     callback save_persona();
     callback reset_persona();
     callback set_tool(string, int);
+    callback revoke-grant(string, string);
+    callback remove-skill(string);
     callback accept_mcp(string);
+    callback set-mcp-enabled(string, bool);
     callback connect-oauth(string, string);
     callback sync-oauth(string);
     callback disconnect-oauth(string);
@@ -380,6 +400,62 @@ export component SettingsView inherits Rectangle {
                 }
             }
 
+            VerticalBox {
+                padding: 0px;
+                spacing: 14px;
+                SectionTitle { label: "Permissions in force"; }
+                WrapText {
+                    text: "Standing permissions last until you revoke them. A conversation permission ends with that conversation, or when you revoke it here.";
+                    font-size: 13px;
+                    color: Theme.muted;
+                }
+                if grants.length == 0: WrapText {
+                    text: "Nothing is allowed beyond the choice above.";
+                    color: Theme.muted;
+                }
+                for grant in grants: HorizontalBox {
+                    padding: 0px;
+                    spacing: 8px;
+                    WrapText { text: grant.detail; horizontal-stretch: 1; color: Theme.ink; }
+                    Button {
+                        reduce-motion: root.reduce-motion;
+                        text: "Revoke";
+                        clicked => { root.revoke-grant(grant.session, grant.rule); }
+                    }
+                }
+            }
+
+            VerticalBox {
+                padding: 0px;
+                spacing: 14px;
+                SectionTitle { label: "Skills on this computer"; }
+                WrapText {
+                    text: "A skill is a set of instructions Heron can follow. It does not grant permission to use a tool. Removing one deletes that file from this computer.";
+                    font-size: 13px;
+                    color: Theme.muted;
+                }
+                if skills.length == 0: WrapText {
+                    text: "No skills saved yet. You can ask Heron to save one, and it will show you the text first.";
+                    color: Theme.muted;
+                }
+                for skill in skills: HorizontalBox {
+                    padding: 0px;
+                    spacing: 8px;
+                    VerticalBox {
+                        padding: 0px;
+                        spacing: 2px;
+                        horizontal-stretch: 1;
+                        Text { text: skill.name; font-weight: 600; color: Theme.ink; }
+                        WrapText { text: skill.detail; color: Theme.muted; }
+                    }
+                    Button {
+                        reduce-motion: root.reduce-motion;
+                        text: "Remove";
+                        clicked => { root.remove-skill(skill.name); }
+                    }
+                }
+            }
+
             // Connected apps.
             VerticalBox {
                 padding: 0px;
@@ -401,6 +477,10 @@ export component SettingsView inherits Rectangle {
                     if line.changed: Button { reduce-motion: root.reduce-motion;
                         text: "Accept the changed tools";
                         clicked => { root.accept_mcp(line.name); }
+                    }
+                    Button { reduce-motion: root.reduce-motion;
+                        text: line.off ? "Turn on" : "Turn off";
+                        clicked => { root.set-mcp-enabled(line.name, line.off); }
                     }
                 }
                 if mcp_note != "": WrapText {

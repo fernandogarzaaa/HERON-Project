@@ -327,6 +327,8 @@ pub struct McpLine {
     pub text: String,
     pub name: String,
     pub changed: bool,
+    /// Tools are off until the person turns the app back on.
+    pub off: bool,
 }
 
 /// The `GET /settings` response, trimmed to what the view shows.
@@ -473,6 +475,7 @@ pub trait SetupBridge {
         setting: ToolSetting,
     ) -> Result<ToolSetting, String>;
     async fn accept_mcp(&self, name: &str) -> Result<String, String>;
+    async fn set_mcp_enabled(&self, name: &str, enabled: bool) -> Result<String, String>;
     async fn load_telegram(&self) -> Result<TelegramSnapshot, String>;
     async fn connect_telegram(&self, token: &str) -> Result<TelegramSnapshot, String>;
     async fn disconnect_telegram(&self) -> Result<TelegramSnapshot, String>;
@@ -592,10 +595,12 @@ pub fn parse_settings(v: &Value) -> SettingsSnapshot {
                 .map(|(n, _)| n.to_string())
                 .unwrap_or_else(|| text.clone());
             let changed = changed.iter().any(|c| c == &name);
+            let off = text.contains("disconnected");
             McpLine {
                 text,
                 name,
                 changed,
+                off,
             }
         })
         .collect();
@@ -821,7 +826,7 @@ pub fn sandbox_note(sandbox: &str, os: &str) -> String {
 /// The status line for the Telegram section. Matches the web page text.
 pub fn telegram_status(t: &TelegramSnapshot) -> String {
     if t.paired {
-        "Paired with your phone. Only that chat is answered. Replies to permission questions can be given there, except for risky actions, which always need you here. Send /stop from your phone to halt Heron.".to_string()
+        "Paired with your phone. Only that chat is answered. Permission questions use the same mode as this computer, and can be answered there. Send /stop from your phone to halt Heron.".to_string()
     } else if t.configured {
         match &t.code {
             Some(code) => format!(
@@ -1324,6 +1329,22 @@ impl<B: SetupBridge> SettingsState<B> {
         }
     }
 
+    /// Turns a connected app's tools off or back on. The server note says a restart is needed.
+    pub async fn set_mcp_enabled(&mut self, name: &str, enabled: bool) -> Result<(), String> {
+        self.error = None;
+        match self.bridge.set_mcp_enabled(name, enabled).await {
+            Ok(note) => {
+                let which = if enabled { "on" } else { "off" };
+                self.mcp_note = format!("{name}: {which}. {note}");
+                Ok(())
+            }
+            Err(e) => {
+                self.error = Some(e.clone());
+                Err(e)
+            }
+        }
+    }
+
     /// Accepts a changed MCP app. The server note says a restart is needed.
     pub async fn accept_mcp(&mut self, name: &str) -> Result<(), String> {
         self.error = None;
@@ -1583,6 +1604,9 @@ mod tests {
         }
         async fn accept_mcp(&self, _name: &str) -> Result<String, String> {
             Ok("Restart Heron for the change to take effect.".to_string())
+        }
+        async fn set_mcp_enabled(&self, _name: &str, _enabled: bool) -> Result<String, String> {
+            Ok("Restart Heron for this to take effect.".to_string())
         }
         async fn load_telegram(&self) -> Result<TelegramSnapshot, String> {
             Ok(self.telegram.clone())
@@ -1852,6 +1876,7 @@ mod tests {
         assert!(s.mcp[0].changed);
         assert_eq!(s.mcp[1].name, "notion");
         assert!(!s.mcp[1].changed);
+        assert!(!s.mcp[0].off);
         assert_eq!(s.browser.as_deref(), Some("Google Chrome"));
         assert_eq!(s.fallback_models, "gpt-5.5");
     }
