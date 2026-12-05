@@ -133,6 +133,10 @@ pub struct MemoryItem {
     pub confirmed: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub score: Option<f64>,
+    /// For a search result, which of the search's rankings found it: `words` (it shares a word with
+    /// the question), `likeness` (its text is similar as a whole), `spelling` (it is spelled alike).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub matched: Vec<&'static str>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -608,6 +612,22 @@ fn to_v4(conn: &Connection) -> Result<()> {
     crate::journal::sql::step(conn)
 }
 
+/// Append one activity log entry. The read of the last hash and the append are one write
+/// transaction, so another Heron process on the same database cannot chain from the same row in
+/// between.
+fn append_audit(db: &mut Connection, row: &AuditRow) -> Result<()> {
+    let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    let ts = now_ts();
+    let prev: String = tx.query_row("SELECT COALESCE(hash,'') FROM audit ORDER BY id DESC LIMIT 1", [], |r| r.get(0)).unwrap_or_default();
+    let hash = audit_hash_v2(&prev, ts, row);
+    tx.execute(
+        "INSERT INTO audit(ts, session_id, tool, args, decision, result, provider, cli_version, hash_version, hash) VALUES (?,?,?,?,?,?,?,?,2,?)",
+        params![ts, row.session_id, row.tool, row.args, row.decision, row.result, row.provider, row.cli_version, hash],
+    )?;
+    tx.commit()?;
+    Ok(())
+}
+
 fn row_to_memory(r: &rusqlite::Row) -> rusqlite::Result<MemoryItem> {
     Ok(MemoryItem {
         id: r.get(0)?,
@@ -621,6 +641,7 @@ fn row_to_memory(r: &rusqlite::Row) -> rusqlite::Result<MemoryItem> {
         source: r.get(8)?,
         confirmed: r.get::<_, i64>(9)? != 0,
         score: None,
+        matched: Vec::new(),
     })
 }
 const MEM_COLS: &str = "id, kind, content, tags, importance, created_at, updated_at, uses, source, confirmed";
@@ -1331,6 +1352,12 @@ impl Store {
         Ok(())
     }
 
+    /// Pause or resume a job without deleting it. A paused job is not due.
+    /// Resume leaves its next time as it was, so an overdue job can run again.
+    pub fn set_schedule_enabled(&self, id: i64, enabled: bool) -> Result<bool> {
+        Ok(self.db().execute("UPDATE schedules SET enabled=? WHERE id=?", params![enabled as i64, id])? > 0)
+    }
+
     pub fn record_schedule_run(&self, id: i64, result: &str, tokens: u64) -> Result<()> {
         self.db().execute("UPDATE schedules SET last_result=?, last_tokens=?, last_run=? WHERE id=?", params![result, tokens as i64, now_ts(), id])?;
         Ok(())
@@ -1493,18 +1520,13 @@ impl Store {
     /// covers `provider` and `cli_version` too. The chain read and the append happen under one lock.
     pub fn audit_row(&self, row: &AuditRow) {
         let mut db = self.db();
-        // The read of the last hash and the append are one write transaction, so another Heron
-        // process on the same database cannot chain from the same row in between.
-        let Ok(tx) = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate) else { return };
-        let ts = now_ts();
-        let prev: String = tx.query_row("SELECT COALESCE(hash,'') FROM audit ORDER BY id DESC LIMIT 1", [], |r| r.get(0)).unwrap_or_default();
-        let hash = audit_hash_v2(&prev, ts, row);
-        let inserted = tx.execute(
-            "INSERT INTO audit(ts, session_id, tool, args, decision, result, provider, cli_version, hash_version, hash) VALUES (?,?,?,?,?,?,?,?,2,?)",
-            params![ts, row.session_id, row.tool, row.args, row.decision, row.result, row.provider, row.cli_version, hash],
-        );
-        if inserted.is_ok() {
-            let _ = tx.commit();
+        // A write can be refused as busy at once, without waiting on busy_timeout, while another
+        // Heron process is committing (Windows does this). SQLite's own wait is also five seconds,
+        // so one refused attempt can use up a five-second budget and drop the row. The activity log
+        // waits longer than that one attempt, so two Herons writing together do not leave a hole.
+        let appended = crate::channel::retry_while_busy(std::time::Duration::from_secs(30), std::time::Instant::now, std::thread::sleep, || append_audit(&mut db, row));
+        if let Err(err) = appended {
+            eprintln!("heron: an activity log entry for {} could not be written: {err:#}", row.tool);
         }
     }
 
@@ -1885,6 +1907,50 @@ impl Store {
         Ok(())
     }
 
+    /// Conversation grants, as `(session id, rule)`. A damaged entry is skipped so the rest still show.
+    pub fn session_grants(&self) -> Result<Vec<(String, String)>> {
+        let db = self.db();
+        let mut st = db.prepare("SELECT k, v FROM kv WHERE substr(k, 1, 7) = 'grants:' ORDER BY k")?;
+        let rows = st
+            .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        let mut out = Vec::new();
+        for (key, value) in rows {
+            let Some(session_id) = key.strip_prefix("grants:") else { continue };
+            if !session_grant_id_ok(session_id) {
+                continue;
+            }
+            let Ok(rules) = serde_json::from_str::<Vec<String>>(&value) else { continue };
+            for rule in rules {
+                if grant_rule_ok(&rule) {
+                    out.push((session_id.to_string(), rule));
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    /// Drop one conversation grant. False when that conversation does not have it.
+    pub fn revoke_session_grant(&self, session_id: &str, rule: &str) -> Result<bool> {
+        if !session_grant_id_ok(session_id) || !grant_rule_ok(rule) {
+            anyhow::bail!("That conversation permission could not be read.");
+        }
+        let key = format!("grants:{session_id}");
+        let Some(raw) = self.kv_read(&key)? else { return Ok(false) };
+        let Ok(mut rules) = serde_json::from_str::<Vec<String>>(&raw) else { return Ok(false) };
+        let before = rules.len();
+        rules.retain(|existing| existing != rule);
+        if rules.len() == before {
+            return Ok(false);
+        }
+        if rules.is_empty() {
+            self.kv_delete(&key)?;
+        } else {
+            self.kv_set(&key, &serde_json::to_string(&rules)?)?;
+        }
+        Ok(true)
+    }
+
     /// Read a value and write what `change` makes of it, holding the database's write lock from the
     /// read to the write, so another program on the same database cannot write in between. Returns
     /// what was written.
@@ -1897,11 +1963,48 @@ impl Store {
         tx.commit()?;
         Ok(new)
     }
+
+    /// Apply related state changes atomically so recovery cannot observe a
+    /// partially updated ownership or revocation state.
+    pub fn kv_set_many(&self, values: &[(&str, &str)]) -> Result<()> {
+        let mut db = self.db();
+        let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        for (key, value) in values {
+            tx.execute(
+                "INSERT INTO kv(k,v) VALUES (?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v",
+                params![key, value],
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+}
+
+fn session_grant_id_ok(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 80
+        && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+}
+
+fn grant_rule_ok(rule: &str) -> bool {
+    !rule.is_empty() && rule.len() <= 2000 && !rule.chars().any(char::is_control)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn kv_set_many_rolls_back_all_values_when_one_write_fails() {
+        let store = Store::in_memory().unwrap();
+        store.execute_batch_for_test(
+            "CREATE TRIGGER reject_kv_write BEFORE INSERT ON kv
+             WHEN NEW.k = 'reject'
+             BEGIN SELECT RAISE(ABORT, 'rejected key'); END;",
+        );
+        assert!(store.kv_set_many(&[("first", "one"), ("reject", "no")]).is_err());
+        assert_eq!(store.kv_get("first"), None);
+    }
 
     #[test]
     fn the_activity_log_chain_holds_when_two_herons_write_at_once() {
@@ -1922,6 +2025,24 @@ mod tests {
         }
         let (checked, first_bad) = Store::open(&path).unwrap().verify_audit().unwrap();
         assert_eq!((checked, first_bad), (300, None), "two processes writing at once must not look like tampering");
+    }
+
+    #[test]
+    fn an_activity_log_entry_waits_for_a_busy_database_instead_of_being_dropped() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("heron.db");
+        let store = Store::open(&path).unwrap();
+        // As on Windows, where SQLite can refuse a write as busy at once: no waiting inside SQLite.
+        store.db().busy_timeout(std::time::Duration::ZERO).unwrap();
+        let other = Connection::open(&path).unwrap();
+        other.execute_batch("BEGIN IMMEDIATE").unwrap();
+        let release = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(300));
+            other.execute_batch("COMMIT").unwrap();
+        });
+        store.audit("s", "shell", "ls", "allowed", "ok");
+        release.join().unwrap();
+        assert_eq!(store.verify_audit().unwrap(), (1, None), "the entry written while the database was busy is missing");
     }
 
     #[test]
@@ -2078,6 +2199,11 @@ mod tests {
         s.advance_schedule(sc, None).unwrap();
         assert!(s.due_schedules(i64::MAX).unwrap().is_empty());
         assert!(!s.list_schedules().unwrap()[0].enabled);
+        assert!(s.set_schedule_enabled(sc, true).unwrap());
+        assert!(s.list_schedules().unwrap()[0].enabled);
+        assert!(s.set_schedule_enabled(sc, false).unwrap());
+        assert!(s.due_schedules(i64::MAX).unwrap().is_empty(), "a paused job is not due");
+        assert!(!s.set_schedule_enabled(sc + 99, true).unwrap());
 
         let first = s.save_checkpoint("s", "/a", Some(b"old"), Some("abc")).unwrap();
         assert_eq!(s.last_checkpoint("s").unwrap(), Some((first, "/a".into(), Some(b"old".to_vec()), Some("abc".into()))));

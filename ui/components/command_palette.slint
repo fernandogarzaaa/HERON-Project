@@ -76,13 +76,14 @@ export component CommandPalette inherits Rectangle {
         if (hit("Reminders", "reminders")) { active = "reminders"; return; }
         if (hit("Usage", "usage")) { active = "usage"; return; }
         if (hit("Activity log", "activity")) { active = "activity"; return; }
+        if (hit("Agents", "agents")) { active = "agents"; return; }
         if (hit("Settings", "settings")) { active = "settings"; return; }
         active = first-session();
     }
 
     function activate() {
         if (active == "new") { new-conversation(); }
-        else if (active == "chat" || active == "onboarding" || active == "awareness" || active == "memory" || active == "tasks" || active == "reminders" || active == "usage" || active == "activity" || active == "settings") { go(active); }
+        else if (active == "chat" || active == "onboarding" || active == "awareness" || active == "memory" || active == "tasks" || active == "reminders" || active == "usage" || active == "activity" || active == "agents" || active == "settings") { go(active); }
         else if (active != "") { open-session(active); }
         open = false;
     }
@@ -157,6 +158,7 @@ export component CommandPalette inherits Rectangle {
             if hit("Reminders", "reminders"): PaletteRow { reduce-motion: root.reduce-motion; title: "Reminders"; hint: "Schedules"; mark: active == "reminders"; clicked => { root.active = "reminders"; root.activate(); } }
             if hit("Usage", "usage"): PaletteRow { reduce-motion: root.reduce-motion; title: "Usage"; hint: "Tokens and limits"; mark: active == "usage"; clicked => { root.active = "usage"; root.activate(); } }
             if hit("Activity log", "activity"): PaletteRow { reduce-motion: root.reduce-motion; title: "Activity log"; hint: "What was allowed"; mark: active == "activity"; clicked => { root.active = "activity"; root.activate(); } }
+            if hit("Agents", "agents"): PaletteRow { reduce-motion: root.reduce-motion; title: "Agents"; hint: "Named agents"; mark: active == "agents"; clicked => { root.active = "agents"; root.activate(); } }
             if hit("Settings", "settings"): PaletteRow { reduce-motion: root.reduce-motion; title: "Settings"; hint: "Appearance and access"; mark: active == "settings"; clicked => { root.active = "settings"; root.activate(); } }
             for session in sessions: PaletteRow { reduce-motion: root.reduce-motion;
                 shown: root.hit(session.title, "");

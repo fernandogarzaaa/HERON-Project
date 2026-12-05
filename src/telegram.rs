@@ -1,9 +1,9 @@
 //! Telegram gateway: talk to Heron from your phone.
 //!
 //! Safety model: the bot answers exactly one chat — the one that proved ownership by sending the
-//! pairing code shown in the app. Everyone else is ignored. Approvals for file changes and commands
-//! can be given by replying yes/no; risky actions, and anything requested after outside content
-//! entered the conversation, can only be approved at the computer. `/stop` halts a running reply.
+//! pairing code shown in the app. Everyone else is ignored. A phone turn uses the same permission
+//! mode as the desktop. What that mode asks, the phone may answer once, including a risky action
+//! and a turn that has read outside content. `/stop` halts a running reply.
 
 use crate::agent::Session;
 use crate::app::App;
@@ -100,11 +100,24 @@ impl Bot {
         }
     }
 
+    /// Outbound rows are scoped to the pairing epoch as well as the bot token.
+    /// A detached turn from an earlier pairing can never become sendable again
+    /// merely because the same chat pairs with the bot a second time.
+    fn outbox_account_id(&self) -> String {
+        format!("{}:{}", self.account_id, self.pairing_epoch)
+    }
+
+    fn outbox_identity(&self, chat: i64) -> ChannelIdentity {
+        let mut identity = self.identity(chat);
+        identity.account_id = self.outbox_account_id();
+        identity
+    }
+
     /// Current pairing gate, including the specific generation captured by
     /// this Bot. Detached agent turns cannot send to a revoked owner.
     fn is_current_owner(&self, chat: i64) -> bool {
         paired_chat(&self.app) == Some(chat)
-            && self.app.store.kv_get("telegram_code").as_deref()
+            && self.app.store.kv_get("telegram_pairing_epoch").as_deref()
                 == Some(self.pairing_epoch.as_str())
     }
 
@@ -114,11 +127,17 @@ impl Bot {
         if !self.is_current_owner(chat) {
             return Err(anyhow!("The chat was unpaired or pairing was rotated; refusing to queue a reply"));
         }
-        let identity = self.identity(chat);
+        let identity = self.outbox_identity(chat);
         let parts = Self::chunks(text);
         self.spool.enqueue_parts(&identity, None, &parts, key, crate::util::now_ts())?;
-        // Send failures leave the entire message queued in order.
-        self.flush().await;
+        // Close the check/enqueue race with unpair or re-pair. If the epoch
+        // changed while SQLite was committing, discard this old-epoch queue.
+        if !self.is_current_owner(chat) {
+            let _ = self.spool.purge_account(ChannelKind::Telegram, &identity.account_id);
+            return Err(anyhow!("Telegram pairing changed while the reply was being queued."));
+        }
+        // Delivery is handled by the gateway's independent outbox worker.
+        // Do not let a slow Telegram request block the caller or inbound polling.
         Ok(())
     }
 
@@ -143,7 +162,7 @@ impl Bot {
         for _ in 0..40 {
             let msg = match self.spool.due(
                 ChannelKind::Telegram,
-                &self.account_id,
+                &self.outbox_account_id(),
                 crate::util::now_ts(),
                 1,
             ) {
@@ -165,7 +184,7 @@ impl Bot {
             };
             if !self.is_current_owner(chat) {
                 // Revocation must not leak a delayed response to a former owner.
-                let _ = self.spool.purge_account(ChannelKind::Telegram, &self.account_id);
+                let _ = self.spool.purge_account(ChannelKind::Telegram, &self.outbox_account_id());
                 break;
             }
             // Provider errors may echo the bot URL, which embeds its token: never log them.
@@ -286,6 +305,14 @@ impl Drop for AbortAgentsOnDrop {
     }
 }
 
+/// Abort the gateway-owned delivery worker whenever the gateway exits.
+struct AbortTaskOnDrop(tokio::task::JoinHandle<()>);
+impl Drop for AbortTaskOnDrop {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
 struct TelegramApprover {
     bot: Bot,
     chat: i64,
@@ -298,11 +325,8 @@ impl Approver for TelegramApprover {
         true
     }
     async fn approve(&self, req: &ApprovalRequest) -> Approval {
-        if req.risk.high() || req.tainted {
-            let why = if req.tainted { "Heron has read outside content in this conversation" } else { "it is a risky action" };
-            self.bot.send(self.chat, &format!("Heron wanted to use {} but did not: {why}, so it can only be approved at your computer.", req.tool)).await;
-            return Approval::Deny(Some("this can only be approved at the user's computer, not from a phone".into()));
-        }
+        // The desktop mode already decided this call needs a person. The phone asks the same
+        // question, once, including when the action is risky or the turn has read outside content.
         // Approval questions are deliberately NOT placed in the durable
         // outbound spool: an expired, stopped or rebooted request must never
         // surface as a live question after delivery recovers.
@@ -361,6 +385,65 @@ pub fn pairing_code(app: &App) -> String {
     code
 }
 
+/// Stable, non-user-visible generation for queued replies. Unlike the short
+/// pairing code, this UUID is not reused when a later owner pairs the same chat.
+fn pairing_epoch(app: &App) -> String {
+    if let Some(epoch) = app.store.kv_get("telegram_pairing_epoch").filter(|e| !e.is_empty()) {
+        return epoch;
+    }
+    let epoch = uuid::Uuid::new_v4().simple().to_string();
+    let _ = app.store.kv_set("telegram_pairing_epoch", &epoch);
+    epoch
+}
+
+fn rotate_pairing_epoch(app: &App) -> String {
+    let epoch = uuid::Uuid::new_v4().simple().to_string();
+    let _ = app.store.kv_set("telegram_pairing_epoch", &epoch);
+    epoch
+}
+
+/// Keep Telegram's update cursor separate for each bot credential. A token
+/// replacement must never let the new bot inherit another bot's update IDs.
+fn token_account_id(token: &str) -> String {
+    format!("{:x}", Sha256::digest(token.as_bytes()))
+}
+
+fn offset_key(account_id: &str) -> String {
+    format!("telegram_offset_{account_id}")
+}
+
+fn read_offset(store: &crate::store::Store, account_id: &str) -> i64 {
+    let key = offset_key(account_id);
+    if let Some(value) = store.kv_get(&key) {
+        return value.parse().unwrap_or(0);
+    }
+    // One-time migration for installations that only have the original
+    // single-bot cursor. Replacement tokens are initialized explicitly to 0
+    // before their credential is published.
+    let legacy = store.kv_get("telegram_offset")
+        .and_then(|value| value.parse().ok())
+        .unwrap_or(0);
+    let _ = store.kv_set(&key, &legacy.to_string());
+    legacy
+}
+
+pub(crate) fn initialize_offset_for_token(
+    store: &crate::store::Store,
+    token: &str,
+) -> Result<()> {
+    let key = offset_key(&token_account_id(token));
+    if store.kv_get(&key).is_none() {
+        store.kv_set(&key, "0")?;
+    }
+    Ok(())
+}
+
+/// Preflight the replacement bot's cursor before stopping or revoking the current pairing.
+/// A failed cursor write must leave the existing owner/session and gateway intact.
+pub(crate) fn preflight_token_replacement(app: &App, token: &str) -> Result<()> {
+    initialize_offset_for_token(&app.store, token)
+}
+
 /// The code, for showing in the app. Looking at it there is what re-opens pairing after too many
 /// wrong guesses: only someone at the computer can do that.
 pub fn show_pairing_code(app: &App) -> String {
@@ -385,6 +468,7 @@ fn wrong_code(app: &App) -> bool {
         return false;
     }
     let _ = app.store.kv_set("telegram_code", &new_code());
+    rotate_pairing_epoch(app);
     let _ = app.store.kv_set("telegram_locked", "1");
     true
 }
@@ -397,25 +481,36 @@ pub(crate) fn purge_token_spool(app: &App, token: &str) {
     let account = format!("{:x}", Sha256::digest(token.as_bytes()));
     if let Ok(spool) = ChannelStore::open(&app.cfg().home.join("channels.db")) {
         let _ = spool.purge_account(ChannelKind::Telegram, &account);
+        let _ = spool.purge_outbox_account_prefix(ChannelKind::Telegram, &format!("{account}:"));
     }
 }
 
-pub fn unpair(app: &App) {
-    // Clear unsent replies and inbound identifiers when trusted pairing
-    // is revoked. A new chat must never inherit an old owner's messages.
-    if let Some(token) = app.cfg().secret("telegram_token") {
+pub fn unpair(app: &App) -> Result<()> {
+    let token = app.cfg().secret("telegram_token");
+    // Revoke the pairing before purging. Detached turns check this state
+    // after their durable enqueue, so no old-epoch write can race in behind
+    // a purge that happened while the previous pairing was still valid.
+    // A new pairing must never inherit a previous owner's messages.
+    // Persist the ownership revocation and its new epoch in one SQLite
+    // transaction. A crash must never leave an unpaired chat with the old
+    // epoch, or an old queued reply could become valid after re-pairing.
+    let epoch = uuid::Uuid::new_v4().simple().to_string();
+    let code = new_code();
+    app.store.kv_set_many(&[
+        ("telegram_session", ""),
+        // Preserve the update cursor for the *same bot*: replaying old owner
+        // commands on re-pairing can re-run non-idempotent tool actions.
+        ("telegram_inbox_last", "0"),
+        ("telegram_chat", ""),
+        ("telegram_code", code.as_str()),
+        ("telegram_pairing_epoch", epoch.as_str()),
+        ("telegram_wrong", "0"),
+        ("telegram_locked", ""),
+    ])?;
+    if let Some(token) = token {
         purge_token_spool(app, &token);
     }
-    // A new pairing (or replaced bot token) must never reuse a previous
-    // owner's conversation, cached notifications, or Telegram update cursor.
-    let _ = app.store.kv_set("telegram_session", "");
-    // Preserve the update cursor for the *same bot*: replaying old owner
-    // commands on re-pairing can re-run non-idempotent tool actions.
-    let _ = app.store.kv_set("telegram_inbox_last", "0");
-    let _ = app.store.kv_set("telegram_chat", "");
-    let _ = app.store.kv_set("telegram_code", &new_code());
-    let _ = app.store.kv_set("telegram_wrong", "0");
-    let _ = app.store.kv_set("telegram_locked", "");
+    Ok(())
 }
 
 fn session_for(app: &App, fresh: bool) -> Result<Session> {
@@ -618,26 +713,72 @@ async fn forward_inbox(app: &App, bot: &Bot, chat: i64) {
 /// home reads it, so a gateway in another process notices that its token was revoked and stops.
 const GENERATION_KEY: &str = "telegram_generation";
 
-pub fn bump_generation(app: &App) {
-    let _ = app.store.kv_set(GENERATION_KEY, &uuid::Uuid::new_v4().simple().to_string());
+pub fn bump_generation(app: &App) -> Result<()> {
+    app.store.kv_set(GENERATION_KEY, &uuid::Uuid::new_v4().simple().to_string())?;
+    Ok(())
+}
+
+/// What a gateway was started with. It is superseded once its token is replaced or removed: the
+/// generation moved, or the saved token reads back different or absent. A saved token that cannot
+/// be read right now (a locked Keychain) is not a change, so the gateway and its outbox keep going.
+struct Fence {
+    started: String,
+    token: String,
+    unreadable: std::sync::atomic::AtomicBool,
+}
+
+impl Fence {
+    fn superseded(&self, app: &App) -> bool {
+        use std::sync::atomic::Ordering::Relaxed;
+        if generation(app) != self.started {
+            return true;
+        }
+        match app.cfg().secret_checked("telegram_token") {
+            Ok(saved) => {
+                self.unreadable.store(false, Relaxed);
+                saved.as_deref() != Some(self.token.as_str())
+            }
+            Err(err) => {
+                if !self.unreadable.swap(true, Relaxed) {
+                    eprintln!("HERON Telegram: the saved bot token cannot be read right now ({err:#}); the gateway keeps running.");
+                }
+                false
+            }
+        }
+    }
 }
 
 fn generation(app: &App) -> String {
     app.store.kv_get(GENERATION_KEY).unwrap_or_default()
 }
 
-/// One gateway per Heron home, across processes: two readers of one bot split its updates and
-/// race the spool. Waits for the current holder to stop, and gives up if the token changes first.
-async fn take_gateway_lock(app: &App, started: &str) -> Option<std::fs::File> {
-    let cfg = app.cfg();
+/// Open the shared gateway lock using the canonical home identity. HERON_HOME is
+/// preserved as supplied, so symlink/relative aliases must not create independent pollers.
+fn open_gateway_lock(home: &std::path::Path) -> Result<std::fs::File> {
+    std::fs::create_dir_all(home)?;
+    let canonical_home = std::fs::canonicalize(home)?;
+    let path = canonical_home.join("telegram.lock");
     let mut opts = std::fs::OpenOptions::new();
-    opts.write(true).create(true).truncate(false);
+    opts.read(true).write(true).create(true).truncate(false);
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
         opts.mode(0o600);
     }
-    let file = match cfg.ensure_home().and_then(|_| Ok(opts.open(cfg.home.join("telegram.lock"))?)) {
+    Ok(opts.open(path)?)
+}
+
+/// One gateway per Heron home, across processes: two readers of one bot split its updates and
+/// race the spool. Waits for the current holder to stop, and gives up if the token changes first.
+async fn take_gateway_lock(app: &App, fence: &Fence) -> Option<std::fs::File> {
+    // A gateway can be spawned with a captured token and not be polled until
+    // after another process has replaced that token. Reject stale snapshots
+    // before opening or acquiring the shared gateway lock.
+    if fence.superseded(app) {
+        return None;
+    }
+    let cfg = app.cfg();
+    let file = match cfg.ensure_home().and_then(|_| open_gateway_lock(&cfg.home)) {
         Ok(file) => file,
         Err(err) => {
             eprintln!("HERON Telegram: gateway disabled because its lock file cannot open: {err}");
@@ -647,14 +788,21 @@ async fn take_gateway_lock(app: &App, started: &str) -> Option<std::fs::File> {
     let mut told = false;
     loop {
         match file.try_lock() {
-            Ok(()) => return Some(file),
+            Ok(()) => {
+                // The generation may change between the pre-lock check and
+                // acquiring the lock. Drop the lock rather than run stale credentials.
+                if fence.superseded(app) {
+                    return None;
+                }
+                return Some(file);
+            }
             Err(std::fs::TryLockError::WouldBlock) => {}
             Err(std::fs::TryLockError::Error(err)) => {
                 eprintln!("HERON Telegram: gateway disabled because its lock cannot be taken: {err}");
                 return None;
             }
         }
-        if generation(app) != started {
+        if fence.superseded(app) {
             return None;
         }
         if !told {
@@ -683,9 +831,22 @@ pub async fn verify_token(api_base: &str, token: &str) -> std::result::Result<()
     Err(format!("Telegram could not check the token right now (HTTP {}). Try again in a moment.", status.as_u16()))
 }
 
-pub async fn run(app: Arc<App>, api_base: String, token: String) {
+pub fn run(
+    app: Arc<App>,
+    api_base: String,
+    token: String,
+) -> impl std::future::Future<Output = ()> + Send + 'static {
+    // Capture synchronously when the caller constructs the future, not when
+    // Tokio first polls it. The token may already have been read by the caller.
     let started = generation(&app);
-    let Some(_gateway_lock) = take_gateway_lock(&app, &started).await else { return };
+    async move {
+        run_with_generation(app, api_base, token, started).await;
+    }
+}
+
+async fn run_with_generation(app: Arc<App>, api_base: String, token: String, started: String) {
+    let fence = Fence { started, token: token.clone(), unreadable: Default::default() };
+    let Some(_gateway_lock) = take_gateway_lock(&app, &fence).await else { return };
     let spool = match ChannelStore::open(&app.cfg().home.join("channels.db")) {
         Ok(spool) => spool,
         Err(err) => {
@@ -697,8 +858,8 @@ pub async fn run(app: Arc<App>, api_base: String, token: String) {
         client: reqwest::Client::builder().timeout(Duration::from_secs(40)).build().expect("http client"),
         base: format!("{}/bot{token}", api_base.trim_end_matches('/')),
         app: app.clone(),
-        account_id: format!("{:x}", Sha256::digest(token.as_bytes())),
-        pairing_epoch: pairing_code(&app),
+        account_id: token_account_id(&token),
+        pairing_epoch: pairing_epoch(&app),
         spool,
         dispatch_lock: Arc::new(tokio::sync::Mutex::new(())),
     };
@@ -709,6 +870,17 @@ pub async fn run(app: Arc<App>, api_base: String, token: String) {
     ) {
         eprintln!("HERON Telegram: could not clear obsolete approval prompts: {err}");
         return;
+    }
+    // Pre-epoch builds keyed outbound rows only by bot token. They cannot be
+    // safely attributed to the current pairing, so discard those legacy rows
+    // rather than risk sending a previous owner's reply after an upgrade.
+    match bot.spool.purge_outbox_account(ChannelKind::Telegram, &bot.account_id) {
+        Ok(count) if count > 0 => eprintln!("HERON Telegram: discarded {count} legacy outbox row(s) without a pairing epoch."),
+        Ok(_) => {}
+        Err(err) => {
+            eprintln!("HERON Telegram: could not discard legacy outbox rows: {err}");
+            return;
+        }
     }
     // An accepted turn left unfinished by a crash may have performed a tool
     // action before stopping. Do not re-execute it automatically.
@@ -721,10 +893,30 @@ pub async fn run(app: Arc<App>, api_base: String, token: String) {
     }
     let shared: Arc<Shared> = Default::default();
     let _abort_children_on_shutdown = AbortAgentsOnDrop(shared.clone(), app.events.clone());
-    let mut offset: i64 = app.store.kv_get("telegram_offset").and_then(|v| v.parse().ok()).unwrap_or(0);
+    // Outbound delivery must not depend on getUpdates succeeding, and draining
+    // a backlog must not hold the polling loop hostage. Keep the worker's
+    // pairing epoch current, while detached agent turns retain their snapshots.
+    let mut outbox_bot = bot.clone();
+    let _outbox_worker = AbortTaskOnDrop(tokio::spawn(async move {
+        loop {
+            let current_epoch = pairing_epoch(&outbox_bot.app);
+            if current_epoch != outbox_bot.pairing_epoch {
+                // Drop rows from the previous pairing. A late detached task
+                // may still enqueue under that old epoch, but the new worker
+                // will never query or deliver those rows.
+                let old_account = outbox_bot.outbox_account_id();
+                let _ = outbox_bot.spool.purge_account(ChannelKind::Telegram, &old_account);
+                outbox_bot.pairing_epoch = current_epoch;
+            }
+            outbox_bot.flush().await;
+            tokio::time::sleep(Duration::from_millis(250)).await;
+        }
+    }));
+    let offset_key = offset_key(&bot.account_id);
+    let mut offset = read_offset(&app.store, &bot.account_id);
     let poll_secs = if api_base.contains("127.0.0.1") { 0 } else { 25 };
     loop {
-        if generation(&app) != started {
+        if fence.superseded(&app) {
             eprintln!("HERON Telegram: the bot token changed; this gateway stopped.");
             return;
         }
@@ -736,11 +928,15 @@ pub async fn run(app: Arc<App>, api_base: String, token: String) {
             }
         };
         // A long poll can return after the token was replaced: those messages were sent to the old bot.
-        if generation(&app) != started {
+        if fence.superseded(&app) {
             eprintln!("HERON Telegram: the bot token changed; this gateway stopped.");
             return;
         }
         for u in updates.as_array().cloned().unwrap_or_default() {
+            if fence.superseded(&app) {
+                eprintln!("HERON Telegram: the bot token changed; this gateway stopped.");
+                return;
+            }
             let Some(update_id) = u["update_id"].as_i64().filter(|id| *id > 0) else {
                 continue;
             };
@@ -793,7 +989,7 @@ pub async fn run(app: Arc<App>, api_base: String, token: String) {
                             // The running transport adopts the new pairing code;
                             // older cloned Bots retain their previous epoch and cannot
                             // send queued results after re-pairing.
-                            bot.pairing_epoch = pairing_code(&app);
+                            bot.pairing_epoch = pairing_epoch(&app);
                             let last_inbox = app.store.inbox(false, 1).ok().and_then(|i| i.first().map(|m| m.id)).unwrap_or(0);
                             let _ = app.store.kv_set("telegram_inbox_last", &last_inbox.to_string());
                             bot.send(chat, "Paired. This chat now talks to your Heron, and nobody else's messages will be answered.").await;
@@ -804,12 +1000,13 @@ pub async fn run(app: Arc<App>, api_base: String, token: String) {
                 }
             }
             offset = next_offset;
+            let _ = app.store.kv_set(&offset_key, &offset.to_string());
+            // Keep the legacy single-bot cursor current for downgrade compatibility.
             let _ = app.store.kv_set("telegram_offset", &offset.to_string());
         }
         if let Some(chat) = paired_chat(&app) {
             forward_inbox(&app, &bot, chat).await;
         }
-        bot.flush().await;
         if poll_secs == 0 {
             tokio::time::sleep(Duration::from_millis(40)).await;
         }
@@ -827,9 +1024,13 @@ pub fn spawn_if_configured(app: &Arc<App>) -> bool {
         // credential source. User must reconnect through the verified vault.
         return false;
     }
+    // Snapshot the generation before reading the credential. If replacement
+    // starts after this point, its generation bump fences this task even if
+    // Tokio does not poll the spawned future until much later.
+    let started = generation(app);
     match cfg.secret("telegram_token") {
         Some(token) => {
-            let task = tokio::spawn(run(app.clone(), cfg.telegram.api_base.clone(), token));
+            let task = tokio::spawn(run_with_generation(app.clone(), cfg.telegram.api_base.clone(), token, started));
             *app.telegram_task.lock().unwrap() = Some(task.abort_handle());
             true
         }
@@ -849,7 +1050,81 @@ mod tests {
     use super::*;
     use crate::config::Config;
     use crate::llm::ScriptedLlm;
+    use crate::permissions::Effect;
     use crate::store::Store;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    /// A phone turn asks the questions the desktop mode asks, including a risky one after outside content.
+    #[tokio::test]
+    async fn phone_asks_the_same_question_the_desktop_mode_asks() {
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = Config { home: dir.path().join("home"), ..Default::default() };
+        cfg.ensure_home().unwrap();
+        let app = Arc::new(App::assemble(cfg, dir.path().join("ws"), Store::in_memory().unwrap(), Arc::new(ScriptedLlm::new(vec![]))).await.unwrap());
+        app.store.kv_set("telegram_chat", "42").unwrap();
+        app.store.kv_set("telegram_code", "phone-mode").unwrap();
+        app.store.kv_set("telegram_pairing_epoch", "phone-mode").unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let bot = Bot {
+            client: reqwest::Client::new(),
+            base: format!("http://127.0.0.1:{port}/botTEST"),
+            app: app.clone(),
+            account_id: "phone-mode".into(),
+            pairing_epoch: "phone-mode".into(),
+            spool: ChannelStore::open(&app.cfg().home.join("channels.db")).unwrap(),
+            dispatch_lock: Arc::new(tokio::sync::Mutex::new(())),
+        };
+        let shared = Arc::<Shared>::default();
+        let approver = TelegramApprover { bot, chat: 42, shared: shared.clone() };
+        let req = ApprovalRequest {
+            tool: "read_file".into(),
+            summary: "id_ed25519".into(),
+            risk: Effect::SensitiveRead,
+            detail: "read the key".into(),
+            tainted: true,
+            args: json!({}),
+            session_id: "s".into(),
+            always_rule: None,
+        };
+        let task = tokio::spawn(async move { approver.approve(&req).await });
+        let (mut sock, _) = listener.accept().await.unwrap();
+        let mut buf = vec![0u8; 16384];
+        let n = sock.read(&mut buf).await.unwrap();
+        let body = String::from_utf8_lossy(&buf[..n]).to_string();
+        assert!(body.contains("read the key"), "{body}");
+        assert!(!body.contains("only be approved at your computer"), "{body}");
+        let (challenge, tx) = shared.pending.lock().unwrap().take().expect("the phone is waiting for an answer");
+        assert!(body.contains(&format!("yes {challenge}")));
+        tx.send(true).unwrap();
+        let reply = b"{\"ok\":true,\"result\":{}}";
+        let header = format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", reply.len());
+        sock.write_all(header.as_bytes()).await.unwrap();
+        sock.write_all(reply).await.unwrap();
+        assert!(matches!(task.await.unwrap(), Approval::Once));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn gateway_lock_uses_canonical_home_for_symlink_aliases() {
+        use std::os::unix::fs::symlink;
+
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("home");
+        let alias = dir.path().join("home-alias");
+        std::fs::create_dir_all(&home).unwrap();
+        symlink(&home, &alias).unwrap();
+
+        let held = open_gateway_lock(&home).unwrap();
+        held.try_lock().expect("the primary gateway must acquire its lock");
+        let contender = open_gateway_lock(&alias).unwrap();
+        assert!(
+            matches!(contender.try_lock(), Err(std::fs::TryLockError::WouldBlock)),
+            "a symlink alias must not start a second Telegram poller"
+        );
+        drop(held);
+        assert!(contender.try_lock().is_ok(), "the shared gateway lock should be released");
+    }
 
     /// M-8: a forwarded message holds someone else's words. It is wrapped as outside content and
     /// taints the conversation before the turn runs, so it cannot steer an unapproved change.
@@ -900,7 +1175,7 @@ mod tests {
             base: "http://127.0.0.1:1/botOFFLINE".into(),
             app: app.clone(),
             account_id: "m8-bot".into(),
-            pairing_epoch: pairing_code(&app),
+            pairing_epoch: pairing_epoch(&app),
             spool: ChannelStore::open(&app.cfg().home.join("channels.db")).unwrap(),
             dispatch_lock: Arc::new(tokio::sync::Mutex::new(())),
         };
@@ -917,8 +1192,9 @@ mod tests {
         assert!(session.tainted.load(std::sync::atomic::Ordering::SeqCst));
         assert!(app.store.kv_get(&format!("tainted:{}", session.id)).is_some());
         assert!(session.messages[0].text().contains("<untrusted_content source=\"forwarded message\">"), "{}", session.messages[0].text());
-        // Auto mode would write without asking in a clean conversation; here the write asks, a phone
-        // cannot approve it after outside content, and the file is not written.
+        // Auto mode would write without asking in a clean conversation. Outside content makes the
+        // write ask, the same as on the desktop. This bot is offline, so the prompt is not delivered
+        // and the file is not written.
         assert!(!app.workspace.join("notes.txt").exists());
         assert!(session.messages[2].text().starts_with("Permission denied"), "{}", session.messages[2].text());
 
@@ -946,7 +1222,7 @@ mod tests {
             base: "http://127.0.0.1:1/botOFFLINE".into(),
             app: app.clone(),
             account_id: "m8-bot-learning".into(),
-            pairing_epoch: pairing_code(&app),
+            pairing_epoch: pairing_epoch(&app),
             spool: ChannelStore::open(&app.cfg().home.join("channels.db")).unwrap(),
             dispatch_lock: Arc::new(tokio::sync::Mutex::new(())),
         };
@@ -996,6 +1272,16 @@ mod tests {
         ).await.unwrap())
     }
 
+    /// The gateway as Heron starts it, with `token` saved as the configured bot token.
+    fn run_test(
+        app: Arc<App>,
+        api_base: String,
+        token: String,
+    ) -> impl std::future::Future<Output = ()> + Send + 'static {
+        app.cfg().store_secret("telegram_token", &token).unwrap();
+        run(app, api_base, token)
+    }
+
     async fn until(what: &str, check: impl Fn() -> bool) {
         let deadline = std::time::Instant::now() + Duration::from_secs(10);
         while !check() {
@@ -1003,6 +1289,232 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
     }
+
+    async fn mock_telegram_with_send_delay(
+        delay: Duration,
+        fail_poll: bool,
+    ) -> (String, Arc<Mutex<Vec<String>>>) {
+        let paths = Arc::new(Mutex::new(Vec::<String>::new()));
+        let router = axum::Router::new()
+            .fallback(move |axum::extract::State(p): axum::extract::State<Arc<Mutex<Vec<String>>>>, uri: axum::http::Uri| async move {
+                let path = uri.path().to_string();
+                p.lock().unwrap().push(path.clone());
+                if path.ends_with("/sendMessage") {
+                    tokio::time::sleep(delay).await;
+                }
+                let (status, body) = if path.ends_with("/getUpdates") && fail_poll {
+                    (503, json!({"ok": false, "description": "poll unavailable"}))
+                } else if path.ends_with("/getUpdates") {
+                    (200, json!({"ok": true, "result": []}))
+                } else if path.ends_with("/sendMessage") {
+                    (200, json!({"ok": true, "result": {"message_id": 1}}))
+                } else {
+                    (404, json!({"ok": false}))
+                };
+                (axum::http::StatusCode::from_u16(status).unwrap(), axum::Json(body))
+            })
+            .with_state(paths.clone());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        (base, paths)
+    }
+
+    async fn paired_heron(root: &std::path::Path) -> Arc<App> {
+        let app = heron_process(root).await;
+        let _ = pairing_code(&app);
+        let _ = pairing_epoch(&app);
+        app.store.kv_set("telegram_chat", "42").unwrap();
+        app
+    }
+
+    fn queue_test_replies(app: &App, token: &str, count: usize) {
+        let spool = ChannelStore::open(&app.cfg().home.join("channels.db")).unwrap();
+        let token_account = format!("{:x}", Sha256::digest(token.as_bytes()));
+        let epoch = pairing_epoch(app);
+        let identity = ChannelIdentity {
+            kind: ChannelKind::Telegram,
+            account_id: format!("{token_account}:{epoch}"),
+            chat_id: "42".into(),
+            sender_id: "42".into(),
+        };
+        for index in 0..count {
+            let chunk = format!("queued reply {index}");
+            spool.enqueue_parts(
+                &identity,
+                None,
+                &[chunk],
+                &format!("outbox-worker-test-{index}"),
+                crate::util::now_ts(),
+            ).unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn production_gateway_stops_when_configured_token_changes_without_generation_bump() {
+        let (base, paths) = mock_telegram(|_| (200, json!({"ok": true, "result": []}))).await;
+        let dir = tempfile::tempdir().unwrap();
+        let app = heron_process(dir.path()).await;
+        app.cfg().store_secret("telegram_token", "NEW-TOKEN").unwrap();
+        let gateway = tokio::spawn(run(app.clone(), base, "OLD-TOKEN".into()));
+        tokio::time::sleep(Duration::from_millis(100)).await;
+
+        assert!(gateway.is_finished(), "a gateway with a superseded credential must exit");
+        assert!(
+            !paths.lock().unwrap().iter().any(|path| path.ends_with("/getUpdates")),
+            "a superseded credential must not poll Telegram even if generation persistence failed"
+        );
+    }
+
+    /// A saved token that cannot be read right now (a locked Keychain) is not a replaced token: the
+    /// gateway keeps polling and delivering, and still stops once the token reads back different.
+    #[tokio::test]
+    async fn gateway_keeps_running_while_the_saved_token_cannot_be_read() {
+        let (base, paths) = mock_telegram_with_send_delay(Duration::ZERO, false).await;
+        let count = |suffix: &str| paths.lock().unwrap().iter().filter(|p| p.ends_with(suffix)).count();
+        let dir = tempfile::tempdir().unwrap();
+        let app = paired_heron(dir.path()).await;
+        let token = "LOCKED-VAULT";
+        app.cfg().store_secret("telegram_token", token).unwrap();
+        let gateway = tokio::spawn(run(app.clone(), base, token.into()));
+        until("the gateway polls", || count("/getUpdates") > 0).await;
+
+        app.cfg().fail_secret_reads_for_test("telegram_token", true);
+        let polls = count("/getUpdates");
+        until("polling goes on while the token cannot be read", || count("/getUpdates") > polls + 3).await;
+        queue_test_replies(&app, token, 1);
+        until("a queued reply goes out while the token cannot be read", || count("/sendMessage") > 0).await;
+        assert!(!gateway.is_finished(), "an unreadable token is not a changed token");
+
+        app.cfg().fail_secret_reads_for_test("telegram_token", false);
+        let polls = count("/getUpdates");
+        until("polling goes on once the token reads back", || count("/getUpdates") > polls + 3).await;
+        assert!(!gateway.is_finished());
+
+        app.cfg().store_secret("telegram_token", "REPLACED").unwrap();
+        until("a token that reads back different stops the gateway", || gateway.is_finished()).await;
+    }
+
+    #[tokio::test]
+    async fn bump_generation_reports_sqlite_write_failure() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = heron_process(dir.path()).await;
+        app.store.execute_batch_for_test(
+            "CREATE TRIGGER reject_telegram_generation BEFORE INSERT ON kv
+             WHEN NEW.k = 'telegram_generation'
+             BEGIN SELECT RAISE(ABORT, 'injected generation write failure'); END;",
+        );
+
+        assert!(bump_generation(&app).is_err());
+    }
+
+    #[tokio::test]
+    async fn gateway_spawned_before_replacement_cannot_adopt_the_new_generation() {
+        let (base, paths) = mock_telegram(|_| (200, json!({"ok": true, "result": []}))).await;
+        let dir = tempfile::tempdir().unwrap();
+        let app = heron_process(dir.path()).await;
+
+        // Model spawn_if_configured capturing the old credential and generation,
+        // followed by a replacement bump before Tokio first polls the task.
+        let stale_future = run_test(app.clone(), base, "OLD-TOKEN".into());
+        // run() captures the generation synchronously. Do not schedule the
+        // future until after the replacement bump: this deterministically
+        // exercises the delayed-first-poll window.
+        bump_generation(&app).unwrap();
+        let stale_gateway = tokio::spawn(stale_future);
+        tokio::time::sleep(Duration::from_millis(100)).await;
+
+        assert!(stale_gateway.is_finished(), "a stale gateway must exit before polling");
+        assert!(
+            !paths.lock().unwrap().iter().any(|path| path.ends_with("/getUpdates")),
+            "a gateway holding a replaced token must never start polling"
+        );
+    }
+
+    #[tokio::test]
+    async fn legacy_unscoped_outbox_rows_are_discarded_on_gateway_start() {
+        let (base, paths) = mock_telegram_with_send_delay(Duration::ZERO, false).await;
+        let dir = tempfile::tempdir().unwrap();
+        let app = paired_heron(dir.path()).await;
+        let token = "LEGACY-OUTBOX";
+        let spool = ChannelStore::open(&app.cfg().home.join("channels.db")).unwrap();
+        let identity = ChannelIdentity {
+            kind: ChannelKind::Telegram,
+            account_id: format!("{:x}", Sha256::digest(token.as_bytes())),
+            chat_id: "42".into(),
+            sender_id: "42".into(),
+        };
+        spool.enqueue_parts(&identity, None, &["legacy reply".to_string()], "legacy-reply", crate::util::now_ts()).unwrap();
+
+        let gateway = tokio::spawn(run_test(app, base, token.into()));
+        until("legacy outbox purge", || spool.count_pending().unwrap() == 0).await;
+        assert!(
+            !paths.lock().unwrap().iter().any(|path| path.ends_with("/sendMessage")),
+            "an unscoped legacy reply must not be delivered under the new pairing epoch"
+        );
+        gateway.abort();
+    }
+
+    #[tokio::test]
+    async fn previous_pairing_epoch_outbox_is_never_delivered_after_repair() {
+        let (base, paths) = mock_telegram_with_send_delay(Duration::ZERO, false).await;
+        let dir = tempfile::tempdir().unwrap();
+        let app = paired_heron(dir.path()).await;
+        let token = "OUTBOX-OLD-EPOCH";
+        queue_test_replies(&app, token, 1);
+        let old_epoch = pairing_epoch(&app);
+        let new_epoch = rotate_pairing_epoch(&app);
+
+        let gateway = tokio::spawn(run_test(app.clone(), base, token.into()));
+        tokio::time::sleep(Duration::from_millis(600)).await;
+        assert!(
+            !paths.lock().unwrap().iter().any(|path| path.ends_with("/sendMessage")),
+            "a reply queued under the previous pairing epoch was delivered after re-pairing"
+        );
+        gateway.abort();
+
+        let spool = ChannelStore::open(&app.cfg().home.join("channels.db")).unwrap();
+        assert_eq!(spool.count_pending().unwrap(), 1, "the old row is not visible to the new epoch");
+        purge_token_spool(&app, token);
+        assert_eq!(spool.count_pending().unwrap(), 0, "token revocation purges every pairing-scoped outbox row");
+        assert_ne!(old_epoch, new_epoch);
+    }
+
+    #[tokio::test]
+    async fn outbox_retries_continue_when_inbound_polling_is_unavailable() {
+        let (base, paths) = mock_telegram_with_send_delay(Duration::ZERO, true).await;
+        let dir = tempfile::tempdir().unwrap();
+        let app = paired_heron(dir.path()).await;
+        queue_test_replies(&app, "OUTBOX-POLL-FAIL", 1);
+
+        let gateway = tokio::spawn(run_test(app, base, "OUTBOX-POLL-FAIL".into()));
+        until("queued reply delivery while getUpdates is failing", || {
+            paths.lock().unwrap().iter().any(|path| path.ends_with("/sendMessage"))
+        }).await;
+        gateway.abort();
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn draining_outbox_does_not_block_inbound_polling() {
+        let (base, paths) = mock_telegram_with_send_delay(Duration::from_millis(400), false).await;
+        let dir = tempfile::tempdir().unwrap();
+        let app = paired_heron(dir.path()).await;
+        queue_test_replies(&app, "OUTBOX-SLOW-SEND", 3);
+
+        let gateway = tokio::spawn(run_test(app, base, "OUTBOX-SLOW-SEND".into()));
+        let count = |suffix: &str| paths.lock().unwrap().iter()
+            .filter(|path| path.ends_with(suffix)).count();
+        until("first slow outbound send", || count("/sendMessage") > 0).await;
+        let polls_before = count("/getUpdates");
+        tokio::time::sleep(Duration::from_millis(120)).await;
+        let polls_after = count("/getUpdates");
+        assert!(
+            polls_after > polls_before,
+            "inbound polling stopped while sendMessage was in flight: before={polls_before}, after={polls_after}"
+        );
+        gateway.abort();
+    }
+
 
     #[tokio::test]
     async fn telegram_answers_decide_whether_a_reply_is_sent_retried_or_given_up() {
@@ -1036,6 +1548,8 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn one_gateway_per_home_and_a_replaced_token_stops_the_other_process() {
         let (base, paths) = mock_telegram(|_| (200, json!({"ok": true, "result": []}))).await;
+        // The second process runs the same bot. Its own Telegram endpoint tells its polls apart.
+        let (second_base, second_paths) = mock_telegram(|_| (200, json!({"ok": true, "result": []}))).await;
         let polls = |bot: &str| {
             let prefix = format!("/bot{bot}/getUpdates");
             paths.lock().unwrap().iter().filter(|p| **p == prefix).count()
@@ -1044,16 +1558,16 @@ mod tests {
         let daemon = heron_process(dir.path()).await;
         let serve = heron_process(dir.path()).await;
 
-        let old = tokio::spawn(run(daemon.clone(), base.clone(), "OLD".into()));
+        let old = tokio::spawn(run_test(daemon.clone(), base.clone(), "OLD".into()));
         until("the first gateway polls", || polls("OLD") > 0).await;
-        let second = tokio::spawn(run(serve.clone(), base.clone(), "SECOND".into()));
+        let second = tokio::spawn(run(serve.clone(), second_base, "OLD".into()));
         tokio::time::sleep(Duration::from_millis(600)).await;
-        assert_eq!(polls("SECOND"), 0, "a second gateway polled while the first was running");
+        assert!(second_paths.lock().unwrap().is_empty(), "a second gateway polled while the first was running");
         second.abort();
 
         // What set_telegram does in the other process when the owner pastes a new token.
-        bump_generation(&serve);
-        let new = tokio::spawn(run(serve.clone(), base.clone(), "NEW".into()));
+        bump_generation(&serve).unwrap();
+        let new = tokio::spawn(run_test(serve.clone(), base.clone(), "NEW".into()));
         until("the old gateway stops", || old.is_finished()).await;
         until("the new gateway takes over", || polls("NEW") > 0).await;
         let after = polls("OLD");
@@ -1093,21 +1607,22 @@ mod tests {
             Store::in_memory().unwrap(),
             Arc::new(ScriptedLlm::new(vec![])),
         ).await.unwrap());
-        let code = pairing_code(&app);
+        let _code = pairing_code(&app);
+        let epoch = pairing_epoch(&app);
         app.store.kv_set("telegram_chat", "42").unwrap();
         let bot = Bot {
             client: reqwest::Client::new(),
             base: "http://127.0.0.1:1/botDISABLED".into(),
             app: app.clone(),
             account_id: "disposable-bot".into(),
-            pairing_epoch: code,
+            pairing_epoch: epoch,
             spool: ChannelStore::open(&app.cfg().home.join("channels.db")).unwrap(),
             dispatch_lock: Arc::new(tokio::sync::Mutex::new(())),
         };
         assert!(bot.is_current_owner(42));
         // Simulate disconnect/replacement after the turn started but before
         // the LLM requested tool permission.
-        unpair(&app);
+        unpair(&app).unwrap();
         assert!(!bot.is_current_owner(42));
         let shared = Arc::<Shared>::default();
         let approver = TelegramApprover { bot, chat: 42, shared: shared.clone() };
@@ -1152,7 +1667,7 @@ mod tests {
             base: "http://127.0.0.1:1/botOFFLINE".into(),
             app: app.clone(),
             account_id: "stop-bot".into(),
-            pairing_epoch: pairing_code(&app),
+            pairing_epoch: pairing_epoch(&app),
             spool: ChannelStore::open(&app.cfg().home.join("channels.db")).unwrap(),
             dispatch_lock: Arc::new(tokio::sync::Mutex::new(())),
         };
@@ -1198,7 +1713,7 @@ mod tests {
             base: "http://127.0.0.1:1/botOFFLINE".into(),
             app: app.clone(),
             account_id: "drop-bot".into(),
-            pairing_epoch: pairing_code(&app),
+            pairing_epoch: pairing_epoch(&app),
             spool: ChannelStore::open(&app.cfg().home.join("channels.db")).unwrap(),
             dispatch_lock: Arc::new(tokio::sync::Mutex::new(())),
         };
@@ -1302,6 +1817,73 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn unpair_reports_transaction_failure_without_partially_revoking_pairing() {
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = Config { home: dir.path().join("home"), ..Default::default() };
+        let app = App::assemble(
+            cfg,
+            dir.path().join("ws"),
+            Store::in_memory().unwrap(),
+            Arc::new(ScriptedLlm::new(vec![])),
+        ).await.unwrap();
+        app.store.kv_set("telegram_chat", "42").unwrap();
+        app.store.kv_set("telegram_session", "session-before-unpair").unwrap();
+        app.store.kv_set("telegram_pairing_epoch", "old-epoch").unwrap();
+        app.store.execute_batch_for_test(
+            "CREATE TRIGGER reject_pairing_epoch BEFORE INSERT ON kv
+             WHEN NEW.k = 'telegram_pairing_epoch'
+             BEGIN SELECT RAISE(ABORT, 'injected revocation failure'); END;",
+        );
+
+        assert!(unpair(&app).is_err(), "a failed revocation must be reported to the caller");
+        assert_eq!(app.store.kv_get("telegram_chat").as_deref(), Some("42"));
+        assert_eq!(app.store.kv_get("telegram_session").as_deref(), Some("session-before-unpair"));
+        assert_eq!(pairing_epoch(&app), "old-epoch");
+    }
+
+    #[tokio::test]
+    async fn cursor_initialization_failure_does_not_revoke_current_pairing() {
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = Config { home: dir.path().join("home"), ..Default::default() };
+        let app = App::assemble(
+            cfg,
+            dir.path().join("ws"),
+            Store::in_memory().unwrap(),
+            Arc::new(ScriptedLlm::new(vec![])),
+        ).await.unwrap();
+        app.store.kv_set("telegram_chat", "42").unwrap();
+        app.store.kv_set("telegram_session", "session-before-replacement").unwrap();
+        app.store.kv_set("telegram_pairing_epoch", "old-epoch").unwrap();
+        app.store.execute_batch_for_test(
+            "CREATE TRIGGER reject_new_telegram_cursor BEFORE INSERT ON kv
+             WHEN NEW.k LIKE 'telegram_offset_%'
+             BEGIN SELECT RAISE(ABORT, 'injected cursor initialization failure'); END;",
+        );
+
+        assert!(preflight_token_replacement(&app, "NEW-TOKEN").is_err());
+        assert_eq!(app.store.kv_get("telegram_chat").as_deref(), Some("42"));
+        assert_eq!(
+            app.store.kv_get("telegram_session").as_deref(),
+            Some("session-before-replacement")
+        );
+        assert_eq!(pairing_epoch(&app), "old-epoch");
+    }
+
+    #[test]
+    fn telegram_update_cursors_are_scoped_to_the_bot_token() {
+        let store = Store::in_memory().unwrap();
+        store.kv_set("telegram_offset", "982").unwrap();
+
+        let old_account = token_account_id("OLD-TOKEN");
+        assert_eq!(read_offset(&store, &old_account), 982);
+
+        initialize_offset_for_token(&store, "NEW-TOKEN").unwrap();
+        let new_account = token_account_id("NEW-TOKEN");
+        assert_eq!(read_offset(&store, &new_account), 0);
+        assert_eq!(read_offset(&store, &old_account), 982);
+    }
+
+    #[tokio::test]
     async fn unpair_does_not_replay_old_updates_for_the_same_bot() {
         let dir = tempfile::tempdir().unwrap();
         let cfg = Config { home: dir.path().join("home"), ..Default::default() };
@@ -1314,10 +1896,12 @@ mod tests {
         app.store.kv_set("telegram_offset", "982").unwrap();
         app.store.kv_set("telegram_chat", "42").unwrap();
         app.store.kv_set("telegram_session", "abc").unwrap();
-        unpair(&app);
+        app.store.kv_set("telegram_pairing_epoch", "old-epoch").unwrap();
+        unpair(&app).unwrap();
         assert_eq!(app.store.kv_get("telegram_offset").as_deref(), Some("982"));
         assert_eq!(app.store.kv_get("telegram_session").as_deref(), Some(""));
         assert!(paired_chat(&app).is_none());
+        assert_ne!(pairing_epoch(&app), "old-epoch", "unpair atomically revokes the prior pairing epoch");
     }
 
     #[tokio::test]
@@ -1326,6 +1910,7 @@ mod tests {
         let cfg = Config { home: dir.path().join("home"), ..Default::default() };
         let app = App::assemble(cfg, dir.path().join("ws"), Store::in_memory().unwrap(), Arc::new(ScriptedLlm::new(vec![]))).await.unwrap();
         let code = pairing_code(&app);
+        let initial_epoch = pairing_epoch(&app);
         assert_eq!(code.len(), 8);
         assert_eq!(pairing_code(&app), code, "the code is stable until it is used or replaced");
         assert!(same_code(&format!(" {}-{} ", code[..4].to_lowercase(), &code[4..]), &code), "spacing and case do not matter");
@@ -1337,6 +1922,7 @@ mod tests {
         assert!(!pairing_locked(&app));
         assert!(wrong_code(&app), "the last allowed guess locks pairing");
         assert!(pairing_locked(&app));
+        assert_ne!(pairing_epoch(&app), initial_epoch, "locking pairing also invalidates old queued replies");
         let replaced = pairing_code(&app);
         assert_ne!(replaced, code, "the code a guesser was closing in on is gone");
         // Only showing the code in the app (which needs the computer) opens pairing again.

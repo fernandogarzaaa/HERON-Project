@@ -1,0 +1,17 @@
+{
+  "voice_note": "English only. The same three strings are used for every engine that can speak.",
+  "texts": [
+    {
+      "id": "short",
+      "text": "The meeting is on Thursday at noon."
+    },
+    {
+      "id": "medium",
+      "text": "Please remember that the budget review moved to Thursday. Maria is travelling on Wednesday, and Priya needs the final numbers by noon."
+    },
+    {
+      "id": "long",
+      "text": "A tide pool is a rocky pocket of seawater left behind when the tide goes out. Animals that live there, such as anemones, limpets and small crabs, must cope with sudden swings in temperature and salt. Many of them hold tight to the rock until the next tide returns."
+    }
+  ]
+}

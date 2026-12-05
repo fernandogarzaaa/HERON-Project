@@ -30,6 +30,7 @@ import { ActionButton } from "../components/action_button.slint";
 import { ChoiceChip } from "../components/atoms.slint";
 import { ChatMsg, MessageView } from "../components/message.slint";
 import { WrapText } from "../components/wrap_text.slint";
+import { AgentCard } from "agents.slint";
 
 component ModeButton inherits ChoiceChip {
     in property <string> mode;
@@ -46,6 +47,9 @@ export component ComposerView inherits FocusScope {
     in property <bool> busy;
     in property <string> hint;
     in property <bool> reduce-motion;
+    in property <string> agent-name: "Heron";
+    in property <[AgentCard]> agents;
+    callback choose-agent(string, string);
     callback send-message(string);
     callback cancel-reply();
     callback new-session();
@@ -86,6 +90,34 @@ export component ComposerView inherits FocusScope {
             height: 54px;
             alignment: stretch;
             spacing: 8px;
+            agent-chip := Button {
+                text: root.agent-name;
+                width: 88px;
+                clicked => { picker.show(); }
+            }
+            picker := PopupWindow {
+                x: 0px;
+                y: agent-chip.height;
+                close-policy: close-on-click-outside;
+                Rectangle {
+                    background: Theme.surface;
+                    border-width: 1px;
+                    border-color: Theme.line;
+                    border-radius: 8px;
+                    VerticalLayout {
+                        padding: 6px;
+                        spacing: 4px;
+                        for agent in root.agents: Button {
+                            text: agent.name;
+                            width: 160px;
+                            clicked => {
+                                root.choose-agent(agent.id, agent.name);
+                                picker.close();
+                            }
+                        }
+                    }
+                }
+            }
             Rectangle {
                 horizontal-stretch: 1;
                 height: 54px;
@@ -176,6 +208,28 @@ component StarterCard inherits TouchArea {
     }
 }
 
+// Three bars while Heron is still starting. The widths stay put under
+// reduced motion; otherwise one bar is bright at a time.
+component LoadingSkeleton inherits VerticalBox {
+    in property <bool> reduce-motion: false;
+    spacing: 10px;
+    property <int> phase: 0;
+    pulse := Timer {
+        interval: 700ms;
+        running: !reduce-motion;
+        triggered => { phase = Math.mod(phase + 1, 3); }
+    }
+    for bar[idx] in [0.86, 0.62, 0.4]: Rectangle {
+        horizontal-stretch: 0;
+        height: 12px;
+        width: parent.width * bar;
+        border-radius: 6px;
+        background: Theme.line;
+        opacity: reduce-motion ? 0.85 : (phase == idx ? 1 : 0.4);
+        animate opacity { duration: reduce-motion ? 0ms : 180ms; easing: ease-out; }
+    }
+}
+
 component EmptyStateView inherits VerticalBox {
     spacing: 12px;
     vertical-stretch: 0;
@@ -263,6 +317,7 @@ export component ChatView inherits FocusScope {
     in property <bool> can-undo;
     in property <[ChatMsg]> thread;
     in property <bool> show-empty;
+    in property <bool> starting: false;
     in property <bool> has-key;
     in property <bool> demo;
     in property <bool> paused;
@@ -328,6 +383,9 @@ export component ChatView inherits FocusScope {
     callback open-settings();
     callback new-session();
     callback open-palette();
+    callback copy-conversation();
+    in-out property <bool> listening: false;
+    callback talk();
     callback continue-turn();
     callback use-starter(string);
     callback try-demo();
@@ -349,6 +407,8 @@ export component ChatView inherits FocusScope {
                 alignment: space-between;
                 // One line: a long title must not push the thread off the window.
                 Text { text: title; font-size: 20px; font-weight: 600; font-family: Theme.heading-font; overflow: elide; horizontal-stretch: 1; }
+                Button { reduce-motion: root.reduce-motion; text: root.listening ? "End" : "Talk"; clicked => { root.talk(); } }
+                if thread.length > 0: Button { reduce-motion: root.reduce-motion; text: "Copy chat"; clicked => { root.copy-conversation(); } }
                 if can-undo: Button { reduce-motion: root.reduce-motion; text: "Undo last file change"; clicked => { root.undo(); } }
             }
             HorizontalBox {
@@ -395,7 +455,8 @@ export component ChatView inherits FocusScope {
                 width: parent.width;
                 spacing: 12px;
                 alignment: start;
-                if show-empty: EmptyStateView {
+                if show-empty && starting: LoadingSkeleton { reduce-motion: reduce-motion; }
+                if show-empty && !starting: EmptyStateView {
                     has-key: has-key; demo: demo; paused: paused;
                     workspace-short: workspace-short; workspace-full: workspace-full;
                     starters: starters;

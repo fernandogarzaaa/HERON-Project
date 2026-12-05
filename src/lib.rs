@@ -1,5 +1,6 @@
 //! Heron — a local-first personal AI agent.
 pub mod agent;
+pub mod agents;
 pub mod ambient;
 pub mod app;
 pub mod browser;
@@ -29,6 +30,7 @@ pub mod schedule;
 pub mod server;
 pub mod skills;
 pub mod sources;
+pub mod speech;
 pub mod store;
 pub mod telegram;
 pub mod toolchain;
@@ -41,4 +43,6 @@ pub mod ui;
 pub mod ui_prefs;
 pub mod usage;
 pub mod util;
+pub mod voices;
+pub mod voice;
 pub mod workflow;

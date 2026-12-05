@@ -138,7 +138,7 @@ pub struct ChannelStore {
 /// Run `attempt` again after a short wait while it fails as busy, until `budget` has passed on `now`.
 /// The clock and the wait are given, so a test drives time itself; the real ones are
 /// `Instant::now` and `thread::sleep`.
-fn retry_while_busy<T>(
+pub(crate) fn retry_while_busy<T>(
     budget: std::time::Duration,
     mut now: impl FnMut() -> std::time::Instant,
     mut sleep: impl FnMut(std::time::Duration),
@@ -155,10 +155,12 @@ fn retry_while_busy<T>(
     }
 }
 
-fn is_busy(err: &anyhow::Error) -> bool {
+pub(crate) fn is_busy(err: &anyhow::Error) -> bool {
     matches!(
         err.downcast_ref::<rusqlite::Error>(),
-        Some(rusqlite::Error::SqliteFailure(e, _)) if e.code == rusqlite::ErrorCode::DatabaseBusy
+        Some(rusqlite::Error::SqliteFailure(e, _))
+            if e.code == rusqlite::ErrorCode::DatabaseBusy
+                || e.code == rusqlite::ErrorCode::DatabaseLocked
     )
 }
 
@@ -786,6 +788,34 @@ impl ChannelStore {
         Ok(())
     }
 
+    /// Discard legacy outbox rows that predate pairing-epoch scoping.
+    pub fn purge_outbox_account(&self, kind: ChannelKind, account: &str) -> Result<usize> {
+        check_id(account)?;
+        let mut db = self.db.lock().unwrap_or_else(|e| e.into_inner());
+        let tx = Self::write_tx(&mut db)?;
+        let removed = tx.execute(
+            "DELETE FROM channel_outbox WHERE kind=?1 AND account_id=?2",
+            params![kind.name(), account],
+        )?;
+        tx.commit()?;
+        Ok(removed)
+    }
+
+    /// Revoke all pairing-scoped outbox accounts belonging to one bot token.
+    /// Inbound deduplication remains keyed by the token account itself.
+    pub fn purge_outbox_account_prefix(&self, kind: ChannelKind, prefix: &str) -> Result<usize> {
+        check_id(prefix)?;
+        let mut db = self.db.lock().unwrap_or_else(|e| e.into_inner());
+        let tx = Self::write_tx(&mut db)?;
+        let removed = tx.execute(
+            "DELETE FROM channel_outbox
+             WHERE kind=?1 AND substr(account_id, 1, length(?2))=?2",
+            params![kind.name(), prefix],
+        )?;
+        tx.commit()?;
+        Ok(removed)
+    }
+
     pub fn count_pending(&self) -> Result<i64> {
         let db = self.db.lock().unwrap_or_else(|e| e.into_inner());
         db.query_row("SELECT COUNT(*) FROM channel_outbox WHERE status IN ('pending','leased')", [], |r| r.get(0))
@@ -912,6 +942,7 @@ mod tests {
     #[test]
     fn only_a_busy_database_counts_as_busy() {
         assert!(is_busy(&sqlite_error(rusqlite::ffi::SQLITE_BUSY)));
+        assert!(is_busy(&sqlite_error(rusqlite::ffi::SQLITE_LOCKED)));
         assert!(!is_busy(&sqlite_error(rusqlite::ffi::SQLITE_CONSTRAINT)));
         assert!(!is_busy(&anyhow::anyhow!("database is locked")));
     }
