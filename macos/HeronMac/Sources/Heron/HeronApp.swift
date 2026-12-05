@@ -32,8 +32,11 @@ final class Runtime {
             for await status in statuses {
                 switch status {
                 case .starting: model.coreStatus = .starting
-                case .running: model.coreStatus = .running
-                case .restarted:
+                case .running(let endpoint):
+                    ShortcutBridge.remember(endpoint)
+                    model.coreStatus = .running
+                case .restarted(let endpoint):
+                    ShortcutBridge.remember(endpoint)
                     model.coreStatus = .restarted; model.dismissedRestartBanner = false
                     model.chat.coreWentAway()
                 case .stopped(let details):

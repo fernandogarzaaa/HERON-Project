@@ -202,6 +202,7 @@ fn build_router(app: Arc<App>, token: String, loopback_only: bool, http: crate::
         .route("/sessions", get(list_sessions).post(new_session))
         .route("/sessions/{id}", get(get_session).post(update_session).delete(delete_session))
         .route("/chat", post(chat))
+        .route("/ask", post(ask))
         .route("/approve", post(approve))
         .route("/cancel", post(cancel))
         .route("/undo", post(undo))
@@ -948,6 +949,37 @@ async fn run_chat_turn(st: Arc<ServerState>, mut session: Session, message: Stri
     }
     *stage.lock().unwrap_or_else(|e| e.into_inner()) = RunStage::Ended;
     st.app.publish_run_end(&sid, &run_id);
+}
+
+#[derive(Deserialize)]
+struct AskBody {
+    message: String,
+}
+
+/// One request from Siri or Shortcuts. The reply comes back as JSON, not a stream. Anything that
+/// needs approval is parked for the Mac, and the reply says so. The same rules as a chat apply.
+async fn ask(State(st): S, Json(b): Json<AskBody>) -> ApiResult {
+    let message = b.message.trim().to_string();
+    if message.is_empty() {
+        return Err(bad("Say what you want Heron to do."));
+    }
+    if crate::risk_notice::blocks(&st.app.store) {
+        return Err(ApiError(StatusCode::PRECONDITION_REQUIRED, "risk_notice_not_accepted".into()));
+    }
+    st.app.reload_rules();
+    let title = crate::util::preview(&message, 60);
+    let mut session = crate::agent::Session::create(&st.app.store, &title)?;
+    let sid = session.id.clone();
+    let run_id = crate::events::new_run_id();
+    st.app.publish_run_start(&sid, &run_id);
+    let agent = st.app.agent(Arc::new(crate::permissions::ParkingApprover { store: st.app.store.clone(), origin: "Shortcuts".into() }));
+    let sink = st.app.sink_for(&sid, &run_id);
+    let frame = crate::agent::RunFrame::new(crate::agent::turn_run_id(&run_id), st.app.workspace.clone(), st.app.store.clone(), sink.clone());
+    let outcome = crate::agent::in_run(frame, agent.run_turn(&mut session, &message, &sink)).await;
+    st.app.publish_outcome(&sid, &run_id, outcome.as_deref());
+    st.app.publish_run_end(&sid, &run_id);
+    let reply = outcome.map_err(|e| ApiError(StatusCode::BAD_REQUEST, format!("{e:#}")))?;
+    Ok(Json(json!({"reply": reply, "session_id": sid})))
 }
 
 #[derive(Deserialize)]
@@ -6266,6 +6298,14 @@ mod tests {
             let reply = h.send("POST", "/service", json!({"on": true})).await;
             assert_eq!(reply.status, 400, "a Linux test must not write a LaunchAgent");
         }
+    }
+
+    #[tokio::test]
+    async fn api_ask_returns_the_reply() {
+        let h = harness(scripted(vec![Message::assistant("The ferry is at 9.")]), true, |_| {}).await;
+        let body = h.json("POST", "/ask", json!({"message": "When is the ferry?"})).await;
+        assert_eq!(body["reply"], "The ferry is at 9.");
+        assert!(body["session_id"].as_str().unwrap().len() > 4, "{body}");
     }
 
     #[tokio::test]
