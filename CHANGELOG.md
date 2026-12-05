@@ -32,6 +32,7 @@ Desktop:
 - Talk, voice settings and per-agent voices. Kokoro is the recommended voice. Pocket TTS speaks when that voice is selected, and only a voice model whose checksum matches is kept. Microphone audio stays in memory and off the approval path. A voice whose speech engine is not linked into this build is rejected.
 - A Keychain read runs off the main thread. The local endpoint starts without waiting for it.
 - SwiftUI tests remove their temporary UserDefaults suites when they finish.
+- A run's file writes and edits can be put back with `heron undo-run` or `POST /api/runs/{run_id}/undo-files`. Restore goes newest first and stops at a file changed afterwards, unless that file's confirmation is given. A run that is still going is refused. The activity log gains one row, and the model is not given an undo tool.
 - A live activity timeline. Reminders can be paused without deleting them, and a task can be renamed from the list.
 - The window wraps long text, keeps the starter buttons and category chips inside the frame, and draws the dusk theme, motion and a command palette.
 
