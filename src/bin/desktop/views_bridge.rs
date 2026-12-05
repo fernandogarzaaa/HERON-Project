@@ -217,11 +217,13 @@ impl logic::ViewsBridge for HeronViewsBridge {
         Ok(())
     }
 
-    async fn edit_agent(&self, id: &str, instructions: &str, ceiling: &str) -> logic::BridgeResult<()> {
-        self.client
-            .api(Method::POST, &format!("/api/agents/{id}"), Some(serde_json::json!({"instructions": instructions, "mode_ceiling": ceiling})))
-            .await
-            .map_err(err)?;
+    async fn edit_agent(&self, id: &str, instructions: &str, ceiling: &str, voice: &str) -> logic::BridgeResult<()> {
+        let mut body = serde_json::json!({"instructions": instructions, "mode_ceiling": ceiling});
+        if let Some((engine, voice_id)) = voice.split_once(':') {
+            body["voice_engine"] = serde_json::json!(engine);
+            body["voice_id"] = serde_json::json!(voice_id);
+        }
+        self.client.api(Method::POST, &format!("/api/agents/{id}"), Some(body)).await.map_err(err)?;
         Ok(())
     }
 

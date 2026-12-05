@@ -436,6 +436,7 @@ pub fn refresh_agents(ui: Weak<MainWindow>, ctrl: &Arc<ViewsController>) {
                     detail: format!("{}{calls}", a.mode_ceiling).into(),
                     instructions: a.instructions.clone().into(),
                     ceiling: a.mode_ceiling.clone().into(),
+                    voice: format!("{}:{}", if a.voice.engine.is_empty() { "kokoro" } else { a.voice.engine.as_str() }, if a.voice.voice_id.is_empty() { "af_heart" } else { a.voice.voice_id.as_str() }).into(),
                 }
             })
             .collect();
@@ -1210,15 +1211,16 @@ pub fn bind_window(window: &MainWindow, ctrl: &Arc<ViewsController>) {
     });
     let agents_weak = window.as_weak();
     let agents = ctrl.clone();
-    window.on_agents_save_edit(move |id, instructions, ceiling| {
+    window.on_agents_save_edit(move |id, instructions, ceiling, voice| {
         let id = id.to_string();
         let instructions = instructions.to_string();
         let ceiling = ceiling.to_string();
+        let voice = voice.to_string();
         let ctrl = agents.clone();
         let rt = ctrl.rt.clone();
         let weak = agents_weak.clone();
         rt.spawn(async move {
-            let succeeded = ctrl.bridge.edit_agent(&id, &instructions, &ceiling).await.is_ok();
+            let succeeded = ctrl.bridge.edit_agent(&id, &instructions, &ceiling, &voice).await.is_ok();
             let weak_for_feedback = weak.clone();
             let _ = slint::invoke_from_event_loop(move || {
                 if let Some(window) = weak_for_feedback.upgrade() {

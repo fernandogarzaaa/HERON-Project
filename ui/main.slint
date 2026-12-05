@@ -240,7 +240,8 @@ export component MainWindow inherits Window {
     in-out property <string> agents-editing-id: "";
     in-out property <string> agents-edit-instructions: "";
     in-out property <string> agents-edit-ceiling: "ask";
-    callback agents-save-edit(string, string, string);
+    callback agents-save-edit(string, string, string, string);
+    in-out property <string> agents-edit-voice: "kokoro:af_heart";
     in-out property <int> tasks-editing-id: -1;
     in-out property <string> tasks-edit-title: "";
     // Reminders.
@@ -482,7 +483,7 @@ export component MainWindow inherits Window {
     callback talk();
     in-out property <string> composer-agent-id: "heron";
     in-out property <string> composer-agent-name: "Heron";
-    in-out property <[AgentCard]> composer-agents: [{ id: "heron", name: "Heron", detail: "", instructions: "", ceiling: "" }];
+    in-out property <[AgentCard]> composer-agents: [{ id: "heron", name: "Heron", detail: "", instructions: "", ceiling: "", voice: "kokoro:af_heart" }];
     callback choose-agent(string, string);
 
     MenuBar {
@@ -867,9 +868,10 @@ export component MainWindow inherits Window {
                     editing-id <=> root.agents-editing-id;
                     edit-instructions <=> root.agents-edit-instructions;
                     edit-ceiling <=> root.agents-edit-ceiling;
+                    edit-voice <=> root.agents-edit-voice;
                     add-agent(a0) => { root.agents-add-agent(a0); }
                     archive-agent(a0) => { root.agents-archive-agent(a0); }
-                    save-edit(a0, a1, a2) => { root.agents-save-edit(a0, a1, a2); }
+                    save-edit(a0, a1, a2, a3) => { root.agents-save-edit(a0, a1, a2, a3); }
                 }
             }
             VerticalLayout {

@@ -42,5 +42,6 @@ pub mod ui;
 pub mod ui_prefs;
 pub mod usage;
 pub mod util;
+pub mod voices;
 pub mod voice;
 pub mod workflow;

@@ -1211,7 +1211,7 @@ async fn delete_memory(State(st): S, Path(id): Path<i64>) -> ApiResult {
 }
 
 fn agent_json(agent: &crate::agents::NamedAgent) -> Value {
-    json!({"id": agent.id, "name": agent.name, "call_names": agent.call_names, "instructions": agent.instructions, "mode_ceiling": agent.mode_ceiling})
+    json!({"id": agent.id, "name": agent.name, "call_names": agent.call_names, "instructions": agent.instructions, "mode_ceiling": agent.mode_ceiling, "voice": {"engine": agent.voice.engine, "voice_id": agent.voice.voice_id}})
 }
 
 async fn list_named_agents(State(st): S) -> ApiResult {
@@ -1240,11 +1240,24 @@ async fn add_named_agent(State(st): S, Json(b): Json<Value>) -> ApiResult {
     }
 }
 
+fn voice_error(msg: &str) -> ApiError {
+    if msg.contains("default_agent") {
+        ApiError(StatusCode::CONFLICT, "Heron is edited in Settings.".into())
+    } else if msg.contains("unknown_agent") {
+        ApiError(StatusCode::NOT_FOUND, "That agent is not on this computer.".into())
+    } else {
+        bad(msg)
+    }
+}
+
 async fn edit_named_agent(State(st): S, Path(id): Path<String>, Json(b): Json<Value>) -> ApiResult {
     let name = b.get("name").and_then(|v| v.as_str()).unwrap_or("");
     let instructions = b.get("instructions").and_then(|v| v.as_str()).unwrap_or("");
     let ceiling = b.get("mode_ceiling").and_then(|v| v.as_str()).filter(|s| !s.is_empty()).unwrap_or("ask");
     let call_names = b.get("call_names").and_then(|v| v.as_array()).map(|names| names.iter().filter_map(|v| v.as_str().map(str::to_string)).collect()).unwrap_or_default();
+    if let (Some(engine), Some(voice_id)) = (b.get("voice_engine").and_then(|v| v.as_str()), b.get("voice_id").and_then(|v| v.as_str())) {
+        crate::agents::set_voice(&st.app.store, &id, crate::voices::AgentVoice { engine: engine.to_string(), voice_id: voice_id.to_string() }).map_err(|e| voice_error(&e.to_string()))?;
+    }
     match crate::agents::update(&st.app.store, &id, name, instructions, ceiling, call_names) {
         Ok(agent) => Ok(Json(agent_json(&agent))),
         Err(e) => {
@@ -2296,6 +2309,10 @@ mod tests {
         let made = h.json("POST", "/agents", json!({"name": "Mango"})).await;
         let edited = h.json("POST", "/agents/mango", json!({"instructions": "Keep the garden notes.", "mode_ceiling": "readonly"})).await;
         assert_eq!((edited["instructions"].as_str(), edited["mode_ceiling"].as_str()), (Some("Keep the garden notes."), Some("readonly")));
+        assert_eq!(edited["voice"]["voice_id"], "af_heart");
+        let voiced = h.json("POST", "/agents/mango", json!({"instructions": "Keep the garden notes.", "voice_engine": "kokoro", "voice_id": "bm_george"})).await;
+        assert_eq!(voiced["voice"]["voice_id"], "bm_george");
+        assert_eq!(h.send("POST", "/agents/mango", json!({"voice_engine": "pocket", "voice_id": "owner"})).await.status, 400);
         assert_eq!(h.send("POST", "/agents/heron", json!({"instructions": "no"})).await.status, 409);
         let _ = made;
     }
