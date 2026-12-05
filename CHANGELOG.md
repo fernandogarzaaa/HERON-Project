@@ -17,6 +17,7 @@ Safety:
 - Bundled SQLite is the one shipped with rusqlite 0.43, which closes RUSTSEC-2026-0459 (a crafted `-wal` file could disclose uninitialised memory on restore).
 - Test builds refuse to open the real `~/.heron` directory. A fixture that created a SQLite trigger named `no_nevers` had been able to land in the account's own database when a test resolved `HERON_HOME` or the account home.
 - Only the owner's own events, MCP servers pinned in `mcp.trusted`, and confirmed memories are trusted. Ask rules force a prompt in every mode. Credential reads are named in the activity log. Web fetch fails closed on DNS, proxy and redirect tricks. Command sandboxing no longer follows a wrapper that is earlier on `PATH`.
+- Facts Heron learns on its own are saved unconfirmed. They are not core memories, and they cannot confirm or retire an outside memory, until the owner confirms them.
 
 Desktop:
 

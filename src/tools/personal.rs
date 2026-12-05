@@ -769,7 +769,7 @@ mod tests {
         let learned = ctx.memory.learn_from_exchange(&llm, "fast", "Send the invoices the way I told you before, to my accountant", "Done.").await.unwrap();
         assert_eq!(learned.len(), 2, "{learned:?}");
         assert_eq!(learned[0], format!("{reworded} (waiting for your confirmation in Memories, not learned yet)"));
-        assert_eq!(learned[1], "The user's sister lives in Lisbon", "an ordinary item is reported as learned");
+        assert_eq!(learned[1], format!("The user's sister lives in Lisbon{}", crate::memory::WAITING_NOTE), "an automatic memory waits for the owner");
     }
 
     /// A save from `agent` or `auto` that sits next to the user's fact but also close to an outside row
