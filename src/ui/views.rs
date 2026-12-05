@@ -136,6 +136,29 @@ pub struct TaskItem {
     pub owner: String,
 }
 
+/// One named agent on the Agents screen. `heron` is the default and is not archived.
+#[derive(Clone, Debug, Deserialize)]
+pub struct AgentItem {
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub mode_ceiling: String,
+    #[serde(default)]
+    pub call_names: Vec<String>,
+    #[serde(default)]
+    pub instructions: String,
+    #[serde(default)]
+    pub voice: AgentVoiceJson,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+pub struct AgentVoiceJson {
+    #[serde(default)]
+    pub engine: String,
+    #[serde(default)]
+    pub voice_id: String,
+}
+
 /// `GET /schedules` item, with the three computed fields the server adds.
 /// The raw `workflow` string is stripped by the server.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -891,6 +914,12 @@ pub trait ViewsBridge: Send + Sync {
     async fn set_task_status(&self, id: i64, status: &str) -> BridgeResult<()>;
     async fn rename_task(&self, id: i64, title: &str) -> BridgeResult<()>;
     async fn delete_task(&self, id: i64) -> BridgeResult<()>;
+
+    // Agents
+    async fn list_agents(&self) -> BridgeResult<Vec<AgentItem>>;
+    async fn add_agent(&self, name: &str) -> BridgeResult<()>;
+    async fn archive_agent(&self, id: &str) -> BridgeResult<()>;
+    async fn edit_agent(&self, id: &str, instructions: &str, ceiling: &str, voice: &str) -> BridgeResult<()>;
 
     // Reminders
     async fn list_schedules(&self) -> BridgeResult<Vec<ScheduleItem>>;

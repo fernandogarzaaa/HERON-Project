@@ -464,7 +464,8 @@ async fn a_failed_record_write_keeps_the_old_entries() {
 #[ignore = "requires an authorized, unlocked native credential vault"]
 async fn reconnecting_the_same_account_keeps_its_data_vault_live() {
     let dir = tempfile::tempdir().unwrap();
-    // Not enrolled in the test vault: this reaches the real Keychain or Credential Manager.
+    // Not enrolled in the test vault: this goes through `vault_backend`, which in a test build is
+    // a stand-in made of files, not the real Keychain or Credential Manager.
     let cfg = Config { home: dir.path().join("oauth-vault-qualification"), ..Default::default() };
     let app = App::assemble(cfg, dir.path().join("ws"), Store::in_memory().unwrap(), Arc::new(ScriptedLlm::new(vec![]))).await.unwrap();
     let a = acct(SUB_A);

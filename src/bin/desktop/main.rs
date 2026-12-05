@@ -9,6 +9,7 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 mod bridge;
+mod mic;
 mod models;
 mod setup;
 mod setup_bridge;
@@ -132,6 +133,7 @@ fn send_message(
     bridge: &Bridge,
     text: &str,
     session_id: Option<String>,
+    agent: &str,
 ) {
     let text = text.to_string();
     if text.trim().is_empty() {
@@ -193,8 +195,9 @@ fn send_message(
     // ChatEvent::Error instead of dropping it.
     let client = bridge.client().clone();
     let tx_err = tx.clone();
+    let agent = agent.to_string();
     bridge.spawn(async move {
-        if let Err(e) = client.stream_chat(session_id.as_deref(), &text, tx).await {
+        if let Err(e) = client.stream_chat(session_id.as_deref(), &text, Some(&agent), tx).await {
             let _ = tx_err.send(ChatEvent::Error {
                 message: format!("{e:#}"),
             }).await;
@@ -354,7 +357,8 @@ fn main() {
             window.on_send_message(move |text| {
                 let Some(window) = weak.upgrade() else { return };
                 let sid = current_session_id(&window);
-                send_message(&window, &chat, &bridge, &text, sid);
+                let agent = window.get_composer_agent_id().to_string();
+                send_message(&window, &chat, &bridge, &text, sid, &agent);
             });
         }
 
@@ -522,6 +526,33 @@ fn main() {
         window.on_copy_requested(move |text| copy_to_clipboard(&clipboard_for_text, &text));
         let clipboard_for_chat = clipboard;
         let weak = window.as_weak();
+        let voice = Arc::new(Mutex::new(heron::voice::LiveVoice::new()));
+        let mic_stream = std::rc::Rc::new(std::cell::RefCell::new(None::<cpal::Stream>));
+        let weak_for_talk = window.as_weak();
+        window.on_talk(move || {
+            let Some(window) = weak_for_talk.upgrade() else { return };
+            let open = voice.lock().expect("voice").toggle();
+            if open {
+                match mic::open_default(voice.clone()) {
+                    Ok(stream) => *mic_stream.borrow_mut() = Some(stream),
+                    Err(err) => {
+                        voice.lock().expect("voice").toggle();
+                        eprintln!("heron: {err:#}");
+                        window.set_listening(false);
+                        return;
+                    }
+                }
+            } else {
+                *mic_stream.borrow_mut() = None;
+            }
+            window.set_listening(open);
+        });
+        let weak_for_agent = window.as_weak();
+        window.on_choose_agent(move |id, name| {
+            let Some(window) = weak_for_agent.upgrade() else { return };
+            window.set_composer_agent_id(id);
+            window.set_composer_agent_name(name);
+        });
         window.on_copy_conversation(move || {
             let Some(window) = weak.upgrade() else { return };
             let text = models::transcript(&window.get_messages());
@@ -546,7 +577,8 @@ fn main() {
             window.on_use_starter(move |prompt| {
                 let Some(window) = weak.upgrade() else { return };
                 let sid = current_session_id(&window);
-                send_message(&window, &chat, &bridge, &prompt, sid);
+                let agent = window.get_composer_agent_id().to_string();
+                send_message(&window, &chat, &bridge, &prompt, sid, &agent);
             });
         }
 
@@ -558,12 +590,14 @@ fn main() {
             window.on_continue_turn(move || {
                 let Some(window) = weak.upgrade() else { return };
                 let sid = current_session_id(&window);
+                let agent = window.get_composer_agent_id().to_string();
                 send_message(
                     &window,
                     &chat,
                     &bridge,
                     "Continue from where you left off.",
                     sid,
+                    &agent,
                 );
             });
         }
@@ -677,7 +711,8 @@ fn main() {
                         if let Some(ctrl) = slot_task.lock().unwrap().as_ref() {
                             ctrl.set_current_session(session_id.clone());
                         }
-                        send_message(&window, &chat_task, &bridge_task, &prompt, session_id);
+                        let agent = window.get_composer_agent_id().to_string();
+                        send_message(&window, &chat_task, &bridge_task, &prompt, session_id, &agent);
                     });
                 });
             }) as Arc<dyn Fn(String, Option<String>) + Send + Sync>
@@ -937,7 +972,7 @@ mod window_layout_tests {
         ui.set_backend_status("Ready".into());
         ui.set_reduce_motion(true);
         let views = [
-            "chat", "onboarding", "awareness", "memory", "tasks", "reminders", "usage", "activity", "settings",
+            "chat", "onboarding", "awareness", "memory", "tasks", "reminders", "usage", "activity", "agents", "settings",
         ];
         for state in ["empty", "populated"] {
             if state == "populated" {

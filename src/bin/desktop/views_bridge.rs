@@ -202,6 +202,31 @@ impl logic::ViewsBridge for HeronViewsBridge {
         Ok(())
     }
 
+    async fn list_agents(&self) -> logic::BridgeResult<Vec<logic::AgentItem>> {
+        let value = self.client.api(Method::GET, "/api/agents", None).await.map_err(err)?;
+        from_value(value)
+    }
+
+    async fn add_agent(&self, name: &str) -> logic::BridgeResult<()> {
+        self.client.api(Method::POST, "/api/agents", Some(serde_json::json!({"name": name}))).await.map_err(err)?;
+        Ok(())
+    }
+
+    async fn archive_agent(&self, id: &str) -> logic::BridgeResult<()> {
+        self.client.api(Method::DELETE, &format!("/api/agents/{id}"), None).await.map_err(err)?;
+        Ok(())
+    }
+
+    async fn edit_agent(&self, id: &str, instructions: &str, ceiling: &str, voice: &str) -> logic::BridgeResult<()> {
+        let mut body = serde_json::json!({"instructions": instructions, "mode_ceiling": ceiling});
+        if let Some((engine, voice_id)) = voice.split_once(':') {
+            body["voice_engine"] = serde_json::json!(engine);
+            body["voice_id"] = serde_json::json!(voice_id);
+        }
+        self.client.api(Method::POST, &format!("/api/agents/{id}"), Some(body)).await.map_err(err)?;
+        Ok(())
+    }
+
     async fn list_schedules(&self) -> logic::BridgeResult<Vec<logic::ScheduleItem>> {
         let value = self
             .client

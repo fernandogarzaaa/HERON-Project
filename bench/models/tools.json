@@ -1,0 +1,103 @@
+{
+  "note": "Snapshot of the Heron tools the core-task prompts need, copied from src/tools on 2026-12-04. The harness does not import the crate.",
+  "tools": [
+    {
+      "name": "read_file",
+      "description": "Read a text file. Returns numbered lines. Use offset/limit for large files.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "path": {"type": "string", "description": "Path relative to the workspace"},
+          "offset": {"type": "integer"},
+          "limit": {"type": "integer"}
+        },
+        "required": ["path"]
+      }
+    },
+    {
+      "name": "write_file",
+      "description": "Create or overwrite a file with the given content. Parent directories are created.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "path": {"type": "string"},
+          "content": {"type": "string"}
+        },
+        "required": ["path", "content"]
+      }
+    },
+    {
+      "name": "edit_file",
+      "description": "Replace an exact string in a file. old_string must match exactly and be unique unless replace_all is true.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "path": {"type": "string"},
+          "old_string": {"type": "string"},
+          "new_string": {"type": "string"},
+          "replace_all": {"type": "boolean"}
+        },
+        "required": ["path", "old_string", "new_string"]
+      }
+    },
+    {
+      "name": "remember",
+      "description": "Save a durable fact to long-term memory, written as a self-contained sentence.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "content": {"type": "string"},
+          "kind": {"type": "string", "enum": ["profile", "preference", "workflow", "project", "person", "fact"]}
+        },
+        "required": ["content"]
+      }
+    },
+    {
+      "name": "task_add",
+      "description": "Add a task to the user's to-do list.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "title": {"type": "string"},
+          "notes": {"type": "string"}
+        },
+        "required": ["title"]
+      }
+    },
+    {
+      "name": "schedule_add",
+      "description": "Schedule a reminder. when accepts phrases such as 'weekdays 8:00'. prompt is the task given at that time.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "when": {"type": "string"},
+          "prompt": {"type": "string"},
+          "name": {"type": "string"}
+        },
+        "required": ["when", "prompt"]
+      }
+    },
+    {
+      "name": "shell",
+      "description": "Run a bash command in the workspace directory and return its output and exit code.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "command": {"type": "string"}
+        },
+        "required": ["command"]
+      }
+    },
+    {
+      "name": "web_fetch",
+      "description": "Fetch a public web page and return it as readable text.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "url": {"type": "string"}
+        },
+        "required": ["url"]
+      }
+    }
+  ]
+}

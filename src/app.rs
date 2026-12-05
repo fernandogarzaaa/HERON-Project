@@ -1253,9 +1253,11 @@ impl App {
         self.events.publish(session_id, run_id, json);
     }
 
-    /// Publish the first event of a run: `session {id, run_id}`.
+    /// Publish the first event of a run: `session {id, run_id, agent}`.
     pub fn publish_run_start(&self, session_id: &str, run_id: &str) {
-        self.events.publish(session_id, run_id, serde_json::json!({"type": "session", "id": session_id, "run_id": run_id}));
+        let id = crate::agents::session_agent(&self.store, session_id);
+        let name = crate::agents::agent_label(&self.store, &id);
+        self.events.publish(session_id, run_id, serde_json::json!({"type": "session", "id": session_id, "run_id": run_id, "agent": {"id": id, "name": name}}));
     }
 
     /// Publish the last event of a run.

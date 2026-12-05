@@ -25,6 +25,44 @@ use tokio::sync::oneshot;
 
 const INDEX_HTML: &str = include_str!("../assets/index.html");
 
+// Credential replacement and removal must be one serialized transition. The
+// Tokio mutex covers handlers in this process; the home-scoped file lock below
+// also serializes separate `heron serve` processes sharing the same HERON_HOME.
+// Keep the lock file in place: unlinking a locked inode can let another process
+// lock a new inode while the first process still holds the old one.
+static TELEGRAM_CREDENTIAL_TRANSITION: tokio::sync::Mutex<()> =
+    tokio::sync::Mutex::const_new(());
+
+fn open_telegram_credential_transition_lock(home: std::path::PathBuf) -> Result<std::fs::File> {
+    std::fs::create_dir_all(&home)?;
+    let home = std::fs::canonicalize(home)?;
+    let path = home.join("telegram-credential-transition.lock");
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true).write(true).create(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let file = options.open(path)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
+    }
+    // File locks are released by the OS when this handle is dropped or the
+    // process exits. This is deliberately blocking and is only called via
+    // spawn_blocking from an async request handler.
+    file.lock()?;
+    Ok(file)
+}
+
+async fn acquire_telegram_credential_transition_lock(
+    home: std::path::PathBuf,
+) -> Result<std::fs::File> {
+    tokio::task::spawn_blocking(move || open_telegram_credential_transition_lock(home)).await?
+}
+
 /// A live approval waiting for `POST /api/approve`.
 struct PendingApproval {
     session_id: String,
@@ -171,6 +209,8 @@ fn build_router(app: Arc<App>, token: String, loopback_only: bool, http: crate::
         .route("/memories", get(list_memories).post(add_memory))
         .route("/memories/{id}", post(edit_memory).delete(delete_memory))
         .route("/memories/{id}/confirm", post(confirm_memory))
+        .route("/agents", get(list_named_agents).post(add_named_agent))
+        .route("/agents/{id}", post(edit_named_agent).delete(archive_named_agent))
         .route("/tasks", get(list_tasks).post(add_task))
         .route("/tasks/{id}", post(update_task).delete(delete_task))
         .route("/schedules", get(list_schedules).post(add_schedule))
@@ -721,6 +761,9 @@ impl Approver for WebApprover {
 struct ChatBody {
     session_id: Option<String>,
     message: String,
+    /// The composer picker. It beats an `@Name` at the start of the message.
+    #[serde(default)]
+    agent: Option<String>,
 }
 
 fn session_busy() -> Response {
@@ -736,15 +779,21 @@ async fn chat(State(st): S, Json(body): Json<ChatBody>) -> std::result::Result<R
     if crate::risk_notice::blocks(&st.app.store) {
         return Err(ApiError(StatusCode::PRECONDITION_REQUIRED, "risk_notice_not_accepted".into()));
     }
-    if let Some(id) = body.session_id.as_deref().filter(|s| !s.is_empty()) {
-        if st.running.lock().unwrap().contains_key(id) {
-            return Ok(session_busy());
+    let route = crate::agents::route_chat(&st.app.store, body.session_id.as_deref(), &message, body.agent.as_deref()).map_err(|e| {
+        let msg = e.to_string();
+        if msg == "empty" {
+            bad("Type a message first.")
+        } else if msg == "unknown_agent" {
+            ApiError(StatusCode::NOT_FOUND, "That agent is not on this computer.".into())
+        } else {
+            ApiError(StatusCode::BAD_REQUEST, msg)
         }
+    })?;
+    if st.running.lock().unwrap().contains_key(&route.session_id) {
+        return Ok(session_busy());
     }
-    let session = match body.session_id.as_deref().filter(|s| !s.is_empty()) {
-        Some(id) => Session::load(&st.app.store, id).map_err(|e| ApiError(StatusCode::NOT_FOUND, e.to_string()))?,
-        None => Session::create(&st.app.store, "")?,
-    };
+    let session = Session::load(&st.app.store, &route.session_id).map_err(|e| ApiError(StatusCode::NOT_FOUND, e.to_string()))?;
+    let message = route.text;
     let sid = session.id.clone();
     let run_id = crate::events::new_run_id();
     // Subscribed before the run's first event, so this response sees all of them.
@@ -1212,6 +1261,79 @@ async fn edit_memory(State(st): S, Path(id): Path<i64>, Json(b): Json<Value>) ->
 
 async fn delete_memory(State(st): S, Path(id): Path<i64>) -> ApiResult {
     Ok(Json(json!({"deleted": st.app.store.delete_memory(id)?})))
+}
+
+fn agent_json(agent: &crate::agents::NamedAgent) -> Value {
+    json!({"id": agent.id, "name": agent.name, "call_names": agent.call_names, "instructions": agent.instructions, "mode_ceiling": agent.mode_ceiling, "voice": {"engine": agent.voice.engine, "voice_id": agent.voice.voice_id}})
+}
+
+async fn list_named_agents(State(st): S) -> ApiResult {
+    let mut rows = vec![json!({"id": "heron", "name": "Heron", "call_names": ["heron"], "instructions": "", "mode_ceiling": st.app.policy.mode().name()})];
+    for agent in crate::agents::list(&st.app.store)? {
+        rows.push(agent_json(&agent));
+    }
+    Ok(Json(json!(rows)))
+}
+
+async fn add_named_agent(State(st): S, Json(b): Json<Value>) -> ApiResult {
+    let name = b.get("name").and_then(|v| v.as_str()).unwrap_or("");
+    let instructions = b.get("instructions").and_then(|v| v.as_str()).unwrap_or("");
+    let ceiling = b.get("mode_ceiling").and_then(|v| v.as_str()).filter(|s| !s.is_empty()).unwrap_or("ask");
+    let call_names = b.get("call_names").and_then(|v| v.as_array()).map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_string)).collect()).unwrap_or_else(|| vec![name.trim().to_string()]);
+    match crate::agents::create(&st.app.store, name, instructions, ceiling, call_names) {
+        Ok(agent) => Ok(Json(agent_json(&agent))),
+        Err(e) => {
+            let msg = e.to_string();
+            if msg.contains("name_taken") {
+                Err(ApiError(StatusCode::CONFLICT, "An agent already uses that name.".into()))
+            } else {
+                Err(bad("Give the agent a name that is not reserved."))
+            }
+        }
+    }
+}
+
+fn voice_error(msg: &str) -> ApiError {
+    if msg.contains("default_agent") {
+        ApiError(StatusCode::CONFLICT, "Heron is edited in Settings.".into())
+    } else if msg.contains("unknown_agent") {
+        ApiError(StatusCode::NOT_FOUND, "That agent is not on this computer.".into())
+    } else {
+        bad(msg)
+    }
+}
+
+async fn edit_named_agent(State(st): S, Path(id): Path<String>, Json(b): Json<Value>) -> ApiResult {
+    let name = b.get("name").and_then(|v| v.as_str()).unwrap_or("");
+    let instructions = b.get("instructions").and_then(|v| v.as_str()).unwrap_or("");
+    let ceiling = b.get("mode_ceiling").and_then(|v| v.as_str()).filter(|s| !s.is_empty()).unwrap_or("ask");
+    let call_names = b.get("call_names").and_then(|v| v.as_array()).map(|names| names.iter().filter_map(|v| v.as_str().map(str::to_string)).collect()).unwrap_or_default();
+    if let (Some(engine), Some(voice_id)) = (b.get("voice_engine").and_then(|v| v.as_str()), b.get("voice_id").and_then(|v| v.as_str())) {
+        crate::agents::set_voice(&st.app.store, &id, crate::voices::AgentVoice { engine: engine.to_string(), voice_id: voice_id.to_string() }).map_err(|e| voice_error(&e.to_string()))?;
+    }
+    match crate::agents::update(&st.app.store, &id, name, instructions, ceiling, call_names) {
+        Ok(agent) => Ok(Json(agent_json(&agent))),
+        Err(e) => {
+            let msg = e.to_string();
+            if msg.contains("unknown_agent") {
+                Err(ApiError(StatusCode::NOT_FOUND, "That agent is not on this computer.".into()))
+            } else if msg.contains("default_agent") {
+                Err(ApiError(StatusCode::CONFLICT, "Heron is edited in Settings.".into()))
+            } else if msg.contains("name_taken") {
+                Err(ApiError(StatusCode::CONFLICT, "An agent already uses that name.".into()))
+            } else {
+                Err(bad("That agent could not be saved."))
+            }
+        }
+    }
+}
+
+async fn archive_named_agent(State(st): S, Path(id): Path<String>) -> ApiResult {
+    match crate::agents::remove(&st.app.store, &id) {
+        Ok(true) => Ok(Json(json!({"deleted": true}))),
+        Ok(false) => Err(ApiError(StatusCode::NOT_FOUND, "That agent is not on this computer.".into())),
+        Err(_) => Err(ApiError(StatusCode::CONFLICT, "Heron is the default agent and stays.".into())),
+    }
 }
 
 async fn list_tasks(State(st): S) -> ApiResult {
@@ -1682,28 +1804,60 @@ async fn set_telegram(State(st): S, Json(b): Json<Value>) -> ApiResult {
     if !valid {
         return Err(bad("That does not look like a bot token. Create a bot with @BotFather in Telegram and paste the token it gives you."));
     }
+    // Serialize the complete credential transition, including verification,
+    // so a concurrent DELETE cannot remove a token installed by this POST.
+    let _transition = TELEGRAM_CREDENTIAL_TRANSITION.lock().await;
     let cfg = st.app.cfg();
-    let old_token = cfg.secret("telegram_token");
+    cfg.ensure_home()?;
+    let _interprocess_transition =
+        acquire_telegram_credential_transition_lock(cfg.home.clone()).await?;
+    // A saved token that cannot be read is not "no token": taking it as one would revoke the pairing
+    // below. A token an older build saved under an alias spelling of the home counts as saved.
+    let old_token = cfg.secret_checked("telegram_token")?;
+    let replacing = old_token.as_deref() != Some(token);
     // A wrong or revoked token would otherwise unpair the phone and leave a gateway that never connects.
-    if old_token.as_deref() != Some(token) {
+    if replacing {
         crate::telegram::verify_token(&cfg.telegram.api_base, token).await.map_err(|msg| bad(&msg))?;
     }
     if !cfg!(any(target_os = "macos", windows)) {
         return Err(ApiError(StatusCode::NOT_IMPLEMENTED,
             "Telegram bot credentials require a verified native vault; Linux is not yet supported.".into()));
     }
-    // Install first or fail without changing the previous pairing/task.
-    // No plaintext-file fallback is permitted for bot credentials.
-    cfg.store_vault_only_secret("telegram_token", token)?;
-    if old_token.as_deref() != Some(token) {
+    if replacing {
+        // Cursor initialization is a safe preflight. If SQLite cannot persist
+        // it, preserve the current pairing and leave the running gateway alone.
+        crate::telegram::preflight_token_replacement(&st.app, token)?;
         crate::telegram::stop(&st.app);
         // A gateway in another Heron process sharing this home stops on its next poll.
-        crate::telegram::bump_generation(&st.app);
-        if let Some(old) = &old_token {
-            crate::telegram::purge_token_spool(&st.app, old);
+        if let Err(err) = crate::telegram::bump_generation(&st.app) {
+            crate::telegram::spawn_if_configured(&st.app);
+            return Err(err.into());
         }
-        crate::telegram::unpair(&st.app);
-        let _ = st.app.store.kv_set("telegram_offset", "0");
+        // The durable pairing revocation must commit before the credential can change.
+        // If it fails, leave the old token/pairing intact and restart the old gateway.
+        if let Err(err) = crate::telegram::unpair(&st.app) {
+            crate::telegram::spawn_if_configured(&st.app);
+            return Err(err.into());
+        }
+        // No plaintext-file fallback is permitted for bot credentials.
+        if let Err(err) = cfg.store_vault_only_secret("telegram_token", token) {
+            // The pairing is already revoked. The old token stays configured, so the old bot
+            // restarts unpaired and Settings shows a new pairing code.
+            crate::telegram::spawn_if_configured(&st.app);
+            return Err(err.into());
+        }
+        // A second process may have started with the old token after the first
+        // generation bump but before the vault write. Fence that gateway too.
+        if let Err(err) = crate::telegram::bump_generation(&st.app) {
+            // The new credential is already installed. Start it, while production
+            // gateways independently verify their captured token against the vault;
+            // stale processes therefore exit even if the generation write failed.
+            crate::telegram::spawn_if_configured(&st.app);
+            return Err(err.into());
+        }
+    } else {
+        // Re-saving the same verified token does not revoke the existing pairing.
+        cfg.store_vault_only_secret("telegram_token", token)?;
     }
     // Restarts the connection, so a replaced token is the one in use and there is only ever one reader.
     crate::telegram::spawn_if_configured(&st.app);
@@ -1711,15 +1865,40 @@ async fn set_telegram(State(st): S, Json(b): Json<Value>) -> ApiResult {
 }
 
 async fn remove_telegram(State(st): S) -> ApiResult {
-    crate::telegram::stop(&st.app);
-    crate::telegram::bump_generation(&st.app);
-    // Revocation must purge the account's channel spool before erasing
-    // the bot token that identifies its records.
-    crate::telegram::unpair(&st.app);
+    let _transition = TELEGRAM_CREDENTIAL_TRANSITION.lock().await;
     let cfg = st.app.cfg();
-    cfg.delete_vault_only_secret("telegram_token")?;
-    // Clear any legacy fallback that may predate the secure connector vault.
-    cfg.store_secret("telegram_token", "")?;
+    cfg.ensure_home()?;
+    let _interprocess_transition =
+        acquire_telegram_credential_transition_lock(cfg.home.clone()).await?;
+    crate::telegram::stop(&st.app);
+    if let Err(err) = crate::telegram::bump_generation(&st.app) {
+        crate::telegram::spawn_if_configured(&st.app);
+        return Err(err.into());
+    }
+    // Revocation must commit before the token is erased. On failure, preserve the
+    // configured credential and restart the previous (still-paired) gateway.
+    if let Err(err) = crate::telegram::unpair(&st.app) {
+        crate::telegram::spawn_if_configured(&st.app);
+        return Err(err.into());
+    }
+    // Remove the legacy plaintext copy first. If the file is damaged or cannot
+    // be rewritten, keep the native credential so the gateway can recover. From
+    // here on the pairing is already revoked: a failure restarts the bot unpaired.
+    if let Err(err) = cfg.clear_legacy_secret("telegram_token") {
+        crate::telegram::spawn_if_configured(&st.app);
+        return Err(err.into());
+    }
+    if let Err(err) = cfg.delete_vault_only_secret("telegram_token") {
+        crate::telegram::spawn_if_configured(&st.app);
+        return Err(err.into());
+    }
+    // Invalidate a gateway that may have captured the old credential between
+    // the initial stop signal and successful vault/fallback removal.
+    if let Err(err) = crate::telegram::bump_generation(&st.app) {
+        // The vault item is gone. Stale gateways also verify the configured
+        // token on every poll and will stop even if this final fence cannot persist.
+        return Err(err.into());
+    }
     Ok(Json(json!({"configured": false, "paired": false})))
 }
 
@@ -2875,6 +3054,28 @@ mod tests {
         assert_eq!(state["model_label"], "Claude Code");
     }
 
+    #[tokio::test]
+    async fn agents_screen_lists_adds_and_archives() {
+        let h = harness(scripted(vec![]), true, |_| {}).await;
+        let listed = h.json("GET", "/agents", Value::Null).await;
+        assert_eq!(listed[0]["id"], "heron");
+        let made = h.json("POST", "/agents", json!({"name": "Mango", "instructions": "Garden notes."})).await;
+        assert_eq!((made["id"].as_str(), made["mode_ceiling"].as_str()), (Some("mango"), Some("ask")));
+        assert_eq!(h.send("POST", "/agents", json!({"name": "mango"})).await.status, 409);
+        assert_eq!(h.json("DELETE", "/agents/mango", Value::Null).await["deleted"], true);
+        assert_eq!(h.send("DELETE", "/agents/heron", Value::Null).await.status, 409);
+        assert_eq!(h.send("DELETE", "/agents/missing", Value::Null).await.status, 404);
+        let made = h.json("POST", "/agents", json!({"name": "Mango"})).await;
+        let edited = h.json("POST", "/agents/mango", json!({"instructions": "Keep the garden notes.", "mode_ceiling": "readonly"})).await;
+        assert_eq!((edited["instructions"].as_str(), edited["mode_ceiling"].as_str()), (Some("Keep the garden notes."), Some("readonly")));
+        assert_eq!(edited["voice"]["voice_id"], "af_heart");
+        let voiced = h.json("POST", "/agents/mango", json!({"instructions": "Keep the garden notes.", "voice_engine": "kokoro", "voice_id": "bm_george"})).await;
+        assert_eq!(voiced["voice"]["voice_id"], "bm_george");
+        assert_eq!(h.send("POST", "/agents/mango", json!({"voice_engine": "pocket", "voice_id": "owner"})).await.status, 400);
+        assert_eq!(h.send("POST", "/agents/heron", json!({"instructions": "no"})).await.status, 409);
+        let _ = made;
+    }
+
     fn scripted(answers: Vec<Message>) -> Arc<dyn Llm> {
         Arc::new(ScriptedLlm::new(answers))
     }
@@ -3500,6 +3701,11 @@ mod tests {
         std::fs::write(dir.join("standup.md"), "---\ndescription: Write the standup\nversion: 1\n---\n# Standup\n").unwrap();
         let listed = h.json("GET", "/skills", Value::Null).await;
         let listed = listed.as_array().unwrap();
+        if cfg!(windows) {
+            // Windows skill loading stays fail-closed until a handle-relative open is qualified.
+            assert!(listed.is_empty(), "{listed:?}");
+            return;
+        }
         assert_eq!(listed.len(), 1);
         assert_eq!(listed[0]["name"], "standup");
         assert_eq!(listed[0]["description"], "Write the standup");
@@ -5718,5 +5924,146 @@ mod tests {
         assert_eq!(h.app.store.kv_get(&format!("pinned:{a}")), None);
         assert_eq!(h.app.store.kv_get(&format!("archived:{a}")), None);
         assert!(listed(&h.json("GET", "/sessions?archived=true", Value::Null).await).is_empty());
+    }
+
+    /// A Telegram endpoint that accepts any bot token and has no messages.
+    #[cfg(any(target_os = "macos", windows))]
+    async fn accepting_telegram() -> String {
+        let api = axum::Router::new().fallback(|uri: axum::http::Uri| async move {
+            if uri.path().ends_with("/getMe") {
+                Json(json!({"ok": true, "result": {"id": 1, "is_bot": true}}))
+            } else {
+                Json(json!({"ok": true, "result": []}))
+            }
+        });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, api).await.unwrap() });
+        base
+    }
+
+    #[cfg(any(target_os = "macos", windows))]
+    const BOT_TOKEN: &str = "123456789:AAEXAMPLEexampleEXAMPLEexample00";
+
+    /// Saving the bot token while the saved one cannot be read (a locked Keychain) fails without
+    /// revoking the pairing: Heron cannot tell whether this is a replacement.
+    #[cfg(any(target_os = "macos", windows))]
+    #[tokio::test]
+    async fn saving_the_bot_token_while_the_saved_one_is_unreadable_keeps_the_pairing() {
+        let api = accepting_telegram().await;
+        let h = harness(scripted(vec![]), true, |c| c.telegram.api_base = api).await;
+        h.app.cfg().store_secret("telegram_token", BOT_TOKEN).unwrap();
+        h.app.store.kv_set("telegram_chat", "42").unwrap();
+        h.app.cfg().fail_secret_reads_for_test("telegram_token", true);
+
+        let status = h.send("POST", "/telegram", json!({"token": BOT_TOKEN})).await.status;
+        h.app.cfg().fail_secret_reads_for_test("telegram_token", false);
+        assert!(status >= 400, "an unreadable saved token must not be taken as no token: {status}");
+        assert_eq!(crate::telegram::paired_chat(&h.app), Some(42), "the phone was unpaired");
+        assert_eq!(h.app.cfg().secret("telegram_token").as_deref(), Some(BOT_TOKEN));
+    }
+
+    /// A token saved by an older build under an alias spelling of the home is not visible to the
+    /// gateway, so Settings asks for it again. Pasting the same token moves it to the canonical
+    /// key and keeps the phone paired.
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    async fn re_saving_a_token_from_an_alias_home_keeps_the_pairing() {
+        let api = accepting_telegram().await;
+        let dir = tempfile::tempdir().unwrap();
+        let real = std::fs::canonicalize(dir.path()).unwrap().join("home");
+        std::fs::create_dir_all(&real).unwrap();
+        let alias = dir.path().join("home-alias");
+        std::os::unix::fs::symlink(&real, &alias).unwrap();
+        let mut cfg = Config { home: alias, ..Default::default() };
+        cfg.agent.auto_memory = false;
+        cfg.telegram.api_base = api;
+        cfg.ensure_home().unwrap();
+        cfg.store_legacy_alias_secret_for_test("telegram_token", BOT_TOKEN);
+        assert!(!cfg.vault_only_secret_present("telegram_token"), "the gateway does not see the old entry");
+        let app = Arc::new(App::assemble(cfg, dir.path().join("ws"), Store::in_memory().unwrap(), scripted(vec![])).await.unwrap());
+        app.store.kv_set("telegram_chat", "42").unwrap();
+        let h = serve_app(dir, app);
+
+        let reply = h.send("POST", "/telegram", json!({"token": BOT_TOKEN})).await;
+        assert_eq!(reply.status, 200);
+        assert_eq!(crate::telegram::paired_chat(&h.app), Some(42), "re-saving the same token unpaired the phone");
+        assert!(h.app.cfg().vault_only_secret_present("telegram_token"), "the token is now under the canonical key");
+    }
+
+    #[tokio::test]
+    async fn telegram_credential_set_and_remove_transitions_are_serialized() {
+        let first = TELEGRAM_CREDENTIAL_TRANSITION.lock().await;
+        let (started_tx, started_rx) = oneshot::channel();
+        let second = tokio::spawn(async move {
+            let _ = started_tx.send(());
+            let _second = TELEGRAM_CREDENTIAL_TRANSITION.lock().await;
+        });
+        started_rx.await.unwrap();
+        tokio::task::yield_now().await;
+        assert!(!second.is_finished(), "a second credential mutation overlapped the first");
+        drop(first);
+        second.await.unwrap();
+    }
+
+    #[test]
+    fn telegram_credential_transition_lock_child_process() {
+        let Ok(home) = std::env::var("HERON_TELEGRAM_LOCK_TEST_HOME") else {
+            return;
+        };
+        let home = std::path::PathBuf::from(home);
+        let _lock = open_telegram_credential_transition_lock(home.clone()).unwrap();
+        std::fs::write(home.join("child-ready"), b"ready").unwrap();
+        let release = home.join("child-release");
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while !release.exists() {
+            assert!(std::time::Instant::now() < deadline, "parent did not release the child lock");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    #[tokio::test]
+    async fn telegram_credential_file_lock_serializes_separate_processes() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().to_path_buf();
+        let ready = home.join("child-ready");
+        let release = home.join("child-release");
+        let executable = std::env::current_exe().unwrap();
+        let mut child = std::process::Command::new(executable)
+            .args([
+                "--exact",
+                "server::tests::telegram_credential_transition_lock_child_process",
+                "--nocapture",
+            ])
+            .env("HERON_TELEGRAM_LOCK_TEST_HOME", &home)
+            .spawn()
+            .unwrap();
+
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while !ready.exists() {
+            if let Some(status) = child.try_wait().unwrap() {
+                panic!("lock child exited before acquiring the lock: {status}");
+            }
+            assert!(std::time::Instant::now() < deadline, "lock child did not acquire the lock");
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+
+        let contender = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(home.join("telegram-credential-transition.lock"))
+            .unwrap();
+        assert!(matches!(
+            contender.try_lock(),
+            Err(std::fs::TryLockError::WouldBlock)
+        ), "a second process must not acquire the home-scoped credential lock");
+
+        std::fs::write(release, b"release").unwrap();
+        let status = tokio::task::spawn_blocking(move || child.wait())
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(status.success(), "lock child failed: {status}");
+        assert!(contender.try_lock().is_ok(), "the OS must release the lock when the child exits");
     }
 }
