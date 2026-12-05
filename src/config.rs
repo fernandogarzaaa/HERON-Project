@@ -685,9 +685,14 @@ impl Config {
     }
 
     pub fn api_key(&self) -> Option<String> {
-        // An empty variable counts as unset, so it cannot hide the next source.
-        let env = |name: &str| std::env::var(name).ok().filter(|k| !k.trim().is_empty());
-        env("HERON_API_KEY").or_else(|| env(&self.llm.api_key_env)).or_else(|| self.stored_api_key())
+        // An empty or blank value counts as unset, so it cannot hide the next source
+        // or be reported as a key the HTTP client can send.
+        let usable = |k: String| {
+            let k = k.trim().to_string();
+            (!k.is_empty()).then_some(k)
+        };
+        let env = |name: &str| std::env::var(name).ok().and_then(usable);
+        env("HERON_API_KEY").or_else(|| env(&self.llm.api_key_env)).or_else(|| self.stored_api_key().and_then(usable))
     }
 
     fn secrets_path(&self) -> PathBuf {

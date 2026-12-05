@@ -675,10 +675,8 @@ async fn doctor(cfg: &Config) -> Result<()> {
             st.hint
         );
     }
-    let local = cfg.llm.base_url.contains("localhost") || cfg.llm.base_url.contains("127.0.0.1");
-    let has_key = cfg.api_key().is_some();
-    let demo = heron::llm::is_demo(cfg);
-    println!("{} api key     {}", ok(has_key || local || demo), if demo { "not needed in demo mode".to_string() } else if has_key { "found".to_string() } else if local { "not needed for a local endpoint".into() } else { format!("missing — set {} or save one in the app's Settings", cfg.llm.api_key_env) });
+    let cred = heron::llm::model_credential(cfg);
+    println!("{} api key     {}", ok(cred.model_ready), cred.line);
     match heron::browser::find(cfg) {
         Some(path) => println!("{} browser     {} (Heron can open pages, click and fill in forms)", ok(true), path.display()),
         None if cfg.agent.browser.eq_ignore_ascii_case("off") => println!("     browser     switched off in the config file"),

@@ -112,6 +112,12 @@ pub struct AppState {
     pub workspace: String,
     #[serde(default)]
     pub has_key: bool,
+    /// The model can be called: an HTTP key, a local endpoint, demo mode, or a CLI provider.
+    /// Absent on an older core, in which case `has_key` still carries the previous meaning.
+    #[serde(default)]
+    pub model_ready: bool,
+    #[serde(default)]
+    pub provider: String,
     #[serde(default)]
     pub demo: bool,
     #[serde(default)]

@@ -641,6 +641,48 @@ pub fn is_demo(cfg: &Config) -> bool {
         && !crate::cli_llm::is_cli_provider(cfg.llm.provider.trim())
 }
 
+/// The endpoint is on this computer, so it does not use a cloud API key.
+pub fn endpoint_is_local(base_url: &str) -> bool {
+    base_url.contains("://localhost") || base_url.contains("://127.0.0.1") || base_url.contains("://[::1]")
+}
+
+/// What `heron doctor` and `GET /api/state` say about the HTTP API key.
+///
+/// A blank value is not a key. A CLI provider does not use this key: reporting
+/// one as found is what made doctor and `/state` say a key was present while
+/// an unattended job called OpenRouter with nothing it could send.
+pub struct ModelCredential {
+    /// A non-empty key the HTTP client would send. False when a CLI provider is selected.
+    pub http_key: bool,
+    /// The model can be called: that key, a local endpoint, demo mode, or a CLI provider.
+    pub model_ready: bool,
+    /// Doctor's api-key line. `"found"` only when `http_key` is true.
+    pub line: String,
+}
+
+pub fn model_credential(cfg: &Config) -> ModelCredential {
+    let demo = is_demo(cfg);
+    let local = endpoint_is_local(&cfg.llm.base_url);
+    let cli = crate::cli_llm::is_cli_provider(cfg.llm.provider.trim());
+    let http_key = cfg.api_key().is_some() && !cli;
+    let model_ready = http_key || local || demo || cli;
+    let line = if demo {
+        "not needed in demo mode".to_string()
+    } else if cli {
+        let name = crate::cli_llm::spec_for(cfg.llm.provider.trim())
+            .map(|s| s.display_name.split(" (").next().unwrap_or(s.display_name).to_string())
+            .unwrap_or_else(|| cfg.llm.provider.trim().to_string());
+        format!("not used — {name} signs in through its own command")
+    } else if http_key {
+        "found".to_string()
+    } else if local {
+        "not needed for a local endpoint".to_string()
+    } else {
+        format!("missing — set {} or save one in the app's Settings", cfg.llm.api_key_env)
+    };
+    ModelCredential { http_key, model_ready, line }
+}
+
 /// Offline demo model: no key, no network. Replies are canned, but it issues real tool calls,
 /// so permissions, the action track, memory and reminders can all be tried before connecting a model.
 pub struct DemoLlm;
@@ -911,5 +953,34 @@ mod tests {
         crate::config::FORBID_SECRET_READS.store(false, std::sync::atomic::Ordering::SeqCst);
         let llm = built.expect("building the HTTP client read the API key").unwrap();
         assert_eq!(llm.key(), Some("sk-test"));
+    }
+
+    #[test]
+    fn a_cli_provider_is_not_built_as_the_openrouter_client() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut cfg = Config { home: dir.path().join("home"), ..Default::default() };
+        assert!(cfg.llm.base_url.contains("openrouter.ai"));
+        assert!(cfg.api_key().is_none());
+        cfg.llm.provider = "claude-cli".into();
+        let llm = build(&cfg).unwrap();
+        let (id, _) = llm.audit_identity();
+        assert_eq!(id, "claude-cli");
+        assert!(!id.starts_with("http"), "claude-cli fell through to the HTTP client: {id}");
+    }
+
+    #[test]
+    fn a_blank_api_key_is_not_reported_as_found() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut cfg = Config { home: dir.path().join("home"), ..Default::default() };
+        cfg.ensure_home().unwrap();
+        std::fs::write(cfg.home.join("secrets.json"), r#"{"api_key":"   "}"#).unwrap();
+        let report = model_credential(&cfg);
+        assert!(!report.http_key && report.line.starts_with("missing"), "{:?}", report.line);
+
+        std::fs::write(cfg.home.join("secrets.json"), r#"{"api_key":"sk-leftover"}"#).unwrap();
+        cfg.llm.provider = "claude-cli".into();
+        let report = model_credential(&cfg);
+        assert!(!report.http_key && report.model_ready, "{:?}", report.line);
+        assert!(report.line.contains("not used") && report.line.contains("Claude Code") && !report.line.contains("found"), "{:?}", report.line);
     }
 }
