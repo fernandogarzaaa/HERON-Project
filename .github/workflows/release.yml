@@ -179,7 +179,7 @@ jobs:
         with:
           ref: ${{ needs.source.outputs.target }}
       - run: rustup update stable && rustup default stable
-      - run: sudo apt-get update && sudo apt-get install -y libfontconfig-dev libxkbcommon-dev libxkbcommon-x11-dev libxcb-shape0-dev libxcb-xfixes0-dev libx11-dev libx11-xcb-dev libxcursor-dev libxi-dev libssl-dev pkg-config
+      - run: sudo apt-get update && sudo apt-get install -y libfontconfig-dev libxkbcommon-dev libxkbcommon-x11-dev libxcb-shape0-dev libxcb-xfixes0-dev libx11-dev libx11-xcb-dev libxcursor-dev libxi-dev libasound2-dev libssl-dev pkg-config
       - run: cargo test --locked
       - name: Linux installer smoke test
         run: bash tests/linux-install-smoke.sh
