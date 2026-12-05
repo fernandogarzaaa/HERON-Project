@@ -356,14 +356,22 @@ public final class CoreClient: CoreClientProtocol, Sendable {
         try await send("POST", "/sources/\(segment(source.sourceID))", body: body)
     }
 
-    public func oauthAccounts() async throws -> [OAuthAccount] { try CoreWire.oauthAccounts(try await send("GET", "/oauth")) }
+    public func oauthProviders() async throws -> [OAuthProviderStatus] { try CoreWire.oauthProviders(try await send("GET", "/oauth")) }
 
-    public func startOAuth(provider: OAuthProviderID) async throws -> URL {
-        try CoreWire.oauthStart(try await send("POST", "/oauth/\(provider.rawValue)/start", body: [:]))
+    /// `account_id` is sent only for Sign in again; an Add sends an empty body.
+    public func startOAuth(provider: OAuthProviderID, accountID: String?) async throws -> SignInStart {
+        var body: [String: Any] = [:]
+        if let accountID { body["account_id"] = accountID }
+        return try CoreWire.oauthStart(try await send("POST", "/oauth/\(provider.rawValue)/start", body: body))
     }
 
-    public func syncOAuth(provider: OAuthProviderID) async throws { try await send("POST", "/oauth/\(provider.rawValue)/sync", body: [:]) }
-    public func disconnectOAuth(provider: OAuthProviderID) async throws { try await send("DELETE", "/oauth/\(provider.rawValue)") }
+    public func signInStatus(attempt: String) async throws -> SignInStatus {
+        try CoreWire.signInStatus(try await send("GET", "/oauth/sign-ins/\(segment(attempt))"))
+    }
+
+    public func disconnectOAuth(provider: OAuthProviderID, accountID: String) async throws -> DisconnectResult {
+        try CoreWire.disconnectResult(try await send("DELETE", "/oauth/\(provider.rawValue)/accounts/\(segment(accountID))"))
+    }
 
     public func disconnectSource(id: String) async throws { try await send("DELETE", "/sources/\(segment(id))") }
 

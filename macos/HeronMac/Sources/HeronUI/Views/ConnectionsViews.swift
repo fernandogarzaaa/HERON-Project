@@ -37,7 +37,61 @@ enum SourceCopy {
 
     static func signInButton(_ provider: OAuthProviderID) -> String { "Sign in with \(provider.displayName)" }
     static func signInNotSetUp(_ provider: OAuthProviderID) -> String { "\(provider.displayName) sign-in isn't set up in this build yet." }
-    static func firstSyncFailed(_ reason: String) -> String { "Signed in, but the first read failed: \(reason) Heron will try again later." }
+    static func addAnotherButton(_ provider: OAuthProviderID) -> String { "Add another \(provider.displayName) account" }
+    static let signInAgainButton = "Sign in again"
+    static let signedOutTag = "Signed out"
+    static let connectedTag = "Connected"
+    static func genericAccountName(_ provider: OAuthProviderID) -> String { "\(provider.displayName) account" }
+
+    /// The words for a count up to ten, as the core's own sentences write them ("five"); a larger count is digits.
+    static func countWord(_ count: Int) -> String {
+        let words = ["zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten"]
+        return words.indices.contains(count) ? words[count] : String(count)
+    }
+
+    /// Under "Add another account" at the cap, and what the core says when a sixth account arrives anyway.
+    static func capSentence(_ provider: OAuthProviderID, max: Int) -> String {
+        "Heron can connect up to \(countWord(max)) \(provider.displayName) accounts. Disconnect one to add another."
+    }
+
+    /// A signed-out row says why and what to do (heron-multi-account.md §7).
+    static func signedOutSentence(_ provider: OAuthProviderID) -> String {
+        "\(provider.displayName) signed Heron out of this account. Sign in again so Heron can keep reading it. Nothing Heron learned from it is lost."
+    }
+
+    static func upgradePending(_ provider: OAuthProviderID) -> String {
+        "Heron couldn't finish upgrading your \(provider.displayName) account. It will try again the next time Heron starts."
+    }
+
+    static func alreadyInHeron(_ address: String) -> String { "\(address) is already in Heron. Heron renewed its sign-in." }
+    static func signedInAgain(_ address: String) -> String { "Signed in again as \(address). Nothing Heron read from it was lost." }
+    static func firstSyncFailed(_ reason: String) -> String { "Signed in, but the first read failed (\(reason)). Heron will try again later." }
+    /// Shown when the core's failed sign-in carries no message.
+    static let signInFailedFallback = "The sign-in couldn't be completed. Try again."
+
+    /// For a block the provider may never redirect back from: shown from the start of the wait, and again with the timeout.
+    static func blockedHint(_ provider: OAuthProviderID) -> String {
+        "If \(provider.displayName) says access is blocked, this address may not be on Heron's test-user list yet, or your organisation may not allow Heron."
+    }
+
+    static let howToFixTitle = "How to fix this"
+
+    /// The steps behind "How to fix this" (heron-multi-account.md §11).
+    static func howToFixSteps(_ provider: OAuthProviderID) -> [String] {
+        switch provider {
+        case .google:
+            return [
+                "Adding a Gmail: the owner of Heron's Google sign-in adds the address under Test users on the Google Auth Platform's Audience page, then you choose Add another Google account.",
+                "A work account: a Workspace admin may need to mark Heron as Trusted in the Admin console, under Security › Access and data control › API controls.",
+                "In testing, each account's sign-in ends after seven days. Choose Sign in again on its row.",
+            ]
+        case .microsoft:
+            return [
+                "A work account: an admin of your organisation may need to approve Heron before this account can sign in.",
+                "Ask your admin to grant consent for Heron, then choose Add another Microsoft account.",
+            ]
+        }
+    }
 
     /// What the confirm sheet says Heron will forget.
     static func forgetSentence(_ source: ConnectionInfo) -> String {
@@ -48,8 +102,31 @@ enum SourceCopy {
         case "calendar_local": "Heron will stop reading the Calendar app on this Mac and forget the events and facts it learned from it."
         case "email": "Heron will delete its saved app password and forget the messages and facts it learned from it."
         case "computer": "Heron will forget what it learned by scanning this Mac."
-        case "google", "microsoft": "Heron will sign out of this account and forget the email, events and facts it learned from it. To take back its access at \(source.name) as well, remove Heron in your \(source.name) account's security settings."
         default: "Heron will forget what it learned from this source."
+        }
+    }
+
+    /// The sheet's sentence for what was asked: a source, or one account (it names the address).
+    static func forgetSentence(_ pending: PendingDisconnect) -> String {
+        switch pending {
+        case .source(let row): return forgetSentence(row)
+        case .account(let provider, let account): return forgetSentence(account: account, of: provider)
+        }
+    }
+
+    static func forgetSentence(account: OAuthAccount, of provider: OAuthProviderID) -> String {
+        let name = provider.displayName
+        return "Heron will sign out of \(accountName(account, of: provider)) and delete the email, calendar events and facts it learned from this account. Your other \(name) accounts stay connected. To also remove Heron's access at \(name), remove Heron in this account's security settings."
+    }
+
+    /// The address, or "Google account" when the core has none.
+    static func accountName(_ account: OAuthAccount, of provider: OAuthProviderID) -> String { account.label ?? genericAccountName(provider) }
+
+    /// The confirm sheet's title.
+    static func disconnectTitle(_ pending: PendingDisconnect) -> String {
+        switch pending {
+        case .source(let row): return "Disconnect \(row.name)?"
+        case .account(let provider, let account): return "Disconnect \(accountName(account, of: provider))?"
         }
     }
 
@@ -77,7 +154,7 @@ struct ConnectionsPanel: View {
                 RowGroup {
                     ForEach(Array(OAuthProviderID.allCases.enumerated()), id: \.element.id) { i, provider in
                         if i > 0 { RowDivider() }
-                        AccountRow(provider: provider, store: store)
+                        ProviderSection(provider: provider, store: store)
                     }
                     RowDivider()
                     LocalCalendarRow(store: store)
@@ -109,47 +186,150 @@ struct ConnectionsPanel: View {
             case .icloud: ICloudConnectSheet(store: store)
             }
         }
-        .sheet(item: Binding(get: { store.pendingDisconnect }, set: { if $0 == nil { store.cancelDisconnect() } })) { row in
-            SourceDisconnectConfirmView(source: row, onCancel: { store.cancelDisconnect() },
+        .sheet(item: Binding(get: { store.pendingDisconnect }, set: { if $0 == nil { store.cancelDisconnect() } })) { pending in
+            SourceDisconnectConfirmView(pending: pending, onCancel: { store.cancelDisconnect() },
                                         onConfirm: { Task { await store.confirmDisconnect() } })
         }
     }
 }
 
-/// One provider: the main button, the waiting state with Cancel, or the connected account with Disconnect.
-struct AccountRow: View {
+/// One provider (Google or Microsoft): a header, one row per account, and under them the button that adds an account, the
+/// waiting state with Cancel and the hint for a block the provider never redirects back from.
+struct ProviderSection: View {
     let provider: OAuthProviderID
     let store: SettingsStore
     @Environment(\.heronTheme) private var theme
 
-    private var account: OAuthAccount { store.account(provider) }
-    private var waiting: Bool { store.signingIn == provider }
-    private var reading: Bool { store.syncingAccounts.contains(provider) }
-    private var busy: Bool { store.isBusy(source: provider.rawValue) }
+    private var status: OAuthProviderStatus { store.provider(provider) }
+    private var waiting: Bool { store.signingIn?.provider == provider }
+    private var atCap: Bool { store.isAtCap(provider) }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            header
+            ForEach(status.accounts) { account in
+                RowDivider()
+                AccountRow(provider: provider, account: account, store: store)
+            }
+            RowDivider()
+            footer
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel(provider.displayName)
+    }
+
+    private var header: some View {
+        VStack(alignment: .leading, spacing: Spacing.s1) {
+            Text(provider.displayName).foregroundStyle(theme.ink).accessibilityAddTraits(.isHeader)
+            Text(SourceCopy.accountScope).font(HeronFont.callout).foregroundStyle(theme.ink2).fixedSize(horizontal: false, vertical: true)
+            if status.upgradePending {
+                Text(SourceCopy.upgradePending(provider)).font(HeronFont.callout).foregroundStyle(theme.ink2).fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, Spacing.s4).padding(.vertical, 10)
+    }
+
+    private var footer: some View {
+        VStack(alignment: .leading, spacing: Spacing.s1) {
+            HStack(spacing: Spacing.s3) {
+                if waiting {
+                    ProgressView().controlSize(.small)
+                    Text(SourceCopy.waitingForSignIn).font(HeronFont.callout).foregroundStyle(theme.ink2)
+                    Spacer(minLength: Spacing.s3)
+                    Button("Cancel") { store.cancelSignIn() }.buttonStyle(HButtonStyle(.secondary))
+                } else {
+                    if status.accounts.isEmpty {
+                        Button(SourceCopy.signInButton(provider)) { beginAdd() }
+                            .buttonStyle(HButtonStyle(.primary)).disabled(!status.clientConfigured || store.signingIn != nil)
+                    } else {
+                        Button(SourceCopy.addAnotherButton(provider)) { beginAdd() }
+                            .buttonStyle(HButtonStyle(.secondary)).disabled(!status.clientConfigured || store.signingIn != nil || atCap)
+                    }
+                    Spacer(minLength: Spacing.s3)
+                }
+            }
+            if !status.clientConfigured {
+                Text(SourceCopy.signInNotSetUp(provider)).font(HeronFont.callout).foregroundStyle(theme.ink3)
+            }
+            if atCap && !waiting {
+                Text(SourceCopy.capSentence(provider, max: status.maxAccounts)).font(HeronFont.callout).foregroundStyle(theme.ink3)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            if store.showsBlockedHint(provider) { BlockedHint(provider: provider) }
+            if let message = store.sourceErrors[provider.rawValue] {
+                Text(message).font(HeronFont.callout).foregroundStyle(theme.danger).fixedSize(horizontal: false, vertical: true)
+                    .accessibilityLabel("Couldn't connect \(provider.displayName). \(message)")
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, Spacing.s4).padding(.vertical, 10)
+    }
+
+    private func beginAdd() {
+        store.beginSignIn(provider) { NSWorkspace.shared.open($0) }
+    }
+}
+
+/// What to say when the provider may be blocking the sign-in without ever redirecting back, with the steps behind a disclosure.
+private struct BlockedHint: View {
+    let provider: OAuthProviderID
+    @Environment(\.heronTheme) private var theme
+    @State private var expanded = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: Spacing.s1) {
+            Text(SourceCopy.blockedHint(provider)).font(HeronFont.callout).foregroundStyle(theme.ink2).fixedSize(horizontal: false, vertical: true)
+            DisclosureGroup(isExpanded: $expanded) {
+                VStack(alignment: .leading, spacing: Spacing.s1) {
+                    ForEach(Array(SourceCopy.howToFixSteps(provider).enumerated()), id: \.offset) { _, step in
+                        Text(step).font(HeronFont.callout).foregroundStyle(theme.ink2).fixedSize(horizontal: false, vertical: true)
+                    }
+                }.padding(.top, Spacing.s1)
+            } label: {
+                Text(SourceCopy.howToFixTitle).font(HeronFont.subLabel).foregroundStyle(theme.ink)
+            }
+            .accessibilityLabel(SourceCopy.howToFixTitle)
+        }
+    }
+}
+
+/// One account of a provider: its address, Connected or Signed out, its own spinner and error line, Sign in again when it
+/// is signed out, and Disconnect.
+struct AccountRow: View {
+    let provider: OAuthProviderID
+    let account: OAuthAccount
+    let store: SettingsStore
+    @Environment(\.heronTheme) private var theme
+
+    private var key: String { provider.accountKey(account.id) }
+    private var name: String { SourceCopy.accountName(account, of: provider) }
+    private var signedOut: Bool { !account.connected || account.needsSignIn }
+    private var reading: Bool { store.syncingAccounts.contains(key) }
+    private var busy: Bool { store.isBusy(source: key) }
 
     var body: some View {
         VStack(alignment: .leading, spacing: Spacing.s1) {
             HStack(spacing: Spacing.s3) {
                 VStack(alignment: .leading, spacing: 1) {
                     HStack(spacing: Spacing.s2) {
-                        Text(provider.displayName).foregroundStyle(theme.ink)
-                        if account.connected { HTag("Connected", tone: .ok) }
+                        Text(name).foregroundStyle(theme.ink)
+                        if signedOut { HTag(SourceCopy.signedOutTag, tone: .waiting) } else { HTag(SourceCopy.connectedTag, tone: .ok) }
                     }
-                    Text(account.connected ? (account.account ?? SourceCopy.accountScope) : SourceCopy.accountScope)
-                        .font(HeronFont.callout).foregroundStyle(theme.ink2).fixedSize(horizontal: false, vertical: true)
+                    if signedOut {
+                        Text(SourceCopy.signedOutSentence(provider)).font(HeronFont.callout).foregroundStyle(theme.ink2)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
                 }
                 Spacer(minLength: Spacing.s3)
                 trailing
             }
-            if !account.clientConfigured && !account.connected {
-                Text(SourceCopy.signInNotSetUp(provider)).font(HeronFont.callout).foregroundStyle(theme.ink3)
+            if let notice = store.accountNotices[key] {
+                Text(notice).font(HeronFont.callout).foregroundStyle(theme.ink2).fixedSize(horizontal: false, vertical: true)
             }
-            if waiting {
-                Text(SourceCopy.waitingForSignIn).font(HeronFont.callout).foregroundStyle(theme.ink2)
-            }
-            if let message = store.sourceErrors[provider.rawValue] {
+            if let message = store.sourceErrors[key] {
                 Text(message).font(HeronFont.callout).foregroundStyle(theme.danger).fixedSize(horizontal: false, vertical: true)
-                    .accessibilityLabel("Couldn't connect \(provider.displayName). \(message)")
+                    .accessibilityLabel("Couldn't change \(name). \(message)")
             }
         }
         .padding(.horizontal, Spacing.s4).padding(.vertical, 10)
@@ -157,20 +337,19 @@ struct AccountRow: View {
     }
 
     @ViewBuilder private var trailing: some View {
-        if waiting {
-            ProgressView().controlSize(.small)
-            Button("Cancel") { store.cancelSignIn() }.buttonStyle(HButtonStyle(.secondary))
-        } else if reading || busy {
+        if reading || busy {
             ProgressView().controlSize(.small)
             Text(reading ? SourceCopy.readingAccount : "Working…").font(HeronFont.callout).foregroundStyle(theme.ink2)
-        } else if account.connected {
-            Button("Disconnect") { store.askToDisconnect(account: provider) }
-                .buttonStyle(HButtonStyle(.secondary)).accessibilityLabel("Disconnect \(provider.displayName)")
         } else {
-            Button(SourceCopy.signInButton(provider)) {
-                store.beginSignIn(provider) { NSWorkspace.shared.open($0) }
+            if signedOut {
+                Button(SourceCopy.signInAgainButton) {
+                    store.beginSignIn(provider, accountID: account.id) { NSWorkspace.shared.open($0) }
+                }
+                .buttonStyle(HButtonStyle(.primary)).disabled(store.signingIn != nil)
+                .accessibilityLabel("Sign in again to \(name)")
             }
-            .buttonStyle(HButtonStyle(.primary)).disabled(!account.clientConfigured || store.signingIn != nil)
+            Button("Disconnect") { store.askToDisconnect(account, of: provider) }
+                .buttonStyle(HButtonStyle(.secondary)).accessibilityLabel("Disconnect \(name)")
         }
     }
 }
@@ -554,16 +733,27 @@ struct EmailConnectSheet: View {
     }
 }
 
-/// The sheet Disconnect opens: it says what Heron will forget, and changes nothing until the user confirms.
+/// The sheet Disconnect opens: it says what Heron will forget (for an account, which address), and changes nothing until the
+/// user confirms.
 struct SourceDisconnectConfirmView: View {
-    let source: ConnectionInfo
+    let pending: PendingDisconnect
     let onCancel: () -> Void
     let onConfirm: () -> Void
     @Environment(\.heronTheme) private var theme
 
+    init(source: ConnectionInfo, onCancel: @escaping () -> Void, onConfirm: @escaping () -> Void) {
+        self.init(pending: .source(source), onCancel: onCancel, onConfirm: onConfirm)
+    }
+
+    init(pending: PendingDisconnect, onCancel: @escaping () -> Void, onConfirm: @escaping () -> Void) {
+        self.pending = pending
+        self.onCancel = onCancel
+        self.onConfirm = onConfirm
+    }
+
     var body: some View {
-        SheetFrame(title: "Disconnect \(source.name)?") {
-            Text(SourceCopy.forgetSentence(source)).foregroundStyle(theme.ink).fixedSize(horizontal: false, vertical: true)
+        SheetFrame(title: SourceCopy.disconnectTitle(pending)) {
+            Text(SourceCopy.forgetSentence(pending)).foregroundStyle(theme.ink).fixedSize(horizontal: false, vertical: true)
             Text("You can connect it again later.").foregroundStyle(theme.ink2)
             HStack {
                 Spacer()

@@ -14,7 +14,24 @@ use serde::Deserialize;
 use std::path::Path;
 
 pub const SOURCES: &[&str] = &["email", "calendar", "documents", "computer", "about", "google_email", "google_calendar", "microsoft_email", "microsoft_calendar", "calendar_local", "mail_local"];
+/// The bases of the per-account OAuth sources. A bare base belongs to no account.
+pub const OAUTH_BASES: &[&str] = &["google_email", "google_calendar", "microsoft_email", "microsoft_calendar"];
+/// The members of the Email and Calendar cards, by base.
+const EMAIL_BASES: &[&str] = &["email", "google_email", "microsoft_email", "mail_local"];
+const CALENDAR_BASES: &[&str] = &["calendar", "google_calendar", "microsoft_calendar", "calendar_local"];
 const DAY: i64 = 86_400;
+
+/// The base of a source name: `google_email:<id>` gives `google_email`; a bare name is its own base.
+pub fn base_of(source: &str) -> &str {
+    source.split_once(':').map(|(base, _)| base).unwrap_or(source)
+}
+
+/// The account a per-account source belongs to: an OAuth base, `:`, and an account ID. Nothing else.
+pub fn account_of_source(source: &str) -> Option<crate::oauth::AccountRef> {
+    let (base, id) = source.split_once(':')?;
+    let provider = crate::oauth::Provider::of_base(base)?;
+    crate::oauth::AccountRef::parse(provider, id)
+}
 
 // ---------------- calendar (ICS) ----------------
 
@@ -190,13 +207,15 @@ pub async fn sync_calendar(app: &App) -> Result<usize> {
     }
     // Replace rather than merge, so cancelled events disappear.
     app.store.clear_knowledge("calendar")?;
+    // Read once: each call reads every account's record from the vault.
+    let owners = owner_emails(&app.cfg());
     for e in &all {
         let body = format!(
             "When: {}{}{}{}",
             when_text(e),
             if e.location.is_empty() { String::new() } else { format!("\nWhere: {}", e.location) },
             if e.repeats.is_empty() { String::new() } else { format!("\nRepeats: {}", e.repeats) },
-            organizer_marker(&e.organizer, &owner_emails(&app.cfg()))
+            organizer_marker(&e.organizer, &owners)
         );
         app.store.upsert_knowledge("calendar", &format!("{}@{}", e.uid, e.start), &e.title, &body, e.start)?;
     }
@@ -323,14 +342,14 @@ pub fn normalize_calendar_url(raw: &str) -> String {
 /// Calendar events in the next `hours`, as short lines for the prompt.
 pub fn upcoming(store: &Store, hours: i64, limit: usize) -> Vec<String> {
     let now = now_ts();
-    let mut all: Vec<KnowledgeItem> = ["calendar", "google_calendar", "microsoft_calendar", "calendar_local"]
+    let mut all: Vec<KnowledgeItem> = CALENDAR_BASES
         .iter()
-        .flat_map(|source| store.knowledge_between(source, now - 3600, now + hours.saturating_mul(3600), limit).unwrap_or_default())
+        .flat_map(|base| store.knowledge_between_family(base, now - 3600, now + hours.saturating_mul(3600), limit).unwrap_or_default())
         .collect();
     all.sort_by(|a, b| a.ts.cmp(&b.ts).then(a.source.cmp(&b.source)));
     all.truncate(limit);
     all.iter().map(|k| {
-        let label = match k.source.as_str() {
+        let label = match base_of(&k.source) {
             "google_calendar" => "[Google Calendar] ",
             "microsoft_calendar" => "[Microsoft Calendar] ",
             "calendar_local" => "[Mac Calendar] ",
@@ -344,15 +363,17 @@ pub fn upcoming(store: &Store, hours: i64, limit: usize) -> Vec<String> {
     }).collect()
 }
 
-/// Addresses that belong to the owner: the mailbox they connected, and the Google or Microsoft
-/// account label, when that label is an email address.
+/// Addresses that belong to the owner: the mailbox they connected, and the label of every listed
+/// Google or Microsoft account, when that label is an email address. An account stays listed
+/// until it is disconnected. An account list that cannot be read adds nothing, so a vault
+/// failure can only make an event less trusted.
 pub fn owner_emails(cfg: &crate::config::Config) -> Vec<String> {
     let mut out = Vec::new();
     if let Some(email) = &cfg.sources.email {
         push_email(&mut out, &email.username);
     }
     for provider in [crate::oauth::Provider::Google, crate::oauth::Provider::Microsoft] {
-        if let Some(label) = crate::oauth::account_name(cfg, provider) {
+        for label in crate::oauth::accounts(cfg, provider).unwrap_or_default().into_iter().filter_map(|a| a.label) {
             push_email(&mut out, &label);
         }
     }
@@ -574,7 +595,7 @@ pub async fn save_about(app: &App, about: &About) -> Result<Vec<String>> {
 // ---------------- learning from a source ----------------
 
 fn source_label(source: &str) -> &'static str {
-    match source {
+    match base_of(source) {
         "email" | "google_email" | "microsoft_email" | "mail_local" => "recent emails from the user's inbox",
         "calendar" | "google_calendar" | "microsoft_calendar" | "calendar_local" => "events from the user's calendar",
         "documents" => "the user's notes and documents",
@@ -586,29 +607,27 @@ fn source_label(source: &str) -> &'static str {
 /// Turn not-yet-read items of a source into lasting memories. Sends excerpts to the model, so it runs
 /// only when the user asked for it. Returns what was learned.
 pub async fn learn(app: &App, source: &str) -> Result<Vec<String>> {
-    // The visible Email/Calendar cards combine legacy and OAuth sources.
-    // Learn separately from each provider so memories retain accurate source
-    // provenance and are deleted when that account is disconnected.
-    let members: &[&str] = match source {
-        "email" => &["email", "google_email", "microsoft_email", "mail_local"],
-        "calendar" => &["calendar", "google_calendar", "microsoft_calendar", "calendar_local"],
+    // The visible Email/Calendar cards combine the legacy sources and every connected account.
+    // Learn separately from each account so memories retain accurate source provenance and are
+    // deleted when that account is disconnected. Bare OAuth bases belong to no account: left out.
+    let bases: &[&str] = match source {
+        "email" => EMAIL_BASES,
+        "calendar" => CALENDAR_BASES,
         _ => &[],
     };
-    if !members.is_empty() {
-        let mut all = vec![];
+    if !bases.is_empty() {
+        let mut members: Vec<String> = bases.iter().filter(|b| !OAUTH_BASES.contains(b)).map(|b| b.to_string()).collect();
         let cfg = app.cfg();
-        for member in members {
-            let provider = match *member {
-                "google_email" | "google_calendar" => Some(crate::oauth::Provider::Google),
-                "microsoft_email" | "microsoft_calendar" => Some(crate::oauth::Provider::Microsoft),
-                _ => None,
-            };
-            // Aggregate learning includes legacy sources and only currently
-            // connected OAuth providers. One unconnected provider must not
-            // abort the other provider's valid learning pass.
-            if provider.is_some_and(|p| !p.connected(&cfg)) {
-                continue;
+        for provider in crate::oauth::Provider::ALL {
+            // Only connected accounts: one signed-out account must not abort the others' learning.
+            // A vault read error skips the OAuth sources, and the others are still learned from.
+            match crate::oauth::connected_accounts(&cfg, provider) {
+                Ok(accounts) => members.extend(accounts.iter().map(|a| if source == "email" { a.mail_source() } else { a.calendar_source() })),
+                Err(e) => eprintln!("HERON: learning skipped the {} accounts: {e:#}", provider.name()),
             }
+        }
+        let mut all = vec![];
+        for member in &members {
             all.extend(learn_one(app, member).await?);
         }
         return Ok(all);
@@ -617,26 +636,22 @@ pub async fn learn(app: &App, source: &str) -> Result<Vec<String>> {
 }
 
 async fn learn_one(app: &App, source: &str) -> Result<Vec<String>> {
-    if !SOURCES.contains(&source) {
+    let account = account_of_source(source);
+    // A bare OAuth base belongs to no account, so no epoch could guard what is learned from it.
+    if account.is_none() && (!SOURCES.contains(&source) || OAUTH_BASES.contains(&source)) {
         bail!("Unknown source.");
     }
     let cfg = app.cfg();
     if crate::llm::is_demo(&cfg) {
         bail!("Demo mode cannot learn from your information. Connect a model first.");
     }
-    let oauth_provider = match source {
-        "google_email" | "google_calendar" => Some(crate::oauth::Provider::Google),
-        "microsoft_email" | "microsoft_calendar" => Some(crate::oauth::Provider::Microsoft),
-        _ => None,
-    };
-    // Snapshot the account before awaiting the model. A disconnect followed
-    // by reconnect must not let old-account content enter new-account memory.
-    let source_account_epoch = if let Some(provider) = oauth_provider {
-        Some(provider.account_epoch(&cfg).ok_or_else(|| anyhow::anyhow!(
+    // Snapshot the account's epoch before awaiting the model. A disconnect followed by a new
+    // sign-in must not let content from before it enter memory.
+    let source_account_epoch = match &account {
+        Some(account) => Some(crate::oauth::read_record(&cfg, account)?.filter(crate::oauth::AccountRecord::connected).map(|r| r.epoch).ok_or_else(|| anyhow::anyhow!(
             "OAuth account disconnected or needs reconnection before learning."
-        ))?)
-    } else {
-        None
+        ))?),
+        None => None,
     };
     let items = app.store.knowledge_of(source, true, 120)?;
     let mut batches: Vec<Vec<&KnowledgeItem>> = vec![vec![]];
@@ -676,14 +691,13 @@ async fn learn_one(app: &App, source: &str) -> Result<Vec<String>> {
                 // What the user wrote about themselves is trusted; what arrived from outside is capped lower.
                 let cap = if source == "about" { 0.9 } else { 0.6 };
                 let importance = it["importance"].as_f64().unwrap_or(0.5).min(cap);
-                let result = if let Some(provider) = oauth_provider {
+                let result = if let Some(account) = &account {
                     // Serialize the actual memory commit (including any
                     // awaited embeddings) with user-facing Disconnect.
-                    // If disconnect won first, refuse to recreate memories.
+                    // If disconnect or a new sign-in won first, refuse to save.
                     let _guard = crate::oauth::OAUTH_LEARNING_COMMIT.lock().await;
-                    let current = app.cfg();
-                    if !provider.connected(&current)
-                        || provider.account_epoch(&current).as_ref() != source_account_epoch.as_ref() {
+                    let current = crate::oauth::read_record(&app.cfg(), account)?;
+                    if !current.as_ref().is_some_and(|r| r.connected() && Some(&r.epoch) == source_account_epoch.as_ref()) {
                         bail!("OAuth account was disconnected or changed during source learning.");
                     }
                     app.memory.save_detailed(content, kind, source, importance, source, None).await?
@@ -719,10 +733,16 @@ pub async fn sync_due(app: &App) {
     if !calendar_links(&cfg).is_empty() {
         let _ = sync_calendar(app).await;
     }
-    // OAuth accounts are indexed independently of legacy IMAP and private ICS feeds.
-    for provider in [crate::oauth::Provider::Google, crate::oauth::Provider::Microsoft] {
-        if provider.connected(&cfg) {
-            let _ = crate::oauth::sync(app, provider).await;
+    // OAuth accounts are indexed independently of legacy IMAP and private ICS feeds, each connected
+    // account in turn. Signed-out accounts aren't connected. A vault read error skips this cycle.
+    for provider in crate::oauth::Provider::ALL {
+        match crate::oauth::connected_accounts(&cfg, provider) {
+            Ok(accounts) => {
+                for account in accounts {
+                    let _ = crate::oauth::sync(app, &account).await;
+                }
+            }
+            Err(e) => eprintln!("HERON: background sync skipped the {} accounts this time: {e:#}", provider.name()),
         }
     }
     if !cfg.sources.folders.is_empty() {
@@ -737,15 +757,20 @@ pub fn search(store: &Store, query: &str, source: Option<&str>, limit: usize) ->
         bail!("give a few words to search for");
     }
     let expr = tokens.iter().map(|t| format!("\"{}\"", t.replace('"', ""))).collect::<Vec<_>>().join(" OR ");
-    let aliases: &[&str] = match source {
-        Some("email") => &["email", "google_email", "microsoft_email", "mail_local"],
-        Some("calendar") => &["calendar", "google_calendar", "microsoft_calendar", "calendar_local"],
-        _ => &[],
+    // The Email and Calendar aliases, and a single OAuth base, search their whole families (every
+    // account's sources). The best matches are chosen by relevance across all of them at once; only
+    // then are they shown newest first. Picking the newest per source first would drop strong older matches.
+    let families: &[&str] = match source {
+        Some("email") => EMAIL_BASES,
+        Some("calendar") => CALENDAR_BASES,
+        Some(base) => match OAUTH_BASES.iter().position(|b| *b == base) {
+            Some(i) => &OAUTH_BASES[i..=i],
+            None => &[],
+        },
+        None => &[],
     };
-    // The best matches are chosen by relevance across every alias at once; only then are they shown
-    // newest first. Picking the newest per source first would drop strong older matches.
-    let mut hits = if aliases.is_empty() { store.search_knowledge(&expr, source, limit)? } else {
-        store.search_knowledge_in(&expr, aliases, limit)?
+    let mut hits = if families.is_empty() { store.search_knowledge(&expr, source, limit)? } else {
+        store.search_knowledge_families(&expr, families, limit)?
     };
     hits.sort_by_key(|h| std::cmp::Reverse(h.ts));
     if hits.is_empty() {
@@ -756,9 +781,10 @@ pub fn search(store: &Store, query: &str, source: Option<&str>, limit: usize) ->
 
 /// One line for the prompt describing what is connected.
 pub fn connected_summary(store: &Store) -> String {
+    let family = |bases: &[&str]| bases.iter().map(|b| store.knowledge_count_family(b)).sum::<i64>();
     let counts = [
-        (store.knowledge_count("email") + store.knowledge_count("google_email") + store.knowledge_count("microsoft_email") + store.knowledge_count("mail_local"), "emails"),
-        (store.knowledge_count("calendar") + store.knowledge_count("google_calendar") + store.knowledge_count("microsoft_calendar") + store.knowledge_count("calendar_local"), "calendar events"),
+        (family(EMAIL_BASES), "emails"),
+        (family(CALENDAR_BASES), "calendar events"),
         (store.knowledge_count("documents"), "documents"),
     ];
     let parts: Vec<String> = counts.iter().filter(|(count, _)| *count > 0)
@@ -1049,14 +1075,21 @@ mod tests {
         app.store.upsert_knowledge("calendar", "b", "Far away", "When: later", now_ts() + 30 * DAY).unwrap();
         assert_eq!(upcoming(&app.store, 72, 5), vec!["(invite) Dentist — Friday 2026-11-13 09:00–09:30"]);
         assert_eq!(connected_summary(&app.store), "2 calendar events");
-        app.store.upsert_knowledge("google_calendar", "g", "Google visit", "When: Soon", now_ts() + 1800).unwrap();
-        app.store.upsert_knowledge("microsoft_calendar", "m", "Microsoft visit", "When: Later", now_ts() + 7200).unwrap();
-        let upcoming_items = upcoming(&app.store, 72, 2);
-        assert_eq!(upcoming_items.len(), 2, "limit applies across all calendar providers");
-        assert!(upcoming_items[0].starts_with("(invite) [Google Calendar] Google visit"));
-        assert!(upcoming_items[1].starts_with("(invite) Dentist —"), "an event with no organizer is an invite");
-        assert_eq!(connected_summary(&app.store), "4 calendar events");
+        // Two Google accounts and a Microsoft one, each under its own per-account source.
+        app.store.upsert_knowledge(&format!("google_calendar:{ACCOUNT_A}"), "g", "Personal visit", "When: Soon", now_ts() + 1800).unwrap();
+        app.store.upsert_knowledge(&format!("google_calendar:{ACCOUNT_B}"), "g", "Work visit", "When: Sooner", now_ts() + 2400).unwrap();
+        app.store.upsert_knowledge(&format!("microsoft_calendar:{ACCOUNT_A}"), "m", "Microsoft visit", "When: Later", now_ts() + 7200).unwrap();
+        let upcoming_items = upcoming(&app.store, 72, 3);
+        assert_eq!(upcoming_items.len(), 3, "limit applies across all calendar accounts");
+        assert!(upcoming_items[0].starts_with("(invite) [Google Calendar] Personal visit"), "{upcoming_items:?}");
+        assert!(upcoming_items[1].starts_with("(invite) [Google Calendar] Work visit"), "the second account has the same label");
+        assert!(upcoming_items[2].starts_with("(invite) Dentist —"), "an event with no organizer is an invite");
+        assert!(upcoming(&app.store, 72, 5)[3].starts_with("(invite) [Microsoft Calendar] Microsoft visit"));
+        assert_eq!(connected_summary(&app.store), "5 calendar events");
     }
+
+    const ACCOUNT_A: &str = "68c0b45ff8d4a21e5bb2430d4507a770";
+    const ACCOUNT_B: &str = "b71c0000000000000000000000000000";
 
     #[test]
     fn an_event_the_owner_organized_is_not_marked_as_an_invite() {
@@ -1083,18 +1116,152 @@ mod tests {
     #[test]
     fn searching_several_providers_returns_the_best_matches_not_the_newest() {
         let store = Store::in_memory().unwrap();
-        // An older Google message matches both words; newer Microsoft and ICS entries match one.
-        store.upsert_knowledge("google_email", "g1", "Acme invoice overdue", "The Acme invoice is overdue", 100).unwrap();
-        store.upsert_knowledge("microsoft_email", "m1", "Lunch", "About the invoice for lunch", 300).unwrap();
+        let (a, b) = (format!("google_email:{ACCOUNT_A}"), format!("google_email:{ACCOUNT_B}"));
+        // An older message in one Google account matches both words; newer ones elsewhere match one.
+        store.upsert_knowledge(&a, "g1", "Acme invoice overdue", "The Acme invoice is overdue", 100).unwrap();
+        store.upsert_knowledge(&b, "g1", "Work invoice", "An invoice from work", 250).unwrap();
+        store.upsert_knowledge(&format!("microsoft_email:{ACCOUNT_A}"), "m1", "Lunch", "About the invoice for lunch", 300).unwrap();
         store.upsert_knowledge("email", "e1", "Weekly note", "Nothing about invoices here, just an invoice", 200).unwrap();
         let best = search(&store, "acme invoice", Some("email"), 1).unwrap();
         assert!(best.contains("Acme invoice overdue"), "{best}");
-        // Shown newest first once chosen, across every provider of that kind.
-        let all = search(&store, "invoice", Some("email"), 3).unwrap();
-        let order: Vec<usize> = ["[microsoft_email]", "[email]", "[google_email]"].iter().map(|s| all.find(s).unwrap()).collect();
+        // Shown newest first once chosen, across every account of that kind.
+        let all = search(&store, "invoice", Some("email"), 4).unwrap();
+        let order: Vec<usize> = [format!("[microsoft_email:{ACCOUNT_A}]"), format!("[{b}]"), "[email]".to_string(), format!("[{a}]")].iter().map(|s| all.find(s.as_str()).unwrap_or_else(|| panic!("{s} in {all}"))).collect();
         assert!(order.windows(2).all(|w| w[0] < w[1]), "{all}");
+        // A single OAuth base searches every account of it, and nothing else.
+        let google = search(&store, "invoice", Some("google_email"), 10).unwrap();
+        assert!(google.contains(&a) && google.contains(&b) && !google.contains("[email]") && !google.contains("microsoft"), "{google}");
         // Calendar aliases and other kinds stay separate.
         assert_eq!(search(&store, "invoice", Some("calendar"), 3).unwrap(), "nothing found in the connected sources");
+        assert_eq!(connected_summary(&store), "4 emails");
+    }
+
+    #[test]
+    fn source_names_map_to_their_account() {
+        let a = format!("google_email:{ACCOUNT_A}");
+        assert_eq!(base_of(&a), "google_email");
+        assert_eq!(base_of("mail_local"), "mail_local");
+        assert_eq!(account_of_source(&a), Some(crate::oauth::AccountRef::new(crate::oauth::Provider::Google, ACCOUNT_A)));
+        assert_eq!(account_of_source(&format!("microsoft_calendar:{ACCOUNT_B}")), Some(crate::oauth::AccountRef::new(crate::oauth::Provider::Microsoft, ACCOUNT_B)));
+        for not_an_account in ["google_email", "email", "google_email:", "google_email:68C0B45FF8D4A21E5BB2430D4507A770", &format!("email:{ACCOUNT_A}"),
+                               &format!("google_emailx:{ACCOUNT_A}"), &format!("google_email:{ACCOUNT_A}:x"), &format!("google_email:{ACCOUNT_A}0")] {
+            assert_eq!(account_of_source(not_an_account), None, "{not_an_account}");
+        }
+        assert_eq!(source_label(&a), source_label("email"));
+        assert_eq!(source_label(&format!("google_calendar:{ACCOUNT_A}")), source_label("calendar"));
+    }
+
+    /// An app whose home uses the test vault, with one connected Google account (A).
+    async fn app_with_account(llm: ScriptedLlm, dir: &Path) -> (Arc<App>, Arc<ScriptedLlm>, crate::oauth::AccountRef) {
+        let (app, llm) = app_with(llm, dir).await;
+        app.cfg().enroll_test_vault();
+        let token = |refresh: &str| {
+            use base64::Engine as _;
+            let claims = crate::oauth::test_id_claims(crate::oauth::Provider::Google, "cid", "user-1").to_string();
+            serde_json::json!({"scope": "https://www.googleapis.com/auth/gmail.readonly https://www.googleapis.com/auth/calendar.readonly", "refresh_token": refresh,
+                "id_token": format!("e30.{}.s", base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(claims))})
+        };
+        let account = crate::oauth::install(&app.cfg(), crate::oauth::Provider::Google, "cid", &token("refresh-a"), None).unwrap().account;
+        assert_eq!(account.id, ACCOUNT_A);
+        (Arc::new(app), llm, account)
+    }
+
+    #[tokio::test]
+    async fn owner_emails_names_every_listed_account_until_it_is_disconnected() {
+        let dir = tempfile::tempdir().unwrap();
+        let (app, _) = app_with(ScriptedLlm::new(vec![]), dir.path()).await;
+        app.cfg().enroll_test_vault();
+        assert!(owner_emails(&app.cfg()).is_empty(), "no mailbox and no account: nobody is the owner");
+        let sign_in = |provider: crate::oauth::Provider, subject: &str, email: Option<&str>| {
+            use base64::Engine as _;
+            let mut claims = crate::oauth::test_id_claims(provider, "cid", subject);
+            if let Some(email) = email {
+                claims["email"] = serde_json::json!(email);
+            }
+            let token = serde_json::json!({"scope": "https://www.googleapis.com/auth/gmail.readonly https://www.googleapis.com/auth/calendar.readonly", "refresh_token": "refresh",
+                "id_token": format!("e30.{}.s", base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(claims.to_string()))});
+            crate::oauth::install(&app.cfg(), provider, "cid", &token, None).unwrap().account
+        };
+        let personal = sign_in(crate::oauth::Provider::Google, "user-1", Some("Sam@Example.com"));
+        sign_in(crate::oauth::Provider::Google, "user-2", Some("work@example.com"));
+        sign_in(crate::oauth::Provider::Google, "user-3", None);
+        sign_in(crate::oauth::Provider::Microsoft, "user-4", Some("sam@contoso.example"));
+        assert_eq!(owner_emails(&app.cfg()), vec!["sam@contoso.example", "sam@example.com", "work@example.com"], "every listed account with an address, both providers");
+        // An event the second account organized is the owner's; a stranger's is not.
+        let owners = owner_emails(&app.cfg());
+        assert_eq!(organizer_marker("mailto:work@example.com", &owners), "\nOrganizer: self");
+        assert_eq!(organizer_marker("mailto:stranger@example.com", &owners), "\nOrganizer: stranger@example.com");
+        crate::oauth::disconnect(&app, &personal).unwrap();
+        assert_eq!(owner_emails(&app.cfg()), vec!["sam@contoso.example", "work@example.com"], "a disconnected account stops being the owner");
+    }
+
+    #[tokio::test]
+    async fn learn_one_refuses_a_bare_oauth_base() {
+        let dir = tempfile::tempdir().unwrap();
+        let fact = "The landlord Mr Weber wants the rent paid by the first of each month";
+        let reply = format!("[{{\"content\":\"{fact}\",\"kind\":\"person\",\"importance\":0.8}}]");
+        let (app, llm, account) = app_with_account(ScriptedLlm::new(vec![Message::assistant(&reply)]), dir.path()).await;
+        // Bare rows (from before the upgrade, or a restored backup) belong to no account.
+        for base in OAUTH_BASES {
+            app.store.upsert_knowledge(base, "bare", "Rent", "Mr Weber: please pay the rent", now_ts()).unwrap();
+            assert_eq!(learn(&app, base).await.unwrap_err().to_string(), "Unknown source.", "{base}");
+        }
+        for bad in [format!("google_email:{}", "x".repeat(32)), format!("google_emailx:{ACCOUNT_A}"), format!("email:{ACCOUNT_A}"), "nonsense".to_string()] {
+            assert_eq!(learn(&app, &bad).await.unwrap_err().to_string(), "Unknown source.", "{bad}");
+        }
+        // The Email card leaves them out: nothing was sent to the model, nothing learned from them.
+        assert!(learn(&app, "email").await.unwrap().is_empty());
+        assert!(llm.requests.lock().unwrap().is_empty(), "bare OAuth rows reached the model");
+        // A listed account's own source is learned from.
+        app.store.upsert_knowledge(&account.mail_source(), "m1", "Rent", "Mr Weber: please pay the rent by the first of each month", now_ts()).unwrap();
+        assert_eq!(learn(&app, "email").await.unwrap(), vec![format!("{fact}{WAITING_NOTE}")]);
+        assert_eq!(app.store.memories_by_source(&account.mail_source(), 5).unwrap().len(), 1);
+        // An account that isn't connected is refused.
+        let other = format!("google_email:{ACCOUNT_B}");
+        assert!(learn(&app, &other).await.unwrap_err().to_string().contains("needs reconnection"));
+    }
+
+    #[tokio::test]
+    async fn i2_learning_stops_when_its_account_changes() {
+        let fact = "The landlord Mr Weber wants the rent paid by the first of each month";
+        for change in ["none", "renewed", "disconnected"] {
+            let dir = tempfile::tempdir().unwrap();
+            let reply = format!("[{{\"content\":\"{fact}\",\"kind\":\"person\",\"importance\":0.8}}]");
+            let (app, llm, account) = app_with_account(ScriptedLlm::new(vec![Message::assistant(&reply)]), dir.path()).await;
+            app.store.upsert_knowledge(&account.mail_source(), "m1", "Rent", "Mr Weber: please pay the rent by the first of each month", now_ts()).unwrap();
+            // Hold the memory commit gate, so the pass waits after asking the model.
+            let gate = crate::oauth::OAUTH_LEARNING_COMMIT.lock().await;
+            let source = account.mail_source();
+            let driver = async {
+                while llm.requests.lock().unwrap().is_empty() {
+                    tokio::task::yield_now().await;
+                }
+                match change {
+                    "renewed" => {
+                        // A new sign-in writes a new epoch.
+                        let mut record = crate::oauth::read_record(&app.cfg(), &account).unwrap().unwrap();
+                        record.epoch = "a-new-sign-in".into();
+                        crate::oauth::write_record(&app.cfg(), &account, &record).unwrap();
+                    }
+                    "disconnected" => {
+                        app.cfg().delete_vault_only_secret(&account.record_key()).unwrap();
+                    }
+                    _ => {}
+                }
+                drop(gate);
+            };
+            let (learned, ()) = tokio::join!(learn(&app, &source), driver);
+            match change {
+                "none" => {
+                    assert_eq!(learned.unwrap(), vec![format!("{fact}{WAITING_NOTE}")]);
+                    assert_eq!(app.store.memories_by_source(&source, 5).unwrap().len(), 1);
+                }
+                _ => {
+                    assert!(learned.unwrap_err().to_string().contains("disconnected or changed"), "{change}");
+                    assert!(app.store.list_memories(None, 10).unwrap().is_empty(), "{change}: a memory was saved after the account changed");
+                }
+            }
+        }
     }
 
 }

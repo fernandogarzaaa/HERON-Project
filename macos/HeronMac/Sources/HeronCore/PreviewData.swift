@@ -86,6 +86,58 @@ public enum PreviewDemo {
     }
 }
 
+/// How the preview's "browser" ends a sign-in (`PreviewCoreClient.completeSignIn`).
+public enum SignInOutcome: Sendable, Equatable {
+    /// The account joins the list; if it is already listed the core calls it renewed.
+    case added
+    /// The account was already listed and its sign-in is replaced.
+    case renewed
+    /// The core's fixed message, as the sign-in record carries it.
+    case failed(String)
+}
+
+/// One `startOAuth` call the preview accepted, oldest first in `PreviewCoreClient.oauthStartRequests`.
+public struct OAuthStartRequest: Sendable, Equatable {
+    public var provider: OAuthProviderID
+    /// Set for Sign in again; nil for Add.
+    public var accountID: String?
+
+    public init(provider: OAuthProviderID, accountID: String?) {
+        self.provider = provider
+        self.accountID = accountID
+    }
+}
+
+/// One `disconnectOAuth` call the preview accepted.
+public struct OAuthDisconnectRequest: Sendable, Equatable {
+    public var provider: OAuthProviderID
+    public var accountID: String
+
+    public init(provider: OAuthProviderID, accountID: String) {
+        self.provider = provider
+        self.accountID = accountID
+    }
+}
+
+struct PreviewSignInScript {
+    /// Polls until the "browser" finishes the sign-in; nil: never.
+    var polls: Int? = 2
+    var address = "sam@example.com"
+    var outcome: SignInOutcome = .added
+}
+
+struct PreviewSignInRecord {
+    var provider: OAuthProviderID
+    var requestedAccountID: String?
+    var pollsLeft: Int?
+    var address: String
+    var outcome: SignInOutcome
+    var status: SignInStatus
+    /// The first read of a finished sign-in is `running` for one poll, then ends as this (nil: it worked).
+    var firstSyncFailure: String?
+    var firstSyncPending = false
+}
+
 /// The sample data behind `PreviewCoreClient`: the content of the mockups in docs/designs/heron-mac-visual/.
 struct PreviewData {
     var sessions: [String: PreviewSession] = [:]
@@ -117,18 +169,21 @@ struct PreviewData {
     /// When set, the next `connectSource` or `disconnectSource` throws it (a test hook).
     var sourceFailure: CoreError?
     var settingsFailure: CoreError?
-    /// `GET /api/oauth`. Both providers are signed out and configured in the sample.
-    var oauth: [OAuthAccount] = [
-        OAuthAccount(provider: .google, connected: false, clientConfigured: true),
-        OAuthAccount(provider: .microsoft, connected: false, clientConfigured: true),
+    /// `GET /api/oauth`. Both providers have no accounts and are configured in the sample.
+    var oauth: [OAuthProviderStatus] = [
+        OAuthProviderStatus(provider: .google),
+        OAuthProviderStatus(provider: .microsoft),
     ]
-    /// The provider whose sign-in is under way and how many polls until the "browser" finishes it (nil: never).
-    var pendingOAuth: OAuthProviderID?
-    var oauthPollsLeft: Int?
-    var oauthAddress = "sam@example.com"
+    /// What the "browser" does with the next sign-in that starts (`completeSignIn`).
+    var signInScript = PreviewSignInScript()
+    /// Sign-ins that have started, by `attempt`. A handle that isn't here reads as expired.
+    var signIns: [String: PreviewSignInRecord] = [:]
+    var signInCount = 0
     var oauthStartFailure: CoreError?
-    var oauthSyncFailure: CoreError?
-    var oauthSyncs: [OAuthProviderID] = []
+    /// The next first read of a new account fails with this message (a test hook).
+    var firstSyncFailure: String?
+    var oauthStartRequests: [OAuthStartRequest] = []
+    var oauthDisconnects: [OAuthDisconnectRequest] = []
     /// Every `connectSource` request, in order (a test hook).
     var sourceRequests: [SourceConnection] = []
     var ruleNotices: [RuleNotice] = []

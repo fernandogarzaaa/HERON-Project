@@ -367,6 +367,12 @@ pub fn backup_dir(db: &Path) -> PathBuf {
     db.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new(".")).join("backups")
 }
 
+/// SQL that is true when `column` is in the family named by the parameter `base`: the bare base,
+/// or the base followed by `:`.
+fn family_match(column: &str, base: &str) -> String {
+    format!("({column}={base} OR substr({column}, 1, length({base}) + 1)={base} || ':')")
+}
+
 /// Save a complete copy of the database in its `backups` folder under a name nothing else has.
 fn snapshot(conn: &Connection, db: &Path, label: &str) -> Result<PathBuf> {
     let dir = backup_dir(db);
@@ -1765,6 +1771,77 @@ impl Store {
         self.db().query_row("SELECT COUNT(*) FROM knowledge WHERE source=?", [source], |r| r.get(0)).unwrap_or(0)
     }
 
+    /// Items in a source family: the bare `base`, or `base:` followed by an account ID. Not a `LIKE`
+    /// pattern, because `_` in `google_email` is a `LIKE` wildcard.
+    pub fn knowledge_count_family(&self, base: &str) -> i64 {
+        self.db().query_row(&format!("SELECT COUNT(*) FROM knowledge WHERE {}", family_match("source", "?1")), [base], |r| r.get(0)).unwrap_or(0)
+    }
+
+    /// As `search_knowledge_in`, over every source in the given families, in one ranked query.
+    pub fn search_knowledge_families(&self, match_expr: &str, bases: &[&str], limit: usize) -> Result<Vec<KnowledgeItem>> {
+        let families = (0..bases.len()).map(|i| family_match("k.source", &format!("?{}", i + 2))).collect::<Vec<_>>().join(" OR ");
+        let families = if families.is_empty() { "0".to_string() } else { families };
+        let sql = format!(
+            "SELECT k.id, k.source, k.ref, k.title, k.body, k.ts FROM knowledge_fts f JOIN knowledge k ON k.id=f.rowid
+             WHERE knowledge_fts MATCH ?1 AND ({families}) ORDER BY bm25(knowledge_fts) LIMIT ?{}",
+            bases.len() + 2
+        );
+        let limit = limit as i64;
+        let mut args: Vec<&dyn rusqlite::ToSql> = vec![&match_expr];
+        args.extend(bases.iter().map(|s| s as &dyn rusqlite::ToSql));
+        args.push(&limit);
+        self.knowledge_rows(&sql, &args)
+    }
+
+    /// As `knowledge_between`, over a source family.
+    pub fn knowledge_between_family(&self, base: &str, from: i64, to: i64, limit: usize) -> Result<Vec<KnowledgeItem>> {
+        self.knowledge_rows(
+            &format!("SELECT id, source, ref, title, body, ts FROM knowledge WHERE {} AND ts>=?2 AND ts<=?3 ORDER BY ts LIMIT ?4", family_match("source", "?1")),
+            &[&base, &from, &to, &(limit as i64)],
+        )
+    }
+
+    /// Rename sources in one transaction: for each `(old, new)`, items and memories move from `old` to
+    /// `new`, and memory tags equal to `old` become `new`. An `old` item whose reference `new` already
+    /// has is dropped, keeping the one already renamed. Returns (items renamed, memories renamed).
+    pub fn rename_sources(&self, pairs: &[(&str, &str)]) -> Result<(usize, usize)> {
+        let mut db = self.db();
+        let tx = db.transaction()?;
+        let (mut items, mut memories) = (0, 0);
+        for (old, new) in pairs {
+            tx.execute("DELETE FROM knowledge WHERE source=?1 AND ref IN (SELECT ref FROM knowledge WHERE source=?2)", params![old, new])?;
+            items += tx.execute("UPDATE knowledge SET source=?2 WHERE source=?1", params![old, new])?;
+            memories += tx.execute("UPDATE memories SET source=?2 WHERE source=?1", params![old, new])?;
+            tx.execute("UPDATE memories SET tags=?2 WHERE tags=?1", params![old, new])?;
+        }
+        tx.commit()?;
+        Ok((items, memories))
+    }
+
+    /// The one-time copy made before the multi-account upgrade. Nothing is done, and `None` returned,
+    /// for a store in memory or when a usable copy is already there (one that opens and passes the
+    /// damage check, and holds Heron's tables), so a retry never replaces the true pre-upgrade copy.
+    /// A copy that isn't usable is left where it is and a new one is made. These copies are never pruned.
+    pub fn backup_before_multi_account(&self) -> Result<Option<PathBuf>> {
+        let Some(path) = &self.path else { return Ok(None) };
+        if let Ok(entries) = std::fs::read_dir(backup_dir(path)) {
+            for entry in entries.flatten() {
+                let name = entry.file_name().to_string_lossy().to_string();
+                if !(name.starts_with("heron-before-multi-account-") && name.ends_with(".db")) {
+                    continue;
+                }
+                let usable = Connection::open_with_flags(entry.path(), rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+                    .ok()
+                    .is_some_and(|c| damage(&c).is_ok_and(|d| d.is_empty()) && has_data(&c).unwrap_or(false));
+                if usable {
+                    return Ok(None);
+                }
+            }
+        }
+        let db = self.db();
+        snapshot(&db, path, "before-multi-account").map(Some)
+    }
+
     pub fn clear_knowledge(&self, source: &str) -> Result<usize> {
         Ok(self.db().execute("DELETE FROM knowledge WHERE source=?", [source])?)
     }
@@ -2211,6 +2288,113 @@ mod tests {
         assert_eq!(s.pop_checkpoint("s").unwrap(), Some(("/b".into(), None)));
         assert_eq!(s.pop_checkpoint("s").unwrap(), Some(("/a".into(), Some(b"old".to_vec()))));
         assert_eq!(s.pop_checkpoint("s").unwrap(), None);
+    }
+
+    const A: &str = "google_email:68c0b45ff8d4a21e5bb2430d4507a770";
+
+    #[test]
+    fn rename_sources_moves_rows_and_drops_duplicates() {
+        let s = Store::in_memory().unwrap();
+        s.upsert_knowledge("google_email", "m1", "Invoice", "Pay Acme", 1).unwrap();
+        s.upsert_knowledge("google_email", "m2", "Lunch", "Friday", 2).unwrap();
+        // An earlier, half-finished run already renamed m2.
+        s.upsert_knowledge(A, "m2", "Lunch (renamed)", "Friday", 2).unwrap();
+        s.upsert_knowledge("google_calendar", "e1", "Dentist", "When: soon", 3).unwrap();
+        s.upsert_knowledge("email", "x1", "IMAP", "untouched", 4).unwrap();
+        s.insert_memory("fact", "Acme invoices are due Friday", "google_email", 0.5, "google_email", None, false, "hash-v1").unwrap();
+        s.insert_memory("fact", "Lunch with Jo", "work", 0.5, "google_email", None, false, "hash-v1").unwrap();
+        s.insert_memory("fact", "IMAP fact", "google_email", 0.5, "email", None, false, "hash-v1").unwrap();
+        let cal = "google_calendar:68c0b45ff8d4a21e5bb2430d4507a770";
+        let (items, memories) = s.rename_sources(&[("google_email", A), ("google_calendar", cal)]).unwrap();
+        assert_eq!((items, memories), (2, 2), "m1 and e1 moved; the duplicate m2 was dropped, not counted");
+        assert_eq!(s.knowledge_count("google_email"), 0);
+        assert_eq!(s.knowledge_count(A), 2);
+        assert_eq!(s.knowledge_count(cal), 1);
+        assert_eq!(s.knowledge_count("email"), 1, "other sources are untouched");
+        let kept = s.knowledge_of(A, false, 10).unwrap();
+        assert!(kept.iter().any(|k| k.title == "Lunch (renamed)") && !kept.iter().any(|k| k.title == "Lunch"), "the renamed row is kept");
+        let moved = s.memories_by_source(A, 10).unwrap();
+        assert_eq!(moved.len(), 2);
+        assert!(moved.iter().any(|m| m.tags == A), "a tag equal to the old name follows it");
+        assert!(moved.iter().any(|m| m.tags == "work"), "other tags stay");
+        let imap = s.memories_by_source("email", 10).unwrap();
+        assert_eq!(imap[0].tags, A, "tags equal to the old name are renamed whatever the row's source");
+        // Search still finds the moved rows (the full-text index follows).
+        assert_eq!(s.search_knowledge("\"acme\"", Some(A), 5).unwrap().len(), 1);
+        // A second run finds nothing to do.
+        assert_eq!(s.rename_sources(&[("google_email", A), ("google_calendar", cal)]).unwrap(), (0, 0));
+        // All or nothing: a failure part-way leaves every row where it was.
+        s.upsert_knowledge("google_email", "m3", "New", "x", 5).unwrap();
+        s.upsert_knowledge("google_calendar", "e2", "New", "x", 5).unwrap();
+        s.execute_batch_for_test("CREATE TEMP TRIGGER stuck BEFORE UPDATE ON memories BEGIN SELECT RAISE(ABORT, 'disk busy'); END;");
+        s.insert_memory("fact", "Blocked", "", 0.5, "google_calendar", None, false, "hash-v1").unwrap();
+        assert!(s.rename_sources(&[("google_email", A), ("google_calendar", cal)]).is_err());
+        assert_eq!((s.knowledge_count("google_email"), s.knowledge_count("google_calendar")), (1, 1));
+        s.execute_batch_for_test("DROP TRIGGER stuck;");
+    }
+
+    #[test]
+    fn family_queries_match_bare_and_suffixed_names_only() {
+        let s = Store::in_memory().unwrap();
+        let b = "google_email:b71c0000000000000000000000000000";
+        for (source, r) in [("google_email", "1"), (A, "2"), (b, "3"), ("google_emailx", "4"), ("google_email_x", "5"), ("xgoogle_email", "6"), ("google_calendar", "7")] {
+            s.upsert_knowledge(source, r, "Invoice", "Pay the invoice", 100 + r.parse::<i64>().unwrap()).unwrap();
+        }
+        assert_eq!(s.knowledge_count_family("google_email"), 3);
+        assert_eq!(s.knowledge_count_family("google_calendar"), 1);
+        assert_eq!(s.knowledge_count_family("microsoft_email"), 0);
+        let found: Vec<String> = s.search_knowledge_families("\"invoice\"", &["google_email"], 10).unwrap().into_iter().map(|k| k.source).collect();
+        let mut sorted = found.clone();
+        sorted.sort();
+        assert_eq!(sorted, vec!["google_email".to_string(), A.to_string(), b.to_string()]);
+        assert_eq!(s.search_knowledge_families("\"invoice\"", &["google_email", "google_calendar"], 10).unwrap().len(), 4);
+        assert_eq!(s.search_knowledge_families("\"invoice\"", &["google_email"], 2).unwrap().len(), 2, "the limit applies across the family");
+        assert!(s.search_knowledge_families("\"invoice\"", &[], 10).unwrap().is_empty());
+        let window: Vec<String> = s.knowledge_between_family("google_email", 101, 102, 10).unwrap().into_iter().map(|k| k.source).collect();
+        assert_eq!(window, vec!["google_email".to_string(), A.to_string()], "soonest first, inside the window");
+        assert!(s.knowledge_between_family("google_email", 104, 106, 10).unwrap().is_empty(), "google_emailx and google_email_x are not in the family");
+    }
+
+    fn multi_account_copies(db: &Path) -> Vec<PathBuf> {
+        let mut v: Vec<PathBuf> = std::fs::read_dir(backup_dir(db)).map(|rd| rd.flatten().map(|e| e.path())
+            .filter(|p| p.file_name().unwrap().to_string_lossy().starts_with("heron-before-multi-account-")).collect()).unwrap_or_default();
+        v.sort();
+        v
+    }
+
+    #[test]
+    fn the_first_migration_backup_survives_a_retry() {
+        assert_eq!(Store::in_memory().unwrap().backup_before_multi_account().unwrap(), None, "nothing to copy in memory");
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("heron.db");
+        let s = Store::open(&db).unwrap();
+        s.upsert_knowledge("google_email", "m1", "Before", "the upgrade", 1).unwrap();
+        let first = s.backup_before_multi_account().unwrap().expect("a first copy");
+        assert!(first.file_name().unwrap().to_string_lossy().starts_with("heron-before-multi-account-"));
+        // A retry later (the copy is no longer new) makes no second copy and keeps the first.
+        let old = std::time::SystemTime::now() - std::time::Duration::from_secs(11 * 60);
+        std::fs::File::options().write(true).open(&first).unwrap().set_modified(old).unwrap();
+        s.rename_sources(&[("google_email", A)]).unwrap();
+        assert_eq!(s.backup_before_multi_account().unwrap(), None);
+        assert_eq!(multi_account_copies(&db), vec![first.clone()]);
+        let copy = Connection::open_with_flags(&first, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+        let bare: i64 = copy.query_row("SELECT count(*) FROM knowledge WHERE source='google_email'", [], |r| r.get(0)).unwrap();
+        assert_eq!(bare, 1, "the copy is from before the rename");
+        // Other backups are no reason to skip it, and they do not prune it.
+        prune_snapshots(&db, "before-upgrade-", 0);
+        assert!(first.exists());
+
+        // A copy cut short (here an empty file) does not count: a real copy is still made beside it.
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("heron.db");
+        let s = Store::open(&db).unwrap();
+        std::fs::create_dir_all(backup_dir(&db)).unwrap();
+        let planted = backup_dir(&db).join("heron-before-multi-account-20260101-000000.db");
+        std::fs::write(&planted, b"").unwrap();
+        let made = s.backup_before_multi_account().unwrap().expect("a real copy");
+        assert!(planted.exists(), "the unusable copy is left where it is");
+        assert_eq!(multi_account_copies(&db).len(), 2);
+        assert!(has_data(&Connection::open_with_flags(&made, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap()).unwrap());
     }
 }
 

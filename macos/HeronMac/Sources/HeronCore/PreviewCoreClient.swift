@@ -121,19 +121,66 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
 
     /// Marks a provider as having (or lacking) an OAuth client in this build.
     public func setOAuthConfigured(_ provider: OAuthProviderID, _ configured: Bool) {
-        with { d in if let i = d.oauth.firstIndex(where: { $0.provider == provider }) { d.oauth[i].clientConfigured = configured } }
+        updateOAuth(provider) { $0.clientConfigured = configured }
     }
 
-    /// The signed-in "browser" finishes the sign-in after this many `oauthAccounts()` polls (default 2). Nil: never.
-    public func completeSignIn(afterPolls polls: Int?, address: String = "sam@example.com") {
-        with { $0.oauthPollsLeft = polls; $0.oauthAddress = address }
+    /// Replaces a provider's accounts, as a core that already holds them would list them (`connected` follows the accounts).
+    public func seedOAuthAccounts(_ provider: OAuthProviderID, _ accounts: [OAuthAccount]) {
+        updateOAuth(provider) { $0.accounts = accounts }
+    }
+
+    /// The core still has the single-account layout to move: the section shows the upgrade notice.
+    public func setUpgradePending(_ provider: OAuthProviderID, _ pending: Bool) {
+        updateOAuth(provider) { $0.upgradePending = pending }
+    }
+
+    /// The account ID the preview gives an address: 32 hex characters, the same every time for the same provider and address.
+    public static func accountID(_ provider: OAuthProviderID, address: String) -> String {
+        var hash: UInt64 = 14_695_981_039_346_656_037
+        var id = ""
+        for round in 0..<2 {
+            for byte in "\(provider.rawValue)\n\(address)\n\(round)".utf8 {
+                hash ^= UInt64(byte)
+                hash = hash &* 1_099_511_628_211
+            }
+            let hex = String(hash, radix: 16)
+            id += String(repeating: "0", count: 16 - hex.count) + hex
+        }
+        return id
+    }
+
+    private func updateOAuth(_ provider: OAuthProviderID, _ change: (inout OAuthProviderStatus) -> Void) {
+        with { d in
+            guard let i = d.oauth.firstIndex(where: { $0.provider == provider }) else { return }
+            change(&d.oauth[i])
+            d.oauth[i].connected = d.oauth[i].accounts.contains { $0.connected }
+        }
+    }
+
+    /// The signed-in "browser" finishes the next sign-in after this many `signInStatus` polls (default 2). Nil: never.
+    /// `outcome` says how it ends: `.added`, `.renewed`, or `.failed(message)` with the core's message. After a success the
+    /// first read of the account's mail and calendar reads `running` for one more poll (see `failNextFirstSync`).
+    public func completeSignIn(afterPolls polls: Int?, address: String = "sam@example.com", outcome: SignInOutcome = .added) {
+        with { $0.signInScript = PreviewSignInScript(polls: polls, address: address, outcome: outcome) }
     }
 
     public func failNextOAuthStart(with error: CoreError) { with { $0.oauthStartFailure = error } }
-    public func failNextOAuthSync(with error: CoreError) { with { $0.oauthSyncFailure = error } }
 
-    /// Providers `syncOAuth` was called for, oldest first.
-    public var oauthSyncs: [OAuthProviderID] { with { $0.oauthSyncs } }
+    /// Makes the first read of the next account that signs in fail, as a core whose first sync hit an error would report it.
+    public func failNextFirstSync(with error: CoreError) {
+        let message: String
+        if case .failed(let text) = error { message = text } else { message = "The first read failed." }
+        with { $0.firstSyncFailure = message }
+    }
+
+    /// Every sign-in record disappears, as when the core's ten minutes pass: a poll then reads `expired`.
+    public func expireSignIns() { with { $0.signIns = [:] } }
+
+    /// Every `startOAuth` the preview accepted, oldest first.
+    public var oauthStartRequests: [OAuthStartRequest] { with { $0.oauthStartRequests } }
+
+    /// Every `disconnectOAuth` the preview accepted, oldest first.
+    public var oauthDisconnects: [OAuthDisconnectRequest] { with { $0.oauthDisconnects } }
 
     /// Every request `connectSource` has accepted or refused, oldest first.
     public var sourceRequests: [SourceConnection] { with { $0.sourceRequests } }
@@ -516,44 +563,92 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
         }
     }
 
-    public func oauthAccounts() async throws -> [OAuthAccount] {
-        with { d in
-            if let provider = d.pendingOAuth, let left = d.oauthPollsLeft {
-                if left <= 1 {
-                    if let i = d.oauth.firstIndex(where: { $0.provider == provider }) { d.oauth[i].connected = true; d.oauth[i].account = d.oauthAddress }
-                    d.pendingOAuth = nil
-                    d.oauthPollsLeft = nil
-                } else {
-                    d.oauthPollsLeft = left - 1
-                }
-            }
-            return d.oauth
-        }
-    }
+    public func oauthProviders() async throws -> [OAuthProviderStatus] { with { $0.oauth } }
 
-    public func startOAuth(provider: OAuthProviderID) async throws -> URL {
+    public func startOAuth(provider: OAuthProviderID, accountID: String?) async throws -> SignInStart {
         try with { d in
             if let failure = d.oauthStartFailure { d.oauthStartFailure = nil; throw failure }
-            guard d.oauth.first(where: { $0.provider == provider })?.clientConfigured == true else {
+            guard let status = d.oauth.first(where: { $0.provider == provider }), status.clientConfigured else {
                 throw CoreError.failed("This build has no public desktop OAuth client ID.")
             }
-            d.pendingOAuth = provider
-            return URL(string: "https://accounts.example.com/consent?provider=\(provider.rawValue)")!
+            // Sign in again names a listed account; the core answers 404 for any other ID.
+            if let accountID, !status.accounts.contains(where: { $0.id == accountID }) { throw CoreError.notFound }
+            d.signInCount += 1
+            let attempt = "attempt-\(d.signInCount)"
+            let script = d.signInScript
+            d.signIns[attempt] = PreviewSignInRecord(provider: provider, requestedAccountID: accountID, pollsLeft: script.polls,
+                                                     address: script.address, outcome: script.outcome,
+                                                     status: SignInStatus(status: .waiting, provider: provider))
+            d.oauthStartRequests.append(OAuthStartRequest(provider: provider, accountID: accountID))
+            return SignInStart(url: URL(string: "https://accounts.example.com/consent?provider=\(provider.rawValue)")!, attempt: attempt)
         }
     }
 
-    public func syncOAuth(provider: OAuthProviderID) async throws {
-        try with { d in
-            d.oauthSyncs.append(provider)
-            if let failure = d.oauthSyncFailure { d.oauthSyncFailure = nil; throw failure }
+    public func signInStatus(attempt: String) async throws -> SignInStatus {
+        with { d in
+            guard var record = d.signIns[attempt] else { return SignInStatus(status: .expired) }
+            if record.status.status == .waiting {
+                // The "browser" hasn't finished until the scripted number of polls has passed (nil: never).
+                guard let left = record.pollsLeft else { return record.status }
+                if left > 1 {
+                    record.pollsLeft = left - 1
+                    d.signIns[attempt] = record
+                    return record.status
+                }
+                Self.finish(&record, in: &d)
+                d.signIns[attempt] = record
+                return record.status
+            }
+            if record.firstSyncPending {
+                record.firstSyncPending = false
+                record.status.firstSync = record.firstSyncFailure == nil ? .done : .failed
+                record.status.firstSyncMessage = record.firstSyncFailure
+                d.signIns[attempt] = record
+            }
+            return record.status
         }
     }
 
-    public func disconnectOAuth(provider: OAuthProviderID) async throws {
+    /// The "browser" finished: apply the scripted outcome to the accounts and set the sign-in record's result.
+    private static func finish(_ record: inout PreviewSignInRecord, in d: inout PreviewData) {
+        let provider = record.provider
+        guard let index = d.oauth.firstIndex(where: { $0.provider == provider }) else { return }
+        func failed(_ message: String) {
+            record.status = SignInStatus(status: .failed, provider: provider, message: message)
+        }
+        if case .failed(let message) = record.outcome { failed(message); return }
+        let id = record.requestedAccountID ?? accountID(provider, address: record.address)
+        let listed = d.oauth[index].accounts.firstIndex { $0.id == id }
+        let renews = listed != nil || record.outcome == .renewed
+        if !renews, d.oauth[index].accounts.count >= d.oauth[index].maxAccounts {
+            let max = d.oauth[index].maxAccounts
+            failed("Heron can connect up to \(max == 5 ? "five" : String(max)) \(provider.displayName) accounts. Disconnect one to add another.")
+            return
+        }
+        var label = record.address
+        if let listed {
+            label = d.oauth[index].accounts[listed].label ?? record.address
+            d.oauth[index].accounts[listed].connected = true
+            d.oauth[index].accounts[listed].needsSignIn = false
+            d.oauth[index].accounts[listed].label = label
+        } else {
+            d.oauth[index].accounts.append(OAuthAccount(id: id, label: record.address, connected: true, needsSignIn: false))
+        }
+        d.oauth[index].connected = d.oauth[index].accounts.contains { $0.connected }
+        record.status = SignInStatus(status: renews ? .renewed : .added, provider: provider, accountID: id, label: label, firstSync: .running)
+        record.firstSyncFailure = d.firstSyncFailure
+        d.firstSyncFailure = nil
+        record.firstSyncPending = true
+    }
+
+    public func disconnectOAuth(provider: OAuthProviderID, accountID: String) async throws -> DisconnectResult {
         try with { d in
-            guard let i = d.oauth.firstIndex(where: { $0.provider == provider && $0.connected }) else { throw CoreError.notFound }
-            d.oauth[i].connected = false
-            d.oauth[i].account = nil
+            guard let index = d.oauth.firstIndex(where: { $0.provider == provider }),
+                  d.oauth[index].accounts.contains(where: { $0.id == accountID }) else { throw CoreError.notFound }
+            d.oauth[index].accounts.removeAll { $0.id == accountID }
+            d.oauth[index].connected = d.oauth[index].accounts.contains { $0.connected }
+            d.oauthDisconnects.append(OAuthDisconnectRequest(provider: provider, accountID: accountID))
+            return DisconnectResult(removedItems: 12, removedMemories: 2)
         }
     }
 

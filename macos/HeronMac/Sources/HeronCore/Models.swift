@@ -647,18 +647,101 @@ public enum OAuthProviderID: String, CaseIterable, Sendable, Identifiable {
     public var displayName: String { self == .google ? "Google" : "Microsoft" }
 }
 
-/// One provider in `GET /api/oauth`.
+/// The most accounts the core lets one provider hold (`max_accounts`), until it says otherwise.
+public let defaultMaxOAuthAccounts = 5
+
+/// One account of a provider, in `GET /api/oauth` (`accounts[]`). The id is the core's account ID: 32 hex characters.
 public struct OAuthAccount: Sendable, Equatable, Identifiable {
-    public var provider: OAuthProviderID
+    public var id: String
+    /// The signed-in address, when the core recorded one.
+    public var label: String?
     public var connected: Bool
+    /// True when the provider stopped accepting the sign-in: the row is "Signed out" and offers Sign in again.
+    public var needsSignIn: Bool
+
+    public init(id: String, label: String? = nil, connected: Bool = true, needsSignIn: Bool = false) {
+        self.id = id; self.label = label; self.connected = connected; self.needsSignIn = needsSignIn
+    }
+}
+
+/// One provider in `GET /api/oauth`, with every account Heron holds for it.
+public struct OAuthProviderStatus: Sendable, Equatable, Identifiable {
+    public var provider: OAuthProviderID
     /// False when this build has no OAuth client for the provider: the sign-in button stays off.
     public var clientConfigured: Bool
-    /// The signed-in address, when the core recorded one.
-    public var account: String?
+    public var readOnly: Bool
+    /// True when any account is connected.
+    public var connected: Bool
+    public var maxAccounts: Int
+    /// The account from before several accounts per provider hasn't finished moving yet.
+    public var upgradePending: Bool
+    public var accounts: [OAuthAccount]
     public var id: String { provider.rawValue }
 
-    public init(provider: OAuthProviderID, connected: Bool, clientConfigured: Bool, account: String? = nil) {
-        self.provider = provider; self.connected = connected; self.clientConfigured = clientConfigured; self.account = account
+    public init(provider: OAuthProviderID, clientConfigured: Bool = true, readOnly: Bool = true, connected: Bool? = nil,
+                maxAccounts: Int = defaultMaxOAuthAccounts, upgradePending: Bool = false, accounts: [OAuthAccount] = []) {
+        self.provider = provider
+        self.clientConfigured = clientConfigured
+        self.readOnly = readOnly
+        self.connected = connected ?? accounts.contains { $0.connected }
+        self.maxAccounts = maxAccounts
+        self.upgradePending = upgradePending
+        self.accounts = accounts
+    }
+}
+
+/// `POST /api/oauth/{provider}/start`: the consent page to open and the handle to poll for the result.
+public struct SignInStart: Sendable, Equatable {
+    public var url: URL
+    public var attempt: String
+
+    public init(url: URL, attempt: String) {
+        self.url = url
+        self.attempt = attempt
+    }
+}
+
+/// `GET /api/oauth/sign-ins/{attempt}`: how one sign-in stands.
+public struct SignInStatus: Sendable, Equatable {
+    public enum State: String, Sendable, Equatable {
+        case waiting, added, renewed, failed, expired
+    }
+
+    /// The first read of a new or renewed account's mail and calendar.
+    public enum FirstSync: String, Sendable, Equatable {
+        case running, done, failed
+    }
+
+    public var status: State
+    public var provider: OAuthProviderID?
+    public var accountID: String?
+    public var label: String?
+    /// The core's fixed message for a failed sign-in.
+    public var message: String?
+    /// Nil unless `status` is `added` or `renewed`.
+    public var firstSync: FirstSync?
+    public var firstSyncMessage: String?
+
+    public init(status: State, provider: OAuthProviderID? = nil, accountID: String? = nil, label: String? = nil, message: String? = nil,
+                firstSync: FirstSync? = nil, firstSyncMessage: String? = nil) {
+        self.status = status
+        self.provider = provider
+        self.accountID = accountID
+        self.label = label
+        self.message = message
+        self.firstSync = firstSync
+        self.firstSyncMessage = firstSyncMessage
+    }
+}
+
+/// `DELETE /api/oauth/{provider}/accounts/{id}`.
+public struct DisconnectResult: Sendable, Equatable {
+    public var removedItems: Int
+    public var removedMemories: Int
+
+    public init(removedItems: Int, removedMemories: Int) {
+        self.removedItems = removedItems
+        self.removedMemories = removedMemories
     }
 }
 

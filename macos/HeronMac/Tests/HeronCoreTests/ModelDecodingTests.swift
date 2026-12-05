@@ -101,18 +101,57 @@ final class ModelDecodingTests: XCTestCase {
         XCTAssertEqual(s.modelDisplayName, "Codex")
     }
 
-    func testOAuthAccountsDecodeProvidersAndSkipUnknownOnes() throws {
-        let json = #"{"providers":[{"provider":"google","connected":true,"client_configured":true,"account":"sam@gmail.com","read_only":true},{"provider":"microsoft","connected":false,"client_configured":false,"read_only":true},{"provider":"yahoo","connected":false,"client_configured":false}]}"#
-        let accounts = try CoreWire.oauthAccounts(Data(json.utf8))
-        XCTAssertEqual(accounts, [OAuthAccount(provider: .google, connected: true, clientConfigured: true, account: "sam@gmail.com"),
-                                  OAuthAccount(provider: .microsoft, connected: false, clientConfigured: false, account: nil)])
+    /// The literals of heron-multi-account.md §9: the contract between the core and this app.
+    func testOAuthProvidersDecodeTheContractLiterals() throws {
+        let google = #"{"provider": "google", "client_configured": true, "read_only": true, "connected": true, "max_accounts": 5, "upgrade_pending": false, "accounts": [{"id": "68c0b45ff8d4a21e5bb2430d4507a770", "label": "you@gmail.com", "connected": true, "needs_sign_in": false}]}"#
+        let microsoft = #"{"provider": "microsoft", "client_configured": false, "read_only": true, "connected": false, "max_accounts": 5, "upgrade_pending": true, "accounts": [{"id": "b71c0000000000000000000000000001", "label": null, "connected": false, "needs_sign_in": true}]}"#
+        let yahoo = #"{"provider": "yahoo", "client_configured": false, "read_only": true, "connected": false, "max_accounts": 5, "upgrade_pending": false, "accounts": []}"#
+        let providers = try CoreWire.oauthProviders(Data(#"{"providers": [\#(google), \#(microsoft), \#(yahoo)]}"#.utf8))
+        XCTAssertEqual(providers, [
+            OAuthProviderStatus(provider: .google, clientConfigured: true, readOnly: true, connected: true, maxAccounts: 5, upgradePending: false,
+                                accounts: [OAuthAccount(id: "68c0b45ff8d4a21e5bb2430d4507a770", label: "you@gmail.com", connected: true, needsSignIn: false)]),
+            OAuthProviderStatus(provider: .microsoft, clientConfigured: false, readOnly: true, connected: false, maxAccounts: 5, upgradePending: true,
+                                accounts: [OAuthAccount(id: "b71c0000000000000000000000000001", label: nil, connected: false, needsSignIn: true)]),
+        ], "an unknown provider is skipped")
+
+        let added = #"{"status": "added", "provider": "google", "account_id": "68c0b45ff8d4a21e5bb2430d4507a770", "label": "you@gmail.com", "message": null, "first_sync": "running", "first_sync_message": null}"#
+        XCTAssertEqual(try CoreWire.signInStatus(Data(added.utf8)),
+                       SignInStatus(status: .added, provider: .google, accountID: "68c0b45ff8d4a21e5bb2430d4507a770", label: "you@gmail.com",
+                                    message: nil, firstSync: .running, firstSyncMessage: nil), "account_id is read as accountID")
+        let failedFirstSync = #"{"status": "renewed", "provider": "google", "account_id": "68c0b45ff8d4a21e5bb2430d4507a770", "label": null, "message": null, "first_sync": "failed", "first_sync_message": "Google answered HTTP 403."}"#
+        let renewed = try CoreWire.signInStatus(Data(failedFirstSync.utf8))
+        XCTAssertEqual(renewed.status, .renewed)
+        XCTAssertEqual(renewed.firstSync, .failed)
+        XCTAssertEqual(renewed.firstSyncMessage, "Google answered HTTP 403.")
+        XCTAssertNil(renewed.label)
+        let failed = #"{"status": "failed", "provider": "google", "account_id": null, "label": null, "message": "You signed in as a different account. Choose you@gmail.com in the account chooser.", "first_sync": null, "first_sync_message": null}"#
+        let refused = try CoreWire.signInStatus(Data(failed.utf8))
+        XCTAssertEqual(refused.status, .failed)
+        XCTAssertEqual(refused.message, "You signed in as a different account. Choose you@gmail.com in the account chooser.")
+        XCTAssertNil(refused.accountID)
+        XCTAssertNil(refused.firstSync, "first_sync is null unless the sign-in was added or renewed")
+        XCTAssertEqual(try CoreWire.signInStatus(Data(#"{"status": "waiting", "provider": "google", "account_id": null, "label": null, "message": null, "first_sync": null, "first_sync_message": null}"#.utf8)).status, .waiting)
+        XCTAssertEqual(try CoreWire.signInStatus(Data(#"{"status": "expired"}"#.utf8)), SignInStatus(status: .expired), "an expired handle carries nothing else")
+        XCTAssertThrowsError(try CoreWire.signInStatus(Data(#"{"status": "mystery"}"#.utf8)), "an unknown status fails loudly")
+
+        let removed = try CoreWire.disconnectResult(Data(#"{"provider": "google", "account_id": "68c0b45ff8d4a21e5bb2430d4507a770", "removed_items": 41, "removed_memories": 3}"#.utf8))
+        XCTAssertEqual(removed, DisconnectResult(removedItems: 41, removedMemories: 3))
+    }
+
+    func testOAuthProvidersFailLoudlyWhenAFieldIsMissing() {
+        // `max_accounts` and `accounts` are required: a core that stops sending them is an error, not five accounts at most.
+        let noCap = #"{"providers": [{"provider": "google", "client_configured": true, "read_only": true, "connected": false, "upgrade_pending": false, "accounts": []}]}"#
+        XCTAssertThrowsError(try CoreWire.oauthProviders(Data(noCap.utf8)))
+        let noNeedsSignIn = #"{"providers": [{"provider": "google", "client_configured": true, "read_only": true, "connected": true, "max_accounts": 5, "upgrade_pending": false, "accounts": [{"id": "a", "label": null, "connected": true}]}]}"#
+        XCTAssertThrowsError(try CoreWire.oauthProviders(Data(noNeedsSignIn.utf8)))
     }
 
     func testOAuthStartOnlyAcceptsAnHTTPSAddress() throws {
-        let url = try CoreWire.oauthStart(Data(#"{"provider":"google","authorization_url":"https://accounts.google.com/o/oauth2/v2/auth?x=1","expires_in_seconds":600}"#.utf8))
-        XCTAssertEqual(url.host, "accounts.google.com")
+        let start = try CoreWire.oauthStart(Data(#"{"provider":"google","authorization_url":"https://accounts.google.com/o/oauth2/v2/auth?x=1","attempt":"abc123","expires_in_seconds":600}"#.utf8))
+        XCTAssertEqual(start.url.host, "accounts.google.com")
+        XCTAssertEqual(start.attempt, "abc123", "the handle to poll comes with the page")
         for bad in ["file:///etc/passwd", "javascript:alert(1)", "http://accounts.example.com/x", "not a url"] {
-            XCTAssertThrowsError(try CoreWire.oauthStart(Data(#"{"authorization_url":"\#(bad)"}"#.utf8)), bad)
+            XCTAssertThrowsError(try CoreWire.oauthStart(Data(#"{"authorization_url":"\#(bad)","attempt":"abc123"}"#.utf8)), bad)
         }
     }
 

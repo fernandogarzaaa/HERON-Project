@@ -1,39 +1,53 @@
-//! Optional Google and Microsoft 365 OAuth 2.0 connections.
+//! Optional Google and Microsoft 365 OAuth 2.0 connections, up to five accounts per provider.
 //! Public desktop clients use authorization-code + PKCE; no client secret is accepted.
-//! All API permissions are read-only. Tokens are stored through Config::store_secret,
-//! never in config.toml, API responses, audit logs, or the model prompt.
+//! All API permissions are read-only. Each account is one vault-only record (`oauth_<p>_<id>`),
+//! listed in the provider's registry (`oauth_<p>_accounts`). Tokens are never in config.toml,
+//! API responses, audit logs, or the model prompt.
 use crate::app::App;
 use crate::config::Config;
 use crate::util::{now_ts, preview};
-use anyhow::{anyhow, bail, Context, Result};
+use anyhow::{bail, Context, Result};
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 use chrono::{DateTime, Duration as ChronoDuration, NaiveDate, Utc};
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
+use std::collections::HashMap;
+use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
+use url::Url;
 
-// Serialize database writes with disconnect. A delayed network response must never
-// restore another account\'s records after the user disconnects it.
-static SOURCE_WRITES: std::sync::Mutex<()> = std::sync::Mutex::new(());
+// Serialize credential installation and rotation, sync commits, the migration and disconnect.
+// A delayed network response must never restore an account's records after the user
+// disconnects it. Not re-entrant: each entry point takes it once, and helpers assume it is held.
+static SOURCE_WRITES: Mutex<()> = Mutex::new(());
 // Provider-derived memory commits and user-facing account disconnect share
 // this async gate. A disconnect must wait for any accepted in-flight
 // embedding/save, then remove its resulting memories before returning.
 pub(crate) static OAUTH_LEARNING_COMMIT: tokio::sync::Mutex<()> =
     tokio::sync::Mutex::const_new(());
-// One full sync per provider, including refresh and the final index commit.
-// The provider is the isolation unit (not global), so Google and Microsoft
-// can sync concurrently without one refresh rotating credentials underneath
-// another same-provider sync that is still fetching remote records.
-static GOOGLE_SYNC: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
-static MICROSOFT_SYNC: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
-use url::Url;
+// One full sync per account, from the token refresh to the final commit, keyed by
+// `<provider>:<id>`. Two accounts of one provider sync at once, each rotating only its own token.
+static SYNC_LOCKS: LazyLock<Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>> = LazyLock::new(Default::default);
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// The most accounts one provider may hold.
+pub const MAX_ACCOUNTS_PER_PROVIDER: usize = 5;
+
+/// The fixed message for any failure outside the closed list.
+pub const GENERIC_FAILURE: &str = "The sign-in couldn't be completed. Try again.";
+
+fn source_writes() -> MutexGuard<'static, ()> {
+    SOURCE_WRITES.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Provider {
     Google,
     Microsoft,
 }
 impl Provider {
+    pub const ALL: [Provider; 2] = [Provider::Google, Provider::Microsoft];
+
     pub fn parse(s: &str) -> Result<Self> {
         match s {
             "google" => Ok(Self::Google),
@@ -43,6 +57,10 @@ impl Provider {
     }
     pub fn name(self) -> &'static str {
         match self { Self::Google => "google", Self::Microsoft => "microsoft" }
+    }
+    /// The provider's name as people write it.
+    pub fn label(self) -> &'static str {
+        match self { Self::Google => "Google", Self::Microsoft => "Microsoft" }
     }
     fn authorize_url(self) -> &'static str {
         match self {
@@ -63,21 +81,303 @@ impl Provider {
             Self::Microsoft => "openid offline_access User.Read Mail.Read Calendars.Read",
         }
     }
-    fn secret_key(self, field: &str) -> String {
+    /// An entry of the single-account layout from before this version. Only the migration reads them.
+    fn legacy_key(self, field: &str) -> String {
         format!("oauth_{}_{}", self.name(), field)
     }
-    fn mail_source(self) -> &'static str {
+    /// The registry: this provider's account IDs, in the order they were added.
+    pub fn registry_key(self) -> String {
+        format!("oauth_{}_accounts", self.name())
+    }
+    /// The base of every account's mail source.
+    pub fn mail_base(self) -> &'static str {
         match self { Self::Google => "google_email", Self::Microsoft => "microsoft_email" }
     }
-    fn calendar_source(self) -> &'static str {
+    /// The base of every account's calendar source.
+    pub fn calendar_base(self) -> &'static str {
         match self { Self::Google => "google_calendar", Self::Microsoft => "microsoft_calendar" }
     }
-    pub fn connected(self, cfg: &Config) -> bool {
-        cfg.secret(&self.secret_key("refresh_token")).is_some()
+    /// The provider whose mail or calendar base this is.
+    pub fn of_base(base: &str) -> Option<Provider> {
+        Provider::ALL.into_iter().find(|p| p.mail_base() == base || p.calendar_base() == base)
     }
-    pub(crate) fn account_epoch(self, cfg: &Config) -> Option<String> {
-        cfg.secret(&self.secret_key("account_epoch"))
+}
+
+/// Whether `id` has the account ID form: 32 lowercase hex characters.
+pub fn is_account_id(id: &str) -> bool {
+    id.len() == 32 && id.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+/// What a Microsoft subject starts with since Heron keyed it by tenant: this, the tenant ID,
+/// `/v2.0:` and the `sub`. A stored subject without it is from before, and names no tenant.
+const MICROSOFT_SUBJECT_PREFIX: &str = "heron-oidc-v1:https://login.microsoftonline.com/";
+
+/// The `sub` inside a tenant-qualified Microsoft subject. The tenant is a UUID, so the first
+/// `/v2.0:` ends it.
+fn bare_microsoft_subject(subject: &str) -> Option<&str> {
+    subject.strip_prefix(MICROSOFT_SUBJECT_PREFIX)?.split_once("/v2.0:").map(|(_, sub)| sub)
+}
+
+/// The ID of the account `sub` of `provider`: the first 32 hex characters of a SHA-256. The same
+/// every time, and it never contains the raw `sub`.
+pub fn account_id(provider: Provider, sub: &str) -> String {
+    let digest = Sha256::digest(format!("heron-oauth-account\n{}\n{sub}", provider.name()).as_bytes());
+    digest.iter().take(16).map(|b| format!("{b:02x}")).collect()
+}
+
+/// One account: its provider and account ID.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct AccountRef {
+    pub provider: Provider,
+    pub id: String,
+}
+impl AccountRef {
+    pub fn new(provider: Provider, id: impl Into<String>) -> Self {
+        AccountRef { provider, id: id.into() }
     }
+    /// The account named by `id`, when it has the account ID form.
+    pub fn parse(provider: Provider, id: &str) -> Option<Self> {
+        is_account_id(id).then(|| AccountRef::new(provider, id))
+    }
+    pub fn record_key(&self) -> String {
+        format!("oauth_{}_{}", self.provider.name(), self.id)
+    }
+    pub fn mail_source(&self) -> String {
+        format!("{}:{}", self.provider.mail_base(), self.id)
+    }
+    pub fn calendar_source(&self) -> String {
+        format!("{}:{}", self.provider.calendar_base(), self.id)
+    }
+    fn lock_key(&self) -> String {
+        format!("{}:{}", self.provider.name(), self.id)
+    }
+}
+
+/// An account's vault record.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct AccountRecord {
+    pub refresh_token: Option<String>,
+    pub client_id: Option<String>,
+    pub epoch: String,
+    pub label: Option<String>,
+    pub needs_sign_in: bool,
+}
+impl AccountRecord {
+    /// It can sync: it holds a token and a client ID, and the provider hasn't rejected the token.
+    pub fn connected(&self) -> bool {
+        self.refresh_token.as_deref().is_some_and(|t| !t.is_empty())
+            && self.client_id.as_deref().is_some_and(|c| !c.is_empty())
+            && !self.needs_sign_in
+    }
+}
+
+/// What the vault holds for an account's record.
+enum Stored {
+    Missing,
+    /// There, but not a record. Every caller treats it as "no record"; the migration leaves it alone.
+    Unreadable,
+    Found(AccountRecord),
+}
+
+fn read_stored(cfg: &Config, account: &AccountRef) -> Result<Stored> {
+    let Some(text) = cfg.vault_only_secret_checked(&account.record_key())? else { return Ok(Stored::Missing) };
+    Ok(match serde_json::from_str(&text) {
+        Ok(record) => Stored::Found(record),
+        Err(_) => {
+            eprintln!("HERON OAuth: the record of {} account {} is damaged; it shows as signed out.", account.provider.name(), account.id);
+            Stored::Unreadable
+        }
+    })
+}
+
+/// An account's record, read with a verified read. A damaged record is "no record".
+pub fn read_record(cfg: &Config, account: &AccountRef) -> Result<Option<AccountRecord>> {
+    Ok(match read_stored(cfg, account)? {
+        Stored::Found(record) => Some(record),
+        Stored::Missing | Stored::Unreadable => None,
+    })
+}
+
+pub(crate) fn write_record(cfg: &Config, account: &AccountRef, record: &AccountRecord) -> Result<()> {
+    cfg.store_vault_only_secret(&account.record_key(), &serde_json::to_string(record)?)
+}
+
+/// The provider's listed account IDs, with a verified read. Malformed entries are skipped.
+pub fn read_registry(cfg: &Config, provider: Provider) -> Result<Vec<String>> {
+    let text = cfg.vault_only_secret_checked(&provider.registry_key())?.unwrap_or_default();
+    let mut ids: Vec<String> = vec![];
+    for entry in text.split(',').map(str::trim).filter(|e| !e.is_empty()) {
+        if !is_account_id(entry) {
+            eprintln!("HERON OAuth: skipped a malformed entry in the {} account list.", provider.name());
+        } else if !ids.iter().any(|i| i == entry) {
+            ids.push(entry.to_string());
+        }
+    }
+    Ok(ids)
+}
+
+fn write_registry(cfg: &Config, provider: Provider, ids: &[String]) -> Result<()> {
+    if ids.is_empty() {
+        cfg.delete_vault_only_secret(&provider.registry_key())
+    } else {
+        cfg.store_vault_only_secret(&provider.registry_key(), &ids.join(","))
+    }
+}
+
+/// List the account. The caller holds `SOURCE_WRITES`.
+fn registry_add(cfg: &Config, account: &AccountRef) -> Result<()> {
+    let mut ids = read_registry(cfg, account.provider)?;
+    if !ids.contains(&account.id) {
+        ids.push(account.id.clone());
+        write_registry(cfg, account.provider, &ids)?;
+    }
+    Ok(())
+}
+
+/// Unlist the account. The caller holds `SOURCE_WRITES`.
+fn registry_remove(cfg: &Config, account: &AccountRef) -> Result<()> {
+    let mut ids = read_registry(cfg, account.provider)?;
+    if ids.contains(&account.id) {
+        ids.retain(|i| *i != account.id);
+        write_registry(cfg, account.provider, &ids)?;
+    }
+    Ok(())
+}
+
+/// A listed account as Settings shows it. Never holds a token, `sub` or epoch.
+#[derive(Clone, Debug, PartialEq)]
+pub struct AccountSummary {
+    pub account: AccountRef,
+    pub label: Option<String>,
+    pub connected: bool,
+    pub needs_sign_in: bool,
+}
+impl Serialize for AccountSummary {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> std::result::Result<S::Ok, S::Error> {
+        #[derive(Serialize)]
+        struct Wire<'a> {
+            id: &'a str,
+            label: &'a Option<String>,
+            connected: bool,
+            needs_sign_in: bool,
+        }
+        Wire { id: &self.account.id, label: &self.label, connected: self.connected, needs_sign_in: self.needs_sign_in }.serialize(s)
+    }
+}
+
+/// Every listed account of the provider, in the order added. A listed account with no readable
+/// record is signed out.
+pub fn accounts(cfg: &Config, provider: Provider) -> Result<Vec<AccountSummary>> {
+    let mut out = vec![];
+    for id in read_registry(cfg, provider)? {
+        let account = AccountRef::new(provider, id);
+        let record = read_record(cfg, &account)?;
+        let connected = record.as_ref().is_some_and(AccountRecord::connected);
+        out.push(AccountSummary { label: record.and_then(|r| r.label), connected, needs_sign_in: !connected, account });
+    }
+    Ok(out)
+}
+
+/// The provider's connected accounts: the ones that can sync.
+pub fn connected_accounts(cfg: &Config, provider: Provider) -> Result<Vec<AccountRef>> {
+    Ok(accounts(cfg, provider)?.into_iter().filter(|a| a.connected).map(|a| a.account).collect())
+}
+
+pub fn any_listed(cfg: &Config, provider: Provider) -> Result<bool> {
+    Ok(!read_registry(cfg, provider)?.is_empty())
+}
+
+pub fn is_listed(cfg: &Config, account: &AccountRef) -> Result<bool> {
+    Ok(read_registry(cfg, account.provider)?.contains(&account.id))
+}
+
+/// The client ID of the most recently added listed account that has one.
+pub fn stored_client_id(cfg: &Config, provider: Provider) -> Result<Option<String>> {
+    for id in read_registry(cfg, provider)?.into_iter().rev() {
+        if let Some(client) = read_record(cfg, &AccountRef::new(provider, id))?.and_then(|r| r.client_id).filter(|c| !c.is_empty()) {
+            return Ok(Some(client));
+        }
+    }
+    Ok(None)
+}
+
+/// The upgrade from the single-account layout is incomplete: the old refresh token is still there.
+pub fn upgrade_pending(cfg: &Config, provider: Provider) -> Result<bool> {
+    let key = provider.legacy_key("refresh_token");
+    Ok(cfg.vault_only_secret_checked(&key)?.is_some() || cfg.fallback_file_secret(&key)?.is_some())
+}
+
+/// The single-account connection from before this version, as its old entries hold it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct LegacyEntry {
+    /// The old refresh token, when it is in the vault. A token only in the fallback file is never used.
+    pub refresh_in_vault: Option<String>,
+    pub refresh_in_file: bool,
+    pub subject: Option<String>,
+    pub client_id: Option<String>,
+    pub label: Option<String>,
+}
+impl LegacyEntry {
+    /// The account the old connection is filed under: by its `sub`, or the fixed ID for none.
+    pub fn target(&self, provider: Provider) -> AccountRef {
+        AccountRef::new(provider, account_id(provider, self.subject.as_deref().unwrap_or("")))
+    }
+    fn record(&self) -> AccountRecord {
+        AccountRecord { refresh_token: self.refresh_in_vault.clone(), client_id: self.client_id.clone(), epoch: random_secret(), label: self.label.clone(), needs_sign_in: false }
+    }
+}
+
+/// Step 1 of the migration: the old entries, each with a verified vault read and then from the
+/// fallback file. `None` when there is no old refresh token in either place. Any read error is an error.
+pub fn legacy_entry(cfg: &Config, provider: Provider) -> Result<Option<LegacyEntry>> {
+    let key = provider.legacy_key("refresh_token");
+    let refresh_in_vault = cfg.vault_only_secret_checked(&key)?;
+    let refresh_in_file = cfg.fallback_file_secret(&key)?.is_some();
+    if refresh_in_vault.is_none() && !refresh_in_file {
+        return Ok(None);
+    }
+    let field = |name: &str| -> Result<Option<String>> {
+        let key = provider.legacy_key(name);
+        Ok(match cfg.vault_only_secret_checked(&key)? {
+            Some(v) => Some(v),
+            None => cfg.fallback_file_secret(&key)?,
+        })
+    };
+    Ok(Some(LegacyEntry {
+        refresh_in_vault,
+        refresh_in_file,
+        subject: field("account_subject")?,
+        client_id: field("client_id")?,
+        label: field("account_label")?,
+    }))
+}
+
+/// Tests only: per home and provider, the bundled client ID that home sees.
+#[cfg(test)]
+type BundledOverrides = HashMap<(std::path::PathBuf, Provider), Option<String>>;
+#[cfg(test)]
+static BUNDLED_OVERRIDE: LazyLock<Mutex<BundledOverrides>> = LazyLock::new(Default::default);
+
+/// Tests only: the bundled client ID this home sees (`None` for a build without one).
+#[cfg(test)]
+pub(crate) fn set_test_bundled_client_id(cfg: &Config, provider: Provider, id: Option<&str>) {
+    assert!(cfg.test_vault_enrolled(), "only an enrolled test home may override the bundled client ID");
+    BUNDLED_OVERRIDE.lock().unwrap().insert((cfg.home.clone(), provider), id.map(str::to_string));
+}
+
+/// The public desktop client ID bundled at build time, if any.
+pub fn bundled_client_id(cfg: &Config, provider: Provider) -> Option<String> {
+    #[cfg(test)]
+    if let Some(id) = BUNDLED_OVERRIDE.lock().unwrap().get(&(cfg.home.clone(), provider)) {
+        return id.clone();
+    }
+    let _ = cfg;
+    match provider {
+        Provider::Google => option_env!("HERON_GOOGLE_OAUTH_CLIENT_ID"),
+        Provider::Microsoft => option_env!("HERON_MICROSOFT_OAUTH_CLIENT_ID"),
+    }
+    .filter(|s| !s.is_empty())
+    .map(str::to_string)
 }
 
 #[derive(Debug)]
@@ -87,6 +387,8 @@ pub struct Pending {
     pub redirect_uri: String,
     pub verifier: String,
     pub issued_at: Instant,
+    /// For Sign in again: the account the sign-in must renew.
+    pub requested: Option<String>,
 }
 impl Pending {
     pub fn expired(&self) -> bool {
@@ -106,7 +408,11 @@ fn random_secret() -> String {
 fn challenge(verifier: &str) -> String {
     URL_SAFE_NO_PAD.encode(Sha256::digest(verifier.as_bytes()))
 }
-pub fn begin(provider: Provider, client_id: &str, redirect_uri: &str) -> Result<(String, Pending, Url)> {
+
+/// The authorization URL. With a `login_hint` (Sign in again, the address known) the provider
+/// pre-selects that account; without one it shows its account chooser, so the browser never
+/// quietly reuses whichever account it is signed in to.
+pub fn begin(provider: Provider, client_id: &str, redirect_uri: &str, login_hint: Option<&str>) -> Result<(String, Pending, Url)> {
     let client_id = client_id.trim();
     if client_id.is_empty() || client_id.len() > 512 || client_id.contains('\n') || client_id.contains('\r') {
         bail!("Supply a valid public OAuth desktop application client ID.");
@@ -117,6 +423,7 @@ pub fn begin(provider: Provider, client_id: &str, redirect_uri: &str) -> Result<
         || callback.query().is_some() || callback.fragment().is_some() {
         bail!("OAuth callbacks must use this app's loopback address.");
     }
+    let login_hint = login_hint.map(str::trim).filter(|h| !h.is_empty() && h.len() <= 254 && !h.chars().any(char::is_control));
     let verifier = random_secret();
     let state = random_secret();
     let mut url = Url::parse(provider.authorize_url())?;
@@ -130,11 +437,22 @@ pub fn begin(provider: Provider, client_id: &str, redirect_uri: &str) -> Result<
             .append_pair("code_challenge_method", "S256")
             .append_pair("code_challenge", &challenge(&verifier));
         match provider {
-            Provider::Google => { q.append_pair("access_type", "offline").append_pair("prompt", "consent"); }
-            Provider::Microsoft => { q.append_pair("response_mode", "query"); }
+            Provider::Google => {
+                q.append_pair("access_type", "offline")
+                    .append_pair("prompt", if login_hint.is_some() { "consent" } else { "select_account consent" });
+            }
+            Provider::Microsoft => {
+                q.append_pair("response_mode", "query");
+                if login_hint.is_none() {
+                    q.append_pair("prompt", "select_account");
+                }
+            }
+        }
+        if let Some(hint) = login_hint {
+            q.append_pair("login_hint", hint);
         }
     }
-    Ok((state, Pending {provider, client_id: client_id.to_string(), redirect_uri: redirect_uri.to_string(), verifier, issued_at: Instant::now()}, url))
+    Ok((state, Pending {provider, client_id: client_id.to_string(), redirect_uri: redirect_uri.to_string(), verifier, issued_at: Instant::now(), requested: None}, url))
 }
 
 /// Google's desktop-app client secret, bundled at compile time like the client ID. Google documents it as
@@ -160,40 +478,301 @@ fn token_fields<'a>(provider: Provider, fields: &[(&'a str, &'a str)], bundled_i
     out
 }
 
-async fn redeem(provider: Provider, fields: &[(&str, &str)]) -> Result<Value> {
-    let http = oauth_http()?;
-    let fields = token_fields(provider, fields, option_env!("HERON_GOOGLE_OAUTH_CLIENT_ID"), bundled_google_secret());
-    let reply = http.post(provider.token_url()).form(&fields).send().await
-        .context("OAuth token exchange could not reach the provider")?;
-    if !reply.status().is_success() {
-        bail!("OAuth token exchange was rejected by the provider (HTTP {}). Check the app registration, redirect URI and account permissions.", reply.status().as_u16());
+/// The token endpoint refused a request. It holds only the HTTP status and the JSON `error` value,
+/// never any other text from the reply.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TokenError {
+    pub status: u16,
+    pub error: Option<String>,
+}
+impl std::fmt::Display for TokenError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "OAuth token exchange was rejected by the provider (HTTP {}). Check the app registration, redirect URI and account permissions.", self.status)
     }
-    let data: Value = reply.json().await.context("OAuth provider returned an invalid token response")?;
+}
+impl std::error::Error for TokenError {}
+
+/// How Heron reaches the provider: the network, or (tests only) a scripted fake.
+#[derive(Clone)]
+pub enum ProviderHttp {
+    Live,
+    #[cfg(test)]
+    Fake(Arc<FakeProvider>),
+}
+impl ProviderHttp {
+    async fn post_form(&self, url: &str, fields: &[(&str, &str)]) -> Result<(u16, Value)> {
+        match self {
+            ProviderHttp::Live => {
+                let reply = oauth_http()?.post(url).form(fields).send().await
+                    .context("OAuth token exchange could not reach the provider")?;
+                let status = reply.status().as_u16();
+                let data = if reply.status().is_success() {
+                    reply.json().await.context("OAuth provider returned an invalid token response")?
+                } else {
+                    reply.json().await.unwrap_or(Value::Null)
+                };
+                Ok((status, data))
+            }
+            #[cfg(test)]
+            ProviderHttp::Fake(fake) => fake.post(fields).await,
+        }
+    }
+
+    async fn get(&self, token: &str, url: &str, params: &[(&str, &str)]) -> Result<(u16, Value)> {
+        match self {
+            ProviderHttp::Live => {
+                static CLIENT: std::sync::OnceLock<reqwest::Client> = std::sync::OnceLock::new();
+                let http = match CLIENT.get() {
+                    Some(c) => c,
+                    None => {
+                        let built = oauth_http()?;
+                        CLIENT.get_or_init(|| built)
+                    }
+                };
+                let mut request = http.get(url).bearer_auth(token).query(params);
+                if url.starts_with("https://graph.microsoft.com/") {
+                    // Graph DateTimeTimeZone fields are otherwise returned in account-local time.
+                    request = request.header("Prefer", "outlook.timezone=\"UTC\"");
+                }
+                let result = request.send().await?;
+                let status = result.status().as_u16();
+                if !result.status().is_success() {
+                    return Ok((status, Value::Null));
+                }
+                Ok((status, result.json().await?))
+            }
+            #[cfg(test)]
+            ProviderHttp::Fake(fake) => fake.get(token, url).await,
+        }
+    }
+}
+
+/// A scripted provider for tests: token replies keyed by the refresh token or code sent, API replies
+/// keyed by (access token, URL), and holds that pause a call until the test releases it.
+#[cfg(test)]
+#[derive(Default)]
+pub struct FakeProvider {
+    tokens: Mutex<HashMap<String, (u16, Value)>>,
+    apis: Mutex<HashMap<(String, String), Value>>,
+    holds: Mutex<HashMap<String, Arc<Hold>>>,
+    /// Every token request, as its form fields.
+    pub(crate) token_requests: Mutex<Vec<HashMap<String, String>>>,
+}
+
+/// A paused call: `reached` fires when the call arrives, and it waits for `release`.
+#[cfg(test)]
+#[derive(Default)]
+pub(crate) struct Hold {
+    pub(crate) reached: tokio::sync::Notify,
+    pub(crate) release: tokio::sync::Notify,
+}
+
+#[cfg(test)]
+impl FakeProvider {
+    pub(crate) fn new() -> Arc<Self> {
+        Arc::new(Self::default())
+    }
+    /// The reply to a token request that sends `key` as its refresh token or code.
+    pub(crate) fn token(&self, key: &str, status: u16, reply: Value) {
+        self.tokens.lock().unwrap().insert(key.into(), (status, reply));
+    }
+    /// The reply to a read of `url` with `access` (any other read gets `{}`).
+    pub(crate) fn api(&self, access: &str, url: &str, reply: Value) {
+        self.apis.lock().unwrap().insert((access.into(), url.into()), reply);
+    }
+    /// Pause the next call that sends `key`: a token request by its refresh token or code, or a read
+    /// by its access token.
+    pub(crate) fn hold(&self, key: &str) -> Arc<Hold> {
+        let hold = Arc::new(Hold::default());
+        self.holds.lock().unwrap().insert(key.into(), hold.clone());
+        hold
+    }
+    pub(crate) fn token_request_count(&self) -> usize {
+        self.token_requests.lock().unwrap().len()
+    }
+    async fn wait_if_held(&self, key: &str) {
+        let hold = self.holds.lock().unwrap().remove(key);
+        if let Some(hold) = hold {
+            hold.reached.notify_one();
+            hold.release.notified().await;
+        }
+    }
+    async fn post(&self, fields: &[(&str, &str)]) -> Result<(u16, Value)> {
+        let sent: HashMap<String, String> = fields.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
+        let key = sent.get("refresh_token").or_else(|| sent.get("code")).cloned().unwrap_or_default();
+        self.token_requests.lock().unwrap().push(sent);
+        self.wait_if_held(&key).await;
+        let reply = self.tokens.lock().unwrap().get(&key).cloned();
+        Ok(reply.unwrap_or((400, serde_json::json!({"error": "invalid_request"}))))
+    }
+    async fn get(&self, token: &str, url: &str) -> Result<(u16, Value)> {
+        self.wait_if_held(token).await;
+        let reply = self.apis.lock().unwrap().get(&(token.to_string(), url.to_string())).cloned();
+        Ok((200, reply.unwrap_or_else(|| serde_json::json!({}))))
+    }
+}
+
+async fn redeem(provider: Provider, http: &ProviderHttp, fields: &[(&str, &str)]) -> Result<Value> {
+    let fields = token_fields(provider, fields, option_env!("HERON_GOOGLE_OAUTH_CLIENT_ID"), bundled_google_secret());
+    let (status, data) = http.post_form(provider.token_url(), &fields).await?;
+    if !(200..300).contains(&status) {
+        // Only a short machine code is kept from the reply, never any description text.
+        let error = data.get("error").and_then(Value::as_str)
+            .filter(|e| e.len() <= 64 && e.bytes().all(|b| b.is_ascii_lowercase() || b == b'_'))
+            .map(str::to_string);
+        return Err(TokenError { status, error }.into());
+    }
     if data.get("access_token").and_then(Value::as_str).filter(|x| !x.is_empty()).is_none() {
         bail!("OAuth provider did not return an access token.");
     }
     Ok(data)
 }
 
-pub async fn finish(cfg: &Config, pending: Pending, code: &str) -> Result<()> {
-    if pending.expired() || code.len() > 4096 || code.is_empty() {
-        bail!("OAuth authorization expired or returned an invalid code. Please reconnect.");
+/// Why a sign-in failed: a closed list of fixed messages, and `Other` for everything else. Only the
+/// variant's own text is ever shown, never an error's source chain.
+#[derive(Debug, Clone, PartialEq)]
+pub enum SignInError {
+    TokenRejected(u16),
+    GoogleScopesMissing,
+    GoogleConsentIncomplete,
+    NoOfflineAccess,
+    DifferentApp,
+    /// The ID token names an issuer other than the provider that was asked.
+    WrongIssuer,
+    /// The ID token is expired, not yet valid, or its times contradict each other.
+    InvalidIdToken,
+    NoAccount,
+    /// A Microsoft account listed under its `sub` alone, from before its tenant was recorded.
+    LegacyIdentity,
+    ExpiredCode,
+    Cap(Provider),
+    /// Sign in again finished as another account. Holds the requested account's label.
+    DifferentAccount(Option<String>),
+    Other,
+}
+impl SignInError {
+    pub fn message(&self) -> String {
+        match self {
+            Self::TokenRejected(status) => TokenError { status: *status, error: None }.to_string(),
+            Self::GoogleScopesMissing => "Google did not report granted OAuth scopes. Reconnect and grant both Gmail and Calendar read access.".into(),
+            Self::GoogleConsentIncomplete => "Google account consent was incomplete. Grant both Gmail and Calendar read-only access, then reconnect.".into(),
+            Self::NoOfflineAccess => "No offline access was granted. Remove the existing app consent and connect again.".into(),
+            Self::DifferentApp => "This sign-in was issued to a different app. Connect again.".into(),
+            Self::NoAccount => "The provider did not say which account signed in. Connect again.".into(),
+            Self::WrongIssuer => "The provider returned an ID token from an unexpected issuer. Connect again.".into(),
+            Self::InvalidIdToken => "The provider returned an expired, not-yet-valid, or invalid ID token. Connect again.".into(),
+            Self::LegacyIdentity => "This Microsoft connection has a legacy tenant-unqualified identity. Disconnect it first, then reconnect; Heron cannot safely infer its original tenant.".into(),
+            Self::ExpiredCode => "OAuth authorization expired or returned an invalid code. Please reconnect.".into(),
+            Self::Cap(provider) => cap_message(*provider),
+            Self::DifferentAccount(label) => format!("You signed in as a different account. Choose {} in the account chooser.", label.as_deref().unwrap_or("the account you meant to sign in again")),
+            Self::Other => GENERIC_FAILURE.into(),
+        }
     }
-    let token = redeem(pending.provider, &[
+}
+impl std::fmt::Display for SignInError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message())
+    }
+}
+impl std::error::Error for SignInError {}
+
+pub fn cap_message(provider: Provider) -> String {
+    format!("Heron can connect up to five {} accounts. Disconnect one to add another.", provider.label())
+}
+
+/// What a signed-out account says after the provider rejected its sign-in.
+pub fn signed_out_message(provider: Provider) -> String {
+    format!("{} signed Heron out of this account. Sign in again so Heron can keep reading it. Nothing Heron learned from it is lost.", provider.label())
+}
+
+/// What a waiting sign-in says when a Disconnect of the same provider cancelled it.
+pub fn cancelled_message(provider: Provider) -> String {
+    format!("This sign-in was cancelled because a {} account was disconnected. Start the sign-in again.", provider.label())
+}
+
+/// The fixed message for a sign-in the provider stopped. Only the `error` value and, for Microsoft,
+/// the `AADSTS` digits of `description` are read; the rest of the provider's text is discarded.
+pub fn describe_failure(provider: Provider, error: Option<&str>, description: Option<&str>) -> String {
+    static AADSTS: LazyLock<regex::Regex> = LazyLock::new(|| regex::Regex::new(r"AADSTS(\d{5,7})").unwrap());
+    match provider {
+        Provider::Google => match error {
+            Some("access_denied") => "Google stopped the sign-in. You may have declined access, or this address isn't on Heron's test-user list yet.".into(),
+            Some("admin_policy_enforced") => "Your organisation's Google admin doesn't allow Heron. An admin can mark Heron as trusted in the Google Admin console, under Security › Access and data control › API controls.".into(),
+            Some("org_internal") => "Heron's Google sign-in is set up to accept accounts from one organisation only.".into(),
+            _ => GENERIC_FAILURE.into(),
+        },
+        Provider::Microsoft => {
+            let code = description.and_then(|d| AADSTS.captures(d)).map(|c| c[1].to_string());
+            match code.as_deref() {
+                Some(n @ ("65001" | "90093" | "90094" | "900941")) => format!("Your organisation needs an admin to approve Heron before this account can sign in (Microsoft code AADSTS{n})."),
+                Some("65004") => "You didn't allow access.".into(),
+                Some(n) => format!("Microsoft stopped the sign-in (code AADSTS{n})."),
+                None if error == Some("access_denied") => "You didn't allow access.".into(),
+                None => GENERIC_FAILURE.into(),
+            }
+        }
+    }
+}
+
+/// How a sign-in was admitted.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Admission {
+    /// A new account, now listed.
+    Added,
+    /// An account already listed: its sign-in was replaced, its items and memories kept.
+    Renewed,
+}
+
+/// A finished sign-in.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SignInResult {
+    pub account: AccountRef,
+    pub label: Option<String>,
+    pub outcome: Admission,
+}
+
+/// The admission table. `requested_differs`: a Sign in again finished as another account.
+/// `listed`: the account that signed in is listed. `count`: how many accounts are listed.
+fn admit(provider: Provider, requested_label: Option<&str>, requested_differs: bool, listed: bool, count: usize) -> Result<Admission, SignInError> {
+    if requested_differs {
+        Err(SignInError::DifferentAccount(requested_label.map(str::to_string)))
+    } else if listed {
+        Ok(Admission::Renewed)
+    } else if count >= MAX_ACCOUNTS_PER_PROVIDER {
+        Err(SignInError::Cap(provider))
+    } else {
+        Ok(Admission::Added)
+    }
+}
+
+pub async fn finish(cfg: &Config, pending: Pending, code: &str) -> Result<SignInResult, SignInError> {
+    finish_with(cfg, &ProviderHttp::Live, pending, code).await
+}
+
+pub async fn finish_with(cfg: &Config, http: &ProviderHttp, pending: Pending, code: &str) -> Result<SignInResult, SignInError> {
+    if pending.expired() || code.len() > 4096 || code.is_empty() {
+        return Err(SignInError::ExpiredCode);
+    }
+    let token = redeem(pending.provider, http, &[
         ("client_id", &pending.client_id), ("code", code), ("code_verifier", &pending.verifier),
         ("redirect_uri", &pending.redirect_uri), ("grant_type", "authorization_code"),
-    ]).await?;
-    install(cfg, pending.provider, &pending.client_id, &token)
+    ]).await.map_err(|e| match e.downcast_ref::<TokenError>() {
+        Some(rejected) => SignInError::TokenRejected(rejected.status),
+        None => {
+            eprintln!("HERON OAuth: the {} token exchange failed: {e:#}", pending.provider.name());
+            SignInError::Other
+        }
+    })?;
+    install(cfg, pending.provider, &pending.client_id, &token, pending.requested.as_deref())
 }
 
 /// Who signed in, from the ID token the token endpoint returned over TLS (OpenID Connect Core
 /// 3.1.3.7 allows skipping the signature check then). It must have been issued to this app.
-fn account_subject(provider: Provider, client_id: &str, token: &Value) -> Result<String> {
-    let unreadable = || anyhow!("The provider did not say which account signed in. Connect again.");
+fn account_subject(provider: Provider, client_id: &str, token: &Value) -> Result<String, SignInError> {
     let payload = token.get("id_token").and_then(Value::as_str)
-        .and_then(|jwt| jwt.split('.').nth(1)).ok_or_else(unreadable)?;
-    let bytes = URL_SAFE_NO_PAD.decode(payload.trim_end_matches('=')).map_err(|_| unreadable())?;
-    let claims: Value = serde_json::from_slice(&bytes).map_err(|_| unreadable())?;
+        .and_then(|jwt| jwt.split('.').nth(1)).ok_or(SignInError::NoAccount)?;
+    let bytes = URL_SAFE_NO_PAD.decode(payload.trim_end_matches('=')).map_err(|_| SignInError::NoAccount)?;
+    let claims: Value = serde_json::from_slice(&bytes).map_err(|_| SignInError::NoAccount)?;
 
     // The token endpoint is reached over authenticated TLS, which lets this
     // public client rely on TLS for issuer authentication instead of fetching
@@ -225,7 +804,7 @@ fn account_subject(provider: Provider, client_id: &str, token: &Value) -> Result
         }
     };
     if !issuer_valid {
-        bail!("The provider returned an ID token from an unexpected issuer. Connect again.");
+        return Err(SignInError::WrongIssuer);
     }
 
     let for_us = match claims.get("aud") {
@@ -236,46 +815,42 @@ fn account_subject(provider: Provider, client_id: &str, token: &Value) -> Result
         _ => false,
     };
     if !for_us || claims.get("azp").is_some_and(|azp| azp.as_str() != Some(client_id)) {
-        bail!("This sign-in was issued to a different app. Connect again.");
+        return Err(SignInError::DifferentApp);
     }
 
     let now = Utc::now().timestamp();
-    let exp = claims.get("exp").and_then(Value::as_i64).ok_or_else(unreadable)?;
-    let iat = claims.get("iat").and_then(Value::as_i64).ok_or_else(unreadable)?;
+    let exp = claims.get("exp").and_then(Value::as_i64).ok_or(SignInError::NoAccount)?;
+    let iat = claims.get("iat").and_then(Value::as_i64).ok_or(SignInError::NoAccount)?;
     let nbf = claims.get("nbf")
-        .map(|value| value.as_i64().ok_or_else(unreadable))
+        .map(|value| value.as_i64().ok_or(SignInError::NoAccount))
         .transpose()?;
     if exp <= now
         || exp <= iat
         || iat > now.saturating_add(300)
         || nbf.is_some_and(|not_before| not_before > now.saturating_add(60) || not_before >= exp)
     {
-        bail!("The provider returned an expired, not-yet-valid, or invalid ID token. Connect again.");
+        return Err(SignInError::InvalidIdToken);
     }
 
     let subject = claims["sub"].as_str()
         .filter(|sub| !sub.is_empty() && sub.len() <= 255)
-        .ok_or_else(unreadable)?;
+        .ok_or(SignInError::NoAccount)?;
     match provider {
         // Google's issuer is global and stable; preserve existing Google
         // subject keys so existing Google connections do not need migration.
         Provider::Google => Ok(subject.to_string()),
         // Microsoft uses tenant-specific issuers. OIDC sub is only unique
-        // within its issuer, so persist the validated issuer with the subject.
+        // within its issuer, so the account is keyed by the validated issuer and the subject.
         Provider::Microsoft => {
-            let tenant = claims.get("tid").and_then(Value::as_str).ok_or_else(unreadable)?;
-            let tenant = uuid::Uuid::parse_str(tenant).map_err(|_| unreadable())?;
-            Ok(format!(
-                "heron-oidc-v1:https://login.microsoftonline.com/{}/v2.0:{}",
-                tenant,
-                subject
-            ))
+            let tenant = claims.get("tid").and_then(Value::as_str).ok_or(SignInError::NoAccount)?;
+            let tenant = uuid::Uuid::parse_str(tenant).map_err(|_| SignInError::NoAccount)?;
+            Ok(format!("{MICROSOFT_SUBJECT_PREFIX}{tenant}/v2.0:{subject}"))
         }
     }
 }
 
-/// The address to show for the connected account (not secret): the ID token's `email`, or Microsoft's
-/// `preferred_username`. It is a label only; which account is connected is decided by `sub`.
+/// The address to show for the account (not secret): the ID token's `email`, or Microsoft's
+/// `preferred_username`. It is a label only; which account signed in is decided by `sub`.
 fn account_label(token: &Value) -> Option<String> {
     let payload = token.get("id_token").and_then(Value::as_str).and_then(|jwt| jwt.split('.').nth(1))?;
     let claims: Value = serde_json::from_slice(&URL_SAFE_NO_PAD.decode(payload.trim_end_matches('=')).ok()?).ok()?;
@@ -283,159 +858,250 @@ fn account_label(token: &Value) -> Option<String> {
         .map(str::trim).find(|s| !s.is_empty() && s.len() <= 254 && !s.chars().any(char::is_control)).map(str::to_string)
 }
 
-/// The label shown beside Disconnect, if one was recorded.
-pub fn account_name(cfg: &Config, provider: Provider) -> Option<String> {
-    cfg.secret(&provider.secret_key("account_label")).filter(|s| !s.is_empty())
+fn vault_failure(provider: Provider, e: anyhow::Error) -> SignInError {
+    eprintln!("HERON OAuth: a {} sign-in could not be saved: {e:#}", provider.name());
+    SignInError::Other
 }
 
-#[derive(Debug, PartialEq)]
-enum Admit {
-    Fresh,
-    /// The connected account signed in again: swap its credential and keep its data.
-    SameAccount,
-}
-
-fn admit(connected: bool, stored_subject: Option<&str>, subject: &str) -> Result<Admit> {
-    match (connected, stored_subject) {
-        (false, _) => Ok(Admit::Fresh),
-        (true, Some(stored)) if stored == subject => Ok(Admit::SameAccount),
-        (true, Some(stored)) if subject.starts_with("heron-oidc-v1:") && !stored.starts_with("heron-oidc-v1:") =>
-            bail!("This Microsoft connection has a legacy tenant-unqualified identity. Disconnect it first, then reconnect; Heron cannot safely infer its original tenant."),
-        (true, Some(_)) => bail!("You signed in with a different account from the one connected. Sign in with that account, or disconnect it first."),
-        (true, None) => bail!("This connection was made before Heron recorded which account it belongs to. Disconnect it, then connect again."),
-    }
-}
-
-fn install(cfg: &Config, provider: Provider, client_id: &str, token: &Value) -> Result<()> {
+/// Admit the account that signed in and write its record, by the admission table, under
+/// `SOURCE_WRITES`. It writes only that account's record and, for a new account, the registry.
+pub(crate) fn install(cfg: &Config, provider: Provider, client_id: &str, token: &Value, requested: Option<&str>) -> Result<SignInResult, SignInError> {
     if provider == Provider::Google {
         // Google allows granular consent. A token with Gmail but without
         // Calendar would otherwise look connected while every sync fails.
         // Never install an unusable, partially authorized connection.
-        let granted = token.get("scope").and_then(Value::as_str)
-            .ok_or_else(|| anyhow!("Google did not report granted OAuth scopes. Reconnect and grant both Gmail and Calendar read access."))?;
+        let granted = token.get("scope").and_then(Value::as_str).ok_or(SignInError::GoogleScopesMissing)?;
         let granted: std::collections::HashSet<&str> = granted.split_whitespace().collect();
         let required = [
             "https://www.googleapis.com/auth/gmail.readonly",
             "https://www.googleapis.com/auth/calendar.readonly",
         ];
         if required.iter().any(|scope| !granted.contains(scope)) {
-            bail!("Google account consent was incomplete. Grant both Gmail and Calendar read-only access, then reconnect.");
+            return Err(SignInError::GoogleConsentIncomplete);
         }
     }
     let refresh = token.get("refresh_token").and_then(Value::as_str)
-        .filter(|s| !s.is_empty())
-        .ok_or_else(|| anyhow!("No offline access was granted. Remove the existing app consent and connect again."))?;
+        .filter(|s| !s.is_empty()).ok_or(SignInError::NoOfflineAccess)?;
     let subject = account_subject(provider, client_id, token)?;
-    // Store the nonsecret client ID too so token refresh still works after an app restart.
-    // The refresh token is not sent to the desktop frontend or an agent tool.
-    // A different account needs an explicit Disconnect first. Holding
-    // SOURCE_WRITES makes this credential installation atomic relative to
-    // refresh-token rotation, source sync commits, and disconnect.
-    let _guard = SOURCE_WRITES.lock().unwrap_or_else(|e| e.into_inner());
-    let stored = cfg.secret(&provider.secret_key("account_subject"));
-    let admitted = admit(provider.connected(cfg), stored.as_deref(), &subject)?;
-    // A label for the Settings row; failing to save it never fails the sign-in.
-    if let Some(label) = account_label(token) {
-        let _ = cfg.store_secret(&provider.secret_key("account_label"), &label);
-    }
-    let client_key = provider.secret_key("client_id");
-    let previous_client = cfg.secret(&client_key);
-    cfg.store_secret(&client_key, client_id)?;
-    if admitted == Admit::Fresh {
-        cfg.store_secret(&provider.secret_key("account_subject"), &subject)?;
-        cfg.store_secret(&provider.secret_key("account_epoch"), &random_secret())?;
-    }
-    // The same account keeps its epoch, so its index and memories stay valid.
-    // Publish the connection last, after its stable epoch is durable.
-    // Unlike the legacy settings secret API this fails closed if Keychain or
-    // Credential Manager is unavailable, and removes any old file fallback.
-    if let Err(err) = cfg.store_vault_only_secret(&provider.secret_key("refresh_token"), refresh) {
-        // The vault put the previous refresh token back; it only works with the client ID it was issued to.
-        if let Err(undo) = cfg.store_secret(&client_key, previous_client.as_deref().unwrap_or("")) {
-            eprintln!("HERON OAuth: could not restore the previous {} client ID: {undo:#}", provider.name());
+    let account = AccountRef::new(provider, account_id(provider, &subject));
+    let label = account_label(token);
+    let _guard = source_writes();
+    let registry = read_registry(cfg, provider).map_err(|e| vault_failure(provider, e))?;
+    // An account connected before Heron tied a Microsoft identity to its tenant is filed under its
+    // bare `sub`. Heron cannot safely infer that account's tenant, so this sign-in is neither a
+    // renewal of it nor a second account beside it: the owner disconnects it first.
+    if let Some(bare) = bare_microsoft_subject(&subject) {
+        let old = AccountRef::new(provider, account_id(provider, bare));
+        let pending = legacy_entry(cfg, provider).map_err(|e| vault_failure(provider, e))?
+            .is_some_and(|legacy| legacy.target(provider) == old);
+        if pending || registry.contains(&old.id) {
+            return Err(SignInError::LegacyIdentity);
         }
-        return Err(err);
+    }
+    let requested_differs = requested.is_some_and(|r| r != account.id);
+    let requested_label = match requested.filter(|_| requested_differs) {
+        Some(r) => read_record(cfg, &AccountRef::new(provider, r)).map_err(|e| vault_failure(provider, e))?.and_then(|rec| rec.label),
+        None => None,
+    };
+    let listed = registry.contains(&account.id);
+    let outcome = admit(provider, requested_label.as_deref(), requested_differs, listed, registry.len())?;
+    let label = match (label, outcome) {
+        (Some(label), _) => Some(label),
+        // The new ID token has no label: a renewal keeps the old one.
+        (None, Admission::Renewed) => read_record(cfg, &account).map_err(|e| vault_failure(provider, e))?.and_then(|r| r.label),
+        (None, Admission::Added) => None,
+    };
+    let record = AccountRecord { refresh_token: Some(refresh.to_string()), client_id: Some(client_id.to_string()), epoch: random_secret(), label: label.clone(), needs_sign_in: false };
+    if outcome == Admission::Added {
+        // The registry first: a failed record write then leaves a signed-out row with a Disconnect
+        // button, never a live token that nothing lists.
+        registry_add(cfg, &account).map_err(|e| vault_failure(provider, e))?;
+    }
+    write_record(cfg, &account, &record).map_err(|e| vault_failure(provider, e))?;
+    Ok(SignInResult { account, label, outcome })
+}
+
+/// An access token for the account, and the epoch it was issued under. A rotated refresh token is
+/// saved only if the record is unchanged. A refresh the provider rejects with `invalid_grant` signs
+/// the account out, but only if the record still holds the rejected token and the same epoch.
+async fn access_token_with_generation(cfg: &Config, http: &ProviderHttp, account: &AccountRef) -> Result<(String, String)> {
+    let provider = account.provider;
+    let record = read_record(cfg, account)?;
+    let Some(record) = record.filter(AccountRecord::connected) else {
+        bail!("This {} account is signed out. Sign in again so Heron can keep reading it.", provider.label());
+    };
+    let (client_id, refresh, epoch) = (record.client_id.unwrap_or_default(), record.refresh_token.unwrap_or_default(), record.epoch);
+    let reply = redeem(provider, http, &[
+        ("client_id", &client_id), ("refresh_token", &refresh), ("grant_type", "refresh_token"),
+    ]).await;
+    let token = match reply {
+        Ok(token) => token,
+        Err(e) => {
+            let expired = e.downcast_ref::<TokenError>().is_some_and(|t| t.status == 400 && t.error.as_deref() == Some("invalid_grant"));
+            if !expired {
+                return Err(e);
+            }
+            let _guard = source_writes();
+            if let Some(mut current) = read_record(cfg, account)? {
+                if current.refresh_token.as_deref() == Some(refresh.as_str()) && current.epoch == epoch {
+                    current.needs_sign_in = true;
+                    write_record(cfg, account, &current)?;
+                }
+            }
+            bail!("{}", signed_out_message(provider));
+        }
+    };
+    // Disconnect or a new sign-in may occur during this network request. Never resurrect a revoked
+    // account by saving a rotated refresh token after it.
+    let _guard = source_writes();
+    let current = read_record(cfg, account)?
+        .filter(|c| c.connected() && c.refresh_token.as_deref() == Some(refresh.as_str()) && c.epoch == epoch);
+    let Some(mut current) = current else {
+        bail!("Account was disconnected or changed while renewing access.");
+    };
+    if let Some(next) = token.get("refresh_token").and_then(Value::as_str).filter(|s| !s.is_empty() && *s != refresh) {
+        current.refresh_token = Some(next.to_string());
+        write_record(cfg, account, &current)?;
+    }
+    Ok((token["access_token"].as_str().unwrap_or_default().to_string(), epoch))
+}
+
+/// Clear sources' items and memories. Returns (items, memories).
+fn clear_sources(app: &App, sources: &[&str]) -> Result<(usize, usize)> {
+    let (mut items, mut memories) = (0, 0);
+    for source in sources {
+        items += app.store.clear_knowledge(source)?;
+        memories += app.store.delete_memories_by_source(source)?;
+    }
+    Ok((items, memories))
+}
+
+/// Disconnect one account: delete its record (so nothing in progress for it can commit), its items
+/// and memories, and its registry entry. When it is the target of an incomplete upgrade, the old
+/// entries and bare-named rows go too, so the account can't come back at the next start.
+/// If a step after the first fails, the account stays listed and signed out, and a retry finishes.
+pub fn disconnect(app: &App, account: &AccountRef) -> Result<(usize, usize)> {
+    let _guard = source_writes();
+    let cfg = app.cfg();
+    cfg.delete_vault_only_secret(&account.record_key())?;
+    let (mut items, mut memories) = clear_sources(app, &[&account.mail_source(), &account.calendar_source()])?;
+    registry_remove(&cfg, account)?;
+    if legacy_entry(&cfg, account.provider)?.is_some_and(|legacy| legacy.target(account.provider) == *account) {
+        let (i, m) = remove_old_data(app, account.provider)?;
+        items += i;
+        memories += m;
+    }
+    Ok((items, memories))
+}
+
+/// `DELETE /api/oauth/{p}` with no account listed: remove what is left from before the upgrade.
+pub fn disconnect_old_data(app: &App, provider: Provider) -> Result<(usize, usize)> {
+    let _guard = source_writes();
+    remove_old_data(app, provider)
+}
+
+/// The bare-named rows, the old entries and the migration target's own sources. The caller holds
+/// `SOURCE_WRITES`.
+fn remove_old_data(app: &App, provider: Provider) -> Result<(usize, usize)> {
+    let cfg = app.cfg();
+    let legacy = legacy_entry(&cfg, provider)?;
+    let (mut items, mut memories) = clear_sources(app, &[provider.mail_base(), provider.calendar_base()])?;
+    if let Some(legacy) = &legacy {
+        let target = legacy.target(provider);
+        let (i, m) = clear_sources(app, &[&target.mail_source(), &target.calendar_source()])?;
+        items += i;
+        memories += m;
+        delete_legacy_token(&cfg, provider)?;
+        clear_legacy_fields(&cfg, provider);
+    }
+    Ok((items, memories))
+}
+
+fn delete_legacy_token(cfg: &Config, provider: Provider) -> Result<()> {
+    let key = provider.legacy_key("refresh_token");
+    cfg.delete_vault_only_secret(&key)?;
+    if cfg.fallback_file_secret(&key)?.is_some() {
+        // A token saved before the verified vault existed lives in the fallback file.
+        cfg.store_secret(&key, "")?;
     }
     Ok(())
 }
 
-async fn access_token_with_generation(cfg: &Config, provider: Provider) -> Result<(String, String)> {
-    let id = cfg.secret(&provider.secret_key("client_id"))
-        .ok_or_else(|| anyhow!("This OAuth connection has no client ID. Please reconnect."))?;
-    // Provider refresh tokens must never use Config::store_secret's legacy
-    // owner-only plaintext-file fallback. Legacy installations must explicitly
-    // disconnect and reconnect before their tokens may be used again.
-    if !cfg.vault_only_secret_present(&provider.secret_key("refresh_token")) {
-        bail!("OAuth credential is not in a verified native credential vault. Disconnect and reconnect this account.");
-    }
-    let refresh = cfg.secret(&provider.secret_key("refresh_token"))
-        .ok_or_else(|| anyhow!("This OAuth account is not connected."))?;
-    let original_epoch = provider.account_epoch(cfg)
-        .ok_or_else(|| anyhow!("OAuth account has no generation. Disconnect and reconnect."))?;
-    let token = redeem(provider, &[
-        ("client_id", &id), ("refresh_token", &refresh), ("grant_type", "refresh_token"),
-    ]).await?;
-    // Disconnect may occur during this network request. Never resurrect a revoked
-    // connection by saving a rotated refresh token after the user's disconnect.
-    {
-        let _guard = SOURCE_WRITES.lock().unwrap_or_else(|e| e.into_inner());
-        if cfg.secret(&provider.secret_key("refresh_token")).as_deref() != Some(refresh.as_str())
-            || provider.account_epoch(cfg).as_deref() != Some(original_epoch.as_str()) {
-            bail!("Account was disconnected or changed while renewing access.");
-        }
-        let generation = original_epoch;
-        if let Some(next) = token.get("refresh_token").and_then(Value::as_str).filter(|s| !s.is_empty()) {
-            cfg.store_vault_only_secret(&provider.secret_key("refresh_token"), next)?;
-        }
-        Ok((token["access_token"].as_str().unwrap_or_default().to_string(), generation))
-    }
-}
-
-/// The credential generation is captured atomically with the access token.
-/// Callers syncing account data must validate that generation when committing
-/// fetched records, rather than sampling it after the token was issued.
-pub async fn access_token(cfg: &Config, provider: Provider) -> Result<String> {
-    access_token_with_generation(cfg, provider).await.map(|(token, _)| token)
-}
-
-pub fn disconnect(app: &App, provider: Provider) -> Result<(usize, usize)> {
-    let _guard = SOURCE_WRITES.lock().unwrap_or_else(|e| e.into_inner());
-    let cfg = app.cfg();
-    // Data first. If anything fails, the account still shows as connected and Disconnect can be
-    // tried again; removing the credential first would hide that button and strand the data.
-    let mut removed = 0;
-    let mut memories = 0;
-    for source in [provider.mail_source(), provider.calendar_source()] {
-        removed += app.store.clear_knowledge(source)?;
-        memories += app.store.delete_memories_by_source(source)?;
-    }
-    let refresh = provider.secret_key("refresh_token");
-    cfg.delete_vault_only_secret(&refresh)?;
-    if cfg.secret(&refresh).is_some() {
-        // A token saved before the verified vault existed lives in the fallback file.
-        cfg.store_secret(&refresh, "")?;
-    }
-    // Neither is secret, and the next connection replaces both. With the token gone, a failure
-    // here leaves nothing that can sync.
+/// Best effort: none of them is secret, and with the old token gone nothing reads them.
+fn clear_legacy_fields(cfg: &Config, provider: Provider) {
     for leftover in ["account_epoch", "account_subject", "client_id", "account_label"] {
-        if let Err(err) = cfg.store_secret(&provider.secret_key(leftover), "") {
-            eprintln!("HERON OAuth: {} disconnected, but its {leftover} could not be cleared: {err:#}", provider.name());
+        if let Err(err) = cfg.store_secret(&provider.legacy_key(leftover), "") {
+            eprintln!("HERON OAuth: the old {} {leftover} could not be cleared: {err:#}", provider.name());
         }
     }
-    Ok((removed, memories))
 }
 
-async fn get_json(http: &reqwest::Client, token: &str, url: &str, params: &[(&str, &str)]) -> Result<Value> {
-    let mut request = http.get(url).bearer_auth(token).query(params);
-    if url.starts_with("https://graph.microsoft.com/") {
-        // Graph DateTimeTimeZone fields are otherwise returned in account-local time.
-        request = request.header("Prefer", "outlook.timezone=\"UTC\"");
+enum MigrationStop {
+    /// The backup failed: no provider is migrated this time.
+    Backup(anyhow::Error),
+    Step(anyhow::Error),
+}
+
+/// Move the single account of the old layout into a per-account record, once, when this Heron first
+/// owns background work. Each step can be repeated; deleting the old token is the commit point.
+/// Failures are logged and retried at the next start.
+pub fn migrate_legacy_accounts(app: &App) {
+    let mut backed_up = false;
+    for provider in Provider::ALL {
+        match migrate_provider(app, provider, &mut backed_up) {
+            Ok(()) => {}
+            Err(MigrationStop::Backup(e)) => {
+                eprintln!("HERON OAuth: the account upgrade could not back up the database first, so it did not start; it will be retried at the next start: {e:#}");
+                return;
+            }
+            Err(MigrationStop::Step(e)) => {
+                eprintln!("HERON OAuth: the {} account upgrade stopped and will be retried at the next start: {e:#}", provider.name());
+            }
+        }
     }
-    let result = request.send().await?;
-    if !result.status().is_success() {
-        bail!("Read-only account sync failed (HTTP {}). The token may be expired or its scopes insufficient.", result.status().as_u16());
+}
+
+fn migrate_provider(app: &App, provider: Provider, backed_up: &mut bool) -> Result<(), MigrationStop> {
+    let _guard = source_writes();
+    let cfg = app.cfg();
+    // 1. The old entries. A read error stops here, so an unreadable `sub` never files the
+    //    account under the wrong ID.
+    let Some(legacy) = legacy_entry(&cfg, provider).map_err(MigrationStop::Step)? else { return Ok(()) };
+    // 2. One backup, before the first change.
+    if !*backed_up {
+        app.store.backup_before_multi_account().map_err(MigrationStop::Backup)?;
+        *backed_up = true;
     }
-    Ok(result.json().await?)
+    // With no vault, neither the registry nor a record can be written: leave everything as it is.
+    if !cfg.vault_available() {
+        return Ok(());
+    }
+    let step = |r: Result<()>| r.map_err(MigrationStop::Step);
+    let account = legacy.target(provider);
+    // 3. The rename, all or nothing. A record exists only after it, so nothing syncs bare rows.
+    step(app.store.rename_sources(&[
+        (provider.mail_base(), &account.mail_source()),
+        (provider.calendar_base(), &account.calendar_source()),
+    ]).map(|_| ()))?;
+    // 4. List it (registry before record, as for a new account).
+    step(registry_add(&cfg, &account))?;
+    // 5. Its record, unless an earlier run wrote one: never overwritten.
+    if matches!(read_stored(&cfg, &account).map_err(MigrationStop::Step)?, Stored::Missing) {
+        step(write_record(&cfg, &account, &legacy.record()))?;
+    }
+    // 6. The commit point.
+    step(delete_legacy_token(&cfg, provider))?;
+    // 7. The rest.
+    clear_legacy_fields(&cfg, provider);
+    Ok(())
+}
+
+async fn get_json(http: &ProviderHttp, token: &str, url: &str, params: &[(&str, &str)]) -> Result<Value> {
+    let (status, value) = http.get(token, url, params).await?;
+    if !(200..300).contains(&status) {
+        bail!("Read-only account sync failed (HTTP {status}). The token may be expired or its scopes insufficient.");
+    }
+    Ok(value)
 }
 
 fn parse_time(s: &str) -> i64 {
@@ -457,14 +1123,15 @@ struct Record {
 fn string(v: &Value, key: &str) -> String {
     v.get(key).and_then(Value::as_str).unwrap_or_default().to_string()
 }
-async fn google_mail(http: &reqwest::Client, token: &str) -> Result<Vec<Record>> {
-    let list = get_json(http, token, "https://gmail.googleapis.com/gmail/v1/users/me/messages",
-        &[("maxResults", "25"), ("labelIds", "INBOX")]).await?;
+pub(crate) const GMAIL_MESSAGES: &str = "https://gmail.googleapis.com/gmail/v1/users/me/messages";
+pub(crate) const GOOGLE_EVENTS: &str = "https://www.googleapis.com/calendar/v3/calendars/primary/events";
+async fn google_mail(http: &ProviderHttp, token: &str) -> Result<Vec<Record>> {
+    let list = get_json(http, token, GMAIL_MESSAGES, &[("maxResults", "25"), ("labelIds", "INBOX")]).await?;
     let mut out = vec![];
     for item in list["messages"].as_array().into_iter().flatten().take(25) {
         let id = string(item, "id");
         if id.is_empty() || !id.bytes().all(|c| c.is_ascii_alphanumeric()) { continue; }
-        let msg = get_json(http, token, &format!("https://gmail.googleapis.com/gmail/v1/users/me/messages/{id}"),
+        let msg = get_json(http, token, &format!("{GMAIL_MESSAGES}/{id}"),
             &[("format", "metadata"), ("metadataHeaders", "From"), ("metadataHeaders", "Subject")]).await?;
         let header = |name: &str| {
             msg["payload"]["headers"].as_array().into_iter().flatten()
@@ -478,9 +1145,9 @@ async fn google_mail(http: &reqwest::Client, token: &str) -> Result<Vec<Record>>
     }
     Ok(out)
 }
-async fn google_calendar(http: &reqwest::Client, token: &str) -> Result<Vec<Record>> {
+async fn google_calendar(http: &ProviderHttp, token: &str) -> Result<Vec<Record>> {
     let since = Utc::now().to_rfc3339();
-    let list = get_json(http, token, "https://www.googleapis.com/calendar/v3/calendars/primary/events",
+    let list = get_json(http, token, GOOGLE_EVENTS,
         &[("timeMin", &since), ("maxResults", "50"), ("singleEvents", "true"), ("orderBy", "startTime")]).await?;
     let mut out = vec![];
     for item in list["items"].as_array().into_iter().flatten().take(50) {
@@ -498,7 +1165,7 @@ async fn google_calendar(http: &reqwest::Client, token: &str) -> Result<Vec<Reco
     }
     Ok(out)
 }
-async fn microsoft_mail(http: &reqwest::Client, token: &str) -> Result<Vec<Record>> {
+async fn microsoft_mail(http: &ProviderHttp, token: &str) -> Result<Vec<Record>> {
     let list = get_json(http, token, "https://graph.microsoft.com/v1.0/me/mailFolders/inbox/messages",
         &[("$top", "25"), ("$select", "id,subject,from,receivedDateTime,bodyPreview"), ("$orderby", "receivedDateTime desc")]).await?;
     let mut out = vec![];
@@ -510,7 +1177,7 @@ async fn microsoft_mail(http: &reqwest::Client, token: &str) -> Result<Vec<Recor
     }
     Ok(out)
 }
-async fn microsoft_calendar(http: &reqwest::Client, token: &str) -> Result<Vec<Record>> {
+async fn microsoft_calendar(http: &ProviderHttp, token: &str) -> Result<Vec<Record>> {
     let from = Utc::now();
     let until = from + ChronoDuration::days(30);
     let start = from.to_rfc3339();
@@ -533,347 +1200,60 @@ async fn microsoft_calendar(http: &reqwest::Client, token: &str) -> Result<Vec<R
     Ok(out)
 }
 
-/// Refresh both read-only sources. Read everything before replacing saved results,
+fn sync_lock(account: &AccountRef) -> Arc<tokio::sync::Mutex<()>> {
+    SYNC_LOCKS.lock().unwrap_or_else(|e| e.into_inner()).entry(account.lock_key()).or_default().clone()
+}
+
+/// Refresh one account's two read-only sources. Read everything before replacing saved results,
 /// so a failed API request does not erase the previous offline index.
-pub async fn sync(app: &App, provider: Provider) -> Result<(usize, usize)> {
-    // Keep token generation stable until fetched data is committed. A
-    // second same-provider sync must not rotate the refresh token during
-    // this network request, as doing so would cause a false account
-    // replacement detection at commit time.
-    let _sync_guard = match provider {
-        Provider::Google => GOOGLE_SYNC.lock().await,
-        Provider::Microsoft => MICROSOFT_SYNC.lock().await,
-    };
+pub async fn sync(app: &App, account: &AccountRef) -> Result<(usize, usize)> {
+    sync_with(app, &ProviderHttp::Live, account).await
+}
+
+pub async fn sync_with(app: &App, http: &ProviderHttp, account: &AccountRef) -> Result<(usize, usize)> {
+    // Keep this account's token stable until its fetched data is committed: a second sync of
+    // the same account must not rotate the refresh token during this network request.
+    let lock = sync_lock(account);
+    let _sync_guard = lock.lock().await;
     let cfg = app.cfg();
-    // Bind the fetched account data to the exact credential generation
-    // that issued this access token. Disconnect/reconnect during the
-    // network fetch must never write old-account data into new indexes.
-    let (token, epoch_at_start) = access_token_with_generation(&cfg, provider).await?;
-    let http = oauth_http()?;
-    let (email, calendar) = match provider {
-        Provider::Google => (google_mail(&http, &token).await?, google_calendar(&http, &token).await?),
-        Provider::Microsoft => (microsoft_mail(&http, &token).await?, microsoft_calendar(&http, &token).await?),
+    // Bind the fetched data to the epoch that issued this access token. A disconnect or a new
+    // sign-in during the fetch must never write old data into the account's sources.
+    let (token, epoch_at_start) = access_token_with_generation(&cfg, http, account).await?;
+    let (email, calendar) = match account.provider {
+        Provider::Google => (google_mail(http, &token).await?, google_calendar(http, &token).await?),
+        Provider::Microsoft => (microsoft_mail(http, &token).await?, microsoft_calendar(http, &token).await?),
     };
-    let _guard = SOURCE_WRITES.lock().unwrap_or_else(|e| e.into_inner());
-    if provider.account_epoch(&cfg).as_deref() != Some(epoch_at_start.as_str()) || !provider.connected(&cfg) {
+    let _guard = source_writes();
+    let current = read_record(&app.cfg(), account)?;
+    if !current.is_some_and(|r| r.epoch == epoch_at_start && r.connected()) {
         bail!("Account was disconnected or changed while the sync was running.");
     }
     let rows = |items: &[Record]| -> Vec<(String, String, String, i64)> {
         items.iter().map(|rec| (rec.id.clone(), rec.title.clone(), rec.body.clone(), rec.timestamp)).collect()
     };
-    app.store.replace_knowledge_snapshot(provider.mail_source(), &rows(&email))?;
-    app.store.replace_knowledge_snapshot(provider.calendar_source(), &rows(&calendar))?;
+    app.store.replace_knowledge_snapshot(&account.mail_source(), &rows(&email))?;
+    app.store.replace_knowledge_snapshot(&account.calendar_source(), &rows(&calendar))?;
     Ok((email.len(), calendar.len()))
 }
 
+/// Tests only: the tenant in [`test_id_claims`] for Microsoft.
 #[cfg(test)]
-mod tests {
+pub(crate) const TEST_TENANT: &str = "11111111-2222-3333-4444-555555555555";
 
-    #[test]
-    fn the_bundled_google_secret_goes_only_to_google_with_the_bundled_client_id() {
-        let fields = [("client_id", "bundled.apps.example"), ("code", "c"), ("grant_type", "authorization_code")];
-        let with = |p, bundled: Option<&str>, secret| token_fields(p, &fields, bundled, secret);
-        fn has_secret<'a>(v: &[(&'a str, &'a str)]) -> Option<&'a str> {
-            v.iter().find(|(k, _)| *k == "client_secret").map(|(_, s)| *s)
-        }
-        assert_eq!(has_secret(&with(Provider::Google, Some("bundled.apps.example"), Some("not-confidential"))), Some("not-confidential"));
-        assert_eq!(has_secret(&with(Provider::Google, Some("bundled.apps.example"), None)), None, "no secret in the build, none sent");
-        assert_eq!(has_secret(&with(Provider::Google, Some("someone-else.apps.example"), Some("not-confidential"))), None, "a user's own client ID never gets the bundled secret");
-        assert_eq!(has_secret(&with(Provider::Google, None, Some("not-confidential"))), None);
-        assert_eq!(has_secret(&with(Provider::Microsoft, Some("bundled.apps.example"), Some("not-confidential"))), None, "Microsoft public clients send no secret");
-        assert_eq!(with(Provider::Google, Some("bundled.apps.example"), Some("s")).len(), fields.len() + 1, "the other fields are kept");
-    }
-
-    /// Entra "Mobile and desktop" registration: authorization code + PKCE (S256), a localhost redirect whose port
-    /// Entra ignores, no client secret anywhere (consent URL and token request).
-    #[test]
-    fn microsoft_signs_in_as_a_public_client_with_pkce_and_no_secret() {
-        let (_, pending, url) = begin(Provider::Microsoft, "entra-app-id", "http://localhost:51234/oauth/callback/microsoft").unwrap();
-        assert_eq!(url.host_str(), Some("login.microsoftonline.com"));
-        assert!(url.path().starts_with("/common/"), "multi-tenant plus personal accounts");
-        let q: std::collections::HashMap<_, _> = url.query_pairs().into_owned().collect();
-        assert_eq!(q["code_challenge_method"], "S256");
-        assert_eq!(q["code_challenge"], challenge(&pending.verifier));
-        assert_eq!(q["redirect_uri"], "http://localhost:51234/oauth/callback/microsoft");
-        assert!(!q.contains_key("client_secret"));
-        for scope in ["offline_access", "Mail.Read", "Calendars.Read"] { assert!(q["scope"].contains(scope), "{scope}"); }
-        // The token request proves the same verifier and carries no secret, even if a Google secret is bundled.
-        let fields = [("client_id", "entra-app-id"), ("code", "c"), ("code_verifier", pending.verifier.as_str()),
-                      ("redirect_uri", pending.redirect_uri.as_str()), ("grant_type", "authorization_code")];
-        let sent = token_fields(Provider::Microsoft, &fields, Some("entra-app-id"), Some("google-secret"));
-        assert_eq!(sent.len(), fields.len());
-        assert!(sent.iter().all(|(k, _)| *k != "client_secret"));
-    }
-
-    #[test]
-    fn the_account_label_is_the_email_claim_or_the_microsoft_username() {
-        let token = |claims: Value| serde_json::json!({"id_token": id_token(claims)});
-        assert_eq!(account_label(&token(serde_json::json!({"sub": "1", "email": "sam@example.com"}))), Some("sam@example.com".into()));
-        assert_eq!(account_label(&token(serde_json::json!({"sub": "1", "preferred_username": "sam@contoso.example"}))), Some("sam@contoso.example".into()));
-        assert_eq!(account_label(&token(serde_json::json!({"sub": "1"}))), None);
-        assert_eq!(account_label(&token(serde_json::json!({"email": "a\nb@example.com", "preferred_username": "ok@example.com"}))), Some("ok@example.com".into()), "a label with control characters is skipped");
-        assert_eq!(account_label(&serde_json::json!({})), None);
-    }
-
-    #[test]
-    fn a_refresh_request_carries_the_secret_the_same_way() {
-        let fields = [("client_id", "bundled.apps.example"), ("refresh_token", "r"), ("grant_type", "refresh_token")];
-        let out = token_fields(Provider::Google, &fields, Some("bundled.apps.example"), Some("s"));
-        assert!(out.contains(&("client_secret", "s")));
-    }
-
-    use super::*;
-
-    fn id_token(claims: Value) -> String {
-        format!("e30.{}.signature", URL_SAFE_NO_PAD.encode(claims.to_string()))
-    }
-
-    fn valid_claims(provider: Provider, client_id: &str, subject: &str) -> Value {
-        let now = Utc::now().timestamp();
-        let mut claims = serde_json::json!({
-            "aud": client_id,
-            "sub": subject,
-            "iat": now,
-            "exp": now + 3600
-        });
-        match provider {
-            Provider::Google => claims["iss"] = serde_json::json!("https://accounts.google.com"),
-            Provider::Microsoft => {
-                let tenant = "11111111-2222-3333-4444-555555555555";
-                claims["tid"] = serde_json::json!(tenant);
-                claims["iss"] = serde_json::json!(format!("https://login.microsoftonline.com/{tenant}/v2.0"));
-            }
-        }
-        claims
-    }
-
-    #[test]
-    fn the_signed_in_account_comes_from_a_valid_provider_id_token() {
-        let token = |claims| serde_json::json!({"id_token": id_token(claims)});
-        assert_eq!(
-            account_subject(Provider::Google, "app", &token(valid_claims(Provider::Google, "app", "user-1"))).unwrap(),
-            "user-1"
-        );
-        assert_eq!(
-            account_subject(Provider::Microsoft, "app", &token(valid_claims(Provider::Microsoft, "app", "user-2"))).unwrap(),
-            "heron-oidc-v1:https://login.microsoftonline.com/11111111-2222-3333-4444-555555555555/v2.0:user-2"
-        );
-
-        let mut wrong_issuer = valid_claims(Provider::Google, "app", "user-1");
-        wrong_issuer["iss"] = serde_json::json!("https://attacker.example");
-        assert!(account_subject(Provider::Google, "app", &token(wrong_issuer)).unwrap_err().to_string().contains("issuer"));
-
-        let mut expired = valid_claims(Provider::Google, "app", "user-1");
-        expired["exp"] = serde_json::json!(Utc::now().timestamp() - 1);
-        assert!(account_subject(Provider::Google, "app", &token(expired)).unwrap_err().to_string().contains("expired"));
-
-        let mut wrong_tenant = valid_claims(Provider::Microsoft, "app", "user-1");
-        wrong_tenant["iss"] = serde_json::json!("https://login.microsoftonline.com/aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee/v2.0");
-        assert!(account_subject(Provider::Microsoft, "app", &token(wrong_tenant)).unwrap_err().to_string().contains("issuer"));
-
-        let mut multiple_audiences = valid_claims(Provider::Google, "app", "user-1");
-        multiple_audiences["aud"] = serde_json::json!(["other", "app"]);
-        assert!(account_subject(Provider::Google, "app", &token(multiple_audiences)).is_err());
-
-        let mut wrong_azp = valid_claims(Provider::Google, "app", "user-1");
-        wrong_azp["azp"] = serde_json::json!("other-app");
-        assert!(account_subject(Provider::Google, "app", &token(wrong_azp)).is_err());
-
-        let mut future_issued = valid_claims(Provider::Google, "app", "user-1");
-        future_issued["iat"] = serde_json::json!(Utc::now().timestamp() + 301);
-        assert!(account_subject(Provider::Google, "app", &token(future_issued)).is_err());
-
-        let mut not_yet_valid = valid_claims(Provider::Microsoft, "app", "user-2");
-        not_yet_valid["nbf"] = serde_json::json!(Utc::now().timestamp() + 61);
-        assert!(account_subject(Provider::Microsoft, "app", &token(not_yet_valid))
-            .unwrap_err().to_string().contains("not-yet-valid"));
-
-        let mut malformed_not_before = valid_claims(Provider::Microsoft, "app", "user-2");
-        malformed_not_before["nbf"] = serde_json::json!("tomorrow");
-        assert!(account_subject(Provider::Microsoft, "app", &token(malformed_not_before)).is_err());
-
-        let mut valid_not_before = valid_claims(Provider::Microsoft, "app", "user-2");
-        valid_not_before["nbf"] = serde_json::json!(Utc::now().timestamp() - 1);
-        assert_eq!(
-            account_subject(Provider::Microsoft, "app", &token(valid_not_before)).unwrap(),
-            "heron-oidc-v1:https://login.microsoftonline.com/11111111-2222-3333-4444-555555555555/v2.0:user-2"
-        );
-
-        let long = "x".repeat(256);
-        for bad in [
-            serde_json::json!({}),
-            serde_json::json!({"id_token": "no-dots"}),
-            serde_json::json!({"id_token": "a.!!!.c"}),
-            serde_json::json!({"id_token": "a.bm90LWpzb24.c"}),
-            token(valid_claims(Provider::Google, "other", "user-1")),
-            token(valid_claims(Provider::Google, "app", "")),
-            token(valid_claims(Provider::Google, "app", &long)),
-        ] {
-            assert!(account_subject(Provider::Google, "app", &bad).is_err(), "{bad}");
+/// Tests only: ID-token claims that pass every sign-in check, for `subject` of `provider`.
+#[cfg(test)]
+pub(crate) fn test_id_claims(provider: Provider, client_id: &str, subject: &str) -> Value {
+    let now = Utc::now().timestamp();
+    let mut claims = serde_json::json!({"aud": client_id, "sub": subject, "iat": now, "exp": now + 3600});
+    match provider {
+        Provider::Google => claims["iss"] = serde_json::json!("https://accounts.google.com"),
+        Provider::Microsoft => {
+            claims["tid"] = serde_json::json!(TEST_TENANT);
+            claims["iss"] = serde_json::json!(format!("https://login.microsoftonline.com/{TEST_TENANT}/v2.0"));
         }
     }
-
-    #[test]
-    fn microsoft_account_identity_is_qualified_by_tenant_issuer() {
-        let token = |claims| serde_json::json!({"id_token": id_token(claims)});
-        let first = account_subject(
-            Provider::Microsoft,
-            "app",
-            &token(valid_claims(Provider::Microsoft, "app", "same-subject")),
-        ).unwrap();
-
-        let mut other_tenant = valid_claims(Provider::Microsoft, "app", "same-subject");
-        other_tenant["tid"] = serde_json::json!("aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee");
-        other_tenant["iss"] = serde_json::json!(
-            "https://login.microsoftonline.com/aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee/v2.0"
-        );
-        let second = account_subject(Provider::Microsoft, "app", &token(other_tenant)).unwrap();
-
-        assert_ne!(first, second, "the same sub from different tenant issuers is a different account");
-        assert!(admit(true, Some(&first), &second).is_err());
-        assert!(
-            admit(true, Some("same-subject"), &second)
-                .unwrap_err()
-                .to_string()
-                .contains("legacy tenant-unqualified identity"),
-            "legacy bare-subject records must require an explicit disconnect"
-        );
-    }
-
-    #[test]
-    fn only_google_sign_ins_must_show_both_gmail_and_calendar_consent() {
-        // Each token fails before anything is stored, so no vault is touched.
-        let cfg = Config::default();
-        let reason = |provider, token: Value| install(&cfg, provider, "cid", &token).unwrap_err().to_string();
-        let gmail_only = serde_json::json!({"scope": "openid https://www.googleapis.com/auth/gmail.readonly", "refresh_token": "r"});
-        assert!(reason(Provider::Google, gmail_only).contains("consent was incomplete"));
-        assert!(reason(Provider::Google, serde_json::json!({"refresh_token": "r"})).contains("did not report granted OAuth scopes"));
-        // Microsoft reports no Google scopes; it gets as far as asking who signed in.
-        assert!(reason(Provider::Microsoft, serde_json::json!({"refresh_token": "r"})).contains("which account signed in"));
-    }
-
-    #[test]
-    fn only_the_connected_account_may_sign_in_again_without_disconnecting() {
-        assert_eq!(admit(false, None, "u1").unwrap(), Admit::Fresh);
-        assert_eq!(admit(false, Some("old"), "u1").unwrap(), Admit::Fresh);
-        assert_eq!(admit(true, Some("u1"), "u1").unwrap(), Admit::SameAccount);
-        assert!(admit(true, Some("u2"), "u1").unwrap_err().to_string().contains("different account"));
-        assert!(admit(true, None, "u1").unwrap_err().to_string().contains("Disconnect it"));
-    }
-
-    /// Linux has no verified vault, so installing the refresh token always fails there: the same
-    /// failure a locked Keychain or Credential Manager gives on the desktop.
-    #[tokio::test]
-    #[cfg(not(any(target_os = "macos", windows)))]
-    async fn a_failed_reconnect_keeps_the_client_id_the_old_token_belongs_to() {
-        use crate::llm::ScriptedLlm;
-        use serde_json::json;
-        let dir = tempfile::tempdir().unwrap();
-        let cfg = Config { home: dir.path().join("home"), ..Config::default() };
-        cfg.ensure_home().unwrap();
-        std::fs::write(cfg.home.join("secrets.json"), json!({
-            "oauth_google_refresh_token": "working-refresh", "oauth_google_account_epoch": "e1",
-            "oauth_google_client_id": "old-cid", "oauth_google_account_subject": "user-1",
-        }).to_string()).unwrap();
-        let app = App::assemble(cfg, dir.path().join("ws"), crate::store::Store::in_memory().unwrap(), std::sync::Arc::new(ScriptedLlm::new(vec![]))).await.unwrap();
-        let p = Provider::Google;
-        let token = json!({"scope": p.scopes(), "refresh_token": "new-refresh", "id_token": id_token(valid_claims(p, "new-cid", "user-1"))});
-        assert!(install(&app.cfg(), p, "new-cid", &token).is_err());
-        let cfg = app.cfg();
-        assert_eq!(cfg.secret("oauth_google_client_id").as_deref(), Some("old-cid"));
-        assert_eq!(cfg.secret("oauth_google_refresh_token").as_deref(), Some("working-refresh"));
-        assert_eq!(p.account_epoch(&cfg).as_deref(), Some("e1"));
-    }
-
-    /// Installing a credential needs the OS vault: run on an authorized desktop, and in CI's vault step.
-    #[tokio::test]
-    #[cfg(any(target_os = "macos", windows))]
-    #[ignore = "requires an authorized, unlocked native credential vault"]
-    async fn reconnecting_the_same_account_keeps_its_data_vault_live() {
-        use crate::llm::ScriptedLlm;
-        use serde_json::json;
-        let dir = tempfile::tempdir().unwrap();
-        let cfg = Config { home: dir.path().join("oauth-vault-qualification"), ..Default::default() };
-        let app = App::assemble(cfg, dir.path().join("ws"), crate::store::Store::in_memory().unwrap(), std::sync::Arc::new(ScriptedLlm::new(vec![]))).await.unwrap();
-        let p = Provider::Google;
-        let token = |refresh: &str, sub: &str| json!({"scope": p.scopes(), "refresh_token": refresh, "id_token": id_token(valid_claims(p, "cid", sub))});
-        install(&app.cfg(), p, "cid", &token("first-refresh", "user-1")).unwrap();
-        let epoch = p.account_epoch(&app.cfg()).unwrap();
-        app.store.replace_knowledge_snapshot(p.mail_source(), &[("m1".into(), "Invoice".into(), "Due Friday".into(), 1)]).unwrap();
-        app.memory.save("The invoice from Acme is due Friday", "fact", "", 0.5, p.mail_source()).await.unwrap();
-
-        // The consent expired or was revoked; the same person signs in again.
-        install(&app.cfg(), p, "cid", &token("second-refresh", "user-1")).unwrap();
-        let cfg = app.cfg();
-        assert_eq!(cfg.secret("oauth_google_refresh_token").as_deref(), Some("second-refresh"));
-        assert_eq!(p.account_epoch(&cfg).as_deref(), Some(epoch.as_str()));
-        assert_eq!(app.store.knowledge_count(p.mail_source()), 1);
-        assert_eq!(app.store.memories_by_source(p.mail_source(), 10).unwrap().len(), 1);
-
-        // Another account cannot take over the connection.
-        assert!(install(&cfg, p, "cid", &token("intruder-refresh", "user-2")).is_err());
-        assert_eq!(cfg.secret("oauth_google_refresh_token").as_deref(), Some("second-refresh"));
-        disconnect(&app, p).unwrap();
-        assert!(!p.connected(&app.cfg()));
-    }
-
-    #[tokio::test]
-    async fn a_failed_disconnect_keeps_the_account_listed_so_it_can_be_retried() {
-        use crate::llm::ScriptedLlm;
-        let dir = tempfile::tempdir().unwrap();
-        let cfg = Config { home: dir.path().join("home"), ..Default::default() };
-        cfg.ensure_home().unwrap();
-        // A token from before the verified vault: the fallback file is the only copy.
-        std::fs::write(cfg.home.join("secrets.json"), serde_json::to_string(&serde_json::json!({
-            "oauth_google_refresh_token": "legacy-refresh", "oauth_google_account_epoch": "e1", "oauth_google_client_id": "cid",
-        })).unwrap()).unwrap();
-        let app = App::assemble(cfg, dir.path().join("ws"), crate::store::Store::in_memory().unwrap(), std::sync::Arc::new(ScriptedLlm::new(vec![]))).await.unwrap();
-        let p = Provider::Google;
-        assert!(p.connected(&app.cfg()));
-        app.store.replace_knowledge_snapshot(p.mail_source(), &[("m1".into(), "Invoice".into(), "Due Friday".into(), 1)]).unwrap();
-        app.memory.save("The invoice from Acme is due Friday", "fact", "", 0.5, p.mail_source()).await.unwrap();
-
-        app.store.execute_batch_for_test("CREATE TEMP TRIGGER stuck BEFORE DELETE ON knowledge BEGIN SELECT RAISE(ABORT, 'disk busy'); END;");
-        assert!(disconnect(&app, p).is_err());
-        assert!(p.connected(&app.cfg()), "the account vanished from Settings while its data stayed");
-        assert_eq!(app.store.knowledge_count(p.mail_source()), 1);
-
-        app.store.execute_batch_for_test("DROP TRIGGER stuck;");
-        assert_eq!(disconnect(&app, p).unwrap(), (1, 1));
-        let cfg = app.cfg();
-        assert!(!p.connected(&cfg));
-        assert_eq!(app.store.knowledge_count(p.mail_source()), 0);
-        assert!(cfg.secret("oauth_google_account_epoch").is_none() && cfg.secret("oauth_google_client_id").is_none());
-        assert!(!std::fs::read_to_string(cfg.home.join("secrets.json")).unwrap_or_default().contains("legacy-refresh"));
-        // Disconnecting again is harmless.
-        assert_eq!(disconnect(&app, p).unwrap(), (0, 0));
-    }
-
-    #[test]
-    fn incomplete_granular_google_consent_is_not_accepted_as_full_sync() {
-        let required = Provider::Google.scopes();
-        assert!(required.contains("gmail.readonly"));
-        assert!(required.contains("calendar.readonly"));
-    }
-    #[test]
-    fn pkce_is_sha256_base64url_without_padding() {
-        assert_eq!(challenge("hello"), "LPJNul-wow4m6DsqxbninhsWHlwfp0JecwQzYpOLmCQ");
-    }
-    #[test]
-    fn callbacks_are_only_local_and_bound_to_the_provider() {
-        assert!(begin(Provider::Google, "client", "https://my.site/oauth/callback/google").is_err());
-        assert!(begin(Provider::Google, "client", "http://127.0.0.1:8080/oauth/callback/microsoft").is_err());
-        assert!(begin(Provider::Google, "client", "http://127.0.0.1:8080/oauth/callback/google").is_ok());
-    }
-    #[test]
-    fn read_only_authorization_scopes_and_unique_state() {
-        let (a, pending, url) = begin(Provider::Microsoft, "desktop-client", "http://localhost:8999/oauth/callback/microsoft").unwrap();
-        let (b, _, _) = begin(Provider::Microsoft, "desktop-client", "http://localhost:8999/oauth/callback/microsoft").unwrap();
-        assert_ne!(a, b);
-        assert_eq!(pending.verifier.len(), 128);
-        let pairs: std::collections::HashMap<_, _> = url.query_pairs().into_owned().collect();
-        assert_eq!(pairs.get("code_challenge_method").map(String::as_str), Some("S256"));
-        assert!(pairs.get("scope").unwrap().contains("Calendars.Read"));
-        assert!(!pairs.get("scope").unwrap().contains("Mail.Send"));
-    }
+    claims
 }
+
+#[cfg(test)]
+mod tests;

@@ -15,16 +15,32 @@ const LOCAL_DIM: usize = 384;
 /// Above this cosine similarity a new memory is treated as an update of an existing one.
 pub(crate) const DEDUPE_THRESHOLD: f32 = 0.88;
 /// Facts from these sources were written by other people or inferred, not stated by the user.
-pub const OUTSIDE_SOURCES: &[&str] = &[
+/// Private: code elsewhere asks [`is_outside`], which also knows per-account names.
+const OUTSIDE_SOURCES: &[&str] = &[
     "email", "calendar", "documents", "observed", "computer", "outside",
-    // Provider-derived email/calendar is still untrusted outside content.
-    // Preserve the provider name for account-specific erasure and audit.
+    // Provider-derived email/calendar is still untrusted outside content. Each account's
+    // sources (`google_email:<id>`) count by their base.
     "google_email", "google_calendar", "microsoft_email", "microsoft_calendar",
     // Events the Mac app read from the Calendar app: invitations still carry other people's words.
     "calendar_local",
     // Messages the Mac app read from the Mail app: written by other people, like every email source.
     "mail_local",
 ];
+
+/// Whether facts from `source` are outside content: its base (`google_email` for
+/// `google_email:<id>`) is an outside source.
+pub fn is_outside(source: &str) -> bool {
+    OUTSIDE_SOURCES.contains(&crate::sources::base_of(source))
+}
+
+/// A row from one account is never a candidate for a save from another account, so one account's
+/// learning never changes or retires another's memory. Rows that belong to no account stay candidates.
+fn other_account(save_source: &str, row_source: &str) -> bool {
+    match (crate::sources::account_of_source(save_source), crate::sources::account_of_source(row_source)) {
+        (Some(a), Some(b)) => a != b,
+        _ => false,
+    }
+}
 
 /// Sources whose saves start confirmed. An allowlist, so a source nobody has thought about starts
 /// unconfirmed. `agent` and `auto` are the model's own saves (a tainted session saves as `outside`).
@@ -294,12 +310,12 @@ impl Memory {
         for (id, stored) in self.vectors(embedder, emb.len(), None)? {
             let sim = cosine(&emb, &stored);
             if sim >= threshold {
-                if let Some(row) = self.store.get_memory(id).ok().flatten() {
+                if let Some(row) = self.store.get_memory(id).ok().flatten().filter(|r| !other_account(source, &r.source)) {
                     near.push((row, sim));
                 }
             }
         }
-        let outside_row = |r: &MemoryItem| !r.confirmed && OUTSIDE_SOURCES.contains(&r.source.as_str());
+        let outside_row = |r: &MemoryItem| !r.confirmed && is_outside(&r.source);
         // The scan above sees only vectors this embedder can compare, so an outside row whose vector is
         // stale (or from another embedder) is invisible to it while it waits to be re-indexed. Such a row
         // is compared directly instead: its exact words, and its closeness under the built-in embedder at
@@ -310,7 +326,7 @@ impl Memory {
         // the same words in other letter case, or those words with a "!", are far apart for it).
         let built_in = local_embed(&content);
         for row in self.store.list_memories(None, 3000)? {
-            if !outside_row(&row) || near.iter().any(|(r, _)| r.id == row.id) {
+            if !outside_row(&row) || near.iter().any(|(r, _)| r.id == row.id) || other_account(source, &row.source) {
                 continue;
             }
             if same_words(&content, &row.content) {
@@ -355,7 +371,7 @@ impl Memory {
             None if model_save => said_by_confirmed.or_else(echoed).or(nearest),
             None => nearest,
             Some(rid) => {
-                let named = self.store.get_memory(rid).ok().flatten();
+                let named = self.store.get_memory(rid).ok().flatten().filter(|r| !other_account(source, &r.source));
                 let echo = if (model_save && said_by_confirmed.is_none()) || (!vouches && named.as_ref().is_none_or(|r| r.confirmed)) { echoed() } else { None };
                 echo.or(named).or(nearest)
             }
@@ -390,7 +406,7 @@ impl Memory {
                 // Only the user's own save (or one written during onboarding), or the confirm route,
                 // vouches for an outside memory. Nothing else unconfirms a confirmed one.
                 self.store.update_memory(old.id, &content, &merged_tags, old.importance.max(importance), Some(&to_blob(&emb)), old.confirmed || vouches, embedder)?;
-                if vouches && OUTSIDE_SOURCES.contains(&old.source.as_str()) {
+                if vouches && is_outside(&old.source) {
                     self.store.set_memory_source(old.id, source)?;
                 }
                 if vouches && outside_row(&old) {
@@ -1529,5 +1545,86 @@ mod tests {
         assert_eq!(ids(m.search_filtered("acountant", 10, Some(false)).await.unwrap()), vec![theirs]);
         assert_eq!(m.count_matching("acountant", true).await.unwrap(), 1);
         assert_eq!(m.count_matching("acountant", false).await.unwrap(), 1);
+    }
+
+    const ACCOUNT_A: &str = "68c0b45ff8d4a21e5bb2430d4507a770";
+    const ACCOUNT_B: &str = "b71c0000000000000000000000000000";
+
+    #[tokio::test]
+    async fn i4_every_account_source_counts_as_outside() {
+        let fact = "The landlord wants the rent paid by the first of each month";
+        for base in crate::sources::OAUTH_BASES {
+            for id in [ACCOUNT_A, ACCOUNT_B] {
+                let source = format!("{base}:{id}");
+                assert!(is_outside(&source), "{source}");
+                assert!(!TRUSTED_SOURCES.contains(&source.as_str()) && !VOUCHING_SOURCES.contains(&source.as_str()), "{source}: a suffixed name is never trusted");
+                let m = mem();
+                // A learned memory starts unconfirmed.
+                let learned = m.save_detailed(fact, "fact", &source, 0.5, &source, None).await.unwrap();
+                let id_learned = learned.outcome.id();
+                assert_eq!(learned.outcome, SaveOutcome::Created(id_learned));
+                assert!(!m.store.get_memory(id_learned).unwrap().unwrap().confirmed, "{source}");
+                // A model save that echoes it stays unconfirmed, exactly or nearly.
+                let echo = m.save_detailed(fact, "fact", "", 0.5, "agent", None).await.unwrap();
+                assert_eq!(echo.standing, Standing::AlreadyUnconfirmed, "{source}");
+                let near = m.save_detailed(&format!("{fact}!"), "fact", "", 0.5, "agent", None).await.unwrap();
+                assert_ne!(near.standing, Standing::Settled, "{source}: a near echo was confirmed");
+                assert!(m.store.list_memories(None, 10).unwrap().iter().all(|r| !r.confirmed), "{source}: outside text reached confirmed memory");
+                // The user restating it vouches for it: confirmed, and now the user's.
+                assert_eq!(m.save(fact, "fact", "", 0.5, "user").await.unwrap(), SaveOutcome::Updated(id_learned));
+                let vouched = m.store.get_memory(id_learned).unwrap().unwrap();
+                assert_eq!((vouched.confirmed, vouched.source.as_str()), (true, "user"), "{source}");
+            }
+        }
+        for bare in OUTSIDE_SOURCES {
+            assert!(is_outside(bare));
+        }
+        for not_outside in ["user", "agent", "onboarding", "google_emailx", "google_emailx:68c0b45ff8d4a21e5bb2430d4507a770", "documentsx", ""] {
+            assert!(!is_outside(not_outside), "{not_outside}");
+        }
+    }
+
+    #[tokio::test]
+    async fn i9_a_fact_seen_in_two_accounts_stays_in_each() {
+        let (a, b) = (format!("google_calendar:{ACCOUNT_A}"), format!("google_calendar:{ACCOUNT_B}"));
+        let fact = "The team offsite is on 12 March in Lisbon";
+
+        // The vector scan: B's copy of a fact A's user confirmed is B's own row, not "already known".
+        let m = mem();
+        let from_a = m.save(fact, "fact", &a, 0.5, &a).await.unwrap().id();
+        m.store.confirm_memory(from_a).unwrap();
+        let from_b = m.save(fact, "fact", &b, 0.5, &b).await.unwrap();
+        assert!(matches!(from_b, SaveOutcome::Created(id) if id != from_a), "{from_b:?}");
+        assert_eq!(m.store.memories_by_source(&b, 10).unwrap().len(), 1);
+        m.store.delete_memories_by_source(&b).unwrap();
+        assert!(m.store.get_memory(from_a).unwrap().is_some_and(|r| r.confirmed && r.source == a), "A's memory is untouched");
+
+        // The outside-row scan: A's unconfirmed row, out of the vector scan's reach, is not updated by B.
+        let m = mem();
+        let from_a = m.save(fact, "fact", "offsite", 0.4, &a).await.unwrap().id();
+        m.store.mark_embedding_stale(from_a).unwrap();
+        let from_b = m.save(fact, "fact", "work", 0.6, &b).await.unwrap();
+        assert!(matches!(from_b, SaveOutcome::Created(id) if id != from_a), "{from_b:?}");
+        let kept = m.store.get_memory(from_a).unwrap().unwrap();
+        assert_eq!((kept.tags.as_str(), kept.importance, kept.source.as_str()), ("offsite", 0.4, a.as_str()), "A's row was changed by B");
+        // Each copy goes with its own account.
+        m.store.delete_memories_by_source(&b).unwrap();
+        assert!(m.store.get_memory(from_a).unwrap().is_some());
+
+        // The `replaces` target: B can't retire A's memory by naming it.
+        let m = mem();
+        let from_a = m.save(fact, "fact", "", 0.5, &a).await.unwrap().id();
+        let from_b = m.save_replacing("Parking for the offsite is in lot C", "fact", "", 0.5, &b, Some(from_a)).await.unwrap();
+        assert!(matches!(from_b, SaveOutcome::Created(_)), "{from_b:?}");
+        assert!(m.store.get_memory(from_a).unwrap().is_some(), "A's memory was retired by B");
+        assert!(m.store.memory_history(from_b.id()).unwrap().is_empty(), "B's fact replaced nothing");
+
+        // The same account still links its own facts, across its mail and calendar, and a fact under a
+        // bare name (no account) is still a candidate, as today.
+        for other in [format!("google_email:{ACCOUNT_A}"), "google_calendar".to_string()] {
+            let m = mem();
+            let first = m.save(fact, "fact", "", 0.5, &other).await.unwrap().id();
+            assert_eq!(m.save(fact, "fact", "", 0.5, &a).await.unwrap(), SaveOutcome::Updated(first), "{other}");
+        }
     }
 }

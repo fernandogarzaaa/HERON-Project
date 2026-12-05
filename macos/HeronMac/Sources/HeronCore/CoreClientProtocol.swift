@@ -80,15 +80,17 @@ public protocol CoreClientProtocol: Sendable {
     func connectSource(_ source: SourceConnection) async throws
     /// `DELETE /api/sources/{name}`: disconnects and forgets what came from it.
     func disconnectSource(id: String) async throws
-    /// `GET /api/oauth`: Google and Microsoft, whether each is connected and whether this build can sign in to it.
-    func oauthAccounts() async throws -> [OAuthAccount]
-    /// `POST /api/oauth/{provider}/start`: the consent URL to open in the system browser. The core finishes the
-    /// sign-in itself when the browser reaches its loopback callback; the app polls `oauthAccounts()` for it.
-    func startOAuth(provider: OAuthProviderID) async throws -> URL
-    /// `POST /api/oauth/{provider}/sync`: reads the account's mail and calendar now.
-    func syncOAuth(provider: OAuthProviderID) async throws
-    /// `DELETE /api/oauth/{provider}`: signs out and forgets what came from the account.
-    func disconnectOAuth(provider: OAuthProviderID) async throws
+    /// `GET /api/oauth`: Google and Microsoft, each with its accounts, whether this build can sign in to it, the cap,
+    /// and whether the upgrade from the single-account layout is still pending.
+    func oauthProviders() async throws -> [OAuthProviderStatus]
+    /// `POST /api/oauth/{provider}/start`: the consent URL to open in the system browser, and the `attempt` handle.
+    /// `accountID` is the account to sign in again (Sign in again); nil adds an account. The core finishes the sign-in
+    /// itself when the browser reaches its loopback callback; the app polls `signInStatus(attempt:)` for the result.
+    func startOAuth(provider: OAuthProviderID, accountID: String?) async throws -> SignInStart
+    /// `GET /api/oauth/sign-ins/{attempt}`: waiting, added, renewed, failed or expired, and the first read's state.
+    func signInStatus(attempt: String) async throws -> SignInStatus
+    /// `DELETE /api/oauth/{provider}/accounts/{id}`: signs one account out and forgets what came from it.
+    func disconnectOAuth(provider: OAuthProviderID, accountID: String) async throws -> DisconnectResult
     func usage() async throws -> UsageReport                                // GET /api/usage
 
     // Sandbox

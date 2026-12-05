@@ -383,24 +383,63 @@ public enum CoreWire {
         ].compactMap { $0 }
     }
 
-    /// `GET /api/oauth`: one entry per provider the app knows. An unknown provider is skipped.
-    public static func oauthAccounts(_ data: Data) throws -> [OAuthAccount] {
-        struct Entry: Decodable { var provider: String; var connected: Bool; var clientConfigured: Bool; var account: String? }
+    /// `GET /api/oauth`: `{"providers": [one entry per provider]}`. An unknown provider is skipped.
+    /// Every key of an entry is present (an empty optional is `null`); a missing one fails loudly.
+    public static func oauthProviders(_ data: Data) throws -> [OAuthProviderStatus] {
+        struct Account: Decodable { var id: String; var label: String?; var connected: Bool; var needsSignIn: Bool }
+        struct Entry: Decodable {
+            var provider: String; var clientConfigured: Bool; var readOnly: Bool; var connected: Bool
+            var maxAccounts: Int; var upgradePending: Bool; var accounts: [Account]
+        }
         struct DTO: Decodable { var providers: [Entry] }
         return try decode(DTO.self, data).providers.compactMap { e in
-            OAuthProviderID(rawValue: e.provider).map { OAuthAccount(provider: $0, connected: e.connected, clientConfigured: e.clientConfigured, account: e.account) }
+            guard let provider = OAuthProviderID(rawValue: e.provider) else { return nil }
+            return OAuthProviderStatus(provider: provider, clientConfigured: e.clientConfigured, readOnly: e.readOnly, connected: e.connected,
+                                       maxAccounts: e.maxAccounts, upgradePending: e.upgradePending,
+                                       accounts: e.accounts.map { OAuthAccount(id: $0.id, label: $0.label, connected: $0.connected, needsSignIn: $0.needsSignIn) })
         }
     }
 
-    /// `POST /api/oauth/{provider}/start`: the consent page to open in the system browser. Only https is accepted.
-    public static func oauthStart(_ data: Data) throws -> URL {
-        struct DTO: Decodable { var authorizationUrl: String }
+    /// `POST /api/oauth/{provider}/start`: the consent page to open in the system browser, and the `attempt` handle to poll.
+    /// Only https is accepted.
+    public static func oauthStart(_ data: Data) throws -> SignInStart {
+        struct DTO: Decodable { var authorizationUrl: String; var attempt: String }
         let d = try decode(DTO.self, data)
         guard let url = URL(string: d.authorizationUrl), url.scheme == "https", url.host != nil else {
             throw CoreError.failed("The core sent a sign-in address Heron won't open.")
         }
-        return url
+        return SignInStart(url: url, attempt: d.attempt)
     }
+
+    /// `GET /api/oauth/sign-ins/{attempt}`. An unknown or expired handle is `{"status": "expired"}` alone, so only
+    /// `status` is required. The core's `account_id` is mapped by hand: `convertFromSnakeCase` calls it `accountId`.
+    public static func signInStatus(_ data: Data) throws -> SignInStatus {
+        struct DTO: Decodable {
+            var status: String; var provider: String?; var accountId: String?; var label: String?; var message: String?
+            var firstSync: String?; var firstSyncMessage: String?
+        }
+        let d = try decode(DTO.self, data)
+        guard let state = SignInStatus.State(rawValue: d.status) else {
+            throw DecodingError.dataCorrupted(.init(codingPath: [], debugDescription: "unknown sign-in status \(d.status)"))
+        }
+        var firstSync: SignInStatus.FirstSync?
+        if let raw = d.firstSync {
+            guard let parsed = SignInStatus.FirstSync(rawValue: raw) else {
+                throw DecodingError.dataCorrupted(.init(codingPath: [], debugDescription: "unknown first sync state \(raw)"))
+            }
+            firstSync = parsed
+        }
+        return SignInStatus(status: state, provider: d.provider.flatMap { OAuthProviderID(rawValue: $0) }, accountID: d.accountId, label: d.label,
+                            message: d.message, firstSync: firstSync, firstSyncMessage: d.firstSyncMessage)
+    }
+
+    /// `DELETE /api/oauth/{provider}/accounts/{id}`: `{provider, account_id, removed_items, removed_memories}`.
+    public static func disconnectResult(_ data: Data) throws -> DisconnectResult {
+        struct DTO: Decodable { var removedItems: Int; var removedMemories: Int }
+        let d = try decode(DTO.self, data)
+        return DisconnectResult(removedItems: d.removedItems, removedMemories: d.removedMemories)
+    }
+
 
     // MARK: Usage
 

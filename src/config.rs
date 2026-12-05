@@ -777,7 +777,7 @@ impl Config {
     /// damaged secrets file) is an error instead of "no secret". A Telegram token still saved under
     /// its pre-canonical alias key counts as saved.
     pub fn secret_checked(&self, name: &str) -> Result<Option<String>> {
-        if cfg!(any(target_os = "macos", windows)) {
+        if self.vault_available() {
             let saved = vault::get_checked(&self.home, name)
                 .map_err(|e| anyhow::anyhow!("could not read '{name}' from {}: {e}", vault::NAME))?;
             if saved.is_some() {
@@ -833,7 +833,7 @@ impl Config {
     /// implemented, storing a new connector API key is refused.
     pub fn store_vault_only_secret(&self, name: &str, value: &str) -> Result<()> {
         let _one_at_a_time = LEGACY_SECRETS_WRITE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        if !cfg!(any(target_os = "macos", windows)) {
+        if !self.vault_available() {
             anyhow::bail!("Secure connector vault is not available on this OS. A native Secret Service or encrypted vault must be configured first.");
         }
         let _file_lock = self.lock_legacy_secrets_file()?;
@@ -853,13 +853,10 @@ impl Config {
 
     /// Revoke and verify absence without depending on the legacy plaintext file.
     pub fn delete_vault_only_secret(&self, name: &str) -> Result<()> {
-        #[cfg(any(target_os = "macos", windows))]
-        {
+        if self.vault_available() {
             let mut store = NativeCredential { home: &self.home, name };
             crate::credential_transaction::delete_verified(&mut store)
-        }
-        #[cfg(not(any(target_os = "macos", windows)))]
-        {
+        } else {
             // No connector key can have been stored in this unsupported backend.
             vault::delete(&self.home, name).map_err(anyhow::Error::msg)
         }
@@ -870,10 +867,68 @@ impl Config {
         vault::get(&self.home, name).is_some()
     }
 
+    /// A vault-only entry, read so that a vault error is an error and never "absent". On a platform
+    /// with no vault no such entry can exist, so the answer there is `None`. The error carries a fixed
+    /// message: the OS's own text can name accounts, so it goes to the log only.
+    pub fn vault_only_secret_checked(&self, name: &str) -> Result<Option<String>> {
+        if !self.vault_available() {
+            return Ok(None);
+        }
+        vault::get_checked(&self.home, name).map_err(|os| {
+            eprintln!("HERON: could not read {name} from {}: {os}", vault::NAME);
+            anyhow::Error::new(VaultReadError)
+        })
+    }
+
+    /// A secret as the plaintext fallback file holds it, ignoring the vault. Older builds could write there.
+    pub fn fallback_file_secret(&self, name: &str) -> Result<Option<String>> {
+        Ok(self.read_file_secrets()?.get(name).and_then(|v| v.as_str()).filter(|v| !v.is_empty()).map(str::to_string))
+    }
+
+    /// Whether vault-only entries can be written here: an OS vault, or (tests only) the test vault.
+    pub(crate) fn vault_available(&self) -> bool {
+        cfg!(any(target_os = "macos", windows)) || self.test_vault_enrolled()
+    }
+
+    /// Whether this home uses the in-memory test vault. Always false outside tests.
+    pub(crate) fn test_vault_enrolled(&self) -> bool {
+        #[cfg(test)]
+        {
+            test_vault::enrolled(&self.home)
+        }
+        #[cfg(not(test))]
+        {
+            false
+        }
+    }
+
+    /// Use the in-memory test vault for this home (and every clone of this config).
+    #[cfg(test)]
+    pub fn enroll_test_vault(&self) {
+        test_vault::enroll(&self.home);
+    }
+
+    /// Fail the next vault operation of this kind on this home.
+    #[cfg(test)]
+    pub fn fail_next(&self, op: VaultOp) {
+        test_vault::fail(&self.home, op, None);
+    }
+
+    /// Fail the next vault operation of this kind on this entry of this home.
+    #[cfg(test)]
+    pub fn fail_next_on(&self, op: VaultOp, name: &str) {
+        test_vault::fail(&self.home, op, Some(name));
+    }
+
     /// Make reads of a saved secret fail, as they do while the Keychain is locked, or work again.
     /// Where there is no OS vault the secrets file stands in: it is swapped for a damaged one.
     #[cfg(test)]
     pub(crate) fn fail_secret_reads_for_test(&self, name: &str, fail: bool) {
+        // A home on the in-memory test vault keeps its secrets there, not in the stand-ins below.
+        if self.test_vault_enrolled() {
+            test_vault::set_unreadable(&self.home, name, fail);
+            return;
+        }
         #[cfg(any(target_os = "macos", windows))]
         {
             vault_backend::fail_reads(&vault_entry_key(&self.home, name), fail);
@@ -1015,6 +1070,114 @@ struct NativeCredential<'a> {
     name: &'a str,
 }
 
+/// A vault read failed. Its text is fixed: the OS's own error text goes to the log only.
+#[derive(Debug)]
+pub struct VaultReadError;
+
+impl std::fmt::Display for VaultReadError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(if cfg!(windows) { "Heron couldn't read the Credential Manager. Try again." } else { "Heron couldn't read the Keychain. Try again." })
+    }
+}
+
+impl std::error::Error for VaultReadError {}
+
+/// Which vault operation the test vault's failure switch fails.
+#[cfg(test)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum VaultOp {
+    Read,
+    Write,
+    Delete,
+}
+
+/// An in-memory vault for tests, per Heron home, with a switch that fails one operation. Only
+/// enrolled homes use it. In a test build every other home uses `vault_backend`'s files where the
+/// OS has a vault, and has no vault elsewhere; no unit test reaches the real credential store.
+#[cfg(test)]
+pub(crate) mod test_vault {
+    use super::VaultOp;
+    use std::collections::{HashMap, HashSet};
+    use std::path::{Path, PathBuf};
+    use std::sync::{LazyLock, Mutex};
+
+    #[derive(Default)]
+    struct State {
+        entries: HashMap<(PathBuf, String), String>,
+        enrolled: HashSet<PathBuf>,
+        failures: Vec<(PathBuf, VaultOp, Option<String>)>,
+        /// Entries whose every read fails until the test switches it back, as under a locked Keychain.
+        unreadable: HashSet<(PathBuf, String)>,
+    }
+
+    static STATE: LazyLock<Mutex<State>> = LazyLock::new(Default::default);
+
+    fn state() -> std::sync::MutexGuard<'static, State> {
+        STATE.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    pub fn enroll(home: &Path) {
+        state().enrolled.insert(home.to_path_buf());
+    }
+
+    pub fn enrolled(home: &Path) -> bool {
+        state().enrolled.contains(home)
+    }
+
+    /// Every entry this home holds, by name, sorted: what a test compares before and after.
+    pub fn entries(home: &Path) -> Vec<(String, String)> {
+        let mut v: Vec<(String, String)> = state().entries.iter().filter(|((h, _), _)| h == home).map(|((_, n), v)| (n.clone(), v.clone())).collect();
+        v.sort();
+        v
+    }
+
+    pub fn fail(home: &Path, op: VaultOp, name: Option<&str>) {
+        state().failures.push((home.to_path_buf(), op, name.map(str::to_string)));
+    }
+
+    /// Make every read of this entry fail, or work again.
+    pub fn set_unreadable(home: &Path, name: &str, fail: bool) {
+        let key = (home.to_path_buf(), name.to_string());
+        if fail {
+            state().unreadable.insert(key);
+        } else {
+            state().unreadable.remove(&key);
+        }
+    }
+
+    /// Whether this operation is the one a failure switch is waiting for (and if so, use it up).
+    fn failing(st: &mut State, home: &Path, op: VaultOp, name: &str) -> bool {
+        let at = st.failures.iter().position(|(h, o, n)| h == home && *o == op && n.as_deref().is_none_or(|n| n == name));
+        at.map(|i| st.failures.remove(i)).is_some()
+    }
+
+    pub fn read(home: &Path, name: &str) -> Result<Option<String>, String> {
+        let mut st = state();
+        if failing(&mut st, home, VaultOp::Read, name) || st.unreadable.contains(&(home.to_path_buf(), name.to_string())) {
+            return Err(format!("test vault refused to read {name}"));
+        }
+        Ok(st.entries.get(&(home.to_path_buf(), name.to_string())).filter(|v| !v.is_empty()).cloned())
+    }
+
+    pub fn write(home: &Path, name: &str, value: &str) -> Result<(), String> {
+        let mut st = state();
+        if failing(&mut st, home, VaultOp::Write, name) {
+            return Err(format!("test vault refused to write {name}"));
+        }
+        st.entries.insert((home.to_path_buf(), name.to_string()), value.to_string());
+        Ok(())
+    }
+
+    pub fn delete(home: &Path, name: &str) -> Result<(), String> {
+        let mut st = state();
+        if failing(&mut st, home, VaultOp::Delete, name) {
+            return Err(format!("test vault refused to delete {name}"));
+        }
+        st.entries.remove(&(home.to_path_buf(), name.to_string()));
+        Ok(())
+    }
+}
+
 impl crate::credential_transaction::CredentialStore for NativeCredential<'_> {
     fn read(&mut self) -> Result<Option<String>> {
         vault::get_checked(self.home, self.name).map_err(anyhow::Error::msg)
@@ -1074,6 +1237,10 @@ mod vault {
         super::vault_entry_key(home, name)
     }
     pub fn get(home: &Path, name: &str) -> Option<String> {
+        #[cfg(test)]
+        if super::test_vault::enrolled(home) {
+            return super::test_vault::read(home, name).ok().flatten();
+        }
         // Never start a gateway from an alias-specific legacy token. It may
         // differ from another alias's old entry; explicit replacement can
         // migrate the current alias through get_checked below.
@@ -1084,6 +1251,10 @@ mod vault {
         set_verified(home, name, value).is_ok()
     }
     pub fn get_checked(home: &Path, name: &str) -> Result<Option<String>, String> {
+        #[cfg(test)]
+        if super::test_vault::enrolled(home) {
+            return super::test_vault::read(home, name);
+        }
         match backend::read(&key(home, name))? {
             Some(value) => Ok(Some(value).filter(|v| !v.is_empty())),
             None => match super::legacy_vault_entry_key(home, name) {
@@ -1093,6 +1264,10 @@ mod vault {
         }
     }
     pub fn set_verified(home: &Path, name: &str, value: &str) -> Result<(), String> {
+        #[cfg(test)]
+        if super::test_vault::enrolled(home) {
+            return super::test_vault::write(home, name, value);
+        }
         let key = key(home, name);
         backend::write(&key, value).map_err(|error| format!("OS credential write rejected: {error}"))?;
         let saved = backend::read(&key).map_err(|error| format!("OS credential read-back failed after write: {error}"))?;
@@ -1105,6 +1280,10 @@ mod vault {
         Ok(())
     }
     pub fn delete(home: &Path, name: &str) -> Result<(), String> {
+        #[cfg(test)]
+        if super::test_vault::enrolled(home) {
+            return super::test_vault::delete(home, name);
+        }
         backend::delete(&key(home, name))?;
         if let Some(legacy) = super::legacy_vault_entry_key(home, name) {
             backend::delete(&legacy)?;
@@ -1194,19 +1373,39 @@ mod vault {
 
     pub const NAME: &str = "an owner-only file in the Heron folder";
 
-    pub fn get(_: &Path, _: &str) -> Option<String> {
+    pub fn get(home: &Path, name: &str) -> Option<String> {
+        #[cfg(test)]
+        if super::test_vault::enrolled(home) {
+            return super::test_vault::read(home, name).ok().flatten();
+        }
+        let _ = (home, name);
         None
     }
-    pub fn set(_: &Path, _: &str, _: &str) -> bool {
-        false
+    pub fn set(home: &Path, name: &str, value: &str) -> bool {
+        set_verified(home, name, value).is_ok()
     }
-    pub fn get_checked(_: &Path, _: &str) -> Result<Option<String>, String> {
+    pub fn get_checked(home: &Path, name: &str) -> Result<Option<String>, String> {
+        #[cfg(test)]
+        if super::test_vault::enrolled(home) {
+            return super::test_vault::read(home, name);
+        }
+        let _ = (home, name);
         Err("Secure OS vault is not available on this platform.".into())
     }
-    pub fn set_verified(_: &Path, _: &str, _: &str) -> Result<(), String> {
+    pub fn set_verified(home: &Path, name: &str, value: &str) -> Result<(), String> {
+        #[cfg(test)]
+        if super::test_vault::enrolled(home) {
+            return super::test_vault::write(home, name, value);
+        }
+        let _ = (home, name, value);
         Err("Secure OS vault is not available on this platform.".into())
     }
-    pub fn delete(_: &Path, _: &str) -> Result<(), String> {
+    pub fn delete(home: &Path, name: &str) -> Result<(), String> {
+        #[cfg(test)]
+        if super::test_vault::enrolled(home) {
+            return super::test_vault::delete(home, name);
+        }
+        let _ = (home, name);
         Ok(())
     }
 }
@@ -1326,6 +1525,37 @@ mod tests {
             vault_entry_key(&alias, "oauth_google_refresh_token"),
             "this Telegram-only fix must not rewrite OAuth vault namespaces"
         );
+    }
+
+    #[test]
+    fn a_checked_read_of_a_missing_entry_is_none() {
+        // The same answer on every OS: a missing entry is None, never an error. Without the test vault
+        // this reads the test build's stand-in for the Keychain or Credential Manager (an entry nothing
+        // wrote), or, where there is no vault, nothing at all.
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = Config { home: dir.path().join("home"), ..Default::default() };
+        let name = format!("oauth_google_{}", uuid::Uuid::new_v4().simple());
+        assert_eq!(cfg.vault_only_secret_checked(&name).unwrap(), None);
+        // Enrolled: missing is None, a stored entry is read back, and a failed read is an error with the
+        // fixed message, never "absent".
+        cfg.enroll_test_vault();
+        assert_eq!(cfg.vault_only_secret_checked(&name).unwrap(), None);
+        cfg.store_vault_only_secret(&name, "refresh-a").unwrap();
+        assert_eq!(cfg.vault_only_secret_checked(&name).unwrap().as_deref(), Some("refresh-a"));
+        cfg.fail_next(VaultOp::Read);
+        let err = cfg.vault_only_secret_checked(&name).unwrap_err();
+        assert!(format!("{err:#}").starts_with("Heron couldn't read the"), "{err:#}");
+        assert!(!format!("{err:#}").contains("test vault"), "the OS text is never in the error: {err:#}");
+        // The fallback file is read on its own.
+        assert_eq!(cfg.fallback_file_secret("email_password").unwrap(), None);
+        std::fs::write(cfg.home.join("secrets.json"), r#"{"email_password": "pw", "empty": ""}"#).unwrap();
+        assert_eq!(cfg.fallback_file_secret("email_password").unwrap().as_deref(), Some("pw"));
+        assert_eq!(cfg.fallback_file_secret("empty").unwrap(), None);
+        assert_eq!(cfg.fallback_file_secret(&name).unwrap(), None, "a vault entry is not in the file");
+        std::fs::write(cfg.home.join("secrets.json"), "{broken").unwrap();
+        assert!(cfg.fallback_file_secret("email_password").is_err(), "a damaged file is an error, not absent");
+        cfg.delete_vault_only_secret(&name).unwrap();
+        assert_eq!(cfg.vault_only_secret_checked(&name).unwrap(), None);
     }
 
     #[test]
