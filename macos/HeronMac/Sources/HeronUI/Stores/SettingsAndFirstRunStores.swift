@@ -86,7 +86,7 @@ public extension OAuthProviderID {
 }
 
 public enum SettingsTab: String, CaseIterable, Sendable, Identifiable {
-    case general, heron, appearance, model, permissions, connections, usage
+    case general, heron, appearance, model, permissions, connections, usage, voice
     public var id: String { rawValue }
     public var title: String { rawValue.capitalized }
     public var symbol: String {
@@ -98,6 +98,7 @@ public enum SettingsTab: String, CaseIterable, Sendable, Identifiable {
         case .permissions: "hand.raised"
         case .connections: "link"
         case .usage: "chart.bar"
+        case .voice: "waveform"
         }
     }
 }

@@ -58,6 +58,7 @@ struct HeronApp: App {
         let runtime = Runtime()
         let model = AppModel(client: runtime.client, notifier: UserNotificationPoster())
         runtime.start(model: model)
+        TalkHotKeyInstaller.install { Task { await model.voice.toggle() } }
         _model = State(initialValue: model)
     }
 

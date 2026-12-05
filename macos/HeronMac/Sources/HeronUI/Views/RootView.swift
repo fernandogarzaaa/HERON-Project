@@ -122,6 +122,11 @@ struct MainView: View {
                             .padding(Spacing.s4).frame(width: 320)
                     }
             }
+            if let block = model.voice.block {
+                BannerView(kind: .warning, text: block.message, actionTitle: block.actionTitle, action: {
+                    if let url = block.settingsURL { NSWorkspace.shared.open(url) }
+                }, onDismiss: { model.voice.dismissBlock() })
+            }
             if model.paused {
                 BannerView(kind: .warning,
                            text: "Heron is paused. It starts nothing on its own until you resume it. You can still ask it for things.",
@@ -160,6 +165,12 @@ struct MainView: View {
                 Label(model.paused ? "Resume Heron" : "Pause Heron", systemImage: "pause.circle")
             }
             .help(model.paused ? "Resume Heron" : "Pause Heron")
+            if model.voice.microphoneIsOn {
+                Label("Microphone on", systemImage: "mic.fill")
+                    .foregroundStyle(theme.danger)
+                    .help("Talk is on. Audio stays in memory and is not saved.")
+                    .accessibilityLabel("Microphone on")
+            }
             Button { model.newConversation() } label: { Label("New conversation", systemImage: "square.and.pencil") }
                 .help("New conversation (⌘N)")
         }
@@ -399,6 +410,8 @@ public struct HeronCommands: Commands {
             }
         }
         CommandGroup(after: .toolbar) {
+            Button(model.voice.microphoneIsOn ? "End Talk" : "Talk") { Task { await model.voice.toggle() } }
+                .keyboardShortcut(KeyEquivalent(Character(TalkHotKey.key)), modifiers: [.control, .option])
             Button("Larger Text") { model.preferences.textSize = model.preferences.textSize.larger() }
                 .keyboardShortcut("+", modifiers: .command)
             Button("Smaller Text") { model.preferences.textSize = model.preferences.textSize.smaller() }

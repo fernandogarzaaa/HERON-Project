@@ -1,5 +1,6 @@
 import Foundation
 import Observation
+import HeronCore
 
 /// Display preferences, kept in `UserDefaults` under `avatarStyle`, `theme` and `accentColor`
 /// (heron-v1.md item 40), plus `appearance` and `textSize` from Settings › Appearance.
@@ -14,6 +15,8 @@ public final class DisplayPreferences {
         public static let appearance = "appearance"
         public static let textSize = "textSize"
         public static let showMenuBarExtra = "showMenuBarExtra"
+        public static let voiceEngine = "voiceEngine"
+        public static let voiceID = "voiceID"
     }
 
     @ObservationIgnored private let defaults: UserDefaults
@@ -24,6 +27,18 @@ public final class DisplayPreferences {
     public var appearance: AppearanceChoice { didSet { defaults.set(appearance.rawValue, forKey: Key.appearance) } }
     public var textSize: TextSizeChoice { didSet { defaults.set(textSize.rawValue, forKey: Key.textSize) } }
     public var showMenuBarExtra: Bool { didSet { defaults.set(showMenuBarExtra, forKey: Key.showMenuBarExtra) } }
+    /// Kokoro unless the owner picks Pocket. The voice id defaults to `af_heart`.
+    public var voiceEngine: String { didSet { defaults.set(voiceEngine, forKey: Key.voiceEngine) } }
+    public var voiceID: String { didSet { defaults.set(voiceID, forKey: Key.voiceID) } }
+
+    public var agentVoice: AgentVoice {
+        get { VoiceCatalog.normalized(AgentVoice(engine: voiceEngine, voiceID: voiceID)) }
+        set {
+            let voice = VoiceCatalog.normalized(newValue)
+            voiceEngine = voice.engine
+            voiceID = voice.voiceID
+        }
+    }
 
     public init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
@@ -34,6 +49,11 @@ public final class DisplayPreferences {
         appearance = AppearanceChoice(rawValue: defaults.string(forKey: Key.appearance) ?? "") ?? AppearanceChoice(rawValue: d["appearance"]!)!
         textSize = TextSizeChoice(rawValue: defaults.string(forKey: Key.textSize) ?? "") ?? .m
         showMenuBarExtra = defaults.object(forKey: Key.showMenuBarExtra) as? Bool ?? true
+        let stored = AgentVoice(engine: defaults.string(forKey: Key.voiceEngine) ?? AgentVoice.kokoro,
+                                voiceID: defaults.string(forKey: Key.voiceID) ?? AgentVoice.defaultVoiceID)
+        let voice = VoiceCatalog.normalized(stored)
+        voiceEngine = voice.engine
+        voiceID = voice.voiceID
     }
 
     /// `~/Library/Application Support/Heron/avatar.png`, the picture for the `image` avatar style.

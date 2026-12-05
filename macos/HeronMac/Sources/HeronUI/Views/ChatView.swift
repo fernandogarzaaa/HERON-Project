@@ -115,9 +115,21 @@ struct ChatView: View {
             .background(RoundedRectangle(cornerRadius: Radius.card, style: .continuous).fill(theme.raised))
             .overlay(RoundedRectangle(cornerRadius: Radius.card, style: .continuous).stroke(theme.cardBorder, lineWidth: theme.cardBorderWidth))
             .frame(maxWidth: Spacing.chatColumn)
+            if model.voice.microphoneIsOn {
+                Label("Microphone on", systemImage: "mic.fill")
+                    .font(HeronFont.sub)
+                    .foregroundStyle(theme.danger)
+                    .frame(maxWidth: Spacing.chatColumn, alignment: .leading)
+                    .accessibilityLabel("Microphone on")
+                    .help("Talk is on. Audio stays in memory and is not saved.")
+            }
             HStack {
                 Label(model.state?.workspace ?? "~/Work", systemImage: "folder").labelStyle(.titleAndIcon)
                 Spacer()
+                Button(model.voice.microphoneIsOn ? "End" : "Talk") { Task { await model.voice.toggle() } }
+                    .buttonStyle(HButtonStyle(model.voice.microphoneIsOn ? .danger : .secondary))
+                    .help(model.voice.microphoneIsOn ? "End Talk (\(TalkHotKey.label))" : "Talk (\(TalkHotKey.label))")
+                    .accessibilityLabel(model.voice.microphoneIsOn ? "End Talk" : "Talk")
                 Text("Esc stops Heron")
             }
             .font(HeronFont.sub).foregroundStyle(theme.ink3).frame(maxWidth: Spacing.chatColumn)

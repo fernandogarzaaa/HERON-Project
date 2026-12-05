@@ -74,7 +74,8 @@ private struct Panel: View {
                            image: model.preferences.avatarStyle == .image ? NSImage(contentsOf: DisplayPreferences.avatarImageURL) : nil)
                 VStack(alignment: .leading, spacing: 1) {
                     Text(model.agentName).font(HeronFont.title3).foregroundStyle(theme.ink)
-                    Text(model.statusLine).font(HeronFont.sub).foregroundStyle(theme.ink2)
+                    Text(model.voice.microphoneIsOn ? "\(model.statusLine) · Microphone on" : model.statusLine)
+                        .font(HeronFont.sub).foregroundStyle(model.voice.microphoneIsOn ? theme.danger : theme.ink2)
                 }
                 Spacer()
             }
