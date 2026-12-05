@@ -126,6 +126,9 @@ public final class ChatStore {
     public private(set) var currentSessionID: String?
     public private(set) var messages: [ChatMessage] = []
     public var composer = ""
+    /// The composer chip. An empty send still names Heron, so a later message can leave a named agent.
+    public private(set) var selectedAgentID = NamedAgent.defaultID
+    public private(set) var selectedAgentName = "Heron"
     public private(set) var isRunning = false
     /// Between Stop and the core's answer: the Stop button is disabled so a second click sends nothing more.
     public private(set) var isStopping = false
@@ -161,6 +164,22 @@ public final class ChatStore {
 
     public var title: String { sessions.first { $0.id == currentSessionID }?.title ?? "New conversation" }
     public var canSend: Bool { !composer.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !isRunning && liveApproval == nil }
+
+    /// The composer chip. Sending names this agent, which beats an `@Name` at the start of the message.
+    public func select(_ agent: NamedAgent) {
+        selectedAgentID = agent.id
+        selectedAgentName = agent.name
+    }
+
+    /// Keeps the chip on an agent that is still listed. An archived agent falls back to Heron.
+    public func keepSelection(among agents: [NamedAgent]) {
+        if let match = agents.first(where: { $0.id == selectedAgentID }) {
+            selectedAgentName = match.name
+            return
+        }
+        selectedAgentID = NamedAgent.defaultID
+        selectedAgentName = agents.first { $0.isDefault }?.name ?? "Heron"
+    }
 
     /// The composer's placeholder while a run waits for an answer.
     public var composerPlaceholder: String {
@@ -277,7 +296,7 @@ public final class ChatStore {
         composerError = nil
         awaitingStart = true
         do {
-            let start = try await client.sendMessage(sessionID: currentSessionID, message: body, title: title)
+            let start = try await client.sendMessage(sessionID: currentSessionID, message: body, title: title, agent: selectedAgentID)
             currentSessionID = start.sessionID
             currentRunID = start.runID
             messages.append(ChatMessage(id: "u-\(messages.count)", role: .user, text: body, steps: [], finished: true, error: nil))

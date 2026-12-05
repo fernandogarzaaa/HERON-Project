@@ -3,7 +3,7 @@ import Observation
 import HeronCore
 
 public enum Destination: String, CaseIterable, Sendable, Identifiable, Hashable {
-    case today, chat, inbox, memory, tasks, schedules, activity
+    case today, chat, inbox, memory, tasks, schedules, activity, agents
     public var id: String { rawValue }
     public var title: String { rawValue.capitalized }
     public var symbol: String {
@@ -15,9 +15,10 @@ public enum Destination: String, CaseIterable, Sendable, Identifiable, Hashable 
         case .tasks: "checklist"
         case .schedules: "clock"
         case .activity: "list.bullet.rectangle"
+        case .agents: "person.2"
         }
     }
-    /// ⌘1 to ⌘7.
+    /// ⌘1 to ⌘8.
     public var shortcutDigit: Int { (Self.allCases.firstIndex(of: self) ?? 0) + 1 }
 }
 
@@ -46,6 +47,7 @@ public final class AppModel {
     public let tasks: TasksStore
     public let schedules: SchedulesStore
     public let activity: ActivityStore
+    public let agents: AgentsStore
     public let settings: SettingsStore
     public let persona: PersonaStore
     public let firstRun: FirstRunStore
@@ -93,6 +95,7 @@ public final class AppModel {
         tasks = TasksStore(client: client, now: now)
         schedules = SchedulesStore(client: client)
         activity = ActivityStore(client: client)
+        agents = AgentsStore(client: client)
         settings = SettingsStore(client: client)
         persona = PersonaStore(client: client)
         firstRun = FirstRunStore(client: client)
@@ -183,7 +186,8 @@ public final class AppModel {
         async let d: Void = memory.load()
         async let e: Void = tasks.load()
         async let f: Void = schedules.load()
-        _ = await (a, b, c, d, e, f)
+        async let g: Void = agents.load()
+        _ = await (a, b, c, d, e, f, g)
         await settings.refreshLocalCalendarIfConnected()
         await settings.refreshLocalMailIfConnected()
     }
@@ -278,6 +282,7 @@ public final class AppModel {
         case .tasks: await tasks.load()
         case .schedules: await schedules.load()
         case .activity: await activity.load()
+        case .agents: await agents.load()
         }
     }
 

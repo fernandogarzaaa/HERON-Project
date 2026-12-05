@@ -537,7 +537,88 @@ final class ScreenStoreTests: XCTestCase {
         XCTAssertEqual(ActivityStore.decisionLabel(store.log.entries[0]), "Approved")
         XCTAssertEqual(ActivityStore.decisionLabel(store.log.entries[1]), "Allowed by mode")
         XCTAssertEqual(ActivityStore.decisionLabel(store.log.entries[2]), "Refused")
+        XCTAssertEqual(store.log.entries.map(\.agentName), ["Heron", "Heron", "Mango"])
         XCTAssertTrue(store.log.intact)
+    }
+
+    // MARK: Agents
+
+    func testAgentsListAddAndArchiveAndHeronStays() async throws {
+        let client = try await makeClient()
+        let store = AgentsStore(client: client)
+        await store.load()
+        XCTAssertEqual(store.agents.map(\.id), ["heron"])
+        XCTAssertTrue(store.agents[0].isDefault)
+        store.newName = "Mango"
+        await store.add()
+        XCTAssertEqual(store.agents.map(\.id), ["heron", "mango"])
+        XCTAssertEqual(store.newName, "")
+        XCTAssertNil(store.saveError)
+        await store.archive(store.agents[0])
+        XCTAssertEqual(store.saveError, "Heron is the default agent and stays.")
+        XCTAssertEqual(store.agents.map(\.id), ["heron", "mango"])
+        do { try await client.archiveAgent(id: "heron"); XCTFail("the core refuses to remove Heron") } catch {
+            XCTAssertEqual(error as? CoreError, .failed("Heron is the default agent and stays."))
+        }
+        await store.archive(store.agents[1])
+        XCTAssertEqual(store.agents.map(\.id), ["heron"])
+        XCTAssertNil(store.saveError)
+    }
+
+    func testADuplicateOrReservedNameIsRefused() async throws {
+        let client = try await makeClient()
+        let store = AgentsStore(client: client)
+        store.newName = "Heron"
+        await store.add()
+        XCTAssertEqual(store.saveError, "Give the agent a name that is not reserved.")
+        store.newName = "Mango"
+        await store.add()
+        store.newName = "mango"
+        await store.add()
+        XCTAssertEqual(store.saveError, "An agent already uses that name.")
+        XCTAssertEqual(store.agents.map(\.id), ["heron", "mango"])
+    }
+
+    func testTheCeilingCannotRiseAboveTheDesktopMode() async throws {
+        let client = try await makeClient()
+        try await client.setMode(.ask)
+        let store = AgentsStore(client: client)
+        store.newName = "Mango"
+        await store.add()
+        let mango = try XCTUnwrap(store.agents.first { $0.id == "mango" })
+        store.beginEdit(mango, desktop: .ask)
+        XCTAssertEqual(store.draftCeiling, .ask)
+        store.draftInstructions = "Keep the garden notes."
+        store.draftCeiling = .yolo
+        await store.saveEdit(desktop: .ask)
+        XCTAssertEqual(store.draftCeiling, .ask, "the editor clamps before it sends")
+        let saved = try XCTUnwrap(store.agents.first { $0.id == "mango" })
+        XCTAssertEqual(saved.instructions, "Keep the garden notes.")
+        XCTAssertEqual(saved.modeCeiling, .ask, "yolo is above Ask first, so the save keeps Ask first")
+        XCTAssertNil(store.editingID)
+        store.beginEdit(store.agents[0], desktop: .ask)
+        XCTAssertNil(store.editingID, "Heron is edited in Settings")
+        try await client.setMode(.readonly)
+        store.beginEdit(saved, desktop: .readonly)
+        XCTAssertEqual(store.draftCeiling, .readonly)
+        store.draftCeiling = .auto
+        await store.saveEdit(desktop: .readonly)
+        XCTAssertEqual(store.agents.first { $0.id == "mango" }?.modeCeiling, .readonly)
+    }
+
+    func testTheComposerChipSendsTheSelectedAgentAndDropsAnArchivedOne() async throws {
+        let client = try await makeClient()
+        _ = try await client.addAgent(name: "Mango")
+        let chat = ChatStore(client: client)
+        let agents = try await client.agents()
+        let mango = try XCTUnwrap(agents.first { $0.id == "mango" })
+        chat.select(mango)
+        chat.composer = "Water the beds"
+        await chat.send()
+        XCTAssertEqual(client.lastSentAgent(), "mango")
+        chat.keepSelection(among: agents.filter { !$0.id.isEmpty && $0.id != "mango" })
+        XCTAssertEqual(chat.selectedAgentID, "heron")
+        XCTAssertEqual(chat.selectedAgentName, "Heron")
     }
 
     // MARK: Settings
@@ -1276,7 +1357,9 @@ final class ScreenStoreTests: XCTestCase {
         model.review(parked: 1)
         XCTAssertEqual(model.selection, .inbox)
         XCTAssertEqual(model.inbox.selection, .parked(1))
-        XCTAssertEqual(Destination.allCases.map(\.shortcutDigit), [1, 2, 3, 4, 5, 6, 7])
+        XCTAssertEqual(Destination.allCases.map(\.shortcutDigit), [1, 2, 3, 4, 5, 6, 7, 8])
+        XCTAssertEqual(Destination.agents.symbol, "person.2")
+        XCTAssertEqual(Destination.agents.title, "Agents")
         XCTAssertEqual(Destination.inbox.symbol, "tray")
     }
 

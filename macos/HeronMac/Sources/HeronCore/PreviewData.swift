@@ -161,6 +161,10 @@ struct PreviewData {
     var tasks: [TaskItem] = []
     var schedules: [ScheduleItem] = []
     var audit: [AuditEntry] = []
+    /// Named agents other than Heron, who is always listed and is not stored here.
+    var namedAgents: [NamedAgent] = []
+    /// The composer chip's agent on the last `sendMessage`, when one was sent.
+    var lastSentAgent: String?
     var providers: [ProviderStatus] = []
     var grants: [Grant] = []
     var nevers: [NeverRule] = []
@@ -271,7 +275,7 @@ struct PreviewData {
             AuditEntry(id: 2, timestamp: h(-2), sessionID: "s1", tool: "read_file", args: "~/Work/notes.md", decision: "allowed",
                        result: "Read 40 lines", provider: "claude-cli", cliVersion: "2.1.4"),
             AuditEntry(id: 3, timestamp: h(-3), sessionID: "s1", tool: "shell", args: "rm -rf ~/Library", decision: "refused",
-                       result: "Refused", provider: "claude-cli", cliVersion: "2.1.4"),
+                       result: "Refused", provider: "claude-cli", cliVersion: "2.1.4", agentID: "mango", agentName: "Mango"),
         ]
         d.providers = [
             ProviderStatus(id: "claude-cli", displayName: "Claude Code", installed: true, version: "2.1.4", testedRange: "2.0 to 2.1",

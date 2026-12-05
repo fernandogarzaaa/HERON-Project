@@ -1,0 +1,122 @@
+import SwiftUI
+import HeronCore
+
+/// Named agents: a list, a way to add one, and an editor for instructions and the permission ceiling.
+/// Heron is listed and has no Archive. The ceiling picker only offers modes at or below the desktop mode.
+struct AgentsView: View {
+    @Bindable var model: AppModel
+    @Environment(\.heronTheme) private var theme
+    @State private var pendingArchive: NamedAgent?
+
+    private var store: AgentsStore { model.agents }
+    private var desktop: PermissionMode { model.state?.mode ?? .ask }
+
+    var body: some View {
+        ScreenScaffold(loading: store.loadState.isLoading, failure: store.loadState.failureText, isEmpty: store.agents.isEmpty,
+                       empty: EmptyStateView(title: "No agents yet", text: "Heron is always here. A named agent appears once you add one.")) {
+            VStack(alignment: .leading, spacing: Spacing.s4) {
+                Text("A named agent has its own instructions and a permission ceiling. The ceiling can never be higher than the desktop mode (\(desktop.title)). Pick who you are talking to from the chip in the composer.")
+                    .foregroundStyle(theme.ink2)
+                    .fixedSize(horizontal: false, vertical: true)
+                addRow
+                if let error = store.saveError {
+                    Text(error).font(HeronFont.callout).foregroundStyle(theme.danger).fixedSize(horizontal: false, vertical: true)
+                }
+                if store.editingID != nil { editor }
+                RowGroup {
+                    ForEach(Array(store.agents.enumerated()), id: \.element.id) { index, agent in
+                        if index > 0 { RowDivider() }
+                        row(agent)
+                    }
+                }
+            }
+        }
+        .task { await store.load() }
+        .confirmationDialog(archiveTitle, isPresented: Binding(get: { pendingArchive != nil }, set: { if !$0 { pendingArchive = nil } }),
+                            titleVisibility: .visible) {
+            Button("Archive", role: .destructive) {
+                if let agent = pendingArchive { Task { await store.archive(agent) } }
+                pendingArchive = nil
+            }
+            Button("Cancel", role: .cancel) { pendingArchive = nil }
+        } message: {
+            Text("An archived agent leaves this list and the composer. Conversations you already had stay.")
+        }
+    }
+
+    private var archiveTitle: String {
+        pendingArchive.map { "Archive \($0.name)?" } ?? "Archive this agent?"
+    }
+
+    private var addRow: some View {
+        HStack(spacing: Spacing.s2) {
+            TextField("Name a new agent", text: Bindable(store).newName)
+                .textFieldStyle(.roundedBorder)
+                .onSubmit { Task { await store.add() } }
+                .accessibilityLabel("New agent name")
+            Button("Add agent") { Task { await store.add() } }
+                .buttonStyle(HButtonStyle(.primary))
+                .disabled(store.newName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+        }
+    }
+
+    private var editor: some View {
+        VStack(alignment: .leading, spacing: Spacing.s3) {
+            Text("Instructions").font(HeronFont.subLabel).foregroundStyle(theme.ink3)
+            TextEditor(text: Bindable(store).draftInstructions)
+                .font(HeronFont.body)
+                .frame(minHeight: 88, maxHeight: 160)
+                .padding(6)
+                .background(RoundedRectangle(cornerRadius: Radius.control, style: .continuous).fill(theme.raised))
+                .accessibilityLabel("Instructions")
+            VStack(alignment: .leading, spacing: Spacing.s1) {
+                Text("Permission ceiling").font(HeronFont.subLabel).foregroundStyle(theme.ink3)
+                Picker("Permission ceiling", selection: Bindable(store).draftCeiling) {
+                    ForEach(desktop.ceilingChoices, id: \.self) { mode in
+                        Text(mode.title).tag(mode)
+                    }
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                Text(store.draftCeiling.sentence).font(HeronFont.callout).foregroundStyle(theme.ink2)
+            }
+            HStack(spacing: Spacing.s2) {
+                Button("Save") { Task { await store.saveEdit(desktop: desktop) } }.buttonStyle(HButtonStyle(.primary))
+                Button("Cancel") { store.cancelEdit() }.buttonStyle(HButtonStyle(.secondary))
+            }
+        }
+        .onChange(of: desktop) { _, mode in store.draftCeiling = store.draftCeiling.clamped(to: mode) }
+        .padding(Spacing.s4)
+        .background(RoundedRectangle(cornerRadius: Radius.card, style: .continuous).fill(theme.raised))
+    }
+
+    private func row(_ agent: NamedAgent) -> some View {
+        HStack(alignment: .top, spacing: Spacing.s3) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(agent.name).font(HeronFont.body.weight(.semibold)).foregroundStyle(theme.ink)
+                Text(detail(agent)).font(HeronFont.callout).foregroundStyle(theme.ink2)
+                if !agent.instructions.isEmpty {
+                    Text(agent.instructions).font(HeronFont.callout).foregroundStyle(theme.ink3).lineLimit(2)
+                }
+            }
+            Spacer(minLength: Spacing.s2)
+            if !agent.isDefault {
+                VStack(alignment: .trailing, spacing: Spacing.s2) {
+                    Button("Edit") { store.beginEdit(agent, desktop: desktop) }.buttonStyle(HButtonStyle(.secondary))
+                    Button("Archive") { pendingArchive = agent }.buttonStyle(HButtonStyle(.secondary))
+                }
+            }
+        }
+        .padding(.horizontal, Spacing.s4)
+        .padding(.vertical, 10)
+        .accessibilityElement(children: .contain)
+    }
+
+    private func detail(_ agent: NamedAgent) -> String {
+        let ceiling = agent.modeCeiling.clamped(to: desktop).title
+        if agent.isDefault { return "The default agent · \(ceiling)" }
+        let calls = agent.callNames.filter { $0.caseInsensitiveCompare(agent.name) != .orderedSame }
+        if calls.isEmpty { return ceiling }
+        return "\(ceiling) · \(calls.joined(separator: ", "))"
+    }
+}

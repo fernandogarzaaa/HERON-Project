@@ -29,6 +29,7 @@ final class ModelDecodingTests: XCTestCase {
             "session.json": { _ = try CoreWire.session($0) },
             "approvals.json": { _ = try CoreWire.parkedApprovals($0) },
             "audit.json": { _ = try CoreWire.audit($0) },
+            "agents.json": { _ = try CoreWire.agents($0) },
             "grants.json": { _ = try CoreWire.grants($0) },
             "nevers.json": { _ = try CoreWire.nevers($0) },
             "persona.json": { _ = try CoreWire.persona($0) },
@@ -304,6 +305,41 @@ final class ModelDecodingTests: XCTestCase {
         XCTAssertEqual(log.entries[0].result, "wrote 75 bytes to plan.md")
         XCTAssertTrue(log.entries[0].isChange)
         XCTAssertFalse(log.entries[0].isRefused)
+        XCTAssertEqual(log.entries[0].agentID, "heron", "a recording from before the agent field is Heron")
+        XCTAssertEqual(log.entries[0].agentName, "Heron")
+    }
+
+    func testAuditNamesTheAgentWhenTheCoreSendsOne() throws {
+        let json = """
+        {"intact":true,"entries":[{"ts":1,"session_id":"s","tool":"write_file","args":"a","decision":"approved","result":"ok","provider":"demo","cli_version":"","agent_id":"mango","agent_name":"Mango"}]}
+        """
+        let log = try CoreWire.audit(Data(json.utf8))
+        XCTAssertEqual(log.entries[0].agentID, "mango")
+        XCTAssertEqual(log.entries[0].agentName, "Mango")
+    }
+
+    func testAgentsFixtureDecodesHeronAndANamedAgent() throws {
+        let agents = try CoreWire.agents(try Fixtures.data("agents.json"))
+        XCTAssertEqual(agents.map(\.id), ["heron", "mango"])
+        XCTAssertTrue(agents[0].isDefault)
+        XCTAssertEqual(agents[0].modeCeiling, .ask)
+        XCTAssertEqual(agents[0].voice, .kokoroDefault, "Heron is served without a voice and uses Kokoro")
+        XCTAssertEqual(agents[1].name, "Mango")
+        XCTAssertEqual(agents[1].instructions, "Garden notes.")
+        XCTAssertEqual(agents[1].modeCeiling, .readonly)
+        XCTAssertEqual(agents[1].voice, AgentVoice(engine: "kokoro", voiceID: "af_heart"))
+    }
+
+    func testAgentIdAndCeilingClamp() {
+        XCTAssertEqual(NamedAgent.id(from: "Mango"), "mango")
+        XCTAssertEqual(NamedAgent.id(from: "Garden Notes"), "garden-notes")
+        XCTAssertEqual(NamedAgent.id(from: "  Heron! "), "heron")
+        XCTAssertTrue(NamedAgent.isReservedName("Heron"))
+        XCTAssertFalse(NamedAgent.isReservedName("Mango"))
+        XCTAssertEqual(PermissionMode.yolo.clamped(to: .ask), .ask)
+        XCTAssertEqual(PermissionMode.readonly.clamped(to: .yolo), .readonly)
+        XCTAssertEqual(PermissionMode.ask.ceilingChoices, [.readonly, .ask])
+        XCTAssertEqual(PermissionMode.readonly.ceilingChoices, [.readonly])
     }
 
     func testNeversCarryTheRuleItsToolAndWhereItLives() throws {

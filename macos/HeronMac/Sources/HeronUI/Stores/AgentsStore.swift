@@ -1,0 +1,91 @@
+import Foundation
+import Observation
+import HeronCore
+
+/// The Agents screen: list, add, edit instructions and the permission ceiling, archive.
+/// Heron is always listed and cannot be archived. A ceiling is saved no higher than the desktop mode.
+@MainActor
+@Observable
+public final class AgentsStore {
+    public let client: any CoreClientProtocol
+    public private(set) var agents: [NamedAgent] = []
+    public private(set) var loadState: LoadState = .idle
+    public var newName = ""
+    public var saveError: String?
+    public var editingID: String?
+    public var draftInstructions = ""
+    public var draftCeiling: PermissionMode = .ask
+
+    public init(client: any CoreClientProtocol) { self.client = client }
+
+    public func load() async {
+        loadState = .loading
+        do {
+            agents = try await client.agents()
+            loadState = .loaded
+        } catch {
+            loadState = .failed(describe(error))
+        }
+    }
+
+    public func add() async {
+        let name = newName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty else {
+            saveError = "Give the agent a name."
+            return
+        }
+        do {
+            _ = try await client.addAgent(name: name)
+            newName = ""
+            saveError = nil
+            await load()
+        } catch {
+            saveError = describe(error)
+        }
+    }
+
+    /// Opens the editor. Heron is edited in Settings, so this does nothing for the default agent.
+    public func beginEdit(_ agent: NamedAgent, desktop: PermissionMode) {
+        guard !agent.isDefault else { return }
+        editingID = agent.id
+        draftInstructions = agent.instructions
+        draftCeiling = agent.modeCeiling.clamped(to: desktop)
+        saveError = nil
+    }
+
+    public func cancelEdit() {
+        editingID = nil
+        saveError = nil
+    }
+
+    /// Saves the open editor. `draftCeiling` is clamped to `desktop` before it is sent.
+    public func saveEdit(desktop: PermissionMode) async {
+        guard let id = editingID, id != NamedAgent.defaultID else { return }
+        let ceiling = draftCeiling.clamped(to: desktop)
+        draftCeiling = ceiling
+        do {
+            _ = try await client.editAgent(id: id, instructions: draftInstructions, ceiling: ceiling)
+            editingID = nil
+            saveError = nil
+            await load()
+        } catch {
+            saveError = describe(error)
+        }
+    }
+
+    /// Archives one agent. Heron stays, and the list is not changed.
+    public func archive(_ agent: NamedAgent) async {
+        guard !agent.isDefault else {
+            saveError = "Heron is the default agent and stays."
+            return
+        }
+        do {
+            try await client.archiveAgent(id: agent.id)
+            if editingID == agent.id { editingID = nil }
+            saveError = nil
+            await load()
+        } catch {
+            saveError = describe(error)
+        }
+    }
+}

@@ -355,6 +355,42 @@ final class CoreClientTests: XCTestCase {
         XCTAssertEqual(json["message"] as? String, "Hello")
         XCTAssertNil(json["session_id"], "a new conversation sends no session id")
         XCTAssertNil(json["title"], "/api/chat has no title field")
+        XCTAssertNil(json["agent"], "a send with no chip leaves the agent off")
+    }
+
+    func testSendMessageNamesTheComposerAgent() async throws {
+        let sse = "id: 1\ndata: {\"seq\":1,\"session_id\":\"s\",\"run_id\":\"r\",\"type\":\"session\",\"id\":\"s\",\"run_id\":\"r\"}\n\n"
+        let client = makeClient { _ in .init(200, json: sse, contentType: "text/event-stream") }
+        _ = try await client.sendMessage(sessionID: "s", message: "Water the beds", title: nil, agent: "mango")
+        XCTAssertEqual(try body(try XCTUnwrap(StubProtocol.seen.first))["agent"] as? String, "mango")
+    }
+
+    func testAgentsRoutesListAddEditAndArchive() async throws {
+        let list = try Fixtures.text("agents.json")
+        let one = #"{"id":"mango","name":"Mango","call_names":["Mango"],"instructions":"Garden notes.","mode_ceiling":"readonly","voice":{"engine":"kokoro","voice_id":"af_heart"}}"#
+        let client = makeClient { seen in
+            switch (seen.method, seen.path) {
+            case ("GET", "/api/agents"): return .init(200, json: list)
+            case ("POST", "/api/agents"): return .init(200, json: one)
+            case ("POST", "/api/agents/mango"): return .init(200, json: one)
+            case ("DELETE", "/api/agents/mango"): return .init(200, json: #"{"deleted":true}"#)
+            default: return .init(404)
+            }
+        }
+        let agents = try await client.agents()
+        XCTAssertEqual(agents.map(\.id), ["heron", "mango"])
+        let added = try await client.addAgent(name: "Mango")
+        XCTAssertEqual(added.id, "mango")
+        XCTAssertEqual(try body(StubProtocol.seen[1])["name"] as? String, "Mango")
+        let edited = try await client.editAgent(id: "mango", instructions: "Garden notes.", ceiling: .readonly)
+        XCTAssertEqual(edited.modeCeiling, .readonly)
+        let edit = try body(StubProtocol.seen[2])
+        XCTAssertEqual(edit["instructions"] as? String, "Garden notes.")
+        XCTAssertEqual(edit["mode_ceiling"] as? String, "readonly")
+        XCTAssertNil(edit["voice_engine"], "voice is a later choice")
+        try await client.archiveAgent(id: "mango")
+        XCTAssertEqual(StubProtocol.seen[3].method, "DELETE")
+        XCTAssertEqual(StubProtocol.seen[3].path, "/api/agents/mango")
     }
 
     func testSendMessageIntoAnExistingConversation() async throws {

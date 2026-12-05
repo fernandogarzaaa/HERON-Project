@@ -138,9 +138,10 @@ public final class CoreClient: CoreClientProtocol, Sendable {
     /// `POST /api/chat` answers with the run's events as SSE. This reads only up to its `session` event and then
     /// drops the response: the run goes on without it (heron-v1.md §3), and its events reach the app once, on `events(since:)`.
     /// The core has no title field on `/api/chat`: `title` is accepted for the protocol and not sent (DESIGN-CHOICES.md).
-    public func sendMessage(sessionID: String?, message: String, title: String?) async throws -> ChatStart {
+    public func sendMessage(sessionID: String?, message: String, title: String?, agent: String?) async throws -> ChatStart {
         var body: [String: Any] = ["message": message]
         if let sessionID { body["session_id"] = sessionID }
+        if let agent = agent?.trimmingCharacters(in: .whitespacesAndNewlines), !agent.isEmpty { body["agent"] = agent }
         let (bytes, http) = try await open(try urlRequest("POST", "/chat", body: body))
         guard (200..<300).contains(http.statusCode) else {
             var data = Data()
@@ -268,6 +269,20 @@ public final class CoreClient: CoreClientProtocol, Sendable {
     }
 
     public func audit() async throws -> AuditLog { try CoreWire.audit(try await send("GET", "/audit")) }
+
+    public func agents() async throws -> [NamedAgent] { try CoreWire.agents(try await send("GET", "/agents")) }
+
+    public func addAgent(name: String) async throws -> NamedAgent {
+        try CoreWire.agent(try await send("POST", "/agents", body: ["name": name]))
+    }
+
+    public func editAgent(id: String, instructions: String, ceiling: PermissionMode) async throws -> NamedAgent {
+        try CoreWire.agent(try await send("POST", "/agents/\(segment(id))", body: ["instructions": instructions, "mode_ceiling": ceiling.rawValue]))
+    }
+
+    public func archiveAgent(id: String) async throws {
+        try await send("DELETE", "/agents/\(segment(id))")
+    }
 
     private func identifier(_ data: Data) throws -> Int {
         guard let id = try object(data)["id"] as? Int else {
