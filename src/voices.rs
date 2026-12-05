@@ -33,7 +33,22 @@ pub struct AgentVoice {
 
 impl Default for AgentVoice {
     fn default() -> Self {
-        Self { engine: KOKORO.into(), voice_id: "af_heart".into() }
+        if engine_linked(KOKORO) {
+            Self { engine: KOKORO.into(), voice_id: "af_heart".into() }
+        } else {
+            Self { engine: SYSTEM.into(), voice_id: SYSTEM.into() }
+        }
+    }
+}
+
+/// Whether this build can speak with `engine`. A catalog entry is not enough:
+/// Kokoro and Pocket are optional features and are absent from the default binary.
+pub fn engine_linked(engine: &str) -> bool {
+    match engine {
+        KOKORO => cfg!(feature = "kokoro"),
+        POCKET => cfg!(feature = "pocket"),
+        SYSTEM => true,
+        _ => false,
     }
 }
 
@@ -51,6 +66,8 @@ pub fn validate_voice(voice: &AgentVoice, owner_ready: bool) -> Result<()> {
     let id = voice.voice_id.trim();
     match engine {
         SYSTEM if id == SYSTEM => Ok(()),
+        KOKORO if !engine_linked(KOKORO) => bail!("the Kokoro voice engine is not linked into this build"),
+        POCKET if !engine_linked(POCKET) => bail!("the Pocket voice engine is not linked into this build"),
         KOKORO if KOKORO_VOICES.contains(&id) => Ok(()),
         POCKET if POCKET_VOICES.contains(&id) => Ok(()),
         POCKET if id == OWNER && owner_ready => Ok(()),
@@ -65,19 +82,37 @@ mod tests {
     use super::*;
 
     #[test]
-    fn kokoro_is_the_default_and_each_catalog_voice_is_allowed() {
+    fn kokoro_is_the_default_only_when_it_is_linked() {
         let voice = AgentVoice::default();
-        assert_eq!((voice.engine.as_str(), voice.voice_id.as_str()), (KOKORO, "af_heart"));
         validate_voice(&voice, false).unwrap();
-        validate_voice(&AgentVoice { engine: POCKET.into(), voice_id: "alba".into() }, false).unwrap();
+        let kokoro = AgentVoice { engine: KOKORO.into(), voice_id: "af_heart".into() };
+        if cfg!(feature = "kokoro") {
+            assert_eq!((voice.engine.as_str(), voice.voice_id.as_str()), (KOKORO, "af_heart"));
+            validate_voice(&kokoro, false).unwrap();
+        } else {
+            assert_eq!((voice.engine.as_str(), voice.voice_id.as_str()), (SYSTEM, SYSTEM));
+            let err = validate_voice(&kokoro, false).unwrap_err();
+            assert!(err.to_string().contains("not linked"), "{err}");
+        }
+        if cfg!(feature = "pocket") {
+            validate_voice(&AgentVoice { engine: POCKET.into(), voice_id: "alba".into() }, false).unwrap();
+        } else {
+            let err = validate_voice(&AgentVoice { engine: POCKET.into(), voice_id: "alba".into() }, false).unwrap_err();
+            assert!(err.to_string().contains("not linked"), "{err}");
+        }
         assert!(validate_voice(&AgentVoice { engine: KOKORO.into(), voice_id: "alba".into() }, false).is_err());
     }
 
     #[test]
     fn cloning_stays_off_until_the_owner_has_recorded() {
         let own = AgentVoice { engine: POCKET.into(), voice_id: OWNER.into() };
-        assert!(validate_voice(&own, false).unwrap_err().to_string().contains("record your own voice"));
-        validate_voice(&own, true).unwrap();
+        if cfg!(feature = "pocket") {
+            assert!(validate_voice(&own, false).unwrap_err().to_string().contains("record your own voice"));
+            validate_voice(&own, true).unwrap();
+        } else {
+            let err = validate_voice(&own, true).unwrap_err();
+            assert!(err.to_string().contains("not linked"), "{err}");
+        }
         assert!(validate_voice(&AgentVoice { engine: KOKORO.into(), voice_id: OWNER.into() }, true).is_err());
     }
 }

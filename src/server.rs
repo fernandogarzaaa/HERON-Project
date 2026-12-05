@@ -3123,9 +3123,14 @@ mod tests {
         let made = h.json("POST", "/agents", json!({"name": "Mango"})).await;
         let edited = h.json("POST", "/agents/mango", json!({"instructions": "Keep the garden notes.", "mode_ceiling": "readonly"})).await;
         assert_eq!((edited["instructions"].as_str(), edited["mode_ceiling"].as_str()), (Some("Keep the garden notes."), Some("readonly")));
-        assert_eq!(edited["voice"]["voice_id"], "af_heart");
-        let voiced = h.json("POST", "/agents/mango", json!({"instructions": "Keep the garden notes.", "voice_engine": "kokoro", "voice_id": "bm_george"})).await;
-        assert_eq!(voiced["voice"]["voice_id"], "bm_george");
+        if cfg!(feature = "kokoro") {
+            assert_eq!(edited["voice"]["voice_id"], "af_heart");
+            let voiced = h.json("POST", "/agents/mango", json!({"instructions": "Keep the garden notes.", "voice_engine": "kokoro", "voice_id": "bm_george"})).await;
+            assert_eq!(voiced["voice"]["voice_id"], "bm_george");
+        } else {
+            assert_eq!(edited["voice"]["engine"], "system");
+            assert_eq!(h.send("POST", "/agents/mango", json!({"instructions": "Keep the garden notes.", "voice_engine": "kokoro", "voice_id": "bm_george"})).await.status, 400);
+        }
         assert_eq!(h.send("POST", "/agents/mango", json!({"voice_engine": "pocket", "voice_id": "owner"})).await.status, 400);
         assert_eq!(h.send("POST", "/agents/heron", json!({"instructions": "no"})).await.status, 409);
         let _ = made;
