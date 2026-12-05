@@ -773,6 +773,17 @@ fn row_to_schedule(r: &rusqlite::Row) -> rusqlite::Result<Schedule> {
 }
 const SCHED_COLS: &str = "id, name, cron, prompt, enabled, next_run, last_run, last_result, allow, quiet, last_tokens, workflow";
 
+/// One file checkpoint: what was there, and a hash of what Heron left.
+pub struct SavedFile {
+    pub id: i64,
+    pub ts: i64,
+    pub session_id: String,
+    pub path: String,
+    pub prev: Option<Vec<u8>>,
+    pub after_hash: Option<String>,
+    pub prev_hash: String,
+}
+
 impl Store {
     /// Open the database, bringing it up to this build's data format first if it is older.
     ///
@@ -841,6 +852,11 @@ impl Store {
         migrate(&mut conn, STEPS)?;
         let caches = fresh_embed_caches();
         Ok(Store { conn: Arc::new(Mutex::new(conn)), path: None, live_policy: Default::default(), embed_generation: caches.generation, embed_cache: caches.vectors, hash_cache: caches.hashes })
+    }
+
+    /// The folder that holds the database file. None when the database lives only in memory.
+    pub fn directory(&self) -> Option<&Path> {
+        self.path.as_deref().and_then(|p| p.parent()).filter(|p| !p.as_os_str().is_empty())
     }
 
     /// The data format of the open database.
@@ -1778,6 +1794,26 @@ impl Store {
             })
             .optional()?;
         Ok(row.map(|(id, path, existed, prev, after)| (id, path, if existed != 0 { Some(prev.unwrap_or_default()) } else { None }, after)))
+    }
+
+    /// One checkpoint, including the hash of what was there before. None if that row is gone.
+    pub fn saved_file(&self, id: i64) -> Result<Option<SavedFile>> {
+        let row = self.db().query_row("SELECT id, ts, session_id, path, existed, prev, after_hash FROM checkpoints WHERE id=?", [id], |r| {
+            let existed: i64 = r.get(4)?;
+            let raw: Option<Vec<u8>> = r.get(5)?;
+            let prev = if existed != 0 { Some(raw.unwrap_or_default()) } else { None };
+            let prev_hash = prev.as_ref().map(|bytes| crate::util::sha256_hex(bytes)).unwrap_or_else(|| "absent".into());
+            Ok(SavedFile { id: r.get(0)?, ts: r.get(1)?, session_id: r.get(2)?, path: r.get(3)?, prev, after_hash: r.get(6)?, prev_hash })
+        }).optional()?;
+        Ok(row)
+    }
+
+    /// Checkpoint ids for `path` that were recorded after `after_id`.
+    pub fn later_checkpoint_ids(&self, path: &str, after_id: i64) -> Result<Vec<i64>> {
+        let db = self.db();
+        let mut st = db.prepare("SELECT id FROM checkpoints WHERE path=? AND id>? ORDER BY id")?;
+        let ids = st.query_map(params![path, after_id], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
+        Ok(ids)
     }
 
     /// When a checkpoint was made (seconds), or None if it is gone.

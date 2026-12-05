@@ -95,6 +95,14 @@ enum Cmd {
     Audit,
     /// Show recent outbound network destinations
     Egress,
+    /// Put back the files one run wrote or edited
+    UndoRun {
+        /// The run's id
+        run_id: String,
+        /// Restore the one conflicting file anyway, quoting the confirmation the last attempt printed
+        #[arg(long)]
+        restore_anyway: Option<String>,
+    },
     /// Show how many tokens have been used, what is left and where the month is heading
     Usage,
     /// Serve Heron's memory and tasks to other apps over MCP (stdio)
@@ -902,6 +910,25 @@ async fn real_main() -> Result<()> {
             }
             println!("\nSet limits in the app (Usage), or daily_token_limit / monthly_token_limit under [agent] in the config file.");
             Ok(())
+        }
+        Cmd::UndoRun { run_id, restore_anyway } => {
+            match heron::run_undo::undo_run(&app.store, &run_id, restore_anyway.as_deref())? {
+                heron::run_undo::UndoRun::Unknown => bail!("no file edits were recorded for run {run_id}"),
+                heron::run_undo::UndoRun::Active => bail!("run {run_id} is still going; wait until it finishes"),
+                heron::run_undo::UndoRun::Done(report) => {
+                    for path in &report.undone {
+                        println!("restored {path}");
+                    }
+                    for skipped in &report.skipped {
+                        println!("skipped {}: {}", skipped.path, skipped.why);
+                    }
+                    if let Some(conflict) = &report.conflict {
+                        println!("stopped: {}", conflict.why);
+                        println!("to restore that file anyway: heron undo-run {run_id} --restore-anyway {}", conflict.confirm);
+                    }
+                    Ok(())
+                }
+            }
         }
         Cmd::Egress => {
             for row in app.store.egress_log(50)?.iter().rev() {

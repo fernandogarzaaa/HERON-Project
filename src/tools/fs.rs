@@ -487,6 +487,11 @@ fn write_with_checkpoint(ctx: &ToolCtx, path: &Path, bytes: &[u8]) -> Result<()>
         let _ = ctx.store.drop_checkpoint(id);
         return Err(e);
     }
+    // A write that is part of a run is remembered with that run, so the owner can put the
+    // whole run back. A write with no run still has its own checkpoint, as before.
+    if let Some(run) = crate::agent::current_run() {
+        run.note_checkpoint(&ctx.session_id, id)?;
+    }
     Ok(())
 }
 
@@ -508,7 +513,7 @@ pub enum Undo {
 /// what was there before, what Heron left, when), not only from the checkpoint's row number: the
 /// database hands a deleted row's number to the next row, so a number alone could come to mean a
 /// different change while an old question is still on someone's screen.
-fn confirmation(id: i64, made_at: i64, path: &str, prev: &Option<Vec<u8>>, after: &Option<String>) -> String {
+pub(crate) fn confirmation(id: i64, made_at: i64, path: &str, prev: &Option<Vec<u8>>, after: &Option<String>) -> String {
     use sha2::{Digest, Sha256};
     let mut h = Sha256::new();
     let before = prev.as_ref().map(|bytes| content_hash(bytes)).unwrap_or_else(|| "absent".into());
@@ -544,7 +549,13 @@ pub fn undo(ctx: &ToolCtx, restore_anyway: Option<&str>) -> Result<Undo> {
         });
     };
     let made_at = ctx.store.checkpoint_made_at(id)?.unwrap_or(0);
-    let name = confirmation(id, made_at, &path, &prev, &after);
+    restore_checkpoint(&ctx.store, id, made_at, &path, prev, after, restore_anyway)
+}
+
+/// Put one recorded checkpoint back. The same check as [`undo`]: the file must still be what Heron
+/// left, unless `restore_anyway` quotes this checkpoint's own confirmation.
+pub(crate) fn restore_checkpoint(store: &crate::store::Store, id: i64, made_at: i64, path: &str, prev: Option<Vec<u8>>, after: Option<String>, restore_anyway: Option<&str>) -> Result<Undo> {
+    let name = confirmation(id, made_at, path, &prev, &after);
     if restore_anyway.is_some_and(|confirmed| confirmed != name) {
         return Ok(Undo::Stale("Heron has changed another file since you were asked, so this is no longer the change you agreed to restore. Nothing was restored; choose Undo again to see what would be undone now.".into()));
     }
@@ -554,7 +565,7 @@ pub fn undo(ctx: &ToolCtx, restore_anyway: Option<&str>) -> Result<Undo> {
     // The file is already what it was before Heron's change (the change never landed, or someone put
     // it back by hand): there is nothing to restore.
     if current == prev && after.is_some() {
-        ctx.store.drop_checkpoint(id)?;
+        store.drop_checkpoint(id)?;
         return Ok(Undo::Done(match current {
             Some(_) => format!("{path} is already as it was before Heron's change"),
             None => format!("{path} was already removed"),
@@ -611,7 +622,7 @@ pub fn undo(ctx: &ToolCtx, restore_anyway: Option<&str>) -> Result<Undo> {
             format!("removed {path} (it did not exist before).{kept}")
         }
     };
-    ctx.store.drop_checkpoint(id)?;
+    store.drop_checkpoint(id)?;
     Ok(Undo::Done(said))
 }
 

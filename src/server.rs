@@ -205,6 +205,7 @@ fn build_router(app: Arc<App>, token: String, loopback_only: bool, http: crate::
         .route("/approve", post(approve))
         .route("/cancel", post(cancel))
         .route("/undo", post(undo))
+        .route("/runs/{run_id}/undo-files", post(undo_run_files))
         .route("/mode", post(set_mode))
         .route("/memories", get(list_memories).post(add_memory))
         .route("/memories/{id}", post(edit_memory).delete(delete_memory))
@@ -1239,6 +1240,22 @@ async fn undo(State(st): S, Json(b): Json<UndoBody>) -> ApiResult {
         Undo::Conflict { id, why } => json!({"undone": null, "conflict": why, "checkpoint": id}),
         Undo::Stale(why) => json!({"undone": null, "stale": why}),
     }))
+}
+
+#[derive(Deserialize)]
+struct UndoRunBody {
+    /// The confirmation a previous conflict returned, to restore that one file anyway.
+    #[serde(default)]
+    restore_anyway: Option<String>,
+}
+
+/// Put back the files one run wrote. A run still going is left alone. An unknown run is a 404.
+async fn undo_run_files(State(st): S, Path(run_id): Path<String>, Json(b): Json<UndoRunBody>) -> std::result::Result<Json<Value>, ApiError> {
+    match crate::run_undo::undo_run(&st.app.store, &run_id, b.restore_anyway.as_deref())? {
+        crate::run_undo::UndoRun::Unknown => Err(ApiError(StatusCode::NOT_FOUND, "unknown_run".into())),
+        crate::run_undo::UndoRun::Active => Err(ApiError(StatusCode::CONFLICT, "run_active".into())),
+        crate::run_undo::UndoRun::Done(report) => Ok(Json(report.json())),
+    }
 }
 
 // ---------- memory / tasks / schedules / inbox / audit ----------
@@ -6181,5 +6198,36 @@ mod tests {
             .unwrap();
         assert!(status.success(), "lock child failed: {status}");
         assert!(contender.try_lock().is_ok(), "the OS must release the lock when the child exits");
+    }
+
+    #[tokio::test]
+    async fn undo_files_restores_a_runs_files_and_audits_it() {
+        let h = harness(scripted(vec![]), true, |_| {}).await;
+        let ws = h.app.workspace.clone();
+        std::fs::create_dir_all(&ws).unwrap();
+        std::fs::write(ws.join("a.md"), "old").unwrap();
+        let ctx = crate::tools::ToolCtx {
+            workspace: ws.clone(),
+            store: h.app.store.clone(),
+            memory: h.app.memory.clone(),
+            session_id: "s".into(),
+            cfg: h.app.cfg(),
+            tainted: Default::default(),
+            seen_urls: Default::default(),
+        };
+        let frame = crate::agent::RunFrame::new("run-api".into(), ws.clone(), h.app.store.clone(), crate::agent::null_sink());
+        crate::agent::in_run(frame, async {
+            crate::tools::ToolRegistry::builtin().get("write_file").unwrap().call(&json!({"path": "a.md", "content": "new"}), &ctx).await.unwrap();
+        })
+        .await;
+        let missing = h.send("POST", "/runs/missing/undo-files", json!({})).await;
+        assert_eq!(missing.status, 404);
+        assert_eq!(missing.json().await["error"], "unknown_run");
+        let body = h.json("POST", "/runs/run-api/undo-files", json!({})).await;
+        assert!(body["undone"].as_array().unwrap().iter().any(|p| p.as_str().unwrap().ends_with("a.md")), "{body}");
+        assert!(body["conflict"].is_null(), "{body}");
+        assert_eq!(std::fs::read_to_string(ws.join("a.md")).unwrap(), "old");
+        let row = h.app.store.audit_log(5).unwrap().into_iter().find(|a| a.tool == "undo_run").unwrap();
+        assert_eq!((row.decision.as_str(), row.session_id.as_str()), ("user", "s"));
     }
 }
