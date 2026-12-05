@@ -2860,6 +2860,20 @@ mod upgrade_tests {
         assert!(header.starts_with(b"SQLite format 3"), "the file stays a normal database so backup and restore keep working");
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn the_database_key_is_the_same_through_a_different_path_to_the_folder() {
+        use std::os::unix::fs::symlink;
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("home");
+        std::fs::create_dir(&home).unwrap();
+        let alias = dir.path().join("alias");
+        symlink(&home, &alias).unwrap();
+        let first = crate::config::Config::database_key(&home).unwrap();
+        let second = crate::config::Config::database_key(&alias).unwrap();
+        assert_eq!(first, second, "a path alias must not mint a second key");
+    }
+
     #[test]
     fn the_egress_log_is_append_only() {
         let s = Store::in_memory().unwrap();

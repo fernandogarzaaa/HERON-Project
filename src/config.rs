@@ -778,6 +778,10 @@ impl Config {
     /// store cannot hold it, it is an owner-only `db.key` file in the Heron folder. Created once.
     pub fn database_key(home: &Path) -> Result<String> {
         crate::test_isolation::refuse_real_data_dir(home);
+        // macOS reports the same folder as /var and /private/var. The key must not change
+        // between the path SQLite records and the path the caller used.
+        let canonical = dunce::canonicalize(home).unwrap_or_else(|_| home.to_path_buf());
+        let home = canonical.as_path();
         if let Some(existing) = vault::get(home, "heron_db_key") {
             if database_key_ok(&existing) {
                 return Ok(existing);
