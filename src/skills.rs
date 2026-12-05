@@ -223,6 +223,7 @@ fn lock_skill_writes_with_wait(
     home: &Path,
     wait: std::time::Duration,
 ) -> anyhow::Result<crate::config::ConfigLock> {
+    crate::test_isolation::refuse_real_data_dir(home);
     std::fs::create_dir_all(home)?;
     // Config::load preserves HERON_HOME as supplied by the environment. Two
     // processes may therefore name the same directory through a symlink or

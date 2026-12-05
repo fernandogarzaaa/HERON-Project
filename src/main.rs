@@ -1052,7 +1052,7 @@ mod tests {
         assert!(passed, "{line}");
         doctor(&cfg).await.unwrap();
 
-        rusqlite::Connection::open(cfg.db_path()).unwrap().execute("INSERT INTO kv(k, v) VALUES ('deny_rules_damaged', X'00ff')", []).unwrap();
+        heron::test_isolation::open_connection(cfg.db_path()).unwrap().execute("INSERT INTO kv(k, v) VALUES ('deny_rules_damaged', X'00ff')", []).unwrap();
         let store = Store::open(&cfg.db_path()).unwrap();
         assert!(heron::app::kept_damaged_nevers(&store).is_err(), "the setup no longer makes the kept value unreadable");
         let (passed, line) = never_check(&cfg, &store);

@@ -1,0 +1,351 @@
+//! Keep a test build off the account's real Heron directory.
+//!
+//! `default_home` follows `HERON_HOME`, then `HOME` via `dirs::home_dir()`. A
+//! unit test that resolved that path opened `~/.heron/heron.db` and created a
+//! SQLite trigger named `no_nevers`, which blocked later writes to
+//! `deny_rules`. Tests have to pass a temporary directory. This module panics
+//! if a test build opens anything under the real directory.
+//!
+//! The real directory is the account home from the password database (or the
+//! Windows profile folder), not the `HOME` variable, so a test cannot aim the
+//! check at a stand-in.
+
+use rusqlite::{Connection, OpenFlags};
+use std::path::{Component, Path, PathBuf};
+use std::sync::OnceLock;
+
+/// The account home, ignoring `HOME` and `HERON_HOME`.
+pub(crate) fn account_home() -> Option<&'static Path> {
+    static HOME: OnceLock<Option<PathBuf>> = OnceLock::new();
+    HOME.get_or_init(account_home_uncached).as_deref()
+}
+
+/// `<account home>/.heron`, the directory a normal run opens.
+pub(crate) fn real_data_dir() -> Option<PathBuf> {
+    account_home().map(|home| home.join(".heron"))
+}
+
+/// Whether `path` is the real data directory or a file inside it.
+pub(crate) fn is_real_data_path(path: &Path) -> bool {
+    let roots = data_roots();
+    if roots.is_empty() {
+        return false;
+    }
+    candidates(path).iter().any(|candidate| roots.iter().any(|root| candidate == root || candidate.starts_with(root)))
+}
+
+/// Panic when a test build is about to open `path` and that path is inside the
+/// real data directory. Production runs are unchanged.
+#[track_caller]
+pub(crate) fn refuse_real_data_dir(path: &Path) {
+    if !isolation_enabled() || !is_real_data_path(path) {
+        return;
+    }
+    let root = real_data_dir().unwrap_or_else(|| PathBuf::from(".heron"));
+    panic!(
+        "a test build refused to open {}: it is inside the real Heron directory {}. Point the test at a temporary directory instead of HERON_HOME, HOME, or dirs::home_dir()",
+        path.display(),
+        root.display()
+    );
+}
+
+/// `Connection::open`, after the test-build check.
+#[track_caller]
+pub fn open_connection(path: impl AsRef<Path>) -> rusqlite::Result<Connection> {
+    let path = path.as_ref();
+    refuse_real_data_dir(path);
+    Connection::open(path)
+}
+
+/// `Connection::open_with_flags`, after the test-build check.
+#[track_caller]
+pub(crate) fn open_connection_with_flags(path: impl AsRef<Path>, flags: OpenFlags) -> rusqlite::Result<Connection> {
+    let path = path.as_ref();
+    refuse_real_data_dir(path);
+    Connection::open_with_flags(path, flags)
+}
+
+fn isolation_enabled() -> bool {
+    if std::env::var_os("HERON_TEST_ISOLATION").is_some() {
+        return true;
+    }
+    static HARNESS: OnceLock<bool> = OnceLock::new();
+    *HARNESS.get_or_init(|| {
+        // `cfg(test)` is set only while this crate is compiled as its own unit
+        // tests. Integration tests and `--bin` tests link the library without
+        // it, and Cargo runs those harnesses from `target/<profile>/deps/`.
+        cfg!(test)
+            || std::env::current_exe().ok().and_then(|exe| exe.parent().and_then(|dir| dir.file_name().map(|name| name == "deps"))).unwrap_or(false)
+    })
+}
+
+fn data_roots() -> Vec<PathBuf> {
+    let Some(root) = real_data_dir() else {
+        return Vec::new();
+    };
+    let root = lexical_absolute(&root);
+    let mut roots = vec![root.clone()];
+    if let Ok(canon) = dunce::canonicalize(&root) {
+        push_unique(&mut roots, lexical_absolute(&canon));
+    } else if let Some(home) = account_home() {
+        if let Ok(canon_home) = dunce::canonicalize(home) {
+            push_unique(&mut roots, lexical_absolute(&canon_home.join(".heron")));
+        }
+    }
+    roots
+}
+
+fn candidates(path: &Path) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    let mut queue = vec![lexical_absolute(path)];
+    let mut steps = 0;
+    while let Some(current) = queue.pop() {
+        if out.iter().any(|seen: &PathBuf| seen == &current) {
+            continue;
+        }
+        out.push(current.clone());
+        steps += 1;
+        if steps > 8 {
+            break;
+        }
+        if let Ok(canon) = dunce::canonicalize(&current) {
+            let canon = lexical_absolute(&canon);
+            if canon != current {
+                queue.push(canon);
+            }
+        }
+        if let Some(resolved) = resolve_symlink_ancestor(&current) {
+            let resolved = lexical_absolute(&resolved);
+            if resolved != current {
+                queue.push(resolved);
+            }
+        }
+    }
+    out
+}
+
+/// The nearest existing ancestor, with a symlink replaced by its target, plus
+/// the path components below it. A file that does not exist yet is still judged
+/// by the directory it would be created in.
+fn resolve_symlink_ancestor(path: &Path) -> Option<PathBuf> {
+    let mut suffix = Vec::new();
+    let mut cursor = path.to_path_buf();
+    loop {
+        match std::fs::symlink_metadata(&cursor) {
+            Ok(meta) if meta.file_type().is_symlink() => {
+                let target = std::fs::read_link(&cursor).ok()?;
+                let base = if target.is_absolute() { target } else { cursor.parent().unwrap_or(Path::new(".")).join(target) };
+                return Some(join_suffix(base, &suffix));
+            }
+            Ok(_) => {
+                if suffix.is_empty() {
+                    return None;
+                }
+                let canon = dunce::canonicalize(&cursor).ok()?;
+                return Some(join_suffix(canon, &suffix));
+            }
+            Err(_) => {
+                let name = cursor.file_name()?.to_os_string();
+                let parent = cursor.parent()?.to_path_buf();
+                if parent.as_os_str().is_empty() || parent == cursor {
+                    return None;
+                }
+                suffix.push(name);
+                cursor = parent;
+            }
+        }
+    }
+}
+
+fn join_suffix(mut base: PathBuf, suffix: &[std::ffi::OsString]) -> PathBuf {
+    for part in suffix.iter().rev() {
+        base.push(part);
+    }
+    base
+}
+
+fn lexical_absolute(path: &Path) -> PathBuf {
+    let abs = if path.is_absolute() { path.to_path_buf() } else { std::env::current_dir().map(|dir| dir.join(path)).unwrap_or_else(|_| path.to_path_buf()) };
+    let mut out = PathBuf::new();
+    for component in abs.components() {
+        match component {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                out.pop();
+            }
+            Component::Prefix(_) | Component::RootDir | Component::Normal(_) => out.push(component.as_os_str()),
+        }
+    }
+    dunce::simplified(&out).to_path_buf()
+}
+
+fn push_unique(paths: &mut Vec<PathBuf>, path: PathBuf) {
+    if !paths.iter().any(|seen| seen == &path) {
+        paths.push(path);
+    }
+}
+
+#[cfg(unix)]
+fn account_home_uncached() -> Option<PathBuf> {
+    passwd_home().or_else(|| std::env::var_os("HOME").map(PathBuf::from)).filter(|path| !path.as_os_str().is_empty())
+}
+
+#[cfg(unix)]
+fn passwd_home() -> Option<PathBuf> {
+    use std::os::unix::ffi::OsStrExt;
+    let mut size = 16 * 1024;
+    for _ in 0..4 {
+        let mut buf = vec![0u8; size];
+        // `getpwuid_r` writes into `pwd` and `buf`. Zeroed memory is the
+        // buffer the call fills; nothing is read from it before that.
+        let mut pwd = unsafe { std::mem::zeroed::<libc::passwd>() };
+        let mut result: *mut libc::passwd = std::ptr::null_mut();
+        let rc = unsafe { libc::getpwuid_r(libc::getuid(), &mut pwd, buf.as_mut_ptr().cast(), buf.len(), &mut result) };
+        if rc == libc::ERANGE {
+            size = size.saturating_mul(2);
+            continue;
+        }
+        if rc != 0 || result.is_null() {
+            return None;
+        }
+        let dir = unsafe { (*result).pw_dir };
+        if dir.is_null() {
+            return None;
+        }
+        let bytes = unsafe { std::ffi::CStr::from_ptr(dir) }.to_bytes();
+        if bytes.is_empty() {
+            return None;
+        }
+        return Some(PathBuf::from(std::ffi::OsStr::from_bytes(bytes)));
+    }
+    None
+}
+
+#[cfg(windows)]
+fn account_home_uncached() -> Option<PathBuf> {
+    // `dirs` reads the profile known folder on Windows, not `USERPROFILE`,
+    // so a test that changes the variable cannot hide the real directory.
+    dirs::home_dir().filter(|path| !path.as_os_str().is_empty())
+}
+
+#[cfg(not(any(unix, windows)))]
+fn account_home_uncached() -> Option<PathBuf> {
+    std::env::var_os("HOME").map(PathBuf::from).filter(|path| !path.as_os_str().is_empty())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const NO_NEVERS: &str = "CREATE TRIGGER no_nevers BEFORE UPDATE ON kv WHEN NEW.k = 'deny_rules' BEGIN SELECT RAISE(ABORT, 'the disk is full'); END;";
+
+    fn names_in(dir: &Path) -> Option<Vec<String>> {
+        let mut names = Vec::new();
+        for entry in std::fs::read_dir(dir).ok()? {
+            let entry = entry.ok()?;
+            names.push(entry.file_name().to_string_lossy().into_owned());
+        }
+        names.sort();
+        Some(names)
+    }
+
+    /// Removes files a failed guard would have created, and nothing that was
+    /// already there.
+    struct RestoreDir {
+        dir: PathBuf,
+        before: Option<Vec<String>>,
+    }
+
+    impl Drop for RestoreDir {
+        fn drop(&mut self) {
+            let Some(entries) = std::fs::read_dir(&self.dir).ok() else {
+                return;
+            };
+            let before = self.before.clone().unwrap_or_default();
+            for entry in entries.flatten() {
+                let name = entry.file_name().to_string_lossy().into_owned();
+                if before.iter().any(|kept| kept == &name) {
+                    continue;
+                }
+                let path = entry.path();
+                if path.is_dir() {
+                    let _ = std::fs::remove_dir_all(&path);
+                } else {
+                    let _ = std::fs::remove_file(&path);
+                }
+            }
+            if self.before.is_none() {
+                let _ = std::fs::remove_dir(&self.dir);
+            }
+        }
+    }
+
+    #[test]
+    fn the_real_data_directory_is_the_account_home() {
+        let home = account_home().expect("the account home");
+        let root = real_data_dir().unwrap();
+        assert_eq!(root, home.join(".heron"));
+        assert!(is_real_data_path(&root));
+        assert!(is_real_data_path(&root.join("heron.db")));
+        assert!(is_real_data_path(&root.join("backups").join("heron-before-upgrade.db")));
+        assert!(!is_real_data_path(&home.join(".heron-extra").join("heron.db")));
+        assert!(!is_real_data_path(&home.join("Heron").join("notes.md")));
+    }
+
+    #[test]
+    fn a_temporary_directory_named_heron_still_opens() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join(".heron");
+        std::fs::create_dir_all(&home).unwrap();
+        let db = home.join("heron.db");
+        assert!(!is_real_data_path(&db));
+        let conn = open_connection(&db).unwrap();
+        conn.execute_batch("CREATE TABLE kv(k TEXT PRIMARY KEY, v TEXT); INSERT INTO kv(k, v) VALUES ('deny_rules', '[]');").unwrap();
+        conn.execute_batch(NO_NEVERS).unwrap();
+        let blocked = conn.execute("UPDATE kv SET v = '[\"web_fetch:*\"]' WHERE k = 'deny_rules'", []);
+        assert!(blocked.is_err(), "the fixture trigger still blocks deny_rules writes in a temporary database");
+    }
+
+    #[test]
+    fn a_test_build_panics_before_opening_the_real_database() {
+        let root = real_data_dir().expect("the account home");
+        let db = root.join("heron.db");
+        let _restore = RestoreDir { dir: root.clone(), before: names_in(&root) };
+        let caught = std::panic::catch_unwind(|| {
+            // Do not run SQL on this connection. A broken guard has to fail the
+            // test without installing `no_nevers` on the account database.
+            let _ = open_connection(&db);
+        });
+        let payload = caught.expect_err("opening the real data directory must panic");
+        let text = panic_text(payload);
+        assert!(text.contains("refused to open") && text.contains(".heron"), "{text}");
+        assert!(names_in(&root).is_none() || names_in(&root) == _restore.before, "the real directory changed: {:?}", names_in(&root));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_symlink_to_the_real_data_directory_is_refused() {
+        let root = real_data_dir().expect("the account home");
+        let dir = tempfile::tempdir().unwrap();
+        let link = dir.path().join("alias");
+        std::os::unix::fs::symlink(&root, &link).unwrap();
+        assert!(is_real_data_path(&link));
+        assert!(is_real_data_path(&link.join("heron.db")));
+        let _restore = RestoreDir { dir: root.clone(), before: names_in(&root) };
+        let caught = std::panic::catch_unwind(|| {
+            let _ = open_connection(link.join("heron.db"));
+        });
+        assert!(caught.is_err());
+        assert_eq!(names_in(&root), _restore.before);
+    }
+
+    fn panic_text(payload: Box<dyn std::any::Any + Send>) -> String {
+        if let Some(text) = payload.downcast_ref::<String>() {
+            return text.clone();
+        }
+        if let Some(text) = payload.downcast_ref::<&str>() {
+            return (*text).to_string();
+        }
+        String::new()
+    }
+}

@@ -362,6 +362,7 @@ async fn mcp_client_talks_to_a_real_server_and_detects_changed_tools() {
     let dir = tempfile::tempdir().unwrap();
     let mut server = McpServerConfig { command: env!("CARGO_BIN_EXE_heron").to_string(), args: vec!["mcp-serve".into()], ..Default::default() };
     server.env.insert("HERON_HOME".into(), dir.path().join("server-home").to_string_lossy().to_string());
+    server.env.insert("HERON_TEST_ISOLATION".into(), "1".into());
     server.env.insert("HERON_BASE_URL".into(), "demo".into());
 
     // First connection: tools are discovered and usable.
@@ -1036,6 +1037,7 @@ impl Core {
             .args(["serve", "--print-endpoint"])
             .current_dir(workspace)
             .env("HERON_HOME", home)
+            .env("HERON_TEST_ISOLATION", "1")
             .env("HERON_BASE_URL", "demo")
             .env_remove("HERON_MODEL")
             .env_remove("HERON_PROVIDER")

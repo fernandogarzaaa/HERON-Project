@@ -1825,7 +1825,7 @@ mod tests {
         let before = session_for(&app, false).unwrap().id;
         let spool_path = app.cfg().home.join("channels.db");
         drop(ChannelStore::open(&spool_path).unwrap());
-        rusqlite::Connection::open(&spool_path).unwrap().execute_batch(
+        crate::test_isolation::open_connection(&spool_path).unwrap().execute_batch(
             "CREATE TRIGGER reject_replies BEFORE INSERT ON channel_outbox
              BEGIN SELECT RAISE(ABORT, 'injected outbox failure'); END;",
         ).unwrap();

@@ -62,6 +62,7 @@ impl UiPrefs {
     }
 
     pub fn load_from(home: &Path) -> Self {
+        crate::test_isolation::refuse_real_data_dir(home);
         let Ok(text) = std::fs::read_to_string(Self::path(home)) else {
             return Self::default();
         };
@@ -75,6 +76,7 @@ impl UiPrefs {
     }
 
     pub fn save_to(&self, home: &Path) -> Result<()> {
+        crate::test_isolation::refuse_real_data_dir(home);
         std::fs::create_dir_all(home)
             .with_context(|| format!("cannot create {}", home.display()))?;
         let prefs = self.clone().normalized();

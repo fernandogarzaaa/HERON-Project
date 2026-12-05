@@ -558,6 +558,7 @@ impl Config {
     /// The settings as saved in `<home>/config.toml` (defaults if absent), without the overrides from
     /// the environment or the command line.
     pub fn read_saved(home: &Path) -> Result<Config> {
+        crate::test_isolation::refuse_real_data_dir(home);
         let home = home.to_path_buf();
         let path = home.join("config.toml");
         let mut cfg: Config = if path.exists() {
@@ -716,6 +717,7 @@ impl Config {
     /// The fallback secrets file. A file that is there but cannot be read or understood is an error,
     /// never "no secrets": treating it as empty would let the next save wipe every other key in it.
     fn read_file_secrets(&self) -> Result<serde_json::Map<String, serde_json::Value>> {
+        crate::test_isolation::refuse_real_data_dir(&self.home);
         let path = self.secrets_path();
         match std::fs::read_to_string(&path) {
             Ok(t) if t.trim().is_empty() => Ok(Default::default()),
@@ -732,6 +734,7 @@ impl Config {
     /// Replace the file in one step (write a private temporary file, then rename it over the old one),
     /// so a crash or a second writer can never leave half a file behind.
     fn write_file_secrets(&self, all: &serde_json::Map<String, serde_json::Value>) -> Result<()> {
+        crate::test_isolation::refuse_real_data_dir(&self.home);
         let path = self.secrets_path();
         if all.is_empty() {
             return match std::fs::remove_file(&path) {
@@ -1038,6 +1041,7 @@ impl Config {
     }
 
     pub fn ensure_home(&self) -> Result<()> {
+        crate::test_isolation::refuse_real_data_dir(&self.home);
         std::fs::create_dir_all(&self.home)?;
         std::fs::create_dir_all(self.skills_dir())?;
         #[cfg(unix)]

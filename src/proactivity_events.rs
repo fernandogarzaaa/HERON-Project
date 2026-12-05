@@ -77,6 +77,7 @@ pub struct ProactivityJournal {
 
 impl ProactivityJournal {
     pub fn open(home: &Path) -> Result<Self> {
+        crate::test_isolation::refuse_real_data_dir(home);
         std::fs::create_dir_all(home)?;
         let path = home.join("proactivity-events.db");
         match std::fs::symlink_metadata(&path) {
@@ -100,7 +101,7 @@ impl ProactivityJournal {
             use std::os::unix::fs::PermissionsExt;
             std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))?;
         }
-        Self::init(Connection::open(path)?)
+        Self::init(crate::test_isolation::open_connection(path)?)
     }
 
     #[cfg(test)]

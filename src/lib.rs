@@ -35,6 +35,7 @@ pub mod sources;
 pub mod speech;
 pub mod store;
 pub mod telegram;
+pub mod test_isolation;
 pub mod toolchain;
 pub mod tools;
 /// Slint view logic: the Chat and Views lane state machines.
