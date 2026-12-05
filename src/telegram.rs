@@ -409,7 +409,7 @@ impl Approver for TelegramApprover {
             tx,
         });
         let prompt = format!(
-            "Heron wants permission ({}):\n\n{}\n\nAllow once or Deny. Or reply yes {challenge} or no {challenge}.",
+            "Heron wants permission ({}):\n\n{}\n\nAllow once or Deny. Or Reply yes {challenge} or no {challenge}.",
             req.tool, crate::util::truncate_middle(&req.detail, 900)
         );
         let markup = json!({"inline_keyboard": [[
