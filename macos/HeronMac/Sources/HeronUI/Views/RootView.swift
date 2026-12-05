@@ -219,6 +219,7 @@ struct DestinationView: View {
         case .tasks: TasksView(model: model)
         case .schedules: SchedulesView(model: model)
         case .activity: ActivityView(model: model)
+        case .agents: AgentsView(model: model)
         }
     }
 }
@@ -381,7 +382,7 @@ struct SidebarView: View {
 
 // MARK: Commands
 
-/// ⌘1 to ⌘7 for the destinations, ⌘N for a new conversation, ⌘+ and ⌘− for text size.
+/// ⌘1 to ⌘8 for the destinations, ⌘N for a new conversation, ⌘+ and ⌘− for text size.
 public struct HeronCommands: Commands {
     let model: AppModel
 

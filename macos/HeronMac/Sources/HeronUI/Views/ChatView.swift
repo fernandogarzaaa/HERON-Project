@@ -93,6 +93,7 @@ struct ChatView: View {
                 ErrorCardView(card: error, model: model).frame(maxWidth: Spacing.chatColumn)
             }
             HStack(alignment: .bottom, spacing: Spacing.s2) {
+                agentChip
                 TextField(chat.composerPlaceholder, text: Bindable(chat).composer, axis: .vertical)
                     .textFieldStyle(.plain).lineLimit(1...6)
                     .disabled(chat.liveApproval != nil)
@@ -123,6 +124,34 @@ struct ChatView: View {
         }
         .padding(Spacing.s4)
         .frame(maxWidth: .infinity)
+        .task { await model.agents.load() }
+        .onChange(of: model.agents.agents) { _, agents in chat.keepSelection(among: agents) }
+    }
+
+    /// Who the next message is for. Heron is always one of the choices.
+    private var agentChip: some View {
+        Menu {
+            ForEach(model.agents.agents) { agent in
+                Button { chat.select(agent) } label: {
+                    if chat.selectedAgentID == agent.id { Label(agent.name, systemImage: "checkmark") } else { Text(agent.name) }
+                }
+            }
+        } label: {
+            HStack(spacing: 4) {
+                Image(systemName: "person.crop.circle")
+                Text(chat.selectedAgentName).lineLimit(1)
+            }
+            .font(HeronFont.callout)
+            .foregroundStyle(theme.ink)
+            .padding(.horizontal, Spacing.s2)
+            .padding(.vertical, 4)
+            .background(Capsule().fill(theme.accentSoft))
+        }
+        .menuStyle(.borderlessButton)
+        .fixedSize()
+        .help("Talk to \(chat.selectedAgentName)")
+        .accessibilityLabel("Agent")
+        .accessibilityValue(chat.selectedAgentName)
     }
 }
 

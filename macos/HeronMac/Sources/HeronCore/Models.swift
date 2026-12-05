@@ -40,6 +40,98 @@ public enum PermissionMode: String, Sendable, CaseIterable, Equatable {
         case .yolo: "Heron does everything without asking. Only for a folder you can lose."
         }
     }
+
+    /// Lower is stricter. `readonly` is 0 and `yolo` is 3.
+    public var strictness: Int {
+        switch self {
+        case .readonly: 0
+        case .ask: 1
+        case .auto: 2
+        case .yolo: 3
+        }
+    }
+
+    /// The stricter of this ceiling and the desktop mode. A named agent can never be looser than the mode
+    /// the owner set for the desktop.
+    public func clamped(to desktop: PermissionMode) -> PermissionMode {
+        strictness <= desktop.strictness ? self : desktop
+    }
+
+    /// Ceilings the editor may offer while the desktop is in this mode: this mode, and every stricter one.
+    public var ceilingChoices: [PermissionMode] {
+        Self.allCases.filter { $0.strictness <= strictness }
+    }
+}
+
+/// Kokoro is the default voice. Pocket is optional. `owner` is a Pocket id and stays off until the owner has recorded.
+public struct AgentVoice: Sendable, Equatable, Hashable {
+    public static let kokoro = "kokoro"
+    public static let pocket = "pocket"
+    public static let defaultVoiceID = "af_heart"
+
+    public var engine: String
+    public var voiceID: String
+
+    public init(engine: String = AgentVoice.kokoro, voiceID: String = AgentVoice.defaultVoiceID) {
+        self.engine = engine
+        self.voiceID = voiceID
+    }
+
+    public static let kokoroDefault = AgentVoice()
+
+    /// `kokoro:af_heart`, the form the Agents screen edits.
+    public var label: String { "\(engine):\(voiceID)" }
+}
+
+/// One named agent from `GET /api/agents`. `heron` is always first and cannot be archived.
+public struct NamedAgent: Sendable, Equatable, Identifiable, Hashable {
+    public static let defaultID = "heron"
+
+    public var id: String
+    public var name: String
+    public var callNames: [String]
+    public var instructions: String
+    public var modeCeiling: PermissionMode
+    public var voice: AgentVoice
+
+    public var isDefault: Bool { id == Self.defaultID }
+
+    public init(id: String, name: String, callNames: [String], instructions: String, modeCeiling: PermissionMode, voice: AgentVoice = .kokoroDefault) {
+        self.id = id
+        self.name = name
+        self.callNames = callNames
+        self.instructions = instructions
+        self.modeCeiling = modeCeiling
+        self.voice = voice
+    }
+
+    /// The same id the core makes from a display name: lowercase letters, digits and single hyphens.
+    public static func id(from name: String) -> String {
+        var id = ""
+        for character in name {
+            if isASCIIAlphanumeric(character) {
+                id.append(String(character).lowercased())
+            } else if (character == " " || character == "-"), !id.hasSuffix("-"), !id.isEmpty {
+                id.append("-")
+            }
+        }
+        while id.hasSuffix("-") { id.removeLast() }
+        return String(id.prefix(40))
+    }
+
+    /// Names the core refuses for an agent or a call name.
+    public static func isReservedName(_ name: String) -> Bool {
+        switch name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+        case "hey", "all", "everyone", "heron": true
+        default: false
+        }
+    }
+
+    private static func isASCIIAlphanumeric(_ character: Character) -> Bool {
+        guard character.unicodeScalars.count == 1, let scalar = character.unicodeScalars.first, scalar.isASCII else { return false }
+        let value = scalar.value
+        return (value >= 48 && value <= 57) || (value >= 65 && value <= 90) || (value >= 97 && value <= 122)
+    }
 }
 
 /// `GET /api/state`.
@@ -422,11 +514,14 @@ public struct AuditEntry: Sendable, Equatable, Identifiable {
     public var result: String
     public var provider: String
     public var cliVersion: String
+    /// The agent that owned the conversation when the action was taken. Older rows, and the default agent, are `heron`.
+    public var agentID: String
+    public var agentName: String
 
     public var isRefused: Bool { decision.contains("refus") || decision.contains("denied") }
     public var isChange: Bool { !["read_file", "list_dir", "search_files", "find_files", "web_search"].contains(tool) }
 
-    public init(id: Int, timestamp: Date, sessionID: String, tool: String, args: String, decision: String, result: String, provider: String, cliVersion: String) {
+    public init(id: Int, timestamp: Date, sessionID: String, tool: String, args: String, decision: String, result: String, provider: String, cliVersion: String, agentID: String = NamedAgent.defaultID, agentName: String = "Heron") {
         self.id = id
         self.timestamp = timestamp
         self.sessionID = sessionID
@@ -436,6 +531,8 @@ public struct AuditEntry: Sendable, Equatable, Identifiable {
         self.result = result
         self.provider = provider
         self.cliVersion = cliVersion
+        self.agentID = agentID
+        self.agentName = agentName
     }
 }
 

@@ -118,8 +118,8 @@ public final class ManagedCoreClient: CoreClientProtocol, @unchecked Sendable {
     public func updateSession(id: String, title: String?, pinned: Bool?, archived: Bool?) async throws {
         try await current().updateSession(id: id, title: title, pinned: pinned, archived: archived)
     }
-    public func sendMessage(sessionID: String?, message: String, title: String?) async throws -> ChatStart {
-        try await currentStartingIfStopped().sendMessage(sessionID: sessionID, message: message, title: title)
+    public func sendMessage(sessionID: String?, message: String, title: String?, agent: String?) async throws -> ChatStart {
+        try await currentStartingIfStopped().sendMessage(sessionID: sessionID, message: message, title: title, agent: agent)
     }
     public func cancel(sessionID: String) async throws -> Bool { try await current().cancel(sessionID: sessionID) }
     public func approve(id: String, decision: ApprovalDecision) async throws { try await current().approve(id: id, decision: decision) }
@@ -147,6 +147,12 @@ public final class ManagedCoreClient: CoreClientProtocol, @unchecked Sendable {
     public func runSchedule(id: Int) async throws { try await current().runSchedule(id: id) }
     public func setScheduleEnabled(id: Int, enabled: Bool) async throws { try await current().setScheduleEnabled(id: id, enabled: enabled) }
     public func audit() async throws -> AuditLog { try await current().audit() }
+    public func agents() async throws -> [NamedAgent] { try await current().agents() }
+    public func addAgent(name: String) async throws -> NamedAgent { try await current().addAgent(name: name) }
+    public func editAgent(id: String, instructions: String, ceiling: PermissionMode) async throws -> NamedAgent {
+        try await current().editAgent(id: id, instructions: instructions, ceiling: ceiling)
+    }
+    public func archiveAgent(id: String) async throws { try await current().archiveAgent(id: id) }
     public func persona() async throws -> Persona { try await current().persona() }
     public func setPersona(name: String?, text: String?) async throws -> Persona { try await current().setPersona(name: name, text: text) }
     public func riskNotice() async throws -> RiskNotice { try await current().riskNotice() }

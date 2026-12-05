@@ -265,10 +265,16 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
         }
     }
 
-    public func sendMessage(sessionID: String?, message: String, title: String?) async throws -> ChatStart {
+    public func sendMessage(sessionID: String?, message: String, title: String?, agent: String?) async throws -> ChatStart {
         if let failure = lock.withLock({ sendFailure }) { throw failure }
         let accepted = with { $0.riskNotice.acceptedVersion == $0.riskNotice.version }
         guard accepted else { throw CoreError.riskNoticeNotAccepted }
+        let chosen = agent?.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let chosen, !chosen.isEmpty, chosen != NamedAgent.defaultID {
+            let known = with { $0.namedAgents.contains { $0.id == chosen } }
+            guard known else { throw CoreError.notFound }
+        }
+        with { $0.lastSentAgent = (chosen?.isEmpty == false) ? chosen : nil }
         let sid = sessionID ?? "s-\(UUID().uuidString.prefix(8).lowercased())"
         let runID = UUID().uuidString.lowercased()
         let busy = lock.withLock { () -> Bool in
@@ -445,6 +451,50 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
     }
 
     public func audit() async throws -> AuditLog { with { AuditLog(entries: $0.audit, intact: true) } }
+
+    /// The agent id the last `sendMessage` named, if it named one.
+    public func lastSentAgent() -> String? { with { $0.lastSentAgent } }
+
+    public func agents() async throws -> [NamedAgent] {
+        with { d in
+            [NamedAgent(id: NamedAgent.defaultID, name: "Heron", callNames: ["heron"], instructions: "", modeCeiling: d.mode)] + d.namedAgents
+        }
+    }
+
+    public func addAgent(name: String) async throws -> NamedAgent {
+        try with { d in
+            let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+            let id = NamedAgent.id(from: trimmed)
+            if trimmed.isEmpty || id.isEmpty || id == NamedAgent.defaultID || NamedAgent.isReservedName(trimmed) {
+                throw CoreError.failed("Give the agent a name that is not reserved.")
+            }
+            if d.namedAgents.contains(where: { $0.id == id }) {
+                throw CoreError.failed("An agent already uses that name.")
+            }
+            let agent = NamedAgent(id: id, name: trimmed, callNames: [trimmed], instructions: "", modeCeiling: .ask, voice: .kokoroDefault)
+            d.namedAgents.append(agent)
+            return agent
+        }
+    }
+
+    public func editAgent(id: String, instructions: String, ceiling: PermissionMode) async throws -> NamedAgent {
+        try with { d in
+            if id == NamedAgent.defaultID { throw CoreError.failed("Heron is edited in Settings.") }
+            guard let index = d.namedAgents.firstIndex(where: { $0.id == id }) else { throw CoreError.notFound }
+            d.namedAgents[index].instructions = instructions
+            // The screen clamps first. The stub clamps again, so a direct call cannot raise the ceiling either.
+            d.namedAgents[index].modeCeiling = ceiling.clamped(to: d.mode)
+            return d.namedAgents[index]
+        }
+    }
+
+    public func archiveAgent(id: String) async throws {
+        try with { d in
+            if id == NamedAgent.defaultID { throw CoreError.failed("Heron is the default agent and stays.") }
+            guard d.namedAgents.contains(where: { $0.id == id }) else { throw CoreError.notFound }
+            d.namedAgents.removeAll { $0.id == id }
+        }
+    }
 
     // MARK: Persona and first run
 

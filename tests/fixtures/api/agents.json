@@ -1,0 +1,17 @@
+[
+  {
+    "id": "heron",
+    "name": "Heron",
+    "call_names": ["heron"],
+    "instructions": "",
+    "mode_ceiling": "ask"
+  },
+  {
+    "id": "mango",
+    "name": "Mango",
+    "call_names": ["mango", "garden"],
+    "instructions": "Garden notes.",
+    "mode_ceiling": "readonly",
+    "voice": {"engine": "kokoro", "voice_id": "af_heart"}
+  }
+]

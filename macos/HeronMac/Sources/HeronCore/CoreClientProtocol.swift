@@ -18,7 +18,8 @@ public protocol CoreClientProtocol: Sendable {
 
     /// `POST /api/chat`. Returns once the run has started (its `session` event arrived); the run's events
     /// then arrive on `events(since:)`. Throws `CoreError.sessionBusy` (409) or `.riskNoticeNotAccepted` (428).
-    func sendMessage(sessionID: String?, message: String, title: String?) async throws -> ChatStart
+    /// `agent` is the composer chip. Nil leaves the field off, so the core keeps the thread's agent.
+    func sendMessage(sessionID: String?, message: String, title: String?, agent: String?) async throws -> ChatStart
     func cancel(sessionID: String) async throws -> Bool                      // POST /api/cancel
     /// `GET /api/events?since=`. One stream of every session's events.
     func events(since: Int?) -> AsyncStream<CoreEvent>
@@ -53,6 +54,13 @@ public protocol CoreClientProtocol: Sendable {
     func runSchedule(id: Int) async throws                                   // POST /api/schedules/{id}/run
     func setScheduleEnabled(id: Int, enabled: Bool) async throws             // POST /api/schedules/{id}
     func audit() async throws -> AuditLog                                    // GET /api/audit
+
+    // Named agents
+    func agents() async throws -> [NamedAgent]                               // GET /api/agents
+    func addAgent(name: String) async throws -> NamedAgent                   // POST /api/agents
+    /// `POST /api/agents/{id}`. The ceiling is the one the screen already clamped to the desktop mode.
+    func editAgent(id: String, instructions: String, ceiling: PermissionMode) async throws -> NamedAgent
+    func archiveAgent(id: String) async throws                               // DELETE /api/agents/{id}
 
     // Persona and first run
     func persona() async throws -> Persona                                   // GET /api/persona
@@ -115,4 +123,9 @@ public struct ChatStart: Sendable, Equatable {
 public extension CoreClientProtocol {
     /// A memory the owner writes themselves.
     func addMemory(content: String, kind: String) async throws -> Int { try await addMemory(content: content, kind: kind, source: "user", confirmed: true) }
+
+    /// A message with no composer chip: the core keeps the thread's agent.
+    func sendMessage(sessionID: String?, message: String, title: String?) async throws -> ChatStart {
+        try await sendMessage(sessionID: sessionID, message: message, title: title, agent: nil)
+    }
 }

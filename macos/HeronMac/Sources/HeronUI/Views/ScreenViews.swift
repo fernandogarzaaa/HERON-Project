@@ -637,6 +637,7 @@ struct ActivityView: View {
                             Text(Fmt.time(e.timestamp)).monospacedDigit().foregroundStyle(theme.ink3).frame(width: 48, alignment: .leading)
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(ActivityStore.sentence(e)).foregroundStyle(theme.ink).lineLimit(2)
+                                Text(e.agentName).font(HeronFont.sub).foregroundStyle(theme.ink2)
                                 if !e.provider.isEmpty {
                                     Text("\(e.provider)\(e.cliVersion.isEmpty ? "" : " \(e.cliVersion)")").font(HeronFont.mono).foregroundStyle(theme.ink3)
                                 }

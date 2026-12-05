@@ -2409,9 +2409,20 @@ async fn answer_suggestion(State(st): S, Path(id): Path<i64>, Json(b): Json<Valu
     Ok(Json(json!({"prompt": s.prompt, "session_id": s.session_id})))
 }
 
+/// The audit row plus the agent that owned that conversation. Missing rows stay Heron.
+/// The extra fields are additive: a client that does not know them ignores them.
+fn audit_with_agent(store: &crate::store::Store, row: crate::store::AuditEntry) -> Value {
+    let agent_id = crate::agents::session_agent(store, &row.session_id);
+    let mut value = json!(row);
+    value["agent_id"] = json!(agent_id);
+    value["agent_name"] = json!(crate::agents::agent_label(store, &agent_id));
+    value
+}
+
 async fn get_audit(State(st): S) -> ApiResult {
     let (checked, altered) = st.app.store.verify_audit()?;
-    Ok(Json(json!({"entries": st.app.store.audit_log(200)?, "checked": checked, "intact": altered.is_none()})))
+    let entries: Vec<Value> = st.app.store.audit_log(200)?.into_iter().map(|row| audit_with_agent(&st.app.store, row)).collect();
+    Ok(Json(json!({"entries": entries, "checked": checked, "intact": altered.is_none()})))
 }
 
 #[cfg(test)]
@@ -3074,6 +3085,21 @@ mod tests {
         assert_eq!(h.send("POST", "/agents/mango", json!({"voice_engine": "pocket", "voice_id": "owner"})).await.status, 400);
         assert_eq!(h.send("POST", "/agents/heron", json!({"instructions": "no"})).await.status, 409);
         let _ = made;
+    }
+
+    #[tokio::test]
+    async fn audit_names_the_agent_for_the_session() {
+        let h = harness(scripted(vec![]), true, |_| {}).await;
+        h.json("POST", "/agents", json!({"name": "Mango"})).await;
+        h.app.store.kv_set("session_agent:s1", "mango").unwrap();
+        h.app.store.audit("s1", "write_file", "plan.md", "approved", "wrote");
+        h.app.store.audit("plain", "read_file", "notes.md", "allowed", "read");
+        let log = h.json("GET", "/audit", Value::Null).await;
+        let rows = log["entries"].as_array().unwrap();
+        let mango = rows.iter().find(|row| row["session_id"] == "s1").unwrap();
+        assert_eq!((mango["agent_id"].as_str(), mango["agent_name"].as_str(), mango["tool"].as_str()), (Some("mango"), Some("Mango"), Some("write_file")));
+        let heron = rows.iter().find(|row| row["session_id"] == "plain").unwrap();
+        assert_eq!((heron["agent_id"].as_str(), heron["agent_name"].as_str()), (Some("heron"), Some("Heron")));
     }
 
     fn scripted(answers: Vec<Message>) -> Arc<dyn Llm> {

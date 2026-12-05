@@ -245,15 +245,54 @@ public enum CoreWire {
         struct Entry: Decodable {
             var ts: Int; var sessionId: String; var tool: String; var args: String; var decision: String
             var result: String; var provider: String; var cliVersion: String
+            /// Absent on a core from before the activity row named its agent. Those rows are Heron's.
+            var agentId: String?
+            var agentName: String?
         }
         struct DTO: Decodable { var entries: [Entry]; var intact: Bool }
         let d = try decode(DTO.self, data)
         // The core serves no row id; the entry's position stands in (newest first, as served).
         let entries = d.entries.enumerated().map { n, e in
             AuditEntry(id: n, timestamp: date(e.ts), sessionID: e.sessionId, tool: e.tool, args: e.args, decision: e.decision,
-                       result: e.result, provider: e.provider, cliVersion: e.cliVersion)
+                       result: e.result, provider: e.provider, cliVersion: e.cliVersion,
+                       agentID: filled(e.agentId) ?? NamedAgent.defaultID,
+                       agentName: filled(e.agentName) ?? "Heron")
         }
         return AuditLog(entries: entries, intact: d.intact)
+    }
+
+    public static func agents(_ data: Data) throws -> [NamedAgent] {
+        try decode([AgentDTO].self, data).map { try $0.agent() }
+    }
+
+    public static func agent(_ data: Data) throws -> NamedAgent {
+        try decode(AgentDTO.self, data).agent()
+    }
+
+    private struct AgentVoiceDTO: Decodable {
+        var engine: String?
+        var voiceId: String?
+    }
+
+    private struct AgentDTO: Decodable {
+        var id: String
+        var name: String
+        var callNames: [String]?
+        var instructions: String?
+        var modeCeiling: String
+        var voice: AgentVoiceDTO?
+
+        func agent() throws -> NamedAgent {
+            let voice = AgentVoice(engine: filled(voice?.engine) ?? AgentVoice.kokoro,
+                                   voiceID: filled(voice?.voiceId) ?? AgentVoice.defaultVoiceID)
+            return NamedAgent(id: id, name: name, callNames: callNames ?? [], instructions: instructions ?? "",
+                              modeCeiling: try CoreWire.mode(modeCeiling), voice: voice)
+        }
+    }
+
+    private static func filled(_ value: String?) -> String? {
+        guard let value, !value.isEmpty else { return nil }
+        return value
     }
 
     // MARK: Persona, risk notice
