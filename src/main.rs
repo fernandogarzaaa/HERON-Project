@@ -6,6 +6,7 @@ use async_trait::async_trait;
 use clap::{Parser, Subcommand};
 use heron::agent::{Agent, Event, EventSink, Session};
 use heron::app::App;
+use heron::channel_pair::{self, Surface};
 use heron::config::Config;
 use heron::permissions::{Approval, ApprovalRequest, Approver, DenyAll, Mode};
 use heron::util::fmt_ts;
@@ -95,6 +96,11 @@ enum Cmd {
     Audit,
     /// Show recent runs and the changes each one made
     Runs,
+    /// Pair Slack, Discord, iMessage or WhatsApp with this Mac
+    Channel {
+        #[command(subcommand)]
+        action: ChannelCmd,
+    },
     /// Keep the scheduler running after you quit (macOS login item)
     Service {
         #[command(subcommand)]
@@ -125,6 +131,19 @@ enum Cmd {
         /// The copy to restore (one made by `heron backup`, or one Heron made before an upgrade)
         file: PathBuf,
     },
+}
+
+#[derive(Subcommand)]
+enum ChannelCmd {
+    /// Show a pairing code, or name the only iMessage handle
+    Pair {
+        /// slack, discord, imessage or whatsapp
+        surface: String,
+        /// For iMessage, the handle (an email or phone number)
+        handle: Option<String>,
+    },
+    /// Which of those chats is paired
+    Status,
 }
 
 #[derive(Subcommand)]
@@ -785,6 +804,37 @@ async fn run_standalone(cfg: &Config, command: &Cmd) -> Option<Result<()>> {
     })
 }
 
+fn channel_cmd(app: &App, action: ChannelCmd) -> Result<()> {
+    match action {
+        ChannelCmd::Status => {
+            for surface in [Surface::Slack, Surface::Discord, Surface::Imessage, Surface::Whatsapp] {
+                match channel_pair::paired(&app.store, surface) {
+                    Some(who) => println!("{:<10} paired  {}", surface.name(), who.chat_id),
+                    None => println!("{:<10} not paired", surface.name()),
+                }
+            }
+            Ok(())
+        }
+        ChannelCmd::Pair { surface, handle } => {
+            let Some(surface) = Surface::parse(&surface) else { bail!("say slack, discord, imessage or whatsapp") };
+            if surface == Surface::Imessage {
+                let Some(handle) = handle else { bail!("name the iMessage handle: heron channel pair imessage you@icloud.com") };
+                channel_pair::pair_imessage(&app.store, &handle)?;
+                println!("iMessage is paired with {handle}. Heron reads and sends only that handle.");
+                return Ok(());
+            }
+            if handle.is_some() {
+                bail!("{} pairs with a code, not a handle", surface.name());
+            }
+            let code = channel_pair::issue_code(&app.store, surface)?;
+            println!("Send this code from the {} chat you want paired. It lasts five minutes.", surface.name());
+            println!("{code}");
+            println!("Anyone else is ignored. After five wrong codes, ask for a new one here.");
+            Ok(())
+        }
+    }
+}
+
 /// `heron service install|uninstall|status`. The login item runs `heron daemon`.
 fn service_cmd(cfg: &Config, action: &ServiceCmd) -> Result<()> {
     match action {
@@ -970,6 +1020,7 @@ async fn real_main() -> Result<()> {
                 }
             }
         }
+        Cmd::Channel { action } => channel_cmd(&app, action),
         Cmd::Runs => {
             let runs = heron::runs::list(&app.store, 20)?;
             if runs.is_empty() {
