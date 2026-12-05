@@ -848,6 +848,20 @@ impl Agent {
         let (provider, cli_version) = self.llm.audit_identity();
         self.store.audit_row(&crate::store::AuditRow { session_id, tool, args, decision, result, provider: &provider, cli_version: &cli_version });
     }
+}
+
+fn note_network(store: &crate::store::Store, session_id: &str, args: &Value, summary: &str, risk: Effect, allowed: bool, bytes: i64) {
+    if !(risk.sends_out() || matches!(risk, Effect::NetworkRead)) {
+        return;
+    }
+    let raw = args.get("url").and_then(|u| u.as_str()).unwrap_or(summary);
+    let (surface, agent) = crate::egress::context(store, session_id);
+    let host = crate::egress::host_from_target(raw);
+    let approval = crate::egress::current_approval_id();
+    crate::egress::record(store, crate::egress::Note { host: &host, surface: &surface, agent: &agent, session_id, bytes, allowed, approval_id: &approval });
+}
+
+impl Agent {
 
     /// Execute one tool call through the permission gate. Always returns text for the model (errors included).
     fn execute_call<'a>(&'a self, call: &'a ToolCall, ctx: &'a ToolCtx, sink: &'a EventSink) -> BoxFuture<'a, String> {
@@ -875,6 +889,7 @@ impl Agent {
             let verdict = self.policy.decide(&Call { tool: name, summary: &summary, effect: risk, read_target: target.as_deref() }, ctx);
             let deny = |decision: &str, reason: &str, shown: String| {
                 self.audit(&ctx.session_id, name, &audit_args, decision, reason);
+                note_network(&ctx.store, &ctx.session_id, &args, &summary, risk, false, 0);
                 sink(Event::ToolStart { id: call.id.clone(), name: name.into(), summary: preview(&summary, 160), risk });
                 sink(Event::ToolEnd { id: call.id.clone(), name: name.into(), ok: false, preview: shown });
             };
@@ -943,6 +958,7 @@ impl Agent {
                         Approval::Deny(reason) => {
                             let reason = reason.unwrap_or_else(|| "the user declined this action".into());
                             self.audit(&ctx.session_id, name, &audit_args, credential_decision(risk, "denied-by-user"), &reason);
+                            note_network(&ctx.store, &ctx.session_id, &args, &summary, risk, false, 0);
                             sink(Event::ToolStart { id: call.id.clone(), name: name.into(), summary: preview(&summary, 160), risk });
                             sink(Event::ToolEnd { id: call.id.clone(), name: name.into(), ok: false, preview: "Not allowed, so this was not done.".into() });
                             return format!("Permission denied: {reason}. Do not retry or work around this; ask the user how they want to proceed.");

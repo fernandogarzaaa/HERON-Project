@@ -96,10 +96,24 @@ pub fn html_to_text(html: &[u8]) -> String {
     html2text::from_read(html, 100).unwrap_or_else(|_| String::from_utf8_lossy(html).to_string())
 }
 
-async fn web_fetch(args: &Value, _ctx: &ToolCtx) -> Result<String> {
-    let url = check_url(arg_str(args, "url")?).await?;
+async fn web_fetch(args: &Value, ctx: &ToolCtx) -> Result<String> {
+    let raw = arg_str(args, "url")?;
+    let url = match check_url(raw).await {
+        Ok(url) => url,
+        Err(err) => {
+            note_web(ctx, raw, 0, false);
+            return Err(err);
+        }
+    };
     let max_chars = opt_i64(args, "max_chars").unwrap_or(20_000).clamp(500, 100_000) as usize;
-    let (ctype, body) = get_limited(url).await?;
+    let (ctype, body) = match get_limited(url).await {
+        Ok(body) => body,
+        Err(err) => {
+            note_web(ctx, raw, 0, true);
+            return Err(err);
+        }
+    };
+    note_web(ctx, raw, body.len() as i64, true);
     let text = if ctype.contains("html") || (ctype.is_empty() && body.starts_with(b"<")) {
         html_to_text(&body)
     } else if ctype.starts_with("text/") || ctype.contains("json") || ctype.contains("xml") || ctype.contains("javascript") || ctype.is_empty() {
@@ -151,11 +165,25 @@ pub fn parse_ddg(html: &str) -> Vec<SearchResult> {
         .collect()
 }
 
-async fn web_search(args: &Value, _ctx: &ToolCtx) -> Result<String> {
+fn note_web(ctx: &ToolCtx, url: &str, bytes: i64, allowed: bool) {
+    let (surface, agent) = crate::egress::context(&ctx.store, &ctx.session_id);
+    let host = crate::egress::host_from_target(url);
+    let approval = crate::egress::current_approval_id();
+    crate::egress::record(&ctx.store, crate::egress::Note { host: &host, surface: &surface, agent: &agent, session_id: &ctx.session_id, bytes, allowed, approval_id: &approval });
+}
+
+async fn web_search(args: &Value, ctx: &ToolCtx) -> Result<String> {
     let query = arg_str(args, "query")?;
     let limit = opt_i64(args, "limit").unwrap_or(8).clamp(1, 20) as usize;
     let url = url::Url::parse_with_params("https://html.duckduckgo.com/html/", &[("q", query)])?;
-    let (_, body) = get_limited(url).await.map_err(|e| anyhow!("search failed: {e}"))?;
+    let (_, body) = match get_limited(url).await {
+        Ok(body) => body,
+        Err(err) => {
+            note_web(ctx, "https://html.duckduckgo.com/html/", 0, true);
+            return Err(anyhow!("search failed: {err}"));
+        }
+    };
+    note_web(ctx, "https://html.duckduckgo.com/html/", body.len() as i64, true);
     let results = parse_ddg(&String::from_utf8_lossy(&body));
     if results.is_empty() {
         return Ok("no results (the search provider returned nothing parseable; try rephrasing or fetch a known URL directly)".into());

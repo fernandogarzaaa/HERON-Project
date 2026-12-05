@@ -144,6 +144,9 @@ async fn run(args: &Value, ctx: &ToolCtx) -> Result<String> {
             if sandboxed {
                 push_note(&mut text, toolchain_note(ctx, &user_home, &toolchain, command).await);
             }
+            if let Some(proxy) = proxy.as_ref() {
+                crate::egress::record_proxy(&ctx.store, &ctx.session_id, &proxy.decisions());
+            }
             push_note(&mut text, sandbox_note(proxy.as_ref(), scan_cut));
             return Ok(text);
         }
@@ -174,6 +177,9 @@ async fn run(args: &Value, ctx: &ToolCtx) -> Result<String> {
     }
     if sandboxed {
         push_note(&mut text, toolchain_note(ctx, &user_home, &toolchain, command).await);
+    }
+    if let Some(proxy) = proxy.as_ref() {
+        crate::egress::record_proxy(&ctx.store, &ctx.session_id, &proxy.decisions());
     }
     push_note(&mut text, sandbox_note(proxy.as_ref(), scan_cut));
     Ok(text)

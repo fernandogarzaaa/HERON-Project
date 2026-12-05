@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Outbound network destinations are written to an append-only ledger (`host`, surface, agent, session, bytes, allowed or denied, approval id). `GET /api/egress` and `heron egress` show it.
 - A high-risk or post-taint phone ask is parked in the desktop approval queue. The phone is told it is waiting for approval at the Mac and is not given a button that can approve it. Approving it on the Mac lets that phone turn do the action once.
 
 ## 0.3.2 — 2026-12-05

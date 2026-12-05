@@ -1909,7 +1909,7 @@ impl App {
                 workspace: self.workspace.clone(),
                 label: None,
             };
-            match crate::journal::guarded(&self.store, &self.cfg().home, intent, limit, tool.call(&args, &ctx)).await {
+            match crate::journal::guarded(&self.store, &self.cfg().home, intent, limit, crate::egress::with_approval(id, tool.call(&args, &ctx))).await {
                 crate::journal::Guarded::Ran(r) => r,
                 crate::journal::Guarded::NotRun(text) => {
                     self.store.resolve_approval(id, "failed", Some(&text))?;
@@ -1917,7 +1917,7 @@ impl App {
                 }
             }
         } else {
-            tokio::time::timeout(limit, tool.call(&args, &ctx)).await.unwrap_or_else(|_| Err(anyhow::anyhow!("it took too long and was stopped")))
+            tokio::time::timeout(limit, crate::egress::with_approval(id, tool.call(&args, &ctx))).await.unwrap_or_else(|_| Err(anyhow::anyhow!("it took too long and was stopped")))
         };
         let (status, text) = match outcome {
             Ok(t) => ("approved", crate::util::truncate_middle(&t, 4000)),
