@@ -3310,18 +3310,18 @@ mod tests {
         assert!(h.app.memory.core(10).unwrap().is_empty(), "{:?}", h.app.memory.core(10).unwrap());
     }
 
-    /// Control for NEW-1: a clean conversation's learning is unchanged, a confirmed core memory.
+    /// An automatic save from a clean conversation is not owner-confirmed, so it is not a core memory.
     #[tokio::test]
-    async fn learned_items_from_a_clean_session_stay_confirmed() {
+    async fn learned_items_from_a_clean_session_stay_unconfirmed() {
         let fact = "The user prefers invoices as PDF files";
         let learner_reply = json!([{"content": fact, "kind": "preference", "importance": 0.9}]).to_string();
         let h = harness(scripted(vec![Message::assistant("Understood."), Message::assistant(learner_reply)]), true, |cfg| cfg.agent.auto_memory = true).await;
         let events = h.chat(json!({"message": "I prefer my invoices as PDF files, please"})).await.all().await;
-        assert_eq!(find(&events, "learned")["items"], json!([fact]), "{events:?}");
+        assert_eq!(find(&events, "learned")["items"], json!([format!("{fact}{}", crate::memory::WAITING_NOTE)]), "{events:?}");
         let saved = h.app.store.list_memories(None, 10).unwrap();
         assert_eq!(saved.len(), 1, "{saved:?}");
-        assert_eq!((saved[0].source.as_str(), saved[0].confirmed), ("auto", true), "{saved:?}");
-        assert_eq!(h.app.memory.core(10).unwrap().len(), 1);
+        assert_eq!((saved[0].source.as_str(), saved[0].confirmed), ("auto", false), "{saved:?}");
+        assert!(h.app.memory.core(10).unwrap().is_empty(), "an automatic memory is not trusted until the owner confirms it");
     }
 
     #[tokio::test]
