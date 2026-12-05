@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Telegram approval buttons are bound to one action. Allow once and Deny carry an approval id and an HMAC of that id, the chat, and a 10-minute expiry. A replay, a different chat, or an expired button is rejected. Only a local state write or a write inside the working folder can be allowed from the phone. High-risk actions and anything after outside content say to approve them at the Mac. An allow writes an `approved-via-phone` audit row.
 - Accepted risk C35-8 is retired. The risk notice is version 2, so it shows again. Phone turns are capped by the channel ceiling instead of inheriting a yolo desktop.
 - A Telegram turn uses the stricter of the desktop permission mode and that channel's ceiling. The ceiling defaults to ask and cannot be yolo, so a yolo desktop still asks before a phone shell. Ceilings are saved from the desktop settings endpoint.
 - A pure security-invariants test checks every surface, mode, taint flag, and effect. A tainted state change or egress is never allowed through, and a decider that skips that rule fails the same check.
