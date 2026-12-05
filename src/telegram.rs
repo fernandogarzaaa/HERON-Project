@@ -946,6 +946,7 @@ mod tests {
         let app = Arc::new(App::assemble(cfg, dir.path().join("ws"), Store::in_memory().unwrap(), Arc::new(ScriptedLlm::new(vec![]))).await.unwrap());
         app.store.kv_set("telegram_chat", "42").unwrap();
         app.store.kv_set("telegram_code", "phone-mode").unwrap();
+        app.store.kv_set("telegram_pairing_epoch", "phone-mode").unwrap();
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
         let bot = Bot {
