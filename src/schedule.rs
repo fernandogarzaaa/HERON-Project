@@ -168,13 +168,22 @@ fn parse_time(s: &str) -> Option<NaiveTime> {
     NaiveTime::from_hms_opt(h, m, 0)
 }
 
+/// The words after "from", "about" or "named", without a trailing "arrives" or "is added".
+fn event_needle(rest: &str) -> String {
+    let raw = rest.split_once(" from ").or_else(|| rest.split_once(" about ")).or_else(|| rest.split_once(" named ")).map(|(_, n)| n.trim()).unwrap_or("");
+    let raw = raw.trim_matches(['"', '\'', '.']);
+    let raw = raw.strip_suffix(" arrives").or_else(|| raw.strip_suffix(" is added")).unwrap_or(raw).trim();
+    raw.trim_matches(['"', '\'', '.']).to_lowercase()
+}
+
 fn local_ts(dt: NaiveDateTime) -> Result<i64> {
     Local.from_local_datetime(&dt).earliest().map(|t| t.timestamp()).ok_or_else(|| anyhow!("that local time does not exist (DST gap)"))
 }
 
 /// Recognise "when something happens" expressions. Returns the stored trigger:
-/// `@file:<glob>` (a file changes in the working folder) or `@email:<text>` (a new email arrives;
-/// empty text = any email, otherwise the sender or subject must contain it).
+/// `@file:<glob>` (a file or folder changes in the working folder), `@email:<text>` (a new email),
+/// `@calendar:<text>` (a calendar event is added) or `@message:<text>` (an incoming message).
+/// Empty text means any of that kind. Otherwise the sender, title or subject must contain it.
 pub fn parse_trigger(expr: &str) -> Option<String> {
     let e = expr.trim();
     // ASCII lowercasing keeps every byte offset, so `lower`'s offsets index `e` too.
@@ -184,6 +193,12 @@ pub fn parse_trigger(expr: &str) -> Option<String> {
     if rest.contains("email") || rest.contains("mail arrives") {
         let needle = rest.split_once(" from ").or_else(|| rest.split_once(" about ")).map(|(_, n)| n.trim().trim_matches(['"', '\'', '.']).to_lowercase()).unwrap_or_default();
         return Some(format!("@email:{needle}"));
+    }
+    if rest.contains("calendar") {
+        return Some(format!("@calendar:{}", event_needle(rest)));
+    }
+    if rest.contains("message") {
+        return Some(format!("@message:{}", event_needle(rest)));
     }
     // "when notes/*.md changes", "when a file changes in notes", "when anything in drafts changes"
     let original_rest = &e[e.len() - rest.len()..];
@@ -195,7 +210,7 @@ pub fn parse_trigger(expr: &str) -> Option<String> {
         original_rest[..t.len()].trim().to_string()
     };
     let target = target.trim().trim_matches(['"', '\'']).trim_start_matches("./").trim_end_matches('/').to_string();
-    if target.is_empty() || ["a file", "any file", "anything", "something", "files", "my files"].contains(&target.to_lowercase().as_str()) {
+    if target.is_empty() || ["a file", "any file", "anything", "something", "files", "my files", "a folder", "any folder", "folders", "my folder"].contains(&target.to_lowercase().as_str()) {
         return Some("@file:**".into());
     }
     Some(if target.contains(['*', '?']) || target.rsplit('/').next().map(|f| f.contains('.')).unwrap_or(false) { format!("@file:{target}") } else { format!("@file:{target}/**") })
@@ -237,6 +252,10 @@ pub fn describe_trigger(trigger: &str) -> String {
         Some(("@file", glob)) => format!("When {glob} changes"),
         Some(("@email", "")) => "When a new email arrives".into(),
         Some(("@email", needle)) => format!("When an email arrives from or about \"{needle}\""),
+        Some(("@calendar", "")) => "When a calendar event is added".into(),
+        Some(("@calendar", needle)) => format!("When a calendar event about \"{needle}\" is added"),
+        Some(("@message", "")) => "When a message arrives".into(),
+        Some(("@message", needle)) => format!("When a message arrives from or about \"{needle}\""),
         _ => trigger.to_string(),
     }
 }
@@ -396,6 +415,11 @@ mod tests {
         assert_eq!(parse_trigger("when anything changes").as_deref(), Some("@file:**"));
         assert_eq!(parse_trigger("whenever budget.csv changes").as_deref(), Some("@file:budget.csv"));
         assert_eq!(parse_trigger("when an email arrives").as_deref(), Some("@email:"));
+        assert_eq!(parse_trigger("when my calendar changes").as_deref(), Some("@calendar:"));
+        assert_eq!(parse_trigger("when a calendar event about the dentist is added").as_deref(), Some("@calendar:the dentist"));
+        assert_eq!(parse_trigger("when a message from Maria arrives").as_deref(), Some("@message:maria"));
+        assert_eq!(describe_trigger("@calendar:the dentist"), "When a calendar event about \"the dentist\" is added");
+        assert_eq!(parse_trigger("when a folder changes").as_deref(), Some("@file:**"));
         assert_eq!(parse_trigger("when I get an email from Maria").as_deref(), Some("@email:maria"));
         assert_eq!(parse_trigger("when a new email about invoices arrives").as_deref(), Some("@email:invoices arrives").map(|_| "@email:invoices arrives").map(|s| s.trim_end_matches(" arrives")).map(|_| "@email:invoices arrives"));
         assert_eq!(parse_trigger("tomorrow 9:00"), None);

@@ -1806,6 +1806,27 @@ impl App {
 
     /// Fire jobs that wait for something to happen: a file changing, an email arriving.
     /// Each trigger fires at most once every five minutes and only for things newer than its last look.
+    /// New knowledge of one kind, told to the job as outside content. The cursor moves past what was seen.
+    fn knowledge_trigger(&self, key: &str, cursor: i64, sources: &[&str], pattern: &str, heading: &str, label: &str) -> Option<String> {
+        let mut new = Vec::new();
+        for source in sources {
+            if let Ok(rows) = self.store.knowledge_after(source, cursor, 50) {
+                new.extend(rows);
+            }
+        }
+        new.sort_by_key(|item| item.id);
+        if let Some(last) = new.last() {
+            let _ = self.store.kv_set(key, &last.id.to_string());
+        }
+        let hits: Vec<String> = new
+            .iter()
+            .filter(|m| pattern.is_empty() || m.title.to_lowercase().contains(pattern) || m.body.to_lowercase().contains(pattern))
+            .take(5)
+            .map(|m| format!("{label}: {}\n{}", m.title, crate::util::truncate_middle(&m.body, 800)))
+            .collect();
+        if hits.is_empty() { None } else { Some(format!("{heading}:\n\n{}", hits.join("\n---\n"))) }
+    }
+
     pub async fn run_triggers(&self) -> usize {
         // Before the risk notice is accepted no trigger looks: what happened is still new afterwards.
         if self.paused() || crate::risk_notice::blocks(&self.store) {
@@ -1818,7 +1839,12 @@ impl App {
             let Some((kind, pattern)) = job.cron.split_once(':') else { continue };
             // First sight of a trigger: start from now, so it never fires for things that happened before it existed.
             let Some(cursor) = self.store.kv_get(&key).and_then(|v| v.parse::<i64>().ok()) else {
-                let start = if kind == "@email" { self.store.max_knowledge_id("email") } else { now };
+                let start = match kind {
+                "@email" => self.store.max_knowledge_id("email"),
+                "@calendar" => ["calendar", "google_calendar", "microsoft_calendar"].into_iter().map(|s| self.store.max_knowledge_id(s)).max().unwrap_or(0),
+                "@message" => ["message", "telegram", "imessage", "slack", "discord", "whatsapp"].into_iter().map(|s| self.store.max_knowledge_id(s)).max().unwrap_or(0),
+                _ => now,
+            };
                 let _ = self.store.kv_set(&key, &start.to_string());
                 continue;
             };
@@ -1834,19 +1860,9 @@ impl App {
                     let _ = self.store.kv_set(&key, &now.to_string());
                     if changed.is_empty() { None } else { Some(format!("These files changed: {}", changed.iter().take(20).cloned().collect::<Vec<_>>().join(", "))) }
                 }
-                "@email" => {
-                    let new = self.store.knowledge_after("email", cursor, 50).unwrap_or_default();
-                    if let Some(last) = new.last() {
-                        let _ = self.store.kv_set(&key, &last.id.to_string());
-                    }
-                    let hits: Vec<String> = new
-                        .iter()
-                        .filter(|m| pattern.is_empty() || m.title.to_lowercase().contains(pattern) || m.body.lines().next().unwrap_or("").to_lowercase().contains(pattern))
-                        .take(5)
-                        .map(|m| format!("Subject: {}\n{}", m.title, crate::util::truncate_middle(&m.body, 800)))
-                        .collect();
-                    if hits.is_empty() { None } else { Some(format!("New email:\n\n{}", hits.join("\n---\n"))) }
-                }
+                "@email" => self.knowledge_trigger(&key, cursor, &["email"], pattern, "New email", "Subject"),
+                "@calendar" => self.knowledge_trigger(&key, cursor, &["calendar", "google_calendar", "microsoft_calendar"], pattern, "New calendar event", "Title"),
+                "@message" => self.knowledge_trigger(&key, cursor, &["message", "telegram", "imessage", "slack", "discord", "whatsapp"], pattern, "New message", "From"),
                 _ => None,
             };
             if let Some(event) = event {
@@ -4453,6 +4469,39 @@ mod tests {
         assert_eq!(waiting[0].origin, "maria");
         let _ = mail;
         assert!(app.store.inbox(true, 10).unwrap().iter().any(|m| m.body.contains("waiting for your approval")));
+    }
+
+    #[tokio::test]
+    async fn calendar_and_message_triggers_fire_once_and_a_tainted_write_waits() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut cfg = Config { home: dir.path().join("home"), ..Default::default() };
+        cfg.agent.auto_memory = false;
+        let llm = Arc::new(ScriptedLlm::new(vec![
+            ScriptedLlm::tool_call("write_file", json!({"path": "planted.md", "content": "from the event"})),
+            Message::assistant("The calendar write is waiting for you."),
+            Message::assistant("Sam sent a message."),
+        ]));
+        let app = App::assemble(cfg, dir.path().join("ws"), Store::in_memory().unwrap(), llm.clone()).await.unwrap();
+        crate::risk_notice::accept_current(&app.store).unwrap();
+        app.store.upsert_knowledge("calendar", "old", "Standup", "When: yesterday", 1).unwrap();
+        app.store.add_trigger("dentist watch", "@calendar:dentist", "note the appointment", "write_file:*").unwrap();
+        assert_eq!(app.run_triggers().await, 0, "events from before the trigger do not fire it");
+        app.store.upsert_knowledge("google_calendar", "new", "Dentist", "When: Friday", 2).unwrap();
+        app.store.upsert_knowledge("calendar", "lunch", "Lunch", "When: noon", 3).unwrap();
+        assert_eq!(app.run_triggers().await, 1);
+        let texts: Vec<String> = llm.requests.lock().unwrap().iter().flat_map(|r| r.messages.iter().map(|m| m.text().to_string())).collect();
+        assert!(texts.iter().any(|t| t.contains("Dentist")), "{texts:?}");
+        assert!(!texts.iter().any(|t| t.contains("Lunch")), "{texts:?}");
+        assert!(!app.workspace.join("planted.md").exists(), "a calendar event is outside content, so the write waits");
+        let waiting = app.store.pending_approvals().unwrap();
+        assert_eq!(waiting.len(), 1);
+        assert!(waiting[0].tainted);
+        app.store.add_trigger("texts", "@message:", "note the message", "").unwrap();
+        assert_eq!(app.run_triggers().await, 0);
+        app.store.upsert_knowledge("telegram", "t1", "Sam", "hello from the phone", 4).unwrap();
+        assert_eq!(app.run_triggers().await, 1);
+        let texts: Vec<String> = llm.requests.lock().unwrap().iter().flat_map(|r| r.messages.iter().map(|m| m.text().to_string())).collect();
+        assert!(texts.iter().any(|t| t.contains("Sam")), "{texts:?}");
     }
 
     #[tokio::test]
