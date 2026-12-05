@@ -21,6 +21,7 @@ pub mod mcp;
 pub mod memory;
 pub mod oauth;
 pub mod permissions;
+pub mod pocket;
 pub mod persona;
 pub mod proactivity_events;
 pub mod protect;

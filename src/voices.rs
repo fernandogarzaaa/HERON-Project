@@ -22,7 +22,7 @@ const KOKORO_VOICES: &[&str] = &[
 /// Pocket catalog voices. `owner` is not in this list.
 const POCKET_VOICES: &[&str] = &[
     "alba", "anna", "azelma", "bill_boerst", "caro_davy", "charles", "cosette", "eponine", "eve", "fantine", "george", "jane", "jean", "javert",
-    "marius", "mary", "michael", "paul", "peter_yearsley", "stuart_bell", "vera", "estelle", "giovanni", "juergen", "lola", "rafael",
+    "marius", "mary", "michael", "paul", "peter_yearsley", "stuart_bell", "vera", "estelle", "giovanni", "juergen", "lola", "rafael", "bria", "loona",
 ];
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

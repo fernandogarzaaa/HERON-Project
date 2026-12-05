@@ -1,6 +1,6 @@
 # Voices for named agents
 
-**Status:** Approved by the owner on 2026-12-04. Kokoro speaks through ONNX Runtime into the live voice session. Pocket is still the optional engine.
+**Status:** Approved by the owner on 2026-12-04. Kokoro speaks through ONNX Runtime. Pocket speaks through sherpa-onnx when that feature and its pinned files are present.
 **Date:** 2026-12-04
 
 Heron should speak in a voice the owner can tell apart from a generic system voice, on the Mac, with the network off, and fast enough that Talk can be interrupted. Each named agent gets one chosen voice. A download is checked before it is used. Cloning someone else's voice stays off.

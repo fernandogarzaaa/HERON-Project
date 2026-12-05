@@ -91,7 +91,64 @@ pub fn kokoro_voice_ok(path: &Path, voice_id: &str) -> bool {
     !expected.is_empty() && file_matches(path, expected)
 }
 
-/// Checksum the plan, then put Kokoro audio in the live session. Pocket is a later engine.
+/// sherpa-onnx Pocket TTS, int8, English, release 2026-01-26.
+pub const POCKET_FILES: &[(&str, &str)] = &[
+    (
+        "lm_flow.int8.onnx",
+        "8d627d235c44a597da908e1085ebe241cbbe358964c502c5a5063d18851a5529",
+    ),
+    (
+        "lm_main.int8.onnx",
+        "bfc0c7e7e3d72864fa3bb2ee499f62f21ddc1474b885f5f3ca570f8be73e787e",
+    ),
+    (
+        "encoder.onnx",
+        "e8f2f6d301ffb96e398b138a7dc6d3038622d236044636b73d920bab85890260",
+    ),
+    (
+        "decoder.int8.onnx",
+        "12b0857402d31aead94df19d6783b4350d1f740e811f3a3202c70ad89ae11eea",
+    ),
+    (
+        "text_conditioner.onnx",
+        "0b84e837d7bfaf2c896627b03e3f080320309f37f4fc7df7698c644f7ba5e6b1",
+    ),
+    (
+        "vocab.json",
+        "6fb646346cf931016f70c4921aab0900ce7a304b893cb02135c74e294abfea01",
+    ),
+    (
+        "token_scores.json",
+        "5be2f278caf9b9800741f0fd82bff677f4943ec764c356f907213434b622d958",
+    ),
+];
+pub const POCKET_BRIA_SHA256: &str =
+    "4ff24b228cd0e44e9174689ce5c4aa8c00a570554aed39044cb76d9640e6896d";
+pub const POCKET_LOONA_SHA256: &str =
+    "166323125381b84025786ae3eb2b313ec2451cf846fcabb5fac45ef268f05736";
+
+pub fn pocket_files_ok(dir: &Path) -> bool {
+    POCKET_FILES
+        .iter()
+        .all(|(name, sha)| file_matches(&dir.join(name), sha))
+}
+
+/// Published reference clips are pinned. Any other Pocket voice needs a sibling `.sha256`.
+pub fn pocket_voice_ok(path: &Path, voice_id: &str) -> bool {
+    let pinned = match voice_id {
+        "bria" => Some(POCKET_BRIA_SHA256),
+        "loona" => Some(POCKET_LOONA_SHA256),
+        _ => None,
+    };
+    if let Some(sha) = pinned {
+        return file_matches(path, sha);
+    }
+    let expected = fs::read_to_string(path.with_extension("sha256")).unwrap_or_default();
+    let expected = expected.trim();
+    !expected.is_empty() && file_matches(path, expected)
+}
+
+/// Checksum the plan, then put local audio in the live session.
 pub fn speak(
     home: &Path,
     voice: &AgentVoice,
@@ -106,9 +163,11 @@ pub fn speak(
         model,
     } = &plan
     {
+        let dir = model.parent().unwrap_or(home);
         if engine == KOKORO {
-            let dir = model.parent().unwrap_or(home);
             crate::kokoro::speak_kokoro(dir, voice_id, text, session)?;
+        } else if engine == POCKET {
+            crate::pocket::speak(dir, voice_id, text, session)?;
         }
     }
     Ok(plan)
@@ -147,20 +206,27 @@ pub fn prepare(home: &Path, voice: &AgentVoice, owner_ready: bool) -> Result<Spe
         }
         return Ok(SpeechPlan::System);
     }
-    let path = engine_dir(home, POCKET)?.join("model.onnx");
-    let pin = home.join("voices").join(POCKET).join("model.onnx.sha256");
-    let expected = fs::read_to_string(&pin).unwrap_or_default();
-    let expected = expected.trim();
-    if expected.is_empty() || !file_matches(&path, expected) {
-        if path.exists() {
-            let _ = fs::remove_file(&path);
+    let dir = engine_dir(home, POCKET)?;
+    for (name, sha) in POCKET_FILES {
+        let path = dir.join(name);
+        if !file_matches(&path, sha) {
+            if path.exists() {
+                let _ = fs::remove_file(&path);
+            }
+            return Ok(SpeechPlan::System);
+        }
+    }
+    let clip = dir.join(format!("{id}.wav"));
+    if !pocket_voice_ok(&clip, id) {
+        if clip.exists() {
+            let _ = fs::remove_file(&clip);
         }
         return Ok(SpeechPlan::System);
     }
     Ok(SpeechPlan::Local {
         engine: POCKET.into(),
         voice_id: id.into(),
-        model: path,
+        model: dir.join("lm_main.int8.onnx"),
     })
 }
 
@@ -210,34 +276,29 @@ mod tests {
 
         let pocket = AgentVoice {
             engine: POCKET.into(),
-            voice_id: "alba".into(),
+            voice_id: "bria".into(),
         };
-        let pocket_bytes = b"pocket-test-weights";
-        let pocket_hash = sha256_hex(pocket_bytes);
-        let pocket_path = accept_model(
-            home.path(),
-            POCKET,
-            "model.onnx",
-            pocket_bytes,
-            &pocket_hash,
-        )
-        .unwrap();
-        fs::write(pocket_path.with_extension("onnx.sha256"), &pocket_hash).unwrap();
-        match prepare(home.path(), &pocket, false).unwrap() {
-            SpeechPlan::Local {
-                engine, voice_id, ..
-            } => assert_eq!((engine.as_str(), voice_id.as_str()), (POCKET, "alba")),
-            SpeechPlan::System => panic!("a pinned pocket file should be used"),
-        }
+        let pocket_dir = home.path().join("voices").join(POCKET);
+        fs::create_dir_all(&pocket_dir).unwrap();
+        let bad = pocket_dir.join("lm_flow.int8.onnx");
+        fs::write(&bad, b"not the pocket model").unwrap();
+        assert_eq!(
+            prepare(home.path(), &pocket, false).unwrap(),
+            SpeechPlan::System
+        );
+        assert!(
+            !bad.exists(),
+            "a pocket file that misses the pin is removed"
+        );
         let own = AgentVoice {
             engine: POCKET.into(),
             voice_id: OWNER.into(),
         };
         assert!(prepare(home.path(), &own, false).is_err());
-        assert!(matches!(
+        assert_eq!(
             prepare(home.path(), &own, true).unwrap(),
-            SpeechPlan::Local { .. }
-        ));
+            SpeechPlan::System
+        );
     }
 
     #[test]
