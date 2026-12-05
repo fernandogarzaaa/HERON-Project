@@ -175,6 +175,8 @@ pub struct Policy {
     mode: RwLock<Mode>,
     allow: RwLock<Vec<(String, GlobMatcher)>>,
     deny: RwLock<Vec<(String, GlobMatcher)>>,
+    /// Globs that must ask every time, in every mode, including Yolo. A session grant does not cover them.
+    ask: RwLock<Vec<(String, GlobMatcher)>>,
     /// Allow rules that were found but not loaded (a `read:` folder that is too broad), kept so
     /// Settings can say why they do nothing.
     rejected: RwLock<Vec<String>>,
@@ -184,6 +186,18 @@ pub struct Policy {
 
 /// The four tools that read files. Their "always" answer is a folder grant, never the whole tool.
 pub const READ_TOOLS: [&str; 4] = ["read_file", "list_dir", "search_files", "find_files"];
+
+/// The tools that classify a path for writing.
+pub const WRITE_TOOLS: [&str; 2] = ["write_file", "edit_file"];
+
+/// The model's text for a Refused verdict: the protected-file message for a file tool's write to a
+/// protected path, and `reason` otherwise.
+pub fn refused_text(tool: &str, args: &serde_json::Value, ctx: &ToolCtx, reason: String) -> String {
+    if !WRITE_TOOLS.contains(&tool) {
+        return reason;
+    }
+    crate::tools::fs::write_refusal(args, ctx).map_or(reason, |r| r.message())
+}
 
 /// Rules that used to cover reads anywhere and no longer open reads outside the working folder.
 const TOOL_WIDE_READ_RULES: [&str; 6] = ["read_file:*", "list_dir:*", "search_files:*", "find_files:*", "*", "*:*"];
@@ -227,7 +241,13 @@ fn unloadable(rule: &str) -> Option<&'static str> {
 impl Policy {
     pub fn new(mode: Mode, allow: &[String], deny: &[String]) -> Self {
         let (rejected, kept): (Vec<String>, Vec<String>) = allow.iter().cloned().partition(|r| unloadable(r).is_some());
-        Policy { mode: RwLock::new(mode), allow: RwLock::new(compile(&kept)), deny: RwLock::new(compile(deny)), rejected: RwLock::new(rejected), standing: vec![] }
+        Policy { mode: RwLock::new(mode), allow: RwLock::new(compile(&kept)), deny: RwLock::new(compile(deny)), ask: RwLock::new(vec![]), rejected: RwLock::new(rejected), standing: vec![] }
+    }
+
+    /// The same policy, with ask rules loaded. An ask rule forces [`Verdict::Ask`] in every mode.
+    pub fn with_ask(self, ask: &[String]) -> Self {
+        *self.ask.write().unwrap() = compile(ask);
+        self
     }
 
     /// The same policy, for a run that started from a snapshot of the settings (a scheduled job):
@@ -278,6 +298,34 @@ impl Policy {
 
     pub fn deny_rules(&self) -> Vec<String> {
         self.deny.read().unwrap().iter().map(|(r, _)| r.clone()).collect()
+    }
+
+    pub fn ask_rules(&self) -> Vec<String> {
+        self.ask.read().unwrap().iter().map(|(r, _)| r.clone()).collect()
+    }
+
+    /// Add an ask rule. A rule that is not a valid glob is refused.
+    pub fn add_ask(&self, rule: &str) -> Result<()> {
+        let (rule, matcher) = compile_rule(rule).ok_or_else(|| anyhow!("'{rule}' is not a valid rule"))?;
+        let mut ask = self.ask.write().unwrap();
+        if !ask.iter().any(|(r, _)| *r == rule) {
+            ask.push((rule, matcher));
+        }
+        Ok(())
+    }
+
+    /// Remove an ask rule. True if it was there.
+    pub fn remove_ask(&self, rule: &str) -> bool {
+        let mut ask = self.ask.write().unwrap();
+        let before = ask.len();
+        ask.retain(|(r, _)| r != rule);
+        ask.len() != before
+    }
+
+    /// True when an ask rule matches this call, so a conversation grant must not cover it.
+    pub fn once_only(&self, tool: &str, summary: &str) -> bool {
+        let key = format!("{tool}:{summary}");
+        self.ask.read().unwrap().iter().any(|(_, g)| g.is_match(&key))
     }
 
     /// The user's standing choice for one tool: "ask" (follow the mode), "allow" (never ask; risky actions
@@ -382,6 +430,11 @@ impl Policy {
         // 4. Heron's own data, CLI logins and personal stores are never read or changed by a tool.
         if effect == Effect::Refused {
             return Verdict::Deny(format!("Heron never reads or changes {summary}: it holds Heron's own data, a CLI login or a personal store, so no mode or approval opens it."));
+        }
+        // 4b. An ask rule asks in every mode, Yolo included. It is once only: a conversation
+        //     grant does not satisfy it (see [`Policy::once_only`]). A never rule above still wins.
+        if self.ask.read().unwrap().iter().any(|(_, g)| g.is_match(&key)) {
+            return Verdict::Ask;
         }
         // 5. Secrets are shown only with the user's say-so, each time. That covers
         //    reading one and acting on one: a command that copies a credential
@@ -499,6 +552,9 @@ pub enum Approval {
 #[async_trait]
 pub trait Approver: Send + Sync {
     async fn approve(&self, req: &ApprovalRequest) -> Approval;
+    /// Whether an answer comes from a person, now. Only such an answer may run a call whose
+    /// interrupted copy waits in Approvals.
+    fn live(&self) -> bool;
 }
 
 /// Non-interactive contexts (scheduled jobs): anything that would need a human is declined.
@@ -507,6 +563,9 @@ pub struct DenyAll;
 impl Approver for DenyAll {
     async fn approve(&self, _req: &ApprovalRequest) -> Approval {
         Approval::Deny(Some("no human is available to approve this (unattended run)".into()))
+    }
+    fn live(&self) -> bool {
+        false
     }
 }
 
@@ -530,6 +589,9 @@ impl Approver for ParkingApprover {
             Err(_) => "no human is available to approve this (unattended run)".into(),
         }))
     }
+    fn live(&self) -> bool {
+        false
+    }
 }
 
 pub struct AllowAll;
@@ -537,6 +599,9 @@ pub struct AllowAll;
 impl Approver for AllowAll {
     async fn approve(&self, _req: &ApprovalRequest) -> Approval {
         Approval::Once
+    }
+    fn live(&self) -> bool {
+        false
     }
 }
 
@@ -646,7 +711,7 @@ fn forbidden_patterns() -> &'static Vec<Regex> {
     regexes(
         &C,
         &[
-            r"\brm\s+(-[a-zA-Z]*\s+)*-[a-zA-Z]*[rR][a-zA-Z]*\s+(-[a-zA-Z-]*\s+)*(/|~|\$HOME|/\*|~/\*|/(bin|boot|etc|home|lib|usr|var|root|sys|proc|dev))/?(\s|$|;|&|\|)",
+            r"\brm\s+(-[a-zA-Z-]*\s+)*-[a-zA-Z]*[rR][a-zA-Z]*\s+(-[a-zA-Z-]*\s+)*(/|~|\$HOME|/\*|~/\*|/(bin|boot|etc|home|lib|usr|var|root|sys|proc|dev))/?(\s|$|;|&|\|)",
             r"--no-preserve-root",
             r"\bmkfs(\.\w+)?\b",
             r"\bdd\b[^|;&]*\bof=/dev/(sd|nvme|hd|vd|disk|mmcblk)",
@@ -674,7 +739,8 @@ fn danger_patterns() -> &'static Vec<Regex> {
             r"\b(curl|wget|fetch)\b[^|;&]*\|\s*(sudo\s+)?(ba|z|da|k)?sh\b",
             r"\bchmod\b[^|;&]*(-R|777)",
             r"\bchown\b[^|;&]*-R",
-            r"\bgit\b[^|;&]*\b(push\b[^|;&]*(--force|-f\b)|reset\s+--hard|clean\s+-[a-z]*f|branch\s+-D)",
+            r"\bgit\b[^|;&]*\b(push\b[^|;&]*(--force|-f\b|\s\+\S)|reset\s+--hard|clean\b[^|;&]*\s-[a-z]*f|branch\s+-D)",
+            r"(?i)\bgit\b[^|;&]*-c\s*clean\.requireforce",
             r"\b(kill|pkill|killall)\b",
             r"\b(crontab|systemctl|launchctl|service)\b",
             r"\b(shred|truncate)\b",
@@ -769,12 +835,37 @@ fn names_sensitive_path(cmd: &str) -> bool {
 }
 
 /// Classify a shell command. Conservative: anything not provably read-only is at least `Exec`.
+/// `cmd` as the patterns below should see it: each word without its quotes and backslashes, and the
+/// long spellings of the destructive flags written short, including the abbreviations GNU tools and
+/// git accept (any unambiguous prefix, down to `--r` and `--f`), so `rm "--recursive" --force` reads as `rm -Rr -f`. Used only for
+/// matching.
+fn short_flags(cmd: &str) -> String {
+    let long = |w: &str, full: &str| w.len() >= 3 && w.starts_with("--") && full.starts_with(&w[2..]);
+    cmd.split_whitespace()
+        .map(|w| {
+            let w: String = w.chars().filter(|c| !matches!(c, '\'' | '"' | '\\')).collect();
+            let name = w.split('=').next().unwrap_or("");
+            if long(name, "recursive") {
+                "-Rr".to_string()
+            } else if long(name, "force") {
+                "-f".to_string()
+            } else if long(name, "dir") {
+                "-d".to_string()
+            } else {
+                w
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 pub fn classify_shell(cmd: &str) -> Effect {
     let c = cmd.trim();
-    if forbidden_patterns().iter().any(|r| r.is_match(c)) {
+    let short = short_flags(c);
+    if forbidden_patterns().iter().any(|r| r.is_match(c) || r.is_match(&short)) {
         return Effect::Forbidden;
     }
-    if danger_patterns().iter().any(|r| r.is_match(c)) {
+    if danger_patterns().iter().any(|r| r.is_match(c) || r.is_match(&short)) {
         return Effect::Privileged;
     }
     // Pattern matching cannot be trusted on very long or heavily chained commands: fail closed.
@@ -1114,8 +1205,32 @@ fn with_canonical(paths: Vec<PathBuf>) -> Vec<PathBuf> {
 ///
 /// A path that can't be resolved to where it really is (see [`unresolvable`]) is `Refused`, for reads
 /// and writes: what it names can't be judged, so it fails closed.
+/// Heron's homes as the protected list names them: the configured one and the default one, once
+/// each when they are the same.
+pub fn heron_homes(cfg: &Config) -> Vec<PathBuf> {
+    let mut homes = vec![cfg.home.clone()];
+    let default = crate::config::default_home();
+    if !homes.contains(&default) {
+        homes.push(default);
+    }
+    homes
+}
+
+/// The protected-file refusal for writing `path`, checked on the path as given, its canonical form
+/// and the data-volume alias of each.
+pub fn protected_write(path: &Path, workspace: &Path, cfg: &Config) -> Option<crate::protect::Refusal> {
+    let user_home = dirs::home_dir().unwrap_or_default();
+    let homes = heron_homes(cfg);
+    let forms = [path.to_path_buf(), canonical_existing(path)];
+    let aliases: Vec<PathBuf> = forms.iter().filter_map(|p| without_data_volume(p)).collect();
+    forms.iter().chain(&aliases).find_map(|p| crate::protect::refusal_for(p, workspace, &user_home, &homes)).map(|r| crate::protect::Refusal { path: path.to_path_buf(), label: r.label })
+}
+
 pub fn classify_path(path: &Path, workspace: &Path, cfg: &Config, write: bool) -> Effect {
     if unresolvable(path) {
+        return Effect::Refused;
+    }
+    if write && protected_write(path, workspace, cfg).is_some() {
         return Effect::Refused;
     }
     let roots = ReadRoots::of(cfg);
@@ -1321,6 +1436,21 @@ mod tests {
     use super::*;
 
     #[test]
+    fn long_option_spellings_are_as_dangerous_as_short_ones() {
+        for c in ["rm --recursive --force ~", "rm --force --recursive /", "rm -r --force ~/*", "rm '-rf' ~", "rm \"--recursive\" \"--force\" ~", "rm --rec --for ~", "rm --re --fo ~", "rm --r --f /", "rm --verbose -rf ~", "rm --verbose --recursive --force ~"] {
+            assert_eq!(classify_shell(c), Effect::Forbidden, "{c}");
+        }
+        for c in ["rm --recursive build", "rm --force notes.txt", "rm --dir --recursive out", "git clean --force -d", "git clean -d --force", "git clean -xdf", "git push origin main --force-with-lease",
+            "git clean --forc -dx", "git clean --f -dx", "git clean --fo -d", "git -c clean.requireForce=false clean -dx", "git push origin +main", "chown --recursive me .", "rm \\-rf build"] {
+            assert_eq!(classify_shell(c), Effect::Privileged, "{c}");
+        }
+        // Unrelated long options keep their meaning.
+        for c in ["git log --oneline -5", "ls --color=auto", "cargo build --release"] {
+            assert_ne!(classify_shell(c), Effect::Privileged, "{c}");
+        }
+    }
+
+    #[test]
     fn shell_classification() {
         for c in ["format C:", "rd /s /q C:\\", "Remove-Item -Recurse -Force C:\\", "del /s /q c:\\ "] {
             assert_eq!(classify_shell(c), Effect::Forbidden, "{c}");
@@ -1407,6 +1537,32 @@ mod tests {
             let p = Policy::new(mode, &[], &[]);
             assert_eq!(decide_for(&p, "shell", "cp ~/.npmrc copied.txt", effect, false), Verdict::Ask, "{mode:?}");
         }
+    }
+
+    #[test]
+    fn an_ask_rule_asks_in_every_mode_and_a_never_rule_still_wins() {
+        let ask = ["shell:*git push*".to_string()];
+        for mode in [Mode::Ask, Mode::Auto, Mode::Yolo] {
+            let p = Policy::new(mode, &["shell:*".into(), "*".into()], &[]).with_ask(&ask);
+            assert_eq!(decide_for(&p, "shell", "git push origin main", Effect::ProcessExec, false), Verdict::Ask, "{mode:?}");
+            assert!(p.once_only("shell", "git push origin main"));
+            assert!(!p.once_only("shell", "git status"));
+        }
+        // Read-only still refuses a change, even when an ask rule names it.
+        let ro = Policy::new(Mode::ReadOnly, &[], &[]).with_ask(&ask);
+        assert!(matches!(decide_for(&ro, "shell", "git push origin main", Effect::ProcessExec, false), Verdict::Deny(_)));
+        // A command the ask rule does not name stays allowed in yolo.
+        let open = Policy::new(Mode::Yolo, &[], &[]).with_ask(&ask);
+        assert_eq!(decide_for(&open, "shell", "git status", Effect::ProcessExec, false), Verdict::Allow);
+        // Never still beats an ask rule.
+        let never = Policy::new(Mode::Yolo, &[], &["shell:*".into()]).with_ask(&ask);
+        assert!(matches!(decide_for(&never, "shell", "git push", Effect::ProcessExec, false), Verdict::Deny(_)));
+        // A bad glob is refused, and removing a rule drops it.
+        let p = Policy::new(Mode::Ask, &[], &[]);
+        assert!(p.add_ask("shell:[push").is_err());
+        p.add_ask("shell:*git push*").unwrap();
+        assert!(p.remove_ask("shell:*git push*"));
+        assert!(p.ask_rules().is_empty());
     }
 
     #[test]
@@ -2094,5 +2250,97 @@ mod tests {
         let other = Config { home: abs("/srv/heron-b"), ..Default::default() };
         assert!(ReadRoots::of(&other).refused(&abs("/srv/heron-b/x")).is_some());
         assert!(ReadRoots::of(&other).refused(&abs("/srv/heron-a/x")).is_none());
+    }
+
+    /// A tool context in a fresh working folder of its own.
+    fn folder_ctx() -> (tempfile::TempDir, ToolCtx) {
+        let dir = tempfile::tempdir().unwrap();
+        let ws = dunce::canonicalize(dir.path()).unwrap();
+        let mut ctx = test_ctx(false);
+        ctx.workspace = ws.clone();
+        ctx.cfg = Arc::new(Config { home: ws.join(".heron-home"), ..Default::default() });
+        (dir, ctx)
+    }
+
+    fn write_effect(ctx: &ToolCtx, tool: &str, path: &str) -> Effect {
+        let args = serde_json::json!({"path": path, "content": "x", "old": "a", "new": "b"});
+        crate::tools::ToolRegistry::builtin().get(tool).unwrap().risk(&args, ctx)
+    }
+
+    fn decide_write(ctx: &ToolCtx, mode: Mode, path: &str) -> Verdict {
+        let effect = write_effect(ctx, "write_file", path);
+        Policy::new(mode, &["write_file:*".to_string(), "*".to_string()], &[]).decide(&Call { tool: "write_file", summary: path, effect, read_target: None }, ctx)
+    }
+
+    #[test]
+    fn git_hook_write_is_refused_in_every_mode() {
+        let (_dir, ctx) = folder_ctx();
+        std::fs::create_dir_all(ctx.workspace.join(".git/hooks")).unwrap();
+        for tool in WRITE_TOOLS {
+            assert_eq!(write_effect(&ctx, tool, ".git/hooks/pre-commit"), Effect::Refused, "{tool}");
+        }
+        for mode in [Mode::ReadOnly, Mode::Ask, Mode::Auto, Mode::Yolo] {
+            assert!(matches!(decide_write(&ctx, mode, ".git/hooks/pre-commit"), Verdict::Deny(_)), "{mode:?}: a rule opened a git hook");
+        }
+        assert_eq!(write_effect(&ctx, "write_file", "src/main.rs"), Effect::WorkspaceWrite, "an ordinary file stays writable");
+        assert_eq!(decide_write(&ctx, Mode::Auto, "src/main.rs"), Verdict::Allow);
+    }
+
+    #[test]
+    fn envrc_in_a_subfolder_is_refused() {
+        let (_dir, ctx) = folder_ctx();
+        assert_eq!(write_effect(&ctx, "write_file", "apps/web/.envrc"), Effect::Refused);
+        assert_eq!(write_effect(&ctx, "edit_file", "apps/web/.envrc"), Effect::Refused);
+        assert_eq!(write_effect(&ctx, "write_file", "apps/web/envrc.example"), Effect::WorkspaceWrite);
+    }
+
+    #[test]
+    fn zshrc_write_is_refused_not_asked() {
+        let (_dir, ctx) = folder_ctx();
+        assert_eq!(write_effect(&ctx, "write_file", "~/.zshrc"), Effect::Refused);
+        for mode in [Mode::Ask, Mode::Yolo] {
+            assert!(matches!(decide_write(&ctx, mode, "~/.zshrc"), Verdict::Deny(_)), "{mode:?}");
+        }
+        assert_eq!(write_effect(&ctx, "write_file", "~/notes-outside.txt"), Effect::Privileged, "another file outside the folder still asks");
+    }
+
+    #[test]
+    fn write_through_a_git_component_is_refused() {
+        let (_dir, ctx) = folder_ctx();
+        for path in ["vendor/lib/.git/objects/ab/cdef", ".git/modules/sub/hooks/post-checkout", "plain/.git/info/attributes"] {
+            assert_eq!(write_effect(&ctx, "write_file", path), Effect::Refused, "{path}");
+        }
+        #[cfg(unix)]
+        {
+            std::fs::create_dir_all(ctx.workspace.join("real/.git/hooks")).unwrap();
+            std::os::unix::fs::symlink(ctx.workspace.join("real/.git/hooks"), ctx.workspace.join("hooks-link")).unwrap();
+            assert_eq!(write_effect(&ctx, "write_file", "hooks-link/pre-push"), Effect::Refused, "through a link, the canonical form is checked");
+        }
+        assert_eq!(write_effect(&ctx, "write_file", "docs/git-notes.md"), Effect::WorkspaceWrite);
+    }
+
+    #[test]
+    fn refusal_names_the_protected_category() {
+        let (_dir, ctx) = folder_ctx();
+        let args = |p: &str| serde_json::json!({"path": p, "content": "x"});
+        assert_eq!(
+            refused_text("write_file", &args(".git/hooks/pre-commit"), &ctx, "generic".into()),
+            "Refused: .git/hooks/pre-commit is a protected file (a git hook, which runs code later). Heron's file tools can't change it in any mode."
+        );
+        assert!(refused_text("edit_file", &args(".git/config"), &ctx, "generic".into()).contains("(a repository's git config, which runs code later)"));
+        assert!(refused_text("write_file", &args("~/.zshrc"), &ctx, "generic".into()).contains("(a shell startup file, which runs code later)"));
+        assert!(refused_text("write_file", &args(".vscode/settings.json"), &ctx, "generic".into()).contains("(an editor or agent settings folder,"));
+        assert_eq!(refused_text("read_file", &args(".git/hooks/pre-commit"), &ctx, "generic".into()), "generic", "only the writing file tools get the message");
+        assert_eq!(refused_text("write_file", &args(".heron-home/notes.txt"), &ctx, "generic".into()), "generic", "a Refused write for another reason keeps its text");
+    }
+
+    #[test]
+    fn protected_read_is_unchanged() {
+        let (_dir, ctx) = folder_ctx();
+        for path in [".git/hooks/pre-commit", ".vscode/settings.json", "apps/.husky/pre-commit"] {
+            let p = ctx.workspace.join(path);
+            assert_eq!(classify_path(&p, &ctx.workspace, &ctx.cfg, false), Effect::LocalRead, "{path}");
+            assert_eq!(classify_path(&p, &ctx.workspace, &ctx.cfg, true), Effect::Refused, "{path}");
+        }
     }
 }

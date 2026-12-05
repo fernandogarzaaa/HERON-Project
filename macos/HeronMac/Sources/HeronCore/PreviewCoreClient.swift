@@ -1,5 +1,17 @@
 import Foundation
 
+/// One `setSandbox` call the preview client saw (a test hook).
+public struct PreviewSandboxRequest: Sendable, Equatable {
+    public var egress: String
+    public var hosts: [String]
+    public var denyPorts: [Int]
+    public var maxRepeats: Int
+
+    public init(egress: String, hosts: [String], denyPorts: [Int], maxRepeats: Int) {
+        self.egress = egress; self.hosts = hosts; self.denyPorts = denyPorts; self.maxRepeats = maxRepeats
+    }
+}
+
 /// A `CoreClientProtocol` backed by in-memory sample data. It drives the app shell in U4a, and stays for
 /// previews and tests after U4b adds the live client. Replies are scripted: ask for a "draft" or a "file"
 /// and a tool call waits for approval; say "fail" and the run ends with an `error`.
@@ -20,6 +32,11 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
     /// Approvals a run is waiting on, as `GET /api/approvals/live` returns them.
     private var liveRequests: [String: ApprovalRequest] = [:]
     private var beforeSendReturns: (@Sendable (String) async -> Void)?
+    private var beforeStateReturns: (@Sendable () async -> Void)?
+    private var sendFailure: CoreError?
+    private var cancelFailure: CoreError?
+    private var pinned: Set<String> = []
+    private var archived: Set<String> = []
 
     /// - Parameters:
     ///   - pace: the pause between scripted events. Zero in tests, a little in the running app.
@@ -42,12 +59,47 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
     /// returns, as a real core can deliver events before its `/api/chat` response.
     public func runBeforeSendReturns(_ body: (@Sendable (String) async -> Void)?) { lock.withLock { beforeSendReturns = body } }
 
+    /// Runs `body` once, before the next `state()` answers. A real core's scheduler can publish while the app is still loading. Later `state()` calls do not run it again.
+    public func runBeforeStateReturns(_ body: (@Sendable () async -> Void)?) { lock.withLock { beforeStateReturns = body } }
+
+    /// Publishes a `notification` event, as the core does for a finished job.
+    public func publishNotification(title: String, body: String) {
+        publish("", "", .notification(title: title, body: body))
+    }
+
     /// The risk register changed while a screen was open.
     public func simulateRiskNoticeChange() {
         with { $0.riskNotice.version += 1; $0.riskNotice.acceptedVersion = nil }
     }
 
     public func setSandbox(_ kind: String) { with { $0.sandbox = kind } }
+
+    /// What a core restart does to a conversation mid-reply: the run is gone without a `run_end`, its live
+    /// approvals are gone, what it saved stays (so `session(id:)` reports it `interrupted`), and the event
+    /// stream comes back with `resync`.
+    public func simulateCoreRestart() {
+        let stranded = lock.withLock { () -> [CheckedContinuation<ApprovalDecision, Never>] in
+            for sid in activeRuns { data.sessions[sid]?.detail.interrupted = true }
+            activeRuns.removeAll()
+            liveRequests.removeAll()
+            defer { waiters.removeAll() }
+            return waiters.values.map(\.continuation)
+        }
+        // The scripted runs see they are no longer active and publish nothing more.
+        stranded.forEach { $0.resume(returning: .deny) }
+        publish(nil, nil, .resync(oldest: lock.withLock { seq } + 1))
+    }
+
+    /// Every `sendMessage` throws `error` until it is set back to nil.
+    public func failSends(with error: CoreError?) { lock.withLock { sendFailure = error } }
+
+    /// Every `cancel` throws `error` until it is set back to nil.
+    public func failCancels(with error: CoreError?) { lock.withLock { cancelFailure = error } }
+
+    /// Sets what `/api/state` serves as `model` and `model_label` (`servesLabel: false` omits the label, as an older core does).
+    public func setModel(_ model: String, label: String?, servesLabel: Bool = true) {
+        with { $0.activeModel = model; $0.modelLabel = label; $0.servesModelLabel = servesLabel }
+    }
 
     /// Adds the long demo conversation (`PreviewDemo.longSession`) so a screen can show a transcript that
     /// overflows. It is not part of the sample data, so no other test sees it.
@@ -61,6 +113,30 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
 
     /// Makes the next `removeNever` fail with `error`, as a core that can't write `config.toml` would.
     public func failNextNeverRemoval(with error: CoreError) { with { $0.neverRemovalFailure = error } }
+
+    /// Makes the next `connectSource` or `disconnectSource` fail with `error`, as a core that can't reach a mail server would.
+    public func failNextSourceChange(with error: CoreError) { with { $0.sourceFailure = error } }
+    /// The next `settings()` read fails (the rows can't be refreshed after a connect).
+    public func failNextSettingsRead(with error: CoreError) { with { $0.settingsFailure = error } }
+
+    /// Marks a provider as having (or lacking) an OAuth client in this build.
+    public func setOAuthConfigured(_ provider: OAuthProviderID, _ configured: Bool) {
+        with { d in if let i = d.oauth.firstIndex(where: { $0.provider == provider }) { d.oauth[i].clientConfigured = configured } }
+    }
+
+    /// The signed-in "browser" finishes the sign-in after this many `oauthAccounts()` polls (default 2). Nil: never.
+    public func completeSignIn(afterPolls polls: Int?, address: String = "sam@example.com") {
+        with { $0.oauthPollsLeft = polls; $0.oauthAddress = address }
+    }
+
+    public func failNextOAuthStart(with error: CoreError) { with { $0.oauthStartFailure = error } }
+    public func failNextOAuthSync(with error: CoreError) { with { $0.oauthSyncFailure = error } }
+
+    /// Providers `syncOAuth` was called for, oldest first.
+    public var oauthSyncs: [OAuthProviderID] { with { $0.oauthSyncs } }
+
+    /// Every request `connectSource` has accepted or refused, oldest first.
+    public var sourceRequests: [SourceConnection] { with { $0.sourceRequests } }
 
     /// Adds a short conversation whose reply holds very long tool output (`PreviewDemo.longToolOutput`).
     public func seedLongToolOutputConversation(id: String = "s-tool") {
@@ -77,8 +153,14 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
     // MARK: State and conversations
 
     public func state() async throws -> CoreState {
-        with { d in
-            CoreState(name: d.persona.name, version: "1.0.0-preview", model: d.activeModel, mode: d.mode,
+        let hook = lock.withLock { () -> (@Sendable () async -> Void)? in
+            let hook = beforeStateReturns
+            beforeStateReturns = nil
+            return hook
+        }
+        if let hook { await hook() }
+        return with { d in
+            CoreState(name: d.persona.name, version: "1.0.0-preview", model: d.activeModel, modelLabel: d.servesModelLabel ? (d.modelLabel ?? d.activeModel) : nil, mode: d.mode,
                       workspace: d.workspace, paused: d.paused, waiting: d.parked.filter { $0.status == "pending" }.count,
                       unread: d.inbox.filter { !$0.read }.count, memories: d.memories.count, onboarded: d.onboarded,
                       riskNoticeAccepted: d.riskNotice.acceptedVersion == d.riskNotice.version,
@@ -86,8 +168,35 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
         }
     }
 
-    public func sessions() async throws -> [SessionSummary] {
-        with { d in d.sessions.values.sorted { $0.summary.updatedAt > $1.summary.updatedAt }.map(\.summary) }
+    /// As the core lists them: no empty sessions, pinned first, then the most recent.
+    public func sessions() async throws -> [SessionSummary] { listed(archived: false) }
+
+    public func archivedSessions() async throws -> [SessionSummary] { listed(archived: true) }
+
+    private func listed(archived wanted: Bool) -> [SessionSummary] {
+        lock.withLock {
+            data.sessions.values
+                .filter { $0.summary.messages > 0 && archived.contains($0.summary.id) == wanted }
+                .sorted { $0.summary.updatedAt > $1.summary.updatedAt }
+                .map { s in
+                    var summary = s.summary
+                    summary.pinned = pinned.contains(summary.id)
+                    summary.archived = wanted
+                    return summary
+                }
+                .enumerated().sorted { ($0.element.pinned ? 0 : 1, $0.offset) < ($1.element.pinned ? 0 : 1, $1.offset) }.map(\.element)
+        }
+    }
+
+    public func updateSession(id: String, title: String?, pinned pin: Bool?, archived archive: Bool?) async throws {
+        let name = title?.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let name, name.isEmpty || name.count > 120 { throw CoreError.failed(name.isEmpty ? "A conversation needs a name." : "Keep the name to 120 characters.") }
+        try lock.withLock {
+            guard data.sessions[id] != nil else { throw CoreError.notFound }
+            if let name { data.sessions[id]?.summary.title = name; data.sessions[id]?.detail.title = name }
+            if let pin { if pin { pinned.insert(id) } else { pinned.remove(id) } }
+            if let archive { if archive { archived.insert(id) } else { archived.remove(id) } }
+        }
     }
 
     public func session(id: String) async throws -> SessionDetail {
@@ -102,10 +211,15 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
 
     public func deleteSession(id: String) async throws {
         if lock.withLock({ activeRuns.contains(id) }) { throw CoreError.failed("Stop the running reply before deleting this conversation.") }
-        with { _ = $0.sessions.removeValue(forKey: id) }
+        lock.withLock {
+            data.sessions.removeValue(forKey: id)
+            pinned.remove(id)
+            archived.remove(id)
+        }
     }
 
     public func sendMessage(sessionID: String?, message: String, title: String?) async throws -> ChatStart {
+        if let failure = lock.withLock({ sendFailure }) { throw failure }
         let accepted = with { $0.riskNotice.acceptedVersion == $0.riskNotice.version }
         guard accepted else { throw CoreError.riskNoticeNotAccepted }
         let sid = sessionID ?? "s-\(UUID().uuidString.prefix(8).lowercased())"
@@ -129,12 +243,17 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
     }
 
     public func cancel(sessionID: String) async throws -> Bool {
+        if let failure = lock.withLock({ cancelFailure }) { throw failure }
         let wasActive = lock.withLock { activeRuns.contains(sessionID) }
         guard wasActive else { return false }
         // Release a run that waits for an approval, then end it.
         let ids = lock.withLock { Array(waiters.keys) }
         for id in ids where lock.withLock({ waiters[id]?.sid == sessionID }) { resolveWaiter(id, .deny, event: "cancelled") }
-        _ = lock.withLock { activeRuns.remove(sessionID) }
+        // As on the core: the stopped reply is kept unfinished, so the conversation reopens as `interrupted`.
+        lock.withLock {
+            activeRuns.remove(sessionID)
+            data.sessions[sessionID]?.detail.interrupted = true
+        }
         publish(sessionID, nil, .cancelled)
         publish(sessionID, nil, .runEnd)
         return true
@@ -212,10 +331,11 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
         }
     }
 
-    public func addMemory(content: String, kind: String) async throws -> Int {
+    public func addMemory(content: String, kind: String, source: String, confirmed: Bool) async throws -> Int {
         with { d in
             let id = (d.memories.map(\.id).max() ?? 0) + 1
-            d.memories.append(Memory(id: id, kind: kind, content: content, source: "user", confirmed: true, uses: 0, createdAt: now))
+            let trusted = confirmed && ["user", "onboarding", "about", "agent", "auto"].contains(source)
+            d.memories.append(Memory(id: id, kind: kind, content: content, source: source, confirmed: trusted, uses: 0, createdAt: now))
             return id
         }
     }
@@ -312,6 +432,8 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
     public func selectProvider(id: String) async throws {
         try with { d in
             guard let p = d.providers.first(where: { $0.id == id }) else { throw CoreError.notFound }
+            // As the core does: a model name belongs to the CLI it was set for.
+            if !p.isActive { d.cliModel = "" }
             for i in d.providers.indices { d.providers[i].isActive = d.providers[i].id == id }
             d.activeModel = p.displayName
         }
@@ -322,14 +444,17 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
     // MARK: Settings
 
     public func settings() async throws -> CoreSettings {
-        with { d in
-            CoreSettings(workspace: d.workspace, mode: d.mode, ruleNotices: d.ruleNotices,
+        try with { d in
+            if let failure = d.settingsFailure { d.settingsFailure = nil; throw failure }
+            return CoreSettings(workspace: d.workspace, mode: d.mode, ruleNotices: d.ruleNotices,
                          allowSubscriptionUnattended: d.allowSubscriptionUnattended, connections: d.connections,
-                         awareness: d.awareness, phoneConnected: false)
+                         awareness: d.awareness, phoneConnected: false, cliModel: d.cliModel,
+                         egress: d.egress, egressAllow: d.egressAllow, denyLocalPorts: d.denyLocalPorts, maxRepeats: d.maxRepeats)
         }
     }
 
     public func setUnattendedSubscription(_ allowed: Bool) async throws { with { $0.allowSubscriptionUnattended = allowed } }
+    public func setCLIModel(_ model: String) async throws { with { $0.cliModel = model } }
     public func setAwareness(_ enabled: Bool) async throws { with { $0.awareness = enabled } }
     public func grants() async throws -> [Grant] { with { $0.grants } }
 
@@ -350,7 +475,151 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
         }
     }
 
+    /// Checks the fields as the core does (same sentences), then marks the row connected.
+    public func connectSource(_ source: SourceConnection) async throws {
+        try with { d in
+            d.sourceRequests.append(source)
+            if let failure = d.sourceFailure { d.sourceFailure = nil; throw failure }
+            func filled(_ text: String) -> Bool { !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+            let detail: String
+            switch source {
+            case .documents(let path):
+                guard filled(path) else { throw CoreError.failed("Enter the folder that holds your notes or documents.") }
+                detail = "\(countPhrase(1, "folder")), \(countPhrase(12, "file")) indexed"
+            case .calendar(let url):
+                guard filled(url) else { throw CoreError.failed("Paste your calendar's private ICS link.") }
+                detail = "\(countPhrase(8, "item")) indexed"
+            case .email(let host, let username, let password, _, _):
+                guard filled(host) else { throw CoreError.failed("Enter your mail server, for example imap.gmail.com.") }
+                guard filled(username) else { throw CoreError.failed("Enter your email address.") }
+                guard filled(password) else { throw CoreError.failed("Enter the app password for this account.") }
+                detail = username
+            case .computer:
+                detail = "\(countPhrase(20, "item")) indexed"
+            case .localCalendar(let events):
+                detail = "\(countPhrase(events.count, "event")) indexed"
+            case .localMail(let messages):
+                detail = "\(countPhrase(messages.count, "message")) indexed"
+            }
+            guard let i = d.connections.firstIndex(where: { $0.id == source.sourceID }) else { throw CoreError.notFound }
+            d.connections[i].connected = true
+            d.connections[i].detail = detail
+        }
+    }
+
+    public func disconnectSource(id: String) async throws {
+        try with { d in
+            if let failure = d.sourceFailure { d.sourceFailure = nil; throw failure }
+            guard let i = d.connections.firstIndex(where: { $0.id == id }) else { throw CoreError.notFound }
+            d.connections[i].connected = false
+            d.connections[i].detail = "Not connected"
+        }
+    }
+
+    public func oauthAccounts() async throws -> [OAuthAccount] {
+        with { d in
+            if let provider = d.pendingOAuth, let left = d.oauthPollsLeft {
+                if left <= 1 {
+                    if let i = d.oauth.firstIndex(where: { $0.provider == provider }) { d.oauth[i].connected = true; d.oauth[i].account = d.oauthAddress }
+                    d.pendingOAuth = nil
+                    d.oauthPollsLeft = nil
+                } else {
+                    d.oauthPollsLeft = left - 1
+                }
+            }
+            return d.oauth
+        }
+    }
+
+    public func startOAuth(provider: OAuthProviderID) async throws -> URL {
+        try with { d in
+            if let failure = d.oauthStartFailure { d.oauthStartFailure = nil; throw failure }
+            guard d.oauth.first(where: { $0.provider == provider })?.clientConfigured == true else {
+                throw CoreError.failed("This build has no public desktop OAuth client ID.")
+            }
+            d.pendingOAuth = provider
+            return URL(string: "https://accounts.example.com/consent?provider=\(provider.rawValue)")!
+        }
+    }
+
+    public func syncOAuth(provider: OAuthProviderID) async throws {
+        try with { d in
+            d.oauthSyncs.append(provider)
+            if let failure = d.oauthSyncFailure { d.oauthSyncFailure = nil; throw failure }
+        }
+    }
+
+    public func disconnectOAuth(provider: OAuthProviderID) async throws {
+        try with { d in
+            guard let i = d.oauth.firstIndex(where: { $0.provider == provider && $0.connected }) else { throw CoreError.notFound }
+            d.oauth[i].connected = false
+            d.oauth[i].account = nil
+        }
+    }
+
     public func usage() async throws -> UsageReport { with { $0.usage } }
+
+    // MARK: Sandbox
+
+    /// Sets what `GET /api/toolchain` serves (a test hook).
+    public func setToolchain(_ status: ToolchainStatus) { with { $0.toolchain = status } }
+
+    /// Every `since` a `trustToolchain` call carried, in order (a test hook).
+    public var toolchainTrustRequests: [Int?] { with { $0.toolchainTrustRequests } }
+
+    /// Every `setSandbox` call, in order (a test hook).
+    public var sandboxRequests: [PreviewSandboxRequest] { with { $0.sandboxRequests } }
+
+    public func toolchain() async throws -> ToolchainStatus {
+        try with { d in
+            if let failure = d.toolchainFailure { d.toolchainFailure = nil; throw failure }
+            return d.toolchain
+        }
+    }
+
+    /// Makes the next `toolchain()` read fail with `error` (a test hook).
+    public func failNextToolchainRead(with error: CoreError) { with { $0.toolchainFailure = error } }
+
+    /// As the core does: a `since` that is no longer the recorded one is refused with its sentence, and the toolchain stays as it was.
+    public func trustToolchain(since: Int?) async throws -> ToolchainStatus {
+        try with { d in
+            d.toolchainTrustRequests.append(since)
+            if let recorded = d.toolchain.since, d.toolchain.state == .changed, since != recorded {
+                throw CoreError.failed("The toolchain changed again since you looked. Check it again before you trust it.")
+            }
+            d.toolchain = ToolchainStatus(state: .trusted)
+            return d.toolchain
+        }
+    }
+
+    /// Checks the fields as the core does (same sentences), then keeps them.
+    public func setSandbox(egress: String, hosts: [String], denyPorts: [Int], maxRepeats: Int) async throws {
+        try with { d in
+            d.sandboxRequests.append(PreviewSandboxRequest(egress: egress, hosts: hosts, denyPorts: denyPorts, maxRepeats: maxRepeats))
+            guard egress == "allowlist" || egress == "open" else { throw CoreError.failed("egress must be \"allowlist\" or \"open\".") }
+            guard maxRepeats != 1, maxRepeats >= 0 else { throw CoreError.failed("max_repeats must be 0 or at least 2.") }
+            guard !denyPorts.contains(0) else { throw CoreError.failed("Port 0 can't be denied.") }
+            guard denyPorts.allSatisfy({ $0 <= 65535 }) else { throw CoreError.failed("deny_local_ports must be a list of port numbers.") }
+            for host in hosts where !Self.isHostName(host) { throw CoreError.failed("Not a host name: \(host).") }
+            d.egress = egress
+            d.egressAllow = hosts
+            d.denyLocalPorts = denyPorts
+            d.maxRepeats = maxRepeats
+        }
+    }
+
+    /// The core's rule for an allowlist entry: dot-separated letters, digits and hyphens, or `*.` and a name of two labels or more.
+    static func isHostName(_ entry: String) -> Bool {
+        let wildcard = entry.hasPrefix("*.")
+        let name = wildcard ? String(entry.dropFirst(2)) : entry
+        let labels = name.split(separator: ".", omittingEmptySubsequences: false)
+        func labelOK(_ l: Substring) -> Bool {
+            !l.isEmpty && l.count <= 63 && !l.hasPrefix("-") && !l.hasSuffix("-")
+                && l.unicodeScalars.allSatisfy { $0.isASCII && (CharacterSet.alphanumerics.contains($0) || $0 == "-") }
+        }
+        return name.count <= 253 && labels.allSatisfy(labelOK)
+            && !(labels.last?.allSatisfy(\.isNumber) ?? true) && (!wildcard || labels.count >= 2)
+    }
 
     // MARK: Scripted runs
 

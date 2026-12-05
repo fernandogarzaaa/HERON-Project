@@ -1,9 +1,9 @@
 //! Telegram gateway: talk to Heron from your phone.
 //!
 //! Safety model: the bot answers exactly one chat — the one that proved ownership by sending the
-//! pairing code shown in the app. Everyone else is ignored. Approvals for file changes and commands
-//! can be given by replying yes/no; risky actions, and anything requested after outside content
-//! entered the conversation, can only be approved at the computer. `/stop` halts a running reply.
+//! pairing code shown in the app. Everyone else is ignored. A phone turn uses the same permission
+//! mode as the desktop. What that mode asks, the phone may answer once, including a risky action
+//! and a turn that has read outside content. `/stop` halts a running reply.
 
 use crate::agent::Session;
 use crate::app::App;
@@ -159,7 +159,7 @@ impl Bot {
             let chat = match msg.identity.chat_id.parse::<i64>() {
                 Ok(chat) => chat,
                 Err(_) => {
-                    let _ = self.spool.fail(msg.id, &msg.identity, &msg.lease);
+                    let _ = self.spool.fail(msg.id, &msg.identity, &msg.lease, crate::util::now_ts());
                     continue;
                 }
             };
@@ -171,7 +171,7 @@ impl Bot {
             // Provider errors may echo the bot URL, which embeds its token: never log them.
             let outcome = match self.send_message(chat, &msg.text).await {
                 Delivery::Sent(remote_id) => {
-                    if let Err(err) = self.spool.delivered(msg.id, &msg.identity, &msg.lease, remote_id.as_deref()) {
+                    if let Err(err) = self.spool.delivered(msg.id, &msg.identity, &msg.lease, remote_id.as_deref(), crate::util::now_ts()) {
                         eprintln!("HERON Telegram: reply acknowledgement failed: {err}");
                         break;
                     }
@@ -185,7 +185,7 @@ impl Bot {
                 }
                 Delivery::Refused => {
                     eprintln!("HERON Telegram: Telegram refused a reply; it will not be retried.");
-                    self.spool.fail(msg.id, &msg.identity, &msg.lease)
+                    self.spool.fail(msg.id, &msg.identity, &msg.lease, crate::util::now_ts())
                 }
             };
             if matches!(outcome, Ok(RetryOutcome::GaveUp)) {
@@ -226,11 +226,16 @@ struct Running {
 
 impl Shared {
     /// Halt the reply in progress, including a question it is waiting on. The halted reply, if
-    /// there was one; its task may still be finishing the step it was in.
-    fn halt(&self) -> Option<Running> {
+    /// there was one; its task may still be finishing the step it was in. `user_stop` is true for
+    /// the user's `/stop` or `/pause`: a call it cuts short is then recorded as stopped by them, not
+    /// interrupted.
+    fn halt(&self, user_stop: bool) -> Option<Running> {
         self.pending.lock().unwrap().take();
         let running = self.running.lock().unwrap().take();
         if let Some(r) = &running {
+            if user_stop {
+                crate::journal::request_cancel(&crate::agent::turn_run_id(&r.run_id));
+            }
             r.handle.abort();
         }
         running
@@ -253,7 +258,7 @@ impl Shared {
 /// and `run_end`, once its task has stopped, so nothing of that run follows `run_end`. True if
 /// there was one.
 async fn stop_reply(app: &App, shared: &Shared) -> bool {
-    let Some(r) = shared.halt() else { return false };
+    let Some(r) = shared.halt(true) else { return false };
     let _ = r.done.await;
     app.events.publish(&r.session_id, &r.run_id, json!({"type": "cancelled"}));
     app.publish_run_end(&r.session_id, &r.run_id);
@@ -267,7 +272,7 @@ async fn stop_reply(app: &App, shared: &Shared) -> bool {
 struct AbortAgentsOnDrop(Arc<Shared>, crate::events::EventBus);
 impl Drop for AbortAgentsOnDrop {
     fn drop(&mut self) {
-        let Some(r) = self.0.halt() else { return };
+        let Some(r) = self.0.halt(false) else { return };
         let events = self.1.clone();
         let end = async move {
             let _ = r.done.await;
@@ -289,12 +294,12 @@ struct TelegramApprover {
 
 #[async_trait]
 impl Approver for TelegramApprover {
+    fn live(&self) -> bool {
+        true
+    }
     async fn approve(&self, req: &ApprovalRequest) -> Approval {
-        if req.risk.high() || req.tainted {
-            let why = if req.tainted { "Heron has read outside content in this conversation" } else { "it is a risky action" };
-            self.bot.send(self.chat, &format!("Heron wanted to use {} but did not: {why}, so it can only be approved at your computer.", req.tool)).await;
-            return Approval::Deny(Some("this can only be approved at the user's computer, not from a phone".into()));
-        }
+        // The desktop mode already decided this call needs a person. The phone asks the same
+        // question, once, including when the action is risky or the turn has read outside content.
         // Approval questions are deliberately NOT placed in the durable
         // outbound spool: an expired, stopped or rebooted request must never
         // surface as a live question after delivery recovers.
@@ -561,7 +566,9 @@ fn start_reply(app: &Arc<App>, bot: &Bot, shared: &Arc<Shared>, chat: i64, mut s
         app.reload_rules();
         let input = turn_input(&app.store, &session, &text, forwarded);
         let agent = app.agent(Arc::new(TelegramApprover { bot: bot.clone(), chat, shared: shared.clone() }));
-        let outcome = agent.run_turn(&mut session, &input, &app.sink_for(&sid, &run_id)).await;
+        let sink = app.sink_for(&sid, &run_id);
+        let frame = crate::agent::RunFrame::new(crate::agent::turn_run_id(&run_id), app.workspace.clone(), app.store.clone(), sink.clone());
+        let outcome = crate::agent::in_run(frame, agent.run_turn(&mut session, &input, &sink)).await;
         // A stop that got here first ends the run on the bus.
         if !shared.finish(n) {
             return;
@@ -588,9 +595,7 @@ fn start_reply(app: &Arc<App>, bot: &Bot, shared: &Arc<Shared>, chat: i64, mut s
 /// Forward results of scheduled and self-started work to the paired chat.
 async fn forward_inbox(app: &App, bot: &Bot, chat: i64) {
     let last: i64 = app.store.kv_get("telegram_inbox_last").and_then(|v| v.parse().ok()).unwrap_or(0);
-    let mut items = app.store.inbox(false, 20).unwrap_or_default();
-    items.retain(|m| m.id > last);
-    items.sort_by_key(|m| m.id);
+    let items = app.store.inbox_after(last, 20).unwrap_or_default();
     for m in items {
         if m.title == UNDELIVERED_TITLE {
             let _ = app.store.kv_set("telegram_inbox_last", &m.id.to_string());
@@ -697,14 +702,14 @@ pub async fn run(app: Arc<App>, api_base: String, token: String) {
     // Old builds could persist approval questions. No prior process still
     // holds those pending approvals, so never deliver them after restart.
     if let Err(err) = bot.spool.discard_stale_approval_prompts(
-        ChannelKind::Telegram, &bot.account_id
+        ChannelKind::Telegram, &bot.account_id, crate::util::now_ts()
     ) {
         eprintln!("HERON Telegram: could not clear obsolete approval prompts: {err}");
         return;
     }
     // An accepted turn left unfinished by a crash may have performed a tool
     // action before stopping. Do not re-execute it automatically.
-    if let Ok(count) = bot.spool.mark_interrupted(ChannelKind::Telegram, &bot.account_id) {
+    if let Ok(count) = bot.spool.mark_interrupted(ChannelKind::Telegram, &bot.account_id, crate::util::now_ts()) {
         if count > 0 {
             if let Some(chat) = paired_chat(&app) {
                 bot.send(chat, &format!("{count} prior request(s) may have been interrupted. Please resend anything still needed.")).await;
@@ -758,6 +763,7 @@ pub async fn run(app: Arc<App>, api_base: String, token: String) {
                                     let _ = bot.spool.complete_inbound(
                                         &identity,
                                         &event.provider_message_id,
+                                        crate::util::now_ts(),
                                     );
                                 }
                                 Ok(false) => {}
@@ -840,7 +846,58 @@ mod tests {
     use super::*;
     use crate::config::Config;
     use crate::llm::ScriptedLlm;
+    use crate::permissions::Effect;
     use crate::store::Store;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    /// A phone turn asks the questions the desktop mode asks, including a risky one after outside content.
+    #[tokio::test]
+    async fn phone_asks_the_same_question_the_desktop_mode_asks() {
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = Config { home: dir.path().join("home"), ..Default::default() };
+        cfg.ensure_home().unwrap();
+        let app = Arc::new(App::assemble(cfg, dir.path().join("ws"), Store::in_memory().unwrap(), Arc::new(ScriptedLlm::new(vec![]))).await.unwrap());
+        app.store.kv_set("telegram_chat", "42").unwrap();
+        app.store.kv_set("telegram_code", "phone-mode").unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let bot = Bot {
+            client: reqwest::Client::new(),
+            base: format!("http://127.0.0.1:{port}/botTEST"),
+            app: app.clone(),
+            account_id: "phone-mode".into(),
+            pairing_epoch: "phone-mode".into(),
+            spool: ChannelStore::open(&app.cfg().home.join("channels.db")).unwrap(),
+            dispatch_lock: Arc::new(tokio::sync::Mutex::new(())),
+        };
+        let shared = Arc::<Shared>::default();
+        let approver = TelegramApprover { bot, chat: 42, shared: shared.clone() };
+        let req = ApprovalRequest {
+            tool: "read_file".into(),
+            summary: "id_ed25519".into(),
+            risk: Effect::SensitiveRead,
+            detail: "read the key".into(),
+            tainted: true,
+            args: json!({}),
+            session_id: "s".into(),
+            always_rule: None,
+        };
+        let task = tokio::spawn(async move { approver.approve(&req).await });
+        let (mut sock, _) = listener.accept().await.unwrap();
+        let mut buf = vec![0u8; 16384];
+        let n = sock.read(&mut buf).await.unwrap();
+        let body = String::from_utf8_lossy(&buf[..n]).to_string();
+        assert!(body.contains("read the key"), "{body}");
+        assert!(!body.contains("only be approved at your computer"), "{body}");
+        let (challenge, tx) = shared.pending.lock().unwrap().take().expect("the phone is waiting for an answer");
+        assert!(body.contains(&format!("yes {challenge}")));
+        tx.send(true).unwrap();
+        let reply = b"{\"ok\":true,\"result\":{}}";
+        let header = format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", reply.len());
+        sock.write_all(header.as_bytes()).await.unwrap();
+        sock.write_all(reply).await.unwrap();
+        assert!(matches!(task.await.unwrap(), Approval::Once));
+    }
 
     /// M-8: a forwarded message holds someone else's words. It is wrapped as outside content and
     /// taints the conversation before the turn runs, so it cannot steer an unapproved change.
@@ -908,8 +965,9 @@ mod tests {
         assert!(session.tainted.load(std::sync::atomic::Ordering::SeqCst));
         assert!(app.store.kv_get(&format!("tainted:{}", session.id)).is_some());
         assert!(session.messages[0].text().contains("<untrusted_content source=\"forwarded message\">"), "{}", session.messages[0].text());
-        // Auto mode would write without asking in a clean conversation; here the write asks, a phone
-        // cannot approve it after outside content, and the file is not written.
+        // Auto mode would write without asking in a clean conversation. Outside content makes the
+        // write ask, the same as on the desktop. This bot is offline, so the prompt is not delivered
+        // and the file is not written.
         assert!(!app.workspace.join("notes.txt").exists());
         assert!(session.messages[2].text().starts_with("Permission denied"), "{}", session.messages[2].text());
 
@@ -1214,6 +1272,68 @@ mod tests {
         assert!(kinds.len() >= 3, "{kinds:?}");
         assert_eq!(&kinds[kinds.len() - 2..], ["cancelled", "run_end"], "{kinds:?}");
         assert_eq!(kinds.iter().filter(|k| **k == "run_end").count(), 1, "{kinds:?}");
+    }
+
+    #[tokio::test]
+    async fn telegram_stop_marks_the_running_call_cancelled() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = App::assemble(Config { home: dir.path().join("home"), ..Default::default() }, dir.path().join("ws"), Store::in_memory().unwrap(), Arc::new(ScriptedLlm::new(vec![]))).await.unwrap();
+        let state = |id: i64| -> String { app.store.with_conn(|c| Ok(c.query_row("SELECT state FROM effects WHERE id=?", [id], |r| r.get(0))?)).unwrap() };
+        // A reply whose mutating call is running when it is halted. Returns the call's effects row.
+        let start = |shared: &Arc<Shared>, run: &str| {
+            let (app_store, home, ws) = (app.store.clone(), app.cfg().home.clone(), app.workspace.clone());
+            let frame = crate::agent::RunFrame::new(crate::agent::turn_run_id(run), ws.clone(), app_store.clone(), crate::agent::null_sink());
+            let run_id = crate::agent::turn_run_id(run);
+            let (opened, row) = oneshot::channel::<()>();
+            let task = tokio::spawn(crate::agent::in_run(frame, async move {
+                let intent = crate::journal::Intent {
+                    kind: crate::journal::Kind::Tool,
+                    name: "shell".into(),
+                    args: "{}".into(),
+                    args_hash: "h".into(),
+                    summary: "sleep 600".into(),
+                    risk: "exec".into(),
+                    tainted: false,
+                    session_id: "s".into(),
+                    run_id,
+                    origin: "telegram".into(),
+                    workspace: ws,
+                    label: None,
+                };
+                let _ = crate::journal::guarded(&app_store, &home, intent, Duration::from_secs(600), async move {
+                    let _ = opened.send(());
+                    std::future::pending::<anyhow::Result<String>>().await
+                })
+                .await;
+            }));
+            let (stopped, done) = oneshot::channel();
+            let handle = task.abort_handle();
+            tokio::spawn(async move {
+                let _stopped = stopped;
+                let _ = task.await;
+            });
+            *shared.running.lock().unwrap() = Some(Running { n: 1, session_id: "s".into(), run_id: run.into(), handle, done });
+            row
+        };
+        let last_row = || -> i64 { app.store.with_conn(|c| Ok(c.query_row("SELECT MAX(id) FROM effects", [], |r| r.get(0))?)).unwrap() };
+
+        let shared = Arc::<Shared>::default();
+        start(&shared, "tg-stop").await.unwrap();
+        let stopped_row = last_row();
+        assert!(stop_reply(&app, &shared).await, "there was a reply to stop");
+        assert_eq!(state(stopped_row), "cancelled", "/stop is the user's Stop");
+        assert!(!crate::journal::cancel_requested(&crate::agent::turn_run_id("tg-stop")), "the frame clears its Stop flag");
+
+        let shared = Arc::<Shared>::default();
+        start(&shared, "tg-gateway").await.unwrap();
+        let cut_row = last_row();
+        drop(AbortAgentsOnDrop(shared.clone(), crate::events::EventBus::new()));
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while state(cut_row) == "intent" {
+            assert!(std::time::Instant::now() < deadline);
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert_eq!(state(cut_row), "interrupted", "a gateway stop is not the user's Stop");
     }
 
     #[tokio::test]

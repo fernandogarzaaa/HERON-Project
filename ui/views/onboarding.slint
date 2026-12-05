@@ -20,6 +20,23 @@ import { Theme } from "../components/theme.slint";
 import { SectionTitle, LabeledInput, ChoiceCard, StepIndicator } from "../components/atoms.slint";
 import { SourceCard, SourceItem } from "../components/source_card.slint";
 
+// Each step is created when it becomes current, so the fade runs once
+// per visit. Reduced motion shows the step at once.
+component StepFade inherits VerticalBox {
+    in property <bool> reduce-motion: false;
+    property <float> shown: 0;
+    animate shown { duration: root.reduce-motion ? 0ms : 220ms; easing: ease-out; }
+    appear := Timer {
+        interval: 16ms;
+        running: !root.reduce-motion && root.shown == 0;
+        triggered => { root.shown = 1; }
+    }
+    opacity: root.reduce-motion ? 1 : root.shown;
+    padding: 0px;
+    spacing: 14px;
+    @children
+}
+
 export component OnboardingView inherits Rectangle {
     // Flow state, owned by the Rust side.
     in property <int> current_step: 0;
@@ -98,9 +115,15 @@ export component OnboardingView inherits Rectangle {
                 progress: progress;
                 reduce-motion: reduce-motion;
             }
+            Text {
+                text: current_step == 0 ? "Step 1 of 4. Connect a model, or use the demo." : current_step == 1 ? "Step 2 of 4. A few sentences are enough. You can change them later under Memory." : current_step == 2 ? "Step 3 of 4. Each connection stays on this computer until you press Learn from it." : "Step 4 of 4. You can change this later under Awareness.";
+                font-size: 15px;
+                color: Theme.ink;
+                wrap: word-wrap;
+            }
 
             // Step 1: connect a model. The only step that gates moving on.
-            if current_step == 0: VerticalBox {
+            if current_step == 0: StepFade { reduce-motion: root.reduce-motion;
                 padding: 0px;
                 spacing: 14px;
                 SectionTitle { label: "Connect an AI model"; }
@@ -126,7 +149,7 @@ export component OnboardingView inherits Rectangle {
             }
 
             // Step 2: tell Heron about yourself.
-            if current_step == 1: VerticalBox {
+            if current_step == 1: StepFade { reduce-motion: root.reduce-motion;
                 padding: 0px;
                 spacing: 14px;
                 SectionTitle { label: "Tell Heron about yourself"; }
@@ -155,7 +178,7 @@ export component OnboardingView inherits Rectangle {
             }
 
             // Step 3: connect your world.
-            if current_step == 2: VerticalBox {
+            if current_step == 2: StepFade { reduce-motion: root.reduce-motion;
                 padding: 0px;
                 spacing: 14px;
                 SectionTitle { label: "Connect your world"; }
@@ -189,7 +212,7 @@ export component OnboardingView inherits Rectangle {
             }
 
             // Step 4: decide how much Heron does on its own.
-            if current_step == 3: VerticalBox {
+            if current_step == 3: StepFade { reduce-motion: root.reduce-motion;
                 padding: 0px;
                 spacing: 14px;
                 SectionTitle { label: "Decide how much Heron does on its own"; }

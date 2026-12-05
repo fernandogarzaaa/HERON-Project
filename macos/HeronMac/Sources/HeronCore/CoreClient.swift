@@ -25,7 +25,11 @@ public final class CoreClient: CoreClientProtocol, Sendable {
 
     // MARK: Transport
 
-    private func urlRequest(_ method: String, _ path: String, query: [URLQueryItem] = [], body: [String: Any]? = nil) throws -> URLRequest {
+    /// Longer than any approved action may run in the core (its tool timeout).
+    static let approvedActionTimeout: TimeInterval = 30 * 60
+
+    private func urlRequest(_ method: String, _ path: String, query: [URLQueryItem] = [], body: [String: Any]? = nil,
+                            timeout: TimeInterval? = nil) throws -> URLRequest {
         var components = URLComponents(url: base, resolvingAgainstBaseURL: false)!
         components.percentEncodedPath = "/api" + path // segments are already percent-encoded by `segment`
         if !query.isEmpty {
@@ -37,6 +41,7 @@ public final class CoreClient: CoreClientProtocol, Sendable {
         }
         var request = URLRequest(url: components.url!)
         request.httpMethod = method
+        if let timeout { request.timeoutInterval = timeout }
         request.setValue(endpoint.token, forHTTPHeaderField: "x-heron-token")
         if let body {
             // axum's `Json` extractor rejects a body without this header.
@@ -53,8 +58,8 @@ public final class CoreClient: CoreClientProtocol, Sendable {
     /// Sends the request and returns the body of a 2xx answer; any other status becomes a `CoreError`.
     @discardableResult
     private func send(_ method: String, _ path: String, query: [URLQueryItem] = [], body: [String: Any]? = nil,
-                      conflict: CoreError? = nil) async throws -> Data {
-        let (data, response) = try await transport(try urlRequest(method, path, query: query, body: body))
+                      conflict: CoreError? = nil, timeout: TimeInterval? = nil) async throws -> Data {
+        let (data, response) = try await transport(try urlRequest(method, path, query: query, body: body, timeout: timeout))
         guard (200..<300).contains(response.statusCode) else { throw Self.error(status: response.statusCode, body: data, conflict: conflict) }
         return data
     }
@@ -118,6 +123,18 @@ public final class CoreClient: CoreClientProtocol, Sendable {
     public func session(id: String) async throws -> SessionDetail { try CoreWire.session(try await send("GET", "/sessions/\(segment(id))")) }
     public func deleteSession(id: String) async throws { try await send("DELETE", "/sessions/\(segment(id))") }
 
+    public func archivedSessions() async throws -> [SessionSummary] {
+        try CoreWire.sessions(try await send("GET", "/sessions", query: [URLQueryItem(name: "archived", value: "true")]))
+    }
+
+    public func updateSession(id: String, title: String?, pinned: Bool?, archived: Bool?) async throws {
+        var body: [String: Any] = [:]
+        if let title { body["title"] = title }
+        if let pinned { body["pinned"] = pinned }
+        if let archived { body["archived"] = archived }
+        try await send("POST", "/sessions/\(segment(id))", body: body)
+    }
+
     /// `POST /api/chat` answers with the run's events as SSE. This reads only up to its `session` event and then
     /// drops the response: the run goes on without it (heron-v1.md §3), and its events reach the app once, on `events(since:)`.
     /// The core has no title field on `/api/chat`: `title` is accepted for the protocol and not sent (DESIGN-CHOICES.md).
@@ -141,7 +158,7 @@ public final class CoreClient: CoreClientProtocol, Sendable {
                 guard let event = try? CoreWire.envelope(Data(sse.data.utf8)).event else { continue }
                 switch event.kind {
                 case .session(let id, let runID): return ChatStart(sessionID: id, runID: runID)
-                case .error(let text, _, _, _): throw CoreError.failed(text)
+                case .error(let text, _, _, _, _, _): throw CoreError.failed(text)
                 default: continue
                 }
             }
@@ -193,7 +210,8 @@ public final class CoreClient: CoreClientProtocol, Sendable {
     public func liveApprovals() async throws -> [ApprovalRequest] { try CoreWire.liveApprovals(try await send("GET", "/approvals/live")) }
 
     public func answerParked(id: Int, action: ParkedAction) async throws {
-        try await send("POST", "/approvals/\(id)", body: ["action": action.rawValue])
+        // The core answers once the approved action has run, and a build or a test run takes minutes.
+        try await send("POST", "/approvals/\(id)", body: ["action": action.rawValue], timeout: Self.approvedActionTimeout)
     }
 
     // MARK: Mode and pause
@@ -219,8 +237,8 @@ public final class CoreClient: CoreClientProtocol, Sendable {
         return try CoreWire.memories(try await send("GET", "/memories", query: q.isEmpty ? [] : [URLQueryItem(name: "q", value: q)]))
     }
 
-    public func addMemory(content: String, kind: String) async throws -> Int {
-        try identifier(try await send("POST", "/memories", body: ["content": content, "kind": kind]))
+    public func addMemory(content: String, kind: String, source: String, confirmed: Bool) async throws -> Int {
+        try identifier(try await send("POST", "/memories", body: ["content": content, "kind": kind, "source": source, "confirmed": confirmed]))
     }
 
     public func confirmMemory(id: Int) async throws { try await send("POST", "/memories/\(id)/confirm", body: [:]) }
@@ -301,6 +319,10 @@ public final class CoreClient: CoreClientProtocol, Sendable {
         return try CoreWire.settings(try await main, sources: await sources, awareness: await awareness, telegram: await telegram)
     }
 
+    public func setCLIModel(_ model: String) async throws {
+        try await send("POST", "/settings", body: ["cli_model": model])
+    }
+
     public func setUnattendedSubscription(_ allowed: Bool) async throws {
         try await send("POST", "/settings", body: ["allow_unattended_subscription": allowed])
     }
@@ -310,7 +332,55 @@ public final class CoreClient: CoreClientProtocol, Sendable {
     public func revokeGrant(rule: String) async throws { try await send("DELETE", "/grants", body: ["rule": rule]) }
     public func nevers() async throws -> [NeverRule] { try CoreWire.nevers(try await send("GET", "/nevers")) }
     public func removeNever(rule: String) async throws { try await send("DELETE", "/nevers", body: ["rule": rule]) }
+    public func connectSource(_ source: SourceConnection) async throws {
+        var body: [String: Any] = [:]
+        switch source {
+        case .documents(let path): body["path"] = path
+        case .calendar(let url): body["url"] = url
+        case .email(let host, let username, let password, let port, let tls):
+            body = ["host": host, "username": username, "password": password]
+            if let port { body["port"] = port }
+            if let tls { body["tls"] = tls }
+        case .computer: break
+        case .localCalendar(let events):
+            body["events"] = events.map { e -> [String: Any] in
+                var o: [String: Any] = ["uid": e.uid, "title": e.title, "start": e.start, "all_day": e.allDay, "location": e.location]
+                if let end = e.end { o["end"] = end }
+                return o
+            }
+        case .localMail(let messages):
+            body["messages"] = messages.map { m -> [String: Any] in
+                ["id": m.id, "from": m.from, "subject": m.subject, "date": m.date, "account": m.account, "body": m.body]
+            }
+        }
+        try await send("POST", "/sources/\(segment(source.sourceID))", body: body)
+    }
+
+    public func oauthAccounts() async throws -> [OAuthAccount] { try CoreWire.oauthAccounts(try await send("GET", "/oauth")) }
+
+    public func startOAuth(provider: OAuthProviderID) async throws -> URL {
+        try CoreWire.oauthStart(try await send("POST", "/oauth/\(provider.rawValue)/start", body: [:]))
+    }
+
+    public func syncOAuth(provider: OAuthProviderID) async throws { try await send("POST", "/oauth/\(provider.rawValue)/sync", body: [:]) }
+    public func disconnectOAuth(provider: OAuthProviderID) async throws { try await send("DELETE", "/oauth/\(provider.rawValue)") }
+
+    public func disconnectSource(id: String) async throws { try await send("DELETE", "/sources/\(segment(id))") }
+
     public func usage() async throws -> UsageReport { try CoreWire.usage(try await send("GET", "/usage")) }
+
+    // MARK: Sandbox
+
+    public func toolchain() async throws -> ToolchainStatus { try CoreWire.toolchain(try await send("GET", "/toolchain")) }
+
+    public func trustToolchain(since: Int?) async throws -> ToolchainStatus {
+        let body: [String: Any] = ["since": since.map { $0 as Any } ?? NSNull()]
+        return try CoreWire.toolchain(try await send("POST", "/toolchain/trust", body: body))
+    }
+
+    public func setSandbox(egress: String, hosts: [String], denyPorts: [Int], maxRepeats: Int) async throws {
+        try await send("POST", "/settings", body: ["egress": egress, "egress_allow": hosts, "deny_local_ports": denyPorts, "max_repeats": maxRepeats])
+    }
 }
 
 private struct CodingKeyName: CodingKey {

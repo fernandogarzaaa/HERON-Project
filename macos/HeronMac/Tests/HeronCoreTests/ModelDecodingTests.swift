@@ -38,6 +38,7 @@ final class ModelDecodingTests: XCTestCase {
             "today.json": { _ = try CoreWire.today($0) },
             "events-approval.jsonl": { _ = try CoreWire.events(jsonLines: String(decoding: $0, as: UTF8.self)) },
             "events-error.jsonl": { _ = try CoreWire.events(jsonLines: String(decoding: $0, as: UTF8.self)) },
+            "events-logged-out.jsonl": { _ = try CoreWire.events(jsonLines: String(decoding: $0, as: UTF8.self)) },
         ]
         let names = try Fixtures.names()
         XCTAssertFalse(names.isEmpty, "no fixtures found at \(Fixtures.directory.path)")
@@ -66,6 +67,105 @@ final class ModelDecodingTests: XCTestCase {
         XCTAssertTrue(s.hasKey)
         XCTAssertFalse(s.paused)
         XCTAssertEqual(s.workspace, "/tmp/heron-fixture/ws")
+    }
+
+    func testStateModelLabelIsDecodedFromTheRecording() throws {
+        let s = try CoreWire.state(try Fixtures.data("state.json"))
+        XCTAssertEqual(s.modelLabel, "anthropic/claude-sonnet-5.5", "the recorded core serves model_label")
+        XCTAssertEqual(s.modelDisplayName, s.modelLabel)
+    }
+
+    func testStateWithoutAModelLabelFallsBackToTheModel() throws {
+        // A core from before model_label: the same recording with the key removed.
+        let lines = String(decoding: try Fixtures.data("state.json"), as: UTF8.self).split(separator: "\n", omittingEmptySubsequences: false)
+        let json = lines.filter { !$0.contains("\"model_label\"") }.joined(separator: "\n")
+        let s = try CoreWire.state(Data(json.utf8))
+        XCTAssertNil(s.modelLabel, "an older core doesn't serve it")
+        XCTAssertEqual(s.modelDisplayName, "anthropic/claude-sonnet-5.5")
+    }
+
+    func testStateModelLabelIsUsedWhenItDiffersFromTheModel() throws {
+        let json = String(decoding: try Fixtures.data("state.json"), as: UTF8.self)
+            .replacingOccurrences(of: "\"model_label\": \"anthropic/claude-sonnet-5.5\"", with: "\"model_label\": \"Claude Code\"")
+        let s = try CoreWire.state(Data(json.utf8))
+        XCTAssertEqual(s.modelLabel, "Claude Code")
+        XCTAssertEqual(s.modelDisplayName, "Claude Code")
+        XCTAssertEqual(s.model, "anthropic/claude-sonnet-5.5", "the model name is still there")
+    }
+
+    func testAnEmptyModelLabelFallsBackToTheModel() {
+        var s = CoreState(name: "H", version: "1", model: "gpt-4o", modelLabel: "  ", mode: .ask, workspace: "/w", paused: false,
+                          waiting: 0, unread: 0, memories: 0, onboarded: true, riskNoticeAccepted: true, sandbox: "seatbelt", hasKey: true)
+        XCTAssertEqual(s.modelDisplayName, "gpt-4o")
+        s.modelLabel = "Codex"
+        XCTAssertEqual(s.modelDisplayName, "Codex")
+    }
+
+    func testOAuthAccountsDecodeProvidersAndSkipUnknownOnes() throws {
+        let json = #"{"providers":[{"provider":"google","connected":true,"client_configured":true,"account":"sam@gmail.com","read_only":true},{"provider":"microsoft","connected":false,"client_configured":false,"read_only":true},{"provider":"yahoo","connected":false,"client_configured":false}]}"#
+        let accounts = try CoreWire.oauthAccounts(Data(json.utf8))
+        XCTAssertEqual(accounts, [OAuthAccount(provider: .google, connected: true, clientConfigured: true, account: "sam@gmail.com"),
+                                  OAuthAccount(provider: .microsoft, connected: false, clientConfigured: false, account: nil)])
+    }
+
+    func testOAuthStartOnlyAcceptsAnHTTPSAddress() throws {
+        let url = try CoreWire.oauthStart(Data(#"{"provider":"google","authorization_url":"https://accounts.google.com/o/oauth2/v2/auth?x=1","expires_in_seconds":600}"#.utf8))
+        XCTAssertEqual(url.host, "accounts.google.com")
+        for bad in ["file:///etc/passwd", "javascript:alert(1)", "http://accounts.example.com/x", "not a url"] {
+            XCTAssertThrowsError(try CoreWire.oauthStart(Data(#"{"authorization_url":"\#(bad)"}"#.utf8)), bad)
+        }
+    }
+
+    func testTheMacCalendarSourceIsARowWhenTheCoreServesIt() throws {
+        let json = #"{"calendar_local":{"connected":true,"indexed":12,"learned":0},"documents":{"connected":false,"folders":[],"indexed":0,"learned":0}}"#
+        let rows = CoreWire.connections(Data(json.utf8))
+        XCTAssertEqual(rows.map(\.id), ["documents", "calendar_local"])
+        XCTAssertEqual(rows.last?.detail, "12 events indexed")
+        XCTAssertEqual(rows.last?.connected, true)
+    }
+
+    func testCountsAreWrittenInTheRightNumber() {
+        XCTAssertEqual(countPhrase(1, "item"), "1 item")
+        XCTAssertEqual(countPhrase(0, "item"), "0 items")
+        XCTAssertEqual(countPhrase(2, "message"), "2 messages")
+        XCTAssertEqual(countPhrase(1, "entry", "entries"), "1 entry")
+        XCTAssertEqual(countPhrase(2, "entry", "entries"), "2 entries")
+        let one = #"{"computer":{"connected":true,"indexed":1},"calendar_local":{"connected":true,"indexed":1},"mail_local":{"connected":true,"indexed":1},"documents":{"connected":true,"folders":["/a"],"indexed":1},"calendar":{"connected":true,"indexed":1,"ics_connected":true,"ics_indexed":1}}"#
+        let rows = Dictionary(uniqueKeysWithValues: CoreWire.connections(Data(one.utf8)).map { ($0.id, $0.detail) })
+        XCTAssertEqual(rows["computer"], "1 item indexed")
+        XCTAssertEqual(rows["calendar"], "1 item indexed")
+        XCTAssertEqual(rows["calendar_local"], "1 event indexed")
+        XCTAssertEqual(rows["mail_local"], "1 message indexed")
+        XCTAssertEqual(rows["documents"], "1 folder, 1 file indexed")
+        let many = one.replacingOccurrences(of: "\"indexed\":1", with: "\"indexed\":3").replacingOccurrences(of: "\"ics_indexed\":1", with: "\"ics_indexed\":3")
+        let plural = Dictionary(uniqueKeysWithValues: CoreWire.connections(Data(many.utf8)).map { ($0.id, $0.detail) })
+        XCTAssertEqual(plural["computer"], "3 items indexed")
+        XCTAssertEqual(plural["mail_local"], "3 messages indexed")
+        XCTAssertEqual(plural["calendar_local"], "3 events indexed")
+        XCTAssertEqual(plural["documents"], "1 folder, 3 files indexed")
+    }
+
+    func testTheMacMailSourceIsARowWhenTheCoreServesIt() throws {
+        let rows = CoreWire.connections(Data(#"{"mail_local":{"connected":true,"indexed":42,"learned":0}}"#.utf8))
+        XCTAssertEqual(rows.map(\.id), ["mail_local"])
+        XCTAssertEqual([rows[0].name, rows[0].detail], ["Mac Mail", "42 messages indexed"])
+    }
+
+    func testMailAndCalendarRowsReadTheirOwnStateNotTheSignedInAccounts() throws {
+        // Google is signed in (the combined flags are true) but no password mailbox and no calendar link exist.
+        let json = #"{"email":{"connected":true,"address":null,"indexed":40,"imap_connected":false,"imap_host":null,"imap_indexed":0},"calendar":{"connected":true,"hosts":[],"indexed":9,"ics_connected":false,"ics_indexed":0}}"#
+        let rows = CoreWire.connections(Data(json.utf8))
+        XCTAssertEqual(rows.map(\.id), ["calendar", "email"])
+        XCTAssertEqual(rows.map(\.connected), [false, false])
+        XCTAssertEqual(rows[1].name, "iCloud Mail")
+    }
+
+    func testAnIcloudMailboxAndAGoogleAccountAreBothThere() throws {
+        let icloud = #"{"email":{"connected":true,"address":"sam@icloud.com","indexed":5,"imap_connected":true,"imap_host":"imap.mail.me.com","imap_indexed":5}}"#
+        let mail = try XCTUnwrap(CoreWire.connections(Data(icloud.utf8)).first)
+        XCTAssertEqual([mail.name, mail.detail, "\(mail.connected)"], ["iCloud Mail", "sam@icloud.com", "true"])
+        let other = #"{"email":{"connected":true,"address":"sam@work.example","indexed":5,"imap_connected":true,"imap_host":"mail.work.example","imap_indexed":5}}"#
+        XCTAssertEqual(CoreWire.connections(Data(other.utf8)).first?.name, "Mailbox (mail.work.example)")
     }
 
     func testSandboxNoneIsOff() throws {
@@ -235,6 +335,15 @@ final class ModelDecodingTests: XCTestCase {
         XCTAssertEqual(s.connections, [])
         XCTAssertFalse(s.awareness)
         XCTAssertFalse(s.phoneConnected)
+        XCTAssertEqual(s.cliModel, "", "the fixture's cli_model")
+    }
+
+    func testSettingsReadTheCLIModel() throws {
+        let json = #"{"workspace":"/w","mode":"ask","rule_notices":[],"allow_unattended_subscription":false,"cli_model":"opencode/beam-free"}"#
+        XCTAssertEqual(try CoreWire.settings(Data(json.utf8)).cliModel, "opencode/beam-free")
+        // An older core that doesn't send it: empty, so the CLI chooses.
+        let older = #"{"workspace":"/w","mode":"ask","rule_notices":[],"allow_unattended_subscription":false}"#
+        XCTAssertEqual(try CoreWire.settings(Data(older.utf8)).cliModel, "")
     }
 
     // MARK: Event recordings
@@ -285,6 +394,31 @@ final class ModelDecodingTests: XCTestCase {
         XCTAssertEqual(e.kind, .error(message: "m", code: "cli_version_untested", provider: "claude-cli", version: "2.3.0"))
     }
 
+    /// The core's own signed-out events (`the_logged_out_fixture_is_what_the_core_sends` checks this file in
+    /// Rust): a runnable `login` only where the CLI has one, and the prose as `hint`.
+    func testLoggedOutRecordingKeepsTheCommandApartFromTheHint() throws {
+        let errors = try CoreWire.events(jsonLines: try Fixtures.text("events-logged-out.jsonl")).filter {
+            if case .error = $0.kind { true } else { false }
+        }
+        XCTAssertEqual(errors.count, 2)
+        guard case .error(_, let code, let provider, _, let login, let hint) = errors[0].kind else { return XCTFail() }
+        XCTAssertEqual(code, "cli_logged_out")
+        XCTAssertEqual(provider, "OpenCode (router)")
+        XCTAssertEqual(login, "opencode auth login")
+        XCTAssertEqual(hint, "opencode auth login (or configure opencode.json)")
+        guard case .error(_, _, let cline, _, let noLogin, let clineHint) = errors[1].kind else { return XCTFail() }
+        XCTAssertEqual(cline, "Cline (router, free models)")
+        XCTAssertNil(noLogin)
+        XCTAssertEqual(clineHint, "cline auth <provider>")
+    }
+
+    /// The shape `events::error_json` sends for a signed-out CLI (its Rust test checks the same fields).
+    func testSignedOutErrorEventCarriesTheLoginCommand() throws {
+        let json = #"{"seq":5,"session_id":"s","run_id":"r","type":"error","message":"m","code":"cli_logged_out","provider":"OpenCode (router)","login":"opencode auth login"}"#
+        let e = try XCTUnwrap(CoreWire.envelope(Data(json.utf8)).event)
+        XCTAssertEqual(e.kind, .error(message: "m", code: "cli_logged_out", provider: "OpenCode (router)", version: nil, login: "opencode auth login"))
+    }
+
     func testParkedLearnedModelNoticeAndCancelledEvents() throws {
         func kind(_ json: String) throws -> CoreEvent.Kind { try XCTUnwrap(CoreWire.envelope(Data(json.utf8)).event).kind }
         XCTAssertEqual(try kind(#"{"seq":1,"type":"approval_parked","id":"a","parked_id":7}"#), .approvalParked(id: "a", parkedID: 7))
@@ -292,6 +426,18 @@ final class ModelDecodingTests: XCTestCase {
         XCTAssertEqual(try kind(#"{"seq":3,"type":"model","name":"fast","why":"short"}"#), .model(name: "fast", why: "short"))
         XCTAssertEqual(try kind(#"{"seq":4,"type":"notice","text":"careful"}"#), .notice("careful"))
         XCTAssertEqual(try kind(#"{"seq":5,"type":"cancelled"}"#), .cancelled)
+    }
+
+    func test_notificationEventCarriesTitleAndBody() throws {
+        let json = #"{"seq":12,"session_id":"","run_id":"","type":"notification","title":"Morning brief","body":"Three meetings today."}"#
+        let e = try XCTUnwrap(CoreWire.envelope(Data(json.utf8)).event)
+        XCTAssertEqual(e.seq, 12)
+        XCTAssertEqual(e.kind, .notification(title: "Morning brief", body: "Three meetings today."))
+    }
+
+    func test_notificationEventWithoutABodyHasAnEmptyBody() throws {
+        let kind = try XCTUnwrap(CoreWire.envelope(Data(#"{"seq":3,"type":"notification","title":"Done"}"#.utf8)).event).kind
+        XCTAssertEqual(kind, .notification(title: "Done", body: ""))
     }
 
     func testResyncEnvelopeHasNoSequence() throws {

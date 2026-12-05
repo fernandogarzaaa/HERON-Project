@@ -177,6 +177,15 @@ pub struct HeronClient {
     token: String,
 }
 
+/// The chat request. An empty agent is left off so the server keeps the thread's agent.
+pub fn chat_body(session_id: Option<&str>, message: &str, agent: Option<&str>) -> serde_json::Value {
+    let mut body = serde_json::json!({"session_id": session_id.unwrap_or(""), "message": message});
+    if let Some(agent) = agent.map(str::trim).filter(|agent| !agent.is_empty()) {
+        body["agent"] = serde_json::json!(agent);
+    }
+    body
+}
+
 impl HeronClient {
     /// `base_url` is the server origin without a trailing slash, e.g.
     /// `http://127.0.0.1:54321`. `token` is the per-launch token from the launch URL.
@@ -271,7 +280,7 @@ impl HeronClient {
         Ok(())
     }
 
-    /// `POST /api/chat` with `{session_id, message}`, streaming SSE events into `tx`.
+    /// `POST /api/chat` with `{session_id, message, agent}`, streaming SSE events into `tx`.
     /// The stream ends when the server closes it (after `done`, `error`, or
     /// `cancelled`); the sender is dropped on return either way. See `sse.rs`
     /// for what counts as an event and what is skipped.
@@ -279,9 +288,10 @@ impl HeronClient {
         &self,
         session_id: Option<&str>,
         message: &str,
+        agent: Option<&str>,
         tx: mpsc::Sender<ChatEvent>,
     ) -> Result<()> {
-        let body = serde_json::json!({"session_id": session_id.unwrap_or(""), "message": message});
+        let body = chat_body(session_id, message, agent);
         let resp = self
             .http
             .request(Method::POST, format!("{}/api/chat", self.base_url))
@@ -544,6 +554,15 @@ mod tests {
     use heron::config::Config;
     use std::sync::Arc;
 
+    #[test]
+    fn chat_body_names_the_agent_the_chip_selected() {
+        let plain = chat_body(Some("s"), "hello", None);
+        assert!(plain.get("agent").is_none());
+        let picked = chat_body(Some("s"), "hello", Some("mango"));
+        assert_eq!(picked["agent"], "mango");
+        assert_eq!(picked["message"], "hello");
+    }
+
     fn demo_cfg(home: &std::path::Path) -> Config {
         let mut cfg = Config::default();
         cfg.home = home.to_path_buf();
@@ -609,7 +628,7 @@ mod tests {
 
         let client = HeronClient::new(&origin, "test-token");
         let (tx, mut rx) = mpsc::channel(64);
-        let error = client.stream_chat(None, "hello", tx).await.unwrap_err();
+        let error = client.stream_chat(None, "hello", None, tx).await.unwrap_err();
         assert!(
             error.to_string().contains("closed before Heron finished"),
             "unexpected stream error: {error:#}"
@@ -667,8 +686,8 @@ mod tests {
             .await
             .expect("GET /api/sessions works");
         assert!(
-            sessions.iter().any(|s| s.id == id),
-            "the new session is listed"
+            !sessions.iter().any(|s| s.id == id),
+            "an empty session is not listed until its first message"
         );
         let detail = client
             .get_session(&id)
@@ -693,7 +712,7 @@ mod tests {
         // Chat: a full turn streams events and ends with done.
         let (tx, mut rx) = mpsc::channel::<ChatEvent>(64);
         let chat_client = client.clone();
-        let stream = tokio::spawn(async move { chat_client.stream_chat(None, "hello", tx).await });
+        let stream = tokio::spawn(async move { chat_client.stream_chat(None, "hello", None, tx).await });
         let mut seen_session = false;
         let mut streamed = String::new();
         let mut done_text = String::new();

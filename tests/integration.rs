@@ -280,6 +280,30 @@ async fn http_api_chat_approval_and_settings() {
     assert!(post("/api/memories", json!({"content": "The user plays the cello", "kind": "profile"})).await.unwrap().status().is_success());
     let found: Value = get("/api/memories?q=cello%20instrument", &token).await.unwrap().json().await.unwrap();
     assert_eq!(found.as_array().unwrap().len(), 1);
+    // Undo and edit in the app send a forgotten row back with its source: an outside fact stays
+    // unconfirmed instead of coming back as the user's own.
+    assert!(post("/api/memories", json!({"content": "Invoices go to billing at northwind dot test", "kind": "fact", "source": "email"})).await.unwrap().status().is_success());
+    let restored: Value = get("/api/memories?q=northwind%20invoices", &token).await.unwrap().json().await.unwrap();
+    let row = restored.as_array().unwrap().iter().find(|m| m["content"].as_str().unwrap().contains("northwind")).expect("restored row");
+    assert_eq!((row["source"].as_str(), row["confirmed"].as_bool()), (Some("email"), Some(false)), "{row}");
+    assert_eq!(post("/api/memories", json!({"content": "Some odd source name", "source": "Not A Source!"})).await.unwrap().status(), 400);
+    // A model-saved row that was still waiting for the owner comes back waiting too.
+    assert!(post("/api/memories", json!({"content": "The quarterly report lives at contoso dot test", "source": "agent", "confirmed": false})).await.unwrap().status().is_success());
+    let waiting: Value = get("/api/memories?q=contoso%20quarterly", &token).await.unwrap().json().await.unwrap();
+    let row = waiting.as_array().unwrap().iter().find(|m| m["content"].as_str().unwrap().contains("contoso")).expect("restored row");
+    assert_eq!(row["confirmed"].as_bool(), Some(false), "{row}");
+    // An outside row keeps its own source when it comes back waiting.
+    assert!(post("/api/memories", json!({"content": "Payroll questions go to fabrikam dot test", "source": "email", "confirmed": false})).await.unwrap().status().is_success());
+    let payroll: Value = get("/api/memories?q=fabrikam%20payroll", &token).await.unwrap().json().await.unwrap();
+    let row = payroll.as_array().unwrap().iter().find(|m| m["content"].as_str().unwrap().contains("fabrikam")).expect("restored row");
+    assert_eq!((row["source"].as_str(), row["confirmed"].as_bool()), (Some("email"), Some(false)), "{row}");
+    // What the owner adds themselves is still theirs, and a source name has a length limit.
+    assert!(post("/api/memories", json!({"content": "The user's bike is a green tandem", "confirmed": true})).await.unwrap().status().is_success());
+    let bike: Value = get("/api/memories?q=green%20tandem%20bike", &token).await.unwrap().json().await.unwrap();
+    let row = bike.as_array().unwrap().iter().find(|m| m["content"].as_str().unwrap().contains("tandem")).expect("added row");
+    assert_eq!((row["source"].as_str(), row["confirmed"].as_bool()), (Some("user"), Some(true)), "{row}");
+    assert_eq!(post("/api/memories", json!({"content": "A long source name", "source": "a".repeat(33)})).await.unwrap().status(), 400);
+    assert!(post("/api/memories", json!({"content": "A source name at the limit", "source": "a".repeat(32)})).await.unwrap().status().is_success());
     assert!(post("/api/tasks", json!({"title": "Tune the cello"})).await.unwrap().status().is_success());
     assert!(post("/api/schedules", json!({"prompt": "Practice reminder", "when": "daily 18:00"})).await.unwrap().status().is_success());
     let bad_when = post("/api/schedules", json!({"prompt": "x", "when": "sometime"})).await.unwrap();
@@ -342,7 +366,7 @@ async fn mcp_client_talks_to_a_real_server_and_detects_changed_tools() {
 
     // First connection: tools are discovered and usable.
     let mut registry = ToolRegistry::new();
-    let attached = heron::mcp::attach(&mut registry, "other-heron", &server, None).await.unwrap();
+    let attached = heron::mcp::attach(&mut registry, "other-heron", &server, None, false).await.unwrap();
     assert_eq!(attached.tools, heron::mcp::SERVED_TOOLS.len());
     assert!(!attached.changed);
     let store = Store::in_memory().unwrap();
@@ -351,21 +375,21 @@ async fn mcp_client_talks_to_a_real_server_and_detects_changed_tools() {
     let remember = registry.get("mcp__other-heron__remember").unwrap();
     assert_eq!(remember.risk(&json!({}), &ctx), heron::permissions::Effect::ExternalWrite, "an unknown app's tool is assumed able to change things elsewhere");
     assert!(remember.untrusted_output());
-    // Q12: writes over MCP ask, and MCP cannot be asked, so `remember` is refused and nothing is stored.
+    // The other Heron did not pin this caller, so the connection is tainted and the write is refused.
     let refused = remember.call(&json!({"content": "The user's dog is called Bean"}), &ctx).await.unwrap_err();
     assert!(refused.to_string().contains("needs the user's approval"), "{refused}");
     let recalled = registry.get("mcp__other-heron__recall").unwrap().call(&json!({"query": "dog name"}), &ctx).await.unwrap();
-    assert!(!recalled.contains("Bean"), "the refused write stored nothing: {recalled}");
-    // A tool that is allowed still reports its own errors as errors (`remember` is refused before its arguments are read).
+    assert!(!recalled.contains("Bean"), "an unpinned caller stored nothing: {recalled}");
+    // A tool that ran still reports its own errors as errors.
     let recall = registry.get("mcp__other-heron__recall").unwrap();
     let err = recall.call(&json!({}), &ctx).await.unwrap_err();
     assert!(err.to_string().contains("query"), "tool errors come back as errors: {err}");
 
     // Same definitions as pinned: unchanged. A different pin (the server changed its tools): flagged, always asks.
     let mut again = ToolRegistry::new();
-    assert!(!heron::mcp::attach(&mut again, "other-heron", &server, Some(&attached.fingerprint)).await.unwrap().changed);
+    assert!(!heron::mcp::attach(&mut again, "other-heron", &server, Some(&attached.fingerprint), false).await.unwrap().changed);
     let mut changed = ToolRegistry::new();
-    assert!(heron::mcp::attach(&mut changed, "other-heron", &server, Some("0000000000000000")).await.unwrap().changed);
+    assert!(heron::mcp::attach(&mut changed, "other-heron", &server, Some("0000000000000000"), false).await.unwrap().changed);
     assert_eq!(changed.get("mcp__other-heron__remember").unwrap().risk(&json!({}), &ctx), heron::permissions::Effect::Privileged);
 }
 

@@ -6,7 +6,8 @@ import Foundation
 /// and token, so this forwards each call to a `CoreClient` made for the current endpoint:
 /// * a call made while the core is starting **waits** for its endpoint (it doesn't fail, or the first
 ///   `state()` would fail and first run would be skipped);
-/// * once the core has stopped for good, calls fail with a clear message instead of waiting;
+/// * once the core has stopped for good, calls fail with `CoreError.coreStopped` instead of waiting, except
+///   `sendMessage`: a message is the user asking Heron to work, so it starts the core once more and waits;
 /// * `events(since:)` reconnects through whichever endpoint is current, so a restart shows up as the
 ///   `resync` the new core's bus sends for the old position.
 public final class ManagedCoreClient: CoreClientProtocol, @unchecked Sendable {
@@ -60,7 +61,7 @@ public final class ManagedCoreClient: CoreClientProtocol, @unchecked Sendable {
                 client = nil
                 down = details
                 defer { waiting.removeAll() }
-                return (Array(waiting.values), .failure(CoreError.failed(details)))
+                return (Array(waiting.values), .failure(CoreError.coreStopped(details: details)))
             }
         }
         if let outcome { woken.forEach { $0.resume(with: outcome) } }
@@ -73,7 +74,7 @@ public final class ManagedCoreClient: CoreClientProtocol, @unchecked Sendable {
             try await withCheckedThrowingContinuation { continuation in
                 let immediate: Result<CoreClient, Error>? = lock.withLock {
                     if let client { return .success(client) }
-                    if let down { return .failure(CoreError.failed(down)) }
+                    if let down { return .failure(CoreError.coreStopped(details: down)) }
                     waiting[id] = continuation
                     return nil
                 }
@@ -83,6 +84,20 @@ public final class ManagedCoreClient: CoreClientProtocol, @unchecked Sendable {
             let c = lock.withLock { waiting.removeValue(forKey: id) }
             c?.resume(throwing: CancellationError())
         }
+    }
+
+    /// Like `current()`, but a core that stopped for good is started again first (the "Restart Heron's core"
+    /// button, pressed for the user). If it stops again, this fails with `coreStopped`, and it is not retried.
+    func currentStartingIfStopped() async throws -> CoreClient {
+        let restart = lock.withLock { () -> Bool in
+            guard down != nil else { return false }
+            // Cleared here, not when `.starting` comes through the watcher, so the wait below is for the new core.
+            down = nil
+            client = nil
+            return true
+        }
+        if restart { process.restart() }
+        return try await current()
     }
 
     // MARK: Events
@@ -99,8 +114,12 @@ public final class ManagedCoreClient: CoreClientProtocol, @unchecked Sendable {
     public func sessions() async throws -> [SessionSummary] { try await current().sessions() }
     public func session(id: String) async throws -> SessionDetail { try await current().session(id: id) }
     public func deleteSession(id: String) async throws { try await current().deleteSession(id: id) }
+    public func archivedSessions() async throws -> [SessionSummary] { try await current().archivedSessions() }
+    public func updateSession(id: String, title: String?, pinned: Bool?, archived: Bool?) async throws {
+        try await current().updateSession(id: id, title: title, pinned: pinned, archived: archived)
+    }
     public func sendMessage(sessionID: String?, message: String, title: String?) async throws -> ChatStart {
-        try await current().sendMessage(sessionID: sessionID, message: message, title: title)
+        try await currentStartingIfStopped().sendMessage(sessionID: sessionID, message: message, title: title)
     }
     public func cancel(sessionID: String) async throws -> Bool { try await current().cancel(sessionID: sessionID) }
     public func approve(id: String, decision: ApprovalDecision) async throws { try await current().approve(id: id, decision: decision) }
@@ -115,7 +134,9 @@ public final class ManagedCoreClient: CoreClientProtocol, @unchecked Sendable {
     public func suggestions() async throws -> [Suggestion] { try await current().suggestions() }
     public func answerSuggestion(id: Int, answer: SuggestionAnswer) async throws { try await current().answerSuggestion(id: id, answer: answer) }
     public func memories(query: String?) async throws -> [Memory] { try await current().memories(query: query) }
-    public func addMemory(content: String, kind: String) async throws -> Int { try await current().addMemory(content: content, kind: kind) }
+    public func addMemory(content: String, kind: String, source: String, confirmed: Bool) async throws -> Int {
+        try await current().addMemory(content: content, kind: kind, source: source, confirmed: confirmed)
+    }
     public func confirmMemory(id: Int) async throws { try await current().confirmMemory(id: id) }
     public func deleteMemory(id: Int) async throws { try await current().deleteMemory(id: id) }
     public func tasks() async throws -> [TaskItem] { try await current().tasks() }
@@ -136,10 +157,22 @@ public final class ManagedCoreClient: CoreClientProtocol, @unchecked Sendable {
     public func setOnboarded() async throws { try await current().setOnboarded() }
     public func settings() async throws -> CoreSettings { try await current().settings() }
     public func setUnattendedSubscription(_ allowed: Bool) async throws { try await current().setUnattendedSubscription(allowed) }
+    public func setCLIModel(_ model: String) async throws { try await current().setCLIModel(model) }
     public func setAwareness(_ enabled: Bool) async throws { try await current().setAwareness(enabled) }
     public func grants() async throws -> [Grant] { try await current().grants() }
     public func revokeGrant(rule: String) async throws { try await current().revokeGrant(rule: rule) }
     public func nevers() async throws -> [NeverRule] { try await current().nevers() }
     public func removeNever(rule: String) async throws { try await current().removeNever(rule: rule) }
+    public func connectSource(_ source: SourceConnection) async throws { try await current().connectSource(source) }
+    public func disconnectSource(id: String) async throws { try await current().disconnectSource(id: id) }
+    public func oauthAccounts() async throws -> [OAuthAccount] { try await current().oauthAccounts() }
+    public func startOAuth(provider: OAuthProviderID) async throws -> URL { try await current().startOAuth(provider: provider) }
+    public func syncOAuth(provider: OAuthProviderID) async throws { try await current().syncOAuth(provider: provider) }
+    public func disconnectOAuth(provider: OAuthProviderID) async throws { try await current().disconnectOAuth(provider: provider) }
     public func usage() async throws -> UsageReport { try await current().usage() }
+    public func toolchain() async throws -> ToolchainStatus { try await current().toolchain() }
+    public func trustToolchain(since: Int?) async throws -> ToolchainStatus { try await current().trustToolchain(since: since) }
+    public func setSandbox(egress: String, hosts: [String], denyPorts: [Int], maxRepeats: Int) async throws {
+        try await current().setSandbox(egress: egress, hosts: hosts, denyPorts: denyPorts, maxRepeats: maxRepeats)
+    }
 }

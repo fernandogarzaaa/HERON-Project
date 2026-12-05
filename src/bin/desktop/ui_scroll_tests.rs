@@ -12,8 +12,8 @@ use slint::platform::{WindowAdapter, WindowEvent};
 use slint::{ComponentHandle, LogicalPosition, Model, ModelRc, PhysicalSize, SharedString, StyledText, VecModel};
 use std::rc::Rc;
 
-const VIEWS: [&str; 9] = [
-    "chat", "onboarding", "awareness", "memory", "tasks", "reminders", "usage", "activity", "settings",
+const VIEWS: [&str; 10] = [
+    "chat", "onboarding", "awareness", "memory", "tasks", "reminders", "usage", "activity", "agents", "settings",
 ];
 
 fn prose(label: &str) -> String {
@@ -89,6 +89,7 @@ fn chat_message(i: usize) -> crate::ChatMsg {
             can_always: true,
             session_label: "Allow for this conversation".into(),
             always_label: "Always allow".into(),
+            outside: false,
         }]
     } else {
         Vec::new()
@@ -154,6 +155,12 @@ fn fill_with_long_content(ui: &MainWindow) {
             .collect(),
     ));
     ui.set_tasks_save_error(both("Save error"));
+    ui.set_agents_rows(model(
+        (0..30)
+            .map(|i| crate::AgentCard { id: format!("agent-{i}").into(), name: both(&format!("Agent {i}")), detail: both("ask · garden"), instructions: both("Instructions"), ceiling: "ask".into() })
+            .collect(),
+    ));
+    ui.set_agents_save_error(both("Save error"));
 
     ui.set_reminders_schedules(model(
         (0..20)
@@ -166,6 +173,7 @@ fn fill_with_long_content(ui: &MainWindow) {
                 has_last_run: true,
                 uses_model: true,
                 may: "read".into(),
+                enabled: true,
             })
             .collect(),
     ));
@@ -273,7 +281,7 @@ fn fill_with_long_content(ui: &MainWindow) {
     ));
     ui.set_settings_mcp_lines(model(
         (0..10)
-            .map(|i| crate::McpLine { text: format!("github-{i}: npx -y @modelcontextprotocol/server-github").into(), name: format!("github-{i}").into(), changed: true })
+            .map(|i| crate::McpLine { text: format!("github-{i}: npx -y @modelcontextprotocol/server-github").into(), name: format!("github-{i}").into(), changed: true, off: false })
             .collect(),
     ));
     ui.set_settings_connector_lines(model(

@@ -6,13 +6,26 @@ import { TextEdit, ComboBox, CheckBox, ScrollView, VerticalBox, HorizontalBox } 
 import { PageScroll } from "../components/page_scroll.slint";
 import { Button } from "../components/button.slint";
 import { Theme } from "../components/theme.slint";
-import { SectionTitle, LabeledInput, ChoiceCard } from "../components/atoms.slint";
+import { SectionTitle, LabeledInput, ChoiceCard, ChoiceChip } from "../components/atoms.slint";
 import { WrapText } from "../components/wrap_text.slint";
 
 export struct ToolItem {
     name: string,
     about: string,
     setting: int, // 0 ask, 1 allow, 2 never
+}
+
+// One permission the person can revoke. session is empty for a standing rule.
+export struct GrantLine {
+    rule: string,
+    detail: string,
+    session: string,
+}
+
+// One local skill. detail is the description, not the instructions.
+export struct SkillLine {
+    name: string,
+    detail: string,
 }
 
 // One connected app line. The Rust side splits the name from the line,
@@ -22,6 +35,8 @@ export struct McpLine {
     text: string,
     name: string,
     changed: bool,
+    // True when its tools are switched off until the person turns them on.
+    off: bool,
 }
 
 /// Safe directory metadata. No credentials, raw responses or tools are
@@ -104,6 +119,8 @@ export component SettingsView inherits Rectangle {
     in property <string> browser_note;
     in property <[ToolItem]> tools;
     in property <[string]> tool_settings; // "Ask as usual", "Never ask", "Never allow"
+    in property <[GrantLine]> grants;
+    in property <[SkillLine]> skills;
     // Connected apps.
     in property <[McpLine]> mcp_lines;
     in property <string> mcp_note;
@@ -141,13 +158,25 @@ export component SettingsView inherits Rectangle {
     in property <string> backup_message;
     in property <bool> busy;
     in property <bool> reduce-motion: false;
+    // Appearance. The window owns the values; chips write them back.
+    in-out property <string> theme-name: "dusk";
+    in-out property <string> accent: "system";
+    in-out property <string> appearance: "system";
+    in-out property <string> motion-pref: "system";
+    callback theme-changed(string);
+    callback appearance-changed(string);
+    callback accent-changed(string);
+    callback motion-changed(string);
 
     callback apply_preset(string); // openrouter, openai, ollama, demo
     callback save_settings();
     callback save_persona();
     callback reset_persona();
     callback set_tool(string, int);
+    callback revoke-grant(string, string);
+    callback remove-skill(string);
     callback accept_mcp(string);
+    callback set-mcp-enabled(string, bool);
     callback connect-oauth(string, string);
     callback sync-oauth(string);
     callback disconnect-oauth(string);
@@ -184,6 +213,60 @@ export component SettingsView inherits Rectangle {
                 text: "Heron runs on this computer. The only thing that leaves it is what you send to the AI model you choose here.";
                 font-size: 15px;
                 color: Theme.muted;
+            }
+
+            VerticalBox {
+                padding: 0px;
+                spacing: 10px;
+                SectionTitle { label: "Appearance"; }
+                WrapText {
+                    text: "Dusk is the warm default. Gold means Heron is waiting for you. Violet means a conversation has read something from outside, such as a web page or an email.";
+                    font-size: 13px;
+                    color: Theme.muted;
+                }
+                Text { text: "Theme"; font-size: 14px; font-weight: 600; color: Theme.ink; }
+                HorizontalBox {
+                    alignment: start;
+                    padding: 0px;
+                    spacing: 6px;
+                    ChoiceChip { reduce-motion: root.reduce-motion; label: "Dusk"; selected: root.theme-name == "dusk"; clicked => { root.theme-name = "dusk"; root.theme-changed("dusk"); } }
+                    ChoiceChip { reduce-motion: root.reduce-motion; label: "Shore"; selected: root.theme-name == "shore"; clicked => { root.theme-name = "shore"; root.theme-changed("shore"); } }
+                    ChoiceChip { reduce-motion: root.reduce-motion; label: "Graphite"; selected: root.theme-name == "graphite"; clicked => { root.theme-name = "graphite"; root.theme-changed("graphite"); } }
+                }
+                Text { text: "Light and dark"; font-size: 14px; font-weight: 600; color: Theme.ink; }
+                HorizontalBox {
+                    alignment: start;
+                    padding: 0px;
+                    spacing: 6px;
+                    ChoiceChip { reduce-motion: root.reduce-motion; label: "System"; selected: root.appearance == "system"; clicked => { root.appearance = "system"; root.appearance-changed("system"); } }
+                    ChoiceChip { reduce-motion: root.reduce-motion; label: "Light"; selected: root.appearance == "light"; clicked => { root.appearance = "light"; root.appearance-changed("light"); } }
+                    ChoiceChip { reduce-motion: root.reduce-motion; label: "Dark"; selected: root.appearance == "dark"; clicked => { root.appearance = "dark"; root.appearance-changed("dark"); } }
+                }
+                Text { text: "Accent"; font-size: 14px; font-weight: 600; color: Theme.ink; }
+                HorizontalBox {
+                    alignment: start;
+                    padding: 0px;
+                    spacing: 6px;
+                    ChoiceChip { reduce-motion: root.reduce-motion; label: "System"; selected: root.accent == "system"; clicked => { root.accent = "system"; root.accent-changed("system"); } }
+                    ChoiceChip { reduce-motion: root.reduce-motion; label: "Slate"; selected: root.accent == "slate"; clicked => { root.accent = "slate"; root.accent-changed("slate"); } }
+                    ChoiceChip { reduce-motion: root.reduce-motion; label: "Lagoon"; selected: root.accent == "lagoon"; clicked => { root.accent = "lagoon"; root.accent-changed("lagoon"); } }
+                }
+                HorizontalBox {
+                    alignment: start;
+                    padding: 0px;
+                    spacing: 6px;
+                    ChoiceChip { reduce-motion: root.reduce-motion; label: "Reed"; selected: root.accent == "reed"; clicked => { root.accent = "reed"; root.accent-changed("reed"); } }
+                    ChoiceChip { reduce-motion: root.reduce-motion; label: "Rose"; selected: root.accent == "rose"; clicked => { root.accent = "rose"; root.accent-changed("rose"); } }
+                }
+                Text { text: "Motion"; font-size: 14px; font-weight: 600; color: Theme.ink; }
+                HorizontalBox {
+                    alignment: start;
+                    padding: 0px;
+                    spacing: 6px;
+                    ChoiceChip { reduce-motion: root.reduce-motion; label: "System"; selected: root.motion-pref == "system"; clicked => { root.motion-pref = "system"; root.motion-changed("system"); } }
+                    ChoiceChip { reduce-motion: root.reduce-motion; label: "Full"; selected: root.motion-pref == "off"; clicked => { root.motion-pref = "off"; root.motion-changed("off"); } }
+                    ChoiceChip { reduce-motion: root.reduce-motion; label: "Reduced"; selected: root.motion-pref == "on"; clicked => { root.motion-pref = "on"; root.motion-changed("on"); } }
+                }
             }
 
             // AI model.
@@ -317,6 +400,62 @@ export component SettingsView inherits Rectangle {
                 }
             }
 
+            VerticalBox {
+                padding: 0px;
+                spacing: 14px;
+                SectionTitle { label: "Permissions in force"; }
+                WrapText {
+                    text: "Standing permissions last until you revoke them. A conversation permission ends with that conversation, or when you revoke it here.";
+                    font-size: 13px;
+                    color: Theme.muted;
+                }
+                if grants.length == 0: WrapText {
+                    text: "Nothing is allowed beyond the choice above.";
+                    color: Theme.muted;
+                }
+                for grant in grants: HorizontalBox {
+                    padding: 0px;
+                    spacing: 8px;
+                    WrapText { text: grant.detail; horizontal-stretch: 1; color: Theme.ink; }
+                    Button {
+                        reduce-motion: root.reduce-motion;
+                        text: "Revoke";
+                        clicked => { root.revoke-grant(grant.session, grant.rule); }
+                    }
+                }
+            }
+
+            VerticalBox {
+                padding: 0px;
+                spacing: 14px;
+                SectionTitle { label: "Skills on this computer"; }
+                WrapText {
+                    text: "A skill is a set of instructions Heron can follow. It does not grant permission to use a tool. Removing one deletes that file from this computer.";
+                    font-size: 13px;
+                    color: Theme.muted;
+                }
+                if skills.length == 0: WrapText {
+                    text: "No skills saved yet. You can ask Heron to save one, and it will show you the text first.";
+                    color: Theme.muted;
+                }
+                for skill in skills: HorizontalBox {
+                    padding: 0px;
+                    spacing: 8px;
+                    VerticalBox {
+                        padding: 0px;
+                        spacing: 2px;
+                        horizontal-stretch: 1;
+                        Text { text: skill.name; font-weight: 600; color: Theme.ink; }
+                        WrapText { text: skill.detail; color: Theme.muted; }
+                    }
+                    Button {
+                        reduce-motion: root.reduce-motion;
+                        text: "Remove";
+                        clicked => { root.remove-skill(skill.name); }
+                    }
+                }
+            }
+
             // Connected apps.
             VerticalBox {
                 padding: 0px;
@@ -338,6 +477,10 @@ export component SettingsView inherits Rectangle {
                     if line.changed: Button { reduce-motion: root.reduce-motion;
                         text: "Accept the changed tools";
                         clicked => { root.accept_mcp(line.name); }
+                    }
+                    Button { reduce-motion: root.reduce-motion;
+                        text: line.off ? "Turn on" : "Turn off";
+                        clicked => { root.set-mcp-enabled(line.name, line.off); }
                     }
                 }
                 if mcp_note != "": WrapText {

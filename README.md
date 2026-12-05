@@ -6,7 +6,7 @@
 
 A personal AI agent that runs on your own Mac, with a full command-line interface. Written in Rust. macOS is the only qualified platform for the research preview. Windows and Linux builds still exist, but they are unqualified: the preview's security checks, risk notice and task tests cover macOS only.
 
-![Heron asking permission before writing a file](docs/screenshots/conversation-approval.png)
+![Heron asking permission before writing a file](docs/screenshots/mac-approval.png)
 
 Heron reads and writes files, runs commands, searches and reads the web, keeps long-term memory about you, manages your tasks, and runs reminders and recurring jobs on a schedule — with every action gated by a permission system and recorded in an audit log.
 
@@ -25,7 +25,7 @@ Heron reads and writes files, runs commands, searches and reads the web, keeps l
 | **Keys in the OS credential store** | API keys, the email app password, calendar links and the Telegram token go to the macOS Keychain or Windows Credential Manager (an owner-only file on Linux). Never the config file, database, logs, or the environment of commands it runs. |
 | **Uses websites for you** | Heron can drive a real browser already on your computer (Chrome, Edge, Chromium or Brave): open pages that need JavaScript, follow links, fill in forms and press buttons. It uses its own browser profile inside the Heron folder, never yours, so it has none of your logins unless you sign in there (set `browser_visible = true` to see and use its window). Reading and following links is treated like fetching a page; typing and pressing buttons is treated like running a command and asks first, always once a page's content is in the conversation. Passwords already in a field are never shown to the model, downloads are off, and internal addresses are refused. |
 | **Knows what it costs** | A Usage page shows tokens used today and this month, what is left of the limits you set, where the month is heading at the recent pace, and a breakdown by model (plus your remaining OpenRouter credit, if that is your provider). Heron paces itself: with a quarter of the allowance left it takes fewer steps and answers briefly; near the end it uses its cheapest model and stops everything it does on its own. It never refuses to answer you. With a cheaper model configured, short simple requests go to it and anything that turns out to need real work moves to the main model part-way. No extra model call is spent deciding any of this. `heron usage` prints the same figures. |
-| **From your phone** | Connect a Telegram bot and talk to Heron while your computer is on. It answers exactly one chat — the one that sent the pairing code shown in the app. Phone turns use the desktop's permission mode. In Ask mode, permission questions arrive as yes/no. Risky actions, and anything asked after outside content (a web page, an email) entered the conversation, can only be approved at the computer. In Auto or Yolo mode, the paired chat runs tools, commands included, without asking. That is accepted risk C35-8 in [docs/ACCEPTED_RISKS.md](docs/ACCEPTED_RISKS.md); use Ask mode while a phone is paired if that matters to you. `/stop` halts it. Results of scheduled work are forwarded. |
+| **From your phone** | Connect a Telegram bot and talk to Heron while your computer is on. It answers exactly one chat — the one that sent the pairing code shown in the app. Phone turns use the desktop's permission mode. In Ask mode, permission questions arrive as yes/no, including risky actions and anything asked after outside content. In Auto or Yolo mode, the paired chat runs tools, commands included, without asking. That is accepted risk C35-8 in [docs/ACCEPTED_RISKS.md](docs/ACCEPTED_RISKS.md); use Ask mode while a phone is paired if that matters to you. `/stop` halts it. Results of scheduled work are forwarded. |
 | **Spending is capped** | Work Heron starts on its own (suggestions, preparing, taking over, reflection) has a daily token allowance (150,000 by default). Reminders you scheduled always run. |
 | **You can see what it did** | Each action appears on a track beside the reply, and in a permanent activity log. |
 | **Extensible** | Connect any MCP server to add tools; drop Markdown files in `~/.heron/skills` to teach procedures; Heron can also *serve* its memory and tasks to other MCP apps. |
@@ -44,11 +44,17 @@ Heron reads and writes files, runs commands, searches and reads the web, keeps l
 
 ## Install
 
-Heron v1 is a research preview, qualified on macOS only. For a first install on a Mac, follow [Getting started on a Mac](docs/getting-started-mac.md): it takes you from installing a CLI to a first reply. Downloads are on the [releases page](https://github.com/fernandogarzaaa/HERON-Project/releases). The one-line installers below are still pinned to v0.3.1, the last beta, so they install that beta, not the preview. The installers check the download against the published checksums before installing anything.
+Heron v1 is a research preview, qualified on macOS only. **No v1 release has been published yet.** The preview ships after the owner's 14-day trial (G9) and the [release checklist](docs/release-checklist.md). Until then, build it from source as shown below, then follow [Getting started on a Mac](docs/getting-started-mac.md): it takes you from installing a CLI to a first reply. The [releases page](https://github.com/fernandogarzaaa/HERON-Project/releases) and the one-line installers below still carry v0.3.1, the last beta, not the preview. The installers check the download against the published checksums before installing anything.
 
 **macOS** (Apple silicon and Intel, macOS 14 or later; the qualified platform)
 
-Download `Heron-macos-universal.dmg`, open it, and drag Heron onto Applications. The preview build is signed and notarized, so it opens with a normal double-click.
+To build the preview yourself (needs Rust and Xcode 15.3 or later), run this from the repository root, then drag `dist/Heron.app` onto Applications:
+
+```bash
+./packaging/macos/build-app.sh --unsigned
+```
+
+That build has an ad-hoc signature, not a notarized one, so macOS may ask you to allow it the first time, under System Settings › Privacy & Security. When the preview is released, its `Heron-macos-universal.dmg` will be signed and notarized and open with a normal double-click.
 
 The v0.3.1 one-line installer:
 
@@ -304,7 +310,7 @@ Platform verification: every push runs the test suite and builds the desktop app
 
 - Commands run in an operating-system sandbox on Linux (when bubblewrap is installed) and macOS, but not on Windows. The sandbox limits where commands can write and hides Heron's data and your key folders; it does not restrict the network. Where there is no sandbox, risk classification of commands is pattern-based and should be treated as a convenience, not a boundary: the real protections there are approvals and the outside-content rule.
 - The outside-content rule is per conversation and coarse: it does not track which specific data came from where, and files you downloaded and then ask Heron to read are not treated as outside content. A page that lists many addresses could still be used to signal a few bits by which one is fetched. HERON's web-fetch/search client now disables inherited HTTP(S)/ALL_PROXY settings by default to keep the connect-time internal-address check effective, including redirects. If your network requires a **trusted proxy**, explicitly set `HERON_TRUST_WEB_PROXY=1` before starting Heron; the proxy then resolves target hosts and **must enforce its own internal-address/metadata SSRF restrictions**. `HERON_ALLOW_LOCAL_FETCH=1` is a separate, more permissive local-fetch override; `0`, `false`, or an empty value no longer enable it.
-- **Accepted risk C35-8** ([docs/ACCEPTED_RISKS.md](docs/ACCEPTED_RISKS.md)): Telegram turns run in the desktop's permission mode. In Auto or Yolo mode, whoever controls the paired Telegram account can make Heron run tools, including `shell`, with no prompt. Ask mode keeps every change behind a yes/no, and risky actions, and anything after outside content, behind the computer. Use Ask mode while the phone is paired if that matters to you.
+- **Accepted risk C35-8** ([docs/ACCEPTED_RISKS.md](docs/ACCEPTED_RISKS.md)): Telegram turns run in the desktop's permission mode. In Auto or Yolo mode, whoever controls the paired Telegram account can make Heron run tools, including `shell`, with no prompt. Ask mode keeps every change behind a yes/no on the phone, including a risky action and anything after outside content. Use Ask mode while the phone is paired if that matters to you.
 - The Telegram gateway was tested against a stand-in for Telegram's API, not the real service. Messages pass through Telegram's servers. It works only while Heron is running on your computer.
 - No voice, mobile app, email sending, calendar writing, or one-click OAuth connectors.
 - Browser control needs Chrome, Edge, Chromium or Brave to be installed. It reads pages as text and a numbered list of controls (no screenshots or vision), sees only the top page (not embedded frames), lists at most 80 controls, and does not upload or download files. It has been tested against a local test site with a real browser, not against the public web's sign-in walls and bot checks.

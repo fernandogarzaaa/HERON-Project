@@ -12,6 +12,9 @@ public protocol CoreClientProtocol: Sendable {
     func sessions() async throws -> [SessionSummary]                         // GET /api/sessions
     func session(id: String) async throws -> SessionDetail                   // GET /api/sessions/{id}
     func deleteSession(id: String) async throws                              // DELETE /api/sessions/{id}
+    func archivedSessions() async throws -> [SessionSummary]                 // GET /api/sessions?archived=true
+    /// Rename, pin or archive one conversation; nil leaves that part as it is.
+    func updateSession(id: String, title: String?, pinned: Bool?, archived: Bool?) async throws // POST /api/sessions/{id}
 
     /// `POST /api/chat`. Returns once the run has started (its `session` event arrived); the run's events
     /// then arrive on `events(since:)`. Throws `CoreError.sessionBusy` (409) or `.riskNoticeNotAccepted` (428).
@@ -39,7 +42,7 @@ public protocol CoreClientProtocol: Sendable {
 
     // Memory, tasks, schedules, audit
     func memories(query: String?) async throws -> [Memory]                   // GET /api/memories
-    func addMemory(content: String, kind: String) async throws -> Int        // POST /api/memories
+    func addMemory(content: String, kind: String, source: String, confirmed: Bool) async throws -> Int  // POST /api/memories
     func confirmMemory(id: Int) async throws                                 // POST /api/memories/{id}/confirm
     func deleteMemory(id: Int) async throws                                  // DELETE /api/memories/{id}
     func tasks() async throws -> [TaskItem]                                  // GET /api/tasks
@@ -65,13 +68,36 @@ public protocol CoreClientProtocol: Sendable {
     // Settings
     func settings() async throws -> CoreSettings                             // GET /api/settings
     func setUnattendedSubscription(_ allowed: Bool) async throws             // POST /api/settings
+    func setCLIModel(_ model: String) async throws                           // POST /api/settings
     func setAwareness(_ enabled: Bool) async throws                          // POST /api/awareness
     func grants() async throws -> [Grant]                                    // GET /api/grants
     func revokeGrant(rule: String) async throws                              // DELETE /api/grants
     func nevers() async throws -> [NeverRule]                                // GET /api/nevers
     /// `DELETE /api/nevers {"rule"}`. Throws `CoreError.notFound` (404) for a rule that isn't a "never".
     func removeNever(rule: String) async throws                              // DELETE /api/nevers
+    /// `POST /api/sources/{name}`. Returns once the core has proved the sign-in (email) or finished the first sync;
+    /// throws `CoreError.failed` with the core's user-facing sentence ("Heron could not find that folder…").
+    func connectSource(_ source: SourceConnection) async throws
+    /// `DELETE /api/sources/{name}`: disconnects and forgets what came from it.
+    func disconnectSource(id: String) async throws
+    /// `GET /api/oauth`: Google and Microsoft, whether each is connected and whether this build can sign in to it.
+    func oauthAccounts() async throws -> [OAuthAccount]
+    /// `POST /api/oauth/{provider}/start`: the consent URL to open in the system browser. The core finishes the
+    /// sign-in itself when the browser reaches its loopback callback; the app polls `oauthAccounts()` for it.
+    func startOAuth(provider: OAuthProviderID) async throws -> URL
+    /// `POST /api/oauth/{provider}/sync`: reads the account's mail and calendar now.
+    func syncOAuth(provider: OAuthProviderID) async throws
+    /// `DELETE /api/oauth/{provider}`: signs out and forgets what came from the account.
+    func disconnectOAuth(provider: OAuthProviderID) async throws
     func usage() async throws -> UsageReport                                // GET /api/usage
+
+    // Sandbox
+    func toolchain() async throws -> ToolchainStatus                         // GET /api/toolchain
+    /// `POST /api/toolchain/trust {"since"}`: trusts the toolchain as it is now. `since` is the one the screen showed; a
+    /// toolchain that changed again after the owner looked is refused with a 409 (`CoreError.failed`).
+    func trustToolchain(since: Int?) async throws -> ToolchainStatus
+    /// `POST /api/settings`: replaces the egress mode, the allowed hosts, the denied local ports and the repeat limit.
+    func setSandbox(egress: String, hosts: [String], denyPorts: [Int], maxRepeats: Int) async throws
 }
 
 /// The `session` event that starts a run.
@@ -82,4 +108,9 @@ public struct ChatStart: Sendable, Equatable {
         self.sessionID = sessionID
         self.runID = runID
     }
+}
+
+public extension CoreClientProtocol {
+    /// A memory the owner writes themselves.
+    func addMemory(content: String, kind: String) async throws -> Int { try await addMemory(content: content, kind: kind, source: "user", confirmed: true) }
 }

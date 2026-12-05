@@ -525,6 +525,63 @@ pub fn find(dir: &Path, name: &str) -> Option<Skill> {
         .find(|skill| skill.name.eq_ignore_ascii_case(name))
 }
 
+/// Remove the file `load_all` would read for `name`. The name is never joined
+/// onto the directory, and a symlink is left in place.
+pub fn remove(dir: &Path, name: &str) -> std::io::Result<bool> {
+    if !valid_name(name) || name.chars().any(|c| c == '/' || c == '\\') {
+        return Ok(false);
+    }
+    let root = match std::fs::canonicalize(dir) {
+        Ok(root) => root,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(err) => return Err(err),
+    };
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return Ok(false);
+    };
+    let mut entries: Vec<_> = entries.filter_map(|entry| entry.ok()).collect();
+    entries.sort_by_key(|entry| entry.file_name());
+    let mut seen = std::collections::HashSet::new();
+    for entry in entries {
+        let Ok(kind) = entry.file_type() else { continue };
+        if kind.is_symlink() {
+            continue;
+        }
+        let path = entry.path();
+        let (skill_name, file) = if kind.is_dir() {
+            (entry.file_name().to_string_lossy().to_string(), path.join("SKILL.md"))
+        } else if kind.is_file() && path.extension().is_some_and(|ext| ext == "md") {
+            (
+                path.file_stem().map(|stem| stem.to_string_lossy().to_string()).unwrap_or_default(),
+                path,
+            )
+        } else {
+            continue;
+        };
+        if !valid_name(&skill_name) || !seen.insert(skill_name.to_ascii_lowercase()) {
+            continue;
+        }
+        if !skill_name.eq_ignore_ascii_case(name) {
+            continue;
+        }
+        let Ok(info) = std::fs::symlink_metadata(&file) else {
+            return Ok(false);
+        };
+        if info.file_type().is_symlink() || !info.is_file() {
+            return Ok(false);
+        }
+        let Ok(canonical) = std::fs::canonicalize(&file) else {
+            return Ok(false);
+        };
+        if !canonical.starts_with(&root) {
+            return Ok(false);
+        }
+        std::fs::remove_file(&canonical)?;
+        return Ok(true);
+    }
+    Ok(false)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -680,6 +737,12 @@ mod tests {
         assert_eq!(all[1].description, "Plan a trip");
         assert!(find(dir.path(), "TRIP").is_some());
         assert!(find(dir.path(), "nope").is_none());
+        assert!(!remove(dir.path(), "../secret").unwrap());
+        assert!(dir.path().join("standup.md").is_file());
+        assert!(remove(dir.path(), "standup").unwrap());
+        assert!(find(dir.path(), "standup").is_none());
+        assert!(dir.path().join("trip/SKILL.md").is_file());
+        assert!(!remove(dir.path(), "nope").unwrap());
     }
 
     #[cfg(not(windows))]

@@ -70,6 +70,14 @@ private struct GeneralTab: View {
                 Toggle("Show Heron in the menu bar", isOn: Bindable(model.preferences).showMenuBarExtra)
                 Text("The menu bar item keeps Heron, and its schedules, running when you close the window.").font(HeronFont.callout).foregroundStyle(theme.ink2)
             }
+            group("Setup") {
+                Button("Run setup again…") {
+                    Task { await model.runSetupAgain() }
+                    NSApp.windows.first { $0.identifier?.rawValue.contains("main") == true }?.makeKeyAndOrderFront(nil)
+                }.buttonStyle(HButtonStyle(.secondary))
+                Text("Goes through the risk notice, your model, your sources and your name again. Nothing is reset: what Heron already knows stays.")
+                    .font(HeronFont.callout).foregroundStyle(theme.ink2)
+            }
             group("Phone connection") {
                 Label(model.settings.settings?.phoneConnected == true ? "Connected" : "Not connected",
                       systemImage: model.settings.settings?.phoneConnected == true ? "iphone" : "iphone.slash")
@@ -195,6 +203,9 @@ private struct ModelTab: View {
             }
             Text("Heron never stores your CLI password. It runs the app you're signed in to, inside the sandbox, with its own tools turned off.")
                 .font(HeronFont.callout).foregroundStyle(theme.ink2)
+            if let active = store.activeCLIProvider {
+                CLIModelField(store: store, providerName: active.displayName)
+            }
             VStack(alignment: .leading, spacing: Spacing.s1) {
                 Toggle("Let schedules use a subscription login", isOn: Binding(get: { store.settings?.allowSubscriptionUnattended ?? false },
                                                                                set: { v in Task { await store.setUnattended(v) } }))
@@ -211,6 +222,33 @@ private struct ModelTab: View {
         default: p.detailText
         }
     }
+}
+
+/// `[llm] cli_model` for the CLI in use. Saved on Return or when the field loses focus.
+private struct CLIModelField: View {
+    let store: SettingsStore
+    let providerName: String
+    @State private var draft = ""
+    @FocusState private var focused: Bool
+    @Environment(\.heronTheme) private var theme
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: Spacing.s1) {
+            SectionLabel("Model")
+            TextField("Let \(providerName) choose", text: $draft)
+                .textFieldStyle(.roundedBorder).frame(maxWidth: 360)
+                .focused($focused)
+                .onSubmit { save() }
+                .onChange(of: focused) { _, isFocused in if !isFocused { save() } }
+                .accessibilityLabel("Model for \(providerName)")
+            Text("The model name as \(providerName) writes it, for example opencode/deepseek-v4.1-flash-free or anthropic/claude-sonnet-5-5. Leave it empty and \(providerName) uses its own default, which may be a paid model.")
+                .font(HeronFont.callout).foregroundStyle(theme.ink2).fixedSize(horizontal: false, vertical: true)
+        }
+        .onAppear { draft = store.settings?.cliModel ?? "" }
+        .onChange(of: store.settings?.cliModel) { _, saved in if !focused { draft = saved ?? "" } }
+    }
+
+    private func save() { Task { await store.setCLIModel(draft) } }
 }
 
 private struct PermissionsTab: View {
@@ -279,6 +317,7 @@ private struct PermissionsTab: View {
                     }
                 }
             }
+            SandboxSection(store: store)
         }
     }
 }
@@ -290,19 +329,7 @@ private struct ConnectionsTab: View {
     var body: some View {
         let store = model.settings
         VStack(alignment: .leading, spacing: Spacing.s4) {
-            RowGroup {
-                ForEach(Array((store.settings?.connections ?? []).enumerated()), id: \.element.id) { i, c in
-                    if i > 0 { RowDivider() }
-                    HStack {
-                        VStack(alignment: .leading, spacing: 1) {
-                            Text(c.name).foregroundStyle(theme.ink)
-                            Text(c.detail).font(HeronFont.callout).foregroundStyle(theme.ink2)
-                        }
-                        Spacer()
-                        HTag(c.connected ? "Connected" : "Not connected", tone: c.connected ? .ok : .neutral)
-                    }.padding(.horizontal, Spacing.s4).padding(.vertical, 10)
-                }
-            }
+            ConnectionsPanel(store: store)
             VStack(alignment: .leading, spacing: Spacing.s1) {
                 Toggle("Awareness", isOn: Binding(get: { store.settings?.awareness ?? false }, set: { v in Task { await store.setAwareness(v) } }))
                 Text("Lets Heron notice what you're working on, so it can suggest things. Its suggestions appear in the Inbox.")

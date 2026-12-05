@@ -22,6 +22,7 @@ final class StubProtocol: URLProtocol, @unchecked Sendable {
         var token: String?
         var contentType: String?
         var body: String?
+        var timeout: TimeInterval = 0
     }
 
     nonisolated(unsafe) static var handler: (@Sendable (Seen) -> Reply)?
@@ -66,7 +67,7 @@ final class StubProtocol: URLProtocol, @unchecked Sendable {
         let seen = Seen(method: request.httpMethod ?? "GET", path: url.path, query: url.query(percentEncoded: true),
                         token: request.value(forHTTPHeaderField: "x-heron-token"),
                         contentType: request.value(forHTTPHeaderField: "Content-Type"),
-                        body: body.map { String(decoding: $0, as: UTF8.self) })
+                        body: body.map { String(decoding: $0, as: UTF8.self) }, timeout: request.timeoutInterval)
         let reply: Reply = Self.lock.withLock {
             Self.requests.append(seen)
             return Self.handler?(seen) ?? Reply(404)
@@ -144,6 +145,135 @@ final class CoreClientTests: XCTestCase {
         XCTAssertEqual(try body(seen)["rule"] as? String, "web_fetch:*example.com*")
     }
 
+    func testMacMailMessagesGoToTheMailLocalRoute() async throws {
+        let client = makeClient { _ in .init(200, json: #"{"indexed":1}"#) }
+        try await client.connectSource(.localMail(messages: [LocalMailMessage(id: "<a@x>", from: "Dana", subject: "Hi", date: 1_795_100_000, account: "iCloud", body: "Text")]))
+        let seen = try XCTUnwrap(StubProtocol.seen.last)
+        XCTAssertEqual([seen.method, seen.path], ["POST", "/api/sources/mail_local"])
+        let sent = try XCTUnwrap(try body(seen)["messages"] as? [[String: Any]])
+        XCTAssertEqual(sent.count, 1)
+        XCTAssertEqual([sent[0]["id"] as? String, sent[0]["account"] as? String, sent[0]["body"] as? String], ["<a@x>", "iCloud", "Text"])
+        XCTAssertEqual(sent[0]["date"] as? Int, 1_795_100_000)
+        XCTAssertEqual(SourceConnection.localMail(messages: []).sourceID, "mail_local")
+        XCTAssertFalse("\(SourceConnection.localMail(messages: [LocalMailMessage(id: "i", date: 1, body: "secret text")]))".contains("secret text"), "the text is not printed")
+    }
+
+    func testICloudMailIsTheEmailSourceWithIcloudsServerFilledIn() async throws {
+        let client = makeClient { _ in .init(200, json: #"{"indexed":3}"#) }
+        try await client.connectSource(.iCloudMail(address: "sam@icloud.com", password: "abcd-efgh-ijkl-mnop"))
+        let seen = StubProtocol.seen
+        XCTAssertEqual(seen.map(\.path), ["/api/sources/email"])
+        let sent = try body(seen[0])
+        XCTAssertEqual(sent["host"] as? String, "imap.mail.me.com")
+        XCTAssertEqual(sent["username"] as? String, "sam@icloud.com")
+        XCTAssertEqual(sent["port"] as? Int, 993)
+        XCTAssertEqual(sent["tls"] as? Bool, true)
+        XCTAssertFalse("\(SourceConnection.iCloudMail(address: "sam@icloud.com", password: "abcd-efgh-ijkl-mnop"))".contains("abcd"), "the password is never printed")
+    }
+
+    func testConnectingEachSourceSendsItsFieldsToItsRoute() async throws {
+        let client = makeClient { _ in .init(200, json: #"{"indexed":3}"#) }
+        try await client.connectSource(.documents(path: "/Users/sam/Notes"))
+        try await client.connectSource(.calendar(url: "https://example.com/private.ics"))
+        try await client.connectSource(.email(host: "imap.gmail.com", username: "sam@example.com", password: "app-pass", port: nil, tls: nil))
+        try await client.connectSource(.computer)
+        let seen = StubProtocol.seen
+        XCTAssertEqual(seen.map(\.method), ["POST", "POST", "POST", "POST"])
+        XCTAssertEqual(seen.map(\.path), ["/api/sources/documents", "/api/sources/calendar", "/api/sources/email", "/api/sources/computer"])
+        XCTAssertEqual(seen.map(\.token), Array(repeating: "secret-token", count: 4))
+        XCTAssertEqual(try body(seen[0])["path"] as? String, "/Users/sam/Notes")
+        XCTAssertEqual(try body(seen[1])["url"] as? String, "https://example.com/private.ics")
+        let email = try body(seen[2])
+        XCTAssertEqual(email["host"] as? String, "imap.gmail.com")
+        XCTAssertEqual(email["username"] as? String, "sam@example.com")
+        XCTAssertEqual(email["password"] as? String, "app-pass")
+        XCTAssertNil(email["port"], "the core's defaults (993, TLS) apply when the app says nothing")
+        XCTAssertNil(email["tls"])
+        XCTAssertEqual(seen[3].contentType, "application/json", "the scan sends an empty object, which axum's Json needs")
+        XCTAssertEqual(try body(seen[3]).count, 0)
+    }
+
+    func testEmailPortAndTLSAreSentWhenGiven() async throws {
+        let client = makeClient { _ in .init(200, json: #"{"indexed":0}"#) }
+        try await client.connectSource(.email(host: "mail.example.com", username: "a@example.com", password: "p", port: 143, tls: false))
+        let json = try body(try XCTUnwrap(StubProtocol.seen.first))
+        XCTAssertEqual(json["port"] as? Int, 143)
+        XCTAssertEqual(json["tls"] as? Bool, false)
+    }
+
+    func testMacCalendarEventsAreSentAsJSONToTheirSource() async throws {
+        let client = makeClient { _ in .init(200, json: #"{"indexed":2}"#) }
+        try await client.connectSource(.localCalendar(events: [
+            LocalCalendarEvent(uid: "e1", title: "Dentist", start: 1_795_100_000, end: 1_795_101_800, allDay: false, location: "Main St"),
+            LocalCalendarEvent(uid: "e2", title: "Holiday", start: 1_795_200_000, end: nil, allDay: true),
+        ]))
+        let seen = try XCTUnwrap(StubProtocol.seen.first)
+        XCTAssertEqual(seen.method, "POST")
+        XCTAssertEqual(seen.path, "/api/sources/calendar_local")
+        let events = try XCTUnwrap(try body(seen)["events"] as? [[String: Any]])
+        XCTAssertEqual(events.count, 2)
+        XCTAssertEqual(events[0]["uid"] as? String, "e1")
+        XCTAssertEqual(events[0]["start"] as? Int, 1_795_100_000)
+        XCTAssertEqual(events[0]["end"] as? Int, 1_795_101_800)
+        XCTAssertEqual(events[0]["location"] as? String, "Main St")
+        XCTAssertEqual(events[1]["all_day"] as? Bool, true)
+        XCTAssertNil(events[1]["end"], "an event with no end sends none")
+    }
+
+    func testOAuthRoutes() async throws {
+        let status = #"{"providers":[{"provider":"google","connected":false,"client_configured":true,"read_only":true}]}"#
+        var client = makeClient { _ in .init(200, json: status) }
+        let accounts = try await client.oauthAccounts()
+        XCTAssertEqual(accounts.map(\.provider), [.google])
+        var seen = try XCTUnwrap(StubProtocol.seen.first)
+        XCTAssertEqual([seen.method, seen.path, seen.token ?? ""], ["GET", "/api/oauth", "secret-token"])
+
+        client = makeClient { _ in .init(200, json: #"{"provider":"google","authorization_url":"https://accounts.google.com/o/oauth2/v2/auth?state=s","expires_in_seconds":600}"#) }
+        let url = try await client.startOAuth(provider: .google)
+        XCTAssertEqual(url.host, "accounts.google.com")
+        seen = try XCTUnwrap(StubProtocol.seen.first)
+        XCTAssertEqual([seen.method, seen.path], ["POST", "/api/oauth/google/start"])
+        XCTAssertEqual(seen.contentType, "application/json", "the core's Json extractor needs a body")
+
+        client = makeClient { _ in .init(200, json: #"{"emails":3,"events":4}"#) }
+        try await client.syncOAuth(provider: .microsoft)
+        seen = try XCTUnwrap(StubProtocol.seen.first)
+        XCTAssertEqual([seen.method, seen.path], ["POST", "/api/oauth/microsoft/sync"])
+
+        client = makeClient { _ in .init(200, json: #"{"removed_items":1,"removed_memories":0}"#) }
+        try await client.disconnectOAuth(provider: .google)
+        seen = try XCTUnwrap(StubProtocol.seen.first)
+        XCTAssertEqual([seen.method, seen.path], ["DELETE", "/api/oauth/google"])
+    }
+
+    func testAnOAuthStartThatTheCoreRefusesCarriesItsSentence() async throws {
+        let client = makeClient { _ in .init(400, json: #"{"error":"This build has no public desktop OAuth client ID."}"#) }
+        do { _ = try await client.startOAuth(provider: .google); XCTFail("expected the failure") } catch {
+            XCTAssertEqual(error as? CoreError, .failed("This build has no public desktop OAuth client ID."))
+        }
+    }
+
+    func testDisconnectingASourceDeletesItsRoute() async throws {
+        let client = makeClient { _ in .init(200, json: #"{"removed_items":4,"removed_memories":1}"#) }
+        try await client.disconnectSource(id: "email")
+        let seen = try XCTUnwrap(StubProtocol.seen.first)
+        XCTAssertEqual(seen.method, "DELETE")
+        XCTAssertEqual(seen.path, "/api/sources/email")
+        XCTAssertEqual(seen.token, "secret-token")
+    }
+
+    func testASourceFailureCarriesTheCoresSentence() async throws {
+        let client = makeClient { _ in .init(400, json: #"{"error":"Heron could not find that folder. Check the path and try again."}"#) }
+        do { try await client.connectSource(.documents(path: "/nope")); XCTFail("expected the failure") } catch {
+            XCTAssertEqual(error as? CoreError, .failed("Heron could not find that folder. Check the path and try again."))
+        }
+    }
+
+    func testAnEmailSourceDescriptionNeverPrintsThePassword() {
+        let source = SourceConnection.email(host: "imap.gmail.com", username: "sam@example.com", password: "hunter2-app-pass", port: nil, tls: nil)
+        XCTAssertFalse("\(source)".contains("hunter2-app-pass"))
+    }
+
     func testRemovingARuleThatIsNotANeverIsNotFound() async throws {
         let client = makeClient { _ in .init(404, json: #"{"error":"That rule is not a never."}"#) }
         do { try await client.removeNever(rule: "nope:*"); XCTFail("expected 404") } catch {
@@ -207,6 +337,32 @@ final class CoreClientTests: XCTestCase {
         XCTAssertEqual(try body(try XCTUnwrap(StubProtocol.seen.first))["session_id"] as? String, "abc")
     }
 
+    /// The sidebar's menu: rename, pin and archive go to `POST /api/sessions/{id}` with only what changed.
+    func testSessionUpdatesSendOnlyWhatChanged() async throws {
+        let client = makeClient { _ in .init(200, json: "{}") }
+        try await client.updateSession(id: "a b", title: "Taxes", pinned: nil, archived: nil)
+        try await client.updateSession(id: "s1", title: nil, pinned: true, archived: false)
+        let seen = StubProtocol.seen
+        XCTAssertEqual(seen.map(\.method), ["POST", "POST"])
+        XCTAssertEqual(seen[0].path, "/api/sessions/a b", "the id travels as one path segment")
+        XCTAssertEqual(try body(seen[0]) as NSDictionary, ["title": "Taxes"])
+        XCTAssertEqual(try body(seen[1]) as NSDictionary, ["pinned": true, "archived": false])
+    }
+
+    func testArchivedSessionsAskForTheArchivedListAndDecodeTheMarks() async throws {
+        let list = #"[{"id":"s1","title":"Old","created_at":1,"updated_at":1795003200,"messages":3,"pinned":true,"archived":true}]"#
+        let client = makeClient { _ in .init(200, json: list) }
+        let archived = try await client.archivedSessions()
+        XCTAssertEqual(StubProtocol.seen.first?.path, "/api/sessions")
+        XCTAssertEqual(StubProtocol.seen.first?.query, "archived=true")
+        XCTAssertEqual(archived.map(\.pinned), [true])
+        XCTAssertEqual(archived.map(\.archived), [true])
+        // A core older than the menu sends neither mark.
+        let older = try CoreWire.sessions(Data(#"[{"id":"s1","title":"Old","updated_at":1,"messages":3}]"#.utf8))
+        XCTAssertEqual(older.map(\.pinned), [false])
+        XCTAssertEqual(older.map(\.archived), [false])
+    }
+
     func testQueriesAndPaths() async throws {
         let client = makeClient { _ in .init(200, json: "[]") }
         _ = try await client.memories(query: "tea & milk")
@@ -231,6 +387,24 @@ final class CoreClientTests: XCTestCase {
         XCTAssertEqual(try body(seen[2])["action"] as? String, "dismiss")
         XCTAssertEqual(try body(seen[3])["action"] as? String, "accept")
         XCTAssertEqual(try body(seen[4])["due"] as? String, "2026-11-30")
+    }
+
+    func testCLIModelIsSavedAsCliModel() async throws {
+        let client = makeClient { _ in .init(200, json: "{}") }
+        try await client.setCLIModel("opencode/deepseek-v4.1-flash-free")
+        let seen = StubProtocol.seen
+        XCTAssertEqual(seen.map(\.path), ["/api/settings"])
+        XCTAssertEqual(seen[0].method, "POST")
+        XCTAssertEqual(try body(seen[0]) as NSDictionary, ["cli_model": "opencode/deepseek-v4.1-flash-free"] as NSDictionary)
+    }
+
+    func testApprovingAParkedActionWaitsAsLongAsTheActionMayRun() async throws {
+        let client = makeClient { _ in .init(200, json: #"{"result":"ok"}"#) }
+        try await client.answerParked(id: 2, action: .approve)
+        try await client.setTaskDone(id: 3, done: true)
+        let seen = StubProtocol.seen
+        XCTAssertGreaterThanOrEqual(seen[0].timeout, 30 * 60, "an approved build or test run is not cut off after a minute")
+        XCTAssertLessThan(seen[1].timeout, 30 * 60, "other requests keep the short timeout")
     }
 
     func testSettingsRoutes() async throws {
@@ -262,6 +436,55 @@ final class CoreClientTests: XCTestCase {
         let s = try await client.settings()
         XCTAssertEqual(s.connections, [])
         XCTAssertFalse(s.awareness)
+    }
+
+    func testSandboxSettingsPostEveryValueToTheSettingsRoute() async throws {
+        let client = makeClient { _ in .init(200, json: "{}") }
+        try await client.setSandbox(egress: "open", hosts: ["github.com", "*.crates.io"], denyPorts: [5432], maxRepeats: 0)
+        let seen = try XCTUnwrap(StubProtocol.seen.first)
+        XCTAssertEqual([seen.method, seen.path], ["POST", "/api/settings"])
+        let sent = try body(seen)
+        XCTAssertEqual(sent["egress"] as? String, "open")
+        XCTAssertEqual(sent["egress_allow"] as? [String], ["github.com", "*.crates.io"])
+        XCTAssertEqual(sent["deny_local_ports"] as? [Int], [5432])
+        XCTAssertEqual(sent["max_repeats"] as? Int, 0)
+    }
+
+    func testSettingsReadTheSandboxFieldsAndDefaultThemForAnOlderCore() async throws {
+        let withFields = #"{"workspace":"~/Work","mode":"ask","rule_notices":[],"allow_unattended_subscription":false,"egress":"open","egress_allow":["a.example.com"],"deny_local_ports":[9000],"max_repeats":0}"#
+        var s = try await makeClient { _ in .init(200, json: withFields) }.settings()
+        XCTAssertEqual([s.egress, s.egressAllow.joined(), s.denyLocalPorts.map(String.init).joined(), String(s.maxRepeats)], ["open", "a.example.com", "9000", "0"])
+        let without = #"{"workspace":"~/Work","mode":"ask","rule_notices":[],"allow_unattended_subscription":false}"#
+        s = try await makeClient { _ in .init(200, json: without) }.settings()
+        XCTAssertEqual([s.egress, String(s.egressAllow.count), String(s.denyLocalPorts.count), String(s.maxRepeats)], ["allowlist", "0", "0", "4"])
+    }
+
+    func testToolchainReadsAChangedStateAndTrustSendsTheSinceItShowed() async throws {
+        let changed = #"{"state":"changed","toolchains":["stable-x"],"files":["bin/rustc"],"since":1763900000,"during":"cargo install --path ."}"#
+        let client = makeClient { seen in seen.method == "GET" ? .init(200, json: changed) : .init(200, json: #"{"state":"trusted"}"#) }
+        let status = try await client.toolchain()
+        XCTAssertEqual(status, ToolchainStatus(state: .changed, toolchains: ["stable-x"], files: ["bin/rustc"], since: 1763900000, during: "cargo install --path ."))
+        let trusted = try await client.trustToolchain(since: status.since)
+        XCTAssertEqual(trusted, ToolchainStatus(state: .trusted))
+        let seen = StubProtocol.seen
+        XCTAssertEqual(seen.map(\.path), ["/api/toolchain", "/api/toolchain/trust"])
+        XCTAssertEqual(try body(seen[1])["since"] as? Int, 1763900000)
+    }
+
+    func testTrustWithoutASinceSendsNull() async throws {
+        let client = makeClient { _ in .init(200, json: #"{"state":"no_baseline"}"#) }
+        let status = try await client.trustToolchain(since: nil)
+        XCTAssertEqual(status.state, .noBaseline)
+        XCTAssertTrue(try body(try XCTUnwrap(StubProtocol.seen.first))["since"] is NSNull)
+    }
+
+    func testTrustRefusedForAStaleSinceCarriesTheCoresSentence() async throws {
+        let sentence = "The toolchain changed again since you looked. Check it again before you trust it."
+        let client = makeClient { _ in .init(409, json: #"{"error":"\#(sentence)"}"#) }
+        do {
+            _ = try await client.trustToolchain(since: 1)
+            XCTFail("a stale trust must throw")
+        } catch { XCTAssertEqual(error as? CoreError, .failed(sentence)) }
     }
 
     func testPausingASingleScheduleIsAKnownGap() async throws {
@@ -314,8 +537,45 @@ final class ManagedCoreClientTests: XCTestCase {
         _ = try await collect(stream, until: { isStopped($0.last) })
         try await Task.sleep(for: .milliseconds(200))
         do { _ = try await managed.sessions(); XCTFail("expected a failure") } catch {
-            guard case CoreError.failed(let message) = error else { return XCTFail("\(error)") }
-            XCTAssertTrue(message.contains("exited with status 0"), message)
+            guard case CoreError.coreStopped(let details) = error else { return XCTFail("\(error)") }
+            XCTAssertTrue(details.contains("exited with status 0"), details)
         }
+    }
+
+    /// Sending a message is the user asking Heron to work, so a stopped core is started again for it, and the
+    /// message goes to the new core instead of failing with the old core's details.
+    func testSendingWhileTheCoreIsStoppedStartsItAgain() async throws {
+        let core = try FakeCore(.exitFirst(2))
+        let process = CoreProcess(launch: .init(executable: core.script), now: StepClock(step: 0).now)
+        defer { process.stop(grace: 0.5) }
+        let stream = process.statuses()
+        let managed = ManagedCoreClient(process: process, makeClient: { CoreClient(endpoint: $0, session: StubProtocol.session()) })
+        StubProtocol.reset { _ in .init(200, json: "data: {\"seq\":1,\"session_id\":\"s1\",\"run_id\":\"r1\",\"type\":\"session\",\"id\":\"s1\"}\n\n", contentType: "text/event-stream") }
+        process.start()
+        _ = try await collect(stream, until: { isStopped($0.last) })
+        try await Task.sleep(for: .milliseconds(200))
+        let start = try await managed.sendMessage(sessionID: "s1", message: "hello", title: nil)
+        XCTAssertEqual(start.sessionID, "s1")
+        XCTAssertEqual(StubProtocol.seen.last?.token, "token3", "the message went to the restarted core")
+        if case .running = process.status {} else { XCTFail("the core runs again: \(process.status)") }
+    }
+
+    /// A core that can't start at all: the one retry for the message fails, and says the core isn't running.
+    func testSendingFailsPlainlyWhenTheCoreCannotStartAgain() async throws {
+        let missing = FileManager.default.temporaryDirectory.appendingPathComponent("heron-no-such-core-\(UUID().uuidString)")
+        let process = CoreProcess(launch: .init(executable: missing), now: StepClock(step: 0).now)
+        defer { process.stop(grace: 0.2) }
+        let stream = process.statuses()
+        let managed = ManagedCoreClient(process: process, makeClient: { CoreClient(endpoint: $0, session: StubProtocol.session()) })
+        process.start()
+        _ = try await collect(stream, until: { isStopped($0.last) })
+        try await Task.sleep(for: .milliseconds(200))
+        let after = process.statuses()
+        do { _ = try await managed.sendMessage(sessionID: nil, message: "hello", title: nil); XCTFail("expected a failure") } catch {
+            guard case CoreError.coreStopped(let details) = error else { return XCTFail("\(error)") }
+            XCTAssertTrue(details.contains("couldn't start"), details)
+        }
+        let seen = try await collect(after, until: { isStopped($0.last) && $0.count > 1 })
+        XCTAssertTrue(seen.contains(.starting), "the message started the core once more: \(seen)")
     }
 }

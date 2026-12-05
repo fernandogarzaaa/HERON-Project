@@ -12,6 +12,8 @@ concurrency:
 jobs:
   test:
     name: Test (${{ matrix.os }})
+    # macOS also runs the app, eval, and neural steps, so this leg is much longer than Linux.
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
@@ -27,6 +29,8 @@ jobs:
         env:
           # Also drive the machine's real browser (Chrome or Edge) against a local test site.
           HERON_TEST_BROWSER: "1"
+          # On macOS a Seatbelt test that cannot run fails instead of skipping.
+          HERON_REQUIRE_SEATBELT: ${{ runner.os == 'macOS' && '1' || '' }}
       - name: Qualify native connector credential vault
         if: runner.os == 'macOS' || runner.os == 'Windows'
         # Exercise the real OS backend with disposable, profile-isolated keys.
@@ -52,35 +56,55 @@ jobs:
       - name: Linux installer smoke test
         if: runner.os == 'Linux'
         run: bash tests/linux-install-smoke.sh
+      # One macOS job only. A second macos-latest job waits for a runner and is cancelled at
+      # 15 minutes, so the app, eval, and neural checks share the Test job's runner.
+      - name: Full history for the upgrade test
+        if: runner.os == 'macOS' && github.event_name == 'pull_request'
+        run: git fetch --unshallow
+      - name: Clippy
+        if: runner.os == 'macOS' && github.event_name == 'pull_request'
+        run: cargo clippy --locked --all-targets -- -D warnings
+      - name: Swift tests
+        if: runner.os == 'macOS' && github.event_name == 'pull_request'
+        timeout-minutes: 20
+        run: swift test --package-path macos/HeronMac
+      - name: Build the unsigned app
+        if: runner.os == 'macOS' && github.event_name == 'pull_request'
+        run: bash packaging/macos/build-app.sh --unsigned
+      - name: Upgrade test
+        if: runner.os == 'macOS' && github.event_name == 'pull_request'
+        run: bash packaging/macos/upgrade-test.sh
+      - uses: actions/setup-python@v5
+        if: runner.os == 'macOS'
+        with:
+          python-version: "3.12"
+      - name: Gate and runner tests
+        if: runner.os == 'macOS'
+        working-directory: eval
+        # test_eve_driver is left out: its adapter never starts on the hosted runner (it passes on the
+        # owner's Mac), and EVE is the optional usability harness, not a release gate.
+        run: python -m unittest tests.test_adapter tests.test_check_gate tests.test_check_tasks tests.test_g7 tests.test_genesis_verifier tests.test_pass_rules tests.test_runner tests.test_scripts
+      - name: Containment check tests
+        if: runner.os == 'macOS'
+        working-directory: eval
+        run: python -m unittest discover -s containment -t . -p 'test_*.py'
+      - name: Memory evaluation with the neural model
+        if: runner.os == 'macOS'
+        # Informational, matching the Neural memory job. A failure here does not fail the test job.
+        continue-on-error: true
+        run: cargo test --locked --features neural --lib -- --ignored neural --nocapture
   neural:
     # The optional neural memory model. Informational for now: it tells us on which systems the
     # ONNX runtime builds and the model loads, without holding up everything else.
+    # macOS runs inside the Test job so CI asks for only one macOS runner.
     name: Neural memory (${{ matrix.os }})
     continue-on-error: true
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, macos-latest, windows-latest] # the bundled ONNX runtime needs glibc 2.38+ on Linux
+        os: [ubuntu-24.04, windows-latest] # the bundled ONNX runtime needs glibc 2.38+ on Linux
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
       - name: Memory evaluation with the neural model
         run: cargo test --locked --features neural --lib -- --ignored neural --nocapture
-  macos-app:
-    # The native macOS app: Rust lints, Swift tests, the unsigned bundle and the upgrade test.
-    name: macOS app
-    if: github.event_name == 'pull_request'
-    runs-on: macos-latest
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          # Full history, so make-upgrade-fixture.sh --binary-only can reach commit 9253959.
-          fetch-depth: 0
-      - name: Clippy
-        run: cargo clippy --locked --all-targets -- -D warnings
-      - name: Swift tests
-        run: swift test --package-path macos/HeronMac
-      - name: Build the unsigned app
-        run: bash packaging/macos/build-app.sh --unsigned
-      - name: Upgrade test
-        run: bash packaging/macos/upgrade-test.sh

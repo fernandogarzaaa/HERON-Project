@@ -104,6 +104,7 @@ and you can remove anything."
   returns `[MemoryItem]`, at most 500 without a query, 50 with one.
 - `POST /memories` with `{ "content": "...", "kind": "fact" }` returns `{ "id": 7 }`.
   Content shorter than 3 characters is rejected server-side.
+- `POST /memories/{id}` with `{ "content": "..." }` replaces that memory's wording and returns `{ "id": N }`. The previous wording stays as history.
 - `DELETE /memories/{id}` returns `{ "deleted": true }`.
 - `POST /memories/{id}/confirm` returns `{ "confirmed": true }`.
 

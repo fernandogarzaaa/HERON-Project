@@ -236,26 +236,31 @@ async fn start(cfg: &Config) -> Result<Live> {
     cmd.arg("about:blank").stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).kill_on_drop(true);
     let mut child = cmd.spawn().with_context(|| format!("could not start {}", program.display()))?;
     let began = Instant::now();
-    let url = loop {
-        if let Some(url) = listening(&profile) {
-            break url;
+    // The port file can appear before the socket accepts a connection. One attempt then
+    // reports a timeout even though the browser is still starting, which Windows CI hits.
+    let conn = loop {
+        if began.elapsed() > Duration::from_secs(60) {
+            let _ = child.kill().await;
+            bail!("the browser ({}) did not start in time", program.display());
         }
         if let Ok(Some(status)) = child.try_wait() {
             bail!("the browser ({}) closed straight away ({status})", program.display());
         }
-        if began.elapsed() > Duration::from_secs(30) {
-            let _ = child.kill().await;
-            bail!("the browser ({}) did not start in time", program.display());
+        if let Some(url) = listening(&profile) {
+            match Conn::connect(&url).await {
+                Ok(conn) => break conn,
+                Err(_) => tokio::time::sleep(Duration::from_millis(200)).await,
+            }
+        } else {
+            tokio::time::sleep(Duration::from_millis(100)).await;
         }
-        tokio::time::sleep(Duration::from_millis(100)).await;
     };
-    let conn = Conn::connect(&url).await.context("could not connect to the browser")?;
     attach(conn, Some(child)).await
 }
 
 #[cfg(unix)]
 fn is_root() -> bool {
-    std::process::Command::new("id").arg("-u").output().map(|o| String::from_utf8_lossy(&o.stdout).trim() == "0").unwrap_or(false)
+    unsafe { libc::geteuid() == 0 }
 }
 
 async fn attach(conn: Arc<Conn>, child: Option<tokio::process::Child>) -> Result<Live> {
@@ -326,7 +331,7 @@ where
 // ---------------- pages ----------------
 
 fn local_allowed() -> bool {
-    std::env::var("HERON_ALLOW_LOCAL_FETCH").is_ok()
+    crate::permissions::local_web_fetch_allowed()
 }
 
 async fn goto(b: &mut Live, url: &url::Url) -> Result<()> {
@@ -589,4 +594,23 @@ pub fn tools() -> Vec<FnTool> {
             run: |a, c| Box::pin(type_into(a, c)),
         },
     ]
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn local_pages_need_an_explicit_yes() {
+        // "0" means no: the same as leaving it unset, so other tests are unaffected.
+        std::env::set_var("HERON_ALLOW_LOCAL_FETCH", "0");
+        assert!(!super::local_allowed());
+        std::env::remove_var("HERON_ALLOW_LOCAL_FETCH");
+        assert!(!super::local_allowed());
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn is_root_matches_the_effective_user() {
+        let id = std::process::Command::new("/usr/bin/id").arg("-u").output().unwrap();
+        assert_eq!(super::is_root(), String::from_utf8_lossy(&id.stdout).trim() == "0");
+    }
 }

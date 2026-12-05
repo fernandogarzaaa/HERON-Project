@@ -99,7 +99,7 @@ fn constant_time_eq(a: &str, b: &str) -> bool {
 fn host_only(value: &str) -> &str {
     let v = value.trim();
     if v.starts_with('[') {
-        return v.split(']').next().map(|h| &v[..h.len() + 1]).unwrap_or(v);
+        return v.find(']').map(|i| &v[..=i]).unwrap_or(v);
     }
     v.rsplit_once(':').map(|(h, _)| h).unwrap_or(v)
 }
@@ -149,15 +149,17 @@ pub fn router_with(app: Arc<App>, token: String, loopback_only: bool) -> Router 
     let api = Router::new()
         .route("/state", get(get_state))
         .route("/sessions", get(list_sessions).post(new_session))
-        .route("/sessions/{id}", get(get_session).delete(delete_session))
+        .route("/sessions/{id}", get(get_session).post(update_session).delete(delete_session))
         .route("/chat", post(chat))
         .route("/approve", post(approve))
         .route("/cancel", post(cancel))
         .route("/undo", post(undo))
         .route("/mode", post(set_mode))
         .route("/memories", get(list_memories).post(add_memory))
-        .route("/memories/{id}", delete(delete_memory))
+        .route("/memories/{id}", post(edit_memory).delete(delete_memory))
         .route("/memories/{id}/confirm", post(confirm_memory))
+        .route("/agents", get(list_named_agents).post(add_named_agent))
+        .route("/agents/{id}", post(edit_named_agent).delete(archive_named_agent))
         .route("/tasks", get(list_tasks).post(add_task))
         .route("/tasks/{id}", post(update_task).delete(delete_task))
         .route("/schedules", get(list_schedules).post(add_schedule))
@@ -169,6 +171,7 @@ pub fn router_with(app: Arc<App>, token: String, loopback_only: bool) -> Router 
         .route("/audit", get(get_audit))
         .route("/awareness", get(get_awareness).post(set_awareness).delete(clear_awareness))
         .route("/mcp/{name}/accept", post(accept_mcp))
+        .route("/mcp/{name}/enabled", post(set_mcp_enabled))
         // Connector directory is metadata only. Creating registrations or
         // storing API keys never activates a remote tool or exposes a key.
         .route("/connectors", get(list_connectors))
@@ -202,7 +205,12 @@ pub fn router_with(app: Arc<App>, token: String, loopback_only: bool) -> Router 
         .route("/providers", get(list_providers))
         .route("/providers/{id}/accept-version", post(accept_provider_version))
         .route("/grants", get(list_grants).delete(revoke_grant))
+        .route("/session-grants", get(list_session_grants).delete(revoke_session_grant))
+        .route("/skills", get(list_skills))
+        .route("/skills/{name}", delete(delete_skill))
         .route("/nevers", get(list_nevers).delete(remove_never))
+        .route("/toolchain", get(get_toolchain))
+        .route("/toolchain/trust", post(trust_toolchain))
         .layer(middleware::from_fn_with_state(state.clone(), auth));
     Router::new()
         .route("/", get(|| async { ([(header::CACHE_CONTROL, "no-store"), (header::HeaderName::from_static("content-security-policy"), "default-src 'self'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'")], Html(INDEX_HTML)) }))
@@ -245,6 +253,27 @@ pub async fn start(app: Arc<App>, bind: &str, port: u16) -> Result<(String, toki
     Ok((started.url, started.task))
 }
 
+/// The Mac app's core (`heron serve --print-endpoint`): loopback, a free port, and the app attached
+/// before the scheduler starts, so the owner's notifications go to the app from the first job on.
+pub async fn start_native_endpoint(app: Arc<App>) -> Result<Started> {
+    app.attach_native_app();
+    start_endpoint(app, "127.0.0.1", 0).await
+}
+
+/// Every port a server in this process has bound. Sandboxed commands may not reach them.
+static BOUND_PORTS: Mutex<Vec<u16>> = Mutex::new(Vec::new());
+
+pub fn bound_ports() -> Vec<u16> {
+    BOUND_PORTS.lock().unwrap_or_else(|e| e.into_inner()).clone()
+}
+
+fn note_bound_port(port: u16) {
+    let mut ports = BOUND_PORTS.lock().unwrap_or_else(|e| e.into_inner());
+    if !ports.contains(&port) {
+        ports.push(port);
+    }
+}
+
 /// Bind and start serving in the background. Loopback-only checking follows the address bound.
 pub async fn start_endpoint(app: Arc<App>, bind: &str, port: u16) -> Result<Started> {
     let listener = match tokio::net::TcpListener::bind((bind, port)).await {
@@ -253,6 +282,7 @@ pub async fn start_endpoint(app: Arc<App>, bind: &str, port: u16) -> Result<Star
         Err(_) => tokio::net::TcpListener::bind((bind, 0)).await?,
     };
     let addr = listener.local_addr()?;
+    note_bound_port(addr.port());
     let token = new_token();
     let host = if addr.ip().is_unspecified() || addr.ip().is_loopback() { "127.0.0.1".to_string() } else { addr.ip().to_string() };
     let url = format!("http://{host}:{}/?token={token}", addr.port());
@@ -276,12 +306,21 @@ async fn get_state(State(st): S) -> ApiResult {
     let unread = st.app.store.inbox(true, 100)?.len();
     let usage = st.app.usage.lock().unwrap().clone();
     Ok(Json(json!({
-        "name": cfg.agent.name, "version": env!("CARGO_PKG_VERSION"), "model": cfg.llm.model, "mode": st.app.policy.mode().name(),
+        "name": cfg.agent.name, "version": env!("CARGO_PKG_VERSION"), "model": cfg.llm.model, "model_label": model_label(&cfg), "mode": st.app.policy.mode().name(),
         "workspace": st.app.workspace.display().to_string(), "has_key": cfg.api_key().is_some() || is_local(&cfg.llm.base_url) || crate::llm::is_demo(&cfg), "demo": crate::llm::is_demo(&cfg),
         "memories": st.app.store.memory_count(), "unread": unread, "paused": st.app.paused(), "waiting": st.app.store.pending_approvals()?.len(), "onboarded": st.app.store.kv_get("onboarded").is_some(), "suggestions": st.app.store.list_suggestions(true, 50)?.len(), "mcp": st.app.mcp_status, "usage": usage,
         "tools": st.app.tools.names().len(), "os": std::env::consts::OS, "sandbox": crate::sandbox::active(&cfg).name(),
         "risk_notice_accepted": crate::risk_notice::accepted(&st.app.store), "risk_notice_required": crate::risk_notice::required(),
     })))
+}
+
+/// What the app shows as "the model": the CLI provider's short name ("Claude Code") when a CLI
+/// provider is in use, since `llm.model` is then unused, and the model name otherwise.
+fn model_label(cfg: &Config) -> String {
+    match crate::cli_llm::spec_for(&cfg.llm.provider) {
+        Some(spec) => spec.display_name.split(" (").next().unwrap_or(spec.display_name).to_string(),
+        None => cfg.llm.model.clone(),
+    }
 }
 
 fn is_local(base_url: &str) -> bool {
@@ -308,7 +347,8 @@ async fn get_settings(State(st): S) -> ApiResult {
         "mode": st.app.policy.mode().name(), "daemon_mode": cfg.permissions.daemon_mode, "auto_memory": cfg.agent.auto_memory,
         "neural_memory": cfg.agent.neural_memory, "neural_available": crate::embed::neural_built_in(),
         "browser": crate::browser::find(&cfg).map(|p| p.file_stem().map(|n| n.to_string_lossy().to_string()).unwrap_or_default()), "browser_visible": cfg.agent.browser_visible,
-        "workspace": st.app.workspace.display().to_string(), "home": cfg.home.display().to_string(),
+        "workspace": st.app.workspace.display().to_string(), "home": cfg.home.display().to_string(), "max_repeats": cfg.agent.max_repeats,
+        "egress": cfg.agent.egress, "egress_allow": cfg.agent.egress_allow, "deny_local_ports": cfg.agent.deny_local_ports,
         "allow_rules": st.app.policy.allow_rules(), "secret_storage": cfg.secret_storage(),
         "rule_notices": st.app.policy.rule_notices().into_iter().map(|(rule, notice)| json!({"rule": rule, "notice": notice})).collect::<Vec<_>>(),
         "mcp": st.app.mcp_status, "mcp_changed": st.app.mcp_pending.keys().collect::<Vec<_>>(),
@@ -373,12 +413,18 @@ fn apply_settings(body: &Value, cfg: &mut Config) -> std::result::Result<(), Api
                 "Unknown provider. Pick \"http\" or one of the ids listed by `heron providers`.",
             ));
         }
+        // A model name belongs to one CLI: switching drops it, so Claude Code is never started with
+        // an OpenCode model. A cli_model in the same body is applied below.
+        if v != cfg.llm.provider {
+            cfg.llm.cli_model.clear();
+        }
         cfg.llm.provider = v;
     }
     if let Some(v) = text("cli_command") {
         cfg.llm.cli_command = v;
     }
     if let Some(v) = text("cli_model") {
+        crate::cli_llm::check_cli_model(&v).map_err(|_| bad("The model name can't start with - or hold control characters."))?;
         cfg.llm.cli_model = v;
     }
     if let Some(v) = text("cli_config_dir") {
@@ -428,7 +474,74 @@ fn apply_settings(body: &Value, cfg: &mut Config) -> std::result::Result<(), Api
     if let Some(v) = text("workspace").filter(|v| !v.is_empty()) {
         cfg.agent.workspace = v;
     }
+    if let Some(v) = body.get("max_repeats") {
+        let n = v.as_u64().and_then(|n| u32::try_from(n).ok()).ok_or_else(|| bad("max_repeats must be 0 or at least 2."))?;
+        if n == 1 {
+            return Err(bad("max_repeats must be 0 or at least 2."));
+        }
+        cfg.agent.max_repeats = n;
+    }
+    if let Some(v) = body.get("egress") {
+        let v = v.as_str().map(str::trim).filter(|v| matches!(*v, "allowlist" | "open")).ok_or_else(|| bad("egress must be \"allowlist\" or \"open\"."))?;
+        cfg.agent.egress = v.to_string();
+    }
+    if let Some(v) = body.get("egress_allow") {
+        let entries = v.as_array().ok_or_else(|| bad("egress_allow must be a list of host names."))?;
+        let mut hosts = vec![];
+        for entry in entries {
+            let host = entry.as_str().map(|s| s.trim().to_string()).ok_or_else(|| bad(&format!("Not a host name: {entry}.")))?;
+            crate::egress::validate_host(&host).map_err(|e| bad(&e.to_string()))?;
+            hosts.push(host);
+        }
+        cfg.agent.egress_allow = hosts;
+    }
+    if let Some(v) = body.get("deny_local_ports") {
+        let entries = v.as_array().ok_or_else(|| bad("deny_local_ports must be a list of port numbers."))?;
+        let mut ports = vec![];
+        for entry in entries {
+            let port = entry.as_u64().and_then(|p| u16::try_from(p).ok()).ok_or_else(|| bad("deny_local_ports must be a list of port numbers."))?;
+            if port == 0 {
+                return Err(bad("Port 0 can't be denied."));
+            }
+            ports.push(port);
+        }
+        cfg.agent.deny_local_ports = ports;
+    }
     Ok(())
+}
+
+/// What the toolchain check found, for `GET /api/toolchain` and the trust that follows it.
+fn toolchain_json(state: &crate::toolchain::ToolchainState) -> Value {
+    match state {
+        crate::toolchain::ToolchainState::Trusted => json!({"state": "trusted"}),
+        crate::toolchain::ToolchainState::NoBaseline => json!({"state": "no_baseline"}),
+        crate::toolchain::ToolchainState::Changed { toolchains, files, since, during } => {
+            let files: Vec<String> = files.iter().map(|f| if toolchains.len() > 1 { format!("{}:{}", f.toolchain, f.path) } else { f.path.clone() }).collect();
+            json!({"state": "changed", "toolchains": toolchains, "files": files, "since": since, "during": during})
+        }
+    }
+}
+
+async fn get_toolchain(State(st): S) -> ApiResult {
+    let (store, home) = (st.app.store.clone(), crate::toolchain::user_home());
+    let state = tokio::task::spawn_blocking(move || crate::toolchain::check(&store, &home)).await.map_err(|e| anyhow::anyhow!("the toolchain check stopped: {e}"))?;
+    Ok(Json(toolchain_json(&state)))
+}
+
+#[derive(Deserialize)]
+struct TrustBody {
+    since: Option<i64>,
+}
+
+/// The owner trusts the toolchain as it is now. Only this authenticated route re-trusts it.
+async fn trust_toolchain(State(st): S, Json(b): Json<TrustBody>) -> ApiResult {
+    let (store, home) = (st.app.store.clone(), crate::toolchain::user_home());
+    let trusted = tokio::task::spawn_blocking(move || crate::toolchain::trust_current(&store, &home, b.since)).await.map_err(|e| anyhow::anyhow!("the toolchain check stopped: {e}"))?;
+    match trusted {
+        Ok(state) => Ok(Json(toolchain_json(&state))),
+        Err(e) if e.downcast_ref::<crate::toolchain::StaleSince>().is_some() => Err(ApiError(StatusCode::CONFLICT, e.to_string())),
+        Err(e) => Err(e.into()),
+    }
 }
 
 #[derive(Deserialize)]
@@ -447,8 +560,78 @@ async fn set_mode(State(st): S, Json(b): Json<ModeBody>) -> ApiResult {
 
 // ---------- sessions ----------
 
-async fn list_sessions(State(st): S) -> ApiResult {
-    Ok(Json(json!(st.app.store.list_sessions(100)?)))
+#[derive(Deserialize)]
+struct SessionsQuery {
+    archived: Option<bool>,
+}
+
+/// The sidebar's conversations, pinned ones first, then the most recent. A session with no saved
+/// message is left out: there is nothing in it to open. `?archived=true` lists the archived ones instead.
+async fn list_sessions(State(st): S, Query(q): Query<SessionsQuery>) -> ApiResult {
+    use crate::store::SessionFlag;
+    let want_archived = q.archived.unwrap_or(false);
+    let pinned = st.app.store.sessions_with_flag(SessionFlag::Pinned)?;
+    let archived = st.app.store.sessions_with_flag(SessionFlag::Archived)?;
+    let mut out: Vec<Value> = st
+        .app
+        .store
+        .list_sessions(500)?
+        .into_iter()
+        .filter(|s| s.messages > 0 && archived.contains(&s.id) == want_archived)
+        .take(100)
+        .map(|s| {
+            let mut v = json!(s);
+            v["pinned"] = json!(pinned.contains(&s.id));
+            v["archived"] = json!(want_archived);
+            v
+        })
+        .collect();
+    // Stable, so the most recent stay first within each group.
+    out.sort_by_key(|v| v["pinned"] != true);
+    Ok(Json(json!(out)))
+}
+
+#[derive(Deserialize)]
+struct SessionUpdate {
+    title: Option<String>,
+    pinned: Option<bool>,
+    archived: Option<bool>,
+}
+
+const MAX_SESSION_TITLE_CHARS: usize = 120;
+
+/// Rename, pin or archive one conversation. The id must match exactly. The whole request is checked
+/// before anything is written.
+async fn update_session(State(st): S, Path(id): Path<String>, Json(b): Json<SessionUpdate>) -> ApiResult {
+    use crate::store::SessionFlag;
+    if st.app.store.resolve_session(&id).ok().as_deref() != Some(id.as_str()) {
+        return Err(ApiError(StatusCode::NOT_FOUND, "That conversation no longer exists.".into()));
+    }
+    let title = b.title.as_deref().map(str::trim);
+    if let Some(t) = title {
+        if t.is_empty() {
+            return Err(bad("A conversation needs a name."));
+        }
+        if t.chars().count() > MAX_SESSION_TITLE_CHARS {
+            return Err(bad(&format!("Keep the name to {MAX_SESSION_TITLE_CHARS} characters.")));
+        }
+    }
+    let store = &st.app.store;
+    if let Some(t) = title {
+        store.set_session_title(&id, t)?;
+    }
+    if let Some(on) = b.pinned {
+        store.set_session_flag(&id, SessionFlag::Pinned, on)?;
+    }
+    if let Some(on) = b.archived {
+        store.set_session_flag(&id, SessionFlag::Archived, on)?;
+    }
+    Ok(Json(json!({
+        "id": id,
+        "title": store.session_title(&id),
+        "pinned": store.sessions_with_flag(SessionFlag::Pinned)?.contains(&id),
+        "archived": store.sessions_with_flag(SessionFlag::Archived)?.contains(&id),
+    })))
 }
 
 async fn new_session(State(st): S) -> ApiResult {
@@ -482,6 +665,9 @@ struct WebApprover {
 
 #[async_trait]
 impl Approver for WebApprover {
+    fn live(&self) -> bool {
+        true
+    }
     async fn approve(&self, req: &ApprovalRequest) -> Approval {
         let app = &self.state.app;
         let id = uuid::Uuid::new_v4().simple().to_string();
@@ -522,6 +708,9 @@ impl Approver for WebApprover {
 struct ChatBody {
     session_id: Option<String>,
     message: String,
+    /// The composer picker. It beats an `@Name` at the start of the message.
+    #[serde(default)]
+    agent: Option<String>,
 }
 
 fn session_busy() -> Response {
@@ -537,15 +726,21 @@ async fn chat(State(st): S, Json(body): Json<ChatBody>) -> std::result::Result<R
     if crate::risk_notice::blocks(&st.app.store) {
         return Err(ApiError(StatusCode::PRECONDITION_REQUIRED, "risk_notice_not_accepted".into()));
     }
-    if let Some(id) = body.session_id.as_deref().filter(|s| !s.is_empty()) {
-        if st.running.lock().unwrap().contains_key(id) {
-            return Ok(session_busy());
+    let route = crate::agents::route_chat(&st.app.store, body.session_id.as_deref(), &message, body.agent.as_deref()).map_err(|e| {
+        let msg = e.to_string();
+        if msg == "empty" {
+            bad("Type a message first.")
+        } else if msg == "unknown_agent" {
+            ApiError(StatusCode::NOT_FOUND, "That agent is not on this computer.".into())
+        } else {
+            ApiError(StatusCode::BAD_REQUEST, msg)
         }
+    })?;
+    if st.running.lock().unwrap().contains_key(&route.session_id) {
+        return Ok(session_busy());
     }
-    let session = match body.session_id.as_deref().filter(|s| !s.is_empty()) {
-        Some(id) => Session::load(&st.app.store, id).map_err(|e| ApiError(StatusCode::NOT_FOUND, e.to_string()))?,
-        None => Session::create(&st.app.store, "")?,
-    };
+    let session = Session::load(&st.app.store, &route.session_id).map_err(|e| ApiError(StatusCode::NOT_FOUND, e.to_string()))?;
+    let message = route.text;
     let sid = session.id.clone();
     let run_id = crate::events::new_run_id();
     // Subscribed before the run's first event, so this response sees all of them.
@@ -593,16 +788,60 @@ fn sse(item: &Item) -> SseEvent {
 
 /// One chat run, as its own task. Whoever ends the run publishes its last events: this task when the
 /// turn ends, or `cancel` when it stops the run first.
-async fn run_chat(st: Arc<ServerState>, mut session: Session, message: String, run_id: String) {
+/// How far a run got, so a panic anywhere still leaves it freed and ended exactly once.
+#[derive(Clone, Copy, PartialEq)]
+enum RunStage {
+    Running,
+    Freed,
+    Ended,
+}
+
+async fn run_chat(st: Arc<ServerState>, session: Session, message: String, run_id: String) {
+    use futures_util::FutureExt;
+    let sid = session.id.clone();
+    let stage = Arc::new(Mutex::new(RunStage::Running));
+    // A panic in the turn must still free the conversation and end its stream, or every new
+    // message to it is refused as busy until Heron restarts.
+    let finished = std::panic::AssertUnwindSafe(run_chat_turn(st.clone(), session, message, run_id.clone(), stage.clone())).catch_unwind().await;
+    if finished.is_ok() {
+        return;
+    }
+    let at = *stage.lock().unwrap_or_else(|e| e.into_inner());
+    if at == RunStage::Running {
+        // A run `cancel` already took ends there; only one still registered ends here.
+        if !st.finish(&sid, &run_id) {
+            return;
+        }
+        let left: Vec<(String, PendingApproval)> = {
+            let mut approvals = st.approvals.lock().unwrap_or_else(|e| e.into_inner());
+            let ids: Vec<String> = approvals.iter().filter(|(_, p)| p.run_id == run_id).map(|(id, _)| id.clone()).collect();
+            ids.into_iter().filter_map(|id| approvals.remove(&id).map(|p| (id, p))).collect()
+        };
+        for (id, p) in left {
+            st.app.events.publish(&p.session_id, &p.run_id, json!({"type": "approval_resolved", "id": id, "decision": "cancelled"}));
+        }
+        let err = anyhow::anyhow!("Heron hit an internal error while replying. Try again, or start a new conversation.");
+        st.app.publish_outcome(&sid, &run_id, Err(&err));
+    }
+    if at != RunStage::Ended {
+        st.app.publish_run_end(&sid, &run_id);
+    }
+}
+
+async fn run_chat_turn(st: Arc<ServerState>, mut session: Session, message: String, run_id: String, stage: Arc<Mutex<RunStage>>) {
     let sid = session.id.clone();
     // Rules another Heron on this home revoked or added since this one last looked apply from here.
     st.app.reload_rules();
     let agent = st.app.agent(Arc::new(WebApprover { state: st.clone(), session_id: sid.clone(), run_id: run_id.clone() }));
-    let outcome = agent.run_turn(&mut session, &message, &st.app.sink_for(&sid, &run_id)).await;
+    // The frame ends before the outcome is published, so a protected-file notice reaches the stream.
+    let sink = st.app.sink_for(&sid, &run_id);
+    let frame = crate::agent::RunFrame::new(crate::agent::turn_run_id(&run_id), st.app.workspace.clone(), st.app.store.clone(), sink.clone());
+    let outcome = crate::agent::in_run(frame, agent.run_turn(&mut session, &message, &sink)).await;
     // Free the conversation before the (slower) background learning step.
     if !st.finish(&sid, &run_id) {
         return;
     }
+    *stage.lock().unwrap_or_else(|e| e.into_inner()) = RunStage::Freed;
     if outcome.is_ok() {
         st.app.persist_rules();
     }
@@ -613,6 +852,7 @@ async fn run_chat(st: Arc<ServerState>, mut session: Session, message: String, r
             st.app.events.publish(&sid, &run_id, json!({"type": "learned", "items": learned}));
         }
     }
+    *stage.lock().unwrap_or_else(|e| e.into_inner()) = RunStage::Ended;
     st.app.publish_run_end(&sid, &run_id);
 }
 
@@ -648,7 +888,8 @@ async fn cancel(State(st): S, Json(b): Json<SessionBody>) -> ApiResult {
         let entry = running.remove(&b.session_id);
         // Stopped before its approvals are dropped, so a refused approval cannot wake the run for one
         // more step.
-        if let Some((_, handle)) = &entry {
+        if let Some((run_id, handle)) = &entry {
+            crate::journal::request_cancel(&crate::agent::turn_run_id(run_id));
             handle.abort();
         }
         // A new chat must not register its approval between removing the
@@ -798,6 +1039,59 @@ async fn revoke_grant(State(st): S, Json(b): Json<GrantBody>) -> ApiResult {
     Ok(Json(json!({"ok": true, "rule": b.rule})))
 }
 
+#[derive(Deserialize)]
+struct SessionGrantBody {
+    session_id: String,
+    rule: String,
+}
+
+/// Grants that last for one conversation, not the standing rules from Settings.
+async fn list_session_grants(State(st): S) -> ApiResult {
+    let mut items = Vec::new();
+    for (session_id, rule) in st.app.store.session_grants()? {
+        let title = st.app.store.session_title(&session_id);
+        items.push(json!({"session_id": session_id, "title": title, "rule": rule}));
+    }
+    Ok(Json(json!(items)))
+}
+
+/// Local skill files. Descriptions only: a skill is not a permission.
+async fn list_skills(State(st): S) -> ApiResult {
+    let skills = crate::skills::load_all(&st.app.cfg().skills_dir());
+    let items: Vec<Value> = skills
+        .into_iter()
+        .map(|skill| {
+            json!({
+                "name": skill.name,
+                "description": skill.description,
+                "version": skill.version.unwrap_or_default(),
+            })
+        })
+        .collect();
+    Ok(Json(json!(items)))
+}
+
+/// Delete one local skill file. This does not change what Heron is allowed to do.
+async fn delete_skill(State(st): S, Path(name): Path<String>) -> ApiResult {
+    let removed = crate::skills::remove(&st.app.cfg().skills_dir(), &name)
+        .map_err(|err| ApiError(StatusCode::BAD_REQUEST, format!("{err:#}")))?;
+    if !removed {
+        return Err(ApiError(StatusCode::NOT_FOUND, "That skill is not on this computer.".into()));
+    }
+    Ok(Json(json!({"removed": true})))
+}
+
+/// Remove one conversation grant. Standing rules are unchanged.
+async fn revoke_session_grant(State(st): S, Json(b): Json<SessionGrantBody>) -> ApiResult {
+    if !st.app.store.revoke_session_grant(&b.session_id, &b.rule)? {
+        return Err(ApiError(
+            StatusCode::NOT_FOUND,
+            "That permission is not granted for that conversation.".into(),
+        ));
+    }
+    Ok(Json(json!({"ok": true})))
+}
+
 /// Every "never" rule in force, `[{"rule", "tool", "in_file"}]`, from the ones saved in heron.db;
 /// `in_file` says whether `config.toml` lists it. An error when they cannot be read. While heron.db
 /// keeps the damaged value of a rebuild that may have lost some, `x-heron-notice` says so.
@@ -874,7 +1168,17 @@ async fn list_memories(State(st): S, Query(q): Query<SearchQuery>) -> ApiResult 
 async fn add_memory(State(st): S, Json(b): Json<Value>) -> ApiResult {
     let content = b.get("content").and_then(|c| c.as_str()).map(str::trim).filter(|c| c.len() >= 3).ok_or_else(|| bad("Write what Heron should remember."))?;
     let kind = b.get("kind").and_then(|c| c.as_str()).unwrap_or("fact");
-    let out = st.app.memory.save(content, kind, "", 0.7, "user").await?;
+    // The app sends a forgotten or edited row back with its own source, so an outside fact keeps
+    // its standing. Any source but `user` can only lower trust: `user` is what this route gives.
+    let mut source = b.get("source").and_then(|s| s.as_str()).unwrap_or("user");
+    if source.len() > 32 || !source.bytes().all(|c| c.is_ascii_lowercase() || c == b'_') {
+        return Err(bad("Unknown memory source."));
+    }
+    // A row that was waiting for the owner's confirmation comes back waiting, whatever its source.
+    if b.get("confirmed").and_then(|c| c.as_bool()) == Some(false) && crate::memory::starts_confirmed(source) {
+        source = "outside";
+    }
+    let out = st.app.memory.save(content, kind, "", 0.7, source).await?;
     Ok(Json(json!({"id": out.id()})))
 }
 
@@ -882,8 +1186,88 @@ async fn confirm_memory(State(st): S, Path(id): Path<i64>) -> ApiResult {
     Ok(Json(json!({"confirmed": st.app.store.confirm_memory(id)?})))
 }
 
+/// Replace one memory's wording. The previous wording stays as history.
+/// The person at the computer is the source, so the new wording is confirmed.
+async fn edit_memory(State(st): S, Path(id): Path<i64>, Json(b): Json<Value>) -> ApiResult {
+    let content = b
+        .get("content")
+        .and_then(|c| c.as_str())
+        .map(str::trim)
+        .filter(|c| c.len() >= 3)
+        .ok_or_else(|| bad("Write what Heron should remember."))?;
+    let existing = st.app.store.get_memory(id)?.ok_or_else(|| {
+        ApiError(StatusCode::NOT_FOUND, "That memory is no longer saved.".into())
+    })?;
+    let saved = st
+        .app
+        .memory
+        .save_replacing(content, &existing.kind, "", existing.importance, "user", Some(id))
+        .await?;
+    Ok(Json(json!({"id": saved.id()})))
+}
+
 async fn delete_memory(State(st): S, Path(id): Path<i64>) -> ApiResult {
     Ok(Json(json!({"deleted": st.app.store.delete_memory(id)?})))
+}
+
+fn agent_json(agent: &crate::agents::NamedAgent) -> Value {
+    json!({"id": agent.id, "name": agent.name, "call_names": agent.call_names, "instructions": agent.instructions, "mode_ceiling": agent.mode_ceiling})
+}
+
+async fn list_named_agents(State(st): S) -> ApiResult {
+    let mut rows = vec![json!({"id": "heron", "name": "Heron", "call_names": ["heron"], "instructions": "", "mode_ceiling": st.app.policy.mode().name()})];
+    for agent in crate::agents::list(&st.app.store)? {
+        rows.push(agent_json(&agent));
+    }
+    Ok(Json(json!(rows)))
+}
+
+async fn add_named_agent(State(st): S, Json(b): Json<Value>) -> ApiResult {
+    let name = b.get("name").and_then(|v| v.as_str()).unwrap_or("");
+    let instructions = b.get("instructions").and_then(|v| v.as_str()).unwrap_or("");
+    let ceiling = b.get("mode_ceiling").and_then(|v| v.as_str()).filter(|s| !s.is_empty()).unwrap_or("ask");
+    let call_names = b.get("call_names").and_then(|v| v.as_array()).map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_string)).collect()).unwrap_or_else(|| vec![name.trim().to_string()]);
+    match crate::agents::create(&st.app.store, name, instructions, ceiling, call_names) {
+        Ok(agent) => Ok(Json(agent_json(&agent))),
+        Err(e) => {
+            let msg = e.to_string();
+            if msg.contains("name_taken") {
+                Err(ApiError(StatusCode::CONFLICT, "An agent already uses that name.".into()))
+            } else {
+                Err(bad("Give the agent a name that is not reserved."))
+            }
+        }
+    }
+}
+
+async fn edit_named_agent(State(st): S, Path(id): Path<String>, Json(b): Json<Value>) -> ApiResult {
+    let name = b.get("name").and_then(|v| v.as_str()).unwrap_or("");
+    let instructions = b.get("instructions").and_then(|v| v.as_str()).unwrap_or("");
+    let ceiling = b.get("mode_ceiling").and_then(|v| v.as_str()).filter(|s| !s.is_empty()).unwrap_or("ask");
+    let call_names = b.get("call_names").and_then(|v| v.as_array()).map(|names| names.iter().filter_map(|v| v.as_str().map(str::to_string)).collect()).unwrap_or_default();
+    match crate::agents::update(&st.app.store, &id, name, instructions, ceiling, call_names) {
+        Ok(agent) => Ok(Json(agent_json(&agent))),
+        Err(e) => {
+            let msg = e.to_string();
+            if msg.contains("unknown_agent") {
+                Err(ApiError(StatusCode::NOT_FOUND, "That agent is not on this computer.".into()))
+            } else if msg.contains("default_agent") {
+                Err(ApiError(StatusCode::CONFLICT, "Heron is edited in Settings.".into()))
+            } else if msg.contains("name_taken") {
+                Err(ApiError(StatusCode::CONFLICT, "An agent already uses that name.".into()))
+            } else {
+                Err(bad("That agent could not be saved."))
+            }
+        }
+    }
+}
+
+async fn archive_named_agent(State(st): S, Path(id): Path<String>) -> ApiResult {
+    match crate::agents::remove(&st.app.store, &id) {
+        Ok(true) => Ok(Json(json!({"deleted": true}))),
+        Ok(false) => Err(ApiError(StatusCode::NOT_FOUND, "That agent is not on this computer.".into())),
+        Err(_) => Err(ApiError(StatusCode::CONFLICT, "Heron is the default agent and stays.".into())),
+    }
 }
 
 async fn list_tasks(State(st): S) -> ApiResult {
@@ -901,10 +1285,18 @@ async fn add_task(State(st): S, Json(b): Json<Value>) -> ApiResult {
 
 async fn update_task(State(st): S, Path(id): Path<i64>, Json(b): Json<Value>) -> ApiResult {
     let s = |k: &str| b.get(k).and_then(|v| v.as_str());
+    let title = b.get("title").and_then(|v| v.as_str()).map(str::trim);
+    if b.get("title").is_some() && title.unwrap_or("").is_empty() {
+        return Err(bad("Give the task a title."));
+    }
     if let Some(owner) = s("owner") {
         st.app.store.set_task_owner(id, owner)?;
     }
-    Ok(Json(json!({"updated": st.app.store.update_task(id, s("title"), s("notes"), s("status"), b.get("priority").and_then(|p| p.as_i64()), s("due"))?})))
+    let updated = st.app.store.update_task(id, title, s("notes"), s("status"), b.get("priority").and_then(|p| p.as_i64()), s("due"))?;
+    if !updated {
+        return Err(ApiError(StatusCode::NOT_FOUND, "That task is no longer on the list.".into()));
+    }
+    Ok(Json(json!({"updated": true})))
 }
 
 async fn delete_task(State(st): S, Path(id): Path<i64>) -> ApiResult {
@@ -966,6 +1358,12 @@ fn grants_for(may: &str) -> Option<&'static str> {
 
 /// Change what a job may do while unattended. Only the user can do this, here.
 async fn update_schedule(State(st): S, Path(id): Path<i64>, Json(b): Json<Value>) -> ApiResult {
+    if let Some(enabled) = b.get("enabled").and_then(|v| v.as_bool()) {
+        if !st.app.store.set_schedule_enabled(id, enabled)? {
+            return Err(ApiError(StatusCode::NOT_FOUND, "That job no longer exists.".into()));
+        }
+        return Ok(Json(json!({"ok": true, "enabled": enabled})));
+    }
     let may = b.get("may").and_then(|m| m.as_str()).and_then(grants_for).ok_or_else(|| bad("Unknown permission level."))?;
     if !st.app.store.set_schedule_allow(id, may)? {
         return Err(ApiError(StatusCode::NOT_FOUND, "That job no longer exists.".into()));
@@ -1049,6 +1447,28 @@ async fn accept_mcp(State(st): S, Path(name): Path<String>) -> ApiResult {
     let fingerprint = st.app.mcp_pending.get(&name).ok_or_else(|| ApiError(StatusCode::NOT_FOUND, "Nothing to accept for that app.".into()))?;
     st.app.store.kv_set(&format!("mcp_pin:{name}"), fingerprint)?;
     Ok(Json(json!({"accepted": true, "note": "Restart Heron for the change to take effect."})))
+}
+
+/// Turn one connected app's tools off or back on. The change applies after a restart.
+/// Off means Heron does not register those tools. It does not delete the app from settings.
+async fn set_mcp_enabled(State(st): S, Path(name): Path<String>, Json(b): Json<Value>) -> ApiResult {
+    let enabled = b.get("enabled").and_then(|v| v.as_bool()).ok_or_else(|| bad("Say whether this app should be on."))?;
+    if !mcp_name_ok(&name) || !st.app.cfg().mcp.servers.contains_key(&name) {
+        return Err(ApiError(StatusCode::NOT_FOUND, "That connected app is not in settings.".into()));
+    }
+    let key = format!("mcp_off:{name}");
+    if enabled {
+        st.app.store.kv_delete(&key)?;
+    } else {
+        st.app.store.kv_set(&key, "1")?;
+    }
+    Ok(Json(json!({"enabled": enabled, "note": "Restart Heron for this to take effect."})))
+}
+
+fn mcp_name_ok(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 80
+        && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
 }
 
 // ---------- character, pause, waiting approvals, per-tool settings, today ----------
@@ -1174,14 +1594,32 @@ async fn list_live_approvals(State(st): S) -> ApiResult {
 
 async fn answer_approval(State(st): S, Path(id): Path<i64>, Json(b): Json<Value>) -> ApiResult {
     match b.get("action").and_then(|a| a.as_str()) {
-        Some("approve") => match st.app.run_parked(id).await {
+        // Carried out on its own task: a client that stops waiting (a timeout, a closed window) must
+        // not cancel the action halfway and leave it marked as running.
+        Some("approve") => match tokio::spawn({
+            let app = st.app.clone();
+            async move { app.run_parked(id).await }
+        })
+        .await
+        .unwrap_or_else(|e| Err(anyhow::anyhow!("the approved action stopped unexpectedly: {e}")))
+        {
             Ok(result) => Ok(Json(json!({"result": result}))),
             // As for `/api/chat` (Q15): the request stays waiting until the notice is accepted.
             Err(e) if e.downcast_ref::<crate::risk_notice::RiskNoticeNotAccepted>().is_some() => Err(ApiError(StatusCode::PRECONDITION_REQUIRED, "risk_notice_not_accepted".into())),
             Err(e) => Err(e.into()),
         },
         Some("dismiss") => {
-            st.app.store.resolve_approval(id, "dismissed", None)?;
+            // Dismiss is a claim, as approve is: a request already running or answered is left as it is.
+            let parked = st.app.store.get_approval(id);
+            if !st.app.store.dismiss_approval(id)? {
+                return Err(bad("That request is no longer waiting."));
+            }
+            if let Some(handler) = parked.as_ref().and_then(|p| crate::journal::resume_handler(&p.tool)) {
+                if let Some(resumer) = crate::journal::resumer(handler) {
+                    let subject = parked.as_ref().and_then(|p| serde_json::from_str::<Value>(&p.args).ok()).and_then(|a| a.get("subject").and_then(|s| s.as_str()).map(String::from)).unwrap_or_default();
+                    resumer.declined(&st.app, &subject);
+                }
+            }
             Ok(Json(json!({"dismissed": true})))
         }
         _ => Err(bad("Unknown action.")),
@@ -1222,12 +1660,12 @@ async fn get_today(State(st): S) -> ApiResult {
     let store = &st.app.store;
     let today = chrono::Local::now().format("%Y-%m-%d").to_string();
     let tasks = store.list_tasks(Some("open"))?;
-    let due: Vec<&crate::store::Task> = tasks.iter().filter(|t| t.due.as_deref().map(|d| d[..d.len().min(10)] <= *today).unwrap_or(false)).collect();
+    let due: Vec<&crate::store::Task> = tasks.iter().filter(|t| t.due.as_deref().map(|d| d.get(..10).unwrap_or(d) <= today.as_str()).unwrap_or(false)).collect();
     let now = crate::util::now_ts();
     let new_mail = store.knowledge_between("email", now - 86_400, now + 3600, 200)?.len();
     Ok(Json(json!({
         "events": crate::sources::upcoming(store, 24, 6),
-        "due_tasks": due.iter().take(6).map(|t| json!({"id": t.id, "title": t.title, "due": t.due, "overdue": t.due.as_deref().map(|d| d[..d.len().min(10)] < *today).unwrap_or(false)})).collect::<Vec<_>>(),
+        "due_tasks": due.iter().take(6).map(|t| json!({"id": t.id, "title": t.title, "due": t.due, "overdue": t.due.as_deref().map(|d| d.get(..10).unwrap_or(d) < today.as_str()).unwrap_or(false)})).collect::<Vec<_>>(),
         "open_tasks": tasks.iter().filter(|t| t.owner != "heron").count(),
         "heron_tasks": tasks.iter().filter(|t| t.owner == "heron").count(),
         "waiting": store.pending_approvals()?.len(),
@@ -1246,6 +1684,7 @@ async fn get_usage(State(st): S) -> ApiResult {
     let report = crate::usage::report(&st.app.store, &cfg, st.app.background_budget().0);
     let mut out = serde_json::to_value(&report).map_err(anyhow::Error::from)?;
     out["session"] = serde_json::to_value(st.app.usage.lock().unwrap().clone()).unwrap_or_default();
+    out["background_owner"] = json!(st.app.holds_background_work());
     out["demo"] = json!(crate::llm::is_demo(&cfg));
     // Where the provider can say how much credit is left, show that too (OpenRouter can).
     if cfg.llm.base_url.contains("openrouter.ai") {
@@ -1352,6 +1791,7 @@ async fn get_oauth_status(State(st): S) -> ApiResult {
                 crate::oauth::Provider::Google => option_env!("HERON_GOOGLE_OAUTH_CLIENT_ID").is_some(),
                 crate::oauth::Provider::Microsoft => option_env!("HERON_MICROSOFT_OAUTH_CLIENT_ID").is_some(),
             },
+            "account": if p.connected(&cfg) { crate::oauth::account_name(&cfg, *p) } else { None },
             "read_only": true
         })).collect();
     Ok(Json(json!({"providers": providers})))
@@ -1483,8 +1923,14 @@ async fn get_sources(State(st): S) -> ApiResult {
         "about": {"saved": learned("onboarding"), "indexed": store.knowledge_count("about"), "learned": learned("about")},
         "computer": {"connected": store.knowledge_count("computer") > 0, "indexed": store.knowledge_count("computer"), "learned": learned("computer")},
         "documents": {"connected": !cfg.sources.folders.is_empty(), "folders": cfg.sources.folders, "indexed": store.knowledge_count("documents"), "learned": learned("documents")},
-        "calendar": {"connected": !hosts.is_empty() || google || microsoft, "hosts": hosts, "indexed": store.knowledge_count("calendar") + oauth_calendar_count, "learned": learned("calendar")},
-        "email": {"connected": cfg.sources.email.is_some() || google || microsoft, "address": cfg.sources.email.as_ref().map(|e| e.username.clone()), "indexed": store.knowledge_count("email") + oauth_email_count, "learned": learned("email")},
+        "calendar": {"connected": !hosts.is_empty() || google || microsoft, "hosts": hosts, "indexed": store.knowledge_count("calendar") + oauth_calendar_count, "learned": learned("calendar"),
+            // The link-based calendar on its own: Google/Microsoft accounts are separate sources with their own state.
+            "ics_connected": !hosts.is_empty(), "ics_indexed": store.knowledge_count("calendar")},
+        "calendar_local": {"connected": store.kv_get("calendar_local").is_some(), "indexed": store.knowledge_count("calendar_local"), "learned": learned("calendar_local")},
+        "email": {"connected": cfg.sources.email.is_some() || google || microsoft, "address": cfg.sources.email.as_ref().map(|e| e.username.clone()), "indexed": store.knowledge_count("email") + oauth_email_count, "learned": learned("email"),
+            // The password-based mailbox (iCloud, or any IMAP server) on its own, independent of the Google/Microsoft accounts.
+            "imap_connected": cfg.sources.email.is_some(), "imap_host": cfg.sources.email.as_ref().map(|e| e.host.clone()), "imap_indexed": store.knowledge_count("email")},
+        "mail_local": {"connected": store.kv_get("mail_local").is_some(), "indexed": store.knowledge_count("mail_local"), "learned": learned("mail_local")},
         "oauth": {"google": google, "microsoft": microsoft},
     })))
 }
@@ -1547,6 +1993,18 @@ async fn connect_source(State(st): S, Path(name): Path<String>, Json(b): Json<Va
             app.update_config(ConfigChange::edit(|c| c.sources.email = Some(email)))?;
             json!({"indexed": crate::sources::sync_email(app).await?})
         }
+        // Events the Mac app read with EventKit. Outside content, like every calendar source.
+        "calendar_local" => {
+            let events: Vec<crate::sources::LocalEvent> = serde_json::from_value(b.get("events").cloned().unwrap_or(Value::Null))
+                .map_err(|_| bad("The calendar events were not in the expected format."))?;
+            json!({"indexed": crate::sources::sync_calendar_local(app, events)?})
+        }
+        // Messages the Mac app read from the Mail app over Apple Events. Outside content, like every email source.
+        "mail_local" => {
+            let mail: Vec<crate::sources::LocalMail> = serde_json::from_value(b.get("messages").cloned().unwrap_or(Value::Null))
+                .map_err(|_| bad("The messages were not in the expected format."))?;
+            json!({"indexed": crate::sources::sync_mail_local(app, mail)?})
+        }
         _ => return Err(ApiError(StatusCode::NOT_FOUND, "Unknown source.".into())),
     };
     Ok(Json(result))
@@ -1570,12 +2028,9 @@ async fn disconnect_source(State(st): S, Path(name): Path<String>) -> ApiResult 
         return Err(bad("Disconnect Google or Microsoft under Settings > Google and Microsoft accounts to remove its data."));
     }
     let cfg = st.app.cfg();
-    // OAuth consent covers both mail and calendar. Do not silently claim that
-    // clicking a legacy source's Disconnect button revoked an OAuth account.
-    if (name == "email" || name == "calendar") &&
-        (crate::oauth::Provider::Google.connected(&cfg) || crate::oauth::Provider::Microsoft.connected(&cfg)) {
-        return Err(bad("An OAuth account is still connected. Disconnect Google or Microsoft under Settings > Google and Microsoft accounts first."));
-    }
+    // The password-based mailbox and the link-based calendar are their own sources. Disconnecting them touches only
+    // what they hold ("email" and "calendar" rows), never a signed-in Google or Microsoft account, which has
+    // its own Disconnect and its own sources (google_email, microsoft_calendar, ...).
     match name.as_str() {
         "email" => cfg.store_secret("email_password", "")?,
         "calendar" => cfg.store_secret("calendar_links", "")?,
@@ -1587,6 +2042,9 @@ async fn disconnect_source(State(st): S, Path(name): Path<String>) -> ApiResult 
         "documents" => c.sources.folders.clear(),
         _ => {}
     }))?;
+    if name == "calendar_local" || name == "mail_local" {
+        st.app.store.kv_delete(&name)?;
+    }
     let items = st.app.store.clear_knowledge(&name)?;
     let memories = st.app.store.delete_memories_by_source(&name)?;
     Ok(Json(json!({"removed_items": items, "removed_memories": memories})))
@@ -1627,6 +2085,36 @@ mod tests {
     use crate::store::Store;
     use std::collections::VecDeque;
     use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader, DuplexStream};
+
+    #[test]
+    fn switching_provider_drops_the_old_cli_s_model() {
+        let mut cfg = Config::default();
+        cfg.llm.provider = "opencode-cli".into();
+        cfg.llm.cli_model = "opencode/big-pickle".into();
+        let ok = |body: Value, cfg: &mut Config| assert!(apply_settings(&body, cfg).is_ok(), "{body}");
+        ok(json!({"provider": "opencode-cli"}), &mut cfg);
+        assert_eq!(cfg.llm.cli_model, "opencode/big-pickle", "the same provider keeps its model");
+        ok(json!({"provider": "claude-cli"}), &mut cfg);
+        assert_eq!((cfg.llm.provider.as_str(), cfg.llm.cli_model.as_str()), ("claude-cli", ""));
+        // A body that switches and names a model (the desktop setup form) keeps the one it names.
+        ok(json!({"provider": "opencode-cli", "cli_model": "opencode/big-pickle"}), &mut cfg);
+        assert_eq!(cfg.llm.cli_model, "opencode/big-pickle");
+    }
+
+    #[test]
+    fn a_cli_model_that_reads_as_a_flag_is_refused() {
+        let mut cfg = Config::default();
+        cfg.llm.cli_model = "sonnet".into();
+        for bad in ["--dangerously-skip-permissions", "  -p", "son\nnet", "a\u{7}b"] {
+            let Err(err) = apply_settings(&json!({"cli_model": bad}), &mut cfg) else { panic!("{bad:?} was saved") };
+            assert!(err.1.contains("can't start with -"), "{bad:?}: {}", err.1);
+            assert_eq!(cfg.llm.cli_model, "sonnet", "{bad:?}");
+        }
+        assert!(apply_settings(&json!({"cli_model": " opencode/big-pickle "}), &mut cfg).is_ok());
+        assert_eq!(cfg.llm.cli_model, "opencode/big-pickle");
+        assert!(apply_settings(&json!({"cli_model": ""}), &mut cfg).is_ok());
+        assert_eq!(cfg.llm.cli_model, "");
+    }
 
     /// Connections to the router over in-memory pipes. Every request goes through `router` and
     /// `axum::serve` as it does over TCP, without a port, so these tests also run where binding one
@@ -1675,6 +2163,141 @@ mod tests {
         let served = router(app.clone(), "test-token".into());
         tokio::spawn(async move { axum::serve(Pipes(incoming), served).await });
         Harness { dir, app, connect }
+    }
+
+    #[tokio::test]
+    async fn mac_mail_connects_shows_and_disconnects_without_touching_other_mailboxes() {
+        let h = harness(scripted(vec![]), true, |_| {}).await;
+        assert_eq!(h.json("GET", "/sources", Value::Null).await["mail_local"]["connected"], false);
+        let now = crate::util::now_ts();
+        h.app.store.upsert_knowledge("google_email", "g1", "Invoice from Acme", "Please pay", now).unwrap();
+        let sent = json!({"messages": [
+            {"id": "<a@x>", "from": "Dana <d@example.com>", "subject": "Invoice", "date": now, "account": "iCloud", "body": "Please pay"},
+            {"id": "<a@x>", "from": "Dana <d@example.com>", "subject": "Invoice", "date": now, "account": "Outlook", "body": "Please pay"}]});
+        assert_eq!(h.json("POST", "/sources/mail_local", sent).await["indexed"], 1, "one message in two accounts is one");
+        let after = h.json("GET", "/sources", Value::Null).await;
+        assert_eq!((after["mail_local"]["connected"].clone(), after["mail_local"]["indexed"].clone()), (json!(true), json!(1)));
+        assert_eq!(after["email"]["imap_connected"], false, "it is not the IMAP mailbox");
+        // Untrusted: facts learned from it start unconfirmed, same as google_email.
+        assert!(crate::memory::OUTSIDE_SOURCES.contains(&"mail_local") && crate::memory::OUTSIDE_SOURCES.contains(&"google_email"));
+        assert_eq!(h.send("POST", "/sources/mail_local", json!({"messages": "nope"})).await.status, 400);
+        assert_eq!(h.send("POST", "/sources/mail_local", json!({})).await.status, 400, "no messages key is not a sync");
+        let gone = h.json("DELETE", "/sources/mail_local", Value::Null).await;
+        assert_eq!(gone["removed_items"], 1);
+        let end = h.json("GET", "/sources", Value::Null).await;
+        assert_eq!(end["mail_local"]["connected"], false);
+        assert_eq!(h.app.store.knowledge_count("mail_local"), 0);
+        assert_eq!(h.app.store.knowledge_count("google_email"), 1);
+    }
+
+    #[tokio::test]
+    async fn mac_calendar_events_connect_show_and_disconnect() {
+        let h = harness(scripted(vec![]), true, |_| {}).await;
+        let before = h.json("GET", "/sources", Value::Null).await;
+        assert_eq!(before["calendar_local"]["connected"], false);
+        let soon = crate::util::now_ts() + 3600;
+        let sent = json!({"events": [{"uid": "e1", "title": "Dentist", "start": soon, "end": soon + 1800, "all_day": false, "location": "Main St"}]});
+        assert_eq!(h.json("POST", "/sources/calendar_local", sent).await["indexed"], 1);
+        let after = h.json("GET", "/sources", Value::Null).await;
+        assert_eq!(after["calendar_local"]["connected"], true);
+        assert_eq!(after["calendar_local"]["indexed"], 1);
+        // Outside content: its learned facts start unconfirmed (OUTSIDE_SOURCES), and the events are never in the prompt.
+        assert!(crate::memory::OUTSIDE_SOURCES.contains(&"calendar_local"));
+        let bad_shape = h.send("POST", "/sources/calendar_local", json!({"events": "nope"})).await;
+        assert_eq!(bad_shape.status, 400);
+        assert_eq!(h.send("POST", "/sources/calendar_local", json!({})).await.status, 400, "no events key is not a sync");
+        let gone = h.json("DELETE", "/sources/calendar_local", Value::Null).await;
+        assert_eq!(gone["removed_items"], 1);
+        let end = h.json("GET", "/sources", Value::Null).await;
+        assert_eq!(end["calendar_local"]["connected"], false);
+        assert_eq!(h.app.store.knowledge_count("calendar_local"), 0);
+    }
+
+    /// A signed-in Google account and a password-based mailbox side by side: connecting the second is
+    /// not refused, each reports its own state, they are searched together, and each disconnects alone.
+    #[tokio::test]
+    async fn password_mailbox_and_oauth_account_coexist_with_independent_state() {
+        let h = harness(scripted(vec![]), true, |_| {}).await;
+        let cfg = (*h.app.cfg()).clone();
+        let _forget = (ForgetSecret(cfg.clone(), "oauth_google_refresh_token"), ForgetSecret(cfg.clone(), "email_password"));
+        cfg.store_secret("oauth_google_refresh_token", "refresh").unwrap();
+        let now = crate::util::now_ts();
+        h.app.store.upsert_knowledge("google_email", "g1", "Invoice from Acme", "Please pay the Acme invoice", now).unwrap();
+        h.app.store.upsert_knowledge("google_calendar", "g2", "Acme review", "When: soon", now + 60).unwrap();
+        let before = h.json("GET", "/sources", Value::Null).await;
+        assert_eq!(before["email"]["connected"], true, "the combined flag still counts the account");
+        assert_eq!(before["email"]["imap_connected"], false, "but the password mailbox is not connected");
+        assert_eq!(before["calendar"]["ics_connected"], false);
+        assert_eq!(before["oauth"]["google"], true);
+
+        // Connecting the mailbox is not refused because Google is connected.
+        assert_eq!(connect_mail_while(&h, async {}).await, 200);
+        let both = h.json("GET", "/sources", Value::Null).await;
+        assert_eq!(both["email"]["imap_connected"], true);
+        assert_eq!(both["email"]["imap_host"], "127.0.0.1");
+        assert_eq!(both["oauth"]["google"], true, "Google is untouched");
+        h.app.store.upsert_knowledge("email", "m1", "Invoice from Beta", "Please pay the Beta invoice", now).unwrap();
+        // Both mailboxes are read together.
+        let found = crate::sources::search(&h.app.store, "invoice", Some("email"), 10).unwrap();
+        assert!(found.contains("[google_email] Invoice from Acme") && found.contains("[email] Invoice from Beta"), "{found}");
+        assert!(crate::sources::search(&h.app.store, "invoice", None, 10).unwrap().contains("Acme"));
+
+        // Disconnecting the mailbox leaves the Google account, its data and its connection.
+        assert_eq!(h.send("DELETE", "/sources/email", Value::Null).await.status, 200, "no longer refused because an account is connected");
+        let after = h.json("GET", "/sources", Value::Null).await;
+        assert_eq!(after["email"]["imap_connected"], false);
+        assert_eq!(after["oauth"]["google"], true);
+        assert_eq!(h.app.store.knowledge_count("email"), 0);
+        assert_eq!(h.app.store.knowledge_count("google_email"), 1);
+        assert_eq!(h.app.store.knowledge_count("google_calendar"), 1);
+        // The link calendar is just as independent of the account calendars.
+        h.app.store.upsert_knowledge("calendar", "c1", "Dentist", "When: soon", now + 120).unwrap();
+        assert_eq!(h.send("DELETE", "/sources/calendar", Value::Null).await.status, 200);
+        assert_eq!(h.app.store.knowledge_count("calendar"), 0);
+        assert_eq!(h.app.store.knowledge_count("google_calendar"), 1);
+    }
+
+    #[test]
+    fn model_label_names_the_cli_provider_or_the_model() {
+        let mut cfg = Config::default();
+        cfg.llm.model = "gpt-4o".into();
+        assert_eq!(model_label(&cfg), "gpt-4o", "the default http provider shows its model");
+        cfg.llm.provider = "claude-cli".into();
+        assert_eq!(model_label(&cfg), "Claude Code", "a CLI provider shows its short name, not llm.model");
+        cfg.llm.provider = "codex-cli".into();
+        assert_eq!(model_label(&cfg), "Codex");
+        cfg.llm.provider = "custom-cli".into();
+        assert_eq!(model_label(&cfg), "Custom CLI", "a name with no suffix is kept whole");
+    }
+
+    #[tokio::test]
+    async fn state_serves_the_model_label() {
+        let h = harness(scripted(vec![]), true, |c| {
+            c.llm.model = "gpt-4o".into();
+            c.llm.provider = "claude-cli".into();
+        })
+        .await;
+        let state = h.json("GET", "/state", Value::Null).await;
+        assert_eq!(state["model"], "gpt-4o");
+        assert_eq!(state["model_label"], "Claude Code");
+    }
+
+    #[tokio::test]
+    async fn agents_screen_lists_adds_and_archives() {
+        let h = harness(scripted(vec![]), true, |_| {}).await;
+        let listed = h.json("GET", "/agents", Value::Null).await;
+        assert_eq!(listed[0]["id"], "heron");
+        let made = h.json("POST", "/agents", json!({"name": "Mango", "instructions": "Garden notes."})).await;
+        assert_eq!((made["id"].as_str(), made["mode_ceiling"].as_str()), (Some("mango"), Some("ask")));
+        assert_eq!(h.send("POST", "/agents", json!({"name": "mango"})).await.status, 409);
+        assert_eq!(h.json("DELETE", "/agents/mango", Value::Null).await["deleted"], true);
+        assert_eq!(h.send("DELETE", "/agents/heron", Value::Null).await.status, 409);
+        assert_eq!(h.send("DELETE", "/agents/missing", Value::Null).await.status, 404);
+        let made = h.json("POST", "/agents", json!({"name": "Mango"})).await;
+        let edited = h.json("POST", "/agents/mango", json!({"instructions": "Keep the garden notes.", "mode_ceiling": "readonly"})).await;
+        assert_eq!((edited["instructions"].as_str(), edited["mode_ceiling"].as_str()), (Some("Keep the garden notes."), Some("readonly")));
+        assert_eq!(h.send("POST", "/agents/heron", json!({"instructions": "no"})).await.status, 409);
+        let _ = made;
     }
 
     fn scripted(answers: Vec<Message>) -> Arc<dyn Llm> {
@@ -1884,6 +2507,68 @@ mod tests {
         assert_eq!(again.next().await.unwrap()["id"], sid.as_str());
     }
 
+    /// A model step that panics, as a slicing bug on odd output would.
+    struct Panics;
+
+    #[async_trait]
+    impl Llm for Panics {
+        async fn chat(&self, _req: ChatRequest, _on_delta: DeltaFn<'_>) -> Result<ChatResponse> {
+            panic!("byte index 3 is not a char boundary");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_run_that_panics_ends_and_frees_its_conversation() {
+        let h = harness(Arc::new(Panics), true, |_| {}).await;
+        let events = tokio::time::timeout(Duration::from_secs(10), async { h.chat(json!({"message": "hi"})).await.all().await }).await.expect("the stream ends");
+        let sid = events[0]["id"].as_str().unwrap().to_string();
+        assert_eq!(events.last().unwrap()["type"], "run_end", "{events:?}");
+        assert!(events.iter().any(|e| e["type"] == "error"), "the owner is told the reply failed: {events:?}");
+        assert_eq!(h.json("GET", &format!("/sessions/{sid}"), Value::Null).await["busy"], false);
+    }
+
+    /// Answers once, then panics: the learning step after the reply is what breaks.
+    struct PanicsWhenLearning(std::sync::atomic::AtomicUsize);
+
+    #[async_trait]
+    impl Llm for PanicsWhenLearning {
+        async fn chat(&self, _req: ChatRequest, _on_delta: DeltaFn<'_>) -> Result<ChatResponse> {
+            if self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst) > 0 {
+                panic!("odd model output while learning");
+            }
+            Ok(ChatResponse { message: Message::assistant("Hello. I live in Lisbon."), usage: Default::default(), model: "t".into() })
+        }
+    }
+
+    #[tokio::test]
+    async fn a_panic_after_the_reply_still_ends_the_stream_once() {
+        let llm = Arc::new(PanicsWhenLearning(Default::default()));
+        let h = harness(llm.clone(), true, |c| c.agent.auto_memory = true).await;
+        let events = tokio::time::timeout(Duration::from_secs(10), async { h.chat(json!({"message": "I live in Lisbon"})).await.all().await }).await.expect("the stream ends");
+        assert_eq!(find(&events, "done")["text"], "Hello. I live in Lisbon.", "{events:?}");
+        assert_eq!(events.iter().filter(|e| e["type"] == "run_end").count(), 1, "{events:?}");
+        assert!(!events.iter().any(|e| e["type"] == "error"), "the reply itself succeeded: {events:?}");
+        assert!(llm.0.load(std::sync::atomic::Ordering::SeqCst) >= 2, "the learning step called the model");
+    }
+
+    #[tokio::test]
+    async fn today_reads_a_due_date_with_letters_outside_ascii() {
+        let h = harness(scripted(vec![]), true, |_| {}).await;
+        h.app.store.add_task("Call the bank", "", 2, Some("2026-11-2ñ")).unwrap();
+        h.app.store.add_task("File the return", "", 2, Some("2000-01-01 09:00")).unwrap();
+        h.app.store.add_task("Book the flight", "", 2, Some("2999-01-01")).unwrap();
+        let today = h.json("GET", "/today", Value::Null).await;
+        let due: Vec<&str> = today["due_tasks"].as_array().unwrap().iter().map(|t| t["title"].as_str().unwrap()).collect();
+        assert!(due.contains(&"File the return") && !due.contains(&"Book the flight"), "{today}");
+    }
+
+    #[test]
+    fn a_host_header_with_an_unclosed_bracket_is_not_loopback() {
+        assert!(!is_loopback_name(host_only("[::1")));
+        assert_eq!(host_only("[::1]:8080"), "[::1]");
+        assert_eq!(host_only("localhost:3000"), "localhost");
+    }
+
     /// A CLI whose installed version Heron has not been tested with.
     struct UntestedCli;
 
@@ -1945,6 +2630,193 @@ mod tests {
         assert_eq!(h.send("POST", "/approve", json!({"id": approval["id"], "decision": "once"})).await.status, 404);
         assert_eq!(h.json("GET", &format!("/sessions/{sid}"), Value::Null).await["busy"], false);
         assert_eq!(h.json("POST", "/cancel", json!({"session_id": sid})).await["cancelled"], false);
+    }
+
+    #[tokio::test]
+    async fn stop_marks_the_running_call_cancelled() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut cfg = Config { home: dir.path().join("home"), ..Default::default() };
+        cfg.agent.auto_memory = false;
+        cfg.ensure_home().unwrap();
+        let llm = scripted(vec![ScriptedLlm::tool_call("hang", json!({})), Message::assistant("never")]);
+        let mut app = App::assemble(cfg, dir.path().join("ws"), Store::in_memory().unwrap(), llm).await.unwrap();
+        crate::risk_notice::accept_current(&app.store).unwrap();
+        let mut tools = crate::tools::ToolRegistry::builtin();
+        tools.register(Arc::new(crate::tools::FnTool {
+            name: "hang",
+            description: "Changes something, slowly.",
+            parameters: json!({"type": "object", "properties": {}}),
+            summary: |_| "hang".into(),
+            risk: |_, _| crate::permissions::Effect::LocalStateWrite,
+            detail: None,
+            untrusted: false,
+            target: None,
+            run: |_, _| Box::pin(std::future::pending()),
+        }));
+        app.tools = Arc::new(tools);
+        let h = serve_app(dir, Arc::new(app));
+        let state = |h: &Harness| -> Option<(String, Option<String>)> { h.app.store.with_conn(|c| Ok(rusqlite::OptionalExtension::optional(c.query_row("SELECT state, outcome FROM effects", [], |r| Ok((r.get(0)?, r.get(1)?))))?)).unwrap() };
+        let mut chat = h.chat(json!({"message": "do the slow thing"})).await;
+        let sid = chat.next().await.unwrap()["id"].as_str().unwrap().to_string();
+        let deadline = std::time::Instant::now() + Duration::from_secs(20);
+        while state(&h).is_none() {
+            assert!(std::time::Instant::now() < deadline, "the call never started");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert_eq!(state(&h).unwrap().0, "intent");
+        assert_eq!(h.json("POST", "/cancel", json!({"session_id": sid})).await["cancelled"], true);
+        let _ = chat.all().await;
+        let deadline = std::time::Instant::now() + Duration::from_secs(20);
+        while state(&h).unwrap().0 == "intent" {
+            assert!(std::time::Instant::now() < deadline, "the row stayed open");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert_eq!(state(&h).unwrap(), ("cancelled".to_string(), Some(crate::journal::STOPPED_TEXT.to_string())), "a Stop is never asked about again");
+        crate::journal::recover(&h.app.store, &h.app.cfg().home).unwrap();
+        assert!(h.app.store.pending_approvals().unwrap().is_empty());
+    }
+
+    #[derive(Default)]
+    struct Declines {
+        declined: Mutex<Vec<String>>,
+    }
+
+    #[async_trait]
+    impl crate::journal::Resumer for Declines {
+        async fn rerun(&self, _app: &App, subject: &str, _tainted: bool) -> Result<String> {
+            Ok(format!("re-queued {subject}"))
+        }
+        fn declined(&self, _app: &App, subject: &str) {
+            self.declined.lock().unwrap().push(subject.to_string());
+        }
+    }
+
+    /// An interrupted action, asked about again by recovery. Returns the approval id.
+    fn interrupted_action(app: &App, handler: &str, subject: &str) -> i64 {
+        let intent = crate::journal::Intent {
+            kind: crate::journal::Kind::Action,
+            name: handler.into(),
+            args: subject.into(),
+            args_hash: crate::journal::args_hash(&json!({ "subject": subject })),
+            summary: "Repair #3".into(),
+            risk: "exec".into(),
+            tainted: false,
+            session_id: "s".into(),
+            run_id: crate::journal::NO_RUN.into(),
+            origin: "selfheal".into(),
+            workspace: app.workspace.clone(),
+            label: Some("Repair #3".into()),
+        };
+        app.store.with_conn(|c| crate::journal::sql::insert_intent(c, &intent, "a-core-that-crashed")).unwrap();
+        crate::journal::recover(&app.store, &app.cfg().home).unwrap();
+        app.store.pending_approvals().unwrap().into_iter().find(|a| a.tool == crate::journal::resume_tool(handler)).unwrap().id
+    }
+
+    #[tokio::test]
+    async fn dismiss_of_resume_approval_reaches_declined() {
+        let h = harness(scripted(vec![]), true, |_| {}).await;
+        let resumer = Arc::new(Declines::default());
+        crate::journal::register_resumer("test.server-declined", resumer.clone());
+        let id = interrupted_action(&h.app, "test.server-declined", "trigger-3");
+        assert_eq!(h.json("POST", &format!("/approvals/{id}"), json!({"action": "dismiss"})).await, json!({"dismissed": true}));
+        assert_eq!(*resumer.declined.lock().unwrap(), vec!["trigger-3".to_string()]);
+        assert_eq!(h.app.store.get_approval(id).unwrap().status, "dismissed");
+        let again = h.send("POST", &format!("/approvals/{id}"), json!({"action": "dismiss"})).await;
+        assert_eq!(again.status, 400);
+        assert_eq!(again.json().await["error"], "That request is no longer waiting.");
+        assert_eq!(resumer.declined.lock().unwrap().len(), 1, "a lost claim reaches nobody");
+    }
+
+    #[tokio::test]
+    async fn stale_dismiss_after_run_again_does_nothing() {
+        let h = harness(scripted(vec![]), true, |_| {}).await;
+        let resumer = Arc::new(Declines::default());
+        crate::journal::register_resumer("test.server-stale", resumer.clone());
+        let id = interrupted_action(&h.app, "test.server-stale", "trigger-4");
+        assert_eq!(h.json("POST", &format!("/approvals/{id}"), json!({"action": "approve"})).await["result"], "re-queued trigger-4");
+        let stale = h.send("POST", &format!("/approvals/{id}"), json!({"action": "dismiss"})).await;
+        assert_eq!(stale.status, 400);
+        assert!(resumer.declined.lock().unwrap().is_empty(), "declined never follows a run again");
+        assert_eq!(h.app.store.get_approval(id).unwrap().status, "approved");
+
+        let running = h.app.store.park_approval("s", "task_add", "{\"title\":\"t\"}", "t", "", "state", false, "a job").unwrap();
+        assert!(h.app.store.claim_approval(running).unwrap());
+        assert_eq!(h.send("POST", &format!("/approvals/{running}"), json!({"action": "dismiss"})).await.status, 400);
+        assert_eq!(h.app.store.get_approval(running).unwrap().status, "running", "a dismiss no longer overwrites a running request");
+    }
+
+    #[tokio::test]
+    async fn max_repeats_one_is_refused() {
+        let h = harness(scripted(vec![]), true, |_| {}).await;
+        let refused = h.send("POST", "/settings", json!({"max_repeats": 1})).await;
+        assert_eq!(refused.status, 400);
+        assert_eq!(refused.json().await["error"], "max_repeats must be 0 or at least 2.");
+        assert_eq!(h.app.cfg().agent.max_repeats, 4);
+        h.json("POST", "/settings", json!({"max_repeats": 0})).await;
+        assert_eq!(h.app.cfg().agent.max_repeats, 0);
+        h.json("POST", "/settings", json!({"max_repeats": 6})).await;
+        assert_eq!(h.json("GET", "/settings", Value::Null).await["max_repeats"], 6);
+        assert_eq!(h.send("POST", "/settings", json!({"max_repeats": "lots"})).await.status, 400);
+    }
+
+    #[tokio::test]
+    async fn egress_settings_round_trip_and_validate() {
+        let h = harness(scripted(vec![]), true, |_| {}).await;
+        let before = h.json("GET", "/settings", Value::Null).await;
+        assert_eq!((before["egress"].clone(), before["egress_allow"].clone(), before["deny_local_ports"].clone()), (json!("allowlist"), json!(crate::egress::DEFAULT_ALLOW), json!([])));
+        let saved = h.json("POST", "/settings", json!({"egress": "open", "egress_allow": ["index.crates.io", " *.example.com "], "deny_local_ports": [8080, 9000]})).await;
+        assert_eq!((saved["egress"].clone(), saved["egress_allow"].clone(), saved["deny_local_ports"].clone()), (json!("open"), json!(["index.crates.io", "*.example.com"]), json!([8080, 9000])));
+        let again = h.json("GET", "/settings", Value::Null).await;
+        assert_eq!(again["egress_allow"], json!(["index.crates.io", "*.example.com"]));
+        assert_eq!(h.app.cfg().agent.deny_local_ports, vec![8080, 9000]);
+        let on_disk = std::fs::read_to_string(h.app.cfg().home.join("config.toml")).unwrap();
+        assert!(on_disk.contains("egress = \"open\"") && on_disk.contains("9000"), "{on_disk}");
+        for (body, error) in [
+            (json!({"egress": "closed"}), "egress must be \"allowlist\" or \"open\".".to_string()),
+            (json!({"egress": 1}), "egress must be \"allowlist\" or \"open\".".to_string()),
+            (json!({"egress_allow": ["github.com", "10.0.0.1"]}), "Not a host name: 10.0.0.1.".to_string()),
+            (json!({"egress_allow": ["https://github.com"]}), "Not a host name: https://github.com.".to_string()),
+            (json!({"egress_allow": [""]}), "Not a host name: .".to_string()),
+            (json!({"egress_allow": "github.com"}), "egress_allow must be a list of host names.".to_string()),
+            (json!({"deny_local_ports": [8080, 0]}), "Port 0 can't be denied.".to_string()),
+            (json!({"deny_local_ports": [70000]}), "deny_local_ports must be a list of port numbers.".to_string()),
+            (json!({"egress": "allowlist", "deny_local_ports": [0]}), "Port 0 can't be denied.".to_string()),
+        ] {
+            let refused = h.send("POST", "/settings", body.clone()).await;
+            assert_eq!(refused.status, 400, "{body}");
+            assert_eq!(refused.json().await["error"], error, "{body}");
+        }
+        let unchanged = h.json("GET", "/settings", Value::Null).await;
+        assert_eq!((unchanged["egress"].clone(), unchanged["egress_allow"].clone(), unchanged["deny_local_ports"].clone()), (json!("open"), json!(["index.crates.io", "*.example.com"]), json!([8080, 9000])), "a refused save changes nothing");
+    }
+
+    #[tokio::test]
+    async fn the_toolchain_endpoints_need_the_token() {
+        let h = harness(scripted(vec![]), true, |_| {}).await;
+        for token in [None, Some("wrong-token")] {
+            assert_eq!(h.send_with_token("POST", "/toolchain/trust", json!({"since": null}), token).await.status, 401, "{token:?}");
+            assert_eq!(h.send_with_token("GET", "/toolchain", Value::Null, token).await.status, 401, "{token:?}");
+        }
+    }
+
+    #[tokio::test]
+    #[cfg_attr(not(unix), ignore = "the toolchain check runs only on unix")]
+    async fn toolchain_trust_needs_the_token() {
+        let h = harness(scripted(vec![]), true, |_| {}).await;
+        assert_eq!(h.json("GET", "/toolchain", Value::Null).await, json!({"state": "trusted"}));
+        let record = json!({"toolchains": ["stable-x"], "files": [{"toolchain": "stable-x", "path": "bin/rustc"}], "since": 1763900000, "during": "cargo install --path .", "reported": true});
+        h.app.store.kv_set("toolchain:changed", &record.to_string()).unwrap();
+        assert_eq!(
+            h.json("GET", "/toolchain", Value::Null).await,
+            json!({"state": "changed", "toolchains": ["stable-x"], "files": ["bin/rustc"], "since": 1763900000, "during": "cargo install --path ."})
+        );
+        assert_eq!(h.send_with_token("POST", "/toolchain/trust", json!({"since": 1763900000}), None).await.status, 401);
+        assert_eq!(h.json("GET", "/toolchain", Value::Null).await["state"], "changed", "an unauthenticated trust changed nothing");
+        let stale = h.send("POST", "/toolchain/trust", json!({"since": 1763899999})).await;
+        assert_eq!(stale.status, 409);
+        assert_eq!(stale.json().await["error"], "The toolchain changed again since you looked. Check it again before you trust it.");
+        assert_eq!(h.json("POST", "/toolchain/trust", json!({"since": 1763900000})).await, json!({"state": "trusted"}));
+        assert_eq!(h.json("GET", "/toolchain", Value::Null).await, json!({"state": "trusted"}));
     }
 
     #[tokio::test]
@@ -2010,6 +2882,102 @@ mod tests {
         let rest = chat.all().await;
         assert_eq!(types(&rest).last(), Some(&"run_end"));
         assert_eq!(h.json("GET", "/approvals/live", Value::Null).await, json!([]), "an answered approval is no longer live");
+    }
+
+    #[tokio::test]
+    async fn turning_an_mcp_app_off_is_remembered_until_it_is_turned_on() {
+        let h = harness(scripted(vec![]), true, |c| {
+            c.mcp.servers.insert(
+                "notes".into(),
+                crate::config::McpServerConfig { command: "heron-mcp-not-installed".into(), ..Default::default() },
+            );
+        })
+        .await;
+        let off = h.json("POST", "/mcp/notes/enabled", json!({"enabled": false})).await;
+        assert_eq!(off["enabled"], false);
+        assert_eq!(h.app.store.kv_get("mcp_off:notes").as_deref(), Some("1"));
+        assert_eq!(h.send("POST", "/mcp/missing/enabled", json!({"enabled": false})).await.status, 404);
+        assert_eq!(h.send("POST", "/mcp/../enabled", json!({"enabled": false})).await.status, 404);
+        let on = h.json("POST", "/mcp/notes/enabled", json!({"enabled": true})).await;
+        assert_eq!(on["enabled"], true);
+        assert!(h.app.store.kv_get("mcp_off:notes").is_none());
+    }
+
+    #[tokio::test]
+    async fn a_local_skill_can_be_listed_and_removed() {
+        let h = harness(scripted(vec![]), true, |_| {}).await;
+        let dir = h.app.cfg().skills_dir();
+        std::fs::write(dir.join("standup.md"), "---\ndescription: Write the standup\nversion: 1\n---\n# Standup\n").unwrap();
+        let listed = h.json("GET", "/skills", Value::Null).await;
+        let listed = listed.as_array().unwrap();
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0]["name"], "standup");
+        assert_eq!(listed[0]["description"], "Write the standup");
+        assert!(listed[0].get("body").is_none());
+        h.json("DELETE", "/skills/standup", Value::Null).await;
+        assert_eq!(h.json("GET", "/skills", Value::Null).await.as_array().unwrap().len(), 0);
+        assert_eq!(h.send("DELETE", "/skills/standup", Value::Null).await.status, 404);
+        assert_eq!(h.send("DELETE", "/skills/..", Value::Null).await.status, 404);
+    }
+
+    #[tokio::test]
+    async fn a_conversation_grant_can_be_listed_and_revoked() {
+        let h = harness(scripted(vec![]), true, |_| {}).await;
+        h.app
+            .store
+            .kv_set(
+                "grants:chat-1",
+                &serde_json::to_string(&["web_search:*", "shell:ls *"]).unwrap(),
+            )
+            .unwrap();
+        h.app.store.kv_set("grants:not a session", "[]").unwrap();
+        let listed = h.json("GET", "/session-grants", Value::Null).await;
+        let listed = listed.as_array().unwrap();
+        assert_eq!(listed.len(), 2, "{listed:?}");
+        assert!(listed.iter().all(|row| row["session_id"] == "chat-1"));
+        h.json("DELETE", "/session-grants", json!({"session_id": "chat-1", "rule": "shell:ls *"})).await;
+        let left = h.json("GET", "/session-grants", Value::Null).await;
+        assert_eq!(left.as_array().unwrap().len(), 1);
+        assert_eq!(left[0]["rule"], "web_search:*");
+        assert!(h.app.store.kv_get("grants:not a session").is_some(), "a damaged key is left alone");
+        assert_eq!(
+            h.send("DELETE", "/session-grants", json!({"session_id": "a:b", "rule": "web_search:*"})).await.status,
+            400
+        );
+        assert_eq!(
+            h.send("DELETE", "/session-grants", json!({"session_id": "chat-1", "rule": "missing"})).await.status,
+            404
+        );
+    }
+
+    #[tokio::test]
+    async fn renaming_a_task_keeps_it_on_the_list() {
+        let h = harness(scripted(vec![]), true, |_| {}).await;
+        let id = h.json("POST", "/tasks", json!({"title": "Buy tea"})).await["id"].as_i64().unwrap();
+        h.json("POST", &format!("/tasks/{id}"), json!({"title": "  Buy green tea  "})).await;
+        let listed = h.json("GET", "/tasks", Value::Null).await;
+        let titles: Vec<&str> = listed.as_array().unwrap().iter().map(|t| t["title"].as_str().unwrap()).collect();
+        assert_eq!(titles, vec!["Buy green tea"]);
+        assert_eq!(h.send("POST", &format!("/tasks/{id}"), json!({"title": "   "})).await.status, 400);
+        assert_eq!(h.send("POST", "/tasks/99999", json!({"title": "Gone"})).await.status, 404);
+    }
+
+    #[tokio::test]
+    async fn editing_a_memory_keeps_the_previous_wording() {
+        let h = harness(scripted(vec![]), true, |_| {}).await;
+        let id = h.json("POST", "/memories", json!({"content": "I drink tea", "kind": "fact"})).await["id"]
+            .as_i64()
+            .unwrap();
+        let edited = h.json("POST", &format!("/memories/{id}"), json!({"content": "I drink green tea"})).await;
+        let new_id = edited["id"].as_i64().unwrap();
+        let items = h.json("GET", "/memories", Value::Null).await;
+        let texts: Vec<&str> = items.as_array().unwrap().iter().map(|m| m["content"].as_str().unwrap()).collect();
+        assert_eq!(texts, vec!["I drink green tea"]);
+        assert!(items.as_array().unwrap().iter().all(|m| m["confirmed"] == true));
+        let history = h.app.store.memory_history(new_id).unwrap();
+        assert!(history.iter().any(|c| c == "I drink tea"), "{history:?}");
+        assert_eq!(h.send("POST", "/memories/99999", json!({"content": "no such row here"})).await.status, 404);
+        assert_eq!(h.send("POST", &format!("/memories/{new_id}"), json!({"content": "x"})).await.status, 400);
     }
 
     #[tokio::test]
@@ -3911,6 +4879,101 @@ mod tests {
         assert_eq!(h.send("POST", &approve, json!({"action": "approve"})).await.status, 400, "and only once");
     }
 
+    /// An approved action that takes a while, as a build or a test run does.
+    struct Slow;
+
+    #[async_trait]
+    impl crate::tools::Tool for Slow {
+        fn name(&self) -> &str {
+            "slow_step"
+        }
+        fn description(&self) -> &str {
+            "test: takes half a second"
+        }
+        fn parameters(&self) -> Value {
+            crate::tools::schema(json!({}), &[])
+        }
+        fn summary(&self, _args: &Value) -> String {
+            "slow step".into()
+        }
+        fn risk(&self, _args: &Value, _ctx: &crate::tools::ToolCtx) -> crate::permissions::Effect {
+            crate::permissions::Effect::WorkspaceWrite
+        }
+        async fn call(&self, _args: &Value, _ctx: &crate::tools::ToolCtx) -> Result<String> {
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            Ok("slow step finished".into())
+        }
+    }
+
+    #[tokio::test]
+    async fn an_approved_action_finishes_after_the_client_gives_up_waiting() {
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = Config { home: dir.path().join("home"), ..Default::default() };
+        cfg.ensure_home().unwrap();
+        let mut app = App::assemble(cfg, dir.path().join("ws"), Store::in_memory().unwrap(), scripted(vec![])).await.unwrap();
+        let mut tools = crate::tools::ToolRegistry::builtin();
+        tools.register(Arc::new(Slow));
+        app.tools = Arc::new(tools);
+        crate::risk_notice::accept_current(&app.store).unwrap();
+        let h = serve_app(dir, Arc::new(app));
+        let sid = h.app.store.create_session("build", "user").unwrap();
+        let id = h.app.store.park_approval(&sid, "slow_step", "{}", "slow step", "slow step", crate::permissions::Effect::WorkspaceWrite.label(), false, "build").unwrap();
+        // The app's request gives up (its timeout, a closed window) while the action is still going.
+        assert!(tokio::time::timeout(Duration::from_millis(100), h.send("POST", &format!("/approvals/{id}"), json!({"action": "approve"}))).await.is_err());
+        let mut status = String::new();
+        for _ in 0..40 {
+            status = h.app.store.get_approval(id).unwrap().status;
+            if status != "running" {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert_eq!(status, "approved", "the action ran to the end and recorded its outcome");
+    }
+
+    /// Start a core on a fresh home with one notify-only automation already due, and return the
+    /// `notification` events its first scheduler tick put on the bus, and the Inbox titles.
+    async fn first_tick_notifications(native: bool) -> (Vec<Value>, Vec<String>) {
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = Config { home: dir.path().join("home"), ..Default::default() };
+        let app = Arc::new(App::assemble(cfg, dir.path().join("ws"), Store::in_memory().unwrap(), scripted(vec![])).await.unwrap());
+        crate::risk_notice::accept_current(&app.store).unwrap();
+        let id = app.store.add_schedule("digest", "", "automation", 1, "").unwrap();
+        app.store.set_schedule_workflow(id, &json!([{"id": "tell", "do": "notify", "text": "All done."}]).to_string()).unwrap();
+        let mut bus = app.events.subscribe(Some(0));
+        let started = if native { start_native_endpoint(app.clone()).await.unwrap() } else { start_endpoint(app.clone(), "127.0.0.1", 0).await.unwrap() };
+        let mut inbox = vec![];
+        for _ in 0..100 {
+            inbox = app.store.inbox(true, 10).unwrap().into_iter().map(|m| m.title).collect();
+            if !inbox.is_empty() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let mut notes = vec![];
+        while let Ok(Some(crate::events::Item::Event(e))) = tokio::time::timeout(Duration::from_millis(150), bus.next()).await {
+            if e.kind() == "notification" {
+                notes.push(e.json.clone());
+            }
+        }
+        started.task.abort();
+        (notes, inbox)
+    }
+
+    #[tokio::test]
+    async fn the_mac_apps_core_sends_notifications_to_the_app_from_the_first_tick() {
+        let (notes, inbox) = first_tick_notifications(true).await;
+        assert_eq!(inbox, vec!["digest".to_string()]);
+        assert_eq!(notes, vec![json!({"type": "notification", "title": "digest", "body": "All done."})]);
+    }
+
+    #[tokio::test]
+    async fn plain_serve_has_no_app_attached_so_notifications_stay_in_the_inbox() {
+        let (notes, inbox) = first_tick_notifications(false).await;
+        assert_eq!(inbox, vec!["digest".to_string()], "the job ran and its notice is in the Inbox");
+        assert!(notes.is_empty(), "{notes:?}");
+    }
+
     #[tokio::test]
     async fn print_endpoint_line_has_port_token_and_owner() {
         let dir = tempfile::tempdir().unwrap();
@@ -3980,5 +5043,90 @@ mod tests {
         }
         assert_eq!(kinds.len(), crate::events::LIVE_CAPACITY + 12);
         assert_eq!(&kinds[kinds.len() - 2..], ["done", "run_end"]);
+    }
+
+    /// A conversation the user can see: one saved message is enough.
+    fn saved_session(h: &Harness, text: &str) -> String {
+        let id = h.app.store.create_session("", "user").unwrap();
+        h.app.store.append_message(&id, &Message::user(text)).unwrap();
+        h.app.store.set_session_title(&id, text).unwrap();
+        id
+    }
+
+    fn listed(v: &Value) -> Vec<(String, bool, bool)> {
+        v.as_array().unwrap().iter().map(|s| (s["id"].as_str().unwrap().to_string(), s["pinned"] == true, s["archived"] == true)).collect()
+    }
+
+    /// The sidebar lists conversations, not empty sessions: one left by a turn that failed its first
+    /// checks, or by an earlier app that saved one for every "New conversation", has nothing to show.
+    #[tokio::test]
+    async fn session_list_leaves_out_sessions_with_no_messages() {
+        let h = harness(scripted(vec![]), true, |_| {}).await;
+        h.app.store.create_session("", "user").unwrap();
+        h.app.store.create_session("", "user").unwrap();
+        let kept = saved_session(&h, "Prep my day");
+        assert_eq!(listed(&h.json("GET", "/sessions", Value::Null).await), vec![(kept, false, false)]);
+        assert_eq!(h.app.store.list_sessions(100).unwrap().len(), 3, "the empty ones are hidden, not deleted");
+    }
+
+    #[tokio::test]
+    async fn sessions_can_be_renamed_pinned_and_archived() {
+        let h = harness(scripted(vec![]), true, |_| {}).await;
+        let a = saved_session(&h, "look at my downloads folder");
+        let b = saved_session(&h, "remind me in 1 minute");
+
+        let reply = h.json("POST", &format!("/sessions/{a}"), json!({"pinned": true})).await;
+        assert_eq!(reply, json!({"id": a, "title": "look at my downloads folder", "pinned": true, "archived": false}));
+        let list = listed(&h.json("GET", "/sessions", Value::Null).await);
+        assert_eq!(list[0], (a.clone(), true, false), "pinned first: {list:?}");
+        assert_eq!(list[1], (b.clone(), false, false));
+
+        let reply = h.json("POST", &format!("/sessions/{a}"), json!({"title": "  Downloads cleanup  "})).await;
+        assert_eq!(reply["title"], "Downloads cleanup");
+        assert_eq!(reply["pinned"], true, "a rename keeps the pin");
+        assert_eq!(h.app.store.session_title(&a), "Downloads cleanup");
+
+        h.json("POST", &format!("/sessions/{b}"), json!({"archived": true})).await;
+        assert_eq!(listed(&h.json("GET", "/sessions", Value::Null).await), vec![(a.clone(), true, false)]);
+        assert_eq!(listed(&h.json("GET", "/sessions?archived=true", Value::Null).await), vec![(b.clone(), false, true)]);
+
+        h.json("POST", &format!("/sessions/{b}"), json!({"archived": false})).await;
+        h.json("POST", &format!("/sessions/{a}"), json!({"pinned": false})).await;
+        let mut list = listed(&h.json("GET", "/sessions", Value::Null).await);
+        list.sort();
+        let mut want = vec![(a, false, false), (b, false, false)];
+        want.sort();
+        assert_eq!(list, want);
+        assert!(listed(&h.json("GET", "/sessions?archived=true", Value::Null).await).is_empty());
+    }
+
+    /// A bad request changes nothing, not even the parts of it that were fine.
+    #[tokio::test]
+    async fn session_update_refuses_bad_names_and_unknown_conversations() {
+        let h = harness(scripted(vec![]), true, |_| {}).await;
+        let a = saved_session(&h, "Prep my day");
+        for title in ["", "   ", &"x".repeat(121)] {
+            let refused = h.send("POST", &format!("/sessions/{a}"), json!({"title": title, "pinned": true})).await;
+            assert_eq!(refused.status, 400, "{title:?}");
+        }
+        assert_eq!(h.app.store.session_title(&a), "Prep my day");
+        assert_eq!(listed(&h.json("GET", "/sessions", Value::Null).await), vec![(a.clone(), false, false)], "the pin was not applied");
+        let at_limit = "y".repeat(120);
+        assert_eq!(h.json("POST", &format!("/sessions/{a}"), json!({"title": at_limit})).await["title"], at_limit);
+        assert_eq!(h.send("POST", "/sessions/nope", json!({"pinned": true})).await.status, 404);
+        // An id is matched exactly here: a prefix of one never renames it.
+        assert_eq!(h.send("POST", &format!("/sessions/{}", &a[..4]), json!({"title": "other"})).await.status, 404);
+        assert_eq!(h.app.store.session_title(&a), at_limit);
+    }
+
+    #[tokio::test]
+    async fn deleting_a_session_drops_its_pin_and_archive() {
+        let h = harness(scripted(vec![]), true, |_| {}).await;
+        let a = saved_session(&h, "Prep my day");
+        h.json("POST", &format!("/sessions/{a}"), json!({"pinned": true, "archived": true})).await;
+        assert_eq!(h.json("DELETE", &format!("/sessions/{a}"), Value::Null).await["ok"], true);
+        assert_eq!(h.app.store.kv_get(&format!("pinned:{a}")), None);
+        assert_eq!(h.app.store.kv_get(&format!("archived:{a}")), None);
+        assert!(listed(&h.json("GET", "/sessions?archived=true", Value::Null).await).is_empty());
     }
 }

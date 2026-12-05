@@ -20,6 +20,10 @@ pub const OUTSIDE_SOURCES: &[&str] = &[
     // Provider-derived email/calendar is still untrusted outside content.
     // Preserve the provider name for account-specific erasure and audit.
     "google_email", "google_calendar", "microsoft_email", "microsoft_calendar",
+    // Events the Mac app read from the Calendar app: invitations still carry other people's words.
+    "calendar_local",
+    // Messages the Mac app read from the Mail app: written by other people, like every email source.
+    "mail_local",
 ];
 
 /// Sources whose saves start confirmed. An allowlist, so a source nobody has thought about starts
@@ -30,6 +34,11 @@ const TRUSTED_SOURCES: &[&str] = &["user", "onboarding", "about", "agent", "auto
 /// onboarding). Restating an outside memory from one of these confirms it (the confirm route is the
 /// other way). A save from any other source never does.
 const VOUCHING_SOURCES: &[&str] = &["user", "onboarding"];
+
+/// Whether a save from `source` starts confirmed.
+pub fn starts_confirmed(source: &str) -> bool {
+    TRUSTED_SOURCES.contains(&source)
+}
 
 /// What follows an item the learner (or a source's learning) saved but that waits for the user to
 /// confirm it in Memories, in place of reporting it as learned.
@@ -212,6 +221,10 @@ impl Memory {
     /// earlier model under the same name, for example after the embedding model was changed in
     /// Settings. It cannot be compared with anything, so it is left out and queued for re-indexing.
     fn vectors(&self, embedder: &str, dims: usize, confirmed: Option<bool>) -> Result<Vec<(i64, Vec<f32>)>> {
+        let generation = self.store.embed_generation();
+        if let Some(rows) = self.store.cached_embeddings(embedder, confirmed, dims, generation) {
+            return Ok(rows);
+        }
         let mut out = vec![];
         for (id, blob) in self.store.memory_embeddings_where(embedder, confirmed)? {
             let v = from_blob(&blob);
@@ -221,7 +234,20 @@ impl Memory {
                 let _ = self.store.mark_embedding_stale(id);
             }
         }
+        if self.store.embed_generation() == generation {
+            self.store.store_embeddings(embedder, confirmed, dims, generation, &out);
+        }
         Ok(out)
+    }
+
+    /// The built-in feature hash of `text`, reused when the same text is hashed again.
+    fn cached_local(&self, text: &str) -> Vec<f32> {
+        if let Some(vector) = self.store.cached_hash_vector(text) {
+            return vector;
+        }
+        let vector = local_embed(text);
+        self.store.store_hash_vector(text, vector.clone());
+        vector
     }
 
     /// Bring older memories into the current embedder's space, a few at a time. Until a memory is
@@ -290,7 +316,7 @@ impl Memory {
             if same_words(&content, &row.content) {
                 near.push((row, 1.0));
             } else {
-                let sim = cosine(&built_in, &local_embed(&row.content));
+                let sim = cosine(&built_in, &self.cached_local(&row.content));
                 if sim >= DEDUPE_THRESHOLD {
                     near.push((row, sim));
                 }
@@ -406,15 +432,21 @@ impl Memory {
     }
 
     async fn rank(&self, query: &str, confirmed: Option<bool>) -> Result<Vec<MemoryItem>> {
-        let mut fused: HashMap<i64, f64> = HashMap::new();
+        // Per memory: its fused score, and which rankings found it.
+        let mut fused: HashMap<i64, (f64, Vec<&'static str>)> = HashMap::new();
         const K: f64 = 60.0;
+        let mut vote = |id: i64, rank: usize, ranking: &'static str| {
+            let entry = fused.entry(id).or_default();
+            entry.0 += 1.0 / (K + rank as f64 + 1.0);
+            entry.1.push(ranking);
+        };
 
         let tokens = tokenize(query);
         if !tokens.is_empty() {
             let expr = tokens.iter().map(|t| format!("\"{}\"", t.replace('"', ""))).collect::<Vec<_>>().join(" OR ");
             if let Ok(ids) = self.store.fts_memories_where(&expr, 40, confirmed) {
                 for (rank, id) in ids.iter().enumerate() {
-                    *fused.entry(*id).or_default() += 1.0 / (K + rank as f64 + 1.0);
+                    vote(*id, rank, "words");
                 }
             }
         }
@@ -430,7 +462,7 @@ impl Memory {
             .collect();
         sims.sort_by(|a, b| b.1.total_cmp(&a.1));
         for (rank, (id, _)) in sims.iter().take(40).enumerate() {
-            *fused.entry(*id).or_default() += 1.0 / (K + rank as f64 + 1.0);
+            vote(*id, rank, "likeness");
         }
 
         // A neural model understands meaning but not misspellings; the built-in character-based method is
@@ -443,24 +475,25 @@ impl Memory {
                 .list_memories(None, 3000)?
                 .iter()
                 .filter(|m| confirmed.is_none_or(|c| m.confirmed == c))
-                .map(|m| (m.id, cosine(&hq, &local_embed(&m.content))))
+                .map(|m| (m.id, cosine(&hq, &self.cached_local(&m.content))))
                 .filter(|(_, s)| *s > 0.12)
                 .collect();
             typo.sort_by(|a, b| b.1.total_cmp(&a.1));
             for (rank, (id, _)) in typo.iter().take(40).enumerate() {
-                *fused.entry(*id).or_default() += 1.0 / (K + rank as f64 + 1.0);
+                vote(*id, rank, "spelling");
             }
         }
 
         let now = now_ts();
         let mut out = Vec::new();
-        for (id, base) in fused {
+        for (id, (base, matched)) in fused {
             if let Some(mut m) = self.store.get_memory(id)? {
                 // Whole days: a fact saved a second later is not "more recent" in any way that should
                 // decide between two equally good matches (and would make rankings depend on timing).
                 let age_days = ((now - m.updated_at).max(0) / 86_400) as f64;
                 let recency = 1.0 + 0.25 * (-age_days / 30.0).exp();
                 m.score = Some(base * (0.6 + 0.8 * m.importance) * recency);
+                m.matched = matched;
                 out.push(m);
             }
         }
@@ -514,9 +547,8 @@ impl Memory {
         );
         let resp = llm.chat(ChatRequest { messages: vec![Message::user(prompt)], tools: vec![], model: Some(model.to_string()), max_tokens: Some(600) }, &|_| {}).await?;
         let text = resp.message.text();
-        let Some(start) = text.find('[') else { return Ok(vec![]) };
-        let Some(end) = text.rfind(']') else { return Ok(vec![]) };
-        let items: Vec<serde_json::Value> = serde_json::from_str(&text[start..=end]).unwrap_or_default();
+        let Some(span) = crate::util::json_array_span(text) else { return Ok(vec![]) };
+        let items: Vec<serde_json::Value> = serde_json::from_str(span).unwrap_or_default();
         let mut learned = vec![];
         for it in items.iter().take(5) {
             let Some(content) = it["content"].as_str().filter(|c| c.len() > 8) else { continue };
@@ -559,6 +591,116 @@ mod tests {
         Memory::new(Store::in_memory().unwrap(), None)
     }
 
+    /// Release-only timing. Not a unit test. Run with
+    /// `cargo test --release --lib bench_embed_cache -- --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn bench_embed_cache() {
+        let m = mem();
+        let n = 2000;
+        for i in 0..n {
+            let content = format!("note {i}: the user files april receipts in the blue folder and reviews them on friday mornings with the accountant");
+            let emb = local_embed(&content);
+            m.store.insert_memory("fact", &content, "", 0.5, "user", Some(&to_blob(&emb)), true, crate::embed::HASH_TAG).unwrap();
+        }
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let mut cold = Vec::new();
+        let mut warm = Vec::new();
+        let mut search_cold = Vec::new();
+        let mut search_warm = Vec::new();
+        for i in 0..5 {
+            let extra = format!("touch {i}");
+            let emb = local_embed(&extra);
+            let id = m.store.insert_memory("fact", &extra, "", 0.4, "user", Some(&to_blob(&emb)), true, crate::embed::HASH_TAG).unwrap();
+            let t = std::time::Instant::now();
+            let rows = m.vectors(crate::embed::HASH_TAG, LOCAL_DIM, None).unwrap();
+            cold.push(t.elapsed());
+            let t = std::time::Instant::now();
+            let again = m.vectors(crate::embed::HASH_TAG, LOCAL_DIM, None).unwrap();
+            warm.push(t.elapsed());
+            assert_eq!(rows, again);
+            m.store.delete_memory(id).unwrap();
+        }
+        for i in 0..5 {
+            let extra = format!("search touch {i}");
+            let emb = local_embed(&extra);
+            let id = m.store.insert_memory("fact", &extra, "", 0.4, "user", Some(&to_blob(&emb)), true, crate::embed::HASH_TAG).unwrap();
+            let q = "april receipts accountant";
+            let t = std::time::Instant::now();
+            let found = runtime.block_on(m.search(q, 5)).unwrap();
+            search_cold.push(t.elapsed());
+            let t = std::time::Instant::now();
+            let found2 = runtime.block_on(m.search(q, 5)).unwrap();
+            search_warm.push(t.elapsed());
+            assert_eq!(found.iter().map(|item| item.id).collect::<Vec<_>>(), found2.iter().map(|item| item.id).collect::<Vec<_>>());
+            assert!(!found.is_empty());
+            m.store.delete_memory(id).unwrap();
+        }
+        let texts: Vec<String> = (0..n).map(|i| format!("route {i} via the north bridge on weekdays")).collect();
+        let mut hash_cold = Vec::new();
+        let mut hash_warm = Vec::new();
+        for _ in 0..5 {
+            let t = std::time::Instant::now();
+            for text in &texts {
+                std::hint::black_box(local_embed(text));
+            }
+            hash_cold.push(t.elapsed());
+            for text in &texts {
+                std::hint::black_box(m.cached_local(text));
+            }
+            let t = std::time::Instant::now();
+            for text in &texts {
+                std::hint::black_box(m.cached_local(text));
+            }
+            hash_warm.push(t.elapsed());
+        }
+        assert_eq!(m.cached_local(&texts[0]), local_embed(&texts[0]));
+        eprintln!("HERON_BENCH n={n} vectors_cold={cold:?}");
+        eprintln!("HERON_BENCH n={n} vectors_warm={warm:?}");
+        eprintln!("HERON_BENCH n={n} search_cold={search_cold:?}");
+        eprintln!("HERON_BENCH n={n} search_warm={search_warm:?}");
+        eprintln!("HERON_BENCH n={n} hash_cold={hash_cold:?}");
+        eprintln!("HERON_BENCH n={n} hash_warm={hash_warm:?}");
+    }
+
+    #[test]
+    fn a_repeated_read_returns_the_same_vectors_until_a_fact_changes() {
+        let m = mem();
+        for i in 0..40 {
+            let content = format!("note {i}: april receipts live in the blue folder");
+            let emb = local_embed(&content);
+            m.store.insert_memory("fact", &content, "", 0.5, "user", Some(&to_blob(&emb)), true, crate::embed::HASH_TAG).unwrap();
+        }
+        let first = m.vectors(crate::embed::HASH_TAG, LOCAL_DIM, None).unwrap();
+        let second = m.vectors(crate::embed::HASH_TAG, LOCAL_DIM, None).unwrap();
+        assert_eq!(first, second);
+        assert_eq!(m.cached_local("april receipts"), local_embed("april receipts"));
+        let extra = local_embed("one more note");
+        m.store.insert_memory("fact", "one more note", "", 0.5, "user", Some(&to_blob(&extra)), true, crate::embed::HASH_TAG).unwrap();
+        assert_eq!(m.vectors(crate::embed::HASH_TAG, LOCAL_DIM, None).unwrap().len(), 41);
+        // A second handle on the same database shares the cache, and a write through it
+        // still shows up on the first handle.
+        let other = Memory::new(m.store.clone(), None);
+        let more = local_embed("shared handle");
+        other.store.insert_memory("fact", "shared handle", "", 0.5, "user", Some(&to_blob(&more)), true, crate::embed::HASH_TAG).unwrap();
+        assert_eq!(m.vectors(crate::embed::HASH_TAG, LOCAL_DIM, None).unwrap().len(), 42);
+    }
+
+    #[test]
+    fn a_read_at_a_new_vector_length_drops_the_old_vector_and_marks_it_stale() {
+        let m = mem();
+        let short = vec![1.0f32, 0.0, 0.0, 0.0];
+        let id = m.store.insert_memory("fact", "remote fact", "", 0.5, "user", Some(&to_blob(&short)), true, crate::embed::REMOTE_TAG).unwrap();
+        let cached = m.vectors(crate::embed::REMOTE_TAG, short.len(), None).unwrap();
+        assert_eq!(cached, vec![(id, short)]);
+        // The embedder now returns a longer vector. The cached 4-float row cannot answer that
+        // read: it is left out and queued for re-indexing, the same as a decode with no cache.
+        let again = m.vectors(crate::embed::REMOTE_TAG, 8, None).unwrap();
+        assert!(again.is_empty(), "a vector of the old length came back");
+        let queued = m.store.memories_to_reindex(crate::embed::REMOTE_TAG, 10).unwrap();
+        assert_eq!(queued.iter().map(|(row, _)| *row).collect::<Vec<_>>(), vec![id]);
+    }
+
     #[test]
     fn local_embeddings_capture_similarity() {
         let a = local_embed("The user's favorite programming language is Rust");
@@ -582,6 +724,35 @@ mod tests {
         // typo tolerance via character n-grams
         let r = m.search("projct falcn", 3).await.unwrap();
         assert!(r[0].content.contains("Falcon"));
+    }
+
+    #[tokio::test]
+    async fn a_search_result_says_which_rankings_found_it_and_the_window_labels_it() {
+        let m = mem();
+        m.save("Project Falcon ships its beta in March", "project", "work", 0.7, "").await.unwrap();
+        // Read a result the way the desktop window does: from the JSON the core serves.
+        let label = |item: &MemoryItem| {
+            let shown: crate::ui::views::MemoryItem = serde_json::from_value(serde_json::to_value(item).unwrap()).unwrap();
+            crate::ui::views::memory_meta(&shown, now_ts())
+        };
+
+        // The same words in much the same sentence: two rankings agree.
+        let close = m.search("when does Project Falcon ship its beta", 3).await.unwrap();
+        assert_eq!(close[0].matched, ["words", "likeness"]);
+        assert!(close[0].score.unwrap() < 0.1, "a score is a small number, not a closeness from 0 to 1");
+        assert!(label(&close[0]).ends_with(" Recalled because it was close to your search"), "{}", label(&close[0]));
+        assert!(!label(&close[0]).contains(".."), "{}", label(&close[0]));
+
+        // Misspelt: no word in common, so only the likeness ranking finds it.
+        let loose = m.search("projct falcn", 3).await.unwrap();
+        assert_eq!(loose[0].matched, ["likeness"]);
+        assert!(label(&loose[0]).ends_with(" Recalled as a loose match for your search"), "{}", label(&loose[0]));
+
+        // The list of all memories has no rankings, so it says nothing about a search.
+        let listed = m.store.list_memories(None, 10).unwrap();
+        assert!(listed[0].matched.is_empty());
+        assert!(!serde_json::to_string(&listed[0]).unwrap().contains("matched"));
+        assert!(!label(&listed[0]).contains("Recalled"));
     }
 
     #[tokio::test]
@@ -687,6 +858,8 @@ mod tests {
             ("google_calendar", "Google events"),
             ("microsoft_email", "Microsoft inbox"),
             ("microsoft_calendar", "Microsoft events"),
+            ("calendar_local", "Mac Calendar events"),
+            ("mail_local", "Mac Mail messages"),
         ] {
             let fact = format!("An external {label} record claims the user has a special discount.");
             let result = m.save(&fact, "fact", "", 0.5, source).await.unwrap();

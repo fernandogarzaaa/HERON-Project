@@ -53,12 +53,27 @@ final class PreviewCoreClientTests: XCTestCase {
         XCTAssertTrue(events.contains { if case .toolStart(_, "write_file", _, _) = $0.kind { true } else { false } })
     }
 
+    /// As the core does: a model set for one CLI is dropped when another is picked, and kept when the same one is.
+    func testPickingAnotherProviderClearsTheModel() async throws {
+        let c = try await client()
+        let providers = try await c.providers()
+        let active = try XCTUnwrap(providers.first { $0.isActive })
+        let other = try XCTUnwrap(providers.first { !$0.isActive })
+        try await c.setCLIModel("opencode/big-pickle")
+        try await c.selectProvider(id: active.id)
+        let kept = try await c.settings().cliModel
+        XCTAssertEqual(kept, "opencode/big-pickle")
+        try await c.selectProvider(id: other.id)
+        let cleared = try await c.settings().cliModel
+        XCTAssertEqual(cleared, "")
+    }
+
     func testFailureRunEndsWithAnErrorAndRunEnd() async throws {
         let c = try await client()
         let stream = c.events(since: nil)
         _ = try await c.sendMessage(sessionID: nil, message: "please fail", title: nil)
         let events = try await collect(stream)
-        let error = events.compactMap { e -> (String?, String?)? in if case .error(_, let code, _, let version) = e.kind { (code, version) } else { nil } }.first
+        let error = events.compactMap { e -> (String?, String?)? in if case .error(_, let code, _, let version, _, _) = e.kind { (code, version) } else { nil } }.first
         XCTAssertEqual(error?.0, "cli_version_untested")
         XCTAssertEqual(error?.1, "3.0.1")
         if case .runEnd = events.last?.kind {} else { XCTFail("the last event of every run is run_end") }
@@ -139,6 +154,43 @@ final class PreviewCoreClientTests: XCTestCase {
         let after = try await c.nevers()
         XCTAssertEqual(after.map(\.rule), ["web_fetch:*", "send_email:*@competitor.example"])
         do { try await c.removeNever(rule: "shell:*sudo*"); XCTFail("removing twice fails") } catch { XCTAssertEqual(error as? CoreError, .notFound) }
+    }
+
+    func testConnectingAndDisconnectingASourceChangesItsRow() async throws {
+        let c = try await client()
+        var rows = try await c.settings().connections
+        XCTAssertEqual(rows.first { $0.id == "documents" }?.connected, false)
+        try await c.connectSource(.documents(path: "/Users/sam/Notes"))
+        rows = try await c.settings().connections
+        XCTAssertEqual(rows.first { $0.id == "documents" }?.connected, true)
+        try await c.disconnectSource(id: "documents")
+        rows = try await c.settings().connections
+        XCTAssertEqual(rows.first { $0.id == "documents" }?.connected, false)
+        XCTAssertEqual(rows.first { $0.id == "documents" }?.detail, "Not connected")
+    }
+
+    func testConnectingWithAMissingFieldFailsWithTheCoresSentence() async throws {
+        let c = try await client()
+        do { try await c.connectSource(.email(host: "imap.gmail.com", username: "sam@example.com", password: " ", port: nil, tls: nil)); XCTFail("expected the failure") } catch {
+            XCTAssertEqual(error as? CoreError, .failed("Enter the app password for this account."))
+        }
+        let rows = try await c.settings().connections
+        XCTAssertEqual(rows.first { $0.id == "email" }?.detail, "sam@northwind.example", "a refused request changes nothing")
+    }
+
+    func testAFailedSourceChangeIsForOneAttemptOnly() async throws {
+        let c = try await client()
+        c.failNextSourceChange(with: .failed("Couldn't sign in."))
+        do { try await c.connectSource(.computer); XCTFail("expected the failure") } catch { XCTAssertEqual(error as? CoreError, .failed("Couldn't sign in.")) }
+        try await c.connectSource(.computer)
+        let rows = try await c.settings().connections
+        XCTAssertEqual(rows.first { $0.id == "computer" }?.connected, true)
+    }
+
+    func testStateServesTheModelLabel() async throws {
+        let c = try await client()
+        let state = try await c.state()
+        XCTAssertEqual(state.modelDisplayName, "Claude Code")
     }
 
     func testAFailedRemovalLeavesTheRuleInForce() async throws {
