@@ -3,7 +3,7 @@ import Observation
 import HeronCore
 
 public enum Destination: String, CaseIterable, Sendable, Identifiable, Hashable {
-    case today, chat, inbox, memory, tasks, schedules, activity, agents
+    case today, chat, inbox, memory, tasks, schedules, activity, agents, runs
     public var id: String { rawValue }
     public var title: String { rawValue.capitalized }
     public var symbol: String {
@@ -16,9 +16,10 @@ public enum Destination: String, CaseIterable, Sendable, Identifiable, Hashable 
         case .schedules: "clock"
         case .activity: "list.bullet.rectangle"
         case .agents: "person.2"
+        case .runs: "list.bullet.indent"
         }
     }
-    /// ⌘1 to ⌘8.
+    /// ⌘1 to ⌘9.
     public var shortcutDigit: Int { (Self.allCases.firstIndex(of: self) ?? 0) + 1 }
 }
 
@@ -48,6 +49,7 @@ public final class AppModel {
     public let schedules: SchedulesStore
     public let activity: ActivityStore
     public let agents: AgentsStore
+    public let runs: RunsStore
     public let voice: VoiceStore
     public let settings: SettingsStore
     public let persona: PersonaStore
@@ -97,6 +99,7 @@ public final class AppModel {
         schedules = SchedulesStore(client: client)
         activity = ActivityStore(client: client)
         agents = AgentsStore(client: client)
+        runs = RunsStore(client: client)
         voice = VoiceStore()
         settings = SettingsStore(client: client)
         persona = PersonaStore(client: client)
@@ -193,7 +196,8 @@ public final class AppModel {
         async let e: Void = tasks.load()
         async let f: Void = schedules.load()
         async let g: Void = agents.load()
-        _ = await (a, b, c, d, e, f, g)
+        async let h: Void = runs.load()
+        _ = await (a, b, c, d, e, f, g, h)
         await settings.refreshLocalCalendarIfConnected()
         await settings.refreshLocalMailIfConnected()
     }
@@ -290,6 +294,7 @@ public final class AppModel {
         case .schedules: await schedules.load()
         case .activity: await activity.load()
         case .agents: await agents.load()
+        case .runs: await runs.load()
         }
     }
 

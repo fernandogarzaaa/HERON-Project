@@ -93,6 +93,8 @@ enum Cmd {
     Inbox,
     /// Show the audit log of tool actions
     Audit,
+    /// Show recent runs and the changes each one made
+    Runs,
     /// Show recent outbound network destinations
     Egress,
     /// Put back the files one run wrote or edited
@@ -929,6 +931,20 @@ async fn real_main() -> Result<()> {
                     Ok(())
                 }
             }
+        }
+        Cmd::Runs => {
+            let runs = heron::runs::list(&app.store, 20)?;
+            if runs.is_empty() {
+                println!("no runs yet");
+            }
+            for run in runs {
+                let title = if run.title.is_empty() { "(untitled)" } else { run.title.as_str() };
+                println!("{}  {:<9} {}  {}", fmt_ts(run.started), run.status, run.id, title);
+                for change in &run.changes {
+                    println!("  {:<8} {}", change.kind, change.summary);
+                }
+            }
+            Ok(())
         }
         Cmd::Egress => {
             for row in app.store.egress_log(50)?.iter().rev() {

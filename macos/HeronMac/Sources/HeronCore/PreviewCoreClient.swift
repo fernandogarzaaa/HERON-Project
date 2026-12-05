@@ -409,6 +409,19 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
 
     public func tasks() async throws -> [TaskItem] { with { $0.tasks } }
 
+    public func runs() async throws -> [RunSummary] {
+        [RunSummary(id: "turn:preview", sessionID: "s", title: "Planning the trip", origin: "user", status: "done",
+                    started: now, ended: now,
+                    files: [RunChange(tool: "write_file", summary: "notes.md")],
+                    memories: [RunChange(tool: "remember", summary: "Prefers the morning ferry")],
+                    schedules: [RunChange(tool: "schedule_add", summary: "Renew passport")],
+                    shell: [RunChange(tool: "shell", summary: "ls")])]
+    }
+
+    public func undoRunFiles(id _: String, restoreAnyway _: String?) async throws -> RunUndoResult {
+        RunUndoResult(undone: ["notes.md"], conflict: nil, confirm: nil)
+    }
+
     public func addTask(title: String, due: String?) async throws -> Int {
         with { d in
             let id = (d.tasks.map(\.id).max() ?? 0) + 1

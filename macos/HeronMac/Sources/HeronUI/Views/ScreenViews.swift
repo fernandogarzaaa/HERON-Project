@@ -669,3 +669,92 @@ struct ActivityView: View {
         .accessibilityLabel("\(entry.agentName). \(ActivityStore.sentence(entry)). \(ActivityStore.decisionLabel(entry)).")
     }
 }
+
+// MARK: Runs
+
+struct RunsView: View {
+    @Bindable var model: AppModel
+    @Environment(\.heronTheme) private var theme
+
+    private var runs: RunsStore { model.runs }
+
+    var body: some View {
+        Group {
+            if let failure = runs.loadState.failureText, runs.runs.isEmpty {
+                EmptyStateView(title: "Couldn't load this", text: failure)
+            } else if runs.loadState.isLoading && runs.runs.isEmpty {
+                SkeletonRows().frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+            } else if runs.runs.isEmpty {
+                EmptyStateView(title: "No runs yet", text: "When Heron works on something, it shows up here with the files, memories, schedules and commands it changed.")
+            } else {
+                HStack(alignment: .top, spacing: 0) {
+                    List(runs.runs, selection: Bindable(runs).selectedID) { run in
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(run.title.isEmpty ? "Untitled run" : run.title).foregroundStyle(theme.ink).lineLimit(1)
+                            Text("\(run.status) · \(Fmt.time(run.started))").font(HeronFont.sub).foregroundStyle(theme.ink3)
+                        }
+                        .tag(run.id)
+                        .accessibilityLabel("\(run.title.isEmpty ? "Untitled run" : run.title), \(run.status)")
+                    }
+                    .frame(minWidth: 220, idealWidth: 260, maxWidth: 320)
+                    detail
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        .task { await runs.load() }
+    }
+
+    @ViewBuilder private var detail: some View {
+        if let run = runs.selected {
+            ScrollView {
+                VStack(alignment: .leading, spacing: Spacing.s4) {
+                    Text(run.title.isEmpty ? "Untitled run" : run.title).font(HeronFont.title3).foregroundStyle(theme.ink)
+                    Text(run.id).font(HeronFont.mono).foregroundStyle(theme.ink3).textSelection(.enabled)
+                    group("Files", run.files)
+                    group("Memories", run.memories)
+                    group("Schedules", run.schedules)
+                    group("Shell", run.shell)
+                    if run.canUndoFiles {
+                        Button("Undo file edits") { Task { await runs.undo(restoreAnyway: false) } }
+                            .buttonStyle(HButtonStyle(.secondary))
+                            .help("Puts this run's files back through the same undo as heron undo-run.")
+                    }
+                    if let confirm = runs.undoConfirm {
+                        Button("Restore anyway") { Task { await runs.undo(restoreAnyway: true) } }
+                            .buttonStyle(HButtonStyle(.secondary))
+                            .help(confirm)
+                    }
+                    if let message = runs.undoMessage {
+                        Text(message).font(HeronFont.sub).foregroundStyle(theme.ink2).fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+                .padding(Spacing.s5)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+        } else {
+            Text("Select a run").foregroundStyle(theme.ink3).frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+    }
+
+    @ViewBuilder private func group(_ title: String, _ changes: [RunChange]) -> some View {
+        if !changes.isEmpty {
+            VStack(alignment: .leading, spacing: Spacing.s2) {
+                SectionLabel(title)
+                RowGroup {
+                    ForEach(Array(changes.enumerated()), id: \.offset) { i, change in
+                        if i > 0 { RowDivider() }
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(change.tool).font(HeronFont.subLabel).foregroundStyle(theme.ink3)
+                            Text(change.summary).foregroundStyle(theme.ink).lineLimit(3)
+                        }
+                        .padding(.horizontal, Spacing.s4)
+                        .padding(.vertical, 8)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                }
+            }
+        }
+    }
+}

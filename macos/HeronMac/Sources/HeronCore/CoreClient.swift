@@ -247,6 +247,14 @@ public final class CoreClient: CoreClientProtocol, Sendable {
 
     public func tasks() async throws -> [TaskItem] { try CoreWire.tasks(try await send("GET", "/tasks")) }
 
+    public func runs() async throws -> [RunSummary] { try CoreWire.runs(try await send("GET", "/runs")) }
+
+    public func undoRunFiles(id: String, restoreAnyway: String?) async throws -> RunUndoResult {
+        var body: [String: Any] = [:]
+        if let restoreAnyway { body["restore_anyway"] = restoreAnyway }
+        return try CoreWire.runUndo(try await send("POST", "/runs/\(segment(id))/undo-files", body: body))
+    }
+
     public func addTask(title: String, due: String?) async throws -> Int {
         var body: [String: Any] = ["title": title]
         if let due, !due.isEmpty { body["due"] = due }
