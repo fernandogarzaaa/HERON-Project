@@ -1,0 +1,12 @@
+[package]
+name = "heron-tts-ort-probe"
+version = "0.1.0"
+edition = "2021"
+publish = false
+license = "Apache-2.0"
+description = "Load a TTS ONNX file with the ort crate version already locked by Heron."
+
+# Not a workspace member. `cargo test` at the repository root does not build this.
+
+[dependencies]
+ort = "=2.0.0-rc.15"
