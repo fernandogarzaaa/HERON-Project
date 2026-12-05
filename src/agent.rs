@@ -200,6 +200,7 @@ impl<F> Drop for FrameEnd<F> {
         drop(self.fut.take());
         if !self.finished {
             self.frame.end_dropped();
+            let _ = crate::runs::finish(&self.frame.store, &self.frame.run_id, "cancelled");
         }
         crate::journal::clear_cancel(&self.frame.run_id);
     }
@@ -212,11 +213,14 @@ pub async fn in_run<F: std::future::Future>(frame: RunFrame, fut: F) -> F::Outpu
         return fut.await;
     }
     let frame = Arc::new(frame);
+    let _ = crate::runs::begin(&frame.store, &frame.run_id);
     let mut end = FrameEnd { frame: frame.clone(), fut: Some(Box::pin(fut)), finished: false };
     let out = RUN.scope(frame, std::future::poll_fn(|cx| end.fut.as_mut().expect("polled after it finished").as_mut().poll(cx))).await;
     end.fut = None;
     let frame = end.frame.clone();
     frame.end_finished().await;
+    let status = if crate::journal::cancel_requested(&frame.run_id) { "cancelled" } else { "done" };
+    let _ = crate::runs::finish(&frame.store, &frame.run_id, status);
     end.finished = true;
     out
 }
@@ -719,6 +723,9 @@ impl Agent {
         if session.persist && session.messages.is_empty() && self.store.session_title(&session.id).is_empty() {
             let _ = self.store.set_session_title(&session.id, &preview(input, 60));
         }
+        if let Some(run) = current_run() {
+            let _ = crate::runs::identify(&self.store, &run.run_id, &session.id);
+        }
         self.push(session, Message::user(input));
         if self.depth == 0 && session.persist && self.cfg.agent.ambient_context {
             self.store.observe("chat", &session.id, crate::util::now_ts()); // when the user is active, not what they said
@@ -1044,6 +1051,11 @@ impl Agent {
                 (false, false) => format!("Error: {text}"),
             };
             self.audit(&ctx.session_id, name, &audit_args, credential_decision(risk, decision), &redact_secrets(&preview(&text, 300)));
+            if ok {
+                if let Some(run) = current_run() {
+                    let _ = crate::runs::note(&ctx.store, &run.run_id, &ctx.session_id, name, &summary);
+                }
+            }
             sink(Event::ToolEnd { id: call.id.clone(), name: name.into(), ok, preview: preview(&text, 200) });
             text
         })
@@ -2415,6 +2427,31 @@ pub(crate) mod tests {
             target: None,
             run: |_, ctx| Box::pin(async move { Ok(format!("{:?}", effects(&ctx.store))) }),
         })
+    }
+
+    #[tokio::test]
+    async fn a_turn_lists_the_changes_it_made_and_not_a_failed_write() {
+        let ws = tempfile::tempdir().unwrap();
+        std::fs::create_dir(ws.path().join("adir")).unwrap();
+        let llm = ScriptedLlm::new(vec![
+            ScriptedLlm::tool_call("write_file", json!({"path": "notes.md", "content": "hello"})),
+            ScriptedLlm::tool_call("write_file", json!({"path": "adir", "content": "no"})),
+            ScriptedLlm::tool_call("remember", json!({"content": "Prefers the morning ferry"})),
+            ScriptedLlm::tool_call("schedule_add", json!({"when": "tomorrow 9:00", "prompt": "Renew passport"})),
+            ScriptedLlm::tool_call("shell", json!({"command": "printf hi"})),
+            ScriptedLlm::tool_call("read_file", json!({"path": "notes.md"})),
+            Message::assistant("done"),
+        ]);
+        let (agent, _) = agent_with(llm, Mode::Auto, Arc::new(crate::permissions::AllowAll), ws.path());
+        let mut s = Session::create(&agent.store, "").unwrap();
+        agent.run_turn(&mut s, "Plan the trip", &null_sink()).await.unwrap();
+        let runs = crate::runs::list(&agent.store, 10).unwrap();
+        assert_eq!(runs.len(), 1, "{runs:?}");
+        assert_eq!(runs[0].status, "done");
+        assert_eq!(runs[0].title, "Plan the trip");
+        let kinds: Vec<&str> = runs[0].changes.iter().map(|c| c.kind.as_str()).collect();
+        assert_eq!(kinds, vec!["file", "memory", "schedule", "shell"], "{:?}", runs[0].changes);
+        assert!(std::fs::read_to_string(ws.path().join("notes.md")).unwrap().contains("hello"));
     }
 
     #[tokio::test]

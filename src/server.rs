@@ -205,6 +205,7 @@ fn build_router(app: Arc<App>, token: String, loopback_only: bool, http: crate::
         .route("/approve", post(approve))
         .route("/cancel", post(cancel))
         .route("/undo", post(undo))
+        .route("/runs", get(list_runs))
         .route("/runs/{run_id}/undo-files", post(undo_run_files))
         .route("/mode", post(set_mode))
         .route("/memories", get(list_memories).post(add_memory))
@@ -1247,6 +1248,12 @@ struct UndoRunBody {
     /// The confirmation a previous conflict returned, to restore that one file anyway.
     #[serde(default)]
     restore_anyway: Option<String>,
+}
+
+/// The newest runs, each with the file edits, memories, schedules and shell commands it made.
+async fn list_runs(State(st): S) -> ApiResult {
+    let runs: Vec<Value> = crate::runs::list(&st.app.store, 100)?.iter().map(|r| r.json()).collect();
+    Ok(Json(json!({"runs": runs})))
 }
 
 /// Put back the files one run wrote. A run still going is left alone. An unknown run is a 404.
@@ -6229,5 +6236,24 @@ mod tests {
         assert_eq!(std::fs::read_to_string(ws.join("a.md")).unwrap(), "old");
         let row = h.app.store.audit_log(5).unwrap().into_iter().find(|a| a.tool == "undo_run").unwrap();
         assert_eq!((row.decision.as_str(), row.session_id.as_str()), ("user", "s"));
+    }
+
+    #[tokio::test]
+    async fn api_runs_lists_a_runs_changes() {
+        let h = harness(scripted(vec![]), true, |_| {}).await;
+        let sid = h.app.store.create_session("Planning the trip", "user").unwrap();
+        crate::runs::begin(&h.app.store, "turn:listed").unwrap();
+        crate::runs::identify(&h.app.store, "turn:listed", &sid).unwrap();
+        crate::runs::note(&h.app.store, "turn:listed", &sid, "shell", "ls").unwrap();
+        crate::runs::note(&h.app.store, "turn:listed", &sid, "remember", "Prefers the ferry").unwrap();
+        crate::runs::finish(&h.app.store, "turn:listed", "done").unwrap();
+        let body = h.json("GET", "/runs", Value::Null).await;
+        let run = &body["runs"][0];
+        assert_eq!(run["id"], "turn:listed");
+        assert_eq!(run["title"], "Planning the trip");
+        assert_eq!(run["status"], "done");
+        assert_eq!(run["shell"][0]["summary"], "ls");
+        assert_eq!(run["memories"][0]["summary"], "Prefers the ferry");
+        assert!(run["files"].as_array().unwrap().is_empty(), "{body}");
     }
 }

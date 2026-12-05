@@ -447,6 +447,62 @@ public struct Memory: Sendable, Equatable, Identifiable {
     }
 }
 
+/// One change a run made, from `GET /api/runs`.
+public struct RunChange: Sendable, Equatable, Hashable {
+    public var tool: String
+    public var summary: String
+
+    public init(tool: String, summary: String) {
+        self.tool = tool
+        self.summary = summary
+    }
+}
+
+/// What `POST /api/runs/{id}/undo-files` answers.
+public struct RunUndoResult: Sendable, Equatable {
+    public var undone: [String]
+    public var conflict: String?
+    public var confirm: String?
+
+    public init(undone: [String], conflict: String?, confirm: String?) {
+        self.undone = undone
+        self.conflict = conflict
+        self.confirm = confirm
+    }
+}
+
+/// One run from `GET /api/runs`, with the changes the owner can review.
+public struct RunSummary: Sendable, Equatable, Identifiable, Hashable {
+    public var id: String
+    public var sessionID: String
+    public var title: String
+    public var origin: String
+    public var status: String
+    public var started: Date
+    public var ended: Date?
+    public var files: [RunChange]
+    public var memories: [RunChange]
+    public var schedules: [RunChange]
+    public var shell: [RunChange]
+
+    public init(id: String, sessionID: String, title: String, origin: String, status: String, started: Date, ended: Date?, files: [RunChange], memories: [RunChange], schedules: [RunChange], shell: [RunChange]) {
+        self.id = id
+        self.sessionID = sessionID
+        self.title = title
+        self.origin = origin
+        self.status = status
+        self.started = started
+        self.ended = ended
+        self.files = files
+        self.memories = memories
+        self.schedules = schedules
+        self.shell = shell
+    }
+
+    /// File edits can be put back once the run has finished and it wrote something.
+    public var canUndoFiles: Bool { !files.isEmpty && status != "running" }
+}
+
 public struct TaskItem: Sendable, Equatable, Identifiable {
     public var id: Int
     public var title: String

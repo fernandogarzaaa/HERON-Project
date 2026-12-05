@@ -207,6 +207,29 @@ public enum CoreWire {
     }
 
     /// The core serves neither progress nor a completion time for tasks, so both stay nil (DESIGN-CHOICES.md).
+    public static func runs(_ data: Data) throws -> [RunSummary] {
+        struct Change: Decodable { var tool: String; var summary: String }
+        struct DTO: Decodable {
+            var id: String; var sessionId: String; var title: String; var origin: String; var status: String
+            var started: Int; var ended: Int?
+            var files: [Change]; var memories: [Change]; var schedules: [Change]; var shell: [Change]
+        }
+        struct Body: Decodable { var runs: [DTO] }
+        let map: (Change) -> RunChange = { RunChange(tool: $0.tool, summary: $0.summary) }
+        return try decode(Body.self, data).runs.map {
+            RunSummary(id: $0.id, sessionID: $0.sessionId, title: $0.title, origin: $0.origin, status: $0.status,
+                       started: date($0.started), ended: $0.ended.map(date),
+                       files: $0.files.map(map), memories: $0.memories.map(map), schedules: $0.schedules.map(map), shell: $0.shell.map(map))
+        }
+    }
+
+    public static func runUndo(_ data: Data) throws -> RunUndoResult {
+        struct Conflict: Decodable { var why: String; var confirm: String }
+        struct DTO: Decodable { var undone: [String]; var conflict: Conflict? }
+        let dto = try decode(DTO.self, data)
+        return RunUndoResult(undone: dto.undone, conflict: dto.conflict?.why, confirm: dto.conflict?.confirm)
+    }
+
     public static func tasks(_ data: Data) throws -> [TaskItem] {
         struct DTO: Decodable { var id: Int; var title: String; var notes: String; var status: String; var due: String?; var owner: String }
         return try decode([DTO].self, data).map {

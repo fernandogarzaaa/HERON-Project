@@ -147,6 +147,10 @@ public final class ManagedCoreClient: CoreClientProtocol, @unchecked Sendable {
     public func runSchedule(id: Int) async throws { try await current().runSchedule(id: id) }
     public func setScheduleEnabled(id: Int, enabled: Bool) async throws { try await current().setScheduleEnabled(id: id, enabled: enabled) }
     public func audit() async throws -> AuditLog { try await current().audit() }
+    public func runs() async throws -> [RunSummary] { try await current().runs() }
+    public func undoRunFiles(id: String, restoreAnyway: String?) async throws -> RunUndoResult {
+        try await current().undoRunFiles(id: id, restoreAnyway: restoreAnyway)
+    }
     public func agents() async throws -> [NamedAgent] { try await current().agents() }
     public func addAgent(name: String) async throws -> NamedAgent { try await current().addAgent(name: name) }
     public func editAgent(id: String, instructions: String, ceiling: PermissionMode, voice: AgentVoice?) async throws -> NamedAgent {
