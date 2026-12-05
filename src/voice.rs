@@ -1,12 +1,15 @@
 //! Live voice.
 //!
 //! Audio stays in the session and is never written to disk. A spoken word cannot
-//! approve an action. Turn-taking is half-duplex: while Heron is speaking, what the
-//! owner says is held and becomes the next turn when Heron finishes. The Talk
+//! approve an action. Turn-taking barges in. If the owner speaks while Heron is speaking,
+//! Heron stops and that utterance is the next turn. The Talk
 //! button opens and closes the session. The microphone hands samples to that
 //! session and keeps only a count and a peak.
 
 use anyhow::{bail, Result};
+
+/// A sample this loud, while Heron is speaking, cuts Heron off.
+const BARGE_PEAK: u16 = 2_000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum VoicePhase {
@@ -16,10 +19,8 @@ pub enum VoicePhase {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Heard {
-    /// The owner finished a turn while Heron was listening.
+    /// The owner finished a turn. A turn during Heron's speech cuts Heron off.
     Turn(String),
-    /// Heron is speaking, so the words wait.
-    Held,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -63,15 +64,23 @@ impl LiveVoice {
     }
 
     /// Microphone samples. They stay in this session. Nothing is written.
-    pub fn push_samples(&mut self, pcm: &[i16]) -> Result<()> {
+    /// Returns whether the samples cut off Heron.
+    pub fn push_samples(&mut self, pcm: &[i16]) -> Result<bool> {
         if !self.open {
             bail!("talk is off");
         }
+        let mut loud = 0u16;
         for sample in pcm {
-            self.peak = self.peak.max(sample.unsigned_abs());
+            loud = loud.max(sample.unsigned_abs());
         }
+        self.peak = self.peak.max(loud);
         self.samples += pcm.len();
-        Ok(())
+        let barged = self.phase == VoicePhase::Speaking && loud >= BARGE_PEAK;
+        if barged {
+            self.phase = VoicePhase::Listening;
+            self.held = None;
+        }
+        Ok(barged)
     }
 
     pub fn phase(&self) -> VoicePhase {
@@ -104,11 +113,10 @@ impl LiveVoice {
         }
         self.transcript.push(format!("owner: {words}"));
         if self.phase == VoicePhase::Speaking {
-            self.held = Some(words.to_string());
-            Some(Heard::Held)
-        } else {
-            Some(Heard::Turn(words.to_string()))
+            self.phase = VoicePhase::Listening;
+            self.held = None;
         }
+        Some(Heard::Turn(words.to_string()))
     }
 
     /// Audio is not a file. This always refuses, whatever the bytes are.
@@ -158,17 +166,18 @@ mod tests {
     }
 
     #[test]
-    fn half_duplex_holds_the_owners_words_until_heron_finishes() {
+    fn the_owner_cuts_heron_off() {
         let mut voice = LiveVoice::new();
-        assert_eq!(voice.hear("what's on tomorrow?"), Some(Heard::Turn("what's on tomorrow?".into())));
+        assert!(voice.toggle());
         voice.begin_speaking("You have a garden call at ten.");
-        assert_eq!(voice.phase(), VoicePhase::Speaking);
-        assert_eq!(voice.hear("and Friday?"), Some(Heard::Held));
-        assert_eq!(voice.end_speaking().as_deref(), Some("and Friday?"));
+        assert_eq!(voice.hear("and Friday?"), Some(Heard::Turn("and Friday?".into())));
         assert_eq!(voice.phase(), VoicePhase::Listening);
-        assert_eq!(
-            voice.transcript(),
-            ["owner: what's on tomorrow?", "heron: You have a garden call at ten.", "owner: and Friday?"]
-        );
+        assert!(voice.end_speaking().is_none());
+        voice.begin_speaking("Saturday is free.");
+        assert!(voice.push_samples(&[3_000, -1]).unwrap());
+        assert_eq!(voice.phase(), VoicePhase::Listening);
+        voice.begin_speaking("Sunday is free.");
+        assert!(!voice.push_samples(&[100]).unwrap());
+        assert_eq!(voice.phase(), VoicePhase::Speaking);
     }
 }
