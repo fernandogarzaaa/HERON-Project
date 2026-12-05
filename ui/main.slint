@@ -423,6 +423,7 @@ export component MainWindow inherits Window {
     in-out property <string> settings-connector-api-key: "";
     in-out property <bool> settings-telegram-configured: false;
     in-out property <bool> settings-telegram-paired: false;
+    in-out property <bool> settings-telegram-rebind: false;
     in-out property <string> settings-telegram-status: "";
     in-out property <string> settings-telegram-token: "";
     in-out property <bool> settings-auto-memory: false;
@@ -453,6 +454,7 @@ export component MainWindow inherits Window {
     callback settings-save-connector-key(string, string);
     callback settings-remove-connector-key(string);
     callback settings-connect-telegram();
+    callback settings-confirm-telegram();
     callback settings-disconnect-telegram();
     callback settings-make-backup();
 
@@ -926,6 +928,7 @@ export component MainWindow inherits Window {
                     connector-api-key <=> root.settings-connector-api-key;
                     telegram-configured: root.settings-telegram-configured;
                     telegram-paired: root.settings-telegram-paired;
+                    telegram-rebind: root.settings-telegram-rebind;
                     telegram-status: root.settings-telegram-status;
                     telegram-token <=> root.settings-telegram-token;
                     auto-memory <=> root.settings-auto-memory;
@@ -972,6 +975,7 @@ export component MainWindow inherits Window {
                     save-connector-key(id, key) => { root.settings-save-connector-key(id, key); }
                     remove-connector-key(id) => { root.settings-remove-connector-key(id); }
                     connect-telegram => { root.settings-connect-telegram(); }
+                    confirm-telegram => { root.settings-confirm-telegram(); }
                     disconnect-telegram => { root.settings-disconnect-telegram(); }
                     make-backup => { root.settings-make-backup(); }
                 }

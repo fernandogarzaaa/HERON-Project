@@ -1827,11 +1827,22 @@ async fn set_usage(State(st): S, Json(b): Json<Value>) -> ApiResult {
 async fn get_telegram(State(st): S) -> ApiResult {
     let configured = st.app.cfg().vault_only_secret_present("telegram_token");
     let paired = crate::telegram::paired_chat(&st.app).is_some();
-    Ok(Json(json!({"configured": configured, "paired": paired, "code": if configured && !paired { Some(crate::telegram::show_pairing_code(&st.app)) } else { None }})))
+    Ok(Json(json!({
+        "configured": configured,
+        "paired": paired,
+        "rebind_pending": crate::telegram::rebind_pending(&st.app),
+        "code": if configured && !paired { Some(crate::telegram::show_pairing_code(&st.app)) } else { None },
+    })))
 }
 
 async fn set_telegram(State(st): S, Json(b): Json<Value>) -> ApiResult {
     let token = b.get("token").and_then(|t| t.as_str()).map(str::trim).unwrap_or("");
+    if b.get("confirm").and_then(|v| v.as_bool()) == Some(true) && token.is_empty() {
+        if !crate::telegram::confirm_rebind(&st.app)? {
+            return Err(bad("Nothing is waiting to pair. Send the code from this screen again from your phone."));
+        }
+        return get_telegram(State(st)).await;
+    }
     // Telegram bot tokens look like 123456789:AA...; reject anything else before it is stored or used in a URL.
     let valid = token.split_once(':').map(|(id, key)| !id.is_empty() && id.chars().all(|c| c.is_ascii_digit()) && key.len() >= 20 && key.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')).unwrap_or(false);
     if !valid {

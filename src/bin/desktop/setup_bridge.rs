@@ -282,6 +282,15 @@ impl SetupBridge for HeronSetupBridge {
         Ok(parse_telegram(&v))
     }
 
+    async fn confirm_telegram(&self) -> Result<TelegramSnapshot, String> {
+        let v = self
+            .client
+            .api(Method::POST, "/api/telegram", Some(serde_json::json!({"confirm": true})))
+            .await
+            .map_err(err)?;
+        Ok(parse_telegram(&v))
+    }
+
     async fn make_backup(&self) -> Result<String, String> {
         let v = self
             .client

@@ -4,7 +4,10 @@
 //! pairing code shown in the app. Everyone else is ignored. A phone turn is capped by the channel
 //! ceiling. Only a local state write or a write inside the working folder can be allowed from the
 //! phone, once, with a signed button. High-risk actions and anything after outside content say
-//! to approve them at the Mac. `/stop` halts a running reply.
+//! to approve them at the Mac. `/stop` halts a running reply. `/status`, `/pending` and `/mute`
+//! answer only the paired chat and never repeat message content. A pairing code lasts five
+//! minutes. Pairing a chat again waits for confirmation on this computer. After a reconnect,
+//! messages older than 15 minutes are held until `/catchup`.
 
 use crate::agent::Session;
 use crate::app::App;
@@ -275,6 +278,13 @@ struct PendingApproval {
     tx: oneshot::Sender<bool>,
 }
 
+struct HeldUpdate {
+    chat: i64,
+    text: String,
+    forwarded: bool,
+    update_id: i64,
+}
+
 #[derive(Default)]
 struct Shared {
     /// A question waiting for the owner.
@@ -284,6 +294,14 @@ struct Shared {
     /// The reply in progress.
     running: Mutex<Option<Running>>,
     next_run: std::sync::atomic::AtomicU64,
+    /// Owner messages skipped after a reconnect because they were older than 15 minutes.
+    held: Mutex<Vec<HeldUpdate>>,
+    /// True from gateway start, or after a failed poll, until a poll returns nothing.
+    reconnecting: std::sync::atomic::AtomicBool,
+    /// Process stale messages instead of holding them. Set by `/catchup`.
+    catchup: std::sync::atomic::AtomicBool,
+    /// `/catchup` found held messages. The poll loop runs them after the command returns.
+    replay: std::sync::atomic::AtomicBool,
 }
 
 /// A reply in progress: one run on the bus.
@@ -594,13 +612,33 @@ fn same_code(sent: &str, code: &str) -> bool {
     !code.is_empty() && tidy(sent) == tidy(code)
 }
 
-/// The code a new chat must send to become the owner's chat. Created on first use.
+/// How long a pairing code, and a desktop re-pair confirmation, stay valid.
+const PAIRING_TTL_SECS: i64 = 5 * 60;
+/// After a reconnect, owner messages older than this are held instead of run.
+const STALE_UPDATE_SECS: i64 = 15 * 60;
+const HELD_LIMIT: usize = 50;
+
+fn stamp_pairing_code(app: &App, code: &str) {
+    let expires = (crate::util::now_ts() + PAIRING_TTL_SECS).to_string();
+    let _ = app.store.kv_set("telegram_code", code);
+    let _ = app.store.kv_set("telegram_code_expires", &expires);
+}
+
+/// The code a new chat must send to become the owner's chat. It lasts five minutes.
 pub fn pairing_code(app: &App) -> String {
+    let now = crate::util::now_ts();
     if let Some(code) = app.store.kv_get("telegram_code").filter(|c| !c.is_empty()) {
-        return code;
+        match app.store.kv_get("telegram_code_expires").and_then(|v| v.parse::<i64>().ok()) {
+            Some(exp) if now <= exp => return code,
+            None => {
+                let _ = app.store.kv_set("telegram_code_expires", &(now + PAIRING_TTL_SECS).to_string());
+                return code;
+            }
+            Some(_) => {}
+        }
     }
     let code = new_code();
-    let _ = app.store.kv_set("telegram_code", &code);
+    stamp_pairing_code(app, &code);
     code
 }
 
@@ -686,14 +724,68 @@ fn wrong_code(app: &App) -> bool {
     if wrong < MAX_WRONG_CODES {
         return false;
     }
-    let _ = app.store.kv_set("telegram_code", &new_code());
+    stamp_pairing_code(app, &new_code());
     rotate_pairing_epoch(app);
     let _ = app.store.kv_set("telegram_locked", "1");
     true
 }
 
 pub fn paired_chat(app: &App) -> Option<i64> {
-    app.store.kv_get("telegram_chat").and_then(|c| c.parse().ok())
+    app.store.kv_get("telegram_chat").and_then(|c| c.parse().ok()).filter(|chat| *chat != 0)
+}
+
+fn ever_paired(app: &App) -> bool {
+    app.store.kv_get("telegram_ever_paired").as_deref() == Some("1")
+}
+
+fn remember_inbox_cursor(app: &App) {
+    let last_inbox = app.store.inbox(false, 1).ok().and_then(|i| i.first().map(|m| m.id)).unwrap_or(0);
+    let _ = app.store.kv_set("telegram_inbox_last", &last_inbox.to_string());
+}
+
+/// First pairing of this install. A later pairing uses [`request_rebind`].
+fn complete_pair(app: &App, chat: i64) {
+    let _ = app.store.kv_set("telegram_wrong", "0");
+    let _ = app.store.kv_set("telegram_chat", &chat.to_string());
+    let _ = app.store.kv_set("telegram_ever_paired", "1");
+    let _ = app.store.kv_set("telegram_rebind_chat", "");
+    let _ = app.store.kv_set("telegram_rebind_expires", "");
+    remember_inbox_cursor(app);
+}
+
+/// The phone sent a valid code after this install was paired before. The chat is not
+/// answered until [`confirm_rebind`] runs on this computer.
+fn request_rebind(app: &App, chat: i64) {
+    let expires = (crate::util::now_ts() + PAIRING_TTL_SECS).to_string();
+    let _ = app.store.kv_set("telegram_wrong", "0");
+    let _ = app.store.kv_set("telegram_rebind_chat", &chat.to_string());
+    let _ = app.store.kv_set("telegram_rebind_expires", &expires);
+}
+
+pub fn rebind_pending(app: &App) -> bool {
+    let Some(chat) = app.store.kv_get("telegram_rebind_chat").filter(|c| !c.is_empty()) else { return false };
+    let Some(exp) = app.store.kv_get("telegram_rebind_expires").and_then(|v| v.parse::<i64>().ok()) else { return false };
+    chat.parse::<i64>().is_ok() && crate::util::now_ts() <= exp
+}
+
+/// Desktop confirmation of a re-pair. False when nothing is waiting or the code expired.
+pub fn confirm_rebind(app: &App) -> Result<bool> {
+    let Some(chat) = app.store.kv_get("telegram_rebind_chat").filter(|c| !c.is_empty()) else { return Ok(false) };
+    let Some(exp) = app.store.kv_get("telegram_rebind_expires").and_then(|v| v.parse::<i64>().ok()) else { return Ok(false) };
+    if crate::util::now_ts() > exp || chat.parse::<i64>().is_err() {
+        let _ = app.store.kv_set("telegram_rebind_chat", "");
+        let _ = app.store.kv_set("telegram_rebind_expires", "");
+        return Ok(false);
+    }
+    app.store.kv_set_many(&[
+        ("telegram_chat", chat.as_str()),
+        ("telegram_ever_paired", "1"),
+        ("telegram_rebind_chat", ""),
+        ("telegram_rebind_expires", ""),
+        ("telegram_rebind_announce", "1"),
+    ])?;
+    remember_inbox_cursor(app);
+    Ok(true)
 }
 
 pub(crate) fn purge_token_spool(app: &App, token: &str) {
@@ -715,6 +807,8 @@ pub fn unpair(app: &App) -> Result<()> {
     // epoch, or an old queued reply could become valid after re-pairing.
     let epoch = uuid::Uuid::new_v4().simple().to_string();
     let code = new_code();
+    let expires = (crate::util::now_ts() + PAIRING_TTL_SECS).to_string();
+    let ever = if paired_chat(app).is_some() || ever_paired(app) { "1" } else { "" };
     app.store.kv_set_many(&[
         ("telegram_session", ""),
         // Preserve the update cursor for the *same bot*: replaying old owner
@@ -722,9 +816,15 @@ pub fn unpair(app: &App) -> Result<()> {
         ("telegram_inbox_last", "0"),
         ("telegram_chat", ""),
         ("telegram_code", code.as_str()),
+        ("telegram_code_expires", expires.as_str()),
         ("telegram_pairing_epoch", epoch.as_str()),
         ("telegram_wrong", "0"),
         ("telegram_locked", ""),
+        ("telegram_ever_paired", ever),
+        ("telegram_rebind_chat", ""),
+        ("telegram_rebind_expires", ""),
+        ("telegram_catchup", ""),
+        ("telegram_mute_until", ""),
     ])?;
     if let Some(token) = token {
         purge_token_spool(app, &token);
@@ -749,6 +849,8 @@ struct Inbound {
     chat: i64,
     text: Option<String>,
     forwarded: bool,
+    /// Telegram's `message.date`, when the update included one.
+    date: Option<i64>,
 }
 
 struct CallbackQuery {
@@ -776,7 +878,7 @@ fn inbound(update: &Value) -> Option<Inbound> {
     if message["chat"]["type"].as_str() != Some("private") || message["from"]["id"].as_i64() != Some(chat) {
         return None;
     }
-    Some(Inbound { chat, text: message["text"].as_str().map(str::to_string), forwarded: is_forwarded(message) })
+    Some(Inbound { chat, text: message["text"].as_str().map(str::to_string), forwarded: is_forwarded(message), date: message["date"].as_i64() })
 }
 
 /// Whether a Telegram message was forwarded from someone else: Bot API 7.0 `forward_origin`, or
@@ -815,6 +917,27 @@ async fn handle_message(app: &Arc<App>, bot: &Bot, shared: &Arc<Shared>, chat: i
         app.set_paused(true);
         stop_reply(app, shared).await;
         bot.answer(chat, "Paused. Heron will start nothing on its own (reminders, triggers, suggestions) until you send /resume.", &accepted).await;
+        return;
+    }
+    if lower == "/catchup" {
+        let n = shared.held.lock().unwrap().len();
+        shared.catchup.store(true, std::sync::atomic::Ordering::SeqCst);
+        let _ = app.store.kv_set("telegram_catchup", "1");
+        let reply = if n > 0 {
+            format!("Running {n} held message(s).")
+        } else if shared.reconnecting.load(std::sync::atomic::Ordering::SeqCst) {
+            "Caught up.".to_string()
+        } else {
+            "The next reconnect will keep messages older than 15 minutes.".to_string()
+        };
+        bot.answer(chat, &reply, &accepted).await;
+        if n > 0 {
+            shared.replay.store(true, std::sync::atomic::Ordering::SeqCst);
+        }
+        return;
+    }
+    if let Some(reply) = phone_command(app, shared, &lower) {
+        bot.answer(chat, &reply, &accepted).await;
         return;
     }
     // A late response to a prior prompt must not approve whichever action
@@ -865,7 +988,7 @@ async fn handle_message(app: &Arc<App>, bot: &Bot, shared: &Arc<Shared>, chat: i
             return;
         }
         "/start" | "/help" => {
-            bot.answer(chat, "This is your Heron. Send a message to ask for something. /new starts a fresh conversation, /stop halts a running reply, /pause stops everything Heron does on its own, /resume turns it back on.", &accepted).await;
+            bot.answer(chat, "This is your Heron. Send a message to ask for something. /new starts a fresh conversation, /stop halts a running reply, /pause stops everything Heron does on its own, /resume turns it back on. /status and /pending report state without message text. /mute 2h holds scheduled notes. /catchup runs messages held after a reconnect.", &accepted).await;
             return;
         }
         _ => {}
@@ -939,8 +1062,152 @@ fn start_reply(app: &Arc<App>, bot: &Bot, shared: &Arc<Shared>, chat: i64, mut s
     Running { n, session_id, run_id: bus_run, handle: task.abort_handle(), done, accepted }
 }
 
+fn muted(app: &App) -> bool {
+    app.store.kv_get("telegram_mute_until").and_then(|v| v.parse::<i64>().ok()).is_some_and(|until| crate::util::now_ts() < until)
+}
+
+fn mute_seconds(spec: &str) -> Option<i64> {
+    let spec = spec.trim().to_lowercase();
+    if spec.is_empty() {
+        return None;
+    }
+    let (digits, mult) = if let Some(n) = spec.strip_suffix("seconds").or_else(|| spec.strip_suffix("second")) {
+        (n, 1)
+    } else if let Some(n) = spec.strip_suffix("minutes").or_else(|| spec.strip_suffix("minute")) {
+        (n, 60)
+    } else if let Some(n) = spec.strip_suffix("hours").or_else(|| spec.strip_suffix("hour")) {
+        (n, 3600)
+    } else if let Some(n) = spec.strip_suffix("days").or_else(|| spec.strip_suffix("day")) {
+        (n, 86400)
+    } else if let Some(n) = spec.strip_suffix('s') {
+        (n, 1)
+    } else if let Some(n) = spec.strip_suffix("min") {
+        (n, 60)
+    } else if let Some(n) = spec.strip_suffix('m') {
+        (n, 60)
+    } else if let Some(n) = spec.strip_suffix('h') {
+        (n, 3600)
+    } else if let Some(n) = spec.strip_suffix('d') {
+        (n, 86400)
+    } else {
+        (spec.as_str(), 60)
+    };
+    let n: i64 = digits.trim().parse().ok()?;
+    if n <= 0 {
+        return None;
+    }
+    let secs = n.checked_mul(mult)?;
+    if secs > 7 * 86400 {
+        return None;
+    }
+    Some(secs)
+}
+
+fn should_hold(reconnecting: bool, catchup: bool, date: Option<i64>, now: i64) -> bool {
+    reconnecting && !catchup && date.is_some_and(|sent| now.saturating_sub(sent) > STALE_UPDATE_SECS)
+}
+
+fn status_text(app: &App, shared: &Shared) -> String {
+    let running = if shared.running.lock().unwrap().is_some() { "A reply is running." } else { "Nothing is running." };
+    let paused = if app.paused() { "Paused." } else { "Not paused." };
+    let desktop = app.policy.mode().name();
+    let phone = app.channel_policy("telegram").mode().name();
+    let mute = match app.store.kv_get("telegram_mute_until").and_then(|v| v.parse::<i64>().ok()) {
+        Some(until) if crate::util::now_ts() < until => {
+            let left = until - crate::util::now_ts();
+            let mins = left / 60 + i64::from(left % 60 != 0);
+            format!("Muted for {mins} minute(s).")
+        }
+        _ => "Not muted.".to_string(),
+    };
+    let phone_q = if shared.pending.lock().unwrap().is_some() { "1 phone question waiting." } else { "No phone question." };
+    let parked = app.store.pending_approvals().map(|rows| rows.len()).unwrap_or(0);
+    let held = shared.held.lock().unwrap().len();
+    format!("{running} {paused} Desktop mode {desktop}. Phone mode {phone}. {mute} {phone_q} {parked} approval(s) waiting on this computer. {held} message(s) held.")
+}
+
+fn pending_text(app: &App, shared: &Shared) -> String {
+    let mut lines = Vec::new();
+    if let Some(waiting) = shared.pending.lock().unwrap().as_ref() {
+        lines.push(format!("Phone: {}.", waiting.tool));
+    }
+    if let Ok(rows) = app.store.pending_approvals() {
+        for row in rows.iter().take(20) {
+            lines.push(format!("On this computer: {}.", row.tool));
+        }
+    }
+    if lines.is_empty() {
+        "Nothing is waiting.".to_string()
+    } else {
+        lines.join(" ")
+    }
+}
+
+fn phone_command(app: &App, shared: &Shared, lower: &str) -> Option<String> {
+    let (cmd, rest) = lower.split_once(char::is_whitespace).unwrap_or((lower, ""));
+    match cmd {
+        "/status" => Some(status_text(app, shared)),
+        "/pending" => Some(pending_text(app, shared)),
+        "/mute" => {
+            let Some(secs) = mute_seconds(rest) else {
+                return Some("Mute for how long? For example /mute 2h, /mute 15m, or /mute 1 hour.".to_string());
+            };
+            let until = crate::util::now_ts() + secs;
+            let _ = app.store.kv_set("telegram_mute_until", &until.to_string());
+            Some(format!("Muted for {} minute(s). Scheduled notes wait until then.", secs / 60 + i64::from(secs % 60 != 0)))
+        }
+        _ => None,
+    }
+}
+
+async fn replay_held(app: &Arc<App>, bot: &Bot, shared: &Arc<Shared>) {
+    let held = std::mem::take(&mut *shared.held.lock().unwrap());
+    let mut rest = held.into_iter();
+    while let Some(item) = rest.next() {
+        if take_owner_update(app, bot, shared, item.chat, item.text.clone(), item.forwarded, item.update_id).await.is_err() {
+            let mut held = shared.held.lock().unwrap();
+            held.push(item);
+            held.extend(rest);
+            break;
+        }
+    }
+}
+
+async fn take_owner_update(app: &Arc<App>, bot: &Bot, shared: &Arc<Shared>, chat: i64, text: String, forwarded: bool, update_id: i64) -> Result<(), ()> {
+    let identity = bot.identity(chat);
+    let event = InboundMessage {
+        identity: identity.clone(),
+        provider_message_id: update_id.to_string(),
+        thread_id: None,
+        text: text.clone(),
+    };
+    match bot.spool.accept_inbound(&identity, &event, crate::util::now_ts()) {
+        Ok(true) => {
+            let accepted = Accepted { spool: bot.spool.clone(), identity, provider_message_id: event.provider_message_id };
+            handle_message(app, bot, shared, chat, text, forwarded, accepted).await;
+            Ok(())
+        }
+        Ok(false) => Ok(()),
+        Err(err) => {
+            eprintln!("HERON Telegram: cannot persist incoming message: {err}");
+            Err(())
+        }
+    }
+}
+
+fn hold_update(shared: &Shared, item: HeldUpdate) {
+    let mut held = shared.held.lock().unwrap();
+    if held.len() >= HELD_LIMIT {
+        held.remove(0);
+    }
+    held.push(item);
+}
+
 /// Forward results of scheduled and self-started work to the paired chat.
 async fn forward_inbox(app: &App, bot: &Bot, chat: i64) {
+    if muted(app) {
+        return;
+    }
     let last: i64 = app.store.kv_get("telegram_inbox_last").and_then(|v| v.parse().ok()).unwrap_or(0);
     let items = app.store.inbox_after(last, 20).unwrap_or_default();
     for m in items {
@@ -1141,6 +1408,10 @@ async fn run_with_generation(app: Arc<App>, api_base: String, token: String, sta
         }
     }
     let shared: Arc<Shared> = Default::default();
+    shared.reconnecting.store(true, std::sync::atomic::Ordering::SeqCst);
+    if app.store.kv_get("telegram_catchup").as_deref() == Some("1") {
+        shared.catchup.store(true, std::sync::atomic::Ordering::SeqCst);
+    }
     let _abort_children_on_shutdown = AbortAgentsOnDrop(shared.clone(), app.events.clone());
     // Outbound delivery must not depend on getUpdates succeeding, and draining
     // a backlog must not hold the polling loop hostage. Keep the worker's
@@ -1172,6 +1443,10 @@ async fn run_with_generation(app: Arc<App>, api_base: String, token: String, sta
         let updates = match bot.call("getUpdates", json!({"offset": offset, "timeout": poll_secs, "allowed_updates": ["message", "callback_query"]})).await {
             Ok(u) => u,
             Err(_) => {
+                shared.reconnecting.store(true, std::sync::atomic::Ordering::SeqCst);
+                if app.store.kv_get("telegram_catchup").as_deref() == Some("1") {
+                    shared.catchup.store(true, std::sync::atomic::Ordering::SeqCst);
+                }
                 tokio::time::sleep(Duration::from_secs(if poll_secs == 0 { 1 } else { 10 })).await;
                 continue;
             }
@@ -1181,7 +1456,14 @@ async fn run_with_generation(app: Arc<App>, api_base: String, token: String, sta
             eprintln!("HERON Telegram: the bot token changed; this gateway stopped.");
             return;
         }
-        for u in updates.as_array().cloned().unwrap_or_default() {
+        let batch = updates.as_array().cloned().unwrap_or_default();
+        if batch.is_empty() && shared.reconnecting.load(std::sync::atomic::Ordering::SeqCst) {
+            shared.reconnecting.store(false, std::sync::atomic::Ordering::SeqCst);
+            shared.catchup.store(false, std::sync::atomic::Ordering::SeqCst);
+            let _ = app.store.kv_set("telegram_catchup", "");
+        }
+        let held_before = shared.held.lock().unwrap().len();
+        for u in batch {
             if fence.superseded(&app) {
                 eprintln!("HERON Telegram: the bot token changed; this gateway stopped.");
                 return;
@@ -1190,44 +1472,40 @@ async fn run_with_generation(app: Arc<App>, api_base: String, token: String, sta
                 continue;
             };
             let next_offset = offset.max(update_id + 1);
+            let now = crate::util::now_ts();
+            let reconnecting = shared.reconnecting.load(std::sync::atomic::Ordering::SeqCst);
+            let catchup = shared.catchup.load(std::sync::atomic::Ordering::SeqCst);
             if let Some(query) = callback_query(&u) {
-                let _ = take_callback(&shared, &app.store, query.chat, &query.data, crate::util::now_ts());
+                let date = u["callback_query"]["message"]["date"].as_i64();
+                if !should_hold(reconnecting, catchup, date, now) {
+                    let _ = take_callback(&shared, &app.store, query.chat, &query.data, now);
+                }
                 let _ = bot.call("answerCallbackQuery", json!({"callback_query_id": query.id})).await;
                 offset = next_offset;
                 let _ = app.store.kv_set(&offset_key, &offset.to_string());
                 continue;
             }
-            if let Some(Inbound { chat, text, forwarded }) = inbound(&u) {
+            if let Some(Inbound { chat, text, forwarded, date }) = inbound(&u) {
+                let text_is_catchup = text.as_deref().is_some_and(|t| t.trim().eq_ignore_ascii_case("/catchup"));
+                if should_hold(reconnecting, catchup, date, now) && !text_is_catchup {
+                    if paired_chat(&app) == Some(chat) {
+                        if let Some(text) = text {
+                            hold_update(&shared, HeldUpdate { chat, text, forwarded, update_id });
+                        }
+                    }
+                    offset = next_offset;
+                    let _ = app.store.kv_set(&offset_key, &offset.to_string());
+                    let _ = app.store.kv_set("telegram_offset", &offset.to_string());
+                    continue;
+                }
                 match paired_chat(&app) {
                     Some(owner) if owner == chat => match text {
                         Some(t) => {
-                            let identity = bot.identity(chat);
-                            let event = InboundMessage {
-                                identity: identity.clone(),
-                                provider_message_id: update_id.to_string(),
-                                thread_id: None,
-                                text: t.clone(),
-                            };
-                            match bot.spool.accept_inbound(
-                                &identity,
-                                &event,
-                                crate::util::now_ts(),
-                            ) {
-                                Ok(true) => {
-                                    let accepted = Accepted {
-                                        spool: bot.spool.clone(),
-                                        identity,
-                                        provider_message_id: event.provider_message_id,
-                                    };
-                                    handle_message(&app, &bot, &shared, chat, t, forwarded, accepted).await;
-                                }
-                                Ok(false) => {}
-                                Err(err) => {
-                                    // Keep the Telegram offset unchanged so this
-                                    // update can be inspected/retried rather than lost.
-                                    eprintln!("HERON Telegram: cannot persist incoming message: {err}");
-                                    break;
-                                }
+                            if take_owner_update(&app, &bot, &shared, chat, t, forwarded, update_id).await.is_err() {
+                                break;
+                            }
+                            while shared.replay.swap(false, std::sync::atomic::Ordering::SeqCst) {
+                                replay_held(&app, &bot, &shared).await;
                             }
                         }
                         None => bot.send(chat, "Heron can only read text messages for now.").await,
@@ -1240,15 +1518,17 @@ async fn run_with_generation(app: Arc<App>, api_base: String, token: String, sta
                         } else if pairing_locked(&app) {
                             // Ignore guesses until local Settings unlocks pairing.
                         } else if same_code(sent, &pairing_code(&app)) {
-                            let _ = app.store.kv_set("telegram_wrong", "0");
-                            let _ = app.store.kv_set("telegram_chat", &chat.to_string());
-                            // The running transport adopts the new pairing code;
-                            // older cloned Bots retain their previous epoch and cannot
-                            // send queued results after re-pairing.
-                            bot.pairing_epoch = pairing_epoch(&app);
-                            let last_inbox = app.store.inbox(false, 1).ok().and_then(|i| i.first().map(|m| m.id)).unwrap_or(0);
-                            let _ = app.store.kv_set("telegram_inbox_last", &last_inbox.to_string());
-                            bot.send(chat, "Paired. This chat now talks to your Heron, and nobody else's messages will be answered.").await;
+                            if ever_paired(&app) {
+                                request_rebind(&app, chat);
+                                bot.notice_unpaired(chat, "Confirm this chat in the Heron app on your computer. It is not paired until you do.").await;
+                            } else {
+                                complete_pair(&app, chat);
+                                // The running transport adopts the new pairing code;
+                                // older cloned Bots retain their previous epoch and cannot
+                                // send queued results after re-pairing.
+                                bot.pairing_epoch = pairing_epoch(&app);
+                                bot.send(chat, "Paired. This chat now talks to your Heron, and nobody else's messages will be answered.").await;
+                            }
                         } else if wrong_code(&app) {
                             bot.notice_unpaired(chat, "Too many wrong codes. Pairing is locked and the code has been replaced. If this Heron is yours, open it on your computer (Settings) to see the new code.").await;
                         }
@@ -1259,6 +1539,19 @@ async fn run_with_generation(app: Arc<App>, api_base: String, token: String, sta
             let _ = app.store.kv_set(&offset_key, &offset.to_string());
             // Keep the legacy single-bot cursor current for downgrade compatibility.
             let _ = app.store.kv_set("telegram_offset", &offset.to_string());
+        }
+        let held_now = shared.held.lock().unwrap().len();
+        if held_now > held_before && !muted(&app) {
+            if let Some(chat) = paired_chat(&app) {
+                bot.send(chat, &format!("Held {held_now} message(s) from while Heron was away. Send /catchup to run them.")).await;
+            }
+        }
+        if app.store.kv_get("telegram_rebind_announce").as_deref() == Some("1") {
+            if let Some(chat) = paired_chat(&app) {
+                bot.pairing_epoch = pairing_epoch(&app);
+                bot.send(chat, "Paired. This chat now talks to your Heron, and nobody else's messages will be answered.").await;
+                let _ = app.store.kv_set("telegram_rebind_announce", "");
+            }
         }
         if let Some(chat) = paired_chat(&app) {
             forward_inbox(&app, &bot, chat).await;
@@ -1305,7 +1598,7 @@ pub fn stop(app: &App) {
 mod tests {
     use super::*;
     use crate::config::Config;
-    use crate::llm::ScriptedLlm;
+    use crate::llm::{Message, ScriptedLlm};
     use crate::permissions::Effect;
     use crate::store::Store;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -1482,7 +1775,7 @@ mod tests {
         // Bot API 7.0 and the older fields both count; the owner's own message does not, and a group
         // message is never taken at all.
         let own = json!({"update_id": 5, "message": {"message_id": 1, "chat": {"id": 42, "type": "private"}, "from": {"id": 42}, "text": "hi"}});
-        assert_eq!(inbound(&own), Some(Inbound { chat: 42, text: Some("hi".into()), forwarded: false }));
+        assert_eq!(inbound(&own), Some(Inbound { chat: 42, text: Some("hi".into()), forwarded: false, date: None }));
         let mut group = own.clone();
         group["message"]["chat"]["type"] = json!("group");
         assert_eq!(inbound(&group), None);
@@ -1529,7 +1822,7 @@ mod tests {
             dispatch_lock: Arc::new(tokio::sync::Mutex::new(())),
         };
         let shared = Arc::<Shared>::default();
-        let Inbound { chat, text, forwarded } = inbound(&forwards[0]).unwrap();
+        let Inbound { chat, text, forwarded, date: _ } = inbound(&forwards[0]).unwrap();
         handle_message(&app, &bot, &shared, chat, text.unwrap(), forwarded, accepted_update(&bot, chat)).await;
         until("the turn finishes", || shared.running.lock().unwrap().is_none()).await;
 
@@ -2417,5 +2710,150 @@ mod tests {
         assert_eq!(show_pairing_code(&app), replaced);
         assert!(!pairing_locked(&app));
         assert!(!wrong_code(&app), "and the count starts again");
+    }
+
+    #[tokio::test]
+    async fn pairing_code_expires_after_five_minutes() {
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = Config { home: dir.path().join("home"), ..Default::default() };
+        let app = App::assemble(cfg, dir.path().join("ws"), Store::in_memory().unwrap(), Arc::new(ScriptedLlm::new(vec![]))).await.unwrap();
+        let code = pairing_code(&app);
+        assert_eq!(pairing_code(&app), code);
+        app.store.kv_set("telegram_code_expires", "1").unwrap();
+        assert_ne!(pairing_code(&app), code, "an expired code is replaced");
+        assert!(mute_seconds("15m") == Some(900));
+        assert_eq!(mute_seconds("2h"), Some(7200));
+        assert_eq!(mute_seconds("1 hour"), Some(3600));
+        assert_eq!(mute_seconds("30s"), Some(30));
+        assert_eq!(mute_seconds("0"), None);
+        assert_eq!(mute_seconds("nope"), None);
+        let now = 10_000;
+        assert!(should_hold(true, false, Some(1), now));
+        assert!(!should_hold(true, true, Some(1), now));
+        assert!(!should_hold(false, false, Some(1), now));
+        assert!(!should_hold(true, false, None, now));
+        assert!(!should_hold(true, false, Some(now - STALE_UPDATE_SECS), now));
+    }
+
+    #[tokio::test]
+    async fn re_pairing_waits_for_the_desktop() {
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = Config { home: dir.path().join("home"), ..Default::default() };
+        let app = App::assemble(cfg, dir.path().join("ws"), Store::in_memory().unwrap(), Arc::new(ScriptedLlm::new(vec![]))).await.unwrap();
+        complete_pair(&app, 42);
+        assert_eq!(paired_chat(&app), Some(42));
+        unpair(&app).unwrap();
+        assert!(paired_chat(&app).is_none());
+        assert!(ever_paired(&app));
+        request_rebind(&app, 7);
+        assert!(paired_chat(&app).is_none(), "a second pairing does not start until the computer confirms");
+        assert!(rebind_pending(&app));
+        assert!(confirm_rebind(&app).unwrap());
+        assert_eq!(paired_chat(&app), Some(7));
+        assert!(!rebind_pending(&app));
+        request_rebind(&app, 8);
+        app.store.kv_set("telegram_rebind_expires", "1").unwrap();
+        assert!(!confirm_rebind(&app).unwrap());
+        assert_eq!(paired_chat(&app), Some(7), "an expired confirmation does not switch chats");
+    }
+
+    #[tokio::test]
+    async fn status_pending_and_mute_do_not_repeat_message_content() {
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = Config { home: dir.path().join("home"), ..Default::default() };
+        cfg.ensure_home().unwrap();
+        let app = Arc::new(App::assemble(cfg, dir.path().join("ws"), Store::in_memory().unwrap(), Arc::new(ScriptedLlm::new(vec![]))).await.unwrap());
+        app.store.kv_set("telegram_chat", "42").unwrap();
+        let _ = pairing_epoch(&app);
+        app.store.add_inbox("SECRET-TITLE", "SECRET-BODY").unwrap();
+        app.store.park_approval("s", "write_file", "{\"path\":\"SECRET-PATH\"}", "SECRET-SUMMARY", "SECRET-DETAIL", "write", false, "desktop").unwrap();
+        let bot = Bot {
+            client: reqwest::Client::new(),
+            base: "http://127.0.0.1:1/botOFFLINE".into(),
+            app: app.clone(),
+            account_id: "status-bot".into(),
+            pairing_epoch: pairing_epoch(&app),
+            spool: ChannelStore::open(&app.cfg().home.join("channels.db")).unwrap(),
+            dispatch_lock: Arc::new(tokio::sync::Mutex::new(())),
+        };
+        let shared = Arc::<Shared>::default();
+        *shared.pending.lock().unwrap() = Some(PendingApproval {
+            challenge: "code".into(),
+            id: "abcd1234".into(),
+            chat: 42,
+            expiry: crate::util::now_ts() + 600,
+            session_id: "s".into(),
+            tool: "remember".into(),
+            tx: oneshot::channel().0,
+        });
+        for command in ["/status", "/pending", "/mute 15m"] {
+            handle_message(&app, &bot, &shared, 42, command.into(), false, accepted_update(&bot, 42)).await;
+        }
+        let conn = crate::test_isolation::open_connection(app.cfg().home.join("channels.db")).unwrap();
+        let mut stmt = conn.prepare("SELECT text FROM channel_outbox ORDER BY id").unwrap();
+        let texts: Vec<String> = stmt.query_map([], |row| row.get(0)).unwrap().collect::<Result<Vec<_>, _>>().unwrap();
+        let joined = texts.join("\n");
+        assert!(joined.contains("Nothing is running."), "{joined}");
+        assert!(joined.contains("Phone: remember."), "{joined}");
+        assert!(joined.contains("On this computer: write_file."), "{joined}");
+        assert!(joined.contains("Muted for 15 minute(s)."), "{joined}");
+        for secret in ["SECRET-TITLE", "SECRET-BODY", "SECRET-PATH", "SECRET-SUMMARY", "SECRET-DETAIL"] {
+            assert!(!joined.contains(secret), "{secret} leaked into {joined}");
+        }
+        let last = app.store.kv_get("telegram_inbox_last");
+        forward_inbox(&app, &bot, 42).await;
+        assert_eq!(app.store.kv_get("telegram_inbox_last"), last, "a mute must not deliver or skip scheduled notes");
+    }
+
+    #[tokio::test]
+    async fn stale_updates_after_reconnect_wait_for_catchup() {
+        use std::collections::VecDeque;
+        let queue = Arc::new(Mutex::new(VecDeque::from([json!({
+            "update_id": 7,
+            "message": {"message_id": 7, "date": 1, "chat": {"id": 42, "type": "private"}, "from": {"id": 42}, "text": "SECRET-NOTE"}
+        })])));
+        let sent = Arc::new(Mutex::new(Vec::<String>::new()));
+        let (q, s) = (queue.clone(), sent.clone());
+        let router = axum::Router::new()
+            .route("/botCATCHUP/getUpdates", axum::routing::post(move || {
+                let q = q.clone();
+                async move {
+                    let batch: Vec<Value> = q.lock().unwrap().drain(..).collect();
+                    axum::Json(json!({"ok": true, "result": batch}))
+                }
+            }))
+            .route("/botCATCHUP/sendMessage", axum::routing::post(move |axum::Json(b): axum::Json<Value>| {
+                let s = s.clone();
+                async move {
+                    s.lock().unwrap().push(b["text"].as_str().unwrap_or("").to_string());
+                    axum::Json(json!({"ok": true, "result": {"message_id": 1}}))
+                }
+            }));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+
+        let dir = tempfile::tempdir().unwrap();
+        let mut cfg = Config { home: dir.path().join("home"), ..Default::default() };
+        cfg.agent.auto_memory = false;
+        cfg.agent.ambient_context = false;
+        cfg.ensure_home().unwrap();
+        let llm = Arc::new(ScriptedLlm::new(vec![Message::assistant("Done.")]));
+        let app = Arc::new(App::assemble(cfg, dir.path().join("ws"), Store::open(&dir.path().join("home/heron.db")).unwrap(), llm.clone()).await.unwrap());
+        crate::risk_notice::accept_current(&app.store).unwrap();
+        let _ = pairing_epoch(&app);
+        app.store.kv_set("telegram_chat", "42").unwrap();
+        let gateway = tokio::spawn(run_test(app.clone(), base, "CATCHUP".into()));
+        until("the old message is held", || sent.lock().unwrap().iter().any(|t| t.contains("Held") && t.contains("/catchup"))).await;
+        assert!(llm.requests.lock().unwrap().is_empty(), "a stale message must not reach the model");
+        assert!(sent.lock().unwrap().iter().all(|t| !t.contains("SECRET-NOTE")));
+        queue.lock().unwrap().push_back(json!({
+            "update_id": 8,
+            "message": {"message_id": 8, "chat": {"id": 42, "type": "private"}, "from": {"id": 42}, "text": "/catchup"}
+        }));
+        until("catchup runs the held message", || llm.requests.lock().unwrap().iter().any(|req| req.messages.iter().any(|m| m.content.as_deref().unwrap_or("").contains("SECRET-NOTE")))).await;
+        until("the held turn is answered", || sent.lock().unwrap().iter().any(|t| t == "Done.")).await;
+        assert!(sent.lock().unwrap().iter().all(|t| !t.contains("SECRET-NOTE")), "catchup replies must not quote the held text");
+        gateway.abort();
     }
 }
