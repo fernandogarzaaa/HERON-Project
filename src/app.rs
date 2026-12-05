@@ -1568,9 +1568,41 @@ impl App {
         !attended && crate::cli_llm::is_cli_provider(provider) && cfg.llm.cli_subscription.get(provider) != Some(&false) && !cfg.llm.allow_unattended_subscription
     }
 
+    /// Unattended work must not call the model. A subscription CLI is held. A live HTTP client is
+    /// also held when the configured provider is a CLI (it must not fall through to OpenRouter) or
+    /// when that HTTP endpoint has no usable API key.
+    pub fn blocks_unattended_model(&self, attended: bool) -> bool {
+        if attended {
+            return false;
+        }
+        if self.model_held(false) {
+            return true;
+        }
+        if !self.llm.audit_identity().0.starts_with("http:") {
+            return false;
+        }
+        let cfg = self.cfg();
+        let provider = cfg.llm.provider.trim();
+        if crate::cli_llm::is_cli_provider(provider) {
+            return true;
+        }
+        if crate::llm::is_demo(&cfg) || crate::llm::endpoint_is_local(&cfg.llm.base_url) {
+            return false;
+        }
+        cfg.api_key().is_none()
+    }
+
     /// What an unattended job leaves when it is held: the run says so, and the inbox has a note.
     fn note_held(&self, job: &crate::store::Schedule) -> String {
-        let msg = format!("Waiting for you: {} needs the model", job.name);
+        let cfg = self.cfg();
+        let provider = cfg.llm.provider.trim();
+        let msg = if self.model_held(false) {
+            format!("Waiting for you: {} needs the model", job.name)
+        } else if crate::cli_llm::is_cli_provider(provider) {
+            format!("Waiting for you: {} is set to {provider}, so it was not sent to the HTTP endpoint. Use \"Run now\" to run it.", job.name)
+        } else {
+            format!("Waiting for you: {} needs an API key for {}. Nothing was sent.", job.name, cfg.llm.base_url)
+        };
         let _ = self.store.add_inbox(&job.name, &msg);
         msg
     }
@@ -1623,7 +1655,7 @@ impl App {
         if !job.workflow.is_empty() {
             return self.run_automation(job, agent, event, attended).await;
         }
-        if self.model_held(attended) {
+        if self.blocks_unattended_model(attended) {
             let msg = self.note_held(job);
             let _ = self.store.record_schedule_run(job.id, &msg, 0);
             return RunStatus::HeldSubscription;
@@ -2018,7 +2050,7 @@ impl App {
         let cfg = self.cfg();
         let now = crate::util::now_ts();
         let last: i64 = self.store.kv_get("reflect_last").and_then(|v| v.parse().ok()).unwrap_or(0);
-        if !cfg.agent.reflect || crate::llm::is_demo(&cfg) || now - last < 6 * 3600 || !self.background_budget_left() || self.model_held(false) {
+        if !cfg.agent.reflect || crate::llm::is_demo(&cfg) || now - last < 6 * 3600 || !self.background_budget_left() || self.blocks_unattended_model(false) {
             return Ok(vec![]);
         }
         let fresh = self.store.observations_since(last.max(now - 7 * 86_400), 400)?;
@@ -2107,6 +2139,9 @@ impl App {
         } else if self.model_held(false) {
             // A subscription login is not used for work nobody asked for; the next pass tries again.
             Some("held_subscription")
+        } else if self.blocks_unattended_model(false) {
+            // The configured provider is a CLI, or the HTTP endpoint has no key. Do not call OpenRouter.
+            Some("held_provider")
         } else if now - last < cfg.agent.proactive_interval_mins as i64 * 60 {
             Some("cooldown")
         } else if !self.background_budget_left() {
@@ -2410,7 +2445,7 @@ impl RunStatus {
 
 impl JobHost<'_> {
     fn hold(&self) -> Result<()> {
-        if self.app.model_held(self.attended) {
+        if self.app.blocks_unattended_model(self.attended) {
             self.held.store(true, std::sync::atomic::Ordering::SeqCst);
             return Err(Held.into());
         }
@@ -3743,6 +3778,74 @@ mod tests {
         // An HTTP endpoint is billed per use the user set up: not held.
         set_llm(&app, |l| l.provider = "http".into());
         assert!(!app.model_held(false));
+    }
+
+    /// The live client is the OpenRouter HTTP endpoint. Counting calls shows whether a job reached it.
+    struct OpenRouterTrap(Arc<std::sync::atomic::AtomicUsize>);
+
+    #[async_trait::async_trait]
+    impl Llm for OpenRouterTrap {
+        async fn chat(&self, _req: crate::llm::ChatRequest, _on_delta: crate::llm::DeltaFn<'_>) -> Result<crate::llm::ChatResponse> {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            anyhow::bail!("[anthropic/claude-sonnet-5.5] 401 Unauthorized from https://openrouter.ai/api/v1: missing\nCheck your API key (see `heron doctor`).")
+        }
+        fn audit_identity(&self) -> (String, String) {
+            ("http:openrouter.ai".into(), String::new())
+        }
+    }
+
+    async fn trap_app(dir: &std::path::Path, provider: &str, allow_unattended: bool) -> (App, Arc<std::sync::atomic::AtomicUsize>) {
+        let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let mut cfg = Config { home: dir.join("home"), ..Default::default() };
+        cfg.agent.auto_memory = false;
+        cfg.llm.provider = provider.into();
+        cfg.llm.allow_unattended_subscription = allow_unattended;
+        let app = App::assemble(cfg, dir.join("ws"), Store::in_memory().unwrap(), Arc::new(OpenRouterTrap(calls.clone()))).await.unwrap();
+        crate::risk_notice::accept_current(&app.store).unwrap();
+        (app, calls)
+    }
+
+    #[tokio::test]
+    async fn an_unattended_job_does_not_fall_through_to_openrouter() {
+        let dir = tempfile::tempdir().unwrap();
+        // Unattended subscription use is allowed, so the subscription hold does not apply,
+        // but the client that would run is still OpenRouter. The job must not call it.
+        let (app, calls) = trap_app(dir.path(), "claude-cli", true).await;
+        assert!(!app.model_held(false));
+        assert!(app.blocks_unattended_model(false));
+        assert!(!app.blocks_unattended_model(true), "Run now is attended");
+        app.store.add_schedule("digest", "", "summarize the inbox", 1, "").unwrap();
+        let steps = json!([{"id": "sum", "do": "ask", "prompt": "Summarize"}]);
+        let auto = app.store.add_schedule("automation", "", "automation", 1, "").unwrap();
+        app.store.set_schedule_workflow(auto, &steps.to_string()).unwrap();
+        assert_eq!(app.run_due_schedules().await, 2);
+        assert_eq!(calls.load(Ordering::SeqCst), 0, "an unattended job called OpenRouter");
+        let runs = app.store.job_runs(10).unwrap();
+        for name in ["digest", "automation"] {
+            assert_eq!(runs.iter().find(|r| r.0 == name).map(|r| r.4.as_str()), Some("held-subscription"), "{name}: {runs:?}");
+        }
+        let inbox = app.store.inbox(true, 10).unwrap();
+        for name in ["digest", "automation"] {
+            let body = inbox.iter().find(|m| m.title == name).map(|m| m.body.as_str()).unwrap_or("");
+            assert!(body.contains("claude-cli") && body.contains("HTTP") && !body.contains("401") && !body.contains("openrouter"), "{name}: {body}");
+        }
+        // Attended, the same client is used: Run now is the user at the computer.
+        let job = app.store.add_schedule("now", "0 9 * * *", "remind me", i64::MAX - 1, "").unwrap();
+        app.run_now(job).await.unwrap();
+        assert_eq!(calls.load(Ordering::SeqCst), 1, "Run now is attended and uses the live client");
+    }
+
+    #[tokio::test]
+    async fn an_unattended_http_job_without_a_key_is_held() {
+        let dir = tempfile::tempdir().unwrap();
+        let (app, calls) = trap_app(dir.path(), "http", false).await;
+        assert!(app.cfg().api_key().is_none());
+        app.store.add_schedule("digest", "", "summarize the inbox", 1, "").unwrap();
+        assert_eq!(app.run_due_schedules().await, 1);
+        assert_eq!(calls.load(Ordering::SeqCst), 0, "OpenRouter was called with no API key");
+        let body = app.store.inbox(true, 5).unwrap().into_iter().next().unwrap().body;
+        assert!(body.contains("needs an API key") && body.contains("openrouter") && body.contains("Nothing was sent"), "{body}");
+        assert!(!body.contains("401"), "{body}");
     }
 
     #[tokio::test]

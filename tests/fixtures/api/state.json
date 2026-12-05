@@ -1,6 +1,8 @@
 {
   "demo": true,
   "has_key": true,
+  "model_ready": true,
+  "provider": "http",
   "mcp": [],
   "memories": 1,
   "mode": "ask",

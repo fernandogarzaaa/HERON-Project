@@ -27,7 +27,7 @@ fn post_state(window: &MainWindow, chat: &Arc<Mutex<ChatView>>, state: &AppState
     }
     window.set_backend_status(SharedString::from(status_line(state)));
     window.set_chat_mode(SharedString::from(state.mode.as_str()));
-    window.set_has_key(state.has_key);
+    window.set_has_key(state.model_ready || state.has_key);
     window.set_demo(state.demo);
     window.set_paused(state.paused);
     window.set_workspace_full(SharedString::from(state.workspace.as_str()));
