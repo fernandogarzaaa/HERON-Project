@@ -629,27 +629,43 @@ struct ActivityView: View {
             .padding(.horizontal, Spacing.s4).padding(.vertical, Spacing.s2)
             Rectangle().fill(theme.hairline).frame(height: 1)
             ScreenScaffold(loading: activity.loadState.isLoading, failure: activity.loadState.failureText, isEmpty: activity.log.entries.isEmpty,
-                           empty: EmptyStateView(title: "No activity yet", text: "Every action Heron takes is listed here, with who allowed it.")) {
-                RowGroup {
-                    ForEach(Array(activity.entries.enumerated()), id: \.element.id) { i, e in
-                        if i > 0 { RowDivider() }
-                        HStack(alignment: .top, spacing: Spacing.s3) {
-                            Text(Fmt.time(e.timestamp)).monospacedDigit().foregroundStyle(theme.ink3).frame(width: 48, alignment: .leading)
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(ActivityStore.sentence(e)).foregroundStyle(theme.ink).lineLimit(2)
-                                Text(e.agentName).font(HeronFont.sub).foregroundStyle(theme.ink2)
-                                if !e.provider.isEmpty {
-                                    Text("\(e.provider)\(e.cliVersion.isEmpty ? "" : " \(e.cliVersion)")").font(HeronFont.mono).foregroundStyle(theme.ink3)
-                                }
-                            }
-                            Spacer()
-                            HTag(ActivityStore.decisionLabel(e), tone: e.isRefused ? .danger : .neutral)
-                        }
-                        .padding(.horizontal, Spacing.s4).padding(.vertical, 10)
-                        .accessibilityElement(children: .combine)
+                           empty: EmptyStateView(title: "No activity yet", text: "Every action Heron takes is listed here, with the agent and who allowed it.")) {
+                VStack(alignment: .leading, spacing: 0) {
+                    ForEach(Array(activity.entries.enumerated()), id: \.element.id) { index, entry in
+                        timelineRow(entry, last: index == activity.entries.count - 1)
                     }
                 }
             }
+            .task(id: activity.generation) { await activity.load() }
         }
+    }
+
+    private func timelineRow(_ entry: AuditEntry, last: Bool) -> some View {
+        HStack(alignment: .top, spacing: Spacing.s3) {
+            VStack(spacing: 0) {
+                Circle().fill(entry.isRefused ? theme.danger : theme.accent).frame(width: 8, height: 8).padding(.top, 6)
+                if !last { Rectangle().fill(theme.hairline).frame(width: 1).frame(maxHeight: .infinity) }
+            }
+            .frame(width: 12)
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(spacing: Spacing.s2) {
+                    Text(Fmt.time(entry.timestamp)).monospacedDigit().foregroundStyle(theme.ink3)
+                    Text(entry.agentName).font(HeronFont.body.weight(.semibold)).foregroundStyle(theme.ink)
+                    Spacer(minLength: Spacing.s2)
+                    HTag(ActivityStore.decisionLabel(entry), tone: entry.isRefused ? .danger : .neutral)
+                }
+                Text(ActivityStore.sentence(entry)).foregroundStyle(theme.ink).lineLimit(2)
+                if !entry.result.isEmpty {
+                    Text(entry.result).font(HeronFont.sub).foregroundStyle(theme.ink2).lineLimit(2)
+                }
+                if !entry.provider.isEmpty {
+                    Text("\(entry.provider)\(entry.cliVersion.isEmpty ? "" : " \(entry.cliVersion)")").font(HeronFont.mono).foregroundStyle(theme.ink3)
+                }
+            }
+        }
+        .padding(.horizontal, Spacing.s4)
+        .padding(.vertical, 8)
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("\(entry.agentName). \(ActivityStore.sentence(entry)). \(ActivityStore.decisionLabel(entry)).")
     }
 }
