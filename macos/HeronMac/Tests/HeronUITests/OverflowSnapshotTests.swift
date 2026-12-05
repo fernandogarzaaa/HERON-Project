@@ -11,6 +11,10 @@ import HeronCore
 /// scroll views. In each picture, content may be cut off only at a scroll edge.
 @MainActor
 final class OverflowSnapshotTests: XCTestCase {
+    override func tearDown() {
+        TestDefaults.removeAll()
+        super.tearDown()
+    }
     private let firstRunSize = WindowMinimum.firstRun
     private let pageSize = WindowMinimum.page
     private let windowSize = WindowMinimum.main
@@ -20,7 +24,7 @@ final class OverflowSnapshotTests: XCTestCase {
     private func chatModel(seed: (PreviewCoreClient) -> String) async -> AppModel {
         let client = PreviewCoreClient()
         let id = seed(client)
-        let defaults = UserDefaults(suiteName: "heron.tests.\(UUID().uuidString)")!
+        let defaults = TestDefaults.make()
         let model = AppModel(client: client, preferences: DisplayPreferences(defaults: defaults), userFirstName: "Sam")
         await model.chat.open(id: id)
         return model
@@ -43,7 +47,7 @@ final class OverflowSnapshotTests: XCTestCase {
     func testAnUnfinishedConversationTakesANewPromptLight() async throws {
         let client = PreviewCoreClient()
         try await client.acceptRiskNotice(version: 3)
-        let model = AppModel(client: client, preferences: DisplayPreferences(defaults: UserDefaults(suiteName: "heron.tests.\(UUID().uuidString)")!), userFirstName: "Sam")
+        let model = AppModel(client: client, preferences: DisplayPreferences(defaults: TestDefaults.make()), userFirstName: "Sam")
         let stream = client.events(since: nil)
         await model.chat.send("Draft a reply to Maria")
         for await event in stream { model.chat.handle(event); if case .approval = event.kind { break } }
@@ -71,7 +75,7 @@ final class OverflowSnapshotTests: XCTestCase {
     func testLongInboxDetailScrollsBesideTheListLight() async throws {
         let client = PreviewCoreClient()
         client.seedLongInboxItem(id: 100)
-        let defaults = UserDefaults(suiteName: "heron.tests.\(UUID().uuidString)")!
+        let defaults = TestDefaults.make()
         let model = AppModel(client: client, preferences: DisplayPreferences(defaults: defaults), userFirstName: "Sam")
         await model.inbox.load()
         model.inbox.selection = .delivered(100)

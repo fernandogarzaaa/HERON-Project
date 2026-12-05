@@ -5,6 +5,10 @@ import HeronCore
 /// The chat bar after a core restart (a cut-off reply, a stopped core) and the Stop button once the reply is done.
 @MainActor
 final class ChatRecoveryTests: XCTestCase {
+    override func tearDown() {
+        TestDefaults.removeAll()
+        super.tearDown()
+    }
     private let now = Date(timeIntervalSince1970: 1_795_003_200)
 
     private func makeClient() async throws -> PreviewCoreClient {
@@ -14,7 +18,7 @@ final class ChatRecoveryTests: XCTestCase {
     }
 
     private func makeModel(_ client: PreviewCoreClient) -> AppModel {
-        let model = AppModel(client: client, preferences: DisplayPreferences(defaults: UserDefaults(suiteName: "heron.tests.\(UUID().uuidString)")!),
+        let model = AppModel(client: client, preferences: DisplayPreferences(defaults: TestDefaults.make()),
                              userFirstName: "Sam", now: { self.now })
         model.selection = .chat
         return model

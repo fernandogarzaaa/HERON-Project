@@ -4,6 +4,10 @@ import HeronCore
 
 @MainActor
 final class NotificationTests: XCTestCase {
+    override func tearDown() {
+        TestDefaults.removeAll()
+        super.tearDown()
+    }
     private final class RecordingPoster: NotificationPosting {
         struct Post: Equatable { var title: String; var body: String; var identifier: String }
         var posts: [Post] = []
@@ -14,7 +18,7 @@ final class NotificationTests: XCTestCase {
 
     private func makeModel(_ poster: RecordingPoster) -> AppModel {
         AppModel(client: PreviewCoreClient(),
-                 preferences: DisplayPreferences(defaults: UserDefaults(suiteName: "heron.tests.\(UUID().uuidString)")!),
+                 preferences: DisplayPreferences(defaults: TestDefaults.make()),
                  userFirstName: "Sam", notifier: poster)
     }
 
@@ -71,7 +75,7 @@ final class NotificationTests: XCTestCase {
         let client = PreviewCoreClient()
         client.runBeforeStateReturns { client.publishNotification(title: "Stretch", body: "Time to stand up.") }
         let model = AppModel(client: client,
-                             preferences: DisplayPreferences(defaults: UserDefaults(suiteName: "heron.tests.\(UUID().uuidString)")!),
+                             preferences: DisplayPreferences(defaults: TestDefaults.make()),
                              userFirstName: "Sam", notifier: poster)
         await model.bootstrap()
         for _ in 0..<200 where poster.posts.isEmpty { try? await Task.sleep(for: .milliseconds(10)) }

@@ -7,6 +7,11 @@ import HeronCore
 final class VoiceTests: XCTestCase {
     private let now = Date(timeIntervalSince1970: 1_795_003_200)
 
+    override func tearDown() {
+        TestDefaults.removeAll()
+        super.tearDown()
+    }
+
     private func client() async throws -> PreviewCoreClient {
         let preview = PreviewCoreClient(endpoint: CoreEndpoint(port: 1, token: "t", backgroundOwner: true, version: "test"), now: now)
         try await preview.acceptRiskNotice(version: 3)
@@ -20,8 +25,7 @@ final class VoiceTests: XCTestCase {
         XCTAssertFalse(VoiceCatalog.isAllowed(AgentVoice(engine: "kokoro", voiceID: "alba")))
         XCTAssertFalse(VoiceCatalog.isAllowed(AgentVoice(engine: "pocket", voiceID: "owner")))
         XCTAssertEqual(VoiceCatalog.normalized(AgentVoice(engine: "nope", voiceID: "x")), .kokoroDefault)
-        let suite = "heron.tests.\(UUID().uuidString)"
-        let defaults = UserDefaults(suiteName: suite)!
+        let defaults = TestDefaults.make()
         let preferences = DisplayPreferences(defaults: defaults)
         XCTAssertEqual(preferences.agentVoice, .kokoroDefault)
         preferences.agentVoice = AgentVoice(engine: "pocket", voiceID: "bria")

@@ -8,6 +8,11 @@ final class ScreenStoreTests: XCTestCase {
     /// 2026-11-18 12:00 UTC (a Wednesday); the stub's relative dates and the stores' due tags use the same value.
     private let now = Date(timeIntervalSince1970: 1_795_003_200)
 
+    override func tearDown() {
+        TestDefaults.removeAll()
+        super.tearDown()
+    }
+
     func makeClient(accepted: Bool = true, backgroundOwner: Bool = true) async throws -> PreviewCoreClient {
         let endpoint = CoreEndpoint(port: 1, token: "t", backgroundOwner: backgroundOwner, version: "test")
         let client = PreviewCoreClient(endpoint: endpoint, now: now)
@@ -87,7 +92,7 @@ final class ScreenStoreTests: XCTestCase {
 
     func testResyncRestoresTheLiveApprovalOfTheOpenConversation() async throws {
         let client = try await makeClient()
-        let model = AppModel(client: client, preferences: DisplayPreferences(defaults: UserDefaults(suiteName: "heron.tests.\(UUID().uuidString)")!),
+        let model = AppModel(client: client, preferences: DisplayPreferences(defaults: TestDefaults.make()),
                              userFirstName: "Sam", now: { self.now })
         model.selection = .chat
         let stream = client.events(since: nil)
@@ -112,7 +117,7 @@ final class ScreenStoreTests: XCTestCase {
 
     func testResyncPutsAnotherConversationsLiveApprovalInTheFeed() async throws {
         let client = try await makeClient()
-        let model = AppModel(client: client, preferences: DisplayPreferences(defaults: UserDefaults(suiteName: "heron.tests.\(UUID().uuidString)")!),
+        let model = AppModel(client: client, preferences: DisplayPreferences(defaults: TestDefaults.make()),
                              userFirstName: "Sam", now: { self.now })
         let stream = client.events(since: nil)
         model.selection = .chat
@@ -973,7 +978,7 @@ final class ScreenStoreTests: XCTestCase {
     func testRunSetupAgainShowsSetupWithoutUnsettingOnboardedAndKeepsAcceptedRisks() async throws {
         let client = try await makeClient()   // risk notice already accepted, onboarded by the preview sample
         try await client.setOnboarded()
-        let model = AppModel(client: client, preferences: DisplayPreferences(defaults: UserDefaults(suiteName: "heron.tests.\(UUID().uuidString)")!),
+        let model = AppModel(client: client, preferences: DisplayPreferences(defaults: TestDefaults.make()),
                              userFirstName: "Sam", now: { self.now })
         await model.bootstrap()
         model.stopEvents()
@@ -1000,7 +1005,7 @@ final class ScreenStoreTests: XCTestCase {
     func testClosingSetupAgainLeavesEverythingAsItWas() async throws {
         let client = try await makeClient()
         try await client.setOnboarded()
-        let model = AppModel(client: client, preferences: DisplayPreferences(defaults: UserDefaults(suiteName: "heron.tests.\(UUID().uuidString)")!),
+        let model = AppModel(client: client, preferences: DisplayPreferences(defaults: TestDefaults.make()),
                              userFirstName: "Sam", now: { self.now })
         await model.bootstrap()
         model.stopEvents()
@@ -1017,7 +1022,7 @@ final class ScreenStoreTests: XCTestCase {
     func testSidebarFooterNamesTheProviderNotTheConfiguredModel() async throws {
         let client = try await makeClient()
         client.setModel("anthropic/claude-sonnet-5.5", label: "Claude Code")   // [llm] provider = "claude-cli", llm.model still set
-        let model = AppModel(client: client, preferences: DisplayPreferences(defaults: UserDefaults(suiteName: "heron.tests.\(UUID().uuidString)")!),
+        let model = AppModel(client: client, preferences: DisplayPreferences(defaults: TestDefaults.make()),
                              userFirstName: "Sam", now: { self.now })
         await model.refreshState()
         XCTAssertEqual(model.state?.model, "anthropic/claude-sonnet-5.5")
@@ -1025,7 +1030,7 @@ final class ScreenStoreTests: XCTestCase {
         client.setModel("gpt-4o", label: nil, servesLabel: false)   // a core from before model_label
         await model.refreshState()
         XCTAssertEqual(model.footerModelName, "gpt-4o")
-        let bare = AppModel(client: client, preferences: DisplayPreferences(defaults: UserDefaults(suiteName: "heron.tests.\(UUID().uuidString)")!), now: { self.now })
+        let bare = AppModel(client: client, preferences: DisplayPreferences(defaults: TestDefaults.make()), now: { self.now })
         XCTAssertEqual(bare.footerModelName, "No model", "before the first state")
     }
 
@@ -1287,7 +1292,7 @@ final class ScreenStoreTests: XCTestCase {
 
     func testFirstRunCanFinishWithoutConnectingAnySource() async throws {
         let client = try await makeClient(accepted: false)
-        let model = AppModel(client: client, preferences: DisplayPreferences(defaults: UserDefaults(suiteName: "heron.tests.\(UUID().uuidString)")!),
+        let model = AppModel(client: client, preferences: DisplayPreferences(defaults: TestDefaults.make()),
                              userFirstName: "Sam", now: { self.now })
         await model.bootstrap()
         model.stopEvents()
@@ -1304,7 +1309,7 @@ final class ScreenStoreTests: XCTestCase {
 
     func testAppModelRoutesFirstRunThenMainAndEvents() async throws {
         let client = try await makeClient(accepted: false)
-        let defaults = UserDefaults(suiteName: "heron.tests.\(UUID().uuidString)")!
+        let defaults = TestDefaults.make()
         let model = AppModel(client: client, preferences: DisplayPreferences(defaults: defaults), userFirstName: "Sam", now: { self.now })
         await model.bootstrap()
         XCTAssertTrue(model.needsFirstRun)
@@ -1332,7 +1337,7 @@ final class ScreenStoreTests: XCTestCase {
 
     func testPrepMyDayStartsAConversationWithTheApprovedPrompt() async throws {
         let client = try await makeClient()
-        let model = AppModel(client: client, preferences: DisplayPreferences(defaults: UserDefaults(suiteName: "heron.tests.\(UUID().uuidString)")!),
+        let model = AppModel(client: client, preferences: DisplayPreferences(defaults: TestDefaults.make()),
                              userFirstName: "Sam", now: { self.now })
         await model.prepMyDay()
         XCTAssertEqual(model.selection, .chat)
@@ -1382,9 +1387,18 @@ final class ScreenStoreTests: XCTestCase {
 
     // MARK: Display preferences
 
+    func testTemporaryDefaultsDoNotLeaveAPlist() {
+        let made = TestDefaults.makeNamed()
+        made.defaults.set("dusk", forKey: "theme")
+        XCTAssertEqual(made.defaults.string(forKey: "theme"), "dusk")
+        TestDefaults.removeAll()
+        let again = UserDefaults(suiteName: made.name)!
+        XCTAssertNil(again.string(forKey: "theme"), "the suite plist does not survive the test")
+        again.removePersistentDomain(forName: made.name)
+    }
+
     func testDisplayPreferencesPersistUnderTheDocumentedKeys() {
-        let suite = "heron.tests.\(UUID().uuidString)"
-        let defaults = UserDefaults(suiteName: suite)!
+        let defaults = TestDefaults.make()
         let p = DisplayPreferences(defaults: defaults)
         XCTAssertEqual(p.avatarStyle, .ripple)
         XCTAssertEqual(p.theme, .dusk)

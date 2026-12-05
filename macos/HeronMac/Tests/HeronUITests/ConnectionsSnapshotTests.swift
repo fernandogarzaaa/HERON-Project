@@ -6,10 +6,14 @@ import HeronCore
 /// Snapshots of Settings › Connections, the disconnect confirm, and of the first-run sources step (Dusk, light and dark). The email and calendar sheets are not snapshotted: `ImageRenderer` draws a text field as a placeholder.
 @MainActor
 final class ConnectionsSnapshotTests: XCTestCase {
+    override func tearDown() {
+        TestDefaults.removeAll()
+        super.tearDown()
+    }
     private func model(seed: (PreviewCoreClient) -> Void = { _ in }) async -> (AppModel, PreviewCoreClient) {
         let client = PreviewCoreClient()
         seed(client)
-        let defaults = UserDefaults(suiteName: "heron.tests.\(UUID().uuidString)")!
+        let defaults = TestDefaults.make()
         let model = AppModel(client: client, preferences: DisplayPreferences(defaults: defaults), userFirstName: "Sam")
         await model.settings.load()
         return (model, client)
