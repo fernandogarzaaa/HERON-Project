@@ -43,8 +43,10 @@ fn other_account(save_source: &str, row_source: &str) -> bool {
 }
 
 /// Sources whose saves start confirmed. An allowlist, so a source nobody has thought about starts
-/// unconfirmed. `agent` and `auto` are the model's own saves (a tainted session saves as `outside`).
-const TRUSTED_SOURCES: &[&str] = &["user", "onboarding", "about", "agent", "auto"];
+/// unconfirmed. `agent` is a save the model makes with the remember tool. `auto` is what
+/// `heron run` learns on its own: under the trust rule only an owner-confirmed memory is trusted,
+/// so an automatic save starts unconfirmed. A tainted session saves as `outside` instead.
+const TRUSTED_SOURCES: &[&str] = &["user", "onboarding", "about", "agent"];
 
 /// Sources that vouch: something the user typed or said (a `user` save, or a fact written during
 /// onboarding). Restating an outside memory from one of these confirms it (the confirm route is the
@@ -302,6 +304,9 @@ impl Memory {
         let importance = importance.clamp(0.0, 1.0);
         let confirmed = TRUSTED_SOURCES.contains(&source);
         let vouches = VOUCHING_SOURCES.contains(&source);
+        // `auto` is model-written but starts unconfirmed. It still must not confirm or retire
+        // an outside memory, the same as `agent` and `about`.
+        let model_save = matches!(source, "agent" | "auto" | "about");
         let (emb, embedder) = self.embed(&content).await;
         // Meaning-based vectors put paraphrases close together, so "same fact" needs a stricter bar there.
         let threshold = if embedder == crate::embed::HASH_TAG { DEDUPE_THRESHOLD } else { 0.93 };
@@ -344,7 +349,7 @@ impl Memory {
         // changes nothing. One that nearly repeats one of the model's own unconfirmed rows (it was kept
         // unconfirmed next to an outside memory) updates that row: it stays unconfirmed and keeps its
         // source, so repeating a fact does not pile up rows.
-        if confirmed && !vouches {
+        if model_save {
             let said = |r: &MemoryItem| same_words(&content, &r.content);
             if !near.iter().any(|(r, _)| r.confirmed && said(r)) {
                 if let Some((row, _)) = near.iter().find(|(r, _)| !r.confirmed && said(r)) {
@@ -364,7 +369,6 @@ impl Memory {
         // confirmed memory, nor retires a fact of the user's for it. When an unconfirmed outside row is
         // near, it is the one the save is handled against (a separate unconfirmed row, nothing retired).
         // The exception is a save in the very words of a confirmed row: that is a restatement of it.
-        let model_save = confirmed && !vouches;
         let said_by_confirmed = near.iter().map(|(r, _)| r).find(|r| r.confirmed && same_words(&content, &r.content)).cloned();
         let echoed = || near.iter().map(|(r, _)| r).find(|r| outside_row(r)).cloned();
         let target = match replaces {
@@ -387,7 +391,7 @@ impl Memory {
                 let id = self.store.insert_memory(kind, &content, tags, importance, source, Some(&to_blob(&emb)), false, embedder)?;
                 return Ok(Saved::settled(SaveOutcome::Created(id)));
             }
-            if !old.confirmed && confirmed && !vouches {
+            if !old.confirmed && model_save {
                 // The model's own save (`agent`, `auto`, `about`) over an unconfirmed outside memory. The
                 // model has no untainted way to read outside text, so it may be echoing it: it never
                 // confirms it, takes its importance or tags, or retires it, whether it restates, rewords
@@ -839,7 +843,7 @@ mod tests {
         assert_eq!(m.store.memory_count(), 1);
         // an explicit correction retires a fact even when the wording is very different
         let diet = m.save("The user is vegetarian", "profile", "", 0.8, "user").await.unwrap();
-        let fixed = m.save_replacing("The user eats fish again since March", "profile", "", 0.8, "auto", Some(diet.id())).await.unwrap();
+        let fixed = m.save_replacing("The user eats fish again since March", "profile", "", 0.8, "agent", Some(diet.id())).await.unwrap();
         assert!(m.search("vegetarian diet fish", 5).await.unwrap().iter().all(|h| h.id != diet.id()));
         assert_eq!(m.store.memory_history(fixed.id()).unwrap(), vec!["The user is vegetarian"]);
     }
@@ -923,7 +927,11 @@ mod tests {
         )]);
         let learned = m.learn_from_exchange(&llm, "fast", "I'm a nurse and I work night shifts, so mornings are bad for me", "Noted!").await.unwrap();
         assert_eq!(learned.len(), 1);
-        assert_eq!(m.core(5).unwrap()[0].kind, "profile");
+        assert!(learned[0].contains("nurse") && learned[0].contains(WAITING_NOTE), "{learned:?}");
+        let saved = m.store.list_memories(None, 10).unwrap();
+        assert_eq!(saved.len(), 1);
+        assert_eq!((saved[0].kind.as_str(), saved[0].source.as_str(), saved[0].confirmed), ("profile", "auto", false));
+        assert!(m.core(5).unwrap().is_empty(), "an automatic memory is not a core memory until the owner confirms it");
     }
 
     fn reply(items: serde_json::Value) -> Message {
@@ -1106,11 +1114,13 @@ mod tests {
         }
         assert!(m.core(10).unwrap().is_empty());
         // The trusted ones start confirmed.
-        for (source, thing) in [("user", "number seven"), ("onboarding", "colour teal"), ("about", "city Lisbon"), ("agent", "editor Helix"), ("auto", "tea Assam")] {
+        for (source, thing) in [("user", "number seven"), ("onboarding", "colour teal"), ("about", "city Lisbon"), ("agent", "editor Helix")] {
             let id = m.save(&format!("The user's favourite {thing} was picked on purpose"), "profile", "", 0.5, source).await.unwrap().id();
             assert!(m.store.get_memory(id).unwrap().unwrap().confirmed, "source {source:?} started unconfirmed");
         }
-        assert_eq!(m.core(10).unwrap().len(), 5);
+        let auto = m.save("The user's favourite tea Assam was picked on purpose", "profile", "", 0.5, "auto").await.unwrap().id();
+        assert!(!m.store.get_memory(auto).unwrap().unwrap().confirmed, "an automatic memory started confirmed");
+        assert_eq!(m.core(10).unwrap().len(), 4);
     }
 
     /// An exact restatement adds no row, and a restatement from a source that doesn't vouch never
