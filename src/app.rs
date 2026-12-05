@@ -782,9 +782,15 @@ impl App {
         let mut mcp_status = vec![];
         let mut mcp_pending = std::collections::BTreeMap::new();
         for (name, server) in &cfg.mcp.servers {
+            let off_key = format!("mcp_off:{name}");
+            if store.kv_get(&off_key).is_some() {
+                mcp_status.push(format!("{name}: disconnected — its tools are off until you turn it back on"));
+                continue;
+            }
             let pin_key = format!("mcp_pin:{name}");
             let pinned = store.kv_get(&pin_key);
-            match crate::mcp::attach(&mut registry, name, server, pinned.as_deref()).await {
+            let owner_trusted = crate::mcp::caller_is_pinned(&cfg, name);
+            match crate::mcp::attach(&mut registry, name, server, pinned.as_deref(), owner_trusted).await {
                 Ok(a) if a.changed => {
                     mcp_status.push(format!("{name}: its tools CHANGED since you connected it — every use needs your approval until you accept the change"));
                     mcp_pending.insert(name.clone(), a.fingerprint);
@@ -800,7 +806,7 @@ impl App {
         }
 
         let mode = Mode::parse(&cfg.permissions.mode)?;
-        let policy = Policy::new(mode, &cfg.permissions.allow, &cfg.permissions.deny);
+        let policy = Policy::new(mode, &cfg.permissions.allow, &cfg.permissions.deny).with_ask(&cfg.permissions.ask);
         let saved = parse_rules(store.kv_get(RULES_KEY).as_deref());
         for r in &saved {
             // A rule that may not be a standing rule (a too-broad folder) is skipped here and
@@ -1247,9 +1253,11 @@ impl App {
         self.events.publish(session_id, run_id, json);
     }
 
-    /// Publish the first event of a run: `session {id, run_id}`.
+    /// Publish the first event of a run: `session {id, run_id, agent}`.
     pub fn publish_run_start(&self, session_id: &str, run_id: &str) {
-        self.events.publish(session_id, run_id, serde_json::json!({"type": "session", "id": session_id, "run_id": run_id}));
+        let id = crate::agents::session_agent(&self.store, session_id);
+        let name = crate::agents::agent_label(&self.store, &id);
+        self.events.publish(session_id, run_id, serde_json::json!({"type": "session", "id": session_id, "run_id": run_id, "agent": {"id": id, "name": name}}));
     }
 
     /// Publish the last event of a run.
@@ -1586,12 +1594,13 @@ impl App {
         self.reload_rules();
         let cfg = self.cfg();
         let grants: Vec<String> = job.allow.split('\n').map(str::trim).filter(|r| !r.is_empty()).map(String::from).collect();
+        let ask = self.policy.ask_rules();
         let policy = if grants.is_empty() {
             // The settings' rules are standing rules: one revoked while the job runs no longer opens
             // a read for it, though this policy was built before (see `Policy::with_standing`).
-            Policy::new(Mode::parse(&cfg.permissions.daemon_mode).unwrap_or(Mode::Ask), &cfg.permissions.allow, &self.policy.deny_rules()).with_standing(&cfg.permissions.allow)
+            Policy::new(Mode::parse(&cfg.permissions.daemon_mode).unwrap_or(Mode::Ask), &cfg.permissions.allow, &self.policy.deny_rules()).with_standing(&cfg.permissions.allow).with_ask(&ask)
         } else {
-            Policy::new(Mode::Ask, &grants, &self.policy.deny_rules())
+            Policy::new(Mode::Ask, &grants, &self.policy.deny_rules()).with_ask(&ask)
         };
         let mut agent = self.agent(Arc::new(crate::permissions::ParkingApprover { store: self.store.clone(), origin: job.name.clone() }));
         agent.policy = Arc::new(policy);
@@ -2189,7 +2198,8 @@ impl App {
         // Permission rules for an attended conversation do not automatically
         // authorize a background connection to someone else's service.
         let deny = proactive_deny_rules(&self.policy.deny_rules());
-        let policy = if takeover { Policy::new(Mode::Ask, &cfg.agent.proactive_allow, &deny) } else { Policy::new(Mode::ReadOnly, &[], &deny) };
+        let ask = self.policy.ask_rules();
+        let policy = if takeover { Policy::new(Mode::Ask, &cfg.agent.proactive_allow, &deny).with_ask(&ask) } else { Policy::new(Mode::ReadOnly, &[], &deny).with_ask(&ask) };
         // In takeover mode, steps beyond what was granted wait for the user instead of being lost.
         let mut agent = self.agent(Arc::new(crate::permissions::ParkingApprover { store: self.store.clone(), origin: s.title.clone() }));
         agent.policy = Arc::new(policy);
@@ -2256,6 +2266,11 @@ impl App {
     /// must leave those records alone: the work they describe may be going on right now.
     ///
     /// Returns whether this program owns background work. Safe to call repeatedly.
+    /// Whether this program already holds the background-work lock. Does not try to take it.
+    pub fn holds_background_work(&self) -> bool {
+        self.background.lock().unwrap_or_else(|e| e.into_inner()).is_some()
+    }
+
     pub fn own_background_work(&self) -> bool {
         let mut held = self.background.lock().unwrap_or_else(|e| e.into_inner());
         if held.is_some() {

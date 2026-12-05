@@ -34,6 +34,24 @@ use views_slint::{bind_window, ViewsController};
 
 slint::include_modules!();
 
+fn copy_to_clipboard(clipboard: &std::rc::Rc<std::cell::RefCell<Option<arboard::Clipboard>>>, text: &str) {
+    let mut slot = clipboard.borrow_mut();
+    if slot.is_none() {
+        match arboard::Clipboard::new() {
+            Ok(cb) => *slot = Some(cb),
+            Err(e) => {
+                eprintln!("could not open the clipboard: {e}");
+                return;
+            }
+        }
+    }
+    if let Some(cb) = slot.as_mut() {
+        if let Err(e) = cb.set_text(text.to_string()) {
+            eprintln!("could not copy to the clipboard: {e}");
+        }
+    }
+}
+
 fn apply_appearance(window: &MainWindow) {
     push_appearance(window, &heron::ui_prefs::UiPrefs::load());
 }
@@ -114,6 +132,7 @@ fn send_message(
     bridge: &Bridge,
     text: &str,
     session_id: Option<String>,
+    agent: &str,
 ) {
     let text = text.to_string();
     if text.trim().is_empty() {
@@ -175,8 +194,9 @@ fn send_message(
     // ChatEvent::Error instead of dropping it.
     let client = bridge.client().clone();
     let tx_err = tx.clone();
+    let agent = agent.to_string();
     bridge.spawn(async move {
-        if let Err(e) = client.stream_chat(session_id.as_deref(), &text, tx).await {
+        if let Err(e) = client.stream_chat(session_id.as_deref(), &text, Some(&agent), tx).await {
             let _ = tx_err.send(ChatEvent::Error {
                 message: format!("{e:#}"),
             }).await;
@@ -336,7 +356,8 @@ fn main() {
             window.on_send_message(move |text| {
                 let Some(window) = weak.upgrade() else { return };
                 let sid = current_session_id(&window);
-                send_message(&window, &chat, &bridge, &text, sid);
+                let agent = window.get_composer_agent_id().to_string();
+                send_message(&window, &chat, &bridge, &text, sid, &agent);
             });
         }
 
@@ -499,23 +520,31 @@ fn main() {
         // Retain the platform clipboard object for the window's lifetime.
         // Some clipboard backends transfer ownership on drop, so creating
         // and immediately dropping it can make copied text disappear.
-        let clipboard = std::cell::RefCell::new(None::<arboard::Clipboard>);
-        window.on_copy_requested(move |text| {
-            let mut slot = clipboard.borrow_mut();
-            if slot.is_none() {
-                match arboard::Clipboard::new() {
-                    Ok(cb) => *slot = Some(cb),
-                    Err(e) => {
-                        eprintln!("could not open the clipboard: {e}");
-                        return;
-                    }
-                }
+        let clipboard = std::rc::Rc::new(std::cell::RefCell::new(None::<arboard::Clipboard>));
+        let clipboard_for_text = clipboard.clone();
+        window.on_copy_requested(move |text| copy_to_clipboard(&clipboard_for_text, &text));
+        let clipboard_for_chat = clipboard;
+        let weak = window.as_weak();
+        let voice = std::rc::Rc::new(std::cell::RefCell::new(heron::voice::LiveVoice::new()));
+        let weak_for_talk = window.as_weak();
+        window.on_talk(move || {
+            let Some(window) = weak_for_talk.upgrade() else { return };
+            let open = voice.borrow_mut().toggle();
+            window.set_listening(open);
+        });
+        let weak_for_agent = window.as_weak();
+        window.on_choose_agent(move |id, name| {
+            let Some(window) = weak_for_agent.upgrade() else { return };
+            window.set_composer_agent_id(id);
+            window.set_composer_agent_name(name);
+        });
+        window.on_copy_conversation(move || {
+            let Some(window) = weak.upgrade() else { return };
+            let text = models::transcript(&window.get_messages());
+            if text.is_empty() {
+                return;
             }
-            if let Some(cb) = slot.as_mut() {
-                if let Err(e) = cb.set_text(text.to_string()) {
-                    eprintln!("could not copy to the clipboard: {e}");
-                }
-            }
+            copy_to_clipboard(&clipboard_for_chat, &text);
         });
 
         // Open a link from a message in the default browser.
@@ -533,7 +562,8 @@ fn main() {
             window.on_use_starter(move |prompt| {
                 let Some(window) = weak.upgrade() else { return };
                 let sid = current_session_id(&window);
-                send_message(&window, &chat, &bridge, &prompt, sid);
+                let agent = window.get_composer_agent_id().to_string();
+                send_message(&window, &chat, &bridge, &prompt, sid, &agent);
             });
         }
 
@@ -545,12 +575,14 @@ fn main() {
             window.on_continue_turn(move || {
                 let Some(window) = weak.upgrade() else { return };
                 let sid = current_session_id(&window);
+                let agent = window.get_composer_agent_id().to_string();
                 send_message(
                     &window,
                     &chat,
                     &bridge,
                     "Continue from where you left off.",
                     sid,
+                    &agent,
                 );
             });
         }
@@ -664,7 +696,8 @@ fn main() {
                         if let Some(ctrl) = slot_task.lock().unwrap().as_ref() {
                             ctrl.set_current_session(session_id.clone());
                         }
-                        send_message(&window, &chat_task, &bridge_task, &prompt, session_id);
+                        let agent = window.get_composer_agent_id().to_string();
+                        send_message(&window, &chat_task, &bridge_task, &prompt, session_id, &agent);
                     });
                 });
             }) as Arc<dyn Fn(String, Option<String>) + Send + Sync>
@@ -919,9 +952,12 @@ mod window_layout_tests {
         // and enabled proactivity choices. Fixture text only, no user data.
         // reduce-motion makes the view fade instant, so the frame drawn
         // right after the switch is the settled view, not a mid-fade one.
+        // The window starts as "Starting…". These frames are the settled
+        // first-run state, so mark it ready before drawing them.
+        ui.set_backend_status("Ready".into());
         ui.set_reduce_motion(true);
         let views = [
-            "chat", "onboarding", "awareness", "memory", "tasks", "reminders", "usage", "activity", "settings",
+            "chat", "onboarding", "awareness", "memory", "tasks", "reminders", "usage", "activity", "agents", "settings",
         ];
         for state in ["empty", "populated"] {
             if state == "populated" {
@@ -1029,6 +1065,13 @@ mod window_layout_tests {
             }
         }
         if let Ok(directory) = std::env::var("HERON_UI_SNAPSHOTS_DIR") {
+            ui.set_messages(slint::ModelRc::new(slint::VecModel::<super::ChatMsg>::default()));
+            ui.set_backend_status("Starting…".into());
+            ui.set_current_view("chat".into());
+            ui.set_reduce_motion(true);
+            let pixels = render_frame(&window, 1100, 700);
+            write_bmp(&std::path::Path::new(&directory).join("heron-starting-skeleton-1100x700.bmp"), 1100, 700, &pixels);
+            ui.set_backend_status("Ready".into());
             capture_appearance(&window, &ui, std::path::Path::new(&directory));
         }
     }

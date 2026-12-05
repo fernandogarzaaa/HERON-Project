@@ -432,15 +432,21 @@ impl Memory {
     }
 
     async fn rank(&self, query: &str, confirmed: Option<bool>) -> Result<Vec<MemoryItem>> {
-        let mut fused: HashMap<i64, f64> = HashMap::new();
+        // Per memory: its fused score, and which rankings found it.
+        let mut fused: HashMap<i64, (f64, Vec<&'static str>)> = HashMap::new();
         const K: f64 = 60.0;
+        let mut vote = |id: i64, rank: usize, ranking: &'static str| {
+            let entry = fused.entry(id).or_default();
+            entry.0 += 1.0 / (K + rank as f64 + 1.0);
+            entry.1.push(ranking);
+        };
 
         let tokens = tokenize(query);
         if !tokens.is_empty() {
             let expr = tokens.iter().map(|t| format!("\"{}\"", t.replace('"', ""))).collect::<Vec<_>>().join(" OR ");
             if let Ok(ids) = self.store.fts_memories_where(&expr, 40, confirmed) {
                 for (rank, id) in ids.iter().enumerate() {
-                    *fused.entry(*id).or_default() += 1.0 / (K + rank as f64 + 1.0);
+                    vote(*id, rank, "words");
                 }
             }
         }
@@ -456,7 +462,7 @@ impl Memory {
             .collect();
         sims.sort_by(|a, b| b.1.total_cmp(&a.1));
         for (rank, (id, _)) in sims.iter().take(40).enumerate() {
-            *fused.entry(*id).or_default() += 1.0 / (K + rank as f64 + 1.0);
+            vote(*id, rank, "likeness");
         }
 
         // A neural model understands meaning but not misspellings; the built-in character-based method is
@@ -474,19 +480,20 @@ impl Memory {
                 .collect();
             typo.sort_by(|a, b| b.1.total_cmp(&a.1));
             for (rank, (id, _)) in typo.iter().take(40).enumerate() {
-                *fused.entry(*id).or_default() += 1.0 / (K + rank as f64 + 1.0);
+                vote(*id, rank, "spelling");
             }
         }
 
         let now = now_ts();
         let mut out = Vec::new();
-        for (id, base) in fused {
+        for (id, (base, matched)) in fused {
             if let Some(mut m) = self.store.get_memory(id)? {
                 // Whole days: a fact saved a second later is not "more recent" in any way that should
                 // decide between two equally good matches (and would make rankings depend on timing).
                 let age_days = ((now - m.updated_at).max(0) / 86_400) as f64;
                 let recency = 1.0 + 0.25 * (-age_days / 30.0).exp();
                 m.score = Some(base * (0.6 + 0.8 * m.importance) * recency);
+                m.matched = matched;
                 out.push(m);
             }
         }
@@ -717,6 +724,35 @@ mod tests {
         // typo tolerance via character n-grams
         let r = m.search("projct falcn", 3).await.unwrap();
         assert!(r[0].content.contains("Falcon"));
+    }
+
+    #[tokio::test]
+    async fn a_search_result_says_which_rankings_found_it_and_the_window_labels_it() {
+        let m = mem();
+        m.save("Project Falcon ships its beta in March", "project", "work", 0.7, "").await.unwrap();
+        // Read a result the way the desktop window does: from the JSON the core serves.
+        let label = |item: &MemoryItem| {
+            let shown: crate::ui::views::MemoryItem = serde_json::from_value(serde_json::to_value(item).unwrap()).unwrap();
+            crate::ui::views::memory_meta(&shown, now_ts())
+        };
+
+        // The same words in much the same sentence: two rankings agree.
+        let close = m.search("when does Project Falcon ship its beta", 3).await.unwrap();
+        assert_eq!(close[0].matched, ["words", "likeness"]);
+        assert!(close[0].score.unwrap() < 0.1, "a score is a small number, not a closeness from 0 to 1");
+        assert!(label(&close[0]).ends_with(" Recalled because it was close to your search"), "{}", label(&close[0]));
+        assert!(!label(&close[0]).contains(".."), "{}", label(&close[0]));
+
+        // Misspelt: no word in common, so only the likeness ranking finds it.
+        let loose = m.search("projct falcn", 3).await.unwrap();
+        assert_eq!(loose[0].matched, ["likeness"]);
+        assert!(label(&loose[0]).ends_with(" Recalled as a loose match for your search"), "{}", label(&loose[0]));
+
+        // The list of all memories has no rankings, so it says nothing about a search.
+        let listed = m.store.list_memories(None, 10).unwrap();
+        assert!(listed[0].matched.is_empty());
+        assert!(!serde_json::to_string(&listed[0]).unwrap().contains("matched"));
+        assert!(!label(&listed[0]).contains("Recalled"));
     }
 
     #[tokio::test]
