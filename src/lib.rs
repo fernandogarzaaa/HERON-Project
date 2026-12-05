@@ -14,6 +14,7 @@ pub mod embed;
 pub mod eval;
 pub mod events;
 pub mod journal;
+pub mod kokoro;
 pub mod llm;
 pub mod mail;
 pub mod mcp;
