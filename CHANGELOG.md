@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- A Telegram turn uses the stricter of the desktop permission mode and that channel's ceiling. The ceiling defaults to ask and cannot be yolo, so a yolo desktop still asks before a phone shell. Ceilings are saved from the desktop settings endpoint.
 - A pure security-invariants test checks every surface, mode, taint flag, and effect. A tainted state change or egress is never allowed through, and a decider that skips that rule fails the same check.
 - Bundled SQLite is the one shipped with rusqlite 0.43, which closes RUSTSEC-2026-0459 (a crafted `-wal` file could disclose uninitialised memory on restore).
 - Test builds refuse to open the real `~/.heron` directory. A fixture that created a SQLite trigger named `no_nevers` had been able to land in the account's own database when a test resolved `HERON_HOME` or the account home.

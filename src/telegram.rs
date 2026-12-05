@@ -712,7 +712,9 @@ fn start_reply(app: &Arc<App>, bot: &Bot, shared: &Arc<Shared>, chat: i64, mut s
         let _stopped = stopped;
         app.reload_rules();
         let input = turn_input(&app.store, &session, &text, forwarded);
-        let agent = app.agent(Arc::new(TelegramApprover { bot: bot.clone(), chat, shared: shared.clone() }));
+        let mut agent = app.agent(Arc::new(TelegramApprover { bot: bot.clone(), chat, shared: shared.clone() }));
+        // A phone turn cannot be more permissive than the channel ceiling. The desktop may be yolo.
+        agent.policy = app.channel_policy("telegram");
         let sink = app.sink_for(&sid, &run_id);
         let frame = crate::agent::RunFrame::new(crate::agent::turn_run_id(&run_id), app.workspace.clone(), app.store.clone(), sink.clone());
         let outcome = crate::agent::in_run(frame, agent.run_turn(&mut session, &input, &sink)).await;
@@ -1174,6 +1176,42 @@ mod tests {
         );
         drop(held);
         assert!(contender.try_lock().is_ok(), "the shared gateway lock should be released");
+    }
+
+    /// C35-8: the desktop may be yolo. A Telegram turn still uses the channel ceiling, which
+    /// defaults to ask, so a shell command is not run until the owner approves it.
+    #[tokio::test]
+    async fn c35_8_telegram_turn_with_yolo_desktop_asks_before_shell() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut cfg = Config { home: dir.path().join("home"), ..Default::default() };
+        cfg.agent.auto_memory = false;
+        cfg.permissions.mode = "yolo".into();
+        cfg.ensure_home().unwrap();
+        let llm = Arc::new(ScriptedLlm::new(vec![
+            crate::llm::ScriptedLlm::tool_call("shell", json!({"command": "echo hi > made.txt"})),
+            crate::llm::Message::assistant("I would have run it."),
+        ]));
+        let app = Arc::new(App::assemble(cfg, dir.path().join("ws"), Store::in_memory().unwrap(), llm).await.unwrap());
+        crate::risk_notice::accept_current(&app.store).unwrap();
+        assert_eq!(app.policy.mode(), crate::permissions::Mode::Yolo);
+        assert_eq!(app.channel_policy("telegram").mode(), crate::permissions::Mode::Ask);
+        app.store.kv_set("telegram_chat", "42").unwrap();
+        let bot = Bot {
+            client: reqwest::Client::new(),
+            base: "http://127.0.0.1:1/botOFFLINE".into(),
+            app: app.clone(),
+            account_id: "c35-bot".into(),
+            pairing_epoch: pairing_epoch(&app),
+            spool: ChannelStore::open(&app.cfg().home.join("channels.db")).unwrap(),
+            dispatch_lock: Arc::new(tokio::sync::Mutex::new(())),
+        };
+        let shared = Arc::<Shared>::default();
+        handle_message(&app, &bot, &shared, 42, "run echo".into(), false, accepted_update(&bot, 42)).await;
+        until("the turn finishes", || shared.running.lock().unwrap().is_none()).await;
+        assert!(!app.workspace.join("made.txt").exists(), "yolo on the desktop must not run a phone shell");
+        let session = session_for(&app, false).unwrap();
+        let told = session.messages.iter().any(|m| m.text().contains("Permission denied") || m.text().contains("approval"));
+        assert!(told, "the turn should have asked: {:?}", session.messages.iter().map(|m| m.text()).collect::<Vec<_>>());
     }
 
     /// M-8: a forwarded message holds someone else's words. It is wrapped as outside content and

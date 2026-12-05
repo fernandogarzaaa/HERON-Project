@@ -46,16 +46,14 @@ impl Surface {
 
     /// The cap this surface is decided under.
     ///
-    /// Desktop chat is the person at the Mac, so the cap is yolo (the mode
-    /// itself). A daemon job uses `permissions.daemon_mode`, whose default is
-    /// ask (`app.rs` builds that job's policy from it). Phone and room are
-    /// stubs at ask. MCP serve and Telegram still follow the desktop mode:
-    /// an unpinned MCP caller is tainted before `decide`, and Telegram
-    /// inheriting the desktop mode is the accepted risk C35-8.
+    /// Desktop chat is the person at the Mac, so the cap is yolo. A daemon job
+    /// defaults to ask. Telegram, phone, and room are capped at ask: a yolo
+    /// desktop does not make a remote turn yolo. An unpinned mcp-serve caller
+    /// is tainted before `decide`; the mode itself still follows the desktop.
     fn ceiling(self) -> Mode {
         match self {
-            Surface::DesktopChat | Surface::Telegram | Surface::McpServe => Mode::Yolo,
-            Surface::DaemonJob | Surface::PhoneCall | Surface::Room => Mode::Ask,
+            Surface::DesktopChat | Surface::McpServe => Mode::Yolo,
+            Surface::Telegram | Surface::DaemonJob | Surface::PhoneCall | Surface::Room => Mode::Ask,
         }
     }
 }
@@ -166,6 +164,35 @@ fn a_weakened_decider_turns_the_harness_red() {
     let found = violations(&ctx, &weakened);
     assert!(!found.is_empty(), "skipping the tainted-write rule must fail the harness");
     assert!(found.iter().any(|line| line.contains("tainted state change")), "{found:?}");
+}
+
+#[test]
+fn channel_ceiling_is_never_more_permissive() {
+    let (_dir, ctx) = context(false);
+    let ceilings = [Mode::ReadOnly, Mode::Ask, Mode::Auto];
+    for mode in MODES {
+        for ceiling in ceilings {
+            assert!(heron::permissions::parse_channel_ceiling(ceiling.name()).is_ok(), "{}", ceiling.name());
+            for tainted in [false, true] {
+                ctx.tainted.store(tainted, Ordering::SeqCst);
+                for effect in Effect::ALL {
+                    let capped = heron::permissions::cap_mode(mode, ceiling);
+                    let got = decide_at(&ctx, capped, effect);
+                    let desktop = decide_at(&ctx, mode, effect);
+                    assert!(
+                        verdict_rank(&got) <= verdict_rank(&desktop),
+                        "mode {} ceiling {} tainted {tainted} {effect:?}: {got:?} is more permissive than the desktop {desktop:?}",
+                        mode.name(),
+                        ceiling.name()
+                    );
+                    if tainted && (effect.mutates() || effect.sends_out()) {
+                        assert!(!matches!(got, Verdict::Allow), "mode {} ceiling {} {effect:?} allowed a tainted write or egress", mode.name(), ceiling.name());
+                    }
+                }
+            }
+        }
+    }
+    assert!(heron::permissions::parse_channel_ceiling("yolo").is_err());
 }
 
 #[test]
