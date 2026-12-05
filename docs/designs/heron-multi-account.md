@@ -27,7 +27,7 @@ Microsoft has no registered client yet. The Microsoft code paths change in the s
 
 ### Terms
 
-*   **Client.** The app registration at the provider that Heron signs in through. For Google this is "Heron Mac", which has a client ID and is in Testing mode.
+*   **Client.** The app registration at the provider that Heron signs in through. For Google this is the owner's own desktop client, which has a client ID and, until they publish it, is in Testing mode.
 *   **`sub`.** The account identifier the provider puts in the ID token it issues to Heron's client. Heron uses it to tell accounts apart.
 *   **Tenant.** A work or school organisation's Microsoft directory (Entra). An app registration lives in a tenant.
 *   **Vault.** The operating system's credential store that `store_vault_only_secret` writes to: the Keychain on macOS, Credential Manager on Windows. The *fallback file* is the plaintext `secrets.json` that older builds could also write to.
@@ -67,7 +67,7 @@ Microsoft has no registered client yet. The Microsoft code paths change in the s
 *   **Sign-in success is guessed.**
     *   The Mac app polls `GET /api/oauth` until the provider shows `connected` (`SettingsAndFirstRunStores.swift:216-218`). With one Google account already connected, the provider shows `connected` before a second sign-in has finished, so the app can't tell when that sign-in succeeded.
     *   The callback also throws away the reason a sign-in failed (`src/server.rs:1441`, `:1452`), so a blocked work account looks like a timeout.
-*   **Google limits this build.** The "Heron Mac" client is in Testing mode, with billing off, and must stay free.
+*   **Google limits this build.** The owner's desktop client stays in Testing mode until they publish it, with billing off, and must stay free.
     *   Only addresses on its test-user list can sign in. The list holds 100 addresses at most.
     *   A test user's authorization expires seven days after consent ([facts G1, G2](research/heron-multi-account-provider-facts.md)).
     *   So every extra Gmail needs a console step, and every Gmail needs a new sign-in each week.
@@ -601,7 +601,7 @@ The base is PR #72's `ConnectionsViews.swift`. `AccountRow` becomes `ProviderSec
 *   **Weekly expiry.** In Testing mode, each account's authorization ends seven days after consent. CUJ 6 is the weekly path, and Q-2 is the alternative.
 *   **Workspace accounts.**
     *   A Workspace admin may block third-party apps, or restrict high-risk scopes; `gmail.readonly` is one. Google then shows `admin_policy_enforced` ([fact G4](research/heron-multi-account-provider-facts.md)).
-    *   The fix is the admin's. In the Admin console: Security › Access and data control › API controls › Manage App Access › Configure new app. Search for client ID `781568400878-iqlns1buart5fht4464a9o483aq0h89v.apps.googleusercontent.com` and choose **Trusted**.
+    *   The fix is the admin's. In the Admin console: Security › Access and data control › API controls › Manage App Access › Configure new app. Search for the client ID of the owner's own desktop app (the `HERON_GOOGLE_OAUTH_CLIENT_ID` that build was compiled with) and choose **Trusted**.
     *   Heron can only explain this, through the [§5a](#5a-failure-messages) message.
     *   While the client is in Testing, the work address must also be on the test-user list.
 
