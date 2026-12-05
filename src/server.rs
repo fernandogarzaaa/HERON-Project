@@ -2910,6 +2910,11 @@ mod tests {
         std::fs::write(dir.join("standup.md"), "---\ndescription: Write the standup\nversion: 1\n---\n# Standup\n").unwrap();
         let listed = h.json("GET", "/skills", Value::Null).await;
         let listed = listed.as_array().unwrap();
+        if cfg!(windows) {
+            // Windows skill loading stays fail-closed until a handle-relative open is qualified.
+            assert!(listed.is_empty(), "{listed:?}");
+            return;
+        }
         assert_eq!(listed.len(), 1);
         assert_eq!(listed[0]["name"], "standup");
         assert_eq!(listed[0]["description"], "Write the standup");
