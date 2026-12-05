@@ -261,7 +261,7 @@ pub const SCHEMA_VERSION: i64 = STEPS.len() as i64;
 type Step = fn(&Connection) -> Result<()>;
 
 /// One entry per data format, in order. Step N takes a database from format N-1 to format N.
-const STEPS: &[Step] = &[to_v1, to_v2, to_v3, to_v4, to_v5, to_v6];
+const STEPS: &[Step] = &[to_v1, to_v2, to_v3, to_v4, to_v5, to_v6, to_v7];
 
 /// Format 1: what Heron 0.1.0 shipped.
 const SCHEMA_V1: &str = r#"
@@ -428,7 +428,7 @@ fn snapshot_to(conn: &Connection, to: &Path) -> Result<()> {
     open.open(to).with_context(|| format!("cannot create {}", to.display()))?;
     let made = (|| -> Result<()> {
         conn.execute("VACUUM INTO ?1", [to.to_string_lossy().as_ref()])?;
-        let copy = crate::test_isolation::open_connection_with_flags(to, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        let copy = open_stored(to, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
         let problems = damage(&copy)?;
         if !problems.is_empty() {
             bail!("the copy did not pass its check ({})", problems.join("; "));
@@ -453,13 +453,17 @@ pub fn damaged_database_guidance(db: &Path) -> String {
     )
 }
 
+fn open_stored(path: &Path, flags: rusqlite::OpenFlags) -> Result<Connection> {
+    let conn = crate::test_isolation::open_connection_with_flags(path, flags).with_context(|| format!("cannot open {}", path.display()))?;
+    conn.busy_timeout(std::time::Duration::from_secs(5))?;
+    Ok(conn)
+}
+
 /// The read-only connection [`Store::peek`] reads through. It waits for a busy database as
 /// [`Store::open`] does: a read that gave up at once would be taken for a database that cannot be
 /// read.
 fn peek_connection(path: &Path) -> Result<Connection> {
-    let conn = crate::test_isolation::open_connection_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).with_context(|| format!("cannot open {}", path.display()))?;
-    conn.busy_timeout(std::time::Duration::from_secs(5))?;
-    Ok(conn)
+    open_stored(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
 }
 
 /// Every trigger, view or other schema object (anything but a table or an index, whatever the case of
@@ -659,6 +663,57 @@ fn to_v6(conn: &Connection) -> Result<()> {
     Ok(())
 }
 
+/// To format 7: encrypt conversation text, approval text, and activity-log arguments already stored.
+/// The hash chain stays on the plaintext. Existing plaintext rows are rewritten inside this step,
+/// after the upgrade snapshot has been saved.
+fn to_v7(conn: &Connection) -> Result<()> {
+    let path: String = conn.query_row("SELECT file FROM pragma_database_list WHERE name='main'", [], |r| r.get(0)).unwrap_or_default();
+    if path.is_empty() {
+        return Ok(());
+    }
+    let Some(home) = std::path::Path::new(&path).parent() else { return Ok(()) };
+    let key = crate::config::Config::database_key(home)?;
+    conn.execute_batch("DROP TRIGGER IF EXISTS audit_no_update;")?;
+    seal_column(conn, &key, "messages", "id", "json")?;
+    for column in ["args", "summary", "detail", "result"] {
+        seal_column(conn, &key, "approvals", "id", column)?;
+    }
+    seal_column(conn, &key, "audit", "id", "args")?;
+    seal_column(conn, &key, "audit", "id", "result")?;
+    conn.execute_batch(
+        "CREATE TRIGGER IF NOT EXISTS audit_no_update BEFORE UPDATE ON audit BEGIN SELECT RAISE(ABORT, 'the activity log is append-only'); END;",
+    )?;
+    Ok(())
+}
+
+fn seal_column(conn: &Connection, key: &str, table: &str, id_col: &str, column: &str) -> Result<()> {
+    let sql = format!("SELECT {id_col}, {column} FROM {table} WHERE {column} IS NOT NULL AND {column} NOT LIKE 'enc1:%'");
+    let rows: Vec<(i64, String)> = {
+        let mut st = conn.prepare(&sql)?;
+        let mapped = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        mapped.collect::<rusqlite::Result<_>>()?
+    };
+    let update = format!("UPDATE {table} SET {column}=? WHERE {id_col}=?");
+    for (id, value) in rows {
+        let Ok(sealed) = crate::fieldcrypt::seal(key, &value) else { continue };
+        conn.execute(&update, params![sealed, id])?;
+    }
+    Ok(())
+}
+
+fn key_on(conn: &Connection) -> Option<String> {
+    let path: String = conn.query_row("SELECT file FROM pragma_database_list WHERE name='main'", [], |r| r.get(0)).ok()?;
+    if path.is_empty() {
+        return None;
+    }
+    let home = std::path::Path::new(&path).parent()?;
+    crate::config::Config::database_key(home).ok()
+}
+
+fn seal_on(conn: &Connection, text: &str) -> String {
+    key_on(conn).and_then(|key| crate::fieldcrypt::seal(&key, text).ok()).unwrap_or_else(|| text.to_string())
+}
+
 fn is_loopback_host(host: &str) -> bool {
     let host = host.trim_matches(['[', ']']).trim();
     matches!(host, "localhost" | "127.0.0.1" | "::1" | "0.0.0.0" | "::")
@@ -668,13 +723,15 @@ fn is_loopback_host(host: &str) -> bool {
 /// transaction, so another Heron process on the same database cannot chain from the same row in
 /// between.
 fn append_audit(db: &mut Connection, row: &AuditRow) -> Result<()> {
+    let args = seal_on(db, row.args);
+    let result = seal_on(db, row.result);
     let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
     let ts = now_ts();
     let prev: String = tx.query_row("SELECT COALESCE(hash,'') FROM audit ORDER BY id DESC LIMIT 1", [], |r| r.get(0)).unwrap_or_default();
     let hash = audit_hash_v2(&prev, ts, row);
     tx.execute(
         "INSERT INTO audit(ts, session_id, tool, args, decision, result, provider, cli_version, hash_version, hash) VALUES (?,?,?,?,?,?,?,?,2,?)",
-        params![ts, row.session_id, row.tool, row.args, row.decision, row.result, row.provider, row.cli_version, hash],
+        params![ts, row.session_id, row.tool, args, row.decision, result, row.provider, row.cli_version, hash],
     )?;
     tx.commit()?;
     Ok(())
@@ -739,7 +796,7 @@ impl Store {
         if let Some(p) = path.parent() {
             std::fs::create_dir_all(p)?;
         }
-        let mut conn = crate::test_isolation::open_connection(path)?;
+        let mut conn = open_stored(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE | rusqlite::OpenFlags::SQLITE_OPEN_CREATE)?;
         conn.busy_timeout(std::time::Duration::from_secs(5))?;
         let found = user_version(&conn)?;
         if found > SCHEMA_VERSION {
@@ -759,7 +816,7 @@ impl Store {
                 let copy = snapshot(&conn, path, &format!("before-upgrade-from-v{found}"))?;
                 // Another program may have finished the upgrade while the copy was being made. Then the
                 // copy is not "from before" anything and is not kept; the upgrade below finds nothing to do.
-                if crate::test_isolation::open_connection_with_flags(&copy, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).and_then(|c| c.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))).map(|v| v >= SCHEMA_VERSION).unwrap_or(false) {
+                if open_stored(&copy, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).and_then(|c| c.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0)).map_err(anyhow::Error::from)).map(|v| v >= SCHEMA_VERSION).unwrap_or(false) {
                     let _ = std::fs::remove_file(&copy);
                 }
                 migrate(&mut conn, STEPS).with_context(|| format!("upgrading {} failed and it was left as it was; a copy from before the attempt is at {}", path.display(), copy.display()))?;
@@ -822,7 +879,7 @@ impl Store {
     pub fn restore(path: &Path, from: &Path) -> Result<Option<PathBuf>> {
         crate::test_isolation::refuse_real_data_dir(path);
         crate::test_isolation::refuse_real_data_dir(from);
-        let source = crate::test_isolation::open_connection_with_flags(from, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).with_context(|| format!("cannot open {}", from.display()))?;
+        let source = open_stored(from, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).with_context(|| format!("cannot open {}", from.display()))?;
         let Ok(version) = user_version(&source) else { bail!("{} is not a database", from.display()) };
         if !has_data(&source).unwrap_or(false) {
             bail!("{} is not a Heron database", from.display());
@@ -845,7 +902,7 @@ impl Store {
         // Save what is there now. A sound database is copied through SQLite. A damaged one cannot be
         // read that way (that is what damaged means), and it is exactly the case a restore is for: its
         // files are moved aside as they are, untouched, and the restore goes into a new file.
-        let previous = match crate::test_isolation::open_connection(path) {
+        let previous = match open_stored(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE | rusqlite::OpenFlags::SQLITE_OPEN_CREATE) {
             Ok(live) => {
                 let sound = damage(&live).map(|d| d.is_empty()).unwrap_or(false);
                 match (sound, has_data(&live)) {
@@ -859,7 +916,7 @@ impl Store {
             }
             Err(_) => Some(set_aside_damaged(path)?),
         };
-        let mut live = crate::test_isolation::open_connection(path)?;
+        let mut live = open_stored(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE | rusqlite::OpenFlags::SQLITE_OPEN_CREATE)?;
         live.busy_timeout(std::time::Duration::from_secs(5))?;
         {
             let copy = rusqlite::backup::Backup::new(&source, &mut live)?;
@@ -962,7 +1019,7 @@ impl Store {
     pub fn append_message(&self, session_id: &str, msg: &Message) -> Result<()> {
         let now = now_ts();
         let db = self.db();
-        db.execute("INSERT INTO messages(session_id, json, created_at) VALUES (?,?,?)", params![session_id, serde_json::to_string(msg)?, now])?;
+        db.execute("INSERT INTO messages(session_id, json, created_at) VALUES (?,?,?)", params![session_id, self.seal_text(&serde_json::to_string(msg)?), now])?;
         db.execute("UPDATE sessions SET updated_at=? WHERE id=?", params![now, session_id])?;
         Ok(())
     }
@@ -971,7 +1028,7 @@ impl Store {
         let db = self.db();
         let mut st = db.prepare("SELECT json FROM messages WHERE session_id=? ORDER BY id")?;
         let rows: Vec<String> = st.query_map([session_id], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
-        Ok(rows.iter().filter_map(|j| serde_json::from_str(j).ok()).collect())
+        Ok(rows.iter().filter_map(|j| serde_json::from_str(&self.open_text(j)).ok()).collect())
     }
 
     /// Replace the whole transcript (used after compaction).
@@ -980,7 +1037,7 @@ impl Store {
         let tx = db.transaction()?;
         tx.execute("DELETE FROM messages WHERE session_id=?", [session_id])?;
         for m in msgs {
-            tx.execute("INSERT INTO messages(session_id, json, created_at) VALUES (?,?,?)", params![session_id, serde_json::to_string(m)?, now_ts()])?;
+            tx.execute("INSERT INTO messages(session_id, json, created_at) VALUES (?,?,?)", params![session_id, self.seal_text(&serde_json::to_string(m)?), now_ts()])?;
         }
         tx.commit()?;
         Ok(())
@@ -1291,15 +1348,15 @@ impl Store {
 
     #[allow(clippy::too_many_arguments)]
     pub fn park_approval(&self, session_id: &str, tool: &str, args: &str, summary: &str, detail: &str, risk: &str, tainted: bool, origin: &str) -> Result<i64> {
-        let db = self.db();
-        // The same request from the same piece of work is kept once.
-        let existing: Option<i64> = db.query_row("SELECT id FROM approvals WHERE status='new' AND tool=? AND args=? AND origin=?", params![tool, args, origin], |r| r.get(0)).optional()?;
-        if let Some(id) = existing {
-            return Ok(id);
+        // The same request from the same piece of work is kept once. Compared after opening,
+        // because the stored text is encrypted with a fresh nonce.
+        if let Some(found) = self.pending_approvals().ok().and_then(|rows| rows.into_iter().find(|row| row.tool == tool && row.origin == origin && row.args == args)) {
+            return Ok(found.id);
         }
+        let db = self.db();
         db.execute(
             "INSERT INTO approvals(ts, session_id, tool, args, summary, detail, risk, tainted, origin) VALUES (?,?,?,?,?,?,?,?,?)",
-            params![now_ts(), session_id, tool, args, summary, detail, risk, tainted as i64, origin],
+            params![now_ts(), session_id, tool, self.seal_text(args), self.seal_text(summary), self.seal_text(detail), risk, tainted as i64, origin],
         )?;
         Ok(db.last_insert_rowid())
     }
@@ -1314,8 +1371,16 @@ impl Store {
                     risk: r.get(7)?, tainted: r.get::<_, i64>(8)? != 0, origin: r.get(9)?, status: r.get(10)?, result: r.get(11)?,
                 })
             })?
-            .collect::<rusqlite::Result<_>>()?;
-        Ok(v)
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(v.into_iter().map(|mut row| {
+            row.args = self.open_text(&row.args);
+            row.summary = self.open_text(&row.summary);
+            row.detail = self.open_text(&row.detail);
+            if let Some(result) = row.result.as_mut() {
+                *result = self.open_text(result);
+            }
+            row
+        }).collect())
     }
 
     pub fn pending_approvals(&self) -> Result<Vec<ParkedApproval>> {
@@ -1357,6 +1422,7 @@ impl Store {
     }
 
     pub fn resolve_approval(&self, id: i64, status: &str, result: Option<&str>) -> Result<()> {
+        let result = result.map(|text| self.seal_text(text));
         self.db().execute("UPDATE approvals SET status=?, result=? WHERE id=?", params![status, result, id])?;
         Ok(())
     }
@@ -1603,6 +1669,8 @@ impl Store {
         let (mut prev, mut checked) = (String::new(), 0usize);
         for row in rows {
             let (id, ts, session, tool, args, decision, result, provider, cli_version, version, hash) = row?;
+            let args = self.open_text(&args);
+            let result = self.open_text(&result);
             let Some(hash) = hash else { continue };
             let expected = match version {
                 None => audit_hash(&prev, ts, &session, &tool, &args, &decision, &result),
@@ -1661,8 +1729,26 @@ impl Store {
             .query_map([limit as i64], |r| {
                 Ok(AuditEntry { ts: r.get(0)?, session_id: r.get(1)?, tool: r.get(2)?, args: r.get(3)?, decision: r.get(4)?, result: r.get(5)?, provider: r.get(6)?, cli_version: r.get(7)? })
             })?
-            .collect::<rusqlite::Result<_>>()?;
-        Ok(v)
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(v.into_iter().map(|mut entry| {
+            entry.args = self.open_text(&entry.args);
+            entry.result = self.open_text(&entry.result);
+            entry
+        }).collect())
+    }
+
+    fn text_key(&self) -> Option<String> {
+        let path = self.path.as_ref()?;
+        let home = path.parent()?;
+        crate::config::Config::database_key(home).ok()
+    }
+
+    fn seal_text(&self, text: &str) -> String {
+        self.text_key().and_then(|key| crate::fieldcrypt::seal(&key, text).ok()).unwrap_or_else(|| text.to_string())
+    }
+
+    fn open_text(&self, text: &str) -> String {
+        self.text_key().map(|key| crate::fieldcrypt::open(&key, text)).unwrap_or_else(|| text.to_string())
     }
 
     // ---------- checkpoints (undo for file writes) ----------
@@ -2752,6 +2838,29 @@ mod upgrade_tests {
     }
 
     #[test]
+    fn conversation_text_is_encrypted_and_a_plaintext_row_still_reads() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("heron.db");
+        let s = Store::open(&path).unwrap();
+        let id = s.create_session("notes", "user").unwrap();
+        s.append_message(&id, &Message::user("book the ferry")).unwrap();
+        s.audit(&id, "shell", "echo secret", "allowed", "ok");
+        let raw: String = s.db().query_row("SELECT json FROM messages", [], |r| r.get(0)).unwrap();
+        assert!(raw.starts_with("enc1:"), "{raw}");
+        assert_eq!(s.load_messages(&id).unwrap()[0].text(), "book the ferry");
+        s.db().execute("INSERT INTO messages(session_id, json, created_at) VALUES (?, ?, 1)", params![id, r#"{"role":"user","content":"still plain"}"#]).unwrap();
+        let texts: Vec<_> = s.load_messages(&id).unwrap().into_iter().map(|m| m.text().to_string()).collect();
+        assert_eq!(texts, vec!["book the ferry".to_string(), "still plain".to_string()]);
+        let (checked, altered) = s.verify_audit().unwrap();
+        assert_eq!((checked, altered), (1, None));
+        assert_eq!(s.audit_log(5).unwrap()[0].args, "echo secret");
+        let stored_args: String = s.db().query_row("SELECT args FROM audit", [], |r| r.get(0)).unwrap();
+        assert!(stored_args.starts_with("enc1:"), "{stored_args}");
+        let header = std::fs::read(&path).unwrap();
+        assert!(header.starts_with(b"SQLite format 3"), "the file stays a normal database so backup and restore keep working");
+    }
+
+    #[test]
     fn the_egress_log_is_append_only() {
         let s = Store::in_memory().unwrap();
         let allowed = crate::egress::Note { host: "example.com", surface: "desktop", agent: "heron", session_id: "s", bytes: 42, allowed: true, approval_id: "7" };
@@ -2780,7 +2889,7 @@ mod upgrade_tests {
         let s = Store::in_memory().unwrap();
         let text = shape(&s.db()).join("\n");
         let fingerprint: String = Sha256::digest(text.as_bytes()).iter().take(8).map(|b| format!("{b:02x}")).collect();
-        assert_eq!((SCHEMA_VERSION, fingerprint.as_str()), (6, "b017f4a4575c523d"), "the schema is now:\n{text}");
+        assert_eq!((SCHEMA_VERSION, fingerprint.as_str()), (7, "b017f4a4575c523d"), "the schema is now:\n{text}");
     }
 
     fn parked(s: &Store, n: usize) -> i64 {

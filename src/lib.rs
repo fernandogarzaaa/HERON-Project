@@ -13,6 +13,7 @@ pub mod egress;
 pub mod embed;
 pub mod eval;
 pub mod events;
+mod fieldcrypt;
 pub mod journal;
 pub mod kokoro;
 pub mod llm;
