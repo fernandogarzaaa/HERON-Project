@@ -2,10 +2,6 @@
 
 ## Unreleased
 
-- Conversation text, approval text, and activity-log arguments in `heron.db` are encrypted with a key kept in the macOS Keychain or Windows Credential Manager (an owner-only `db.key` file where that store is not available). The database file stays ordinary SQLite, so backup, restore, migrations, and full-text search keep working. An older plaintext copy still opens, and the next upgrade encrypts it after saving a snapshot.
-- Outbound network destinations are written to an append-only ledger (`host`, surface, agent, session, bytes, allowed or denied, approval id). `GET /api/egress` and `heron egress` show it.
-- A high-risk or post-taint phone ask is parked in the desktop approval queue. The phone is told it is waiting for approval at the Mac and is not given a button that can approve it. Approving it on the Mac lets that phone turn do the action once.
-
 ## 0.3.2 — 2026-12-05
 
 Phone:
@@ -14,6 +10,7 @@ Phone:
 - Telegram approval buttons are bound to one action. Allow once and Deny carry an approval id and an HMAC of that id, the chat, and a 10-minute expiry. A replay, a different chat, or an expired button is rejected. Only a local state write or a write inside the working folder can be allowed from the phone. High-risk actions and anything after outside content say to approve them at the Mac. An allow writes an `approved-via-phone` audit row.
 - A Telegram turn uses the stricter of the desktop permission mode and that channel's ceiling. The ceiling defaults to ask and cannot be yolo, so a yolo desktop still asks before a phone shell. Ceilings are saved from the desktop settings endpoint. Accepted risk C35-8 is retired. The risk notice is version 2, so it shows again.
 - The Telegram gateway keeps a durable outbox, fails closed when pairing cannot be revoked, and does not replay a detached turn after the pairing changes.
+- A high-risk or post-taint phone ask is parked in the desktop approval queue. The phone is told it is waiting for approval at the Mac and is not given a button that can approve it. Approving it on the Mac lets that phone turn do the action once.
 
 Safety:
 
@@ -22,12 +19,20 @@ Safety:
 - Test builds refuse to open the real `~/.heron` directory. A fixture that created a SQLite trigger named `no_nevers` had been able to land in the account's own database when a test resolved `HERON_HOME` or the account home.
 - Only the owner's own events, MCP servers pinned in `mcp.trusted`, and confirmed memories are trusted. Ask rules force a prompt in every mode. Credential reads are named in the activity log. Web fetch fails closed on DNS, proxy and redirect tricks. Command sandboxing no longer follows a wrapper that is earlier on `PATH`.
 - Facts Heron learns on its own are saved unconfirmed. They are not core memories, and they cannot confirm or retire an outside memory, until the owner confirms them.
+- An unattended job uses the configured provider, or waits with an inbox note. It is not sent to OpenRouter when that is not the configured provider, or when the HTTP endpoint has no API key. Doctor and `/state` report an API key only when one would be sent.
+- `doctor` reports leftover damaged deny rules and points at `heron doctor --clear-damaged-nevers`. It does not fail when the current rules are sound. The test guard that refuses the real `~/.heron` directory also covers the OAuth tests.
+- Deleting a conversation also removes its agent binding and taint mark. The activity log stays.
+- Outbound network destinations are written to an append-only ledger (`host`, surface, agent, session, bytes, allowed or denied, approval id). `GET /api/egress` and `heron egress` show it.
+- Conversation text, approval text, and activity-log arguments in `heron.db` are encrypted with a key kept in the macOS Keychain or Windows Credential Manager (an owner-only `db.key` file where that store is not available). The database file stays ordinary SQLite, so backup, restore, migrations, and full-text search keep working. An older plaintext copy still opens. Format 7 rewrites those rows after the usual pre-upgrade snapshot, so restoring that snapshot brings the previous file back.
 
 Desktop:
 
 - The macOS app shows the accepted-risk notice before the first conversation.
 - An Agents screen lists, adds and archives named agents, each with its own ceiling and voice. The composer can pick an agent, and a message that names one is routed to it.
-- Talk, voice settings and per-agent voices. Kokoro is the recommended voice. Pocket TTS speaks when that voice is selected, and only a voice model whose checksum matches is kept. Microphone audio stays in memory and off the approval path.
+- Talk, voice settings and per-agent voices. Kokoro is the recommended voice. Pocket TTS speaks when that voice is selected, and only a voice model whose checksum matches is kept. Microphone audio stays in memory and off the approval path. A voice whose speech engine is not linked into this build is rejected.
+- A Keychain read runs off the main thread. The local endpoint starts without waiting for it.
+- SwiftUI tests remove their temporary UserDefaults suites when they finish.
+- A run's file writes and edits can be put back with `heron undo-run` or `POST /api/runs/{run_id}/undo-files`. Restore goes newest first and stops at a file changed afterwards, unless that file's confirmation is given. A run that is still going is refused. The activity log gains one row, and the model is not given an undo tool.
 - A live activity timeline. Reminders can be paused without deleting them, and a task can be renamed from the list.
 - The window wraps long text, keeps the starter buttons and category chips inside the frame, and draws the dusk theme, motion and a command palette.
 
