@@ -5,10 +5,11 @@
 //! - The browser runs with its own profile in the Heron folder, never the user's own one, so it has
 //!   none of their logins or cookies unless they sign in there themselves.
 //! - Everything a page says is outside content, like a fetched page or an email.
-//! - Opening an address and following a plain link are "reading" and follow the same rule as
-//!   `web_fetch`: once outside content is in the conversation, only addresses that were already there
-//!   may be opened without asking. Pressing a button or typing into a field acts on a website, so it is
-//!   treated like running a command: asked about in "ask" mode, and always once outside content is present.
+//! - Opening an address the conversation already had is reading, like `web_fetch`: once outside
+//!   content is in the conversation, only those addresses may be opened without asking.
+//! - A click or a keystroke is an action. Once outside content is present, every one of them asks,
+//!   in every mode, including a link to an address that was already there. A button or a field also
+//!   asks in "ask" mode before that.
 //! - Internal addresses are refused before navigating and again after any redirect; downloads are off.
 //!
 //! The browser is spoken to over the Chrome DevTools Protocol on a local WebSocket.
@@ -566,13 +567,18 @@ pub fn tools() -> Vec<FnTool> {
             description: "Click an item on the open page by its number from the latest browser_open or browser_read. Returns the page as it is afterwards.",
             parameters: schema(json!({"id": {"type": "integer"}, "max_chars": limit.clone()}), &["id"]),
             summary: |a| format!("click {}", describe(a)),
-            // Following a link is reading. Pressing anything else may send, buy or change something.
-            // A link leads to an address the page chose, not the user, unless the user gave that address
-            // themselves. Pressing anything else may send, buy or change something on the site.
-            risk: |a, c| match link_target(a) {
-                Some(href) if c.seen_urls.contains(&href) => Effect::NetworkRead,
-                Some(_) => Effect::NetworkEgress,
-                None => Effect::ExternalWrite,
+            // Before any outside content, a link the conversation already had is reading. Anything
+            // else may send, buy or change something. Once outside content is present, the click
+            // itself asks, link or not.
+            risk: |a, c| {
+                if c.tainted.load(Ordering::SeqCst) {
+                    return Effect::ExternalWrite;
+                }
+                match link_target(a) {
+                    Some(href) if c.seen_urls.contains(&href) => Effect::NetworkRead,
+                    Some(_) => Effect::NetworkEgress,
+                    None => Effect::ExternalWrite,
+                }
             },
             detail: Some(|a, _| match link_target(a) {
                 Some(href) => format!("Follow the link {} to {href}", describe(a)),
@@ -612,5 +618,28 @@ mod tests {
     fn is_root_matches_the_effective_user() {
         let id = std::process::Command::new("/usr/bin/id").arg("-u").output().unwrap();
         assert_eq!(super::is_root(), String::from_utf8_lossy(&id.stdout).trim() == "0");
+    }
+
+    #[test]
+    fn a_click_after_outside_content_asks_even_for_a_known_link() {
+        use crate::permissions::{Call, Effect, Mode, Policy, Verdict};
+        *super::last_seen().lock().unwrap() = vec![super::Element { id: 3, kind: "link".into(), label: "Docs".into(), href: "https://example.com/docs".into() }];
+        let click = super::tools().into_iter().find(|t| t.name == "browser_click").unwrap();
+        let typed = super::tools().into_iter().find(|t| t.name == "browser_type").unwrap();
+        let args = serde_json::json!({"id": 3, "text": "hello"});
+        let tainted = crate::permissions::test_ctx(true);
+        tainted.seen_urls.note("https://example.com/docs");
+        assert_eq!((click.risk)(&args, &tainted), Effect::ExternalWrite);
+        assert_eq!((typed.risk)(&args, &tainted), Effect::ExternalWrite);
+        for mode in [Mode::Ask, Mode::Auto, Mode::Yolo] {
+            let policy = Policy::new(mode, &["browser_click:*".into(), "browser_type:*".into(), "*".into()], &[]);
+            for (tool, effect) in [("browser_click", (click.risk)(&args, &tainted)), ("browser_type", (typed.risk)(&args, &tainted))] {
+                let verdict = policy.decide(&Call { tool, summary: "click", effect, read_target: None }, &tainted);
+                assert_eq!(verdict, Verdict::Ask, "{mode:?} {tool}");
+            }
+        }
+        let clean = crate::permissions::test_ctx(false);
+        clean.seen_urls.note("https://example.com/docs");
+        assert_eq!((click.risk)(&args, &clean), Effect::NetworkRead, "a known link is still reading before any outside content");
     }
 }

@@ -480,6 +480,12 @@ impl Policy {
         if tainted && (effect.mutates() || effect.sends_out()) {
             return Verdict::Ask;
         }
+        // 6b. Operating another app. A permit names the apps and the goal; it is not an allow
+        // rule. Once outside content is present, every computer action asks, in every mode.
+        // An irreversible action asks even before that, unrestricted mode included.
+        if matches!(tool, "computer_act" | "computer_open_app") && (tainted || effect == Effect::Privileged) {
+            return Verdict::Ask;
+        }
         // ---- conveniences, from here on ----
         // 7. Plain reads of the working folder and of everything outside the user's own folders.
         if effect == Effect::LocalRead {

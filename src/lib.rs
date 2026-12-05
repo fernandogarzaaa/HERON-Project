@@ -7,6 +7,7 @@ pub mod browser;
 pub mod channel;
 pub mod channel_pair;
 pub mod cli_llm;
+pub mod computer;
 pub mod config;
 pub mod connectors;
 mod credential_transaction;
