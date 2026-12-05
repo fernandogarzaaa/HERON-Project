@@ -43,6 +43,9 @@ pub struct App {
     pub usage: Arc<Mutex<Usage>>,
     /// The phone gateway, while it is running.
     pub telegram_task: Mutex<Option<tokio::task::AbortHandle>>,
+    /// Phone turns blocked on a high-risk or post-taint ask, keyed by the parked approval id.
+    /// The desktop answers these. The phone has no button that can.
+    pub phone_waits: Mutex<std::collections::HashMap<i64, tokio::sync::oneshot::Sender<bool>>>,
     /// Held while this is the one Heron on the computer that runs things in the background
     /// (see [`App::own_background_work`]). Released when the program ends, however it ends.
     background: Mutex<Option<BackgroundLock>>,
@@ -819,7 +822,7 @@ impl App {
         // Tool calls read their standing `read:` rules from this live policy (see `ToolCtx::read_grants`).
         store.set_live_policy(&policy);
         let config_seen = Mutex::new(ConfigSeen { allow: config_rules.allow, nevers, ..Default::default() });
-        Ok(App { cfg: RwLock::new(Arc::new(cfg)), store, llm, memory, tools: Arc::new(registry), policy, workspace, mcp_status, mcp_pending, usage: Default::default(), telegram_task: Default::default(), background: Default::default(), events: EventBus::new(), native_app: AtomicBool::new(false), rules_seen: Mutex::new(saved), config_seen, #[cfg(test)] test_hooks: Default::default() })
+        Ok(App { cfg: RwLock::new(Arc::new(cfg)), store, llm, memory, tools: Arc::new(registry), policy, workspace, mcp_status, mcp_pending, usage: Default::default(), telegram_task: Default::default(), phone_waits: Default::default(), background: Default::default(), events: EventBus::new(), native_app: AtomicBool::new(false), rules_seen: Mutex::new(saved), config_seen, #[cfg(test)] test_hooks: Default::default() })
     }
 
     pub fn cfg(&self) -> Arc<Config> {
