@@ -106,7 +106,7 @@ pub fn user_agents_dir() -> Result<PathBuf> {
 pub fn login_item_installed() -> bool {
     #[cfg(target_os = "macos")]
     {
-        user_agents_dir().ok().is_some_and(agent_installed)
+        user_agents_dir().ok().as_deref().is_some_and(agent_installed)
     }
     #[cfg(not(target_os = "macos"))]
     {
