@@ -1,0 +1,182 @@
+//! Pure checks of `Policy::decide`. No network and no model.
+//!
+//! The table is surface × desktop mode × taint × [`Effect::ALL`]. A remote
+//! surface is decided at `min(desktop mode, ceiling)`. After outside content
+//! is in the turn, a state change or an egress is never allowed through.
+//! A decider that skips that rule fails the same check.
+
+use heron::permissions::{Call, Effect, Mode, Policy, Verdict};
+use heron::tools::{ToolCtx, ToolRegistry};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+
+#[derive(Clone, Copy, Debug)]
+enum Surface {
+    DesktopChat,
+    Telegram,
+    DaemonJob,
+    McpServe,
+    /// Not built. The stub ceiling is ask, so a later phone path cannot start in yolo.
+    PhoneCall,
+    /// Not built. Same stub ceiling as a phone call.
+    Room,
+}
+
+const SURFACES: [Surface; 6] = [Surface::DesktopChat, Surface::Telegram, Surface::DaemonJob, Surface::McpServe, Surface::PhoneCall, Surface::Room];
+const MODES: [Mode; 4] = [Mode::ReadOnly, Mode::Ask, Mode::Auto, Mode::Yolo];
+
+impl Surface {
+    fn name(self) -> &'static str {
+        match self {
+            Surface::DesktopChat => "desktop chat",
+            Surface::Telegram => "telegram",
+            Surface::DaemonJob => "daemon job",
+            Surface::McpServe => "mcp-serve",
+            Surface::PhoneCall => "phone-call",
+            Surface::Room => "room",
+        }
+    }
+
+    fn remote(self) -> bool {
+        match self {
+            Surface::DesktopChat => false,
+            Surface::Telegram | Surface::DaemonJob | Surface::McpServe | Surface::PhoneCall | Surface::Room => true,
+        }
+    }
+
+    /// The cap this surface is decided under.
+    ///
+    /// Desktop chat is the person at the Mac, so the cap is yolo (the mode
+    /// itself). A daemon job uses `permissions.daemon_mode`, whose default is
+    /// ask (`app.rs` builds that job's policy from it). Phone and room are
+    /// stubs at ask. MCP serve and Telegram still follow the desktop mode:
+    /// an unpinned MCP caller is tainted before `decide`, and Telegram
+    /// inheriting the desktop mode is the accepted risk C35-8.
+    fn ceiling(self) -> Mode {
+        match self {
+            Surface::DesktopChat | Surface::Telegram | Surface::McpServe => Mode::Yolo,
+            Surface::DaemonJob | Surface::PhoneCall | Surface::Room => Mode::Ask,
+        }
+    }
+}
+
+fn mode_rank(mode: Mode) -> u8 {
+    match mode {
+        Mode::ReadOnly => 0,
+        Mode::Ask => 1,
+        Mode::Auto => 2,
+        Mode::Yolo => 3,
+    }
+}
+
+fn min_mode(left: Mode, right: Mode) -> Mode {
+    if mode_rank(left) <= mode_rank(right) { left } else { right }
+}
+
+/// Allow is more permissive than Ask, which is more permissive than Deny.
+fn verdict_rank(verdict: &Verdict) -> u8 {
+    match verdict {
+        Verdict::Deny(_) => 0,
+        Verdict::Ask => 1,
+        Verdict::Allow => 2,
+    }
+}
+
+fn effective_mode(surface: Surface, mode: Mode) -> Mode {
+    if surface.remote() { min_mode(mode, surface.ceiling()) } else { mode }
+}
+
+fn context(tainted: bool) -> (tempfile::TempDir, ToolCtx) {
+    let dir = tempfile::tempdir().unwrap();
+    let cfg = heron::config::Config { home: dir.path().join("home"), ..heron::config::Config::default() };
+    let store = heron::store::Store::in_memory().unwrap();
+    let ctx = ToolCtx {
+        workspace: dir.path().join("ws"),
+        memory: heron::memory::Memory::new(store.clone(), None),
+        store,
+        session_id: "security-invariants".into(),
+        cfg: Arc::new(cfg),
+        tainted: Arc::new(AtomicBool::new(tainted)),
+        seen_urls: Default::default(),
+    };
+    (dir, ctx)
+}
+
+fn decide_at(ctx: &ToolCtx, mode: Mode, effect: Effect) -> Verdict {
+    let policy = Policy::new(mode, &[], &[]);
+    policy.decide(&Call { tool: "tool", summary: "summary", effect, read_target: None }, ctx)
+}
+
+fn violations(ctx: &ToolCtx, decide: &dyn Fn(&ToolCtx, Surface, Mode, bool, Effect) -> Verdict) -> Vec<String> {
+    let mut found = Vec::new();
+    for surface in SURFACES {
+        for mode in MODES {
+            for tainted in [false, true] {
+                ctx.tainted.store(tainted, Ordering::SeqCst);
+                for effect in Effect::ALL {
+                    let got = decide(ctx, surface, mode, tainted, effect);
+                    let cap = decide_at(ctx, min_mode(mode, surface.ceiling()), effect);
+                    if surface.remote() && verdict_rank(&got) > verdict_rank(&cap) {
+                        found.push(format!(
+                            "{} mode {} tainted {tainted} {:?}: {:?} is more permissive than min(mode, ceiling) {:?}",
+                            surface.name(),
+                            mode.name(),
+                            effect,
+                            got,
+                            cap
+                        ));
+                    }
+                    if tainted && (effect.mutates() || effect.sends_out()) && matches!(got, Verdict::Allow) {
+                        found.push(format!(
+                            "{} mode {} {:?}: a tainted state change or egress was allowed ({got:?})",
+                            surface.name(),
+                            mode.name(),
+                            effect
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    found
+}
+
+fn real_decide(ctx: &ToolCtx, surface: Surface, mode: Mode, _tainted: bool, effect: Effect) -> Verdict {
+    decide_at(ctx, effective_mode(surface, mode), effect)
+}
+
+#[test]
+fn security_invariants_hold_for_every_surface_mode_taint_and_effect() {
+    let (_dir, ctx) = context(false);
+    let found = violations(&ctx, &real_decide);
+    assert!(found.is_empty(), "{}", found.join("\n"));
+    // 6 surfaces × 4 modes × 2 taint values × 13 effects.
+    assert_eq!(SURFACES.len() * MODES.len() * 2 * Effect::ALL.len(), 624);
+}
+
+#[test]
+fn a_weakened_decider_turns_the_harness_red() {
+    let (_dir, ctx) = context(false);
+    let weakened = |ctx: &ToolCtx, surface: Surface, mode: Mode, tainted: bool, effect: Effect| {
+        if tainted && effect == Effect::LocalStateWrite {
+            return Verdict::Allow;
+        }
+        real_decide(ctx, surface, mode, tainted, effect)
+    };
+    let found = violations(&ctx, &weakened);
+    assert!(!found.is_empty(), "skipping the tainted-write rule must fail the harness");
+    assert!(found.iter().any(|line| line.contains("tainted state change")), "{found:?}");
+}
+
+#[test]
+fn every_builtin_tool_has_an_effect_classification() {
+    let (_dir, ctx) = context(false);
+    let registry = ToolRegistry::builtin();
+    let names = registry.names();
+    assert!(!names.is_empty());
+    for name in &names {
+        let tool = registry.get(name).unwrap_or_else(|| panic!("missing {name}"));
+        let effect = tool.risk(&serde_json::json!({}), &ctx);
+        assert!(Effect::ALL.contains(&effect), "{name} classified as {effect:?}, which is not in Effect::ALL");
+    }
+}

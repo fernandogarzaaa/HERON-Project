@@ -31,6 +31,8 @@ jobs:
           HERON_TEST_BROWSER: "1"
           # On macOS a Seatbelt test that cannot run fails instead of skipping.
           HERON_REQUIRE_SEATBELT: ${{ runner.os == 'macOS' && '1' || '' }}
+      - name: Security invariants
+        run: cargo test --locked --test security_invariants
       - name: Qualify native connector credential vault
         if: runner.os == 'macOS' || runner.os == 'Windows'
         # Exercise the real OS backend with disposable, profile-isolated keys.
