@@ -44,7 +44,7 @@ Heron reads and writes files, runs commands, searches and reads the web, keeps l
 
 ## Install
 
-Heron v1 is a research preview, qualified on macOS only. **No v1 release has been published yet.** The preview ships after the owner's 14-day trial (G9) and the [release checklist](docs/release-checklist.md). Until then, build it from source as shown below, then follow [Getting started on a Mac](docs/getting-started-mac.md): it takes you from installing a CLI to a first reply. The [releases page](https://github.com/fernandogarzaaa/HERON-Project/releases) and the one-line installers below still carry v0.3.1, the last beta, not the preview. The installers check the download against the published checksums before installing anything.
+Heron v1 is a research preview, qualified on macOS only. **No v1 release has been published yet.** The preview ships after the owner's 14-day trial (G9) and the [release checklist](docs/release-checklist.md). Until then, build it from source as shown below, then follow [Getting started on a Mac](docs/getting-started-mac.md): it takes you from installing a CLI to a first reply. The beta installers below are for [v0.3.2](https://github.com/fernandogarzaaa/HERON-Project/releases/tag/v0.3.2), not the preview. They check the download against the published checksums before installing anything.
 
 **macOS** (Apple silicon and Intel, macOS 14 or later; the qualified platform)
 
@@ -56,24 +56,32 @@ To build the preview yourself (needs Rust and Xcode 15.3 or later), run this fro
 
 That build has an ad-hoc signature, not a notarized one, so macOS may ask you to allow it the first time, under System Settings › Privacy & Security. When the preview is released, its `Heron-macos-universal.dmg` will be signed and notarized and open with a normal double-click.
 
-The v0.3.1 one-line installer:
+The v0.3.2 files, named as the release workflow publishes them:
+
+- [Heron-macos-universal.dmg](https://github.com/fernandogarzaaa/HERON-Project/releases/download/v0.3.2/Heron-macos-universal.dmg)
+- [Heron-Setup-windows-x64.exe](https://github.com/fernandogarzaaa/HERON-Project/releases/download/v0.3.2/Heron-Setup-windows-x64.exe)
+- [Heron-windows-x64.zip](https://github.com/fernandogarzaaa/HERON-Project/releases/download/v0.3.2/Heron-windows-x64.zip)
+- [Heron-linux-x64.tar.gz](https://github.com/fernandogarzaaa/HERON-Project/releases/download/v0.3.2/Heron-linux-x64.tar.gz)
+- [SHA256SUMS.txt](https://github.com/fernandogarzaaa/HERON-Project/releases/download/v0.3.2/SHA256SUMS.txt)
+
+The v0.3.2 one-line installer downloads the macOS or Linux asset above and checks it:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/fernandogarzaaa/HERON-Project/v0.3.1/scripts/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/fernandogarzaaa/HERON-Project/v0.3.2/scripts/install.sh | sh
 ```
 
 **Windows** (10 or 11, 64-bit; unqualified)
 
 ```powershell
-irm https://raw.githubusercontent.com/fernandogarzaaa/HERON-Project/v0.3.1/scripts/install.ps1 | iex
+irm https://raw.githubusercontent.com/fernandogarzaaa/HERON-Project/v0.3.2/scripts/install.ps1 | iex
 ```
 
-Or download `Heron-Setup-windows-x64.exe` and run it (no administrator rights needed), or unzip `Heron-windows-x64.zip` anywhere and open `Heron.exe`.
+Or download [Heron-Setup-windows-x64.exe](https://github.com/fernandogarzaaa/HERON-Project/releases/download/v0.3.2/Heron-Setup-windows-x64.exe) and run it (no administrator rights needed), or unzip [Heron-windows-x64.zip](https://github.com/fernandogarzaaa/HERON-Project/releases/download/v0.3.2/Heron-windows-x64.zip) anywhere and open `Heron.exe`.
 
 **Linux** (x86_64, requires fontconfig and OpenGL runtime libraries; unqualified)
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/fernandogarzaaa/HERON-Project/v0.3.1/scripts/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/fernandogarzaaa/HERON-Project/v0.3.2/scripts/install.sh | sh
 ```
 
 Then connect a model. The main path is a CLI you already use: install Claude Code or Codex, log in inside the CLI itself (for example `claude auth login`), then open Heron, which looks for it (or pick it as the provider in Settings). The Tier 1 CLIs and their login commands are in [docs/cli-providers.md](docs/cli-providers.md#tier-1-clis). On first launch Heron shows the risk notice, then walks you through the rest: tell Heron about yourself, and connect what you like. An API key, or the built-in demo, which needs no key, also works.

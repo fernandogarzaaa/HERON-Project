@@ -2,13 +2,33 @@
 
 ## Unreleased
 
-- Phone commands `/status`, `/pending` and `/mute` answer only the paired chat and do not repeat message content. After a reconnect, messages older than 15 minutes are held until `/catchup`. A pairing code lasts 5 minutes, and pairing a chat again waits for confirmation on this computer.
+## 0.3.2 — 2026-12-05
+
+Phone:
+
+- `/status`, `/pending` and `/mute` answer only the paired chat and do not repeat message content. After a reconnect, messages older than 15 minutes are held until `/catchup`. A pairing code lasts 5 minutes, and pairing a chat again waits for confirmation on this computer.
 - Telegram approval buttons are bound to one action. Allow once and Deny carry an approval id and an HMAC of that id, the chat, and a 10-minute expiry. A replay, a different chat, or an expired button is rejected. Only a local state write or a write inside the working folder can be allowed from the phone. High-risk actions and anything after outside content say to approve them at the Mac. An allow writes an `approved-via-phone` audit row.
-- Accepted risk C35-8 is retired. The risk notice is version 2, so it shows again. Phone turns are capped by the channel ceiling instead of inheriting a yolo desktop.
-- A Telegram turn uses the stricter of the desktop permission mode and that channel's ceiling. The ceiling defaults to ask and cannot be yolo, so a yolo desktop still asks before a phone shell. Ceilings are saved from the desktop settings endpoint.
+- A Telegram turn uses the stricter of the desktop permission mode and that channel's ceiling. The ceiling defaults to ask and cannot be yolo, so a yolo desktop still asks before a phone shell. Ceilings are saved from the desktop settings endpoint. Accepted risk C35-8 is retired. The risk notice is version 2, so it shows again.
+- The Telegram gateway keeps a durable outbox, fails closed when pairing cannot be revoked, and does not replay a detached turn after the pairing changes.
+
+Safety:
+
 - A pure security-invariants test checks every surface, mode, taint flag, and effect. A tainted state change or egress is never allowed through, and a decider that skips that rule fails the same check.
 - Bundled SQLite is the one shipped with rusqlite 0.43, which closes RUSTSEC-2026-0459 (a crafted `-wal` file could disclose uninitialised memory on restore).
 - Test builds refuse to open the real `~/.heron` directory. A fixture that created a SQLite trigger named `no_nevers` had been able to land in the account's own database when a test resolved `HERON_HOME` or the account home.
+- Only the owner's own events, MCP servers pinned in `mcp.trusted`, and confirmed memories are trusted. Ask rules force a prompt in every mode. Credential reads are named in the activity log. Web fetch fails closed on DNS, proxy and redirect tricks. Command sandboxing no longer follows a wrapper that is earlier on `PATH`.
+
+Desktop:
+
+- The macOS app shows the accepted-risk notice before the first conversation.
+- An Agents screen lists, adds and archives named agents, each with its own ceiling and voice. The composer can pick an agent, and a message that names one is routed to it.
+- Talk, voice settings and per-agent voices. Kokoro is the recommended voice. Pocket TTS speaks when that voice is selected, and only a voice model whose checksum matches is kept. Microphone audio stays in memory and off the approval path.
+- A live activity timeline. Reminders can be paused without deleting them, and a task can be renamed from the list.
+- The window wraps long text, keeps the starter buttons and category chips inside the frame, and draws the dusk theme, motion and a command palette.
+
+Accounts and connectors:
+
+- Several Google and Microsoft accounts can be connected. Settings can connect sources, re-run setup, and show the active model.
 - v1 Tier 1 CLIs are Claude Code (`claude-cli`) and Codex (`codex-cli`). OpenCode (`opencode-cli`) is not configured or tested yet in v1 and is labelled experimental: it passed the containment check, but its task gate has not been run.
 
 ## 0.3.1 — 2026-11-14
