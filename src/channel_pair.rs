@@ -359,7 +359,7 @@ pub fn send_imessage(store: &Store, text: &str) -> Result<()> {
         if !status.success() {
             bail!("Messages did not send to {}", who.chat_id);
         }
-        return Ok(());
+        Ok(())
     }
     #[cfg(not(target_os = "macos"))]
     {
