@@ -46,8 +46,8 @@ use std::time::Duration;
 use slint::{ComponentHandle, ModelRc, SharedString, VecModel, Weak};
 
 use crate::{
-    AuditRow, InboxRow, MainWindow, MemoryRow, ModelRow, RunStepRow, ScheduleRow, SessionRow,
-    SimpleRow, SuggestionRow, TaskRow, UsageDayRow,
+    AgentCard, AuditRow, GrantLine, InboxRow, MainWindow, MemoryRow, ModelRow, RunStepRow, ScheduleRow, SkillLine,
+    SessionRow, SimpleRow, SuggestionRow, TaskRow, UsageDayRow,
 };
 use heron::ui::views as logic;
 
@@ -55,6 +55,10 @@ use heron::ui::views as logic;
 /// reloading. The web UI reloads on every keystroke. The debounce keeps
 /// fast typing from firing a request per letter.
 const SEARCH_DEBOUNCE: Duration = Duration::from_millis(300);
+
+fn when_preview(text: &str) -> String {
+    heron::schedule::explain_phrase(text, chrono::Local::now())
+}
 
 /// Run-now poll: 60 polls of 1.5 seconds, the same 90-second window the
 /// web UI uses before it gives up and reloads anyway.
@@ -230,6 +234,7 @@ fn schedule_row(s: &logic::ScheduleItem) -> Option<ScheduleRow> {
         has_last_run: s.last_run.is_some(),
         uses_model: s.uses_model.unwrap_or(false),
         may: may_value(&s.allow).into(),
+        enabled: s.enabled,
     })
 }
 
@@ -378,14 +383,24 @@ pub fn refresh_memory(ui: Weak<MainWindow>, ctrl: &Arc<ViewsController>) {
         let Ok(items) = ctrl.bridge.list_memories(q).await else {
             return;
         };
+        let kind = {
+            let st = ctrl.state.lock().unwrap();
+            st.memory_kind.clone()
+        };
         let now = now_ts();
-        let rows: Vec<MemoryRow> = items.iter().filter_map(|m| memory_row(m, now)).collect();
+        let shown: Vec<&logic::MemoryItem> = items
+            .iter()
+            .filter(|m| logic::memory_matches_kind(m, &kind))
+            .collect();
+        let rows: Vec<MemoryRow> = shown.iter().filter_map(|m| memory_row(m, now)).collect();
         let empty: SharedString = if items.is_empty() {
             if query.trim().is_empty() {
                 "Nothing remembered yet. Tell Heron about yourself, or add something above.".into()
             } else {
                 format!("Nothing in memory matches \"{query}\".").into()
             }
+        } else if shown.is_empty() {
+            format!("Nothing saved under {kind}.").into()
         } else {
             SharedString::default()
         };
@@ -403,6 +418,38 @@ pub fn refresh_memory(ui: Weak<MainWindow>, ctrl: &Arc<ViewsController>) {
 }
 
 // ---------- tasks ----------
+
+pub fn refresh_agents(ui: Weak<MainWindow>, ctrl: &Arc<ViewsController>) {
+    let ctrl = ctrl.clone();
+    let rt = ctrl.rt.clone();
+    rt.spawn(async move {
+        let Ok(items) = ctrl.bridge.list_agents().await else {
+            return;
+        };
+        let rows: Vec<AgentCard> = items
+            .iter()
+            .map(|a| {
+                let calls = if a.call_names.is_empty() { String::new() } else { format!(" · {}", a.call_names.join(", ")) };
+                AgentCard {
+                    id: a.id.clone().into(),
+                    name: a.name.clone().into(),
+                    detail: format!("{}{calls}", a.mode_ceiling).into(),
+                    instructions: a.instructions.clone().into(),
+                    ceiling: a.mode_ceiling.clone().into(),
+                    voice: format!("{}:{}", if a.voice.engine.is_empty() { "kokoro" } else { a.voice.engine.as_str() }, if a.voice.voice_id.is_empty() { "af_heart" } else { a.voice.voice_id.as_str() }).into(),
+                }
+            })
+            .collect();
+        let empty: SharedString = if items.is_empty() { "No agents yet.".into() } else { SharedString::default() };
+        let _ = slint::invoke_from_event_loop(move || {
+            if let Some(window) = ui.upgrade() {
+                window.set_agents_rows(model_of(rows.clone()));
+                window.set_composer_agents(model_of(rows));
+                window.set_agents_empty_text(empty);
+            }
+        });
+    });
+}
 
 pub fn refresh_tasks(ui: Weak<MainWindow>, ctrl: &Arc<ViewsController>) {
     let ctrl = ctrl.clone();
@@ -443,7 +490,12 @@ pub fn refresh_reminders(ui: Weak<MainWindow>, ctrl: &Arc<ViewsController>) {
             tokio::join!(ctrl.bridge.list_schedules(), ctrl.bridge.get_inbox());
         let Ok(all) = schedules_res else { return };
         let Ok(inbox) = inbox_res else { return };
-        let schedules: Vec<logic::ScheduleItem> = all.into_iter().filter(|s| s.enabled).collect();
+        // A finished one-shot is disabled and has no next time. Leave those
+        // out. A job the user paused still has a next time, or a trigger.
+        let schedules: Vec<logic::ScheduleItem> = all
+            .into_iter()
+            .filter(|s| s.enabled || s.next_run.is_some() || s.trigger.is_some())
+            .collect();
         let rows: Vec<ScheduleRow> = schedules.iter().filter_map(schedule_row).collect();
         let delivered: Vec<InboxRow> = inbox.iter().map(inbox_row).collect();
         let schedules_empty: SharedString = if schedules.is_empty() {
@@ -790,7 +842,8 @@ pub fn refresh_usage(ui: Weak<MainWindow>, ctrl: &Arc<ViewsController>) {
             u.background_limit.to_string().into()
         };
         let bg_note: SharedString = format!(
-            "Suggestions, preparing ahead, taking over and reflection. {} used today. Reminders you set up yourself always run.",
+            "{} Suggestions, preparing ahead, taking over and reflection. {} used today. Reminders you set up yourself always run.",
+            logic::background_owner_note(u.background_owner),
             logic::fmt_int(u.background_today)
         )
         .into();
@@ -886,8 +939,77 @@ pub fn refresh_activity(ui: Weak<MainWindow>, ctrl: &Arc<ViewsController>) {
 /// Wire every forwarded callback on the Window and load the first state.
 /// The Shell calls this once, after creating the MainWindow. The Shell
 /// also calls `refresh_sidebar_state` on its 30-second tick.
+/// Reload local skill names and descriptions into Settings.
+pub fn refresh_skills(ui: Weak<MainWindow>, ctrl: &Arc<ViewsController>) {
+    let ctrl = ctrl.clone();
+    let rt = ctrl.rt.clone();
+    rt.spawn(async move {
+        let Ok(items) = ctrl.bridge.list_skills().await else {
+            return;
+        };
+        let rows: Vec<SkillLine> = items
+            .into_iter()
+            .map(|skill| {
+                let detail = if skill.version.is_empty() {
+                    skill.description
+                } else {
+                    format!("{} ({})", skill.description, skill.version)
+                };
+                SkillLine {
+                    name: skill.name.into(),
+                    detail: detail.into(),
+                }
+            })
+            .collect();
+        let _ = slint::invoke_from_event_loop(move || {
+            if let Some(window) = ui.upgrade() {
+                window.set_settings_skills(model_of(rows));
+            }
+        });
+    });
+}
+
+/// Reload standing rules and conversation grants into Settings.
+pub fn refresh_grants(ui: Weak<MainWindow>, ctrl: &Arc<ViewsController>) {
+    let ctrl = ctrl.clone();
+    let rt = ctrl.rt.clone();
+    rt.spawn(async move {
+        let (standing, session) = tokio::join!(
+            ctrl.bridge.list_standing_grants(),
+            ctrl.bridge.list_session_grants()
+        );
+        if standing.is_err() && session.is_err() {
+            return;
+        }
+        let mut rows: Vec<GrantLine> = Vec::new();
+        if let Ok(items) = standing {
+            rows.extend(items.into_iter().map(|g| GrantLine {
+                detail: logic::grant_detail(&g.rule, None).into(),
+                rule: g.rule.into(),
+                session: SharedString::default(),
+            }));
+        }
+        if let Ok(items) = session {
+            rows.extend(items.into_iter().map(|g| {
+                let detail = logic::grant_detail(&g.rule, Some(&g.title)).into();
+                GrantLine {
+                    rule: g.rule.into(),
+                    detail,
+                    session: g.session_id.into(),
+                }
+            }));
+        }
+        let _ = slint::invoke_from_event_loop(move || {
+            if let Some(window) = ui.upgrade() {
+                window.set_settings_grants(model_of(rows));
+            }
+        });
+    });
+}
+
 pub fn bind_window(window: &MainWindow, ctrl: &Arc<ViewsController>) {
     *ctrl.window.lock().unwrap() = Some(window.as_weak());
+    refresh_agents(window.as_weak(), ctrl);
 
     let c = ctrl.clone();
     let weak = window.as_weak();
@@ -904,6 +1026,11 @@ pub fn bind_window(window: &MainWindow, ctrl: &Arc<ViewsController>) {
             "awareness" => refresh_awareness(weak.clone(), &c),
             "usage" => refresh_usage(weak.clone(), &c),
             "activity" => refresh_activity(weak.clone(), &c),
+            "agents" => refresh_agents(weak.clone(), &c),
+            "settings" => {
+                refresh_grants(weak.clone(), &c);
+                refresh_skills(weak.clone(), &c);
+            }
             _ => {}
         }
     });
@@ -1004,6 +1131,125 @@ pub fn bind_window(window: &MainWindow, ctrl: &Arc<ViewsController>) {
             refresh_memory(weak, &ctrl);
         });
     });
+    let weak = window.as_weak();
+    let c = ctrl.clone();
+    window.on_memory_edit_memory(move |id, content| {
+        let content = content.to_string();
+        if content.trim().len() < 3 {
+            let weak = weak.clone();
+            let _ = slint::invoke_from_event_loop(move || {
+                if let Some(window) = weak.upgrade() {
+                    window.set_memory_save_error(SharedString::from(
+                        "Write a little more before saving the change.",
+                    ));
+                }
+            });
+            return;
+        }
+        let ctrl = c.clone();
+        let rt = ctrl.rt.clone();
+        let weak = weak.clone();
+        rt.spawn(async move {
+            let saved = ctrl.bridge.edit_memory(id as i64, &content).await.is_ok();
+            let weak_ui = weak.clone();
+            let _ = slint::invoke_from_event_loop(move || {
+                if let Some(window) = weak_ui.upgrade() {
+                    if saved {
+                        window.set_memory_editing_id(-1);
+                        window.set_memory_edit_text(SharedString::default());
+                        window.set_memory_save_error(SharedString::default());
+                    } else {
+                        window.set_memory_save_error(SharedString::from(
+                            "Could not save that change. Check the connection and retry.",
+                        ));
+                    }
+                }
+            });
+            if saved {
+                refresh_memory(weak, &ctrl);
+                ctrl.refresh_sidebar_state();
+            }
+        });
+    });
+    let weak = window.as_weak();
+    let c = ctrl.clone();
+    window.on_memory_kind_filter_changed(move |label| {
+        {
+            let mut st = c.state.lock().unwrap();
+            st.memory_kind = label.to_string();
+        }
+        refresh_memory(weak.clone(), &c);
+    });
+
+    let agents_weak = window.as_weak();
+    let agents = ctrl.clone();
+    window.on_agents_add_agent(move |name| {
+        let name = name.to_string();
+        if name.trim().is_empty() {
+            return;
+        }
+        let ctrl = agents.clone();
+        let rt = ctrl.rt.clone();
+        let weak = agents_weak.clone();
+        rt.spawn(async move {
+            let succeeded = ctrl.bridge.add_agent(&name).await.is_ok();
+            let weak_for_feedback = weak.clone();
+            let _ = slint::invoke_from_event_loop(move || {
+                if let Some(window) = weak_for_feedback.upgrade() {
+                    if succeeded {
+                        window.set_agents_new_name(SharedString::default());
+                        window.set_agents_save_error(SharedString::default());
+                    } else {
+                        window.set_agents_save_error(SharedString::from("Could not add that agent. The name may already be in use."));
+                    }
+                }
+            });
+            if succeeded {
+                refresh_agents(weak, &ctrl);
+            }
+        });
+    });
+    let agents_weak = window.as_weak();
+    let agents = ctrl.clone();
+    window.on_agents_save_edit(move |id, instructions, ceiling, voice| {
+        let id = id.to_string();
+        let instructions = instructions.to_string();
+        let ceiling = ceiling.to_string();
+        let voice = voice.to_string();
+        let ctrl = agents.clone();
+        let rt = ctrl.rt.clone();
+        let weak = agents_weak.clone();
+        rt.spawn(async move {
+            let succeeded = ctrl.bridge.edit_agent(&id, &instructions, &ceiling, &voice).await.is_ok();
+            let weak_for_feedback = weak.clone();
+            let _ = slint::invoke_from_event_loop(move || {
+                if let Some(window) = weak_for_feedback.upgrade() {
+                    if succeeded {
+                        window.set_agents_editing_id(SharedString::default());
+                        window.set_agents_save_error(SharedString::default());
+                    } else {
+                        window.set_agents_save_error(SharedString::from("Could not save that agent."));
+                    }
+                }
+            });
+            if succeeded {
+                refresh_agents(weak, &ctrl);
+            }
+        });
+    });
+    let agents_weak = window.as_weak();
+    let agents = ctrl.clone();
+    window.on_agents_archive_agent(move |id| {
+        let id = id.to_string();
+        let ctrl = agents.clone();
+        let rt = ctrl.rt.clone();
+        let weak = agents_weak.clone();
+        rt.spawn(async move {
+            if ctrl.bridge.archive_agent(&id).await.is_ok() {
+                refresh_agents(weak, &ctrl);
+            }
+        });
+    });
 
     let weak = window.as_weak();
     let c = ctrl.clone();
@@ -1065,6 +1311,43 @@ pub fn bind_window(window: &MainWindow, ctrl: &Arc<ViewsController>) {
     });
     let weak = window.as_weak();
     let c = ctrl.clone();
+    window.on_tasks_rename_task(move |id, title| {
+        let title = title.to_string();
+        if title.trim().is_empty() {
+            let weak = weak.clone();
+            let _ = slint::invoke_from_event_loop(move || {
+                if let Some(window) = weak.upgrade() {
+                    window.set_tasks_save_error(SharedString::from("Give the task a title."));
+                }
+            });
+            return;
+        }
+        let ctrl = c.clone();
+        let rt = ctrl.rt.clone();
+        let weak = weak.clone();
+        rt.spawn(async move {
+            let saved = ctrl.bridge.rename_task(id as i64, title.trim()).await.is_ok();
+            let weak_ui = weak.clone();
+            let _ = slint::invoke_from_event_loop(move || {
+                if let Some(window) = weak_ui.upgrade() {
+                    if saved {
+                        window.set_tasks_editing_id(-1);
+                        window.set_tasks_edit_title(SharedString::default());
+                        window.set_tasks_save_error(SharedString::default());
+                    } else {
+                        window.set_tasks_save_error(SharedString::from(
+                            "Could not rename that task. Check the connection and retry.",
+                        ));
+                    }
+                }
+            });
+            if saved {
+                refresh_tasks(weak, &ctrl);
+            }
+        });
+    });
+    let weak = window.as_weak();
+    let c = ctrl.clone();
     window.on_tasks_delete_task(move |id| {
         let ctrl = c.clone();
         let rt = ctrl.rt.clone();
@@ -1115,6 +1398,19 @@ pub fn bind_window(window: &MainWindow, ctrl: &Arc<ViewsController>) {
     });
     let weak = window.as_weak();
     let c = ctrl.clone();
+    window.on_reminders_set_schedule_enabled(move |id, enabled| {
+        let ctrl = c.clone();
+        let rt = ctrl.rt.clone();
+        let weak = weak.clone();
+        rt.spawn(async move {
+            if ctrl.bridge.set_schedule_enabled(id as i64, enabled).await.is_err() {
+                return;
+            }
+            refresh_reminders(weak, &ctrl);
+        });
+    });
+    let weak = window.as_weak();
+    let c = ctrl.clone();
     window.on_reminders_cancel_schedule(move |id| {
         let ctrl = c.clone();
         let rt = ctrl.rt.clone();
@@ -1154,10 +1450,17 @@ pub fn bind_window(window: &MainWindow, ctrl: &Arc<ViewsController>) {
         show_last_run(weak.clone(), &c, id as i64);
     });
     let weak = window.as_weak();
+    window.on_reminders_preview_when(move |text| {
+        if let Some(window) = weak.upgrade() {
+            window.set_reminders_when_preview(when_preview(&text).into());
+        }
+    });
+    let weak = window.as_weak();
     window.on_reminders_fill_daily_briefing(move || {
         if let Some(window) = weak.upgrade() {
             window.set_reminders_new_what("Give me a short morning briefing: my open tasks by priority, anything due today, and what I was working on most recently in my folder.".into());
             window.set_reminders_new_when("daily 08:00".into());
+            window.set_reminders_when_preview(when_preview("daily 08:00").into());
             window.set_reminders_new_may("read".into());
             window.set_reminders_new_may_index(0);
             window.set_reminders_new_quiet(false);
@@ -1168,6 +1471,18 @@ pub fn bind_window(window: &MainWindow, ctrl: &Arc<ViewsController>) {
         if let Some(window) = weak.upgrade() {
             window.set_reminders_new_what("Look at the new email. If it needs a reply from me today, tell me who it is from, what they need and a suggested reply. Do not reply yourself.".into());
             window.set_reminders_new_when("when an email arrives".into());
+            window.set_reminders_when_preview(when_preview("when an email arrives").into());
+            window.set_reminders_new_may("read".into());
+            window.set_reminders_new_may_index(0);
+            window.set_reminders_new_quiet(true);
+        }
+    });
+    let weak = window.as_weak();
+    window.on_reminders_fill_file_watch(move || {
+        if let Some(window) = weak.upgrade() {
+            window.set_reminders_new_what("A file in my notes changed. Tell me the name and, in one sentence, what looks different. Do not edit the file.".into());
+            window.set_reminders_new_when("when notes/*.md changes".into());
+            window.set_reminders_when_preview(when_preview("when notes/*.md changes").into());
             window.set_reminders_new_may("read".into());
             window.set_reminders_new_may_index(0);
             window.set_reminders_new_quiet(true);
@@ -1391,8 +1706,44 @@ pub fn bind_window(window: &MainWindow, ctrl: &Arc<ViewsController>) {
         });
     });
 
+    let weak = window.as_weak();
+    let c = ctrl.clone();
+    window.on_settings_revoke_grant(move |session, rule| {
+        let session = session.to_string();
+        let rule = rule.to_string();
+        let ctrl = c.clone();
+        let rt = ctrl.rt.clone();
+        let weak = weak.clone();
+        rt.spawn(async move {
+            let revoked = if session.is_empty() {
+                ctrl.bridge.revoke_standing_grant(&rule).await
+            } else {
+                ctrl.bridge.revoke_session_grant(&session, &rule).await
+            };
+            if revoked.is_ok() {
+                refresh_grants(weak, &ctrl);
+            }
+        });
+    });
+
+    let weak = window.as_weak();
+    let c = ctrl.clone();
+    window.on_settings_remove_skill(move |name| {
+        let name = name.to_string();
+        let ctrl = c.clone();
+        let rt = ctrl.rt.clone();
+        let weak = weak.clone();
+        rt.spawn(async move {
+            if ctrl.bridge.remove_skill(&name).await.is_ok() {
+                refresh_skills(weak, &ctrl);
+            }
+        });
+    });
+
     ctrl.refresh_sidebar_state();
     refresh_memory(window.as_weak(), ctrl);
+    refresh_grants(window.as_weak(), ctrl);
+    refresh_skills(window.as_weak(), ctrl);
     refresh_tasks(window.as_weak(), ctrl);
     refresh_reminders(window.as_weak(), ctrl);
     refresh_awareness(window.as_weak(), ctrl);

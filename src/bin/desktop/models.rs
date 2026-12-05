@@ -212,13 +212,82 @@ fn turn_index(chat: &view::ChatView, turn_id: u64) -> Option<usize> {
     })
 }
 
+/// One change to a list that is on screen.
+#[derive(Debug, PartialEq)]
+enum Change<T> {
+    Update(usize, T),
+    Insert(usize, T),
+    Remove(usize),
+}
+
+/// The changes that turn `shown` into `rows`. Two rows are the same row only when `id` says so, and
+/// a row is never rewritten into a different one: the part of the window built for it, and a press
+/// under way on it, would then belong to the other row. A row that is gone is removed, and the ones
+/// after it move up as themselves.
+fn changes<T: Clone + PartialEq, K: PartialEq>(shown: &[T], rows: &[T], id: impl Fn(&T) -> K) -> Vec<Change<T>> {
+    let mut now = shown.to_vec();
+    let mut out = Vec::new();
+    for (index, row) in rows.iter().enumerate() {
+        while index < now.len() && id(&now[index]) != id(row) && now[index + 1..].iter().any(|later| id(later) == id(row)) {
+            now.remove(index);
+            out.push(Change::Remove(index));
+        }
+        if index < now.len() && id(&now[index]) == id(row) {
+            if now[index] != *row {
+                now[index] = row.clone();
+                out.push(Change::Update(index, row.clone()));
+            }
+        } else {
+            now.insert(index, row.clone());
+            out.push(Change::Insert(index, row.clone()));
+        }
+    }
+    for index in (rows.len()..now.len()).rev() {
+        out.push(Change::Remove(index));
+    }
+    out
+}
+
+/// Make `model` hold exactly `rows` without replacing it, by the `changes` between them. False when
+/// the model is not a `VecModel`.
+fn update_in_place<T: Clone + PartialEq + 'static, K: PartialEq>(model: &ModelRc<T>, rows: &[T], id: impl Fn(&T) -> K) -> bool {
+    let Some(shown) = model.as_any().downcast_ref::<VecModel<T>>() else {
+        return false;
+    };
+    let on_screen: Vec<T> = shown.iter().collect();
+    for change in changes(&on_screen, rows, id) {
+        match change {
+            Change::Update(index, row) => shown.set_row_data(index, row),
+            Change::Insert(index, row) => shown.insert(index, row),
+            Change::Remove(index) => {
+                shown.remove(index);
+            }
+        }
+    }
+    true
+}
+
 /// Re-render one turn's row. A no-op when the turn is gone.
 fn sync_turn(window: &MainWindow, chat: &view::ChatView, turn_id: u64) {
     if let Some(index) = turn_index(chat, turn_id) {
         let messages = message_model(window);
         let model = vec_model(&messages);
         if index < model.row_count() {
-            let row = chat_msg_from_item(&chat.thread[index]);
+            let mut row = chat_msg_from_item(&chat.thread[index]);
+            // Slint rebuilds every row of a list whose model is replaced. A rebuilt step or approval
+            // card starts its fade again, and a card loses a button press that is under way. Keep the
+            // row's own models and change them in place, row for row by id, so what is on screen
+            // stays what it was and only a new step or card arrives.
+            if let Some(shown) = model.row_data(index) {
+                let steps: Vec<ToolStep> = row.steps.iter().collect();
+                if update_in_place(&shown.steps, &steps, |step| step.id.clone()) {
+                    row.steps = shown.steps;
+                }
+                let approvals: Vec<ApprovalRow> = row.approvals.iter().collect();
+                if update_in_place(&shown.approvals, &approvals, |card| card.id.clone()) {
+                    row.approvals = shown.approvals;
+                }
+            }
             model.set_row_data(index, row);
             bump_thread_version(window);
         }
@@ -357,6 +426,97 @@ pub fn push_note(window: &MainWindow, chat: &mut view::ChatView, text: &str) {
     bump_thread_version(window);
 }
 
+/// The words on screen, in order, for the owner's own clipboard.
+/// An empty row is left out. A note is not labelled as Heron.
+pub fn transcript(messages: &ModelRc<ChatMsg>) -> String {
+    let mut out = String::new();
+    for row in messages.iter() {
+        if row.text.is_empty() {
+            continue;
+        }
+        let who = match row.role.as_str() {
+            "user" => "You",
+            "note" => "Note",
+            _ => "Heron",
+        };
+        if !out.is_empty() {
+            out.push_str("\n\n");
+        }
+        out.push_str(who);
+        out.push('\n');
+        out.push_str(row.text.as_str());
+        for step in row.steps.iter() {
+            if step.label.is_empty() {
+                continue;
+            }
+            out.push_str("\n- ");
+            out.push_str(step.label.as_str());
+        }
+        for note in row.notes.iter() {
+            if note.is_empty() {
+                continue;
+            }
+            out.push('\n');
+            out.push_str(note.as_str());
+        }
+        if !row.failure.is_empty() {
+            out.push('\n');
+            out.push_str(row.failure.as_str());
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod transcript_tests {
+    use super::*;
+
+    fn row(role: &str, text: &str, step: Option<&str>) -> ChatMsg {
+        let steps = match step {
+            Some(label) => VecModel::from(vec![ToolStep {
+                id: "s".into(),
+                name: "read_file".into(),
+                label: label.into(),
+                summary: SharedString::default(),
+                risk: "low".into(),
+                state: "ok".into(),
+                preview: SharedString::default(),
+                expanded: false,
+            }]),
+            None => VecModel::default(),
+        };
+        ChatMsg {
+            role: role.into(),
+            text: text.into(),
+            body: StyledText::from_plain_text(text),
+            steps: ModelRc::new(steps),
+            approvals: ModelRc::new(VecModel::default()),
+            notes: ModelRc::new(VecModel::default()),
+            failure: SharedString::default(),
+            complete: true,
+            live: false,
+        }
+    }
+
+    #[test]
+    fn a_transcript_names_each_speaker_and_skips_an_empty_row() {
+        let mut failed = row("assistant", "I stopped", None);
+        failed.notes = ModelRc::new(VecModel::from(vec![SharedString::from("Allowed once")]));
+        failed.failure = "The folder was missing".into();
+        let messages = ModelRc::new(VecModel::from(vec![
+            row("user", "Hello", None),
+            row("assistant", "Hi", Some("Read the notes")),
+            row("note", "Saved", None),
+            row("assistant", "", None),
+            failed,
+        ]));
+        assert_eq!(
+            transcript(&messages),
+            "You\nHello\n\nHeron\nHi\n- Read the notes\n\nNote\nSaved\n\nHeron\nI stopped\nAllowed once\nThe folder was missing"
+        );
+    }
+}
+
 /// Flip a tool result row open or closed. View state only, no server call.
 pub fn toggle_step(window: &MainWindow, chat: &mut view::ChatView, id: &str) {
     chat.toggle_step(id);
@@ -396,5 +556,147 @@ pub fn answer_approval(
     });
     if let Some(turn_id) = found {
         sync_turn(window, chat, turn_id);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use slint::platform::software_renderer::{MinimalSoftwareWindow, PremultipliedRgbaColor, RepaintBufferType};
+    use slint::platform::{Platform, WindowAdapter};
+    use slint::{ComponentHandle, PhysicalSize, PlatformError};
+    use std::cell::Cell;
+    use std::rc::Rc;
+    use std::time::Duration;
+
+    const WIDTH: u32 = 1100;
+    const HEIGHT: u32 = 700;
+
+    thread_local!(static NOW: Cell<Duration> = const { Cell::new(Duration::ZERO) });
+
+    /// A headless window whose clock moves only when the test moves it, so a fade is at a known point.
+    struct Clocked(Rc<MinimalSoftwareWindow>);
+
+    impl Platform for Clocked {
+        fn create_window_adapter(&self) -> Result<Rc<dyn WindowAdapter>, PlatformError> {
+            Ok(self.0.clone())
+        }
+
+        fn duration_since_start(&self) -> Duration {
+            NOW.with(Cell::get)
+        }
+    }
+
+    fn wait(ms: u64) {
+        NOW.with(|now| now.set(now.get() + Duration::from_millis(ms)));
+        slint::platform::update_timers_and_animations();
+    }
+
+    fn frame(window: &MinimalSoftwareWindow) -> Vec<PremultipliedRgbaColor> {
+        window.request_redraw();
+        let mut pixels = vec![PremultipliedRgbaColor::default(); (WIDTH * HEIGHT) as usize];
+        window.draw_if_needed(|renderer| {
+            renderer.render(&mut pixels, WIDTH as usize);
+        });
+        pixels
+    }
+
+    fn changed(before: &[PremultipliedRgbaColor], after: &[PremultipliedRgbaColor]) -> usize {
+        before.iter().zip(after).filter(|(a, b)| (a.red, a.green, a.blue, a.alpha) != (b.red, b.green, b.blue, b.alpha)).count()
+    }
+
+    #[test]
+    fn steps_on_screen_stay_there_when_a_later_event_changes_nothing() {
+        let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+        slint::platform::set_platform(Box::new(Clocked(window.clone()))).expect("headless platform installs");
+        let ui = MainWindow::new().expect("main window builds");
+        ui.show().expect("main window shows");
+        window.set_size(PhysicalSize::new(WIDTH, HEIGHT));
+        ui.set_reduce_motion(false);
+        ui.set_current_view("chat".into());
+        ui.set_messages(ModelRc::new(VecModel::<ChatMsg>::default()));
+
+        let mut chat = view::ChatView::new();
+        let turn = begin_send(&ui, &mut chat, "Summarise yesterday's notes.");
+        for id in ["a", "b"] {
+            apply_chat_event(&ui, &mut chat, turn, ChatEvent::ToolStart { id: id.into(), name: "read_file".into(), summary: "notes/yesterday.md".into(), risk: "low".into() });
+            apply_chat_event(&ui, &mut chat, turn, ChatEvent::ToolEnd { id: id.into(), name: "read_file".into(), ok: true, preview: "Met Maya about the launch.".into() });
+        }
+        frame(&window);
+        wait(2_000);
+        let settled = frame(&window);
+
+        // The steps are drawn at all: without them the frame is a different one.
+        let steps = vec_model(&message_model(&ui)).row_data(1).expect("the reply row").steps;
+        assert_eq!(steps.row_count(), 2);
+
+        // Token counts arrive mid-turn and show nowhere in the thread. No time passes before the
+        // next frame, so a step that started its fade again would be drawn fainter here.
+        apply_chat_event(&ui, &mut chat, turn, ChatEvent::Usage { prompt: 120, completion: 8 });
+        let after_event = frame(&window);
+        assert_eq!(changed(&settled, &after_event), 0, "an event that changes nothing redrew the thread differently");
+
+        // The same holds for an approval card: it fades in once, then stays while events arrive.
+        apply_chat_event(
+            &ui,
+            &mut chat,
+            turn,
+            ChatEvent::Approval {
+                id: "ask".into(),
+                tool: "write_file".into(),
+                summary: "notes/yesterday.md".into(),
+                risk: "medium".into(),
+                detail: "notes/yesterday.md".into(),
+                always_rule: None,
+                can_always: false,
+                can_session: true,
+                tainted: false,
+            },
+        );
+        frame(&window);
+        wait(2_000);
+        let with_card = frame(&window);
+        assert!(changed(&settled, &with_card) > 0, "the approval card is drawn");
+        apply_chat_event(&ui, &mut chat, turn, ChatEvent::Usage { prompt: 140, completion: 9 });
+        assert_eq!(changed(&with_card, &frame(&window)), 0, "an event that changes nothing redrew the approval card");
+
+        // A third step joins the two that are there. They keep their rows; only the new one arrives.
+        apply_chat_event(&ui, &mut chat, turn, ChatEvent::ToolStart { id: "c".into(), name: "read_file".into(), summary: "notes/plan.md".into(), risk: "low".into() });
+        let shown = vec_model(&message_model(&ui)).row_data(1).expect("the reply row").steps;
+        assert!(shown == steps, "the reply's steps were replaced, which rebuilds every step row");
+        assert_eq!(shown.row_count(), 3);
+    }
+
+    #[test]
+    fn a_row_that_stays_is_never_rewritten_into_another_row() {
+        let same = |row: &(&'static str, u8)| row.0;
+        let (a, b, c) = (("a", 1), ("b", 1), ("c", 1));
+        // The first approval was answered while a second waits: the second moves up as itself.
+        // Writing its data over the first card would hand it a press that began on the first.
+        assert_eq!(changes(&[a, b], &[b], same), vec![Change::Remove(0)]);
+        assert_eq!(changes(&[a, b, c], &[a, c], same), vec![Change::Remove(1)]);
+        assert_eq!(changes(&[a, b, c], &[c], same), vec![Change::Remove(0), Change::Remove(0)]);
+        // The same row with new data is updated where it is.
+        assert_eq!(changes(&[a, b], &[a, ("b", 2)], same), vec![Change::Update(1, ("b", 2))]);
+        // A new row arrives at the end, or where it belongs.
+        assert_eq!(changes(&[a], &[a, b], same), vec![Change::Insert(1, b)]);
+        assert_eq!(changes(&[b], &[a, b], same), vec![Change::Insert(0, a)]);
+        // A different row in the same place replaces it: the old one goes, it is not renamed.
+        assert_eq!(changes(&[a], &[b], same), vec![Change::Insert(0, b), Change::Remove(1)]);
+        assert_eq!(changes(&[a, b], &[a, b], same), vec![]);
+        assert_eq!(changes(&[a, b], &[], same), vec![Change::Remove(1), Change::Remove(0)]);
+    }
+
+    #[test]
+    fn update_in_place_leaves_the_model_holding_the_new_rows() {
+        let same = |n: &i32| *n;
+        let model: ModelRc<i32> = ModelRc::new(VecModel::from(vec![1, 2, 3]));
+        for rows in [vec![1, 5], vec![1, 5, 8, 9], vec![9, 1], vec![3], vec![]] {
+            assert!(update_in_place(&model, &rows, same));
+            assert_eq!(model.iter().collect::<Vec<_>>(), rows);
+        }
+        // A model Rust did not build cannot be changed in place; the caller replaces it instead.
+        let mapped: ModelRc<i32> = ModelRc::new(slint::MapModel::new(VecModel::from(vec![1]), |n| n + 1));
+        assert!(!update_in_place(&mapped, &[2], same));
     }
 }

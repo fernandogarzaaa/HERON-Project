@@ -890,6 +890,38 @@ mod tests {
         assert_eq!(required(), cfg!(target_os = "macos"));
     }
 
+    /// A `sandbox-exec` earlier on `PATH` is never the one that runs: the wrapper is named by absolute path.
+    #[test]
+    #[cfg(target_os = "macos")]
+    fn a_sandbox_exec_earlier_on_path_is_not_used() {
+        // `active`, as `wrap` uses: with the sandbox switched off there is nothing to wrap.
+        if active(&Config::default()) != Kind::Seatbelt {
+            return skip_seatbelt_test(&format!("Seatbelt is not in effect here ({})", active(&Config::default()).name()));
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let marker = dir.path().join("fake-ran");
+        let fake = dir.path().join("sandbox-exec");
+        std::fs::write(&fake, format!("#!/bin/sh\ntouch '{}'\nexit 0\n", marker.display())).unwrap();
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let spec = cli_spec("codex-cli");
+        let (program, prefix) = wrap(&Config::default(), dir.path(), &Profile::Cli { spec: &spec, binary_dir: PathBuf::from("/usr/bin"), extra_read: vec![] }).unwrap();
+        // The child's own PATH puts the fake first, as a hostile or careless PATH would. Only the child's
+        // environment is set: changing this process's PATH would race other tests that spawn children.
+        let status = std::process::Command::new(&program)
+            .args(&prefix)
+            .arg("/usr/bin/true")
+            .env_clear()
+            .env("PATH", format!("{}:/usr/bin:/bin", dir.path().display()))
+            .current_dir(dir.path())
+            .status()
+            .unwrap();
+        assert!(!marker.exists(), "the fake sandbox-exec on PATH ran instead of {SANDBOX_EXEC}");
+        assert!(status.success(), "the real sandbox-exec ran /usr/bin/true: {status}");
+    }
+
     #[test]
     #[cfg(unix)]
     fn a_sandbox_program_is_trusted_only_when_no_one_else_can_replace_it() {

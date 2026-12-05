@@ -58,7 +58,44 @@ pub struct UsageTokens {
     pub completion_tokens: u64,
 }
 
-/// `GET /memories` item. Search results add `score`.
+/// One local skill from `GET /skills`. The body is not included.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct SkillItem {
+    pub name: String,
+    pub description: String,
+    #[serde(default)]
+    pub version: String,
+}
+
+/// One standing allow rule from `GET /grants`.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct StandingGrant {
+    #[serde(default)]
+    pub kind: String,
+    pub rule: String,
+}
+
+/// One conversation grant from `GET /session-grants`.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct SessionGrant {
+    pub session_id: String,
+    #[serde(default)]
+    pub title: String,
+    pub rule: String,
+}
+
+/// The line Settings shows for a grant. The rule text stays exact.
+pub fn grant_detail(rule: &str, conversation: Option<&str>) -> String {
+    match conversation {
+        None => format!("{rule} — allowed until you revoke it"),
+        Some(title) if title.trim().is_empty() => {
+            format!("{rule} — allowed in one conversation, until you revoke it")
+        }
+        Some(title) => format!("{rule} — allowed in “{title}”, until you revoke it"),
+    }
+}
+
+/// `GET /memories` item. Search results add `score` and `matched`.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct MemoryItem {
     pub id: i64,
@@ -77,6 +114,9 @@ pub struct MemoryItem {
     pub confirmed: bool,
     #[serde(default)]
     pub score: Option<f64>,
+    /// Which of the search's rankings found this result. Empty in the list of all memories.
+    #[serde(default)]
+    pub matched: Vec<String>,
 }
 
 /// `GET /tasks` item.
@@ -94,6 +134,29 @@ pub struct TaskItem {
     pub created_at: i64,
     #[serde(default)]
     pub owner: String,
+}
+
+/// One named agent on the Agents screen. `heron` is the default and is not archived.
+#[derive(Clone, Debug, Deserialize)]
+pub struct AgentItem {
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub mode_ceiling: String,
+    #[serde(default)]
+    pub call_names: Vec<String>,
+    #[serde(default)]
+    pub instructions: String,
+    #[serde(default)]
+    pub voice: AgentVoiceJson,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+pub struct AgentVoiceJson {
+    #[serde(default)]
+    pub engine: String,
+    #[serde(default)]
+    pub voice_id: String,
 }
 
 /// `GET /schedules` item, with the three computed fields the server adds.
@@ -334,6 +397,9 @@ pub struct UsageReport {
     pub background_today: u64,
     #[serde(default)]
     pub background_limit: u64,
+    /// True when this Heron holds the lock for reminders and scheduled jobs.
+    #[serde(default)]
+    pub background_owner: bool,
     #[serde(default)]
     pub session: UsageTokens,
     #[serde(default)]
@@ -619,6 +685,33 @@ pub fn kind_label(kind: &str) -> &'static str {
     }
 }
 
+/// The Memory view's category chip, as the stored kind. `None` is every category.
+/// "Fact" also covers a kind the view would label as a fact.
+pub fn memory_kind_key(label: &str) -> Option<&'static str> {
+    match label.trim() {
+        "" | "All" => None,
+        "About me" | "profile" => Some("profile"),
+        "Preference" | "preference" => Some("preference"),
+        "How I like things done" | "workflow" => Some("workflow"),
+        "Project" | "project" => Some("project"),
+        "Person" | "person" => Some("person"),
+        "Fact" | "fact" => Some("fact"),
+        _ => None,
+    }
+}
+
+/// Whether a memory belongs under the category chip the view has selected.
+pub fn memory_matches_kind(item: &MemoryItem, label: &str) -> bool {
+    match memory_kind_key(label) {
+        None => true,
+        Some("fact") => !matches!(
+            item.kind.as_str(),
+            "profile" | "preference" | "workflow" | "project" | "person"
+        ),
+        Some(kind) => item.kind == kind,
+    }
+}
+
 /// Where a confirmed memory came from, as the Memory view shows it.
 pub fn confirmed_source_label(source: &str) -> &'static str {
     match source {
@@ -645,7 +738,7 @@ pub fn unconfirmed_origin_label(source: &str) -> &'static str {
 /// The meta line under a memory row. Mirrors `loadMemory` exactly,
 /// including the "not used in over a month" rule.
 pub fn memory_meta(item: &MemoryItem, now_ts: i64) -> String {
-    if item.confirmed {
+    let mut meta = if item.confirmed {
         let mut meta = format!(
             "{}, {}",
             confirmed_source_label(&item.source),
@@ -660,7 +753,26 @@ pub fn memory_meta(item: &MemoryItem, now_ts: i64) -> String {
             "Picked up from {}, not confirmed by you. Heron treats it as possibly wrong.",
             unconfirmed_origin_label(&item.source)
         )
+    };
+    // A search result says which of the search's rankings found it. The score cannot tell a close
+    // match from a loose one: it also grows with importance and recency. Two kinds of evidence that
+    // agree can: a word in common, and text that is alike overall. `likeness` and `spelling` are
+    // both the second kind (the built-in model's likeness is the spelling measure), so the rule
+    // reads the same whichever model is in use. The list of all memories has no rankings, so it
+    // gets no note.
+    if item.matched.is_empty() {
+        return meta;
     }
+    let found_by = |rankings: &[&str]| item.matched.iter().any(|m| rankings.contains(&m.as_str()));
+    let note = if found_by(&["words"]) && found_by(&["likeness", "spelling"]) {
+        "Recalled because it was close to your search"
+    } else {
+        "Recalled as a loose match for your search"
+    };
+    // The unconfirmed line already ends its sentence.
+    meta.push_str(if meta.ends_with('.') { " " } else { ". " });
+    meta.push_str(note);
+    meta
 }
 
 /// The meta line under a task row: owner badge, due date, notes, joined
@@ -697,6 +809,9 @@ pub fn schedule_meta(item: &ScheduleItem) -> String {
     } else {
         cron_text(&item.cron)
     };
+    if !item.enabled {
+        meta.insert_str(0, "Paused. ");
+    }
     meta.push_str(&format!(" — {}", may_text(&item.allow)));
     if item.quiet {
         meta.push_str(", speaks up only when needed");
@@ -748,6 +863,15 @@ pub fn suggestion_title(item: &Suggestion) -> String {
     }
 }
 
+/// Who is running reminders and scheduled jobs, as Usage shows it.
+pub fn background_owner_note(owner: bool) -> &'static str {
+    if owner {
+        "This Heron is running reminders and scheduled jobs."
+    } else {
+        "Another Heron on this computer is running reminders and scheduled jobs. This one takes over if that one stops."
+    }
+}
+
 /// The footer line in the sidebar: model and session token count.
 pub fn sidebar_footer(state: &AppState) -> String {
     let used = state.usage.prompt_tokens + state.usage.completion_tokens;
@@ -781,12 +905,21 @@ pub trait ViewsBridge: Send + Sync {
     async fn add_memory(&self, content: &str, kind: &str) -> BridgeResult<i64>;
     async fn delete_memory(&self, id: i64) -> BridgeResult<()>;
     async fn confirm_memory(&self, id: i64) -> BridgeResult<()>;
+    /// Replace the wording of one memory. The previous wording is kept as history.
+    async fn edit_memory(&self, id: i64, content: &str) -> BridgeResult<i64>;
 
     // Tasks
     async fn list_tasks(&self) -> BridgeResult<Vec<TaskItem>>;
     async fn add_task(&self, title: &str) -> BridgeResult<i64>;
     async fn set_task_status(&self, id: i64, status: &str) -> BridgeResult<()>;
+    async fn rename_task(&self, id: i64, title: &str) -> BridgeResult<()>;
     async fn delete_task(&self, id: i64) -> BridgeResult<()>;
+
+    // Agents
+    async fn list_agents(&self) -> BridgeResult<Vec<AgentItem>>;
+    async fn add_agent(&self, name: &str) -> BridgeResult<()>;
+    async fn archive_agent(&self, id: &str) -> BridgeResult<()>;
+    async fn edit_agent(&self, id: &str, instructions: &str, ceiling: &str, voice: &str) -> BridgeResult<()>;
 
     // Reminders
     async fn list_schedules(&self) -> BridgeResult<Vec<ScheduleItem>>;
@@ -798,6 +931,7 @@ pub trait ViewsBridge: Send + Sync {
         quiet: bool,
     ) -> BridgeResult<i64>;
     async fn set_schedule_may(&self, id: i64, may: &str) -> BridgeResult<()>;
+    async fn set_schedule_enabled(&self, id: i64, enabled: bool) -> BridgeResult<()>;
     async fn run_schedule_now(&self, id: i64) -> BridgeResult<()>;
     async fn schedule_runs(&self, id: i64) -> BridgeResult<Vec<ScheduleRun>>;
     async fn delete_schedule(&self, id: i64) -> BridgeResult<()>;
@@ -826,6 +960,16 @@ pub trait ViewsBridge: Send + Sync {
 
     // Activity
     async fn get_audit(&self) -> BridgeResult<AuditLog>;
+
+    // Permissions in force, shown in Settings.
+    async fn list_standing_grants(&self) -> BridgeResult<Vec<StandingGrant>>;
+    async fn list_session_grants(&self) -> BridgeResult<Vec<SessionGrant>>;
+    async fn revoke_standing_grant(&self, rule: &str) -> BridgeResult<()>;
+    async fn revoke_session_grant(&self, session_id: &str, rule: &str) -> BridgeResult<()>;
+
+    // Local skill files. A skill is instructions, not a permission.
+    async fn list_skills(&self) -> BridgeResult<Vec<SkillItem>>;
+    async fn remove_skill(&self, name: &str) -> BridgeResult<()>;
 }
 
 // ---------- view state: what the components show ----------
@@ -840,8 +984,10 @@ pub struct ViewsState {
     pub current_session: Option<String>,
     pub memories: Vec<MemoryItem>,
     pub memory_query: String,
+    /// Category chip on the Memory view. Empty shows every kind.
+    pub memory_kind: String,
     pub tasks: Vec<TaskItem>,
-    /// Only enabled schedules, as the Reminders view shows them.
+    /// Every schedule, including paused ones. A paused job stays in the list.
     pub schedules: Vec<ScheduleItem>,
     pub inbox: Vec<InboxItem>,
     pub awareness: Option<Awareness>,
@@ -900,8 +1046,12 @@ impl ViewsState {
     }
 
     pub async fn refresh_reminders(&mut self, bridge: &dyn ViewsBridge) -> BridgeResult<()> {
-        let all = bridge.list_schedules().await?;
-        self.schedules = all.into_iter().filter(|s| s.enabled).collect();
+        self.schedules = bridge
+            .list_schedules()
+            .await?
+            .into_iter()
+            .filter(|s| s.enabled || s.next_run.is_some() || s.trigger.is_some())
+            .collect();
         self.inbox = bridge.get_inbox().await?;
         Ok(())
     }
@@ -1133,6 +1283,34 @@ mod tests {
     }
 
     #[test]
+    fn memory_kind_chips_keep_facts_together() {
+        let fact = MemoryItem {
+            id: 1,
+            kind: "fact".into(),
+            content: "tea".into(),
+            tags: String::new(),
+            importance: 0.5,
+            created_at: 0,
+            updated_at: 0,
+            uses: 0,
+            source: "user".into(),
+            confirmed: true,
+            score: None,
+            matched: Vec::new(),
+        };
+        let mut note = fact.clone();
+        note.kind = "note".into();
+        let mut person = fact.clone();
+        person.kind = "person".into();
+        assert!(memory_matches_kind(&fact, ""));
+        assert!(memory_matches_kind(&fact, "Fact"));
+        assert!(memory_matches_kind(&note, "Fact"));
+        assert!(!memory_matches_kind(&person, "Fact"));
+        assert!(memory_matches_kind(&person, "Person"));
+        assert_eq!(memory_kind_key("All"), None);
+    }
+
+    #[test]
     fn memory_meta_confirmed_and_stale() {
         let mut m: MemoryItem = serde_json::from_str(memory_json()).unwrap();
         let now = local_ts(2026, 11, 13, 2, 13);
@@ -1147,6 +1325,26 @@ mod tests {
         m.confirmed = false;
         m.source = "email".to_string();
         assert!(memory_meta(&m, now).starts_with("Picked up from your email"));
+        // A score alone says nothing about closeness: the search's own scores stay under 0.1.
+        m.score = Some(0.05);
+        assert!(memory_meta(&m, now).ends_with("Heron treats it as possibly wrong."));
+        m.matched = vec!["words".to_string(), "likeness".to_string()];
+        assert!(memory_meta(&m, now).ends_with("possibly wrong. Recalled because it was close to your search"));
+        m.matched = vec!["likeness".to_string()];
+        assert!(memory_meta(&m, now).ends_with("possibly wrong. Recalled as a loose match for your search"));
+        // With a neural model a third ranking runs. Alike in meaning and in spelling, with no word
+        // in common, is still one kind of evidence; a shared word with either likeness is two.
+        m.matched = vec!["likeness".to_string(), "spelling".to_string()];
+        assert!(memory_meta(&m, now).ends_with("Recalled as a loose match for your search"));
+        m.matched = vec!["words".to_string(), "spelling".to_string()];
+        assert!(memory_meta(&m, now).ends_with("Recalled because it was close to your search"));
+        m.matched = vec!["words".to_string()];
+        assert!(memory_meta(&m, now).ends_with("Recalled as a loose match for your search"));
+        m.matched = vec!["likeness".to_string()];
+        m.confirmed = true;
+        m.uses = 3;
+        m.updated_at = now;
+        assert_eq!(memory_meta(&m, now), "Saved, Nov 13, 2:13 AM. Recalled as a loose match for your search");
     }
 
     #[test]
@@ -1196,6 +1394,9 @@ mod tests {
             schedule_meta(&s),
             "Every day at 8:00 AM. Next: Nov 14, 8:00 AM — read only. Last ran Nov 13, 8:00 AM, used 1240 tokens"
         );
+        let mut paused = s.clone();
+        paused.enabled = false;
+        assert!(schedule_meta(&paused).starts_with("Paused. "));
         assert_eq!(schedule_title(&s), "Brief me");
         assert_eq!(schedule_kind_tag(&s), None);
     }
@@ -1231,6 +1432,12 @@ mod tests {
         assert_eq!(tok(1_240_000), "1.2M");
         assert_eq!(tok(10_000_000), "10M");
         assert_eq!(tok(12_500_000), "13M");
+    }
+
+    #[test]
+    fn background_owner_note_names_who_runs_scheduled_work() {
+        assert!(background_owner_note(true).starts_with("This Heron is running"));
+        assert!(background_owner_note(false).starts_with("Another Heron"));
     }
 
     #[test]
