@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Bundled SQLite is the one shipped with rusqlite 0.43, which closes RUSTSEC-2026-0459 (a crafted `-wal` file could disclose uninitialised memory on restore).
 - Test builds refuse to open the real `~/.heron` directory. A fixture that created a SQLite trigger named `no_nevers` had been able to land in the account's own database when a test resolved `HERON_HOME` or the account home.
 - v1 Tier 1 CLIs are Claude Code (`claude-cli`) and Codex (`codex-cli`). OpenCode (`opencode-cli`) is not configured or tested yet in v1 and is labelled experimental: it passed the containment check, but its task gate has not been run.
 
