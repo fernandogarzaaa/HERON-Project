@@ -10,6 +10,10 @@ import HeronCore
 /// The long list renders through an `NSHostingView` (item 41b), because it has to show the page's one scroll view.
 @MainActor
 final class NeverSnapshotTests: XCTestCase {
+    override func tearDown() {
+        TestDefaults.removeAll()
+        super.tearDown()
+    }
     private func loadedStore(seed: (PreviewCoreClient) -> Void = { _ in }) async -> (SettingsStore, PreviewCoreClient) {
         let client = PreviewCoreClient()
         seed(client)
@@ -41,7 +45,7 @@ final class NeverSnapshotTests: XCTestCase {
     // MARK: A long list at the smallest window
 
     private func permissionsPage(_ client: PreviewCoreClient) async -> AppModel {
-        let defaults = UserDefaults(suiteName: "heron.tests.\(UUID().uuidString)")!
+        let defaults = TestDefaults.make()
         let model = AppModel(client: client, preferences: DisplayPreferences(defaults: defaults), userFirstName: "Sam")
         await model.settings.load()
         return model
