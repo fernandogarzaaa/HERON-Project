@@ -52,6 +52,9 @@ struct FrameState {
     session_id: Option<String>,
     /// Set once, by the first mutating call.
     snapshot: Option<Taken>,
+    /// Held from the run's first file write until the run ends, so another process can see
+    /// that the run is still going and will not undo it underneath a write.
+    files: Option<crate::run_undo::LiveGuard>,
 }
 
 #[derive(Clone)]
@@ -132,6 +135,17 @@ impl RunFrame {
 
     pub fn snapshot_taken(&self) -> bool {
         self.state().snapshot.is_some()
+    }
+
+    /// Remember a file checkpoint against this run, and hold the run's live lock from the first one.
+    pub fn note_checkpoint(&self, session_id: &str, checkpoint_id: i64) -> Result<()> {
+        {
+            let mut st = self.state();
+            if st.files.is_none() {
+                st.files = Some(crate::run_undo::hold(&self.store, &self.run_id)?);
+            }
+        }
+        crate::run_undo::record(&self.store, &self.run_id, session_id, checkpoint_id)
     }
 
     /// The snapshot to compare against and the session to blame, once a mutating call has run.
