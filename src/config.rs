@@ -8,6 +8,10 @@ use std::path::{Path, PathBuf};
 // Serialize read-modify-write operations on the legacy secrets file.
 static LEGACY_SECRETS_WRITE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
+/// When set, a secret read panics. Startup tests use it to prove the Keychain is not touched yet.
+#[cfg(test)]
+pub(crate) static FORBID_SECRET_READS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Config {
@@ -773,6 +777,10 @@ impl Config {
     /// A secret saved from the app. Kept in the operating system's credential store (macOS Keychain,
     /// Windows Credential Manager) where there is one; otherwise in an owner-only file in the Heron folder.
     pub fn secret(&self, name: &str) -> Option<String> {
+        #[cfg(test)]
+        if FORBID_SECRET_READS.load(std::sync::atomic::Ordering::SeqCst) {
+            panic!("a secret was read while startup must not touch the keychain");
+        }
         vault::get(&self.home, name).or_else(|| self.file_secrets().get(name).and_then(|k| k.as_str()).filter(|k| !k.is_empty()).map(|k| k.to_string()))
     }
 
@@ -874,6 +882,10 @@ impl Config {
     /// with no vault no such entry can exist, so the answer there is `None`. The error carries a fixed
     /// message: the OS's own text can name accounts, so it goes to the log only.
     pub fn vault_only_secret_checked(&self, name: &str) -> Result<Option<String>> {
+        #[cfg(test)]
+        if FORBID_SECRET_READS.load(std::sync::atomic::Ordering::SeqCst) {
+            panic!("a secret was read while startup must not touch the keychain");
+        }
         if !self.vault_available() {
             return Ok(None);
         }
@@ -1309,21 +1321,41 @@ mod vault_backend {
     fn entry(key: &str) -> Result<keyring::Entry, String> {
         keyring::Entry::new("Heron", key).map_err(|_| "OS vault entry cannot be opened".to_string())
     }
+    fn off_main<T: Send>(work: impl FnOnce() -> T + Send) -> T {
+        // Security framework calls on the main thread log "should not be called on the main thread"
+        // and a Keychain prompt there blocks the process. Run them on a worker thread.
+        #[cfg(target_os = "macos")]
+        if on_main_thread() {
+            return std::thread::scope(|scope| scope.spawn(work).join().unwrap_or_else(|e| std::panic::resume_unwind(e)));
+        }
+        work()
+    }
     pub fn read(key: &str) -> Result<Option<String>, String> {
-        match entry(key)?.get_password() {
+        off_main(|| match entry(key)?.get_password() {
             Ok(value) => Ok(Some(value)),
             Err(keyring::Error::NoEntry) => Ok(None),
             Err(error) => Err(error.to_string()),
-        }
+        })
     }
     pub fn write(key: &str, value: &str) -> Result<(), String> {
-        entry(key)?.set_password(value).map_err(|error| error.to_string())
+        let value = value.to_string();
+        let key = key.to_string();
+        off_main(move || entry(&key)?.set_password(&value).map_err(|error| error.to_string()))
     }
     pub fn delete(key: &str) -> Result<(), String> {
-        match entry(key)?.delete_credential() {
+        let key = key.to_string();
+        off_main(move || match entry(&key)?.delete_credential() {
             Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
             Err(error) => Err(error.to_string()),
+        })
+    }
+
+    #[cfg(target_os = "macos")]
+    fn on_main_thread() -> bool {
+        extern "C" {
+            fn pthread_main_np() -> i32;
         }
+        unsafe { pthread_main_np() != 0 }
     }
 }
 

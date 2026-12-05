@@ -99,7 +99,11 @@ pub trait Llm: Send + Sync {
 pub struct HttpLlm {
     client: reqwest::Client,
     base_url: String,
-    api_key: Option<String>,
+    /// The settings the key is read from, on the first request. Reading it in
+    /// `from_config` asked the macOS Keychain during startup, on the main thread,
+    /// and a prompt there held up `heron serve --print-endpoint`.
+    cfg: Config,
+    api_key: std::sync::OnceLock<Option<String>>,
     models: Vec<String>,
     embedding_model: String,
     max_tokens: u32,
@@ -118,7 +122,8 @@ impl HttpLlm {
         Ok(HttpLlm {
             client,
             base_url: cfg.llm.base_url.trim_end_matches('/').to_string(),
-            api_key: cfg.api_key(),
+            cfg: cfg.clone(),
+            api_key: std::sync::OnceLock::new(),
             models,
             embedding_model: cfg.llm.embedding_model.clone(),
             max_tokens: cfg.llm.max_tokens,
@@ -126,9 +131,13 @@ impl HttpLlm {
         })
     }
 
+    fn key(&self) -> Option<&str> {
+        self.api_key.get_or_init(|| self.cfg.api_key()).as_deref()
+    }
+
     fn post(&self, path: &str) -> reqwest::RequestBuilder {
         let mut rb = self.client.post(format!("{}{}", self.base_url, path));
-        if let Some(k) = &self.api_key {
+        if let Some(k) = self.key() {
             rb = rb.bearer_auth(k);
         }
         rb
@@ -889,5 +898,18 @@ mod tests {
             !is_demo(&cfg),
             "selecting a CLI provider must not silently return canned demo answers"
         );
+    }
+
+    #[test]
+    fn the_http_client_is_built_without_reading_the_api_key() {
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = Config { home: dir.path().join("home"), ..Default::default() };
+        cfg.ensure_home().unwrap();
+        cfg.store_api_key("sk-test").unwrap();
+        crate::config::FORBID_SECRET_READS.store(true, std::sync::atomic::Ordering::SeqCst);
+        let built = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| HttpLlm::from_config(&cfg)));
+        crate::config::FORBID_SECRET_READS.store(false, std::sync::atomic::Ordering::SeqCst);
+        let llm = built.expect("building the HTTP client read the API key").unwrap();
+        assert_eq!(llm.key(), Some("sk-test"));
     }
 }
