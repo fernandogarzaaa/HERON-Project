@@ -174,10 +174,10 @@ mod tests {
         assert_eq!(voice.phase(), VoicePhase::Listening);
         assert!(voice.end_speaking().is_none());
         voice.begin_speaking("Saturday is free.");
-        assert_eq!(voice.push_samples(&[3_000, -1]).unwrap(), true);
+        assert!(voice.push_samples(&[3_000, -1]).unwrap());
         assert_eq!(voice.phase(), VoicePhase::Listening);
         voice.begin_speaking("Sunday is free.");
-        assert_eq!(voice.push_samples(&[100]).unwrap(), false);
+        assert!(!voice.push_samples(&[100]).unwrap());
         assert_eq!(voice.phase(), VoicePhase::Speaking);
     }
 }
