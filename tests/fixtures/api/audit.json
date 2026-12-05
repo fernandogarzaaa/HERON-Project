@@ -2,6 +2,8 @@
   "checked": 1,
   "entries": [
     {
+      "agent_id": "heron",
+      "agent_name": "Heron",
       "args": "{\"content\":\"# Plan\\n\\n1. Connect a real model in Settings\\n2. Ask Heron for the real plan\\n\",\"path\":\"plan.md\"}",
       "cli_version": "",
       "decision": "approved",

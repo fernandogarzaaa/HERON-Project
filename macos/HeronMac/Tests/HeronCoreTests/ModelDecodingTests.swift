@@ -305,8 +305,13 @@ final class ModelDecodingTests: XCTestCase {
         XCTAssertEqual(log.entries[0].result, "wrote 75 bytes to plan.md")
         XCTAssertTrue(log.entries[0].isChange)
         XCTAssertFalse(log.entries[0].isRefused)
-        XCTAssertEqual(log.entries[0].agentID, "heron", "a recording from before the agent field is Heron")
+        XCTAssertEqual(log.entries[0].agentID, "heron")
         XCTAssertEqual(log.entries[0].agentName, "Heron")
+        let older = """
+        {"intact":true,"entries":[{"ts":1,"session_id":"s","tool":"read_file","args":"a","decision":"allowed","result":"ok","provider":"demo","cli_version":""}]}
+        """
+        let legacy = try CoreWire.audit(Data(older.utf8))
+        XCTAssertEqual(legacy.entries[0].agentName, "Heron", "a core from before the agent field is Heron")
     }
 
     func testAuditNamesTheAgentWhenTheCoreSendsOne() throws {
