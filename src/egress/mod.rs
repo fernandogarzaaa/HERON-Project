@@ -4,6 +4,78 @@ use std::path::{Path, PathBuf};
 
 pub use proxy::{start, Decision, EgressProxy, Refusal};
 
+tokio::task_local! {
+    static APPROVAL_ID: String;
+}
+
+/// The parked-approval id of the tool call running on this task, when the Mac approved it later.
+pub fn current_approval_id() -> String {
+    APPROVAL_ID.try_with(|id| id.clone()).unwrap_or_default()
+}
+
+/// Run `fut` as the later execution of parked approval `id`, so the ledger can name it.
+pub async fn with_approval<F: std::future::Future>(id: i64, fut: F) -> F::Output {
+    APPROVAL_ID.scope(id.to_string(), fut).await
+}
+
+/// One outbound destination. Loopback hosts are not ledger entries: the desktop talking to its own API is not egress.
+pub struct Note<'a> {
+    pub host: &'a str,
+    pub surface: &'a str,
+    pub agent: &'a str,
+    pub session_id: &'a str,
+    pub bytes: i64,
+    pub allowed: bool,
+    pub approval_id: &'a str,
+}
+
+pub fn record(store: &crate::store::Store, note: Note<'_>) {
+    if let Err(err) = store.record_egress(&note) {
+        eprintln!("heron: an egress entry for {} could not be written: {err:#}", note.host);
+    }
+}
+
+pub fn surface_of(origin: &str, session_id: &str) -> String {
+    if session_id.starts_with("mcp-") {
+        return "mcp".into();
+    }
+    match origin {
+        "telegram" => "telegram".into(),
+        "schedule" | "automation" | "proactive" => "daemon".into(),
+        "user" | "" => "desktop".into(),
+        other => other.to_string(),
+    }
+}
+
+pub fn context(store: &crate::store::Store, session_id: &str) -> (String, String) {
+    let origin = store.session_origin(session_id).unwrap_or_default();
+    let surface = surface_of(&origin, session_id);
+    let agent = crate::agents::session_agent(store, session_id);
+    (surface, agent)
+}
+
+/// Host name from a tool argument or a proxy target (`CONNECT host:443`, `GET https://host/`).
+pub fn host_from_target(target: &str) -> String {
+    let target = target.trim();
+    let rest = target.split_once(' ').map(|(_, rest)| rest).unwrap_or(target);
+    if let Ok(url) = url::Url::parse(rest) {
+        if let Some(host) = url.host_str() {
+            return host.to_string();
+        }
+    }
+    let rest = rest.trim_start_matches("https://").trim_start_matches("http://");
+    rest.split(['/', ':', '?', '#']).next().unwrap_or("").trim().to_string()
+}
+
+pub fn record_proxy(store: &crate::store::Store, session_id: &str, decisions: &[Decision]) {
+    let (surface, agent) = context(store, session_id);
+    let approval = current_approval_id();
+    for decision in decisions {
+        let host = host_from_target(&decision.target);
+        record(store, Note { host: &host, surface: &surface, agent: &agent, session_id, bytes: 0, allowed: decision.allowed(), approval_id: &approval });
+    }
+}
+
 /// The hosts a sandboxed command may reach until the owner sets a list of their own.
 pub const DEFAULT_ALLOW: &[&str] = &[
     "index.crates.io",
@@ -240,6 +312,13 @@ mod tests {
         for h in DEFAULT_ALLOW {
             assert!(validate_host(h).is_ok(), "{h}");
         }
+    }
+
+    #[test]
+    fn a_proxy_target_yields_its_host() {
+        assert_eq!(host_from_target("CONNECT example.com:443"), "example.com");
+        assert_eq!(host_from_target("GET https://html.duckduckgo.com/html/"), "html.duckduckgo.com");
+        assert_eq!(host_from_target("https://api.telegram.org/botx"), "api.telegram.org");
     }
 
     #[test]

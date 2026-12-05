@@ -476,6 +476,11 @@ impl Llm for SwappableLlm {
         if let Some(store) = self.1.get().filter(|_| resp.model != "demo") {
             let (prompt, completion) = (resp.usage.prompt_tokens, resp.usage.completion_tokens);
             let _ = store.record_usage(&crate::usage::day_key(chrono::Local::now().date_naive()), &resp.model, prompt, completion);
+            let (provider, _) = self.current().audit_identity();
+            if let Some(host) = provider.strip_prefix("http:") {
+                let bytes = (rough_prompt.saturating_mul(4) + resp.message.text().len()) as i64;
+                crate::egress::record(store, crate::egress::Note { host, surface: "model", agent: "", session_id: "", bytes, allowed: true, approval_id: "" });
+            }
         }
         Ok(resp)
     }

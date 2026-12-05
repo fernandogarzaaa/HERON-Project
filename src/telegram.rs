@@ -49,9 +49,16 @@ struct Bot {
 }
 
 impl Bot {
+    fn note_api(&self, bytes: i64, allowed: bool) {
+        let host = url::Url::parse(&self.base).ok().and_then(|u| u.host_str().map(str::to_string)).unwrap_or_default();
+        crate::egress::record(&self.app.store, crate::egress::Note { host: &host, surface: "telegram", agent: "heron", session_id: "", bytes, allowed, approval_id: "" });
+    }
+
     async fn call(&self, method: &str, body: Value) -> Result<Value> {
         let resp = self.client.post(format!("{}/{method}", self.base)).json(&body).send().await?;
+        let bytes = resp.content_length().unwrap_or(0) as i64;
         let v: Value = resp.json().await?;
+        self.note_api(bytes, v["ok"].as_bool() == Some(true));
         if v["ok"].as_bool() != Some(true) {
             return Err(anyhow!("Telegram refused {method}: {}", v["description"].as_str().unwrap_or("unknown error")));
         }
@@ -61,9 +68,17 @@ impl Bot {
     /// One sendMessage attempt, classified by what should happen to the queued row.
     async fn send_message(&self, chat: i64, text: &str) -> Delivery {
         let sent = self.client.post(format!("{}/sendMessage", self.base)).json(&json!({"chat_id": chat, "text": text})).send().await;
-        let Ok(resp) = sent else { return Delivery::Retry { after: None } };
+        let Ok(resp) = sent else {
+            self.note_api(0, false);
+            return Delivery::Retry { after: None };
+        };
         let status = resp.status();
-        let Ok(v) = resp.json::<Value>().await else { return Delivery::Retry { after: None } };
+        let bytes = resp.content_length().unwrap_or(0) as i64;
+        let Ok(v) = resp.json::<Value>().await else {
+            self.note_api(bytes, false);
+            return Delivery::Retry { after: None };
+        };
+        self.note_api(bytes, v["ok"].as_bool() == Some(true));
         if v["ok"].as_bool() == Some(true) {
             return Delivery::Sent(v["result"]["message_id"].as_i64().map(|id| id.to_string()));
         }

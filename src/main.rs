@@ -93,6 +93,8 @@ enum Cmd {
     Inbox,
     /// Show the audit log of tool actions
     Audit,
+    /// Show recent outbound network destinations
+    Egress,
     /// Show how many tokens have been used, what is left and where the month is heading
     Usage,
     /// Serve Heron's memory and tasks to other apps over MCP (stdio)
@@ -901,6 +903,12 @@ async fn real_main() -> Result<()> {
                 }
             }
             println!("\nSet limits in the app (Usage), or daily_token_limit / monthly_token_limit under [agent] in the config file.");
+            Ok(())
+        }
+        Cmd::Egress => {
+            for row in app.store.egress_log(50)?.iter().rev() {
+                println!("{}  {:<8} {:<40} {:>10} bytes  {:<10} {}", fmt_ts(row.ts), row.decision, row.host, row.bytes, row.surface, row.agent);
+            }
             Ok(())
         }
         Cmd::Audit => {

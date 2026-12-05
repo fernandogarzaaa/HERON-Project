@@ -225,6 +225,20 @@ pub struct Suggestion {
     pub session_id: Option<String>,
 }
 
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct EgressEntry {
+    pub id: i64,
+    pub ts: i64,
+    pub host: String,
+    pub surface: String,
+    pub agent: String,
+    pub session_id: String,
+    pub bytes: i64,
+    /// `allowed` or `denied`.
+    pub decision: String,
+    pub approval_id: String,
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct AuditEntry {
     pub ts: i64,
@@ -247,7 +261,7 @@ pub const SCHEMA_VERSION: i64 = STEPS.len() as i64;
 type Step = fn(&Connection) -> Result<()>;
 
 /// One entry per data format, in order. Step N takes a database from format N-1 to format N.
-const STEPS: &[Step] = &[to_v1, to_v2, to_v3, to_v4, to_v5];
+const STEPS: &[Step] = &[to_v1, to_v2, to_v3, to_v4, to_v5, to_v6];
 
 /// Format 1: what Heron 0.1.0 shipped.
 const SCHEMA_V1: &str = r#"
@@ -623,6 +637,31 @@ fn to_v4(conn: &Connection) -> Result<()> {
 fn to_v5(conn: &Connection) -> Result<()> {
     conn.execute_batch("CREATE TABLE IF NOT EXISTS channel_settings(channel TEXT PRIMARY KEY, ceiling TEXT NOT NULL);")?;
     Ok(())
+}
+
+/// To format 6: an append-only ledger of outbound network destinations.
+fn to_v6(conn: &Connection) -> Result<()> {
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS egress_log(
+            id INTEGER PRIMARY KEY,
+            ts INTEGER NOT NULL,
+            host TEXT NOT NULL,
+            surface TEXT NOT NULL,
+            agent TEXT NOT NULL DEFAULT '',
+            session_id TEXT NOT NULL DEFAULT '',
+            bytes INTEGER NOT NULL DEFAULT 0,
+            decision TEXT NOT NULL,
+            approval_id TEXT NOT NULL DEFAULT ''
+        );
+        CREATE TRIGGER IF NOT EXISTS egress_no_update BEFORE UPDATE ON egress_log BEGIN SELECT RAISE(ABORT, 'the egress log is append-only'); END;
+        CREATE TRIGGER IF NOT EXISTS egress_no_delete BEFORE DELETE ON egress_log BEGIN SELECT RAISE(ABORT, 'the egress log is append-only'); END;",
+    )?;
+    Ok(())
+}
+
+fn is_loopback_host(host: &str) -> bool {
+    let host = host.trim_matches(['[', ']']).trim();
+    matches!(host, "localhost" | "127.0.0.1" | "::1" | "0.0.0.0" | "::")
 }
 
 /// Append one activity log entry. The read of the last hash and the append are one write
@@ -1577,6 +1616,42 @@ impl Store {
             checked += 1;
         }
         Ok((checked, None))
+    }
+
+    /// Append one outbound destination. The table refuses updates and deletes.
+    pub fn record_egress(&self, note: &crate::egress::Note<'_>) -> Result<i64> {
+        let host = note.host.trim();
+        if host.is_empty() || is_loopback_host(host) {
+            return Ok(0);
+        }
+        let decision = if note.allowed { "allowed" } else { "denied" };
+        let db = self.db();
+        db.execute(
+            "INSERT INTO egress_log(ts, host, surface, agent, session_id, bytes, decision, approval_id) VALUES (?,?,?,?,?,?,?,?)",
+            params![now_ts(), host, note.surface, note.agent, note.session_id, note.bytes.max(0), decision, note.approval_id],
+        )?;
+        Ok(db.last_insert_rowid())
+    }
+
+    pub fn egress_log(&self, limit: usize) -> Result<Vec<EgressEntry>> {
+        let db = self.db();
+        let mut st = db.prepare("SELECT id, ts, host, surface, agent, session_id, bytes, decision, approval_id FROM egress_log ORDER BY id DESC LIMIT ?")?;
+        let v = st
+            .query_map([limit as i64], |r| {
+                Ok(EgressEntry {
+                    id: r.get(0)?,
+                    ts: r.get(1)?,
+                    host: r.get(2)?,
+                    surface: r.get(3)?,
+                    agent: r.get(4)?,
+                    session_id: r.get(5)?,
+                    bytes: r.get(6)?,
+                    decision: r.get(7)?,
+                    approval_id: r.get(8)?,
+                })
+            })?
+            .collect::<rusqlite::Result<_>>()?;
+        Ok(v)
     }
 
     pub fn audit_log(&self, limit: usize) -> Result<Vec<AuditEntry>> {
@@ -2676,6 +2751,27 @@ mod upgrade_tests {
         assert_eq!(s.db().query_row("SELECT count(*) FROM effects", [], |r| r.get::<_, i64>(0)).unwrap(), 1);
     }
 
+    #[test]
+    fn the_egress_log_is_append_only() {
+        let s = Store::in_memory().unwrap();
+        let allowed = crate::egress::Note { host: "example.com", surface: "desktop", agent: "heron", session_id: "s", bytes: 42, allowed: true, approval_id: "7" };
+        let id = s.record_egress(&allowed).unwrap();
+        assert!(id > 0);
+        let loopback = crate::egress::Note { host: "127.0.0.1", surface: "desktop", agent: "heron", session_id: "s", bytes: 1, allowed: true, approval_id: "" };
+        assert_eq!(s.record_egress(&loopback).unwrap(), 0, "loopback is not egress");
+        let rows = s.egress_log(10).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].host, "example.com");
+        assert_eq!(rows[0].decision, "allowed");
+        assert_eq!(rows[0].bytes, 42);
+        assert_eq!(rows[0].approval_id, "7");
+        let err = s.db().execute("UPDATE egress_log SET host='evil.test' WHERE id=?", [id]).unwrap_err();
+        assert!(err.to_string().contains("append-only"), "{err}");
+        let err = s.db().execute("DELETE FROM egress_log WHERE id=?", [id]).unwrap_err();
+        assert!(err.to_string().contains("append-only"), "{err}");
+        assert_eq!(s.egress_log(10).unwrap()[0].host, "example.com");
+    }
+
     /// If this fails you changed the schema. Do not edit an existing step: add a new one to `STEPS`
     /// (which raises `SCHEMA_VERSION`), then update the two values below together.
     #[test]
@@ -2684,7 +2780,7 @@ mod upgrade_tests {
         let s = Store::in_memory().unwrap();
         let text = shape(&s.db()).join("\n");
         let fingerprint: String = Sha256::digest(text.as_bytes()).iter().take(8).map(|b| format!("{b:02x}")).collect();
-        assert_eq!((SCHEMA_VERSION, fingerprint.as_str()), (5, "2854b5a6020d241a"), "the schema is now:\n{text}");
+        assert_eq!((SCHEMA_VERSION, fingerprint.as_str()), (6, "b017f4a4575c523d"), "the schema is now:\n{text}");
     }
 
     fn parked(s: &Store, n: usize) -> i64 {

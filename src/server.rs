@@ -220,6 +220,7 @@ fn build_router(app: Arc<App>, token: String, loopback_only: bool, http: crate::
         .route("/inbox", get(get_inbox))
         .route("/inbox/read", post(read_inbox))
         .route("/audit", get(get_audit))
+        .route("/egress", get(get_egress))
         .route("/awareness", get(get_awareness).post(set_awareness).delete(clear_awareness))
         .route("/mcp/{name}/accept", post(accept_mcp))
         .route("/mcp/{name}/enabled", post(set_mcp_enabled))
@@ -2479,6 +2480,10 @@ fn audit_with_agent(store: &crate::store::Store, row: crate::store::AuditEntry) 
     value["agent_id"] = json!(agent_id);
     value["agent_name"] = json!(crate::agents::agent_label(store, &agent_id));
     value
+}
+
+async fn get_egress(State(st): S) -> ApiResult {
+    Ok(Json(json!({"entries": st.app.store.egress_log(200)?})))
 }
 
 async fn get_audit(State(st): S) -> ApiResult {
