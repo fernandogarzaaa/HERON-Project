@@ -282,6 +282,9 @@ pub async fn serve(app: Arc<App>, listener: tokio::net::TcpListener, token: Stri
 }
 
 async fn run_server(app: Arc<App>, listener: tokio::net::TcpListener, router: Router) -> Result<()> {
+    // After the endpoint line. A Keychain prompt here does not block `heron serve --print-endpoint`.
+    let migrating = app.clone();
+    let _ = tokio::task::spawn_blocking(move || crate::oauth::migrate_legacy_accounts(&migrating)).await;
     tokio::spawn(app.clone().scheduler_loop());
     tokio::spawn(app.clone().observer_loop());
     crate::telegram::spawn_if_configured(&app);

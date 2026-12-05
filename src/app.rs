@@ -2306,9 +2306,8 @@ impl App {
         }
         let _ = self.store.recover_interrupted_approvals(&crate::journal::live_parked_approvals(&self.store, &cfg.home));
         let _ = self.store.recover_interrupted_jobs(INTERRUPTED_JOB_NOTICE);
-        // Only the Heron that owns background work moves the single-account OAuth layout to
-        // per-account records, before any sync. Lock order: this mutex, then SOURCE_WRITES.
-        crate::oauth::migrate_legacy_accounts(self);
+        // Account migration reads the Keychain. It runs in `run_server`, after the endpoint
+        // line is printed, so a Keychain prompt cannot hold up the Mac app's launch.
         *held = Some(BackgroundLock(file));
         true
     }
@@ -3785,6 +3784,23 @@ mod tests {
         let next = App::assemble(cfg, dir.path().join("ws"), Store::in_memory().unwrap(), llm).await.unwrap();
         assert!(next.own_background_work(), "the lock outlived its owner because a copy of the file was still open");
         drop(child_copy);
+    }
+
+    #[tokio::test]
+    async fn taking_background_work_does_not_read_a_secret() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut cfg = Config { home: dir.path().join("home"), ..Default::default() };
+        cfg.agent.auto_memory = false;
+        cfg.ensure_home().unwrap();
+        let app = App::assemble(cfg, dir.path().join("ws"), Store::in_memory().unwrap(), Arc::new(ScriptedLlm::new(vec![]))).await.unwrap();
+        crate::config::FORBID_SECRET_READS.store(true, Ordering::SeqCst);
+        let owned = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| app.own_background_work()));
+        crate::config::FORBID_SECRET_READS.store(false, Ordering::SeqCst);
+        match owned {
+            Ok(true) => {}
+            Ok(false) => panic!("the background lock was not taken"),
+            Err(_) => panic!("taking background work read a secret"),
+        }
     }
 
     #[tokio::test]
