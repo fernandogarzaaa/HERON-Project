@@ -584,7 +584,9 @@ mod tests {
     impl DemoServer {
         async fn start() -> Self {
             let dir = tempfile::tempdir().unwrap();
-            let cfg = demo_cfg(dir.path());
+            // The working folder cannot sit inside the data directory: that
+            // directory is Refused. Keep the two as siblings under the temp root.
+            let cfg = demo_cfg(&dir.path().join("home"));
             let workspace = dir.path().join("workspace");
             let app = Arc::new(App::build(cfg, workspace).await.unwrap());
             heron::risk_notice::accept_current(&app.store).unwrap();
