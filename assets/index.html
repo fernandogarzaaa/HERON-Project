@@ -459,6 +459,7 @@ td,.meta,.note,#hint,.usage{font-variant-numeric:tabular-nums}
       <h3>Use Heron from your phone</h3>
       <p class="note" id="tg-status"></p>
       <div class="inline" id="tg-form"><input id="tg-token" type="password" autocomplete="off" aria-label="Telegram bot token" placeholder="Bot token from @BotFather"><button type="button" class="btn quiet" id="tg-save">Connect Telegram</button></div>
+      <button type="button" class="btn quiet" id="tg-confirm" hidden>Confirm this phone</button>
       <button type="button" class="btn quiet" id="tg-remove" hidden>Disconnect phone</button>
       <h3>Memory and files</h3>
       <label class="field" style="display:flex;gap:10px;align-items:flex-start"><input id="s-auto" type="checkbox" style="width:18px;height:18px;margin-top:3px;accent-color:var(--slate)"><div><span style="margin:0">Learn about me from conversations</span><small>After each reply, Heron saves lasting facts it noticed. You can review them under Memory.</small></div></label>
@@ -1061,11 +1062,13 @@ async function loadSettings() {
 }
 async function loadPhone(t) {
   t = t || await api('/telegram');
-  $('#tg-form').hidden = t.configured; $('#tg-remove').hidden = !t.configured;
+  $('#tg-form').hidden = t.configured; $('#tg-remove').hidden = !t.configured; $('#tg-confirm').hidden = !t.rebind_pending;
+  const wait = t.rebind_pending ? 'A phone asked to pair again. Confirm it on this Mac before that chat is answered. ' : '';
   $('#tg-status').textContent = t.paired ? 'Paired with your phone. Only that chat is answered. Permission questions use the same mode as this computer, and can be answered there. Send /stop from your phone to halt Heron.'
-    : t.configured ? `Open your bot in Telegram and send it this code to pair your phone: ${t.code}. Until then it answers nobody.`
+    : t.configured ? `${wait}Open your bot in Telegram and send it this code to pair your phone: ${t.code}. The code expires after 5 minutes. Until then it answers nobody.`
     : 'Talk to Heron through Telegram while this computer is on. In Telegram, message @BotFather, create a bot, and paste its token here. Your messages pass through Telegram\'s servers.';
 }
+$('#tg-confirm').onclick = async () => { try { await loadPhone(await api('/telegram', { method: 'POST', body: { confirm: true } })); } catch (e) { $('#tg-status').textContent = e.message; } };
 $('#tg-save').onclick = async () => { try { await loadPhone(await api('/telegram', { method: 'POST', body: { token: $('#tg-token').value } })); $('#tg-token').value = ''; } catch (e) { $('#tg-status').textContent = e.message; } };
 $('#tg-remove').onclick = async () => { if (!confirm('Disconnect your phone from Heron?')) return; const r = await api('/telegram', { method: 'DELETE' }); await loadPhone(r); $('#tg-status').textContent = r.note; };
 $('#s-persona-save').onclick = async () => { const out = $('#s-persona-saved'); out.textContent = '';

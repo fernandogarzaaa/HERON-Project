@@ -431,6 +431,7 @@ pub struct ToolRow {
 pub struct TelegramSnapshot {
     pub configured: bool,
     pub paired: bool,
+    pub rebind_pending: bool,
     pub code: Option<String>,
 }
 
@@ -479,6 +480,7 @@ pub trait SetupBridge {
     async fn load_telegram(&self) -> Result<TelegramSnapshot, String>;
     async fn connect_telegram(&self, token: &str) -> Result<TelegramSnapshot, String>;
     async fn disconnect_telegram(&self) -> Result<TelegramSnapshot, String>;
+    async fn confirm_telegram(&self) -> Result<TelegramSnapshot, String>;
     async fn make_backup(&self) -> Result<String, String>;
 }
 
@@ -662,6 +664,7 @@ pub fn parse_telegram(v: &Value) -> TelegramSnapshot {
     TelegramSnapshot {
         configured: jbool(v, "configured"),
         paired: jbool(v, "paired"),
+        rebind_pending: jbool(v, "rebind_pending"),
         code: jopt_str(v, "code"),
     }
 }
@@ -828,9 +831,14 @@ pub fn telegram_status(t: &TelegramSnapshot) -> String {
     if t.paired {
         "Paired with your phone. Only that chat is answered. Permission questions use the same mode as this computer, and can be answered there. Send /stop from your phone to halt Heron.".to_string()
     } else if t.configured {
+        let wait = if t.rebind_pending {
+            "A phone asked to pair again. Confirm it on this Mac before that chat is answered. "
+        } else {
+            ""
+        };
         match &t.code {
             Some(code) => format!(
-                "Open your bot in Telegram and send it this code to pair your phone: {code}. Until then it answers nobody."
+                "{wait}Open your bot in Telegram and send it this code to pair your phone: {code}. The code expires after 5 minutes. Until then it answers nobody."
             ),
             None => "Configured, but no pairing code is available. Try reconnecting."
                 .to_string(),
@@ -1393,6 +1401,21 @@ impl<B: SetupBridge> SettingsState<B> {
         }
     }
 
+    /// Confirms a phone that asked to pair again. Only this computer can do that.
+    pub async fn confirm_telegram(&mut self) -> Result<(), String> {
+        self.error = None;
+        match self.bridge.confirm_telegram().await {
+            Ok(t) => {
+                self.telegram = Some(t);
+                Ok(())
+            }
+            Err(e) => {
+                self.error = Some(e.clone());
+                Err(e)
+            }
+        }
+    }
+
     /// Saves a copy of the data. Returns the full path; the view shows
     /// only the file name.
     pub async fn backup(&mut self) -> Result<String, String> {
@@ -1519,6 +1542,7 @@ mod tests {
             telegram: TelegramSnapshot {
                 configured: false,
                 paired: false,
+                rebind_pending: false,
                 code: None,
             },
         }
@@ -1615,6 +1639,7 @@ mod tests {
             Ok(TelegramSnapshot {
                 configured: true,
                 paired: false,
+                rebind_pending: false,
                 code: Some("123456".to_string()),
             })
         }
@@ -1622,6 +1647,15 @@ mod tests {
             Ok(TelegramSnapshot {
                 configured: false,
                 paired: false,
+                rebind_pending: false,
+                code: None,
+            })
+        }
+        async fn confirm_telegram(&self) -> Result<TelegramSnapshot, String> {
+            Ok(TelegramSnapshot {
+                configured: true,
+                paired: true,
+                rebind_pending: false,
                 code: None,
             })
         }

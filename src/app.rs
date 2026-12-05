@@ -504,12 +504,14 @@ fn peek_permissions(path: &std::path::Path) -> Result<SavedPermissions> {
 /// condition on `k`: the folders each conversation was given (`grants:<session>`), the MCP servers'
 /// accepted tool lists (`mcp_pin:<server>`), and the user's safety switches: the notice that "never"
 /// rules may have been lost (`deny_rules_damaged`), the global pause (`paused`), the Telegram pairing
-/// (`telegram_chat`, `telegram_code`, `telegram_wrong`, `telegram_session`) and its lock
-/// (`telegram_locked`). Like the "always" answers, these decide what may run, so a value changed since
+/// (`telegram_chat`, `telegram_code`, `telegram_code_expires`, `telegram_wrong`, `telegram_session`),
+/// its lock (`telegram_locked`), and a re-pair waiting for this computer (`telegram_ever_paired`,
+/// `telegram_rebind_chat`, `telegram_rebind_expires`, `telegram_rebind_announce`), plus the phone
+/// mute and catch-up (`telegram_mute_until`, `telegram_catchup`). Like the "always" answers, these decide what may run, so a value changed since
 /// the copy was made does not go back: present now, it is copied over; absent now, it is removed from
 /// the copy. The three in [`STRICTER_KV`] are the exception: the copy's own value counts as well, so a
 /// restore never loosens them (see [`write_current_into`]).
-const KEPT_KV: &str = "k GLOB 'grants:*' OR k GLOB 'mcp_pin:*' OR k IN ('deny_rules_damaged', 'paused', 'telegram_chat', 'telegram_code', 'telegram_wrong', 'telegram_session', 'telegram_locked')";
+const KEPT_KV: &str = "k GLOB 'grants:*' OR k GLOB 'mcp_pin:*' OR k IN ('deny_rules_damaged', 'paused', 'telegram_chat', 'telegram_code', 'telegram_code_expires', 'telegram_wrong', 'telegram_session', 'telegram_locked', 'telegram_ever_paired', 'telegram_rebind_chat', 'telegram_rebind_expires', 'telegram_rebind_announce', 'telegram_mute_until', 'telegram_catchup')";
 
 /// The entries of [`KEPT_KV`] that take the stricter of the current database's value and the copy's:
 /// the pause, the pairing lock and the record of damaged "never" rules.
@@ -3345,7 +3347,15 @@ mod tests {
         let copy = copy_with(
             dir.path(),
             "old",
-            &[("telegram_chat", "666"), ("telegram_code", "OLDCODE"), ("telegram_wrong", "2"), ("telegram_session", "s-stranger")],
+            &[
+                ("telegram_chat", "666"),
+                ("telegram_code", "OLDCODE"),
+                ("telegram_code_expires", "1"),
+                ("telegram_wrong", "2"),
+                ("telegram_session", "s-stranger"),
+                ("telegram_rebind_chat", "666"),
+                ("telegram_ever_paired", "1"),
+            ],
         );
 
         // Just unpaired: no chat, a new code, a fresh count.
@@ -3375,7 +3385,7 @@ mod tests {
         current_with(&cfg, &[]);
         restore_keeping_nevers(&cfg, &copy).unwrap();
         let store = Store::open(&cfg.db_path()).unwrap();
-        for k in ["telegram_chat", "telegram_code", "telegram_wrong", "telegram_session"] {
+        for k in ["telegram_chat", "telegram_code", "telegram_code_expires", "telegram_wrong", "telegram_session", "telegram_rebind_chat", "telegram_ever_paired"] {
             assert_eq!(store.kv_get(k), None, "{k} came back from the copy");
         }
     }

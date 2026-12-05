@@ -217,6 +217,7 @@ struct SettingsSync {
     mcp_note: String,
     telegram_configured: bool,
     telegram_paired: bool,
+    telegram_rebind: bool,
     telegram_status: String,
     telegram_token: String,
     auto_memory: bool,
@@ -290,6 +291,7 @@ impl SettingsSync {
             mcp_note: st.mcp_note.clone(),
             telegram_configured: st.telegram.as_ref().map(|t| t.configured).unwrap_or(false),
             telegram_paired: st.telegram.as_ref().map(|t| t.paired).unwrap_or(false),
+            telegram_rebind: st.telegram.as_ref().map(|t| t.rebind_pending).unwrap_or(false),
             telegram_status: st
                 .telegram
                 .as_ref()
@@ -344,6 +346,7 @@ impl SettingsSync {
         window.set_settings_mcp_note(self.mcp_note.clone().into());
         window.set_settings_telegram_configured(self.telegram_configured);
         window.set_settings_telegram_paired(self.telegram_paired);
+        window.set_settings_telegram_rebind(self.telegram_rebind);
         window.set_settings_telegram_status(self.telegram_status.clone().into());
         window.set_settings_telegram_token(self.telegram_token.clone().into());
         window.set_settings_auto_memory(self.auto_memory);
@@ -1401,6 +1404,30 @@ fn bind_settings(window: &MainWindow, bridge: &Bridge, driver: &SetupDriver) {
                     let mut st = set_task.lock().await;
                     st.telegram_token = token;
                     let _ = st.connect_telegram().await;
+                    SettingsSync::from(&st)
+                };
+                let _ = weak_task.upgrade_in_event_loop(move |window| {
+                    let draft = SettingsFormInput::read(&window);
+                    snap.apply(&window);
+                    draft.restore_to(&window);
+                    window.set_settings_busy(false);
+                });
+            });
+        });
+    }
+    {
+        let set = driver.settings.clone();
+        let bridge = bridge.clone();
+        let weak = window.as_weak();
+        window.on_settings_confirm_telegram(move || {
+            let Some(w) = weak.upgrade() else { return };
+            w.set_settings_busy(true);
+            let weak_task = weak.clone();
+            let set_task = set.clone();
+            bridge.spawn(async move {
+                let snap = {
+                    let mut st = set_task.lock().await;
+                    let _ = st.confirm_telegram().await;
                     SettingsSync::from(&st)
                 };
                 let _ = weak_task.upgrade_in_event_loop(move |window| {

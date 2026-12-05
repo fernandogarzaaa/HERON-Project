@@ -144,6 +144,7 @@ export component SettingsView inherits Rectangle {
     in-out property <bool> confirm-google-disconnect: false;
     in-out property <bool> confirm-microsoft-disconnect: false;
     in property <bool> telegram_paired;
+    in property <bool> telegram-rebind: false;
     in property <string> telegram_status;
     in-out property <string> telegram_token;
     // Memory and files.
@@ -187,6 +188,7 @@ export component SettingsView inherits Rectangle {
     callback save-connector-key(string, string);
     callback remove-connector-key(string);
     callback connect_telegram();
+    callback confirm-telegram();
     callback disconnect_telegram();
     callback make_backup();
     // Scroll position, and how far the content runs past the window.
@@ -651,6 +653,12 @@ export component SettingsView inherits Rectangle {
                 if telegram_configured: HorizontalBox {
                     padding: 0px;
                     alignment: start;
+                    spacing: 8px;
+                    if root.telegram-rebind: Button { reduce-motion: root.reduce-motion;
+                        text: "Confirm this phone";
+                        enabled: !busy;
+                        clicked => { root.confirm-telegram(); }
+                    }
                     Button { reduce-motion: root.reduce-motion;
                         text: "Disconnect phone";
                         enabled: !busy;
