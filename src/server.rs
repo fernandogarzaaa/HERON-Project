@@ -350,31 +350,9 @@ pub async fn start_endpoint(app: Arc<App>, bind: &str, port: u16) -> Result<Star
     // Before anything can be started from the app: if this Heron is to own background work, it takes
     // ownership (and reports what the previous one left unfinished) now, never in the middle of its own work.
     let background_owner = app.own_background_work();
-    let _ = app.cfg().ensure_home();
-    publish_local_endpoint(&app.cfg().home, addr.port(), &token);
     let router = router_with(app.clone(), token.clone(), addr.ip().is_loopback());
     let task = tokio::spawn(run_server(app, listener, router));
     Ok(Started { url, port: addr.port(), token, background_owner, task })
-}
-
-/// An owner-only file so a Shortcut can find the core that is already running. The next start
-/// replaces it. It holds the port and the token, and nothing else.
-pub(crate) fn publish_local_endpoint(home: &std::path::Path, port: u16, token: &str) {
-    crate::test_isolation::refuse_real_data_dir(home);
-    let path = home.join("endpoint.json");
-    let tmp = home.join(format!("endpoint.json.tmp-{}", std::process::id()));
-    let body = json!({"port": port, "token": token}).to_string();
-    if std::fs::write(&tmp, &body).is_err() {
-        return;
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600));
-    }
-    if std::fs::rename(&tmp, &path).is_err() {
-        let _ = std::fs::remove_file(&tmp);
-    }
 }
 
 /// The one line `heron serve --print-endpoint` prints for the Mac app.
@@ -6319,22 +6297,6 @@ mod tests {
         {
             let reply = h.send("POST", "/service", json!({"on": true})).await;
             assert_eq!(reply.status, 400, "a Linux test must not write a LaunchAgent");
-        }
-    }
-
-    #[test]
-    fn the_shortcut_endpoint_file_is_owner_only() {
-        let dir = tempfile::tempdir().unwrap();
-        super::publish_local_endpoint(dir.path(), 4317, "secret-token");
-        let text = std::fs::read_to_string(dir.path().join("endpoint.json")).unwrap();
-        let v: Value = serde_json::from_str(&text).unwrap();
-        assert_eq!(v["port"], 4317);
-        assert_eq!(v["token"], "secret-token");
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let mode = std::fs::metadata(dir.path().join("endpoint.json")).unwrap().permissions().mode() & 0o777;
-            assert_eq!(mode, 0o600);
         }
     }
 
