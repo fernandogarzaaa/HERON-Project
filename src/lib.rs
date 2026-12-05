@@ -5,6 +5,7 @@ pub mod ambient;
 pub mod app;
 pub mod browser;
 pub mod channel;
+pub mod channel_pair;
 pub mod cli_llm;
 pub mod config;
 pub mod connectors;

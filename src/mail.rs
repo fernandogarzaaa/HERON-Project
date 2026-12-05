@@ -135,6 +135,7 @@ pub async fn fetch_recent(host: &str, port: u16, tls: bool, username: &str, pass
         for cert in rustls_native_certs::load_native_certs().certs {
             let _ = roots.add(cert);
         }
+        #[allow(deprecated)] // ring's provider is the one this process already uses; the replacement is post-quantum
         let config = rustls::ClientConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
             .with_safe_default_protocol_versions()?
             .with_root_certificates(roots)

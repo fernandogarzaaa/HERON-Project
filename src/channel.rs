@@ -27,6 +27,7 @@ pub enum ChannelKind {
     Discord,
     Slack,
     WhatsAppCloud,
+    Imessage,
 }
 
 impl ChannelKind {
@@ -36,6 +37,7 @@ impl ChannelKind {
             Self::Discord => "discord",
             Self::Slack => "slack",
             Self::WhatsAppCloud => "whatsapp_cloud",
+            Self::Imessage => "imessage",
         }
     }
 }
