@@ -23,7 +23,7 @@ pub enum Heard {
     Turn(String),
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct LiveVoice {
     open: bool,
     phase: VoicePhase,
@@ -31,11 +31,20 @@ pub struct LiveVoice {
     held: Option<String>,
     samples: usize,
     peak: u16,
+    playback: Vec<f32>,
 }
 
 impl LiveVoice {
     pub fn new() -> Self {
-        LiveVoice { open: false, phase: VoicePhase::Listening, transcript: vec![], held: None, samples: 0, peak: 0 }
+        LiveVoice {
+            open: false,
+            phase: VoicePhase::Listening,
+            transcript: vec![],
+            held: None,
+            samples: 0,
+            peak: 0,
+            playback: Vec::new(),
+        }
     }
 
     pub fn is_open(&self) -> bool {
@@ -63,9 +72,25 @@ impl LiveVoice {
         self.peak
     }
 
+    /// Audio Kokoro just produced. It stays in the session and is not written out.
+    pub fn play(&mut self, pcm: &[f32]) {
+        if pcm.is_empty() {
+            return;
+        }
+        self.phase = VoicePhase::Speaking;
+        self.playback.extend_from_slice(pcm);
+    }
+
+    pub fn playback(&self) -> &[f32] {
+        &self.playback
+    }
+
     /// Convert a device frame to the samples the session stores. Nothing is written.
     pub fn samples_from_f32(frame: &[f32]) -> Vec<i16> {
-        frame.iter().map(|sample| (sample.clamp(-1.0, 1.0) * i16::MAX as f32) as i16).collect()
+        frame
+            .iter()
+            .map(|sample| (sample.clamp(-1.0, 1.0) * i16::MAX as f32) as i16)
+            .collect()
     }
 
     /// Microphone samples. They stay in this session. Nothing is written.
@@ -153,12 +178,19 @@ mod tests {
         assert!(voice.push_samples(&[1, -2, 3]).is_err());
         assert!(voice.toggle());
         voice.push_samples(&[1, -40, 3]).unwrap();
-        assert_eq!((voice.samples(), voice.peak(), voice.is_open()), (3, 40, true));
+        assert_eq!(
+            (voice.samples(), voice.peak(), voice.is_open()),
+            (3, 40, true)
+        );
         assert!(!voice.toggle());
         assert_eq!(voice.samples(), 3);
         let err = voice.persist_audio(&[1, 2, 3, 4]).unwrap_err();
         assert!(err.to_string().contains("not written to disk"));
-        assert!(voice.approval_from_speech("yes").unwrap_err().to_string().contains("cannot approve"));
+        assert!(voice
+            .approval_from_speech("yes")
+            .unwrap_err()
+            .to_string()
+            .contains("cannot approve"));
     }
 
     #[test]
@@ -175,7 +207,10 @@ mod tests {
         let mut voice = LiveVoice::new();
         assert!(voice.toggle());
         voice.begin_speaking("You have a garden call at ten.");
-        assert_eq!(voice.hear("and Friday?"), Some(Heard::Turn("and Friday?".into())));
+        assert_eq!(
+            voice.hear("and Friday?"),
+            Some(Heard::Turn("and Friday?".into()))
+        );
         assert_eq!(voice.phase(), VoicePhase::Listening);
         assert!(voice.end_speaking().is_none());
         voice.begin_speaking("Saturday is free.");

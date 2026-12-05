@@ -9,7 +9,7 @@
 //! route through the existing HERON Agent and Approver.
 
 use anyhow::{bail, Context, Result};
-use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
+use rusqlite::{params, Connection, OpenFlags, OptionalExtension, TransactionBehavior};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
@@ -164,14 +164,136 @@ pub(crate) fn is_busy(err: &anyhow::Error) -> bool {
     )
 }
 
+#[cfg(unix)]
+fn open_private_spool_file(path: &Path) -> Result<std::fs::File> {
+    use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+
+    // Open the final spool component without following a symlink, so permissions
+    // are applied to this inode, not to a later pathname replacement.
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true).write(true).create(true).mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC);
+    let file = options.open(path)?;
+    let metadata = file.metadata()?;
+    anyhow::ensure!(metadata.is_file(), "The channel spool must be a regular file");
+    anyhow::ensure!(metadata.nlink() == 1, "The channel spool must not be hard-linked");
+    Ok(file)
+}
+
+/// Make sure the spool is a private regular file, without opening it unless it has to be created.
+///
+/// Closing any handle on a file drops every lock this process holds on it, another SQLite
+/// connection's included (sqlite.org/howtocorrupt.html, section 2.2): a second Heron could then
+/// write the spool in the middle of this one's transaction. So a spool that exists is only looked
+/// at by name: it is refused, left alone, or has its mode set without following a link. A spool
+/// that does not exist yet, which no connection can hold, is opened here. So is one with a wide
+/// mode on a system that cannot set a mode by name without following links: there the mode is
+/// fixed through a handle, once, by the first open after an upgrade.
+#[cfg(unix)]
+fn prepare_private_spool(path: &Path) -> Result<()> {
+    use std::os::unix::fs::MetadataExt;
+
+    static PREPARING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _one_at_a_time = PREPARING.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    match std::fs::symlink_metadata(path) {
+        Ok(meta) => {
+            anyhow::ensure!(meta.is_file(), "The channel spool must be a regular file");
+            anyhow::ensure!(meta.nlink() == 1, "The channel spool must not be hard-linked");
+            if meta.mode() & 0o777 == 0o600 || set_private_mode_by_name(path)? {
+                return Ok(());
+            }
+        }
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+        Err(err) => return Err(err.into()),
+    }
+    let file = open_private_spool_file(path)?;
+    set_private_spool_permissions(&file)
+}
+
+/// Set mode 0600 on `path` itself, never on what a symlink there points at, and without a handle.
+/// False where that did not work: an older Linux refuses the request, and one without `/proc`
+/// cannot carry it out. The caller then uses a handle, which reports a real failure itself.
+#[cfg(unix)]
+fn set_private_mode_by_name(path: &Path) -> Result<bool> {
+    use std::os::unix::ffi::OsStrExt;
+
+    let name = std::ffi::CString::new(path.as_os_str().as_bytes())?;
+    // SAFETY: `name` is a valid NUL-terminated path that outlives the call.
+    Ok(unsafe { libc::fchmodat(libc::AT_FDCWD, name.as_ptr(), 0o600, libc::AT_SYMLINK_NOFOLLOW) } == 0)
+}
+
+#[cfg(unix)]
+fn set_private_spool_permissions(file: &std::fs::File) -> Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
+    Ok(())
+}
+
+#[cfg(windows)]
+fn open_private_spool_file(path: &Path) -> Result<std::fs::File> {
+    use std::os::windows::fs::OpenOptionsExt;
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::{
+        GetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION,
+        FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT,
+        FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_READ, FILE_SHARE_WRITE,
+    };
+
+    // Open the final component itself, not a reparse-point target. Omitting
+    // FILE_SHARE_DELETE keeps this directory entry stable while SQLite opens
+    // the same path; read/write sharing remains available to SQLite.
+    let mut options = std::fs::OpenOptions::new();
+    options
+        .read(true)
+        .write(true)
+        .create(true)
+        .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
+    let file = options.open(path)?;
+    let metadata = file.metadata()?;
+    anyhow::ensure!(metadata.is_file(), "The channel spool must be a regular file");
+
+    let mut info = std::mem::MaybeUninit::<BY_HANDLE_FILE_INFORMATION>::uninit();
+    let ok = unsafe {
+        GetFileInformationByHandle(file.as_raw_handle() as _, info.as_mut_ptr())
+    };
+    anyhow::ensure!(ok != 0, "Could not inspect the channel spool file handle");
+    let info = unsafe { info.assume_init() };
+    anyhow::ensure!(
+        info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT == 0,
+        "The channel spool must not be a reparse point"
+    );
+    anyhow::ensure!(
+        info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY == 0,
+        "The channel spool must be a regular file"
+    );
+    anyhow::ensure!(
+        info.nNumberOfLinks == 1,
+        "The channel spool must not be hard-linked"
+    );
+    Ok(file)
+}
+
 impl ChannelStore {
     pub fn open(path: &Path) -> Result<Self> {
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent)?;
-        }
+        let parent = path
+            .parent()
+            .filter(|parent| !parent.as_os_str().is_empty())
+            .unwrap_or_else(|| Path::new("."));
+        std::fs::create_dir_all(parent)?;
+        // SQLite's SQLITE_OPEN_NOFOLLOW also rejects symlinked ancestor
+        // components. Resolve the parent once so ordinary macOS paths such as
+        // /var/folders (a symlink to /private/var/folders) remain usable.
+        // The final component is still opened with O_NOFOLLOW and checked
+        // below, so a symlink swapped in at channels.db is rejected.
+        let parent = std::fs::canonicalize(parent)?;
+        let filename = path
+            .file_name()
+            .context("The channel spool path must include a file name")?;
+        let path = parent.join(filename);
         // Never follow a pre-existing symlink to an arbitrary database or
         // chmod another file through a symlinked channels.db path.
-        match std::fs::symlink_metadata(path) {
+        match std::fs::symlink_metadata(&path) {
             Ok(meta) if meta.file_type().is_symlink() || !meta.is_file() => {
                 bail!("The channel spool path must be a regular file, not a symlink");
             }
@@ -179,31 +301,36 @@ impl ChannelStore {
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
             Err(err) => return Err(err.into()),
         }
-        // Only the current OS user may inspect the channel spool.
+        // Apply Unix permissions through a no-follow file handle, never by resolving
+        // the pathname again. SQLite's NOFOLLOW flag closes the remaining final-
+        // component symlink window between this preparation and its own open.
         #[cfg(unix)]
-        if !path.exists() {
-            use std::os::unix::fs::OpenOptionsExt;
-            let mut options = std::fs::OpenOptions::new();
-            options.write(true).create_new(true).mode(0o600);
-            match options.open(path) {
-                Ok(_) => {}
-                Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {}
-                Err(err) => return Err(err.into()),
-            }
-        }
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
-        }
+        prepare_private_spool(&path)?;
+        #[cfg(windows)]
+        let spool_file = open_private_spool_file(&path)?;
+
         // On Windows, setting up the schema can fail with "database is locked" at once, without
         // waiting on busy_timeout, while another Heron process is committing. Retry it the way
-        // busy_timeout would.
-        retry_while_busy(std::time::Duration::from_secs(5), std::time::Instant::now, std::thread::sleep, || Self::init(Connection::open(path)?))
+        // busy_timeout would. The Windows handle above rejects reparse points and hard links,
+        // and pins the final directory entry while SQLite opens the path.
+        let result = retry_while_busy(
+            std::time::Duration::from_secs(5),
+            std::time::Instant::now,
+            std::thread::sleep,
+            || Self::init(Connection::open_with_flags(
+                &path,
+                OpenFlags::SQLITE_OPEN_READ_WRITE
+                    | OpenFlags::SQLITE_OPEN_CREATE
+                    | OpenFlags::SQLITE_OPEN_NOFOLLOW,
+            )?),
+        );
+        #[cfg(windows)]
+        drop(spool_file);
+        result
     }
 
     #[cfg(test)]
-    fn in_memory() -> Result<Self> {
+    pub(crate) fn in_memory() -> Result<Self> {
         Self::init(Connection::open_in_memory()?)
     }
 
@@ -405,14 +532,48 @@ impl ChannelStore {
         identity.validate()?;
         check_id(provider_message_id)?;
         let db = self.db.lock().unwrap_or_else(|e| e.into_inner());
+        Self::close_inbound(&db, identity, provider_message_id, now)?;
+        Ok(())
+    }
+
+    /// `accepted` to `done`. An update a restart already reported as interrupted stays so.
+    fn close_inbound(db: &Connection, identity: &ChannelIdentity, provider_message_id: &str, now: i64) -> rusqlite::Result<usize> {
         db.execute(
             "UPDATE channel_inbox SET status='done',text='',terminal_at=?1
              WHERE kind=?2 AND account_id=?3 AND chat_id=?4 AND sender_id=?5
-             AND provider_message_id=?6",
+             AND provider_message_id=?6 AND status='accepted'",
             params![now, identity.kind.name(), identity.account_id, identity.chat_id,
                     identity.sender_id, provider_message_id],
-        )?;
-        Ok(())
+        )
+    }
+
+    /// Queue the reply to an accepted inbound update and mark that update done, in one
+    /// transaction: a crash leaves both or neither, so a restart never reports as interrupted a
+    /// request whose reply goes out. Queues nothing when the update is no longer `accepted` (a
+    /// restart already reported it).
+    #[allow(clippy::too_many_arguments)]
+    pub fn enqueue_answer(
+        &self,
+        identity: &ChannelIdentity,
+        thread_id: Option<&str>,
+        chunks: &[String],
+        key: &str,
+        now: i64,
+        answers: &ChannelIdentity,
+        provider_message_id: &str,
+    ) -> Result<Vec<i64>> {
+        answers.validate()?;
+        check_id(provider_message_id)?;
+        Self::check_parts(identity, thread_id, chunks, key)?;
+        let mut db = self.db.lock().unwrap_or_else(|e| e.into_inner());
+        let tx = Self::write_tx(&mut db)?;
+        Self::prune_terminal_history(&tx, now)?;
+        let ids = Self::insert_parts(&tx, identity, thread_id, chunks, key, now)?;
+        if Self::close_inbound(&tx, answers, provider_message_id, now)? != 1 {
+            bail!("The update this reply answers is no longer open");
+        }
+        tx.commit()?;
+        Ok(ids)
     }
 
     /// On restart an accepted-but-incomplete turn is uncertain: it may have
@@ -440,6 +601,16 @@ impl ChannelStore {
         key: &str,
         now: i64,
     ) -> Result<Vec<i64>> {
+        Self::check_parts(identity, thread_id, chunks, key)?;
+        let mut db = self.db.lock().unwrap_or_else(|e| e.into_inner());
+        let tx = Self::write_tx(&mut db)?;
+        Self::prune_terminal_history(&tx, now)?;
+        let ids = Self::insert_parts(&tx, identity, thread_id, chunks, key, now)?;
+        tx.commit()?;
+        Ok(ids)
+    }
+
+    fn check_parts(identity: &ChannelIdentity, thread_id: Option<&str>, chunks: &[String], key: &str) -> Result<()> {
         identity.validate()?;
         if let Some(thread) = thread_id { check_id(thread)?; }
         check_id(key)?;
@@ -448,9 +619,17 @@ impl ChannelStore {
             bail!("Invalid logical outbound message");
         }
         for part in chunks { check_text(part)?; }
-        let mut db = self.db.lock().unwrap_or_else(|e| e.into_inner());
-        let tx = Self::write_tx(&mut db)?;
-        Self::prune_terminal_history(&tx, now)?;
+        Ok(())
+    }
+
+    fn insert_parts(
+        tx: &rusqlite::Transaction<'_>,
+        identity: &ChannelIdentity,
+        thread_id: Option<&str>,
+        chunks: &[String],
+        key: &str,
+        now: i64,
+    ) -> Result<Vec<i64>> {
         let keys: Vec<String> = (0..chunks.len())
             .map(|i| format!("{key}:{i}")).collect();
         let mut missing = 0;
@@ -493,7 +672,6 @@ impl ChannelStore {
                 |row| row.get(0),
             )?);
         }
-        tx.commit()?;
         Ok(ids)
     }
 
@@ -946,6 +1124,37 @@ mod tests {
         }
     }
 
+    /// A reply and the update it answers are settled together: when marking the update done fails,
+    /// no part of the reply is left queued, so a restart cannot send both it and the notice.
+    #[test]
+    fn a_reply_is_queued_only_together_with_closing_the_update_it_answers() {
+        let store = ChannelStore::in_memory().unwrap();
+        assert!(store.accept_inbound(&owner(), &inbound("update-1"), 100).unwrap());
+        store.db.lock().unwrap().execute_batch(
+            "CREATE TRIGGER reject_close BEFORE UPDATE ON channel_inbox
+             BEGIN SELECT RAISE(ABORT, 'injected close failure'); END;",
+        ).unwrap();
+        let reply = ["head".to_string(), "tail".to_string()];
+        assert!(store.enqueue_answer(&owner(), None, &reply, "reply-1", 101, &owner(), "update-1").is_err());
+        assert_eq!(store.count_pending().unwrap(), 0, "the reply was queued without closing its update");
+
+        store.db.lock().unwrap().execute_batch("DROP TRIGGER reject_close").unwrap();
+        store.enqueue_answer(&owner(), None, &reply, "reply-1", 102, &owner(), "update-1").unwrap();
+        assert_eq!(store.count_pending().unwrap(), 2);
+        assert_eq!(store.mark_interrupted(ChannelKind::Telegram, "bot-1", 103).unwrap(), 0, "the update is done");
+    }
+
+    /// A late reply to an update a restart already reported as interrupted is not sent: the owner
+    /// was told to resend, and getting both would be confusing.
+    #[test]
+    fn a_reply_to_an_update_already_reported_interrupted_is_not_queued() {
+        let store = ChannelStore::in_memory().unwrap();
+        assert!(store.accept_inbound(&owner(), &inbound("update-1"), 100).unwrap());
+        assert_eq!(store.mark_interrupted(ChannelKind::Telegram, "bot-1", 101).unwrap(), 1);
+        assert!(store.enqueue_answer(&owner(), None, &["late".to_string()], "late", 102, &owner(), "update-1").is_err());
+        assert_eq!(store.count_pending().unwrap(), 0);
+    }
+
     #[test]
     fn pairing_and_dedup_are_scoped_to_account_and_sender() {
         let store = ChannelStore::in_memory().unwrap();
@@ -1099,6 +1308,140 @@ mod tests {
         let reopened = ChannelStore::open(&db).unwrap();
         assert!(!reopened.accept_inbound(&expected, &inbound("u9"), 101).unwrap());
         assert_eq!(reopened.count_pending().unwrap(), 1);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn opens_spool_through_a_symlinked_parent_directory() {
+        use std::os::unix::fs::symlink;
+
+        let temp = tempfile::tempdir().unwrap();
+        let real = temp.path().join("real");
+        let alias = temp.path().join("alias");
+        std::fs::create_dir(&real).unwrap();
+        symlink(&real, &alias).unwrap();
+
+        let _store = ChannelStore::open(&alias.join("channels.db")).unwrap();
+        assert!(real.join("channels.db").is_file());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn spool_permissions_apply_to_the_open_inode_not_a_replaced_symlink() {
+        use std::os::unix::fs::{symlink, PermissionsExt};
+
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("channels.db");
+        let victim = temp.path().join("victim.txt");
+        std::fs::write(&path, b"spool").unwrap();
+        std::fs::write(&victim, b"private").unwrap();
+        std::fs::set_permissions(&victim, std::fs::Permissions::from_mode(0o644)).unwrap();
+
+        let file = open_private_spool_file(&path).unwrap();
+        std::fs::remove_file(&path).unwrap();
+        symlink(&victim, &path).unwrap();
+
+        set_private_spool_permissions(&file).unwrap();
+        assert_eq!(
+            std::fs::metadata(&victim).unwrap().permissions().mode() & 0o777,
+            0o644,
+            "replacing the spool pathname must not chmod the symlink target"
+        );
+    }
+
+    /// Run by `preparing_the_spool_again_keeps_another_connections_lock` in a second process, where
+    /// this process's locks are someone else's. Passes only while the spool is locked.
+    #[cfg(unix)]
+    #[test]
+    #[ignore = "helper: needs HERON_TEST_LOCKED_SPOOL, set by the test that starts it"]
+    fn the_spool_is_locked_by_another_process() {
+        let Some(path) = std::env::var_os("HERON_TEST_LOCKED_SPOOL") else { return };
+        let db = Connection::open(path).unwrap();
+        db.busy_timeout(std::time::Duration::ZERO).unwrap();
+        let refused = db.execute_batch("BEGIN EXCLUSIVE").expect_err("another process took the spool while a connection was reading it");
+        assert_eq!(refused.sqlite_error_code(), Some(rusqlite::ErrorCode::DatabaseBusy), "{refused}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn preparing_the_spool_again_keeps_another_connections_lock() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("channels.db");
+        let reader = ChannelStore::open(&path).unwrap();
+        // A read in progress holds a lock on the file, as the gateway's connection does mid-work.
+        let db = reader.db.lock().unwrap();
+        db.execute_batch("BEGIN").unwrap();
+        let _: i64 = db.query_row("SELECT COUNT(*) FROM channel_inbox", [], |r| r.get(0)).unwrap();
+        // Another process still finds the spool locked. Its own run must have happened: a filter
+        // that matches no test also exits with success.
+        let still_locked = |after: &str| {
+            let other_process = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "channel::tests::the_spool_is_locked_by_another_process", "--ignored", "--nocapture"])
+                .env("HERON_TEST_LOCKED_SPOOL", &path)
+                .output()
+                .unwrap();
+            let said = String::from_utf8_lossy(&other_process.stdout).to_string();
+            assert!(other_process.status.success() && said.contains("1 passed"), "the reader's lock was dropped by {after}:\n{said}");
+        };
+
+        // The settings handlers open the spool again in the same process. This is the part of
+        // that open which runs before SQLite waits its turn for the lock.
+        prepare_private_spool(&path).unwrap();
+        still_locked("opening a private spool again");
+
+        // Its mode was widened from outside while the gateway is connected.
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+        prepare_private_spool(&path).unwrap();
+        assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
+        still_locked("making the spool private again");
+
+        // A hard link appeared: refused, and refusing it is not what lets another process in.
+        std::fs::hard_link(&path, dir.path().join("link.db")).unwrap();
+        let refused = prepare_private_spool(&path).expect_err("a hard-linked spool is refused");
+        assert!(refused.to_string().contains("hard-linked"), "{refused}");
+        still_locked("refusing a hard-linked spool");
+        db.execute_batch("COMMIT").unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_spool_with_a_wide_mode_is_made_private_and_a_private_one_is_not_reopened() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("channels.db");
+        drop(ChannelStore::open(&path).unwrap());
+        let mode = |path: &Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode(&path), 0o600, "a new spool is private");
+
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+        drop(ChannelStore::open(&path).unwrap());
+        assert_eq!(mode(&path), 0o600, "a spool from an older Heron is made private");
+
+        // A hard link is still refused, private or not.
+        let link = dir.path().join("link.db");
+        std::fs::hard_link(&path, &link).unwrap();
+        let refused = ChannelStore::open(&path).err().expect("a hard-linked spool is refused");
+        assert!(refused.to_string().contains("hard-linked"), "{refused}");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn rejects_hard_linked_spool_paths() {
+        let temp = tempfile::tempdir().unwrap();
+        let victim = temp.path().join("victim.txt");
+        let spool = temp.path().join("channels.db");
+        std::fs::write(&victim, b"not a channel database").unwrap();
+        std::fs::hard_link(&victim, &spool).unwrap();
+
+        assert!(ChannelStore::open(&spool).is_err());
+        assert_eq!(
+            std::fs::read(&victim).unwrap(),
+            b"not a channel database",
+            "a hard-linked spool must be rejected before SQLite can modify its target"
+        );
     }
 
     #[cfg(unix)]

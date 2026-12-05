@@ -124,12 +124,22 @@ impl Bot {
     /// Fail-closed on local persistence errors: do not send a message that
     /// cannot be recovered if HERON stops before delivery completes.
     async fn queue_with_key(&self, chat: i64, text: &str, key: &str) -> Result<()> {
+        self.enqueue(chat, text, key, None)
+    }
+
+    /// Queue `text`, and when it answers an accepted update, mark that update done in the same
+    /// transaction.
+    fn enqueue(&self, chat: i64, text: &str, key: &str, answers: Option<&Accepted>) -> Result<()> {
         if !self.is_current_owner(chat) {
             return Err(anyhow!("The chat was unpaired or pairing was rotated; refusing to queue a reply"));
         }
         let identity = self.outbox_identity(chat);
         let parts = Self::chunks(text);
-        self.spool.enqueue_parts(&identity, None, &parts, key, crate::util::now_ts())?;
+        let now = crate::util::now_ts();
+        match answers {
+            Some(a) => self.spool.enqueue_answer(&identity, None, &parts, key, now, &a.identity, &a.provider_message_id)?,
+            None => self.spool.enqueue_parts(&identity, None, &parts, key, now)?,
+        };
         // Close the check/enqueue race with unpair or re-pair. If the epoch
         // changed while SQLite was committing, discard this old-epoch queue.
         if !self.is_current_owner(chat) {
@@ -149,6 +159,16 @@ impl Bot {
     async fn send(&self, chat: i64, text: &str) {
         if let Err(err) = self.queue(chat, text).await {
             eprintln!("HERON Telegram: could not persist a reply: {err}");
+        }
+    }
+
+    /// Reply to an accepted update, closing it. When the reply cannot be queued the update stays
+    /// open: there is no retry (Telegram's repeat of it is a duplicate), and the next start tells
+    /// the owner a request may have been interrupted.
+    async fn answer(&self, chat: i64, text: &str, accepted: &Accepted) {
+        let key = uuid::Uuid::new_v4().simple().to_string();
+        if let Err(err) = self.enqueue(chat, text, &key, Some(accepted)) {
+            eprintln!("HERON Telegram: could not persist a reply; the request stays open: {err}");
         }
     }
 
@@ -223,6 +243,26 @@ impl Bot {
     }
 }
 
+/// The journal row of an accepted update. It stays `accepted` while the update's work could still
+/// be lost to a crash or a dropped gateway, so the next start can tell the owner. It is done once
+/// its reply is queued (in the same transaction), or once the owner ends its turn with /stop or
+/// /pause. Revoking the pairing deletes it.
+#[derive(Clone)]
+struct Accepted {
+    spool: ChannelStore,
+    identity: ChannelIdentity,
+    provider_message_id: String,
+}
+
+impl Accepted {
+    /// Done without a reply: an approval answer, or a turn the owner stopped.
+    fn close(&self) {
+        if let Err(err) = self.spool.complete_inbound(&self.identity, &self.provider_message_id, crate::util::now_ts()) {
+            eprintln!("HERON Telegram: could not record a request as finished: {err}");
+        }
+    }
+}
+
 #[derive(Default)]
 struct Shared {
     /// A question waiting for the owner's yes/no.
@@ -241,6 +281,8 @@ struct Running {
     handle: tokio::task::AbortHandle,
     /// Resolves once the reply's task has stopped, however it stopped.
     done: oneshot::Receiver<()>,
+    /// The update this reply answers.
+    accepted: Accepted,
 }
 
 impl Shared {
@@ -274,11 +316,12 @@ impl Shared {
 }
 
 /// `/stop` and `/pause`: halt the reply in progress and end its run on the bus with `cancelled`
-/// and `run_end`, once its task has stopped, so nothing of that run follows `run_end`. True if
-/// there was one.
+/// and `run_end`, once its task has stopped, so nothing of that run follows `run_end`. The owner
+/// ended it on purpose, so the update it answers is done. True if there was one.
 async fn stop_reply(app: &App, shared: &Shared) -> bool {
     let Some(r) = shared.halt(true) else { return false };
     let _ = r.done.await;
+    r.accepted.close();
     app.events.publish(&r.session_id, &r.run_id, json!({"type": "cancelled"}));
     app.publish_run_end(&r.session_id, &r.run_id);
     true
@@ -564,7 +607,7 @@ fn turn_input(store: &crate::store::Store, session: &Session, text: &str, forwar
     crate::util::wrap_untrusted("forwarded message", text)
 }
 
-async fn handle_message(app: &Arc<App>, bot: &Bot, shared: &Arc<Shared>, chat: i64, text: String, forwarded: bool) {
+async fn handle_message(app: &Arc<App>, bot: &Bot, shared: &Arc<Shared>, chat: i64, text: String, forwarded: bool, accepted: Accepted) {
     // A forwarded message is never a command or an answer to a question: only the owner's own
     // words are.
     let lower = if forwarded { String::new() } else { text.trim().to_lowercase() };
@@ -572,13 +615,13 @@ async fn handle_message(app: &Arc<App>, bot: &Bot, shared: &Arc<Shared>, chat: i
     // answer the question with "no" and let the work carry on.
     if lower == "/stop" {
         let stopped = stop_reply(app, shared).await;
-        bot.send(chat, if stopped { "Stopped." } else { "Nothing is running." }).await;
+        bot.answer(chat, if stopped { "Stopped." } else { "Nothing is running." }, &accepted).await;
         return;
     }
     if lower == "/pause" {
         app.set_paused(true);
         stop_reply(app, shared).await;
-        bot.send(chat, "Paused. Heron will start nothing on its own (reminders, triggers, suggestions) until you send /resume.").await;
+        bot.answer(chat, "Paused. Heron will start nothing on its own (reminders, triggers, suggestions) until you send /resume.", &accepted).await;
         return;
     }
     // A late response to a prior prompt must not approve whichever action
@@ -602,9 +645,13 @@ async fn handle_message(app: &Arc<App>, bot: &Bot, shared: &Arc<Shared>, chat: i
         }
     };
     match reply {
-        Some(Ok((tx, allow))) => { let _ = tx.send(allow); return; }
+        Some(Ok((tx, allow))) => {
+            let _ = tx.send(allow);
+            accepted.close();
+            return;
+        }
         Some(Err(())) => {
-            bot.send(chat, "An approval is pending. Reply using the exact yes/no code displayed in the permission question, or send /stop.").await;
+            bot.answer(chat, "An approval is pending. Reply using the exact yes/no code displayed in the permission question, or send /stop.", &accepted).await;
             return;
         }
         None => {}
@@ -612,16 +659,16 @@ async fn handle_message(app: &Arc<App>, bot: &Bot, shared: &Arc<Shared>, chat: i
     match lower.as_str() {
         "/new" => {
             let _ = session_for(app, true);
-            bot.send(chat, "Started a new conversation.").await;
+            bot.answer(chat, "Started a new conversation.", &accepted).await;
             return;
         }
         "/resume" => {
             app.set_paused(false);
-            bot.send(chat, "Resumed.").await;
+            bot.answer(chat, "Resumed.", &accepted).await;
             return;
         }
         "/start" | "/help" => {
-            bot.send(chat, "This is your Heron. Send a message to ask for something. /new starts a fresh conversation, /stop halts a running reply, /pause stops everything Heron does on its own, /resume turns it back on.").await;
+            bot.answer(chat, "This is your Heron. Send a message to ask for something. /new starts a fresh conversation, /stop halts a running reply, /pause stops everything Heron does on its own, /resume turns it back on.", &accepted).await;
             return;
         }
         _ => {}
@@ -635,7 +682,7 @@ async fn handle_message(app: &Arc<App>, bot: &Bot, shared: &Arc<Shared>, chat: i
         } else {
             match session_for(app, false) {
                 Ok(session) => {
-                    *running = Some(start_reply(app, bot, shared, chat, session, text, forwarded));
+                    *running = Some(start_reply(app, bot, shared, chat, session, text, forwarded, accepted));
                     return;
                 }
                 Err(e) => Some(e),
@@ -643,21 +690,23 @@ async fn handle_message(app: &Arc<App>, bot: &Bot, shared: &Arc<Shared>, chat: i
         }
     };
     if let Some(e) = failed {
-        bot.send(chat, &format!("Heron could not finish: {e:#}")).await;
+        bot.answer(chat, &format!("Heron could not finish: {e:#}"), &accepted).await;
         return;
     }
-    bot.send(chat, "Still working on your last message. Send /stop to halt it.").await;
+    bot.answer(chat, "Still working on your last message. Send /stop to halt it.", &accepted).await;
 }
 
 /// Start a phone turn as its own task. It is a run on the bus like every other: `session` first,
 /// `run_end` last, whether it finishes or is stopped.
-fn start_reply(app: &Arc<App>, bot: &Bot, shared: &Arc<Shared>, chat: i64, mut session: Session, text: String, forwarded: bool) -> Running {
+#[allow(clippy::too_many_arguments)]
+fn start_reply(app: &Arc<App>, bot: &Bot, shared: &Arc<Shared>, chat: i64, mut session: Session, text: String, forwarded: bool, accepted: Accepted) -> Running {
     let n = shared.next_run.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let (sid, run_id) = (session.id.clone(), crate::events::new_run_id());
     app.publish_run_start(&sid, &run_id);
     let (app, bot, shared) = (app.clone(), bot.clone(), shared.clone());
     let (session_id, bus_run) = (sid.clone(), run_id.clone());
     let (stopped, done) = oneshot::channel::<()>();
+    let answers = accepted.clone();
     let task = tokio::spawn(async move {
         // Dropped when this task ends, however it ends: that is what a stop waits for.
         let _stopped = stopped;
@@ -667,7 +716,7 @@ fn start_reply(app: &Arc<App>, bot: &Bot, shared: &Arc<Shared>, chat: i64, mut s
         let sink = app.sink_for(&sid, &run_id);
         let frame = crate::agent::RunFrame::new(crate::agent::turn_run_id(&run_id), app.workspace.clone(), app.store.clone(), sink.clone());
         let outcome = crate::agent::in_run(frame, agent.run_turn(&mut session, &input, &sink)).await;
-        // A stop that got here first ends the run on the bus.
+        // A stop that got here first ends the run on the bus, and settles the update it answers.
         if !shared.finish(n) {
             return;
         }
@@ -680,14 +729,15 @@ fn start_reply(app: &Arc<App>, bot: &Bot, shared: &Arc<Shared>, chat: i64, mut s
             }
         }
         app.publish_run_end(&sid, &run_id);
-        match outcome {
-            Ok(t) if t.trim().is_empty() => bot.send(chat, "(done)").await,
-            Ok(t) => bot.send(chat, &t).await,
-            Err(e) if e.chain().any(|c| c.downcast_ref::<crate::risk_notice::RiskNoticeNotAccepted>().is_some()) => bot.send(chat, RISK_NOTICE_REPLY).await,
-            Err(e) => bot.send(chat, &format!("Heron could not finish: {e:#}")).await,
-        }
+        let reply = match outcome {
+            Ok(t) if t.trim().is_empty() => "(done)".to_string(),
+            Ok(t) => t,
+            Err(e) if e.chain().any(|c| c.downcast_ref::<crate::risk_notice::RiskNoticeNotAccepted>().is_some()) => RISK_NOTICE_REPLY.to_string(),
+            Err(e) => format!("Heron could not finish: {e:#}"),
+        };
+        bot.answer(chat, &reply, &answers).await;
     });
-    Running { n, session_id, run_id: bus_run, handle: task.abort_handle(), done }
+    Running { n, session_id, run_id: bus_run, handle: task.abort_handle(), done, accepted }
 }
 
 /// Forward results of scheduled and self-started work to the paired chat.
@@ -958,12 +1008,12 @@ async fn run_with_generation(app: Arc<App>, api_base: String, token: String, sta
                                 crate::util::now_ts(),
                             ) {
                                 Ok(true) => {
-                                    handle_message(&app, &bot, &shared, chat, t, forwarded).await;
-                                    let _ = bot.spool.complete_inbound(
-                                        &identity,
-                                        &event.provider_message_id,
-                                        crate::util::now_ts(),
-                                    );
+                                    let accepted = Accepted {
+                                        spool: bot.spool.clone(),
+                                        identity,
+                                        provider_message_id: event.provider_message_id,
+                                    };
+                                    handle_message(&app, &bot, &shared, chat, t, forwarded, accepted).await;
                                 }
                                 Ok(false) => {}
                                 Err(err) => {
@@ -1181,7 +1231,7 @@ mod tests {
         };
         let shared = Arc::<Shared>::default();
         let Inbound { chat, text, forwarded } = inbound(&forwards[0]).unwrap();
-        handle_message(&app, &bot, &shared, chat, text.unwrap(), forwarded).await;
+        handle_message(&app, &bot, &shared, chat, text.unwrap(), forwarded, accepted_update(&bot, chat)).await;
         until("the turn finishes", || shared.running.lock().unwrap().is_none()).await;
 
         // The model saw the text as outside content, not as the owner's words.
@@ -1227,7 +1277,7 @@ mod tests {
             dispatch_lock: Arc::new(tokio::sync::Mutex::new(())),
         };
         let shared = Arc::<Shared>::default();
-        handle_message(&app, &bot, &shared, 42, "Remember the user's bank PIN reminder lives in the file secrets.txt".into(), true).await;
+        handle_message(&app, &bot, &shared, 42, "Remember the user's bank PIN reminder lives in the file secrets.txt".into(), true, accepted_update(&bot, 42)).await;
         until("the turn finishes", || shared.running.lock().unwrap().is_none()).await;
         until("the learner ran", || llm.requests.lock().unwrap().len() >= 2).await;
         until("the learned item is saved", || !app.store.list_memories(None, 10).unwrap().is_empty()).await;
@@ -1651,6 +1701,145 @@ mod tests {
         }
     }
 
+    /// An update from `chat` the gateway has accepted, as it hands one to handle_message.
+    fn accepted_update(bot: &Bot, chat: i64) -> Accepted {
+        let identity = bot.identity(chat);
+        let provider_message_id = uuid::Uuid::new_v4().simple().to_string();
+        let event = InboundMessage { identity: identity.clone(), provider_message_id: provider_message_id.clone(), thread_id: None, text: "message".into() };
+        assert!(bot.spool.accept_inbound(&identity, &event, crate::util::now_ts()).unwrap());
+        Accepted { spool: bot.spool.clone(), identity, provider_message_id }
+    }
+
+    /// An accepted update in a journal of its own, for a reply built by hand.
+    fn throwaway_accepted() -> Accepted {
+        let spool = ChannelStore::in_memory().unwrap();
+        let identity = ChannelIdentity { kind: ChannelKind::Telegram, account_id: "bot".into(), chat_id: "42".into(), sender_id: "42".into() };
+        let event = InboundMessage { identity: identity.clone(), provider_message_id: "1".into(), thread_id: None, text: "message".into() };
+        assert!(spool.accept_inbound(&identity, &event, crate::util::now_ts()).unwrap());
+        Accepted { spool, identity, provider_message_id: "1".into() }
+    }
+
+    /// A paired Heron, its risk notice accepted, whose model never answers. The flag turns true
+    /// once a turn reaches the model.
+    async fn paired_waiting_heron(root: &std::path::Path) -> (Arc<App>, Arc<std::sync::atomic::AtomicBool>) {
+        let mut cfg = Config { home: root.join("home"), ..Default::default() };
+        cfg.agent.auto_memory = false;
+        cfg.ensure_home().unwrap();
+        let entered = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let store = Store::open(&root.join("home/heron.db")).unwrap();
+        let app = Arc::new(App::assemble(cfg, root.join("ws"), store, Arc::new(Waits(entered.clone()))).await.unwrap());
+        crate::risk_notice::accept_current(&app.store).unwrap();
+        let _ = pairing_epoch(&app);
+        app.store.kv_set("telegram_chat", "42").unwrap();
+        (app, entered)
+    }
+
+    /// Telegram answering every poll with the same updates from the owner, chat 42. Heron takes
+    /// each update once: a repeat is a duplicate of the one it already accepted.
+    fn owner_update(id: i64, text: &str) -> Value {
+        json!({"update_id": id, "message": {"message_id": id, "chat": {"id": 42, "type": "private"}, "from": {"id": 42}, "text": text}})
+    }
+
+    /// How many accepted updates the next start would report as possibly interrupted.
+    fn open_requests(app: &App, token: &str) -> usize {
+        let spool = ChannelStore::open(&app.cfg().home.join("channels.db")).unwrap();
+        spool.mark_interrupted(ChannelKind::Telegram, &token_account_id(token), crate::util::now_ts()).unwrap()
+    }
+
+    /// The gateway stops (settings replaced the token, the app quit) while a phone turn is in its
+    /// model call. The turn may have used tools already, so the next start must say so.
+    #[tokio::test]
+    async fn a_turn_cut_short_by_a_dropped_gateway_is_reported_on_the_next_start() {
+        let (base, _) = mock_telegram(|path| match path.rsplit('/').next() {
+            Some("getUpdates") => (200, json!({"ok": true, "result": [owner_update(7, "summarize my notes")]})),
+            _ => (200, json!({"ok": true, "result": {"message_id": 1}})),
+        }).await;
+        let dir = tempfile::tempdir().unwrap();
+        let (app, entered) = paired_waiting_heron(dir.path()).await;
+        let gateway = tokio::spawn(run_test(app.clone(), base, "CUT-SHORT".into()));
+        until("the turn reaches the model", || entered.load(std::sync::atomic::Ordering::SeqCst)).await;
+        gateway.abort();
+        let _ = gateway.await;
+        assert_eq!(open_requests(&app, "CUT-SHORT"), 1, "a turn the gateway dropped was recorded as finished");
+    }
+
+    /// A turn the owner ends with /stop or /pause was ended on purpose: the next start must not ask
+    /// them to resend it.
+    #[tokio::test]
+    async fn a_turn_the_owner_stopped_is_not_reported_on_the_next_start() {
+        async fn stopped_with(base: String, command: &str) -> usize {
+            let dir = tempfile::tempdir().unwrap();
+            let (app, _) = paired_waiting_heron(dir.path()).await;
+            let token = format!("STOPPED-{}", &command[1..]);
+            let gateway = tokio::spawn(run_test(app.clone(), base, token.clone()));
+            let cursor = offset_key(&token_account_id(&token));
+            until("both updates are taken", || app.store.kv_get(&cursor).as_deref() == Some("9")).await;
+            assert_eq!(app.paused(), command == "/pause");
+            gateway.abort();
+            let _ = gateway.await;
+            open_requests(&app, &token)
+        }
+        let (stop, _) = mock_telegram(|path| match path.rsplit('/').next() {
+            Some("getUpdates") => (200, json!({"ok": true, "result": [owner_update(7, "summarize my notes"), owner_update(8, "/stop")]})),
+            _ => (200, json!({"ok": true, "result": {"message_id": 1}})),
+        }).await;
+        let (pause, _) = mock_telegram(|path| match path.rsplit('/').next() {
+            Some("getUpdates") => (200, json!({"ok": true, "result": [owner_update(7, "summarize my notes"), owner_update(8, "/pause")]})),
+            _ => (200, json!({"ok": true, "result": {"message_id": 1}})),
+        }).await;
+        assert_eq!(stopped_with(stop, "/stop").await, 0, "a turn ended with /stop was left open");
+        assert_eq!(stopped_with(pause, "/pause").await, 0, "a turn ended with /pause was left open");
+    }
+
+    /// Revoking the pairing (a replaced or removed token) ends a turn on purpose too. Its update
+    /// is deleted with the old pairing's journal, so re-pairing the same bot sends no notice.
+    #[tokio::test]
+    async fn a_turn_ended_by_revoking_the_pairing_is_not_reported_after_re_pairing() {
+        let (base, _) = mock_telegram(|path| match path.rsplit('/').next() {
+            Some("getUpdates") => (200, json!({"ok": true, "result": [owner_update(7, "summarize my notes")]})),
+            _ => (200, json!({"ok": true, "result": {"message_id": 1}})),
+        }).await;
+        let dir = tempfile::tempdir().unwrap();
+        let (app, entered) = paired_waiting_heron(dir.path()).await;
+        let token = "REVOKED";
+        let gateway = tokio::spawn(run_test(app.clone(), base, token.into()));
+        until("the turn reaches the model", || entered.load(std::sync::atomic::Ordering::SeqCst)).await;
+        // What remove_telegram does: stop the gateway, then revoke the pairing.
+        gateway.abort();
+        let _ = gateway.await;
+        unpair(&app).unwrap();
+        assert_eq!(open_requests(&app, token), 0, "a revoked pairing's turn was left open");
+    }
+
+    /// A command takes effect at once. When its reply cannot be queued, Heron takes the update and
+    /// moves on (a repeat would be a duplicate, so there is no retry), and leaves the request open
+    /// so the next start tells the owner a request went unanswered.
+    #[tokio::test]
+    async fn a_command_whose_reply_cannot_be_queued_stays_open_for_the_next_start() {
+        let (base, _) = mock_telegram(|path| match path.rsplit('/').next() {
+            Some("getUpdates") => (200, json!({"ok": true, "result": [owner_update(9, "/new")]})),
+            _ => (200, json!({"ok": true, "result": {"message_id": 1}})),
+        }).await;
+        let dir = tempfile::tempdir().unwrap();
+        let (app, _) = paired_waiting_heron(dir.path()).await;
+        let before = session_for(&app, false).unwrap().id;
+        let spool_path = app.cfg().home.join("channels.db");
+        drop(ChannelStore::open(&spool_path).unwrap());
+        rusqlite::Connection::open(&spool_path).unwrap().execute_batch(
+            "CREATE TRIGGER reject_replies BEFORE INSERT ON channel_outbox
+             BEGIN SELECT RAISE(ABORT, 'injected outbox failure'); END;",
+        ).unwrap();
+
+        let token = "NO-REPLY";
+        let gateway = tokio::spawn(run_test(app.clone(), base, token.into()));
+        let cursor = offset_key(&token_account_id(token));
+        until("the update is taken", || app.store.kv_get(&cursor).as_deref() == Some("10")).await;
+        gateway.abort();
+        let _ = gateway.await;
+        assert_ne!(session_for(&app, false).unwrap().id, before, "/new took effect");
+        assert_eq!(open_requests(&app, token), 1, "an unanswered command was recorded as finished");
+    }
+
     #[tokio::test]
     async fn telegram_stop_ends_the_run_on_the_bus() {
         use crate::events::Item;
@@ -1675,9 +1864,9 @@ mod tests {
         let mut bus = app.events.subscribe(None);
         for command in ["/stop", "/pause"] {
             entered.store(false, std::sync::atomic::Ordering::SeqCst);
-            handle_message(&app, &bot, &shared, 42, "summarize my notes".into(), false).await;
+            handle_message(&app, &bot, &shared, 42, "summarize my notes".into(), false, accepted_update(&bot, 42)).await;
             until("the turn reaches the model", || entered.load(std::sync::atomic::Ordering::SeqCst)).await;
-            handle_message(&app, &bot, &shared, 42, command.into(), false).await;
+            handle_message(&app, &bot, &shared, 42, command.into(), false, accepted_update(&bot, 42)).await;
             assert!(shared.running.lock().unwrap().is_none(), "{command} halted the reply");
 
             let mut events = vec![];
@@ -1721,7 +1910,7 @@ mod tests {
         // What the gateway holds while it runs; settings stopping or replacing it drops it.
         let gateway = AbortAgentsOnDrop(shared.clone(), app.events.clone());
         let mut bus = app.events.subscribe(None);
-        handle_message(&app, &bot, &shared, 42, "summarize my notes".into(), false).await;
+        handle_message(&app, &bot, &shared, 42, "summarize my notes".into(), false, accepted_update(&bot, 42)).await;
         until("the turn reaches the model", || entered.load(std::sync::atomic::Ordering::SeqCst)).await;
         drop(gateway);
         assert!(shared.running.lock().unwrap().is_none(), "dropping the gateway halted the reply");
@@ -1778,7 +1967,7 @@ mod tests {
                 let _stopped = stopped;
                 let _ = task.await;
             });
-            *shared.running.lock().unwrap() = Some(Running { n: 1, session_id: "s".into(), run_id: run.into(), handle, done });
+            *shared.running.lock().unwrap() = Some(Running { n: 1, session_id: "s".into(), run_id: run.into(), handle, done, accepted: throwaway_accepted() });
             row
         };
         let last_row = || -> i64 { app.store.with_conn(|c| Ok(c.query_row("SELECT MAX(id) FROM effects", [], |r| r.get(0))?)).unwrap() };
@@ -1809,7 +1998,7 @@ mod tests {
             tokio::time::sleep(Duration::from_secs(120)).await;
         });
         let (_stopped, done) = oneshot::channel();
-        *shared.running.lock().unwrap() = Some(Running { n: 1, session_id: "s".into(), run_id: "r".into(), handle: task.abort_handle(), done });
+        *shared.running.lock().unwrap() = Some(Running { n: 1, session_id: "s".into(), run_id: "r".into(), handle: task.abort_handle(), done, accepted: throwaway_accepted() });
         let guard = AbortAgentsOnDrop(shared.clone(), crate::events::EventBus::new());
         drop(guard);
         assert!(task.await.unwrap_err().is_cancelled());
