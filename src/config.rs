@@ -779,6 +779,43 @@ impl Config {
         written.with_context(|| format!("could not save {}", path.display()))
     }
 
+    /// The key for `heron.db`. On macOS and Windows it is kept in the credential store. Where that
+    /// store cannot hold it, it is an owner-only `db.key` file in the Heron folder. Created once.
+    pub fn database_key(home: &Path) -> Result<String> {
+        crate::test_isolation::refuse_real_data_dir(home);
+        // macOS reports the same folder as /var and /private/var. The key must not change
+        // between the path SQLite records and the path the caller used.
+        let canonical = dunce::canonicalize(home).unwrap_or_else(|_| home.to_path_buf());
+        let home = canonical.as_path();
+        if let Some(existing) = vault::get(home, "heron_db_key") {
+            if database_key_ok(&existing) {
+                return Ok(existing);
+            }
+        }
+        let file = home.join("db.key");
+        if let Ok(text) = std::fs::read_to_string(&file) {
+            let text = text.trim().to_string();
+            if database_key_ok(&text) {
+                return Ok(text);
+            }
+        }
+        let key = new_database_key();
+        if vault::set(home, "heron_db_key", &key) {
+            let _ = std::fs::remove_file(&file);
+            return Ok(key);
+        }
+        std::fs::create_dir_all(home)?;
+        let tmp = home.join(format!("db.key.tmp-{}", std::process::id()));
+        std::fs::write(&tmp, &key)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600))?;
+        }
+        std::fs::rename(&tmp, &file)?;
+        Ok(key)
+    }
+
     /// A secret saved from the app. Kept in the operating system's credential store (macOS Keychain,
     /// Windows Credential Manager) where there is one; otherwise in an owner-only file in the Heron folder.
     pub fn secret(&self, name: &str) -> Option<String> {
@@ -1315,6 +1352,17 @@ mod vault {
         }
         Ok(())
     }
+}
+
+fn database_key_ok(text: &str) -> bool {
+    text.len() == 64 && text.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+fn new_database_key() -> String {
+    let mut bytes = [0u8; 32];
+    bytes[..16].copy_from_slice(uuid::Uuid::new_v4().as_bytes());
+    bytes[16..].copy_from_slice(uuid::Uuid::new_v4().as_bytes());
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
 /// The operating system's credential store, addressed by entry key. Missing is `Ok(None)`; any

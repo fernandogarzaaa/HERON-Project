@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Conversation text, approval text, and activity-log arguments in `heron.db` are encrypted with a key kept in the macOS Keychain or Windows Credential Manager (an owner-only `db.key` file where that store is not available). The database file stays ordinary SQLite, so backup, restore, migrations, and full-text search keep working. An older plaintext copy still opens, and the next upgrade encrypts it after saving a snapshot.
 - Outbound network destinations are written to an append-only ledger (`host`, surface, agent, session, bytes, allowed or denied, approval id). `GET /api/egress` and `heron egress` show it.
 - A high-risk or post-taint phone ask is parked in the desktop approval queue. The phone is told it is waiting for approval at the Mac and is not given a button that can approve it. Approving it on the Mac lets that phone turn do the action once.
 

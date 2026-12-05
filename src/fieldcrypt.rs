@@ -1,0 +1,65 @@
+//! Field encryption for conversation and audit text stored in `heron.db`.
+//!
+//! The database file stays ordinary SQLite. SQLCipher's bundled build refuses the online backup
+//! API (`backup is not supported with encrypted databases`), which is how Heron snapshots a
+//! database before an upgrade and how `heron restore` copies one. Encrypting the sensitive text
+//! keeps that path, the migrations, FTS, and the universal Mac build.
+
+use aes_gcm::aead::{Aead, KeyInit};
+use aes_gcm::{Aes256Gcm, Nonce};
+use base64::Engine;
+
+const PREFIX: &str = "enc1:";
+
+pub fn seal(key_hex: &str, plain: &str) -> Result<String, ()> {
+    if plain.starts_with(PREFIX) {
+        return Ok(plain.to_string());
+    }
+    let key = decode_key(key_hex)?;
+    let cipher = Aes256Gcm::new_from_slice(&key).map_err(|_| ())?;
+    let mut nonce_bytes = [0u8; 12];
+    nonce_bytes.copy_from_slice(&uuid::Uuid::new_v4().as_bytes()[..12]);
+    let ct = cipher.encrypt(Nonce::from_slice(&nonce_bytes), plain.as_bytes()).map_err(|_| ())?;
+    let mut packed = nonce_bytes.to_vec();
+    packed.extend(ct);
+    Ok(format!("{PREFIX}{}", base64::engine::general_purpose::STANDARD.encode(packed)))
+}
+
+/// Plaintext rows (from before encryption, or from a restored older copy) come back unchanged.
+pub fn open(key_hex: &str, stored: &str) -> String {
+    let Some(rest) = stored.strip_prefix(PREFIX) else { return stored.to_string() };
+    let Ok(key) = decode_key(key_hex) else { return stored.to_string() };
+    let Ok(packed) = base64::engine::general_purpose::STANDARD.decode(rest) else { return stored.to_string() };
+    if packed.len() < 12 {
+        return stored.to_string();
+    }
+    let (nonce, ct) = packed.split_at(12);
+    let Ok(cipher) = Aes256Gcm::new_from_slice(&key) else { return stored.to_string() };
+    cipher.decrypt(Nonce::from_slice(nonce), ct).ok().and_then(|bytes| String::from_utf8(bytes).ok()).unwrap_or_else(|| stored.to_string())
+}
+
+fn decode_key(text: &str) -> Result<[u8; 32], ()> {
+    if text.len() != 64 {
+        return Err(());
+    }
+    let mut out = [0u8; 32];
+    for (i, byte) in out.iter_mut().enumerate() {
+        *byte = u8::from_str_radix(&text[i * 2..i * 2 + 2], 16).map_err(|_| ())?;
+    }
+    Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_sealed_value_round_trips_and_plaintext_is_left_alone() {
+        let key = "ab".repeat(32);
+        let sealed = seal(&key, "book the ferry").unwrap();
+        assert!(sealed.starts_with(PREFIX));
+        assert_eq!(open(&key, &sealed), "book the ferry");
+        assert_eq!(open(&key, "book the ferry"), "book the ferry");
+        assert_ne!(sealed, "book the ferry");
+    }
+}
