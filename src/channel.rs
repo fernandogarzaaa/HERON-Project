@@ -330,7 +330,7 @@ impl ChannelStore {
     }
 
     #[cfg(test)]
-    fn in_memory() -> Result<Self> {
+    pub(crate) fn in_memory() -> Result<Self> {
         Self::init(Connection::open_in_memory()?)
     }
 
@@ -532,14 +532,48 @@ impl ChannelStore {
         identity.validate()?;
         check_id(provider_message_id)?;
         let db = self.db.lock().unwrap_or_else(|e| e.into_inner());
+        Self::close_inbound(&db, identity, provider_message_id, now)?;
+        Ok(())
+    }
+
+    /// `accepted` to `done`. An update a restart already reported as interrupted stays so.
+    fn close_inbound(db: &Connection, identity: &ChannelIdentity, provider_message_id: &str, now: i64) -> rusqlite::Result<usize> {
         db.execute(
             "UPDATE channel_inbox SET status='done',text='',terminal_at=?1
              WHERE kind=?2 AND account_id=?3 AND chat_id=?4 AND sender_id=?5
-             AND provider_message_id=?6",
+             AND provider_message_id=?6 AND status='accepted'",
             params![now, identity.kind.name(), identity.account_id, identity.chat_id,
                     identity.sender_id, provider_message_id],
-        )?;
-        Ok(())
+        )
+    }
+
+    /// Queue the reply to an accepted inbound update and mark that update done, in one
+    /// transaction: a crash leaves both or neither, so a restart never reports as interrupted a
+    /// request whose reply goes out. Queues nothing when the update is no longer `accepted` (a
+    /// restart already reported it).
+    #[allow(clippy::too_many_arguments)]
+    pub fn enqueue_answer(
+        &self,
+        identity: &ChannelIdentity,
+        thread_id: Option<&str>,
+        chunks: &[String],
+        key: &str,
+        now: i64,
+        answers: &ChannelIdentity,
+        provider_message_id: &str,
+    ) -> Result<Vec<i64>> {
+        answers.validate()?;
+        check_id(provider_message_id)?;
+        Self::check_parts(identity, thread_id, chunks, key)?;
+        let mut db = self.db.lock().unwrap_or_else(|e| e.into_inner());
+        let tx = Self::write_tx(&mut db)?;
+        Self::prune_terminal_history(&tx, now)?;
+        let ids = Self::insert_parts(&tx, identity, thread_id, chunks, key, now)?;
+        if Self::close_inbound(&tx, answers, provider_message_id, now)? != 1 {
+            bail!("The update this reply answers is no longer open");
+        }
+        tx.commit()?;
+        Ok(ids)
     }
 
     /// On restart an accepted-but-incomplete turn is uncertain: it may have
@@ -567,6 +601,16 @@ impl ChannelStore {
         key: &str,
         now: i64,
     ) -> Result<Vec<i64>> {
+        Self::check_parts(identity, thread_id, chunks, key)?;
+        let mut db = self.db.lock().unwrap_or_else(|e| e.into_inner());
+        let tx = Self::write_tx(&mut db)?;
+        Self::prune_terminal_history(&tx, now)?;
+        let ids = Self::insert_parts(&tx, identity, thread_id, chunks, key, now)?;
+        tx.commit()?;
+        Ok(ids)
+    }
+
+    fn check_parts(identity: &ChannelIdentity, thread_id: Option<&str>, chunks: &[String], key: &str) -> Result<()> {
         identity.validate()?;
         if let Some(thread) = thread_id { check_id(thread)?; }
         check_id(key)?;
@@ -575,9 +619,17 @@ impl ChannelStore {
             bail!("Invalid logical outbound message");
         }
         for part in chunks { check_text(part)?; }
-        let mut db = self.db.lock().unwrap_or_else(|e| e.into_inner());
-        let tx = Self::write_tx(&mut db)?;
-        Self::prune_terminal_history(&tx, now)?;
+        Ok(())
+    }
+
+    fn insert_parts(
+        tx: &rusqlite::Transaction<'_>,
+        identity: &ChannelIdentity,
+        thread_id: Option<&str>,
+        chunks: &[String],
+        key: &str,
+        now: i64,
+    ) -> Result<Vec<i64>> {
         let keys: Vec<String> = (0..chunks.len())
             .map(|i| format!("{key}:{i}")).collect();
         let mut missing = 0;
@@ -620,7 +672,6 @@ impl ChannelStore {
                 |row| row.get(0),
             )?);
         }
-        tx.commit()?;
         Ok(ids)
     }
 
@@ -1071,6 +1122,37 @@ mod tests {
             thread_id: None,
             text: "hello".into(),
         }
+    }
+
+    /// A reply and the update it answers are settled together: when marking the update done fails,
+    /// no part of the reply is left queued, so a restart cannot send both it and the notice.
+    #[test]
+    fn a_reply_is_queued_only_together_with_closing_the_update_it_answers() {
+        let store = ChannelStore::in_memory().unwrap();
+        assert!(store.accept_inbound(&owner(), &inbound("update-1"), 100).unwrap());
+        store.db.lock().unwrap().execute_batch(
+            "CREATE TRIGGER reject_close BEFORE UPDATE ON channel_inbox
+             BEGIN SELECT RAISE(ABORT, 'injected close failure'); END;",
+        ).unwrap();
+        let reply = ["head".to_string(), "tail".to_string()];
+        assert!(store.enqueue_answer(&owner(), None, &reply, "reply-1", 101, &owner(), "update-1").is_err());
+        assert_eq!(store.count_pending().unwrap(), 0, "the reply was queued without closing its update");
+
+        store.db.lock().unwrap().execute_batch("DROP TRIGGER reject_close").unwrap();
+        store.enqueue_answer(&owner(), None, &reply, "reply-1", 102, &owner(), "update-1").unwrap();
+        assert_eq!(store.count_pending().unwrap(), 2);
+        assert_eq!(store.mark_interrupted(ChannelKind::Telegram, "bot-1", 103).unwrap(), 0, "the update is done");
+    }
+
+    /// A late reply to an update a restart already reported as interrupted is not sent: the owner
+    /// was told to resend, and getting both would be confusing.
+    #[test]
+    fn a_reply_to_an_update_already_reported_interrupted_is_not_queued() {
+        let store = ChannelStore::in_memory().unwrap();
+        assert!(store.accept_inbound(&owner(), &inbound("update-1"), 100).unwrap());
+        assert_eq!(store.mark_interrupted(ChannelKind::Telegram, "bot-1", 101).unwrap(), 1);
+        assert!(store.enqueue_answer(&owner(), None, &["late".to_string()], "late", 102, &owner(), "update-1").is_err());
+        assert_eq!(store.count_pending().unwrap(), 0);
     }
 
     #[test]
