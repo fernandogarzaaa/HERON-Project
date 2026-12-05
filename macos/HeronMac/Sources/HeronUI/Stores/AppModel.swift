@@ -211,6 +211,7 @@ public final class AppModel {
 
     /// Sends one event to the avatar and the stores. Public so tests and U4b's replay can drive it directly.
     public func route(_ event: CoreEvent) {
+        activity.observe(event)
         if case .notification(let title, let body) = event.kind {
             postNotification(seq: event.seq, title: title, body: body)
             return

@@ -541,6 +541,23 @@ final class ScreenStoreTests: XCTestCase {
         XCTAssertTrue(store.log.intact)
     }
 
+    func testTheTimelineAdvancesWhenAToolOrApprovalIsRecorded() async throws {
+        let model = AppModel(client: try await makeClient(), now: { self.now })
+        XCTAssertEqual(model.activity.generation, 0)
+        model.route(CoreEvent(kind: .text("hello")))
+        model.route(CoreEvent(kind: .toolStart(id: "t", name: "write_file", summary: "Writing", risk: "write")))
+        XCTAssertEqual(model.activity.generation, 0, "a start and streamed text are not a finished action")
+        model.route(CoreEvent(kind: .toolEnd(id: "t", name: "write_file", ok: true, preview: "wrote plan.md")))
+        model.route(CoreEvent(kind: .approvalResolved(id: "a", decision: "once")))
+        model.route(CoreEvent(kind: .runEnd))
+        XCTAssertEqual(model.activity.generation, 3)
+        await model.activity.load()
+        let row = model.activity.entries[2]
+        XCTAssertEqual(row.agentName, "Mango")
+        XCTAssertEqual(ActivityStore.decisionLabel(row), "Refused")
+        XCTAssertEqual(row.result, "Refused")
+    }
+
     // MARK: Agents
 
     func testAgentsListAddAndArchiveAndHeronStays() async throws {

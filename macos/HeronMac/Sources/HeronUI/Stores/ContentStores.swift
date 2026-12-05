@@ -324,8 +324,21 @@ public final class ActivityStore {
     public private(set) var log = AuditLog(entries: [], intact: true)
     public var filter: Filter = .all
     public private(set) var loadState: LoadState = .idle
+    /// Bumps when something the audit log records has happened, so the screen reloads.
+    public private(set) var generation = 0
 
     public init(client: any CoreClientProtocol) { self.client = client }
+
+    /// A tool, an approval, or the end of a run can add a row. Other events leave the timeline as it is.
+    public func observe(_ event: CoreEvent) {
+        let reloads: Bool = switch event.kind {
+        case .toolEnd, .approval, .approvalResolved, .approvalParked, .done, .cancelled, .runEnd, .resync:
+            true
+        case .session, .text, .toolStart, .usage, .model, .notice, .notification, .learned, .error:
+            false
+        }
+        if reloads { generation += 1 }
+    }
 
     public var entries: [AuditEntry] {
         log.entries.filter { e in
