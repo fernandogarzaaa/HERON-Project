@@ -1339,6 +1339,8 @@ pub(crate) mod tests {
             ("update_persona", json!({"text": "x"}), Privileged),
             ("save_skill", json!({"name": "x", "content": "y"}), Privileged),
             ("use_skill", json!({"name": "x"}), LocalRead),
+            ("read_meeting", json!({"id": "m"}), LocalRead),
+            ("save_meeting_notes", json!({"id": "m", "notes": "n"}), LocalStateWrite),
         ];
         let mut covered = std::collections::BTreeSet::new();
         for (name, args, want) in &table {

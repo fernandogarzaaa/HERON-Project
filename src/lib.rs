@@ -21,6 +21,7 @@ pub mod kokoro;
 pub mod llm;
 pub mod mail;
 pub mod mcp;
+pub mod meeting;
 pub mod memory;
 pub mod oauth;
 pub mod permissions;

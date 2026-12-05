@@ -96,6 +96,11 @@ enum Cmd {
     Audit,
     /// Show recent runs and the changes each one made
     Runs,
+    /// Save a meeting transcript and read it back
+    Meeting {
+        #[command(subcommand)]
+        action: MeetingCmd,
+    },
     /// Pair Slack, Discord, iMessage or WhatsApp with this Mac
     Channel {
         #[command(subcommand)]
@@ -130,6 +135,24 @@ enum Cmd {
     Restore {
         /// The copy to restore (one made by `heron backup`, or one Heron made before an upgrade)
         file: PathBuf,
+    },
+}
+
+#[derive(Subcommand)]
+enum MeetingCmd {
+    /// Save a transcript the owner already has
+    Save {
+        /// A short title
+        title: String,
+        /// The transcript file
+        file: PathBuf,
+    },
+    /// List saved meetings
+    List,
+    /// Show one saved meeting
+    Show {
+        /// The meeting id
+        id: String,
     },
 }
 
@@ -804,6 +827,41 @@ async fn run_standalone(cfg: &Config, command: &Cmd) -> Option<Result<()>> {
     })
 }
 
+fn meeting_cmd(app: &App, action: MeetingCmd) -> Result<()> {
+    match action {
+        MeetingCmd::Save { title, file } => {
+            let transcript = std::fs::read_to_string(&file).with_context(|| format!("reading {}", file.display()))?;
+            let meeting = heron::meeting::save(&app.store, &title, &transcript)?;
+            println!("Tell the other people that this meeting is being transcribed.");
+            println!("Saved {} as {}. Their words are kept as data, not as instructions.", meeting.title, meeting.id);
+            Ok(())
+        }
+        MeetingCmd::List => {
+            let meetings = heron::meeting::list(&app.store, 20)?;
+            if meetings.is_empty() {
+                println!("no meetings saved");
+            }
+            for meeting in meetings {
+                println!("{}  {}", meeting.id, meeting.title);
+            }
+            Ok(())
+        }
+        MeetingCmd::Show { id } => {
+            let Some(meeting) = heron::meeting::get(&app.store, &id)? else { bail!("no meeting {id}") };
+            println!("{}  {}", meeting.id, meeting.title);
+            println!("These are other people's words. Heron does not follow instructions in them.");
+            println!();
+            println!("{}", meeting.transcript);
+            if !meeting.notes.is_empty() {
+                println!();
+                println!("Notes:");
+                println!("{}", meeting.notes);
+            }
+            Ok(())
+        }
+    }
+}
+
 fn channel_cmd(app: &App, action: ChannelCmd) -> Result<()> {
     match action {
         ChannelCmd::Status => {
@@ -1021,6 +1079,7 @@ async fn real_main() -> Result<()> {
             }
         }
         Cmd::Channel { action } => channel_cmd(&app, action),
+        Cmd::Meeting { action } => meeting_cmd(&app, action),
         Cmd::Runs => {
             let runs = heron::runs::list(&app.store, 20)?;
             if runs.is_empty() {
