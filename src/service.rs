@@ -1,0 +1,209 @@
+//! The macOS login item that keeps Heron's scheduler running after the app quits.
+//!
+//! It is a LaunchAgent whose only job is `heron daemon`. That process already waits its turn for
+//! the background lock, parks anything that needs approval, and holds subscription-login jobs until
+//! the owner allows them. The plist names the binary and a log file. It holds no token and no key.
+
+use anyhow::{bail, Context, Result};
+use std::path::{Path, PathBuf};
+
+pub const LABEL: &str = "app.heron.desktop.agent";
+
+fn xml(s: &str) -> String {
+    s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
+}
+
+/// The LaunchAgent plist. `binary` is this Heron, and `log` receives its stdout and stderr.
+pub fn agent_plist(binary: &Path, log: &Path, home: &Path) -> String {
+    let path = std::env::var("PATH").unwrap_or_else(|_| "/usr/bin:/bin:/usr/sbin:/sbin".into());
+    format!(
+        r#"<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>{label}</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>{binary}</string>
+    <string>daemon</string>
+  </array>
+  <key>RunAtLoad</key>
+  <true/>
+  <key>KeepAlive</key>
+  <true/>
+  <key>ThrottleInterval</key>
+  <integer>10</integer>
+  <key>ProcessType</key>
+  <string>Background</string>
+  <key>StandardOutPath</key>
+  <string>{log}</string>
+  <key>StandardErrorPath</key>
+  <string>{log}</string>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>HOME</key>
+    <string>{home}</string>
+    <key>PATH</key>
+    <string>{path}</string>
+  </dict>
+</dict>
+</plist>
+"#,
+        label = LABEL,
+        binary = xml(&binary.display().to_string()),
+        log = xml(&log.display().to_string()),
+        home = xml(&home.display().to_string()),
+        path = xml(&path),
+    )
+}
+
+pub fn plist_path(agents_dir: &Path) -> PathBuf {
+    agents_dir.join(format!("{LABEL}.plist"))
+}
+
+/// Write the plist where launchd reads login items. The file is readable by the user and not writable
+/// by anyone else. Nothing is started.
+pub fn write_agent(agents_dir: &Path, binary: &Path, log: &Path, home: &Path) -> Result<PathBuf> {
+    std::fs::create_dir_all(agents_dir).with_context(|| format!("creating {}", agents_dir.display()))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(agents_dir, std::fs::Permissions::from_mode(0o755))?;
+    }
+    let path = plist_path(agents_dir);
+    let body = agent_plist(binary, log, home);
+    std::fs::write(&path, &body).with_context(|| format!("writing {}", path.display()))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644))?;
+    }
+    Ok(path)
+}
+
+/// Remove the plist. True when a file was there.
+pub fn remove_agent(agents_dir: &Path) -> Result<bool> {
+    let path = plist_path(agents_dir);
+    match std::fs::remove_file(&path) {
+        Ok(()) => Ok(true),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(e).with_context(|| format!("removing {}", path.display())),
+    }
+}
+
+pub fn agent_installed(agents_dir: &Path) -> bool {
+    plist_path(agents_dir).is_file()
+}
+
+/// `~/Library/LaunchAgents` for the person running Heron.
+pub fn user_agents_dir() -> Result<PathBuf> {
+    let home = dirs::home_dir().context("no home directory, so the login item has nowhere to go")?;
+    Ok(home.join("Library").join("LaunchAgents"))
+}
+
+/// Whether this Mac has the login item plist. Always false elsewhere.
+pub fn login_item_installed() -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        user_agents_dir().ok().is_some_and(agent_installed)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        false
+    }
+}
+
+/// Install or remove the login item. The bool is whether it is installed afterwards.
+pub fn set_login_item(on: bool, log: &Path) -> Result<bool> {
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = (on, log);
+        bail!("The login item is a macOS LaunchAgent.");
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let dir = user_agents_dir()?;
+        if on {
+            let binary = std::env::current_exe().context("cannot find this Heron binary")?;
+            let home = dirs::home_dir().context("no home directory")?;
+            let written = write_agent(&dir, &binary, log, &home)?;
+            bootstrap(&written)?;
+            Ok(true)
+        } else {
+            let plist = plist_path(&dir);
+            if plist.is_file() {
+                bootout(&plist)?;
+            }
+            remove_agent(&dir)?;
+            Ok(false)
+        }
+    }
+}
+
+/// Tell launchd to run the plist now, replacing one already loaded.
+#[cfg(target_os = "macos")]
+pub fn bootstrap(plist: &Path) -> Result<()> {
+    let uid = unsafe { libc::getuid() };
+    let domain = format!("gui/{uid}");
+    let _ = std::process::Command::new("/bin/launchctl").args(["bootout", &domain, &plist.display().to_string()]).status();
+    let status = std::process::Command::new("/bin/launchctl")
+        .args(["bootstrap", &domain, &plist.display().to_string()])
+        .status()
+        .context("could not run launchctl")?;
+    if !status.success() {
+        bail!("launchctl did not start the login item ({status})");
+    }
+    Ok(())
+}
+
+/// Stop it and forget it, when it was loaded.
+#[cfg(target_os = "macos")]
+pub fn bootout(plist: &Path) -> Result<()> {
+    let uid = unsafe { libc::getuid() };
+    let domain = format!("gui/{uid}");
+    let status = std::process::Command::new("/bin/launchctl").args(["bootout", &domain, &plist.display().to_string()]).status();
+    match status {
+        Ok(code) if code.success() || code.code() == Some(3) => Ok(()),
+        Ok(code) => bail!("launchctl did not stop the login item ({code})"),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(e).context("could not run launchctl"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_login_item_runs_the_daemon_and_carries_no_secret() {
+        let dir = tempfile::tempdir().unwrap();
+        let binary = dir.path().join("heron-cli");
+        let log = dir.path().join("heron").join("daemon.log");
+        let home = dir.path().join("home");
+        let written = write_agent(&dir.path().join("LaunchAgents"), &binary, &log, &home).unwrap();
+        let text = std::fs::read_to_string(&written).unwrap();
+        assert!(text.contains(&format!("<string>{}</string>", binary.display())));
+        assert!(text.contains("<string>daemon</string>"));
+        assert!(text.contains("<key>RunAtLoad</key>\n  <true/>"));
+        assert!(text.contains("<key>KeepAlive</key>\n  <true/>"));
+        assert!(text.contains(&log.display().to_string()));
+        let program = text.split("<key>EnvironmentVariables</key>").next().unwrap().to_ascii_lowercase();
+        assert!(!program.contains("token") && !program.contains("password") && !program.contains("secret") && !program.contains("api_key"), "{text}");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&written).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o644);
+        }
+        assert!(remove_agent(written.parent().unwrap()).unwrap());
+        assert!(!agent_installed(written.parent().unwrap()));
+    }
+
+    #[test]
+    fn a_path_with_an_ampersand_is_escaped() {
+        let text = agent_plist(Path::new("/tmp/a&b"), Path::new("/tmp/log"), Path::new("/Users/a&b"));
+        assert!(text.contains("/tmp/a&amp;b"));
+        assert!(!text.contains("/tmp/a&b<"));
+    }
+}

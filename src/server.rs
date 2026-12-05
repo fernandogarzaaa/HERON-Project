@@ -205,6 +205,7 @@ fn build_router(app: Arc<App>, token: String, loopback_only: bool, http: crate::
         .route("/approve", post(approve))
         .route("/cancel", post(cancel))
         .route("/undo", post(undo))
+        .route("/service", get(get_service).post(set_service))
         .route("/runs", get(list_runs))
         .route("/runs/{run_id}/undo-files", post(undo_run_files))
         .route("/mode", post(set_mode))
@@ -1248,6 +1249,23 @@ struct UndoRunBody {
     /// The confirmation a previous conflict returned, to restore that one file anyway.
     #[serde(default)]
     restore_anyway: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct ServiceBody {
+    on: bool,
+}
+
+/// Whether the macOS login item is installed. It is never installed on other systems.
+async fn get_service() -> ApiResult {
+    Ok(Json(json!({"installed": crate::service::login_item_installed()})))
+}
+
+/// Install or remove the login item. The scheduler it starts is the same `heron daemon`.
+async fn set_service(State(st): S, Json(b): Json<ServiceBody>) -> ApiResult {
+    st.app.cfg().ensure_home()?;
+    let installed = crate::service::set_login_item(b.on, &st.app.cfg().home.join("daemon.log"))?;
+    Ok(Json(json!({"installed": installed})))
 }
 
 /// The newest runs, each with the file edits, memories, schedules and shell commands it made.
@@ -6236,6 +6254,18 @@ mod tests {
         assert_eq!(std::fs::read_to_string(ws.join("a.md")).unwrap(), "old");
         let row = h.app.store.audit_log(5).unwrap().into_iter().find(|a| a.tool == "undo_run").unwrap();
         assert_eq!((row.decision.as_str(), row.session_id.as_str()), ("user", "s"));
+    }
+
+    #[tokio::test]
+    async fn the_login_item_is_not_installed_from_a_test() {
+        let h = harness(scripted(vec![]), true, |_| {}).await;
+        let body = h.json("GET", "/service", Value::Null).await;
+        assert!(body["installed"].is_boolean(), "{body}");
+        #[cfg(not(target_os = "macos"))]
+        {
+            let reply = h.send("POST", "/service", json!({"on": true})).await;
+            assert_eq!(reply.status, 400, "a Linux test must not write a LaunchAgent");
+        }
     }
 
     #[tokio::test]

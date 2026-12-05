@@ -249,6 +249,17 @@ public final class CoreClient: CoreClientProtocol, Sendable {
 
     public func runs() async throws -> [RunSummary] { try CoreWire.runs(try await send("GET", "/runs")) }
 
+    public func backgroundService() async throws -> Bool {
+        struct DTO: Decodable { var installed: Bool }
+        let dto = try JSONDecoder().decode(DTO.self, from: try await send("GET", "/service"))
+        return dto.installed
+    }
+
+    public func setBackgroundService(_ on: Bool) async throws {
+        struct DTO: Decodable { var installed: Bool }
+        _ = try JSONDecoder().decode(DTO.self, from: try await send("POST", "/service", body: ["on": on]))
+    }
+
     public func undoRunFiles(id: String, restoreAnyway: String?) async throws -> RunUndoResult {
         var body: [String: Any] = [:]
         if let restoreAnyway { body["restore_anyway"] = restoreAnyway }

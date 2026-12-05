@@ -158,6 +158,10 @@ public final class SettingsStore {
     public private(set) var isChangingSandbox = false
     public private(set) var loadState: LoadState = .idle
     public private(set) var error: String?
+    /// The macOS login item (`GET /api/service`). False until the settings screen asks.
+    public private(set) var launchAtLogin = false
+    /// Why installing or removing the login item failed, shown under the toggle.
+    public private(set) var launchError: String?
 
     public init(client: any CoreClientProtocol, localCalendar: any LocalCalendarAccess = SystemCalendarAccess(),
                 localMail: any LocalMailAccess = SystemMailAccess(),
@@ -166,6 +170,20 @@ public final class SettingsStore {
         self.localCalendar = localCalendar
         self.localMail = localMail
         self.sleep = sleep
+    }
+
+    public func refreshLaunchAtLogin() async {
+        if let on = try? await client.backgroundService() { launchAtLogin = on }
+    }
+
+    public func setLaunchAtLogin(_ on: Bool) async {
+        do {
+            try await client.setBackgroundService(on)
+            launchAtLogin = on
+            launchError = nil
+        } catch {
+            launchError = describe(error)
+        }
     }
 
     public var sandboxOn: Bool { state?.sandboxOn ?? false }
