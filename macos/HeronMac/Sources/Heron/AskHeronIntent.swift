@@ -30,10 +30,17 @@ struct HeronShortcuts: AppShortcutsProvider {
 
 /// The core the running app is talking to. A Shortcut reads it here, never from a file.
 enum ShortcutBridge {
-    private static let endpoint = OSAllocatedUnfairLock<CoreEndpoint?>(initialState: nil)
+    private static let lock = NSLock()
+    private static var stored: CoreEndpoint?
 
     static func remember(_ endpoint: CoreEndpoint) {
-        self.endpoint.withLock { $0 = endpoint }
+        lock.lock(); defer { lock.unlock() }
+        stored = endpoint
+    }
+
+    private static func current() -> CoreEndpoint? {
+        lock.lock(); defer { lock.unlock() }
+        return stored
     }
 
     static func ask(_ request: String) async throws -> String {
@@ -41,7 +48,7 @@ enum ShortcutBridge {
         guard !trimmed.isEmpty else { return "Say what you want Heron to do." }
         let deadline = Date().addingTimeInterval(20)
         while Date() < deadline {
-            if let endpoint = endpoint.withLock({ $0 }) {
+            if let endpoint = current() {
                 return await post(endpoint, trimmed)
             }
             try await Task.sleep(for: .milliseconds(200))
