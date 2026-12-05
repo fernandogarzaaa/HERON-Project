@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- A high-risk or post-taint phone ask is parked in the desktop approval queue. The phone is told it is waiting for approval at the Mac and is not given a button that can approve it. Approving it on the Mac lets that phone turn do the action once.
+
 ## 0.3.2 — 2026-12-05
 
 Phone:

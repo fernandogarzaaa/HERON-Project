@@ -1695,7 +1695,16 @@ async fn answer_approval(State(st): S, Path(id): Path<i64>, Json(b): Json<Value>
     match b.get("action").and_then(|a| a.as_str()) {
         // Carried out on its own task: a client that stops waiting (a timeout, a closed window) must
         // not cancel the action halfway and leave it marked as running.
-        Some("approve") => match tokio::spawn({
+        Some("approve") => {
+            if let Some(tx) = crate::telegram::take_phone_turn(&st.app, id) {
+                if !st.app.store.claim_approval(id)? {
+                    let _ = tx.send(false);
+                    return Err(bad("That request is no longer waiting."));
+                }
+                let _ = tx.send(true);
+                return Ok(Json(json!({"result": "The phone turn will do this now."})));
+            }
+            match tokio::spawn({
             let app = st.app.clone();
             async move { app.run_parked(id).await }
         })
@@ -1706,8 +1715,17 @@ async fn answer_approval(State(st): S, Path(id): Path<i64>, Json(b): Json<Value>
             // As for `/api/chat` (Q15): the request stays waiting until the notice is accepted.
             Err(e) if e.downcast_ref::<crate::risk_notice::RiskNoticeNotAccepted>().is_some() => Err(ApiError(StatusCode::PRECONDITION_REQUIRED, "risk_notice_not_accepted".into())),
             Err(e) => Err(e.into()),
-        },
+        }
+        }
         Some("dismiss") => {
+            if let Some(tx) = crate::telegram::take_phone_turn(&st.app, id) {
+                if !st.app.store.dismiss_approval(id)? {
+                    let _ = tx.send(false);
+                    return Err(bad("That request is no longer waiting."));
+                }
+                let _ = tx.send(false);
+                return Ok(Json(json!({"dismissed": true})));
+            }
             // Dismiss is a claim, as approve is: a request already running or answered is left as it is.
             let parked = st.app.store.get_approval(id);
             if !st.app.store.dismiss_approval(id)? {

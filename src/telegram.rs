@@ -4,7 +4,7 @@
 //! pairing code shown in the app. Everyone else is ignored. A phone turn is capped by the channel
 //! ceiling. Only a local state write or a write inside the working folder can be allowed from the
 //! phone, once, with a signed button. High-risk actions and anything after outside content say
-//! to approve them at the Mac. `/stop` halts a running reply. `/status`, `/pending` and `/mute`
+//! to approve them at the Mac, where they wait in the approval queue. `/stop` halts a running reply. `/status`, `/pending` and `/mute`
 //! answer only the paired chat and never repeat message content. A pairing code lasts five
 //! minutes. Pairing a chat again waits for confirmation on this computer. After a reconnect,
 //! messages older than 15 minutes are held until `/catchup`.
@@ -407,8 +407,7 @@ impl Approver for TelegramApprover {
             return Approval::Deny(Some("Telegram pairing was revoked before approval.".into()));
         }
         if !phone_approvable(req) {
-            let _ = self.bot.call("sendMessage", json!({"chat_id": self.chat, "text": "Approve this at the Mac."})).await;
-            return Approval::Deny(Some("approve at the Mac".into()));
+            return self.wait_for_the_mac(req).await;
         }
         let challenge = new_code().to_ascii_lowercase();
         let id = approval_id();
@@ -448,6 +447,43 @@ impl Approver for TelegramApprover {
             Ok(Ok(true)) if self.bot.is_current_owner(self.chat) => Approval::Once,
             Ok(_) => Approval::Deny(None),
             Err(_) => Approval::Deny(Some("no answer within ten minutes".into())),
+        }
+    }
+}
+
+/// Take the phone turn that is waiting on this parked approval, if one is. The desktop
+/// approval handler calls this so the phone cannot answer the same request.
+pub fn take_phone_turn(app: &App, id: i64) -> Option<oneshot::Sender<bool>> {
+    app.phone_waits.lock().unwrap_or_else(|e| e.into_inner()).remove(&id)
+}
+
+impl TelegramApprover {
+    /// A high-risk or post-taint ask is parked for the Mac. The phone is told to wait and is given
+    /// no button that could approve it. A Mac approval hands the decision back to this turn so the
+    /// action runs once, here. If the Mac does not answer in time, the row stays in the queue.
+    async fn wait_for_the_mac(&self, req: &ApprovalRequest) -> Approval {
+        let Ok(id) = self.bot.app.store.park_approval(&req.session_id, &req.tool, &req.args.to_string(), &req.summary, &req.detail, req.risk.label(), req.tainted, "phone") else {
+            return Approval::Deny(Some("could not save this for the Mac".into()));
+        };
+        let (tx, rx) = oneshot::channel();
+        self.bot.app.phone_waits.lock().unwrap_or_else(|e| e.into_inner()).insert(id, tx);
+        let delivered = self.bot.call("sendMessage", json!({"chat_id": self.chat, "text": "Waiting for approval at the Mac."})).await.is_ok();
+        self.bot.app.events.publish(&req.session_id, "telegram", json!({"type": "approval_parked", "parked_id": id, "tool": req.tool, "summary": req.summary, "risk": req.risk.label(), "detail": req.detail, "tainted": req.tainted}));
+        if !delivered {
+            take_phone_turn(&self.bot.app, id);
+            return Approval::Deny(Some(crate::permissions::PARKED_FOR_LATER.into()));
+        }
+        let wait = Duration::from_secs(self.bot.app.cfg().server.approval_timeout_secs);
+        match tokio::time::timeout(wait, rx).await {
+            Ok(Ok(true)) => {
+                self.bot.app.store.audit(&req.session_id, &req.tool, "", "approved-at-mac", "once");
+                Approval::Once
+            }
+            Ok(Ok(false)) => Approval::Deny(Some("denied at the Mac".into())),
+            _ => {
+                take_phone_turn(&self.bot.app, id);
+                Approval::Deny(Some(crate::permissions::PARKED_FOR_LATER.into()))
+            }
         }
     }
 }
@@ -1636,19 +1672,76 @@ mod tests {
             session_id: "s".into(),
             always_rule: None,
         };
-        let task = tokio::spawn(async move { approver.approve(&req).await });
+        let mut task = tokio::spawn(async move { approver.approve(&req).await });
         let (mut sock, _) = listener.accept().await.unwrap();
         let mut buf = vec![0u8; 16384];
         let n = sock.read(&mut buf).await.unwrap();
         let body = String::from_utf8_lossy(&buf[..n]).to_string();
-        assert!(body.contains("Approve this at the Mac."), "{body}");
+        assert!(body.to_lowercase().contains("waiting for approval at the mac"), "{body}");
         assert!(!body.contains("Allow once"), "{body}");
         let reply = b"{\"ok\":true,\"result\":{}}";
         let header = format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", reply.len());
         sock.write_all(header.as_bytes()).await.unwrap();
         sock.write_all(reply).await.unwrap();
-        assert!(shared.pending.lock().unwrap().is_none());
-        assert!(matches!(task.await.unwrap(), Approval::Deny(Some(reason)) if reason == "approve at the Mac"));
+        assert!(shared.pending.lock().unwrap().is_none(), "the phone has no button for this ask");
+        assert!(tokio::time::timeout(Duration::from_millis(80), &mut task).await.is_err(), "the ask is not denied while the Mac has not answered");
+        let parked = app.store.pending_approvals().unwrap();
+        assert_eq!(parked.len(), 1);
+        assert_eq!(parked[0].tool, "read_file");
+        let id = parked[0].id;
+        let tx = take_phone_turn(&app, id).expect("the phone turn is waiting on the Mac");
+        assert!(app.store.claim_approval(id).unwrap());
+        tx.send(true).unwrap();
+        assert!(matches!(task.await.unwrap(), Approval::Once));
+        assert!(app.store.pending_approvals().unwrap().is_empty());
+        assert!(app.store.audit_log(5).unwrap().iter().any(|row| row.decision == "approved-at-mac"));
+    }
+
+    #[tokio::test]
+    async fn the_mac_can_deny_a_parked_phone_ask() {
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = Config { home: dir.path().join("home"), ..Default::default() };
+        cfg.ensure_home().unwrap();
+        let app = Arc::new(App::assemble(cfg, dir.path().join("ws"), Store::in_memory().unwrap(), Arc::new(ScriptedLlm::new(vec![]))).await.unwrap());
+        app.store.kv_set("telegram_chat", "42").unwrap();
+        app.store.kv_set("telegram_pairing_epoch", "phone-mode").unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let bot = Bot {
+            client: reqwest::Client::new(),
+            base: format!("http://127.0.0.1:{port}/botTEST"),
+            app: app.clone(),
+            account_id: "phone-mode".into(),
+            pairing_epoch: "phone-mode".into(),
+            spool: ChannelStore::open(&app.cfg().home.join("channels.db")).unwrap(),
+            dispatch_lock: Arc::new(tokio::sync::Mutex::new(())),
+        };
+        let shared = Arc::<Shared>::default();
+        let approver = TelegramApprover { bot, chat: 42, shared };
+        let req = ApprovalRequest {
+            tool: "shell".into(),
+            summary: "echo".into(),
+            risk: Effect::ProcessExec,
+            detail: "echo hi".into(),
+            tainted: false,
+            args: json!({}),
+            session_id: "s".into(),
+            always_rule: None,
+        };
+        let task = tokio::spawn(async move { approver.approve(&req).await });
+        let (mut sock, _) = listener.accept().await.unwrap();
+        let mut buf = vec![0u8; 4096];
+        let _ = sock.read(&mut buf).await.unwrap();
+        let reply = b"{\"ok\":true,\"result\":{}}";
+        let header = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", reply.len());
+        sock.write_all(header.as_bytes()).await.unwrap();
+        sock.write_all(reply).await.unwrap();
+        let id = app.store.pending_approvals().unwrap()[0].id;
+        let tx = take_phone_turn(&app, id).unwrap();
+        assert!(app.store.dismiss_approval(id).unwrap());
+        tx.send(false).unwrap();
+        assert!(matches!(task.await.unwrap(), Approval::Deny(Some(reason)) if reason == "denied at the Mac"));
+        assert!(app.store.pending_approvals().unwrap().is_empty());
     }
 
     #[test]
