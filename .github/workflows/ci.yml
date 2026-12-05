@@ -71,7 +71,9 @@ jobs:
       - name: Swift tests
         if: runner.os == 'macOS' && github.event_name == 'pull_request'
         timeout-minutes: 20
-        run: swift test --package-path macos/HeronMac
+        run: |
+          swift test --package-path macos/HeronMac
+          swift test --package-path ios/HeronPhone
       - name: Build the unsigned app
         if: runner.os == 'macOS' && github.event_name == 'pull_request'
         run: bash packaging/macos/build-app.sh --unsigned
