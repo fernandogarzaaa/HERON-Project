@@ -983,6 +983,10 @@ impl Store {
         for flag in [SessionFlag::Pinned, SessionFlag::Archived] {
             db.execute("DELETE FROM kv WHERE k=?", [flag.key(id)])?;
         }
+        // The agent and the outside-content mark belong to this conversation.
+        // The activity log stays: it is append-only.
+        db.execute("DELETE FROM kv WHERE k=?", [format!("session_agent:{id}")])?;
+        db.execute("DELETE FROM kv WHERE k=?", [format!("tainted:{id}")])?;
         Ok(())
     }
 
@@ -2158,6 +2162,22 @@ mod tests {
         assert_eq!(s.list_sessions(10).unwrap()[0].messages, 1);
         s.delete_session(&id).unwrap();
         assert!(s.load_messages(&id).unwrap().is_empty());
+    }
+
+    #[test]
+    fn deleting_a_session_drops_its_agent_and_taint_and_keeps_the_audit() {
+        let s = Store::in_memory().unwrap();
+        let id = s.create_session("t", "user").unwrap();
+        s.kv_set(&format!("session_agent:{id}"), "mango").unwrap();
+        s.kv_set(&format!("tainted:{id}"), "1").unwrap();
+        s.set_session_flag(&id, SessionFlag::Pinned, true).unwrap();
+        s.audit(&id, "shell", "ls", "allowed", "ok");
+        s.delete_session(&id).unwrap();
+        assert!(s.kv_get(&format!("session_agent:{id}")).is_none());
+        assert!(s.kv_get(&format!("tainted:{id}")).is_none());
+        assert!(s.kv_get(&format!("pinned:{id}")).is_none());
+        let (checked, bad) = s.verify_audit().unwrap();
+        assert_eq!((checked, bad), (1, None), "the activity log stays after the conversation is deleted");
     }
 
     #[test]
