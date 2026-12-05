@@ -313,6 +313,52 @@ public final class SchedulesStore {
     public func setEnabled(_ s: ScheduleItem, _ enabled: Bool) async { try? await client.setScheduleEnabled(id: s.id, enabled: enabled); await load() }
 }
 
+// MARK: Runs
+
+@MainActor
+@Observable
+public final class RunsStore {
+    public let client: any CoreClientProtocol
+    public private(set) var runs: [RunSummary] = []
+    public var selectedID: String?
+    public private(set) var loadState: LoadState = .idle
+    public private(set) var undoMessage: String?
+    /// The confirmation a conflict returned, quoted back to restore that one file anyway.
+    public private(set) var undoConfirm: String?
+
+    public init(client: any CoreClientProtocol) { self.client = client }
+
+    public var selected: RunSummary? { runs.first { $0.id == selectedID } }
+
+    public func load() async {
+        loadState = .loading
+        do {
+            runs = try await client.runs()
+            loadState = .loaded
+        } catch {
+            loadState = .failed(describe(error))
+        }
+    }
+
+    /// Put the selected run's files back through `POST /api/runs/{id}/undo-files`.
+    public func undo(restoreAnyway: Bool) async {
+        guard let id = selectedID else { return }
+        do {
+            let result = try await client.undoRunFiles(id: id, restoreAnyway: restoreAnyway ? undoConfirm : nil)
+            if let why = result.conflict {
+                undoMessage = why
+                undoConfirm = result.confirm
+            } else {
+                undoConfirm = nil
+                undoMessage = result.undone.isEmpty ? "Nothing to put back." : "Restored \(result.undone.count) file\(result.undone.count == 1 ? "" : "s")."
+            }
+            await load()
+        } catch {
+            undoMessage = describe(error)
+        }
+    }
+}
+
 // MARK: Activity
 
 @MainActor
