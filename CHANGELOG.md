@@ -2,8 +2,6 @@
 
 ## Unreleased
 
-- Conversation text, approval text, and activity-log arguments in `heron.db` are encrypted with a key kept in the macOS Keychain or Windows Credential Manager (an owner-only `db.key` file where that store is not available). The database file stays ordinary SQLite, so backup, restore, migrations, and full-text search keep working. An older plaintext copy still opens, and the next upgrade encrypts it after saving a snapshot.
-
 ## 0.3.2 — 2026-12-05
 
 Phone:
@@ -25,6 +23,7 @@ Safety:
 - `doctor` reports leftover damaged deny rules and points at `heron doctor --clear-damaged-nevers`. It does not fail when the current rules are sound. The test guard that refuses the real `~/.heron` directory also covers the OAuth tests.
 - Deleting a conversation also removes its agent binding and taint mark. The activity log stays.
 - Outbound network destinations are written to an append-only ledger (`host`, surface, agent, session, bytes, allowed or denied, approval id). `GET /api/egress` and `heron egress` show it.
+- Conversation text, approval text, and activity-log arguments in `heron.db` are encrypted with a key kept in the macOS Keychain or Windows Credential Manager (an owner-only `db.key` file where that store is not available). The database file stays ordinary SQLite, so backup, restore, migrations, and full-text search keep working. An older plaintext copy still opens. Format 7 rewrites those rows after the usual pre-upgrade snapshot, so restoring that snapshot brings the previous file back.
 
 Desktop:
 
