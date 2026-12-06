@@ -322,12 +322,20 @@ mod tests {
         );
         accept(&store, &cfg, "soul").unwrap();
         assert!(crate::persona::load(&cfg).contains("Dana"));
-        accept(&store, &cfg, "skill:weekly").unwrap();
-        let skill = fs::read_to_string(home.join("skills/weekly.md")).unwrap();
-        assert!(skill.contains("weekly note"));
-        assert!(
-            accept(&store, &cfg, "skill:weekly").is_err(),
-            "an accepted proposal is not applied again"
-        );
+        // Windows skill writes are refused by the skill store until they can be opened
+        // without following a reparse point. The proposal stays unapplied.
+        if cfg!(windows) {
+            let err = accept(&store, &cfg, "skill:weekly").unwrap_err();
+            assert!(err.to_string().contains("Windows"), "{err}");
+            assert!(!home.join("skills/weekly.md").exists());
+        } else {
+            accept(&store, &cfg, "skill:weekly").unwrap();
+            let skill = fs::read_to_string(home.join("skills/weekly.md")).unwrap();
+            assert!(skill.contains("weekly note"));
+            assert!(
+                accept(&store, &cfg, "skill:weekly").is_err(),
+                "an accepted proposal is not applied again"
+            );
+        }
     }
 }
