@@ -1551,7 +1551,11 @@ impl App {
             // make the same job fire in a loop, two schedulers can never both run it, and a run that
             // is cut short stays on record.
             let Ok(Some(run)) = self.store.claim_due_job(job, crate::schedule::next_run(&job.cron, chrono::Local::now())) else { continue };
-            let status = self.run_job(job, Some(run), None, false).await;
+            // The computer stays awake only while this job runs. The guard releases it before the next one.
+            let status = {
+                let _power = crate::alerts::hold_for_job();
+                self.run_job(job, Some(run), None, false).await
+            };
             let _ = self.store.finish_job_run(run, status.as_str(), "");
             ran += 1;
         }
@@ -2391,11 +2395,17 @@ impl App {
         if !self.own_background_work() {
             return false;
         }
+        let gap = crate::alerts::begin_tick(&self.store, crate::util::now_ts());
         if let Err(e) = crate::journal::recover(&self.store, &self.cfg().home) {
             eprintln!("heron: the journal could not recover interrupted calls: {e:#}");
         }
         self.run_due_schedules().await;
         self.deliver_daemon_notices();
+        for note in crate::alerts::health_notices(&self.store, crate::util::now_ts(), gap, self.paused()) {
+            let _ = self.store.add_inbox(&note.title, &note.body);
+            self.notify(&self.cfg(), &note.title, &note.body);
+        }
+        crate::alerts::finish_tick(&self.store, crate::util::now_ts());
         true
     }
 

@@ -48,6 +48,7 @@
   "neural_available": false,
   "neural_memory": false,
   "provider": "http",
+  "quiet_hours": "",
   "providers": [
     {
       "auth": "Claude Pro/Max subscription",

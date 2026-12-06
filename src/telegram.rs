@@ -1255,23 +1255,55 @@ fn hold_update(shared: &Shared, item: HeldUpdate) {
 }
 
 /// Forward results of scheduled and self-started work to the paired chat.
+///
+/// Quiet hours hold an ordinary note. A high alert is still queued. The same
+/// note inside half an hour is not queued again. The cursor still moves, and a
+/// held note is kept until quiet hours end.
 async fn forward_inbox(app: &App, bot: &Bot, chat: i64) {
     if muted(app) {
         return;
     }
+    let now = crate::util::now_ts();
+    let minutes = crate::alerts::local_minutes();
+    let quiet = crate::alerts::parse_quiet(&app.cfg().agent.quiet_hours);
     let last: i64 = app.store.kv_get("telegram_inbox_last").and_then(|v| v.parse().ok()).unwrap_or(0);
-    let items = app.store.inbox_after(last, 20).unwrap_or_default();
-    for m in items {
-        if m.title == UNDELIVERED_TITLE {
-            let _ = app.store.kv_set("telegram_inbox_last", &m.id.to_string());
+    let held_before = crate::alerts::held_ids(&app.store);
+    let mut recent = crate::alerts::recent(&app.store, now);
+    let mut still_held = Vec::new();
+    let mut advanced = last;
+    let mut stop = false;
+    for m in crate::alerts::phone_batch(&app.store, last) {
+        if stop {
+            if held_before.contains(&m.id) {
+                still_held.push(m.id);
+            }
             continue;
         }
-        if bot.queue_with_key(chat, &format!("{}\n\n{}", m.title, m.body), &format!("inbox:{}", m.id)).await.is_ok() {
-            // Inbox advancement means durably queued, not necessarily delivered.
-            let _ = app.store.kv_set("telegram_inbox_last", &m.id.to_string());
-        } else {
-            break;
+        if m.title == UNDELIVERED_TITLE {
+            advanced = advanced.max(m.id);
+            continue;
         }
+        let action = crate::alerts::decide_phone(&m.title, &m.body, minutes, quiet, now, &recent);
+        match action {
+            crate::alerts::PhoneAction::Send => {
+                if bot.queue_with_key(chat, &format!("{}\n\n{}", m.title, m.body), &format!("inbox:{}", m.id)).await.is_err() {
+                    stop = true;
+                    if held_before.contains(&m.id) {
+                        still_held.push(m.id);
+                    }
+                    continue;
+                }
+                crate::alerts::remember_sent(&app.store, &m.title, &m.body, now);
+                recent.push((now, crate::alerts::fingerprint(&m.title, &m.body)));
+            }
+            crate::alerts::PhoneAction::Hold => still_held.push(m.id),
+            crate::alerts::PhoneAction::Duplicate => {}
+        }
+        advanced = advanced.max(m.id);
+    }
+    crate::alerts::set_held(&app.store, &still_held);
+    if advanced != last {
+        let _ = app.store.kv_set("telegram_inbox_last", &advanced.to_string());
     }
 }
 
@@ -2911,6 +2943,49 @@ mod tests {
         let last = app.store.kv_get("telegram_inbox_last");
         forward_inbox(&app, &bot, 42).await;
         assert_eq!(app.store.kv_get("telegram_inbox_last"), last, "a mute must not deliver or skip scheduled notes");
+    }
+
+    #[tokio::test]
+    async fn quiet_hours_hold_an_ordinary_note_and_a_high_one_still_goes() {
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = Config { home: dir.path().join("home"), ..Default::default() };
+        cfg.ensure_home().unwrap();
+        let app = Arc::new(App::assemble(cfg, dir.path().join("ws"), Store::in_memory().unwrap(), Arc::new(ScriptedLlm::new(vec![]))).await.unwrap());
+        app.store.kv_set("telegram_chat", "42").unwrap();
+        let _ = pairing_epoch(&app);
+        let now = crate::alerts::local_minutes();
+        let start = if now == 0 { 23 * 60 + 58 } else { now - 1 };
+        let end = if now >= 23 * 60 + 58 { 1 } else { now + 2 };
+        let window = format!("{:02}:{:02}-{:02}:{:02}", start / 60, start % 60, end / 60, end % 60);
+        app.update_config(crate::app::ConfigChange::edit(move |c| c.agent.quiet_hours = window)).unwrap();
+        app.store.add_inbox("Morning brief", "Open tasks: 1").unwrap();
+        app.store.add_inbox("Urgent mail", "\"URGENT: invoice\"").unwrap();
+        let bot = Bot {
+            client: reqwest::Client::new(),
+            base: "http://127.0.0.1:1/botOFFLINE".into(),
+            app: app.clone(),
+            account_id: "quiet-bot".into(),
+            pairing_epoch: pairing_epoch(&app),
+            spool: ChannelStore::open(&app.cfg().home.join("channels.db")).unwrap(),
+            dispatch_lock: Arc::new(tokio::sync::Mutex::new(())),
+        };
+        let outbox = || {
+            let conn = crate::test_isolation::open_connection(app.cfg().home.join("channels.db")).unwrap();
+            let mut stmt = conn.prepare("SELECT text FROM channel_outbox ORDER BY id").unwrap();
+            stmt.query_map([], |row| row.get(0)).unwrap().collect::<Result<Vec<String>, _>>().unwrap()
+        };
+        forward_inbox(&app, &bot, 42).await;
+        let joined = outbox().join("\n");
+        assert!(joined.contains("Urgent mail"), "{joined}");
+        assert!(!joined.contains("Morning brief"), "{joined}");
+        assert_eq!(crate::alerts::held_ids(&app.store).len(), 1);
+        app.update_config(crate::app::ConfigChange::edit(|c| c.agent.quiet_hours.clear())).unwrap();
+        forward_inbox(&app, &bot, 42).await;
+        let joined = outbox().join("\n");
+        assert!(joined.contains("Morning brief"), "{joined}");
+        assert!(crate::alerts::held_ids(&app.store).is_empty());
+        forward_inbox(&app, &bot, 42).await;
+        assert_eq!(outbox().len(), 2, "the same notes are not queued again");
     }
 
     #[tokio::test]

@@ -246,6 +246,9 @@ pub struct AgentConfig {
     pub watch_calendar_conflicts: bool,
     /// A note when a mail subject says urgent. Off until the owner turns it on.
     pub watch_urgent_mail: bool,
+    /// Local quiet hours for the phone, `HH:MM-HH:MM`. Empty means the phone is not held.
+    /// A high alert is still sent. The window may cross midnight (`22:00-07:00`).
+    pub quiet_hours: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -371,6 +374,7 @@ impl Default for AgentConfig {
             watch_next_meeting: false,
             watch_calendar_conflicts: false,
             watch_urgent_mail: false,
+            quiet_hours: String::new(),
         }
     }
 }
@@ -1568,6 +1572,7 @@ morning_brief_at = "08:00"
 watch_next_meeting = false           # a note before the next event; calendar text stays data
 watch_calendar_conflicts = false
 watch_urgent_mail = false            # a note when the subject says urgent; the message is not opened
+quiet_hours = ""                     # phone hold, HH:MM-HH:MM, may cross midnight; empty = off. High alerts still send
 
 [permissions]
 mode = "ask"                         # readonly | ask | auto | yolo
