@@ -1569,6 +1569,20 @@ impl Store {
         Ok(Some(id))
     }
 
+    /// Jobs still marked running that started before `started_before` (unix seconds).
+    pub fn running_jobs_started_before(&self, started_before: i64) -> Result<Vec<(i64, String)>> {
+        let db = self.db();
+        let mut st = db.prepare("SELECT id, name FROM job_runs WHERE status='running' AND started_at<? ORDER BY id")?;
+        let v = st.query_map([started_before], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<_>>()?;
+        Ok(v)
+    }
+
+    #[cfg(test)]
+    pub fn backdate_job_run(&self, id: i64, started_at: i64) -> Result<()> {
+        self.db().execute("UPDATE job_runs SET started_at=? WHERE id=?", params![started_at, id])?;
+        Ok(())
+    }
+
     pub fn finish_job_run(&self, run_id: i64, status: &str, note: &str) -> Result<()> {
         self.db().execute("UPDATE job_runs SET status=?, note=?, finished_at=? WHERE id=? AND status='running'", params![status, note, now_ts(), run_id])?;
         Ok(())
@@ -1627,6 +1641,21 @@ impl Store {
         let v = st
             .query_map(params![unread_only as i64, limit as i64], |r| Ok(InboxItem { id: r.get(0)?, ts: r.get(1)?, title: r.get(2)?, body: r.get(3)?, read: r.get::<_, i64>(4)? != 0 }))?
             .collect::<rusqlite::Result<_>>()?;
+        Ok(v)
+    }
+
+    /// The inbox rows for these ids, oldest first. At most 50. Unknown ids are left out.
+    pub fn inbox_by_ids(&self, ids: &[i64]) -> Result<Vec<InboxItem>> {
+        if ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let ids = if ids.len() > 50 { &ids[..50] } else { ids };
+        let marks = (1..=ids.len()).map(|i| format!("?{i}")).collect::<Vec<_>>().join(",");
+        let sql = format!("SELECT id, ts, title, body, read FROM inbox WHERE id IN ({marks}) ORDER BY id");
+        let db = self.db();
+        let mut st = db.prepare(&sql)?;
+        let args: Vec<&dyn rusqlite::ToSql> = ids.iter().map(|id| id as &dyn rusqlite::ToSql).collect();
+        let v = st.query_map(args.as_slice(), |r| Ok(InboxItem { id: r.get(0)?, ts: r.get(1)?, title: r.get(2)?, body: r.get(3)?, read: r.get::<_, i64>(4)? != 0 }))?.collect::<rusqlite::Result<_>>()?;
         Ok(v)
     }
 

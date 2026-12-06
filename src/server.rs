@@ -415,7 +415,7 @@ async fn get_settings(State(st): S) -> ApiResult {
         "egress": cfg.agent.egress, "egress_allow": cfg.agent.egress_allow, "deny_local_ports": cfg.agent.deny_local_ports,
         "morning_brief": cfg.agent.morning_brief, "morning_brief_at": cfg.agent.morning_brief_at,
         "watch_next_meeting": cfg.agent.watch_next_meeting, "watch_calendar_conflicts": cfg.agent.watch_calendar_conflicts,
-        "watch_urgent_mail": cfg.agent.watch_urgent_mail,
+        "watch_urgent_mail": cfg.agent.watch_urgent_mail, "quiet_hours": cfg.agent.quiet_hours,
         "allow_rules": st.app.policy.allow_rules(), "secret_storage": cfg.secret_storage(),
         "rule_notices": st.app.policy.rule_notices().into_iter().map(|(rule, notice)| json!({"rule": rule, "notice": notice})).collect::<Vec<_>>(),
         "mcp": st.app.mcp_status, "mcp_changed": st.app.mcp_pending.keys().collect::<Vec<_>>(),
@@ -622,6 +622,12 @@ fn apply_settings(body: &Value, cfg: &mut Config) -> std::result::Result<(), Api
     }
     if let Some(v) = body.get("watch_urgent_mail").and_then(|v| v.as_bool()) {
         cfg.agent.watch_urgent_mail = v;
+    }
+    if let Some(v) = text("quiet_hours") {
+        if !v.is_empty() && crate::alerts::parse_quiet(&v).is_none() {
+            return Err(bad("quiet_hours must be empty or HH:MM-HH:MM, such as 22:00-07:00."));
+        }
+        cfg.agent.quiet_hours = v;
     }
     Ok(())
 }
