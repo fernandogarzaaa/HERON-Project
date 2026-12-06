@@ -220,6 +220,7 @@ fn build_router(app: Arc<App>, token: String, loopback_only: bool, http: crate::
         .route("/schedules", get(list_schedules).post(add_schedule))
         .route("/schedules/{id}", post(update_schedule).delete(delete_schedule))
         .route("/schedules/{id}/run", post(run_schedule))
+        .route("/hooks", post(create_hook))
         .route("/schedules/{id}/runs", get(schedule_runs))
         .route("/inbox", get(get_inbox))
         .route("/inbox/read", post(read_inbox))
@@ -277,6 +278,7 @@ fn build_router(app: Arc<App>, token: String, loopback_only: bool, http: crate::
         // OAuth provider redirects cannot carry Heron\'s API bearer token; the callback is
         // authenticated by an unguessable, single-use state and a loopback Host check.
         .route("/oauth/callback/{provider}", get(oauth_callback))
+        .route("/hooks/{name}", post(trigger_hook))
         .nest("/api", api)
         .with_state(state)
 }
@@ -1576,6 +1578,46 @@ async fn update_schedule(State(st): S, Path(id): Path<i64>, Json(b): Json<Value>
         return Err(ApiError(StatusCode::NOT_FOUND, "That job no longer exists.".into()));
     }
     Ok(Json(json!({"ok": true})))
+}
+
+async fn create_hook(State(st): S, Json(b): Json<Value>) -> ApiResult {
+    let name = b.get("name").and_then(|v| v.as_str()).unwrap_or("");
+    if !crate::webhook::check_name(name) {
+        return Err(bad("The hook name uses lowercase letters, digits, and dashes."));
+    }
+    let job = b.get("job").and_then(|v| v.as_i64()).ok_or_else(|| bad("Name the job this hook starts."))?;
+    if st.app.store.get_schedule(job).is_none() {
+        return Err(ApiError(StatusCode::NOT_FOUND, "That job no longer exists.".into()));
+    }
+    let token = uuid::Uuid::new_v4().simple().to_string();
+    let secret = uuid::Uuid::new_v4().simple().to_string();
+    st.app.store.kv_set(&format!("hook:{name}:token"), &token)?;
+    st.app.store.kv_set(&format!("hook:{name}:secret"), &secret)?;
+    st.app.store.kv_set(&format!("hook:{name}:job"), &job.to_string())?;
+    st.app.store.audit("", "hook_create", name, "allowed", "token stored");
+    Ok(Json(json!({"name": name, "job": job, "token": token, "secret": secret})))
+}
+
+/// A loopback caller with the hook token and HMAC. The body is outside content and is not repeated.
+async fn trigger_hook(State(st): S, Path(name): Path<String>, headers: HeaderMap, body: axum::body::Bytes) -> ApiResult {
+    if st.loopback_only && !request_is_local(&headers) {
+        return Err(ApiError(StatusCode::FORBIDDEN, "Hooks answer only on this computer.".into()));
+    }
+    if !crate::webhook::check_name(&name) {
+        return Err(ApiError(StatusCode::NOT_FOUND, "No such hook.".into()));
+    }
+    let token = st.app.store.kv_get(&format!("hook:{name}:token")).unwrap_or_default();
+    let secret = st.app.store.kv_get(&format!("hook:{name}:secret")).unwrap_or_default();
+    let job = st.app.store.kv_get(&format!("hook:{name}:job")).and_then(|v| v.parse().ok()).unwrap_or(0);
+    let presented = headers.get("x-heron-hook-token").and_then(|v| v.to_str().ok()).unwrap_or("");
+    let signature = headers.get("x-heron-signature").and_then(|v| v.to_str().ok()).unwrap_or("");
+    let untrusted = crate::webhook::accept(&token, presented, &secret, signature, &body).map_err(|e| ApiError(StatusCode::UNAUTHORIZED, e.into()))?;
+    let text = String::from_utf8_lossy(&untrusted.0).chars().take(8_000).collect::<String>();
+    let app = st.app.clone();
+    tokio::spawn(async move {
+        let _ = app.run_hook(job, text).await;
+    });
+    Ok(Json(json!({"started": true})))
 }
 
 async fn run_schedule(State(st): S, Path(id): Path<i64>) -> ApiResult {

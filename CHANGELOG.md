@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- A loopback hook starts a job when the caller presents that hook's token and an HMAC of the raw body. The body is outside content. A wrong token or signature is refused and is not echoed.
+
 - A scheduled job can be script-only (no model step, and a shell step runs only inside the operating-system sandbox), can take another job's last result as outside content, can pin a model, and can skip a run it missed while the computer was away.
 
 - The owner can take the browser window. Heron pauses and stops clicking, typing, and navigating until the owner hands it back. Giving it back lifts only the pause that the handoff set.
