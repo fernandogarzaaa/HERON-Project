@@ -153,6 +153,29 @@ fn security_invariants_hold_for_every_surface_mode_taint_and_effect() {
 }
 
 #[test]
+fn the_local_reviewer_never_loosens_a_verdict() {
+    let (_dir, ctx) = context(false);
+    for mode in MODES {
+        for tainted in [false, true] {
+            ctx.tainted.store(tainted, Ordering::SeqCst);
+            for effect in Effect::ALL {
+                let plain = decide_at(&ctx, mode, effect);
+                let reviewed = Policy::new(mode, &[], &[]).with_review(true).decide(&Call { tool: "tool", summary: "summary", effect, read_target: None }, &ctx);
+                assert!(
+                    verdict_rank(&reviewed) <= verdict_rank(&plain),
+                    "mode {} tainted {tainted} {effect:?}: {reviewed:?} is looser than {plain:?}",
+                    mode.name()
+                );
+                match &plain {
+                    Verdict::Allow if effect.mutates() || effect.sends_out() => assert_eq!(reviewed, Verdict::Ask, "mode {} {effect:?}", mode.name()),
+                    other => assert_eq!(&reviewed, other, "mode {} tainted {tainted} {effect:?}", mode.name()),
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn a_weakened_decider_turns_the_harness_red() {
     let (_dir, ctx) = context(false);
     let weakened = |ctx: &ToolCtx, surface: Surface, mode: Mode, tainted: bool, effect: Effect| {

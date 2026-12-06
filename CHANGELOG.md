@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- A local reviewer, off until the owner turns it on, can turn an Allow into an Ask when a call would change something or send something out. It cannot turn an Ask into an Allow, and it does not call a model.
+
 - A profile card, "what Heron knows about me", is built only from confirmed memories. The owner can edit it. An unconfirmed fact is left out, and removing a line retires that confirmed fact.
 
 - `session_search` looks through summaries kept on this computer and does not call a model. A summary from a conversation that read outside content taints the turn. The summary text is quoted.

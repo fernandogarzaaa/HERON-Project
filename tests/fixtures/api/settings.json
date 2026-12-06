@@ -37,6 +37,7 @@
   "fast_model": "",
   "home": "/tmp/heron-fixture/home",
   "key_source": "none",
+  "local_reviewer": false,
   "max_repeats": 4,
   "mcp": [],
   "mcp_changed": [],

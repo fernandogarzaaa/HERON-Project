@@ -404,7 +404,7 @@ async fn get_settings(State(st): S) -> ApiResult {
         "none"
     };
     let providers: Vec<Value> = crate::cli_llm::providers().iter().map(|s| json!({"id": s.id, "name": s.display_name, "auth": s.auth_kind, "cost": s.cost_note, "login": s.login_command, "experimental": s.experimental})).collect();
-    Ok(Json(json!({
+    let mut settings = json!({
         "name": cfg.agent.name, "base_url": cfg.llm.base_url, "model": cfg.llm.model, "fast_model": cfg.llm.fast_model,
         "fallback_models": cfg.llm.fallback_models.join(", "), "key_source": key_source,
         "provider": cfg.llm.provider, "cli_command": cfg.llm.cli_command, "cli_model": cfg.llm.cli_model,
@@ -424,7 +424,9 @@ async fn get_settings(State(st): S) -> ApiResult {
         "allow_rules": st.app.policy.allow_rules(), "secret_storage": cfg.secret_storage(),
         "rule_notices": st.app.policy.rule_notices().into_iter().map(|(rule, notice)| json!({"rule": rule, "notice": notice})).collect::<Vec<_>>(),
         "mcp": st.app.mcp_status, "mcp_changed": st.app.mcp_pending.keys().collect::<Vec<_>>(),
-    })))
+    });
+    settings["local_reviewer"] = json!(cfg.agent.local_reviewer);
+    Ok(Json(settings))
 }
 
 async fn set_settings(State(st): S, Json(body): Json<Value>) -> ApiResult {
@@ -455,6 +457,7 @@ pub(crate) fn save_settings(app: &App, body: &Value) -> std::result::Result<bool
         restart_browser = body.get("browser_visible").and_then(|v| v.as_bool()).is_some_and(|v| v != cfg.agent.browser_visible);
         apply_settings(body, cfg).map_err(|e| anyhow::anyhow!(e.1))
     }).setting_mode(mode), chosen)?;
+    app.policy.set_local_review(app.cfg().agent.local_reviewer);
     for (channel, ceiling) in ceilings {
         app.store.set_channel_ceiling(&channel, &ceiling).map_err(|e| bad(&e.to_string()))?;
     }
@@ -633,6 +636,9 @@ fn apply_settings(body: &Value, cfg: &mut Config) -> std::result::Result<(), Api
             return Err(bad("quiet_hours must be empty or HH:MM-HH:MM, such as 22:00-07:00."));
         }
         cfg.agent.quiet_hours = v;
+    }
+    if let Some(v) = body.get("local_reviewer").and_then(|v| v.as_bool()) {
+        cfg.agent.local_reviewer = v;
     }
     Ok(())
 }
