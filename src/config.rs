@@ -252,6 +252,10 @@ pub struct AgentConfig {
     /// A local reviewer that can turn an Allow into an Ask, and cannot do the reverse.
     /// Off until the owner turns it on. It does not call a model.
     pub local_reviewer: bool,
+    /// Opt-in wake word. Off until the owner turns it on. It never approves an action.
+    pub wake_word: bool,
+    /// The phrase that opens listening. Compared on this computer. Default `heron`.
+    pub wake_phrase: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -379,6 +383,8 @@ impl Default for AgentConfig {
             watch_urgent_mail: false,
             quiet_hours: String::new(),
             local_reviewer: false,
+            wake_word: false,
+            wake_phrase: "heron".into(),
         }
     }
 }
@@ -1578,6 +1584,8 @@ watch_calendar_conflicts = false
 watch_urgent_mail = false            # a note when the subject says urgent; the message is not opened
 quiet_hours = ""                     # phone hold, HH:MM-HH:MM, may cross midnight; empty = off. High alerts still send
 local_reviewer = false               # when true, an allowed change or send becomes an ask. It cannot allow more
+wake_word = false                    # opt-in. The phrase is matched on this computer and never approves
+wake_phrase = "heron"
 
 [permissions]
 mode = "ask"                         # readonly | ask | auto | yolo

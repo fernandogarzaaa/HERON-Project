@@ -61,6 +61,7 @@ pub mod ui_prefs;
 pub mod usage;
 pub mod util;
 pub mod voices;
+pub mod wake;
 pub mod webhook;
 pub mod voice;
 pub mod workflow;

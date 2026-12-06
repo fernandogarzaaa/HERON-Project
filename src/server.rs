@@ -237,6 +237,7 @@ fn build_router(app: Arc<App>, token: String, loopback_only: bool, http: crate::
         .route("/connectors/custom/{id}/api-key", post(set_connector_api_key).delete(delete_connector_api_key))
         .route("/persona", get(get_persona).post(set_persona).delete(reset_persona))
         .route("/profile", get(get_profile).post(set_profile))
+        .route("/voice/wake", post(wake_word))
         .route("/pause", post(set_pause))
         .route("/browser/handoff", post(browser_handoff))
         .route("/browser/release", post(browser_release))
@@ -426,6 +427,8 @@ async fn get_settings(State(st): S) -> ApiResult {
         "mcp": st.app.mcp_status, "mcp_changed": st.app.mcp_pending.keys().collect::<Vec<_>>(),
     });
     settings["local_reviewer"] = json!(cfg.agent.local_reviewer);
+    settings["wake_word"] = json!(cfg.agent.wake_word);
+    settings["wake_phrase"] = json!(cfg.agent.wake_phrase);
     Ok(Json(settings))
 }
 
@@ -639,6 +642,13 @@ fn apply_settings(body: &Value, cfg: &mut Config) -> std::result::Result<(), Api
     }
     if let Some(v) = body.get("local_reviewer").and_then(|v| v.as_bool()) {
         cfg.agent.local_reviewer = v;
+    }
+    if let Some(v) = body.get("wake_word").and_then(|v| v.as_bool()) {
+        cfg.agent.wake_word = v;
+    }
+    if let Some(v) = text("wake_phrase") {
+        crate::wake::check_phrase(&v).map_err(|e| bad(&e.to_string()))?;
+        cfg.agent.wake_phrase = crate::wake::normalize(&v);
     }
     Ok(())
 }
@@ -1799,6 +1809,21 @@ async fn set_profile(State(st): S, Json(b): Json<Value>) -> ApiResult {
     let saved = crate::profile_card::save(&st.app.store, text)?;
     st.app.store.audit("", "profile_card", "", "allowed", "owner edited the confirmed profile");
     Ok(Json(json!({"text": saved})))
+}
+
+async fn wake_word(State(st): S, Json(b): Json<Value>) -> ApiResult {
+    let heard = b.get("text").and_then(|t| t.as_str()).unwrap_or("");
+    let cfg = st.app.cfg();
+    let open = st.app.store.kv_get("wake_listening").as_deref() == Some("1");
+    match crate::wake::consider(cfg.agent.wake_word, &cfg.agent.wake_phrase, open, heard) {
+        crate::wake::WakeEvent::Ignore => Ok(Json(json!({"listening": false, "opened": false}))),
+        crate::wake::WakeEvent::Open => {
+            st.app.store.kv_set("wake_listening", "1")?;
+            st.app.store.audit("", "wake_word", "", "allowed", "opened listening");
+            Ok(Json(json!({"listening": true, "opened": true})))
+        }
+        crate::wake::WakeEvent::Turn(text) => Ok(Json(json!({"listening": true, "opened": false, "turn": text}))),
+    }
 }
 
 async fn get_persona(State(st): S) -> ApiResult {
