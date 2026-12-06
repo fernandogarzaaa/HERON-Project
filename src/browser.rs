@@ -167,6 +167,8 @@ struct Element {
     kind: String,
     label: String,
     href: String,
+    /// The field's autocomplete token, such as `current-password` or `cc-number`. Not shown to the model.
+    auto: String,
 }
 
 struct Live {
@@ -379,7 +381,8 @@ const LOOK: &str = r#"(() => {
     const secret = el.type === 'password';
     const text = (el.innerText || (kind === 'button' ? el.value : '') || el.getAttribute('aria-label') || el.placeholder || el.name || el.title || el.alt || '').trim().replace(/\s+/g, ' ').slice(0, 80);
     const value = secret ? '' : kind === 'field' ? (el.value || '').slice(0, 60) : kind === 'choice' ? ((el.selectedOptions[0] || {}).text || '') : (kind === 'checkbox' || kind === 'radio') ? (el.checked ? 'on' : 'off') : '';
-    out.push({ id: n, kind: secret ? 'password field' : kind, label: text, href: tag === 'a' ? el.href : '', value });
+    const auto = (el.getAttribute('autocomplete') || '').slice(0, 64);
+    out.push({ id: n, kind: secret ? 'password field' : kind, label: text, href: tag === 'a' ? el.href : '', value, auto });
   }
   return JSON.stringify({ title: document.title, url: location.href, text: document.body ? document.body.innerText : '', elements: out, more });
 })()"#;
@@ -390,7 +393,7 @@ async fn look(b: &mut Live, max_chars: usize) -> Result<String> {
     let mut seen = vec![];
     let mut lines = vec![];
     for e in page["elements"].as_array().cloned().unwrap_or_default() {
-        let el = Element { id: e["id"].as_i64().unwrap_or(0), kind: e["kind"].as_str().unwrap_or("").to_string(), label: e["label"].as_str().unwrap_or("").to_string(), href: e["href"].as_str().unwrap_or("").to_string() };
+        let el = Element { id: e["id"].as_i64().unwrap_or(0), kind: e["kind"].as_str().unwrap_or("").to_string(), label: e["label"].as_str().unwrap_or("").to_string(), href: e["href"].as_str().unwrap_or("").to_string(), auto: e["auto"].as_str().unwrap_or("").to_string() };
         let mut line = format!("[{}] {} \"{}\"", el.id, el.kind, el.label);
         if el.kind == "link" && !el.href.is_empty() {
             line.push_str(&format!(" -> {}", el.href));
@@ -486,9 +489,19 @@ async fn click(args: &Value, ctx: &ToolCtx) -> Result<String> {
 
 async fn type_into(args: &Value, ctx: &ToolCtx) -> Result<String> {
     let id = args.get("id").and_then(|i| i.as_i64()).ok_or_else(|| anyhow!("'id' (the number shown next to the item) is required"))?;
+    if let Some(el) = element(args) {
+        if let Some(msg) = crate::login_fill::typing_block(&el.kind, &el.auto) {
+            bail!("{msg}");
+        }
+    }
     let text = arg_str(args, "text")?.to_string();
     let submit = crate::tools::opt_bool(args, "submit");
-    let limit = max_chars(args);
+    type_text(id, &text, submit, ctx, max_chars(args)).await
+}
+
+/// Type `text` into field `id`. The caller redacts `text` from whatever this returns.
+async fn type_text(id: i64, text: &str, submit: bool, ctx: &ToolCtx, limit: usize) -> Result<String> {
+    let text = text.to_string();
     with_browser(ctx, |b| {
         Box::pin(async move {
             if !b.opened {
@@ -592,18 +605,67 @@ pub fn tools() -> Vec<FnTool> {
             name: "browser_type",
             description: "Type text into a field on the open page (or pick an option in a list of choices) by its number. Set submit to true to press Enter afterwards. Returns the page as it is afterwards.",
             parameters: schema(json!({"id": {"type": "integer"}, "text": {"type": "string"}, "submit": {"type": "boolean"}, "max_chars": limit}), &["id", "text"]),
-            summary: |a| format!("type \"{}\" into {}{}", crate::util::preview(a.get("text").and_then(|t| t.as_str()).unwrap_or(""), 80), describe(a), if a.get("submit").and_then(|s| s.as_bool()).unwrap_or(false) { " and press Enter" } else { "" }),
-            risk: |_, _| Effect::ExternalWrite,
-            detail: Some(|a, _| format!("Type this into the {} on the page open in the browser{}:\n\n{}", describe(a), if a.get("submit").and_then(|s| s.as_bool()).unwrap_or(false) { ", then press Enter" } else { "" }, a.get("text").and_then(|t| t.as_str()).unwrap_or(""))),
+            summary: |a| {
+                if element(a).is_some_and(|e| crate::login_fill::typing_block(&e.kind, &e.auto).is_some()) {
+                    return format!("type into {}", describe(a));
+                }
+                format!("type \"{}\" into {}{}", crate::util::preview(a.get("text").and_then(|t| t.as_str()).unwrap_or(""), 80), describe(a), if a.get("submit").and_then(|s| s.as_bool()).unwrap_or(false) { " and press Enter" } else { "" })
+            },
+            risk: |a, _| if element(a).is_some_and(|e| crate::login_fill::typing_block(&e.kind, &e.auto).is_some()) { Effect::SensitiveWrite } else { Effect::ExternalWrite },
+            detail: Some(|a, _| {
+                if element(a).is_some_and(|e| crate::login_fill::typing_block(&e.kind, &e.auto).is_some()) {
+                    return "Type into a password or card field. The text from the conversation is not shown, and a password is filled from the Keychain or 1Password instead.".into();
+                }
+                format!("Type this into the {} on the page open in the browser{}:\n\n{}", describe(a), if a.get("submit").and_then(|s| s.as_bool()).unwrap_or(false) { ", then press Enter" } else { "" }, a.get("text").and_then(|t| t.as_str()).unwrap_or(""))
+            }),
             untrusted: true,
             target: None,
             run: |a, c| Box::pin(type_into(a, c)),
         },
+        FnTool {
+            name: "browser_fill_login",
+            description: "Fill a username or password field from the macOS Keychain or the 1Password CLI. Pass the field number from browser_read and the account name (a site or item title). Do not pass the secret. Card fields are refused. Heron asks before typing.",
+            parameters: schema(json!({"id": {"type": "integer"}, "account": {"type": "string", "description": "Keychain service or 1Password item title. Not the secret."}, "field": {"type": "string", "enum": ["username", "password"]}}), &["id", "account"]),
+            summary: |a| format!("fill {} for {}", a.get("field").and_then(|v| v.as_str()).unwrap_or("password"), crate::login_fill::account_label(a.get("account").and_then(|v| v.as_str()).unwrap_or(""))),
+            risk: |_, _| Effect::SensitiveWrite,
+            detail: Some(|a, _| format!("Fill the {} for {} from the Keychain or 1Password. The secret is not shown.", a.get("field").and_then(|v| v.as_str()).unwrap_or("password"), crate::login_fill::account_label(a.get("account").and_then(|v| v.as_str()).unwrap_or("")))),
+            untrusted: true,
+            target: None,
+            run: |a, c| Box::pin(fill_login(a, c)),
+        },
     ]
+}
+
+async fn fill_login(args: &Value, ctx: &ToolCtx) -> Result<String> {
+    crate::login_fill::reject_secret_args(args).map_err(|e| anyhow!(e))?;
+    let id = args.get("id").and_then(|i| i.as_i64()).ok_or_else(|| anyhow!("'id' (the number shown next to the field) is required"))?;
+    let account = crate::login_fill::check_account(arg_str(args, "account")?).map_err(|e| anyhow!(e))?;
+    let field = crate::login_fill::login_field(args.get("field").and_then(|v| v.as_str())).map_err(|e| anyhow!(e))?;
+    let Some(el) = element(args) else { bail!("That item is not on the latest page. Read the page again.") };
+    crate::login_fill::fill_allowed(&el.kind, &el.auto, field).map_err(|e| anyhow!(e))?;
+    let login = tokio::task::spawn_blocking({
+        let account = account.clone();
+        move || crate::login_fill::read_login(&account)
+    })
+    .await
+    .map_err(|e| anyhow!("the login lookup stopped: {e}"))?
+    .map_err(|e| anyhow!(e))?;
+    let secret = crate::login_fill::value_for(&login, field).map_err(|e| anyhow!(e))?.to_string();
+    let page = match type_text(id, &secret, false, ctx, max_chars(args)).await {
+        Ok(page) => page,
+        Err(e) => bail!("{}", crate::login_fill::redact(&format!("{e:#}"), &secret)),
+    };
+    Ok(crate::login_fill::filled_note(&account, field, &page, &secret))
 }
 
 #[cfg(test)]
 mod tests {
+    /// The page list is process-wide. These tests must not replace it under each other.
+    fn hold_page() -> std::sync::MutexGuard<'static, ()> {
+        static LOCK: std::sync::OnceLock<std::sync::Mutex<()>> = std::sync::OnceLock::new();
+        LOCK.get_or_init(|| std::sync::Mutex::new(())).lock().unwrap_or_else(|e| e.into_inner())
+    }
+
     #[test]
     fn local_pages_need_an_explicit_yes() {
         // "0" means no: the same as leaving it unset, so other tests are unaffected.
@@ -623,7 +685,8 @@ mod tests {
     #[test]
     fn a_click_after_outside_content_asks_even_for_a_known_link() {
         use crate::permissions::{Call, Effect, Mode, Policy, Verdict};
-        *super::last_seen().lock().unwrap() = vec![super::Element { id: 3, kind: "link".into(), label: "Docs".into(), href: "https://example.com/docs".into() }];
+        let _page = hold_page();
+        *super::last_seen().lock().unwrap() = vec![super::Element { id: 3, kind: "link".into(), label: "Docs".into(), href: "https://example.com/docs".into(), auto: String::new() }];
         let click = super::tools().into_iter().find(|t| t.name == "browser_click").unwrap();
         let typed = super::tools().into_iter().find(|t| t.name == "browser_type").unwrap();
         let args = serde_json::json!({"id": 3, "text": "hello"});
@@ -641,5 +704,34 @@ mod tests {
         let clean = crate::permissions::test_ctx(false);
         clean.seen_urls.note("https://example.com/docs");
         assert_eq!((click.risk)(&args, &clean), Effect::NetworkRead, "a known link is still reading before any outside content");
+    }
+
+    #[test]
+    fn a_saved_login_is_asked_about_and_the_secret_is_not_in_the_approval() {
+        use crate::permissions::{Call, Effect, Mode, Policy, Verdict};
+        let _page = hold_page();
+        const SECRET: &str = "s3cret-from-the-vault";
+        *super::last_seen().lock().unwrap() = vec![super::Element { id: 4, kind: "password field".into(), label: "Password".into(), href: String::new(), auto: "current-password".into() }];
+        let typed = super::tools().into_iter().find(|t| t.name == "browser_type").unwrap();
+        let fill = super::tools().into_iter().find(|t| t.name == "browser_fill_login").unwrap();
+        let typed_args = serde_json::json!({"id": 4, "text": SECRET});
+        let fill_args = serde_json::json!({"id": 4, "account": "example.com", "password": SECRET});
+        let ctx = crate::permissions::test_ctx(false);
+        assert_eq!((typed.risk)(&typed_args, &ctx), Effect::SensitiveWrite);
+        assert_eq!((fill.risk)(&fill_args, &ctx), Effect::SensitiveWrite);
+        let typed_summary = (typed.summary)(&typed_args);
+        let fill_summary = (fill.summary)(&fill_args);
+        let typed_detail = (typed.detail.unwrap())(&typed_args, &ctx);
+        let fill_detail = (fill.detail.unwrap())(&fill_args, &ctx);
+        for text in [typed_summary.as_str(), fill_summary.as_str(), typed_detail.as_str(), fill_detail.as_str()] {
+            assert!(!text.contains(SECRET), "{text}");
+        }
+        assert!(fill_summary.contains("example.com"));
+        for mode in [Mode::ReadOnly, Mode::Ask, Mode::Auto, Mode::Yolo] {
+            let policy = Policy::new(mode, &["*".into(), "browser_fill_login:*".into()], &[]);
+            let verdict = policy.decide(&Call { tool: "browser_fill_login", summary: &fill_summary, effect: Effect::SensitiveWrite, read_target: None }, &ctx);
+            let expect = if mode == Mode::ReadOnly { Verdict::Deny("read-only mode: this action would change something. Switch mode to allow it.".into()) } else { Verdict::Ask };
+            assert_eq!(verdict, expect, "{mode:?}");
+        }
     }
 }
