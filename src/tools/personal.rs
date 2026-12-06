@@ -230,6 +230,13 @@ async fn schedule_remove(args: &Value, ctx: &ToolCtx) -> Result<String> {
     Ok(if ctx.store.remove_schedule(id)? { format!("removed schedule #{id}") } else { format!("no schedule #{id}") })
 }
 
+async fn search_sessions(args: &Value, ctx: &ToolCtx) -> Result<String> {
+    let query = arg_str(args, "query")?;
+    let limit = opt_i64(args, "limit").unwrap_or(8).clamp(1, 20) as usize;
+    let hits = crate::session_search::search(&ctx.store, query, limit)?;
+    Ok(crate::session_search::format_hits(&hits))
+}
+
 async fn search_knowledge(args: &Value, ctx: &ToolCtx) -> Result<String> {
     let source = opt_str(args, "source").filter(|s| *s != "all");
     crate::sources::search(&ctx.store, arg_str(args, "query")?, source, opt_i64(args, "limit").unwrap_or(6).clamp(1, 20) as usize)
@@ -485,6 +492,17 @@ pub fn tools() -> Vec<FnTool> {
             untrusted: true,
             target: None,
             run: |a, c| Box::pin(search_knowledge(a, c)),
+        },
+        FnTool {
+            name: "session_search",
+            description: "Search earlier conversations by the summary stored on this computer. It does not call a model. A summary from a conversation that read outside content is marked tainted, and that taints this turn.",
+            parameters: schema(json!({"query": {"type": "string"}, "limit": {"type": "integer"}}), &["query"]),
+            summary: |a| field("query")(a),
+            risk: safe,
+            detail: None,
+            untrusted: false,
+            target: None,
+            run: |a, c| Box::pin(search_sessions(a, c)),
         },
         FnTool {
             name: "save_automation",

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `session_search` looks through summaries kept on this computer and does not call a model. A summary from a conversation that read outside content taints the turn. The summary text is quoted.
+
 - A loopback hook starts a job when the caller presents that hook's token and an HMAC of the raw body. The body is outside content. A wrong token or signature is refused and is not echoed.
 
 - A scheduled job can be script-only (no model step, and a shell step runs only inside the operating-system sandbox), can take another job's last result as outside content, can pin a model, and can skip a run it missed while the computer was away.

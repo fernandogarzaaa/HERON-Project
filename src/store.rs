@@ -383,6 +383,11 @@ pub fn backup_dir(db: &Path) -> PathBuf {
 
 /// SQL that is true when `column` is in the family named by the parameter `base`: the bare base,
 /// or the base followed by `:`.
+fn like_contains(query: &str) -> String {
+    let escaped = query.replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_");
+    format!("%{escaped}%")
+}
+
 fn family_match(column: &str, base: &str) -> String {
     format!("({column}={base} OR substr({column}, 1, length({base}) + 1)={base} || ':')")
 }
@@ -1087,6 +1092,21 @@ impl Store {
 
     pub fn session_summary(&self, id: &str) -> Option<String> {
         self.db().query_row("SELECT summary FROM sessions WHERE id=?", [id], |r| r.get(0)).ok().flatten()
+    }
+
+    /// Sessions whose local summary contains `query`. `%` and `_` in the query are matched literally.
+    /// The taint flag is the session's own mark.
+    pub fn search_session_summaries(&self, query: &str, limit: usize) -> Result<Vec<(String, String, String, bool)>> {
+        let pattern = like_contains(query);
+        let db = self.db();
+        let mut st = db.prepare(
+            "SELECT s.id, s.title, COALESCE(s.summary,''), CASE WHEN k.v='1' THEN 1 ELSE 0 END
+             FROM sessions s LEFT JOIN kv k ON k.k = 'tainted:' || s.id
+             WHERE COALESCE(s.summary,'') LIKE ?1 ESCAPE '\\'
+             ORDER BY s.updated_at DESC LIMIT ?2",
+        )?;
+        let v = st.query_map(params![pattern, limit as i64], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get::<_, i64>(3)? != 0)))?.collect::<rusqlite::Result<_>>()?;
+        Ok(v)
     }
 
     pub fn delete_session(&self, id: &str) -> Result<()> {

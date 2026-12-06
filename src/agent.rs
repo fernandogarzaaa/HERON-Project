@@ -1042,7 +1042,9 @@ impl Agent {
             // `upcoming_events` is trusted for an event the owner organized. A listing that
             // includes an invite taints the turn, the same as any other outside text.
             let outside = if ok {
-                tool.untrusted_output() || (name == "upcoming_events" && crate::sources::upcoming_listing_is_untrusted(&text))
+                tool.untrusted_output()
+                    || (name == "upcoming_events" && crate::sources::upcoming_listing_is_untrusted(&text))
+                    || (name == "session_search" && crate::session_search::result_is_tainted(&text))
             } else {
                 tool.untrusted_errors()
             };
@@ -1341,6 +1343,7 @@ pub(crate) mod tests {
             ("schedule_list", json!({}), LocalRead),
             ("schedule_remove", json!({"id": 1}), LocalStateWrite),
             ("search_knowledge", json!({"query": "x"}), LocalRead),
+            ("session_search", json!({"query": "x"}), LocalRead),
             ("upcoming_events", json!({"days": 2}), LocalRead),
             ("save_automation", json!({"name": "x"}), Privileged),
             ("update_persona", json!({"text": "x"}), Privileged),
