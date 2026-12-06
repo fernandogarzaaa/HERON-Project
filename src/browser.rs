@@ -660,6 +660,12 @@ async fn fill_login(args: &Value, ctx: &ToolCtx) -> Result<String> {
 
 #[cfg(test)]
 mod tests {
+    /// The page list is process-wide. These tests must not replace it under each other.
+    fn hold_page() -> std::sync::MutexGuard<'static, ()> {
+        static LOCK: std::sync::OnceLock<std::sync::Mutex<()>> = std::sync::OnceLock::new();
+        LOCK.get_or_init(|| std::sync::Mutex::new(())).lock().unwrap_or_else(|e| e.into_inner())
+    }
+
     #[test]
     fn local_pages_need_an_explicit_yes() {
         // "0" means no: the same as leaving it unset, so other tests are unaffected.
@@ -679,6 +685,7 @@ mod tests {
     #[test]
     fn a_click_after_outside_content_asks_even_for_a_known_link() {
         use crate::permissions::{Call, Effect, Mode, Policy, Verdict};
+        let _page = hold_page();
         *super::last_seen().lock().unwrap() = vec![super::Element { id: 3, kind: "link".into(), label: "Docs".into(), href: "https://example.com/docs".into(), auto: String::new() }];
         let click = super::tools().into_iter().find(|t| t.name == "browser_click").unwrap();
         let typed = super::tools().into_iter().find(|t| t.name == "browser_type").unwrap();
@@ -702,6 +709,7 @@ mod tests {
     #[test]
     fn a_saved_login_is_asked_about_and_the_secret_is_not_in_the_approval() {
         use crate::permissions::{Call, Effect, Mode, Policy, Verdict};
+        let _page = hold_page();
         const SECRET: &str = "s3cret-from-the-vault";
         *super::last_seen().lock().unwrap() = vec![super::Element { id: 4, kind: "password field".into(), label: "Password".into(), href: String::new(), auto: "current-password".into() }];
         let typed = super::tools().into_iter().find(|t| t.name == "browser_type").unwrap();
