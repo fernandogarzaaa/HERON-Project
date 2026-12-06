@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- A morning brief (off by default, 08:00 local) and watchers for the next meeting, overlapping events, and mail whose subject says urgent. They write an inbox note on this computer and never call a model. Calendar and mail text is quoted as data, and a paused Heron or an unaccepted risk notice leaves the note for later.
+
 ## 0.3.2 — 2026-12-05
 
 Phone:

@@ -413,6 +413,9 @@ async fn get_settings(State(st): S) -> ApiResult {
         "browser": crate::browser::find(&cfg).map(|p| p.file_stem().map(|n| n.to_string_lossy().to_string()).unwrap_or_default()), "browser_visible": cfg.agent.browser_visible,
         "workspace": st.app.workspace.display().to_string(), "home": cfg.home.display().to_string(), "max_repeats": cfg.agent.max_repeats,
         "egress": cfg.agent.egress, "egress_allow": cfg.agent.egress_allow, "deny_local_ports": cfg.agent.deny_local_ports,
+        "morning_brief": cfg.agent.morning_brief, "morning_brief_at": cfg.agent.morning_brief_at,
+        "watch_next_meeting": cfg.agent.watch_next_meeting, "watch_calendar_conflicts": cfg.agent.watch_calendar_conflicts,
+        "watch_urgent_mail": cfg.agent.watch_urgent_mail,
         "allow_rules": st.app.policy.allow_rules(), "secret_storage": cfg.secret_storage(),
         "rule_notices": st.app.policy.rule_notices().into_iter().map(|(rule, notice)| json!({"rule": rule, "notice": notice})).collect::<Vec<_>>(),
         "mcp": st.app.mcp_status, "mcp_changed": st.app.mcp_pending.keys().collect::<Vec<_>>(),
@@ -601,6 +604,24 @@ fn apply_settings(body: &Value, cfg: &mut Config) -> std::result::Result<(), Api
             ports.push(port);
         }
         cfg.agent.deny_local_ports = ports;
+    }
+    if let Some(v) = body.get("morning_brief").and_then(|v| v.as_bool()) {
+        cfg.agent.morning_brief = v;
+    }
+    if let Some(v) = text("morning_brief_at") {
+        if crate::brief::parse_hm(&v).is_none() {
+            return Err(bad("morning_brief_at must be HH:MM in 24-hour form, such as 08:00."));
+        }
+        cfg.agent.morning_brief_at = v;
+    }
+    if let Some(v) = body.get("watch_next_meeting").and_then(|v| v.as_bool()) {
+        cfg.agent.watch_next_meeting = v;
+    }
+    if let Some(v) = body.get("watch_calendar_conflicts").and_then(|v| v.as_bool()) {
+        cfg.agent.watch_calendar_conflicts = v;
+    }
+    if let Some(v) = body.get("watch_urgent_mail").and_then(|v| v.as_bool()) {
+        cfg.agent.watch_urgent_mail = v;
     }
     Ok(())
 }

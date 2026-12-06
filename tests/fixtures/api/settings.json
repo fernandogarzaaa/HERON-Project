@@ -42,6 +42,8 @@
   "mcp_changed": [],
   "mode": "ask",
   "model": "anthropic/claude-sonnet-5.5",
+  "morning_brief": false,
+  "morning_brief_at": "08:00",
   "name": "Heron",
   "neural_available": false,
   "neural_memory": false,
@@ -178,5 +180,8 @@
   ],
   "rule_notices": [],
   "secret_storage": "macOS Keychain",
+  "watch_calendar_conflicts": false,
+  "watch_next_meeting": false,
+  "watch_urgent_mail": false,
   "workspace": "/tmp/heron-fixture/ws"
 }
