@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- An opt-in wake word, off until the owner turns it on. The phrase is matched on this computer. Hearing it opens listening. It cannot approve an action, including a spoken yes.
+
 - A local reviewer, off until the owner turns it on, can turn an Allow into an Ask when a call would change something or send something out. It cannot turn an Ask into an Allow, and it does not call a model.
 
 - A profile card, "what Heron knows about me", is built only from confirmed memories. The owner can edit it. An unconfirmed fact is left out, and removing a line retires that confirmed fact.

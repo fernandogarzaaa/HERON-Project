@@ -38,6 +38,8 @@
   "home": "/tmp/heron-fixture/home",
   "key_source": "none",
   "local_reviewer": false,
+  "wake_phrase": "heron",
+  "wake_word": false,
   "max_repeats": 4,
   "mcp": [],
   "mcp_changed": [],

@@ -33,9 +33,19 @@ enum Snapshot {
         case mismatch(difference: Double, sizeChanged: Bool)
     }
 
+    /// A reference exists for another macOS major and not for this one. Rendering is skipped:
+    /// the picture would be thrown away, and drawing it can stall the test runner.
+    static func skipForOtherMacOS(_ name: String) -> Bool {
+        let fm = FileManager.default
+        if fm.fileExists(atPath: referenceURL(name).path) { return false }
+        let prefix = "\(name).macos"
+        return (try? fm.contentsOfDirectory(atPath: directory.path))?.contains { $0.hasPrefix(prefix) && $0.hasSuffix(".png") } ?? false
+    }
+
     /// Renders `view` in a light or dark Dusk theme with the default accent, and returns the outcome.
     @MainActor
     static func check<V: View>(_ view: V, name: String, size: CGSize, dark: Bool, record: Bool = false) throws -> Outcome {
+        if !record && skipForOtherMacOS(name) { return .skippedOtherMacOS }
         let theme = HeronTheme.resolve(theme: .dusk, accent: .system, isDark: dark)
         let content = view
             .environment(\.colorScheme, dark ? .dark : .light)
@@ -53,6 +63,7 @@ enum Snapshot {
     /// The view is drawn at exactly `size`, light or dark, 1 pt = 1 pixel.
     @MainActor
     static func checkScrolling<V: View>(_ view: V, name: String, size: CGSize, dark: Bool) throws -> Outcome {
+        if skipForOtherMacOS(name) { return .skippedOtherMacOS }
         let theme = HeronTheme.resolve(theme: .dusk, accent: .system, isDark: dark)
         let content = view
             .environment(\.colorScheme, dark ? .dark : .light)
