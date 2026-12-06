@@ -16,6 +16,7 @@ mod credential_transaction;
 pub mod egress;
 pub mod embed;
 pub mod eval;
+pub mod hermes;
 pub mod events;
 mod fieldcrypt;
 pub mod job_opts;

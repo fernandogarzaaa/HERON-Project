@@ -238,6 +238,9 @@ fn build_router(app: Arc<App>, token: String, loopback_only: bool, http: crate::
         .route("/persona", get(get_persona).post(set_persona).delete(reset_persona))
         .route("/profile", get(get_profile).post(set_profile))
         .route("/voice/wake", post(wake_word))
+        .route("/hermes", get(list_hermes).post(import_hermes))
+        .route("/hermes/accept", post(accept_hermes))
+        .route("/hermes/dismiss", post(dismiss_hermes))
         .route("/pause", post(set_pause))
         .route("/browser/handoff", post(browser_handoff))
         .route("/browser/release", post(browser_release))
@@ -1824,6 +1827,45 @@ async fn wake_word(State(st): S, Json(b): Json<Value>) -> ApiResult {
         }
         crate::wake::WakeEvent::Turn(text) => Ok(Json(json!({"listening": true, "opened": false, "turn": text}))),
     }
+}
+
+fn hermes_dir(b: &Value) -> std::result::Result<std::path::PathBuf, ApiError> {
+    let raw = b.get("path").and_then(|p| p.as_str()).unwrap_or("").trim();
+    let path = std::path::PathBuf::from(raw);
+    if raw.is_empty() || !path.is_absolute() {
+        return Err(bad("the Hermes folder must be an absolute path"));
+    }
+    Ok(path)
+}
+
+async fn list_hermes(State(st): S) -> ApiResult {
+    Ok(Json(json!(crate::hermes::load(&st.app.store)?)))
+}
+
+async fn import_hermes(State(st): S, Json(b): Json<Value>) -> ApiResult {
+    let dir = hermes_dir(&b)?;
+    let proposals = crate::hermes::import(&st.app.store, &dir)?;
+    st.app.store.audit("", "hermes_import", "", "allowed", &format!("{} proposals", proposals.len()));
+    Ok(Json(json!({"proposals": proposals})))
+}
+
+async fn accept_hermes(State(st): S, Json(b): Json<Value>) -> ApiResult {
+    let id = b.get("id").and_then(|v| v.as_str()).unwrap_or("").trim();
+    if id.is_empty() {
+        return Err(bad("name the proposal to accept"));
+    }
+    let note = crate::hermes::accept(&st.app.store, &st.app.cfg(), id).map_err(|e| bad(&e.to_string()))?;
+    st.app.store.audit("", "hermes_accept", "", "allowed", id);
+    Ok(Json(json!({"ok": true, "note": note})))
+}
+
+async fn dismiss_hermes(State(st): S, Json(b): Json<Value>) -> ApiResult {
+    let id = b.get("id").and_then(|v| v.as_str()).unwrap_or("").trim();
+    if id.is_empty() {
+        return Err(bad("name the proposal to dismiss"));
+    }
+    crate::hermes::dismiss(&st.app.store, id).map_err(|e| bad(&e.to_string()))?;
+    Ok(Json(json!({"ok": true})))
 }
 
 async fn get_persona(State(st): S) -> ApiResult {

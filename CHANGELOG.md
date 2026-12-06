@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- A Hermes folder (SOUL.md, USER.md, MEMORY.md, and skills) can be imported as proposals. Nothing is applied until the owner accepts that one item. A symlink is skipped, and the files are not executed.
+
 - An opt-in wake word, off until the owner turns it on. The phrase is matched on this computer. Hearing it opens listening. It cannot approve an action, including a spoken yes.
 
 - A local reviewer, off until the owner turns it on, can turn an Allow into an Ask when a call would change something or send something out. It cannot turn an Ask into an Allow, and it does not call a model.
