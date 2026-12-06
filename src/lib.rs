@@ -3,6 +3,7 @@ pub mod agent;
 pub mod agents;
 pub mod ambient;
 pub mod app;
+pub mod brief;
 pub mod browser;
 pub mod channel;
 pub mod channel_pair;

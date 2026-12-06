@@ -235,6 +235,17 @@ pub struct AgentConfig {
     pub egress_allow: Vec<String>,
     /// Local ports a sandboxed command may not connect to, on top of Heron's own API ports.
     pub deny_local_ports: Vec<u16>,
+    /// Local morning brief, once a day at `morning_brief_at`. Off until the owner turns it on.
+    /// It never calls a model.
+    pub morning_brief: bool,
+    /// Local time `HH:MM` for the morning brief. Default `08:00`. A damaged value is read as 08:00.
+    pub morning_brief_at: String,
+    /// A note before the next calendar event. Off until the owner turns it on. Never calls a model.
+    pub watch_next_meeting: bool,
+    /// A note when two calendar events overlap. Off until the owner turns it on.
+    pub watch_calendar_conflicts: bool,
+    /// A note when a mail subject says urgent. Off until the owner turns it on.
+    pub watch_urgent_mail: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -355,6 +366,11 @@ impl Default for AgentConfig {
             egress: "allowlist".into(),
             egress_allow: crate::egress::DEFAULT_ALLOW.iter().map(|h| h.to_string()).collect(),
             deny_local_ports: vec![],
+            morning_brief: false,
+            morning_brief_at: "08:00".into(),
+            watch_next_meeting: false,
+            watch_calendar_conflicts: false,
+            watch_urgent_mail: false,
         }
     }
 }
@@ -1547,6 +1563,11 @@ monthly_token_limit = 0              # the same, per calendar month
 routing = "auto"                     # send short, simple requests to fast_model when one is set; "off" = never
 browser = ""                         # empty = find Chrome/Edge/Chromium/Brave; a path; or "off"
 browser_visible = false              # true = show the browser window while Heron uses it
+morning_brief = false                # local note at morning_brief_at; never calls a model
+morning_brief_at = "08:00"
+watch_next_meeting = false           # a note before the next event; calendar text stays data
+watch_calendar_conflicts = false
+watch_urgent_mail = false            # a note when the subject says urgent; the message is not opened
 
 [permissions]
 mode = "ask"                         # readonly | ask | auto | yolo

@@ -339,6 +339,28 @@ pub fn normalize_calendar_url(raw: &str) -> String {
     raw.strip_prefix("webcal://").map(|rest| format!("https://{rest}")).unwrap_or_else(|| raw.to_string())
 }
 
+/// Events whose start is in `[from, to]`, soonest first, across every calendar source.
+pub fn events_between(store: &Store, from: i64, to: i64, limit: usize) -> Vec<KnowledgeItem> {
+    let mut all = Vec::new();
+    for base in CALENDAR_BASES {
+        all.extend(store.knowledge_between_family(base, from, to, limit).unwrap_or_default());
+    }
+    all.sort_by(|a, b| a.ts.cmp(&b.ts).then(a.id.cmp(&b.id)));
+    all.truncate(limit);
+    all
+}
+
+/// Mail whose date is in `[from, to]`, newest first, across every mail source.
+pub fn mail_between(store: &Store, from: i64, to: i64, limit: usize) -> Vec<KnowledgeItem> {
+    let mut all = Vec::new();
+    for base in EMAIL_BASES {
+        all.extend(store.knowledge_between_family(base, from, to, limit).unwrap_or_default());
+    }
+    all.sort_by(|a, b| b.ts.cmp(&a.ts).then(a.id.cmp(&b.id)));
+    all.truncate(limit);
+    all
+}
+
 /// Calendar events in the next `hours`, as short lines for the prompt.
 pub fn upcoming(store: &Store, hours: i64, limit: usize) -> Vec<String> {
     let now = now_ts();
