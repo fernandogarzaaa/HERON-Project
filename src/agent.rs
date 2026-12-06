@@ -1343,6 +1343,7 @@ pub(crate) mod tests {
             ("schedule_list", json!({}), LocalRead),
             ("schedule_remove", json!({"id": 1}), LocalStateWrite),
             ("search_knowledge", json!({"query": "x"}), LocalRead),
+            ("session_search", json!({"query": "x"}), LocalRead),
             ("upcoming_events", json!({"days": 2}), LocalRead),
             ("save_automation", json!({"name": "x"}), Privileged),
             ("update_persona", json!({"text": "x"}), Privileged),

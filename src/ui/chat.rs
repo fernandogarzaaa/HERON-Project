@@ -265,6 +265,7 @@ pub fn tool_label(name: &str) -> String {
         "update_persona" => "Changed personality",
         "save_skill" => "Saved skill",
         "search_knowledge" => "Searched your email, calendar and documents for",
+        "session_search" => "Searched earlier conversations for",
         "if" => "Checked a condition",
         "notify" => "Told you",
         "ask" => "Asked the AI model",
