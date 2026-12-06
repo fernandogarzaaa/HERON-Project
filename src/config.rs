@@ -256,6 +256,9 @@ pub struct AgentConfig {
     pub wake_word: bool,
     /// The phrase that opens listening. Compared on this computer. Default `heron`.
     pub wake_phrase: String,
+    /// Take an APFS snapshot of this Mac at the start of a run. Off until the owner turns it on.
+    /// It does nothing on a computer that is not a Mac.
+    pub run_snapshots: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -385,6 +388,7 @@ impl Default for AgentConfig {
             local_reviewer: false,
             wake_word: false,
             wake_phrase: "heron".into(),
+            run_snapshots: false,
         }
     }
 }
@@ -1586,6 +1590,7 @@ quiet_hours = ""                     # phone hold, HH:MM-HH:MM, may cross midnig
 local_reviewer = false               # when true, an allowed change or send becomes an ask. It cannot allow more
 wake_word = false                    # opt-in. The phrase is matched on this computer and never approves
 wake_phrase = "heron"
+run_snapshots = false                # Mac only: an APFS snapshot at the start of a run. Off until turned on
 
 [permissions]
 mode = "ask"                         # readonly | ask | auto | yolo

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- On a Mac, the owner can turn on a whole-run APFS snapshot. It runs `tmutil localsnapshot` and nothing else, and the run id is not an argument. Off a Mac, no snapshot is started. The activity log's head can be exported with a signature. The signing key stays on this computer.
+
 - A Hermes folder (SOUL.md, USER.md, MEMORY.md, and skills) can be imported as proposals. Nothing is applied until the owner accepts that one item. A symlink is skipped, and the files are not executed.
 
 - An opt-in wake word, off until the owner turns it on. The phrase is matched on this computer. Hearing it opens listening. It cannot approve an action, including a spoken yes.
