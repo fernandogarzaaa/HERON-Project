@@ -1237,6 +1237,7 @@ impl App {
             usage: self.usage.clone(),
             depth: 0,
             token_limit: None,
+            model_pin: None,
         }
     }
 
@@ -1550,6 +1551,13 @@ impl App {
             // Claim first, in one step with moving the schedule on: a crash or a slow run can never
             // make the same job fire in a loop, two schedulers can never both run it, and a run that
             // is cut short stays on record.
+            let opts = crate::job_opts::JobOpts::from_stored(&job.workflow);
+            if opts.skip_missed(job.next_run, crate::util::now_ts()) {
+                let next = crate::schedule::next_run(&job.cron, chrono::Local::now());
+                let _ = self.store.advance_schedule(job.id, next);
+                let _ = self.store.record_schedule_run(job.id, "Missed while away. Catch-up is off, so this run was skipped.", 0);
+                continue;
+            }
             let Ok(Some(run)) = self.store.claim_due_job(job, crate::schedule::next_run(&job.cron, chrono::Local::now())) else { continue };
             // The computer stays awake only while this job runs. The guard releases it before the next one.
             let status = {
@@ -1656,7 +1664,24 @@ impl App {
         agent.policy = Arc::new(policy);
         agent.usage = Default::default();
         let spent = agent.usage.clone();
-        if !job.workflow.is_empty() {
+        let opts = crate::job_opts::JobOpts::from_stored(&job.workflow);
+        if let Some(pin) = opts.model.clone() {
+            if crate::job_opts::check_model_pin(&pin).is_ok() {
+                agent.cfg = std::sync::Arc::new(crate::job_opts::apply_pin(&agent.cfg, &pin));
+                agent.model_pin = Some(pin);
+            }
+        }
+        let mut event = event;
+        if let Some(source) = opts.context_from.filter(|id| *id != job.id) {
+            if let Some(earlier) = self.store.get_schedule(source).and_then(|s| s.last_result) {
+                let block = crate::util::wrap_untrusted("earlier-job", &earlier);
+                event = Some(match event {
+                    Some(have) => format!("{have}\n\n{block}"),
+                    None => block,
+                });
+            }
+        }
+        if crate::job_opts::runs_as_automation(&job.workflow) {
             return self.run_automation(job, agent, event, attended).await;
         }
         if self.blocks_unattended_model(attended) {
@@ -1727,8 +1752,14 @@ impl App {
         let held = std::sync::atomic::AtomicBool::new(false);
         let refused = std::sync::atomic::AtomicBool::new(false);
         let outcome: Result<crate::workflow::RunRecord> = async {
-            let workflow = crate::workflow::Workflow::parse(&serde_json::from_str::<serde_json::Value>(&job.workflow)?)?;
+            let raw: serde_json::Value = serde_json::from_str(&job.workflow)?;
+            let opts = crate::job_opts::JobOpts::from_value(&raw);
+            let workflow = crate::workflow::Workflow::parse(&raw)?;
+            opts.ensure_script_only(&workflow)?;
             let session = Session::create_with_origin(&self.store, &format!("⚙ {}", job.name), crate::agent::Origin::Automation)?;
+            if opts.script_only {
+                let _ = self.store.kv_set(&format!("script_only:{}", session.id), "1");
+            }
             if event.is_some() {
                 // Whatever set a trigger off (a file name, an email) is outside content.
                 session.tainted.store(true, std::sync::atomic::Ordering::SeqCst);

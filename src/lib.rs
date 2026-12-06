@@ -18,6 +18,7 @@ pub mod embed;
 pub mod eval;
 pub mod events;
 mod fieldcrypt;
+pub mod job_opts;
 pub mod journal;
 pub mod kokoro;
 pub mod llm;

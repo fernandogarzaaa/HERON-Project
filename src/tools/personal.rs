@@ -245,7 +245,7 @@ async fn upcoming_events(args: &Value, ctx: &ToolCtx) -> Result<String> {
     Ok(events.iter().map(|e| format!("- {e}")).collect::<Vec<_>>().join("\n"))
 }
 
-fn automation_from(args: &Value) -> Result<(String, String, crate::workflow::Workflow)> {
+fn automation_from(args: &Value) -> Result<(String, String, crate::workflow::Workflow, crate::job_opts::JobOpts)> {
     let name = arg_str(args, "name")?.trim().to_string();
     let when = arg_str(args, "when")?.trim().to_string();
     if name.is_empty() {
@@ -253,11 +253,13 @@ fn automation_from(args: &Value) -> Result<(String, String, crate::workflow::Wor
     }
     let workflow = crate::workflow::Workflow::parse(args.get("steps").unwrap_or(&Value::Null))?;
     workflow.validate(&crate::tools::ToolRegistry::builtin().names())?;
-    Ok((name, when, workflow))
+    let opts = crate::job_opts::JobOpts::from_args(args)?;
+    opts.ensure_script_only(&workflow)?;
+    Ok((name, when, workflow, opts))
 }
 
 async fn save_automation(args: &Value, ctx: &ToolCtx) -> Result<String> {
-    let (name, when_text, workflow) = automation_from(args)?;
+    let (name, when_text, workflow, opts) = automation_from(args)?;
     // Like any job the agent creates, it starts with no extra permissions; the user grants those in the app.
     let (id, runs) = match crate::schedule::parse_trigger(&when_text) {
         Some(trigger) => (ctx.store.add_trigger(&name, &trigger, "automation", "")?, crate::schedule::describe_trigger(&trigger)),
@@ -266,7 +268,7 @@ async fn save_automation(args: &Value, ctx: &ToolCtx) -> Result<String> {
             (ctx.store.add_schedule(&name, &when.cron, "automation", when.next_run, "")?, format!("next at {}", fmt_ts(when.next_run)))
         }
     };
-    ctx.store.set_schedule_workflow(id, &serde_json::to_string(&workflow.steps)?)?;
+    ctx.store.set_schedule_workflow(id, &opts.store_with(&workflow)?)?;
     Ok(format!(
         "saved automation #{id} '{name}' ({runs}). {} Steps that change files or run commands will wait for the user's approval unless they allow them for this automation under Reminders.",
         if workflow.uses_model() { "It calls the AI model in some steps." } else { "It runs without the AI model." }
@@ -491,7 +493,13 @@ pub fn tools() -> Vec<FnTool> {
             summary: |a| field("name")(a),
             risk: |_, _| Effect::Privileged,
             detail: Some(|a, _| match automation_from(a) {
-                Ok((name, when, wf)) => format!("Save automation \"{name}\"\nRuns: {when}\n{}\n\n{}", if wf.uses_model() { "Some steps call the AI model, so each run uses tokens." } else { "Runs without the AI model: no tokens used." }, wf.describe()),
+                Ok((name, when, wf, opts)) => format!(
+                    "Save automation \"{name}\"\nRuns: {when}\n{}{}{}\n\n{}",
+                    if opts.script_only { "Script only: no model step, and shell steps stay in the sandbox.\n" } else { "" },
+                    if wf.uses_model() { "Some steps call the AI model, so each run uses tokens." } else { "Runs without the AI model: no tokens used." },
+                    opts.model.as_deref().map(|m| format!("\nModel: {m}")).unwrap_or_default(),
+                    wf.describe()
+                ),
                 Err(e) => format!("This automation is not valid: {e}"),
             }),
             untrusted: false,

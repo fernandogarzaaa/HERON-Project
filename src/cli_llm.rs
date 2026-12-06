@@ -240,6 +240,25 @@ impl std::error::Error for CliLoggedOut {}
 
 /// A model name goes on the CLI's command line as one argument, so it must not read as a flag
 /// (`--dangerously-skip-permissions`) or carry a control character.
+/// Which model name a CLI turn runs.
+///
+/// The fast model is used when the request names it. A job pin that passes
+/// [`check_cli_model`] is used too. The HTTP model name is not sent to the CLI.
+pub fn choose_cli_model<'a>(requested: Option<&'a str>, fast: &'a str, http_model: &'a str, cli_model: &'a str) -> &'a str {
+    let Some(requested) = requested.map(str::trim).filter(|m| !m.is_empty()) else {
+        return cli_model;
+    };
+    if !fast.is_empty() && requested == fast {
+        return requested;
+    }
+    if requested == http_model || check_cli_model(requested).is_err() {
+        return cli_model;
+    }
+    requested
+}
+
+/// A model name goes on the CLI's command line as one argument, so it must not read as a flag
+/// (`--dangerously-skip-permissions`) or carry a control character.
 pub fn check_cli_model(model: &str) -> Result<()> {
     if model.trim_start().starts_with('-') || model.chars().any(char::is_control) {
         bail!("the model name {model:?} can't start with - or hold control characters");
@@ -2347,12 +2366,7 @@ impl CliLlm {
         // name (side calls send `fast_model()`, which falls back to the HTTP `model`) runs cli_model,
         // so a CLI is never asked for another provider's model.
         let fast = self.cfg.llm.fast_model.trim();
-        let model = req
-            .model
-            .as_deref()
-            .map(str::trim)
-            .filter(|m| !fast.is_empty() && *m == fast)
-            .unwrap_or(self.model.as_str());
+        let model = choose_cli_model(req.model.as_deref(), fast, self.cfg.llm.model.trim(), self.model.as_str());
         let (path, args) = self.argv(&prompt, model)?;
         let (binary_dir, extra_read) = self.binary_dirs(&path);
         let profile = crate::sandbox::Profile::Cli { spec: &self.spec, binary_dir, extra_read };
@@ -5036,5 +5050,19 @@ mod tests {
             Ok(path) => std::fs::write(path, &text).unwrap(),
             Err(_) => println!("{text}"),
         }
+    }
+}
+
+#[cfg(test)]
+mod choose_model_tests {
+    use super::choose_cli_model;
+
+    #[test]
+    fn a_job_pin_is_used_and_the_http_model_name_is_not() {
+        assert_eq!(choose_cli_model(None, "", "http-model", "sonnet"), "sonnet");
+        assert_eq!(choose_cli_model(Some("haiku"), "haiku", "http-model", "sonnet"), "haiku");
+        assert_eq!(choose_cli_model(Some("http-model"), "", "http-model", "sonnet"), "sonnet");
+        assert_eq!(choose_cli_model(Some("opus"), "", "http-model", "sonnet"), "opus");
+        assert_eq!(choose_cli_model(Some("-rf"), "", "http-model", "sonnet"), "sonnet");
     }
 }

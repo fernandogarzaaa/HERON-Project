@@ -319,6 +319,8 @@ pub struct Agent {
     pub depth: usize,
     /// Stop taking further steps once this many tokens have been used (for work nobody is watching).
     pub token_limit: Option<u64>,
+    /// This job's model. When set, routing does not swap it for another.
+    pub model_pin: Option<String>,
 }
 
 const DELEGATE: &str = "delegate";
@@ -768,7 +770,11 @@ impl Agent {
 
             let s = sink.clone();
             // A request sent to the cheaper model moves to the main one once it proves to need real work.
-            let model = route.model.clone().filter(|_| route.escalate_after.map(|n| step < n).unwrap_or(true));
+            let model = if let Some(pin) = &self.model_pin {
+                Some(pin.clone())
+            } else {
+                route.model.clone().filter(|_| route.escalate_after.map(|n| step < n).unwrap_or(true))
+            };
             let choosing = self.depth == 0 && !self.cfg.llm.fast_model.trim().is_empty() && self.cfg.llm.fast_model.trim() != self.cfg.llm.model;
             if choosing && step == 0 {
                 sink(Event::Model { name: model.clone().unwrap_or_else(|| self.cfg.llm.model.clone()), why: route.why.to_string() });
@@ -838,7 +844,7 @@ impl Agent {
         let s = sink.clone();
         // The closing report is subject to the same economy as the rest of the turn: the cheaper model
         // when the allowance is nearly gone, and the reduced reply allowance.
-        let closing_model = route.model.clone().filter(|_| route.escalate_after.is_none());
+        let closing_model = if let Some(pin) = &self.model_pin { Some(pin.clone()) } else { route.model.clone().filter(|_| route.escalate_after.is_none()) };
         let resp = self.llm.chat(ChatRequest { messages, tools: vec![], model: closing_model, max_tokens: budget.reply_tokens(self.cfg.llm.max_tokens) }, &move |t| s(Event::Text(t.to_string()))).await?;
         let text = resp.message.text().to_string();
         self.push(session, Message::assistant(text.clone()));
@@ -1212,6 +1218,7 @@ pub(crate) mod tests {
             usage: Default::default(),
             depth: 0,
             token_limit: None,
+            model_pin: None,
         };
         (agent, llm)
     }

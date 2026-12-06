@@ -41,8 +41,20 @@ async fn run(args: &Value, ctx: &ToolCtx) -> Result<String> {
     };
     let candidates: Vec<(&str, &[&str])> = if chosen.is_empty() { candidates.to_vec() } else { vec![(chosen.as_str(), chosen_flags)] };
     let grants = sandbox_grants(ctx);
-    let sandboxed = crate::sandbox::active(&ctx.cfg) != crate::sandbox::Kind::None;
-    let seatbelt = crate::sandbox::active(&ctx.cfg) == crate::sandbox::Kind::Seatbelt;
+    let script_only = ctx.store.kv_get(&format!("script_only:{}", ctx.session_id)).as_deref() == Some("1");
+    let forced = if script_only {
+        let mut cfg = (*ctx.cfg).clone();
+        cfg.agent.sandbox = "auto".into();
+        if crate::sandbox::active(&cfg) == crate::sandbox::Kind::None {
+            anyhow::bail!("this script-only job only runs inside the operating-system sandbox, which is not available here");
+        }
+        Some(cfg)
+    } else {
+        None
+    };
+    let sandbox_cfg = forced.as_ref().unwrap_or(ctx.cfg.as_ref());
+    let sandboxed = crate::sandbox::active(sandbox_cfg) != crate::sandbox::Kind::None;
+    let seatbelt = crate::sandbox::active(sandbox_cfg) == crate::sandbox::Kind::Seatbelt;
     let user_home = crate::toolchain::user_home();
     let toolchain = if sandboxed { toolchain_state(ctx, &user_home).await } else { Default::default() };
     if crate::toolchain::names_rust_tool(command) {
@@ -58,7 +70,7 @@ async fn run(args: &Value, ctx: &ToolCtx) -> Result<String> {
     let protect = if seatbelt { scan_workspace(&ctx.workspace).await } else { Default::default() };
     let scan_cut = protect.truncated;
     let egress = proxy.as_ref().map(|p| crate::sandbox::EgressRules { deny_ports: denied_ports(&ctx.cfg, p.port) });
-    let sandbox = crate::sandbox::wrap(&ctx.cfg, &ctx.workspace, &crate::sandbox::Profile::Shell { grants, protect, egress, toolchain: toolchain.clone() });
+    let sandbox = crate::sandbox::wrap(sandbox_cfg, &ctx.workspace, &crate::sandbox::Profile::Shell { grants, protect, egress, toolchain: toolchain.clone() });
     // The classifier cannot see what a command reads at run time, so it cannot stand in for the
     // sandbox: on macOS, no sandbox means no shell.
     if sandbox.is_none() && crate::sandbox::required() {
