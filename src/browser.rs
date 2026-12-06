@@ -584,6 +584,10 @@ pub fn tools() -> Vec<FnTool> {
             // else may send, buy or change something. Once outside content is present, the click
             // itself asks, link or not.
             risk: |a, c| {
+                // A purchase control always asks, in every mode. The owner pays. Heron does not.
+                if element(a).is_some_and(|e| crate::login_fill::is_purchase(&e.label)) {
+                    return Effect::SensitiveWrite;
+                }
                 if c.tainted.load(Ordering::SeqCst) {
                     return Effect::ExternalWrite;
                 }
@@ -733,5 +737,19 @@ mod tests {
             let expect = if mode == Mode::ReadOnly { Verdict::Deny("read-only mode: this action would change something. Switch mode to allow it.".into()) } else { Verdict::Ask };
             assert_eq!(verdict, expect, "{mode:?}");
         }
+    }
+
+    #[test]
+    fn a_purchase_click_asks_even_when_unrestricted() {
+        use crate::permissions::{Call, Effect, Mode, Policy, Verdict};
+        let _page = hold_page();
+        *super::last_seen().lock().unwrap() = vec![super::Element { id: 8, kind: "button".into(), label: "Buy now".into(), href: String::new(), auto: String::new() }];
+        let click = super::tools().into_iter().find(|t| t.name == "browser_click").unwrap();
+        let args = serde_json::json!({"id": 8});
+        let ctx = crate::permissions::test_ctx(false);
+        assert_eq!((click.risk)(&args, &ctx), Effect::SensitiveWrite);
+        let policy = Policy::new(Mode::Yolo, &["*".into(), "browser_click:*".into()], &[]);
+        let verdict = policy.decide(&Call { tool: "browser_click", summary: "click button \"Buy now\"", effect: Effect::SensitiveWrite, read_target: None }, &ctx);
+        assert_eq!(verdict, Verdict::Ask);
     }
 }

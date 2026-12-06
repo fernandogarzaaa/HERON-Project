@@ -67,6 +67,15 @@ pub fn typing_block(kind: &str, auto: &str) -> Option<&'static str> {
     None
 }
 
+/// A control whose label is a purchase. The match only tightens the click to "always ask".
+pub fn is_purchase(label: &str) -> bool {
+    let lower = label.to_ascii_lowercase();
+    if ["place order", "complete order", "confirm payment"].iter().any(|phrase| lower.contains(phrase)) {
+        return true;
+    }
+    lower.split(|c: char| !c.is_ascii_alphanumeric()).any(|word| matches!(word, "buy" | "pay" | "purchase" | "checkout" | "subscribe"))
+}
+
 /// Whether `browser_fill_login` may use this field.
 pub fn fill_allowed(kind: &str, auto: &str, field: LoginField) -> Result<(), &'static str> {
     if auto.trim().to_ascii_lowercase().starts_with("cc-") {
@@ -249,5 +258,16 @@ mod tests {
         assert!(fill_allowed("password field", "", LoginField::Password).is_ok());
         assert!(fill_allowed("field", "", LoginField::Username).is_ok());
         assert!(fill_allowed("link", "", LoginField::Password).is_err());
+    }
+
+    #[test]
+    fn a_purchase_control_is_recognised_and_a_lookalike_is_not() {
+        assert!(is_purchase("Buy now"));
+        assert!(is_purchase("Pay"));
+        assert!(is_purchase("Place order"));
+        assert!(is_purchase("Subscribe"));
+        assert!(!is_purchase("Docs"));
+        assert!(!is_purchase("PayPal"));
+        assert!(!is_purchase("buyer notes"));
     }
 }
