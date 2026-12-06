@@ -811,7 +811,7 @@ impl App {
         }
 
         let mode = Mode::parse(&cfg.permissions.mode)?;
-        let policy = Policy::new(mode, &cfg.permissions.allow, &cfg.permissions.deny).with_ask(&cfg.permissions.ask);
+        let policy = Policy::new(mode, &cfg.permissions.allow, &cfg.permissions.deny).with_ask(&cfg.permissions.ask).with_review(cfg.agent.local_reviewer);
         let saved = parse_rules(store.kv_get(RULES_KEY).as_deref());
         for r in &saved {
             // A rule that may not be a standing rule (a too-broad folder) is skipped here and
@@ -1247,7 +1247,7 @@ impl App {
         let stored = self.store.channel_ceiling(channel).ok().flatten();
         let ceiling = crate::permissions::channel_ceiling_or_default(stored.as_deref());
         let mode = crate::permissions::cap_mode(self.policy.mode(), ceiling);
-        Arc::new(Policy::new(mode, &self.policy.allow_rules(), &self.policy.deny_rules()).with_ask(&self.policy.ask_rules()))
+        Arc::new(Policy::new(mode, &self.policy.allow_rules(), &self.policy.deny_rules()).with_ask(&self.policy.ask_rules()).with_review(self.cfg().agent.local_reviewer))
     }
 
     /// A sink that publishes a run's events on the bus.
@@ -1656,9 +1656,9 @@ impl App {
         let policy = if grants.is_empty() {
             // The settings' rules are standing rules: one revoked while the job runs no longer opens
             // a read for it, though this policy was built before (see `Policy::with_standing`).
-            Policy::new(Mode::parse(&cfg.permissions.daemon_mode).unwrap_or(Mode::Ask), &cfg.permissions.allow, &self.policy.deny_rules()).with_standing(&cfg.permissions.allow).with_ask(&ask)
+            Policy::new(Mode::parse(&cfg.permissions.daemon_mode).unwrap_or(Mode::Ask), &cfg.permissions.allow, &self.policy.deny_rules()).with_standing(&cfg.permissions.allow).with_ask(&ask).with_review(cfg.agent.local_reviewer)
         } else {
-            Policy::new(Mode::Ask, &grants, &self.policy.deny_rules()).with_ask(&ask)
+            Policy::new(Mode::Ask, &grants, &self.policy.deny_rules()).with_ask(&ask).with_review(cfg.agent.local_reviewer)
         };
         let mut agent = self.agent(Arc::new(crate::permissions::ParkingApprover { store: self.store.clone(), origin: job.name.clone() }));
         agent.policy = Arc::new(policy);
@@ -2308,7 +2308,7 @@ impl App {
         // authorize a background connection to someone else's service.
         let deny = proactive_deny_rules(&self.policy.deny_rules());
         let ask = self.policy.ask_rules();
-        let policy = if takeover { Policy::new(Mode::Ask, &cfg.agent.proactive_allow, &deny).with_ask(&ask) } else { Policy::new(Mode::ReadOnly, &[], &deny).with_ask(&ask) };
+        let policy = if takeover { Policy::new(Mode::Ask, &cfg.agent.proactive_allow, &deny).with_ask(&ask).with_review(cfg.agent.local_reviewer) } else { Policy::new(Mode::ReadOnly, &[], &deny).with_ask(&ask).with_review(cfg.agent.local_reviewer) };
         // In takeover mode, steps beyond what was granted wait for the user instead of being lost.
         let mut agent = self.agent(Arc::new(crate::permissions::ParkingApprover { store: self.store.clone(), origin: s.title.clone() }));
         agent.policy = Arc::new(policy);

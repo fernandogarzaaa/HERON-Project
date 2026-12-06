@@ -249,6 +249,9 @@ pub struct AgentConfig {
     /// Local quiet hours for the phone, `HH:MM-HH:MM`. Empty means the phone is not held.
     /// A high alert is still sent. The window may cross midnight (`22:00-07:00`).
     pub quiet_hours: String,
+    /// A local reviewer that can turn an Allow into an Ask, and cannot do the reverse.
+    /// Off until the owner turns it on. It does not call a model.
+    pub local_reviewer: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -375,6 +378,7 @@ impl Default for AgentConfig {
             watch_calendar_conflicts: false,
             watch_urgent_mail: false,
             quiet_hours: String::new(),
+            local_reviewer: false,
         }
     }
 }
@@ -1573,6 +1577,7 @@ watch_next_meeting = false           # a note before the next event; calendar te
 watch_calendar_conflicts = false
 watch_urgent_mail = false            # a note when the subject says urgent; the message is not opened
 quiet_hours = ""                     # phone hold, HH:MM-HH:MM, may cross midnight; empty = off. High alerts still send
+local_reviewer = false               # when true, an allowed change or send becomes an ask. It cannot allow more
 
 [permissions]
 mode = "ask"                         # readonly | ask | auto | yolo

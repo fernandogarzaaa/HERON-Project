@@ -35,6 +35,7 @@ pub mod profile_card;
 pub mod proactivity_events;
 pub mod protect;
 pub mod repeat;
+pub mod review;
 pub mod runs;
 pub mod run_undo;
 pub mod risk_notice;

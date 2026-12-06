@@ -214,6 +214,8 @@ pub struct Policy {
     rejected: RwLock<Vec<String>>,
     /// Allow rules that are standing rules held by another, live policy (see [`Policy::with_standing`]).
     standing: Vec<String>,
+    /// When set, a local reviewer may turn an Allow into an Ask. It cannot do the reverse.
+    review: RwLock<bool>,
 }
 
 /// The four tools that read files. Their "always" answer is a folder grant, never the whole tool.
@@ -273,7 +275,7 @@ fn unloadable(rule: &str) -> Option<&'static str> {
 impl Policy {
     pub fn new(mode: Mode, allow: &[String], deny: &[String]) -> Self {
         let (rejected, kept): (Vec<String>, Vec<String>) = allow.iter().cloned().partition(|r| unloadable(r).is_some());
-        Policy { mode: RwLock::new(mode), allow: RwLock::new(compile(&kept)), deny: RwLock::new(compile(deny)), ask: RwLock::new(vec![]), rejected: RwLock::new(rejected), standing: vec![] }
+        Policy { mode: RwLock::new(mode), allow: RwLock::new(compile(&kept)), deny: RwLock::new(compile(deny)), ask: RwLock::new(vec![]), rejected: RwLock::new(rejected), standing: vec![], review: RwLock::new(false) }
     }
 
     /// The same policy, with ask rules loaded. An ask rule forces [`Verdict::Ask`] in every mode.
@@ -289,6 +291,20 @@ impl Policy {
     pub fn with_standing(mut self, standing: &[String]) -> Self {
         self.standing = standing.to_vec();
         self
+    }
+
+    /// Turn the local reviewer on or off. Off is the default, and then `decide` is unchanged.
+    pub fn with_review(self, on: bool) -> Self {
+        self.set_local_review(on);
+        self
+    }
+
+    pub fn local_review(&self) -> bool {
+        *self.review.read().unwrap()
+    }
+
+    pub fn set_local_review(&self, on: bool) {
+        *self.review.write().unwrap() = on;
     }
 
     pub fn mode(&self) -> Mode {
@@ -442,6 +458,15 @@ impl Policy {
     /// The order matters. Rules that protect the user come first and no mode, allow rule or setting
     /// can switch them off. Conveniences (modes, allow rules) are consulted only after those.
     pub fn decide(&self, call: &Call, ctx: &ToolCtx) -> Verdict {
+        let verdict = self.decide_unreviewed(call, ctx);
+        if self.local_review() {
+            crate::review::tighten(verdict, crate::review::local_advice(call.effect))
+        } else {
+            verdict
+        }
+    }
+
+    fn decide_unreviewed(&self, call: &Call, ctx: &ToolCtx) -> Verdict {
         let Call { tool, summary, effect, read_target } = *call;
         let tainted = ctx.tainted.load(std::sync::atomic::Ordering::SeqCst);
         let key = format!("{tool}:{summary}");
