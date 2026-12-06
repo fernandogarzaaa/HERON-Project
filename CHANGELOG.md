@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- A scheduled job can be script-only (no model step, and a shell step runs only inside the operating-system sandbox), can take another job's last result as outside content, can pin a model, and can skip a run it missed while the computer was away.
+
 - The owner can take the browser window. Heron pauses and stops clicking, typing, and navigating until the owner hands it back. Giving it back lifts only the pause that the handoff set.
 
 - A click on Buy, Pay, Place order, Checkout, or Subscribe always asks, in every mode. Heron does not pay. Card fields stay unfilled.
