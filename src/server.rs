@@ -236,6 +236,7 @@ fn build_router(app: Arc<App>, token: String, loopback_only: bool, http: crate::
         .route("/connectors/custom/{id}", delete(delete_custom_connector))
         .route("/connectors/custom/{id}/api-key", post(set_connector_api_key).delete(delete_connector_api_key))
         .route("/persona", get(get_persona).post(set_persona).delete(reset_persona))
+        .route("/profile", get(get_profile).post(set_profile))
         .route("/pause", post(set_pause))
         .route("/browser/handoff", post(browser_handoff))
         .route("/browser/release", post(browser_release))
@@ -1781,6 +1782,17 @@ async fn delete_connector_api_key(State(st): S, Path(id): Path<String>, headers:
     crate::connectors::remove_api_key(&st.app.cfg(), &id)?;
     st.app.store.audit("connectors", "credential.delete", &id, "user-local", "removed");
     Ok(Json(json!({"id": id, "has_credential": false})))
+}
+
+async fn get_profile(State(st): S) -> ApiResult {
+    Ok(Json(json!({"text": crate::profile_card::load(&st.app.store)?})))
+}
+
+async fn set_profile(State(st): S, Json(b): Json<Value>) -> ApiResult {
+    let text = b.get("text").and_then(|t| t.as_str()).unwrap_or("");
+    let saved = crate::profile_card::save(&st.app.store, text)?;
+    st.app.store.audit("", "profile_card", "", "allowed", "owner edited the confirmed profile");
+    Ok(Json(json!({"text": saved})))
 }
 
 async fn get_persona(State(st): S) -> ApiResult {

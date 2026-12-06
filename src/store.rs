@@ -1242,6 +1242,13 @@ impl Store {
         Ok(())
     }
 
+    /// Retire a fact the owner removed, without naming a replacement.
+    pub fn retire_memory(&self, id: i64) -> Result<()> {
+        self.db().execute("UPDATE memories SET invalid_at=? WHERE id=? AND invalid_at IS NULL", params![now_ts(), id])?;
+        self.invalidate_embed_cache();
+        Ok(())
+    }
+
     /// Earlier versions of a fact, newest first.
     pub fn memory_history(&self, id: i64) -> Result<Vec<String>> {
         let db = self.db();
