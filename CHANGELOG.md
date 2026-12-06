@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- A saved login can be typed into a username or password field from the macOS Keychain or the 1Password CLI. The model names the account and does not receive the secret. A password is not typed from the conversation, and a card field is never filled.
+
 - A morning brief (off by default, 08:00 local) and watchers for the next meeting, overlapping events, and mail whose subject says urgent. They write an inbox note on this computer and never call a model. Calendar and mail text is quoted as data, and a paused Heron or an unaccepted risk notice leaves the note for later.
 - Phone alerts have a priority, quiet hours (`22:00-07:00` style, off until set), and a half-hour dedupe. A high alert is still sent during quiet hours. After a long quiet gap the scheduler starts jobs that came due, and keeps the computer awake only while a job runs. A job still running after 30 minutes is reported once.
 
