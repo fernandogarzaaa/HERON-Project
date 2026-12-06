@@ -253,6 +253,15 @@ pub struct AuditEntry {
     pub cli_version: String,
 }
 
+/// The head of the activity log after a chain check.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AuditChain {
+    pub entries: usize,
+    pub hash: String,
+    /// The id of the first entry that does not match. None means the chain is intact.
+    pub broken_at: Option<i64>,
+}
+
 /// The data format this build reads and writes, kept in the database file as `PRAGMA user_version`.
 /// It is the number of upgrade steps in [`STEPS`]. To change the schema: add a step, never edit an
 /// old one. A test (`the_schema_cannot_change_without_a_new_version`) fails until both are done.
@@ -1732,6 +1741,13 @@ impl Store {
     /// skipped. Each entry is checked with the formula of its own hash version: entries from before
     /// format 3 have none and use the first formula.
     pub fn verify_audit(&self) -> Result<(usize, Option<i64>)> {
+        let chain = self.audit_chain()?;
+        Ok((chain.entries, chain.broken_at))
+    }
+
+    /// The head of the activity log: how many entries checked and the last hash.
+    /// `broken_at` is set when the chain does not match, and then `hash` is the last intact entry.
+    pub fn audit_chain(&self) -> Result<AuditChain> {
         let db = self.db();
         let mut st = db.prepare("SELECT id, ts, session_id, tool, args, decision, result, provider, cli_version, hash_version, hash FROM audit ORDER BY id")?;
         type Row = (i64, i64, String, String, String, String, String, String, String, Option<i64>, Option<String>);
@@ -1747,15 +1763,15 @@ impl Store {
             let expected = match version {
                 None => audit_hash(&prev, ts, &session, &tool, &args, &decision, &result),
                 Some(2) => audit_hash_v2(&prev, ts, &AuditRow { session_id: &session, tool: &tool, args: &args, decision: &decision, result: &result, provider: &provider, cli_version: &cli_version }),
-                Some(_) => return Ok((checked, Some(id))),
+                Some(_) => return Ok(AuditChain { entries: checked, hash: prev, broken_at: Some(id) }),
             };
             if hash != expected {
-                return Ok((checked, Some(id)));
+                return Ok(AuditChain { entries: checked, hash: prev, broken_at: Some(id) });
             }
             prev = hash;
             checked += 1;
         }
-        Ok((checked, None))
+        Ok(AuditChain { entries: checked, hash: prev, broken_at: None })
     }
 
     /// Append one outbound destination. The table refuses updates and deletes.

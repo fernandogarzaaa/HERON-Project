@@ -225,6 +225,8 @@ fn build_router(app: Arc<App>, token: String, loopback_only: bool, http: crate::
         .route("/inbox", get(get_inbox))
         .route("/inbox/read", post(read_inbox))
         .route("/audit", get(get_audit))
+        .route("/audit/head", post(export_audit_head))
+        .route("/audit/head/check", post(check_audit_head))
         .route("/egress", get(get_egress))
         .route("/awareness", get(get_awareness).post(set_awareness).delete(clear_awareness))
         .route("/mcp/{name}/accept", post(accept_mcp))
@@ -432,6 +434,7 @@ async fn get_settings(State(st): S) -> ApiResult {
     settings["local_reviewer"] = json!(cfg.agent.local_reviewer);
     settings["wake_word"] = json!(cfg.agent.wake_word);
     settings["wake_phrase"] = json!(cfg.agent.wake_phrase);
+    settings["run_snapshots"] = json!(cfg.agent.run_snapshots);
     Ok(Json(settings))
 }
 
@@ -652,6 +655,9 @@ fn apply_settings(body: &Value, cfg: &mut Config) -> std::result::Result<(), Api
     if let Some(v) = text("wake_phrase") {
         crate::wake::check_phrase(&v).map_err(|e| bad(&e.to_string()))?;
         cfg.agent.wake_phrase = crate::wake::normalize(&v);
+    }
+    if let Some(v) = body.get("run_snapshots").and_then(|v| v.as_bool()) {
+        cfg.agent.run_snapshots = v;
     }
     Ok(())
 }
@@ -982,6 +988,7 @@ async fn run_chat_turn(st: Arc<ServerState>, mut session: Session, message: Stri
     // The frame ends before the outcome is published, so a protected-file notice reaches the stream.
     let sink = st.app.sink_for(&sid, &run_id);
     let frame = crate::agent::RunFrame::new(crate::agent::turn_run_id(&run_id), st.app.workspace.clone(), st.app.store.clone(), sink.clone());
+    st.app.snapshot_run(&run_id);
     let outcome = crate::agent::in_run(frame, agent.run_turn(&mut session, &message, &sink)).await;
     // Free the conversation before the (slower) background learning step.
     if !st.finish(&sid, &run_id) {
@@ -1026,6 +1033,7 @@ async fn ask(State(st): S, Json(b): Json<AskBody>) -> ApiResult {
     let agent = st.app.agent(Arc::new(crate::permissions::ParkingApprover { store: st.app.store.clone(), origin: "Shortcuts".into() }));
     let sink = st.app.sink_for(&sid, &run_id);
     let frame = crate::agent::RunFrame::new(crate::agent::turn_run_id(&run_id), st.app.workspace.clone(), st.app.store.clone(), sink.clone());
+    st.app.snapshot_run(&run_id);
     let outcome = crate::agent::in_run(frame, agent.run_turn(&mut session, &message, &sink)).await;
     st.app.publish_outcome(&sid, &run_id, outcome.as_deref());
     st.app.publish_run_end(&sid, &run_id);
@@ -2747,6 +2755,24 @@ async fn get_audit(State(st): S) -> ApiResult {
     let (checked, altered) = st.app.store.verify_audit()?;
     let entries: Vec<Value> = st.app.store.audit_log(200)?.into_iter().map(|row| audit_with_agent(&st.app.store, row)).collect();
     Ok(Json(json!({"entries": entries, "checked": checked, "intact": altered.is_none()})))
+}
+
+async fn export_audit_head(State(st): S) -> ApiResult {
+    let chain = st.app.store.audit_chain()?;
+    if chain.broken_at.is_some() {
+        return Err(bad("the activity log does not check out, so it was not signed"));
+    }
+    let signed = crate::audit_head::export(&st.app.cfg().home, chain.entries, &chain.hash).map_err(|e| bad(&e.to_string()))?;
+    st.app.store.audit("", "audit_head", "", "allowed", "exported the signed head");
+    Ok(Json(json!(signed)))
+}
+
+async fn check_audit_head(State(st): S, Json(b): Json<Value>) -> ApiResult {
+    let signed: crate::audit_head::SignedHead = serde_json::from_value(b).map_err(|_| bad("the export needs entries, hash, and signature"))?;
+    let ok = crate::audit_head::signature_ok(&st.app.cfg().home, &signed).unwrap_or(false);
+    let chain = st.app.store.audit_chain()?;
+    let matches_live = ok && chain.broken_at.is_none() && chain.entries == signed.entries && chain.hash == signed.hash;
+    Ok(Json(json!({"signature_ok": ok, "matches_live": matches_live})))
 }
 
 #[cfg(test)]

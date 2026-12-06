@@ -829,6 +829,24 @@ impl App {
         self.cfg.read().unwrap().clone()
     }
 
+    /// When the owner has asked for it, snapshot this Mac at the start of a run.
+    /// A computer that is not a Mac records that no snapshot was taken and the run continues.
+    pub fn snapshot_run(&self, run_id: &str) {
+        if !self.cfg().agent.run_snapshots {
+            return;
+        }
+        match crate::snapshot::take(run_id, &crate::snapshot::run_tmutil) {
+            Ok(note) => {
+                let _ = self.store.kv_set(&format!("snapshot:{run_id}"), &note);
+                self.store.audit("", "run_snapshot", "", "allowed", "took an APFS snapshot");
+            }
+            Err(err) => {
+                let text: String = err.to_string().chars().filter(|c| !c.is_control()).take(200).collect();
+                self.store.audit("", "run_snapshot", "", "denied", &text);
+            }
+        }
+    }
+
     /// Change the settings: apply `change` to them as they are now, save that, and hot-swap the model
     /// client. The change is applied under the config lock, so a rule revoked (by this one or another
     /// Heron) while a handler waited for something is not written back by its save. A handler builds
@@ -1640,7 +1658,8 @@ impl App {
             Some(id) => format!("job:{id}"),
             None => format!("job:{}:{}", job.id, crate::events::new_run_id()),
         };
-        let frame = crate::agent::RunFrame::new(run_id, self.workspace.clone(), self.store.clone(), crate::agent::null_sink());
+        let frame = crate::agent::RunFrame::new(run_id.clone(), self.workspace.clone(), self.store.clone(), crate::agent::null_sink());
+        self.snapshot_run(&run_id);
         crate::agent::in_run(frame, self.job_work(job, event, attended)).await
     }
 
