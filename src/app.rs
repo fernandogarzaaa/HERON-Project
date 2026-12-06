@@ -1832,8 +1832,17 @@ impl App {
     /// Run a job right now, whatever its schedule (the "Run now" button). The user is there, so the
     /// run is attended and never held.
     pub async fn run_now(&self, id: i64) -> Result<()> {
+        self.start_job(id, None, true).await
+    }
+
+    /// Start a job because a loopback hook asked. The body is outside content, and nobody is attending.
+    pub async fn run_hook(&self, id: i64, body: String) -> Result<()> {
+        self.start_job(id, Some(body), false).await
+    }
+
+    async fn start_job(&self, id: i64, event: Option<String>, attended: bool) -> Result<()> {
         let job = self.store.get_schedule(id).ok_or_else(|| anyhow::anyhow!("That job no longer exists."))?;
-        if self.run_job(&job, None, None, true).await == RunStatus::RiskNoticeNotAccepted {
+        if self.run_job(&job, None, event, attended).await == RunStatus::RiskNoticeNotAccepted {
             return Err(crate::risk_notice::RiskNoticeNotAccepted.into());
         }
         Ok(())
