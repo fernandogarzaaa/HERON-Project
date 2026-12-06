@@ -22,7 +22,7 @@ use futures_util::{SinkExt, StreamExt};
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 use tokio::sync::{mpsc, oneshot};
@@ -229,7 +229,7 @@ async fn start(cfg: &Config) -> Result<Live> {
     cmd.arg("--remote-debugging-port=0")
         .arg(format!("--user-data-dir={}", profile.display()))
         .args(["--no-first-run", "--no-default-browser-check", "--disable-sync", "--mute-audio", "--window-size=1280,900", "--disable-features=Translate,MediaRouter"]);
-    if !cfg.agent.browser_visible {
+    if !cfg.agent.browser_visible && !owner_has_window() {
         cmd.arg("--headless=new");
     }
     #[cfg(unix)]
@@ -300,10 +300,65 @@ pub fn kill_now() {
     }
 }
 
+/// The owner has the window. Heron must not click, type, or navigate until they hand it back.
+static OWNER_WINDOW: AtomicBool = AtomicBool::new(false);
+
+pub fn owner_has_window() -> bool {
+    OWNER_WINDOW.load(Ordering::SeqCst)
+}
+
+/// True while the owner holds the window. Browser tools stop. The flag is cleared by handing it back.
+pub fn refuse_while_owner() -> Result<()> {
+    if owner_has_window() {
+        bail!("The owner has the browser window. Heron is not driving it.");
+    }
+    Ok(())
+}
+
+fn mark_owner_window(on: bool) {
+    OWNER_WINDOW.store(on, Ordering::SeqCst);
+}
+
+/// Stop driving and open a visible window on the page that was open. The caller pauses the agent.
+pub async fn hand_to_owner(cfg: &Config) -> Result<String> {
+    mark_owner_window(true);
+    let url = {
+        let guard = live().lock().await;
+        match guard.as_ref() {
+            Some(b) => b.conn.eval("location.href").await.ok().and_then(|v| v.as_str().filter(|s| !s.is_empty()).map(str::to_string)),
+            None => None,
+        }
+    };
+    shutdown().await;
+    match start(cfg).await {
+        Ok(mut started) => {
+            if let Some(raw) = url.as_deref() {
+                if let Ok(parsed) = url::Url::parse(raw) {
+                    if matches!(parsed.scheme(), "http" | "https") && (local_allowed() || !url_host_obviously_local(&parsed)) {
+                        let _ = goto(&mut started, &parsed).await;
+                    }
+                }
+            }
+            *live().lock().await = Some(started);
+            Ok(url.unwrap_or_else(|| "about:blank".into()))
+        }
+        Err(e) => {
+            mark_owner_window(false);
+            Err(e)
+        }
+    }
+}
+
+/// The owner is done. Heron may drive the same window again. This does not unpause by itself.
+pub async fn return_from_owner() {
+    mark_owner_window(false);
+}
+
 async fn with_browser<T, F>(ctx: &ToolCtx, work: F) -> Result<T>
 where
     F: for<'a> FnOnce(&'a mut Live) -> futures_util::future::BoxFuture<'a, Result<T>>,
 {
+    refuse_while_owner()?;
     let mut guard = live().lock().await;
     if guard.is_none() {
         *guard = Some(start(&ctx.cfg).await?);
@@ -637,7 +692,28 @@ pub fn tools() -> Vec<FnTool> {
             target: None,
             run: |a, c| Box::pin(fill_login(a, c)),
         },
+        FnTool {
+            name: "browser_handoff",
+            description: "Stop driving the browser and give the owner the window. Heron pauses and does not click, type, or navigate until the owner takes the window back. Use this when the owner should sign in, pay, or look for themselves.",
+            parameters: schema(json!({}), &[]),
+            summary: |_| "hand the browser window to the owner".into(),
+            risk: |_, _| Effect::Privileged,
+            detail: Some(|_, _| "Stop driving the browser, show its window, and pause Heron. The secret and the page are not copied into this request.".into()),
+            untrusted: true,
+            target: None,
+            run: |a, c| Box::pin(handoff_tool(a, c)),
+        },
     ]
+}
+
+async fn handoff_tool(_args: &Value, ctx: &ToolCtx) -> Result<String> {
+    let address = hand_to_owner(&ctx.cfg).await?;
+    if ctx.store.kv_get("paused").as_deref() != Some("1") {
+        ctx.store.kv_set("paused", "1")?;
+        ctx.store.kv_set("browser_handoff_paused", "1")?;
+    }
+    let shown = crate::util::preview(&address, 120);
+    Ok(format!("The owner has the browser window and Heron is paused. It is not driving the browser.\nAddress: {shown}"))
 }
 
 async fn fill_login(args: &Value, ctx: &ToolCtx) -> Result<String> {
@@ -751,5 +827,41 @@ mod tests {
         let policy = Policy::new(Mode::Yolo, &["*".into(), "browser_click:*".into()], &[]);
         let verdict = policy.decide(&Call { tool: "browser_click", summary: "click button \"Buy now\"", effect: Effect::SensitiveWrite, read_target: None }, &ctx);
         assert_eq!(verdict, Verdict::Ask);
+    }
+
+    #[test]
+    fn the_owner_window_stops_driving_until_it_is_handed_back() {
+        struct Clear;
+        impl Drop for Clear {
+            fn drop(&mut self) {
+                super::mark_owner_window(false);
+            }
+        }
+        let _clear = Clear;
+        assert!(super::refuse_while_owner().is_ok());
+        super::mark_owner_window(true);
+        let err = super::refuse_while_owner().unwrap_err().to_string();
+        assert!(err.contains("owner has the browser window"));
+        super::mark_owner_window(false);
+        assert!(!super::owner_has_window());
+        assert!(super::refuse_while_owner().is_ok());
+    }
+
+    #[test]
+    fn handing_over_the_window_asks_after_outside_content_and_is_refused_when_read_only() {
+        use crate::permissions::{Call, Effect, Mode, Policy, Verdict};
+        let hand = super::tools().into_iter().find(|t| t.name == "browser_handoff").unwrap();
+        let args = serde_json::json!({});
+        let clean = crate::permissions::test_ctx(false);
+        let tainted = crate::permissions::test_ctx(true);
+        assert_eq!((hand.risk)(&args, &clean), Effect::Privileged);
+        let summary = (hand.summary)(&args);
+        assert!(!summary.to_ascii_lowercase().contains("password"));
+        let readonly = Policy::new(Mode::ReadOnly, &["*".into()], &[]).decide(&Call { tool: "browser_handoff", summary: &summary, effect: Effect::Privileged, read_target: None }, &clean);
+        assert!(matches!(readonly, Verdict::Deny(_)), "{readonly:?}");
+        let asked = Policy::new(Mode::Yolo, &["*".into()], &[]).decide(&Call { tool: "browser_handoff", summary: &summary, effect: Effect::Privileged, read_target: None }, &tainted);
+        assert_eq!(asked, Verdict::Ask);
+        let ask_mode = Policy::new(Mode::Ask, &["*".into()], &[]).decide(&Call { tool: "browser_handoff", summary: &summary, effect: Effect::Privileged, read_target: None }, &clean);
+        assert_eq!(ask_mode, Verdict::Ask);
     }
 }

@@ -236,6 +236,8 @@ fn build_router(app: Arc<App>, token: String, loopback_only: bool, http: crate::
         .route("/connectors/custom/{id}/api-key", post(set_connector_api_key).delete(delete_connector_api_key))
         .route("/persona", get(get_persona).post(set_persona).delete(reset_persona))
         .route("/pause", post(set_pause))
+        .route("/browser/handoff", post(browser_handoff))
+        .route("/browser/release", post(browser_release))
         .route("/backup", post(make_backup))
         .route("/approvals", get(list_approvals))
         .route("/approvals/live", get(list_live_approvals))
@@ -1764,6 +1766,29 @@ async fn reset_persona(State(st): S) -> ApiResult {
 async fn set_pause(State(st): S, Json(b): Json<Value>) -> ApiResult {
     st.app.set_paused(b.get("paused").and_then(|p| p.as_bool()).unwrap_or(true));
     Ok(Json(json!({"paused": st.app.paused()})))
+}
+
+/// The owner takes the browser window. Heron pauses and stops driving it.
+async fn browser_handoff(State(st): S) -> ApiResult {
+    let cfg = st.app.cfg();
+    let address = crate::browser::hand_to_owner(&cfg).await?;
+    if !st.app.paused() {
+        st.app.set_paused(true);
+        let _ = st.app.store.kv_set("browser_handoff_paused", "1");
+    }
+    st.app.store.audit("", "browser_handoff", "", "allowed", "the owner has the window");
+    Ok(Json(json!({"owner": true, "paused": st.app.paused(), "address": address})))
+}
+
+/// The owner hands the window back. Heron may drive it again, and a pause that the handoff set is lifted.
+async fn browser_release(State(st): S) -> ApiResult {
+    crate::browser::return_from_owner().await;
+    if st.app.store.kv_get("browser_handoff_paused").as_deref() == Some("1") {
+        st.app.set_paused(false);
+        let _ = st.app.store.kv_set("browser_handoff_paused", "0");
+    }
+    st.app.store.audit("", "browser_release", "", "allowed", "Heron may drive the window again");
+    Ok(Json(json!({"owner": crate::browser::owner_has_window(), "paused": st.app.paused()})))
 }
 
 /// Save a complete copy of the database beside it. The app keeps running while it is made.

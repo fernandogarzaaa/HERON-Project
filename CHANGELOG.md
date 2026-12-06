@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- The owner can take the browser window. Heron pauses and stops clicking, typing, and navigating until the owner hands it back. Giving it back lifts only the pause that the handoff set.
+
 - A click on Buy, Pay, Place order, Checkout, or Subscribe always asks, in every mode. Heron does not pay. Card fields stay unfilled.
 
 - A saved login can be typed into a username or password field from the macOS Keychain or the 1Password CLI. The model names the account and does not receive the secret. A password is not typed from the conversation, and a card field is never filled.
