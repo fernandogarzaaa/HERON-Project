@@ -70,14 +70,28 @@ struct PendingApproval {
     /// The `approval` event as published, so a client that missed it can get it back (`GET /api/approvals/live`).
     event: Value,
     tx: oneshot::Sender<Approval>,
-    /// Another device may allow this once (see [`crate::telegram::remote_approvable`]).
-    remote_ok: bool,
 }
 
 /// A request from another device: the server listens beyond this computer, and the peer is not this
 /// computer. A peer the server could not name counts as another device.
-fn from_another_device(st: &ServerState, peer: Option<&axum::Extension<ConnectInfo<std::net::SocketAddr>>>) -> bool {
-    !st.loopback_only && peer.is_none_or(|p| !p.0 .0.ip().is_loopback())
+fn from_another_device(st: &ServerState, peer: Option<&ConnectInfo<std::net::SocketAddr>>) -> bool {
+    !st.loopback_only && peer.is_none_or(|p| !is_this_computer(p.0))
+}
+
+/// A loopback peer, including 127.0.0.1 reaching a dual-stack listener as `::ffff:127.0.0.1`.
+fn is_this_computer(peer: std::net::SocketAddr) -> bool {
+    peer.ip().to_canonical().is_loopback()
+}
+
+/// What another device may call: the phone package's three requests. Settings, modes, rules, agents,
+/// trust and everything else that changes what Heron may do are for this computer only.
+fn another_device_may_call(method: &axum::http::Method, path: &str) -> bool {
+    let path = path.strip_prefix("/api").unwrap_or(path);
+    match *method {
+        axum::http::Method::GET => path == "/approvals",
+        axum::http::Method::POST => path == "/ask" || path.strip_prefix("/approvals/").is_some_and(|id| !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit())),
+        _ => false,
+    }
 }
 
 fn approve_at_the_mac() -> ApiError {
@@ -185,6 +199,9 @@ async fn auth(State(st): S, headers: HeaderMap, req: Request, next: Next) -> Res
         .unwrap_or("");
     if !constant_time_eq(supplied, &st.token) {
         return ApiError(StatusCode::UNAUTHORIZED, "missing or invalid token — open Heron from the link it printed at startup".into()).into_response();
+    }
+    if from_another_device(&st, req.extensions().get::<ConnectInfo<std::net::SocketAddr>>()) && !another_device_may_call(req.method(), req.uri().path()) {
+        return ApiError(StatusCode::FORBIDDEN, "Do this at the Mac. Another device can ask Heron and answer waiting approvals, nothing else.".into()).into_response();
     }
     next.run(req).await
 }
@@ -838,7 +855,7 @@ impl Approver for WebApprover {
         let (tx, mut rx) = oneshot::channel();
         let event = json!({"type": "approval", "id": id, "tool": req.tool, "summary": req.summary, "risk": req.risk.label(), "detail": req.detail,
             "always_rule": req.always_rule, "can_always": req.can_always(), "can_session": crate::agent::may_grant_for_conversation(&req.tool, req.risk, req.tainted), "tainted": req.tainted});
-        self.state.approvals.lock().unwrap().insert(id.clone(), PendingApproval { session_id: self.session_id.clone(), run_id: self.run_id.clone(), event: event.clone(), tx, remote_ok: crate::telegram::remote_approvable(req.risk, req.tainted, &req.args) });
+        self.state.approvals.lock().unwrap().insert(id.clone(), PendingApproval { session_id: self.session_id.clone(), run_id: self.run_id.clone(), event: event.clone(), tx });
         // The approval waits on the bus, not on one connection: any client can answer it.
         app.events.publish(&self.session_id, &self.run_id, event);
         let wait = Duration::from_secs(app.cfg().server.approval_timeout_secs);
@@ -1028,7 +1045,8 @@ struct AskBody {
 
 /// One request from Siri or Shortcuts. The reply comes back as JSON, not a stream. Anything that
 /// needs approval is parked for the Mac, and the reply says so. The same rules as a chat apply.
-async fn ask(State(st): S, Json(b): Json<AskBody>) -> ApiResult {
+async fn ask(State(st): S, peer: Option<axum::Extension<ConnectInfo<std::net::SocketAddr>>>, Json(b): Json<AskBody>) -> ApiResult {
+    let remote = from_another_device(&st, peer.map(|p| p.0).as_ref());
     let message = b.message.trim().to_string();
     if message.is_empty() {
         return Err(bad("Say what you want Heron to do."));
@@ -1042,7 +1060,13 @@ async fn ask(State(st): S, Json(b): Json<AskBody>) -> ApiResult {
     let sid = session.id.clone();
     let run_id = crate::events::new_run_id();
     st.app.publish_run_start(&sid, &run_id);
-    let agent = st.app.agent(Arc::new(crate::permissions::ParkingApprover { store: st.app.store.clone(), origin: "Shortcuts".into() }));
+    let origin = if remote { "Phone" } else { "Shortcuts" };
+    let mut agent = st.app.agent(Arc::new(crate::permissions::ParkingApprover { store: st.app.store.clone(), origin: origin.into() }));
+    // A turn asked from another device runs under that channel's ceiling (ask by default), as a
+    // Telegram turn does, not at the desktop mode.
+    if remote {
+        agent.policy = st.app.channel_policy("phone");
+    }
     let sink = st.app.sink_for(&sid, &run_id);
     let frame = crate::agent::RunFrame::new(crate::agent::turn_run_id(&run_id), st.app.workspace.clone(), st.app.store.clone(), sink.clone());
     st.app.snapshot_run(&run_id);
@@ -1059,16 +1083,8 @@ struct ApproveBody {
     decision: String,
 }
 
-async fn approve(State(st): S, peer: Option<axum::Extension<ConnectInfo<std::net::SocketAddr>>>, Json(b): Json<ApproveBody>) -> ApiResult {
-    let remote = from_another_device(&st, peer.as_ref());
-    let taken = {
-        let mut waiting = st.approvals.lock().unwrap();
-        if remote && b.decision != "deny" && waiting.get(&b.id).is_some_and(|p| !(p.remote_ok && b.decision == "once")) {
-            return Err(approve_at_the_mac());
-        }
-        waiting.remove(&b.id)
-    };
-    let Some(pending) = taken else {
+async fn approve(State(st): S, Json(b): Json<ApproveBody>) -> ApiResult {
+    let Some(pending) = st.approvals.lock().unwrap().remove(&b.id) else {
         return Err(ApiError(StatusCode::NOT_FOUND, "That request is no longer waiting for an answer.".into()));
     };
     let (answer, decision) = match b.decision.as_str() {
@@ -1978,6 +1994,7 @@ async fn list_live_approvals(State(st): S) -> ApiResult {
 }
 
 async fn answer_approval(State(st): S, peer: Option<axum::Extension<ConnectInfo<std::net::SocketAddr>>>, Path(id): Path<i64>, Json(b): Json<Value>) -> ApiResult {
+    let peer = peer.map(|p| p.0);
     match b.get("action").and_then(|a| a.as_str()) {
         // Carried out on its own task: a client that stops waiting (a timeout, a closed window) must
         // not cancel the action halfway and leave it marked as running.
@@ -4033,17 +4050,32 @@ mod tests {
         assert_eq!(h.json("GET", "/toolchain", Value::Null).await, json!({"state": "trusted"}));
     }
 
-    /// Listening beyond this computer, a request from another device can allow only what a phone may:
-    /// a local note or a working-folder file, once, from a clean run. The rest is approved at the Mac.
+    /// Listening beyond this computer, another device can ask Heron and answer waiting approvals, and
+    /// nothing else. Its ask runs under the phone ceiling, not the desktop mode, and it can allow once
+    /// only what a phone may: a local note or a working-folder file from a clean run.
     #[tokio::test]
-    async fn another_device_cannot_approve_what_belongs_at_the_mac() {
-        let h = harness(scripted(vec![write("phone.txt", "ok"), Message::assistant("Done.")]), true, |c| c.server.bind = "0.0.0.0".into()).await;
-        let mut chat = h.chat(json!({"message": "write it"})).await;
-        let approval = chat.until("approval").await.pop().unwrap();
-        let always = h.send("POST", "/approve", json!({"id": approval["id"], "decision": "always"})).await;
-        assert_eq!(always.status, 403, "a standing rule is made at the Mac");
-        h.json("POST", "/approve", json!({"id": approval["id"], "decision": "once"})).await;
-        assert_eq!(find(&chat.all().await, "done")["text"], "Done.");
+    async fn another_device_can_only_ask_and_answer_what_a_phone_may() {
+        let h = harness(scripted(vec![write("phone.txt", "ok"), Message::assistant("Waiting for the Mac.")]), true, |c| {
+            c.server.bind = "0.0.0.0".into();
+            c.permissions.mode = "yolo".into();
+        })
+        .await;
+        for (method, path, body) in [
+            ("POST", "/mode", json!({"mode": "yolo"})),
+            ("POST", "/settings", json!({"max_repeats": 1})),
+            ("DELETE", "/nevers", json!({"rule": "shell:*"})),
+            ("POST", "/approve", json!({"id": "x", "decision": "always"})),
+            ("POST", "/chat", json!({"message": "hi"})),
+            ("GET", "/state", Value::Null),
+        ] {
+            assert_eq!(h.send(method, path, body).await.status, 403, "{method} {path} is for this computer only");
+        }
+
+        h.json("POST", "/ask", json!({"message": "write it"})).await;
+        assert!(!h.app.workspace.join("phone.txt").exists(), "a phone ask runs under the phone ceiling, not the desktop's yolo");
+        let parked = h.app.store.pending_approvals().unwrap().into_iter().find(|a| a.tool == "write_file").expect("parked for approval");
+        assert_eq!(parked.origin, "Phone");
+        h.json("POST", &format!("/approvals/{}", parked.id), json!({"action": "approve"})).await;
         assert!(h.app.workspace.join("phone.txt").exists(), "a working-folder file, once, is allowed from another device");
 
         let sid = h.app.store.create_session("job", "schedule").unwrap();
@@ -4056,7 +4088,21 @@ mod tests {
         }
         let waiting: Vec<i64> = h.app.store.pending_approvals().unwrap().iter().map(|a| a.id).collect();
         assert!(waiting.contains(&risky) && waiting.contains(&tainted), "refused requests stay waiting for the Mac");
-        h.json("POST", &format!("/approvals/{risky}"), json!({"action": "dismiss"})).await;
+        assert_eq!(h.json("POST", &format!("/approvals/{risky}"), json!({"action": "dismiss"})).await, json!({"dismissed": true}));
+    }
+
+    #[test]
+    fn this_computer_and_the_phone_allowlist() {
+        for (addr, local) in [("127.0.0.1:1", true), ("[::1]:1", true), ("[::ffff:127.0.0.1]:1", true), ("192.168.1.5:1", false), ("[::ffff:192.168.1.5]:1", false)] {
+            assert_eq!(is_this_computer(addr.parse().unwrap()), local, "{addr}");
+        }
+        use axum::http::Method;
+        assert!(another_device_may_call(&Method::GET, "/approvals"));
+        assert!(another_device_may_call(&Method::POST, "/api/approvals/12"));
+        assert!(another_device_may_call(&Method::POST, "/ask"));
+        for (method, path) in [(Method::POST, "/approvals"), (Method::POST, "/approvals/12/x"), (Method::POST, "/approvals/"), (Method::GET, "/ask"), (Method::POST, "/mode"), (Method::DELETE, "/approvals/12")] {
+            assert!(!another_device_may_call(&method, path), "{method} {path}");
+        }
     }
 
     #[tokio::test]
