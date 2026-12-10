@@ -2510,6 +2510,95 @@ pub(crate) mod tests {
         assert_eq!(effects(&agent.store), vec![("write_file".to_string(), "done".to_string(), "turn:r-parent".to_string())]);
     }
 
+    fn bind_agent(store: &Store, session: &Session, ceiling: &str, rules: Vec<crate::agents::AgentRule>) {
+        let agent = crate::agents::NamedAgent {
+            id: "mango".into(),
+            name: "Mango".into(),
+            call_names: vec!["Mango".into()],
+            instructions: "You keep the garden notes.".into(),
+            mode_ceiling: ceiling.into(),
+            rules,
+            voice: Default::default(),
+        };
+        crate::agents::save(store, &agent).unwrap();
+        store.kv_set(&format!("session_agent:{}", session.id), "mango").unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_named_agents_ceiling_holds_in_its_runs_and_its_delegates() {
+        let ws = tempfile::tempdir().unwrap();
+        let (_, write) = write_call("own.txt");
+        let (_, child_write) = write_call("child.txt");
+        let llm = ScriptedLlm::new(vec![
+            write,
+            ScriptedLlm::tool_call("delegate", json!({"task": "write child.txt"})),
+            child_write,
+            Message::assistant("child done"),
+            Message::assistant("parent done"),
+        ]);
+        let (agent, llm) = agent_with(llm, Mode::Yolo, Arc::new(DenyAll), ws.path());
+        let mut s = Session::create(&agent.store, "").unwrap();
+        bind_agent(&agent.store, &s, "ask", vec![]);
+        agent.run_turn(&mut s, "go", &null_sink()).await.unwrap();
+        assert!(!ws.path().join("own.txt").exists(), "an ask ceiling asks even when the desktop is unrestricted");
+        assert!(!ws.path().join("child.txt").exists(), "a delegate runs under its parent's agent");
+        let system = format!("{:?}", llm.requests.lock().unwrap()[0]);
+        assert!(system.contains("You keep the garden notes.") && system.contains("Mango"), "the agent's instructions reach the model");
+        assert!(system.contains("Permission mode: ask"), "the prompt names the mode the run is held to");
+    }
+
+    #[tokio::test]
+    async fn a_named_agents_ask_rule_is_once_only_and_its_never_rule_refuses() {
+        struct ForConversation(std::sync::atomic::AtomicUsize);
+        #[async_trait::async_trait]
+        impl Approver for ForConversation {
+            fn live(&self) -> bool {
+                true
+            }
+            async fn approve(&self, _: &ApprovalRequest) -> Approval {
+                self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                Approval::Session
+            }
+        }
+        let ws = tempfile::tempdir().unwrap();
+        let llm = ScriptedLlm::new(vec![
+            ScriptedLlm::tool_call("write_file", json!({"path": "one.txt", "content": "1"})),
+            ScriptedLlm::tool_call("write_file", json!({"path": "two.txt", "content": "2"})),
+            ScriptedLlm::tool_call("write_file", json!({"path": "three.txt", "content": "3"})),
+            Message::assistant("done"),
+        ]);
+        let asked = Arc::new(ForConversation(Default::default()));
+        let (agent, _) = agent_with(llm, Mode::Ask, asked.clone(), ws.path());
+        let mut s = Session::create(&agent.store, "").unwrap();
+        let rules = vec![
+            crate::agents::AgentRule { pattern: "write_file:*".into(), verdict: "ask".into() },
+            crate::agents::AgentRule { pattern: "write_file:*three*".into(), verdict: "never".into() },
+        ];
+        bind_agent(&agent.store, &s, "auto", rules);
+        agent.run_turn(&mut s, "go", &null_sink()).await.unwrap();
+        assert!(ws.path().join("one.txt").exists() && ws.path().join("two.txt").exists());
+        assert_eq!(asked.0.load(std::sync::atomic::Ordering::SeqCst), 2, "a conversation grant does not cover the agent's ask rule");
+        assert!(!ws.path().join("three.txt").exists(), "the agent's never rule refuses");
+        assert_eq!(agent.store.audit_log(1).unwrap()[0].decision, "denied-by-policy");
+    }
+
+    #[tokio::test]
+    async fn a_removed_agents_thread_is_heron_and_an_unreadable_roster_is_read_only() {
+        let ws = tempfile::tempdir().unwrap();
+        let (_, first) = write_call("removed.txt");
+        let (_, second) = write_call("unreadable.txt");
+        let llm = ScriptedLlm::new(vec![first, Message::assistant("one"), second, Message::assistant("two")]);
+        let (agent, _) = agent_with(llm, Mode::Auto, Arc::new(DenyAll), ws.path());
+        let mut s = Session::create(&agent.store, "").unwrap();
+        bind_agent(&agent.store, &s, "readonly", vec![]);
+        crate::agents::remove(&agent.store, "mango").unwrap();
+        agent.run_turn(&mut s, "one", &null_sink()).await.unwrap();
+        assert!(ws.path().join("removed.txt").exists(), "a removed agent's thread runs as Heron, as its label says");
+        agent.store.kv_set("named_agents", "not a roster").unwrap();
+        agent.run_turn(&mut s, "two", &null_sink()).await.unwrap();
+        assert!(!ws.path().join("unreadable.txt").exists(), "an agent list that cannot be read holds the run to read-only");
+    }
+
     #[tokio::test]
     async fn turn_frame_uses_the_callers_run_id() {
         let ws = tempfile::tempdir().unwrap();
