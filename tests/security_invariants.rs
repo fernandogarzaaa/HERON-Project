@@ -218,6 +218,67 @@ fn channel_ceiling_is_never_more_permissive() {
     assert!(heron::permissions::parse_channel_ceiling("yolo").is_err());
 }
 
+/// A named agent's settings: its ceiling, and a rule (none, ask or never) that matches the call.
+type AgentDecider = dyn Fn(&ToolCtx, Mode, Mode, &str, Effect) -> Verdict;
+
+fn agent_violations(ctx: &ToolCtx, decide: &AgentDecider) -> Vec<String> {
+    let mut found = Vec::new();
+    for mode in MODES {
+        for ceiling in MODES {
+            for rule in ["none", "ask", "never"] {
+                for tainted in [false, true] {
+                    ctx.tainted.store(tainted, Ordering::SeqCst);
+                    for effect in Effect::ALL {
+                        let got = decide(ctx, mode, ceiling, rule, effect);
+                        let at = |m: Mode| decide_at(ctx, m, effect);
+                        let line = format!("mode {} ceiling {} rule {rule} tainted {tainted} {effect:?}: {got:?}", mode.name(), ceiling.name());
+                        if verdict_rank(&got) > verdict_rank(&at(mode)) {
+                            found.push(format!("{line} is looser than the owner's mode"));
+                        }
+                        if verdict_rank(&got) > verdict_rank(&at(heron::permissions::cap_mode(mode, ceiling))) {
+                            found.push(format!("{line} is looser than the agent's ceiling"));
+                        }
+                        if rule == "ask" && matches!(got, Verdict::Allow) {
+                            found.push(format!("{line} skipped the agent's ask rule"));
+                        }
+                        if rule == "never" && !matches!(got, Verdict::Deny(_)) {
+                            found.push(format!("{line} skipped the agent's never rule"));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    found
+}
+
+fn real_agent_decide(ctx: &ToolCtx, mode: Mode, ceiling: Mode, rule: &str, effect: Effect) -> Verdict {
+    let pattern = vec!["tool:*".to_string()];
+    let (deny, ask) = match rule {
+        "never" => (pattern, vec![]),
+        "ask" => (vec![], pattern),
+        _ => (vec![], vec![]),
+    };
+    let narrowing = heron::permissions::Narrowing::new(ceiling, &deny, &ask).unwrap();
+    Policy::new(mode, &[], &[]).decide_narrowed(&Call { tool: "tool", summary: "summary", effect, read_target: None }, ctx, Some(&narrowing))
+}
+
+#[test]
+fn a_named_agent_never_loosens_the_owners_policy() {
+    let (_dir, ctx) = context(false);
+    let found = agent_violations(&ctx, &real_agent_decide);
+    assert!(found.is_empty(), "{}", found.join("\n"));
+}
+
+#[test]
+fn a_decider_that_ignores_the_agent_turns_the_harness_red() {
+    let (_dir, ctx) = context(false);
+    let found = agent_violations(&ctx, &|ctx, mode, _ceiling, _rule, effect| decide_at(ctx, mode, effect));
+    assert!(found.iter().any(|line| line.contains("looser than the agent's ceiling")), "{found:?}");
+    assert!(found.iter().any(|line| line.contains("skipped the agent's ask rule")), "{found:?}");
+    assert!(found.iter().any(|line| line.contains("skipped the agent's never rule")), "{found:?}");
+}
+
 #[test]
 fn every_builtin_tool_has_an_effect_classification() {
     let (_dir, ctx) = context(false);

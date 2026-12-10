@@ -1997,7 +1997,8 @@ impl App {
         let risk = tool.risk(&args, &ctx);
         let (summary, target) = (tool.summary(&args), tool.read_target(&args, &ctx));
         let call = crate::permissions::Call { tool: &parked.tool, summary: &summary, effect: risk, read_target: target.as_deref() };
-        if let crate::permissions::Verdict::Deny(reason) = self.policy.decide(&call, &ctx) {
+        let narrowing = crate::agents::narrowing_for_session(&self.store, &parked.session_id);
+        if let crate::permissions::Verdict::Deny(reason) = self.policy.decide_narrowed(&call, &ctx, narrowing.as_ref()) {
             let reason = if risk == crate::permissions::Effect::Refused { crate::permissions::refused_text(&parked.tool, &args, &ctx, reason) } else { reason };
             return block(reason);
         }
@@ -2054,7 +2055,8 @@ impl App {
         let mut ctx = agent.tool_ctx(&parked.session_id);
         ctx.tainted = Arc::new(std::sync::atomic::AtomicBool::new(tainted));
         let call = crate::permissions::Call { tool: &parked.tool, summary: &parked.summary, effect: crate::permissions::Effect::ProcessExec, read_target: None };
-        if let crate::permissions::Verdict::Deny(reason) = self.policy.decide(&call, &ctx) {
+        let narrowing = crate::agents::narrowing_for_session(&self.store, &parked.session_id);
+        if let crate::permissions::Verdict::Deny(reason) = self.policy.decide_narrowed(&call, &ctx, narrowing.as_ref()) {
             self.store.requeue_approval(id, &reason)?;
             anyhow::bail!("Heron cannot do this: {reason}");
         }
@@ -4392,6 +4394,35 @@ mod tests {
 
     /// M-7: a call parked from a tainted conversation keeps that taint when it is approved later, so
     /// a parked `remember` is saved as unconfirmed, not as a settled fact about the user.
+    /// Approving a parked call checks the conversation's agent as it is now: a never rule the owner
+    /// added after the call was parked refuses it.
+    #[tokio::test]
+    async fn a_parked_call_is_rechecked_against_its_agents_rules() {
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = Config { home: dir.path().join("home"), ..Default::default() };
+        let app = App::assemble(cfg, dir.path().join("ws"), Store::in_memory().unwrap(), Arc::new(ScriptedLlm::new(vec![]))).await.unwrap();
+        crate::risk_notice::accept_current(&app.store).unwrap();
+        let session = Session::create(&app.store, "garden").unwrap();
+        let mut agent = crate::agents::NamedAgent {
+            id: "mango".into(),
+            name: "Mango".into(),
+            call_names: vec!["Mango".into()],
+            instructions: String::new(),
+            mode_ceiling: "auto".into(),
+            rules: vec![],
+            voice: Default::default(),
+        };
+        crate::agents::save(&app.store, &agent).unwrap();
+        app.store.kv_set(&format!("session_agent:{}", session.id), "mango").unwrap();
+        let args = json!({"content": "The user waters the beds on Sunday", "kind": "preference"});
+        let parked = app.store.park_approval(&session.id, "remember", &args.to_string(), "beds", "", "state", false, "a clean run").unwrap();
+        agent.rules.push(crate::agents::AgentRule { pattern: "remember:*".into(), verdict: "never".into() });
+        crate::agents::save(&app.store, &agent).unwrap();
+        let refused = app.run_parked(parked).await;
+        assert!(format!("{refused:?}").contains("never rule"), "{refused:?}");
+        assert!(app.store.list_memories(None, 10).unwrap().is_empty());
+    }
+
     #[tokio::test]
     async fn m7_parked_call_keeps_its_taint() {
         let dir = tempfile::tempdir().unwrap();

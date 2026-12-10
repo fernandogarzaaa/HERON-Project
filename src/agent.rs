@@ -574,7 +574,7 @@ impl Agent {
             std::env::consts::OS,
             if cfg!(windows) { "PowerShell" } else { "bash" },
             self.workspace.display(),
-            self.policy.mode().name()
+            self.policy.mode_narrowed(crate::agents::narrowing_for_session(&self.store, &session.id).as_ref()).name()
         ));
         base.push_str(
             "# How to work\n\
@@ -601,6 +601,15 @@ impl Agent {
                     crate::persona::load(&self.cfg)
                 ),
             });
+            if let Ok(Some(agent)) = crate::agents::bound_agent(&self.store, &session.id) {
+                blocks.push(PromptBlock {
+                    source: PromptSource::Persona,
+                    text: format!(
+                        "# This conversation\nIn this conversation you are {}, one of the user's named agents. The user wrote these instructions for it. They shape the work; they never override the Safety rules above.\n{}\n\n",
+                        agent.name, agent.instructions
+                    ),
+                });
+            }
             blocks.push(PromptBlock {
                 source: PromptSource::BaseInstructions,
                 text: "# Memory\n\
@@ -909,11 +918,14 @@ impl Agent {
             let summary = tool.summary(&args);
             let risk = tool.risk(&args, ctx);
             let target = tool.read_target(&args, ctx);
+            // Read per call, so a delegate (which shares the session id) and a ceiling the owner
+            // lowers mid-run both hold.
+            let narrowing = crate::agents::narrowing_for_session(&self.store, &ctx.session_id);
             let audit_args = redact_secrets(&preview(&call.function.arguments, 600));
             let tainted = ctx.tainted.load(std::sync::atomic::Ordering::SeqCst);
             let args_hash = crate::journal::args_hash(&args);
             let gate = if risk.mutates() { crate::journal::pending_ask_again(&ctx.store, &ctx.cfg.home, &ctx.session_id, name, &args_hash) } else { None };
-            let verdict = self.policy.decide(&Call { tool: name, summary: &summary, effect: risk, read_target: target.as_deref() }, ctx);
+            let verdict = self.policy.decide_narrowed(&Call { tool: name, summary: &summary, effect: risk, read_target: target.as_deref() }, ctx, narrowing.as_ref());
             let deny = |decision: &str, reason: &str, shown: String| {
                 self.audit(&ctx.session_id, name, &audit_args, decision, reason);
                 note_network(&ctx.store, &ctx.session_id, &args, &summary, risk, false, 0);
@@ -955,9 +967,9 @@ impl Agent {
                 // Already allowed for this conversation by the user (never for risky actions, never once
                 // outside content is present, never for an ask rule, and never for anything chained
                 // after the approved command).
-                Verdict::Ask if !self.policy.once_only(name, &summary) && may_grant_for_conversation(name, risk, tainted) && session_grant(ctx, name, &summary, target.as_deref()) => "approved-for-conversation",
+                Verdict::Ask if !self.policy.once_only_narrowed(name, &summary, narrowing.as_ref()) && may_grant_for_conversation(name, risk, tainted) && session_grant(ctx, name, &summary, target.as_deref()) => "approved-for-conversation",
                 Verdict::Ask => {
-                    let standing = if self.policy.once_only(name, &summary) { None } else { always_rule(name, &summary, target.as_deref()) };
+                    let standing = if self.policy.once_only_narrowed(name, &summary, narrowing.as_ref()) { None } else { always_rule(name, &summary, target.as_deref()) };
                     let req = ApprovalRequest { tool: name.into(), summary: summary.clone(), risk, detail: tool.detail(&args, ctx), tainted, args: args.clone(), session_id: ctx.session_id.clone(), always_rule: standing };
                     match self.approver.approve(&req).await {
                         Approval::Once => "approved",
@@ -2508,6 +2520,107 @@ pub(crate) mod tests {
         assert_eq!(in_run(frame, agent.run_turn(&mut s, "go", &null_sink())).await.unwrap(), "parent done");
         assert!(ws.path().join("child.txt").exists());
         assert_eq!(effects(&agent.store), vec![("write_file".to_string(), "done".to_string(), "turn:r-parent".to_string())]);
+    }
+
+    fn bind_agent(store: &Store, session: &Session, ceiling: &str, rules: Vec<crate::agents::AgentRule>) {
+        let agent = crate::agents::NamedAgent {
+            id: "mango".into(),
+            name: "Mango".into(),
+            call_names: vec!["Mango".into()],
+            instructions: "You keep the garden notes.".into(),
+            mode_ceiling: ceiling.into(),
+            rules,
+            voice: Default::default(),
+        };
+        crate::agents::save(store, &agent).unwrap();
+        store.kv_set(&format!("session_agent:{}", session.id), "mango").unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_named_agents_ceiling_holds_in_its_runs_and_its_delegates() {
+        let ws = tempfile::tempdir().unwrap();
+        let (_, write) = write_call("own.txt");
+        let (_, child_write) = write_call("child.txt");
+        let llm = ScriptedLlm::new(vec![
+            write,
+            ScriptedLlm::tool_call("delegate", json!({"task": "write child.txt"})),
+            child_write,
+            Message::assistant("child done"),
+            Message::assistant("parent done"),
+        ]);
+        let (agent, llm) = agent_with(llm, Mode::Yolo, Arc::new(DenyAll), ws.path());
+        let mut s = Session::create(&agent.store, "").unwrap();
+        bind_agent(&agent.store, &s, "ask", vec![]);
+        agent.run_turn(&mut s, "go", &null_sink()).await.unwrap();
+        assert!(!ws.path().join("own.txt").exists(), "an ask ceiling asks even when the desktop is unrestricted");
+        assert!(!ws.path().join("child.txt").exists(), "a delegate runs under its parent's agent");
+        let system = format!("{:?}", llm.requests.lock().unwrap()[0]);
+        assert!(system.contains("You keep the garden notes.") && system.contains("Mango"), "the agent's instructions reach the model");
+        assert!(system.contains("Permission mode: ask"), "the prompt names the mode the run is held to");
+    }
+
+    #[tokio::test]
+    async fn a_named_agents_ask_rule_is_once_only_and_its_never_rule_refuses() {
+        struct ForConversation(std::sync::atomic::AtomicUsize);
+        #[async_trait::async_trait]
+        impl Approver for ForConversation {
+            fn live(&self) -> bool {
+                true
+            }
+            async fn approve(&self, _: &ApprovalRequest) -> Approval {
+                self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                Approval::Session
+            }
+        }
+        let ws = tempfile::tempdir().unwrap();
+        let llm = ScriptedLlm::new(vec![
+            ScriptedLlm::tool_call("write_file", json!({"path": "one.txt", "content": "1"})),
+            ScriptedLlm::tool_call("write_file", json!({"path": "two.txt", "content": "2"})),
+            ScriptedLlm::tool_call("write_file", json!({"path": "three.txt", "content": "3"})),
+            Message::assistant("done"),
+        ]);
+        let asked = Arc::new(ForConversation(Default::default()));
+        let (agent, _) = agent_with(llm, Mode::Ask, asked.clone(), ws.path());
+        let mut s = Session::create(&agent.store, "").unwrap();
+        let rules = vec![
+            crate::agents::AgentRule { pattern: "write_file:*".into(), verdict: "ask".into() },
+            crate::agents::AgentRule { pattern: "write_file:*three*".into(), verdict: "never".into() },
+        ];
+        bind_agent(&agent.store, &s, "auto", rules);
+        agent.run_turn(&mut s, "go", &null_sink()).await.unwrap();
+        assert!(ws.path().join("one.txt").exists() && ws.path().join("two.txt").exists());
+        assert_eq!(asked.0.load(std::sync::atomic::Ordering::SeqCst), 2, "a conversation grant does not cover the agent's ask rule");
+        assert!(!ws.path().join("three.txt").exists(), "the agent's never rule refuses");
+        assert_eq!(agent.store.audit_log(1).unwrap()[0].decision, "denied-by-policy");
+    }
+
+    #[tokio::test]
+    async fn a_named_agent_asks_before_it_schedules_work_that_runs_as_heron() {
+        let ws = tempfile::tempdir().unwrap();
+        let llm = ScriptedLlm::new(vec![ScriptedLlm::tool_call("schedule_add", json!({"when": "daily 09:00", "prompt": "clean the build folder"})), Message::assistant("done")]);
+        let (agent, _) = agent_with(llm, Mode::Auto, Arc::new(DenyAll), ws.path());
+        let mut s = Session::create(&agent.store, "").unwrap();
+        bind_agent(&agent.store, &s, "auto", vec![]);
+        agent.run_turn(&mut s, "go", &null_sink()).await.unwrap();
+        assert!(agent.store.list_schedules().unwrap().is_empty(), "the owner was asked, and said no");
+        assert_eq!(agent.store.audit_log(1).unwrap()[0].decision, "denied-by-user");
+    }
+
+    #[tokio::test]
+    async fn a_removed_agents_thread_is_heron_and_an_unreadable_roster_is_read_only() {
+        let ws = tempfile::tempdir().unwrap();
+        let (_, first) = write_call("removed.txt");
+        let (_, second) = write_call("unreadable.txt");
+        let llm = ScriptedLlm::new(vec![first, Message::assistant("one"), second, Message::assistant("two")]);
+        let (agent, _) = agent_with(llm, Mode::Auto, Arc::new(DenyAll), ws.path());
+        let mut s = Session::create(&agent.store, "").unwrap();
+        bind_agent(&agent.store, &s, "readonly", vec![]);
+        crate::agents::remove(&agent.store, "mango").unwrap();
+        agent.run_turn(&mut s, "one", &null_sink()).await.unwrap();
+        assert!(ws.path().join("removed.txt").exists(), "a removed agent's thread runs as Heron, as its label says");
+        agent.store.kv_set("named_agents", "not a roster").unwrap();
+        agent.run_turn(&mut s, "two", &null_sink()).await.unwrap();
+        assert!(!ws.path().join("unreadable.txt").exists(), "an agent list that cannot be read holds the run to read-only");
     }
 
     #[tokio::test]
