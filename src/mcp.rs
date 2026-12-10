@@ -28,6 +28,14 @@ pub struct McpClient {
     _child: Mutex<tokio::process::Child>,
 }
 
+/// The environment an MCP server starts with: the variables a shell command may see, then the ones
+/// the owner set for this server. Nothing named `HERON_*` and no other credential is passed on.
+fn server_env(account: impl Iterator<Item = (String, String)>, own: &std::collections::BTreeMap<String, String>) -> Vec<(String, String)> {
+    let mut env: Vec<(String, String)> = account.filter(|(name, value)| crate::tools::shell::env_allowed(name, value, &[], "")).collect();
+    env.extend(own.iter().map(|(k, v)| (k.clone(), v.clone())));
+    env
+}
+
 impl McpClient {
     pub async fn connect(name: &str, cfg: &McpServerConfig) -> Result<Arc<McpClient>> {
         // On Windows, launchers such as npx are .cmd shims that must go through cmd.exe.
@@ -39,7 +47,11 @@ impl McpClient {
         };
         #[cfg(not(windows))]
         let mut cmd = tokio::process::Command::new(&cfg.command);
-        cmd.args(&cfg.args).envs(&cfg.env).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).kill_on_drop(true);
+        cmd.args(&cfg.args).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).kill_on_drop(true);
+        // A server gets what a shell command gets, plus the variables set for it in its own settings.
+        // Heron's own keys and the rest of the account's environment stay here.
+        cmd.env_clear();
+        cmd.envs(server_env(std::env::vars(), &cfg.env));
         let mut child = cmd.spawn().with_context(|| format!("could not start MCP server '{name}' ({})", cfg.command))?;
         let stdin = child.stdin.take().ok_or_else(|| anyhow!("no stdin"))?;
         let stdout = child.stdout.take().ok_or_else(|| anyhow!("no stdout"))?;
@@ -329,6 +341,19 @@ mod tests {
     use crate::config::Config;
     use crate::memory::Memory;
     use crate::store::Store;
+
+    #[test]
+    fn a_server_gets_no_keys_but_the_ones_set_for_it() {
+        let account = [("PATH", "/usr/bin"), ("HOME", "/Users/o"), ("HERON_API_KEY", "sk-heron"), ("OPENROUTER_API_KEY", "sk-or"), ("GITHUB_TOKEN", "ghp-account"), ("AWS_SECRET_ACCESS_KEY", "aws")];
+        let own = std::collections::BTreeMap::from([("GITHUB_TOKEN".to_string(), "ghp-server".to_string())]);
+        let env = server_env(account.iter().map(|(k, v)| (k.to_string(), v.to_string())), &own);
+        let names: Vec<&str> = env.iter().map(|(k, _)| k.as_str()).collect();
+        assert!(names.contains(&"PATH") && names.contains(&"HOME"), "{names:?}");
+        for secret in ["HERON_API_KEY", "OPENROUTER_API_KEY", "AWS_SECRET_ACCESS_KEY"] {
+            assert!(!names.contains(&secret), "{secret} reached the server");
+        }
+        assert_eq!(env.iter().filter(|(k, _)| k == "GITHUB_TOKEN").map(|(_, v)| v.as_str()).collect::<Vec<_>>(), vec!["ghp-server"], "only the token set for this server");
+    }
 
     fn pinned_config() -> Config {
         Config { mcp: crate::config::McpConfig { trusted: vec![MCP_SERVE_NAME.into()], ..Default::default() }, ..Default::default() }

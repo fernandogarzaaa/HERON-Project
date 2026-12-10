@@ -303,7 +303,7 @@ const ENV_PROXY: &[&str] = &["HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY
 /// May a command see this variable? Names are compared without regard to case (Windows does not
 /// distinguish it). The model's own key is never passed, whatever the user's list says: neither
 /// Heron's own variables nor the variable the settings name as holding the key (`model_key`).
-fn env_allowed(name: &str, value: &str, extra: &[String], model_key: &str) -> bool {
+pub(crate) fn env_allowed(name: &str, value: &str, extra: &[String], model_key: &str) -> bool {
     let upper = name.to_uppercase();
     if upper.starts_with("HERON_") || (!model_key.is_empty() && name.eq_ignore_ascii_case(model_key)) {
         return false;
