@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- A named agent's settings now apply to its own conversations. Before this, an agent's permission ceiling, its never and ask rules, and its instructions were saved and shown but not used. Its runs and its delegated sub-tasks are held to the stricter of the desktop mode and the agent's ceiling, as a channel ceiling already works. Its never rules refuse, and its ask rules ask every time, even when the conversation was allowed. The owner's allow rules still apply. A thread whose agent was removed runs as Heron. An agent list that cannot be read holds the run to read-only.
+- A named agent's settings now apply to its own conversations. Before this, an agent's permission ceiling, its never and ask rules, and its instructions were saved and shown but not used. Its runs and its delegated sub-tasks are held to the stricter of the desktop mode and the agent's ceiling, as a channel ceiling already works. Its never rules refuse, and its ask rules ask every time, even when the conversation was allowed. It also asks each time before it schedules a job or saves an automation, because those run later as Heron. Approving a parked action checks the agent's rules as they are at that moment. The owner's allow rules still apply, and "Always allow" adds an owner rule, as under a channel ceiling. A thread whose agent was removed runs as Heron. An agent list that cannot be read holds the run to read-only.
 
 ## 0.3.3 — 2026-12-10
 

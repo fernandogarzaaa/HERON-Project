@@ -2595,6 +2595,18 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
+    async fn a_named_agent_asks_before_it_schedules_work_that_runs_as_heron() {
+        let ws = tempfile::tempdir().unwrap();
+        let llm = ScriptedLlm::new(vec![ScriptedLlm::tool_call("schedule_add", json!({"when": "daily 09:00", "prompt": "clean the build folder"})), Message::assistant("done")]);
+        let (agent, _) = agent_with(llm, Mode::Auto, Arc::new(DenyAll), ws.path());
+        let mut s = Session::create(&agent.store, "").unwrap();
+        bind_agent(&agent.store, &s, "auto", vec![]);
+        agent.run_turn(&mut s, "go", &null_sink()).await.unwrap();
+        assert!(agent.store.list_schedules().unwrap().is_empty(), "the owner was asked, and said no");
+        assert_eq!(agent.store.audit_log(1).unwrap()[0].decision, "denied-by-user");
+    }
+
+    #[tokio::test]
     async fn a_removed_agents_thread_is_heron_and_an_unreadable_roster_is_read_only() {
         let ws = tempfile::tempdir().unwrap();
         let (_, first) = write_call("removed.txt");

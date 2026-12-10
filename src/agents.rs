@@ -76,7 +76,7 @@ pub fn validate(agent: &NamedAgent) -> Result<()> {
 }
 
 fn load(store: &Store) -> Result<Vec<NamedAgent>> {
-    match store.kv_get(KEY) {
+    match store.kv_read(KEY)? {
         None => Ok(vec![]),
         Some(raw) => serde_json::from_str(&raw).map_err(|e| anyhow::anyhow!("named agents could not be read: {e}")),
     }
@@ -346,13 +346,16 @@ pub fn route_chat(store: &Store, session_id: Option<&str>, message: &str, explic
     Ok(ChatRoute { session_id, agent_id, text, from_session })
 }
 
+/// Tools whose work runs later, outside the conversation that asked for it.
+const LATER_WORK: [&str; 2] = ["schedule_add", "save_automation"];
+
 /// The named agent a conversation runs as. None for Heron, and for a thread whose agent was removed:
 /// its label is Heron too. An agent list that cannot be read is an error, never Heron.
 pub fn bound_agent(store: &Store, session_id: &str) -> Result<Option<NamedAgent>> {
-    let id = session_agent(store, session_id);
-    if id == "heron" {
+    // An empty binding or `heron` finds nothing: no saved agent has either id.
+    let Some(id) = store.kv_read(&format!("session_agent:{session_id}"))? else {
         return Ok(None);
-    }
+    };
     Ok(load(store)?.into_iter().find(|a| a.id == id))
 }
 
@@ -365,7 +368,11 @@ pub fn narrowing(agent: &NamedAgent) -> Result<Narrowing> {
     if agent.rules.iter().any(|r| r.verdict != "never" && r.verdict != "ask") {
         bail!("an agent's rule can only be never or ask");
     }
-    Narrowing::new(ceiling, &rules("never"), &rules("ask"))
+    // A job or an automation runs later as Heron, outside this agent's ceiling and rules, so the
+    // owner sees each one an agent asks for.
+    let mut ask = rules("ask");
+    ask.extend(LATER_WORK.iter().map(|t| format!("{t}:*")));
+    Narrowing::new(ceiling, &rules("never"), &ask)
 }
 
 /// The narrowing for one conversation's runs. An agent whose settings cannot be read or used holds the
