@@ -280,6 +280,22 @@ fn a_decider_that_ignores_the_agent_turns_the_harness_red() {
 }
 
 #[test]
+fn another_device_allows_only_a_clean_local_note_or_working_folder_file() {
+    let inside = serde_json::json!({"path": "notes/today.md"});
+    let escapes = serde_json::json!({"path": "../outside.txt"});
+    for effect in Effect::ALL {
+        for tainted in [false, true] {
+            for args in [&inside, &escapes] {
+                let allowed = heron::telegram::remote_approvable(effect, tainted, args);
+                let expected = !tainted && (effect == Effect::LocalStateWrite || (effect == Effect::WorkspaceWrite && args == &inside));
+                assert_eq!(allowed, expected, "{effect:?} tainted {tainted} {args}");
+                assert!(!(allowed && effect.high()), "{effect:?} is high-risk and belongs at the Mac");
+            }
+        }
+    }
+}
+
+#[test]
 fn every_builtin_tool_has_an_effect_classification() {
     let (_dir, ctx) = context(false);
     let registry = ToolRegistry::builtin();

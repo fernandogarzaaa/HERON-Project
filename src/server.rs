@@ -8,7 +8,7 @@ use crate::events::Item;
 use crate::permissions::{Approval, ApprovalRequest, Approver, Mode};
 use anyhow::Result;
 use async_trait::async_trait;
-use axum::extract::{Path, Query, Request, State};
+use axum::extract::{ConnectInfo, Path, Query, Request, State};
 use axum::http::{header, HeaderMap, StatusCode};
 use axum::middleware::{self, Next};
 use axum::response::sse::{Event as SseEvent, KeepAlive, Sse};
@@ -70,6 +70,18 @@ struct PendingApproval {
     /// The `approval` event as published, so a client that missed it can get it back (`GET /api/approvals/live`).
     event: Value,
     tx: oneshot::Sender<Approval>,
+    /// Another device may allow this once (see [`crate::telegram::remote_approvable`]).
+    remote_ok: bool,
+}
+
+/// A request from another device: the server listens beyond this computer, and the peer is not this
+/// computer. A peer the server could not name counts as another device.
+fn from_another_device(st: &ServerState, peer: Option<&axum::Extension<ConnectInfo<std::net::SocketAddr>>>) -> bool {
+    !st.loopback_only && peer.is_none_or(|p| !p.0 .0.ip().is_loopback())
+}
+
+fn approve_at_the_mac() -> ApiError {
+    ApiError(StatusCode::FORBIDDEN, "Approve this at the Mac. Another device can allow only a local note or a file in the working folder, once, from a run that read no outside content.".into())
 }
 
 pub struct ServerState {
@@ -304,7 +316,7 @@ async fn run_server(app: Arc<App>, listener: tokio::net::TcpListener, router: Ro
     tokio::spawn(app.clone().scheduler_loop());
     tokio::spawn(app.clone().observer_loop());
     crate::telegram::spawn_if_configured(&app);
-    axum::serve(listener, router).await?;
+    axum::serve(listener, router.into_make_service_with_connect_info::<std::net::SocketAddr>()).await?;
     Ok(())
 }
 
@@ -826,7 +838,7 @@ impl Approver for WebApprover {
         let (tx, mut rx) = oneshot::channel();
         let event = json!({"type": "approval", "id": id, "tool": req.tool, "summary": req.summary, "risk": req.risk.label(), "detail": req.detail,
             "always_rule": req.always_rule, "can_always": req.can_always(), "can_session": crate::agent::may_grant_for_conversation(&req.tool, req.risk, req.tainted), "tainted": req.tainted});
-        self.state.approvals.lock().unwrap().insert(id.clone(), PendingApproval { session_id: self.session_id.clone(), run_id: self.run_id.clone(), event: event.clone(), tx });
+        self.state.approvals.lock().unwrap().insert(id.clone(), PendingApproval { session_id: self.session_id.clone(), run_id: self.run_id.clone(), event: event.clone(), tx, remote_ok: crate::telegram::remote_approvable(req.risk, req.tainted, &req.args) });
         // The approval waits on the bus, not on one connection: any client can answer it.
         app.events.publish(&self.session_id, &self.run_id, event);
         let wait = Duration::from_secs(app.cfg().server.approval_timeout_secs);
@@ -1047,8 +1059,16 @@ struct ApproveBody {
     decision: String,
 }
 
-async fn approve(State(st): S, Json(b): Json<ApproveBody>) -> ApiResult {
-    let Some(pending) = st.approvals.lock().unwrap().remove(&b.id) else {
+async fn approve(State(st): S, peer: Option<axum::Extension<ConnectInfo<std::net::SocketAddr>>>, Json(b): Json<ApproveBody>) -> ApiResult {
+    let remote = from_another_device(&st, peer.as_ref());
+    let taken = {
+        let mut waiting = st.approvals.lock().unwrap();
+        if remote && b.decision != "deny" && waiting.get(&b.id).is_some_and(|p| !(p.remote_ok && b.decision == "once")) {
+            return Err(approve_at_the_mac());
+        }
+        waiting.remove(&b.id)
+    };
+    let Some(pending) = taken else {
         return Err(ApiError(StatusCode::NOT_FOUND, "That request is no longer waiting for an answer.".into()));
     };
     let (answer, decision) = match b.decision.as_str() {
@@ -1957,11 +1977,21 @@ async fn list_live_approvals(State(st): S) -> ApiResult {
     Ok(Json(json!(live)))
 }
 
-async fn answer_approval(State(st): S, Path(id): Path<i64>, Json(b): Json<Value>) -> ApiResult {
+async fn answer_approval(State(st): S, peer: Option<axum::Extension<ConnectInfo<std::net::SocketAddr>>>, Path(id): Path<i64>, Json(b): Json<Value>) -> ApiResult {
     match b.get("action").and_then(|a| a.as_str()) {
         // Carried out on its own task: a client that stops waiting (a timeout, a closed window) must
         // not cancel the action halfway and leave it marked as running.
         Some("approve") => {
+            if from_another_device(&st, peer.as_ref()) {
+                let allowed = st.app.store.get_approval(id).is_some_and(|p| {
+                    let risk = crate::permissions::Effect::ALL.into_iter().find(|e| e.label() == p.risk);
+                    let args = serde_json::from_str(&p.args).unwrap_or(Value::Null);
+                    risk.is_some_and(|risk| crate::telegram::remote_approvable(risk, p.tainted, &args))
+                });
+                if !allowed {
+                    return Err(approve_at_the_mac());
+                }
+            }
             if let Some(tx) = crate::telegram::take_phone_turn(&st.app, id) {
                 if !st.app.store.claim_approval(id)? {
                     let _ = tx.send(false);
@@ -4001,6 +4031,32 @@ mod tests {
         assert_eq!(stale.json().await["error"], "The toolchain changed again since you looked. Check it again before you trust it.");
         assert_eq!(h.json("POST", "/toolchain/trust", json!({"since": 1763900000})).await, json!({"state": "trusted"}));
         assert_eq!(h.json("GET", "/toolchain", Value::Null).await, json!({"state": "trusted"}));
+    }
+
+    /// Listening beyond this computer, a request from another device can allow only what a phone may:
+    /// a local note or a working-folder file, once, from a clean run. The rest is approved at the Mac.
+    #[tokio::test]
+    async fn another_device_cannot_approve_what_belongs_at_the_mac() {
+        let h = harness(scripted(vec![write("phone.txt", "ok"), Message::assistant("Done.")]), true, |c| c.server.bind = "0.0.0.0".into()).await;
+        let mut chat = h.chat(json!({"message": "write it"})).await;
+        let approval = chat.until("approval").await.pop().unwrap();
+        let always = h.send("POST", "/approve", json!({"id": approval["id"], "decision": "always"})).await;
+        assert_eq!(always.status, 403, "a standing rule is made at the Mac");
+        h.json("POST", "/approve", json!({"id": approval["id"], "decision": "once"})).await;
+        assert_eq!(find(&chat.all().await, "done")["text"], "Done.");
+        assert!(h.app.workspace.join("phone.txt").exists(), "a working-folder file, once, is allowed from another device");
+
+        let sid = h.app.store.create_session("job", "schedule").unwrap();
+        let shell = json!({"command": "make deploy"});
+        let risky = h.app.store.park_approval(&sid, "shell", &shell.to_string(), "make deploy", "", crate::permissions::Effect::ProcessExec.label(), false, "job").unwrap();
+        let note = json!({"content": "water the beds", "kind": "fact"});
+        let tainted = h.app.store.park_approval(&sid, "remember", &note.to_string(), "beds", "", crate::permissions::Effect::LocalStateWrite.label(), true, "job").unwrap();
+        for id in [risky, tainted] {
+            assert_eq!(h.send("POST", &format!("/approvals/{id}"), json!({"action": "approve"})).await.status, 403);
+        }
+        let waiting: Vec<i64> = h.app.store.pending_approvals().unwrap().iter().map(|a| a.id).collect();
+        assert!(waiting.contains(&risky) && waiting.contains(&tainted), "refused requests stay waiting for the Mac");
+        h.json("POST", &format!("/approvals/{risky}"), json!({"action": "dismiss"})).await;
     }
 
     #[tokio::test]
