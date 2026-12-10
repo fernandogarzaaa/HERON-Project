@@ -4091,6 +4091,23 @@ mod tests {
         assert_eq!(h.json("POST", &format!("/approvals/{risky}"), json!({"action": "dismiss"})).await, json!({"dismissed": true}));
     }
 
+    #[tokio::test]
+    async fn a_phone_ask_cannot_schedule_work_that_runs_at_the_background_mode() {
+        let h = harness(
+            scripted(vec![ScriptedLlm::tool_call("schedule_add", json!({"when": "daily 09:00", "prompt": "run make deploy"})), Message::assistant("Waiting.")]),
+            true,
+            |c| {
+                c.server.bind = "0.0.0.0".into();
+                c.permissions.mode = "yolo".into();
+                c.permissions.daemon_mode = "yolo".into();
+            },
+        )
+        .await;
+        h.json("POST", "/ask", json!({"message": "every morning, deploy"})).await;
+        assert!(h.app.store.list_schedules().unwrap().is_empty(), "the job waits for the owner instead of being made");
+        assert!(h.app.store.pending_approvals().unwrap().iter().any(|a| a.tool == "schedule_add"));
+    }
+
     #[test]
     fn this_computer_and_the_phone_allowlist() {
         for (addr, local) in [("127.0.0.1:1", true), ("[::1]:1", true), ("[::ffff:127.0.0.1]:1", true), ("192.168.1.5:1", false), ("[::ffff:192.168.1.5]:1", false)] {

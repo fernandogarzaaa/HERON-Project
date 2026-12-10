@@ -1265,7 +1265,11 @@ impl App {
         let stored = self.store.channel_ceiling(channel).ok().flatten();
         let ceiling = crate::permissions::channel_ceiling_or_default(stored.as_deref());
         let mode = crate::permissions::cap_mode(self.policy.mode(), ceiling);
-        Arc::new(Policy::new(mode, &self.policy.allow_rules(), &self.policy.deny_rules()).with_ask(&self.policy.ask_rules()).with_review(self.cfg().agent.local_reviewer))
+        // A job or an automation runs later under the background mode, not this ceiling, so each
+        // one a channel turn asks for is the owner's call.
+        let mut ask = self.policy.ask_rules();
+        ask.extend(crate::agents::LATER_WORK.iter().map(|t| format!("{t}:*")));
+        Arc::new(Policy::new(mode, &self.policy.allow_rules(), &self.policy.deny_rules()).with_ask(&ask).with_review(self.cfg().agent.local_reviewer))
     }
 
     /// A sink that publishes a run's events on the bus.
