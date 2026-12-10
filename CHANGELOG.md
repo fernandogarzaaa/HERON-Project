@@ -2,30 +2,41 @@
 
 ## Unreleased
 
-- On a Mac, the owner can turn on a whole-run APFS snapshot. It runs `tmutil localsnapshot` and nothing else, and the run id is not an argument. Off a Mac, no snapshot is started. The activity log's head can be exported with a signature. The signing key stays on this computer.
+## 0.3.3 — 2026-12-10
 
-- A Hermes folder (SOUL.md, USER.md, MEMORY.md, and skills) can be imported as proposals. Nothing is applied until the owner accepts that one item. A symlink is skipped, and the files are not executed.
+Automation:
 
-- An opt-in wake word, off until the owner turns it on. The phrase is matched on this computer. Hearing it opens listening. It cannot approve an action, including a spoken yes.
-
-- A local reviewer, off until the owner turns it on, can turn an Allow into an Ask when a call would change something or send something out. It cannot turn an Ask into an Allow, and it does not call a model.
-
-- A profile card, "what Heron knows about me", is built only from confirmed memories. The owner can edit it. An unconfirmed fact is left out, and removing a line retires that confirmed fact.
-
-- `session_search` looks through summaries kept on this computer and does not call a model. A summary from a conversation that read outside content taints the turn. The summary text is quoted.
-
-- A loopback hook starts a job when the caller presents that hook's token and an HMAC of the raw body. The body is outside content. A wrong token or signature is refused and is not echoed.
-
+- The scheduler can run from a macOS login item. `heron service install` (or "Launch Heron at login" in Settings › General) writes a LaunchAgent that runs only `heron daemon`. The plist holds no token or key. `heron service uninstall` removes it. On Linux and Windows nothing is written.
+- A routine can start when a calendar event is added or a message arrives, and "when a folder changes" watches the whole working folder. The event text is outside content, so a write it asks for is parked for the owner even when the routine was granted that write.
 - A scheduled job can be script-only (no model step, and a shell step runs only inside the operating-system sandbox), can take another job's last result as outside content, can pin a model, and can skip a run it missed while the computer was away.
-
-- The owner can take the browser window. Heron pauses and stops clicking, typing, and navigating until the owner hands it back. Giving it back lifts only the pause that the handoff set.
-
-- A click on Buy, Pay, Place order, Checkout, or Subscribe always asks, in every mode. Heron does not pay. Card fields stay unfilled.
-
-- A saved login can be typed into a username or password field from the macOS Keychain or the 1Password CLI. The model names the account and does not receive the secret. A password is not typed from the conversation, and a card field is never filled.
-
+- A loopback hook starts a job when the caller presents that hook's token and an HMAC of the raw body. The body is outside content. A wrong token or signature is refused and is not echoed.
 - A morning brief (off by default, 08:00 local) and watchers for the next meeting, overlapping events, and mail whose subject says urgent. They write an inbox note on this computer and never call a model. Calendar and mail text is quoted as data, and a paused Heron or an unaccepted risk notice leaves the note for later.
+
+Phone and channels:
+
+- A phone package asks the Mac (`POST /api/ask`) and lists parked actions. It allows or dismisses one only after the phone confirms the owner is present. The token is sent as a header, never in the address. Installing it on a phone needs the owner's Apple team in Xcode.
+- Slack, Discord and WhatsApp stay silent until the chat sends a five-minute code shown on this Mac. Five wrong guesses lock pairing. A request is accepted only with a valid platform signature from the paired owner. iMessage pairs by the handle the owner names. `heron channel status` shows what is paired. A live connection still needs the owner's own app credentials.
+- Siri and Shortcuts can ask Heron with "Ask Heron …". A step that needs approval is parked at the Mac, and the shortcut cannot approve it.
 - Phone alerts have a priority, quiet hours (`22:00-07:00` style, off until set), and a half-hour dedupe. A high alert is still sent during quiet hours. After a long quiet gap the scheduler starts jobs that came due, and keeps the computer awake only while a job runs. A job still running after 30 minutes is reported once.
+
+Safety:
+
+- After outside content, every browser click and every computer action asks, in every mode. An irreversible computer action (delete, send, Return, a link, an unlabelled button) asks even before outside content. Browsers, mail, messages, Finder, Terminal, password managers and Heron itself are refused as computer-action targets, and a password or card field is never typed into.
+- A click on Buy, Pay, Place order, Checkout, or Subscribe always asks, in every mode. Heron does not pay. Card fields stay unfilled.
+- A saved login can be typed into a username or password field from the macOS Keychain or the 1Password CLI. The model names the account and does not receive the secret. A password is not typed from the conversation, and a card field is never filled.
+- A local reviewer, off until the owner turns it on, can turn an Allow into an Ask when a call would change something or send something out. It cannot turn an Ask into an Allow, and it does not call a model.
+- An opt-in wake word, off until the owner turns it on. The phrase is matched on this computer. Hearing it opens listening. It cannot approve an action, including a spoken yes.
+- A local Mac build needs the owner's own Google OAuth client ID in `HERON_GOOGLE_OAUTH_CLIENT_ID`. No shared client ID is built in. A test fails if a Google client secret or the old shared ID is committed.
+
+Desktop and data:
+
+- Each run lists the file edits, memories, schedules and shell commands that succeeded. `heron runs`, `GET /api/runs`, and a Runs screen in the Mac app show them, and the Runs screen can undo a run's file edits.
+- On a Mac, the owner can turn on a whole-run APFS snapshot. It runs `tmutil localsnapshot` and nothing else, and the run id is not an argument. Off a Mac, no snapshot is started. The activity log's head can be exported with a signature. The signing key stays on this computer.
+- The owner can take the browser window. Heron pauses and stops clicking, typing, and navigating until the owner hands it back. Giving it back lifts only the pause that the handoff set.
+- `heron meeting save` stores a transcript the owner already has. The model reads it as outside content, and saving notes beside it creates no tasks. Heron does not join calls or capture audio.
+- `session_search` looks through summaries kept on this computer and does not call a model. A summary from a conversation that read outside content taints the turn. The summary text is quoted.
+- A profile card, "what Heron knows about me", is built only from confirmed memories. The owner can edit it. An unconfirmed fact is left out, and removing a line retires that confirmed fact.
+- A Hermes folder (SOUL.md, USER.md, MEMORY.md, and skills) can be imported as proposals. Nothing is applied until the owner accepts that one item. A symlink is skipped, and the files are not executed.
 
 ## 0.3.2 — 2026-12-05
 
