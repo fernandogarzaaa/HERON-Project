@@ -347,7 +347,7 @@ pub fn route_chat(store: &Store, session_id: Option<&str>, message: &str, explic
 }
 
 /// Tools whose work runs later, outside the conversation that asked for it.
-const LATER_WORK: [&str; 2] = ["schedule_add", "save_automation"];
+pub const LATER_WORK: [&str; 2] = ["schedule_add", "save_automation"];
 
 /// The named agent a conversation runs as. None for Heron, and for a thread whose agent was removed:
 /// its label is Heron too. An agent list that cannot be read is an error, never Heron.

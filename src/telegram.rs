@@ -508,12 +508,18 @@ const PHONE_APPROVAL_SECS: i64 = 600;
 /// Local notes and files inside the working folder can be allowed from the phone.
 /// Anything high-risk, or a turn that already read outside content, stays on the Mac.
 fn phone_approvable(req: &ApprovalRequest) -> bool {
-    if req.tainted || req.risk.high() {
+    remote_approvable(req.risk, req.tainted, &req.args)
+}
+
+/// What another device may allow once: a local note, or a file inside the working folder, from a
+/// run that read no outside content. Everything else is approved at the Mac.
+pub fn remote_approvable(risk: Effect, tainted: bool, args: &serde_json::Value) -> bool {
+    if tainted || risk.high() {
         return false;
     }
-    match req.risk {
+    match risk {
         Effect::LocalStateWrite => true,
-        Effect::WorkspaceWrite => req.args.get("path").and_then(|v| v.as_str()).is_none_or(|path| !path.split(['/', '\\']).any(|part| part == "..")),
+        Effect::WorkspaceWrite => args.get("path").and_then(|v| v.as_str()).is_none_or(|path| !path.split(['/', '\\']).any(|part| part == "..")),
         _ => false,
     }
 }
