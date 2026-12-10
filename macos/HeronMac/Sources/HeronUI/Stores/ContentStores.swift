@@ -121,9 +121,12 @@ public final class InboxStore {
         items = items.map { var i = $0; i.read = true; return i }
     }
 
-    public func answer(_ s: Suggestion, _ answer: SuggestionAnswer) async {
-        try? await client.answerSuggestion(id: s.id, answer: answer)
+    /// Accepting returns the tainted conversation the core opened for the suggestion, or nil.
+    @discardableResult
+    public func answer(_ s: Suggestion, _ answer: SuggestionAnswer) async -> String? {
+        let session = (try? await client.answerSuggestion(id: s.id, answer: answer)) ?? nil
         suggestions.removeAll { $0.id == s.id }
+        return session
     }
 }
 

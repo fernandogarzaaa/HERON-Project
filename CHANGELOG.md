@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Accepting a suggestion ("Do it") runs it in its own conversation, marked as having read outside content, because the model wrote the suggestion from what Heron noticed. Before, its prompt was sent as the owner's own words into a new, clean conversation, so changes it led to were not asked about. Now each change or send asks.
+- The OpenRouter credit check sends the API key only to `https://openrouter.ai` itself, not to any endpoint whose address merely contains that name.
+
 - An MCP server starts with the same environment a shell command gets (locations, language, toolchains, certificates), plus the variables set for that server in its own settings. Before, it inherited Heron's whole environment, including `HERON_API_KEY` and any other key Heron was started with. A server that needs a key, such as a GitHub token, gets it from its `env` setting.
 
 - When Heron listens beyond this computer (`bind` under `[server]`), another device, such as the phone package, can only ask Heron and answer waiting approvals. Settings, the permission mode, rules, agents, trust and every other change are refused unless they come from this computer. A phone ask runs under the phone ceiling (ask unless the owner sets it), not the desktop mode. From another device an approval can allow once only a local note, or a file inside the working folder, from a run that read no outside content; dismissing still works. Before, any device with the token could change the mode or approve anything.

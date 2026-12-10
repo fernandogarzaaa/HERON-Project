@@ -78,6 +78,12 @@ fn from_another_device(st: &ServerState, peer: Option<&ConnectInfo<std::net::Soc
     !st.loopback_only && peer.is_none_or(|p| !is_this_computer(p.0))
 }
 
+/// The endpoint is OpenRouter itself over https, not an address that only mentions it
+/// (`https://openrouter.ai.example`), so the key goes to the credits call only there.
+fn is_openrouter(base_url: &str) -> bool {
+    url::Url::parse(base_url).is_ok_and(|u| u.scheme() == "https" && u.host_str() == Some("openrouter.ai"))
+}
+
 /// A loopback peer, including 127.0.0.1 reaching a dual-stack listener as `::ffff:127.0.0.1`.
 fn is_this_computer(peer: std::net::SocketAddr) -> bool {
     peer.ip().to_canonical().is_loopback()
@@ -2117,7 +2123,7 @@ async fn get_usage(State(st): S) -> ApiResult {
     out["background_owner"] = json!(st.app.holds_background_work());
     out["demo"] = json!(crate::llm::is_demo(&cfg));
     // Where the provider can say how much credit is left, show that too (OpenRouter can).
-    if cfg.llm.base_url.contains("openrouter.ai") {
+    if is_openrouter(&cfg.llm.base_url) {
         if let Some(key) = cfg.api_key() {
             let client = reqwest::Client::builder().timeout(Duration::from_secs(6)).build().map_err(anyhow::Error::from)?;
             if let Ok(resp) = client.get(format!("{}/credits", cfg.llm.base_url.trim_end_matches('/'))).bearer_auth(key).send().await {
@@ -2781,7 +2787,18 @@ async fn answer_suggestion(State(st): S, Path(id): Path<i64>, Json(b): Json<Valu
     };
     let s = st.app.store.get_suggestion(id).ok_or_else(|| ApiError(StatusCode::NOT_FOUND, "That suggestion no longer exists.".into()))?;
     st.app.store.update_suggestion(id, status, None, None)?;
-    Ok(Json(json!({"prompt": s.prompt, "session_id": s.session_id})))
+    // A suggestion's prompt was written by the model from what Heron noticed, which is outside content.
+    // Accepting one opens it in its own conversation, already tainted, so its words are never taken as
+    // the owner's in a clean one.
+    let session_id = match (status, s.session_id) {
+        ("accepted", None) => {
+            let session = Session::create(&st.app.store, &s.title)?;
+            st.app.store.kv_set(&format!("tainted:{}", session.id), "1")?;
+            Some(session.id)
+        }
+        (_, existing) => existing,
+    };
+    Ok(Json(json!({"prompt": s.prompt, "session_id": session_id})))
 }
 
 /// The audit row plus the agent that owned that conversation. Missing rows stay Heron.
@@ -4106,6 +4123,28 @@ mod tests {
         h.json("POST", "/ask", json!({"message": "every morning, deploy"})).await;
         assert!(h.app.store.list_schedules().unwrap().is_empty(), "the job waits for the owner instead of being made");
         assert!(h.app.store.pending_approvals().unwrap().iter().any(|a| a.tool == "schedule_add"));
+    }
+
+    /// A suggestion's prompt is the model's, written from what Heron noticed. Accepting it opens a
+    /// conversation that is already tainted, so the prompt is never sent as the owner's words in a clean one.
+    #[tokio::test]
+    async fn an_accepted_suggestion_runs_in_its_own_tainted_conversation() {
+        let h = harness(scripted(vec![]), true, |_| {}).await;
+        let id = h.app.store.add_suggestion("Tidy the downloads", "seen in Finder", "move the downloads into folders").unwrap();
+        let accepted = h.json("POST", &format!("/suggestions/{id}"), json!({"action": "accept"})).await;
+        let sid = accepted["session_id"].as_str().expect("a conversation for it");
+        assert_eq!(accepted["prompt"], "move the downloads into folders");
+        assert!(Session::load(&h.app.store, sid).unwrap().tainted.load(std::sync::atomic::Ordering::SeqCst));
+        let other = h.app.store.add_suggestion("Later", "", "x").unwrap();
+        assert_eq!(h.json("POST", &format!("/suggestions/{other}"), json!({"action": "dismiss"})).await["session_id"], Value::Null);
+    }
+
+    #[test]
+    fn only_openrouter_itself_gets_the_credits_call() {
+        assert!(is_openrouter("https://openrouter.ai/api/v1"));
+        for other in ["https://openrouter.ai.example/api/v1", "http://openrouter.ai/api/v1", "https://example.com/openrouter.ai", "https://api.openrouter.ai.evil/v1", "not a url"] {
+            assert!(!is_openrouter(other), "{other}");
+        }
     }
 
     #[test]

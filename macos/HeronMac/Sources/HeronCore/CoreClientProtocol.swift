@@ -39,7 +39,9 @@ public protocol CoreClientProtocol: Sendable {
     func inbox() async throws -> [InboxItem]                                 // GET /api/inbox
     func markInboxRead() async throws                                        // POST /api/inbox/read
     func suggestions() async throws -> [Suggestion]                          // GET /api/suggestions
-    func answerSuggestion(id: Int, answer: SuggestionAnswer) async throws    // POST /api/suggestions/{id}
+    /// Accepting returns the conversation the suggestion runs in: the core opens a new one, already tainted.
+    @discardableResult
+    func answerSuggestion(id: Int, answer: SuggestionAnswer) async throws -> String?    // POST /api/suggestions/{id}
 
     // Memory, tasks, schedules, audit
     func memories(query: String?) async throws -> [Memory]                   // GET /api/memories

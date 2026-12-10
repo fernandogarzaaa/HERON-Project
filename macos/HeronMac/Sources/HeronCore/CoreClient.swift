@@ -227,8 +227,10 @@ public final class CoreClient: CoreClientProtocol, Sendable {
     public func markInboxRead() async throws { try await send("POST", "/inbox/read", body: [:]) }
     public func suggestions() async throws -> [Suggestion] { try CoreWire.suggestions(try await send("GET", "/suggestions")) }
 
-    public func answerSuggestion(id: Int, answer: SuggestionAnswer) async throws {
-        try await send("POST", "/suggestions/\(id)", body: ["action": answer.rawValue])
+    @discardableResult
+    public func answerSuggestion(id: Int, answer: SuggestionAnswer) async throws -> String? {
+        let data = try await send("POST", "/suggestions/\(id)", body: ["action": answer.rawValue])
+        return (try? JSONSerialization.jsonObject(with: data) as? [String: Any])?["session_id"] as? String
     }
 
     // MARK: Memory, tasks, schedules, audit
