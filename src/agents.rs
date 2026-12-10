@@ -2,7 +2,7 @@
 //! rules that can only be "never" or "ask". An agent's rule cannot allow something.
 //! The default agent, `heron`, is not stored here and cannot be removed.
 
-use crate::permissions::{Mode, Policy};
+use crate::permissions::{Mode, Narrowing};
 use crate::store::Store;
 use anyhow::{bail, Result};
 use globset::Glob;
@@ -27,23 +27,6 @@ pub struct NamedAgent {
     /// Kokoro unless the owner picks another installed voice.
     #[serde(default)]
     pub voice: crate::voices::AgentVoice,
-}
-
-/// The stricter of the desktop mode and an agent's ceiling. A named agent cannot
-/// be looser than the mode the owner set for the desktop.
-pub fn effective_mode(desktop: &str, ceiling: &str) -> Result<Mode> {
-    let desktop = Mode::parse(desktop)?;
-    let ceiling = Mode::parse(ceiling)?;
-    Ok(if rank(ceiling) < rank(desktop) { ceiling } else { desktop })
-}
-
-fn rank(mode: Mode) -> u8 {
-    match mode {
-        Mode::ReadOnly => 0,
-        Mode::Ask => 1,
-        Mode::Auto => 2,
-        Mode::Yolo => 3,
-    }
 }
 
 pub fn validate(agent: &NamedAgent) -> Result<()> {
@@ -363,23 +346,41 @@ pub fn route_chat(store: &Store, session_id: Option<&str>, message: &str, explic
     Ok(ChatRoute { session_id, agent_id, text, from_session })
 }
 
-/// Apply an agent's never and ask rules onto a policy. Allow rules are not a thing an agent has.
-pub fn apply_rules(policy: &Policy, agent: &NamedAgent) -> Result<()> {
-    validate(agent)?;
-    for rule in &agent.rules {
-        match rule.verdict.as_str() {
-            "never" => policy.add_deny(&rule.pattern)?,
-            "ask" => policy.add_ask(&rule.pattern)?,
-            _ => bail!("an agent's rule can only be never or ask"),
-        }
+/// The named agent a conversation runs as. None for Heron, and for a thread whose agent was removed:
+/// its label is Heron too. An agent list that cannot be read is an error, never Heron.
+pub fn bound_agent(store: &Store, session_id: &str) -> Result<Option<NamedAgent>> {
+    let id = session_agent(store, session_id);
+    if id == "heron" {
+        return Ok(None);
     }
-    Ok(())
+    Ok(load(store)?.into_iter().find(|a| a.id == id))
+}
+
+/// What an agent's settings add to the owner's policy for its runs. It can only tighten: the ceiling
+/// caps the desktop mode, and an agent's rules are never or ask.
+pub fn narrowing(agent: &NamedAgent) -> Result<Narrowing> {
+    validate(agent)?;
+    let ceiling = Mode::parse(&agent.mode_ceiling)?;
+    let rules = |verdict: &str| agent.rules.iter().filter(|r| r.verdict == verdict).map(|r| r.pattern.clone()).collect::<Vec<_>>();
+    if agent.rules.iter().any(|r| r.verdict != "never" && r.verdict != "ask") {
+        bail!("an agent's rule can only be never or ask");
+    }
+    Narrowing::new(ceiling, &rules("never"), &rules("ask"))
+}
+
+/// The narrowing for one conversation's runs. An agent whose settings cannot be read or used holds the
+/// run to read-only.
+pub fn narrowing_for_session(store: &Store, session_id: &str) -> Option<Narrowing> {
+    match bound_agent(store, session_id).and_then(|a| a.as_ref().map(narrowing).transpose()) {
+        Ok(n) => n,
+        Err(_) => Some(Narrowing::read_only()),
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::permissions::{decide_for, Effect, Verdict};
+    use crate::permissions::{test_ctx, Call, Effect, Policy, Verdict};
 
     fn mango() -> NamedAgent {
         NamedAgent {
@@ -417,19 +418,24 @@ mod tests {
 
     #[test]
     fn the_ceiling_cannot_be_looser_than_the_desktop_mode() {
-        assert_eq!(effective_mode("yolo", "ask").unwrap(), Mode::Ask);
-        assert_eq!(effective_mode("readonly", "yolo").unwrap(), Mode::ReadOnly);
-        assert_eq!(effective_mode("auto", "auto").unwrap(), Mode::Auto);
+        for (desktop, ceiling, held) in [(Mode::Yolo, "ask", Mode::Ask), (Mode::ReadOnly, "yolo", Mode::ReadOnly), (Mode::Auto, "auto", Mode::Auto)] {
+            let mut agent = mango();
+            agent.mode_ceiling = ceiling.into();
+            assert_eq!(Policy::new(desktop, &[], &[]).mode_narrowed(Some(&narrowing(&agent).unwrap())), held, "{desktop:?} under {ceiling}");
+        }
     }
 
     #[test]
     fn an_agents_ask_rule_asks_in_yolo_and_its_never_rule_still_wins() {
         let mut agent = mango();
+        agent.mode_ceiling = "yolo".into();
         agent.rules.push(AgentRule { pattern: "shell:*sudo*".into(), verdict: "never".into() });
         let policy = Policy::new(Mode::Yolo, &["shell:*".into()], &[]);
-        apply_rules(&policy, &agent).unwrap();
-        assert_eq!(decide_for(&policy, "shell", "git push origin main", Effect::ProcessExec, false), Verdict::Ask);
-        assert!(matches!(decide_for(&policy, "shell", "sudo reboot", Effect::ProcessExec, false), Verdict::Deny(_)));
+        let n = narrowing(&agent).unwrap();
+        let decide = |summary: &str| policy.decide_narrowed(&Call { tool: "shell", summary, effect: Effect::ProcessExec, read_target: None }, &test_ctx(false), Some(&n));
+        assert_eq!(decide("git push origin main"), Verdict::Ask);
+        assert!(matches!(decide("sudo reboot"), Verdict::Deny(_)));
+        assert!(policy.ask_rules().is_empty() && policy.deny_rules().is_empty(), "an agent's rules never land in the owner's policy");
     }
 
     fn roster() -> Vec<NamedAgent> {

@@ -272,6 +272,27 @@ fn unloadable(rule: &str) -> Option<&'static str> {
     }
 }
 
+/// What a named agent adds to the owner's policy for its own runs: a lower mode, and its never and
+/// ask rules. It can only make a verdict stricter; the owner's allow rules still apply, as they do
+/// under a channel ceiling.
+pub struct Narrowing {
+    ceiling: Mode,
+    deny: Vec<(String, GlobMatcher)>,
+    ask: Vec<(String, GlobMatcher)>,
+}
+
+impl Narrowing {
+    pub fn new(ceiling: Mode, deny: &[String], ask: &[String]) -> Result<Self> {
+        let compile_all = |rules: &[String]| rules.iter().map(|r| compile_rule(r).ok_or_else(|| anyhow!("'{r}' is not a valid rule"))).collect::<Result<Vec<_>>>();
+        Ok(Narrowing { ceiling, deny: compile_all(deny)?, ask: compile_all(ask)? })
+    }
+
+    /// Hold a run to read-only, for an agent whose settings cannot be read.
+    pub fn read_only() -> Self {
+        Narrowing { ceiling: Mode::ReadOnly, deny: vec![], ask: vec![] }
+    }
+}
+
 impl Policy {
     pub fn new(mode: Mode, allow: &[String], deny: &[String]) -> Self {
         let (rejected, kept): (Vec<String>, Vec<String>) = allow.iter().cloned().partition(|r| unloadable(r).is_some());
@@ -372,8 +393,18 @@ impl Policy {
 
     /// True when an ask rule matches this call, so a conversation grant must not cover it.
     pub fn once_only(&self, tool: &str, summary: &str) -> bool {
+        self.once_only_narrowed(tool, summary, None)
+    }
+
+    /// [`Policy::once_only`], counting a named agent's ask rules too.
+    pub fn once_only_narrowed(&self, tool: &str, summary: &str, narrowing: Option<&Narrowing>) -> bool {
         let key = format!("{tool}:{summary}");
-        self.ask.read().unwrap().iter().any(|(_, g)| g.is_match(&key))
+        self.ask.read().unwrap().iter().any(|(_, g)| g.is_match(&key)) || narrowing.is_some_and(|n| n.ask.iter().any(|(_, g)| g.is_match(&key)))
+    }
+
+    /// The mode a run is held to: the owner's mode, capped by a named agent's ceiling.
+    pub fn mode_narrowed(&self, narrowing: Option<&Narrowing>) -> Mode {
+        narrowing.map_or(self.mode(), |n| cap_mode(self.mode(), n.ceiling))
     }
 
     /// The user's standing choice for one tool: "ask" (follow the mode), "allow" (never ask; risky actions
@@ -458,7 +489,13 @@ impl Policy {
     /// The order matters. Rules that protect the user come first and no mode, allow rule or setting
     /// can switch them off. Conveniences (modes, allow rules) are consulted only after those.
     pub fn decide(&self, call: &Call, ctx: &ToolCtx) -> Verdict {
-        let verdict = self.decide_unreviewed(call, ctx);
+        self.decide_narrowed(call, ctx, None)
+    }
+
+    /// [`Policy::decide`] for a run of a named agent. Its never rules sit with the owner's deny rules,
+    /// its ask rules with the owner's ask rules, and its ceiling caps the mode.
+    pub fn decide_narrowed(&self, call: &Call, ctx: &ToolCtx, narrowing: Option<&Narrowing>) -> Verdict {
+        let verdict = self.decide_unreviewed(call, ctx, narrowing);
         if self.local_review() {
             crate::review::tighten(verdict, crate::review::local_advice(call.effect))
         } else {
@@ -466,7 +503,7 @@ impl Policy {
         }
     }
 
-    fn decide_unreviewed(&self, call: &Call, ctx: &ToolCtx) -> Verdict {
+    fn decide_unreviewed(&self, call: &Call, ctx: &ToolCtx, narrowing: Option<&Narrowing>) -> Verdict {
         let Call { tool, summary, effect, read_target } = *call;
         let tainted = ctx.tainted.load(std::sync::atomic::Ordering::SeqCst);
         let key = format!("{tool}:{summary}");
@@ -478,7 +515,10 @@ impl Policy {
         if let Some((rule, _)) = self.deny.read().unwrap().iter().find(|(_, g)| g.is_match(&key)) {
             return Verdict::Deny(if *rule == format!("{tool}:*") { "the user has switched this ability off in Settings".to_string() } else { format!("blocked by deny rule '{rule}'") });
         }
-        let mode = self.mode();
+        if let Some((rule, _)) = narrowing.and_then(|n| n.deny.iter().find(|(_, g)| g.is_match(&key))) {
+            return Verdict::Deny(format!("blocked by this agent's never rule '{rule}'"));
+        }
+        let mode = self.mode_narrowed(narrowing);
         // 3. Read-only means nothing is changed: not files, not memory, not tasks, not reminders, not
         //    anything elsewhere.
         if mode == Mode::ReadOnly && effect.mutates() {
@@ -490,7 +530,7 @@ impl Policy {
         }
         // 4b. An ask rule asks in every mode, Yolo included. It is once only: a conversation
         //     grant does not satisfy it (see [`Policy::once_only`]). A never rule above still wins.
-        if self.ask.read().unwrap().iter().any(|(_, g)| g.is_match(&key)) {
+        if self.once_only_narrowed(tool, summary, narrowing) {
             return Verdict::Ask;
         }
         // 5. Secrets are shown only with the user's say-so, each time. That covers

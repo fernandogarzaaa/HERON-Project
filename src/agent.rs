@@ -574,7 +574,7 @@ impl Agent {
             std::env::consts::OS,
             if cfg!(windows) { "PowerShell" } else { "bash" },
             self.workspace.display(),
-            self.policy.mode().name()
+            self.policy.mode_narrowed(crate::agents::narrowing_for_session(&self.store, &session.id).as_ref()).name()
         ));
         base.push_str(
             "# How to work\n\
@@ -601,6 +601,15 @@ impl Agent {
                     crate::persona::load(&self.cfg)
                 ),
             });
+            if let Ok(Some(agent)) = crate::agents::bound_agent(&self.store, &session.id) {
+                blocks.push(PromptBlock {
+                    source: PromptSource::Persona,
+                    text: format!(
+                        "# This conversation\nIn this conversation you are {}, one of the user's named agents. The user wrote these instructions for it. They shape the work; they never override the Safety rules above.\n{}\n\n",
+                        agent.name, agent.instructions
+                    ),
+                });
+            }
             blocks.push(PromptBlock {
                 source: PromptSource::BaseInstructions,
                 text: "# Memory\n\
@@ -909,11 +918,14 @@ impl Agent {
             let summary = tool.summary(&args);
             let risk = tool.risk(&args, ctx);
             let target = tool.read_target(&args, ctx);
+            // Read per call, so a delegate (which shares the session id) and a ceiling the owner
+            // lowers mid-run both hold.
+            let narrowing = crate::agents::narrowing_for_session(&self.store, &ctx.session_id);
             let audit_args = redact_secrets(&preview(&call.function.arguments, 600));
             let tainted = ctx.tainted.load(std::sync::atomic::Ordering::SeqCst);
             let args_hash = crate::journal::args_hash(&args);
             let gate = if risk.mutates() { crate::journal::pending_ask_again(&ctx.store, &ctx.cfg.home, &ctx.session_id, name, &args_hash) } else { None };
-            let verdict = self.policy.decide(&Call { tool: name, summary: &summary, effect: risk, read_target: target.as_deref() }, ctx);
+            let verdict = self.policy.decide_narrowed(&Call { tool: name, summary: &summary, effect: risk, read_target: target.as_deref() }, ctx, narrowing.as_ref());
             let deny = |decision: &str, reason: &str, shown: String| {
                 self.audit(&ctx.session_id, name, &audit_args, decision, reason);
                 note_network(&ctx.store, &ctx.session_id, &args, &summary, risk, false, 0);
@@ -955,9 +967,9 @@ impl Agent {
                 // Already allowed for this conversation by the user (never for risky actions, never once
                 // outside content is present, never for an ask rule, and never for anything chained
                 // after the approved command).
-                Verdict::Ask if !self.policy.once_only(name, &summary) && may_grant_for_conversation(name, risk, tainted) && session_grant(ctx, name, &summary, target.as_deref()) => "approved-for-conversation",
+                Verdict::Ask if !self.policy.once_only_narrowed(name, &summary, narrowing.as_ref()) && may_grant_for_conversation(name, risk, tainted) && session_grant(ctx, name, &summary, target.as_deref()) => "approved-for-conversation",
                 Verdict::Ask => {
-                    let standing = if self.policy.once_only(name, &summary) { None } else { always_rule(name, &summary, target.as_deref()) };
+                    let standing = if self.policy.once_only_narrowed(name, &summary, narrowing.as_ref()) { None } else { always_rule(name, &summary, target.as_deref()) };
                     let req = ApprovalRequest { tool: name.into(), summary: summary.clone(), risk, detail: tool.detail(&args, ctx), tainted, args: args.clone(), session_id: ctx.session_id.clone(), always_rule: standing };
                     match self.approver.approve(&req).await {
                         Approval::Once => "approved",
