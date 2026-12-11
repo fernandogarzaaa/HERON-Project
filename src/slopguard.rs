@@ -186,7 +186,15 @@ fn is_registry_name(token: &str) -> bool {
 fn split_version(token: &str, registry: Registry) -> (String, Option<String>) {
     match registry {
         Registry::PyPi => {
-            let base = token.split('[').next().unwrap_or(token);
+            // Drop extras: requests[security]==2.32.0 -> requests==2.32.0
+            let owned;
+            let base = match (token.find('['), token.find(']')) {
+                (Some(open), Some(close)) if close > open => {
+                    owned = format!("{}{}", &token[..open], &token[close + 1..]);
+                    owned.as_str()
+                }
+                _ => token,
+            };
             for op in ["===", "==", ">=", "<=", "~=", "!=", ">", "<"] {
                 if let Some((name, version)) = base.split_once(op) {
                     let version = version.trim().trim_end_matches([';', ',']);
