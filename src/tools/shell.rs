@@ -12,8 +12,35 @@ fn summary(args: &Value) -> String {
     args.get("command").and_then(|c| c.as_str()).unwrap_or("").to_string()
 }
 
+/// Approval text: name the packages slopguard will check, so the approval
+/// covers the actual install targets, not just the command string.
+fn detail(args: &Value, _ctx: &ToolCtx) -> String {
+    let command = summary(args);
+    let targets = crate::slopguard::install_targets(&command);
+    if targets.is_empty() {
+        return command;
+    }
+    let names: Vec<String> = targets
+        .iter()
+        .map(|t| format!("{} ({})", t.name, t.registry.label()))
+        .collect();
+    format!(
+        "{command}\n\nSlopguard will check {} against the live registry before this runs. A package that does not exist blocks the command.",
+        names.join(", ")
+    )
+}
+
 fn risk(args: &Value, _ctx: &ToolCtx) -> Effect {
-    classify_shell(&summary(args))
+    let command = summary(args);
+    let base = classify_shell(&command);
+    // Installing a package fetches and runs code a model named. That is the
+    // slopsquatting surface, so an install is asked about every time, never
+    // covered by a standing grant, and slopguard checks each name against
+    // the live registry in run() before anything executes.
+    if base != Effect::Forbidden && !crate::slopguard::install_targets(&command).is_empty() {
+        return Effect::Privileged;
+    }
+    base
 }
 
 /// What the sandbox lets a command read besides the working folder: the standing `read:` rules
@@ -25,6 +52,27 @@ fn sandbox_grants(ctx: &ToolCtx) -> Vec<crate::sandbox::ReadGrant> {
 
 async fn run(args: &Value, ctx: &ToolCtx) -> Result<String> {
     let command = arg_str(args, "command")?;
+    // Slopguard: check every package this command would install against its
+    // live registry before the command runs. A name that does not exist is
+    // blocked outright; the approval the user just gave covered the command
+    // they saw, not a package a model invented. Fails closed when a registry
+    // cannot be reached.
+    let verdicts = crate::slopguard::check_command(command).await?;
+    for verdict in &verdicts {
+        ctx.store.audit(
+            &ctx.session_id,
+            "slopguard",
+            &format!("{} {}", verdict.registry.label(), verdict.name),
+            verdict.verdict.label(),
+            &verdict.explain(),
+        );
+    }
+    if let Some(blocked) = verdicts.iter().find(|v| v.verdict == crate::slopguard::Verdict::Hallucinated) {
+        anyhow::bail!(
+            "Slopguard blocked this command: {}. The package does not exist, so installing it would fetch whatever an attacker registered under that name. The command was not run.",
+            blocked.explain()
+        );
+    }
     let timeout = opt_i64(args, "timeout_secs").unwrap_or(ctx.cfg.agent.tool_timeout_secs as i64).clamp(1, 1800) as u64;
     // Windows: PowerShell, falling back to cmd.exe on systems without it. Elsewhere: bash, falling back to sh.
     #[cfg(windows)]
@@ -194,6 +242,9 @@ async fn run(args: &Value, ctx: &ToolCtx) -> Result<String> {
         crate::egress::record_proxy(&ctx.store, &ctx.session_id, &proxy.decisions());
     }
     push_note(&mut text, sandbox_note(proxy.as_ref(), scan_cut));
+    for verdict in verdicts.iter().filter(|v| v.verdict == crate::slopguard::Verdict::Suspicious) {
+        push_note(&mut text, Some(format!("[slopguard] {}", verdict.explain())));
+    }
     Ok(text)
 }
 
@@ -346,7 +397,7 @@ pub fn tools() -> Vec<FnTool> {
         parameters: schema(json!({"command": {"type": "string"}, "timeout_secs": {"type": "integer", "description": "Default 120, max 1800"}}), &["command"]),
         summary,
         risk,
-        detail: None,
+        detail: Some(detail),
         untrusted: false,
         target: None,
         run: |a, c| Box::pin(run(a, c)),
