@@ -260,7 +260,7 @@ A spoof (a video of the owner, T2) can therefore read the owner's data aloud and
 
 **If identity cannot be built.** The U0 spike runs before any trust change ships. If no licence-compatible model pair reaches the target rates, and resists replay as U0 measures it, U1 still ships: spoken turns become outside content, as the owner decided. The `Owner` verdict stays unreachable, and the owner is asked whether to revisit Alternative A.
 
-**The Talk change.** `VoiceStore.apply` stops calling `chat.send` and posts to the utterance route with `source: "talk"`. Before identity (U9, U10) exists there is no evidence, so every Talk turn is `Outside(no_evidence)` and goes to a Talk session. That is the owner's decision ("Face + voice everywhere"). The Talk sheet shows "Heard as outside content: Heron will ask before changing anything" until enrollment exists.
+**The Talk change.** `VoiceStore.apply` stops calling `chat.send` and posts to the utterance route with `source: "talk"`. Before identity (U9, U10) exists there is no evidence, so every Talk turn is `Outside(no_evidence)` and goes to a Talk session. That is the owner's decision ("Face + voice everywhere"). While Talk is on, the app shows "Heard as outside content: Heron will ask before changing anything" in the chat, the toolbar and the menu bar, unless the core's last verdict for a Talk phrase was `owner`. The line follows the verdict, not a client flag. Each phrase's `start_ms` comes from the recognizer's segment timing, so a follow-up after a spoken reply does not overlap that reply.
 
 **Siri is unchanged.** By the owner's choice (OQ1-B), `AskHeronIntent` keeps posting `/api/ask` and stays trusted as today. This is an accepted risk ([Owner choices](#owner-choices-vs-review-findings)).
 
