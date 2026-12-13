@@ -38,6 +38,52 @@ fi
 VERSION=$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)
 TARGETS="aarch64-apple-darwin x86_64-apple-darwin"
 
+# 0. Kokoro's model and default voice, fetched once and checked against packaging/macos/kokoro.sha256.
+# The pins must equal KOKORO_SHA256 and KOKORO_HEART_SHA256 in src/speech.rs, which the core checks at
+# startup. Failing here, before the long build, beats shipping files the core would refuse.
+KOKORO_REPO=onnx-community/Kokoro-82M-v1.0-ONNX
+# A commit id of that repo. Set it to pin the download; the SHA-256 check below holds either way.
+KOKORO_REVISION=${KOKORO_REVISION:-main}
+KOKORO_CACHE=target/kokoro-cache
+KOKORO_PINS=packaging/macos/kokoro.sha256
+
+# const_sha NAME: the 64-hex value of `pub const NAME` in src/speech.rs (the value may sit on the next line).
+const_sha() {
+  sed -n "/pub const $1:/,/;/p" src/speech.rs | grep -o '[0-9a-f]\{64\}' | head -n1
+}
+pin_sha() {
+  awk -v f="$1" '$2 == f { print $1 }' "$KOKORO_PINS"
+}
+file_sha() {
+  shasum -a 256 "$1" | cut -d' ' -f1
+}
+[ -s "$KOKORO_PINS" ] || { echo "$KOKORO_PINS is missing or empty" >&2; exit 1; }
+[ "$(pin_sha model_q8f16.onnx)" = "$(const_sha KOKORO_SHA256)" ] \
+  || { echo "$KOKORO_PINS and KOKORO_SHA256 in src/speech.rs differ" >&2; exit 1; }
+[ "$(pin_sha af_heart.bin)" = "$(const_sha KOKORO_HEART_SHA256)" ] \
+  || { echo "$KOKORO_PINS and KOKORO_HEART_SHA256 in src/speech.rs differ" >&2; exit 1; }
+
+# fetch_kokoro REMOTE_PATH FILE: download into the cache unless a copy there already matches its pin.
+fetch_kokoro() {
+  local want
+  want=$(pin_sha "$2")
+  mkdir -p "$KOKORO_CACHE"
+  if [ -f "$KOKORO_CACHE/$2" ] && [ "$(file_sha "$KOKORO_CACHE/$2")" = "$want" ]; then
+    return 0
+  fi
+  curl --fail --location --silent --show-error --retry 3 \
+    --output "$KOKORO_CACHE/$2.part" \
+    "https://huggingface.co/$KOKORO_REPO/resolve/$KOKORO_REVISION/$1"
+  if [ "$(file_sha "$KOKORO_CACHE/$2.part")" != "$want" ]; then
+    rm -f "$KOKORO_CACHE/$2.part"
+    echo "$2 from $KOKORO_REPO@$KOKORO_REVISION does not match its pin in $KOKORO_PINS" >&2
+    exit 1
+  fi
+  mv "$KOKORO_CACHE/$2.part" "$KOKORO_CACHE/$2"
+}
+fetch_kokoro onnx/model_q8f16.onnx model_q8f16.onnx
+fetch_kokoro voices/af_heart.bin af_heart.bin
+
 # 1. The core. --features desktop is not set, so Slint isn't built.
 installed=$(rustup target list --installed)
 for target in $TARGETS; do
@@ -46,8 +92,15 @@ for target in $TARGETS; do
     *) rustup target add "$target" ;;
   esac
 done
+# Kokoro speaks in the app, so the arm64 slice links ONNX Runtime (--features kokoro). ort-sys has no
+# prebuilt x86_64-apple-darwin binaries, so the Intel slice builds without it and falls back to the
+# system voice. The two slices are lipo'd together below.
 for target in $TARGETS; do
-  MACOSX_DEPLOYMENT_TARGET=14.0 cargo build --locked --release --bins --target "$target"
+  features=""
+  [ "$target" = aarch64-apple-darwin ] && features="--features kokoro"
+  # $features is empty or two words on purpose.
+  # shellcheck disable=SC2086
+  MACOSX_DEPLOYMENT_TARGET=14.0 cargo build --locked --release --bins --target "$target" $features
 done
 
 # 2. The app. One universal binary from SwiftPM; the path comes from --show-bin-path.
@@ -79,6 +132,9 @@ if cmp -s "$APP/Contents/MacOS/Heron" "$APP/Contents/MacOS/heron-cli"; then
 fi
 sed "s/__VERSION__/$VERSION/g" packaging/macos/Info.plist > "$APP/Contents/Info.plist"
 cp packaging/icons/icon.icns "$APP/Contents/Resources/icon.icns"
+# Kokoro's files, already checked against the pins. CoreProcess.swift passes this folder to the core as HERON_KOKORO_DIR.
+mkdir -p "$APP/Contents/Resources/kokoro"
+cp "$KOKORO_CACHE/model_q8f16.onnx" "$KOKORO_CACHE/af_heart.bin" "$APP/Contents/Resources/kokoro/"
 
 # 4. Signing. heron-cli first, then the app that contains it. No --deep: each piece is signed on purpose.
 case "$MODE" in
@@ -125,3 +181,6 @@ if [ "$MODE" = sign ]; then
   xcrun stapler staple "$DMG"
 fi
 echo "Built $APP and $DMG"
+# The size of the bundled model and the arm64 ONNX Runtime goes in the CHANGELOG.
+echo "App size: $(du -sh "$APP" | cut -f1)  (Kokoro files: $(du -sh "$APP/Contents/Resources/kokoro" | cut -f1))"
+echo "DMG size: $(du -h "$DMG" | cut -f1)"

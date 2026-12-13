@@ -6,7 +6,9 @@
   <key>com.apple.security.personal-information.calendars</key><true/>
   <!-- Ask the Mail app for recent messages over Apple Events (the Automation permission prompt). -->
   <key>com.apple.security.automation.apple-events</key><true/>
-  <!-- Talk uses the microphone. Audio stays in memory; the app writes no audio file. -->
+  <!-- Talk and Agent Link use the microphone. Audio stays in memory; the app writes no audio file. -->
   <key>com.apple.security.device.audio-input</key><true/>
+  <!-- Agent Link uses the camera to see whether someone is at the desk. No frame is saved. -->
+  <key>com.apple.security.device.camera</key><true/>
 </dict>
 </plist>

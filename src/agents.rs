@@ -142,16 +142,24 @@ pub fn record_owner_voice(store: &Store, samples: usize) -> Result<()> {
     store.kv_set("voice_owner_recorded", "1")
 }
 
-/// Choose the voice for one saved agent. Kokoro ids are preset. `owner` works only after a recording.
-pub fn set_voice(store: &Store, id: &str, voice: crate::voices::AgentVoice) -> Result<()> {
+/// Choose the voice for one saved agent. Kokoro ids are preset. `owner` works only after a
+/// recording, and never while Agent Link is on (`agent_link`): a cloned voice would sound like the
+/// owner to the microphone Heron listens with.
+pub fn set_voice(store: &Store, id: &str, voice: crate::voices::AgentVoice, agent_link: bool) -> Result<()> {
     if id == "heron" {
         bail!("default_agent");
     }
-    crate::voices::validate_voice(&voice, owner_voice_recorded(store))?;
+    crate::voices::validate_voice_for(&voice, owner_voice_recorded(store), agent_link)?;
     let mut agents = load(store)?;
     let Some(agent) = agents.iter_mut().find(|agent| agent.id == id) else { bail!("unknown_agent") };
     agent.voice = voice;
     store_all(store, &agents)
+}
+
+/// The names of the saved agents that speak with the owner's cloned voice. Agent Link cannot turn
+/// on while there are any.
+pub fn owner_voice_users(store: &Store) -> Vec<String> {
+    load(store).unwrap_or_default().into_iter().filter(|agent| crate::voices::is_owner_clone(&agent.voice)).map(|agent| agent.name).collect()
 }
 
 /// Insert or replace one agent. A second agent with the same name is refused.
@@ -542,21 +550,44 @@ mod tests {
         save(&store, &mango()).unwrap();
         let kokoro = crate::voices::AgentVoice { engine: "kokoro".into(), voice_id: "bm_george".into() };
         if cfg!(feature = "kokoro") {
-            set_voice(&store, "mango", kokoro).unwrap();
+            set_voice(&store, "mango", kokoro, false).unwrap();
             assert_eq!(list(&store).unwrap()[0].voice.voice_id, "bm_george");
         } else {
-            let err = set_voice(&store, "mango", kokoro).unwrap_err();
+            let err = set_voice(&store, "mango", kokoro, false).unwrap_err();
             assert!(err.to_string().contains("not linked"), "{err}");
         }
         let own = crate::voices::AgentVoice { engine: "pocket".into(), voice_id: "owner".into() };
         if cfg!(feature = "pocket") {
-            assert!(set_voice(&store, "mango", own.clone()).is_err());
+            assert!(set_voice(&store, "mango", own.clone(), false).is_err());
             record_owner_voice(&store, 8_000).unwrap();
-            set_voice(&store, "mango", own).unwrap();
+            set_voice(&store, "mango", own, false).unwrap();
             assert_eq!(list(&store).unwrap()[0].voice.voice_id, "owner");
         } else {
-            let err = set_voice(&store, "mango", own).unwrap_err();
+            let err = set_voice(&store, "mango", own, false).unwrap_err();
             assert!(err.to_string().contains("not linked"), "{err}");
         }
+    }
+
+    #[test]
+    fn owner_clone_refused_with_link_on() {
+        let store = Store::in_memory().unwrap();
+        save(&store, &mango()).unwrap();
+        let own = crate::voices::AgentVoice { engine: "pocket".into(), voice_id: "owner".into() };
+        // Recorded, so the only thing in the way is Agent Link.
+        record_owner_voice(&store, 8_000).unwrap();
+        let err = set_voice(&store, "mango", own.clone(), true).unwrap_err();
+        assert_eq!(err.to_string(), crate::voices::OWNER_LINK_MESSAGE);
+        assert_eq!(list(&store).unwrap()[0].voice, crate::voices::AgentVoice::default(), "nothing was saved");
+        assert!(owner_voice_users(&store).is_empty());
+        // An agent that already holds the clone (saved while the link was off) is named, so the
+        // switch can refuse to turn on while it does.
+        let mut agents = load(&store).unwrap();
+        agents[0].voice = own;
+        store_all(&store, &agents).unwrap();
+        assert_eq!(owner_voice_users(&store), ["Mango"]);
+        // Picking another voice gets it out of the way.
+        let system = crate::voices::AgentVoice { engine: "system".into(), voice_id: "system".into() };
+        set_voice(&store, "mango", system, true).unwrap();
+        assert!(owner_voice_users(&store).is_empty());
     }
 }

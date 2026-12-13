@@ -20,7 +20,9 @@
   <key>NSAppleEventsUsageDescription</key>
   <string>Heron asks the Mail app for your recent inbox messages so it can answer questions about them. It only reads, and never sends or changes mail.</string>
   <key>NSMicrophoneUsageDescription</key>
-  <string>Heron listens while Talk is on. Audio stays in memory on this Mac and is not saved.</string>
+  <string>Heron listens while Talk is on, or with Agent Link on while someone is at the desk. Audio stays in memory on this Mac and is not saved.</string>
+  <key>NSCameraUsageDescription</key>
+  <string>With Agent Link on, Heron checks whether someone is at the desk. No picture is saved. One picture is sent to your model only when you ask Heron to look.</string>
   <key>NSSpeechRecognitionUsageDescription</key>
   <string>Heron turns what you say into text on this Mac. Audio is not sent anywhere and is not saved.</string>
   <key>NSAppTransportSecurity</key>

@@ -77,9 +77,101 @@ pub fn validate_voice(voice: &AgentVoice, owner_ready: bool) -> Result<()> {
     }
 }
 
+/// What the owner sees when Agent Link and the cloned voice meet.
+pub const OWNER_LINK_MESSAGE: &str =
+    "Your own cloned voice is off while Agent Link is on: Heron's speech would sound like you to its own microphone. Pick another voice.";
+
+/// The owner's cloned voice, Pocket `owner`. With Agent Link on it is refused everywhere (T1).
+pub fn is_owner_clone(voice: &AgentVoice) -> bool {
+    voice.engine.trim() == POCKET && voice.voice_id.trim() == OWNER
+}
+
+/// [`validate_voice`], plus the Agent Link rule: `pocket/owner` is refused while Agent Link is on.
+/// The rule comes first, so it holds in a build that has no Pocket too.
+pub fn validate_voice_for(voice: &AgentVoice, owner_ready: bool, agent_link: bool) -> Result<()> {
+    if agent_link && is_owner_clone(voice) {
+        bail!(OWNER_LINK_MESSAGE);
+    }
+    validate_voice(voice, owner_ready)
+}
+
+/// A name for a voice picker row. Kokoro ids read `<accent><f|m>_<name>`: `af_heart` is
+/// "Heart (American, female)". Other ids are shown as written, capitalised.
+pub fn display_name(engine: &str, id: &str) -> String {
+    let title = |s: &str| {
+        s.split('_')
+            .filter(|w| !w.is_empty())
+            .map(|w| {
+                let mut chars = w.chars();
+                chars.next().map(|c| c.to_uppercase().collect::<String>() + chars.as_str()).unwrap_or_default()
+            })
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
+    match engine {
+        SYSTEM => "This Mac's voice".to_string(),
+        KOKORO => {
+            let (tag, name) = id.split_once('_').unwrap_or((id, ""));
+            let accent = match tag.chars().next() {
+                Some('a') => "American",
+                Some('b') => "British",
+                Some('e') => "Spanish",
+                Some('f') => "French",
+                Some('h') => "Hindi",
+                Some('i') => "Italian",
+                Some('j') => "Japanese",
+                Some('p') => "Portuguese",
+                Some('z') => "Chinese",
+                _ => return title(id),
+            };
+            let who = match tag.chars().nth(1) {
+                Some('f') => "female",
+                Some('m') => "male",
+                _ => "",
+            };
+            let name = if name.is_empty() { "Default".to_string() } else { title(name) };
+            if who.is_empty() { format!("{name} ({accent})") } else { format!("{name} ({accent}, {who})") }
+        }
+        _ => title(id),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn owner_clone_refused_with_link_on() {
+        let own = AgentVoice { engine: POCKET.into(), voice_id: OWNER.into() };
+        // Refused whatever else is true: recorded or not, and in a build with or without Pocket.
+        for owner_ready in [false, true] {
+            let err = validate_voice_for(&own, owner_ready, true).unwrap_err();
+            assert_eq!(err.to_string(), OWNER_LINK_MESSAGE, "owner_ready={owner_ready}");
+        }
+        // With the link off the older rules apply unchanged.
+        assert_eq!(validate_voice_for(&own, true, false).is_ok(), validate_voice(&own, true).is_ok());
+        // Nothing else is refused by the link rule.
+        let kokoro = AgentVoice { engine: KOKORO.into(), voice_id: "af_heart".into() };
+        assert_eq!(validate_voice_for(&kokoro, false, true).is_ok(), validate_voice(&kokoro, false).is_ok());
+        let system = AgentVoice { engine: SYSTEM.into(), voice_id: SYSTEM.into() };
+        validate_voice_for(&system, false, true).unwrap();
+        assert!(is_owner_clone(&own) && !is_owner_clone(&kokoro));
+        // `owner` on another engine is not the clone.
+        assert!(!is_owner_clone(&AgentVoice { engine: KOKORO.into(), voice_id: OWNER.into() }));
+    }
+
+    #[test]
+    fn voices_get_display_names() {
+        assert_eq!(display_name(KOKORO, "af_heart"), "Heart (American, female)");
+        assert_eq!(display_name(KOKORO, "bm_george"), "George (British, male)");
+        assert_eq!(display_name(KOKORO, "af"), "Default (American, female)");
+        assert_eq!(display_name(POCKET, "bill_boerst"), "Bill Boerst");
+        assert_eq!(display_name(SYSTEM, SYSTEM), "This Mac's voice");
+        // Every catalogued id gets a non-empty name.
+        for id in KOKORO_VOICES {
+            assert!(!display_name(KOKORO, id).is_empty(), "{id}");
+        }
+    }
 
     #[test]
     fn kokoro_is_the_default_only_when_it_is_linked() {

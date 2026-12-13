@@ -265,6 +265,17 @@ pub struct AgentConfig {
     /// "Trust my verified voice": a spoken turn that passes every identity check counts as the
     /// owner's. Off until the owner turns it on after seeing the measured rates.
     pub link_owner_verdict: bool,
+    /// Heron's own voice engine: `kokoro`, `pocket` or `system`. The default is Kokoro where this
+    /// build has it, the Mac's own voice where it does not.
+    pub voice_engine: String,
+    /// Heron's own voice id for that engine (`af_heart` for Kokoro).
+    pub voice_id: String,
+    /// The espeak-ng program the owner confirmed, as an absolute path. Empty = off: Kokoro then
+    /// reads the letters it already knows. `PATH` is never searched.
+    pub espeak_path: String,
+    /// Speak typed conversations' replies aloud too. Off until the owner turns it on. Replies to
+    /// spoken turns and speak-first alerts are spoken either way.
+    pub read_replies_aloud: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -397,6 +408,10 @@ impl Default for AgentConfig {
             run_snapshots: false,
             agent_link: false,
             link_owner_verdict: false,
+            voice_engine: crate::voices::AgentVoice::default().engine,
+            voice_id: crate::voices::AgentVoice::default().voice_id,
+            espeak_path: String::new(),
+            read_replies_aloud: false,
         }
     }
 }
@@ -1601,6 +1616,10 @@ wake_phrase = "heron"
 run_snapshots = false                # Mac only: an APFS snapshot at the start of a run. Off until turned on
 agent_link = false                   # Mac only: camera, microphone and speakers at the desk. Nothing spoken approves anything
 link_owner_verdict = false           # trust a verified voice; even then every spoken change or send asks at the desk
+# voice_engine = "kokoro"            # Heron's own voice: kokoro | pocket | system. Unset = Kokoro where this build has it, else the Mac's voice
+# voice_id = "af_heart"
+espeak_path = ""                     # absolute path to espeak-ng for better Kokoro pronunciation, e.g. /opt/homebrew/bin/espeak-ng. Empty = off; PATH is never searched
+read_replies_aloud = false           # also speak the replies of typed conversations
 
 [permissions]
 mode = "ask"                         # readonly | ask | auto | yolo
