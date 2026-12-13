@@ -71,13 +71,14 @@ Answered and closed (owner, 2026-12-10, relayed by the parent session; quoted as
 
 ## Owner choices vs. review findings
 
-Three answers reverse fixes the review had made. Each is recorded here with the risk the owner accepted.
+Four answers reverse fixes the review or the U0 spike had raised. Each is recorded here with the risk the owner accepted.
 
 | Owner choice | Review finding it reverses | Accepted risk | What still holds |
 |---|---|---|---|
 | OQ1-B: keep Siri trusted | T10: anyone in the room can say "Hey Siri, ask Heron to …" and get a clean `Origin::User` session | A visitor, a TV or a recording that triggers Siri gets owner trust for that request under the desktop mode | Siri needs the Mac's own Siri trigger; high-risk effects still ask at the desk; nothing spoken approves a card. Documented in SECURITY_THREAT_MODEL.md as an accepted risk. |
 | OQ1-C: details whenever asked | T7: private content spoken to a room | Asking aloud with a visitor present reads the answer aloud in full | Speak-first alerts, which nobody asked for, still speak only a content-free line unless the owner is alone |
 | OQ3: allow personal reads | T7: a visitor or TV asking "what's on my calendar" from a desk session | Anyone heard at the desk while it is addressed can have memories, past chats or the calendar read aloud | Desk sessions stay tainted, so nothing they hear can change or send anything without a click |
+| U0-1A (2026-12-13): bundle SFace in the app | U0 spike condition 1: SFace's training data is unverified, possibly MS1MV2 or another research-only set, so redistributing its weights is an open licence question | The released app ships face weights whose training-data terms no source settles; a dataset owner could object to redistribution | The weights licence (Apache-2.0) is verified; the model is pinned by commit and SHA-256; `link_owner_verdict` stays off until the owner has seen the measured rates |
 
 ## Critical User Journeys (CUJs)
 
@@ -369,7 +370,7 @@ The terms *present*, *owner present* and *owner alone* are defined in Terms at t
 
 Apple has no API that identifies a particular face or speaker. The U0 spike, recorded in `docs/spikes/agent-link-identity.md`, picks the models from these candidates:
 
-*   **Face candidates:** YuNet (detection) and SFace (recognition) from OpenCV Zoo. Their licences must be checked for the weights and the training data. InsightFace and ArcFace weights are excluded because they are non-commercial.
+*   **Face candidates:** YuNet (detection) and SFace (recognition) from OpenCV Zoo. Their licences must be checked for the weights and the training data. InsightFace and ArcFace weights are excluded because they are non-commercial. **Decided (U0, 2026-12-13):** SFace, bundled in the app (U10p as written), by the owner's choice despite its unverified training data; see [Owner choices vs. review findings](#owner-choices-vs-review-findings).
 *   **Voice candidates:** 3D-Speaker CAM++ or ERes2Net, or WeSpeaker ResNet34, as ONNX.
 *   **Selection rule:** a weights licence that permits this use, and on the owner's Mac a false-accept rate of at most 1% and a false-reject rate of at most 10% for each model.
 *   **Where it runs:** in Swift through Core ML (converted from ONNX at build time). Only scores, not frames or audio, cross to the core.
