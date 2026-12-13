@@ -61,6 +61,8 @@ pub struct App {
     /// rules as it last knew them (see [`App::reload_rules`]). It is the config lock too: `cfg` is
     /// only ever replaced while it is held. Always locked after `rules_seen`, never before it.
     config_seen: Mutex<ConfigSeen>,
+    /// Conversations with a run in progress, which the idle archiver leaves open.
+    pub runs: crate::link::RunsInProgress,
     #[cfg(test)]
     pub(crate) test_hooks: TestHooks,
 }
@@ -822,7 +824,7 @@ impl App {
         // Tool calls read their standing `read:` rules from this live policy (see `ToolCtx::read_grants`).
         store.set_live_policy(&policy);
         let config_seen = Mutex::new(ConfigSeen { allow: config_rules.allow, nevers, ..Default::default() });
-        Ok(App { cfg: RwLock::new(Arc::new(cfg)), store, llm, memory, tools: Arc::new(registry), policy, workspace, mcp_status, mcp_pending, usage: Default::default(), telegram_task: Default::default(), phone_waits: Default::default(), background: Default::default(), events: EventBus::new(), native_app: AtomicBool::new(false), rules_seen: Mutex::new(saved), config_seen, #[cfg(test)] test_hooks: Default::default() })
+        Ok(App { cfg: RwLock::new(Arc::new(cfg)), store, llm, memory, tools: Arc::new(registry), policy, workspace, mcp_status, mcp_pending, usage: Default::default(), telegram_task: Default::default(), phone_waits: Default::default(), background: Default::default(), events: EventBus::new(), native_app: AtomicBool::new(false), rules_seen: Mutex::new(saved), config_seen, runs: Default::default(), #[cfg(test)] test_hooks: Default::default() })
     }
 
     pub fn cfg(&self) -> Arc<Config> {
@@ -2474,7 +2476,7 @@ impl App {
         }
         self.run_due_schedules().await;
         self.deliver_daemon_notices();
-        if let Err(e) = crate::link::archive_idle_sessions(&self.store, crate::util::now_ts()) {
+        if let Err(e) = crate::link::archive_idle_sessions(&self.store, crate::util::now_ts(), &self.runs) {
             eprintln!("heron: idle conversations heard at the desk could not be archived: {e:#}");
         }
         for note in crate::alerts::health_notices(&self.store, crate::util::now_ts(), gap, self.paused()) {

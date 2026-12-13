@@ -1724,6 +1724,7 @@ mod tests {
             args: json!({}),
             session_id: "s".into(),
             always_rule: None,
+            once_only: false,
         };
         let mut task = tokio::spawn(async move { approver.approve(&req).await });
         let (mut sock, _) = listener.accept().await.unwrap();
@@ -1780,6 +1781,7 @@ mod tests {
             args: json!({}),
             session_id: "s".into(),
             always_rule: None,
+            once_only: false,
         };
         let task = tokio::spawn(async move { approver.approve(&req).await });
         let (mut sock, _) = listener.accept().await.unwrap();
@@ -1833,6 +1835,7 @@ mod tests {
             args: json!({}),
             session_id: "s".into(),
             always_rule: None,
+            once_only: false,
         }));
         assert!(phone_approvable(&ApprovalRequest {
             tool: "remember".into(),
@@ -1843,6 +1846,7 @@ mod tests {
             args: json!({}),
             session_id: "s".into(),
             always_rule: None,
+            once_only: false,
         }));
         assert!(!phone_approvable(&ApprovalRequest {
             tool: "remember".into(),
@@ -1853,6 +1857,7 @@ mod tests {
             args: json!({}),
             session_id: "s".into(),
             always_rule: None,
+            once_only: false,
         }));
     }
 
@@ -2423,6 +2428,7 @@ mod tests {
             args: json!({"path":"private.txt"}),
             session_id: "stale-turn".into(),
             always_rule: Some("write_file:*".into()),
+            once_only: false,
         }).await;
         assert!(matches!(approval, Approval::Deny(Some(reason)) if reason.contains("revoked")));
         assert!(shared.pending.lock().unwrap().is_none());

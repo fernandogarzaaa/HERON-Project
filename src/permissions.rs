@@ -663,9 +663,17 @@ pub struct ApprovalRequest {
     /// The standing rule an "always" answer would add, computed once by the caller. `None` when no
     /// standing rule may cover this request (a read folder that is too broad to grant).
     pub always_rule: Option<String>,
+    /// An ask rule or a spoken turn's change asked for this (steps 4b and 4c): it is answered for
+    /// this one call, never for the conversation.
+    pub once_only: bool,
 }
 
 impl ApprovalRequest {
+    /// Whether "allow for this conversation" may be offered, and is what a "session" answer records.
+    pub fn can_session(&self) -> bool {
+        !self.once_only && crate::agent::may_grant_for_conversation(&self.tool, self.risk, self.tainted)
+    }
+
     /// Whether "always" may be offered: there is a rule to add, the action is not serious, and no
     /// outside content may have shaped the request.
     pub fn can_always(&self) -> bool {

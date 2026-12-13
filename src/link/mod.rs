@@ -13,6 +13,8 @@ use crate::store::{SessionFlag, Store};
 use anyhow::Result;
 use serde::Deserialize;
 use serde_json::Value;
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
 pub use verdict::{Enrollment, Evidence, Reason, Source, Span, UtteranceInput, Verdict, VerdictFn};
 
 /// The channel spoken turns run under.
@@ -221,7 +223,11 @@ pub fn route_utterance(store: &Store, input: &UtteranceInput, enrollment: Option
         Verdict::Outside(_) => {
             let origin = heard_origin(input.source);
             let session = match open_heard_session(store, origin, &agent_id, crate::util::now_ts())? {
-                Some(id) => Session::load(store, &id)?,
+                // Touched now, so the idle archiver does not close it before the turn's first message lands.
+                Some(id) => {
+                    store.touch_session(&id)?;
+                    Session::load(store, &id)?
+                }
                 None if origin == Origin::Talk => Session::create_talk(store, &title)?,
                 None => Session::create_desk(store, &title)?,
             };
@@ -264,15 +270,50 @@ pub fn open_heard_session(store: &Store, origin: Origin, agent_id: &str, now: i6
     Ok(None)
 }
 
+/// Conversations with a run in progress, kept in memory. The idle archiver leaves them open: a run
+/// waiting on an approval can outlast [`IDLE_SECS`].
+#[derive(Clone, Default)]
+pub struct RunsInProgress(Arc<Mutex<HashMap<String, usize>>>);
+
+impl RunsInProgress {
+    /// Count a run in `session_id` until the returned hold is dropped, however the run ends.
+    pub fn hold(&self, session_id: &str) -> RunHold {
+        *self.0.lock().unwrap_or_else(|e| e.into_inner()).entry(session_id.to_string()).or_default() += 1;
+        RunHold { runs: self.clone(), session_id: session_id.to_string() }
+    }
+
+    pub fn contains(&self, session_id: &str) -> bool {
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).contains_key(session_id)
+    }
+}
+
+/// One run counted in [`RunsInProgress`].
+pub struct RunHold {
+    runs: RunsInProgress,
+    session_id: String,
+}
+
+impl Drop for RunHold {
+    fn drop(&mut self) {
+        let mut runs = self.runs.0.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(n) = runs.get_mut(&self.session_id) {
+            *n -= 1;
+            if *n == 0 {
+                runs.remove(&self.session_id);
+            }
+        }
+    }
+}
+
 /// Archive every Talk and desk conversation with no turn in the last [`IDLE_SECS`] at `now`
-/// (seconds). It is hidden from the sidebar and kept like any archived conversation. The number
-/// archived.
-pub fn archive_idle_sessions(store: &Store, now: i64) -> Result<usize> {
+/// (seconds) and no run in progress. It is hidden from the sidebar and kept like any archived
+/// conversation. The number archived.
+pub fn archive_idle_sessions(store: &Store, now: i64, running: &RunsInProgress) -> Result<usize> {
     let archived = store.sessions_with_flag(SessionFlag::Archived)?;
     let mut count = 0;
     for origin in [Origin::Talk, Origin::Desk] {
         for (id, updated) in store.sessions_by_origin(origin.as_str())? {
-            if now.saturating_sub(updated) > IDLE_SECS && !archived.contains(&id) {
+            if now.saturating_sub(updated) > IDLE_SECS && !archived.contains(&id) && !running.contains(&id) {
                 store.set_session_flag(&id, SessionFlag::Archived, true)?;
                 count += 1;
             }
@@ -418,16 +459,46 @@ mod tests {
         // Created a moment later, perhaps in the next second.
         let latest = at.max(store.sessions_by_origin("talk").unwrap()[0].1);
         let archived = || store.sessions_with_flag(SessionFlag::Archived).unwrap();
+        let none = RunsInProgress::default();
         assert_eq!(open_heard_session(&store, Origin::Desk, "heron", at + IDLE_SECS).unwrap(), Some(desk.id.clone()));
-        assert_eq!(archive_idle_sessions(&store, at + IDLE_SECS).unwrap(), 0, "ten minutes exactly is still open");
+        assert_eq!(archive_idle_sessions(&store, at + IDLE_SECS, &none).unwrap(), 0, "ten minutes exactly is still open");
         assert!(archived().is_empty());
         assert_eq!(open_heard_session(&store, Origin::Desk, "heron", at + IDLE_SECS + 1).unwrap(), None, "closed: takes no more turns");
-        assert_eq!(archive_idle_sessions(&store, latest + IDLE_SECS + 1).unwrap(), 2);
+        assert_eq!(archive_idle_sessions(&store, latest + IDLE_SECS + 1, &none).unwrap(), 2);
         let now_archived = archived();
         assert!(now_archived.contains(&desk.id) && now_archived.contains(&talk.id));
         assert!(!now_archived.contains(&mine.id), "the owner's conversations are left alone");
-        assert_eq!(archive_idle_sessions(&store, latest + IDLE_SECS + 1).unwrap(), 0, "once is enough");
+        assert_eq!(archive_idle_sessions(&store, latest + IDLE_SECS + 1, &none).unwrap(), 0, "once is enough");
         assert!(store.session_exists(&desk.id), "archived, not deleted");
+    }
+
+    #[test]
+    fn idle_archive_skips_a_run_in_progress() {
+        let store = Store::in_memory().unwrap();
+        let desk = Session::create_desk(&store, "d").unwrap();
+        let later = crate::util::now_ts() + IDLE_SECS + 5;
+        let running = RunsInProgress::default();
+        let first = running.hold(&desk.id);
+        let second = running.hold(&desk.id);
+        assert_eq!(archive_idle_sessions(&store, later, &running).unwrap(), 0, "a run waiting on an approval keeps it open");
+        drop(first);
+        assert_eq!(archive_idle_sessions(&store, later, &running).unwrap(), 0, "one run is still going");
+        drop(second);
+        assert_eq!(archive_idle_sessions(&store, later, &running).unwrap(), 1);
+        assert!(store.sessions_with_flag(SessionFlag::Archived).unwrap().contains(&desk.id));
+    }
+
+    #[test]
+    fn reusing_a_heard_session_marks_it_active() {
+        let store = Store::in_memory().unwrap();
+        let first = route(&store, &unverified(Source::Desk));
+        // Its last turn was nine minutes ago: still open, close to the end of its idle window.
+        store.execute_batch_for_test(&format!("UPDATE sessions SET updated_at = updated_at - {} WHERE id = '{}'", IDLE_SECS - 60, first.session.id));
+        let second = route(&store, &unverified(Source::Desk));
+        assert_eq!(second.session.id, first.session.id);
+        let (_, updated) = store.sessions_by_origin("desk").unwrap().into_iter().find(|(id, _)| *id == first.session.id).unwrap();
+        assert!(crate::util::now_ts() - updated <= 1, "picking it counts as a turn");
+        assert_eq!(archive_idle_sessions(&store, crate::util::now_ts() + 120, &RunsInProgress::default()).unwrap(), 0);
     }
 
     fn good_body() -> Value {

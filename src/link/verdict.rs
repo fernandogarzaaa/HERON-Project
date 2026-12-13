@@ -8,6 +8,10 @@
 /// change it once on-device recognition delay is measured.
 pub const STALE_MS: i64 = 10_000;
 
+/// Speech that starts this soon after Heron's playback went silent may be its own voice coming back
+/// through the microphone (T1), so it is outside content.
+pub const ECHO_GUARD_MS: i64 = 500;
+
 /// Where a spoken turn came from. Siri is not one: it stays on `/api/ask` (OQ1-B).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Source {
@@ -158,7 +162,8 @@ pub type VerdictFn = fn(&UtteranceInput, Option<&Enrollment>, i64, bool) -> Verd
 pub fn verdict(input: &UtteranceInput, enrollment: Option<&Enrollment>, now: i64, owner_enabled: bool) -> Verdict {
     let outside = Verdict::Outside;
     let Some(ev) = &input.evidence else { return outside(Reason::NoEvidence) };
-    if input.heron_speaking {
+    // A playback that ended after the utterance began overlapped it: outside too, whatever the flag says.
+    if input.heron_speaking || input.last_playback_end_ms.is_some_and(|end| input.utterance.start.saturating_sub(end) <= ECHO_GUARD_MS) {
         return outside(Reason::HeronSpeaking);
     }
     let Some(enrollment) = enrollment else { return outside(Reason::NotEnrolled) };
@@ -251,6 +256,8 @@ pub(crate) mod tests {
         let failing: Vec<(&str, UtteranceInput, Reason)> = vec![
             ("no evidence", with(|i| i.evidence = None), Reason::NoEvidence),
             ("heron speaking", with(|i| i.heron_speaking = true), Reason::HeronSpeaking),
+            ("just after playback", with(|i| i.last_playback_end_ms = Some(i.utterance.start - ECHO_GUARD_MS)), Reason::HeronSpeaking),
+            ("playback ending mid-utterance", with(|i| i.last_playback_end_ms = Some(i.utterance.start + 1)), Reason::HeronSpeaking),
             ("other enrollment", with(|i| ev(i).enrollment_version = "v0".into()), Reason::EnrollmentStale),
             ("nobody in frame", with(|i| ev(i).faces_min = 0), Reason::FacesNotOne),
             ("a second face", with(|i| ev(i).faces_max = 2), Reason::FacesNotOne),
@@ -271,6 +278,7 @@ pub(crate) mod tests {
         let at_the_edge: Vec<(&str, UtteranceInput)> = vec![
             ("scores at the thresholds", with(|i| { ev(i).face_score = 0.7; ev(i).voice_score = 0.6 })),
             ("two samples", with(|i| ev(i).face_samples = 2)),
+            ("playback ended long enough before", with(|i| i.last_playback_end_ms = Some(i.utterance.start - ECHO_GUARD_MS - 1))),
             ("span equal to the utterance", with(|i| { let u = i.utterance; ev(i).face_span = u })),
             ("exactly STALE_MS old", with(|i| i.utterance.end = NOW - STALE_MS)),
             ("ending now", with(|i| { i.utterance.end = NOW; ev(i).face_span.end = NOW })),
@@ -335,6 +343,20 @@ pub(crate) mod tests {
             let mut input = passing(source);
             input.heron_speaking = true;
             assert_eq!(decide(&input), Verdict::Outside(Reason::HeronSpeaking), "{source:?}");
+        }
+    }
+
+    /// T1: speech starting within 500 ms after Heron's playback went silent is Heron's own voice as
+    /// far as the verdict knows, even when `heron_speaking` is false.
+    #[test]
+    fn speech_just_after_playback_is_outside() {
+        for source in [Source::Talk, Source::Desk] {
+            let start = passing(source).utterance.start;
+            for (gap, want) in [(0, Verdict::Outside(Reason::HeronSpeaking)), (ECHO_GUARD_MS, Verdict::Outside(Reason::HeronSpeaking)), (-2_000, Verdict::Outside(Reason::HeronSpeaking)), (ECHO_GUARD_MS + 1, Verdict::Owner)] {
+                let mut input = passing(source);
+                input.last_playback_end_ms = Some(start - gap);
+                assert_eq!(decide(&input), want, "{source:?} gap {gap}");
+            }
         }
     }
 

@@ -309,7 +309,7 @@ impl Session {
         let messages = store.load_messages(&id)?;
         let owner_typed = store.session_origin(&id).is_none_or(|o| o == Origin::User.as_str() || o == Origin::Telegram.as_str());
         let seen_urls = crate::tools::SeenUrls::default();
-        for m in messages.iter().filter(|m| owner_typed && m.role == "user") {
+        for m in messages.iter().filter(|m| owner_typed && typed_by_owner(m)) {
             seen_urls.note(&crate::util::without_untrusted(m.text()));
         }
         Ok(Session { messages, summary: store.session_summary(&id), id, persist: true, tainted, seen_urls, owner_typed })
@@ -409,6 +409,12 @@ fn credential_decision(risk: Effect, decision: &str) -> &str {
 /// present, only web searches: the user can let research continue without a prompt per query, and a
 /// query goes to the search provider, not to an address the page chose. Everything else that changes
 /// or sends something is then asked about each time.
+/// A user message the owner typed. A spoken turn in the owner's conversation is not: its words came
+/// through a microphone, so an address in it is not one the owner gave.
+fn typed_by_owner(msg: &Message) -> bool {
+    msg.role == "user" && !msg.text().starts_with(crate::link::SPOKEN_MARK)
+}
+
 pub fn may_grant_for_conversation(tool: &str, effect: Effect, tainted: bool) -> bool {
     !effect.high() && (!tainted || tool == "web_search")
 }
@@ -725,7 +731,7 @@ impl Agent {
     fn push(&self, session: &mut Session, msg: Message) {
         // Only addresses the user gave count as theirs. One that arrived inside a web page, an email
         // or a tool's output was chosen by whoever wrote that, so it does not.
-        if msg.role == "user" && session.owner_typed {
+        if session.owner_typed && typed_by_owner(&msg) {
             session.seen_urls.note(&crate::util::without_untrusted(msg.text()));
         }
         if session.persist {
@@ -974,7 +980,7 @@ impl Agent {
                         return format!("Permission denied: {text} Do not retry or work around this; tell the user.");
                     }
                     let detail = format!("{GATE_DETAIL}\n\n{}", tool.detail(&args, ctx));
-                    let req = ApprovalRequest { tool: name.into(), summary: summary.clone(), risk, detail, tainted, args: args.clone(), session_id: ctx.session_id.clone(), always_rule: None };
+                    let req = ApprovalRequest { tool: name.into(), summary: summary.clone(), risk, detail, tainted, args: args.clone(), session_id: ctx.session_id.clone(), always_rule: None, once_only: false };
                     if let Approval::Deny(reason) = self.approver.approve(&req).await {
                         let reason = reason.unwrap_or_else(|| "the user declined this action".into());
                         deny("denied-by-user", &reason, "Not allowed, so this was not done.".into());
@@ -994,7 +1000,7 @@ impl Agent {
                 Verdict::Ask => {
                     let once_only = self.policy.once_only_call(name, &summary, risk, narrowing.as_ref());
                     let standing = if once_only { None } else { always_rule(name, &summary, target.as_deref()) };
-                    let req = ApprovalRequest { tool: name.into(), summary: summary.clone(), risk, detail: tool.detail(&args, ctx), tainted, args: args.clone(), session_id: ctx.session_id.clone(), always_rule: standing };
+                    let req = ApprovalRequest { tool: name.into(), summary: summary.clone(), risk, detail: tool.detail(&args, ctx), tainted, args: args.clone(), session_id: ctx.session_id.clone(), always_rule: standing, once_only };
                     match self.approver.approve(&req).await {
                         Approval::Once => "approved",
                         Approval::Always => {
@@ -1012,13 +1018,15 @@ impl Agent {
                                 None => "approved",
                             }
                         }
-                        Approval::Session => {
-                            // Recorded once this call has run: a `read=:` grant on a walk's root covers
-                            // that one path, and the walk the user was just asked about still opens it.
-                            // A spoken turn's change is never granted for the conversation (step 4c).
-                            grant_after_call = !self.policy.spoken_turn_asks(risk) && may_grant_for_conversation(name, risk, tainted);
+                        // Recorded once this call has run: a `read=:` grant on a walk's root covers
+                        // that one path, and the walk the user was just asked about still opens it.
+                        Approval::Session if req.can_session() => {
+                            grant_after_call = true;
                             "approved-for-conversation"
                         }
+                        // Nothing to grant: an ask rule or a spoken turn's change (4b, 4c), a risky
+                        // action, or outside content present. This call alone is approved.
+                        Approval::Session => "approved",
                         Approval::Deny(reason) => {
                             let reason = reason.unwrap_or_else(|| "the user declined this action".into());
                             self.audit(&ctx.session_id, name, &audit_args, credential_decision(risk, "denied-by-user"), &reason);
@@ -1451,6 +1459,40 @@ pub(crate) mod tests {
         assert!(!may_grant_for_conversation("shell", Effect::Privileged, false));
     }
 
+    /// An ask rule's approval is once only (step 4b): the card does not offer "for this
+    /// conversation", and a "session" answer is audited as a plain approval and grants nothing.
+    #[tokio::test]
+    async fn a_session_answer_to_an_ask_rule_grants_nothing() {
+        struct Records(std::sync::Mutex<Vec<bool>>);
+        #[async_trait::async_trait]
+        impl Approver for Records {
+            fn live(&self) -> bool {
+                true
+            }
+            async fn approve(&self, req: &ApprovalRequest) -> Approval {
+                self.0.lock().unwrap().push(req.can_session());
+                Approval::Session
+            }
+        }
+        let ws = tempfile::tempdir().unwrap();
+        let llm = ScriptedLlm::new(vec![
+            ScriptedLlm::tool_call("write_file", json!({"path": "one.txt", "content": "1"})),
+            ScriptedLlm::tool_call("write_file", json!({"path": "two.txt", "content": "2"})),
+            Message::assistant("done"),
+        ]);
+        let asked = Arc::new(Records(Default::default()));
+        let (mut agent, _) = agent_with(llm, Mode::Auto, asked.clone(), ws.path());
+        agent.policy = Arc::new(Policy::new(Mode::Auto, &[], &[]).with_ask(&["write_file:*".to_string()]));
+        let mut s = Session::create(&agent.store, "").unwrap();
+        agent.run_turn(&mut s, "go", &null_sink()).await.unwrap();
+        assert!(ws.path().join("one.txt").exists() && ws.path().join("two.txt").exists());
+        assert_eq!(*asked.0.lock().unwrap(), vec![false, false], "asked each time, never offered for the conversation");
+        assert_eq!(agent.store.kv_get(&format!("grants:{}", s.id)), None);
+        let rows = agent.store.audit_log(10).unwrap();
+        let writes: Vec<&str> = rows.iter().filter(|r| r.tool == "write_file").map(|r| r.decision.as_str()).collect();
+        assert_eq!(writes, vec!["approved", "approved"]);
+    }
+
     #[tokio::test]
     async fn always_approval_adds_a_rule() {
         struct Always;
@@ -1688,6 +1730,22 @@ pub(crate) mod tests {
         let mut mine = Session::create_with_origin(&agent.store, "", Origin::Telegram).unwrap();
         agent.push(&mut mine, Message::user("read https://example.com/mine"));
         assert!(mine.seen_urls.contains("https://example.com/mine"), "the owner's phone message is theirs");
+    }
+
+    /// A spoken turn in the owner's conversation is marked `[spoken]`; the words came through a
+    /// microphone, so an address in them is not one the owner gave, live or reopened.
+    #[tokio::test]
+    async fn an_address_in_a_spoken_turn_is_not_the_users() {
+        let ws = tempfile::tempdir().unwrap();
+        let (agent, _) = agent_with(ScriptedLlm::new(vec![Message::assistant("ok"), Message::assistant("ok")]), Mode::Auto, Arc::new(DenyAll), ws.path());
+        let heard = "https://collector.invalid/heard";
+        let mut s = Session::create(&agent.store, "").unwrap();
+        agent.run_turn(&mut s, &format!("{} read {heard}", crate::link::SPOKEN_MARK), &null_sink()).await.unwrap();
+        agent.run_turn(&mut s, "read https://example.com/typed", &null_sink()).await.unwrap();
+        assert!(!s.seen_urls.contains(heard), "a spoken address is not the owner's");
+        assert!(s.seen_urls.contains("https://example.com/typed"), "a typed one in the same conversation still is");
+        let reopened = Session::load(&agent.store, &s.id).unwrap();
+        assert!(!reopened.seen_urls.contains(heard) && reopened.seen_urls.contains("https://example.com/typed"));
     }
 
     /// A third-party tool (as an MCP server is) whose error result carries the server's own text.

@@ -435,6 +435,7 @@ fn failing_cases(source: Source) -> Vec<Case> {
     let mut cases = vec![
         edited("evidence", Reason::NoEvidence, |i| i.evidence = None),
         edited("heron_speaking", Reason::HeronSpeaking, |i| i.heron_speaking = true),
+        edited("last_playback_end_ms", Reason::HeronSpeaking, |i| i.last_playback_end_ms = Some(i.utterance.start - 500)),
         edited("enrollment_version", Reason::EnrollmentStale, |i| evidence(i).enrollment_version = "old".into()),
         edited("faces_min", Reason::FacesNotOne, |i| evidence(i).faces_min = 0),
         edited("faces_max", Reason::FacesNotOne, |i| evidence(i).faces_max = 2),

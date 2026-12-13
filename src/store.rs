@@ -1048,6 +1048,12 @@ impl Store {
         }
     }
 
+    /// Mark a conversation active now, as a new message would.
+    pub fn touch_session(&self, session_id: &str) -> Result<()> {
+        self.db().execute("UPDATE sessions SET updated_at=? WHERE id=?", params![now_ts(), session_id])?;
+        Ok(())
+    }
+
     pub fn append_message(&self, session_id: &str, msg: &Message) -> Result<()> {
         let now = now_ts();
         let db = self.db();
