@@ -2792,6 +2792,34 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
+    async fn a_spoken_turns_change_is_never_granted_for_the_conversation() {
+        // Step 4c: "for this conversation" answers a spoken turn's write once. It records no grant,
+        // so the next write asks again; the same answer on a typed turn does record one.
+        for spoken in [true, false] {
+            let ws = tempfile::tempdir().unwrap();
+            let (_, one) = write_call("one.txt");
+            let (_, two) = write_call("two.txt");
+            let answers = Answers::new(Approval::Session, true);
+            let llm = ScriptedLlm::new(vec![one, two, Message::assistant("done")]);
+            let (mut agent, _) = agent_with(llm, Mode::Ask, answers.clone(), ws.path());
+            if spoken {
+                agent.policy = Arc::new(Policy::new(Mode::Ask, &[], &[]).spoken());
+            }
+            let mut s = Session::create(&agent.store, "").unwrap();
+            agent.run_turn(&mut s, "go", &null_sink()).await.unwrap();
+            assert!(ws.path().join("one.txt").exists() && ws.path().join("two.txt").exists(), "spoken={spoken}: approved, so it ran");
+            let grants = agent.store.kv_get(&format!("grants:{}", s.id));
+            if spoken {
+                assert_eq!(grants, None, "a spoken turn's change is never granted for the conversation");
+                assert_eq!(answers.asked().len(), 2, "so the second write asks again");
+            } else {
+                assert!(grants.is_some(), "a typed turn's low-risk write is granted for the conversation");
+                assert_eq!(answers.asked().len(), 1, "so the second write does not ask");
+            }
+        }
+    }
+
+    #[tokio::test]
     async fn self_approving_approver_cannot_answer_the_gate() {
         let ws = tempfile::tempdir().unwrap();
         let (args, call) = write_call("a.txt");

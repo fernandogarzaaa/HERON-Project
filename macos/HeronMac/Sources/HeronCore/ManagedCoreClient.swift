@@ -195,4 +195,14 @@ public final class ManagedCoreClient: CoreClientProtocol, @unchecked Sendable {
     public func setSandbox(egress: String, hosts: [String], denyPorts: [Int], maxRepeats: Int) async throws {
         try await current().setSandbox(egress: egress, hosts: hosts, denyPorts: denyPorts, maxRepeats: maxRepeats)
     }
+    public func voices() async throws -> VoiceListing { try await current().voices() }
+    public func speak(text: String, agent: String?) async throws -> AsyncThrowingStream<Data, Error> {
+        try await current().speak(text: text, agent: agent)
+    }
+    public func reportPlayed(text: String, startMs: Int64, endMs: Int64) async throws {
+        try await current().reportPlayed(text: text, startMs: startMs, endMs: endMs)
+    }
+    public func setVoice(_ voice: AgentVoice) async throws { try await current().setVoice(voice) }
+    public func setReadRepliesAloud(_ on: Bool) async throws { try await current().setReadRepliesAloud(on) }
+    public func setEspeakPath(_ path: String) async throws { try await current().setEspeakPath(path) }
 }

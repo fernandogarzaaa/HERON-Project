@@ -1,38 +1,99 @@
 import SwiftUI
 import HeronCore
 
+/// What the voice picker offers: the engines that can speak on this Mac now, and their voices. Until the core has
+/// answered (or when it can't), the built-in catalog stands in.
+struct VoiceOptions: Equatable {
+    var listing: VoiceListing?
+
+    /// The engines to pick from, in the picker's order. An engine that can't speak here is not offered.
+    var engines: [VoiceEngine] {
+        guard let listing else { return VoiceEngine.allCases }
+        let available = listing.availableEngines
+        return VoiceEngine.allCases.filter { available.contains($0.rawValue) }
+    }
+
+    /// The voices of an available engine. The owner's own cloned voice is not offered: nothing records one yet.
+    func voices(for engine: VoiceEngine) -> [VoiceChoice] {
+        guard engines.contains(engine) else { return [] }
+        if let listing {
+            let choices = listing.voices(for: engine.rawValue).filter { $0.id != "owner" }
+            if !choices.isEmpty { return choices }
+        }
+        return VoiceCatalog.voices(for: engine).map { VoiceChoice(engine: engine.rawValue, id: $0, name: $0) }
+    }
+
+    /// Why this voice's engine can't speak, in the core's words. Nil when it can, or the core didn't say.
+    func reason(for voice: AgentVoice) -> String? { listing?.reason(for: voice.engine) }
+
+    /// True when the voice's own engine is one the picker doesn't offer.
+    func isUnavailable(_ voice: AgentVoice) -> Bool {
+        guard let listing else { return false }
+        return !listing.availableEngines.contains(voice.engine)
+    }
+}
+
 /// Settings › Voice, and the same pickers in the agent editor.
 struct VoicePickers: View {
     @Binding var voice: AgentVoice
+    var options: VoiceOptions
+    /// Speaks "Hi, I'm <name>." in the voice that is saved. Nil leaves the preview button out.
+    var onPreview: (() -> Void)?
+    /// False while the chosen voice is not the saved one: the core speaks only saved voices.
+    var canPreview = true
+    var isSpeaking = false
     @Environment(\.heronTheme) private var theme
 
     private var engine: VoiceEngine { VoiceEngine(rawValue: voice.engine) ?? .kokoro }
 
+    private var engineNote: String {
+        switch engine {
+        case .system: "The Mac's own voice."
+        case .kokoro: "Kokoro is the default. Heron starts on af_heart."
+        case .pocket: "Pocket is optional. It is used only when you choose it."
+        }
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: Spacing.s3) {
             Picker("Engine", selection: Binding(get: { engine }, set: { selectEngine($0) })) {
-                ForEach(VoiceEngine.allCases, id: \.self) { Text($0.title).tag($0) }
+                ForEach(options.engines, id: \.self) { Text($0.title).tag($0) }
             }
             .pickerStyle(.segmented)
             .labelsHidden()
             .accessibilityLabel("Voice engine")
-            Picker("Voice", selection: Binding(get: { voice.voiceID }, set: { voice.voiceID = $0 })) {
-                ForEach(VoiceCatalog.voices(for: engine), id: \.self) { id in
-                    Text(id).tag(id)
+            HStack(spacing: Spacing.s2) {
+                Picker("Voice", selection: Binding(get: { voice.voiceID }, set: { voice.voiceID = $0 })) {
+                    ForEach(options.voices(for: engine), id: \.id) { choice in
+                        Text(choice.name).tag(choice.id)
+                    }
+                }
+                .accessibilityLabel("Voice")
+                if let onPreview {
+                    Button(action: onPreview) {
+                        Label(isSpeaking ? "Speaking" : "Preview", systemImage: "play.fill")
+                    }
+                    .buttonStyle(HButtonStyle(.secondary))
+                    .disabled(!canPreview || isSpeaking)
+                    .help(canPreview ? "Hear \"Hi, I'm …\" in this voice" : "Save the voice to hear it")
+                    .accessibilityLabel("Preview voice")
                 }
             }
-            .accessibilityLabel("Voice")
-            Text(engine == .kokoro
-                 ? "Kokoro is the default. Heron starts on af_heart."
-                 : "Pocket is optional. It is used only when you choose it for an agent.")
+            Text(engineNote)
                 .font(HeronFont.callout)
                 .foregroundStyle(theme.ink2)
+            if options.isUnavailable(voice) {
+                Text("Using the Mac's voice: \(options.reason(for: voice) ?? "this voice can't speak on this Mac").")
+                    .font(HeronFont.callout)
+                    .foregroundStyle(theme.ink2)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
         }
     }
 
     private func selectEngine(_ next: VoiceEngine) {
-        let voices = VoiceCatalog.voices(for: next)
-        let id = voices.contains(voice.voiceID) ? voice.voiceID : (next == .kokoro ? AgentVoice.defaultVoiceID : "alba")
+        let voices = options.voices(for: next).map(\.id)
+        let id = voices.contains(voice.voiceID) ? voice.voiceID : (voices.first ?? AgentVoice.defaultVoiceID)
         voice = AgentVoice(engine: next.rawValue, voiceID: id)
     }
 }
@@ -41,16 +102,63 @@ struct VoiceTab: View {
     @Bindable var model: AppModel
     @Environment(\.heronTheme) private var theme
 
+    private var store: SettingsStore { model.settings }
+
     var body: some View {
         VStack(alignment: .leading, spacing: Spacing.s4) {
             Text("Talk uses the microphone on this Mac. Audio stays in memory and is not saved. A spoken yes does not approve anything: approvals stay on screen until you click them.")
                 .foregroundStyle(theme.ink2)
                 .fixedSize(horizontal: false, vertical: true)
-            VoicePickers(voice: Binding(get: { model.preferences.agentVoice }, set: { model.preferences.agentVoice = $0 }))
-            Text("This is Heron's voice. A named agent's voice is chosen on the Agents screen. The Talk button and \(TalkHotKey.label) start and end listening.")
+            VoicePickers(voice: Binding(get: { store.voice }, set: { next in Task { await store.setVoice(next) } }),
+                         options: VoiceOptions(listing: store.voiceListing),
+                         onPreview: { Task { await model.audio.preview(agentName: model.agentName) } },
+                         isSpeaking: model.audio.isSpeaking)
+            if let line = model.audio.voiceLine {
+                Text(line)
+                    .font(HeronFont.callout)
+                    .foregroundStyle(theme.ink2)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Text("This is Heron's voice. A named agent's voice is chosen on the Agents screen. The Talk button and \(TalkHotKey.label) start and end listening. Pressing either also stops Heron talking.")
                 .font(HeronFont.callout)
                 .foregroundStyle(theme.ink3)
                 .fixedSize(horizontal: false, vertical: true)
+            Toggle("Read replies aloud", isOn: Binding(get: { store.readRepliesAloud }, set: { on in Task { await store.setReadRepliesAloud(on) } }))
+            Text("Heron always speaks its answer to something you said. With this on, it also reads the replies of the conversation you have open.")
+                .font(HeronFont.callout)
+                .foregroundStyle(theme.ink3)
+                .fixedSize(horizontal: false, vertical: true)
+            pronunciation
+            if let error = store.voiceError {
+                Text(error).font(HeronFont.callout).foregroundStyle(theme.danger).fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .task { await store.loadVoice() }
+    }
+
+    /// espeak-ng makes Kokoro say words better. It is not bundled (its licence is GPL-3.0): the owner installs it and
+    /// confirms where it is.
+    private var pronunciation: some View {
+        VStack(alignment: .leading, spacing: Spacing.s2) {
+            Text("Pronunciation (espeak-ng)").font(HeronFont.subLabel).foregroundStyle(theme.ink3)
+            if store.espeakPath.isEmpty {
+                Text("Optional. espeak-ng helps Kokoro say names and unusual words. Heron checks only the usual install places, never your PATH, and asks before using what it finds.")
+                    .font(HeronFont.callout).foregroundStyle(theme.ink2).fixedSize(horizontal: false, vertical: true)
+            } else {
+                Text("Using espeak-ng at \(store.espeakPath).").font(HeronFont.callout).foregroundStyle(theme.ink2)
+            }
+            HStack(spacing: Spacing.s2) {
+                Button("Find espeak-ng") { store.findEspeak() }.buttonStyle(HButtonStyle(.secondary))
+                if let found = store.espeakCandidate {
+                    Button("Use \(found)") { Task { await store.useEspeak(found) } }.buttonStyle(HButtonStyle(.primary))
+                }
+                if !store.espeakPath.isEmpty {
+                    Button("Stop using it") { Task { await store.useEspeak("") } }.buttonStyle(HButtonStyle(.secondary))
+                }
+            }
+            if let note = store.espeakNote {
+                Text(note).font(HeronFont.callout).foregroundStyle(theme.ink2).fixedSize(horizontal: false, vertical: true)
+            }
         }
     }
 }

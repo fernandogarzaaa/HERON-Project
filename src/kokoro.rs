@@ -573,4 +573,106 @@ mod tests {
         // A voice id is a file name and nothing else.
         assert!(ready_pinned(bundled.path(), &downloaded, "../af_heart", "", pins).is_err());
     }
+
+    #[test]
+    fn a_voice_id_cannot_reach_outside_the_voice_folders() {
+        use crate::speech::sha256_hex;
+        let root = tempfile::tempdir().unwrap();
+        let model_dir = root.path().join("model");
+        let downloaded = root.path().join("downloaded");
+        std::fs::create_dir_all(&model_dir).unwrap();
+        std::fs::create_dir_all(&downloaded).unwrap();
+        let model = b"model bytes";
+        let (model_sha, heart_sha) = (sha256_hex(model), sha256_hex(b"heart"));
+        let pins = Pins { model: &model_sha, heart: &heart_sha };
+        std::fs::write(model_dir.join(KOKORO_FILE), model).unwrap();
+        // A real, correctly checked bank that sits beside the folders, not in them.
+        std::fs::write(root.path().join("elsewhere.bin"), b"bank").unwrap();
+        std::fs::write(root.path().join("elsewhere.sha256"), sha256_hex(b"bank")).unwrap();
+        for id in ["../elsewhere", "", "a/b", "a.b", "a b"] {
+            assert!(ready_pinned(&model_dir, &downloaded, id, "", pins).is_err(), "{id:?}");
+        }
+        // An empty id is refused even with a file that would answer to it.
+        std::fs::write(model_dir.join(".bin"), b"bank").unwrap();
+        std::fs::write(model_dir.join(".bin.sha256"), sha256_hex(b"bank")).unwrap();
+        assert!(ready_pinned(&model_dir, &downloaded, "", "", pins).is_err());
+        // Letters, digits, `_` and `-` are a file name.
+        std::fs::write(downloaded.join("My-voice_2.bin"), b"bank").unwrap();
+        std::fs::write(downloaded.join("My-voice_2.sha256"), sha256_hex(b"bank")).unwrap();
+        let ready = ready_pinned(&model_dir, &downloaded, "My-voice_2", "", pins).unwrap();
+        assert_eq!(ready.bank, downloaded.join("My-voice_2.bin"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn espeak_is_an_absolute_executable_file_and_a_relative_path_is_never_one() {
+        // `/bin/sh` reached by a relative path that climbs to the root from wherever the test runs.
+        let relative = format!("{}bin/sh", "../".repeat(40));
+        assert!(Path::new(&relative).is_file(), "the probe path must resolve");
+        assert_eq!(espeak_program(&relative), None, "an executable file, but not an absolute path");
+        assert_eq!(espeak_program("/bin/sh"), Some(PathBuf::from("/bin/sh")));
+        assert_eq!(espeak_program("  /bin/sh  "), Some(PathBuf::from("/bin/sh")), "padding is trimmed");
+        assert_eq!(espeak_program(""), None);
+        assert_eq!(espeak_program("/"), None, "a folder is not a program");
+    }
+
+    #[test]
+    fn a_line_ends_its_last_sentence_and_adds_no_empty_one() {
+        assert_eq!(sentence_pieces("Hello there."), ["Hello there."]);
+        assert_eq!(sentence_pieces("One. Two."), ["One.", " Two."]);
+        assert_eq!(sentence_pieces("no stop"), ["no stop"]);
+        assert_eq!(sentence_pieces("one\ntwo!\n"), ["one", "two!"]);
+        assert_eq!(sentence_pieces(""), Vec::<&str>::new());
+    }
+
+    #[test]
+    fn a_long_sentence_is_cut_near_its_middle() {
+        // Nearest the middle wins, whichever way the middle falls.
+        assert_eq!(split_point("aaaa bbbb cccc dddd"), 9, "the space in the middle of 19 characters");
+        assert_eq!(split_point("aa bbbbbbbbbbbbbbbbbbbbbb c dd"), 25, "of three spaces, the later one is nearest the middle");
+        // A clause mark beats a nearer space, and the cut falls after the mark.
+        assert_eq!(split_point("aa:bbbbbbbbbbbbbbbbbbbb ccc ddd"), 3);
+        // Of two clause marks, the one nearer the middle.
+        assert_eq!(split_point("a,bbbbbbbbbbbbbbbbbbbbbb,cccc"), 25);
+        assert_eq!(split_point("aaaa,bbbbbbbbbbbbbbbbbbbb,c"), 5);
+        // A mark or space at the very start or end is no place to cut.
+        assert_eq!(split_point("abcdef,"), 3);
+        assert_eq!(split_point(",abcdef"), 3);
+        assert_eq!(split_point("abcdef "), 3);
+        // No clause, no space: the middle of the word, on a character boundary.
+        assert_eq!(split_point("abcdefghij"), 5);
+        assert_eq!(split_point("\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}"), 4);
+        assert_eq!(split_point("ab"), 1);
+    }
+
+    #[test]
+    fn a_cut_piece_is_measured_again_and_a_single_character_is_kept_whole() {
+        let width = |s: &str| "p".repeat(s.chars().count());
+        // Two characters over a cap of one are cut in two.
+        let two = split_sentences("xy", 1, &width);
+        assert_eq!(two.iter().map(|s| s.text.as_str()).collect::<Vec<_>>(), ["x", "y"]);
+        // One character cannot be cut, so it is kept even though it is over the cap.
+        let one = split_sentences("x", 1, &|_| "pp".to_string());
+        assert_eq!(one, [Sentence { text: "x".into(), phonemes: "pp".into() }]);
+        // A piece exactly at the cap is not cut.
+        let exact = split_sentences("abcd", 4, &width);
+        assert_eq!(exact.iter().map(|s| s.text.as_str()).collect::<Vec<_>>(), ["abcd"]);
+        let over = split_sentences("abcde", 4, &width);
+        assert_eq!(over.iter().map(|s| s.text.as_str()).collect::<Vec<_>>(), ["ab", "cde"]);
+    }
+
+    #[test]
+    fn a_ready_voice_cuts_text_and_cannot_render_without_the_runtime_or_model() {
+        let ready = Ready { model: PathBuf::from("/no/such/model.onnx"), bank: PathBuf::from("/no/such/bank.bin"), espeak: None };
+        let sentences = ready.sentences("Good morning. Hello there!");
+        assert_eq!(sentences.iter().map(|s| s.text.as_str()).collect::<Vec<_>>(), ["Good morning.", "Hello there!"]);
+        assert!(sentences.iter().all(|s| !s.phonemes.is_empty()));
+        // No model to run: an error, never silence passed off as a sound.
+        assert!(ready.render(&sentences[0]).is_err());
+        // Speaking checks the files first, so nothing is played.
+        let dir = tempfile::tempdir().unwrap();
+        let mut session = crate::voice::LiveVoice::new();
+        assert!(speak_kokoro(dir.path(), dir.path(), "af_heart", "", "Hello.", &mut session).is_err());
+        assert!(session.playback().is_empty());
+    }
 }

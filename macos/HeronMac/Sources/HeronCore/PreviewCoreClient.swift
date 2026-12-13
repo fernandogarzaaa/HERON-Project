@@ -12,6 +12,29 @@ public struct PreviewSandboxRequest: Sendable, Equatable {
     }
 }
 
+/// One `GET /api/voice/speak` the preview client took (a test hook).
+public struct PreviewSpeakRequest: Sendable, Equatable {
+    public var text: String
+    public var agent: String?
+
+    public init(text: String, agent: String?) { self.text = text; self.agent = agent }
+}
+
+/// One `POST /api/voice/played` the preview client took (a test hook).
+public struct PreviewPlayedReport: Sendable, Equatable {
+    public var text: String
+    public var startMs: Int64
+    public var endMs: Int64
+
+    public init(text: String, startMs: Int64, endMs: Int64) { self.text = text; self.startMs = startMs; self.endMs = endMs }
+}
+
+/// What the preview core's `GET /api/voice/speak` answers: PCM chunks, or a 503 with a reason.
+public enum PreviewSpeech: Sendable, Equatable {
+    case pcm([Data])
+    case unavailable(String)
+}
+
 /// A `CoreClientProtocol` backed by in-memory sample data. It drives the app shell in U4a, and stays for
 /// previews and tests after U4b adds the live client. Replies are scripted: ask for a "draft" or a "file"
 /// and a tool call waits for approval; say "fail" and the run ends with an `error`.
@@ -323,6 +346,9 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
         lock.withLock { spokenTurns.append((utterance, sessionID, agent)) }
         if let failure = lock.withLock({ sendFailure }) { throw failure }
         guard with({ $0.riskNotice.acceptedVersion == $0.riskNotice.version }) else { throw CoreError.riskNoticeNotAccepted }
+        // As the core does: a stop command stops Heron's speech and starts no run.
+        let spoken = utterance.text.lowercased().trimmingCharacters(in: .whitespacesAndNewlines.union(.punctuationCharacters))
+        if spoken == "stop" || spoken == "not now" { return .stop }
         let origin = utterance.source.rawValue
         let (sid, busy) = lock.withLock { () -> (String, Bool) in
             let sid = talkSessionID ?? "s-\(origin)-\(UUID().uuidString.prefix(8).lowercased())"
@@ -631,7 +657,8 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
             return CoreSettings(workspace: d.workspace, mode: d.mode, ruleNotices: d.ruleNotices,
                          allowSubscriptionUnattended: d.allowSubscriptionUnattended, connections: d.connections,
                          awareness: d.awareness, phoneConnected: false, cliModel: d.cliModel,
-                         egress: d.egress, egressAllow: d.egressAllow, denyLocalPorts: d.denyLocalPorts, maxRepeats: d.maxRepeats)
+                         egress: d.egress, egressAllow: d.egressAllow, denyLocalPorts: d.denyLocalPorts, maxRepeats: d.maxRepeats,
+                         voiceEngine: d.voiceEngine, voiceID: d.voiceID, espeakPath: d.espeakPath, readRepliesAloud: d.readRepliesAloud)
         }
     }
 
@@ -835,6 +862,64 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
             d.egressAllow = hosts
             d.denyLocalPorts = denyPorts
             d.maxRepeats = maxRepeats
+        }
+    }
+
+    // MARK: Speech
+
+    /// Sets what `GET /api/voices` serves (a test hook).
+    public func setVoiceListing(_ listing: VoiceListing) { with { $0.voiceListing = listing } }
+
+    /// Sets what `GET /api/voice/speak` answers from now on (a test hook).
+    public func setSpeech(_ speech: PreviewSpeech) { with { $0.speech = speech } }
+
+    /// Every `speak` request, in order (a test hook).
+    public var speakRequests: [PreviewSpeakRequest] { with { $0.speakRequests } }
+
+    /// Every `reportPlayed` call, in order (a test hook).
+    public var playedReports: [PreviewPlayedReport] { with { $0.playedReports } }
+
+    public func voices() async throws -> VoiceListing { with { $0.voiceListing } }
+
+    public func speak(text: String, agent: String?) async throws -> AsyncThrowingStream<Data, Error> {
+        let speech = with { d -> PreviewSpeech in
+            d.speakRequests.append(PreviewSpeakRequest(text: text, agent: agent))
+            return d.speech
+        }
+        switch speech {
+        case .unavailable(let reason):
+            throw SpeechUnavailable(reason: reason)
+        case .pcm(let chunks):
+            return AsyncThrowingStream<Data, Error> { continuation in
+                for chunk in chunks { continuation.yield(chunk) }
+                continuation.finish()
+            }
+        }
+    }
+
+    public func reportPlayed(text: String, startMs: Int64, endMs: Int64) async throws {
+        with { $0.playedReports.append(PreviewPlayedReport(text: text, startMs: startMs, endMs: endMs)) }
+    }
+
+    /// As the core does: only a voice it can use is kept.
+    public func setVoice(_ voice: AgentVoice) async throws {
+        try with { d in
+            guard voice.engine == AgentVoice.system || VoiceCatalog.isAllowed(voice) else {
+                throw CoreError.failed(voice.voiceID == "owner" ? "Record your own voice before an agent can use it." : "Unknown voice.")
+            }
+            d.voiceEngine = voice.engine
+            d.voiceID = voice.voiceID
+        }
+    }
+
+    public func setReadRepliesAloud(_ on: Bool) async throws { with { $0.readRepliesAloud = on } }
+
+    public func setEspeakPath(_ path: String) async throws {
+        try with { d in
+            guard path.isEmpty || path.hasPrefix("/") else {
+                throw CoreError.failed("espeak_path must be empty or the absolute path to the espeak-ng program.")
+            }
+            d.espeakPath = path
         }
     }
 

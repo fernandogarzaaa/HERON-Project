@@ -4,13 +4,17 @@ import Speech
 
 /// The Mac's microphone and on-device speech recognition.
 /// Buffers live in the recognition request. Nothing is written to a file.
+///
+/// With a `SharedAudioEngine` the microphone is read on the engine Heron speaks on, with voice processing on, so
+/// Heron's own voice is taken out of what Talk hears. Without one it has an engine of its own.
 public final class SystemTalkCapture: TalkCapture, @unchecked Sendable {
     private let lock = NSLock()
+    private let shared: SharedAudioEngine?
     private var engine: AVAudioEngine?
     private var request: SFSpeechAudioBufferRecognitionRequest?
     private var task: SFSpeechRecognitionTask?
 
-    public init() {}
+    public init(shared: SharedAudioEngine? = nil) { self.shared = shared }
 
     public func prepare() async -> TalkReadiness {
         switch await Self.microphone() {
@@ -32,15 +36,21 @@ public final class SystemTalkCapture: TalkCapture, @unchecked Sendable {
         let request = SFSpeechAudioBufferRecognitionRequest()
         request.requiresOnDeviceRecognition = true
         request.shouldReportPartialResults = true
-        let engine = AVAudioEngine()
-        let input = engine.inputNode
-        let format = input.outputFormat(forBus: 0)
         // The buffer is appended to the in-memory request and then dropped. There is no file.
-        input.installTap(onBus: 0, bufferSize: 1024, format: format) { buffer, _ in
-            request.append(buffer)
+        var engine: AVAudioEngine?
+        if let shared {
+            try shared.startCapture { buffer in request.append(buffer) }
+        } else {
+            let own = AVAudioEngine()
+            let input = own.inputNode
+            let format = input.outputFormat(forBus: 0)
+            input.installTap(onBus: 0, bufferSize: 1024, format: format) { buffer, _ in
+                request.append(buffer)
+            }
+            own.prepare()
+            try own.start()
+            engine = own
         }
-        engine.prepare()
-        try engine.start()
         let task = recognizer.recognitionTask(with: request) { result, _ in
             guard let result, result.isFinal else { return }
             onUtterance(result.bestTranscription.formattedString)
@@ -61,6 +71,7 @@ public final class SystemTalkCapture: TalkCapture, @unchecked Sendable {
         self.request = nil
         self.task = nil
         lock.unlock()
+        shared?.stopCapture()
         engine?.inputNode.removeTap(onBus: 0)
         engine?.stop()
         request?.endAudio()

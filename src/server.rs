@@ -4120,6 +4120,75 @@ mod tests {
         assert_eq!(spoken.json().await["reason"], crate::voices::OWNER_LINK_MESSAGE);
     }
 
+    #[tokio::test]
+    async fn a_half_changed_voice_is_still_checked() {
+        // Either field alone is a change to the voice, and the voice as it would be must be real.
+        let h = harness(scripted(vec![]), true, |_| {}).await;
+        let before = h.json("GET", "/settings", Value::Null).await;
+        assert_eq!(h.send("POST", "/settings", json!({"voice_id": "not_a_voice"})).await.status, 400, "id alone");
+        assert_eq!(h.send("POST", "/settings", json!({"voice_engine": "nope"})).await.status, 400, "engine alone");
+        let after = h.json("GET", "/settings", Value::Null).await;
+        assert_eq!((after["voice_engine"].clone(), after["voice_id"].clone()), (before["voice_engine"].clone(), before["voice_id"].clone()));
+    }
+
+    #[tokio::test]
+    async fn an_unrelated_setting_is_not_blocked_by_a_clone_voice_already_in_use() {
+        // Agent Link is on and config.toml still says owner (the speak route refuses it). Saving
+        // something else must not trip the turn-on check: it is for turning the link on only.
+        let h = harness(scripted(vec![]), true, |cfg| {
+            cfg.agent.agent_link = true;
+            cfg.agent.voice_engine = "pocket".into();
+            cfg.agent.voice_id = "owner".into();
+        })
+        .await;
+        let saved = h.send("POST", "/settings", json!({"read_replies_aloud": true})).await;
+        assert_eq!(saved.status, 200);
+        assert_eq!(saved.json().await["read_replies_aloud"], true);
+    }
+
+    #[tokio::test]
+    async fn speak_takes_exactly_the_limit_and_names_heron_as_the_default_agent() {
+        let h = harness(scripted(vec![]), true, |_| {}).await;
+        let at_limit = "a".repeat(MAX_SPEAK_CHARS);
+        assert_eq!(h.send("GET", &format!("/voice/speak?text={at_limit}"), Value::Null).await.status, 503, "the limit itself is taken: the voice is the Mac's own here");
+        // `heron`, in any case of padding or empty, is Heron's own voice from settings, not a lookup.
+        for agent in ["heron", "%20heron%20", "", "%20"] {
+            let reply = h.send("GET", &format!("/voice/speak?text=hi&agent_id={agent}"), Value::Null).await;
+            assert_eq!(reply.status, 503, "agent_id={agent:?} is Heron's own voice");
+        }
+    }
+
+    #[tokio::test]
+    async fn only_the_owner_clone_is_refused_for_agent_link() {
+        // Link on, an ordinary voice: refused for no link reason, so the Mac's own voice is named.
+        let h = harness(scripted(vec![]), true, |cfg| cfg.agent.agent_link = true).await;
+        let reply = h.send("GET", "/voice/speak?text=hello", Value::Null).await;
+        assert_eq!(reply.status, 503);
+        let reason = reply.json().await["reason"].as_str().unwrap_or_default().to_string();
+        assert_ne!(reason, crate::voices::OWNER_LINK_MESSAGE);
+        assert!(reason.contains("Mac"), "{reason}");
+        // Link off, the clone: the link rule does not apply, so that message is not the answer.
+        let h = harness(scripted(vec![]), true, |cfg| {
+            cfg.agent.voice_engine = "pocket".into();
+            cfg.agent.voice_id = "owner".into();
+        })
+        .await;
+        crate::agents::record_owner_voice(&h.app.store, 8_000).unwrap();
+        let reply = h.send("GET", "/voice/speak?text=hello", Value::Null).await;
+        assert_eq!(reply.status, 503);
+        assert_ne!(reply.json().await["reason"], crate::voices::OWNER_LINK_MESSAGE);
+    }
+
+    #[test]
+    fn pcm_is_signed_little_endian_16_bit() {
+        assert_eq!(pcm_s16le(&[]), Vec::<u8>::new());
+        // Full scale either way, silence, and a value beyond the range, which clips.
+        assert_eq!(pcm_s16le(&[0.0, 1.0, -1.0, 2.0]), vec![0x00, 0x00, 0xFF, 0x7F, 0x01, 0x80, 0xFF, 0x7F]);
+        // The low byte comes first: half scale is 16383 = 0x3FFF.
+        assert_eq!(pcm_s16le(&[0.5]), vec![0xFF, 0x3F]);
+        assert_eq!(pcm_s16le(&[0.25, -0.25]).len(), 4, "two bytes a sample");
+    }
+
     fn write(path: &str, content: &str) -> Message {
         ScriptedLlm::tool_call("write_file", json!({"path": path, "content": content}))
     }

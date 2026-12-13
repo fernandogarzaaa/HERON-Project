@@ -801,6 +801,106 @@ mod tests {
     }
 
     #[test]
+    fn a_voice_bank_may_be_downloaded_beside_a_bundled_model() {
+        // The app bundles the model and `af_heart`; another voice the owner downloaded sits in the
+        // Heron home, with its own `.sha256` beside it.
+        let home = tempfile::tempdir().unwrap();
+        let bundle = tempfile::tempdir().unwrap();
+        let stand = Stand::new();
+        stand.put(bundle.path());
+        let downloaded = home.path().join("voices").join(KOKORO);
+        fs::create_dir_all(&downloaded).unwrap();
+        fs::write(downloaded.join("bm_george.bin"), b"george bank").unwrap();
+        fs::write(downloaded.join("bm_george.sha256"), sha256_hex(b"george bank")).unwrap();
+        let george = AgentVoice { engine: KOKORO.into(), voice_id: "bm_george".into() };
+        let (plan, reason) = prepare_in(home.path(), Some(bundle.path()), stand.pins(), linked, &george, false).unwrap();
+        assert_eq!(reason, None);
+        assert_eq!(
+            plan,
+            SpeechPlan::Local { engine: KOKORO.into(), voice_id: "bm_george".into(), model: bundle.path().join(KOKORO_FILE), source: ModelSource::Bundled }
+        );
+        // A downloaded bank that misses its check is removed and named.
+        fs::write(downloaded.join("bm_george.bin"), b"tampered").unwrap();
+        let (plan, reason) = prepare_in(home.path(), Some(bundle.path()), stand.pins(), linked, &george, false).unwrap();
+        assert_eq!(plan, SpeechPlan::System);
+        assert!(reason.unwrap().contains("failed its checksum and was removed"));
+        assert!(!downloaded.join("bm_george.bin").exists());
+    }
+
+    #[test]
+    fn the_bundled_folder_is_the_app_named_absolute_one() {
+        let _guard = ENV.lock().unwrap_or_else(|p| p.into_inner());
+        let before = std::env::var_os(BUNDLED_ENV);
+        std::env::remove_var(BUNDLED_ENV);
+        assert_eq!(bundled_dir(), None, "the app named none");
+        std::env::set_var(BUNDLED_ENV, "kokoro");
+        assert_eq!(bundled_dir(), None, "a relative path is not taken");
+        let absolute = std::env::temp_dir().join("heron-bundled-kokoro");
+        std::env::set_var(BUNDLED_ENV, &absolute);
+        assert_eq!(bundled_dir(), Some(absolute));
+        match before {
+            Some(value) => std::env::set_var(BUNDLED_ENV, value),
+            None => std::env::remove_var(BUNDLED_ENV),
+        }
+    }
+
+    /// Tests that change the process environment take turns.
+    static ENV: Mutex<()> = Mutex::new(());
+
+    #[test]
+    fn a_pin_check_says_whether_the_file_matches() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("bank.bin");
+        fs::write(&path, b"some bank").unwrap();
+        assert!(file_matches_pin(&path, &sha256_hex(b"some bank")));
+        assert!(!file_matches_pin(&path, &sha256_hex(b"another bank")));
+        assert!(!file_matches_pin(&dir.path().join("missing.bin"), &sha256_hex(b"some bank")));
+        assert!(!file_is_kokoro(&path));
+    }
+
+    #[test]
+    fn a_passed_file_is_not_read_again_while_its_size_and_time_hold() {
+        // The documented saving: the 86 MB model is not hashed on every sentence.
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("model.bin");
+        fs::write(&path, b"aaaa").unwrap();
+        let pin = sha256_hex(b"aaaa");
+        assert!(file_matches(&path, &pin));
+        let stamp = fs::metadata(&path).unwrap().modified().unwrap();
+        fs::write(&path, b"bbbb").unwrap();
+        fs::File::options().write(true).open(&path).unwrap().set_modified(stamp).unwrap();
+        assert!(file_matches(&path, &pin), "same size and time: served from memory");
+        // A failure is never remembered: a file that fails is read again once it is right.
+        let other = dir.path().join("other.bin");
+        fs::write(&other, b"cccc").unwrap();
+        assert!(!file_matches(&other, &pin));
+        fs::write(&other, b"aaaa").unwrap();
+        assert!(file_matches(&other, &pin));
+    }
+
+    #[test]
+    fn a_speaker_opens_only_for_a_local_plan_of_a_known_engine() {
+        let home = tempfile::tempdir().unwrap();
+        let local = |engine: &str| SpeechPlan::Local {
+            engine: engine.into(),
+            voice_id: "alba".into(),
+            model: home.path().join("voices").join(engine).join("lm_main.int8.onnx"),
+            source: ModelSource::Downloaded,
+        };
+        // The system voice has no audio to stream.
+        assert!(Speaker::open(home.path(), &SpeechPlan::System, "").unwrap().is_none());
+        // Pocket opens (its files are checked when it renders).
+        let pocket = Speaker::open(home.path(), &local(POCKET), "").unwrap().expect("a pocket speaker");
+        // Kokoro checks its model and bank first, and there are none here.
+        assert!(Speaker::open(home.path(), &local(KOKORO), "").is_err());
+        assert_eq!(Speaker::open(home.path(), &local("mystery"), "").err().map(|e| e.to_string()).as_deref(), Some("unknown voice engine"));
+        // A pocket speaker cuts text into sentences and fails to render without its files.
+        let sentences = pocket.sentences("One thing. Another thing!");
+        assert_eq!(sentences.iter().map(|s| s.text.as_str()).collect::<Vec<_>>(), ["One thing.", "Another thing!"]);
+        assert!(pocket.render(&sentences[0]).is_err(), "no Pocket files here");
+    }
+
+    #[test]
     fn the_published_kokoro_pin_is_a_full_sha256() {
         assert_eq!(KOKORO_SHA256.len(), 64);
         assert!(KOKORO_SHA256.chars().all(|c| c.is_ascii_hexdigit()));

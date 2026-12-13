@@ -122,6 +122,23 @@ public protocol CoreClientProtocol: Sendable {
     func trustToolchain(since: Int?) async throws -> ToolchainStatus
     /// `POST /api/settings`: replaces the egress mode, the allowed hosts, the denied local ports and the repeat limit.
     func setSandbox(egress: String, hosts: [String], denyPorts: [Int], maxRepeats: Int) async throws
+
+    // Speech
+    /// `GET /api/voices`: the engines (with whether each can speak and why not) and the voices to pick from.
+    func voices() async throws -> VoiceListing
+    /// `GET /api/voice/speak?text=&agent_id=`: `text` (at most 2,000 characters) as 16-bit signed little-endian mono PCM at
+    /// 24 kHz, in chunks of whatever size the network gave. Throws `SpeechUnavailable` (503, with the core's reason) when the
+    /// agent's engine can't speak, so the caller uses the Mac's voice. Ending the stream early closes the connection, and the
+    /// core stops making sound. `agent` is a named agent's id; nil is Heron's own voice.
+    func speak(text: String, agent: String?) async throws -> AsyncThrowingStream<Data, Error>
+    /// `POST /api/voice/played`: one sentence the app said, on the host clock (`HostClock`), whatever engine said it.
+    func reportPlayed(text: String, startMs: Int64, endMs: Int64) async throws
+    /// `POST /api/settings {voice_engine, voice_id}`: Heron's own voice. The core refuses a voice it can't use.
+    func setVoice(_ voice: AgentVoice) async throws
+    /// `POST /api/settings {read_replies_aloud}`.
+    func setReadRepliesAloud(_ on: Bool) async throws
+    /// `POST /api/settings {espeak_path}`: the absolute path of espeak-ng, or empty for off. The core refuses a relative path.
+    func setEspeakPath(_ path: String) async throws
 }
 
 /// The `session` event that starts a run.

@@ -41,4 +41,19 @@ mod tests {
         let b = super::now_ms();
         assert!(b > a, "{a} then {b}");
     }
+
+    #[test]
+    fn the_host_clock_counts_milliseconds() {
+        // Over the same interval the host clock agrees with `Instant` in milliseconds: not nanoseconds,
+        // not seconds, not a saturated value. Compared to `Instant` rather than to a fixed bound, so a
+        // loaded machine that oversleeps does not fail it.
+        let start = std::time::Instant::now();
+        let a = super::now_ms();
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        let b = super::now_ms();
+        let wall = i64::try_from(start.elapsed().as_millis()).unwrap();
+        assert!((0..i64::MAX).contains(&a), "{a}");
+        assert!(b - a >= 50, "{a} then {b}");
+        assert!(b - a <= wall * 2 + 5, "{a} then {b}, while {wall} ms passed");
+    }
 }

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- The Mac app speaks. Replies can be read aloud (Settings › Voice › Read replies aloud, off by default) in Heron's own voice, which is now kept in the core with the other settings. The voice picker plays a sample before you choose and lists only voices this Mac can use. Speech goes through one audio engine with Apple's echo cancelling, the system voice included, and stops when you say stop or press Talk. Settings › Voice can find espeak-ng for better pronunciation.
+
 - Heron can speak. The core streams Kokoro speech sentence by sentence (`GET /api/voice/speak`), lists the voices this build can use with the reason any is missing (`GET /api/voices`), and remembers the last three sentences it said, in memory only, so it can tell its own voice from yours later. espeak-ng, if you install it, is used only at a path you confirm and reads its text on stdin. The bundled Kokoro model is never deleted, a fallback to the system voice says why, and the cloned "owner" voice cannot be picked while Agent Link is on. The Apple Silicon app bundles Kokoro; Intel Macs use the system voice. The app asks for the camera with its own description, and the microphone description now covers Agent Link.
 
 - Talk in the Mac app sends what you say to the new spoken-turn route instead of the chat. Until face and voice checks exist, Talk answers and reads as before, but anything it would change or send asks at the desk first, and the Talk sheet says so. Talk and desk conversations are listed under "Heard at the desk" in the sidebar, apart from your own.

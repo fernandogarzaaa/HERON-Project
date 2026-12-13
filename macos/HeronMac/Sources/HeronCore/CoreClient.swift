@@ -469,6 +469,56 @@ public final class CoreClient: CoreClientProtocol, Sendable {
     public func setSandbox(egress: String, hosts: [String], denyPorts: [Int], maxRepeats: Int) async throws {
         try await send("POST", "/settings", body: ["egress": egress, "egress_allow": hosts, "deny_local_ports": denyPorts, "max_repeats": maxRepeats])
     }
+
+    // MARK: Speech
+
+    public func voices() async throws -> VoiceListing { try CoreWire.voices(try await send("GET", "/voices")) }
+
+    /// Starts the request and returns once the headers are in, so a `503 {"reason"}` is thrown here as
+    /// `SpeechUnavailable` and the caller can speak with the Mac's voice. The body is read as it arrives.
+    public func speak(text: String, agent: String?) async throws -> AsyncThrowingStream<Data, Error> {
+        var query = [URLQueryItem(name: "text", value: text)]
+        if let agent = agent?.trimmingCharacters(in: .whitespacesAndNewlines), !agent.isEmpty { query.append(URLQueryItem(name: "agent_id", value: agent)) }
+        let (bytes, http) = try await open(try urlRequest("GET", "/voice/speak", query: query))
+        guard (200..<300).contains(http.statusCode) else {
+            var data = Data()
+            for try await byte in bytes { data.append(byte); if data.count > 64 * 1024 { break } }
+            // `CoreClient.error` reads `error` and `message`; the speak route says why in `reason`.
+            if http.statusCode == 503, let reason = CoreWire.speechReason(data) { throw SpeechUnavailable(reason: reason) }
+            throw Self.error(status: http.statusCode, body: data)
+        }
+        return AsyncThrowingStream { continuation in
+            let reader = Task {
+                do {
+                    var chunk = Data()
+                    for try await byte in bytes {
+                        chunk.append(byte)
+                        if chunk.count >= 4096 {
+                            continuation.yield(chunk)
+                            chunk.removeAll(keepingCapacity: true)
+                        }
+                    }
+                    if !chunk.isEmpty { continuation.yield(chunk) }
+                    continuation.finish()
+                } catch {
+                    continuation.finish(throwing: error)
+                }
+            }
+            // Whoever stops listening closes the connection, and the core stops making sound nobody will hear.
+            continuation.onTermination = { _ in reader.cancel() }
+        }
+    }
+
+    public func reportPlayed(text: String, startMs: Int64, endMs: Int64) async throws {
+        try await send("POST", "/voice/played", body: ["text": text, "start_ms": startMs, "end_ms": endMs])
+    }
+
+    public func setVoice(_ voice: AgentVoice) async throws {
+        try await send("POST", "/settings", body: ["voice_engine": voice.engine, "voice_id": voice.voiceID])
+    }
+
+    public func setReadRepliesAloud(_ on: Bool) async throws { try await send("POST", "/settings", body: ["read_replies_aloud": on]) }
+    public func setEspeakPath(_ path: String) async throws { try await send("POST", "/settings", body: ["espeak_path": path]) }
 }
 
 private struct CodingKeyName: CodingKey {

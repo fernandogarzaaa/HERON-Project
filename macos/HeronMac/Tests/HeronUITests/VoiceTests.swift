@@ -25,13 +25,16 @@ final class VoiceTests: XCTestCase {
         XCTAssertFalse(VoiceCatalog.isAllowed(AgentVoice(engine: "kokoro", voiceID: "alba")))
         XCTAssertFalse(VoiceCatalog.isAllowed(AgentVoice(engine: "pocket", voiceID: "owner")))
         XCTAssertEqual(VoiceCatalog.normalized(AgentVoice(engine: "nope", voiceID: "x")), .kokoroDefault)
+        // Heron's voice lives in the core now: an older build's choice is only read, to be carried over.
         let defaults = TestDefaults.make()
         let preferences = DisplayPreferences(defaults: defaults)
-        XCTAssertEqual(preferences.agentVoice, .kokoroDefault)
-        preferences.agentVoice = AgentVoice(engine: "pocket", voiceID: "bria")
-        XCTAssertEqual(DisplayPreferences(defaults: defaults).agentVoice, AgentVoice(engine: "pocket", voiceID: "bria"))
-        defaults.set("owner", forKey: "voiceID")
-        XCTAssertEqual(DisplayPreferences(defaults: defaults).agentVoice, .kokoroDefault, "an unrecorded clone falls back to af_heart")
+        XCTAssertFalse(preferences.hasLegacyVoice)
+        XCTAssertNil(preferences.legacyVoice())
+        defaults.set("pocket", forKey: DisplayPreferences.LegacyKey.voiceEngine)
+        defaults.set("bria", forKey: DisplayPreferences.LegacyKey.voiceID)
+        XCTAssertEqual(preferences.legacyVoice(), AgentVoice(engine: "pocket", voiceID: "bria"))
+        defaults.set("owner", forKey: DisplayPreferences.LegacyKey.voiceID)
+        XCTAssertNil(preferences.legacyVoice(), "an unrecorded clone is not carried over")
     }
 
     func testANamedAgentKeepsTheVoiceItWasGiven() async throws {

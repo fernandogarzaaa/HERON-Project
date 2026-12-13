@@ -81,6 +81,14 @@ public final class VoiceStore {
         get { utterances.handler }
         set { utterances.handler = newValue }
     }
+    /// Heron's own voice: what a phrase reports about it (`heron_speaking`, `last_playback_end_ms`).
+    public var playback: (any PlaybackTiming)?
+    /// Talk was pressed (button or hotkey). Pressing it ends Heron's speech, whichever way Talk goes.
+    public var onTalkPress: (@MainActor () -> Void)?
+    /// The core took a phrase as a stop command ("stop", "not now"): playback ends.
+    public var onStop: (@MainActor () -> Void)?
+    /// A spoken turn started a run; its reply is read aloud when it arrives.
+    public var onReplyStarted: (@MainActor (_ runID: String) -> Void)?
 
     public init(capture: any TalkCapture = SystemTalkCapture(), clock: @escaping @Sendable () -> Int64 = { HostClock.nowMs() }) {
         self.capture = capture
@@ -93,6 +101,7 @@ public final class VoiceStore {
     }
 
     public func toggle() async {
+        onTalkPress?()
         if microphoneIsOn {
             end()
             return
@@ -143,10 +152,20 @@ public final class VoiceStore {
         let end = clock()
         let start = min(heardUntilMs ?? end, end)
         heardUntilMs = end
-        let spoken = SpokenUtterance(text: turn.words, source: .talk, startMs: start, endMs: end)
+        let spoken = SpokenUtterance(text: turn.words, source: .talk, startMs: start, endMs: end,
+                                     heronSpeaking: playback?.heronSpeaking(from: start, to: end) ?? false,
+                                     lastPlaybackEndMs: playback?.lastPlaybackEndMs)
         do {
             let outcome = try await chat.sendSpoken(spoken)
-            if case .started(let verdict, _) = outcome { lastVerdict = verdict }
+            switch outcome {
+            case .started(let verdict, let runID):
+                lastVerdict = verdict
+                onReplyStarted?(runID)
+            case .stop:
+                onStop?()
+            case .dropped:
+                break
+            }
             sendError = nil
         } catch CoreError.riskNoticeNotAccepted {
             chat.requestRiskNotice()
