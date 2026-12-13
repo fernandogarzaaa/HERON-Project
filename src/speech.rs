@@ -290,21 +290,20 @@ impl Speaker {
 }
 
 /// Whether `path` has the SHA-256 `expected_sha256`. A file that passed is not read again while its
-/// size and modification time stay the same: the Kokoro model is 86 MB, and every spoken sentence
-/// and every voice-list request asks. A failure is never remembered.
+/// stamp ([`FileStamp`]) stays the same: the Kokoro model is 86 MB, and every spoken sentence and
+/// every voice-list request asks. A failure is never remembered.
 fn file_matches(path: &Path, expected_sha256: &str) -> bool {
-    /// (path, pin) -> the size and modification time the file had when it passed.
-    type Passed = HashMap<(PathBuf, String), (u64, SystemTime)>;
+    type Passed = HashMap<(PathBuf, String), FileStamp>;
     static PASSED: OnceLock<Mutex<Passed>> = OnceLock::new();
     let Ok(meta) = fs::metadata(path) else {
         return false;
     };
-    let stamp = meta.modified().ok().map(|modified| (meta.len(), modified));
+    let stamp = FileStamp::of(&meta);
     let key = (path.to_path_buf(), expected_sha256.to_string());
     let passed = PASSED.get_or_init(|| Mutex::new(HashMap::new()));
-    if let Some(stamp) = stamp {
+    if let Some(stamp) = &stamp {
         let seen = passed.lock().unwrap_or_else(|p| p.into_inner());
-        if seen.get(&key) == Some(&stamp) {
+        if seen.get(&key) == Some(stamp) {
             return true;
         }
     }
@@ -328,6 +327,34 @@ fn file_matches(path: &Path, expected_sha256: &str) -> bool {
         }
     }
     ok
+}
+
+/// What a checked file looked like. The modification time alone can be set back by anyone who can
+/// write the file, so a file swapped in under the same name (another inode) or rewritten in place
+/// (a new change time, which no one can set back) is hashed again.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct FileStamp {
+    len: u64,
+    modified: SystemTime,
+    #[cfg(unix)]
+    inode: (u64, u64),
+    #[cfg(unix)]
+    changed: (i64, i64),
+}
+
+impl FileStamp {
+    fn of(meta: &fs::Metadata) -> Option<FileStamp> {
+        #[cfg(unix)]
+        use std::os::unix::fs::MetadataExt;
+        Some(FileStamp {
+            len: meta.len(),
+            modified: meta.modified().ok()?,
+            #[cfg(unix)]
+            inode: (meta.dev(), meta.ino()),
+            #[cfg(unix)]
+            changed: (meta.ctime(), meta.ctime_nsec()),
+        })
+    }
 }
 
 const NOT_BUILT_IN: &str = "isn't built into this copy of Heron";
@@ -858,18 +885,33 @@ mod tests {
         assert!(!file_is_kokoro(&path));
     }
 
+    #[cfg(unix)]
     #[test]
-    fn a_passed_file_is_not_read_again_while_its_size_and_time_hold() {
-        // The documented saving: the 86 MB model is not hashed on every sentence.
+    fn a_passed_file_is_hashed_again_once_it_was_swapped_or_rewritten() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("model.bin");
         fs::write(&path, b"aaaa").unwrap();
         let pin = sha256_hex(b"aaaa");
         assert!(file_matches(&path, &pin));
+        assert!(file_matches(&path, &pin), "an unchanged file still passes");
         let stamp = fs::metadata(&path).unwrap().modified().unwrap();
+        // Some file systems keep the change time to a clock tick: let one pass.
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        // Rewritten in place, same size, its modification time set back.
         fs::write(&path, b"bbbb").unwrap();
         fs::File::options().write(true).open(&path).unwrap().set_modified(stamp).unwrap();
-        assert!(file_matches(&path, &pin), "same size and time: served from memory");
+        assert!(!file_matches(&path, &pin), "rewritten in place: hashed again");
+        // Put right, then swapped for another file of the same size and time under the same name.
+        fs::write(&path, b"aaaa").unwrap();
+        assert!(file_matches(&path, &pin));
+        let stamp = fs::metadata(&path).unwrap().modified().unwrap();
+        let swap = dir.path().join("swap.bin");
+        fs::write(&swap, b"cccc").unwrap();
+        fs::File::options().write(true).open(&swap).unwrap().set_modified(stamp).unwrap();
+        fs::rename(&swap, &path).unwrap();
+        assert_eq!(fs::metadata(&path).unwrap().len(), 4);
+        assert_eq!(fs::metadata(&path).unwrap().modified().unwrap(), stamp);
+        assert!(!file_matches(&path, &pin), "swapped in under the same name: hashed again");
         // A failure is never remembered: a file that fails is read again once it is right.
         let other = dir.path().join("other.bin");
         fs::write(&other, b"cccc").unwrap();

@@ -9,10 +9,16 @@
 use crate::speech::{self, Pins, KOKORO_FILE};
 use anyhow::{bail, Result};
 use std::collections::HashMap;
-use std::io::Write;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
-use std::sync::OnceLock;
+use std::process::{Child, Command, ExitStatus, Stdio};
+use std::sync::{mpsc, OnceLock};
+use std::time::{Duration, Instant};
+
+/// How long espeak-ng may take for one piece of text before it is killed and the letters are used.
+const ESPEAK_TIMEOUT: Duration = Duration::from_secs(2);
+/// The most IPA read back from espeak-ng. A request is at most 2,000 characters.
+const ESPEAK_MAX_OUTPUT: u64 = 64 * 1024;
 
 /// What Kokoro renders at.
 pub const SAMPLE_RATE: u32 = 24_000;
@@ -66,6 +72,14 @@ pub fn phonemes(text: &str, espeak: Option<&Path>) -> String {
 /// Run espeak-ng with the text on stdin. Nothing outside content reaches the command line, so
 /// a text that starts with `-` is only text.
 fn espeak_ipa(program: &Path, text: &str) -> Option<String> {
+    espeak_ipa_within(program, text, ESPEAK_TIMEOUT, ESPEAK_MAX_OUTPUT)
+}
+
+/// [`espeak_ipa`], killing the program when it runs past `timeout` or says more than `max_output`
+/// bytes. The reader and writer threads are not waited for then: a program that left a child
+/// holding its pipes must not hold up speech.
+fn espeak_ipa_within(program: &Path, text: &str, timeout: Duration, max_output: u64) -> Option<String> {
+    let deadline = Instant::now() + timeout;
     let mut child = Command::new(program)
         .args(["-q", "--ipa=3", "-v", "en-us", "--stdin"])
         .stdin(Stdio::piped())
@@ -73,19 +87,52 @@ fn espeak_ipa(program: &Path, text: &str) -> Option<String> {
         .stderr(Stdio::null())
         .spawn()
         .ok()?;
-    let mut stdin = child.stdin.take()?;
+    let (Some(mut stdin), Some(stdout)) = (child.stdin.take(), child.stdout.take()) else {
+        stop(&mut child);
+        return None;
+    };
     let text = text.to_string();
     // A thread writes so a program that answers before it has read everything cannot stall us.
-    let writer = std::thread::spawn(move || {
+    std::thread::spawn(move || {
         let _ = stdin.write_all(text.as_bytes());
     });
-    let out = child.wait_with_output().ok()?;
-    let _ = writer.join();
-    if !out.status.success() {
+    let (sent, read) = mpsc::channel();
+    std::thread::spawn(move || {
+        let mut out = Vec::new();
+        let result = stdout.take(max_output + 1).read_to_end(&mut out).map(|_| out);
+        let _ = sent.send(result);
+    });
+    let out = match read.recv_timeout(timeout) {
+        Ok(Ok(out)) if out.len() as u64 <= max_output => out,
+        _ => {
+            stop(&mut child);
+            return None;
+        }
+    };
+    if !wait_until(&mut child, deadline).is_some_and(|status| status.success()) {
+        stop(&mut child);
         return None;
     }
-    let ipa = String::from_utf8(out.stdout).ok()?;
+    let ipa = String::from_utf8(out).ok()?;
     Some(ipa.replace(['\n', '\r'], " "))
+}
+
+/// The child's exit status, if it ends before `deadline`.
+fn wait_until(child: &mut Child, deadline: Instant) -> Option<ExitStatus> {
+    loop {
+        if let Some(status) = child.try_wait().ok()? {
+            return Some(status);
+        }
+        if Instant::now() >= deadline {
+            return None;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+fn stop(child: &mut Child) {
+    let _ = child.kill();
+    let _ = child.wait();
 }
 
 /// How many phonemes the model will read for `phonemes`.
@@ -389,18 +436,14 @@ pub fn speak_kokoro(
 mod tests {
     use super::*;
 
-    /// Speaks with the real model. It needs the pinned model and `af_heart` in `/tmp/kokoro`; on a
-    /// machine without them it says so and skips.
+    /// Speaks with the real model. It needs the pinned model and `af_heart` in `/tmp/kokoro`. Run
+    /// it with `--ignored`.
     #[cfg(feature = "kokoro")]
     #[test]
+    #[ignore = "needs the pinned Kokoro model and af_heart.bin in /tmp/kokoro"]
     fn kokoro_speaks_in_the_live_session() {
-        let (Ok(model_bytes), Ok(voice_bytes)) = (
-            std::fs::read("/tmp/kokoro/model_q8f16.onnx"),
-            std::fs::read("/tmp/kokoro/af_heart.bin"),
-        ) else {
-            eprintln!("skipped: no pinned Kokoro files in /tmp/kokoro");
-            return;
-        };
+        let model_bytes = std::fs::read("/tmp/kokoro/model_q8f16.onnx").expect("the pinned Kokoro model in /tmp/kokoro");
+        let voice_bytes = std::fs::read("/tmp/kokoro/af_heart.bin").expect("af_heart.bin in /tmp/kokoro");
         let home = tempfile::tempdir().unwrap();
         crate::speech::install_kokoro(home.path(), &model_bytes).unwrap();
         crate::speech::accept_model(
@@ -477,6 +520,48 @@ mod tests {
         assert!(!dir.path().join("pwned").exists());
         // Its answer is what Kokoro reads, kept to the sounds the model knows.
         assert!(ipa.contains('ˈ') && ipa.contains('h'), "{ipa}");
+    }
+
+    /// An executable script in `dir`.
+    #[cfg(unix)]
+    fn script(dir: &Path, name: &str, body: &str) -> PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+        let program = dir.join(name);
+        std::fs::write(&program, format!("#!/bin/sh\n{body}\n")).unwrap();
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+        program
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_espeak_that_hangs_or_floods_is_killed_and_the_letters_are_used() {
+        let dir = tempfile::tempdir().unwrap();
+        let ran = dir.path().join("still-running");
+        let cases = [
+            ("hangs", format!("cat > /dev/null\nsleep 30\ntouch '{}'", ran.display())),
+            ("floods", "cat > /dev/null\nexec yes hhhhhhhh".to_string()),
+            ("silent-and-stuck", "exec sleep 30".to_string()),
+        ];
+        for (name, body) in cases {
+            let program = script(dir.path(), name, &body);
+            let began = Instant::now();
+            let ipa = espeak_ipa_within(&program, "hello", Duration::from_millis(500), 4 * 1024);
+            let took = began.elapsed();
+            assert_eq!(ipa, None, "{name}");
+            assert!(took < Duration::from_secs(5), "{name} held speech up for {took:?}");
+            let spoken = phonemes("hello", Some(&program));
+            assert_eq!(spoken, "hello", "{name}: the letters Kokoro knows stand in");
+        }
+        // The program that slept was killed, so it never got to its next line.
+        std::thread::sleep(Duration::from_millis(200));
+        assert!(!ran.exists());
+        // Within its time and size, an answer is still read.
+        let quick = script(dir.path(), "quick", "cat > /dev/null\necho 'həlˈoʊ'");
+        assert_eq!(espeak_ipa_within(&quick, "hello", Duration::from_secs(5), 4 * 1024).as_deref(), Some("həlˈoʊ "));
+        // Exactly the cap is kept; one byte over is not.
+        let exact = script(dir.path(), "exact", "cat > /dev/null\nprintf 'hhhh'");
+        assert_eq!(espeak_ipa_within(&exact, "hello", Duration::from_secs(5), 4).as_deref(), Some("hhhh"));
+        assert_eq!(espeak_ipa_within(&exact, "hello", Duration::from_secs(5), 3), None);
     }
 
     #[cfg(unix)]

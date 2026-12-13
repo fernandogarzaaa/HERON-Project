@@ -76,19 +76,33 @@ final class AgentLinkTests: XCTestCase {
         XCTAssertEqual(voice.ignoredUtterance, "approve")
     }
 
-    func test_talkShowsOutsideLineWithoutEnrollment() async throws {
-        let capture = FakeTalkCapture()
-        let voice = VoiceStore(capture: capture)
+    func test_talkShowsOutsideLineUntilTheCoreRulesTheWordsTheOwners() async throws {
+        let preview = try await client()
+        let chat = ChatStore(client: preview, now: { self.now })
+        let voice = VoiceStore(capture: FakeTalkCapture())
         XCTAssertNil(voice.outsideLine, "Talk is closed")
         await voice.toggle()
         XCTAssertTrue(voice.microphoneIsOn)
-        XCTAssertEqual(voice.outsideLine, "Heard as outside content: Heron will ask before changing anything")
-        voice.enrollmentExists = true
-        XCTAssertNil(voice.outsideLine, "an enrolled owner is not told their words are outside content")
-        voice.enrollmentExists = false
+        XCTAssertEqual(voice.outsideLine, "Heard as outside content: Heron will ask before changing anything",
+                       "nothing is enrolled, so the line shows before the first ruling")
+        await voice.apply("what's on my calendar", chat: chat)
+        XCTAssertEqual(voice.lastVerdict?.isOwner, false)
+        XCTAssertEqual(voice.outsideLine, LiveVoiceSession.outsideContentLine, "the core ruled it outside content")
         await voice.toggle()
         XCTAssertFalse(voice.microphoneIsOn)
         XCTAssertNil(voice.outsideLine)
+        XCTAssertNil(voice.lastVerdict, "a ruling does not outlive the Talk session it was made in")
+    }
+
+    func test_talkSaysWhenEchoCancellingIsOff() async throws {
+        let capture = FakeTalkCapture()
+        capture.echoCancellationProblem = "no input device"
+        let voice = VoiceStore(capture: capture)
+        XCTAssertNil(voice.echoLine)
+        await voice.toggle()
+        XCTAssertEqual(voice.echoLine, "Echo cancelling is off (no input device), so Talk may hear Heron's own voice.")
+        await voice.toggle()
+        XCTAssertNil(voice.echoLine)
     }
 
     func test_deskSessionsListedUnderHeardAtTheDesk() async throws {
@@ -248,6 +262,58 @@ final class AgentLinkTests: XCTestCase {
         XCTAssertFalse(turn.heronSpeaking)
     }
 
+    func test_talkPhraseStartsWhenTheRecognizerHeardIt() async throws {
+        let preview = try await client()
+        let out = audio(preview)
+        let chat = ChatStore(client: preview, now: { self.now })
+        let clock = ManualClock(500)
+        let voice = VoiceStore(capture: FakeTalkCapture(), clock: { clock.now })
+        voice.playback = out
+        // Talk opens at 500. Heron then reads a reply from 2000 to 3000, and the owner answers at 4500.
+        await voice.toggle()
+        await out.speak("Here is your day.")
+        XCTAssertEqual(out.spans, [PlaybackSpan(startMs: 2_000, endMs: 3_000)])
+        clock.now = 6_000
+        await voice.apply("and tomorrow", chat: chat, startedAtMs: 4_500)
+        let followUp = try XCTUnwrap(preview.sentUtterances.last).utterance
+        XCTAssertEqual(followUp.startMs, 4_500, "the phrase starts where the recognizer heard it, not when Talk opened")
+        XCTAssertEqual(followUp.endMs, 6_000)
+        XCTAssertFalse(followUp.heronSpeaking, "a follow-up after the reply is not heard over Heron's voice")
+
+        // With no timing from the recognizer, the phrase starts no earlier than the last phrase's end.
+        clock.now = 8_000
+        await voice.apply("and the day after", chat: chat)
+        let next = try XCTUnwrap(preview.sentUtterances.last).utterance
+        XCTAssertEqual(next.startMs, 6_000)
+        XCTAssertFalse(next.heronSpeaking)
+
+        // Nor earlier than Heron last went quiet. Within the echo margin of that, it still counts as heard over Heron.
+        let fresh = VoiceStore(capture: FakeTalkCapture(), clock: { clock.now })
+        fresh.playback = out
+        clock.now = 500
+        await fresh.toggle()
+        clock.now = 9_000
+        await fresh.apply("one more thing", chat: chat)
+        let unknown = try XCTUnwrap(preview.sentUtterances.last).utterance
+        XCTAssertEqual(unknown.startMs, 3_000, "Talk opened at 500, but nothing said before 3000 reached this phrase")
+        XCTAssertTrue(unknown.heronSpeaking, "without timing, the phrase may have begun as Heron fell silent")
+    }
+
+    func test_theAppSendsWhenTheRecognizerHeardThePhraseBegin() async throws {
+        let preview = try await client()
+        let capture = FakeTalkCapture()
+        let model = AppModel(client: preview, preferences: DisplayPreferences(defaults: TestDefaults.make()),
+                             audio: audio(preview), capture: capture, now: { self.now })
+        await model.voice.toggle()
+        let heardAt = HostClock.nowMs() - 1_200
+        capture.hear(HeardPhrase(words: "what's on my calendar", startMs: heardAt))
+        await waitUntil("the phrase to reach the core") { !preview.sentUtterances.isEmpty }
+        let turn = try XCTUnwrap(preview.sentUtterances.first).utterance
+        XCTAssertEqual(turn.text, "what's on my calendar")
+        XCTAssertEqual(turn.startMs, heardAt, "the recognizer's start goes to the core")
+        XCTAssertGreaterThanOrEqual(turn.endMs, heardAt)
+    }
+
     func test_talkTurnHeardWhileHeronSpeaksIsMarkedSo() async throws {
         let preview = try await client()
         let engine = FakePlaybackEngine()
@@ -283,6 +349,7 @@ final class AgentLinkTests: XCTestCase {
         await first.value
         XCTAssertFalse(out.isSpeaking)
         XCTAssertEqual(engine.stops, 1)
+        XCTAssertEqual(engine.idles, 1, "a stop lets go of the speaker too")
         XCTAssertEqual(engine.scheduled.count, 1, "the second sentence never plays")
         XCTAssertTrue(voice.microphoneIsOn, "the press still opens Talk")
 
@@ -293,6 +360,7 @@ final class AgentLinkTests: XCTestCase {
         await second.value
         XCTAssertFalse(out.isSpeaking)
         XCTAssertEqual(engine.stops, 2)
+        XCTAssertEqual(engine.idles, 2)
         XCTAssertEqual(preview.sentUtterances.last?.utterance.text, "Not now.")
         XCTAssertNil(voice.lastVerdict, "a stop command starts no turn")
         XCTAssertTrue(preview.sentMessages.isEmpty)
@@ -472,6 +540,29 @@ final class AgentLinkTests: XCTestCase {
         await waitUntil("the typed reply to be read") { preview.speakRequests.count > heard }
     }
 
+    func test_spokenReplyIsReadInTheVoiceOfTheAgentThatAnswered() async throws {
+        let preview = try await client()
+        let mango = try await preview.addAgent(name: "Mango")
+        let engine = FakePlaybackEngine()
+        let model = AppModel(client: preview, preferences: DisplayPreferences(defaults: TestDefaults.make()),
+                             audio: audio(preview, engine: engine), capture: FakeTalkCapture(), now: { self.now })
+        let listed = try await preview.agents()
+        let heron = try XCTUnwrap(listed.first { $0.isDefault })
+        let stream = preview.events(since: nil)
+        model.chat.select(mango)
+        await model.voice.apply("what's on my calendar", chat: model.chat)
+        XCTAssertEqual(preview.sentUtterances.last?.agent, "mango")
+        // The owner moves the chip back to Heron before Mango's answer arrives.
+        model.chat.select(heron)
+        for await event in stream {
+            model.route(event)
+            if case .done = event.kind { break }
+        }
+        await waitUntil("the spoken answer to be read") { !preview.speakRequests.isEmpty }
+        XCTAssertEqual(preview.speakRequests.first?.agent, "mango", "Mango answered, so Mango's voice reads it")
+        await waitUntil("the answer to finish") { !model.audio.isSpeaking }
+    }
+
     func test_espeakFindChecksKnownPathsAndTheOwnerConfirmsOne() async throws {
         let preview = try await client()
         let store = SettingsStore(client: preview)
@@ -524,12 +615,34 @@ final class AgentLinkTests: XCTestCase {
         XCTAssertFalse(older.readRepliesAloud)
     }
 
+    func test_sentencesAreCappedInScalarsAsTheCoreCountsThem() {
+        // One family emoji is one character to Swift and seven scalars to the core. 400 of them, with no space to cut
+        // at, are 400 characters but 2,800 scalars: over the 2,000 the core takes in one request.
+        let family = "👩‍👩‍👧‍👦"
+        let run = String(repeating: family, count: 400)
+        XCTAssertEqual(family.unicodeScalars.count, 7)
+        let pieces = SentenceSplitter.split(run)
+        XCTAssertGreaterThan(pieces.count, 1, "it is split, not sent whole and refused")
+        XCTAssertTrue(pieces.allSatisfy { $0.unicodeScalars.count <= SentenceSplitter.maxSentenceScalars })
+        XCTAssertTrue(pieces.allSatisfy { $0.unicodeScalars.count == $0.count * 7 }, "no emoji is cut in half")
+        XCTAssertEqual(pieces.joined(), run)
+        // A word with an accent mark on every letter cuts between letters, and the marks stay on theirs.
+        let marked = String(repeating: "e\u{301}", count: 1_000)
+        let cut = SentenceSplitter.split("Before. " + marked)
+        XCTAssertEqual(cut.first, "Before.")
+        XCTAssertTrue(cut.allSatisfy { $0.unicodeScalars.count <= SentenceSplitter.maxSentenceScalars })
+        XCTAssertEqual(cut.dropFirst().joined(), marked)
+    }
+
     func test_spokenTextDropsMarkdownMarksAndSplitsIntoSentences() {
         XCTAssertEqual(SpokenText.plain("## Today\n- **Call** Maria at [Northwind](https://example.test)\n- `ls`"), "Today\nCall Maria at Northwind\nls")
         XCTAssertEqual(SentenceSplitter.split("One. Two! Three?"), ["One.", "Two!", "Three?"])
         XCTAssertEqual(SentenceSplitter.split("   "), [])
         let long = Array(repeating: "word", count: 600).joined(separator: " ")
-        XCTAssertTrue(SentenceSplitter.split(long).allSatisfy { $0.count <= SentenceSplitter.maxSentenceCharacters }, "no piece is over what one request takes")
+        let words = SentenceSplitter.split(long)
+        XCTAssertGreaterThan(words.count, 1)
+        XCTAssertTrue(words.allSatisfy { $0.unicodeScalars.count <= SentenceSplitter.maxSentenceScalars }, "no piece is over what one request takes")
+        XCTAssertEqual(words.joined(separator: " "), long, "it is cut between words, and nothing is lost")
         XCTAssertEqual(SentenceSplitter.split("Alpha one. Beta two. Gamma three. Delta four.", limit: 15), ["Alpha one.", "Beta two."],
                        "a long reply stops at the end of the sentence that reaches the cap")
         var decoder = PCMDecoder()
@@ -607,6 +720,18 @@ final class FakeSystemVoice: SystemVoiceRendering, @unchecked Sendable {
 }
 
 /// A clock that reads 1000, 2000, 3000 … each time it is read.
+final class ManualClock: @unchecked Sendable {
+    private let lock = NSLock()
+    private var ms: Int64
+
+    init(_ ms: Int64) { self.ms = ms }
+
+    var now: Int64 {
+        get { lock.withLock { ms } }
+        set { lock.withLock { ms = newValue } }
+    }
+}
+
 final class TickingClock: @unchecked Sendable {
     private let lock = NSLock()
     private var ticks: Int64 = 0

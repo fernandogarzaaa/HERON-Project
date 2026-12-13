@@ -42,8 +42,9 @@ TARGETS="aarch64-apple-darwin x86_64-apple-darwin"
 # The pins must equal KOKORO_SHA256 and KOKORO_HEART_SHA256 in src/speech.rs, which the core checks at
 # startup. Failing here, before the long build, beats shipping files the core would refuse.
 KOKORO_REPO=onnx-community/Kokoro-82M-v1.0-ONNX
-# A commit id of that repo. Set it to pin the download; the SHA-256 check below holds either way.
-KOKORO_REVISION=${KOKORO_REVISION:-main}
+# The commit of that repo whose model_q8f16.onnx and voices/af_heart.bin match the pins. Override it
+# only to try another revision; the SHA-256 check below holds either way.
+KOKORO_REVISION=${KOKORO_REVISION:-1939ad2a8e416c0acfeecc08a694d14ef25f2231}
 KOKORO_CACHE=target/kokoro-cache
 KOKORO_PINS=packaging/macos/kokoro.sha256
 

@@ -1,5 +1,6 @@
 import AVFoundation
 import Foundation
+import os
 
 /// The app's one `AVAudioEngine`: Heron's voice plays on it, and Talk listens on it (agent-link.md §4).
 ///
@@ -13,42 +14,52 @@ import Foundation
 public final class SharedAudioEngine: @unchecked Sendable {
     /// What the player plays: mono, 24 kHz, the core's rate.
     static let playbackFormat = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 24_000, channels: 1, interleaved: false)!
+    private static let logger = Logger(subsystem: Bundle.main.bundleIdentifier ?? "app.heron.desktop", category: "audio")
 
-    private let lock = NSLock()
+    /// Held for a whole start, stop or rebuild, nodes included. The player's completion handlers never take it, so
+    /// stopping a player under it cannot wait on a handler that waits on it.
+    private let lifecycle = NSLock()
     private var engine: AVAudioEngine?
     private var player: AVAudioPlayerNode?
     private var tapped = false
     private var capture: (@Sendable (AVAudioPCMBuffer) -> Void)?
+    private var voiceProcessingError: String?
+    /// Held only to touch `pending` and `lastTicket`, never while a node is stopped.
+    private let lock = NSLock()
     private var pending: [UInt64: @Sendable (Bool) -> Void] = [:]
     private var lastTicket: UInt64 = 0
 
     public init() {}
 
+    /// Why the echo canceller is off for the open capture, or nil while it is on (or nothing listens). Without it,
+    /// Heron's voice reaches Talk at full strength and only the playback spans and the echo drop keep it out.
+    public var voiceProcessingProblem: String? { lifecycle.withLock { voiceProcessingError } }
+
     // MARK: Playback
 
     public func startPlayback() throws {
-        lock.lock()
-        defer { lock.unlock() }
-        try ensureRunningLocked()
+        try lifecycle.withLock { try ensureRunningLocked() }
     }
 
     public func schedule(_ samples: [Float], finished: @escaping @Sendable (Bool) -> Void) {
-        lock.lock()
+        lifecycle.lock()
         guard let player, !samples.isEmpty,
               let buffer = AVAudioPCMBuffer(pcmFormat: Self.playbackFormat, frameCapacity: AVAudioFrameCount(samples.count)),
               let channel = buffer.floatChannelData?[0] else {
-            lock.unlock()
+            lifecycle.unlock()
             finished(false)
             return
         }
+        defer { lifecycle.unlock() }
         buffer.frameLength = AVAudioFrameCount(samples.count)
         samples.withUnsafeBufferPointer { source in
             if let base = source.baseAddress { channel.update(from: base, count: samples.count) }
         }
-        lastTicket += 1
-        let ticket = lastTicket
-        pending[ticket] = finished
-        lock.unlock()
+        let ticket = lock.withLock { () -> UInt64 in
+            lastTicket += 1
+            pending[lastTicket] = finished
+            return lastTicket
+        }
         player.scheduleBuffer(buffer, completionCallbackType: .dataPlayedBack) { [weak self] _ in
             self?.complete(ticket, played: true)
         }
@@ -56,20 +67,17 @@ public final class SharedAudioEngine: @unchecked Sendable {
 
     /// Drops what is queued and answers every unfinished `schedule` with false.
     public func stopPlayback() {
-        lock.lock()
-        let player = self.player
-        let dropped = Array(pending.values)
-        pending.removeAll()
-        lock.unlock()
-        player?.stop()
+        let dropped = lifecycle.withLock { () -> [@Sendable (Bool) -> Void] in
+            let dropped = takePending()
+            player?.stop()
+            return dropped
+        }
         dropped.forEach { $0(false) }
     }
 
     /// Nothing more to play. With no capture open, the engine lets go of the speaker.
     public func idle() {
-        lock.lock()
-        let dropped = capture == nil ? tearDownLocked() : []
-        lock.unlock()
+        let dropped = lifecycle.withLock { capture == nil ? tearDownLocked() : [] }
         dropped.forEach { $0(false) }
     }
 
@@ -77,31 +85,31 @@ public final class SharedAudioEngine: @unchecked Sendable {
 
     /// Opens the microphone on this engine with voice processing on. `handler` gets each buffer, on an audio thread.
     public func startCapture(_ handler: @escaping @Sendable (AVAudioPCMBuffer) -> Void) throws {
-        lock.lock()
-        let dropped = tearDownLocked()
+        lifecycle.lock()
+        var dropped = tearDownLocked()
         capture = handler
         do {
             try ensureRunningLocked()
         } catch {
             capture = nil
-            _ = tearDownLocked()
-            lock.unlock()
+            dropped += tearDownLocked()
+            lifecycle.unlock()
             dropped.forEach { $0(false) }
             throw error
         }
-        lock.unlock()
+        lifecycle.unlock()
         dropped.forEach { $0(false) }
     }
 
     public func stopCapture() {
-        lock.lock()
-        capture = nil
-        let dropped = tearDownLocked()
-        lock.unlock()
+        let dropped = lifecycle.withLock { () -> [@Sendable (Bool) -> Void] in
+            capture = nil
+            return tearDownLocked()
+        }
         dropped.forEach { $0(false) }
     }
 
-    // MARK: Engine (call with the lock held)
+    // MARK: Engine (call with `lifecycle` held)
 
     private func ensureRunningLocked() throws {
         if engine == nil { buildLocked() }
@@ -115,9 +123,15 @@ public final class SharedAudioEngine: @unchecked Sendable {
 
     private func buildLocked() {
         let engine = AVAudioEngine()
+        voiceProcessingError = nil
         if let handler = capture {
             // Voice processing first: it decides the input and output formats the rest is connected with.
-            try? engine.inputNode.setVoiceProcessingEnabled(true)
+            do {
+                try engine.inputNode.setVoiceProcessingEnabled(true)
+            } catch {
+                voiceProcessingError = error.localizedDescription
+                Self.logger.error("Voice processing did not turn on, so Talk hears Heron without echo cancelling: \(error.localizedDescription, privacy: .public)")
+            }
             let input = engine.inputNode
             input.installTap(onBus: 0, bufferSize: 1024, format: input.outputFormat(forBus: 0)) { buffer, _ in handler(buffer) }
             tapped = true
@@ -129,8 +143,10 @@ public final class SharedAudioEngine: @unchecked Sendable {
         self.player = player
     }
 
-    /// Stops and forgets the engine. Returns what was waiting on it, to be answered false outside the lock.
+    /// Stops and forgets the engine. Returns what was waiting on it, to be answered false once `lifecycle` is let go.
+    /// `pending` is emptied before the player stops, so the handlers its stop fires find nothing to answer.
     private func tearDownLocked() -> [@Sendable (Bool) -> Void] {
+        let dropped = takePending()
         if let engine {
             if tapped { engine.inputNode.removeTap(onBus: 0) }
             player?.stop()
@@ -139,15 +155,19 @@ public final class SharedAudioEngine: @unchecked Sendable {
         engine = nil
         player = nil
         tapped = false
-        let dropped = Array(pending.values)
-        pending.removeAll()
+        voiceProcessingError = nil
         return dropped
     }
 
+    private func takePending() -> [@Sendable (Bool) -> Void] {
+        lock.withLock {
+            defer { pending.removeAll() }
+            return Array(pending.values)
+        }
+    }
+
     private func complete(_ ticket: UInt64, played: Bool) {
-        lock.lock()
-        let finished = pending.removeValue(forKey: ticket)
-        lock.unlock()
+        let finished = lock.withLock { pending.removeValue(forKey: ticket) }
         finished?(played)
     }
 }
@@ -182,9 +202,9 @@ public final class SystemVoiceRenderer: SystemVoiceRendering, @unchecked Sendabl
     }
 }
 
-/// Collects the buffers one `AVSpeechSynthesizer.write` call produces, as 24 kHz mono samples. The last buffer it
-/// delivers is empty.
-private final class SpeechCollector: @unchecked Sendable {
+/// Collects the buffers one `AVSpeechSynthesizer.write` call produces, as 24 kHz mono samples. The utterance is done
+/// when the delegate hears it finish: on recent macOS the last buffer holds one frame, not the empty one documented.
+private final class SpeechCollector: NSObject, AVSpeechSynthesizerDelegate, @unchecked Sendable {
     private static let target = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 24_000, channels: 1, interleaved: false)!
     /// A voice that never says it is done must not hold up everything queued behind it.
     private static let patience: TimeInterval = 120
@@ -212,6 +232,7 @@ private final class SpeechCollector: @unchecked Sendable {
         lock.unlock()
         if skip { return }
         let synthesizer = AVSpeechSynthesizer()
+        synthesizer.delegate = self
         lock.lock()
         self.synthesizer = synthesizer
         lock.unlock()
@@ -221,6 +242,14 @@ private final class SpeechCollector: @unchecked Sendable {
         DispatchQueue.main.asyncAfter(deadline: .now() + Self.patience) { [self] in
             self.finish(error: nil)
         }
+    }
+
+    func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didFinish utterance: AVSpeechUtterance) {
+        finish(error: nil)
+    }
+
+    func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didCancel utterance: AVSpeechUtterance) {
+        finish(error: CancellationError())
     }
 
     func cancel() {

@@ -125,9 +125,9 @@ public final class AppModel {
         voice.onTalkPress = { [weak voiceOut] in voiceOut?.stop() }
         voice.onStop = { [weak voiceOut] in voiceOut?.stop() }
         voice.onReplyStarted = { [weak self] runID in self?.replyIsSpoken(runID: runID) }
-        voice.onUtterance = { [weak self] words in
+        voice.onUtterance = { [weak self] phrase in
             guard let self else { return }
-            await self.voice.apply(words, chat: self.chat, approvalWaiting: !self.approvals.live.isEmpty)
+            await self.voice.apply(phrase.words, chat: self.chat, approvalWaiting: !self.approvals.live.isEmpty, startedAtMs: phrase.startMs)
         }
     }
 
@@ -315,7 +315,7 @@ public final class AppModel {
         guard readRuns.insert(runID).inserted else { return }
         if readRuns.count > 64 { readRuns = [runID] }
         spokenRuns.remove(runID)
-        audio.enqueue(text, agent: chat.selectedAgentID)
+        audio.enqueue(text, agent: chat.agent(ofRun: runID) ?? chat.selectedAgentID)
     }
 
     /// A notification is not part of any conversation, so it skips the avatar and the stores.

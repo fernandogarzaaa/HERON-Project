@@ -168,8 +168,14 @@ struct MainView: View {
             if model.voice.microphoneIsOn {
                 Label("Microphone on", systemImage: "mic.fill")
                     .foregroundStyle(theme.danger)
-                    .help(["Talk is on. Audio stays in memory and is not saved.", model.voice.outsideLine].compactMap { $0 }.joined(separator: " "))
-                    .accessibilityLabel(["Microphone on.", model.voice.outsideLine].compactMap { $0 }.joined(separator: " "))
+                    .help(["Talk is on. Audio stays in memory and is not saved.", model.voice.outsideLine, model.voice.echoLine].compactMap { $0 }.joined(separator: " "))
+                    .accessibilityLabel(["Microphone on.", model.voice.outsideLine, model.voice.echoLine].compactMap { $0 }.joined(separator: " "))
+                // The chat shows the whole line under its composer. Elsewhere (Talk started with the hotkey) this says it.
+                if model.selection != .chat, let line = model.voice.outsideLine {
+                    HTag("Heard as outside content", tone: .outside, symbol: "globe")
+                        .help(line)
+                        .accessibilityLabel(line)
+                }
             }
             Button { model.newConversation() } label: { Label("New conversation", systemImage: "square.and.pencil") }
                 .help("New conversation (⌘N)")

@@ -510,7 +510,11 @@ pub(crate) fn save_settings(app: &App, body: &Value) -> std::result::Result<bool
     let mut restart_browser = false;
     app.update_config_choosing(ConfigChange::try_edit(|cfg| {
         restart_browser = body.get("browser_visible").and_then(|v| v.as_bool()).is_some_and(|v| v != cfg.agent.browser_visible);
-        apply_settings(body, cfg).map_err(|e| anyhow::anyhow!(e.1))
+        apply_settings(body, cfg).map_err(|e| anyhow::anyhow!(e.1))?;
+        // Checked again under the config lock, against the settings as they are now: two requests
+        // that each passed on their own copy (one picking the cloned voice, one turning Agent Link
+        // on) cannot both be saved.
+        check_voice_settings(app, body, &cfg.agent).map_err(|e| anyhow::anyhow!(e.1))
     }).setting_mode(mode), chosen)?;
     app.policy.set_local_review(app.cfg().agent.local_reviewer);
     for (channel, ceiling) in ceilings {
@@ -4014,14 +4018,13 @@ mod tests {
     }
 
     /// With the real model, the route streams 16-bit PCM at 24 kHz. Needs the same files in
-    /// `/tmp/kokoro` that `kokoro_speaks_in_the_live_session` reads; without them it says so and skips.
+    /// `/tmp/kokoro` that `kokoro_speaks_in_the_live_session` reads. Run it with `--ignored`.
     #[cfg(feature = "kokoro")]
     #[tokio::test]
+    #[ignore = "needs the pinned Kokoro model and af_heart.bin in /tmp/kokoro"]
     async fn speak_route_streams_pcm_from_the_model() {
-        let (Ok(model), Ok(bank)) = (std::fs::read("/tmp/kokoro/model_q8f16.onnx"), std::fs::read("/tmp/kokoro/af_heart.bin")) else {
-            eprintln!("skipped: no Kokoro files in /tmp/kokoro");
-            return;
-        };
+        let model = std::fs::read("/tmp/kokoro/model_q8f16.onnx").expect("the pinned Kokoro model in /tmp/kokoro");
+        let bank = std::fs::read("/tmp/kokoro/af_heart.bin").expect("af_heart.bin in /tmp/kokoro");
         let h = harness(scripted(vec![]), true, |_| {}).await;
         let home = h.app.cfg().home.clone();
         crate::speech::install_kokoro(&home, &model).unwrap();
@@ -4092,6 +4095,51 @@ mod tests {
         assert_eq!(refused.json().await["error"], crate::voices::OWNER_LINK_MESSAGE);
         assert_eq!(h.json("GET", "/settings", Value::Null).await["voice_id"], json!(crate::voices::AgentVoice::default().voice_id));
         h.json("POST", "/settings", json!({"agent_link": false})).await;
+    }
+
+    /// Agent Link turned on while another change puts the owner's cloned voice in: the request
+    /// checked the settings before that change was saved, and is checked again when it saves.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn agent_link_and_the_owner_voice_cannot_both_be_saved_by_racing_changes() {
+        let h = harness(scripted(vec![]), true, |_| {}).await;
+        let home = h.app.cfg().home.clone();
+        let held = Config { home, ..Default::default() }.lock_file().unwrap();
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let (said, heard) = std::sync::mpsc::channel::<&str>();
+        let (go, gone) = std::sync::mpsc::channel::<()>();
+        let gone = std::sync::Mutex::new(gone);
+        let calls = AtomicUsize::new(0);
+        *h.app.test_hooks.waiting.lock().unwrap() = Some(Arc::new(move || match calls.fetch_add(1, Ordering::SeqCst) {
+            0 => {
+                let _ = said.send("the voice change waits for config.lock");
+                let _ = gone.lock().unwrap().recv();
+            }
+            1 => {
+                let _ = said.send("the link request waits behind it");
+            }
+            _ => {}
+        }));
+        // The voice change has its edit made and waits for config.lock, holding the settings lock.
+        let voicing = h.app.clone();
+        let voice = std::thread::spawn(move || {
+            voicing.update_config(crate::app::ConfigChange::edit(|cfg| {
+                cfg.agent.voice_engine = "pocket".into();
+                cfg.agent.voice_id = "owner".into();
+            }))
+        });
+        assert_eq!(heard.recv().unwrap(), "the voice change waits for config.lock");
+        // The link request reads the settings from before the voice change, passes there, and waits.
+        let linking = h.app.clone();
+        let link = std::thread::spawn(move || save_settings(&linking, &json!({"agent_link": true})).map_err(|e| e.1));
+        assert_eq!(heard.recv().unwrap(), "the link request waits behind it");
+        drop(held);
+        go.send(()).unwrap();
+        voice.join().unwrap().unwrap();
+        let refused = link.join().unwrap().expect_err("Agent Link saved over the owner's cloned voice");
+        assert!(refused.contains("can't turn on") && refused.contains("cloned voice"), "{refused}");
+        let cfg = h.app.cfg();
+        assert!(!(cfg.agent.agent_link && crate::voices::is_owner_clone(&crate::voices::AgentVoice { engine: cfg.agent.voice_engine.clone(), voice_id: cfg.agent.voice_id.clone() })));
+        assert!(!cfg.agent.agent_link);
     }
 
     #[tokio::test]

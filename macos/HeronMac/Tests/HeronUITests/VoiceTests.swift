@@ -151,15 +151,24 @@ final class VoiceTests: XCTestCase {
 
 final class FakeTalkCapture: TalkCapture, @unchecked Sendable {
     var readiness: TalkReadiness = .ready
+    var echoCancellationProblem: String?
     private let lock = NSLock()
     private var running = false
+    private var heard: (@Sendable (HeardPhrase) -> Void)?
     var started: Bool { lock.withLock { running } }
+
+    /// What the recognizer would deliver while Talk is open.
+    func hear(_ phrase: HeardPhrase) {
+        lock.withLock { heard }?(phrase)
+    }
 
     func prepare() async -> TalkReadiness { readiness }
 
-    func start(onUtterance: @escaping @Sendable (String) -> Void) throws {
-        _ = onUtterance
-        lock.withLock { running = true }
+    func start(onUtterance: @escaping @Sendable (HeardPhrase) -> Void) throws {
+        lock.withLock {
+            running = true
+            heard = onUtterance
+        }
     }
 
     func stop() { lock.withLock { running = false } }

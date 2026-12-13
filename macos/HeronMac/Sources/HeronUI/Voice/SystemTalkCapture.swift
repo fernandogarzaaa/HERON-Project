@@ -1,5 +1,6 @@
 import AVFoundation
 import Foundation
+import HeronCore
 import Speech
 
 /// The Mac's microphone and on-device speech recognition.
@@ -16,6 +17,8 @@ public final class SystemTalkCapture: TalkCapture, @unchecked Sendable {
 
     public init(shared: SharedAudioEngine? = nil) { self.shared = shared }
 
+    public var echoCancellationProblem: String? { shared?.voiceProcessingProblem }
+
     public func prepare() async -> TalkReadiness {
         switch await Self.microphone() {
         case .denied: return .microphoneDenied
@@ -29,7 +32,7 @@ public final class SystemTalkCapture: TalkCapture, @unchecked Sendable {
         return .ready
     }
 
-    public func start(onUtterance: @escaping @Sendable (String) -> Void) throws {
+    public func start(onUtterance: @escaping @Sendable (HeardPhrase) -> Void) throws {
         guard let recognizer = SFSpeechRecognizer(), recognizer.supportsOnDeviceRecognition else {
             throw VoiceSessionError.unavailable
         }
@@ -37,23 +40,28 @@ public final class SystemTalkCapture: TalkCapture, @unchecked Sendable {
         request.requiresOnDeviceRecognition = true
         request.shouldReportPartialResults = true
         // The buffer is appended to the in-memory request and then dropped. There is no file.
+        let audioStart = AudioStart()
+        let append: @Sendable (AVAudioPCMBuffer) -> Void = { buffer in
+            audioStart.mark(buffer)
+            request.append(buffer)
+        }
         var engine: AVAudioEngine?
         if let shared {
-            try shared.startCapture { buffer in request.append(buffer) }
+            try shared.startCapture(append)
         } else {
             let own = AVAudioEngine()
             let input = own.inputNode
             let format = input.outputFormat(forBus: 0)
-            input.installTap(onBus: 0, bufferSize: 1024, format: format) { buffer, _ in
-                request.append(buffer)
-            }
+            input.installTap(onBus: 0, bufferSize: 1024, format: format) { buffer, _ in append(buffer) }
             own.prepare()
             try own.start()
             engine = own
         }
         let task = recognizer.recognitionTask(with: request) { result, _ in
             guard let result, result.isFinal else { return }
-            onUtterance(result.bestTranscription.formattedString)
+            let transcription = result.bestTranscription
+            let first = transcription.segments.first.flatMap { $0.duration > 0 ? $0.timestamp : nil }
+            onUtterance(HeardPhrase(words: transcription.formattedString, startMs: audioStart.hostMs(after: first)))
         }
         lock.lock()
         self.engine = engine
@@ -102,5 +110,25 @@ public final class SystemTalkCapture: TalkCapture, @unchecked Sendable {
         case .denied, .restricted, .notDetermined: return .denied
         @unknown default: return .denied
         }
+    }
+}
+
+/// When the recognizer's audio began on the host clock. Segment timestamps count from the request's first buffer.
+private final class AudioStart: @unchecked Sendable {
+    private let lock = NSLock()
+    private var startMs: Int64?
+
+    /// The first buffer arrives once it has been recorded, so its length is taken off.
+    func mark(_ buffer: AVAudioPCMBuffer) {
+        lock.withLock {
+            guard startMs == nil else { return }
+            let lengthMs = Int64(Double(buffer.frameLength) / max(buffer.format.sampleRate, 1) * 1_000)
+            startMs = HostClock.nowMs() - lengthMs
+        }
+    }
+
+    func hostMs(after offset: TimeInterval?) -> Int64? {
+        guard let offset else { return nil }
+        return lock.withLock { startMs.map { $0 + Int64(offset * 1_000) } }
     }
 }

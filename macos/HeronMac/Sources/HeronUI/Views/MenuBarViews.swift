@@ -76,6 +76,9 @@ private struct Panel: View {
                     Text(model.agentName).font(HeronFont.title3).foregroundStyle(theme.ink)
                     Text(model.voice.microphoneIsOn ? "\(model.statusLine) · Microphone on" : model.statusLine)
                         .font(HeronFont.sub).foregroundStyle(model.voice.microphoneIsOn ? theme.danger : theme.ink2)
+                    if let line = model.voice.outsideLine {
+                        Text(line).font(HeronFont.sub).foregroundStyle(theme.outside)
+                    }
                 }
                 Spacer()
             }

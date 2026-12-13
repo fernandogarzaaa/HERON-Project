@@ -139,7 +139,10 @@ public final class AudioOut: PlaybackTiming {
         renders.removeAll()
         isSpeaking = false
         activeSince = nil
-        if wasActive { engine.stop() }
+        guard wasActive else { return }
+        engine.stop()
+        // The stopped work ends under an old generation, so `finished` never idles the engine: it is let go here.
+        engine.idle()
     }
 
     public func heronSpeaking(from startMs: Int64, to endMs: Int64) -> Bool {
@@ -291,9 +294,10 @@ public enum SpokenText {
     }
 }
 
-/// Text cut into sentences, each short enough for one `/voice/speak` request (the core takes 2,000 characters).
+/// Text cut into sentences, each short enough for one `/voice/speak` request. The core takes 2,000 characters as Rust
+/// counts them, which is Unicode scalars, so pieces are measured in scalars and cut between characters.
 public enum SentenceSplitter {
-    public static let maxSentenceCharacters = 1_500
+    public static let maxSentenceScalars = 1_500
 
     /// The sentences of `text`, in order, up to the end of the one that reaches `limit` characters in all.
     public static func split(_ text: String, limit: Int = .max) -> [String] {
@@ -317,24 +321,62 @@ public enum SentenceSplitter {
 
     /// A sentence over the cap is cut between words.
     static func clip(_ sentence: String) -> [String] {
-        guard sentence.count > maxSentenceCharacters else { return [sentence] }
+        guard sentence.unicodeScalars.count > maxSentenceScalars else { return [sentence] }
         var pieces: [String] = []
         var current = ""
+        var size = 0
         for word in sentence.split(separator: " ", omittingEmptySubsequences: true) {
-            if !current.isEmpty, current.count + 1 + word.count > maxSentenceCharacters {
+            var chunks = cut(word)
+            let last = chunks.removeLast()
+            if !chunks.isEmpty, size > 0 {
                 pieces.append(current)
                 current = ""
+                size = 0
             }
-            // A single word over the cap (a pasted address) is cut where it falls.
-            var rest = Substring(word)
-            while rest.count > maxSentenceCharacters {
-                pieces.append(String(rest.prefix(maxSentenceCharacters)))
-                rest = rest.dropFirst(maxSentenceCharacters)
+            pieces.append(contentsOf: chunks)
+            let lastSize = last.unicodeScalars.count
+            if size > 0, size + 1 + lastSize > maxSentenceScalars {
+                pieces.append(current)
+                current = ""
+                size = 0
             }
-            let tail = String(rest)
-            current += current.isEmpty ? tail : " " + tail
+            current += size == 0 ? last : " " + last
+            size += (size == 0 ? 0 : 1) + lastSize
         }
         if !current.isEmpty { pieces.append(current) }
         return pieces
+    }
+
+    /// A word over the cap (a pasted address) is cut between characters. Never empty.
+    private static func cut(_ word: Substring) -> [String] {
+        guard word.unicodeScalars.count > maxSentenceScalars else { return [String(word)] }
+        var chunks: [String] = []
+        var chunk = ""
+        var size = 0
+        for character in word {
+            for part in parts(of: character) {
+                let count = part.unicodeScalars.count
+                if size + count > maxSentenceScalars {
+                    chunks.append(chunk)
+                    chunk = ""
+                    size = 0
+                }
+                chunk += part
+                size += count
+            }
+        }
+        if !chunk.isEmpty { chunks.append(chunk) }
+        return chunks
+    }
+
+    /// A character, or for one longer than the cap (a run of combining marks), its scalars in runs that fit.
+    private static func parts(of character: Character) -> [String] {
+        let scalars = Array(character.unicodeScalars)
+        guard scalars.count > maxSentenceScalars else { return [String(character)] }
+        return stride(from: 0, to: scalars.count, by: maxSentenceScalars).map { start in
+            var view = String.UnicodeScalarView()
+            view.append(contentsOf: scalars[start..<min(start + maxSentenceScalars, scalars.count)])
+            return String(view)
+        }
     }
 }
