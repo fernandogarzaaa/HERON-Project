@@ -691,10 +691,16 @@ async fn utterance_rejects_siri_source() {
     for source in ["siri", "Siri", "SIRI", "shortcuts", ""] {
         assert_eq!(post(source).await, 400, "{source:?}");
     }
-    // The same body as `talk` passes the check that refused it: it stops later, at the risk notice.
-    assert_eq!(post("talk").await, 428);
     assert_eq!(sessions(), before, "a refused turn creates nothing");
     assert!(app.store.audit_log(50).unwrap().iter().all(|row| row.tool != "desk utterance"));
+    // The same body as `talk` passes the check that refused it. On macOS it stops later, at the
+    // risk notice; elsewhere there is no risk notice and the turn is taken.
+    let talk = post("talk").await;
+    if heron::risk_notice::required() {
+        assert_eq!(talk, 428);
+    } else {
+        assert_eq!(talk, 200);
+    }
 }
 
 #[tokio::test]
