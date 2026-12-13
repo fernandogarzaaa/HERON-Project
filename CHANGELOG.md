@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Talk in the Mac app sends what you say to the new spoken-turn route instead of the chat. Until face and voice checks exist, Talk answers and reads as before, but anything it would change or send asks at the desk first, and the Talk sheet says so. Talk and desk conversations are listed under "Heard at the desk" in the sidebar, apart from your own.
+
 - Spoken words are no longer trusted like typed words. The core has a new route, `POST /api/voice/utterance`, that decides for each spoken turn whether it is the owner's. Until face and voice checks exist (and the owner turns on "Trust my verified voice"), every spoken turn is outside content: it goes to its own Talk or desk session, which is tainted from the start, never into the owner's conversation. Every change or send from a spoken turn asks at the desk, once, whatever the mode, allow rules or conversation grants say. The `room` channel can never be set looser than Ask. The unused `POST /voice/wake` route is removed. Siri and Shortcuts (`/api/ask`) are unchanged.
 
 ## 0.3.4 — 2026-12-14

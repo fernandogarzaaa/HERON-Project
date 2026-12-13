@@ -123,6 +123,20 @@ struct ChatView: View {
                     .accessibilityLabel("Microphone on")
                     .help("Talk is on. Audio stays in memory and is not saved.")
             }
+            if let line = model.voice.outsideLine {
+                Label(line, systemImage: "globe")
+                    .font(HeronFont.sub)
+                    .foregroundStyle(theme.outside)
+                    .frame(maxWidth: Spacing.chatColumn, alignment: .leading)
+                    .accessibilityLabel(line)
+            }
+            if let error = model.voice.sendError {
+                Label(error, systemImage: "exclamationmark.triangle")
+                    .font(HeronFont.sub)
+                    .foregroundStyle(theme.danger)
+                    .frame(maxWidth: Spacing.chatColumn, alignment: .leading)
+                    .accessibilityLabel("Talk did not reach Heron. \(error)")
+            }
             HStack {
                 Label(model.state?.workspace ?? "~/Work", systemImage: "folder").labelStyle(.titleAndIcon)
                 Spacer()

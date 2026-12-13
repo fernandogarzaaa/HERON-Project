@@ -49,6 +49,10 @@ public struct LiveVoiceSession: Equatable, Sendable {
 
     /// Words that must never be treated as an answer to an approval card.
     public static let approvalWords: Set<String> = ["yes", "approve", "allow", "allow once", "always"]
+
+    /// Shown while Talk is open and no face and voice are enrolled: the core takes what Talk hears as outside
+    /// content, so anything that would change or send something asks at the desk.
+    public static let outsideContentLine = "Heard as outside content: Heron will ask before changing anything"
 }
 
 public struct SpokenTurn: Equatable, Sendable {

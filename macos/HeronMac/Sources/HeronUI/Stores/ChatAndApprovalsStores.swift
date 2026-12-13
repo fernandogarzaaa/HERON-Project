@@ -163,6 +163,11 @@ public final class ChatStore {
     }
 
     public var title: String { sessions.first { $0.id == currentSessionID }?.title ?? "New conversation" }
+
+    /// The owner's own conversations: everything that was not heard at the desk.
+    public var conversations: [SessionSummary] { sessions.filter { !$0.isHeardAtTheDesk } }
+    /// Talk and hands-free sessions. They are outside content and stay out of the owner's conversations.
+    public var heardAtDesk: [SessionSummary] { sessions.filter(\.isHeardAtTheDesk) }
     public var canSend: Bool { !composer.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !isRunning && liveApproval == nil }
 
     /// The composer chip. Sending names this agent, which beats an `@Name` at the start of the message.
@@ -318,6 +323,33 @@ public final class ChatStore {
         replayHeldEvents()
     }
 
+    /// Sends one spoken turn to the utterance route. The core decides whose words they are and where they go.
+    /// Words that are not provably the owner's run in a Talk session of their own, and the open conversation does
+    /// not change. Only a turn the core puts in the open conversation (the owner's verified words, or Talk heard
+    /// again while a Talk session is open) shows here, as `send` shows a typed message. The open conversation's
+    /// events are held meanwhile, as in `send`, so a fast reply cannot land before its messages exist.
+    public func sendSpoken(_ utterance: SpokenUtterance) async throws -> UtteranceOutcome {
+        // A Talk session is not the owner's conversation, so it is never named as the one a verified turn joins.
+        let owners = sessions.first { $0.id == currentSessionID }?.isHeardAtTheDesk == true ? nil : currentSessionID
+        awaitingStart = true
+        let outcome: UtteranceOutcome
+        do {
+            outcome = try await client.sendUtterance(utterance, sessionID: owners, agent: selectedAgentID)
+        } catch {
+            replayHeldEvents()
+            throw error
+        }
+        if case .started(let verdict, let runID) = outcome, verdict.sessionID == currentSessionID {
+            currentRunID = runID
+            messages.append(ChatMessage(id: "u-\(messages.count)", role: .user, text: utterance.text, steps: [], finished: true, error: nil))
+            messages.append(ChatMessage(id: "a-\(messages.count)", role: .assistant, text: "", steps: [], finished: false, error: nil))
+            isRunning = true
+        }
+        replayHeldEvents()
+        await loadSessions()
+        return outcome
+    }
+
     /// Ends the send's wait and handles what arrived meanwhile, in order. Called once on every path.
     private func replayHeldEvents() {
         guard awaitingStart else { return }
@@ -338,6 +370,9 @@ public final class ChatStore {
     }
 
     public func clearRiskNoticeRequest() { needsRiskNotice = false }
+
+    /// A spoken turn needs the risk notice accepted first, as a typed one does.
+    public func requestRiskNotice() { needsRiskNotice = true }
 
     /// "Try again" on a card: sends what is kept in the box, or else the last message again.
     public func retry() async {
@@ -406,7 +441,13 @@ public final class ChatStore {
 
     public func handle(_ event: CoreEvent) {
         if awaitingStart, event.sessionID != nil { heldEvents.append(event); return }
-        guard accepts(event) else { return }
+        guard accepts(event) else {
+            // A spoken turn runs in a conversation of its own. When it ends, the sidebar learns its title and count.
+            if case .runEnd = event.kind, let sid = event.sessionID, sessions.first(where: { $0.id == sid })?.isHeardAtTheDesk != false {
+                Task { await loadSessions() }
+            }
+            return
+        }
         if event.isRunEnding, let run = event.runID, let current = currentRunID, run != current { return }
         switch event.kind {
         case .session(let id, let runID):
@@ -476,7 +517,7 @@ public final class ChatStore {
         case .runEnd:
             endRun()
             Task { await loadSessions() }
-        case .usage, .model, .notice, .notification, .learned, .resync:
+        case .usage, .model, .notice, .notification, .learned, .verdict, .resync:
             break
         }
     }

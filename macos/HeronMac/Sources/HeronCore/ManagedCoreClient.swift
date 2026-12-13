@@ -7,7 +7,7 @@ import Foundation
 /// * a call made while the core is starting **waits** for its endpoint (it doesn't fail, or the first
 ///   `state()` would fail and first run would be skipped);
 /// * once the core has stopped for good, calls fail with `CoreError.coreStopped` instead of waiting, except
-///   `sendMessage`: a message is the user asking Heron to work, so it starts the core once more and waits;
+///   `sendMessage` and `sendUtterance`: a message, spoken or typed, is the user asking Heron to work, so it starts the core once more and waits;
 /// * `events(since:)` reconnects through whichever endpoint is current, so a restart shows up as the
 ///   `resync` the new core's bus sends for the old position.
 public final class ManagedCoreClient: CoreClientProtocol, @unchecked Sendable {
@@ -120,6 +120,9 @@ public final class ManagedCoreClient: CoreClientProtocol, @unchecked Sendable {
     }
     public func sendMessage(sessionID: String?, message: String, title: String?, agent: String?) async throws -> ChatStart {
         try await currentStartingIfStopped().sendMessage(sessionID: sessionID, message: message, title: title, agent: agent)
+    }
+    public func sendUtterance(_ utterance: SpokenUtterance, sessionID: String?, agent: String?) async throws -> UtteranceOutcome {
+        try await currentStartingIfStopped().sendUtterance(utterance, sessionID: sessionID, agent: agent)
     }
     public func cancel(sessionID: String) async throws -> Bool { try await current().cancel(sessionID: sessionID) }
     public func approve(id: String, decision: ApprovalDecision) async throws { try await current().approve(id: id, decision: decision) }

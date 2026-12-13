@@ -499,6 +499,15 @@ final class ModelDecodingTests: XCTestCase {
         XCTAssertEqual(e.kind, .error(message: "m", code: "cli_logged_out", provider: "OpenCode (router)", version: nil, login: "opencode auth login"))
     }
 
+    /// Agent Link: the sessions list says who started each conversation, and a spoken turn opens with its verdict.
+    func test_sessionOriginAndVerdictDecode() throws {
+        let list = try CoreWire.sessions(Data(#"[{"id":"a","title":"t","updatedAt":1795003200,"messages":2,"pinned":false,"archived":false,"origin":"talk"},{"id":"b","title":"u","updatedAt":1795003100,"messages":1,"origin":"desk"},{"id":"c","title":"v","updatedAt":1795003000,"messages":1}]"#.utf8))
+        XCTAssertEqual(list.map(\.origin), ["talk", "desk", "user"], "an older core does not say, and typed is the default")
+        XCTAssertEqual(list.map(\.isHeardAtTheDesk), [true, true, false])
+        let e = try XCTUnwrap(CoreWire.envelope(Data(#"{"seq":9,"session_id":"a","run_id":"r","type":"verdict","verdict":"outside","reason":"voice_below_threshold"}"#.utf8)).event)
+        XCTAssertEqual(e.kind, .verdict(isOwner: false, reason: "voice_below_threshold"))
+    }
+
     func testParkedLearnedModelNoticeAndCancelledEvents() throws {
         func kind(_ json: String) throws -> CoreEvent.Kind { try XCTUnwrap(CoreWire.envelope(Data(json.utf8)).event).kind }
         XCTAssertEqual(try kind(#"{"seq":1,"type":"approval_parked","id":"a","parked_id":7}"#), .approvalParked(id: "a", parkedID: 7))
