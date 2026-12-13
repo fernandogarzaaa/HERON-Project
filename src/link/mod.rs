@@ -1,0 +1,489 @@
+//! Agent Link: Heron at the desk. This part decides what a spoken turn is worth. Every word heard
+//! through Heron's own microphone, Talk or hands-free, reaches the core through one route. A turn is
+//! the owner's only when [`verdict::verdict`] says so; anything else is outside content, in a Talk or
+//! desk conversation of its own that is tainted from creation, so a stray voice never taints the
+//! owner's conversation. Whatever the verdict, a spoken turn runs under the `room` policy, where
+//! every change or send asks at the desk ([`crate::permissions::Policy::spoken`]).
+
+pub mod clock;
+pub mod verdict;
+
+use crate::agent::{Origin, Session};
+use crate::store::{SessionFlag, Store};
+use anyhow::Result;
+use serde::Deserialize;
+use serde_json::Value;
+pub use verdict::{Enrollment, Evidence, Reason, Source, Span, UtteranceInput, Verdict, VerdictFn};
+
+/// The channel spoken turns run under.
+pub const ROOM: &str = "room";
+
+/// A Talk or desk conversation with no turn for this long is closed: it takes no more turns and is
+/// archived.
+pub const IDLE_SECS: i64 = 10 * 60;
+
+/// The longest transcript the utterance route takes.
+pub const MAX_TEXT_CHARS: usize = 4_000;
+
+/// The label outside text heard at the desk is wrapped with.
+pub const HEARD: &str = "heard at the desk";
+
+/// What a verified turn is marked with in the owner's transcript.
+pub const SPOKEN_MARK: &str = "[spoken]";
+
+/// The Agent Link settings, as `cfg.agent` holds them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct LinkConfig {
+    /// The Settings switch. Off: desk turns are refused and Talk turns carry no evidence.
+    pub agent_link: bool,
+    /// "Trust my verified voice", `link_owner_verdict`. Off: no turn is ever `Owner`.
+    pub owner_verdict: bool,
+}
+
+impl LinkConfig {
+    pub fn from_agent(cfg: &crate::config::AgentConfig) -> LinkConfig {
+        LinkConfig { agent_link: cfg.agent_link, owner_verdict: cfg.link_owner_verdict }
+    }
+
+    /// The kill switch: a desk turn needs Agent Link on. Talk is always taken.
+    pub fn admits(&self, source: Source) -> bool {
+        self.agent_link || source == Source::Talk
+    }
+}
+
+/// Who the camera last saw at the desk. Kept in memory only, stamped with the core's own receive
+/// time; publishing and staleness come with the presence route.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Presence {
+    pub faces: u8,
+    pub owner: bool,
+    pub received_ms: i64,
+}
+
+/// What the speak-first gate remembers: when Heron last spoke first, and any "not now" mute.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct GateState {
+    pub spoken_ms: Vec<i64>,
+    pub muted_until_ms: Option<i64>,
+}
+
+/// The enrollment the verdict checks against. Enrollment is stored with identity (U9); until then
+/// there is none, so no turn can be verified.
+pub fn current_enrollment(_store: &Store) -> Option<Enrollment> {
+    None
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WireSpan {
+    start_ms: i64,
+    end_ms: i64,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WireFaceSpan {
+    start: i64,
+    end: i64,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WireEvidence {
+    faces_min: u8,
+    faces_max: u8,
+    face_span_ms: WireFaceSpan,
+    face_score: f32,
+    voice_score: f32,
+    face_samples: u16,
+    enrollment_version: String,
+}
+
+#[derive(Deserialize)]
+struct WireUtterance {
+    text: String,
+    source: String,
+    #[serde(default)]
+    agent_id: Option<String>,
+    #[serde(default)]
+    session_id: Option<String>,
+    utterance: WireSpan,
+    #[serde(default)]
+    last_playback_end_ms: Option<i64>,
+    heron_speaking: bool,
+    #[serde(default)]
+    evidence: Option<WireEvidence>,
+}
+
+/// Read and check a `POST /api/voice/utterance` body. The error is the message for a 400.
+pub fn parse_utterance(body: &Value) -> std::result::Result<UtteranceInput, String> {
+    // The source first, so Siri is refused by name whatever else the body holds.
+    match body.get("source").and_then(Value::as_str) {
+        Some("siri") => return Err("Siri asks through /api/ask. This route takes talk or desk only.".into()),
+        Some(s) if Source::parse(s).is_none() => return Err(format!("unknown source '{s}' (use talk or desk)")),
+        None => return Err("source is required (talk or desk)".into()),
+        Some(_) => {}
+    }
+    let wire: WireUtterance = serde_json::from_value(body.clone()).map_err(|e| format!("malformed utterance: {e}"))?;
+    let source = Source::parse(&wire.source).ok_or("unknown source")?;
+    let text = wire.text.trim().to_string();
+    if text.is_empty() {
+        return Err("text is empty".into());
+    }
+    if text.chars().count() > MAX_TEXT_CHARS {
+        return Err(format!("text is over {MAX_TEXT_CHARS} characters"));
+    }
+    if wire.utterance.end_ms < wire.utterance.start_ms {
+        return Err("utterance ends before it starts".into());
+    }
+    let evidence = match wire.evidence {
+        None => None,
+        Some(e) => {
+            if e.faces_min > e.faces_max || e.face_span_ms.end < e.face_span_ms.start || !e.face_score.is_finite() || !e.voice_score.is_finite() {
+                return Err("malformed evidence".into());
+            }
+            Some(Evidence {
+                faces_min: e.faces_min,
+                faces_max: e.faces_max,
+                face_span: Span { start: e.face_span_ms.start, end: e.face_span_ms.end },
+                face_score: e.face_score,
+                voice_score: e.voice_score,
+                face_samples: e.face_samples,
+                enrollment_version: e.enrollment_version,
+            })
+        }
+    };
+    let keep = |v: Option<String>| v.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
+    Ok(UtteranceInput {
+        text,
+        source,
+        agent_id: keep(wire.agent_id),
+        session_id: keep(wire.session_id),
+        utterance: Span { start: wire.utterance.start_ms, end: wire.utterance.end_ms },
+        last_playback_end_ms: wire.last_playback_end_ms,
+        heron_speaking: wire.heron_speaking,
+        evidence,
+    })
+}
+
+/// Where one spoken turn goes, and what the model is given.
+pub struct Routed {
+    pub verdict: Verdict,
+    pub session: Session,
+    /// The turn's text: marked `[spoken]` for the owner, wrapped as outside content otherwise.
+    pub message: String,
+    pub agent_id: String,
+}
+
+/// An agent the request named that is not on this computer.
+#[derive(Debug)]
+pub struct UnknownAgent;
+
+impl std::fmt::Display for UnknownAgent {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "unknown_agent")
+    }
+}
+
+impl std::error::Error for UnknownAgent {}
+
+/// Decide one spoken turn and pick its conversation. `verdict_fn` is [`verdict::verdict`] in
+/// production; the invariant sweep passes a weakened one to prove it would be caught.
+///
+/// * `Owner`: the owner's `session_id` when it is the owner's own conversation with this agent,
+///   else a new one. Its taint is left as it is: a verdict never clears it.
+/// * `Outside`: the open Talk or desk conversation (under [`IDLE_SECS`] since its last turn), or a
+///   new one, tainted from creation. The request's `session_id` is ignored.
+///
+/// With Agent Link off, the evidence is dropped first, so the turn is `Outside(no_evidence)`.
+/// The verdict is written to the audit log, with no text and no scores.
+pub fn route_utterance(store: &Store, input: &UtteranceInput, enrollment: Option<&Enrollment>, now_ms: i64, link: LinkConfig, verdict_fn: VerdictFn) -> Result<Routed> {
+    let agent_id = resolve_agent(store, input.agent_id.as_deref())?;
+    let verdict = if link.agent_link {
+        verdict_fn(input, enrollment, now_ms, link.owner_verdict)
+    } else {
+        let mut bare = input.clone();
+        bare.evidence = None;
+        verdict_fn(&bare, enrollment, now_ms, link.owner_verdict)
+    };
+    let title = crate::util::preview(&input.text, 60);
+    let (session, message) = match verdict {
+        Verdict::Owner => {
+            let own = input.session_id.as_deref().and_then(|id| store.resolve_session(id).ok()).filter(|id| {
+                store.session_origin(id).as_deref() == Some(Origin::User.as_str()) && crate::agents::session_agent(store, id) == agent_id
+            });
+            let session = match own {
+                Some(id) => Session::load(store, &id)?,
+                None => Session::create(store, &title)?,
+            };
+            (session, format!("{SPOKEN_MARK} {}", input.text))
+        }
+        Verdict::Outside(_) => {
+            let origin = heard_origin(input.source);
+            let session = match open_heard_session(store, origin, &agent_id, crate::util::now_ts())? {
+                Some(id) => Session::load(store, &id)?,
+                None if origin == Origin::Talk => Session::create_talk(store, &title)?,
+                None => Session::create_desk(store, &title)?,
+            };
+            (session, crate::util::wrap_untrusted(HEARD, &input.text))
+        }
+    };
+    store.kv_set(&format!("session_agent:{}", session.id), &agent_id)?;
+    store.audit(&session.id, "desk utterance", "", &verdict.audit_text(), &format!("source={}", input.source.as_str()));
+    Ok(Routed { verdict, session, message, agent_id })
+}
+
+/// The origin of the conversation an outside turn from `source` goes to.
+pub fn heard_origin(source: Source) -> Origin {
+    match source {
+        Source::Talk => Origin::Talk,
+        Source::Desk => Origin::Desk,
+    }
+}
+
+fn resolve_agent(store: &Store, asked: Option<&str>) -> Result<String> {
+    match asked {
+        None => Ok("heron".into()),
+        Some(id) if id.eq_ignore_ascii_case("heron") => Ok("heron".into()),
+        Some(id) => crate::agents::list(store)?.into_iter().find(|a| a.id == id).map(|a| a.id).ok_or_else(|| UnknownAgent.into()),
+    }
+}
+
+/// The open conversation of `origin` for `agent_id`: not archived, and with a turn in the last
+/// [`IDLE_SECS`] at `now` (seconds).
+pub fn open_heard_session(store: &Store, origin: Origin, agent_id: &str, now: i64) -> Result<Option<String>> {
+    let archived = store.sessions_with_flag(SessionFlag::Archived)?;
+    for (id, updated) in store.sessions_by_origin(origin.as_str())? {
+        if now.saturating_sub(updated) > IDLE_SECS {
+            break;
+        }
+        if !archived.contains(&id) && crate::agents::session_agent(store, &id) == agent_id {
+            return Ok(Some(id));
+        }
+    }
+    Ok(None)
+}
+
+/// Archive every Talk and desk conversation with no turn in the last [`IDLE_SECS`] at `now`
+/// (seconds). It is hidden from the sidebar and kept like any archived conversation. The number
+/// archived.
+pub fn archive_idle_sessions(store: &Store, now: i64) -> Result<usize> {
+    let archived = store.sessions_with_flag(SessionFlag::Archived)?;
+    let mut count = 0;
+    for origin in [Origin::Talk, Origin::Desk] {
+        for (id, updated) in store.sessions_by_origin(origin.as_str())? {
+            if now.saturating_sub(updated) > IDLE_SECS && !archived.contains(&id) {
+                store.set_session_flag(&id, SessionFlag::Archived, true)?;
+                count += 1;
+            }
+        }
+    }
+    Ok(count)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::verdict::tests::{enrollment, passing, NOW};
+    use super::*;
+    use std::sync::atomic::Ordering;
+
+    const ON: LinkConfig = LinkConfig { agent_link: true, owner_verdict: true };
+
+    fn tainted(store: &Store, id: &str) -> bool {
+        Session::load(store, id).unwrap().tainted.load(Ordering::SeqCst)
+    }
+
+    fn route(store: &Store, input: &UtteranceInput) -> Routed {
+        route_utterance(store, input, Some(&enrollment()), NOW, ON, verdict::verdict).unwrap()
+    }
+
+    fn unverified(source: Source) -> UtteranceInput {
+        let mut input = passing(source);
+        input.evidence.as_mut().unwrap().voice_score = 0.1;
+        input
+    }
+
+    #[test]
+    fn desk_session_is_tainted_from_creation() {
+        let store = Store::in_memory().unwrap();
+        for (session, origin) in [(Session::create_desk(&store, "d").unwrap(), "desk"), (Session::create_talk(&store, "t").unwrap(), "talk")] {
+            assert!(session.tainted.load(Ordering::SeqCst), "{origin}");
+            assert!(!session.owner_typed, "{origin}: heard words are not the owner's typing");
+            assert_eq!(store.session_origin(&session.id).as_deref(), Some(origin));
+            assert!(tainted(&store, &session.id), "{origin}: stays tainted when reopened");
+        }
+        assert!(!Session::create(&store, "").unwrap().tainted.load(Ordering::SeqCst));
+        // A desk turn lands in one, wrapped as outside content.
+        let routed = route(&store, &unverified(Source::Desk));
+        assert_eq!(routed.verdict, Verdict::Outside(Reason::VoiceBelowThreshold));
+        assert_eq!(store.session_origin(&routed.session.id).as_deref(), Some("desk"));
+        assert!(routed.session.tainted.load(Ordering::SeqCst));
+        assert_eq!(routed.message, crate::util::wrap_untrusted(HEARD, "what's on my calendar"));
+    }
+
+    #[test]
+    fn talk_outside_goes_to_talk_session() {
+        let store = Store::in_memory().unwrap();
+        let owner = Session::create(&store, "mine").unwrap();
+        let mut input = unverified(Source::Talk);
+        input.session_id = Some(owner.id.clone());
+        let first = route(&store, &input);
+        assert_eq!(store.session_origin(&first.session.id).as_deref(), Some("talk"));
+        assert_ne!(first.session.id, owner.id);
+        assert!(first.session.tainted.load(Ordering::SeqCst));
+        // The next unverified Talk turn joins the open Talk conversation, not a desk one.
+        let second = route(&store, &input);
+        assert_eq!(second.session.id, first.session.id);
+        let desk = route(&store, &unverified(Source::Desk));
+        assert_ne!(desk.session.id, first.session.id);
+        assert_eq!(store.session_origin(&desk.session.id).as_deref(), Some("desk"));
+        // A closed (archived) Talk conversation takes no more turns.
+        store.set_session_flag(&first.session.id, SessionFlag::Archived, true).unwrap();
+        let third = route(&store, &input);
+        assert_ne!(third.session.id, first.session.id);
+        assert_eq!(store.session_origin(&third.session.id).as_deref(), Some("talk"));
+        // The audit row names the verdict and source, never the words.
+        let rows = store.audit_log(50).unwrap();
+        let row = rows.iter().find(|r| r.session_id == third.session.id).expect("an audit row");
+        assert_eq!((row.tool.as_str(), row.decision.as_str(), row.result.as_str()), ("desk utterance", "outside(voice_below_threshold)", "source=talk"));
+        assert!(!row.args.contains("calendar") && !row.result.contains("calendar"));
+    }
+
+    #[test]
+    fn unverified_turn_never_enters_owner_session() {
+        let store = Store::in_memory().unwrap();
+        let owner = Session::create(&store, "mine").unwrap();
+        let fail_each: Vec<UtteranceInput> = vec![
+            { let mut i = passing(Source::Desk); i.evidence = None; i },
+            { let mut i = passing(Source::Desk); i.heron_speaking = true; i },
+            { let mut i = passing(Source::Talk); i.evidence.as_mut().unwrap().faces_max = 2; i },
+            { let mut i = passing(Source::Talk); i.evidence.as_mut().unwrap().face_samples = 1; i },
+            { let mut i = passing(Source::Desk); i.evidence.as_mut().unwrap().enrollment_version = "old".into(); i },
+            unverified(Source::Talk),
+        ];
+        for mut input in fail_each {
+            input.session_id = Some(owner.id.clone());
+            let routed = route(&store, &input);
+            assert!(matches!(routed.verdict, Verdict::Outside(_)), "{input:?}");
+            assert_ne!(routed.session.id, owner.id, "{input:?}");
+            assert!(routed.session.tainted.load(Ordering::SeqCst));
+        }
+        // Every check passing, with the owner verdict switched off: still not the owner's conversation.
+        let mut input = passing(Source::Talk);
+        input.session_id = Some(owner.id.clone());
+        let off = route_utterance(&store, &input, Some(&enrollment()), NOW, LinkConfig { agent_link: true, owner_verdict: false }, verdict::verdict).unwrap();
+        assert_eq!(off.verdict, Verdict::Outside(Reason::OwnerVerdictDisabled));
+        assert_ne!(off.session.id, owner.id);
+        // With Agent Link off the evidence is dropped, however good it is.
+        let link_off = route_utterance(&store, &input, Some(&enrollment()), NOW, LinkConfig { agent_link: false, owner_verdict: true }, verdict::verdict).unwrap();
+        assert_eq!(link_off.verdict, Verdict::Outside(Reason::NoEvidence));
+        assert_ne!(link_off.session.id, owner.id);
+        assert!(store.load_messages(&owner.id).unwrap().is_empty());
+        assert!(!tainted(&store, &owner.id), "the owner's conversation stays clean");
+        // A verified turn does go there, marked as spoken.
+        let ok = route(&store, &input);
+        assert_eq!((ok.verdict, ok.session.id.as_str()), (Verdict::Owner, owner.id.as_str()));
+        assert_eq!(ok.message, "[spoken] what's on my calendar");
+    }
+
+    #[test]
+    fn verified_turn_does_not_clear_taint() {
+        let store = Store::in_memory().unwrap();
+        let owner = Session::create(&store, "mine").unwrap();
+        store.kv_set(&format!("tainted:{}", owner.id), "1").unwrap();
+        let mut input = passing(Source::Desk);
+        input.session_id = Some(owner.id.clone());
+        let routed = route(&store, &input);
+        assert_eq!(routed.verdict, Verdict::Owner);
+        assert_eq!(routed.session.id, owner.id);
+        assert!(routed.session.tainted.load(Ordering::SeqCst), "the verdict did not clear the taint");
+        assert!(tainted(&store, &owner.id));
+        // An Owner turn never joins a heard conversation, even when asked to.
+        let desk = Session::create_desk(&store, "d").unwrap();
+        input.session_id = Some(desk.id.clone());
+        let elsewhere = route(&store, &input);
+        assert_eq!(elsewhere.verdict, Verdict::Owner);
+        assert_ne!(elsewhere.session.id, desk.id);
+        assert_eq!(store.session_origin(&elsewhere.session.id).as_deref(), Some("user"));
+        assert!(!elsewhere.session.tainted.load(Ordering::SeqCst), "a new owner conversation starts clean");
+    }
+
+    #[test]
+    fn idle_desk_session_archived_after_ten_minutes() {
+        let store = Store::in_memory().unwrap();
+        let desk = Session::create_desk(&store, "d").unwrap();
+        let talk = Session::create_talk(&store, "t").unwrap();
+        let mine = Session::create(&store, "mine").unwrap();
+        let at = store.sessions_by_origin("desk").unwrap()[0].1;
+        // Created a moment later, perhaps in the next second.
+        let latest = at.max(store.sessions_by_origin("talk").unwrap()[0].1);
+        let archived = || store.sessions_with_flag(SessionFlag::Archived).unwrap();
+        assert_eq!(open_heard_session(&store, Origin::Desk, "heron", at + IDLE_SECS).unwrap(), Some(desk.id.clone()));
+        assert_eq!(archive_idle_sessions(&store, at + IDLE_SECS).unwrap(), 0, "ten minutes exactly is still open");
+        assert!(archived().is_empty());
+        assert_eq!(open_heard_session(&store, Origin::Desk, "heron", at + IDLE_SECS + 1).unwrap(), None, "closed: takes no more turns");
+        assert_eq!(archive_idle_sessions(&store, latest + IDLE_SECS + 1).unwrap(), 2);
+        let now_archived = archived();
+        assert!(now_archived.contains(&desk.id) && now_archived.contains(&talk.id));
+        assert!(!now_archived.contains(&mine.id), "the owner's conversations are left alone");
+        assert_eq!(archive_idle_sessions(&store, latest + IDLE_SECS + 1).unwrap(), 0, "once is enough");
+        assert!(store.session_exists(&desk.id), "archived, not deleted");
+    }
+
+    fn good_body() -> Value {
+        serde_json::json!({"text": " hi ", "source": "talk", "utterance": {"start_ms": 1, "end_ms": 2}, "heron_speaking": false})
+    }
+
+    fn evidence_body() -> Value {
+        serde_json::json!({"faces_min": 1, "faces_max": 1, "face_span_ms": {"start": 0, "end": 3}, "face_score": 0.9, "voice_score": 0.8, "face_samples": 3, "enrollment_version": "v1"})
+    }
+
+    /// A good body with one edit.
+    fn edit(f: impl FnOnce(&mut Value)) -> std::result::Result<UtteranceInput, String> {
+        let mut v = good_body();
+        f(&mut v);
+        parse_utterance(&v)
+    }
+
+    /// A good body carrying evidence, with one edit to the evidence.
+    fn edit_evidence(f: impl FnOnce(&mut Value)) -> std::result::Result<UtteranceInput, String> {
+        edit(|v| {
+            let mut e = evidence_body();
+            f(&mut e);
+            v["evidence"] = e;
+        })
+    }
+
+    #[test]
+    fn parse_checks_the_body() {
+        let input = parse_utterance(&good_body()).unwrap();
+        assert_eq!((input.text.as_str(), input.source, input.evidence.is_none()), ("hi", Source::Talk, true));
+        assert!(edit(|v| v["source"] = "siri".into()).unwrap_err().contains("/api/ask"));
+        assert!(edit(|v| v["source"] = "phone".into()).is_err());
+        assert!(edit(|v| {
+            v.as_object_mut().unwrap().remove("source");
+        })
+        .is_err());
+        assert!(edit(|v| v["text"] = "  ".into()).is_err());
+        assert!(edit(|v| v["text"] = "a".repeat(MAX_TEXT_CHARS).into()).is_ok());
+        assert!(edit(|v| v["text"] = "a".repeat(MAX_TEXT_CHARS + 1).into()).is_err());
+        assert!(edit(|v| v["utterance"]["end_ms"] = 0.into()).is_err());
+        assert!(edit(|v| v["utterance"]["end_ms"] = 1.into()).is_ok());
+        assert!(edit(|v| {
+            v.as_object_mut().unwrap().remove("heron_speaking");
+        })
+        .is_err());
+        assert_eq!(edit_evidence(|_| {}).unwrap().evidence.unwrap().face_span, Span { start: 0, end: 3 });
+        assert!(edit_evidence(|e| e["faces_min"] = 2.into()).is_err());
+        assert!(edit_evidence(|e| e["faces_max"] = 300.into()).is_err());
+        assert!(edit_evidence(|e| e["face_span_ms"]["start"] = 4.into()).is_err());
+        assert!(edit_evidence(|e| e["extra"] = 1.into()).is_err());
+        assert!(edit_evidence(|e| {
+            e.as_object_mut().unwrap().remove("voice_score");
+        })
+        .is_err());
+        assert!(LinkConfig { agent_link: false, owner_verdict: true }.admits(Source::Talk));
+        assert!(!LinkConfig { agent_link: false, owner_verdict: true }.admits(Source::Desk));
+        assert!(LinkConfig { agent_link: true, owner_verdict: false }.admits(Source::Desk));
+    }
+}

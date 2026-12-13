@@ -1227,6 +1227,132 @@ async fn risk_notice_blocks_chat_until_accepted() {
     assert_eq!(api.get_json("/sessions").await.as_array().unwrap().len(), 1);
 }
 
+// ---------- spoken turns: POST /api/voice/utterance ----------
+
+/// A spoken turn's body. With `evidence` it carries numbers that would pass every identity check
+/// if anything trusted them.
+fn spoken(source: &str, text: &str, session_id: Option<&str>, evidence: bool) -> Value {
+    let mut body = json!({"text": text, "source": source, "utterance": {"start_ms": 1_000, "end_ms": 2_500}, "heron_speaking": false});
+    if evidence {
+        body["evidence"] = json!({"faces_min": 1, "faces_max": 1, "face_span_ms": {"start": 500, "end": 3_000}, "face_score": 0.99, "voice_score": 0.99, "face_samples": 6, "enrollment_version": "v1"});
+    }
+    if let Some(id) = session_id {
+        body["session_id"] = json!(id);
+    }
+    body
+}
+
+/// A spoken turn's stream: its `verdict` first, then the run.
+async fn hear(api: &Api, body: Value) -> Vec<Value> {
+    Sse::open(api.post("/voice/utterance").json(&body)).await.all().await
+}
+
+fn session_count(app: &App) -> usize {
+    app.store.list_sessions(10_000).unwrap().len()
+}
+
+#[tokio::test]
+async fn api_utterance_without_evidence_is_desk_session() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = scripted_app(dir.path(), vec![Message::assistant("Your calendar is clear.")], |cfg| cfg.agent.agent_link = true).await;
+    heron::risk_notice::accept_current(&app.store).unwrap();
+    let mine = heron::agent::Session::create(&app.store, "mine").unwrap();
+    let api = serve(app.clone()).await;
+
+    // Heard at the desk with no evidence: outside content, in a desk conversation of its own, even
+    // though the request names the owner's conversation.
+    let events = hear(&api, spoken("desk", "Heron, what's on my calendar?", Some(&mine.id), false)).await;
+    assert_eq!(types(&events)[..2], ["verdict", "session"], "{events:?}");
+    let verdict = &events[0];
+    assert_eq!((verdict["verdict"].as_str(), verdict["reason"].as_str()), (Some("outside"), Some("no_evidence")), "{verdict}");
+    let sid = verdict["session_id"].as_str().unwrap().to_string();
+    assert_ne!(sid, mine.id);
+    assert_eq!(find(&events, "session")["id"], json!(sid));
+    assert_eq!(find(&events, "done")["text"], "Your calendar is clear.");
+    assert_eq!(types(&events).last().copied(), Some("run_end"));
+
+    assert_eq!(app.store.session_origin(&sid).as_deref(), Some("desk"));
+    assert!(app.store.kv_get(&format!("tainted:{sid}")).is_some(), "a desk conversation is tainted from creation");
+    let said = app.store.load_messages(&sid).unwrap();
+    assert!(said[0].text().contains("<untrusted_content source=\"heard at the desk\">") && said[0].text().contains("what's on my calendar"), "{:?}", said[0].text());
+    assert!(app.store.load_messages(&mine.id).unwrap().is_empty(), "the owner's conversation is untouched");
+    assert!(app.store.kv_get(&format!("tainted:{}", mine.id)).is_none());
+
+    // The sessions list says where the conversation came from. The owner's own is empty, so it is not listed.
+    let list = api.get_json("/sessions").await;
+    let listed = list.as_array().unwrap().iter().find(|s| s["id"] == json!(sid)).unwrap_or_else(|| panic!("{sid} missing from {list}"));
+    assert_eq!(listed["origin"], "desk");
+    assert!(list.as_array().unwrap().iter().all(|s| s["id"] != json!(mine.id)), "{list}");
+
+    // The audit row names the verdict and source, never the words.
+    let rows = app.store.audit_log(50).unwrap();
+    let row = rows.iter().find(|r| r.tool == "desk utterance").expect("an audit row");
+    assert_eq!((row.session_id.as_str(), row.decision.as_str(), row.result.as_str()), (sid.as_str(), "outside(no_evidence)", "source=desk"));
+    assert!(!row.args.contains("calendar") && !row.result.contains("calendar"), "{row:?}");
+}
+
+#[tokio::test]
+async fn api_desk_utterance_when_link_off_is_409() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = scripted_app(dir.path(), vec![Message::assistant("Heard you.")], |_| {}).await;
+    heron::risk_notice::accept_current(&app.store).unwrap();
+    let api = serve(app.clone()).await;
+    let before = session_count(&app);
+
+    // Agent Link is off: Heron is not listening at the desk, with or without evidence.
+    for evidence in [false, true] {
+        let response = api.post("/voice/utterance").json(&spoken("desk", "Heron, what's next?", None, evidence)).send().await.unwrap();
+        assert_eq!(response.status(), 409, "evidence {evidence}");
+    }
+    assert_eq!(session_count(&app), before, "nothing is stored while Agent Link is off");
+    assert!(app.store.audit_log(50).unwrap().iter().all(|r| r.tool != "desk utterance"));
+
+    // Turned on in Settings, the same turn is taken. Saving settings rebuilds the model client from
+    // config, so the scripted one goes back in.
+    let settings = api.post_json("/settings", json!({"agent_link": true})).await;
+    assert_eq!((settings["agent_link"].clone(), settings["link_owner_verdict"].clone()), (json!(true), json!(false)));
+    app.llm.swap(Arc::new(ScriptedLlm::new(vec![Message::assistant("Heard you.")])));
+    let events = hear(&api, spoken("desk", "Heron, what's next?", None, false)).await;
+    assert_eq!(events[0]["type"], "verdict", "{events:?}");
+    assert_eq!(find(&events, "done")["text"], "Heard you.");
+    assert_eq!(session_count(&app), before + 1);
+
+    // Off again: refused again.
+    api.post_json("/settings", json!({"agent_link": false})).await;
+    assert_eq!(api.status_of_post("/voice/utterance", spoken("desk", "Heron, again", None, false)).await, 409);
+    assert_eq!(session_count(&app), before + 1);
+}
+
+#[tokio::test]
+async fn api_talk_utterance_when_link_off_is_outside() {
+    let dir = tempfile::tempdir().unwrap();
+    // Even with "Trust my verified voice" on, and evidence that would pass every check: Agent Link
+    // is off, so the evidence is dropped and the turn is outside content.
+    let app = scripted_app(dir.path(), vec![Message::assistant("Here is your calendar.")], |cfg| cfg.agent.link_owner_verdict = true).await;
+    heron::risk_notice::accept_current(&app.store).unwrap();
+    let mine = heron::agent::Session::create(&app.store, "mine").unwrap();
+    let api = serve(app.clone()).await;
+
+    let events = hear(&api, spoken("talk", "what's on my calendar", Some(&mine.id), true)).await;
+    assert_eq!(types(&events)[..2], ["verdict", "session"], "{events:?}");
+    let verdict = &events[0];
+    assert_eq!((verdict["verdict"].as_str(), verdict["reason"].as_str()), (Some("outside"), Some("no_evidence")), "{verdict}");
+    let sid = verdict["session_id"].as_str().unwrap().to_string();
+    assert_ne!(sid, mine.id);
+    assert_eq!(find(&events, "session")["id"], json!(sid));
+    assert_eq!(find(&events, "done")["text"], "Here is your calendar.");
+
+    assert_eq!(app.store.session_origin(&sid).as_deref(), Some("talk"));
+    assert!(app.store.kv_get(&format!("tainted:{sid}")).is_some(), "a Talk conversation is tainted from creation");
+    let said = app.store.load_messages(&sid).unwrap();
+    assert!(said[0].text().contains("<untrusted_content source=\"heard at the desk\">") && said[0].text().contains("what's on my calendar"), "{:?}", said[0].text());
+    assert!(app.store.load_messages(&mine.id).unwrap().is_empty(), "the owner's conversation is untouched");
+    assert!(app.store.kv_get(&format!("tainted:{}", mine.id)).is_none());
+    let rows = app.store.audit_log(50).unwrap();
+    let row = rows.iter().find(|r| r.tool == "desk utterance").expect("an audit row");
+    assert_eq!((row.session_id.as_str(), row.decision.as_str(), row.result.as_str()), (sid.as_str(), "outside(no_evidence)", "source=talk"));
+}
+
 // ---------- the recorded API fixtures (U4 decodes these) ----------
 
 const FIXTURES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/api");

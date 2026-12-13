@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Spoken words are no longer trusted like typed words. The core has a new route, `POST /api/voice/utterance`, that decides for each spoken turn whether it is the owner's. Until face and voice checks exist (and the owner turns on "Trust my verified voice"), every spoken turn is outside content: it goes to its own Talk or desk session, which is tainted from the start, never into the owner's conversation. Every change or send from a spoken turn asks at the desk, once, whatever the mode, allow rules or conversation grants say. The `room` channel can never be set looser than Ask. The unused `POST /voice/wake` route is removed. Siri and Shortcuts (`/api/ask`) are unchanged.
+
 ## 0.3.4 — 2026-12-14
 
 Safety:

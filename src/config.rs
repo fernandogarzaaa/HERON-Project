@@ -259,6 +259,12 @@ pub struct AgentConfig {
     /// Take an APFS snapshot of this Mac at the start of a run. Off until the owner turns it on.
     /// It does nothing on a computer that is not a Mac.
     pub run_snapshots: bool,
+    /// Agent Link: the camera, microphone and speakers at the desk. Off until the owner turns it on.
+    /// While off, hands-free desk turns are refused and Talk turns carry no evidence.
+    pub agent_link: bool,
+    /// "Trust my verified voice": a spoken turn that passes every identity check counts as the
+    /// owner's. Off until the owner turns it on after seeing the measured rates.
+    pub link_owner_verdict: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -389,6 +395,8 @@ impl Default for AgentConfig {
             wake_word: false,
             wake_phrase: "heron".into(),
             run_snapshots: false,
+            agent_link: false,
+            link_owner_verdict: false,
         }
     }
 }
@@ -1591,6 +1599,8 @@ local_reviewer = false               # when true, an allowed change or send beco
 wake_word = false                    # opt-in. The phrase is matched on this computer and never approves
 wake_phrase = "heron"
 run_snapshots = false                # Mac only: an APFS snapshot at the start of a run. Off until turned on
+agent_link = false                   # Mac only: camera, microphone and speakers at the desk. Nothing spoken approves anything
+link_owner_verdict = false           # trust a verified voice; even then every spoken change or send asks at the desk
 
 [permissions]
 mode = "ask"                         # readonly | ask | auto | yolo

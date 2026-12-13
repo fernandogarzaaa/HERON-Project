@@ -115,6 +115,8 @@ pub struct SessionInfo {
     pub created_at: i64,
     pub updated_at: i64,
     pub messages: i64,
+    /// Where it came from (see [`Store::create_session`]); `talk` and `desk` are heard at the desk.
+    pub origin: String,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -1017,7 +1019,7 @@ impl Store {
     // ---------- sessions ----------
 
     /// A new conversation. `origin` says where it came from: `user`, `telegram`, `schedule`,
-    /// `automation` or `proactive`.
+    /// `automation`, `proactive`, or `talk` and `desk` for words heard at the desk.
     pub fn create_session(&self, title: &str, origin: &str) -> Result<String> {
         let id = uuid::Uuid::new_v4().simple().to_string()[..12].to_string();
         let now = now_ts();
@@ -1076,12 +1078,21 @@ impl Store {
     pub fn list_sessions(&self, limit: usize) -> Result<Vec<SessionInfo>> {
         let db = self.db();
         let mut st = db.prepare(
-            "SELECT s.id, s.title, s.created_at, s.updated_at, (SELECT COUNT(*) FROM messages m WHERE m.session_id=s.id)
+            "SELECT s.id, s.title, s.created_at, s.updated_at, (SELECT COUNT(*) FROM messages m WHERE m.session_id=s.id), s.origin
              FROM sessions s ORDER BY s.updated_at DESC LIMIT ?",
         )?;
         let v = st
-            .query_map([limit as i64], |r| Ok(SessionInfo { id: r.get(0)?, title: r.get(1)?, created_at: r.get(2)?, updated_at: r.get(3)?, messages: r.get(4)? }))?
+            .query_map([limit as i64], |r| Ok(SessionInfo { id: r.get(0)?, title: r.get(1)?, created_at: r.get(2)?, updated_at: r.get(3)?, messages: r.get(4)?, origin: r.get(5)? }))?
             .collect::<rusqlite::Result<_>>()?;
+        Ok(v)
+    }
+
+    /// Conversations that came from `origin`, most recently changed first, each with when it last
+    /// changed.
+    pub fn sessions_by_origin(&self, origin: &str) -> Result<Vec<(String, i64)>> {
+        let db = self.db();
+        let mut st = db.prepare("SELECT id, updated_at FROM sessions WHERE origin=? ORDER BY updated_at DESC, rowid DESC")?;
+        let v = st.query_map([origin], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<_>>()?;
         Ok(v)
     }
 

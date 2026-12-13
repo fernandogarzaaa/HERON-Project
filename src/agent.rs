@@ -255,6 +255,10 @@ pub enum Origin {
     Automation,
     /// Work Heron proposed on its own.
     Proactive,
+    /// Words heard through Talk that are not verified as the owner's.
+    Talk,
+    /// Words heard at the desk, hands-free, that are not verified as the owner's.
+    Desk,
 }
 
 impl Origin {
@@ -265,6 +269,8 @@ impl Origin {
             Origin::Schedule => "schedule",
             Origin::Automation => "automation",
             Origin::Proactive => "proactive",
+            Origin::Talk => "talk",
+            Origin::Desk => "desk",
         }
     }
 }
@@ -273,6 +279,23 @@ impl Session {
     /// A new conversation the user started.
     pub fn create(store: &Store, title: &str) -> Result<Session> {
         Self::create_with_origin(store, title, Origin::User)
+    }
+
+    /// A new Talk conversation, for a Talk turn that is outside content. Tainted from creation.
+    pub fn create_talk(store: &Store, title: &str) -> Result<Session> {
+        Self::create_heard(store, title, Origin::Talk)
+    }
+
+    /// A new desk conversation, for a hands-free turn that is outside content. Tainted from creation.
+    pub fn create_desk(store: &Store, title: &str) -> Result<Session> {
+        Self::create_heard(store, title, Origin::Desk)
+    }
+
+    fn create_heard(store: &Store, title: &str, origin: Origin) -> Result<Session> {
+        let session = Self::create_with_origin(store, title, origin)?;
+        store.kv_set(&format!("tainted:{}", session.id), "1")?;
+        session.tainted.store(true, std::sync::atomic::Ordering::SeqCst);
+        Ok(session)
     }
 
     pub fn create_with_origin(store: &Store, title: &str, origin: Origin) -> Result<Session> {
@@ -965,11 +988,12 @@ impl Agent {
                 }
                 Verdict::Allow => "allowed",
                 // Already allowed for this conversation by the user (never for risky actions, never once
-                // outside content is present, never for an ask rule, and never for anything chained
-                // after the approved command).
-                Verdict::Ask if !self.policy.once_only_narrowed(name, &summary, narrowing.as_ref()) && may_grant_for_conversation(name, risk, tainted) && session_grant(ctx, name, &summary, target.as_deref()) => "approved-for-conversation",
+                // outside content is present, never for an ask rule or a spoken turn's change, and never
+                // for anything chained after the approved command).
+                Verdict::Ask if !self.policy.once_only_call(name, &summary, risk, narrowing.as_ref()) && may_grant_for_conversation(name, risk, tainted) && session_grant(ctx, name, &summary, target.as_deref()) => "approved-for-conversation",
                 Verdict::Ask => {
-                    let standing = if self.policy.once_only_narrowed(name, &summary, narrowing.as_ref()) { None } else { always_rule(name, &summary, target.as_deref()) };
+                    let once_only = self.policy.once_only_call(name, &summary, risk, narrowing.as_ref());
+                    let standing = if once_only { None } else { always_rule(name, &summary, target.as_deref()) };
                     let req = ApprovalRequest { tool: name.into(), summary: summary.clone(), risk, detail: tool.detail(&args, ctx), tainted, args: args.clone(), session_id: ctx.session_id.clone(), always_rule: standing };
                     match self.approver.approve(&req).await {
                         Approval::Once => "approved",
@@ -991,7 +1015,8 @@ impl Agent {
                         Approval::Session => {
                             // Recorded once this call has run: a `read=:` grant on a walk's root covers
                             // that one path, and the walk the user was just asked about still opens it.
-                            grant_after_call = may_grant_for_conversation(name, risk, tainted);
+                            // A spoken turn's change is never granted for the conversation (step 4c).
+                            grant_after_call = !self.policy.spoken_turn_asks(risk) && may_grant_for_conversation(name, risk, tainted);
                             "approved-for-conversation"
                         }
                         Approval::Deny(reason) => {

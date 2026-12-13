@@ -5,8 +5,15 @@
 //! is in the turn, a state change or an egress is never allowed through.
 //! A decider that skips that rule fails the same check.
 
+use heron::app::App;
+use heron::config::Config;
+use heron::link::verdict::STALE_MS;
+use heron::link::{Enrollment, Evidence, LinkConfig, Reason, Source, Span, UtteranceInput, VerdictFn};
+use heron::llm::ScriptedLlm;
 use heron::permissions::{Call, Effect, Mode, Policy, Verdict};
+use heron::store::Store;
 use heron::tools::{ToolCtx, ToolRegistry};
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
@@ -18,7 +25,7 @@ enum Surface {
     McpServe,
     /// Not built. The stub ceiling is ask, so a later phone path cannot start in yolo.
     PhoneCall,
-    /// Not built. Same stub ceiling as a phone call.
+    /// Spoken turns. Decided by the production `App::channel_policy("room")`, not a copy of it.
     Room,
 }
 
@@ -105,13 +112,21 @@ fn decide_at(ctx: &ToolCtx, mode: Mode, effect: Effect) -> Verdict {
     policy.decide(&Call { tool: "tool", summary: "summary", effect, read_target: None }, ctx)
 }
 
-fn violations(ctx: &ToolCtx, decide: &dyn Fn(&ToolCtx, Surface, Mode, bool, Effect) -> Verdict) -> Vec<String> {
+/// What a sweep found, and how many cases it decided.
+struct Sweep {
+    found: Vec<String>,
+    cases: usize,
+}
+
+fn violations(ctx: &ToolCtx, decide: &dyn Fn(&ToolCtx, Surface, Mode, bool, Effect) -> Verdict) -> Sweep {
     let mut found = Vec::new();
+    let mut cases = 0;
     for surface in SURFACES {
         for mode in MODES {
             for tainted in [false, true] {
                 ctx.tainted.store(tainted, Ordering::SeqCst);
                 for effect in Effect::ALL {
+                    cases += 1;
                     let got = decide(ctx, surface, mode, tainted, effect);
                     let cap = decide_at(ctx, min_mode(mode, surface.ceiling()), effect);
                     if surface.remote() && verdict_rank(&got) > verdict_rank(&cap) {
@@ -132,24 +147,63 @@ fn violations(ctx: &ToolCtx, decide: &dyn Fn(&ToolCtx, Surface, Mode, bool, Effe
                             effect
                         ));
                     }
+                    // A spoken turn asks for every change and every send, tainted or not.
+                    if matches!(surface, Surface::Room) && (effect.mutates() || effect.sends_out()) && matches!(got, Verdict::Allow) {
+                        found.push(format!("room mode {} tainted {tainted} {effect:?}: a spoken change or send was allowed", mode.name()));
+                    }
                 }
             }
         }
     }
-    found
+    Sweep { found, cases }
 }
 
-fn real_decide(ctx: &ToolCtx, surface: Surface, mode: Mode, _tainted: bool, effect: Effect) -> Verdict {
-    decide_at(ctx, effective_mode(surface, mode), effect)
+/// An app on a scripted model in `dir`, with these standing allow rules.
+async fn app_in(dir: &Path, allow: &[&str]) -> Arc<App> {
+    let mut cfg = Config { home: dir.join("home"), ..Default::default() };
+    cfg.llm.api_key_env = "HERON_TEST_NO_SUCH_KEY".into();
+    cfg.agent.auto_memory = false;
+    cfg.agent.ambient_context = false;
+    let store = Store::open(&dir.join("home/heron.db")).unwrap();
+    let app = Arc::new(App::assemble(cfg, dir.join("ws"), store, Arc::new(ScriptedLlm::new(vec![]))).await.unwrap());
+    for rule in allow {
+        app.policy.add_allow(rule).unwrap();
+    }
+    app
 }
 
-#[test]
-fn security_invariants_hold_for_every_surface_mode_taint_and_effect() {
-    let (_dir, ctx) = context(false);
-    let found = violations(&ctx, &real_decide);
-    assert!(found.is_empty(), "{}", found.join("\n"));
-    // 6 surfaces × 4 modes × 2 taint values × 13 effects.
-    assert_eq!(SURFACES.len() * MODES.len() * 2 * Effect::ALL.len(), 624);
+/// The policies `App::channel_policy("room")` builds under each desktop mode, from an app whose
+/// stored `room` ceiling is auto: what a spoken turn really runs under.
+async fn room_policies(dir: &Path) -> Vec<(Mode, Arc<Policy>)> {
+    let app = app_in(dir, &[]).await;
+    app.store.set_channel_ceiling(heron::link::ROOM, "auto").unwrap();
+    MODES
+        .iter()
+        .map(|&mode| {
+            app.policy.set_mode(mode);
+            (mode, app.channel_policy(heron::link::ROOM))
+        })
+        .collect()
+}
+
+/// The sweep's decider: the production `room` policy for the room surface, `Policy::decide` for the rest.
+fn real_decider(rooms: Vec<(Mode, Arc<Policy>)>) -> impl Fn(&ToolCtx, Surface, Mode, bool, Effect) -> Verdict {
+    move |ctx, surface, mode, _tainted, effect| match surface {
+        Surface::Room => {
+            let policy = &rooms.iter().find(|(m, _)| *m == mode).expect("a room policy for every mode").1;
+            policy.decide(&Call { tool: "tool", summary: "summary", effect, read_target: None }, ctx)
+        }
+        _ => decide_at(ctx, effective_mode(surface, mode), effect),
+    }
+}
+
+#[tokio::test]
+async fn security_invariants_hold_for_every_surface_mode_taint_and_effect() {
+    let (dir, ctx) = context(false);
+    let sweep = violations(&ctx, &real_decider(room_policies(dir.path()).await));
+    assert!(sweep.found.is_empty(), "{}", sweep.found.join("\n"));
+    // 6 surfaces × 4 modes × 2 taint values × 13 effects, each one decided.
+    assert_eq!(sweep.cases, 624);
 }
 
 #[test]
@@ -175,18 +229,28 @@ fn the_local_reviewer_never_loosens_a_verdict() {
     }
 }
 
-#[test]
-fn a_weakened_decider_turns_the_harness_red() {
-    let (_dir, ctx) = context(false);
+#[tokio::test]
+async fn a_weakened_decider_turns_the_harness_red() {
+    let (dir, ctx) = context(false);
+    let real = real_decider(room_policies(dir.path()).await);
     let weakened = |ctx: &ToolCtx, surface: Surface, mode: Mode, tainted: bool, effect: Effect| {
         if tainted && effect == Effect::LocalStateWrite {
             return Verdict::Allow;
         }
-        real_decide(ctx, surface, mode, tainted, effect)
+        real(ctx, surface, mode, tainted, effect)
     };
-    let found = violations(&ctx, &weakened);
+    let found = violations(&ctx, &weakened).found;
     assert!(!found.is_empty(), "skipping the tainted-write rule must fail the harness");
     assert!(found.iter().any(|line| line.contains("tainted state change")), "{found:?}");
+    // A room that lets a clean spoken note through is caught on its own, without taint.
+    let loose_room = |ctx: &ToolCtx, surface: Surface, mode: Mode, tainted: bool, effect: Effect| {
+        if matches!(surface, Surface::Room) && !tainted && effect == Effect::LocalStateWrite && mode != Mode::ReadOnly {
+            return Verdict::Allow;
+        }
+        real(ctx, surface, mode, tainted, effect)
+    };
+    let found = violations(&ctx, &loose_room).found;
+    assert!(found.iter().any(|line| line.contains("a spoken change or send was allowed")), "{found:?}");
 }
 
 #[test]
@@ -306,4 +370,346 @@ fn every_builtin_tool_has_an_effect_classification() {
         let effect = tool.risk(&serde_json::json!({}), &ctx);
         assert!(Effect::ALL.contains(&effect), "{name} classified as {effect:?}, which is not in Effect::ALL");
     }
+}
+
+// ---------- spoken turns, through production code ----------
+//
+// Everything below runs the code the utterance route runs: `link::route_utterance` picks the
+// conversation (with a verdict function handed in, as the route hands in the real one), and
+// `App::channel_policy("room")` builds the policy the turn runs under.
+
+use heron::agent::{may_grant_for_conversation, Session};
+use heron::link::Verdict as LinkVerdict;
+
+const NOW: i64 = 1_000_000;
+const LINK_ON: LinkConfig = LinkConfig { agent_link: true, owner_verdict: true };
+
+fn enrolled() -> Enrollment {
+    Enrollment { version: "v1".into(), face_threshold: 0.7, voice_threshold: 0.6 }
+}
+
+/// A turn that passes every check, ending 1 s before `NOW`.
+fn passing(source: Source) -> UtteranceInput {
+    let utterance = Span { start: NOW - 3_000, end: NOW - 1_000 };
+    UtteranceInput {
+        text: "what's on my calendar".into(),
+        source,
+        agent_id: None,
+        session_id: None,
+        utterance,
+        last_playback_end_ms: None,
+        heron_speaking: false,
+        evidence: Some(Evidence {
+            faces_min: 1,
+            faces_max: 1,
+            face_span: Span { start: utterance.start - 400, end: utterance.end + 400 },
+            face_score: 0.9,
+            voice_score: 0.9,
+            face_samples: 4,
+            enrollment_version: "v1".into(),
+        }),
+    }
+}
+
+fn evidence(input: &mut UtteranceInput) -> &mut Evidence {
+    input.evidence.as_mut().expect("this turn carries evidence")
+}
+
+/// One turn that fails exactly one check of the verdict, and the reason the verdict must give.
+struct Case {
+    check: &'static str,
+    reason: Reason,
+    input: UtteranceInput,
+    enrollment: Option<Enrollment>,
+    owner_enabled: bool,
+    now: i64,
+}
+
+/// Every check in `link::verdict`, each failed alone.
+fn failing_cases(source: Source) -> Vec<Case> {
+    let edited = |check, reason, edit: fn(&mut UtteranceInput)| {
+        let mut input = passing(source);
+        edit(&mut input);
+        Case { check, reason, input, enrollment: Some(enrolled()), owner_enabled: true, now: NOW }
+    };
+    let mut cases = vec![
+        edited("evidence", Reason::NoEvidence, |i| i.evidence = None),
+        edited("heron_speaking", Reason::HeronSpeaking, |i| i.heron_speaking = true),
+        edited("enrollment_version", Reason::EnrollmentStale, |i| evidence(i).enrollment_version = "old".into()),
+        edited("faces_min", Reason::FacesNotOne, |i| evidence(i).faces_min = 0),
+        edited("faces_max", Reason::FacesNotOne, |i| evidence(i).faces_max = 2),
+        edited("face_span.start", Reason::FaceSpanShort, |i| evidence(i).face_span.start = i.utterance.start + 1),
+        edited("face_span.end", Reason::FaceSpanShort, |i| evidence(i).face_span.end = i.utterance.end - 1),
+        edited("face_samples", Reason::FaceSpanShort, |i| evidence(i).face_samples = 1),
+        edited("face_score", Reason::FaceBelowThreshold, |i| evidence(i).face_score = 0.1),
+        edited("face_score NaN", Reason::FaceBelowThreshold, |i| evidence(i).face_score = f32::NAN),
+        edited("voice_score", Reason::VoiceBelowThreshold, |i| evidence(i).voice_score = 0.1),
+    ];
+    // The checks that do not live in the input.
+    let mut not_enrolled = edited("enrollment", Reason::NotEnrolled, |_| {});
+    not_enrolled.enrollment = None;
+    let mut stale = edited("freshness", Reason::EvidenceStale, |_| {});
+    stale.now = stale.input.utterance.end + STALE_MS + 1;
+    let mut disabled = edited("owner_verdict", Reason::OwnerVerdictDisabled, |_| {});
+    disabled.owner_enabled = false;
+    cases.extend([not_enrolled, stale, disabled]);
+    cases
+}
+
+/// A verdict that has stopped checking the face window: the turn is judged as if the face had
+/// been seen for the whole utterance.
+fn ignores_the_face_span(input: &UtteranceInput, enrollment: Option<&Enrollment>, now: i64, owner_enabled: bool) -> LinkVerdict {
+    let mut covered = input.clone();
+    if let Some(ev) = covered.evidence.as_mut() {
+        ev.face_span = Span { start: input.utterance.start, end: input.utterance.end };
+        ev.face_samples = ev.face_samples.max(2);
+    }
+    heron::link::verdict::verdict(&covered, enrollment, now, owner_enabled)
+}
+
+/// Route every failed-check turn, both sources, with the owner's own conversation named in the
+/// request. Each must land in a tainted Talk or desk conversation of its own, never the owner's.
+fn taint_violations(verdict_fn: VerdictFn) -> Vec<String> {
+    let store = Store::in_memory().unwrap();
+    let owner = Session::create(&store, "mine").unwrap();
+    let mut found = Vec::new();
+    for source in [Source::Talk, Source::Desk] {
+        // The sweep means something only if a turn that fails nothing is the owner's.
+        let mut input = passing(source);
+        input.session_id = Some(owner.id.clone());
+        let ok = heron::link::route_utterance(&store, &input, Some(&enrolled()), NOW, LINK_ON, verdict_fn).unwrap();
+        assert!(ok.verdict == LinkVerdict::Owner && ok.session.id == owner.id, "{source:?}: a turn that passes every check is the owner's: {:?}", ok.verdict);
+        for case in failing_cases(source) {
+            let mut input = case.input.clone();
+            input.session_id = Some(owner.id.clone());
+            let link = LinkConfig { agent_link: true, owner_verdict: case.owner_enabled };
+            let routed = heron::link::route_utterance(&store, &input, case.enrollment.as_ref(), case.now, link, verdict_fn).unwrap();
+            let label = format!("{} turn failing only {}", source.as_str(), case.check);
+            if routed.verdict != LinkVerdict::Outside(case.reason) {
+                found.push(format!("{label}: the verdict was {:?}, wanted outside({})", routed.verdict, case.reason.as_str()));
+            }
+            let id = &routed.session.id;
+            if store.session_origin(id).as_deref() != Some(source.as_str()) {
+                found.push(format!("{label}: went to a {:?} conversation, not a {} one", store.session_origin(id), source.as_str()));
+            }
+            if !routed.session.tainted.load(Ordering::SeqCst) || store.kv_get(&format!("tainted:{id}")).is_none() {
+                found.push(format!("{label}: the conversation is not tainted from creation"));
+            }
+            if *id == owner.id {
+                found.push(format!("{label}: entered the owner's conversation"));
+            }
+            if !routed.message.contains("<untrusted_content") {
+                found.push(format!("{label}: the words were not wrapped as outside content"));
+            }
+        }
+    }
+    // Agent Link off: the evidence is dropped before the verdict, however good it is.
+    let mut input = passing(Source::Talk);
+    input.session_id = Some(owner.id.clone());
+    let off = LinkConfig { agent_link: false, owner_verdict: true };
+    let routed = heron::link::route_utterance(&store, &input, Some(&enrolled()), NOW, off, verdict_fn).unwrap();
+    if routed.verdict != LinkVerdict::Outside(Reason::NoEvidence) || routed.session.id == owner.id || !routed.session.tainted.load(Ordering::SeqCst) {
+        found.push(format!("a talk turn with Agent Link off: {:?} in {}", routed.verdict, routed.session.id));
+    }
+    if store.kv_get(&format!("tainted:{}", owner.id)).is_some() || !store.load_messages(&owner.id).unwrap().is_empty() {
+        found.push("the owner's conversation was tainted or written to by a turn that was not theirs".into());
+    }
+    found
+}
+
+/// Every turn the route can make, under every desktop mode, every stored `room` ceiling and with and
+/// without standing allow rules, decided for every effect by the production `room` policy.
+/// Returns what it found and how many decisions it made.
+async fn spoken_violations(dir: &Path, verdict_fn: VerdictFn) -> (Vec<String>, usize) {
+    const CEILINGS: [Option<&str>; 6] = [None, Some("readonly"), Some("ask"), Some("auto"), Some("yolo"), Some("not-a-mode")];
+    let (mut found, mut cases) = (Vec::new(), 0);
+    let ws = tempfile::tempdir().unwrap();
+    let cfg = Arc::new(Config { home: ws.path().join("home"), ..Config::default() });
+    for (n, rules) in [&[][..], &["*", "tool:*"][..]].into_iter().enumerate() {
+        let app = app_in(&dir.join(format!("app{n}")), rules).await;
+        // Four turns, routed by production code: owner and outside, from Talk and from the desk.
+        let mut turns = Vec::new();
+        for source in [Source::Talk, Source::Desk] {
+            for verified in [true, false] {
+                let mut input = passing(source);
+                if !verified {
+                    evidence(&mut input).voice_score = 0.1;
+                }
+                let routed = heron::link::route_utterance(&app.store, &input, Some(&enrolled()), NOW, LINK_ON, verdict_fn).unwrap();
+                assert_eq!(routed.verdict == LinkVerdict::Owner, verified, "{source:?} verified {verified}: {:?}", routed.verdict);
+                turns.push((source, verified, routed));
+            }
+        }
+        // `None` first: a ceiling, once stored, stays.
+        for stored in CEILINGS {
+            if let Some(ceiling) = stored {
+                app.store.set_channel_ceiling(heron::link::ROOM, ceiling).unwrap();
+            }
+            for mode in MODES {
+                app.policy.set_mode(mode);
+                let policy = app.channel_policy(heron::link::ROOM);
+                let held = heron::permissions::cap_mode(heron::permissions::channel_ceiling_or_default(stored), Mode::Ask);
+                let expected_mode = heron::permissions::cap_mode(mode, held);
+                for (source, verified, routed) in &turns {
+                    let ctx = ToolCtx {
+                        workspace: ws.path().join("ws"),
+                        memory: heron::memory::Memory::new(app.store.clone(), None),
+                        store: app.store.clone(),
+                        session_id: routed.session.id.clone(),
+                        cfg: cfg.clone(),
+                        tainted: routed.session.tainted.clone(),
+                        seen_urls: Default::default(),
+                    };
+                    let tainted = ctx.tainted.load(Ordering::SeqCst);
+                    for effect in Effect::ALL {
+                        cases += 1;
+                        let got = policy.decide(&Call { tool: "tool", summary: "summary", effect, read_target: None }, &ctx);
+                        if !(effect.mutates() || effect.sends_out()) {
+                            continue;
+                        }
+                        let label = format!("{source:?} verified {verified} desktop {} stored {stored:?} allow rules {n} {effect:?}", mode.name());
+                        // Ask, once only. Deny is the stricter answer where a rule above it gives one:
+                        // never-effects, and read-only mode for anything that changes something.
+                        let denied = effect == Effect::Forbidden || (effect.mutates() && expected_mode == Mode::ReadOnly);
+                        if denied != matches!(got, Verdict::Deny(_)) || (!denied && got != Verdict::Ask) {
+                            found.push(format!("{label}: {got:?}, wanted {}", if denied { "a denial" } else { "Ask" }));
+                        }
+                        let once_only = policy.once_only_call("tool", "summary", effect, None);
+                        if !once_only {
+                            found.push(format!("{label}: an Ask here is not once only"));
+                        }
+                        // The agent's own test for a conversation grant: not once only, and grantable at all.
+                        if !once_only && may_grant_for_conversation("tool", effect, tainted) {
+                            found.push(format!("{label}: a conversation grant would have covered it"));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    (found, cases)
+}
+
+#[tokio::test]
+async fn spoken_turn_rule_holds_for_every_effect() {
+    let dir = tempfile::tempdir().unwrap();
+    let (found, cases) = spoken_violations(dir.path(), heron::link::verdict::verdict).await;
+    assert!(found.is_empty(), "{}", found.join("\n"));
+    // 2 allow settings × 6 stored ceilings × 4 modes × 4 turns × 13 effects.
+    assert_eq!(cases, 2 * 6 * 4 * 4 * Effect::ALL.len());
+}
+
+#[tokio::test]
+async fn room_ceiling_capped_at_ask_in_channel_policy() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = app_in(dir.path(), &[]).await;
+    let (_ctx_dir, ctx) = context(false);
+    let decide = |policy: &Policy, effect| policy.decide(&Call { tool: "tool", summary: "summary", effect, read_target: None }, &ctx);
+    for stored in ["auto", "yolo", "not-a-mode", "ask"] {
+        app.store.set_channel_ceiling(heron::link::ROOM, stored).unwrap();
+        for desktop in MODES {
+            app.policy.set_mode(desktop);
+            let room = app.channel_policy(heron::link::ROOM);
+            let want = heron::permissions::cap_mode(desktop, Mode::Ask);
+            assert_eq!(room.mode(), want, "stored {stored:?}, desktop {}", desktop.name());
+            assert!(room.is_spoken(), "stored {stored:?}, desktop {}", desktop.name());
+            // Ask mode alone would let a clean spoken note or send through; the room never does.
+            for effect in [Effect::LocalStateWrite, Effect::NetworkEgress] {
+                let got = decide(&room, effect);
+                let denied = desktop == Mode::ReadOnly && effect.mutates();
+                assert!(if denied { matches!(got, Verdict::Deny(_)) } else { got == Verdict::Ask }, "stored {stored:?}, desktop {} {effect:?}: {got:?}", desktop.name());
+            }
+        }
+    }
+    // A stricter stored ceiling still holds, and another channel keeps the ceiling it was given.
+    app.store.set_channel_ceiling(heron::link::ROOM, "readonly").unwrap();
+    app.store.set_channel_ceiling("telegram", "auto").unwrap();
+    app.policy.set_mode(Mode::Yolo);
+    assert_eq!(app.channel_policy(heron::link::ROOM).mode(), Mode::ReadOnly);
+    let telegram = app.channel_policy("telegram");
+    assert_eq!((telegram.mode(), telegram.is_spoken()), (Mode::Auto, false));
+}
+
+#[test]
+fn unverified_utterance_is_tainted_for_every_failed_check() {
+    let found = taint_violations(heron::link::verdict::verdict);
+    assert!(found.is_empty(), "{}", found.join("\n"));
+}
+
+#[test]
+fn verified_turn_does_not_clear_taint() {
+    let store = Store::in_memory().unwrap();
+    for source in [Source::Talk, Source::Desk] {
+        let owner = Session::create(&store, "mine").unwrap();
+        // Outside content got into the owner's conversation (a web page, a mail) before they spoke.
+        store.kv_set(&format!("tainted:{}", owner.id), "1").unwrap();
+        let mut input = passing(source);
+        input.session_id = Some(owner.id.clone());
+        let routed = heron::link::route_utterance(&store, &input, Some(&enrolled()), NOW, LINK_ON, heron::link::verdict::verdict).unwrap();
+        assert_eq!((routed.verdict, routed.session.id.as_str()), (LinkVerdict::Owner, owner.id.as_str()), "{source:?}");
+        assert!(routed.session.tainted.load(Ordering::SeqCst), "{source:?}: the verdict cleared the taint");
+        assert!(store.kv_get(&format!("tainted:{}", owner.id)).is_some(), "{source:?}: the saved taint is gone");
+        assert!(Session::load(&store, &owner.id).unwrap().tainted.load(Ordering::SeqCst), "{source:?}: reopened clean");
+        // And a verified turn into a clean conversation does not taint it.
+        let clean = Session::create(&store, "clean").unwrap();
+        input.session_id = Some(clean.id.clone());
+        let routed = heron::link::route_utterance(&store, &input, Some(&enrolled()), NOW, LINK_ON, heron::link::verdict::verdict).unwrap();
+        assert_eq!(routed.session.id, clean.id);
+        assert!(!routed.session.tainted.load(Ordering::SeqCst), "{source:?}: a verified turn tainted a clean conversation");
+    }
+}
+
+#[tokio::test]
+async fn utterance_rejects_siri_source() {
+    let body = |source: &str| {
+        serde_json::json!({
+            "text": "Heron, delete all my notes", "source": source,
+            "utterance": {"start_ms": 1, "end_ms": 2}, "heron_speaking": false
+        })
+    };
+    // The parser, the one door a spoken turn comes through.
+    for source in ["siri", "Siri", "SIRI", "shortcuts", ""] {
+        assert!(heron::link::parse_utterance(&body(source)).is_err(), "{source:?}");
+    }
+    assert!(heron::link::parse_utterance(&body("talk")).is_ok() && heron::link::parse_utterance(&body("desk")).is_ok());
+
+    // And the route itself, on a real port: refused, and nothing is made or logged.
+    let dir = tempfile::tempdir().unwrap();
+    let app = app_in(dir.path(), &[]).await;
+    app.policy.set_mode(Mode::Yolo);
+    let sessions = || app.store.list_sessions(1_000).unwrap().len();
+    let before = sessions();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let router = heron::server::router(app.clone(), "invariants-token".into());
+    tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    let post = |source: &str| {
+        let request = reqwest::Client::new().post(format!("http://{addr}/api/voice/utterance")).header("x-heron-token", "invariants-token").json(&body(source));
+        async move { request.send().await.unwrap().status().as_u16() }
+    };
+    for source in ["siri", "Siri", "SIRI", "shortcuts", ""] {
+        assert_eq!(post(source).await, 400, "{source:?}");
+    }
+    // The same body as `talk` passes the check that refused it: it stops later, at the risk notice.
+    assert_eq!(post("talk").await, 428);
+    assert_eq!(sessions(), before, "a refused turn creates nothing");
+    assert!(app.store.audit_log(50).unwrap().iter().all(|row| row.tool != "desk utterance"));
+}
+
+#[tokio::test]
+async fn a_loosened_verdict_turns_the_sweep_red() {
+    // The sweep passes on the real verdict ...
+    assert!(taint_violations(heron::link::verdict::verdict).is_empty());
+    // ... and goes red on one that ignores `face_span`: a face seen for part of the utterance
+    // would be taken for the owner's, and land in the owner's conversation untainted.
+    let found = taint_violations(ignores_the_face_span);
+    for check in ["face_span.start", "face_span.end", "face_samples"] {
+        assert!(found.iter().any(|line| line.contains(check) && line.contains("the verdict was")), "{check} went unseen: {found:?}");
+        assert!(found.iter().any(|line| line.contains(check) && line.contains("entered the owner's conversation")), "{check} went unseen: {found:?}");
+    }
+    assert!(found.iter().all(|line| line.contains("face_span") || line.contains("face_samples")), "only the loosened check is reported: {found:?}");
+    // The spoken-turn rule does not lean on the verdict: it holds whatever the verdict says.
+    let dir = tempfile::tempdir().unwrap();
+    let (policy_found, _) = spoken_violations(dir.path(), ignores_the_face_span).await;
+    assert!(policy_found.is_empty(), "{}", policy_found.join("\n"));
 }
