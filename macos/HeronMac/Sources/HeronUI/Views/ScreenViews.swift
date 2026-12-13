@@ -339,6 +339,8 @@ struct InboxView: View {
                         guard let session = await inbox.answer(s, .accept) else { return }
                         await model.chat.open(id: session)
                         model.selection = .chat
+                        // Only into that conversation: if it failed to open, the prompt goes nowhere.
+                        guard model.chat.currentSessionID == session else { return }
                         await model.chat.send(s.prompt, title: s.title)
                     }
                 }.buttonStyle(HButtonStyle(.primary))

@@ -2786,18 +2786,20 @@ async fn answer_suggestion(State(st): S, Path(id): Path<i64>, Json(b): Json<Valu
         _ => return Err(bad("Unknown action.")),
     };
     let s = st.app.store.get_suggestion(id).ok_or_else(|| ApiError(StatusCode::NOT_FOUND, "That suggestion no longer exists.".into()))?;
-    st.app.store.update_suggestion(id, status, None, None)?;
+    if status == "dismissed" {
+        st.app.store.update_suggestion(id, status, None, None)?;
+        return Ok(Json(json!({"prompt": s.prompt, "session_id": s.session_id})));
+    }
     // A suggestion's prompt was written by the model from what Heron noticed, which is outside content.
-    // Accepting one opens it in its own conversation, already tainted, so its words are never taken as
-    // the owner's in a clean one.
-    let session_id = match (status, s.session_id) {
-        ("accepted", None) => {
-            let session = Session::create(&st.app.store, &s.title)?;
-            st.app.store.kv_set(&format!("tainted:{}", session.id), "1")?;
-            Some(session.id)
-        }
-        (_, existing) => existing,
+    // Accepting one opens it in its own background-origin conversation, already tainted, so its words
+    // and links are never taken as the owner's. A second accept reuses that conversation, as does a
+    // suggestion Heron already prepared in one; taint only tightens, so it is set either way.
+    let session_id = match s.session_id {
+        Some(existing) => existing,
+        None => Session::create_with_origin(&st.app.store, &s.title, crate::agent::Origin::Proactive)?.id,
     };
+    st.app.store.kv_set(&format!("tainted:{session_id}"), "1")?;
+    st.app.store.update_suggestion(id, status, None, Some(&session_id))?;
     Ok(Json(json!({"prompt": s.prompt, "session_id": session_id})))
 }
 
@@ -4134,7 +4136,15 @@ mod tests {
         let accepted = h.json("POST", &format!("/suggestions/{id}"), json!({"action": "accept"})).await;
         let sid = accepted["session_id"].as_str().expect("a conversation for it");
         assert_eq!(accepted["prompt"], "move the downloads into folders");
-        assert!(Session::load(&h.app.store, sid).unwrap().tainted.load(std::sync::atomic::Ordering::SeqCst));
+        let session = Session::load(&h.app.store, sid).unwrap();
+        assert!(session.tainted.load(std::sync::atomic::Ordering::SeqCst));
+        // Not the owner's words: links in the prompt are not recorded as ones the owner gave.
+        assert_eq!(h.app.store.session_origin(sid).as_deref(), Some("proactive"));
+        assert!(!session.owner_typed);
+        assert_eq!(h.app.store.get_suggestion(id).unwrap().session_id.as_deref(), Some(sid));
+        // A second accept (a double click, another window) reuses the conversation.
+        let again = h.json("POST", &format!("/suggestions/{id}"), json!({"action": "accept"})).await;
+        assert_eq!(again["session_id"].as_str(), Some(sid));
         let other = h.app.store.add_suggestion("Later", "", "x").unwrap();
         assert_eq!(h.json("POST", &format!("/suggestions/{other}"), json!({"action": "dismiss"})).await["session_id"], Value::Null);
     }

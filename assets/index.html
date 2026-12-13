@@ -892,7 +892,7 @@ async function renderOffers(box, compact) {
     if (s.why) c.append(el('p', 'why', s.why));
     if (s.result) { const r = el('div', 'prose'); r.innerHTML = md(s.result); c.append(r); }
     const row = el('div', 'row');
-    if (s.status === 'new') { const go = el('button', 'btn', 'Do it'); go.onclick = async () => { const r = await answer(s.id, 'accept'); if (!r.session_id) return; await openSession(r.session_id); send(r.prompt); }; row.append(go); }
+    if (s.status === 'new') { const go = el('button', 'btn', 'Do it'); go.onclick = async () => { const r = await answer(s.id, 'accept'); if (!r.session_id || busy) return; await openSession(r.session_id); if (current === r.session_id) send(r.prompt); }; row.append(go); }
     if (s.session_id) { const open = el('button', 'btn' + (s.status === 'new' ? ' quiet' : ''), s.status === 'done' ? 'Review what changed' : 'Continue in a conversation'); open.onclick = async () => { await answer(s.id, 'accept'); refreshState(); openSession(s.session_id); }; row.append(open); }
     const no = el('button', 'btn quiet', s.status === 'new' ? 'Not now' : s.status === 'done' ? 'Got it' : 'Dismiss'); no.onclick = async () => { await answer(s.id, s.status === 'done' ? 'accept' : 'dismiss'); renderOffers(box, compact); refreshState(); }; row.append(no);
     c.append(row); box.append(c);
