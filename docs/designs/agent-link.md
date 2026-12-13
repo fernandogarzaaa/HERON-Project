@@ -218,6 +218,7 @@ All routes in this design sit under `/api` (`src/server.rs:289`); the short form
 Verdict::Owner          if ALL of:
     evidence present
     !heron_speaking
+    utterance.start_ms - last_playback_end_ms > 500   // ECHO_GUARD_MS; covers the tail after playback (T1)
     enrollment exists and evidence.enrollment_version == enrollment.version
     faces_min == 1 && faces_max == 1
     face_span covers [utterance.start_ms, utterance.end_ms]
@@ -242,6 +243,9 @@ Verdict::Outside(reason) otherwise           // first failing check is the reaso
 *   Outside text is wrapped with `wrap_untrusted`, labelled "heard at the desk", as automation events are (`src/app.rs:1724-1727`).
 *   Talk and desk sessions appear in a "Heard at the desk" sidebar group, not in the owner's conversation. After 10 minutes without a turn, a Talk or desk session is closed: it takes no more turns and is archived (hidden from the sidebar, kept like any archived conversation).
 *   Every verdict is written to the audit log as `desk utterance: owner|outside(<reason>) source=<s>`, with no text and no scores.
+*   A Talk or desk session with a run in progress (for example, waiting on an approval) is not archived; reusing an open heard session marks it active.
+*   Spoken turns, whatever the verdict, never feed automatic memory (`learn`), and a URL in a spoken turn never counts as one the owner gave.
+*   An approval card raised by the spoken-turn rule never offers "Allow for this conversation", and a "session" answer to it records no grant.
 
 **What `Owner` adds** (OQ4: "Everything still asks"):
 

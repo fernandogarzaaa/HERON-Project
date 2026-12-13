@@ -61,6 +61,8 @@ pub struct App {
     /// rules as it last knew them (see [`App::reload_rules`]). It is the config lock too: `cfg` is
     /// only ever replaced while it is held. Always locked after `rules_seen`, never before it.
     config_seen: Mutex<ConfigSeen>,
+    /// Conversations with a run in progress, which the idle archiver leaves open.
+    pub runs: crate::link::RunsInProgress,
     #[cfg(test)]
     pub(crate) test_hooks: TestHooks,
 }
@@ -822,7 +824,7 @@ impl App {
         // Tool calls read their standing `read:` rules from this live policy (see `ToolCtx::read_grants`).
         store.set_live_policy(&policy);
         let config_seen = Mutex::new(ConfigSeen { allow: config_rules.allow, nevers, ..Default::default() });
-        Ok(App { cfg: RwLock::new(Arc::new(cfg)), store, llm, memory, tools: Arc::new(registry), policy, workspace, mcp_status, mcp_pending, usage: Default::default(), telegram_task: Default::default(), phone_waits: Default::default(), background: Default::default(), events: EventBus::new(), native_app: AtomicBool::new(false), rules_seen: Mutex::new(saved), config_seen, #[cfg(test)] test_hooks: Default::default() })
+        Ok(App { cfg: RwLock::new(Arc::new(cfg)), store, llm, memory, tools: Arc::new(registry), policy, workspace, mcp_status, mcp_pending, usage: Default::default(), telegram_task: Default::default(), phone_waits: Default::default(), background: Default::default(), events: EventBus::new(), native_app: AtomicBool::new(false), rules_seen: Mutex::new(saved), config_seen, runs: Default::default(), #[cfg(test)] test_hooks: Default::default() })
     }
 
     pub fn cfg(&self) -> Arc<Config> {
@@ -1261,15 +1263,23 @@ impl App {
 
     /// The policy a channel turn runs under: the desktop mode, capped by that channel's ceiling.
     /// No saved ceiling means ask. The allow, deny, and ask rules are the desktop's.
+    ///
+    /// `room` carries spoken turns. It is held at ask whatever ceiling is stored, so an old row
+    /// cannot loosen it, and it is a spoken policy: every change or send asks, once only.
     pub fn channel_policy(&self, channel: &str) -> Arc<Policy> {
         let stored = self.store.channel_ceiling(channel).ok().flatten();
-        let ceiling = crate::permissions::channel_ceiling_or_default(stored.as_deref());
+        let mut ceiling = crate::permissions::channel_ceiling_or_default(stored.as_deref());
+        let spoken = channel == crate::link::ROOM;
+        if spoken {
+            ceiling = crate::permissions::cap_mode(ceiling, Mode::Ask);
+        }
         let mode = crate::permissions::cap_mode(self.policy.mode(), ceiling);
         // A job or an automation runs later under the background mode, not this ceiling, so each
         // one a channel turn asks for is the owner's call.
         let mut ask = self.policy.ask_rules();
         ask.extend(crate::agents::LATER_WORK.iter().map(|t| format!("{t}:*")));
-        Arc::new(Policy::new(mode, &self.policy.allow_rules(), &self.policy.deny_rules()).with_ask(&ask).with_review(self.cfg().agent.local_reviewer))
+        let policy = Policy::new(mode, &self.policy.allow_rules(), &self.policy.deny_rules()).with_ask(&ask).with_review(self.cfg().agent.local_reviewer);
+        Arc::new(if spoken { policy.spoken() } else { policy })
     }
 
     /// A sink that publishes a run's events on the bus.
@@ -2466,6 +2476,9 @@ impl App {
         }
         self.run_due_schedules().await;
         self.deliver_daemon_notices();
+        if let Err(e) = crate::link::archive_idle_sessions(&self.store, crate::util::now_ts(), &self.runs) {
+            eprintln!("heron: idle conversations heard at the desk could not be archived: {e:#}");
+        }
         for note in crate::alerts::health_notices(&self.store, crate::util::now_ts(), gap, self.paused()) {
             let _ = self.store.add_inbox(&note.title, &note.body);
             self.notify(&self.cfg(), &note.title, &note.body);
@@ -2702,6 +2715,33 @@ mod tests {
         let app = App::assemble(cfg, dir.join("ws"), Store::in_memory().unwrap(), Arc::new(ScriptedLlm::new(answers))).await.unwrap();
         crate::risk_notice::accept_current(&app.store).unwrap();
         app
+    }
+
+    /// A stored `room` ceiling of auto or yolo still yields ask, the room policy is a spoken one,
+    /// and a desktop allow rule does not open a change. Other channels keep their stored ceiling.
+    #[tokio::test]
+    async fn room_ceiling_capped_at_ask_in_channel_policy() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = plain_app(dir.path(), vec![]).await;
+        app.policy.set_mode(Mode::Yolo);
+        app.policy.add_allow("*").unwrap();
+        for stored in [None, Some("ask"), Some("auto"), Some("yolo"), Some("nonsense")] {
+            if let Some(ceiling) = stored {
+                app.store.set_channel_ceiling(crate::link::ROOM, ceiling).unwrap();
+            }
+            let room = app.channel_policy(crate::link::ROOM);
+            assert_eq!(room.mode(), Mode::Ask, "stored {stored:?}");
+            assert!(room.is_spoken(), "stored {stored:?}");
+            for effect in [crate::permissions::Effect::NetworkEgress, crate::permissions::Effect::LocalStateWrite, crate::permissions::Effect::WorkspaceWrite] {
+                assert_eq!(crate::permissions::decide_for(&room, "tool", "x", effect, false), crate::permissions::Verdict::Ask, "{effect:?} stored {stored:?}");
+            }
+        }
+        app.store.set_channel_ceiling(crate::link::ROOM, "readonly").unwrap();
+        assert_eq!(app.channel_policy(crate::link::ROOM).mode(), Mode::ReadOnly, "a stricter ceiling still holds");
+        app.store.set_channel_ceiling("telegram", "auto").unwrap();
+        let phone = app.channel_policy("telegram");
+        assert_eq!(phone.mode(), Mode::Auto);
+        assert!(!phone.is_spoken());
     }
 
     #[tokio::test]

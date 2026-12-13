@@ -3,6 +3,7 @@
     "shell:git *"
   ],
   "allow_unattended_subscription": false,
+  "agent_link": false,
   "auto_memory": false,
   "base_url": "demo",
   "browser": "Google Chrome",
@@ -37,6 +38,7 @@
   "fast_model": "",
   "home": "/tmp/heron-fixture/home",
   "key_source": "none",
+  "link_owner_verdict": false,
   "local_reviewer": false,
   "wake_phrase": "heron",
   "wake_word": false,

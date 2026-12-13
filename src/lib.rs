@@ -23,6 +23,7 @@ mod fieldcrypt;
 pub mod job_opts;
 pub mod journal;
 pub mod kokoro;
+pub mod link;
 pub mod llm;
 pub mod login_fill;
 pub mod mail;

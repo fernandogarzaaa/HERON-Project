@@ -216,6 +216,8 @@ pub struct Policy {
     standing: Vec<String>,
     /// When set, a local reviewer may turn an Allow into an Ask. It cannot do the reverse.
     review: RwLock<bool>,
+    /// A spoken turn's policy (see [`Policy::spoken`]): every change and every send asks, once only.
+    spoken: bool,
 }
 
 /// The four tools that read files. Their "always" answer is a folder grant, never the whole tool.
@@ -296,7 +298,7 @@ impl Narrowing {
 impl Policy {
     pub fn new(mode: Mode, allow: &[String], deny: &[String]) -> Self {
         let (rejected, kept): (Vec<String>, Vec<String>) = allow.iter().cloned().partition(|r| unloadable(r).is_some());
-        Policy { mode: RwLock::new(mode), allow: RwLock::new(compile(&kept)), deny: RwLock::new(compile(deny)), ask: RwLock::new(vec![]), rejected: RwLock::new(rejected), standing: vec![], review: RwLock::new(false) }
+        Policy { mode: RwLock::new(mode), allow: RwLock::new(compile(&kept)), deny: RwLock::new(compile(deny)), ask: RwLock::new(vec![]), rejected: RwLock::new(rejected), standing: vec![], review: RwLock::new(false), spoken: false }
     }
 
     /// The same policy, with ask rules loaded. An ask rule forces [`Verdict::Ask`] in every mode.
@@ -312,6 +314,30 @@ impl Policy {
     pub fn with_standing(mut self, standing: &[String]) -> Self {
         self.standing = standing.to_vec();
         self
+    }
+
+    /// The same policy, for a spoken turn. Ask mode alone is not enough: it allows Heron's own notes
+    /// and tasks, and sending out from a clean conversation, and allow rules come before the mode.
+    /// So step 4c asks for every effect that changes something or sends something out, in every
+    /// mode, once only: no allow rule or conversation grant covers it. Reads follow the usual table.
+    pub fn spoken(mut self) -> Self {
+        self.spoken = true;
+        self
+    }
+
+    pub fn is_spoken(&self) -> bool {
+        self.spoken
+    }
+
+    /// Step 4c: this policy is a spoken turn's and the effect changes or sends.
+    pub fn spoken_turn_asks(&self, effect: Effect) -> bool {
+        self.spoken && (effect.mutates() || effect.sends_out())
+    }
+
+    /// Whether an Ask for this call is once only: an ask rule matches it ([`Policy::once_only_narrowed`])
+    /// or the spoken-turn rule covers it. A conversation grant or an "always" rule never answers it.
+    pub fn once_only_call(&self, tool: &str, summary: &str, effect: Effect, narrowing: Option<&Narrowing>) -> bool {
+        self.spoken_turn_asks(effect) || self.once_only_narrowed(tool, summary, narrowing)
     }
 
     /// Turn the local reviewer on or off. Off is the default, and then `decide` is unchanged.
@@ -533,6 +559,11 @@ impl Policy {
         if self.once_only_narrowed(tool, summary, narrowing) {
             return Verdict::Ask;
         }
+        // 4c. A spoken turn changes nothing and sends nothing without a click, in every mode. It is
+        //     once only, as 4b is, and the allow rules below are never reached.
+        if self.spoken_turn_asks(effect) {
+            return Verdict::Ask;
+        }
         // 5. Secrets are shown only with the user's say-so, each time. That covers
         //    reading one and acting on one: a command that copies a credential
         //    must ask in every mode, Auto and Yolo included.
@@ -632,9 +663,17 @@ pub struct ApprovalRequest {
     /// The standing rule an "always" answer would add, computed once by the caller. `None` when no
     /// standing rule may cover this request (a read folder that is too broad to grant).
     pub always_rule: Option<String>,
+    /// An ask rule or a spoken turn's change asked for this (steps 4b and 4c): it is answered for
+    /// this one call, never for the conversation.
+    pub once_only: bool,
 }
 
 impl ApprovalRequest {
+    /// Whether "allow for this conversation" may be offered, and is what a "session" answer records.
+    pub fn can_session(&self) -> bool {
+        !self.once_only && crate::agent::may_grant_for_conversation(&self.tool, self.risk, self.tainted)
+    }
+
     /// Whether "always" may be offered: there is a rule to add, the action is not serious, and no
     /// outside content may have shaped the request.
     pub fn can_always(&self) -> bool {
@@ -2445,5 +2484,46 @@ mod tests {
             assert_eq!(classify_path(&p, &ctx.workspace, &ctx.cfg, false), Effect::LocalRead, "{path}");
             assert_eq!(classify_path(&p, &ctx.workspace, &ctx.cfg, true), Effect::Refused, "{path}");
         }
+    }
+
+    /// Step 4c: under a spoken turn's policy every effect that changes or sends asks, in every mode
+    /// that lets it through at all, whatever the allow rules, and the ask is once only. Reads follow
+    /// the usual table.
+    #[test]
+    fn spoken_policy_asks_for_every_change() {
+        let allow_sets: [&[&str]; 3] = [&[], &["tool:*"], &["*"]];
+        for mode in MODES {
+            for allow in allow_sets {
+                let allow: Vec<String> = allow.iter().map(|s| s.to_string()).collect();
+                let plain = Policy::new(mode, &allow, &[]);
+                let spoken = Policy::new(mode, &allow, &[]).spoken();
+                assert!(spoken.is_spoken() && !plain.is_spoken());
+                for effect in Effect::ALL {
+                    let ctx = format!("{mode:?} {effect:?} allow={allow:?}");
+                    let changes = effect.mutates() || effect.sends_out();
+                    assert_eq!(spoken.spoken_turn_asks(effect), changes, "{ctx}");
+                    assert!(!plain.spoken_turn_asks(effect), "{ctx}");
+                    assert_eq!(spoken.once_only_call("tool", "x", effect, None), changes, "{ctx}");
+                    assert!(!plain.once_only_call("tool", "x", effect, None), "{ctx}");
+                    for tainted in [false, true] {
+                        let got = decide_for(&spoken, "tool", "x", effect, tainted);
+                        let usual = decide_for(&plain, "tool", "x", effect, tainted);
+                        // Refused before 4c, as before: stricter than an ask.
+                        let refused_first = effect == Effect::Forbidden || (mode == Mode::ReadOnly && effect.mutates());
+                        let want = if changes && !refused_first { Verdict::Ask } else { usual.clone() };
+                        assert_eq!(got, want, "{ctx} tainted={tainted} (usual {usual:?})");
+                    }
+                }
+            }
+        }
+        // Each changing effect, one by one, in the loosest setting: Yolo with every allow rule.
+        let yolo = Policy::new(Mode::Yolo, &["*".to_string()], &[]).spoken();
+        for effect in [Effect::LocalStateWrite, Effect::WorkspaceWrite, Effect::ProcessExec, Effect::ExternalWrite, Effect::NetworkEgress, Effect::Privileged, Effect::SensitiveWrite] {
+            assert_eq!(decide_for(&yolo, "tool", "x", effect, false), Verdict::Ask, "{effect:?}");
+        }
+        assert_eq!(decide_for(&yolo, "tool", "x", Effect::LocalRead, false), Verdict::Allow, "a read is not a change");
+        // A never rule still refuses before 4c.
+        let never = Policy::new(Mode::Yolo, &[], &["tool:*".to_string()]).spoken();
+        assert!(matches!(decide_for(&never, "tool", "x", Effect::NetworkEgress, false), Verdict::Deny(_)));
     }
 }
