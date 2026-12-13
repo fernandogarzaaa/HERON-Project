@@ -102,6 +102,7 @@ mod tests {
             home.path(),
             &voice,
             false,
+            "",
             "Hello from Heron.",
             &mut session,
         )

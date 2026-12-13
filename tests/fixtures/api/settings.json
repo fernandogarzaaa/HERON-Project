@@ -1,9 +1,9 @@
 {
+  "agent_link": false,
   "allow_rules": [
     "shell:git *"
   ],
   "allow_unattended_subscription": false,
-  "agent_link": false,
   "auto_memory": false,
   "base_url": "demo",
   "browser": "Google Chrome",
@@ -34,14 +34,13 @@
     "files.pythonhosted.org",
     "registry.npmjs.org"
   ],
+  "espeak_path": "",
   "fallback_models": "",
   "fast_model": "",
   "home": "/tmp/heron-fixture/home",
   "key_source": "none",
   "link_owner_verdict": false,
   "local_reviewer": false,
-  "wake_phrase": "heron",
-  "wake_word": false,
   "max_repeats": 4,
   "mcp": [],
   "mcp_changed": [],
@@ -53,8 +52,6 @@
   "neural_available": false,
   "neural_memory": false,
   "provider": "http",
-  "quiet_hours": "",
-  "run_snapshots": false,
   "providers": [
     {
       "auth": "Claude Pro/Max subscription",
@@ -185,8 +182,15 @@
       "name": "Custom CLI"
     }
   ],
+  "quiet_hours": "",
+  "read_replies_aloud": false,
   "rule_notices": [],
+  "run_snapshots": false,
   "secret_storage": "macOS Keychain",
+  "voice_engine": "system",
+  "voice_id": "system",
+  "wake_phrase": "heron",
+  "wake_word": false,
   "watch_calendar_conflicts": false,
   "watch_next_meeting": false,
   "watch_urgent_mail": false,

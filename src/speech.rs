@@ -1,11 +1,19 @@
 //! Local speech. Kokoro is the default file. Pocket is optional.
 //! A file is kept only when its SHA-256 matches the pin. Synthesis never takes a URL.
+//!
+//! Kokoro's files come from two places. The app bundles the model (and the `af_heart` voice) in
+//! `Contents/Resources/kokoro/`, which the core is told about through `HERON_KOKORO_DIR`: those
+//! files are checked against the pin and never deleted, whatever the check says. Files downloaded
+//! into the Heron home keep the older rule: one that misses its pin is deleted.
 
 use crate::voices::{AgentVoice, KOKORO, OWNER, POCKET, SYSTEM};
 use anyhow::{bail, Result};
 use sha2::{Digest, Sha256};
+use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, OnceLock};
+use std::time::SystemTime;
 
 /// Kokoro-82M v1.0 ONNX, 8-bit mixed precision, as published by onnx-community.
 pub const KOKORO_FILE: &str = "model_q8f16.onnx";
@@ -13,6 +21,29 @@ pub const KOKORO_SHA256: &str = "04c658aec1b6008857c2ad10f8c589d4180d0ec427e7e61
 /// Default Kokoro voice bank, `af_heart`, raw little-endian f32, 510 rows by 256.
 pub const KOKORO_HEART_SHA256: &str =
     "d583ccff3cdca2f7fae535cb998ac07e9fcb90f09737b9a41fa2734ec44a8f0b";
+
+/// The folder of Kokoro files that ship inside the app. Set by the Mac app for the core it starts.
+pub const BUNDLED_ENV: &str = "HERON_KOKORO_DIR";
+
+/// The two Kokoro pins. Production code uses [`PINNED`]; tests pass their own, so a stand-in file
+/// can take the checked path without being the 86 MB model.
+#[derive(Debug, Clone, Copy)]
+pub struct Pins<'a> {
+    pub model: &'a str,
+    pub heart: &'a str,
+}
+
+pub const PINNED: Pins<'static> = Pins {
+    model: KOKORO_SHA256,
+    heart: KOKORO_HEART_SHA256,
+};
+
+/// Where a model came from. A bundled file is never deleted; a downloaded one is when it fails.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ModelSource {
+    Bundled,
+    Downloaded,
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SpeechPlan {
@@ -23,7 +54,14 @@ pub enum SpeechPlan {
         engine: String,
         voice_id: String,
         model: PathBuf,
+        source: ModelSource,
     },
+}
+
+/// The bundled Kokoro folder, when the app named one. It must be an absolute path.
+pub fn bundled_dir() -> Option<PathBuf> {
+    let dir = PathBuf::from(std::env::var_os(BUNDLED_ENV)?);
+    dir.is_absolute().then_some(dir)
 }
 
 pub fn sha256_hex(bytes: &[u8]) -> String {
@@ -81,10 +119,20 @@ pub fn file_is_kokoro(path: &Path) -> bool {
     file_matches(path, KOKORO_SHA256)
 }
 
+/// `path` has exactly the SHA-256 `expected`.
+pub fn file_matches_pin(path: &Path, expected: &str) -> bool {
+    file_matches(path, expected)
+}
+
 /// `af_heart` must match the published pin. Any other Kokoro voice needs a sibling `.sha256` file.
 pub fn kokoro_voice_ok(path: &Path, voice_id: &str) -> bool {
+    kokoro_voice_ok_with(path, voice_id, KOKORO_HEART_SHA256)
+}
+
+/// [`kokoro_voice_ok`] with the `af_heart` pin given.
+pub fn kokoro_voice_ok_with(path: &Path, voice_id: &str, heart_sha256: &str) -> bool {
     if voice_id == "af_heart" {
-        return file_matches(path, KOKORO_HEART_SHA256);
+        return file_matches(path, heart_sha256);
     }
     let expected = fs::read_to_string(path.with_extension("sha256")).unwrap_or_default();
     let expected = expected.trim();
@@ -148,24 +196,28 @@ pub fn pocket_voice_ok(path: &Path, voice_id: &str) -> bool {
     !expected.is_empty() && file_matches(path, expected)
 }
 
-/// Checksum the plan, then put local audio in the live session.
+/// Checksum the plan, then put local audio in the live session. `espeak_path` is the confirmed
+/// absolute path to espeak-ng, or empty. A plan of [`SpeechPlan::System`] makes no sound here.
 pub fn speak(
     home: &Path,
     voice: &AgentVoice,
     owner_ready: bool,
+    espeak_path: &str,
     text: &str,
     session: &mut crate::voice::LiveVoice,
 ) -> Result<SpeechPlan> {
-    let plan = prepare(home, voice, owner_ready)?;
+    let (plan, _) = prepare(home, voice, owner_ready)?;
     if let SpeechPlan::Local {
         engine,
         voice_id,
         model,
+        ..
     } = &plan
     {
         let dir = model.parent().unwrap_or(home);
         if engine == KOKORO {
-            crate::kokoro::speak_kokoro(dir, voice_id, text, session)?;
+            let downloaded = engine_dir(home, KOKORO)?;
+            crate::kokoro::speak_kokoro(dir, &downloaded, voice_id, espeak_path, text, session)?;
         } else if engine == POCKET {
             crate::pocket::speak(dir, voice_id, text, session)?;
         }
@@ -173,18 +225,144 @@ pub fn speak(
     Ok(plan)
 }
 
-fn file_matches(path: &Path, expected_sha256: &str) -> bool {
-    fs::read(path)
-        .map(|bytes| sha256_hex(&bytes) == expected_sha256)
-        .unwrap_or(false)
+/// A speaker that has checked its files and renders one sentence at a time, for streaming.
+pub struct Speaker {
+    kind: SpeakerKind,
 }
 
-/// What Talk should use. No network address is accepted. A failed check falls back to the system voice.
-pub fn prepare(home: &Path, voice: &AgentVoice, owner_ready: bool) -> Result<SpeechPlan> {
+enum SpeakerKind {
+    Kokoro(crate::kokoro::Ready),
+    Pocket { dir: PathBuf, voice_id: String },
+}
+
+/// Pocket renders at 24 kHz, the same as Kokoro, so one stream format serves both.
+const POCKET_SENTENCE_CAP: usize = 400;
+
+impl Speaker {
+    /// Open the speaker for a [`SpeechPlan::Local`]. `None` for the system voice, which has no
+    /// audio to stream.
+    pub fn open(home: &Path, plan: &SpeechPlan, espeak_path: &str) -> Result<Option<Speaker>> {
+        let SpeechPlan::Local {
+            engine,
+            voice_id,
+            model,
+            ..
+        } = plan
+        else {
+            return Ok(None);
+        };
+        let dir = model.parent().unwrap_or(home);
+        let kind = if engine == KOKORO {
+            let downloaded = engine_dir(home, KOKORO)?;
+            SpeakerKind::Kokoro(crate::kokoro::ready(dir, &downloaded, voice_id, espeak_path)?)
+        } else if engine == POCKET {
+            SpeakerKind::Pocket {
+                dir: dir.to_path_buf(),
+                voice_id: voice_id.clone(),
+            }
+        } else {
+            bail!("unknown voice engine");
+        };
+        Ok(Some(Speaker { kind }))
+    }
+
+    /// `text` as sentences that fit the engine.
+    pub fn sentences(&self, text: &str) -> Vec<crate::kokoro::Sentence> {
+        match &self.kind {
+            SpeakerKind::Kokoro(ready) => ready.sentences(text),
+            SpeakerKind::Pocket { .. } => {
+                crate::kokoro::split_sentences(text, POCKET_SENTENCE_CAP, &|s| s.to_string())
+            }
+        }
+    }
+
+    /// 24 kHz mono samples for one sentence.
+    pub fn render(&self, sentence: &crate::kokoro::Sentence) -> Result<Vec<f32>> {
+        match &self.kind {
+            SpeakerKind::Kokoro(ready) => ready.render(sentence),
+            SpeakerKind::Pocket { dir, voice_id } => {
+                let mut scratch = crate::voice::LiveVoice::new();
+                crate::pocket::speak(dir, voice_id, &sentence.text, &mut scratch)?;
+                Ok(scratch.playback().to_vec())
+            }
+        }
+    }
+}
+
+/// Whether `path` has the SHA-256 `expected_sha256`. A file that passed is not read again while its
+/// size and modification time stay the same: the Kokoro model is 86 MB, and every spoken sentence
+/// and every voice-list request asks. A failure is never remembered.
+fn file_matches(path: &Path, expected_sha256: &str) -> bool {
+    /// (path, pin) -> the size and modification time the file had when it passed.
+    type Passed = HashMap<(PathBuf, String), (u64, SystemTime)>;
+    static PASSED: OnceLock<Mutex<Passed>> = OnceLock::new();
+    let Ok(meta) = fs::metadata(path) else {
+        return false;
+    };
+    let stamp = meta.modified().ok().map(|modified| (meta.len(), modified));
+    let key = (path.to_path_buf(), expected_sha256.to_string());
+    let passed = PASSED.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Some(stamp) = stamp {
+        let seen = passed.lock().unwrap_or_else(|p| p.into_inner());
+        if seen.get(&key) == Some(&stamp) {
+            return true;
+        }
+    }
+    let ok = fs::File::open(path)
+        .and_then(|mut file| {
+            let mut hasher = Sha256::new();
+            std::io::copy(&mut file, &mut hasher)?;
+            Ok(hasher.finalize())
+        })
+        .map(|digest| {
+            digest.iter().map(|b| format!("{b:02x}")).collect::<String>() == expected_sha256
+        })
+        .unwrap_or(false);
+    let mut seen = passed.lock().unwrap_or_else(|p| p.into_inner());
+    match (ok, stamp) {
+        (true, Some(stamp)) => {
+            seen.insert(key, stamp);
+        }
+        _ => {
+            seen.remove(&key);
+        }
+    }
+    ok
+}
+
+const NOT_BUILT_IN: &str = "isn't built into this copy of Heron";
+
+/// What Talk should use, and why not what was asked for. No network address is accepted. A failed
+/// check falls back to the system voice, and the second value says why, in words for the owner;
+/// it is `None` when nothing fell back.
+pub fn prepare(
+    home: &Path,
+    voice: &AgentVoice,
+    owner_ready: bool,
+) -> Result<(SpeechPlan, Option<String>)> {
+    prepare_in(
+        home,
+        bundled_dir().as_deref(),
+        PINNED,
+        crate::voices::engine_linked,
+        voice,
+        owner_ready,
+    )
+}
+
+/// [`prepare`] with the bundled folder, the pins and the build's engines given.
+pub fn prepare_in(
+    home: &Path,
+    bundled: Option<&Path>,
+    pins: Pins,
+    linked: fn(&str) -> bool,
+    voice: &AgentVoice,
+    owner_ready: bool,
+) -> Result<(SpeechPlan, Option<String>)> {
     let engine = voice.engine.trim();
     let id = voice.voice_id.trim();
     if engine == SYSTEM || engine.is_empty() {
-        return Ok(SpeechPlan::System);
+        return Ok((SpeechPlan::System, None));
     }
     if engine != KOKORO && engine != POCKET {
         bail!("unknown voice engine");
@@ -192,42 +370,166 @@ pub fn prepare(home: &Path, voice: &AgentVoice, owner_ready: bool) -> Result<Spe
     if id == OWNER && (engine != POCKET || !owner_ready) {
         bail!("record your own voice before an agent can use it");
     }
+    if id.is_empty() || !id.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-') {
+        bail!("unknown voice");
+    }
+    let fall_back = |reason: String| Ok((SpeechPlan::System, Some(reason)));
+    if !linked(engine) {
+        let name = if engine == KOKORO { "Kokoro" } else { "Pocket" };
+        return fall_back(format!("{name} {NOT_BUILT_IN}."));
+    }
     if engine == KOKORO {
-        let path = engine_dir(home, KOKORO)?.join(KOKORO_FILE);
-        if file_matches(&path, KOKORO_SHA256) {
-            return Ok(SpeechPlan::Local {
-                engine: KOKORO.into(),
-                voice_id: id.into(),
-                model: path,
-            });
+        let (model, source) = match kokoro_model(home, bundled, pins) {
+            Ok(found) => found,
+            Err(reason) => return fall_back(reason),
+        };
+        let downloaded = engine_dir(home, KOKORO)?;
+        let mut dirs = vec![model.parent().unwrap_or(home).to_path_buf()];
+        if !dirs.contains(&downloaded) {
+            dirs.push(downloaded.clone());
+        }
+        let mut reason = format!("The Kokoro voice {id} isn't installed.");
+        for dir in dirs {
+            let bank = dir.join(format!("{id}.bin"));
+            if !bank.exists() {
+                continue;
+            }
+            if kokoro_voice_ok_with(&bank, id, pins.heart) {
+                let plan = SpeechPlan::Local {
+                    engine: KOKORO.into(),
+                    voice_id: id.into(),
+                    model,
+                    source,
+                };
+                return Ok((plan, None));
+            }
+            if dir == downloaded {
+                let _ = fs::remove_file(&bank);
+                reason = format!("The Kokoro voice {id} failed its checksum and was removed.");
+            } else {
+                reason = format!("The Kokoro voice {id} that came with Heron failed its checksum, so it is off.");
+            }
+        }
+        return fall_back(reason);
+    }
+    let dir = match pocket_dir(home) {
+        Ok(dir) => dir,
+        Err(reason) => return fall_back(reason),
+    };
+    let clip = dir.join(format!("{id}.wav"));
+    if !clip.exists() {
+        return fall_back(format!("The Pocket voice {id} isn't downloaded."));
+    }
+    if !pocket_voice_ok(&clip, id) {
+        let _ = fs::remove_file(&clip);
+        return fall_back(format!("The Pocket voice {id} failed its checksum and was removed."));
+    }
+    Ok((
+        SpeechPlan::Local {
+            engine: POCKET.into(),
+            voice_id: id.into(),
+            model: dir.join("lm_main.int8.onnx"),
+            source: ModelSource::Downloaded,
+        },
+        None,
+    ))
+}
+
+/// The checked Kokoro model: the bundled one first, then one downloaded into the Heron home. The
+/// error is why there is none. A bundled file that misses its pin is left alone and reported; a
+/// downloaded one is deleted.
+fn kokoro_model(
+    home: &Path,
+    bundled: Option<&Path>,
+    pins: Pins,
+) -> std::result::Result<(PathBuf, ModelSource), String> {
+    let mut why: Option<String> = None;
+    if let Some(dir) = bundled {
+        let path = dir.join(KOKORO_FILE);
+        if file_matches(&path, pins.model) {
+            return Ok((path, ModelSource::Bundled));
         }
         if path.exists() {
-            let _ = fs::remove_file(&path);
+            why = Some(
+                "The Kokoro model that came with Heron failed its checksum, so Kokoro is off."
+                    .into(),
+            );
         }
-        return Ok(SpeechPlan::System);
     }
-    let dir = engine_dir(home, POCKET)?;
+    let path = engine_dir(home, KOKORO)
+        .map_err(|e| e.to_string())?
+        .join(KOKORO_FILE);
+    if file_matches(&path, pins.model) {
+        return Ok((path, ModelSource::Downloaded));
+    }
+    if path.exists() {
+        let _ = fs::remove_file(&path);
+        why.get_or_insert_with(|| {
+            "The downloaded Kokoro model failed its checksum and was removed.".into()
+        });
+    }
+    Err(why.unwrap_or_else(|| "Kokoro isn't installed on this Mac.".into()))
+}
+
+/// The Pocket folder once every pinned file is there. The error is why not. A file that fails its
+/// pin is deleted, as downloaded files are.
+fn pocket_dir(home: &Path) -> std::result::Result<PathBuf, String> {
+    let dir = engine_dir(home, POCKET).map_err(|e| e.to_string())?;
     for (name, sha) in POCKET_FILES {
         let path = dir.join(name);
         if !file_matches(&path, sha) {
             if path.exists() {
                 let _ = fs::remove_file(&path);
+                return Err("A downloaded Pocket file failed its checksum and was removed.".into());
             }
-            return Ok(SpeechPlan::System);
+            return Err("Pocket isn't downloaded.".into());
         }
     }
-    let clip = dir.join(format!("{id}.wav"));
-    if !pocket_voice_ok(&clip, id) {
-        if clip.exists() {
-            let _ = fs::remove_file(&clip);
+    Ok(dir)
+}
+
+/// Whether an engine can speak on this Mac, and if not, why.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EngineStatus {
+    pub id: &'static str,
+    pub available: bool,
+    pub reason: Option<String>,
+}
+
+/// The status of every engine, for `GET /api/voices`.
+pub fn engine_statuses(home: &Path) -> Vec<EngineStatus> {
+    engine_statuses_in(home, bundled_dir().as_deref(), PINNED, crate::voices::engine_linked)
+}
+
+pub fn engine_statuses_in(
+    home: &Path,
+    bundled: Option<&Path>,
+    pins: Pins,
+    linked: fn(&str) -> bool,
+) -> Vec<EngineStatus> {
+    let status = |id: &'static str, label: &str, check: &dyn Fn() -> std::result::Result<(), String>| {
+        let result = if linked(id) {
+            check()
+        } else {
+            Err(format!("{label} {NOT_BUILT_IN}."))
+        };
+        EngineStatus {
+            id,
+            available: result.is_ok(),
+            reason: result.err(),
         }
-        return Ok(SpeechPlan::System);
-    }
-    Ok(SpeechPlan::Local {
-        engine: POCKET.into(),
-        voice_id: id.into(),
-        model: dir.join("lm_main.int8.onnx"),
-    })
+    };
+    vec![
+        EngineStatus {
+            id: SYSTEM,
+            available: true,
+            reason: None,
+        },
+        status(KOKORO, "Kokoro", &|| {
+            kokoro_model(home, bundled, pins).map(|_| ())
+        }),
+        status(POCKET, "Pocket", &|| pocket_dir(home).map(|_| ())),
+    ]
 }
 
 #[cfg(test)]
@@ -256,23 +558,85 @@ mod tests {
         );
     }
 
+    /// A model, an `af_heart` bank and the pins that match them, standing in for the real files.
+    struct Stand {
+        model: &'static [u8],
+        heart: &'static [u8],
+        model_sha: String,
+        heart_sha: String,
+    }
+
+    impl Stand {
+        fn new() -> Stand {
+            let (model, heart): (&'static [u8], &'static [u8]) =
+                (b"kokoro-test-weights", b"heart-test-bank");
+            Stand {
+                model,
+                heart,
+                model_sha: sha256_hex(model),
+                heart_sha: sha256_hex(heart),
+            }
+        }
+
+        fn pins(&self) -> Pins<'_> {
+            Pins {
+                model: &self.model_sha,
+                heart: &self.heart_sha,
+            }
+        }
+
+        /// Both files in `dir`.
+        fn put(&self, dir: &Path) {
+            fs::create_dir_all(dir).unwrap();
+            fs::write(dir.join(KOKORO_FILE), self.model).unwrap();
+            fs::write(dir.join("af_heart.bin"), self.heart).unwrap();
+        }
+    }
+
+    fn linked(_: &str) -> bool {
+        true
+    }
+
+    fn heart() -> AgentVoice {
+        AgentVoice {
+            engine: KOKORO.into(),
+            voice_id: "af_heart".into(),
+        }
+    }
+
     #[test]
     fn a_matching_file_is_the_plan_and_a_tampered_one_falls_back() {
         let home = tempfile::tempdir().unwrap();
-        let bytes = b"kokoro-test-weights";
-        let hash = sha256_hex(bytes);
-        let path = accept_model(home.path(), KOKORO, KOKORO_FILE, bytes, &hash).unwrap();
-        assert_eq!(fs::read(&path).unwrap(), bytes);
-        let voice = AgentVoice {
-            engine: KOKORO.into(),
-            voice_id: "af_heart".into(),
-        };
-        // The production pin is the published model, so a test file falls back.
+        let stand = Stand::new();
+        let downloaded = home.path().join("voices").join(KOKORO);
+        stand.put(&downloaded);
+        let (plan, reason) =
+            prepare_in(home.path(), None, stand.pins(), linked, &heart(), false).unwrap();
+        assert_eq!(reason, None);
         assert_eq!(
-            prepare(home.path(), &voice, false).unwrap(),
+            plan,
+            SpeechPlan::Local {
+                engine: KOKORO.into(),
+                voice_id: "af_heart".into(),
+                model: downloaded.join(KOKORO_FILE),
+                source: ModelSource::Downloaded,
+            }
+        );
+        // Tampered with, a downloaded file misses its pin and is removed.
+        fs::write(downloaded.join(KOKORO_FILE), b"tampered, and longer").unwrap();
+        let (plan, reason) =
+            prepare_in(home.path(), None, stand.pins(), linked, &heart(), false).unwrap();
+        assert_eq!(plan, SpeechPlan::System);
+        assert!(reason.unwrap().contains("removed"));
+        assert!(!downloaded.join(KOKORO_FILE).exists());
+        // The published pin is the real model, so a stand-in file falls back in production.
+        stand.put(&downloaded);
+        assert_ne!(stand.model_sha, KOKORO_SHA256);
+        assert_eq!(
+            prepare_in(home.path(), None, PINNED, linked, &heart(), false).unwrap().0,
             SpeechPlan::System
         );
-        assert!(!path.exists(), "a file that misses the pin is removed");
+        assert!(!downloaded.join(KOKORO_FILE).exists());
 
         let pocket = AgentVoice {
             engine: POCKET.into(),
@@ -283,7 +647,7 @@ mod tests {
         let bad = pocket_dir.join("lm_flow.int8.onnx");
         fs::write(&bad, b"not the pocket model").unwrap();
         assert_eq!(
-            prepare(home.path(), &pocket, false).unwrap(),
+            prepare_in(home.path(), None, PINNED, linked, &pocket, false).unwrap().0,
             SpeechPlan::System
         );
         assert!(
@@ -294,11 +658,146 @@ mod tests {
             engine: POCKET.into(),
             voice_id: OWNER.into(),
         };
-        assert!(prepare(home.path(), &own, false).is_err());
+        assert!(prepare_in(home.path(), None, PINNED, linked, &own, false).is_err());
         assert_eq!(
-            prepare(home.path(), &own, true).unwrap(),
+            prepare_in(home.path(), None, PINNED, linked, &own, true).unwrap().0,
             SpeechPlan::System
         );
+        // A voice id is a file name and nothing else.
+        let sneaky = AgentVoice {
+            engine: KOKORO.into(),
+            voice_id: "../../x".into(),
+        };
+        assert!(prepare_in(home.path(), None, PINNED, linked, &sneaky, false).is_err());
+    }
+
+    #[test]
+    fn bundled_model_is_never_deleted() {
+        let home = tempfile::tempdir().unwrap();
+        let bundle = tempfile::tempdir().unwrap();
+        let stand = Stand::new();
+        stand.put(bundle.path());
+        let (plan, reason) =
+            prepare_in(home.path(), Some(bundle.path()), stand.pins(), linked, &heart(), false)
+                .unwrap();
+        assert_eq!(reason, None);
+        assert_eq!(
+            plan,
+            SpeechPlan::Local {
+                engine: KOKORO.into(),
+                voice_id: "af_heart".into(),
+                model: bundle.path().join(KOKORO_FILE),
+                source: ModelSource::Bundled,
+            }
+        );
+        // The bundled model is damaged: Kokoro is off, and the file is left exactly as it was.
+        let damaged: &[u8] = b"a bundled model that misses its pin";
+        fs::write(bundle.path().join(KOKORO_FILE), damaged).unwrap();
+        let (plan, reason) =
+            prepare_in(home.path(), Some(bundle.path()), stand.pins(), linked, &heart(), false)
+                .unwrap();
+        assert_eq!(plan, SpeechPlan::System);
+        assert!(reason.unwrap().contains("came with Heron"));
+        assert_eq!(fs::read(bundle.path().join(KOKORO_FILE)).unwrap(), damaged);
+        // So is the bundled voice bank, even with the model sound.
+        stand.put(bundle.path());
+        fs::write(bundle.path().join("af_heart.bin"), b"damaged bank").unwrap();
+        let (plan, reason) =
+            prepare_in(home.path(), Some(bundle.path()), stand.pins(), linked, &heart(), false)
+                .unwrap();
+        assert_eq!(plan, SpeechPlan::System);
+        assert!(reason.unwrap().contains("came with Heron"));
+        assert_eq!(fs::read(bundle.path().join("af_heart.bin")).unwrap(), b"damaged bank");
+        // A downloaded copy that misses its pin is still deleted; the bundled one beside it is not.
+        let downloaded = home.path().join("voices").join(KOKORO);
+        fs::create_dir_all(&downloaded).unwrap();
+        fs::write(bundle.path().join(KOKORO_FILE), damaged).unwrap();
+        fs::write(downloaded.join(KOKORO_FILE), b"downloaded and damaged").unwrap();
+        let (plan, reason) =
+            prepare_in(home.path(), Some(bundle.path()), stand.pins(), linked, &heart(), false)
+                .unwrap();
+        assert_eq!(plan, SpeechPlan::System);
+        assert!(reason.unwrap().contains("came with Heron"), "the bundled problem is named first");
+        assert!(!downloaded.join(KOKORO_FILE).exists(), "downloaded files keep the old rule");
+        assert_eq!(fs::read(bundle.path().join(KOKORO_FILE)).unwrap(), damaged);
+        // A good download covers for a damaged bundle, and the bundle still stays.
+        stand.put(&downloaded);
+        let (plan, reason) =
+            prepare_in(home.path(), Some(bundle.path()), stand.pins(), linked, &heart(), false)
+                .unwrap();
+        assert_eq!(reason, None);
+        assert!(matches!(
+            plan,
+            SpeechPlan::Local { source: ModelSource::Downloaded, .. }
+        ));
+        assert_eq!(fs::read(bundle.path().join(KOKORO_FILE)).unwrap(), damaged);
+    }
+
+    #[test]
+    fn fallback_reports_reason() {
+        let home = tempfile::tempdir().unwrap();
+        let bundle = tempfile::tempdir().unwrap();
+        let stand = Stand::new();
+        let reason_for = |bundled: Option<&Path>, linked: fn(&str) -> bool, voice: &AgentVoice| {
+            let (plan, reason) =
+                prepare_in(home.path(), bundled, stand.pins(), linked, voice, false).unwrap();
+            assert_eq!(plan, SpeechPlan::System, "{voice:?}");
+            reason.unwrap_or_else(|| panic!("a fallback with no reason for {voice:?}"))
+        };
+        let not_built = |_: &str| false;
+        // Not linked: says so, and touches no file.
+        assert!(reason_for(None, not_built, &heart()).contains("isn't built into"));
+        assert!(reason_for(None, not_built, &AgentVoice { engine: POCKET.into(), voice_id: "bria".into() })
+            .starts_with("Pocket"));
+        // Nothing installed.
+        assert_eq!(reason_for(None, linked, &heart()), "Kokoro isn't installed on this Mac.");
+        assert!(reason_for(Some(bundle.path()), linked, &heart()).contains("isn't installed"));
+        // A model with no such voice.
+        stand.put(bundle.path());
+        let other = AgentVoice { engine: KOKORO.into(), voice_id: "bm_george".into() };
+        assert!(reason_for(Some(bundle.path()), linked, &other).contains("bm_george"));
+        // Nothing falls back when everything is in place, and the system voice never needs a reason.
+        let (_, reason) =
+            prepare_in(home.path(), Some(bundle.path()), stand.pins(), linked, &heart(), false).unwrap();
+        assert_eq!(reason, None);
+        let system = AgentVoice { engine: SYSTEM.into(), voice_id: SYSTEM.into() };
+        assert_eq!(prepare_in(home.path(), None, PINNED, linked, &system, false).unwrap(), (SpeechPlan::System, None));
+        // Pocket with no files.
+        assert_eq!(
+            reason_for(None, linked, &AgentVoice { engine: POCKET.into(), voice_id: "bria".into() }),
+            "Pocket isn't downloaded."
+        );
+        // The engine list carries the same reasons.
+        let statuses = engine_statuses_in(home.path(), Some(bundle.path()), stand.pins(), linked);
+        let by = |id: &str| statuses.iter().find(|s| s.id == id).unwrap().clone();
+        assert_eq!((by(SYSTEM).available, by(SYSTEM).reason), (true, None));
+        assert_eq!((by(KOKORO).available, by(KOKORO).reason), (true, None));
+        assert_eq!(by(POCKET).reason.as_deref(), Some("Pocket isn't downloaded."));
+        assert!(!by(POCKET).available);
+        let none = engine_statuses_in(home.path(), None, stand.pins(), not_built);
+        assert!(none.iter().filter(|s| s.id != SYSTEM).all(|s| !s.available && s.reason.as_deref().is_some_and(|r| r.contains("isn't built into"))));
+        // This build says what it really has.
+        let real = engine_statuses(home.path());
+        let kokoro = real.iter().find(|s| s.id == KOKORO).unwrap();
+        assert_eq!(kokoro.reason.is_none(), kokoro.available);
+        if !cfg!(feature = "kokoro") {
+            assert!(!kokoro.available);
+            assert!(kokoro.reason.as_deref().unwrap().contains("isn't built into"));
+        }
+    }
+
+    #[test]
+    fn a_file_that_passed_is_checked_again_when_it_changes() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("model.bin");
+        fs::write(&path, b"first").unwrap();
+        let first = sha256_hex(b"first");
+        assert!(file_matches(&path, &first));
+        assert!(file_matches(&path, &first), "the second look is served from memory");
+        fs::write(&path, b"second, and longer").unwrap();
+        assert!(!file_matches(&path, &first), "a changed file is read again");
+        fs::remove_file(&path).unwrap();
+        assert!(!file_matches(&path, &first));
     }
 
     #[test]

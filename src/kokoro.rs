@@ -1,16 +1,23 @@
 //! Kokoro-82M through ONNX Runtime. Text stays on this computer.
 //! The model file must already match [`crate::speech::KOKORO_SHA256`].
+//!
+//! The ONNX session is built once and kept ([`with_session`]). Text is spoken one sentence at a
+//! time, each sentence under the model's 510-phoneme cap ([`split_sentences`]). espeak-ng is
+//! optional: it is used only at the absolute path the owner confirmed, takes the text on stdin,
+//! and is never looked up on `PATH` ([`espeak_program`]).
 
-use crate::speech::{self, KOKORO_FILE};
+use crate::speech::{self, Pins, KOKORO_FILE};
 use anyhow::{bail, Result};
 use std::collections::HashMap;
-use std::path::Path;
-#[cfg(feature = "kokoro")]
-use std::process::Command;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
 use std::sync::OnceLock;
 
-#[cfg(feature = "kokoro")]
+/// What Kokoro renders at.
 pub const SAMPLE_RATE: u32 = 24_000;
+/// The model reads at most this many phonemes at once (510 plus a pad on each side).
+pub const MAX_PHONEMES: usize = 510;
 #[cfg(feature = "kokoro")]
 const STYLE_DIM: usize = 256;
 
@@ -26,10 +33,28 @@ fn vocab() -> &'static HashMap<char, i64> {
     })
 }
 
-/// IPA from espeak-ng when it is installed, otherwise the letters Kokoro already knows.
-#[cfg(feature = "kokoro")]
-pub fn phonemes(text: &str) -> String {
-    if let Some(ipa) = espeak(text) {
+/// The espeak-ng the owner confirmed: a file at an absolute path. Anything else, a bare name
+/// included, is off. `PATH` is never searched, so a program that happens to shadow the name
+/// cannot run with the text Heron speaks (T9).
+pub fn espeak_program(configured: &str) -> Option<PathBuf> {
+    let configured = configured.trim();
+    let path = Path::new(configured);
+    if configured.is_empty() || !path.is_absolute() || !path.is_file() {
+        return None;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if path.metadata().ok()?.permissions().mode() & 0o111 == 0 {
+            return None;
+        }
+    }
+    Some(path.to_path_buf())
+}
+
+/// IPA from espeak-ng when the owner confirmed one, otherwise the letters Kokoro already knows.
+pub fn phonemes(text: &str, espeak: Option<&Path>) -> String {
+    if let Some(ipa) = espeak.and_then(|program| espeak_ipa(program, text)) {
         let kept: String = ipa.chars().filter(|c| vocab().contains_key(c)).collect();
         if !kept.trim().is_empty() {
             return kept;
@@ -38,29 +63,146 @@ pub fn phonemes(text: &str) -> String {
     text.chars().filter(|c| vocab().contains_key(c)).collect()
 }
 
-#[cfg(feature = "kokoro")]
-fn espeak(text: &str) -> Option<String> {
-    let out = Command::new("espeak-ng")
-        .args(["-q", "--ipa=3", "-v", "en-us", text])
-        .output()
+/// Run espeak-ng with the text on stdin. Nothing outside content reaches the command line, so
+/// a text that starts with `-` is only text.
+fn espeak_ipa(program: &Path, text: &str) -> Option<String> {
+    let mut child = Command::new(program)
+        .args(["-q", "--ipa=3", "-v", "en-us", "--stdin"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
         .ok()?;
+    let mut stdin = child.stdin.take()?;
+    let text = text.to_string();
+    // A thread writes so a program that answers before it has read everything cannot stall us.
+    let writer = std::thread::spawn(move || {
+        let _ = stdin.write_all(text.as_bytes());
+    });
+    let out = child.wait_with_output().ok()?;
+    let _ = writer.join();
     if !out.status.success() {
         return None;
     }
-    let text = String::from_utf8(out.stdout).ok()?;
-    Some(text.replace(['\n', '\r'], " "))
+    let ipa = String::from_utf8(out.stdout).ok()?;
+    Some(ipa.replace(['\n', '\r'], " "))
+}
+
+/// How many phonemes the model will read for `phonemes`.
+pub fn phoneme_len(phonemes: &str) -> usize {
+    phonemes.chars().count()
 }
 
 pub fn tokenize(phonemes: &str) -> Vec<i64> {
     let vocab = vocab();
     let mut ids = vec![0];
-    for c in phonemes.chars().take(510) {
+    for c in phonemes.chars().take(MAX_PHONEMES) {
         if let Some(id) = vocab.get(&c) {
             ids.push(*id);
         }
     }
     ids.push(0);
     ids
+}
+
+/// One thing to say: the text and the phonemes it was measured as.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Sentence {
+    pub text: String,
+    pub phonemes: String,
+}
+
+/// Sentence pieces of `text`: every line, then every run that ends in `. ! ? …` (or the full-width
+/// forms) followed by a space or the end. `3.14` and `a.b` stay whole.
+fn sentence_pieces(text: &str) -> Vec<&str> {
+    const END: &[char] = &['.', '!', '?', '…', '。', '！', '？'];
+    const CLOSE: &[char] = &['"', '\'', ')', '”', '’', '」'];
+    let mut pieces = vec![];
+    for line in text.lines() {
+        let mut start = 0;
+        let mut chars = line.char_indices().peekable();
+        while let Some((i, c)) = chars.next() {
+            if !END.contains(&c) {
+                continue;
+            }
+            let mut end = i + c.len_utf8();
+            while let Some(&(j, next)) = chars.peek() {
+                if END.contains(&next) || CLOSE.contains(&next) {
+                    end = j + next.len_utf8();
+                    chars.next();
+                } else {
+                    break;
+                }
+            }
+            if chars.peek().is_none_or(|&(_, next)| next.is_whitespace()) {
+                pieces.push(&line[start..end]);
+                start = end;
+            }
+        }
+        if start < line.len() {
+            pieces.push(&line[start..]);
+        }
+    }
+    pieces
+}
+
+/// Where to cut `piece` in two: after the clause mark nearest the middle, else at the space
+/// nearest the middle, else in the middle of the word. Always inside the string.
+fn split_point(piece: &str) -> usize {
+    let total = piece.chars().count();
+    let mid = total / 2;
+    let mut clause: Option<(usize, usize)> = None; // (distance from the middle, byte index)
+    let mut space: Option<(usize, usize)> = None;
+    let mut middle = piece.len();
+    for (n, (i, c)) in piece.char_indices().enumerate() {
+        if n == mid {
+            middle = i;
+        }
+        let after = i + c.len_utf8();
+        let near = n.abs_diff(mid);
+        if after >= piece.len() || i == 0 {
+            continue;
+        }
+        if matches!(c, ',' | ';' | ':' | '—' | '–' | ')') && clause.is_none_or(|(d, _)| near < d) {
+            clause = Some((near, after));
+        } else if c.is_whitespace() && space.is_none_or(|(d, _)| near < d) {
+            space = Some((near, i));
+        }
+    }
+    clause.or(space).map(|(_, at)| at).unwrap_or(middle).clamp(1, piece.len().saturating_sub(1).max(1))
+}
+
+fn fit(piece: &str, cap: usize, phonemes_of: &dyn Fn(&str) -> String, out: &mut Vec<Sentence>) {
+    let piece = piece.trim();
+    if piece.is_empty() {
+        return;
+    }
+    let phonemes = phonemes_of(piece);
+    if phoneme_len(&phonemes) <= cap || piece.chars().count() < 2 {
+        if !phonemes.trim().is_empty() {
+            out.push(Sentence { text: piece.to_string(), phonemes });
+        }
+        return;
+    }
+    let mut at = split_point(piece);
+    while !piece.is_char_boundary(at) {
+        at += 1;
+    }
+    let (head, tail) = piece.split_at(at);
+    fit(head, cap, phonemes_of, out);
+    fit(tail, cap, phonemes_of, out);
+}
+
+/// `text` as sentences that each measure at most `cap` phonemes under `phonemes_of`. A sentence
+/// that is too long is cut at the clause mark, then the space, nearest its middle, and each half
+/// is measured again, so no word is lost to the model's silent 510-phoneme truncation. A piece
+/// with nothing the model can say (only symbols it has no sound for) is dropped.
+pub fn split_sentences(text: &str, cap: usize, phonemes_of: &dyn Fn(&str) -> String) -> Vec<Sentence> {
+    let mut out = vec![];
+    for piece in sentence_pieces(text) {
+        fit(piece, cap, phonemes_of, &mut out);
+    }
+    out
 }
 
 #[cfg(feature = "kokoro")]
@@ -87,69 +229,159 @@ fn load_bank(path: &Path) -> Result<Vec<f32>> {
     Ok(bank)
 }
 
-/// 24 kHz mono PCM from a checksum-verified Kokoro model and one voice bank.
+/// ONNX Runtime allows one environment per process, and a second `build()` fails, so it lives here
+/// for good.
 #[cfg(feature = "kokoro")]
-pub fn synthesize(model: &Path, voice_bank: &Path, text: &str) -> Result<Vec<f32>> {
-    let phonemes = phonemes(text);
-    let ids = tokenize(&phonemes);
-    if ids.len() < 3 {
-        bail!("nothing to say");
-    }
-    let bank = load_bank(voice_bank)?;
-    let style = style_row(&bank, ids.len() - 2)?;
+fn environment() -> Result<&'static ort::environment::Environment> {
+    static ENV: OnceLock<std::result::Result<ort::environment::Environment, String>> = OnceLock::new();
+    ENV.get_or_init(|| ort::init().build().map_err(|err| err.to_string()))
+        .as_ref()
+        .map_err(|err| anyhow::anyhow!("{err}"))
+}
+
+#[cfg(feature = "kokoro")]
+fn build_session(model: &Path) -> Result<ort::session::Session> {
     // Graph optimization overflows the stack on this 82M quantized graph.
-    let env = ort::init()
-        .build()
-        .map_err(|err| anyhow::anyhow!("{err}"))?;
-    let mut session = ort::session::Session::builder(&env)
+    let mut builder = ort::session::Session::builder(environment()?)
         .map_err(|err| anyhow::anyhow!("{err}"))?
         .with_optimization_level(ort::session::builder::GraphOptimizationLevel::Disable)
         .map_err(|err| anyhow::anyhow!("{err}"))?
         .with_memory_pattern(false)
         .map_err(|err| anyhow::anyhow!("{err}"))?;
-    let mut session = session
-        .commit_from_file(model)
-        .map_err(|err| anyhow::anyhow!("{err}"))?;
+    builder.commit_from_file(model).map_err(|err| anyhow::anyhow!("{err}"))
+}
+
+/// Run `f` on the one cached session for `model`. The first call loads it; a different model path
+/// replaces it. Calls take turns, because one session runs one sentence at a time.
+#[cfg(feature = "kokoro")]
+fn with_session<T>(model: &Path, f: impl FnOnce(&mut ort::session::Session) -> Result<T>) -> Result<T> {
+    struct Cached {
+        model: PathBuf,
+        session: ort::session::Session,
+    }
+    static SESSION: OnceLock<std::sync::Mutex<Option<Cached>>> = OnceLock::new();
+    let mut guard = SESSION
+        .get_or_init(|| std::sync::Mutex::new(None))
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    if guard.as_ref().is_none_or(|cached| cached.model != model) {
+        *guard = Some(Cached { model: model.to_path_buf(), session: build_session(model)? });
+    }
+    match guard.as_mut() {
+        Some(cached) => f(&mut cached.session),
+        None => bail!("the Kokoro session did not load"),
+    }
+}
+
+/// 24 kHz mono PCM for one sentence's phonemes, from a checksum-verified model and one voice bank.
+#[cfg(feature = "kokoro")]
+pub fn synthesize_phonemes(model: &Path, voice_bank: &Path, phonemes: &str) -> Result<Vec<f32>> {
+    let ids = tokenize(phonemes);
+    if ids.len() < 3 {
+        bail!("nothing to say");
+    }
+    let bank = load_bank(voice_bank)?;
+    let style = style_row(&bank, ids.len() - 2)?;
     let input_ids = ort::value::Tensor::from_array(([1usize, ids.len()], ids))
         .map_err(|err| anyhow::anyhow!("{err}"))?;
     let style = ort::value::Tensor::from_array(([1usize, STYLE_DIM], style))
         .map_err(|err| anyhow::anyhow!("{err}"))?;
     let speed = ort::value::Tensor::from_array(([1usize], vec![1.0f32]))
         .map_err(|err| anyhow::anyhow!("{err}"))?;
-    let outputs = session
-        .run(ort::inputs!["input_ids" => input_ids, "style" => style, "speed" => speed])
-        .map_err(|err| anyhow::anyhow!("{err}"))?;
-    let (_, samples) = outputs["waveform"]
-        .try_extract_tensor::<f32>()
-        .map_err(|err| anyhow::anyhow!("{err}"))?;
-    Ok(samples.to_vec())
+    with_session(model, |session| {
+        let outputs = session
+            .run(ort::inputs!["input_ids" => input_ids, "style" => style, "speed" => speed])
+            .map_err(|err| anyhow::anyhow!("{err}"))?;
+        let (_, samples) = outputs["waveform"]
+            .try_extract_tensor::<f32>()
+            .map_err(|err| anyhow::anyhow!("{err}"))?;
+        Ok(samples.to_vec())
+    })
 }
 
 #[cfg(not(feature = "kokoro"))]
-pub fn synthesize(_model: &Path, _voice_bank: &Path, _text: &str) -> Result<Vec<f32>> {
+pub fn synthesize_phonemes(_model: &Path, _voice_bank: &Path, _phonemes: &str) -> Result<Vec<f32>> {
     bail!("the Kokoro runtime is not linked in this build")
 }
 
-/// Speak into an open live session. The model path must be the pinned Kokoro file.
+/// A checked model and voice bank, ready to speak sentence by sentence.
+#[derive(Debug, Clone)]
+pub struct Ready {
+    model: PathBuf,
+    bank: PathBuf,
+    espeak: Option<PathBuf>,
+}
+
+/// Check the model in `model_dir` and the voice bank for `voice_id` against the pins and return
+/// them ready to speak. A voice bank is looked for in `model_dir`, then in `downloaded_dir`. One
+/// in `downloaded_dir` that fails its pin is deleted. Nothing in `model_dir` is ever deleted: that
+/// is where a model bundled in the app sits, and the app is not Heron's to edit.
+pub fn ready(model_dir: &Path, downloaded_dir: &Path, voice_id: &str, espeak_path: &str) -> Result<Ready> {
+    ready_pinned(model_dir, downloaded_dir, voice_id, espeak_path, speech::PINNED)
+}
+
+pub fn ready_pinned(
+    model_dir: &Path,
+    downloaded_dir: &Path,
+    voice_id: &str,
+    espeak_path: &str,
+    pins: Pins,
+) -> Result<Ready> {
+    let model = model_dir.join(KOKORO_FILE);
+    if !speech::file_matches_pin(&model, pins.model) {
+        bail!("the Kokoro model is missing or failed its checksum");
+    }
+    if voice_id.is_empty() || !voice_id.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-') {
+        bail!("that Kokoro voice is missing or failed its checksum");
+    }
+    let mut dirs = vec![model_dir];
+    if downloaded_dir != model_dir {
+        dirs.push(downloaded_dir);
+    }
+    for dir in dirs {
+        let bank = dir.join(format!("{voice_id}.bin"));
+        if !bank.exists() {
+            continue;
+        }
+        if speech::kokoro_voice_ok_with(&bank, voice_id, pins.heart) {
+            return Ok(Ready { model, bank, espeak: espeak_program(espeak_path) });
+        }
+        if dir == downloaded_dir {
+            let _ = std::fs::remove_file(&bank);
+        }
+    }
+    bail!("that Kokoro voice is missing or failed its checksum")
+}
+
+impl Ready {
+    /// `text` split into sentences that fit the model.
+    pub fn sentences(&self, text: &str) -> Vec<Sentence> {
+        split_sentences(text, MAX_PHONEMES, &|s| phonemes(s, self.espeak.as_deref()))
+    }
+
+    /// Audio for one sentence.
+    pub fn render(&self, sentence: &Sentence) -> Result<Vec<f32>> {
+        synthesize_phonemes(&self.model, &self.bank, &sentence.phonemes)
+    }
+}
+
+/// Speak into an open live session. The model must be the pinned Kokoro file.
 pub fn speak_kokoro(
     model_dir: &Path,
+    downloaded_dir: &Path,
     voice_id: &str,
+    espeak_path: &str,
     text: &str,
     session: &mut crate::voice::LiveVoice,
 ) -> Result<()> {
-    let model = model_dir.join(KOKORO_FILE);
-    if !speech::file_is_kokoro(&model) {
-        bail!("the Kokoro model is missing or failed its checksum");
+    let voice = ready(model_dir, downloaded_dir, voice_id, espeak_path)?;
+    let sentences = voice.sentences(text);
+    if sentences.is_empty() {
+        bail!("nothing to say");
     }
-    let voice = model_dir.join(format!("{voice_id}.bin"));
-    if !speech::kokoro_voice_ok(&voice, voice_id) {
-        if voice.exists() {
-            let _ = std::fs::remove_file(&voice);
-        }
-        bail!("that Kokoro voice is missing or failed its checksum");
+    for sentence in &sentences {
+        session.play(&voice.render(sentence)?);
     }
-    let pcm = synthesize(&model, &voice, text)?;
-    session.play(&pcm);
     Ok(())
 }
 
@@ -157,12 +389,18 @@ pub fn speak_kokoro(
 mod tests {
     use super::*;
 
+    /// Speaks with the real model. It needs the pinned model and `af_heart` in `/tmp/kokoro`; on a
+    /// machine without them it says so and skips.
     #[cfg(feature = "kokoro")]
     #[test]
     fn kokoro_speaks_in_the_live_session() {
-        let model_bytes =
-            std::fs::read("/tmp/kokoro/model_q8f16.onnx").expect("pinned Kokoro model");
-        let voice_bytes = std::fs::read("/tmp/kokoro/af_heart.bin").expect("af_heart");
+        let (Ok(model_bytes), Ok(voice_bytes)) = (
+            std::fs::read("/tmp/kokoro/model_q8f16.onnx"),
+            std::fs::read("/tmp/kokoro/af_heart.bin"),
+        ) else {
+            eprintln!("skipped: no pinned Kokoro files in /tmp/kokoro");
+            return;
+        };
         let home = tempfile::tempdir().unwrap();
         crate::speech::install_kokoro(home.path(), &model_bytes).unwrap();
         crate::speech::accept_model(
@@ -183,6 +421,7 @@ mod tests {
             home.path(),
             &voice,
             false,
+            "",
             "Hello from Heron.",
             &mut session,
         )
@@ -204,5 +443,134 @@ mod tests {
         assert_eq!(*ids.first().unwrap(), 0);
         assert_eq!(*ids.last().unwrap(), 0);
         assert!(ids.len() > 2);
+    }
+
+    /// A fake espeak-ng that keeps what it was given, and says one word of IPA.
+    #[cfg(unix)]
+    fn fake_espeak(dir: &Path, name: &str) -> PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+        let program = dir.join(name);
+        let script = format!(
+            "#!/bin/sh\nprintf '%s\\n' \"$@\" > '{dir}/argv'\ncat > '{dir}/stdin'\necho 'həlˈoʊ'\n",
+            dir = dir.display()
+        );
+        std::fs::write(&program, script).unwrap();
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+        program
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn espeak_reads_text_from_stdin() {
+        let dir = tempfile::tempdir().unwrap();
+        let program = fake_espeak(dir.path(), "espeak-ng");
+        let hostile = "--version -f /etc/passwd; $(touch pwned) and a second line\nnext";
+        let ipa = phonemes(hostile, espeak_program(program.to_str().unwrap()).as_deref());
+        // The text went in on stdin, whole and untouched.
+        assert_eq!(std::fs::read_to_string(dir.path().join("stdin")).unwrap(), hostile);
+        // It is nowhere on the command line, which is fixed and ends in --stdin.
+        let argv = std::fs::read_to_string(dir.path().join("argv")).unwrap();
+        assert!(argv.lines().last() == Some("--stdin"), "{argv}");
+        for word in ["passwd", "pwned", "second", "--version"] {
+            assert!(!argv.contains(word), "{word} reached argv: {argv}");
+        }
+        assert!(!dir.path().join("pwned").exists());
+        // Its answer is what Kokoro reads, kept to the sounds the model knows.
+        assert!(ipa.contains('ˈ') && ipa.contains('h'), "{ipa}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn espeak_never_searches_path() {
+        use std::os::unix::fs::PermissionsExt;
+        let bin = tempfile::tempdir().unwrap();
+        let ran = bin.path().join("ran");
+        let decoy = bin.path().join("espeak-ng");
+        std::fs::write(&decoy, format!("#!/bin/sh\ncat > /dev/null\ntouch '{}'\necho x\n", ran.display())).unwrap();
+        std::fs::set_permissions(&decoy, std::fs::Permissions::from_mode(0o755)).unwrap();
+        // Put the decoy first on PATH. Anything that looks the name up would run it.
+        let old = std::env::var_os("PATH").unwrap_or_default();
+        let mut dirs = vec![bin.path().to_path_buf()];
+        dirs.extend(std::env::split_paths(&old));
+        // The old entries stay in place, so a test that runs a command meanwhile still finds it.
+        std::env::set_var("PATH", std::env::join_paths(dirs).unwrap());
+        let guesses = ["", "espeak-ng", "./espeak-ng", "bin/espeak-ng", "~/bin/espeak-ng", "  espeak-ng  "];
+        let found: Vec<_> = guesses.iter().map(|g| espeak_program(g)).collect();
+        let spoken = phonemes("hello", espeak_program("espeak-ng").as_deref());
+        std::env::set_var("PATH", old);
+        assert!(found.iter().all(Option::is_none), "{found:?}");
+        assert!(!ran.exists(), "a program found on PATH ran");
+        assert_eq!(spoken, "hello", "no espeak means the letters Kokoro knows");
+        // An absolute path to a real program is accepted; to nothing, or to a folder, is not.
+        assert_eq!(espeak_program(decoy.to_str().unwrap()), Some(decoy.clone()));
+        assert_eq!(espeak_program(bin.path().join("missing").to_str().unwrap()), None);
+        assert_eq!(espeak_program(bin.path().to_str().unwrap()), None);
+        // A file that is not executable is not a program.
+        let plain = bin.path().join("notes.txt");
+        std::fs::write(&plain, "hi").unwrap();
+        assert_eq!(espeak_program(plain.to_str().unwrap()), None);
+    }
+
+    #[test]
+    fn sentences_stay_under_phoneme_cap() {
+        let letters = |s: &str| phonemes(s, None);
+        let long_sentence = "the quick brown fox jumps over the lazy dog ".repeat(40); // ~1,700 chars, no stop
+        let clauses = format!("{}.", "a short clause here, then another, and a third; ".repeat(30));
+        let blob = "x".repeat(1_900); // one word, nothing to cut at
+        let text = format!("Hello there. {long_sentence}\n{clauses} Is this fine? {blob} Done!");
+        // Measured as the model measures, and again with a measure three times as wide.
+        let wide = |s: &str| phonemes(s, None).chars().flat_map(|c| [c, c, c]).collect::<String>();
+        for measure in [&letters as &dyn Fn(&str) -> String, &wide] {
+            let sentences = split_sentences(&text, MAX_PHONEMES, measure);
+            assert!(sentences.len() >= 6, "{}", sentences.len());
+            for s in &sentences {
+                let n = phoneme_len(&s.phonemes);
+                assert!(n > 0 && n <= MAX_PHONEMES, "{n} phonemes in {:?}", &s.text[..s.text.len().min(40)]);
+                assert_eq!(s.phonemes, measure(&s.text), "the phonemes are the sentence's own");
+                // What the model reads is everything measured: nothing is cut by `tokenize`.
+                assert_eq!(tokenize(&s.phonemes).len(), n + 2);
+            }
+            // Nothing the owner wrote is lost: every non-space character comes back, in order.
+            let said: String = sentences.iter().flat_map(|s| s.text.chars()).filter(|c| !c.is_whitespace()).collect();
+            let wrote: String = text.chars().filter(|c| !c.is_whitespace()).collect();
+            assert_eq!(said, wrote);
+        }
+        // Short text stays one sentence per sentence, in order.
+        let short: Vec<_> = split_sentences("One. Two! Three? Four", MAX_PHONEMES, &letters).into_iter().map(|s| s.text).collect();
+        assert_eq!(short, ["One.", "Two!", "Three?", "Four"]);
+        // A number is not a sentence end, and a quote after the stop belongs to it.
+        let kept: Vec<_> = split_sentences("It costs 3.14 today. She said \"go.\" Then left.", MAX_PHONEMES, &letters).into_iter().map(|s| s.text).collect();
+        assert_eq!(kept, ["It costs 3.14 today.", "She said \"go.\"", "Then left."]);
+        // Nothing sayable, nothing spoken.
+        assert!(split_sentences("  \n \t ", MAX_PHONEMES, &letters).is_empty());
+        assert!(split_sentences("\u{1F600}\u{1F600}", MAX_PHONEMES, &letters).is_empty());
+    }
+
+    #[test]
+    fn ready_never_deletes_a_bundled_voice() {
+        use crate::speech::sha256_hex;
+        let bundled = tempfile::tempdir().unwrap();
+        let home = tempfile::tempdir().unwrap();
+        let downloaded = home.path().join("voices/kokoro");
+        std::fs::create_dir_all(&downloaded).unwrap();
+        let model = b"model bytes";
+        let heart = b"heart bank";
+        let (model_sha, heart_sha) = (sha256_hex(model), sha256_hex(heart));
+        let pins = Pins { model: &model_sha, heart: &heart_sha };
+        std::fs::write(bundled.path().join(KOKORO_FILE), model).unwrap();
+        // A damaged bank in the bundle, and a good one downloaded: the downloaded one is used and
+        // the bundled one stays where it is.
+        std::fs::write(bundled.path().join("af_heart.bin"), b"damaged").unwrap();
+        std::fs::write(downloaded.join("af_heart.bin"), heart).unwrap();
+        let ok = ready_pinned(bundled.path(), &downloaded, "af_heart", "", pins).unwrap();
+        assert_eq!(ok.bank, downloaded.join("af_heart.bin"));
+        assert!(bundled.path().join("af_heart.bin").exists());
+        // Both damaged: refused, the downloaded copy is removed, the bundled one is not.
+        std::fs::write(downloaded.join("af_heart.bin"), b"also damaged").unwrap();
+        assert!(ready_pinned(bundled.path(), &downloaded, "af_heart", "", pins).is_err());
+        assert!(bundled.path().join("af_heart.bin").exists());
+        assert!(!downloaded.join("af_heart.bin").exists());
+        // A voice id is a file name and nothing else.
+        assert!(ready_pinned(bundled.path(), &downloaded, "../af_heart", "", pins).is_err());
     }
 }

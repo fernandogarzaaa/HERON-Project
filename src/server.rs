@@ -275,6 +275,9 @@ fn build_router(app: Arc<App>, token: String, loopback_only: bool, http: crate::
         .route("/persona", get(get_persona).post(set_persona).delete(reset_persona))
         .route("/profile", get(get_profile).post(set_profile))
         .route("/voice/utterance", post(voice_utterance))
+        .route("/voice/speak", get(voice_speak))
+        .route("/voice/played", post(voice_played))
+        .route("/voices", get(list_voices))
         .route("/hermes", get(list_hermes).post(import_hermes))
         .route("/hermes/accept", post(accept_hermes))
         .route("/hermes/dismiss", post(dismiss_hermes))
@@ -472,6 +475,10 @@ async fn get_settings(State(st): S) -> ApiResult {
     settings["run_snapshots"] = json!(cfg.agent.run_snapshots);
     settings["agent_link"] = json!(cfg.agent.agent_link);
     settings["link_owner_verdict"] = json!(cfg.agent.link_owner_verdict);
+    settings["voice_engine"] = json!(cfg.agent.voice_engine);
+    settings["voice_id"] = json!(cfg.agent.voice_id);
+    settings["espeak_path"] = json!(cfg.agent.espeak_path);
+    settings["read_replies_aloud"] = json!(cfg.agent.read_replies_aloud);
     Ok(Json(settings))
 }
 
@@ -485,7 +492,9 @@ async fn set_settings(State(st): S, Json(body): Json<Value>) -> ApiResult {
 /// Save what a `POST /api/settings` body asks for. True when the browser must be restarted for it.
 pub(crate) fn save_settings(app: &App, body: &Value) -> std::result::Result<bool, ApiError> {
     // Every value is checked first, on a copy, so a bad one changes nothing, the API key included.
-    apply_settings(body, &mut (*app.cfg()).clone())?;
+    let mut preview = (*app.cfg()).clone();
+    apply_settings(body, &mut preview)?;
+    check_voice_settings(app, body, &preview.agent)?;
     let text = |k: &str| body.get(k).and_then(|v| v.as_str()).map(|s| s.trim().to_string());
     if let Some(key) = text("api_key").filter(|k| !k.is_empty()) {
         app.cfg().store_api_key(&key)?;
@@ -701,6 +710,23 @@ fn apply_settings(body: &Value, cfg: &mut Config) -> std::result::Result<(), Api
     }
     if let Some(v) = body.get("link_owner_verdict").and_then(|v| v.as_bool()) {
         cfg.agent.link_owner_verdict = v;
+    }
+    if let Some(v) = text("espeak_path") {
+        // The owner confirms one absolute path; PATH is never searched. A name or a path that is
+        // not a program is refused here, not found to be dead at the first sentence.
+        if !v.is_empty() && crate::kokoro::espeak_program(&v).is_none() {
+            return Err(bad("espeak_path must be empty or the absolute path to the espeak-ng program."));
+        }
+        cfg.agent.espeak_path = v;
+    }
+    if let Some(v) = text("voice_engine") {
+        cfg.agent.voice_engine = v;
+    }
+    if let Some(v) = text("voice_id") {
+        cfg.agent.voice_id = v;
+    }
+    if let Some(v) = body.get("read_replies_aloud").and_then(|v| v.as_bool()) {
+        cfg.agent.read_replies_aloud = v;
     }
     Ok(())
 }
@@ -961,6 +987,169 @@ fn launch_run(st: &Arc<ServerState>, session: Session, message: String, spoken: 
     // client picks it up again from `/api/events`.
     let stream = run_view(events, run_id).map(|item| Ok::<_, std::convert::Infallible>(sse(&item)));
     Sse::new(stream).keep_alive(KeepAlive::new().interval(Duration::from_secs(15))).into_response()
+}
+
+/// What `POST /api/settings` may not do to voices, checked against the settings as they would be:
+/// Heron's own voice must be a real, allowed choice, and Agent Link cannot meet the owner's cloned
+/// voice, whether the voice is picked after the switch or the switch after the voice.
+fn check_voice_settings(app: &App, body: &Value, would_be: &crate::config::AgentConfig) -> std::result::Result<(), ApiError> {
+    let sets = |k: &str| body.get(k).is_some();
+    let voice = crate::voices::AgentVoice { engine: would_be.voice_engine.clone(), voice_id: would_be.voice_id.clone() };
+    if sets("voice_engine") || sets("voice_id") {
+        crate::voices::validate_voice_for(&voice, crate::agents::owner_voice_recorded(&app.store), would_be.agent_link).map_err(|e| bad(&e.to_string()))?;
+    }
+    if would_be.agent_link && body.get("agent_link").and_then(|v| v.as_bool()) == Some(true) {
+        let mut users = crate::agents::owner_voice_users(&app.store);
+        if crate::voices::is_owner_clone(&voice) {
+            users.insert(0, would_be.name.clone());
+        }
+        if !users.is_empty() {
+            return Err(bad(&format!("Agent Link can't turn on while {} speaks with your own cloned voice. {}", users.join(" and "), crate::voices::OWNER_LINK_MESSAGE)));
+        }
+    }
+    Ok(())
+}
+
+/// The most text `GET /api/voice/speak` takes in one request.
+const MAX_SPEAK_CHARS: usize = 2_000;
+
+#[derive(Deserialize)]
+struct SpeakQuery {
+    text: Option<String>,
+    agent_id: Option<String>,
+}
+
+/// The voice a request speaks with: the saved agent's, or Heron's own from settings.
+fn voice_for(app: &App, cfg: &Config, agent_id: Option<&str>) -> std::result::Result<crate::voices::AgentVoice, ApiError> {
+    match agent_id.map(str::trim).filter(|id| !id.is_empty() && *id != "heron") {
+        None => Ok(crate::voices::AgentVoice { engine: cfg.agent.voice_engine.clone(), voice_id: cfg.agent.voice_id.clone() }),
+        Some(id) => crate::agents::list(&app.store)?
+            .into_iter()
+            .find(|agent| agent.id == id)
+            .map(|agent| agent.voice)
+            .ok_or_else(|| ApiError(StatusCode::NOT_FOUND, "That agent is not on this computer.".into())),
+    }
+}
+
+/// The answer that sends the app to the Mac's own voice, and says why.
+fn voice_unavailable(reason: impl Into<String>) -> Response {
+    (StatusCode::SERVICE_UNAVAILABLE, Json(json!({"reason": reason.into()}))).into_response()
+}
+
+/// Heron speaks. Renders `text` in the agent's voice and streams it as 16-bit mono PCM at 24 kHz,
+/// one sentence per chunk, so the first sentence plays while the next is still being made. Samples
+/// are signed little-endian, as the Mac plays them (`x-heron-pcm: s16le`), whatever the `L16`
+/// label's network order says. The work stops when the client closes the connection. When the
+/// engine cannot speak (Intel Mac, no model, a failed check) the answer is `503 {"reason"}` and the
+/// app uses the system voice.
+async fn voice_speak(State(st): S, Query(q): Query<SpeakQuery>) -> std::result::Result<Response, ApiError> {
+    let text = q.text.unwrap_or_default().trim().to_string();
+    if text.is_empty() {
+        return Err(bad("text is empty"));
+    }
+    if text.chars().count() > MAX_SPEAK_CHARS {
+        return Err(bad(&format!("text is over {MAX_SPEAK_CHARS} characters")));
+    }
+    let cfg = st.app.cfg();
+    let voice = voice_for(&st.app, &cfg, q.agent_id.as_deref())?;
+    // A cloned voice would sound like the owner to Heron's own microphone (T1).
+    if cfg.agent.agent_link && crate::voices::is_owner_clone(&voice) {
+        return Ok(voice_unavailable(crate::voices::OWNER_LINK_MESSAGE));
+    }
+    let (home, espeak) = (cfg.home.clone(), cfg.agent.espeak_path.clone());
+    let owner_ready = crate::agents::owner_voice_recorded(&st.app.store);
+    // Checking a model hashes it, and espeak-ng and the model run for a while: none of it on the runtime.
+    let prepared = tokio::task::spawn_blocking(move || {
+        let (plan, why) = crate::speech::prepare(&home, &voice, owner_ready)?;
+        let speaker = crate::speech::Speaker::open(&home, &plan, &espeak)?;
+        anyhow::Ok(speaker.ok_or(why))
+    })
+    .await
+    .map_err(|e| anyhow::anyhow!("speech stopped: {e}"))?;
+    let speaker = match prepared {
+        Err(e) => return Ok(voice_unavailable(format!("{e:#}"))),
+        Ok(Err(why)) => return Ok(voice_unavailable(why.unwrap_or_else(|| "This voice is the Mac's own.".into()))),
+        Ok(Ok(speaker)) => Arc::new(speaker),
+    };
+    let sentences = {
+        let speaker = speaker.clone();
+        tokio::task::spawn_blocking(move || speaker.sentences(&text)).await.map_err(|e| anyhow::anyhow!("speech stopped: {e}"))?
+    };
+    let mut sentences = sentences.into_iter();
+    let Some(first) = sentences.next() else {
+        return Err(bad("There is nothing in that text to say."));
+    };
+    // The first sentence is made before answering, so a model that cannot run is a 503, not a cut-off stream.
+    let first_pcm = {
+        let speaker = speaker.clone();
+        tokio::task::spawn_blocking(move || speaker.render(&first)).await.map_err(|e| anyhow::anyhow!("speech stopped: {e}"))?
+    };
+    let first_pcm = match first_pcm {
+        Ok(pcm) => pcm,
+        Err(e) => return Ok(voice_unavailable(format!("{e:#}"))),
+    };
+    let (tx, rx) = tokio::sync::mpsc::channel::<std::io::Result<Vec<u8>>>(1);
+    let _ = tx.send(Ok(pcm_s16le(&first_pcm))).await;
+    tokio::task::spawn_blocking(move || {
+        for sentence in sentences {
+            // The client closed the connection: stop making sound nobody will hear.
+            if tx.is_closed() {
+                return;
+            }
+            match speaker.render(&sentence) {
+                Ok(pcm) => {
+                    if tx.blocking_send(Ok(pcm_s16le(&pcm))).is_err() {
+                        return;
+                    }
+                }
+                Err(e) => {
+                    // Ends the response early and uncleanly, so the app can tell it was cut short.
+                    let _ = tx.blocking_send(Err(std::io::Error::other(format!("{e:#}"))));
+                    return;
+                }
+            }
+        }
+    });
+    let body = axum::body::Body::from_stream(tokio_stream::wrappers::ReceiverStream::new(rx));
+    Ok((
+        [
+            (header::CONTENT_TYPE, "audio/L16; rate=24000; channels=1"),
+            (header::CACHE_CONTROL, "no-store"),
+            (header::HeaderName::from_static("x-heron-pcm"), "s16le"),
+        ],
+        body,
+    )
+        .into_response())
+}
+
+/// Samples in `[-1, 1]` as signed 16-bit little-endian bytes.
+fn pcm_s16le(samples: &[f32]) -> Vec<u8> {
+    crate::voice::LiveVoice::samples_from_f32(samples).iter().flat_map(|s| s.to_le_bytes()).collect()
+}
+
+/// The voices this Mac can pick from, and which engines can speak right now and why not.
+async fn list_voices(State(st): S) -> ApiResult {
+    let cfg = st.app.cfg();
+    let home = cfg.home.clone();
+    let statuses = tokio::task::spawn_blocking(move || crate::speech::engine_statuses(&home)).await.map_err(|e| anyhow::anyhow!("speech stopped: {e}"))?;
+    let engines: Vec<Value> = statuses.iter().map(|s| json!({"id": s.id, "available": s.available, "reason": s.reason})).collect();
+    let voice = |engine: &str, id: &str| json!({"engine": engine, "id": id, "name": crate::voices::display_name(engine, id)});
+    let mut voices = vec![voice(crate::voices::SYSTEM, crate::voices::SYSTEM)];
+    voices.extend(crate::voices::kokoro_voices().iter().map(|id| voice(crate::voices::KOKORO, id)));
+    voices.extend(crate::voices::pocket_voices().iter().map(|id| voice(crate::voices::POCKET, id)));
+    // The owner's clone is offered only once recorded, and never while Agent Link is on.
+    if crate::agents::owner_voice_recorded(&st.app.store) && !cfg.agent.agent_link {
+        voices.push(json!({"engine": crate::voices::POCKET, "id": crate::voices::OWNER, "name": "My own voice"}));
+    }
+    Ok(Json(json!({"engines": engines, "voices": voices})))
+}
+
+/// The Mac app reports each sentence it spoke, whatever engine spoke it. The last few are kept in
+/// memory so Heron's own voice, heard back through the microphone, is not taken for the owner's.
+async fn voice_played(State(st): S, Json(body): Json<Value>) -> std::result::Result<StatusCode, ApiError> {
+    let played = crate::link::addressing::PlayedStore::parse(&body).map_err(|e| bad(&e))?;
+    st.app.played.record(played);
+    Ok(StatusCode::NO_CONTENT)
 }
 
 /// One spoken turn from the Mac's own microphone: Talk or hands-free at the desk. Siri stays on
@@ -1571,7 +1760,7 @@ async fn edit_named_agent(State(st): S, Path(id): Path<String>, Json(b): Json<Va
     let ceiling = b.get("mode_ceiling").and_then(|v| v.as_str()).filter(|s| !s.is_empty()).unwrap_or("ask");
     let call_names = b.get("call_names").and_then(|v| v.as_array()).map(|names| names.iter().filter_map(|v| v.as_str().map(str::to_string)).collect()).unwrap_or_default();
     if let (Some(engine), Some(voice_id)) = (b.get("voice_engine").and_then(|v| v.as_str()), b.get("voice_id").and_then(|v| v.as_str())) {
-        crate::agents::set_voice(&st.app.store, &id, crate::voices::AgentVoice { engine: engine.to_string(), voice_id: voice_id.to_string() }).map_err(|e| voice_error(&e.to_string()))?;
+        crate::agents::set_voice(&st.app.store, &id, crate::voices::AgentVoice { engine: engine.to_string(), voice_id: voice_id.to_string() }, st.app.cfg().agent.agent_link).map_err(|e| voice_error(&e.to_string()))?;
     }
     match crate::agents::update(&st.app.store, &id, name, instructions, ceiling, call_names) {
         Ok(agent) => Ok(Json(agent_json(&agent))),
@@ -3738,6 +3927,199 @@ mod tests {
         assert!(open.as_array().unwrap().iter().all(|s| s["origin"] == "user"), "{open}");
     }
 
+    #[tokio::test]
+    async fn played_route_keeps_last_three_sentences() {
+        let h = harness(scripted(vec![]), true, |_| {}).await;
+        assert!(h.app.played.last().is_empty());
+        for n in 1..=4 {
+            let said = h.send("POST", "/voice/played", json!({"text": format!("Sentence {n}."), "start_ms": n * 1_000, "end_ms": n * 1_000 + 700})).await;
+            assert_eq!(said.status, 204, "sentence {n}");
+        }
+        let kept: Vec<String> = h.app.played.last().into_iter().map(|p| p.text).collect();
+        assert_eq!(kept, ["Sentence 2.", "Sentence 3.", "Sentence 4."], "the last three, oldest first");
+        assert_eq!(h.app.played.last_end_ms(), Some(4_700));
+        // Malformed reports are refused and change nothing.
+        for (body, why) in [
+            (json!({"text": "x", "start_ms": 9, "end_ms": 8}), "ends before it starts"),
+            (json!({"text": "  ", "start_ms": 1, "end_ms": 2}), "blank text"),
+            (json!({"start_ms": 1, "end_ms": 2}), "no text"),
+            (json!({"text": "x", "start_ms": "1", "end_ms": 2}), "start not a number"),
+            (json!(["Sentence 5."]), "not an object"),
+        ] {
+            assert_eq!(h.send("POST", "/voice/played", body).await.status, 400, "{why}");
+        }
+        assert_eq!(h.app.played.last().len(), 3);
+        // It is a loopback API call like the rest: no token, no entry. And it is memory only.
+        let unsigned = h.send_with_token("POST", "/voice/played", json!({"text": "x", "start_ms": 1, "end_ms": 2}), None).await;
+        assert_eq!(unsigned.status, 401);
+        assert!(h.app.store.kv_get("voice_played").is_none());
+    }
+
+    #[tokio::test]
+    async fn api_voices_lists_engines_and_voices() {
+        let h = harness(scripted(vec![]), true, |_| {}).await;
+        let listed = h.json("GET", "/voices", Value::Null).await;
+        let engine = |id: &str| listed["engines"].as_array().unwrap().iter().find(|e| e["id"] == id).unwrap_or_else(|| panic!("{id} missing from {listed}")).clone();
+        assert_eq!((engine("system")["available"].clone(), engine("system")["reason"].clone()), (json!(true), Value::Null));
+        // A fresh home has no model, so Kokoro and Pocket say they cannot speak, and why.
+        for id in ["kokoro", "pocket"] {
+            assert_eq!(engine(id)["available"], false, "{id}");
+            assert!(engine(id)["reason"].as_str().is_some_and(|r| !r.is_empty()), "{id}: {listed}");
+        }
+        let voices = listed["voices"].as_array().unwrap();
+        let heart = voices.iter().find(|v| v["engine"] == "kokoro" && v["id"] == "af_heart").expect("af_heart");
+        assert_eq!(heart["name"], "Heart (American, female)");
+        assert!(voices.iter().any(|v| v["engine"] == "system"));
+        assert_eq!(voices.iter().filter(|v| v["engine"] == "kokoro").count(), crate::voices::kokoro_voices().len());
+        assert!(voices.iter().all(|v| v["name"].as_str().is_some_and(|n| !n.is_empty())));
+        // The clone is not on offer before a recording, and not at all while Agent Link is on.
+        assert!(!voices.iter().any(|v| v["id"] == "owner"));
+        crate::agents::record_owner_voice(&h.app.store, 8_000).unwrap();
+        let recorded = h.json("GET", "/voices", Value::Null).await;
+        assert!(recorded["voices"].as_array().unwrap().iter().any(|v| v["id"] == "owner"));
+        h.json("POST", "/settings", json!({"agent_link": true})).await;
+        let linked = h.json("GET", "/voices", Value::Null).await;
+        assert!(!linked["voices"].as_array().unwrap().iter().any(|v| v["id"] == "owner"), "{linked}");
+    }
+
+    #[tokio::test]
+    async fn api_speak_refuses_bad_requests_and_reports_unavailable() {
+        // Kokoro is chosen outright, so a build without it names that as the reason.
+        let h = harness(scripted(vec![]), true, |cfg| {
+            cfg.agent.voice_engine = "kokoro".into();
+            cfg.agent.voice_id = "af_heart".into();
+        })
+        .await;
+        assert_eq!(h.send("GET", "/voice/speak", Value::Null).await.status, 400, "no text");
+        assert_eq!(h.send("GET", "/voice/speak?text=%20%20", Value::Null).await.status, 400, "blank text");
+        let long = "a".repeat(MAX_SPEAK_CHARS + 1);
+        assert_eq!(h.send("GET", &format!("/voice/speak?text={long}"), Value::Null).await.status, 400, "over the limit");
+        assert_eq!(h.send("GET", "/voice/speak?text=hi&agent_id=nobody", Value::Null).await.status, 404);
+        assert_eq!(h.send_with_token("GET", "/voice/speak?text=hi", Value::Null, None).await.status, 401);
+        // A fresh home has no model: the answer is a 503 that names the reason, for the app to read.
+        let unavailable = h.send("GET", "/voice/speak?text=Good%20morning", Value::Null).await;
+        assert_eq!(unavailable.status, 503);
+        assert!(unavailable.header("content-type").is_some_and(|t| t.starts_with("application/json")), "the 503 is JSON, not audio");
+        let reason = unavailable.json().await["reason"].as_str().unwrap_or_default().to_string();
+        assert!(!reason.is_empty());
+        assert_eq!(reason.contains("isn't built into"), !cfg!(feature = "kokoro"), "{reason}");
+        // The system voice has no audio here either: the app speaks it.
+        h.json("POST", "/settings", json!({"voice_engine": "system", "voice_id": "system"})).await;
+        let system = h.send("GET", "/voice/speak?text=Good%20morning", Value::Null).await;
+        assert_eq!(system.status, 503);
+        assert!(system.json().await["reason"].as_str().is_some_and(|r| r.contains("Mac")));
+        // An agent's own voice is looked up by id.
+        h.json("POST", "/agents", json!({"name": "Mango"})).await;
+        assert_eq!(h.send("GET", "/voice/speak?text=hi&agent_id=mango", Value::Null).await.status, 503);
+    }
+
+    /// With the real model, the route streams 16-bit PCM at 24 kHz. Needs the same files in
+    /// `/tmp/kokoro` that `kokoro_speaks_in_the_live_session` reads; without them it says so and skips.
+    #[cfg(feature = "kokoro")]
+    #[tokio::test]
+    async fn speak_route_streams_pcm_from_the_model() {
+        let (Ok(model), Ok(bank)) = (std::fs::read("/tmp/kokoro/model_q8f16.onnx"), std::fs::read("/tmp/kokoro/af_heart.bin")) else {
+            eprintln!("skipped: no Kokoro files in /tmp/kokoro");
+            return;
+        };
+        let h = harness(scripted(vec![]), true, |_| {}).await;
+        let home = h.app.cfg().home.clone();
+        crate::speech::install_kokoro(&home, &model).unwrap();
+        crate::speech::accept_model(&home, "kokoro", "af_heart.bin", &bank, crate::speech::KOKORO_HEART_SHA256).unwrap();
+        let reply = h.send("GET", "/voice/speak?text=Hello%20from%20Heron.%20This%20is%20a%20second%20sentence.", Value::Null).await;
+        assert_eq!(reply.status, 200);
+        assert_eq!(reply.header("content-type"), Some("audio/L16; rate=24000; channels=1"));
+        assert_eq!(reply.header("x-heron-pcm"), Some("s16le"));
+        let pcm = reply.bytes().await;
+        assert!(pcm.len() % 2 == 0 && pcm.len() > 2 * 24_000, "{} bytes is under a second", pcm.len());
+        let samples: Vec<i16> = pcm.as_chunks::<2>().0.iter().map(|b| i16::from_le_bytes(*b)).collect();
+        let energy = (samples.iter().map(|&s| (f64::from(s) / 32768.0).powi(2)).sum::<f64>() / samples.len() as f64).sqrt();
+        assert!(energy > 0.01, "the audio was silent: {energy}");
+        // A second request in the same process reuses the one session.
+        assert_eq!(h.send("GET", "/voice/speak?text=Again.", Value::Null).await.status, 200);
+    }
+
+    #[tokio::test]
+    async fn voice_settings_are_saved_and_checked() {
+        let h = harness(scripted(vec![]), true, |_| {}).await;
+        let settings = h.json("GET", "/settings", Value::Null).await;
+        let default = crate::voices::AgentVoice::default();
+        assert_eq!((settings["voice_engine"].clone(), settings["voice_id"].clone()), (json!(default.engine), json!(default.voice_id)));
+        assert_eq!((settings["espeak_path"].clone(), settings["read_replies_aloud"].clone()), (json!(""), json!(false)));
+        let saved = h.json("POST", "/settings", json!({"read_replies_aloud": true, "voice_engine": "system", "voice_id": "system"})).await;
+        assert_eq!((saved["read_replies_aloud"].clone(), saved["voice_engine"].clone(), saved["voice_id"].clone()), (json!(true), json!("system"), json!("system")));
+        // A voice that does not exist is refused, and nothing in the same request is applied.
+        let refused = h.send("POST", "/settings", json!({"voice_engine": "kokoro", "voice_id": "not_a_voice", "read_replies_aloud": false})).await;
+        assert_eq!(refused.status, 400);
+        let after = h.json("GET", "/settings", Value::Null).await;
+        assert_eq!((after["voice_engine"].clone(), after["read_replies_aloud"].clone()), (json!("system"), json!(true)));
+        assert_eq!(h.send("POST", "/settings", json!({"voice_engine": "nope", "voice_id": "x"})).await.status, 400);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn espeak_path_must_be_an_absolute_program() {
+        use std::os::unix::fs::PermissionsExt;
+        let h = harness(scripted(vec![]), true, |_| {}).await;
+        // A bare name is the way PATH gets searched: refused, with the saved value unchanged.
+        for bad in ["espeak-ng", "./espeak-ng", "~/bin/espeak-ng", "/no/such/espeak-ng"] {
+            let reply = h.send("POST", "/settings", json!({"espeak_path": bad})).await;
+            assert_eq!(reply.status, 400, "{bad}");
+        }
+        assert_eq!(h.json("GET", "/settings", Value::Null).await["espeak_path"], "");
+        let program = h.dir.path().join("espeak-ng");
+        std::fs::write(&program, "#!/bin/sh\n").unwrap();
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let saved = h.json("POST", "/settings", json!({"espeak_path": program.display().to_string()})).await;
+        assert_eq!(saved["espeak_path"], json!(program.display().to_string()));
+        // Empty turns it off again.
+        assert_eq!(h.json("POST", "/settings", json!({"espeak_path": ""})).await["espeak_path"], "");
+    }
+
+    #[tokio::test]
+    async fn owner_voice_stays_off_while_agent_link_is_on() {
+        let h = harness(scripted(vec![]), true, |_| {}).await;
+        crate::agents::record_owner_voice(&h.app.store, 8_000).unwrap();
+        h.json("POST", "/agents", json!({"name": "Mango"})).await;
+        // With the link on, neither Heron's own voice nor an agent's can be the clone.
+        h.json("POST", "/settings", json!({"agent_link": true})).await;
+        let own = json!({"voice_engine": "pocket", "voice_id": "owner"});
+        let refused = h.send("POST", "/settings", own.clone()).await;
+        assert_eq!(refused.status, 400);
+        assert_eq!(refused.json().await["error"], crate::voices::OWNER_LINK_MESSAGE);
+        let refused = h.send("POST", "/agents/mango", own).await;
+        assert_eq!(refused.status, 400);
+        assert_eq!(refused.json().await["error"], crate::voices::OWNER_LINK_MESSAGE);
+        assert_eq!(h.json("GET", "/settings", Value::Null).await["voice_id"], json!(crate::voices::AgentVoice::default().voice_id));
+        h.json("POST", "/settings", json!({"agent_link": false})).await;
+    }
+
+    #[tokio::test]
+    async fn agent_link_cannot_turn_on_while_heron_speaks_in_the_owner_voice() {
+        // The voice was chosen while the link was off (or edited into config.toml by hand).
+        let h = harness(scripted(vec![]), true, |cfg| {
+            cfg.agent.voice_engine = "pocket".into();
+            cfg.agent.voice_id = "owner".into();
+        })
+        .await;
+        let refused = h.send("POST", "/settings", json!({"agent_link": true})).await;
+        assert_eq!(refused.status, 400);
+        let message = refused.json().await["error"].as_str().unwrap_or_default().to_string();
+        assert!(message.contains("can't turn on") && message.contains("cloned voice"), "{message}");
+        assert_eq!(h.json("GET", "/settings", Value::Null).await["agent_link"], false);
+        // Another voice clears it.
+        let saved = h.json("POST", "/settings", json!({"voice_engine": "system", "voice_id": "system", "agent_link": true})).await;
+        assert_eq!(saved["agent_link"], true);
+        // Even if config.toml still says owner, the speak route will not use it.
+        h.app.update_config(crate::app::ConfigChange::edit(|cfg| {
+            cfg.agent.voice_engine = "pocket".into();
+            cfg.agent.voice_id = "owner".into();
+        })).unwrap();
+        let spoken = h.send("GET", "/voice/speak?text=hello", Value::Null).await;
+        assert_eq!(spoken.status, 503);
+        assert_eq!(spoken.json().await["reason"], crate::voices::OWNER_LINK_MESSAGE);
+    }
+
     fn write(path: &str, content: &str) -> Message {
         ScriptedLlm::tool_call("write_file", json!({"path": path, "content": content}))
     }
@@ -3760,6 +4142,18 @@ mod tests {
             let mut text = String::new();
             tokio::time::timeout(Duration::from_secs(20), self.body.read_to_string(&mut text)).await.expect("the body stalled").unwrap();
             if text.trim().is_empty() { Value::Null } else { serde_json::from_str(&text).unwrap_or_else(|_| panic!("not JSON: {text}")) }
+        }
+
+        /// The body as raw bytes, for audio.
+        #[cfg(feature = "kokoro")]
+        async fn bytes(mut self) -> Vec<u8> {
+            let mut bytes = Vec::new();
+            tokio::time::timeout(Duration::from_secs(120), self.body.read_to_end(&mut bytes)).await.expect("the body stalled").unwrap();
+            bytes
+        }
+
+        fn header(&self, name: &str) -> Option<&str> {
+            self.headers.iter().find(|(n, _)| n == name).map(|(_, v)| v.as_str())
         }
 
         fn events(self) -> SseReader {

@@ -5,6 +5,7 @@
 //! owner's conversation. Whatever the verdict, a spoken turn runs under the `room` policy, where
 //! every change or send asks at the desk ([`crate::permissions::Policy::spoken`]).
 
+pub mod addressing;
 pub mod clock;
 pub mod verdict;
 
