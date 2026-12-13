@@ -23,6 +23,7 @@ Scope: pick the face and voice models that `IdentityScorer` runs in Swift throug
 
 *   `VNDetectFaceRectanglesRequest` (macOS 10.13+) finds faces, and `VNDetectFaceLandmarksRequest` returns `VNFaceLandmarks2D` with `leftPupil`, `rightPupil`, `nose` and `outerLips` ([rectangles](https://developer.apple.com/documentation/vision/vndetectfacerectanglesrequest), [landmarks](https://developer.apple.com/documentation/vision/vnfacelandmarks2d)). From those the five points that SFace alignment uses can be derived: two eye centres, the nose tip, and two mouth corners (the outermost `outerLips` points). This removes one converted model and its licence row.
 *   **Caveat:** SFace was evaluated with YuNet's five landmarks ([tools/eval](https://github.com/opencv/opencv_zoo/blob/main/tools/eval/README.md#lfw)). Different landmarks give a different alignment and so different scores. Any threshold holds only for the pipeline that was measured, so the U10 measurement must use the shipped detector.
+*   **No recognition fallback.** YuNet only detects faces, so it cannot stand in for SFace. If SFace conversion fails parity on every route, the `Owner` verdict stays blocked and this spike is re-opened to pick another recognizer.
 *   Fallback if Vision landmarks give a worse owner false-reject rate than YuNet in the U10 measurement: YuNet `face_detection_yunet_2023mar.onnx`, fixed input shape (README above), MIT.
     *   URL: `https://media.githubusercontent.com/media/opencv/opencv_zoo/f12e12798e8314f7c074a6656816c048dcc95b7a/models/face_detection_yunet/face_detection_yunet_2023mar.onnx`
     *   Size 232,589 bytes (HEAD Content-Length matched the LFS pointer). SHA-256 `8f2383e4dd3cfbb4553ea8718107fc0423210dc964f9f4280604804ed2552fa4` (Git LFS pointer oid at that commit).
@@ -78,7 +79,7 @@ Scope: pick the face and voice models that `IdentityScorer` runs in Swift throug
 Starting values. U10 replaces them with measured ones, and `src/link/enrollment.rs` pins them.
 
 *   **Face, SFace cosine against the averaged template: start at 0.45.** OpenCV's 0.363 is tuned for LFW accuracy on single pairs (sface.py). Comparing against a 10-second averaged template raises genuine scores. Requiring ≤ 1% false accept against similar-looking household members needs a margin above 0.363. 0.45 is **an estimate**, not a published figure.
-*   **Voice, ResNet34 cosine against the averaged 3-sentence template: start at 0.55.** No source fetched for this spike gives a cosine value at a fixed false-accept rate for this model. 0.55 is **an estimate** for short (1–3 s) utterances against an averaged template. Subtract the same mean embedding WeSpeaker uses (the Vox2-dev mean), or the owner's enrollment-session mean, before cosine. Which one Swift uses must match the one U10 measured.
+*   **Voice, ResNet34 cosine against the averaged 3-sentence template: start at 0.55.** No source fetched for this spike gives a cosine value at a fixed false-accept rate for this model. 0.55 is **an estimate** for short (1–3 s) utterances against an averaged template. Center with one fixed mean embedding, subtracted from each enrollment embedding before averaging and from every test embedding before cosine. U10p computes it offline from a public speech set (WeSpeaker publishes no Vox2-dev mean with the ONNX) and pins it with its SHA-256 next to the model. Never use the owner's enrollment-session mean: subtracting the mean of the three enrollment embeddings from their average gives a zero vector, and cosine against it is undefined. The mean Swift uses must be the one U10 measured.
 *   **Selection rule (from §7), applied per model on the owner's Mac:**
     1.  Collect impostor and genuine scores as in the protocol below.
     2.  Set the threshold to the smallest value at which impostor false accepts are ≤ 1% **with confidence**: zero accepts in at least 300 impostor trials (the rule of three gives a 95% upper bound of 3/N, which is 1% at N = 300). Then add 0.02 of margin above the highest impostor score.
@@ -114,6 +115,8 @@ The owner runs this in U10 on their Apple Silicon MacBook, with the shipped Swif
 U13 appends the results as `## Measured rates`.
 
 ## Decision: go
+
+This go is conditional: Core ML conversion has not been tried (see [Core ML conversion](#core-ml-conversion)). U9 therefore depends on U10p, whose parity check is the conversion attempt, so no identity work in the core starts before conversion is known to work.
 
 Go for U9, U10 and U10p, under these conditions:
 
