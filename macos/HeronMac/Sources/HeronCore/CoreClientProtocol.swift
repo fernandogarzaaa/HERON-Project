@@ -20,6 +20,12 @@ public protocol CoreClientProtocol: Sendable {
     /// then arrive on `events(since:)`. Throws `CoreError.sessionBusy` (409) or `.riskNoticeNotAccepted` (428).
     /// `agent` is the composer chip. Nil leaves the field off, so the core keeps the thread's agent.
     func sendMessage(sessionID: String?, message: String, title: String?, agent: String?) async throws -> ChatStart
+    /// `POST /api/voice/utterance`: one spoken turn from Talk. The core decides whose words they are and which
+    /// conversation they go to; words that are not provably the owner's start or continue a Talk session of their
+    /// own. `sessionID` is the owner's open conversation, `agent` the composer chip. Like `sendMessage` it returns
+    /// once the run has started, and the run's events arrive on `events(since:)`. Throws `CoreError.sessionBusy`
+    /// (409) or `.riskNoticeNotAccepted` (428).
+    func sendUtterance(_ utterance: SpokenUtterance, sessionID: String?, agent: String?) async throws -> UtteranceOutcome
     func cancel(sessionID: String) async throws -> Bool                      // POST /api/cancel
     /// `GET /api/events?since=`. One stream of every session's events.
     func events(since: Int?) -> AsyncStream<CoreEvent>

@@ -167,6 +167,45 @@ public final class CoreClient: CoreClientProtocol, Sendable {
         throw CoreError.failed("The core ended the reply before it started.")
     }
 
+    /// `POST /api/voice/utterance` answers like `/api/chat`, with a `verdict` event ahead of the run's own: this reads
+    /// up to the `session` event and drops the response, as `sendMessage` does. A phrase that starts no run (a
+    /// hands-free one that was not addressed, or a stop command) answers a small JSON object instead.
+    public func sendUtterance(_ utterance: SpokenUtterance, sessionID: String?, agent: String?) async throws -> UtteranceOutcome {
+        let body = CoreWire.utteranceBody(utterance, sessionID: sessionID, agent: agent)
+        let (bytes, http) = try await open(try urlRequest("POST", "/voice/utterance", body: body))
+        guard (200..<300).contains(http.statusCode) else {
+            var data = Data()
+            for try await byte in bytes { data.append(byte); if data.count > 64 * 1024 { break } }
+            throw Self.error(status: http.statusCode, body: data)
+        }
+        guard http.value(forHTTPHeaderField: "Content-Type")?.contains("text/event-stream") == true else {
+            var data = Data()
+            for try await byte in bytes { data.append(byte); if data.count > 64 * 1024 { break } }
+            return try CoreWire.utteranceAnswer(data)
+        }
+        var parser = SSEParser()
+        var line = Data()
+        var ruling: (isOwner: Bool, reason: String, sessionID: String?)?
+        for try await byte in bytes {
+            line.append(byte)
+            guard byte == 0x0A else { continue }
+            let messages = parser.feed(line)
+            line.removeAll(keepingCapacity: true)
+            for sse in messages {
+                guard let event = try? CoreWire.envelope(Data(sse.data.utf8)).event else { continue }
+                switch event.kind {
+                case .verdict(let isOwner, let reason): ruling = (isOwner, reason, event.sessionID)
+                case .session(let id, let runID):
+                    let verdict = SpokenVerdict(isOwner: ruling?.isOwner ?? false, reason: ruling?.reason ?? "", sessionID: ruling?.sessionID ?? id)
+                    return .started(verdict: verdict, runID: runID)
+                case .error(let text, _, _, _, _, _): throw CoreError.failed(text)
+                default: continue
+                }
+            }
+        }
+        throw CoreError.failed("The core ended the reply before it started.")
+    }
+
     public func cancel(sessionID: String) async throws -> Bool {
         let data = try await send("POST", "/cancel", body: ["session_id": sessionID])
         return try object(data)["cancelled"] as? Bool ?? false

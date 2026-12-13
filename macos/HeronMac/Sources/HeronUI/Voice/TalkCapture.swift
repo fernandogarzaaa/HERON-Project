@@ -53,6 +53,8 @@ public protocol TalkCapture: Sendable {
 }
 
 /// Talk: the button, the hotkey, the microphone indicator, and the rule that speech never approves.
+/// What Talk hears goes to `POST /api/voice/utterance`, where the core decides whose words they are. It
+/// never goes to `chat.send`, which is for typed text.
 @MainActor
 @Observable
 public final class VoiceStore {
@@ -61,17 +63,33 @@ public final class VoiceStore {
     public private(set) var session = LiveVoiceSession()
     /// The last words that were dropped because an approval card was on screen.
     public private(set) var ignoredUtterance: String?
+    /// The core's ruling on the last turn Talk sent. Nil until one went through.
+    public private(set) var lastVerdict: SpokenVerdict?
+    /// Why the last turn did not reach the core, in words. Nil once a turn does.
+    public private(set) var sendError: String?
+    /// True once the owner's face and voice are enrolled. Nothing enrolls them yet (identity comes later in
+    /// Agent Link), so until then every Talk turn is outside content and the Talk surface says so.
+    public var enrollmentExists = false
 
     private let capture: any TalkCapture
     private let utterances = UtteranceBox()
+    private let clock: @Sendable () -> Int64
+    /// Host time Talk last heard a phrase end, or when it opened: where the next phrase can have started.
+    private var heardUntilMs: Int64?
     /// Wired by the app to the open conversation. Speech is delivered here and nowhere else.
     public var onUtterance: (@MainActor (String) async -> Void)? {
         get { utterances.handler }
         set { utterances.handler = newValue }
     }
 
-    public init(capture: any TalkCapture = SystemTalkCapture()) {
+    public init(capture: any TalkCapture = SystemTalkCapture(), clock: @escaping @Sendable () -> Int64 = { HostClock.nowMs() }) {
         self.capture = capture
+        self.clock = clock
+    }
+
+    /// "Heard as outside content: Heron will ask before changing anything", while Talk is open and nothing is enrolled.
+    public var outsideLine: String? {
+        microphoneIsOn && !enrollmentExists ? LiveVoiceSession.outsideContentLine : nil
     }
 
     public func toggle() async {
@@ -88,6 +106,7 @@ public final class VoiceStore {
                 }
                 _ = session.toggle()
                 microphoneIsOn = session.isOpen
+                heardUntilMs = clock()
                 block = nil
             } catch {
                 end()
@@ -107,22 +126,40 @@ public final class VoiceStore {
 
     public func dismissBlock() { block = nil }
 
-    /// A finished utterance. While an approval card is up, "yes" and "approve" change nothing.
-    public func apply(_ words: String, chat: ChatStore) async {
-        let waiting = chat.liveApproval != nil
+    /// A finished utterance. While an approval card is up, "yes" and "approve" change nothing. `approvalWaiting`
+    /// says a card for another conversation is up (the Inbox's), which the open chat does not know about.
+    ///
+    /// The words go to the utterance route as a Talk turn. Without an enrollment the core takes them as outside
+    /// content and answers in a Talk session of its own, not in the open conversation, so one stray phrase
+    /// cannot taint the owner's work. Nothing sent from here can answer an approval.
+    public func apply(_ words: String, chat: ChatStore, approvalWaiting otherCardUp: Bool = false) async {
+        let waiting = chat.liveApproval != nil || otherCardUp
         let turn = LiveVoiceSession.interpret(words, approvalWaiting: waiting)
         guard turn.send else {
             ignoredUtterance = turn.words
             return
         }
         ignoredUtterance = nil
-        await chat.send(turn.words)
+        let end = clock()
+        let start = min(heardUntilMs ?? end, end)
+        heardUntilMs = end
+        let spoken = SpokenUtterance(text: turn.words, source: .talk, startMs: start, endMs: end)
+        do {
+            let outcome = try await chat.sendSpoken(spoken)
+            if case .started(let verdict, _) = outcome { lastVerdict = verdict }
+            sendError = nil
+        } catch CoreError.riskNoticeNotAccepted {
+            chat.requestRiskNotice()
+        } catch {
+            sendError = describe(error)
+        }
     }
 
     private func end() {
         capture.stop()
         if session.isOpen { _ = session.toggle() }
         microphoneIsOn = false
+        heardUntilMs = nil
     }
 }
 

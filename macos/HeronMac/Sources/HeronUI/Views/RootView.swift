@@ -168,8 +168,8 @@ struct MainView: View {
             if model.voice.microphoneIsOn {
                 Label("Microphone on", systemImage: "mic.fill")
                     .foregroundStyle(theme.danger)
-                    .help("Talk is on. Audio stays in memory and is not saved.")
-                    .accessibilityLabel("Microphone on")
+                    .help(["Talk is on. Audio stays in memory and is not saved.", model.voice.outsideLine].compactMap { $0 }.joined(separator: " "))
+                    .accessibilityLabel(["Microphone on.", model.voice.outsideLine].compactMap { $0 }.joined(separator: " "))
             }
             Button { model.newConversation() } label: { Label("New conversation", systemImage: "square.and.pencil") }
                 .help("New conversation (⌘N)")
@@ -263,9 +263,9 @@ struct SidebarView: View {
                     .accessibilityLabel(d.title + countLabel(d))
                 }
             }
-            if !model.chat.sessions.isEmpty || model.chat.showsArchived {
+            if !model.chat.conversations.isEmpty || model.chat.showsArchived {
                 Section {
-                    ForEach(model.chat.sessions.prefix(8)) { s in conversationRow(s) }
+                    ForEach(model.chat.conversations.prefix(8)) { s in conversationRow(s) }
                     Button { Task { await model.chat.toggleArchived() } } label: {
                         Label(model.chat.showsArchived ? "Hide archived" : "Archived",
                               systemImage: model.chat.showsArchived ? "chevron.down" : "chevron.right")
@@ -282,6 +282,12 @@ struct SidebarView: View {
                         Text(error).font(HeronFont.sub).foregroundStyle(theme.danger).fixedSize(horizontal: false, vertical: true)
                     }
                 } header: { SectionLabel("Conversations") }
+            }
+            // Talk and hands-free sessions are outside content. They sit apart so they never read as the owner's own work.
+            if !model.chat.heardAtDesk.isEmpty {
+                Section {
+                    ForEach(model.chat.heardAtDesk.prefix(8)) { s in conversationRow(s) }
+                } header: { SectionLabel(Self.heardAtDeskTitle) }
             }
         }
         .alert("Rename conversation", isPresented: Binding(get: { renaming != nil }, set: { if !$0 { renaming = nil } })) {
@@ -311,6 +317,9 @@ struct SidebarView: View {
     }
 
     static func title(_ s: SessionSummary) -> String { s.title.isEmpty ? "New conversation" : s.title }
+
+    /// The sidebar group for what Talk and the desk microphone heard.
+    static let heardAtDeskTitle = "Heard at the desk"
 
     /// One conversation: click opens it, right-click offers Pin, Rename, Archive and Delete.
     private func conversationRow(_ s: SessionSummary) -> some View {

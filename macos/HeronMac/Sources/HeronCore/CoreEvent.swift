@@ -30,6 +30,9 @@ public struct CoreEvent: Sendable, Equatable {
         /// Not part of any conversation, so `sessionID` and `runID` are empty.
         case notification(title: String, body: String)
         case learned([String])
+        /// The ruling on a spoken turn, first in its stream: the owner's, or outside content with the reason.
+        /// The event's `sessionID` is the conversation the turn went to.
+        case verdict(isOwner: Bool, reason: String)
         case done(text: String, title: String?)
         case cancelled
         /// `code` is `cli_version_untested` (with `provider` and `version`), `cli_logged_out` (with

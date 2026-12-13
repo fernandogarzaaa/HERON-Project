@@ -107,7 +107,7 @@ public final class AppModel {
         chat.onOtherApproval = { [weak self] event in self?.addToFeed(event) }
         voice.onUtterance = { [weak self] words in
             guard let self else { return }
-            await self.voice.apply(words, chat: self.chat)
+            await self.voice.apply(words, chat: self.chat, approvalWaiting: !self.approvals.live.isEmpty)
         }
     }
 

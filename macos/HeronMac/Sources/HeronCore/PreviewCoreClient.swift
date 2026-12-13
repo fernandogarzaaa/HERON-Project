@@ -37,7 +37,11 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
     private var cancelFailure: CoreError?
     private var pinned: Set<String> = []
     private var archived: Set<String> = []
-
+    /// Every `sendMessage` text, and every utterance with the conversation it named, in order (test hooks).
+    private var typedMessages: [String] = []
+    private var spokenTurns: [(utterance: SpokenUtterance, sessionID: String?, agent: String?)] = []
+    /// The Talk session the next outside utterance joins, as the core keeps one open for 10 minutes.
+    private var talkSessionID: String?
     /// - Parameters:
     ///   - pace: the pause between scripted events. Zero in tests, a little in the running app.
     public init(endpoint: CoreEndpoint = CoreEndpoint(port: 0, token: "preview", backgroundOwner: true, version: "preview"),
@@ -95,6 +99,23 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
 
     /// Every `cancel` throws `error` until it is set back to nil.
     public func failCancels(with error: CoreError?) { lock.withLock { cancelFailure = error } }
+
+    /// The texts `sendMessage` took, in order: what typing (and nothing spoken) puts through `/api/chat`.
+    public var sentMessages: [String] { lock.withLock { typedMessages } }
+
+    /// The spoken turns `sendUtterance` took, in order, with the conversation and agent each named.
+    public var sentUtterances: [(utterance: SpokenUtterance, sessionID: String?, agent: String?)] { lock.withLock { spokenTurns } }
+
+    /// Adds a conversation the core would list with `origin` (`talk`, `desk`, `user`).
+    public func seedSession(id: String, title: String, origin: String, messages: Int = 2) {
+        with { d in
+            var s = PreviewSession(id: id, title: title, now: now)
+            for n in 0..<messages { s.append(role: n.isMultiple(of: 2) ? "user" : "assistant", content: "…", now: now) }
+            s.summary.origin = origin
+            s.detail.tainted = origin != SessionSummary.typedOrigin
+            d.sessions[id] = s
+        }
+    }
 
     /// Sets what `/api/state` serves as `model` and `model_label` (`servesLabel: false` omits the label, as an older core does).
     public func setModel(_ model: String, label: String?, servesLabel: Bool = true) {
@@ -266,6 +287,7 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
     }
 
     public func sendMessage(sessionID: String?, message: String, title: String?, agent: String?) async throws -> ChatStart {
+        lock.withLock { typedMessages.append(message) }
         if let failure = lock.withLock({ sendFailure }) { throw failure }
         let accepted = with { $0.riskNotice.acceptedVersion == $0.riskNotice.version }
         guard accepted else { throw CoreError.riskNoticeNotAccepted }
@@ -293,6 +315,36 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
         Task { [self] in await run(script: script, sid: sid, runID: runID) }
         if let hook = lock.withLock({ beforeSendReturns }) { await hook(sid) }
         return ChatStart(sessionID: sid, runID: runID)
+    }
+
+    /// As the core does with no enrollment: the words are outside content (`no_evidence`) and go to the open Talk
+    /// session, or a new one that is outside content from its first message. The owner's conversation is untouched.
+    public func sendUtterance(_ utterance: SpokenUtterance, sessionID: String?, agent: String?) async throws -> UtteranceOutcome {
+        lock.withLock { spokenTurns.append((utterance, sessionID, agent)) }
+        if let failure = lock.withLock({ sendFailure }) { throw failure }
+        guard with({ $0.riskNotice.acceptedVersion == $0.riskNotice.version }) else { throw CoreError.riskNoticeNotAccepted }
+        let origin = utterance.source.rawValue
+        let (sid, busy) = lock.withLock { () -> (String, Bool) in
+            let sid = talkSessionID ?? "s-\(origin)-\(UUID().uuidString.prefix(8).lowercased())"
+            talkSessionID = sid
+            if activeRuns.contains(sid) { return (sid, true) }
+            activeRuns.insert(sid)
+            return (sid, false)
+        }
+        if busy { throw CoreError.sessionBusy }
+        let runID = UUID().uuidString.lowercased()
+        with { d in
+            var s = d.sessions[sid] ?? PreviewSession(id: sid, title: Self.title(from: utterance.text), now: now)
+            s.summary.origin = origin
+            s.detail.tainted = true
+            s.append(role: "user", content: utterance.text, now: now)
+            d.sessions[sid] = s
+        }
+        publish(sid, runID, .verdict(isOwner: false, reason: "no_evidence"))
+        publish(sid, runID, .session(id: sid, runID: runID))
+        let script = Self.script(for: utterance.text)
+        Task { [self] in await run(script: script, sid: sid, runID: runID) }
+        return .started(verdict: SpokenVerdict(isOwner: false, reason: "no_evidence", sessionID: sid), runID: runID)
     }
 
     public func cancel(sessionID: String) async throws -> Bool {

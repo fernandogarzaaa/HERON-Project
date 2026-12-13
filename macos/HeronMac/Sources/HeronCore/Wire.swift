@@ -51,14 +51,42 @@ public enum CoreWire {
         return m
     }
 
+    // MARK: Spoken turns
+
+    /// The body of `POST /api/voice/utterance`. No `evidence` yet: without an enrollment the core takes
+    /// every spoken turn as outside content, and a key that is not there cannot be forged.
+    public static func utteranceBody(_ u: SpokenUtterance, sessionID: String?, agent: String?) -> [String: Any] {
+        var body: [String: Any] = [
+            "text": u.text,
+            "source": u.source.rawValue,
+            "utterance": ["start_ms": u.startMs, "end_ms": u.endMs],
+            "heron_speaking": u.heronSpeaking,
+        ]
+        if let sessionID { body["session_id"] = sessionID }
+        if let agent = agent?.trimmingCharacters(in: .whitespacesAndNewlines), !agent.isEmpty { body["agent_id"] = agent }
+        if let last = u.lastPlaybackEndMs { body["last_playback_end_ms"] = last }
+        return body
+    }
+
+    /// The answer of a phrase that did not start a run: a JSON object with `dropped` or `stop` set.
+    public static func utteranceAnswer(_ data: Data) throws -> UtteranceOutcome {
+        guard let o = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            throw DecodingError.dataCorrupted(.init(codingPath: [], debugDescription: "expected a JSON object"))
+        }
+        if o["dropped"] as? Bool == true { return .dropped }
+        if o["stop"] as? Bool == true { return .stop }
+        throw DecodingError.dataCorrupted(.init(codingPath: [], debugDescription: "an utterance answer is a stream, dropped or stop"))
+    }
+
     // MARK: Sessions
 
     public static func sessions(_ data: Data) throws -> [SessionSummary] {
         // `pinned` and `archived` are missing from a core older than the sidebar's menu.
-        struct DTO: Decodable { var id: String; var title: String; var updatedAt: Int; var messages: Int; var pinned: Bool?; var archived: Bool? }
+        // `origin` is missing from a core older than Agent Link: every conversation on it was typed.
+        struct DTO: Decodable { var id: String; var title: String; var updatedAt: Int; var messages: Int; var pinned: Bool?; var archived: Bool?; var origin: String? }
         return try decode([DTO].self, data).map {
             SessionSummary(id: $0.id, title: $0.title, updatedAt: date($0.updatedAt), messages: $0.messages,
-                           pinned: $0.pinned ?? false, archived: $0.archived ?? false)
+                           pinned: $0.pinned ?? false, archived: $0.archived ?? false, origin: $0.origin ?? SessionSummary.typedOrigin)
         }
     }
 
@@ -576,6 +604,7 @@ public enum CoreWire {
         case "notice": return make(.notice(try str("text")))
         case "notification": return make(.notification(title: try str("title"), body: o["body"] as? String ?? ""))
         case "learned": return make(.learned(o["items"] as? [String] ?? []))
+        case "verdict": return make(.verdict(isOwner: try str("verdict") == "owner", reason: o["reason"] as? String ?? ""))
         case "done": return make(.done(text: o["text"] as? String ?? "", title: o["title"] as? String))
         case "cancelled": return make(.cancelled)
         case "error":

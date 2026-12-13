@@ -184,15 +184,75 @@ public struct SessionSummary: Sendable, Equatable, Identifiable {
     public var pinned: Bool
     /// Listed only under "Archived".
     public var archived: Bool
+    /// Who started it: `user` (typed, Siri), or `talk` and `desk` for words the Mac heard. A core that
+    /// does not say is an older one, and every conversation on it was typed.
+    public var origin: String
 
-    public init(id: String, title: String, updatedAt: Date, messages: Int, pinned: Bool = false, archived: Bool = false) {
+    public init(id: String, title: String, updatedAt: Date, messages: Int, pinned: Bool = false, archived: Bool = false, origin: String = SessionSummary.typedOrigin) {
         self.id = id
         self.title = title
         self.updatedAt = updatedAt
         self.messages = messages
         self.pinned = pinned
         self.archived = archived
+        self.origin = origin
     }
+
+    public static let typedOrigin = "user"
+
+    /// Heard at the desk: a Talk or hands-free session. It is outside content, so it sits apart from the owner's own conversations.
+    public var isHeardAtTheDesk: Bool { origin == "talk" || origin == "desk" }
+}
+
+/// Where a spoken turn was heard. Siri is not one of these: it stays on `/api/ask`.
+public enum UtteranceSource: String, Sendable, Equatable {
+    case talk
+    case desk
+}
+
+/// One finished phrase for `POST /api/voice/utterance`. Times are host milliseconds (`HostClock`). Until the
+/// Mac has an enrollment there is no evidence to send, so the core takes the words as outside content.
+public struct SpokenUtterance: Sendable, Equatable {
+    public var text: String
+    public var source: UtteranceSource
+    public var startMs: Int64
+    public var endMs: Int64
+    public var heronSpeaking: Bool
+    public var lastPlaybackEndMs: Int64?
+
+    public init(text: String, source: UtteranceSource, startMs: Int64, endMs: Int64, heronSpeaking: Bool = false, lastPlaybackEndMs: Int64? = nil) {
+        self.text = text
+        self.source = source
+        self.startMs = startMs
+        self.endMs = endMs
+        self.heronSpeaking = heronSpeaking
+        self.lastPlaybackEndMs = lastPlaybackEndMs
+    }
+}
+
+/// The core's ruling on a spoken turn: the `verdict` event that opens the reply.
+public struct SpokenVerdict: Sendable, Equatable {
+    /// True only for a turn that passed every check. Everything else is outside content.
+    public var isOwner: Bool
+    /// Why it was outside content (`no_evidence`, `not_enrolled`, …), as the core names it.
+    public var reason: String
+    public var sessionID: String
+
+    public init(isOwner: Bool, reason: String, sessionID: String) {
+        self.isOwner = isOwner
+        self.reason = reason
+        self.sessionID = sessionID
+    }
+}
+
+/// What `POST /api/voice/utterance` did with a phrase.
+public enum UtteranceOutcome: Sendable, Equatable {
+    /// A run started in the conversation the verdict names.
+    case started(verdict: SpokenVerdict, runID: String)
+    /// A hands-free phrase that was not addressed to Heron. Nothing was stored.
+    case dropped
+    /// A stop command ("stop", "not now"). Nothing was stored.
+    case stop
 }
 
 public struct ToolCallInfo: Sendable, Equatable, Identifiable {
