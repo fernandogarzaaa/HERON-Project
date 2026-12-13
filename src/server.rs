@@ -78,6 +78,12 @@ fn from_another_device(st: &ServerState, peer: Option<&ConnectInfo<std::net::Soc
     !st.loopback_only && peer.is_none_or(|p| !is_this_computer(p.0))
 }
 
+/// The endpoint is OpenRouter itself over https, not an address that only mentions it
+/// (`https://openrouter.ai.example`), so the key goes to the credits call only there.
+fn is_openrouter(base_url: &str) -> bool {
+    url::Url::parse(base_url).is_ok_and(|u| u.scheme() == "https" && u.host_str() == Some("openrouter.ai"))
+}
+
 /// A loopback peer, including 127.0.0.1 reaching a dual-stack listener as `::ffff:127.0.0.1`.
 fn is_this_computer(peer: std::net::SocketAddr) -> bool {
     peer.ip().to_canonical().is_loopback()
@@ -2117,7 +2123,7 @@ async fn get_usage(State(st): S) -> ApiResult {
     out["background_owner"] = json!(st.app.holds_background_work());
     out["demo"] = json!(crate::llm::is_demo(&cfg));
     // Where the provider can say how much credit is left, show that too (OpenRouter can).
-    if cfg.llm.base_url.contains("openrouter.ai") {
+    if is_openrouter(&cfg.llm.base_url) {
         if let Some(key) = cfg.api_key() {
             let client = reqwest::Client::builder().timeout(Duration::from_secs(6)).build().map_err(anyhow::Error::from)?;
             if let Ok(resp) = client.get(format!("{}/credits", cfg.llm.base_url.trim_end_matches('/'))).bearer_auth(key).send().await {
@@ -2780,8 +2786,21 @@ async fn answer_suggestion(State(st): S, Path(id): Path<i64>, Json(b): Json<Valu
         _ => return Err(bad("Unknown action.")),
     };
     let s = st.app.store.get_suggestion(id).ok_or_else(|| ApiError(StatusCode::NOT_FOUND, "That suggestion no longer exists.".into()))?;
-    st.app.store.update_suggestion(id, status, None, None)?;
-    Ok(Json(json!({"prompt": s.prompt, "session_id": s.session_id})))
+    if status == "dismissed" {
+        st.app.store.update_suggestion(id, status, None, None)?;
+        return Ok(Json(json!({"prompt": s.prompt, "session_id": s.session_id})));
+    }
+    // A suggestion's prompt was written by the model from what Heron noticed, which is outside content.
+    // Accepting one opens it in its own background-origin conversation, already tainted, so its words
+    // and links are never taken as the owner's. A second accept reuses that conversation, as does a
+    // suggestion Heron already prepared in one; taint only tightens, so it is set either way.
+    let session_id = match s.session_id {
+        Some(existing) => existing,
+        None => Session::create_with_origin(&st.app.store, &s.title, crate::agent::Origin::Proactive)?.id,
+    };
+    st.app.store.kv_set(&format!("tainted:{session_id}"), "1")?;
+    st.app.store.update_suggestion(id, status, None, Some(&session_id))?;
+    Ok(Json(json!({"prompt": s.prompt, "session_id": session_id})))
 }
 
 /// The audit row plus the agent that owned that conversation. Missing rows stay Heron.
@@ -4106,6 +4125,36 @@ mod tests {
         h.json("POST", "/ask", json!({"message": "every morning, deploy"})).await;
         assert!(h.app.store.list_schedules().unwrap().is_empty(), "the job waits for the owner instead of being made");
         assert!(h.app.store.pending_approvals().unwrap().iter().any(|a| a.tool == "schedule_add"));
+    }
+
+    /// A suggestion's prompt is the model's, written from what Heron noticed. Accepting it opens a
+    /// conversation that is already tainted, so the prompt is never sent as the owner's words in a clean one.
+    #[tokio::test]
+    async fn an_accepted_suggestion_runs_in_its_own_tainted_conversation() {
+        let h = harness(scripted(vec![]), true, |_| {}).await;
+        let id = h.app.store.add_suggestion("Tidy the downloads", "seen in Finder", "move the downloads into folders").unwrap();
+        let accepted = h.json("POST", &format!("/suggestions/{id}"), json!({"action": "accept"})).await;
+        let sid = accepted["session_id"].as_str().expect("a conversation for it");
+        assert_eq!(accepted["prompt"], "move the downloads into folders");
+        let session = Session::load(&h.app.store, sid).unwrap();
+        assert!(session.tainted.load(std::sync::atomic::Ordering::SeqCst));
+        // Not the owner's words: links in the prompt are not recorded as ones the owner gave.
+        assert_eq!(h.app.store.session_origin(sid).as_deref(), Some("proactive"));
+        assert!(!session.owner_typed);
+        assert_eq!(h.app.store.get_suggestion(id).unwrap().session_id.as_deref(), Some(sid));
+        // A second accept (a double click, another window) reuses the conversation.
+        let again = h.json("POST", &format!("/suggestions/{id}"), json!({"action": "accept"})).await;
+        assert_eq!(again["session_id"].as_str(), Some(sid));
+        let other = h.app.store.add_suggestion("Later", "", "x").unwrap();
+        assert_eq!(h.json("POST", &format!("/suggestions/{other}"), json!({"action": "dismiss"})).await["session_id"], Value::Null);
+    }
+
+    #[test]
+    fn only_openrouter_itself_gets_the_credits_call() {
+        assert!(is_openrouter("https://openrouter.ai/api/v1"));
+        for other in ["https://openrouter.ai.example/api/v1", "http://openrouter.ai/api/v1", "https://example.com/openrouter.ai", "https://api.openrouter.ai.evil/v1", "not a url"] {
+            assert!(!is_openrouter(other), "{other}");
+        }
     }
 
     #[test]

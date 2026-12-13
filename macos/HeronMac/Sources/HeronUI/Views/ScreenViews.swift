@@ -334,9 +334,13 @@ struct InboxView: View {
                 Button("Not now") { Task { await inbox.answer(s, .dismiss) } }.buttonStyle(HButtonStyle(.secondary))
                 Button("Do it") {
                     Task {
-                        await inbox.answer(s, .accept)
-                        model.chat.startNewConversation()
+                        // The suggestion runs in the conversation the core opened for it, which is tainted:
+                        // its prompt came from what Heron noticed, not from the owner.
+                        guard let session = await inbox.answer(s, .accept) else { return }
+                        await model.chat.open(id: session)
                         model.selection = .chat
+                        // Only into that conversation: if it failed to open, the prompt goes nowhere.
+                        guard model.chat.currentSessionID == session else { return }
                         await model.chat.send(s.prompt, title: s.title)
                     }
                 }.buttonStyle(HButtonStyle(.primary))

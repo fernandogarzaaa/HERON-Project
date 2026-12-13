@@ -132,7 +132,8 @@ public final class ManagedCoreClient: CoreClientProtocol, @unchecked Sendable {
     public func inbox() async throws -> [InboxItem] { try await current().inbox() }
     public func markInboxRead() async throws { try await current().markInboxRead() }
     public func suggestions() async throws -> [Suggestion] { try await current().suggestions() }
-    public func answerSuggestion(id: Int, answer: SuggestionAnswer) async throws { try await current().answerSuggestion(id: id, answer: answer) }
+    @discardableResult
+    public func answerSuggestion(id: Int, answer: SuggestionAnswer) async throws -> String? { try await current().answerSuggestion(id: id, answer: answer) }
     public func memories(query: String?) async throws -> [Memory] { try await current().memories(query: query) }
     public func addMemory(content: String, kind: String, source: String, confirmed: Bool) async throws -> Int {
         try await current().addMemory(content: content, kind: kind, source: source, confirmed: confirmed)

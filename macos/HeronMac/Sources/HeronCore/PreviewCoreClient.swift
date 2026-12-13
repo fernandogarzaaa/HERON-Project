@@ -368,11 +368,13 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
     public func markInboxRead() async throws { with { d in for i in d.inbox.indices { d.inbox[i].read = true } } }
     public func suggestions() async throws -> [Suggestion] { with { $0.suggestions } }
 
-    public func answerSuggestion(id: Int, answer: SuggestionAnswer) async throws {
+    @discardableResult
+    public func answerSuggestion(id: Int, answer: SuggestionAnswer) async throws -> String? {
         try with { d in
             guard let i = d.suggestions.firstIndex(where: { $0.id == id }) else { throw CoreError.notFound }
             d.suggestions[i].status = answer == .accept ? "accepted" : "dismissed"
         }
+        return answer == .accept ? "s-suggestion-\(id)" : nil
     }
 
     // MARK: Memory, tasks, schedules, audit
