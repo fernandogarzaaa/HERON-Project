@@ -149,6 +149,8 @@ public final class ChatStore {
     /// The run this conversation is waiting on, once known. The end of an earlier run (its `run_end` comes
     /// after the core has learned from it, which can be well into the next turn) must not end this one.
     @ObservationIgnored private var currentRunID: String?
+    /// The agent each recent run was started with, so its reply is read in that agent's voice.
+    @ObservationIgnored private var runAgents: [(runID: String, agent: String)] = []
     /// Events that arrived while `sendMessage` was in flight. The core starts the run before it answers
     /// `/api/chat`, so a fast reply can come before the turn's messages exist; they are replayed in order.
     @ObservationIgnored private var heldEvents: [CoreEvent] = []
@@ -301,7 +303,9 @@ public final class ChatStore {
         composerError = nil
         awaitingStart = true
         do {
-            let start = try await client.sendMessage(sessionID: currentSessionID, message: body, title: title, agent: selectedAgentID)
+            let agent = selectedAgentID
+            let start = try await client.sendMessage(sessionID: currentSessionID, message: body, title: title, agent: agent)
+            remember(agent: agent, ofRun: start.runID)
             currentSessionID = start.sessionID
             currentRunID = start.runID
             messages.append(ChatMessage(id: "u-\(messages.count)", role: .user, text: body, steps: [], finished: true, error: nil))
@@ -332,13 +336,15 @@ public final class ChatStore {
         // A Talk session is not the owner's conversation, so it is never named as the one a verified turn joins.
         let owners = sessions.first { $0.id == currentSessionID }?.isHeardAtTheDesk == true ? nil : currentSessionID
         awaitingStart = true
+        let agent = selectedAgentID
         let outcome: UtteranceOutcome
         do {
-            outcome = try await client.sendUtterance(utterance, sessionID: owners, agent: selectedAgentID)
+            outcome = try await client.sendUtterance(utterance, sessionID: owners, agent: agent)
         } catch {
             replayHeldEvents()
             throw error
         }
+        if case .started(_, let runID) = outcome { remember(agent: agent, ofRun: runID) }
         if case .started(let verdict, let runID) = outcome, verdict.sessionID == currentSessionID {
             currentRunID = runID
             messages.append(ChatMessage(id: "u-\(messages.count)", role: .user, text: utterance.text, steps: [], finished: true, error: nil))
@@ -348,6 +354,16 @@ public final class ChatStore {
         replayHeldEvents()
         await loadSessions()
         return outcome
+    }
+
+    /// The agent `runID` was started with from this app. Nil for a run started elsewhere.
+    public func agent(ofRun runID: String) -> String? {
+        runAgents.last { $0.runID == runID }?.agent
+    }
+
+    private func remember(agent: String, ofRun runID: String) {
+        runAgents.append((runID: runID, agent: agent))
+        if runAgents.count > 32 { runAgents.removeFirst(runAgents.count - 32) }
     }
 
     /// Ends the send's wait and handles what arrived meanwhile, in order. Called once on every path.

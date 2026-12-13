@@ -162,6 +162,21 @@ public final class SettingsStore {
     public private(set) var launchAtLogin = false
     /// Why installing or removing the login item failed, shown under the toggle.
     public private(set) var launchError: String?
+    /// Settings › Voice (`GET /api/voices` and the speech keys of `GET /api/settings`). The listing is nil until the core
+    /// has answered; the picker then falls back on `VoiceCatalog`.
+    public internal(set) var voiceListing: VoiceListing?
+    /// Heron's own voice, as the core has it.
+    public internal(set) var voice: AgentVoice = .kokoroDefault
+    public internal(set) var readRepliesAloud = false
+    /// The espeak-ng the owner confirmed, as an absolute path. Empty is off.
+    public internal(set) var espeakPath = ""
+    /// An espeak-ng that Find located and the owner has not confirmed yet.
+    public internal(set) var espeakCandidate: String?
+    public internal(set) var espeakNote: String?
+    public internal(set) var voiceError: String?
+    /// Find looks at these absolute paths and nowhere else. It never searches `PATH`, which another program could change.
+    @ObservationIgnored public var espeakLocations = ["/opt/homebrew/bin/espeak-ng", "/usr/local/bin/espeak-ng", "/opt/local/bin/espeak-ng"]
+    @ObservationIgnored public var isExecutableFile: @Sendable (String) -> Bool = { FileManager.default.isExecutableFile(atPath: $0) }
 
     public init(client: any CoreClientProtocol, localCalendar: any LocalCalendarAccess = SystemCalendarAccess(),
                 localMail: any LocalMailAccess = SystemMailAccess(),

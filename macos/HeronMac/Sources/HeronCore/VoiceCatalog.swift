@@ -1,18 +1,22 @@
 import Foundation
 
-/// Kokoro and Pocket voices the core accepts (`src/voices.rs`). Kokoro `af_heart` is the default.
-/// Pocket is optional. `owner` is not listed: a spoken clone stays off until the owner has recorded.
+/// Kokoro and Pocket voices the core accepts (`src/voices.rs`), and the Mac's own voice. Kokoro `af_heart` is the
+/// default. Pocket is optional. `owner` is not listed: a spoken clone stays off until the owner has recorded.
+/// This list is the fallback for the picker until `GET /api/voices` has answered.
 public enum VoiceEngine: String, CaseIterable, Sendable, Equatable {
+    case system
     case kokoro
     case pocket
 
     public var title: String {
         switch self {
+        case .system: "The Mac's voice"
         case .kokoro: "Kokoro"
         case .pocket: "Pocket (optional)"
         }
     }
 }
+
 
 public enum VoiceCatalog {
     public static let kokoroVoices: [String] = [
@@ -31,6 +35,7 @@ public enum VoiceCatalog {
 
     public static func voices(for engine: VoiceEngine) -> [String] {
         switch engine {
+        case .system: [AgentVoice.system]
         case .kokoro: kokoroVoices
         case .pocket: pocketVoices
         }

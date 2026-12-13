@@ -15,6 +15,11 @@ public final class DisplayPreferences {
         public static let appearance = "appearance"
         public static let textSize = "textSize"
         public static let showMenuBarExtra = "showMenuBarExtra"
+    }
+
+    /// Where an older build kept Heron's voice. It lives in the core's settings now (`voice_engine`, `voice_id`);
+    /// these keys are read once to carry a choice over, and then removed.
+    public enum LegacyKey {
         public static let voiceEngine = "voiceEngine"
         public static let voiceID = "voiceID"
     }
@@ -27,17 +32,23 @@ public final class DisplayPreferences {
     public var appearance: AppearanceChoice { didSet { defaults.set(appearance.rawValue, forKey: Key.appearance) } }
     public var textSize: TextSizeChoice { didSet { defaults.set(textSize.rawValue, forKey: Key.textSize) } }
     public var showMenuBarExtra: Bool { didSet { defaults.set(showMenuBarExtra, forKey: Key.showMenuBarExtra) } }
-    /// Kokoro unless the owner picks Pocket. The voice id defaults to `af_heart`.
-    public var voiceEngine: String { didSet { defaults.set(voiceEngine, forKey: Key.voiceEngine) } }
-    public var voiceID: String { didSet { defaults.set(voiceID, forKey: Key.voiceID) } }
+    /// The voice an older build kept in `UserDefaults`, if the owner ever chose one and it is still a voice the core
+    /// accepts. Nil when there is nothing to carry over.
+    public func legacyVoice() -> AgentVoice? {
+        guard let engine = defaults.string(forKey: LegacyKey.voiceEngine), let id = defaults.string(forKey: LegacyKey.voiceID) else { return nil }
+        let voice = AgentVoice(engine: engine, voiceID: id)
+        return VoiceCatalog.isAllowed(voice) ? voice : nil
+    }
 
-    public var agentVoice: AgentVoice {
-        get { VoiceCatalog.normalized(AgentVoice(engine: voiceEngine, voiceID: voiceID)) }
-        set {
-            let voice = VoiceCatalog.normalized(newValue)
-            voiceEngine = voice.engine
-            voiceID = voice.voiceID
-        }
+    /// Forgets the old keys, once the core has the voice (or the choice was not one it accepts).
+    public func removeLegacyVoice() {
+        defaults.removeObject(forKey: LegacyKey.voiceEngine)
+        defaults.removeObject(forKey: LegacyKey.voiceID)
+    }
+
+    /// True while either old key is still stored.
+    public var hasLegacyVoice: Bool {
+        defaults.object(forKey: LegacyKey.voiceEngine) != nil || defaults.object(forKey: LegacyKey.voiceID) != nil
     }
 
     public init(defaults: UserDefaults = .standard) {
@@ -49,11 +60,6 @@ public final class DisplayPreferences {
         appearance = AppearanceChoice(rawValue: defaults.string(forKey: Key.appearance) ?? "") ?? AppearanceChoice(rawValue: d["appearance"]!)!
         textSize = TextSizeChoice(rawValue: defaults.string(forKey: Key.textSize) ?? "") ?? .m
         showMenuBarExtra = defaults.object(forKey: Key.showMenuBarExtra) as? Bool ?? true
-        let stored = AgentVoice(engine: defaults.string(forKey: Key.voiceEngine) ?? AgentVoice.kokoro,
-                                voiceID: defaults.string(forKey: Key.voiceID) ?? AgentVoice.defaultVoiceID)
-        let voice = VoiceCatalog.normalized(stored)
-        voiceEngine = voice.engine
-        voiceID = voice.voiceID
     }
 
     /// `~/Library/Application Support/Heron/avatar.png`, the picture for the `image` avatar style.

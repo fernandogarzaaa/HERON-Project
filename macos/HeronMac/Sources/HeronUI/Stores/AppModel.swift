@@ -51,6 +51,8 @@ public final class AppModel {
     public let agents: AgentsStore
     public let runs: RunsStore
     public let voice: VoiceStore
+    /// Heron's voice: what is said aloud, and the one place that stops it.
+    public let audio: AudioOut
     public let settings: SettingsStore
     public let persona: PersonaStore
     public let firstRun: FirstRunStore
@@ -81,9 +83,18 @@ public final class AppModel {
     /// process numbers events from 1, so a `resync` (which a restart causes) starts the count over.
     @ObservationIgnored private var lastNotifiedSeq = 0
     @ObservationIgnored private var notificationGeneration = 0
+    /// Runs of spoken turns, whose replies are read aloud; the replies that finished lately (a reply can end before the
+    /// run it answers is known to be a spoken one); and the runs already read, so none is read twice.
+    @ObservationIgnored private var spokenRuns: Set<String> = []
+    @ObservationIgnored private var finishedReplies: [(runID: String, text: String)] = []
+    @ObservationIgnored private var readRuns: Set<String> = []
 
+    /// - Parameters:
+    ///   - audio: Heron's voice. The app builds one on the shared audio engine; tests pass one with a fake engine.
+    ///   - capture: what Talk listens with. Without one, Talk listens on the same engine Heron speaks on.
     public init(client: any CoreClientProtocol, preferences: DisplayPreferences? = nil,
                 userFirstName: String? = nil, notifier: (any NotificationPosting)? = nil,
+                audio: AudioOut? = nil, capture: (any TalkCapture)? = nil,
                 now: @escaping () -> Date = Date.init) {
         self.client = client
         self.notifier = notifier
@@ -100,14 +111,23 @@ public final class AppModel {
         activity = ActivityStore(client: client)
         agents = AgentsStore(client: client)
         runs = RunsStore(client: client)
-        voice = VoiceStore()
+        // One engine for Heron's voice and for Talk: the echo canceller needs to know what is playing.
+        let shared = SharedAudioEngine()
+        let voiceOut = audio ?? AudioOut(client: client, engine: SystemPlaybackEngine(shared: shared), system: SystemVoiceRenderer())
+        self.audio = voiceOut
+        voice = VoiceStore(capture: capture ?? SystemTalkCapture(shared: shared))
         settings = SettingsStore(client: client)
         persona = PersonaStore(client: client)
         firstRun = FirstRunStore(client: client)
         chat.onOtherApproval = { [weak self] event in self?.addToFeed(event) }
-        voice.onUtterance = { [weak self] words in
+        voice.playback = voiceOut
+        // A Talk press or a stop command ends Heron's speech at once.
+        voice.onTalkPress = { [weak voiceOut] in voiceOut?.stop() }
+        voice.onStop = { [weak voiceOut] in voiceOut?.stop() }
+        voice.onReplyStarted = { [weak self] runID in self?.replyIsSpoken(runID: runID) }
+        voice.onUtterance = { [weak self] phrase in
             guard let self else { return }
-            await self.voice.apply(words, chat: self.chat, approvalWaiting: !self.approvals.live.isEmpty)
+            await self.voice.apply(phrase.words, chat: self.chat, approvalWaiting: !self.approvals.live.isEmpty, startedAtMs: phrase.startMs)
         }
     }
 
@@ -198,8 +218,27 @@ public final class AppModel {
         async let g: Void = agents.load()
         async let h: Void = runs.load()
         _ = await (a, b, c, d, e, f, g, h)
+        await carryVoiceToCore()
+        await settings.loadVoice()
         await settings.refreshLocalCalendarIfConnected()
         await settings.refreshLocalMailIfConnected()
+    }
+
+    /// Heron's voice used to be kept in `UserDefaults`. It lives in the core's settings now, so the core speaks with it:
+    /// a choice an older build stored is sent there once, and the old keys are removed only after the core took it.
+    public func carryVoiceToCore() async {
+        guard preferences.hasLegacyVoice else { return }
+        guard let legacy = preferences.legacyVoice() else {
+            // Not a voice the core accepts any more: nothing to carry.
+            preferences.removeLegacyVoice()
+            return
+        }
+        do {
+            try await client.setVoice(legacy)
+            preferences.removeLegacyVoice()
+        } catch {
+            // The core may be busy starting. The keys stay, and the next launch tries again.
+        }
     }
 
     public func refreshState() async {
@@ -227,6 +266,7 @@ public final class AppModel {
             return
         }
         avatar.handle(event)
+        if case .done(let text, _) = event.kind { replyFinished(event, text: text) }
         switch event.kind {
         case .approval:
             if selection == .chat, chat.isStartingTurn || event.sessionID == chat.currentSessionID {
@@ -247,6 +287,35 @@ public final class AppModel {
             chat.handle(event)
             approvals.handle(event)
         }
+    }
+
+    // MARK: Speech
+
+    /// A spoken turn started a run: its reply is read aloud, whichever conversation it lands in.
+    public func replyIsSpoken(runID: String) {
+        spokenRuns.insert(runID)
+        if let done = finishedReplies.first(where: { $0.runID == runID }) { read(runID: runID, text: done.text) }
+    }
+
+    /// A reply is complete. It is read aloud when a spoken turn asked for it, or when the owner turned on "Read replies
+    /// aloud" and it belongs to the conversation that is open. Replies of conversations nobody is looking at (a Talk
+    /// session, a scheduled job) are not read unless the owner spoke them.
+    private func replyFinished(_ event: CoreEvent, text: String) {
+        guard let runID = event.runID, !runID.isEmpty, !text.isEmpty else { return }
+        finishedReplies.append((runID: runID, text: text))
+        if finishedReplies.count > 8 { finishedReplies.removeFirst(finishedReplies.count - 8) }
+        if spokenRuns.contains(runID) {
+            read(runID: runID, text: text)
+        } else if settings.readRepliesAloud, let session = event.sessionID, session == chat.currentSessionID {
+            read(runID: runID, text: text)
+        }
+    }
+
+    private func read(runID: String, text: String) {
+        guard readRuns.insert(runID).inserted else { return }
+        if readRuns.count > 64 { readRuns = [runID] }
+        spokenRuns.remove(runID)
+        audio.enqueue(text, agent: chat.agent(ofRun: runID) ?? chat.selectedAgentID)
     }
 
     /// A notification is not part of any conversation, so it skips the avatar and the stores.

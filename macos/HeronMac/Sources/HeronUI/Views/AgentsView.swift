@@ -31,7 +31,10 @@ struct AgentsView: View {
                 }
             }
         }
-        .task { await store.load() }
+        .task {
+            await store.load()
+            if model.settings.voiceListing == nil { await model.settings.loadVoice() }
+        }
         .confirmationDialog(archiveTitle, isPresented: Binding(get: { pendingArchive != nil }, set: { if !$0 { pendingArchive = nil } }),
                             titleVisibility: .visible) {
             Button("Archive", role: .destructive) {
@@ -60,6 +63,17 @@ struct AgentsView: View {
         }
     }
 
+    /// The agent being edited, as it is saved.
+    private var editedAgent: NamedAgent? { store.agents.first { $0.id == store.editingID } }
+
+    /// The core speaks an agent's saved voice only, so a choice that isn't saved yet can't be previewed.
+    private var draftIsSaved: Bool { editedAgent?.voice == store.draftVoice }
+
+    private var previewAction: (() -> Void)? {
+        guard let agent = editedAgent else { return nil }
+        return { Task { await model.audio.preview(agentName: agent.name, agent: agent.id) } }
+    }
+
     private var editor: some View {
         VStack(alignment: .leading, spacing: Spacing.s3) {
             Text("Instructions").font(HeronFont.subLabel).foregroundStyle(theme.ink3)
@@ -80,7 +94,11 @@ struct AgentsView: View {
                 .labelsHidden()
                 Text(store.draftCeiling.sentence).font(HeronFont.callout).foregroundStyle(theme.ink2)
             }
-            VoicePickers(voice: Bindable(store).draftVoice)
+            VoicePickers(voice: Bindable(store).draftVoice,
+                         options: VoiceOptions(listing: model.settings.voiceListing),
+                         onPreview: previewAction,
+                         canPreview: draftIsSaved,
+                         isSpeaking: model.audio.isSpeaking)
             HStack(spacing: Spacing.s2) {
                 Button("Save") { Task { await store.saveEdit(desktop: desktop) } }.buttonStyle(HButtonStyle(.primary))
                 Button("Cancel") { store.cancelEdit() }.buttonStyle(HButtonStyle(.secondary))

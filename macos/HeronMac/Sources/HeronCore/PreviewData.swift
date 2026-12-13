@@ -207,6 +207,29 @@ struct PreviewData {
     var toolchainTrustRequests: [Int?] = []
     var toolchainFailure: CoreError?
     var sandboxRequests: [PreviewSandboxRequest] = []
+    /// Heron's own voice and the speech switches (`GET`/`POST /api/settings`).
+    var voiceEngine = AgentVoice.kokoro
+    var voiceID = AgentVoice.defaultVoiceID
+    var espeakPath = ""
+    var readRepliesAloud = false
+    /// `GET /api/voices`: what each engine can do on this Mac, and the voices to pick from.
+    var voiceListing = PreviewData.sampleVoices
+    /// What `GET /api/voice/speak` answers (a test hook), and every request and played report it took.
+    var speech = PreviewSpeech.pcm([Data(count: 4_800)])
+    var speakRequests: [PreviewSpeakRequest] = []
+    var playedReports: [PreviewPlayedReport] = []
+
+    /// The Mac's own voice always speaks. Kokoro is the default, and Pocket is an optional download this sample doesn't have.
+    static let sampleVoices = VoiceListing(
+        engines: [
+            VoiceEngineStatus(id: AgentVoice.system, available: true),
+            VoiceEngineStatus(id: AgentVoice.kokoro, available: true),
+            VoiceEngineStatus(id: AgentVoice.pocket, available: false, reason: "Pocket isn't downloaded."),
+        ],
+        voices: [VoiceChoice(engine: AgentVoice.system, id: AgentVoice.system, name: "The Mac's voice")]
+            + VoiceCatalog.kokoroVoices.map { VoiceChoice(engine: AgentVoice.kokoro, id: $0, name: $0) }
+            + VoiceCatalog.pocketVoices.map { VoiceChoice(engine: AgentVoice.pocket, id: $0, name: $0) }
+    )
 
     /// Stands in for `docs/ACCEPTED_RISKS.md`. The real text comes from `GET /api/risk-notice` and is never rewritten.
     static let riskText = """

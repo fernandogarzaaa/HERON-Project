@@ -558,4 +558,80 @@ mod tests {
         assert!(!LinkConfig { agent_link: false, owner_verdict: true }.admits(Source::Desk));
         assert!(LinkConfig { agent_link: true, owner_verdict: false }.admits(Source::Desk));
     }
+
+    #[test]
+    fn parse_names_what_is_wrong() {
+        // An unknown source is refused by name, before anything else is read.
+        let mut body = serde_json::json!({"source": "phone"});
+        assert_eq!(parse_utterance(&body).unwrap_err(), "unknown source 'phone' (use talk or desk)");
+        body["source"] = "".into();
+        assert_eq!(parse_utterance(&body).unwrap_err(), "unknown source '' (use talk or desk)");
+        assert!(edit(|v| {
+            v.as_object_mut().unwrap().remove("source");
+        })
+        .unwrap_err()
+        .contains("source is required"));
+        assert_eq!(edit(|v| v["text"] = "  ".into()).unwrap_err(), "text is empty");
+        assert_eq!(edit(|v| v["utterance"]["end_ms"] = 0.into()).unwrap_err(), "utterance ends before it starts");
+        assert_eq!(edit_evidence(|e| e["faces_min"] = 2.into()).unwrap_err(), "malformed evidence");
+    }
+
+    #[test]
+    fn parse_evidence_rejects_each_malformed_part_alone_and_takes_the_edges() {
+        // Each check fails on its own, with everything else well formed.
+        assert_eq!(edit_evidence(|e| e["faces_min"] = 2.into()).unwrap_err(), "malformed evidence");
+        assert_eq!(edit_evidence(|e| e["face_span_ms"]["end"] = (-1).into()).unwrap_err(), "malformed evidence");
+        // A score too large for an f32 is not a finite number, whichever score it is.
+        assert_eq!(edit_evidence(|e| e["face_score"] = serde_json::json!(1e300)).unwrap_err(), "malformed evidence");
+        assert_eq!(edit_evidence(|e| e["voice_score"] = serde_json::json!(1e300)).unwrap_err(), "malformed evidence");
+        // The edges are well formed: equal face counts, an instant face span.
+        let at_edge = edit_evidence(|e| {
+            e["faces_min"] = 2.into();
+            e["faces_max"] = 2.into();
+            e["face_span_ms"] = serde_json::json!({"start": 5, "end": 5});
+        })
+        .unwrap()
+        .evidence
+        .unwrap();
+        assert_eq!((at_edge.faces_min, at_edge.faces_max, at_edge.face_span), (2, 2, Span { start: 5, end: 5 }));
+    }
+
+    #[test]
+    fn parse_trims_agent_and_session_and_drops_blanks() {
+        let input = edit(|v| {
+            v["agent_id"] = "  mango ".into();
+            v["session_id"] = " s1 ".into();
+        })
+        .unwrap();
+        assert_eq!((input.agent_id.as_deref(), input.session_id.as_deref()), (Some("mango"), Some("s1")));
+        let input = edit(|v| {
+            v["agent_id"] = "   ".into();
+            v["session_id"] = "".into();
+        })
+        .unwrap();
+        assert_eq!((input.agent_id, input.session_id), (None, None), "blank means not given");
+    }
+
+    #[test]
+    fn idle_window_is_ten_minutes() {
+        assert_eq!(IDLE_SECS, 600);
+    }
+
+    #[test]
+    fn unknown_agent_displays_its_code() {
+        assert_eq!(UnknownAgent.to_string(), "unknown_agent");
+    }
+
+    #[test]
+    fn resolve_agent_picks_heron_or_a_known_agent_and_refuses_the_rest() {
+        let store = Store::in_memory().unwrap();
+        let mango = crate::agents::create(&store, "Mango", "", "ask", vec![]).unwrap();
+        assert_eq!(resolve_agent(&store, None).unwrap(), "heron");
+        assert_eq!(resolve_agent(&store, Some("heron")).unwrap(), "heron");
+        assert_eq!(resolve_agent(&store, Some("HeRoN")).unwrap(), "heron", "the default agent's id is case-blind");
+        assert_eq!(resolve_agent(&store, Some(&mango.id)).unwrap(), mango.id);
+        let err = resolve_agent(&store, Some("nobody")).unwrap_err();
+        assert!(err.downcast_ref::<UnknownAgent>().is_some(), "{err:#}");
+        assert!(resolve_agent(&store, Some("")).unwrap_err().downcast_ref::<UnknownAgent>().is_some());
+    }
 }

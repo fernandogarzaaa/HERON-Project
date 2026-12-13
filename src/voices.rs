@@ -174,6 +174,32 @@ mod tests {
     }
 
     #[test]
+    fn every_kokoro_accent_and_gender_is_named() {
+        for (id, name) in [
+            ("af_heart", "Heart (American, female)"),
+            ("bf_emma", "Emma (British, female)"),
+            ("ef_dora", "Dora (Spanish, female)"),
+            ("em_alex", "Alex (Spanish, male)"),
+            ("ff_siwis", "Siwis (French, female)"),
+            ("hf_alpha", "Alpha (Hindi, female)"),
+            ("hm_omega", "Omega (Hindi, male)"),
+            ("if_sara", "Sara (Italian, female)"),
+            ("im_nicola", "Nicola (Italian, male)"),
+            ("jf_alpha", "Alpha (Japanese, female)"),
+            ("jm_kumo", "Kumo (Japanese, male)"),
+            ("pf_dora", "Dora (Portuguese, female)"),
+            ("pm_alex", "Alex (Portuguese, male)"),
+            ("zf_xiaobei", "Xiaobei (Chinese, female)"),
+            ("zm_yunxi", "Yunxi (Chinese, male)"),
+        ] {
+            assert_eq!(display_name(KOKORO, id), name, "{id}");
+        }
+        // A tag with no known accent is shown as written; an unknown gender letter is left out.
+        assert_eq!(display_name(KOKORO, "xx_some_name"), "Xx Some Name");
+        assert_eq!(display_name(KOKORO, "ax_odd"), "Odd (American)");
+    }
+
+    #[test]
     fn kokoro_is_the_default_only_when_it_is_linked() {
         let voice = AgentVoice::default();
         validate_voice(&voice, false).unwrap();

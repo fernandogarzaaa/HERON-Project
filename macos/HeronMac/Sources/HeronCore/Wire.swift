@@ -414,6 +414,7 @@ public enum CoreWire {
             var workspace: String; var mode: String; var ruleNotices: [Notice]; var allowUnattendedSubscription: Bool
             var cliModel: String?
             var egress: String?; var egressAllow: [String]?; var denyLocalPorts: [Int]?; var maxRepeats: Int?
+            var voiceEngine: String?; var voiceId: String?; var espeakPath: String?; var readRepliesAloud: Bool?
         }
         let d = try decode(DTO.self, data)
         struct Awareness: Decodable { var enabled: Bool }
@@ -425,7 +426,25 @@ public enum CoreWire {
                             phoneConnected: (try? telegram.map { try decode(Telegram.self, $0).paired }) ?? false,
                             cliModel: d.cliModel ?? "",
                             egress: d.egress ?? "allowlist", egressAllow: d.egressAllow ?? [], denyLocalPorts: d.denyLocalPorts ?? [],
-                            maxRepeats: d.maxRepeats ?? 4)
+                            maxRepeats: d.maxRepeats ?? 4,
+                            voiceEngine: filled(d.voiceEngine) ?? AgentVoice.kokoro, voiceID: filled(d.voiceId) ?? AgentVoice.defaultVoiceID,
+                            espeakPath: d.espeakPath ?? "", readRepliesAloud: d.readRepliesAloud ?? false)
+    }
+
+    /// `GET /api/voices`: `{"engines":[{"id","available","reason"}],"voices":[{"engine","id","name"}]}`.
+    public static func voices(_ data: Data) throws -> VoiceListing {
+        struct Engine: Decodable { var id: String; var available: Bool; var reason: String? }
+        struct Voice: Decodable { var engine: String; var id: String; var name: String }
+        struct DTO: Decodable { var engines: [Engine]; var voices: [Voice] }
+        let d = try decode(DTO.self, data)
+        return VoiceListing(engines: d.engines.map { VoiceEngineStatus(id: $0.id, available: $0.available, reason: filled($0.reason)) },
+                            voices: d.voices.map { VoiceChoice(engine: $0.engine, id: $0.id, name: $0.name) })
+    }
+
+    /// The `503 {"reason"}` of `GET /api/voice/speak`: why the agent's engine can't speak.
+    public static func speechReason(_ data: Data) -> String? {
+        struct DTO: Decodable { var reason: String? }
+        return filled((try? decode(DTO.self, data))?.reason)
     }
 
     /// `GET /api/toolchain`: `{"state"}`, plus `toolchains`, `files`, `since` and `during` when it changed.

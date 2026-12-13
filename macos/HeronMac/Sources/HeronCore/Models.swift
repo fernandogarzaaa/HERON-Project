@@ -78,9 +78,70 @@ public struct AgentVoice: Sendable, Equatable, Hashable {
     }
 
     public static let kokoroDefault = AgentVoice()
+    /// The Mac's own voice: what Heron speaks with where no model can run (Intel Macs) and before Agent Link.
+    public static let system = "system"
+    public static let systemDefault = AgentVoice(engine: AgentVoice.system, voiceID: AgentVoice.system)
 
     /// `kokoro:af_heart`, the form the Agents screen edits.
     public var label: String { "\(engine):\(voiceID)" }
+}
+
+/// One engine from `GET /api/voices`: whether it can speak right now, and if not, why not in the core's words.
+public struct VoiceEngineStatus: Sendable, Equatable, Hashable {
+    public var id: String
+    public var available: Bool
+    public var reason: String?
+
+    public init(id: String, available: Bool, reason: String? = nil) {
+        self.id = id
+        self.available = available
+        self.reason = reason
+    }
+}
+
+/// One voice from `GET /api/voices`, with the name the picker shows.
+public struct VoiceChoice: Sendable, Equatable, Hashable {
+    public var engine: String
+    public var id: String
+    public var name: String
+
+    public init(engine: String, id: String, name: String) {
+        self.engine = engine
+        self.id = id
+        self.name = name
+    }
+
+    public var voice: AgentVoice { AgentVoice(engine: engine, voiceID: id) }
+}
+
+/// `GET /api/voices`: the engines and what each can do now, and the voices to pick from. The Swift
+/// `VoiceCatalog` is the fallback until this has loaded (and when the core can't be asked).
+public struct VoiceListing: Sendable, Equatable {
+    public var engines: [VoiceEngineStatus]
+    public var voices: [VoiceChoice]
+
+    public init(engines: [VoiceEngineStatus], voices: [VoiceChoice]) {
+        self.engines = engines
+        self.voices = voices
+    }
+
+    /// Engines the picker offers: the ones that can speak. The Mac's own voice always can.
+    public var availableEngines: [String] { engines.filter(\.available).map(\.id) }
+
+    /// Why an engine can't speak, nil when it can or the core didn't say.
+    public func reason(for engine: String) -> String? {
+        engines.first { $0.id == engine && !$0.available }?.reason
+    }
+
+    /// The voices of one engine, in the core's order.
+    public func voices(for engine: String) -> [VoiceChoice] { voices.filter { $0.engine == engine } }
+}
+
+/// `GET /api/voice/speak` could not make sound with the agent's engine: the app speaks with the Mac's voice and
+/// shows `reason` (`503 {"reason"}`, or a request that failed).
+public struct SpeechUnavailable: Error, Sendable, Equatable {
+    public var reason: String
+    public init(reason: String) { self.reason = reason }
 }
 
 /// One named agent from `GET /api/agents`. `heron` is always first and cannot be archived.
@@ -989,9 +1050,22 @@ public struct CoreSettings: Sendable, Equatable {
     public var denyLocalPorts: [Int]
     /// How many identical calls in a row stop a turn; 0 keeps only the nudge.
     public var maxRepeats: Int
+    /// Heron's own voice (`voice_engine`, `voice_id`): kokoro, pocket or system. It lives in the core, so the core
+    /// speaks with it.
+    public var voiceEngine: String
+    public var voiceID: String
+    /// `espeak_path`: the absolute path of espeak-ng the owner confirmed. Empty is off.
+    public var espeakPath: String
+    /// `read_replies_aloud`: also speak the replies of typed conversations. Off by default.
+    public var readRepliesAloud: Bool
 
     public init(workspace: String, mode: PermissionMode, ruleNotices: [RuleNotice], allowSubscriptionUnattended: Bool, connections: [ConnectionInfo], awareness: Bool, phoneConnected: Bool,
-                cliModel: String = "", egress: String = "allowlist", egressAllow: [String] = [], denyLocalPorts: [Int] = [], maxRepeats: Int = 4) {
+                cliModel: String = "", egress: String = "allowlist", egressAllow: [String] = [], denyLocalPorts: [Int] = [], maxRepeats: Int = 4,
+                voiceEngine: String = AgentVoice.kokoro, voiceID: String = AgentVoice.defaultVoiceID, espeakPath: String = "", readRepliesAloud: Bool = false) {
+        self.voiceEngine = voiceEngine
+        self.voiceID = voiceID
+        self.espeakPath = espeakPath
+        self.readRepliesAloud = readRepliesAloud
         self.workspace = workspace
         self.mode = mode
         self.ruleNotices = ruleNotices

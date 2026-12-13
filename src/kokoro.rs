@@ -9,10 +9,16 @@
 use crate::speech::{self, Pins, KOKORO_FILE};
 use anyhow::{bail, Result};
 use std::collections::HashMap;
-use std::io::Write;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
-use std::sync::OnceLock;
+use std::process::{Child, Command, ExitStatus, Stdio};
+use std::sync::{mpsc, OnceLock};
+use std::time::{Duration, Instant};
+
+/// How long espeak-ng may take for one piece of text before it is killed and the letters are used.
+const ESPEAK_TIMEOUT: Duration = Duration::from_secs(2);
+/// The most IPA read back from espeak-ng. A request is at most 2,000 characters.
+const ESPEAK_MAX_OUTPUT: u64 = 64 * 1024;
 
 /// What Kokoro renders at.
 pub const SAMPLE_RATE: u32 = 24_000;
@@ -66,6 +72,14 @@ pub fn phonemes(text: &str, espeak: Option<&Path>) -> String {
 /// Run espeak-ng with the text on stdin. Nothing outside content reaches the command line, so
 /// a text that starts with `-` is only text.
 fn espeak_ipa(program: &Path, text: &str) -> Option<String> {
+    espeak_ipa_within(program, text, ESPEAK_TIMEOUT, ESPEAK_MAX_OUTPUT)
+}
+
+/// [`espeak_ipa`], killing the program when it runs past `timeout` or says more than `max_output`
+/// bytes. The reader and writer threads are not waited for then: a program that left a child
+/// holding its pipes must not hold up speech.
+fn espeak_ipa_within(program: &Path, text: &str, timeout: Duration, max_output: u64) -> Option<String> {
+    let deadline = Instant::now() + timeout;
     let mut child = Command::new(program)
         .args(["-q", "--ipa=3", "-v", "en-us", "--stdin"])
         .stdin(Stdio::piped())
@@ -73,19 +87,52 @@ fn espeak_ipa(program: &Path, text: &str) -> Option<String> {
         .stderr(Stdio::null())
         .spawn()
         .ok()?;
-    let mut stdin = child.stdin.take()?;
+    let (Some(mut stdin), Some(stdout)) = (child.stdin.take(), child.stdout.take()) else {
+        stop(&mut child);
+        return None;
+    };
     let text = text.to_string();
     // A thread writes so a program that answers before it has read everything cannot stall us.
-    let writer = std::thread::spawn(move || {
+    std::thread::spawn(move || {
         let _ = stdin.write_all(text.as_bytes());
     });
-    let out = child.wait_with_output().ok()?;
-    let _ = writer.join();
-    if !out.status.success() {
+    let (sent, read) = mpsc::channel();
+    std::thread::spawn(move || {
+        let mut out = Vec::new();
+        let result = stdout.take(max_output + 1).read_to_end(&mut out).map(|_| out);
+        let _ = sent.send(result);
+    });
+    let out = match read.recv_timeout(timeout) {
+        Ok(Ok(out)) if out.len() as u64 <= max_output => out,
+        _ => {
+            stop(&mut child);
+            return None;
+        }
+    };
+    if !wait_until(&mut child, deadline).is_some_and(|status| status.success()) {
+        stop(&mut child);
         return None;
     }
-    let ipa = String::from_utf8(out.stdout).ok()?;
+    let ipa = String::from_utf8(out).ok()?;
     Some(ipa.replace(['\n', '\r'], " "))
+}
+
+/// The child's exit status, if it ends before `deadline`.
+fn wait_until(child: &mut Child, deadline: Instant) -> Option<ExitStatus> {
+    loop {
+        if let Some(status) = child.try_wait().ok()? {
+            return Some(status);
+        }
+        if Instant::now() >= deadline {
+            return None;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+fn stop(child: &mut Child) {
+    let _ = child.kill();
+    let _ = child.wait();
 }
 
 /// How many phonemes the model will read for `phonemes`.
@@ -389,18 +436,14 @@ pub fn speak_kokoro(
 mod tests {
     use super::*;
 
-    /// Speaks with the real model. It needs the pinned model and `af_heart` in `/tmp/kokoro`; on a
-    /// machine without them it says so and skips.
+    /// Speaks with the real model. It needs the pinned model and `af_heart` in `/tmp/kokoro`. Run
+    /// it with `--ignored`.
     #[cfg(feature = "kokoro")]
     #[test]
+    #[ignore = "needs the pinned Kokoro model and af_heart.bin in /tmp/kokoro"]
     fn kokoro_speaks_in_the_live_session() {
-        let (Ok(model_bytes), Ok(voice_bytes)) = (
-            std::fs::read("/tmp/kokoro/model_q8f16.onnx"),
-            std::fs::read("/tmp/kokoro/af_heart.bin"),
-        ) else {
-            eprintln!("skipped: no pinned Kokoro files in /tmp/kokoro");
-            return;
-        };
+        let model_bytes = std::fs::read("/tmp/kokoro/model_q8f16.onnx").expect("the pinned Kokoro model in /tmp/kokoro");
+        let voice_bytes = std::fs::read("/tmp/kokoro/af_heart.bin").expect("af_heart.bin in /tmp/kokoro");
         let home = tempfile::tempdir().unwrap();
         crate::speech::install_kokoro(home.path(), &model_bytes).unwrap();
         crate::speech::accept_model(
@@ -477,6 +520,48 @@ mod tests {
         assert!(!dir.path().join("pwned").exists());
         // Its answer is what Kokoro reads, kept to the sounds the model knows.
         assert!(ipa.contains('ˈ') && ipa.contains('h'), "{ipa}");
+    }
+
+    /// An executable script in `dir`.
+    #[cfg(unix)]
+    fn script(dir: &Path, name: &str, body: &str) -> PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+        let program = dir.join(name);
+        std::fs::write(&program, format!("#!/bin/sh\n{body}\n")).unwrap();
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+        program
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_espeak_that_hangs_or_floods_is_killed_and_the_letters_are_used() {
+        let dir = tempfile::tempdir().unwrap();
+        let ran = dir.path().join("still-running");
+        let cases = [
+            ("hangs", format!("cat > /dev/null\nsleep 30\ntouch '{}'", ran.display())),
+            ("floods", "cat > /dev/null\nexec yes hhhhhhhh".to_string()),
+            ("silent-and-stuck", "exec sleep 30".to_string()),
+        ];
+        for (name, body) in cases {
+            let program = script(dir.path(), name, &body);
+            let began = Instant::now();
+            let ipa = espeak_ipa_within(&program, "hello", Duration::from_millis(500), 4 * 1024);
+            let took = began.elapsed();
+            assert_eq!(ipa, None, "{name}");
+            assert!(took < Duration::from_secs(5), "{name} held speech up for {took:?}");
+            let spoken = phonemes("hello", Some(&program));
+            assert_eq!(spoken, "hello", "{name}: the letters Kokoro knows stand in");
+        }
+        // The program that slept was killed, so it never got to its next line.
+        std::thread::sleep(Duration::from_millis(200));
+        assert!(!ran.exists());
+        // Within its time and size, an answer is still read.
+        let quick = script(dir.path(), "quick", "cat > /dev/null\necho 'həlˈoʊ'");
+        assert_eq!(espeak_ipa_within(&quick, "hello", Duration::from_secs(5), 4 * 1024).as_deref(), Some("həlˈoʊ "));
+        // Exactly the cap is kept; one byte over is not.
+        let exact = script(dir.path(), "exact", "cat > /dev/null\nprintf 'hhhh'");
+        assert_eq!(espeak_ipa_within(&exact, "hello", Duration::from_secs(5), 4).as_deref(), Some("hhhh"));
+        assert_eq!(espeak_ipa_within(&exact, "hello", Duration::from_secs(5), 3), None);
     }
 
     #[cfg(unix)]
@@ -572,5 +657,107 @@ mod tests {
         assert!(!downloaded.join("af_heart.bin").exists());
         // A voice id is a file name and nothing else.
         assert!(ready_pinned(bundled.path(), &downloaded, "../af_heart", "", pins).is_err());
+    }
+
+    #[test]
+    fn a_voice_id_cannot_reach_outside_the_voice_folders() {
+        use crate::speech::sha256_hex;
+        let root = tempfile::tempdir().unwrap();
+        let model_dir = root.path().join("model");
+        let downloaded = root.path().join("downloaded");
+        std::fs::create_dir_all(&model_dir).unwrap();
+        std::fs::create_dir_all(&downloaded).unwrap();
+        let model = b"model bytes";
+        let (model_sha, heart_sha) = (sha256_hex(model), sha256_hex(b"heart"));
+        let pins = Pins { model: &model_sha, heart: &heart_sha };
+        std::fs::write(model_dir.join(KOKORO_FILE), model).unwrap();
+        // A real, correctly checked bank that sits beside the folders, not in them.
+        std::fs::write(root.path().join("elsewhere.bin"), b"bank").unwrap();
+        std::fs::write(root.path().join("elsewhere.sha256"), sha256_hex(b"bank")).unwrap();
+        for id in ["../elsewhere", "", "a/b", "a.b", "a b"] {
+            assert!(ready_pinned(&model_dir, &downloaded, id, "", pins).is_err(), "{id:?}");
+        }
+        // An empty id is refused even with a file that would answer to it.
+        std::fs::write(model_dir.join(".bin"), b"bank").unwrap();
+        std::fs::write(model_dir.join(".bin.sha256"), sha256_hex(b"bank")).unwrap();
+        assert!(ready_pinned(&model_dir, &downloaded, "", "", pins).is_err());
+        // Letters, digits, `_` and `-` are a file name.
+        std::fs::write(downloaded.join("My-voice_2.bin"), b"bank").unwrap();
+        std::fs::write(downloaded.join("My-voice_2.sha256"), sha256_hex(b"bank")).unwrap();
+        let ready = ready_pinned(&model_dir, &downloaded, "My-voice_2", "", pins).unwrap();
+        assert_eq!(ready.bank, downloaded.join("My-voice_2.bin"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn espeak_is_an_absolute_executable_file_and_a_relative_path_is_never_one() {
+        // `/bin/sh` reached by a relative path that climbs to the root from wherever the test runs.
+        let relative = format!("{}bin/sh", "../".repeat(40));
+        assert!(Path::new(&relative).is_file(), "the probe path must resolve");
+        assert_eq!(espeak_program(&relative), None, "an executable file, but not an absolute path");
+        assert_eq!(espeak_program("/bin/sh"), Some(PathBuf::from("/bin/sh")));
+        assert_eq!(espeak_program("  /bin/sh  "), Some(PathBuf::from("/bin/sh")), "padding is trimmed");
+        assert_eq!(espeak_program(""), None);
+        assert_eq!(espeak_program("/"), None, "a folder is not a program");
+    }
+
+    #[test]
+    fn a_line_ends_its_last_sentence_and_adds_no_empty_one() {
+        assert_eq!(sentence_pieces("Hello there."), ["Hello there."]);
+        assert_eq!(sentence_pieces("One. Two."), ["One.", " Two."]);
+        assert_eq!(sentence_pieces("no stop"), ["no stop"]);
+        assert_eq!(sentence_pieces("one\ntwo!\n"), ["one", "two!"]);
+        assert_eq!(sentence_pieces(""), Vec::<&str>::new());
+    }
+
+    #[test]
+    fn a_long_sentence_is_cut_near_its_middle() {
+        // Nearest the middle wins, whichever way the middle falls.
+        assert_eq!(split_point("aaaa bbbb cccc dddd"), 9, "the space in the middle of 19 characters");
+        assert_eq!(split_point("aa bbbbbbbbbbbbbbbbbbbbbb c dd"), 25, "of three spaces, the later one is nearest the middle");
+        // A clause mark beats a nearer space, and the cut falls after the mark.
+        assert_eq!(split_point("aa:bbbbbbbbbbbbbbbbbbbb ccc ddd"), 3);
+        // Of two clause marks, the one nearer the middle.
+        assert_eq!(split_point("a,bbbbbbbbbbbbbbbbbbbbbb,cccc"), 25);
+        assert_eq!(split_point("aaaa,bbbbbbbbbbbbbbbbbbbb,c"), 5);
+        // A mark or space at the very start or end is no place to cut.
+        assert_eq!(split_point("abcdef,"), 3);
+        assert_eq!(split_point(",abcdef"), 3);
+        assert_eq!(split_point("abcdef "), 3);
+        // No clause, no space: the middle of the word, on a character boundary.
+        assert_eq!(split_point("abcdefghij"), 5);
+        assert_eq!(split_point("\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}"), 4);
+        assert_eq!(split_point("ab"), 1);
+    }
+
+    #[test]
+    fn a_cut_piece_is_measured_again_and_a_single_character_is_kept_whole() {
+        let width = |s: &str| "p".repeat(s.chars().count());
+        // Two characters over a cap of one are cut in two.
+        let two = split_sentences("xy", 1, &width);
+        assert_eq!(two.iter().map(|s| s.text.as_str()).collect::<Vec<_>>(), ["x", "y"]);
+        // One character cannot be cut, so it is kept even though it is over the cap.
+        let one = split_sentences("x", 1, &|_| "pp".to_string());
+        assert_eq!(one, [Sentence { text: "x".into(), phonemes: "pp".into() }]);
+        // A piece exactly at the cap is not cut.
+        let exact = split_sentences("abcd", 4, &width);
+        assert_eq!(exact.iter().map(|s| s.text.as_str()).collect::<Vec<_>>(), ["abcd"]);
+        let over = split_sentences("abcde", 4, &width);
+        assert_eq!(over.iter().map(|s| s.text.as_str()).collect::<Vec<_>>(), ["ab", "cde"]);
+    }
+
+    #[test]
+    fn a_ready_voice_cuts_text_and_cannot_render_without_the_runtime_or_model() {
+        let ready = Ready { model: PathBuf::from("/no/such/model.onnx"), bank: PathBuf::from("/no/such/bank.bin"), espeak: None };
+        let sentences = ready.sentences("Good morning. Hello there!");
+        assert_eq!(sentences.iter().map(|s| s.text.as_str()).collect::<Vec<_>>(), ["Good morning.", "Hello there!"]);
+        assert!(sentences.iter().all(|s| !s.phonemes.is_empty()));
+        // No model to run: an error, never silence passed off as a sound.
+        assert!(ready.render(&sentences[0]).is_err());
+        // Speaking checks the files first, so nothing is played.
+        let dir = tempfile::tempdir().unwrap();
+        let mut session = crate::voice::LiveVoice::new();
+        assert!(speak_kokoro(dir.path(), dir.path(), "af_heart", "", "Hello.", &mut session).is_err());
+        assert!(session.playback().is_empty());
     }
 }

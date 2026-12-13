@@ -45,11 +45,28 @@ public enum TalkReadiness: Equatable, Sendable {
     case speechUnavailable
 }
 
+/// A finished phrase, and when it began on the host clock if the recognizer said.
+public struct HeardPhrase: Sendable, Equatable {
+    public var words: String
+    public var startMs: Int64?
+
+    public init(words: String, startMs: Int64? = nil) {
+        self.words = words
+        self.startMs = startMs
+    }
+}
+
 public protocol TalkCapture: Sendable {
     func prepare() async -> TalkReadiness
-    /// Start listening. `onUtterance` is a finished phrase. The capture keeps audio in memory and writes no file.
-    func start(onUtterance: @escaping @Sendable (String) -> Void) throws
+    /// Start listening. `onUtterance` gets each finished phrase. The capture keeps audio in memory and writes no file.
+    func start(onUtterance: @escaping @Sendable (HeardPhrase) -> Void) throws
     func stop()
+    /// Why the echo canceller is off while this capture listens. Nil while it is on.
+    var echoCancellationProblem: String? { get }
+}
+
+public extension TalkCapture {
+    var echoCancellationProblem: String? { nil }
 }
 
 /// Talk: the button, the hotkey, the microphone indicator, and the rule that speech never approves.
@@ -67,32 +84,46 @@ public final class VoiceStore {
     public private(set) var lastVerdict: SpokenVerdict?
     /// Why the last turn did not reach the core, in words. Nil once a turn does.
     public private(set) var sendError: String?
-    /// True once the owner's face and voice are enrolled. Nothing enrolls them yet (identity comes later in
-    /// Agent Link), so until then every Talk turn is outside content and the Talk surface says so.
-    public var enrollmentExists = false
+    /// Why the echo canceller is off for this Talk session. Nil while it is on, or Talk is closed.
+    public private(set) var echoProblem: String?
 
     private let capture: any TalkCapture
     private let utterances = UtteranceBox()
     private let clock: @Sendable () -> Int64
-    /// Host time Talk last heard a phrase end, or when it opened: where the next phrase can have started.
+    /// Host time Talk last heard a phrase end, or when it opened: the earliest the next phrase can have started.
     private var heardUntilMs: Int64?
     /// Wired by the app to the open conversation. Speech is delivered here and nowhere else.
-    public var onUtterance: (@MainActor (String) async -> Void)? {
+    public var onUtterance: (@MainActor (HeardPhrase) async -> Void)? {
         get { utterances.handler }
         set { utterances.handler = newValue }
     }
+    /// Heron's own voice: what a phrase reports about it (`heron_speaking`, `last_playback_end_ms`).
+    public var playback: (any PlaybackTiming)?
+    /// Talk was pressed (button or hotkey). Pressing it ends Heron's speech, whichever way Talk goes.
+    public var onTalkPress: (@MainActor () -> Void)?
+    /// The core took a phrase as a stop command ("stop", "not now"): playback ends.
+    public var onStop: (@MainActor () -> Void)?
+    /// A spoken turn started a run; its reply is read aloud when it arrives.
+    public var onReplyStarted: (@MainActor (_ runID: String) -> Void)?
 
     public init(capture: any TalkCapture = SystemTalkCapture(), clock: @escaping @Sendable () -> Int64 = { HostClock.nowMs() }) {
         self.capture = capture
         self.clock = clock
     }
 
-    /// "Heard as outside content: Heron will ask before changing anything", while Talk is open and nothing is enrolled.
+    /// "Heard as outside content: Heron will ask before changing anything", while Talk is open, unless the core's
+    /// last ruling in this Talk session was that the words were the owner's.
     public var outsideLine: String? {
-        microphoneIsOn && !enrollmentExists ? LiveVoiceSession.outsideContentLine : nil
+        microphoneIsOn && lastVerdict?.isOwner != true ? LiveVoiceSession.outsideContentLine : nil
+    }
+
+    /// Said while Talk listens without the echo canceller: Heron's own voice reaches the microphone at full strength.
+    public var echoLine: String? {
+        echoProblem.map { "Echo cancelling is off (\($0)), so Talk may hear Heron's own voice." }
     }
 
     public func toggle() async {
+        onTalkPress?()
         if microphoneIsOn {
             end()
             return
@@ -101,12 +132,13 @@ public final class VoiceStore {
         case .ready:
             do {
                 let utterances = utterances
-                try capture.start { words in
-                    Task { @MainActor in await utterances.handler?(words) }
+                try capture.start { phrase in
+                    Task { @MainActor in await utterances.handler?(phrase) }
                 }
                 _ = session.toggle()
                 microphoneIsOn = session.isOpen
                 heardUntilMs = clock()
+                echoProblem = capture.echoCancellationProblem
                 block = nil
             } catch {
                 end()
@@ -132,7 +164,10 @@ public final class VoiceStore {
     /// The words go to the utterance route as a Talk turn. Without an enrollment the core takes them as outside
     /// content and answers in a Talk session of its own, not in the open conversation, so one stray phrase
     /// cannot taint the owner's work. Nothing sent from here can answer an approval.
-    public func apply(_ words: String, chat: ChatStore, approvalWaiting otherCardUp: Bool = false) async {
+    ///
+    /// `startedAtMs` is when the recognizer heard the phrase begin. Without it the phrase is taken to start no
+    /// earlier than the last phrase's end or Heron's last playback, whichever is later.
+    public func apply(_ words: String, chat: ChatStore, approvalWaiting otherCardUp: Bool = false, startedAtMs: Int64? = nil) async {
         let waiting = chat.liveApproval != nil || otherCardUp
         let turn = LiveVoiceSession.interpret(words, approvalWaiting: waiting)
         guard turn.send else {
@@ -141,12 +176,23 @@ public final class VoiceStore {
         }
         ignoredUtterance = nil
         let end = clock()
-        let start = min(heardUntilMs ?? end, end)
+        let earliest = max(heardUntilMs ?? end, playback?.lastPlaybackEndMs ?? .min)
+        let start = min(startedAtMs ?? earliest, end)
         heardUntilMs = end
-        let spoken = SpokenUtterance(text: turn.words, source: .talk, startMs: start, endMs: end)
+        let spoken = SpokenUtterance(text: turn.words, source: .talk, startMs: start, endMs: end,
+                                     heronSpeaking: playback?.heronSpeaking(from: start, to: end) ?? false,
+                                     lastPlaybackEndMs: playback?.lastPlaybackEndMs)
         do {
             let outcome = try await chat.sendSpoken(spoken)
-            if case .started(let verdict, _) = outcome { lastVerdict = verdict }
+            switch outcome {
+            case .started(let verdict, let runID):
+                lastVerdict = verdict
+                onReplyStarted?(runID)
+            case .stop:
+                onStop?()
+            case .dropped:
+                break
+            }
             sendError = nil
         } catch CoreError.riskNoticeNotAccepted {
             chat.requestRiskNotice()
@@ -160,10 +206,12 @@ public final class VoiceStore {
         if session.isOpen { _ = session.toggle() }
         microphoneIsOn = false
         heardUntilMs = nil
+        lastVerdict = nil
+        echoProblem = nil
     }
 }
 
 /// The capture callback is not on the main actor. The box is the only thing it holds.
 private final class UtteranceBox: @unchecked Sendable {
-    var handler: (@MainActor (String) async -> Void)?
+    var handler: (@MainActor (HeardPhrase) async -> Void)?
 }

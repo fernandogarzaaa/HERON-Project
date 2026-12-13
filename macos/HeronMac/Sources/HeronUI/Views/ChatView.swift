@@ -123,6 +123,13 @@ struct ChatView: View {
                     .accessibilityLabel("Microphone on")
                     .help("Talk is on. Audio stays in memory and is not saved.")
             }
+            if let line = model.voice.echoLine {
+                Label(line, systemImage: "speaker.wave.2")
+                    .font(HeronFont.sub)
+                    .foregroundStyle(theme.danger)
+                    .frame(maxWidth: Spacing.chatColumn, alignment: .leading)
+                    .accessibilityLabel(line)
+            }
             if let line = model.voice.outsideLine {
                 Label(line, systemImage: "globe")
                     .font(HeronFont.sub)

@@ -27,12 +27,28 @@ public final class CoreProcess: @unchecked Sendable {
         }
 
         /// The core inside the app bundle. `HERON_CLI_PATH` points a development build (`swift run`) at another binary.
+        /// The bundled Kokoro model and voice sit in `Contents/Resources/kokoro`, and the core finds them through
+        /// `HERON_KOKORO_DIR` (agent-link.md §4). A development build has no such folder, so nothing is set and the
+        /// core uses the files Heron downloaded.
         public static func bundled(bundle: Bundle = .main, environment: [String: String] = ProcessInfo.processInfo.environment) -> Launch {
+            let kokoro = kokoroEnvironment(resources: bundle.resourceURL, environment: environment)
             if let path = environment["HERON_CLI_PATH"], !path.isEmpty {
-                return Launch(executable: URL(fileURLWithPath: path))
+                return Launch(executable: URL(fileURLWithPath: path), environment: kokoro)
             }
-            return Launch(executable: bundle.bundleURL.appendingPathComponent("Contents/MacOS/heron-cli"))
+            return Launch(executable: bundle.bundleURL.appendingPathComponent("Contents/MacOS/heron-cli"), environment: kokoro)
         }
+
+        public static let kokoroDirectoryVariable = "HERON_KOKORO_DIR"
+
+        /// `HERON_KOKORO_DIR=<resources>/kokoro` for the core, when that folder exists and the environment doesn't already name one.
+        public static func kokoroEnvironment(resources: URL?, environment: [String: String]) -> [String: String] {
+            guard (environment[kokoroDirectoryVariable] ?? "").isEmpty, let resources else { return [:] }
+            let folder = resources.appendingPathComponent("kokoro", isDirectory: true)
+            var isDirectory: ObjCBool = false
+            guard FileManager.default.fileExists(atPath: folder.path, isDirectory: &isDirectory), isDirectory.boolValue else { return [:] }
+            return [kokoroDirectoryVariable: folder.path]
+        }
+
     }
 
     public enum Status: Sendable, Equatable {
