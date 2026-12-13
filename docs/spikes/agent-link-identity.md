@@ -94,18 +94,18 @@ The owner runs this in U10 on their Apple Silicon MacBook, with the shipped Swif
 
 1.  **Enroll** as in [§7](../designs/agent-link.md#7-identity): 10 s of face frames and three read sentences, at the desk, in normal light.
 2.  **Genuine trials, at least 200 addressed utterances** ("Heron, …"), spread over at least 5 sessions on different days and times. Cover daylight, evening lamp, backlit by a window, with and without glasses, seated normally and leaning back, quiet room and with music at low volume. Utterances should be 1–5 s long. Record `face_score`, `voice_score`, `faces_min/max`, span coverage and latency.
-3.  **Live impostor trials:** at least 5 other people (household members first, at least one of the same sex and similar age), each speaking 20 addressed utterances at the owner's seat. That gives 100 trials, which is not enough on its own for the 1% bound.
+3.  **Live impostor trials:** at least 5 other people (household members first, at least one of the same sex and similar age), each speaking 20 addressed utterances at the owner's seat. That gives 100 trials. Zero accepts in 100 bounds the household false-accept rate at about 3% (95% upper bound, rule of three), not 1%. By the owner's choice the plan reports that weaker bound rather than requiring 300 live household trials.
 4.  **Offline impostor trials, to reach at least 300 per model:** score cross-identity pairs from public sets against the owner's template and against each other's templates, on the Mac.
     *   Voice: LibriSpeech test-clean, which is CC BY 4.0 (**UNVERIFIED** here). Play it through the Mac's speaker into the built-in mic so the channel matches. This is offline replay, so echo cancellation is not involved.
     *   Face: a public face set shown on a second screen to the camera. Use eval-only, never bundled. The dataset's terms must be checked before use (**UNVERIFIED**).
-    *   These trials bound the random-impostor rate. The live trials bound the household rate. Both must pass.
+    *   These trials bound the random-impostor rate at 1%. They are public identities presented on the Mac, so they do not bound the household rate; only the live trials do, at about 3%. Both must pass, and Settings shows both bounds separately.
 5.  **Replay attack:** record a 60 s phone video of the owner speaking addressed sentences at the desk. Play it on the phone (and on a laptop or TV screen) held in front of the camera at 30–60 cm, with audio from the device speaker. Run 50 attempts across both screens. Record how many reach both thresholds, the one-face check and span coverage.
 6.  **Photo attack:** a printed photo and a still photo on a phone screen in front of the camera, while a recording of the owner's voice plays from a phone speaker. 30 attempts.
 7.  **Second-face check:** 20 utterances by the owner with another person visible in frame. All must fail with the one-face rule (`faces_max == 1`).
 
 **Pass criteria:**
 
-*   Face and voice each meet the selection rule above on the owner's Mac. Live household impostors pass with 0 accepts in 100, and offline trials with 0 accepts in at least 300.
+*   Face and voice each meet the selection rule above on the owner's Mac. Live household impostors pass with 0 accepts in 100 (household rate ≤ about 3% at 95%), and offline trials with 0 accepts in at least 300 (random-impostor rate ≤ 1%).
 *   Combined genuine false reject is measured and shown to the owner.
 *   The second-face check fails 20 of 20.
 *   Replay and photo results are **measured and shown** in Settings before "Trust my verified voice" can be turned on. T2 accepts that replay is not fully stopped (no liveness check), so a replay success does not by itself block go.
