@@ -1394,6 +1394,16 @@ impl App {
     }
 
     /// Lock `config_seen`, after `rules_seen` when both are taken.
+    /// Run `f` with the settings as they are now, holding the config lock that every settings change
+    /// takes. A check `f` makes against the settings and the write it guards then happen with no
+    /// settings change saved in between.
+    pub fn with_settings_locked<T>(&self, f: impl FnOnce(&Config) -> T) -> T {
+        off_async(|| {
+            let _seen = self.lock_config_seen();
+            f(&self.cfg())
+        })
+    }
+
     fn lock_config_seen(&self) -> std::sync::MutexGuard<'_, ConfigSeen> {
         // A test learns that a second request is waiting for the first, which holds the lock.
         #[cfg(test)]

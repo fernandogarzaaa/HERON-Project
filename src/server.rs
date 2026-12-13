@@ -1764,7 +1764,10 @@ async fn edit_named_agent(State(st): S, Path(id): Path<String>, Json(b): Json<Va
     let ceiling = b.get("mode_ceiling").and_then(|v| v.as_str()).filter(|s| !s.is_empty()).unwrap_or("ask");
     let call_names = b.get("call_names").and_then(|v| v.as_array()).map(|names| names.iter().filter_map(|v| v.as_str().map(str::to_string)).collect()).unwrap_or_default();
     if let (Some(engine), Some(voice_id)) = (b.get("voice_engine").and_then(|v| v.as_str()), b.get("voice_id").and_then(|v| v.as_str())) {
-        crate::agents::set_voice(&st.app.store, &id, crate::voices::AgentVoice { engine: engine.to_string(), voice_id: voice_id.to_string() }, st.app.cfg().agent.agent_link).map_err(|e| voice_error(&e.to_string()))?;
+        let voice = crate::voices::AgentVoice { engine: engine.to_string(), voice_id: voice_id.to_string() };
+        // Saved under the config lock, against Agent Link as it is now: a settings change turning
+        // Agent Link on cannot pass its check between this one's check and its save.
+        st.app.with_settings_locked(|cfg| crate::agents::set_voice(&st.app.store, &id, voice, cfg.agent.agent_link)).map_err(|e| voice_error(&e.to_string()))?;
     }
     match crate::agents::update(&st.app.store, &id, name, instructions, ceiling, call_names) {
         Ok(agent) => Ok(Json(agent_json(&agent))),
@@ -4140,6 +4143,42 @@ mod tests {
         let cfg = h.app.cfg();
         assert!(!(cfg.agent.agent_link && crate::voices::is_owner_clone(&crate::voices::AgentVoice { engine: cfg.agent.voice_engine.clone(), voice_id: cfg.agent.voice_id.clone() })));
         assert!(!cfg.agent.agent_link);
+    }
+
+    /// An agent's voice is checked against Agent Link and saved under the config lock, so a settings
+    /// change turning Agent Link on cannot be saved between that check and that save. The voice
+    /// change here waits behind a settings change that holds the lock, and sees its result.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_agent_voice_is_checked_under_the_config_lock() {
+        let h = Arc::new(harness(scripted(vec![]), true, |_| {}).await);
+        assert_eq!(h.json("POST", "/agents", json!({"name": "Mango"})).await["id"], "mango");
+        let home = h.app.cfg().home.clone();
+        let held = Config { home, ..Default::default() }.lock_file().unwrap();
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let (said, heard) = std::sync::mpsc::channel::<&str>();
+        let calls = AtomicUsize::new(0);
+        *h.app.test_hooks.waiting.lock().unwrap() = Some(Arc::new(move || match calls.fetch_add(1, Ordering::SeqCst) {
+            0 => {
+                let _ = said.send("the link change waits for config.lock");
+            }
+            1 => {
+                let _ = said.send("the voice change waits behind it");
+            }
+            _ => {}
+        }));
+        // The link change has its edit made and waits for config.lock, holding the settings lock.
+        let linking = h.app.clone();
+        let link = std::thread::spawn(move || save_settings(&linking, &json!({"agent_link": true})).map_err(|e| e.1));
+        assert_eq!(heard.recv().unwrap(), "the link change waits for config.lock");
+        // The voice change must wait for that lock too, not read Agent Link from a copy.
+        let voicing = h.clone();
+        let voice = tokio::spawn(async move { voicing.send("POST", "/agents/mango", json!({"voice_engine": "system", "voice_id": "system"})).await.status });
+        let waited = tokio::task::spawn_blocking(move || heard.recv_timeout(std::time::Duration::from_secs(10))).await.unwrap();
+        assert_eq!(waited, Ok("the voice change waits behind it"), "the agent voice route read Agent Link without the config lock");
+        drop(held);
+        link.join().unwrap().unwrap();
+        assert_eq!(voice.await.unwrap(), 200);
+        assert!(h.app.with_settings_locked(|cfg| cfg.agent.agent_link));
     }
 
     #[tokio::test]
