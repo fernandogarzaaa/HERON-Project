@@ -1232,6 +1232,12 @@ pub async fn sync_with(app: &App, http: &ProviderHttp, account: &AccountRef) -> 
         items.iter().map(|rec| (rec.id.clone(), rec.title.clone(), rec.body.clone(), rec.timestamp)).collect()
     };
     app.store.replace_knowledge_snapshot(&account.mail_source(), &rows(&email))?;
+    // Smart triage reads who sent each mail. These APIs give no authentication results here, so
+    // DMARC stays unknown.
+    for rec in &email {
+        let sender = crate::mail::sender_address(crate::brief::mail_from(&rec.body));
+        app.store.set_mail_auth(&account.mail_source(), &rec.id, sender.as_deref(), None)?;
+    }
     app.store.replace_knowledge_snapshot(&account.calendar_source(), &rows(&calendar))?;
     Ok((email.len(), calendar.len()))
 }

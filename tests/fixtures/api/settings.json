@@ -187,6 +187,7 @@
   "rule_notices": [],
   "run_snapshots": false,
   "secret_storage": "macOS Keychain",
+  "urgent_senders": [],
   "voice_engine": "system",
   "voice_id": "system",
   "wake_phrase": "heron",

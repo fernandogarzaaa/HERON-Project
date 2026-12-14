@@ -272,7 +272,7 @@ pub const SCHEMA_VERSION: i64 = STEPS.len() as i64;
 type Step = fn(&Connection) -> Result<()>;
 
 /// One entry per data format, in order. Step N takes a database from format N-1 to format N.
-const STEPS: &[Step] = &[to_v1, to_v2, to_v3, to_v4, to_v5, to_v6, to_v7];
+const STEPS: &[Step] = &[to_v1, to_v2, to_v3, to_v4, to_v5, to_v6, to_v7, to_v8];
 
 /// Format 1: what Heron 0.1.0 shipped.
 const SCHEMA_V1: &str = r#"
@@ -699,6 +699,18 @@ fn to_v7(conn: &Connection) -> Result<()> {
     conn.execute_batch(
         "CREATE TRIGGER IF NOT EXISTS audit_no_update BEFORE UPDATE ON audit BEGIN SELECT RAISE(ABORT, 'the activity log is append-only'); END;",
     )?;
+    Ok(())
+}
+
+/// To format 8: who sent a mail row, and whether the owner's own receiving server saw it pass DMARC
+/// (1 pass, 0 fail, NULL unknown). Smart triage reads both; other rows leave them NULL.
+fn to_v8(conn: &Connection) -> Result<()> {
+    for (column, ddl) in [("sender", "ALTER TABLE knowledge ADD COLUMN sender TEXT;"), ("dmarc_pass", "ALTER TABLE knowledge ADD COLUMN dmarc_pass INTEGER;")] {
+        if !has_column(conn, "knowledge", column) {
+            conn.execute_batch(ddl)?;
+        }
+    }
+    conn.execute_batch("CREATE INDEX IF NOT EXISTS idx_knowledge_sender ON knowledge(sender, ts);")?;
     Ok(())
 }
 
@@ -1979,6 +1991,31 @@ impl Store {
         }
     }
 
+    /// Record who sent a mail row and what DMARC said, as the mail source read them. `None` for
+    /// either leaves it unknown.
+    pub fn set_mail_auth(&self, source: &str, reference: &str, sender: Option<&str>, dmarc_pass: Option<bool>) -> Result<()> {
+        self.db().execute("UPDATE knowledge SET sender=?, dmarc_pass=? WHERE source=? AND ref=?", params![sender, dmarc_pass, source, reference])?;
+        Ok(())
+    }
+
+    /// The sender and DMARC result stored with a knowledge row; both `None` when unknown or absent.
+    pub fn mail_auth(&self, id: i64) -> (Option<String>, Option<bool>) {
+        self.db().query_row("SELECT sender, dmarc_pass FROM knowledge WHERE id=?", [id], |r| Ok((r.get(0)?, r.get(1)?))).optional().ok().flatten().unwrap_or((None, None))
+    }
+
+    /// How many mail rows from `sender` are dated in `[from, before)`, leaving out the row `except`
+    /// and any whose DMARC failed.
+    pub fn mail_count_from(&self, sender: &str, from: i64, before: i64, except: i64) -> usize {
+        self.db()
+            .query_row(
+                "SELECT COUNT(*) FROM knowledge WHERE sender=? AND ts>=? AND ts<? AND id<>? AND (dmarc_pass IS NULL OR dmarc_pass<>0)",
+                params![sender, from, before, except],
+                |r| r.get::<_, i64>(0),
+            )
+            .map(|n| n.max(0) as usize)
+            .unwrap_or(0)
+    }
+
     /// Atomically replace a bounded provider snapshot. Unchanged records keep
     /// their digested marker; changed content is eligible for learning again.
     /// A failed transaction never removes the previously indexed snapshot.
@@ -3028,7 +3065,7 @@ mod upgrade_tests {
         let s = Store::in_memory().unwrap();
         let text = shape(&s.db()).join("\n");
         let fingerprint: String = Sha256::digest(text.as_bytes()).iter().take(8).map(|b| format!("{b:02x}")).collect();
-        assert_eq!((SCHEMA_VERSION, fingerprint.as_str()), (7, "b017f4a4575c523d"), "the schema is now:\n{text}");
+        assert_eq!((SCHEMA_VERSION, fingerprint.as_str()), (8, "d3a484e718ead307"), "the schema is now:\n{text}");
     }
 
     fn parked(s: &Store, n: usize) -> i64 {

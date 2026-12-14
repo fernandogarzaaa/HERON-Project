@@ -7,6 +7,9 @@
 
 pub mod addressing;
 pub mod clock;
+pub mod presence;
+pub mod speak_first;
+pub mod triage;
 pub mod verdict;
 
 use crate::agent::{Origin, Session};
@@ -15,6 +18,7 @@ use anyhow::Result;
 use serde::Deserialize;
 use serde_json::Value;
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 pub use verdict::{Enrollment, Evidence, Reason, Source, Span, UtteranceInput, Verdict, VerdictFn};
 
@@ -54,20 +58,45 @@ impl LinkConfig {
     }
 }
 
-/// Who the camera last saw at the desk. Kept in memory only, stamped with the core's own receive
-/// time; publishing and staleness come with the presence route.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub struct Presence {
-    pub faces: u8,
-    pub owner: bool,
-    pub received_ms: i64,
+/// Who the camera last saw at the desk ([`presence`]) and what the speak-first gate remembers
+/// ([`speak_first`]).
+pub use presence::Presence;
+pub use speak_first::GateState;
+
+/// What Agent Link keeps for the running core, in memory only: who is at the desk, which alerts
+/// Heron spoke first, and whether the owner paused Agent Link from the menu bar. None of it is
+/// written to `heron.db`, kv or a log; a restart forgets it.
+#[derive(Debug, Default)]
+pub struct LinkState {
+    pub presence: presence::PresenceState,
+    /// Speak-first alerts spoken, `(wall-clock ms, key)`.
+    spoken: Mutex<Vec<(i64, String)>>,
+    paused: AtomicBool,
 }
 
-/// What the speak-first gate remembers: when Heron last spoke first, and any "not now" mute.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub struct GateState {
-    pub spoken_ms: Vec<i64>,
-    pub muted_until_ms: Option<i64>,
+impl LinkState {
+    /// Paused from the menu bar: no speaking first, and no hands-free desk turns. Talk still works.
+    pub fn paused(&self) -> bool {
+        self.paused.load(Ordering::SeqCst)
+    }
+
+    pub fn set_paused(&self, paused: bool) {
+        self.paused.store(paused, Ordering::SeqCst);
+    }
+
+    /// Decide one alert through [`speak_first::decide`] and, when it is spoken, remember it, under
+    /// one lock so two alerts at once cannot both slip under the cap. `base` carries the mute and
+    /// Heron's own pause; Agent Link's pause and what was spoken are added here.
+    pub fn gate(&self, alert: &speak_first::Alert, presence: &Presence, quiet: Option<(u16, u16)>, minutes: u16, now_ms: i64, base: GateState) -> speak_first::Delivery {
+        let mut spoken = self.spoken.lock().unwrap_or_else(|p| p.into_inner());
+        let mut state = GateState { spoken: std::mem::take(&mut *spoken), paused: base.paused || self.paused(), ..base };
+        let delivery = speak_first::decide(alert, &state, presence, quiet, minutes, now_ms);
+        if matches!(delivery, speak_first::Delivery::Speak { .. }) {
+            state.note_spoken(&alert.key, now_ms);
+        }
+        *spoken = state.spoken;
+        delivery
+    }
 }
 
 /// The enrollment the verdict checks against. Enrollment is stored with identity (U9); until then
