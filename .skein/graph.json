@@ -52,7 +52,7 @@
     "shipped": {},
     "status": "claimed",
     "title": "Presence, mute, pause and speak-first in the core",
-    "version": 5,
+    "version": 6,
     "worktree": {
       "base_branch": "local-sync/agent-link-p2",
       "base_commit": "ce656649141edfe1950b266b3372c2393e755ed1",
