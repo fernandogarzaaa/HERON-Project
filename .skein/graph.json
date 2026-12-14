@@ -171,15 +171,15 @@
     ],
     "change_policy": "warn",
     "claim": {
-      "attempt_id": null,
-      "base_branch": null,
-      "claim_token": null,
-      "claimed_at": null,
-      "holder": null,
-      "last_heartbeat": null,
-      "node_version": null,
-      "ttl_seconds": null,
-      "worker_id": null
+      "attempt_id": "f5442588e9244a4395231890eb748507",
+      "base_branch": "13d9dceae26b9d56cc37cf1e72c62deb99438de2",
+      "claim_token": "0eb4554a475a4030934a708573c747bc",
+      "claimed_at": "2026-12-14T20:06:56.605411+00:00",
+      "holder": "agent-1",
+      "last_heartbeat": "2026-12-14T20:06:56.605411+00:00",
+      "node_version": 1,
+      "ttl_seconds": 1800,
+      "worker_id": "agent-1"
     },
     "depends_on": [
       "AL-U8w"
@@ -201,11 +201,11 @@
     "retry_at": null,
     "retry_backoff_seconds": 60.0,
     "shipped": {},
-    "status": "unclaimed",
+    "status": "claimed",
     "title": "Mac presence and hands-free",
-    "version": 1,
+    "version": 2,
     "worktree": {
-      "base_branch": null,
+      "base_branch": "13d9dceae26b9d56cc37cf1e72c62deb99438de2",
       "branch": null,
       "path": null
     }
