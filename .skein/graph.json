@@ -263,7 +263,16 @@
     }
   },
   "AL-U8w": {
-    "attempts": [],
+    "attempts": [
+      {
+        "attempt_id": "5bbaabfaf4404c2f975aa92054b925c5",
+        "ended_at": "2026-12-14T20:06:56.226123+00:00",
+        "error": "",
+        "holder": "agent-1",
+        "outcome": "done",
+        "started_at": "2026-12-14T19:57:15.300606+00:00"
+      }
+    ],
     "attempts_used": 0,
     "backend": "claude_build_rust",
     "backend_config": {
@@ -276,21 +285,33 @@
     ],
     "change_policy": "warn",
     "claim": {
-      "attempt_id": "5bbaabfaf4404c2f975aa92054b925c5",
-      "base_branch": "19081c082d2cf6f153a31a6759431cbfa7fac246",
-      "claim_token": "3b883aa8bf874e11a14f94c0167dcd71",
-      "claimed_at": "2026-12-14T19:57:15.300606+00:00",
-      "holder": "agent-1",
-      "last_heartbeat": "2026-12-14T19:57:15.300606+00:00",
-      "node_version": 1,
-      "ttl_seconds": 1800,
-      "worker_id": "agent-1"
+      "attempt_id": null,
+      "base_branch": null,
+      "claim_token": null,
+      "claimed_at": null,
+      "holder": null,
+      "last_heartbeat": null,
+      "node_version": null,
+      "ttl_seconds": null,
+      "worker_id": null
     },
     "depends_on": [
       "AL-U7"
     ],
-    "evidence": [],
-    "handoff_note": null,
+    "evidence": [
+      {
+        "command": "env -u OPENROUTER_API_KEY cargo test --locked --lib && cargo clippy --locked --lib --bins -- -D warnings && env -u OPENROUTER_API_KEY cargo test --locked --test integration && bash eval/require-tests.sh --lib -- stop_command_matches_during_playback stop_command_returns_stop_response wake_prefix_returns_remainder wake_prefix_strips_punctuation wake_phrase_alone_opens wake_prefix_cannot_approve unaddressed_desk_transcript_is_dropped follow_up_window_is_eight_seconds echo_of_last_sentence_is_dropped speech_during_playback_is_outside",
+        "duration_ms": 34396,
+        "exit_code": 0,
+        "output_ref": "/Users/inan/Documents/PERSONAL/HERON-Project/.claude/worktrees/agent-link-p2/.skein/evidence/AL-U8w_20261214T200621612597_0.log"
+      },
+      {
+        "command": "<adapter:claude_build_rust>",
+        "exit_code": 0,
+        "output_ref": "/Users/inan/Documents/PERSONAL/HERON-Project/.claude/worktrees/agent-link-p2/.skein/evidence/AL-U8w_20261214T200656010575_adapter.log"
+      }
+    ],
+    "handoff_note": "Done. Verification passed. Last output: Language server \"plugin:rust-analyzer-lsp:rust-analyzer\" couldn't start. Start claude --debug in a terminal and have Claude work on a file that server handles. The debug log may have the reason.",
     "id": "AL-U8w",
     "integration_for": null,
     "intent": {
@@ -302,13 +323,41 @@
     "max_retries": 3,
     "rejected_count": 0,
     "removed": false,
-    "result": null,
+    "result": {
+      "attempt_id": "5bbaabfaf4404c2f975aa92054b925c5",
+      "base_commit": "19081c082d2cf6f153a31a6759431cbfa7fac246",
+      "changed_files": [
+        "src/link/addressing.rs",
+        "src/link/mod.rs",
+        "src/server.rs",
+        "src/wake.rs"
+      ],
+      "commit": "13d9dceae26b9d56cc37cf1e72c62deb99438de2",
+      "diff_stats": {
+        "src/link/addressing.rs": {
+          "added": 291,
+          "deleted": 0
+        },
+        "src/link/mod.rs": {
+          "added": 94,
+          "deleted": 0
+        },
+        "src/server.rs": {
+          "added": 96,
+          "deleted": 10
+        },
+        "src/wake.rs": {
+          "added": 174,
+          "deleted": 15
+        }
+      }
+    },
     "retry_at": null,
     "retry_backoff_seconds": 60.0,
     "shipped": {},
-    "status": "claimed",
+    "status": "done",
     "title": "Addressing and echo in the core",
-    "version": 3,
+    "version": 23,
     "worktree": {
       "base_branch": "19081c082d2cf6f153a31a6759431cbfa7fac246",
       "base_commit": "19081c082d2cf6f153a31a6759431cbfa7fac246",
