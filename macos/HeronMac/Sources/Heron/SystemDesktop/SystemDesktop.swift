@@ -241,6 +241,21 @@ final class SystemDesktop: Desktop, @unchecked Sendable {
         return true
     }
 
+    // MARK: Windows
+
+    func moveWindow(bundleID: String, to frame: CGRect) -> Bool {
+        guard let appEl = app(bundleID),
+              let window = (attr(appEl, "AXFocusedWindow").map { $0 as! AXUIElement }) ?? (attr(appEl, "AXWindows") as? [AXUIElement])?.first else { return false }
+        var origin = frame.origin
+        var size = frame.size
+        guard let position = AXValueCreate(.cgPoint, &origin), let extent = AXValueCreate(.cgSize, &size) else { return false }
+        // Position, then size, then position again: some apps clamp the size to the old screen.
+        let a = AXUIElementSetAttributeValue(window, "AXPosition" as CFString, position)
+        _ = AXUIElementSetAttributeValue(window, "AXSize" as CFString, extent)
+        let b = AXUIElementSetAttributeValue(window, "AXPosition" as CFString, position)
+        return a == .success || b == .success
+    }
+
     // MARK: State
 
     func secureInputOn() -> Bool { IsSecureEventInputEnabled() }

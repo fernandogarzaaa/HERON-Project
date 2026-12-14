@@ -11,6 +11,7 @@ public final class FakeDesktop: Desktop, @unchecked Sendable {
         case open(String, activate: Bool)
         case postClick(CGPoint, right: Bool)
         case postKey(String, String)
+        case moveWindow(String, CGRect)
     }
 
     public var trees: [String: ElementTree]
@@ -95,4 +96,19 @@ public final class FakeDesktop: Desktop, @unchecked Sendable {
 
     public func secureInputOn() -> Bool { secureInput }
     public func secondsSinceUserInput() -> TimeInterval { idleSeconds }
+
+    public func moveWindow(bundleID: String, to frame: CGRect) -> Bool {
+        record(.moveWindow(bundleID, frame))
+        guard var tree = trees[bundleID] else { return false }
+        let dx = frame.minX - tree.windowFrame.minX
+        let dy = frame.minY - tree.windowFrame.minY
+        tree.windowFrame = frame
+        // The window's elements move with it.
+        for i in tree.elements.indices {
+            tree.elements[i].frame.origin.x += dx
+            tree.elements[i].frame.origin.y += dy
+        }
+        trees[bundleID] = tree
+        return true
+    }
 }
