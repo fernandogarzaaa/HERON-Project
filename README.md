@@ -122,11 +122,19 @@ heron -c                  continue the last conversation
 heron run "summarize README.md"        one request, then exit (stdin is included if piped)
 heron serve               the app in your browser + scheduler
 heron daemon              scheduler only
+heron init                write a commented starter config
 heron doctor              check configuration, connectivity and the database
-heron backup             save a complete copy of your data (also in Settings)
-heron restore <file>     put a saved copy back; what is there now is saved first
+heron providers           list model providers (HTTP and CLIs) with install and login status
+heron backup              save a complete copy of your data (also in Settings)
+heron restore <file>      put a saved copy back; what is there now is saved first
 heron eval                measure memory retrieval quality (offline, built-in test set)
-heron memory | tasks | schedules | inbox | audit | sessions
+heron memory | tasks | schedules | inbox | audit | sessions | runs
+heron undo-run <id>       put back the files one run wrote or edited
+heron usage               tokens used, what is left, and where the month is heading
+heron egress              recent outbound network destinations
+heron meeting save | list | show     keep a meeting transcript and read it back
+heron channel pair | status          pair Slack, Discord, iMessage or WhatsApp with this Mac
+heron service install | uninstall | status   keep the scheduler running after you quit (macOS login item)
 heron mcp-serve           expose memory and tasks to other apps over MCP
 ```
 
@@ -323,7 +331,7 @@ Platform verification: every push runs the test suite and builds the desktop app
 - No voice, mobile app, email sending, calendar writing, or one-click OAuth connectors.
 - Browser control needs Chrome, Edge, Chromium or Brave to be installed. It reads pages as text and a numbered list of controls (no screenshots or vision), sees only the top page (not embedded frames), lists at most 80 controls, and does not upload or download files. It has been tested against a local test site with a real browser, not against the public web's sign-in walls and bot checks.
 
-- Email is read-only IMAP with an app password (Gmail, iCloud, Fastmail, Yahoo). Outlook.com / Microsoft 365 require OAuth, which is not implemented. Only the 60 most recent inbox messages are indexed, as text excerpts.
+- Email through IMAP is read-only with an app password (Gmail, iCloud, Fastmail, Yahoo); only the 60 most recent inbox messages are indexed, as text excerpts. Google and Microsoft 365 sign-in (read-only mail and calendar) is an OAuth beta that is still under review and needs an app registration built in; see [docs/oauth-integrations.md](docs/oauth-integrations.md).
 - Calendar: repeating events are moved to their next occurrence for daily, weekly, monthly and yearly rules; multi-day patterns such as "every Tue and Thu" are approximated from the first occurrence, and other time zones are read as local time.
 - Facts learned from email, calendar and documents come from content other people wrote. They are stored with lower importance than what you say directly and the extraction prompt treats the content as data, but a deliberately misleading email could still plant a wrong fact; review Memory from time to time.
 - Proactive suggestions, "take over", reflection and learning need a real model and spend tokens; they are all off until you turn them on.
@@ -334,7 +342,6 @@ Platform verification: every push runs the test suite and builds the desktop app
 - Web search uses DuckDuckGo's HTML page, which can change or rate-limit.
 - On Linux, saved keys are protected by file permissions only (no desktop keyring integration yet).
 - Scheduled jobs run only while the app, `heron serve`, or `heron daemon` is running.
-- No voice, no email/calendar integrations built in (add them through MCP servers).
 
 ## License
 
