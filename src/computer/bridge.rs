@@ -51,7 +51,6 @@ pub enum ErrorCode {
     Busy,
     AppDisconnected,
     WindowOutsideDisplay,
-    PayHandover,
     #[serde(other)]
     ActionFailed,
 }
@@ -77,7 +76,6 @@ impl ErrorCode {
             Self::Busy => "Another driving run is in progress.",
             Self::AppDisconnected => "The Heron app isn't connected, so driving stopped.",
             Self::WindowOutsideDisplay => "That window isn't on Heron's display. Observe again.",
-            Self::PayHandover => "Heron stops before payment. The owner will review and pay.",
             Self::ActionFailed => "The action didn't work.",
         }
     }
@@ -594,7 +592,7 @@ mod tests {
         assert_eq!(r.error, Some(ErrorCode::ActionFailed));
         let r: ActResult = serde_json::from_value(json!({"id": "x", "ok": false, "error": "secure_field"})).unwrap();
         assert_eq!(r.error, Some(ErrorCode::SecureField));
-        assert_eq!(ErrorCode::PayHandover.label(), "pay_handover");
+        assert_eq!(ErrorCode::WindowOutsideDisplay.label(), "window_outside_display");
     }
 
     #[test]
