@@ -61,6 +61,12 @@ final class ComputerUseTests: XCTestCase {
     var allowed: Set<String> = [Fixture.notes]
 
     override func setUp() {
+        build()
+    }
+
+    /// Builds the driver over a fresh fake desktop with the current allow list. Tests that
+    /// change the allow list call it again (not `setUp`, whose async overload an async test picks).
+    func build() {
         desktop = FakeDesktop(Fixture.notesTree())
         presenter = FakePresenter()
         book = PermitBook()
@@ -161,7 +167,7 @@ final class ComputerUseTests: XCTestCase {
 
     func test_hardDeniedAppRefusedEvenIfAllowed() async {
         allowed = [Fixture.notes, "com.apple.Terminal"]
-        setUp()
+        build()
         desktop.trees["com.apple.Terminal"] = ElementTree(app: "Terminal", bundleID: "com.apple.Terminal", window: "zsh", elements: [])
         let s = await start(apps: [Fixture.notes, "com.apple.Terminal"])
         XCTAssertEqual(s.permit?.apps, [Fixture.notes], "a hard-denied app never reaches the permit")
@@ -421,7 +427,7 @@ final class ComputerUseTests: XCTestCase {
 
     func test_openAppDoesNotActivate() async {
         allowed = [Fixture.notes, "com.apple.reminders"]
-        setUp()
+        build()
         desktop.trees["com.apple.reminders"] = ElementTree(app: "Reminders", bundleID: "com.apple.reminders", window: "Groceries", elements: [])
         _ = await start(apps: [Fixture.notes, "com.apple.reminders"])
         let a = await bridge.handle(DriverRequest(id: "o", permit: permitID(), action: .openApp("com.apple.reminders")))
