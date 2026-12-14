@@ -52,16 +52,26 @@ Everything is **off by default**.
 *   **Settings UI in this phase's PRs.** `SettingsView.swift` is out of these PRs' reach (it is edited by Agent Link). Each switch is a `UserDefaults` key plus the core's `[computer]` keys, and a Settings tab is a follow-up.
 *   **Paying.** Heron never completes a payment (§8).
 
-## Open Questions
+## Decisions (2026-12-15)
 
-Each has a proposed default that the build uses.
+The owner delegated these design calls. Each is final for Phase 2; the safety stances of the base doc (CQ4 browsers hard-denied, PT-C7 as a ship condition, Heron never pays) are unchanged.
 
-*   **DQ1, the ghost cursor's look.** Proposed: a 22-point arrow in the accent colour with a soft halo, so it is never mistaken for the system pointer. It fades out 1.5 s after the last action.
-*   **DQ2, the virtual display.** Proposed: optional. `CGVirtualDisplay` is private API. The app looks the class up at run time (`NSClassFromString`), and if it is missing the display picker lists only real screens. No release build depends on it, and no App Store build is planned that would forbid it.
-*   **DQ3, a driven window that leaves the display** (the owner drags it back). Proposed: the next action on it answers `window_outside_display`; the run pauses with "Heron's window left its display" and **Move back** on the pill.
-*   **DQ4, the hard-denied list inside the sandbox VM.** Proposed: identical to the host list in Phase 2. Browsers inside the VM are the obvious candidate to lift later (the VM has nothing of the owner's to steal), and that is a separate accepted-risk entry.
-*   **DQ5, VM networking.** Proposed: off when created; the owner turns NAT on per VM.
-*   **DQ6, checkout apps.** Checkout normally happens in a browser, and browsers are hard-denied (base doc CQ4). Proposed: checkout works in native shopping apps on the host, and in a browser only inside the sandbox VM once DQ4 is lifted. Until then the checkout flow is designed and tested against the fake desktop only.
+*   **D1, the ghost cursor's look.** A 22-point arrow in the accent colour with a soft halo, fading 1.5 s after the last action. *Why:* it must never be mistaken for the system pointer, and a fade keeps it from cluttering the screen between steps.
+*   **D2, the virtual display.** Optional and run-time checked. `CGVirtualDisplay` is private API, so the app looks the class up with `NSClassFromString` and lists "A virtual display" only when it resolves; otherwise the picker lists real screens. *Why:* no release depends on a private API, and a missing class degrades to the real-screen choice instead of failing.
+*   **D3, a driven window that leaves the display.** The next action on it answers `window_outside_display` and the run pauses with "Heron's window left its display" and **Move back** on the pill. *Why:* the owner moved it on purpose or by accident; either way Heron stops rather than following it onto the owner's screen.
+*   **D4, the hard-denied list inside the sandbox VM.** Identical to the host list, browsers included. *Why:* CQ4's reason (a bundle ID can't tell a bank's site from a news site) holds inside a VM too, and the owner may sign into real accounts there.
+*   **D5, VM networking.** Off when created; the owner turns NAT on per VM. No bridged mode. *Why:* a clean sandbox starts closed; NAT is enough for installs and sign-ins and keeps the guest off the owner's LAN.
+*   **D6, where checkout works.** In native shopping apps the owner allows, on the host or in the VM. Browsers stay hard-denied everywhere (D4, CQ4). *Why:* the handover (§8) needs AX element classes, which native apps expose; lifting the browser deny is a separate safety decision this doc does not make.
+*   **D7, the VM guest helper.** Installed by hand from the shared folder in Phase 2. *Why:* an in-guest installer needs signing and its own update path; the manual step is a one-time setup for an opt-in feature.
+*   **D8, `type` without focus.** `AXSelectedText` (insert at caret) first, `AXValue` (append) second, posted keys only as a step-card fallback, and the value is read back to confirm. *Why:* it's the only way to type without taking keyboard focus from the owner.
+*   **D9, the core keeps rule 6b, not rule 6a.** `main`'s per-action ask after taint stands; the app's step card is a second check. *Why:* PR #171 is the owner's later decision; two independent checks on irreversible actions cost one tap.
+
+### Still open (needs real hardware or measurement)
+
+*   **PT-C1** AX coverage per app, and whether `AXSelectedText` / `AXValue` writes take in Notes, Reminders, Pages and an Electron app.
+*   **PT-C7** whether the core or its children inherit the app's Accessibility grant (ship condition).
+*   Whether `CGVirtualDisplay` resolves on the owner's macOS version, and whether a window moved there with `AXPosition` stays there across Spaces.
+*   The guest helper's round-trip latency over vsock, and the APFS clone time for a 64 GB sparse disk.
 
 ## Draft parameters
 
@@ -121,7 +131,7 @@ The driver follows the base doc §1, §2, §4 and §7-§8 with the changes in th
 
 ### 4. The dedicated display
 
-*   **Choosing.** The owner picks a display by its `CGDirectDisplayID` (stored as `heron.copilot.displayID`). The list is `NSScreen.screens` (real screens) plus, when `CGVirtualDisplay` resolves at run time (DQ2), "A virtual display". No choice means the whole desktop, as in the base doc.
+*   **Choosing.** The owner picks a display by its `CGDirectDisplayID` (stored as `heron.copilot.displayID`). The list is `NSScreen.screens` (real screens) plus, when `CGVirtualDisplay` resolves at run time (D2), "A virtual display". No choice means the whole desktop, as in the base doc.
 *   **Containment (P3).** `DisplayPolicy` (HeronCore, pure) answers for a window frame: `inside` when at least 90% of the window's area is on the display, else `outside`. Every `act` on a window that is `outside` answers `window_outside_display`. Observing it is allowed (it's read-only) but is marked so the model knows.
 *   **Moving windows.** `computer_open_app` and the first observation of a permitted app move that app's driven window onto the display with `AXPosition` (and `AXSize` clamped to the display's visible frame). Only windows of permitted, not hard-denied apps are moved; nothing else on the desktop moves.
 *   **Front.** Moving a window doesn't raise it. Raising (`AXRaise`) is a step card (P4).
@@ -212,7 +222,7 @@ The owner's words (2026-12-15): the co-pilot fills carts and checkout forms, the
 *   Saved-card pickers (a row or pop-up whose label contains a card brand followed by digits, such as `Visa •••• 4242`) are reported with the digits masked (`Visa ••••`), and choosing a saved card is a step card. The owner can also choose it themselves after the handover.
 *   An observation that contains a card-number-shaped value in any element has that value replaced by `[card number hidden]` before it leaves the driver.
 
-**Where it works.** See DQ6: native apps on the host now; browsers only inside the sandbox VM once its deny list is relaxed. The class, the handover and the masking are pure HeronCore code tested on fixture trees.
+**Where it works.** See D6: native shopping apps the owner allows, on the host or in the VM; never a browser. The class, the handover and the masking are pure HeronCore code tested on fixture trees.
 
 **Tests:** `test_payButtonIsHandedOverNeverPressed`, `test_payClassBeatsAllowOnce`, `test_applePayButtonIsPay`, `test_cardFieldsNeverReadOrTyped`, `test_expiryFieldIsSecure`, `test_cardDigitsMaskedInObservation`, `test_savedCardChoiceNeedsStepCard`, `test_handoverPausesRun`.
 
