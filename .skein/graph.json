@@ -366,7 +366,16 @@
     }
   },
   "AL-U8d": {
-    "attempts": [],
+    "attempts": [
+      {
+        "attempt_id": "e53407e7179d44a7beac603df3e6aaf4",
+        "ended_at": "2026-12-14T20:46:15.568829+00:00",
+        "error": "",
+        "holder": "agent-1",
+        "outcome": "done",
+        "started_at": "2026-12-14T20:36:22.715201+00:00"
+      }
+    ],
     "attempts_used": 0,
     "backend": "claude_build_rust",
     "backend_config": {
@@ -378,21 +387,33 @@
     ],
     "change_policy": "warn",
     "claim": {
-      "attempt_id": "e53407e7179d44a7beac603df3e6aaf4",
-      "base_branch": "1830656c946e5fba9c9c7919b88e160f3e4dd4d5",
-      "claim_token": "4c6bfcd0a020439b9b96b9f0cf90ef68",
-      "claimed_at": "2026-12-14T20:36:22.715201+00:00",
-      "holder": "agent-1",
-      "last_heartbeat": "2026-12-14T20:36:22.715201+00:00",
-      "node_version": 1,
-      "ttl_seconds": 1800,
-      "worker_id": "agent-1"
+      "attempt_id": null,
+      "base_branch": null,
+      "claim_token": null,
+      "claimed_at": null,
+      "holder": null,
+      "last_heartbeat": null,
+      "node_version": null,
+      "ttl_seconds": null,
+      "worker_id": null
     },
     "depends_on": [
       "AL-U8"
     ],
-    "evidence": [],
-    "handoff_note": null,
+    "evidence": [
+      {
+        "command": "grep -qx '## Agent Link' docs/engineering/SECURITY_THREAT_MODEL.md && grep -q '^| T11 | Stale presence' docs/engineering/SECURITY_THREAT_MODEL.md && test -s docs/features/agent-link.md",
+        "duration_ms": 253,
+        "exit_code": 0,
+        "output_ref": "/Users/inan/Documents/PERSONAL/HERON-Project/.claude/worktrees/agent-link-p2/.skein/evidence/AL-U8d_20261214T204615178127_0.log"
+      },
+      {
+        "command": "<adapter:claude_build_rust>",
+        "exit_code": 0,
+        "output_ref": "/Users/inan/Documents/PERSONAL/HERON-Project/.claude/worktrees/agent-link-p2/.skein/evidence/AL-U8d_20261214T204615432332_adapter.log"
+      }
+    ],
+    "handoff_note": "Done. Verification passed. Last output: Next: decide whether design \u00a76 should drop the Google Meet rule or the code should add it.",
     "id": "AL-U8d",
     "integration_for": null,
     "intent": {
@@ -404,13 +425,31 @@
     "max_retries": 3,
     "rejected_count": 0,
     "removed": false,
-    "result": null,
+    "result": {
+      "attempt_id": "e53407e7179d44a7beac603df3e6aaf4",
+      "base_commit": "1830656c946e5fba9c9c7919b88e160f3e4dd4d5",
+      "changed_files": [
+        "docs/engineering/SECURITY_THREAT_MODEL.md",
+        "docs/features/agent-link.md"
+      ],
+      "commit": "281e39399f75a4657ed8a0b30e9900dcd5c0650c",
+      "diff_stats": {
+        "docs/engineering/SECURITY_THREAT_MODEL.md": {
+          "added": 92,
+          "deleted": 0
+        },
+        "docs/features/agent-link.md": {
+          "added": 225,
+          "deleted": 0
+        }
+      }
+    },
     "retry_at": null,
     "retry_backoff_seconds": 60.0,
     "shipped": {},
-    "status": "claimed",
+    "status": "done",
     "title": "Phase 1-2 docs",
-    "version": 3,
+    "version": 23,
     "worktree": {
       "base_branch": "1830656c946e5fba9c9c7919b88e160f3e4dd4d5",
       "base_commit": "1830656c946e5fba9c9c7919b88e160f3e4dd4d5",
