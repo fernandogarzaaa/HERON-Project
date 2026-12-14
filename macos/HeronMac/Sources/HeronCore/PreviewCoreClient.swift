@@ -556,6 +556,7 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
     }
 
     public func audit() async throws -> AuditLog { with { AuditLog(entries: $0.audit, intact: true) } }
+    public func egress() async throws -> [EgressEntry] { with { $0.egressLog } }
 
     /// The agent id the last `sendMessage` named, if it named one.
     public func lastSentAgent() -> String? { with { $0.lastSentAgent } }

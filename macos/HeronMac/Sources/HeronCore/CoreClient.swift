@@ -329,6 +329,7 @@ public final class CoreClient: CoreClientProtocol, Sendable {
     }
 
     public func audit() async throws -> AuditLog { try CoreWire.audit(try await send("GET", "/audit")) }
+    public func egress() async throws -> [EgressEntry] { try CoreWire.egress(try await send("GET", "/egress")) }
 
     public func agents() async throws -> [NamedAgent] { try CoreWire.agents(try await send("GET", "/agents")) }
 

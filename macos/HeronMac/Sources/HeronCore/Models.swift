@@ -723,6 +723,33 @@ public struct AuditLog: Sendable, Equatable {
     }
 }
 
+/// One outbound connection the core recorded (`GET /api/egress`): where Heron's tools sent data, and whether it went.
+public struct EgressEntry: Sendable, Equatable, Identifiable {
+    public var id: Int
+    public var timestamp: Date
+    public var host: String
+    /// Where the conversation came from: `desktop`, `telegram`, `daemon` (schedules and automations) or `mcp`.
+    public var surface: String
+    public var agent: String
+    public var sessionID: String
+    public var bytes: Int
+    /// `allowed` or `denied`.
+    public var decision: String
+
+    public var isDenied: Bool { decision == "denied" }
+
+    public init(id: Int, timestamp: Date, host: String, surface: String, agent: String, sessionID: String, bytes: Int, decision: String) {
+        self.id = id
+        self.timestamp = timestamp
+        self.host = host
+        self.surface = surface
+        self.agent = agent
+        self.sessionID = sessionID
+        self.bytes = bytes
+        self.decision = decision
+    }
+}
+
 // MARK: Persona, risk notice, providers, settings
 
 public struct Persona: Sendable, Equatable {

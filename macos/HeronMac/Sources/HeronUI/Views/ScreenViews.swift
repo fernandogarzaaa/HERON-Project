@@ -625,23 +625,49 @@ struct ActivityView: View {
             HStack {
                 Picker("Filter", selection: Bindable(activity).filter) {
                     ForEach(ActivityStore.Filter.allCases, id: \.self) { Text($0.rawValue).tag($0) }
-                }.pickerStyle(.segmented).labelsHidden().frame(maxWidth: 260)
+                }.pickerStyle(.segmented).labelsHidden().frame(maxWidth: 340)
                 Spacer()
                 if activity.log.intact { Label("Log intact", systemImage: "checkmark.seal").font(HeronFont.sub).foregroundStyle(theme.ok) }
                 else { Label("Log was changed", systemImage: "exclamationmark.triangle").font(HeronFont.sub).foregroundStyle(theme.danger) }
             }
             .padding(.horizontal, Spacing.s4).padding(.vertical, Spacing.s2)
             Rectangle().fill(theme.hairline).frame(height: 1)
-            ScreenScaffold(loading: activity.loadState.isLoading, failure: activity.loadState.failureText, isEmpty: activity.log.entries.isEmpty,
-                           empty: EmptyStateView(title: "No activity yet", text: "Every action Heron takes is listed here, with the agent and who allowed it.")) {
+            ScreenScaffold(loading: activity.loadState.isLoading, failure: activity.loadState.failureText, isEmpty: activity.isEmpty,
+                           empty: emptyState) {
                 VStack(alignment: .leading, spacing: 0) {
-                    ForEach(Array(activity.entries.enumerated()), id: \.element.id) { index, entry in
-                        timelineRow(entry, last: index == activity.entries.count - 1)
+                    if activity.filter == .network {
+                        ForEach(activity.egress) { connectionRow($0) }
+                    } else {
+                        ForEach(Array(activity.entries.enumerated()), id: \.element.id) { index, entry in
+                            timelineRow(entry, last: index == activity.entries.count - 1)
+                        }
                     }
                 }
             }
             .task(id: activity.generation) { await activity.load() }
         }
+    }
+
+    private var emptyState: EmptyStateView {
+        activity.filter == .network
+            ? EmptyStateView(title: "No connections yet", text: "Every site Heron's tools reach, or are stopped from reaching, is listed here.")
+            : EmptyStateView(title: "No activity yet", text: "Every action Heron takes is listed here, with the agent and who allowed it.")
+    }
+
+    private func connectionRow(_ e: EgressEntry) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: Spacing.s3) {
+            Text(Fmt.time(e.timestamp)).monospacedDigit().foregroundStyle(theme.ink3)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(ActivityStore.egressDetail(e)).font(HeronFont.mono).foregroundStyle(theme.ink).lineLimit(1).truncationMode(.middle)
+                Text(ActivityStore.egressSource(e)).font(HeronFont.sub).foregroundStyle(theme.ink2)
+            }
+            Spacer(minLength: Spacing.s2)
+            HTag(e.isDenied ? "Blocked" : "Sent", tone: e.isDenied ? .danger : .neutral)
+        }
+        .padding(.horizontal, Spacing.s4)
+        .padding(.vertical, 8)
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("\(e.isDenied ? "Blocked" : "Sent") \(e.host). \(ActivityStore.egressSource(e)).")
     }
 
     private func timelineRow(_ entry: AuditEntry, last: Bool) -> some View {

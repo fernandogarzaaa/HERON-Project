@@ -151,6 +151,7 @@ public final class ManagedCoreClient: CoreClientProtocol, @unchecked Sendable {
     public func runSchedule(id: Int) async throws { try await current().runSchedule(id: id) }
     public func setScheduleEnabled(id: Int, enabled: Bool) async throws { try await current().setScheduleEnabled(id: id, enabled: enabled) }
     public func audit() async throws -> AuditLog { try await current().audit() }
+    public func egress() async throws -> [EgressEntry] { try await current().egress() }
     public func runs() async throws -> [RunSummary] { try await current().runs() }
     public func backgroundService() async throws -> Bool { try await current().backgroundService() }
     public func setBackgroundService(_ on: Bool) async throws { try await current().setBackgroundService(on) }

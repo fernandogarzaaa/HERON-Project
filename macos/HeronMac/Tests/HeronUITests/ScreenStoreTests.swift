@@ -546,6 +546,19 @@ final class ScreenStoreTests: XCTestCase {
         XCTAssertTrue(store.log.intact)
     }
 
+    func testActivityNetworkFilterListsConnections() async throws {
+        let store = ActivityStore(client: try await makeClient())
+        await store.load()
+        store.filter = .network
+        XCTAssertTrue(store.entries.isEmpty, "the network filter shows connections, not actions")
+        XCTAssertFalse(store.isEmpty)
+        XCTAssertEqual(store.egress.map(\.host), ["api.github.com", "paste.example.net"])
+        XCTAssertEqual(ActivityStore.egressDetail(store.egress[1]), "paste.example.net · blocked")
+        XCTAssertEqual(ActivityStore.egressSource(store.egress[0]), "From the app")
+        XCTAssertEqual(ActivityStore.egressSource(store.egress[1]), "From a schedule or automation")
+        XCTAssertTrue(ActivityStore.egressDetail(store.egress[0]).hasPrefix("api.github.com · "))
+    }
+
     func testTheTimelineAdvancesWhenAToolOrApprovalIsRecorded() async throws {
         let model = AppModel(client: try await makeClient(), now: { self.now })
         XCTAssertEqual(model.activity.generation, 0)

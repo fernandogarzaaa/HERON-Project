@@ -312,6 +312,19 @@ public enum CoreWire {
         return AuditLog(entries: entries, intact: d.intact)
     }
 
+    /// `{"entries":[{"id":…,"ts":…,"host":…,"surface":…,"agent":…,"session_id":…,"bytes":…,"decision":…}]}`, newest first.
+    public static func egress(_ data: Data) throws -> [EgressEntry] {
+        struct Entry: Decodable {
+            var id: Int; var ts: Int; var host: String
+            var surface: String?; var agent: String?; var sessionId: String?; var bytes: Int?; var decision: String?
+        }
+        struct DTO: Decodable { var entries: [Entry] }
+        return try decode(DTO.self, data).entries.map { e in
+            EgressEntry(id: e.id, timestamp: date(e.ts), host: e.host, surface: e.surface ?? "", agent: e.agent ?? "",
+                        sessionID: e.sessionId ?? "", bytes: e.bytes ?? 0, decision: e.decision ?? "allowed")
+        }
+    }
+
     public static func agents(_ data: Data) throws -> [NamedAgent] {
         try decode([AgentDTO].self, data).map { try $0.agent() }
     }
