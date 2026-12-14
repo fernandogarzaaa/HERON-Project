@@ -410,11 +410,12 @@
     "shipped": {},
     "status": "claimed",
     "title": "Phase 1-2 docs",
-    "version": 2,
+    "version": 3,
     "worktree": {
       "base_branch": "1830656c946e5fba9c9c7919b88e160f3e4dd4d5",
-      "branch": null,
-      "path": null
+      "base_commit": "1830656c946e5fba9c9c7919b88e160f3e4dd4d5",
+      "branch": "skein/AL-U8d",
+      "path": "/Users/inan/Documents/PERSONAL/HERON-Project/.claude/worktrees/agent-link-p2/.skein/worktrees/AL-U8d"
     }
   },
   "AL-U8w": {
