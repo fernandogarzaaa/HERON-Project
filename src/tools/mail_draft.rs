@@ -507,7 +507,9 @@ mod tests {
         assert_eq!(env[1], std::env::var("HOME").unwrap_or_else(|_| "unset".into()), "HOME is passed");
         let tmp = Path::new(&env[2]);
         assert!(tmp.file_name().unwrap().to_string_lossy().starts_with("heron-open-"), "{env:?}");
-        assert_eq!(dunce::canonicalize(&env[3]).unwrap_or_else(|_| PathBuf::from(&env[3])), dunce::canonicalize(tmp).unwrap_or_else(|_| tmp.to_path_buf()), "it runs in the private folder: {env:?}");
+        // The folder is gone by now, so it can't be canonicalized; macOS reports /var as /private/var.
+        let unprivate = |p: &str| p.strip_prefix("/private").unwrap_or(p).to_string();
+        assert_eq!(unprivate(&env[3]), unprivate(&env[2]), "it runs in the private folder: {env:?}");
         assert!(!tmp.exists(), "the private folder is removed afterwards");
         // The real program is `open`, which only hands the URL to Launch Services; only a debug build
         // reads the override.
