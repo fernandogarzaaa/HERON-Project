@@ -1193,9 +1193,12 @@ async fn link_pause(State(st): S, Json(body): Json<Value>) -> std::result::Resul
 }
 
 /// One spoken turn from the Mac's own microphone: Talk or hands-free at the desk. Siri stays on
-/// `/ask`. The core decides whether the words are the owner's ([`crate::link::verdict`]) and picks
-/// the conversation; the turn then runs as a chat does, under the `room` policy, and the stream
-/// starts with one `verdict` event. Nothing here can approve anything.
+/// `/ask`. The core first screens it ([`crate::link::addressing`]): a stop command answers
+/// `{"stop": true, "muted_until_ms": ...}`, and a desk transcript that is Heron's own echo or not
+/// meant for the agent answers `{"dropped": true}`; neither is stored, logged as text or sent to a
+/// model. Otherwise the core decides whether the words are the owner's ([`crate::link::verdict`])
+/// and picks the conversation; the turn then runs as a chat does, under the `room` policy, and the
+/// stream starts with one `verdict` event. Nothing here can approve anything.
 async fn voice_utterance(State(st): S, Json(body): Json<Value>) -> std::result::Result<Response, ApiError> {
     let input = crate::link::parse_utterance(&body).map_err(|e| bad(&e))?;
     let link = crate::link::LinkConfig::from_agent(&st.app.cfg().agent);
@@ -1205,18 +1208,34 @@ async fn voice_utterance(State(st): S, Json(body): Json<Value>) -> std::result::
     if input.source == crate::link::Source::Desk && st.app.link.paused() {
         return Err(ApiError(StatusCode::CONFLICT, "Agent Link is paused, so Heron is not listening at the desk.".into()));
     }
-    if crate::risk_notice::blocks(&st.app.store) {
-        return Err(ApiError(StatusCode::PRECONDITION_REQUIRED, "risk_notice_not_accepted".into()));
-    }
-    let now = crate::link::clock::now_ms();
-    let enrollment = crate::link::current_enrollment(&st.app.store);
-    let routed = crate::link::route_utterance(&st.app.store, &input, enrollment.as_ref(), now, link, crate::link::verdict::verdict).map_err(|e| {
+    let utterance_error = |e: anyhow::Error| {
         if e.is::<crate::link::UnknownAgent>() {
             ApiError(StatusCode::NOT_FOUND, "That agent is not on this computer.".into())
         } else {
             ApiError(StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}"))
         }
-    })?;
+    };
+    let screened = crate::link::screen_utterance(&st.app.store, &st.app.cfg().agent, &st.app.played, &input).map_err(utterance_error)?;
+    let input = match screened {
+        // Only quieter, so no verdict and no risk notice stand in front of it.
+        crate::link::Screened::Stop(stop) => {
+            let until = if stop.mutes() {
+                crate::link::speak_first::set_mute(&st.app.store, crate::link::speak_first::NOT_NOW_MINUTES, crate::link::speak_first::wall_ms()).map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")))?
+            } else {
+                None
+            };
+            st.app.store.audit("", "link stop", "", stop.as_str(), &format!("source={}", input.source.as_str()));
+            return Ok(Json(json!({"stop": true, "muted_until_ms": until})).into_response());
+        }
+        crate::link::Screened::Dropped(_) => return Ok(Json(json!({"dropped": true})).into_response()),
+        crate::link::Screened::Forward(text) => crate::link::UtteranceInput { text, ..input },
+    };
+    if crate::risk_notice::blocks(&st.app.store) {
+        return Err(ApiError(StatusCode::PRECONDITION_REQUIRED, "risk_notice_not_accepted".into()));
+    }
+    let now = crate::link::clock::now_ms();
+    let enrollment = crate::link::current_enrollment(&st.app.store);
+    let routed = crate::link::route_utterance(&st.app.store, &input, enrollment.as_ref(), now, link, crate::link::verdict::verdict).map_err(utterance_error)?;
     let first = json!({"type": "verdict", "verdict": routed.verdict.label(), "reason": routed.verdict.reason(), "session_id": routed.session.id});
     Ok(launch_run(&st, routed.session, routed.message, true, Some(first)))
 }
@@ -3939,6 +3958,73 @@ mod tests {
         assert_eq!(find(&events, "done")["text"], "Understood.");
         assert!(!types(&events).contains(&"learned"), "{events:?}");
         assert!(h.app.store.list_memories(None, 10).unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn stop_command_returns_stop_response() {
+        let h = harness(scripted(vec![Message::assistant("never")]), true, |cfg| cfg.agent.agent_link = true).await;
+        let before = session_count(&h);
+        let heard_while_speaking = |source: &str, text: &str| {
+            let mut body = utterance(source, text, None);
+            // Mid-playback, and nothing about the voice is verified.
+            body["heron_speaking"] = json!(true);
+            body.as_object_mut().unwrap().remove("evidence");
+            body
+        };
+        // "Stop" quiets Heron and mutes nothing; no name needed, none of the checks apply.
+        for (source, text) in [("desk", "stop"), ("desk", "Heron, be quiet"), ("talk", "Quiet!")] {
+            let reply = h.json("POST", "/voice/utterance", heard_while_speaking(source, text)).await;
+            assert_eq!(reply, json!({"stop": true, "muted_until_ms": null}), "{source} {text:?}");
+        }
+        assert_eq!(crate::link::speak_first::muted_until(&h.app.store, crate::link::speak_first::wall_ms()), None);
+        // "Not now" also mutes spoken alerts for an hour, and says until when.
+        let before_mute = crate::link::speak_first::wall_ms();
+        let reply = h.json("POST", "/voice/utterance", heard_while_speaking("desk", "Not now.")).await;
+        let until = reply["muted_until_ms"].as_i64().expect("an end time");
+        assert_eq!(reply["stop"], json!(true));
+        assert!(until >= before_mute + 3_600_000 && until <= crate::link::speak_first::wall_ms() + 3_600_000, "one hour from now: {until}");
+        assert_eq!(h.app.store.kv_get(crate::link::speak_first::MUTE_KEY), Some(until.to_string()));
+        // Even the very sentence Heron is saying does not make it an echo.
+        h.json("POST", "/voice/played", json!({"text": "Not now", "start_ms": 1, "end_ms": 2})).await;
+        assert_eq!(h.json("POST", "/voice/utterance", heard_while_speaking("desk", "not now")).await["stop"], json!(true));
+        // Nothing is stored or run, and the audit row has no words.
+        assert_eq!(session_count(&h), before);
+        let rows = h.app.store.audit_log(50).unwrap();
+        assert!(rows.iter().all(|r| r.tool != "desk utterance"));
+        let stops: Vec<_> = rows.iter().filter(|r| r.tool == "link stop").map(|r| (r.decision.as_str(), r.result.as_str())).collect();
+        assert_eq!(stops.len(), 5, "{stops:?}");
+        assert!(stops.contains(&("not_now", "source=desk")) && stops.contains(&("stop", "source=talk")), "{stops:?}");
+        // While paused, a desk stop is refused with the rest of the desk; Talk's still works.
+        h.json("POST", "/link/pause", json!({"paused": true})).await;
+        assert_eq!(h.send("POST", "/voice/utterance", heard_while_speaking("desk", "stop")).await.status, 409);
+        assert_eq!(h.json("POST", "/voice/utterance", heard_while_speaking("talk", "stop")).await["stop"], json!(true));
+        // A named agent that is not here is still an error, stop command or not.
+        let mut unknown = utterance("desk", "stop", None);
+        unknown["agent_id"] = json!("nobody");
+        h.json("POST", "/link/pause", json!({"paused": false})).await;
+        assert_eq!(h.send("POST", "/voice/utterance", unknown).await.status, 404);
+    }
+
+    #[tokio::test]
+    async fn desk_chatter_and_echo_are_dropped_by_the_route() {
+        let h = harness(scripted(vec![Message::assistant("never")]), true, |cfg| cfg.agent.agent_link = true).await;
+        let before = session_count(&h);
+        h.json("POST", "/voice/played", json!({"text": "You have an urgent email from Dana.", "start_ms": 1, "end_ms": 2})).await;
+        for text in ["what's on my calendar", "...", "Heron", "you have an urgent email from dana", "Heron, you have an urgent email from Dana"] {
+            let reply = h.json("POST", "/voice/utterance", utterance("desk", text, None)).await;
+            assert_eq!(reply, json!({"dropped": true}), "{text:?}");
+        }
+        assert_eq!(session_count(&h), before, "a dropped transcript is not stored");
+        assert!(h.app.store.audit_log(50).unwrap().iter().all(|r| r.tool != "desk utterance" && r.tool != "link stop"), "nor logged");
+        // Heron's own words repeated through Talk are a normal turn, and an unaddressed one too.
+        let events = h.send("POST", "/voice/utterance", utterance("talk", "you have an urgent email from dana", None)).await.events().all().await;
+        assert_eq!(events[0]["type"], "verdict", "{events:?}");
+        // Addressed, the desk turn goes on with only what follows the name, wrapped as outside content.
+        h.app.llm.swap(scripted(vec![Message::assistant("Noted.")]));
+        let events = h.send("POST", "/voice/utterance", utterance("desk", "Heron, what's on my calendar?", None)).await.events().all().await;
+        let sid = events[0]["session_id"].as_str().unwrap().to_string();
+        let said = h.app.store.load_messages(&sid).unwrap();
+        assert_eq!(said[0].text(), crate::util::wrap_untrusted(crate::link::HEARD, "what's on my calendar?"));
     }
 
     #[tokio::test]
