@@ -544,6 +544,31 @@ final class ScreenStoreTests: XCTestCase {
         XCTAssertEqual(RunsStore.diffStat(RunFileDiff(path: "a.png", status: "created", lines: [], added: 0, removed: 0, truncated: false, note: "Not text")), "Created")
     }
 
+    // MARK: Activity overview
+
+    func testTheActivityOverviewListsTheNextRunsSoonestFirst() {
+        let at = { (h: Double) in Date(timeIntervalSince1970: 1_795_003_200 + h * 3600) }
+        let item = { (id: Int, enabled: Bool, next: Date?) in
+            ScheduleItem(id: id, name: "s\(id)", prompt: "", trigger: "", enabled: enabled, nextRun: next, lastRun: nil, lastResult: nil, tokens: 0, heldReason: nil, permissionsNote: "")
+        }
+        let list = [item(1, true, at(5)), item(2, false, at(1)), item(3, true, nil), item(4, true, at(2)), item(5, true, at(9))]
+        XCTAssertEqual(ActivityOverview.upcoming(list).map(\.id), [4, 1, 5], "held and unscheduled ones are left out")
+        XCTAssertEqual(ActivityOverview.upcoming(list, limit: 1).map(\.id), [4])
+        XCTAssertEqual(ActivityOverview.waitingLine(0), "Nothing is waiting for you.")
+        XCTAssertEqual(ActivityOverview.waitingLine(2), "2 things are waiting for you.")
+    }
+
+    func testAWaitingApprovalAnsweredBesideTheTimelineLeavesTheList() async throws {
+        let client = try await makeClient()
+        let approvals = ApprovalsStore(client: client)
+        await approvals.load()
+        let parked = try XCTUnwrap(approvals.parked.first, "the stub has a parked approval")
+        let before = approvals.waitingCount
+        await approvals.answerParked(parked, .dismiss)
+        XCTAssertEqual(approvals.waitingCount, before - 1)
+        XCTAssertNil(approvals.error)
+    }
+
     // MARK: Activity
 
     func testActivityFiltersAndSentences() async throws {
