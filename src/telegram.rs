@@ -2944,6 +2944,9 @@ mod tests {
         let conn = crate::test_isolation::open_connection(app.cfg().home.join("channels.db")).unwrap();
         let mut stmt = conn.prepare("SELECT text FROM channel_outbox ORDER BY id").unwrap();
         let texts: Vec<String> = stmt.query_map([], |row| row.get(0)).unwrap().collect::<Result<Vec<_>, _>>().unwrap();
+        let key = Config::database_key(&app.cfg().home).unwrap();
+        assert!(texts.iter().all(|t| t.is_empty() || t.starts_with("enc1:")), "outbox text is sealed at rest");
+        let texts: Vec<String> = texts.iter().map(|t| crate::fieldcrypt::open(&key, t)).collect();
         let joined = texts.join("\n");
         assert!(joined.contains("Nothing is running."), "{joined}");
         assert!(joined.contains("Phone: remember."), "{joined}");
@@ -2984,7 +2987,9 @@ mod tests {
         let outbox = || {
             let conn = crate::test_isolation::open_connection(app.cfg().home.join("channels.db")).unwrap();
             let mut stmt = conn.prepare("SELECT text FROM channel_outbox ORDER BY id").unwrap();
-            stmt.query_map([], |row| row.get(0)).unwrap().collect::<Result<Vec<String>, _>>().unwrap()
+            let key = Config::database_key(&app.cfg().home).unwrap();
+            stmt.query_map([], |row| row.get::<_, String>(0)).unwrap()
+                .map(|t| crate::fieldcrypt::open(&key, &t.unwrap())).collect::<Vec<String>>()
         };
         forward_inbox(&app, &bot, 42).await;
         let joined = outbox().join("\n");
