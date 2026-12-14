@@ -5265,7 +5265,7 @@ mod tests {
         assert!(!has(&b, "shell:git *"), "{:?}", b.policy.allow_rules());
         assert_eq!(b.cfg().permissions.allow, vec!["shell:make *"]);
         let listed = hb.json("GET", "/grants", json!(null)).await;
-        assert_eq!(listed, json!([{"kind": "tool", "rule": "shell:make *"}]));
+        assert_eq!(listed, json!([{"kind": "tool", "last_used": null, "rule": "shell:make *"}]));
         let standing = crate::sandbox::standing_rules(&b.cfg(), &b.store);
         assert_eq!(standing, vec!["shell:make *"]);
         let verdict = crate::permissions::decide_for(&b.policy, "shell", "git push", crate::permissions::Effect::ProcessExec, false);
