@@ -308,11 +308,12 @@
     "shipped": {},
     "status": "claimed",
     "title": "Addressing and echo in the core",
-    "version": 2,
+    "version": 3,
     "worktree": {
       "base_branch": "19081c082d2cf6f153a31a6759431cbfa7fac246",
-      "branch": null,
-      "path": null
+      "base_commit": "19081c082d2cf6f153a31a6759431cbfa7fac246",
+      "branch": "skein/AL-U8w",
+      "path": "/Users/inan/Documents/PERSONAL/HERON-Project/.claude/worktrees/agent-link-p2/.skein/worktrees/AL-U8w"
     }
   },
   "AL-verify-p2": {
