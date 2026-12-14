@@ -74,10 +74,13 @@ struct HeronApp: App {
         }
         .defaultSize(width: 1180, height: 760)
         .commands { HeronCommands(model: model) }
+        .commands { SandboxVMCommands() }
 
         Settings {
             SettingsView(model: model)
         }
+
+        SandboxVMScene()
 
         MenuBarExtra(isInserted: Bindable(model.preferences).showMenuBarExtra) {
             MenuBarContent(model: model)

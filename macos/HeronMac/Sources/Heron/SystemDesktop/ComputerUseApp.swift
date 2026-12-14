@@ -32,7 +32,9 @@ enum ComputerUseApp {
             let book = PermitBook()
             let presenter = AlertPresenter()
             self.presenter = presenter
-            let desktop = SystemDesktop()
+            let host = SystemDesktop()
+            // The owner's desktop, or a sandbox Mac's guest helper (Sandbox Mac window).
+            let desktop = SwitchableDesktop(host: host)
             let bridge = DriverBridge(desktop: desktop, book: book, presenter: presenter,
                                       policy: { AppPolicy(defaults: .standard) })
             self.bridge = bridge
@@ -43,17 +45,19 @@ enum ComputerUseApp {
             // The dedicated display, when the owner chose one and it is connected.
             var frame: DisplayFramePanel?
             if let id = DisplayChoice.chosen(.standard), DisplayFramePanel.screen(for: id) != nil {
-                overlays.append(DedicatedDisplayOverlay(desktop: desktop, policy: DisplayPolicy(bounds: CGDisplayBounds(id))))
+                overlays.append(DedicatedDisplayOverlay(desktop: host, policy: DisplayPolicy(bounds: CGDisplayBounds(id))))
                 let panel = DisplayFramePanel(displayID: id)
                 panel.onStop = { stopDriving() }
                 frame = panel
             }
             self.frame = frame
             if !overlays.isEmpty {
-                let overlay = CompositeOverlay(overlays)
+                let overlay = GatedOverlay(CompositeOverlay(overlays), active: { desktop.target == .host })
                 self.overlay = overlay
                 await bridge.setOverlay(overlay)
             }
+            // A permit is for one target: switching ends it.
+            desktop.onSwitch = { _ in bridge.stopNow() }
             book.onChange = { live in
                 Task { @MainActor in
                     pill.show(live)
