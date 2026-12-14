@@ -205,4 +205,12 @@ public final class ManagedCoreClient: CoreClientProtocol, @unchecked Sendable {
     public func setVoice(_ voice: AgentVoice) async throws { try await current().setVoice(voice) }
     public func setReadRepliesAloud(_ on: Bool) async throws { try await current().setReadRepliesAloud(on) }
     public func setEspeakPath(_ path: String) async throws { try await current().setEspeakPath(path) }
+    public func setAgentLink(_ on: Bool) async throws { try await current().setAgentLink(on) }
+    public func setUrgentSenders(_ addresses: [String]) async throws { try await current().setUrgentSenders(addresses) }
+    public func postPresence(faces: Int, faceScore: Double?, enrollmentVersion: String?) async throws {
+        try await current().postPresence(faces: faces, faceScore: faceScore, enrollmentVersion: enrollmentVersion)
+    }
+    public func setLinkPaused(_ paused: Bool) async throws { try await current().setLinkPaused(paused) }
+    @discardableResult
+    public func muteSpokenAlerts(minutes: Int) async throws -> Int64? { try await current().muteSpokenAlerts(minutes: minutes) }
 }

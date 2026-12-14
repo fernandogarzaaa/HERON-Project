@@ -28,7 +28,15 @@ public struct CoreEvent: Sendable, Equatable {
         case notice(String)
         /// Something the owner should see outside the app: a scheduled job's result, an automation's notice.
         /// Not part of any conversation, so `sessionID` and `runID` are empty.
-        case notification(title: String, body: String)
+        /// `kind` is `brief`, `meeting`, `urgent` or `other`, and `priority` is `normal` or `high`: what the core says the
+        /// notification is. A core that doesn't say gets `other` and `normal`.
+        case notification(title: String, body: String, kind: String = "other", priority: String = "normal")
+        /// Who is at the desk, as the core decides it (`{type: "presence", faces, owner}`). No score, no time, no frame.
+        /// `owner` is false until the Mac can tell whose face it is.
+        case presence(faces: Int, owner: Bool)
+        /// Something Heron should say out loud now, unasked: the morning brief, a meeting in 5 minutes, urgent mail.
+        /// `kind` is `brief`, `meeting` or `urgent`; `key` names the alert, so one is never said twice.
+        case speak(kind: String, key: String, text: String)
         case learned([String])
         /// The ruling on a spoken turn, first in its stream: the owner's, or outside content with the reason.
         /// The event's `sessionID` is the conversation the turn went to.

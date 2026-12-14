@@ -29,6 +29,19 @@ public struct PreviewPlayedReport: Sendable, Equatable {
     public init(text: String, startMs: Int64, endMs: Int64) { self.text = text; self.startMs = startMs; self.endMs = endMs }
 }
 
+/// One `POST /api/presence` the preview client took (a test hook): the whole body, so a test can see nothing else was sent.
+public struct PreviewPresenceReport: Sendable, Equatable {
+    public var faces: Int
+    public var faceScore: Double?
+    public var enrollmentVersion: String?
+
+    public init(faces: Int, faceScore: Double?, enrollmentVersion: String?) {
+        self.faces = faces
+        self.faceScore = faceScore
+        self.enrollmentVersion = enrollmentVersion
+    }
+}
+
 /// What the preview core's `GET /api/voice/speak` answers: PCM chunks, or a 503 with a reason.
 public enum PreviewSpeech: Sendable, Equatable {
     case pcm([Data])
@@ -348,7 +361,15 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
         guard with({ $0.riskNotice.acceptedVersion == $0.riskNotice.version }) else { throw CoreError.riskNoticeNotAccepted }
         // As the core does: a stop command stops Heron's speech and starts no run.
         let spoken = utterance.text.lowercased().trimmingCharacters(in: .whitespacesAndNewlines.union(.punctuationCharacters))
-        if spoken == "stop" || spoken == "not now" { return .stop }
+        if spoken == "stop" || spoken == "not now" {
+            // "Not now" mutes spoken alerts for an hour, as the core does; a plain "stop" only stops.
+            guard spoken == "not now" else { return .stop(mutedUntilMs: nil) }
+            return .stop(mutedUntilMs: with { d in
+                let until = Int64(now.timeIntervalSince1970 * 1_000) + 60 * 60_000
+                d.mutedUntilMs = until
+                return until
+            })
+        }
         let origin = utterance.source.rawValue
         let (sid, busy) = lock.withLock { () -> (String, Bool) in
             let sid = talkSessionID ?? "s-\(origin)-\(UUID().uuidString.prefix(8).lowercased())"
@@ -658,7 +679,8 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
                          allowSubscriptionUnattended: d.allowSubscriptionUnattended, connections: d.connections,
                          awareness: d.awareness, phoneConnected: false, cliModel: d.cliModel,
                          egress: d.egress, egressAllow: d.egressAllow, denyLocalPorts: d.denyLocalPorts, maxRepeats: d.maxRepeats,
-                         voiceEngine: d.voiceEngine, voiceID: d.voiceID, espeakPath: d.espeakPath, readRepliesAloud: d.readRepliesAloud)
+                         voiceEngine: d.voiceEngine, voiceID: d.voiceID, espeakPath: d.espeakPath, readRepliesAloud: d.readRepliesAloud,
+                         agentLink: d.agentLink, urgentSenders: d.urgentSenders)
         }
     }
 
@@ -920,6 +942,62 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
                 throw CoreError.failed("espeak_path must be empty or the absolute path to the espeak-ng program.")
             }
             d.espeakPath = path
+        }
+    }
+
+    // MARK: Agent Link
+
+    /// Every `POST /api/presence` body, in order (a test hook).
+    public var presenceReports: [PreviewPresenceReport] { with { $0.presenceReports } }
+
+    /// Every `POST /api/link/pause` value, in order (a test hook).
+    public var pauseRequests: [Bool] { with { $0.pauseRequests } }
+
+    /// Every `POST /api/link/mute` minutes value, in order (a test hook).
+    public var muteRequests: [Int] { with { $0.muteRequests } }
+
+    /// When spoken alerts are muted until, as wall-clock milliseconds, or nil (a test hook).
+    public var mutedUntilMs: Int64? { with { $0.mutedUntilMs } }
+
+    /// Publishes a `presence` or `speak` event, as the core does (a test hook).
+    public func publishSpeak(kind: String, key: String, text: String) { publish("", "", .speak(kind: kind, key: key, text: text)) }
+    public func publishPresence(faces: Int, owner: Bool) { publish("", "", .presence(faces: faces, owner: owner)) }
+
+    /// As the core does: the switch is kept as set. (The core also deletes the face and voice templates when it goes off.)
+    public func setAgentLink(_ on: Bool) async throws { with { $0.agentLink = on } }
+
+    /// As the core does: an address, lowercase, once.
+    public func setUrgentSenders(_ addresses: [String]) async throws {
+        try with { d in
+            var kept: [String] = []
+            for raw in addresses {
+                let address = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                guard address.contains("@"), !address.hasPrefix("@"), !address.hasSuffix("@"), !address.contains(" ") else {
+                    throw CoreError.failed("\(raw) is not an email address.")
+                }
+                if !kept.contains(address) { kept.append(address) }
+            }
+            d.urgentSenders = kept
+        }
+    }
+
+    /// As the core does: refused while Agent Link is off.
+    public func postPresence(faces: Int, faceScore: Double?, enrollmentVersion: String?) async throws {
+        try with { d in
+            guard d.agentLink else { throw CoreError.failed("Agent Link is off, so Heron is not watching the desk.") }
+            d.presenceReports.append(PreviewPresenceReport(faces: faces, faceScore: faceScore, enrollmentVersion: enrollmentVersion))
+        }
+    }
+
+    public func setLinkPaused(_ paused: Bool) async throws { with { $0.pauseRequests.append(paused) } }
+
+    @discardableResult
+    public func muteSpokenAlerts(minutes: Int) async throws -> Int64? {
+        try with { d in
+            guard (0...1_440).contains(minutes) else { throw CoreError.failed("minutes must be from 0 to 1440.") }
+            d.muteRequests.append(minutes)
+            d.mutedUntilMs = minutes == 0 ? nil : Int64(now.timeIntervalSince1970 * 1_000) + Int64(minutes) * 60_000
+            return d.mutedUntilMs
         }
     }
 

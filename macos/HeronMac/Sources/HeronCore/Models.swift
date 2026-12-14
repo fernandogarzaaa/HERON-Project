@@ -312,8 +312,9 @@ public enum UtteranceOutcome: Sendable, Equatable {
     case started(verdict: SpokenVerdict, runID: String)
     /// A hands-free phrase that was not addressed to Heron. Nothing was stored.
     case dropped
-    /// A stop command ("stop", "not now"). Nothing was stored.
-    case stop
+    /// A stop command ("stop", "not now"). Nothing was stored. `mutedUntilMs` is when spoken alerts are muted until, on the
+    /// wall clock in milliseconds, after a "not now"; nil for a plain "stop".
+    case stop(mutedUntilMs: Int64?)
 }
 
 public struct ToolCallInfo: Sendable, Equatable, Identifiable {
@@ -1058,10 +1059,17 @@ public struct CoreSettings: Sendable, Equatable {
     public var espeakPath: String
     /// `read_replies_aloud`: also speak the replies of typed conversations. Off by default.
     public var readRepliesAloud: Bool
+    /// `agent_link`: the one switch behind the camera, the microphone and speaking first. Off by default.
+    public var agentLink: Bool
+    /// `urgent_senders`: addresses smart triage always treats as urgent (the core keeps them lowercase). Optional.
+    public var urgentSenders: [String]
 
     public init(workspace: String, mode: PermissionMode, ruleNotices: [RuleNotice], allowSubscriptionUnattended: Bool, connections: [ConnectionInfo], awareness: Bool, phoneConnected: Bool,
                 cliModel: String = "", egress: String = "allowlist", egressAllow: [String] = [], denyLocalPorts: [Int] = [], maxRepeats: Int = 4,
-                voiceEngine: String = AgentVoice.kokoro, voiceID: String = AgentVoice.defaultVoiceID, espeakPath: String = "", readRepliesAloud: Bool = false) {
+                voiceEngine: String = AgentVoice.kokoro, voiceID: String = AgentVoice.defaultVoiceID, espeakPath: String = "", readRepliesAloud: Bool = false,
+                agentLink: Bool = false, urgentSenders: [String] = []) {
+        self.agentLink = agentLink
+        self.urgentSenders = urgentSenders
         self.voiceEngine = voiceEngine
         self.voiceID = voiceID
         self.espeakPath = espeakPath
