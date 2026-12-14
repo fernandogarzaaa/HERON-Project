@@ -8,6 +8,14 @@
         "holder": "agent-1",
         "outcome": "released",
         "started_at": "2026-12-14T19:29:35.556413+00:00"
+      },
+      {
+        "attempt_id": "351cf136281242909d828d4c0f5b7353",
+        "ended_at": "2026-12-14T19:57:14.902634+00:00",
+        "error": "",
+        "holder": "agent-1",
+        "outcome": "done",
+        "started_at": "2026-12-14T19:29:51.417771+00:00"
       }
     ],
     "attempts_used": 0,
@@ -22,19 +30,31 @@
     ],
     "change_policy": "warn",
     "claim": {
-      "attempt_id": "351cf136281242909d828d4c0f5b7353",
-      "base_branch": "local-sync/agent-link-p2",
-      "claim_token": "4de4cefbaccf4682bb704c4a8f3d970f",
-      "claimed_at": "2026-12-14T19:29:51.417771+00:00",
-      "holder": "agent-1",
-      "last_heartbeat": "2026-12-14T19:29:51.417771+00:00",
-      "node_version": 4,
-      "ttl_seconds": 1800,
-      "worker_id": "agent-1"
+      "attempt_id": null,
+      "base_branch": null,
+      "claim_token": null,
+      "claimed_at": null,
+      "holder": null,
+      "last_heartbeat": null,
+      "node_version": null,
+      "ttl_seconds": null,
+      "worker_id": null
     },
     "depends_on": [],
-    "evidence": [],
-    "handoff_note": "[release note] released by agent-1",
+    "evidence": [
+      {
+        "command": "env -u OPENROUTER_API_KEY cargo test --locked --lib && cargo clippy --locked --lib --bins -- -D warnings && env -u OPENROUTER_API_KEY cargo test --locked --test integration && bash eval/require-tests.sh --lib -- presence_is_never_persisted stale_presence_is_absent speak_first_cap_and_quiet_hours not_now_mutes_for_an_hour pause_stops_speak_first details_withheld_unless_owner_alone triage_has_no_tools triage_output_is_only_a_label triage_runs_once_per_mail triage_falls_back_without_model unknown_unauthenticated_sender_never_spoken forged_known_sender_is_not_known urgent_sender_skips_model dmarc_pass_parsed_from_headers meeting_speaks_five_minutes_before brief_spoken_on_first_sighting_before_noon trigger_respects_existing_switch dedupe_drops_repeat_alert notification_carries_kind_and_priority speak_event_published_for_speak_delivery",
+        "duration_ms": 50022,
+        "exit_code": 0,
+        "output_ref": "/Users/inan/Documents/PERSONAL/HERON-Project/.claude/worktrees/agent-link-p2/.skein/evidence/AL-U7_20261214T195624592045_0.log"
+      },
+      {
+        "command": "<adapter:claude_build_rust>",
+        "exit_code": 0,
+        "output_ref": "/Users/inan/Documents/PERSONAL/HERON-Project/.claude/worktrees/agent-link-p2/.skein/evidence/AL-U7_20261214T195714616140_adapter.log"
+      }
+    ],
+    "handoff_note": "Done. Verification passed. Last output: Language server \"plugin:rust-analyzer-lsp:rust-analyzer\" couldn't start. Start claude --debug in a terminal and have Claude work on a file that server handles. The debug log may have the reason.",
     "id": "AL-U7",
     "integration_for": null,
     "intent": {
@@ -46,13 +66,91 @@
     "max_retries": 5,
     "rejected_count": 0,
     "removed": false,
-    "result": null,
+    "result": {
+      "attempt_id": "351cf136281242909d828d4c0f5b7353",
+      "base_commit": "ce656649141edfe1950b266b3372c2393e755ed1",
+      "changed_files": [
+        "src/alerts.rs",
+        "src/app.rs",
+        "src/brief.rs",
+        "src/config.rs",
+        "src/link/mod.rs",
+        "src/mail.rs",
+        "src/oauth.rs",
+        "src/server.rs",
+        "src/sources.rs",
+        "src/store.rs",
+        "tests/fixtures/api/settings.json",
+        "src/link/presence.rs",
+        "src/link/speak_first.rs",
+        "src/link/triage.rs"
+      ],
+      "commit": "19081c082d2cf6f153a31a6759431cbfa7fac246",
+      "diff_stats": {
+        "src/alerts.rs": {
+          "added": 13,
+          "deleted": 0
+        },
+        "src/app.rs": {
+          "added": 322,
+          "deleted": 13
+        },
+        "src/brief.rs": {
+          "added": 233,
+          "deleted": 1
+        },
+        "src/config.rs": {
+          "added": 9,
+          "deleted": 1
+        },
+        "src/link/mod.rs": {
+          "added": 41,
+          "deleted": 12
+        },
+        "src/link/presence.rs": {
+          "added": 233,
+          "deleted": 0
+        },
+        "src/link/speak_first.rs": {
+          "added": 262,
+          "deleted": 0
+        },
+        "src/link/triage.rs": {
+          "added": 379,
+          "deleted": 0
+        },
+        "src/mail.rs": {
+          "added": 178,
+          "deleted": 1
+        },
+        "src/oauth.rs": {
+          "added": 6,
+          "deleted": 0
+        },
+        "src/server.rs": {
+          "added": 153,
+          "deleted": 2
+        },
+        "src/sources.rs": {
+          "added": 5,
+          "deleted": 0
+        },
+        "src/store.rs": {
+          "added": 39,
+          "deleted": 2
+        },
+        "tests/fixtures/api/settings.json": {
+          "added": 1,
+          "deleted": 0
+        }
+      }
+    },
     "retry_at": null,
     "retry_backoff_seconds": 60.0,
     "shipped": {},
-    "status": "claimed",
+    "status": "done",
     "title": "Presence, mute, pause and speak-first in the core",
-    "version": 6,
+    "version": 61,
     "worktree": {
       "base_branch": "local-sync/agent-link-p2",
       "base_commit": "ce656649141edfe1950b266b3372c2393e755ed1",
