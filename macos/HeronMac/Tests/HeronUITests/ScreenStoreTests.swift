@@ -544,6 +544,26 @@ final class ScreenStoreTests: XCTestCase {
         XCTAssertEqual(RunsStore.diffStat(RunFileDiff(path: "a.png", status: "created", lines: [], added: 0, removed: 0, truncated: false, note: "Not text")), "Created")
     }
 
+    // MARK: Dry run
+
+    func testADryRunIsShownUnderItsScheduleAndSummarised() async throws {
+        let client = try await makeClient()
+        let store = SchedulesStore(client: client)
+        await store.load()
+        let first = try XCTUnwrap(store.schedules.first)
+        await store.dryRun(first)
+        XCTAssertEqual(store.dryRunFor, first.id)
+        XCTAssertNil(store.dryRunError)
+        let report = try XCTUnwrap(store.dryRunReport)
+        XCTAssertEqual(report.steps.map(\.stepID), ["page", "check", "save"])
+        XCTAssertEqual(SchedulesStore.dryRunSummary(report), "1 step would wait for your approval.")
+        XCTAssertEqual(SchedulesStore.dryRunSummary(ScheduleDryRun(steps: [], ends: nil, wouldAsk: 0, wouldRefuse: 0, usesModel: true)),
+                       "Every step could go ahead without asking. A real run would also call the AI model.")
+        XCTAssertEqual(store.schedules.first?.lastRun, first.lastRun, "a dry run doesn't run the schedule")
+        store.closeDryRun()
+        XCTAssertNil(store.dryRunFor)
+    }
+
     // MARK: Activity
 
     func testActivityFiltersAndSentences() async throws {

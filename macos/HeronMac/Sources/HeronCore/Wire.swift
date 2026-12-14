@@ -274,6 +274,17 @@ public enum CoreWire {
         }
     }
 
+    /// `GET /api/schedules/{id}/dry-run`.
+    public static func dryRun(_ data: Data) throws -> ScheduleDryRun {
+        struct Tool: Decodable { var decision: String }
+        struct Step: Decodable { var id: String; var depth: Int; var kind: String; var what: String; var input: String?; var tool: Tool?; var onlyIf: String? }
+        struct Body: Decodable { var steps: [Step]; var ends: String?; var wouldAsk: Int; var wouldRefuse: Int; var usesModel: Bool }
+        let b = try decode(Body.self, data)
+        return ScheduleDryRun(steps: b.steps.enumerated().map { i, s in
+            DryRunStep(id: i, stepID: s.id, depth: s.depth, kind: s.kind, what: s.what, input: s.input, decision: s.tool?.decision, onlyIf: s.onlyIf)
+        }, ends: b.ends, wouldAsk: b.wouldAsk, wouldRefuse: b.wouldRefuse, usesModel: b.usesModel)
+    }
+
     public static func schedules(_ data: Data) throws -> [ScheduleItem] {
         struct DTO: Decodable {
             var id: Int; var name: String; var cron: String; var prompt: String; var enabled: Bool

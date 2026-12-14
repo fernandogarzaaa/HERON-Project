@@ -553,6 +553,17 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
         }
     }
 
+    public func dryRunSchedule(id: Int) async throws -> ScheduleDryRun {
+        try with { d in
+            guard d.schedules.contains(where: { $0.id == id }) else { throw CoreError.notFound }
+        }
+        return ScheduleDryRun(steps: [
+            DryRunStep(id: 0, stepID: "page", depth: 0, kind: "tool", what: "Would use web_fetch: https://example.com/tickets", input: #"{"url":"https://example.com/tickets"}"#, decision: "allowed", onlyIf: nil),
+            DryRunStep(id: 1, stepID: "check", depth: 0, kind: "if", what: "Would check: {{ steps.page.out }} contains \"sold out\". That depends on an earlier step's output, so both answers are listed.", input: nil, decision: nil, onlyIf: nil),
+            DryRunStep(id: 2, stepID: "save", depth: 1, kind: "tool", what: "Would stop and wait for your approval to use write_file: tickets.md", input: nil, decision: "asks", onlyIf: "only if \"check\" is no"),
+        ], ends: nil, wouldAsk: 1, wouldRefuse: 0, usesModel: false)
+    }
+
     public func setScheduleEnabled(id: Int, enabled: Bool) async throws {
         try with { d in
             guard let i = d.schedules.firstIndex(where: { $0.id == id }) else { throw CoreError.notFound }

@@ -13,6 +13,7 @@ pub mod channel_pair;
 pub mod cli_llm;
 pub mod computer;
 pub mod config;
+pub mod dry_run;
 pub mod connectors;
 mod credential_transaction;
 pub mod egress;

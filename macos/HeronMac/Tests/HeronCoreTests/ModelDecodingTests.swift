@@ -659,4 +659,15 @@ extension ModelDecodingTests {
         XCTAssertEqual(files[1].status, "created")
         XCTAssertNotNil(files[1].note)
     }
+
+    func testScheduleDryRunDecodes() throws {
+        let json = #"{"steps":[{"id":"page","depth":0,"kind":"tool","what":"Would use web_fetch: https://example.com","tool":{"exists":true,"summary":"https://example.com","effect":"network","decision":"allowed","reason":null},"input":"{}","only_if":null},{"id":"tell","depth":1,"kind":"notify","what":"Would tell you this","tool":null,"input":"Hi","only_if":"only if \"check\" is yes"}],"ends":null,"would_ask":0,"would_refuse":0,"uses_model":false}"#
+        let r = try CoreWire.dryRun(Data(json.utf8))
+        XCTAssertEqual(r.steps.count, 2)
+        XCTAssertEqual(r.steps[0].decision, "allowed")
+        XCTAssertNil(r.steps[1].decision)
+        XCTAssertEqual(r.steps[1].onlyIf, #"only if "check" is yes"#)
+        XCTAssertEqual(r.steps[1].id, 1)
+        XCTAssertFalse(r.usesModel)
+    }
 }
