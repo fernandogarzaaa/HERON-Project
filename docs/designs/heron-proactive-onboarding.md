@@ -1,7 +1,7 @@
 # Heron: suggestion cards and interactive onboarding
 
 *   **Author:** fernandogarzaaa (drafted with Claude)
-*   **Status:** Draft, for the owner's approval
+*   **Status:** Approved by the owner for implementation as a Phase 2 feature (2026-12-15). Phase 2 approval: the first build (`review/p2-suggestion-cards`) implements reply-draft and meeting-prep cards and "Don't suggest this again" in the core; the rest is listed under [Phase 2 build decisions](#phase-2-build-decisions-2026-12-15).
 *   **Date:** 2026-11-23
 *   **Read at:** `main` = `c9dd12c`, and PR #72 (`fix/mac-connect-sources`) at `f60c1e1`
 *   **Builds on:** [heron-v1.md](heron-v1.md), [heron-v1-features.md](heron-v1-features.md), [heron-harness2.md](heron-harness2.md) (approved). It also refers to two designs still in review: multi-account (PR #83, `docs/designs/heron-multi-account.md`) and harness safety (PR #84, `docs/designs/heron-harness-safety.md`).
@@ -178,6 +178,29 @@ Each question has a proposed default. The build uses the defaults unless the own
         *   all output unconfirmed;
         *   skip tainted sessions;
         *   a readable log.
+
+### Phase 2 build decisions (2026-12-15)
+
+The owner left the open questions to the build. Each is decided conservatively on safety: cards draft, never send, and content from mail or calendar never triggers a tool without the owner's approval.
+
+| Question | Decision | Why |
+|---|---|---|
+| OQ1, mail and calendar text in the proposer | Yes: sender, received time, subject and the first 600 characters of mail; a meeting's title, start, and When/Where lines. Never attendee addresses | The call has no tools and runs outside any conversation, every item is wrapped as untrusted, and nothing runs without a click |
+| OQ2, Q6 and subscription logins | Kept as today: a held pass records `held_subscription` and makes no call. The event-stream rule is a follow-up | Never uses a subscription for unasked work until the presence rule can be tested |
+| OQ3, defaults | Cards stay off until `agent.proactive` is not `off` **and** `agent.proactive_sources` names `mail` or `calendar` (both empty or off by default) | Two explicit switches; upgraders see no change |
+| OQ4, direct cards | No direct kinds in this build: `add_task` is not in the catalog. Every card is a run | Approving a card never writes anything by itself |
+| OQ5, `prepare` and `takeover` | Catalog cards are suggest-only at every level; the card pass never prepares or takes over | The owner's "it just suggest what it can do and I approve it" |
+| OQ6, notifications | None in this build; cards are listed only | No unasked interruptions until the app's card view lands |
+| OQ7, `proactivity_events.rs` | Left untouched | As proposed |
+| OQ8, targets | Kept as proposed; the eval suite is a follow-up | Measurement does not change safety |
+| OQ9, upgraders | No banner; nothing changes until cards are turned on | Off by default |
+| OQ10, chip lists | Deferred with onboarding (follow-up) | Onboarding chips are a separate Mac unit |
+| OQ11, phone approval | No: only `POST /api/suggestions/{id}` approves | As proposed |
+| OQ12, expired cards | Expired cards do not move the bar | As proposed |
+| OQ13, active hours | Deferred: no quiet-hours window yet; the open and daily caps (5 and 8) bound volume | Avoids a clock-dependent gate until Settings can show it |
+| OQ14, OQ15 | Not in this design | As proposed |
+| Evidence in the run's brief | The run's first message is Heron's fixed template plus the evidence rows wrapped as untrusted, not a reference the run looks up | `search_knowledge` cannot fetch a row by id, and calendar rows are re-made on each sync |
+| Legacy pass | The file and task pass (`proactive_tick`) is unchanged and its rows stay `legacy`; card passes are a second, separate pass | Keeps `src/app.rs` changes minimal and the Slint app unchanged |
 
 ## Critical User Journeys (CUJs)
 

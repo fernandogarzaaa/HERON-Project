@@ -15,6 +15,9 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 
+/// Suggestion cards from mail and calendar (docs/designs/heron-proactive-onboarding.md).
+mod cards;
+
 /// The lock on `background.lock`. A lock belongs to the open file, not to this handle: a child process
 /// that another thread starts holds a copy of every open file between `fork` and `exec`, and the lock
 /// stays held until that copy closes, even after this handle has been dropped. So it is released
@@ -2139,7 +2142,14 @@ impl App {
     pub(crate) async fn observer_tick(&self) {
         // Another Heron on this home (the app and a terminal `heron serve`) does this work; doing it
         // here too would run every trigger and proactive message twice.
-        if !self.cfg().agent.ambient_context || self.paused() || !self.own_background_work() {
+        // Suggestion cards read mail and calendar, which sync here too, so they run with Awareness off.
+        let cards = self.cards_enabled();
+        if (!self.cfg().agent.ambient_context && !cards) || self.paused() || !self.own_background_work() {
+            return;
+        }
+        if !self.cfg().agent.ambient_context {
+            crate::sources::sync_due(self).await;
+            let _ = self.card_tick().await;
             return;
         }
         let (store, ws, cfg) = (self.store.clone(), self.workspace.clone(), self.cfg());
@@ -2149,6 +2159,9 @@ impl App {
         let _ = self.reflect_if_due().await;
         self.run_triggers().await;
         let _ = self.proactive_tick().await;
+        if cards {
+            let _ = self.card_tick().await;
+        }
     }
 
     /// Turn observations into lasting insights with the fast model. Opt-in, at most every six hours,

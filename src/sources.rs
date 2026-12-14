@@ -17,8 +17,8 @@ pub const SOURCES: &[&str] = &["email", "calendar", "documents", "computer", "ab
 /// The bases of the per-account OAuth sources. A bare base belongs to no account.
 pub const OAUTH_BASES: &[&str] = &["google_email", "google_calendar", "microsoft_email", "microsoft_calendar"];
 /// The members of the Email and Calendar cards, by base.
-const EMAIL_BASES: &[&str] = &["email", "google_email", "microsoft_email", "mail_local"];
-const CALENDAR_BASES: &[&str] = &["calendar", "google_calendar", "microsoft_calendar", "calendar_local"];
+pub(crate) const EMAIL_BASES: &[&str] = &["email", "google_email", "microsoft_email", "mail_local"];
+pub(crate) const CALENDAR_BASES: &[&str] = &["calendar", "google_calendar", "microsoft_calendar", "calendar_local"];
 const DAY: i64 = 86_400;
 
 /// The base of a source name: `google_email:<id>` gives `google_email`; a bare name is its own base.

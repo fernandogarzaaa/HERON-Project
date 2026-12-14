@@ -227,6 +227,58 @@ pub struct Suggestion {
     pub session_id: Option<String>,
 }
 
+/// A suggestion card: a `suggestions` row with a kind from the catalog. `prompt` is the run's fixed
+/// template and is never sent to clients.
+#[derive(Debug, Clone, Serialize)]
+pub struct Card {
+    pub id: i64,
+    pub ts: i64,
+    pub kind: String,
+    /// direct | run
+    pub class: String,
+    pub title: String,
+    pub why: String,
+    /// new | approved | accepted | snoozed | dismissed | expired
+    pub status: String,
+    /// [{source, account, ref, label, key}]
+    pub evidence: serde_json::Value,
+    pub params: serde_json::Value,
+    pub expires_at: Option<i64>,
+    pub answered_at: Option<i64>,
+    /// not_useful | done | never | ruled_out
+    pub reason: Option<String>,
+    pub session_id: Option<String>,
+    #[serde(skip)]
+    pub prompt: String,
+}
+
+/// A card to save.
+#[derive(Debug, Clone, PartialEq)]
+pub struct NewCard {
+    pub kind: String,
+    pub class: String,
+    pub title: String,
+    pub why: String,
+    pub prompt: String,
+    pub evidence: serde_json::Value,
+    pub params: serde_json::Value,
+    pub expires_at: Option<i64>,
+}
+
+/// "Don't suggest this again": `kind`, `source` and `key` are each a value or `*`. A rule with
+/// `source` `*` and a `key` is a topic, matched against titles and subjects.
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct SuggestionRule {
+    pub id: i64,
+    pub kind: String,
+    pub source: String,
+    pub key: String,
+    pub label: String,
+    /// card | onboarding | settings
+    pub origin: String,
+    pub created_at: i64,
+}
+
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 pub struct EgressEntry {
     pub id: i64,
@@ -272,7 +324,7 @@ pub const SCHEMA_VERSION: i64 = STEPS.len() as i64;
 type Step = fn(&Connection) -> Result<()>;
 
 /// One entry per data format, in order. Step N takes a database from format N-1 to format N.
-const STEPS: &[Step] = &[to_v1, to_v2, to_v3, to_v4, to_v5, to_v6, to_v7];
+const STEPS: &[Step] = &[to_v1, to_v2, to_v3, to_v4, to_v5, to_v6, to_v7, to_v8];
 
 /// Format 1: what Heron 0.1.0 shipped.
 const SCHEMA_V1: &str = r#"
@@ -645,6 +697,34 @@ fn to_v3(conn: &Connection) -> Result<()> {
             conn.execute_batch(ddl)?;
         }
     }
+    Ok(())
+}
+
+/// To format 8: suggestion cards. A card is a `suggestions` row with a kind from the fixed catalog
+/// (`crate::proactive::catalog`); older rows keep kind `legacy` and behave as before. Rules are the
+/// owner's "don't suggest this again" choices. Only defaulted columns are added, so older clients
+/// keep reading the table.
+fn to_v8(conn: &Connection) -> Result<()> {
+    for (column, ddl) in [
+        ("kind", "ALTER TABLE suggestions ADD COLUMN kind TEXT NOT NULL DEFAULT 'legacy';"),
+        ("class", "ALTER TABLE suggestions ADD COLUMN class TEXT NOT NULL DEFAULT 'run';"),
+        ("evidence", "ALTER TABLE suggestions ADD COLUMN evidence TEXT NOT NULL DEFAULT '[]';"),
+        ("params", "ALTER TABLE suggestions ADD COLUMN params TEXT NOT NULL DEFAULT '{}';"),
+        ("expires_at", "ALTER TABLE suggestions ADD COLUMN expires_at INTEGER;"),
+        ("answered_at", "ALTER TABLE suggestions ADD COLUMN answered_at INTEGER;"),
+        ("reason", "ALTER TABLE suggestions ADD COLUMN reason TEXT;"),
+        ("origin", "ALTER TABLE suggestions ADD COLUMN origin TEXT NOT NULL DEFAULT 'proactive';"),
+    ] {
+        if !has_column(conn, "suggestions", column) {
+            conn.execute_batch(ddl)?;
+        }
+    }
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS suggestion_rules(
+           id INTEGER PRIMARY KEY, kind TEXT NOT NULL DEFAULT '*', source TEXT NOT NULL DEFAULT '*',
+           key TEXT NOT NULL DEFAULT '*', label TEXT NOT NULL, origin TEXT NOT NULL,
+           created_at INTEGER NOT NULL, UNIQUE(kind, source, key));",
+    )?;
     Ok(())
 }
 
@@ -2196,7 +2276,7 @@ impl Store {
         let db = self.db();
         let mut st = db.prepare(
             "SELECT id, ts, title, why, prompt, status, result, session_id FROM suggestions
-             WHERE (?1=0 OR status IN ('new','prepared','done','failed')) ORDER BY id DESC LIMIT ?2",
+             WHERE kind='legacy' AND (?1=0 OR status IN ('new','prepared','done','failed')) ORDER BY id DESC LIMIT ?2",
         )?;
         let v = st
             .query_map(params![open_only as i64, limit as i64], |r| {
@@ -2220,6 +2300,129 @@ impl Store {
                 Ok(Suggestion { id: r.get(0)?, ts: r.get(1)?, title: r.get(2)?, why: r.get(3)?, prompt: r.get(4)?, status: r.get(5)?, result: r.get(6)?, session_id: r.get(7)? })
             })
             .ok()
+    }
+
+    // ---------- suggestion cards (docs/designs/heron-proactive-onboarding.md) ----------
+
+    /// Save a card the proposer made and validation kept. `prompt` is Heron's fixed template for the
+    /// run, built by code from the evidence rows, never text the model wrote.
+    pub fn add_card(&self, card: &NewCard) -> Result<i64> {
+        let db = self.db();
+        db.execute(
+            "INSERT INTO suggestions(ts, title, why, prompt, kind, class, evidence, params, expires_at, origin) VALUES (?,?,?,?,?,?,?,?,?,'proactive')",
+            params![now_ts(), card.title, card.why, card.prompt, card.kind, card.class, card.evidence.to_string(), card.params.to_string(), card.expires_at],
+        )?;
+        Ok(db.last_insert_rowid())
+    }
+
+    fn card_rows(&self, sql: &str, args: &[&dyn rusqlite::ToSql]) -> Result<Vec<Card>> {
+        let db = self.db();
+        let mut st = db.prepare(sql)?;
+        let v = st
+            .query_map(args, |r| {
+                let json = |s: String| serde_json::from_str(&s).unwrap_or(serde_json::Value::Null);
+                Ok(Card {
+                    id: r.get(0)?,
+                    ts: r.get(1)?,
+                    kind: r.get(2)?,
+                    class: r.get(3)?,
+                    title: r.get(4)?,
+                    why: r.get(5)?,
+                    status: r.get(6)?,
+                    evidence: json(r.get(7)?),
+                    params: json(r.get(8)?),
+                    expires_at: r.get(9)?,
+                    answered_at: r.get(10)?,
+                    reason: r.get(11)?,
+                    session_id: r.get(12)?,
+                    prompt: r.get(13)?,
+                })
+            })?
+            .collect::<rusqlite::Result<_>>()?;
+        Ok(v)
+    }
+
+    const CARD_COLUMNS: &'static str = "id, ts, kind, class, title, why, status, evidence, params, expires_at, answered_at, reason, session_id, prompt";
+
+    /// Cards newest first. `open_only` keeps the ones still waiting for an answer.
+    pub fn list_cards(&self, open_only: bool, limit: usize) -> Result<Vec<Card>> {
+        self.card_rows(
+            &format!("SELECT {} FROM suggestions WHERE kind!='legacy' AND (?1=0 OR status='new') ORDER BY id DESC LIMIT ?2", Self::CARD_COLUMNS),
+            &[&(open_only as i64), &(limit as i64)],
+        )
+    }
+
+    /// Cards made at or after `since`, newest first (for the daily cap and the 14-day card key check).
+    pub fn cards_since(&self, since: i64) -> Result<Vec<Card>> {
+        self.card_rows(&format!("SELECT {} FROM suggestions WHERE kind!='legacy' AND ts>=?1 ORDER BY id DESC", Self::CARD_COLUMNS), &[&since])
+    }
+
+    /// A card by id. None for a legacy suggestion, which keeps its old routes.
+    pub fn get_card(&self, id: i64) -> Option<Card> {
+        self.card_rows(&format!("SELECT {} FROM suggestions WHERE kind!='legacy' AND id=?1", Self::CARD_COLUMNS), &[&id]).ok()?.into_iter().next()
+    }
+
+    /// Record the owner's answer. The session is kept once set.
+    pub fn answer_card(&self, id: i64, status: &str, reason: Option<&str>, session_id: Option<&str>) -> Result<bool> {
+        let n = self.db().execute(
+            "UPDATE suggestions SET status=?2, reason=COALESCE(?3,reason), session_id=COALESCE(?4,session_id), answered_at=?5 WHERE id=?1 AND kind!='legacy'",
+            params![id, status, reason, session_id, now_ts()],
+        )?;
+        Ok(n > 0)
+    }
+
+    /// Open cards whose time has passed become `expired`. Returns how many.
+    pub fn expire_cards(&self, now: i64) -> Result<usize> {
+        Ok(self.db().execute("UPDATE suggestions SET status='expired' WHERE kind!='legacy' AND status='new' AND expires_at IS NOT NULL AND expires_at<=?1", [now])?)
+    }
+
+    /// The owner's latest answers to cards, newest first: (kind, approved). Only answers that say
+    /// something about usefulness count: approved is yes; "not useful" and "don't suggest" are no.
+    pub fn card_answers(&self, limit: usize) -> Result<Vec<(String, bool)>> {
+        let db = self.db();
+        let mut st = db.prepare(
+            "SELECT kind, status FROM suggestions WHERE kind!='legacy' AND (status='approved' OR (status='dismissed' AND reason IN ('not_useful','never')))
+             ORDER BY COALESCE(answered_at, ts) DESC, id DESC LIMIT ?1",
+        )?;
+        let v = st.query_map([limit as i64], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)? == "approved")))?.collect::<rusqlite::Result<_>>()?;
+        Ok(v)
+    }
+
+    /// The owner's "don't suggest this again" rules, oldest first.
+    pub fn suggestion_rules(&self) -> Result<Vec<SuggestionRule>> {
+        let db = self.db();
+        let mut st = db.prepare("SELECT id, kind, source, key, label, origin, created_at FROM suggestion_rules ORDER BY id")?;
+        let v = st
+            .query_map([], |r| Ok(SuggestionRule { id: r.get(0)?, kind: r.get(1)?, source: r.get(2)?, key: r.get(3)?, label: r.get(4)?, origin: r.get(5)?, created_at: r.get(6)? }))?
+            .collect::<rusqlite::Result<_>>()?;
+        Ok(v)
+    }
+
+    /// Add a rule, or return the id of the same rule already saved.
+    pub fn add_suggestion_rule(&self, kind: &str, source: &str, key: &str, label: &str, origin: &str) -> Result<i64> {
+        let db = self.db();
+        db.execute(
+            "INSERT OR IGNORE INTO suggestion_rules(kind, source, key, label, origin, created_at) VALUES (?,?,?,?,?,?)",
+            params![kind, source, key, label, origin, now_ts()],
+        )?;
+        Ok(db.query_row("SELECT id FROM suggestion_rules WHERE kind=? AND source=? AND key=?", params![kind, source, key], |r| r.get(0))?)
+    }
+
+    pub fn delete_suggestion_rule(&self, id: i64) -> Result<bool> {
+        Ok(self.db().execute("DELETE FROM suggestion_rules WHERE id=?", [id])? > 0)
+    }
+
+    /// Items of a source family added after `after_id`, oldest first (new mail for suggestion cards).
+    pub fn knowledge_after_family(&self, base: &str, after_id: i64, limit: usize) -> Result<Vec<KnowledgeItem>> {
+        self.knowledge_rows(
+            &format!("SELECT id, source, ref, title, body, ts FROM knowledge WHERE {} AND id>?2 ORDER BY id LIMIT ?3", family_match("source", "?1")),
+            &[&base, &after_id, &(limit as i64)],
+        )
+    }
+
+    /// The newest knowledge id of all, so a pass can move its cursor past what it has read.
+    pub fn max_knowledge_id_all(&self) -> i64 {
+        self.db().query_row("SELECT COALESCE(MAX(id),0) FROM knowledge", [], |r| r.get(0)).unwrap_or(0)
     }
 
     /// The conversation the user last said something in (empty ones, opened and closed, do not count).
@@ -3028,7 +3231,7 @@ mod upgrade_tests {
         let s = Store::in_memory().unwrap();
         let text = shape(&s.db()).join("\n");
         let fingerprint: String = Sha256::digest(text.as_bytes()).iter().take(8).map(|b| format!("{b:02x}")).collect();
-        assert_eq!((SCHEMA_VERSION, fingerprint.as_str()), (7, "b017f4a4575c523d"), "the schema is now:\n{text}");
+        assert_eq!((SCHEMA_VERSION, fingerprint.as_str()), (8, "f0a49a7179810c11"), "the schema is now:\n{text}");
     }
 
     fn parked(s: &Store, n: usize) -> i64 {

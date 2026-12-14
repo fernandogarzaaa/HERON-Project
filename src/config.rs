@@ -213,6 +213,13 @@ pub struct AgentConfig {
     /// Do not come up with suggestions while the user is in the middle of something: wait until the
     /// folder has been quiet for this many seconds.
     pub proactive_quiet_secs: u64,
+    /// What suggestion cards may be made from: `mail` and `calendar` (docs/designs/heron-proactive-onboarding.md).
+    /// Empty (the default) makes no cards. Cards are only ever offered; none starts without a click.
+    pub proactive_sources: Vec<String>,
+    /// The most suggestion cards made in any 24 hours.
+    pub proactive_daily_cap: u32,
+    /// The most suggestion cards left unanswered at once.
+    pub proactive_open_cap: u32,
     /// Daily token budget for work Heron starts on its own (suggestions, preparing, taking over,
     /// reflection). 0 = no limit. Reminders you scheduled yourself always run.
     pub background_tokens_per_day: u64,
@@ -388,6 +395,9 @@ impl Default for AgentConfig {
             proactive_interval_mins: 30,
             proactive_allow: vec!["write_file:*".into(), "edit_file:*".into()],
             proactive_quiet_secs: 180,
+            proactive_sources: vec![],
+            proactive_daily_cap: 8,
+            proactive_open_cap: 5,
             background_tokens_per_day: 150_000,
             daily_token_limit: 0,
             monthly_token_limit: 0,
