@@ -187,7 +187,7 @@ mod tests {
         let c = ctx(dir.path());
         std::fs::write(c.workspace.join("notes.md"), "# Notes\n\n- first\n").unwrap();
         let out = make(&json!({"path": "out/notes.docx", "source": "notes.md"}), &c, &[Format::Docx, Format::Pdf]).await.unwrap();
-        assert!(out.contains("out/notes.docx"), "{out}");
+        assert!(out.replace('\\', "/").contains("out/notes.docx"), "{out}");
         let first = std::fs::read(c.workspace.join("out/notes.docx")).unwrap();
         assert!(first.starts_with(b"PK"));
         // Edit the Markdown and make it again: the old file is checkpointed, and undo restores it.
