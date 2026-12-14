@@ -376,6 +376,7 @@ struct MemoryView: View {
     @State private var editingID: Int?
     @State private var draft = ""
     @State private var addText = ""
+    @State private var reviewing = false
     @FocusState private var searchFocused: Bool
 
     private var memory: MemoryStore { model.memory }
@@ -392,6 +393,9 @@ struct MemoryView: View {
                             .foregroundStyle(theme.ink2)
                     }
                     controls
+                    if let message = memory.actionError {
+                        Text(message).font(HeronFont.callout).foregroundStyle(theme.danger).fixedSize(horizontal: false, vertical: true)
+                    }
                     if !memory.toCheck.isEmpty { section("To check", memory.toCheck, checking: true) }
                     if !memory.confirmed.isEmpty { section("Confirmed", memory.confirmed, checking: false) }
                 }
@@ -433,6 +437,12 @@ struct MemoryView: View {
             .padding(6).frame(width: 180)
             .background(RoundedRectangle(cornerRadius: Radius.control, style: .continuous).fill(theme.raised))
             Button("Search") { searchFocused = true }.keyboardShortcut("f", modifiers: .command).opacity(0).frame(width: 0)
+            Button(memory.unconfirmedCount > 0 ? "Review \(memory.unconfirmedCount) waiting…" : "Review…") { reviewing = true }
+                .buttonStyle(HButtonStyle(.secondary))
+                .help("Go through what Heron remembers one at a time: confirm, reword or forget each.")
+        }
+        .sheet(isPresented: $reviewing, onDismiss: { Task { await memory.load() } }) {
+            MemoryReviewView(store: model.memoryReview, onDone: { reviewing = false })
         }
     }
 

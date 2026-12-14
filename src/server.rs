@@ -141,6 +141,7 @@ impl ServerState {
 }
 
 mod ask_rules_api;
+mod memory_review_api;
 
 type S = State<Arc<ServerState>>;
 type ApiResult = std::result::Result<Json<Value>, ApiError>;
@@ -251,6 +252,8 @@ fn build_router(app: Arc<App>, token: String, loopback_only: bool, http: crate::
         .route("/memories", get(list_memories).post(add_memory))
         .route("/memories/{id}", post(edit_memory).delete(delete_memory))
         .route("/memories/{id}/confirm", post(confirm_memory))
+        .route("/memories/{id}/history", get(memory_review_api::memory_history))
+        .route("/memories/{id}/revise", post(memory_review_api::revise_memory))
         .route("/agents", get(list_named_agents).post(add_named_agent))
         .route("/agents/{id}", post(edit_named_agent).delete(archive_named_agent))
         .route("/tasks", get(list_tasks).post(add_task))

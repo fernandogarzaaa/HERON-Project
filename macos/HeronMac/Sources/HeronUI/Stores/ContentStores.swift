@@ -146,6 +146,8 @@ public final class MemoryStore {
     public private(set) var loadState: LoadState = .idle
     /// The memory just forgotten, so the view can offer Undo for 5 seconds.
     public private(set) var lastForgotten: Memory?
+    /// Why the last edit failed, shown on the Memory screen until the next one succeeds.
+    public private(set) var actionError: String?
 
     public init(client: any CoreClientProtocol) { self.client = client }
 
@@ -190,13 +192,17 @@ public final class MemoryStore {
 
     public func clearUndo() { lastForgotten = nil }
 
-    /// The core has no update route, so an edit is a forget plus an add (DESIGN-CHOICES.md).
+    /// New wording through `POST /api/memories/{id}/revise`: the old wording is kept as history, and a memory
+    /// still waiting for the owner keeps waiting, with its source. A failure is kept in `actionError`.
     public func edit(_ m: Memory, content: String) async {
         let text = content.trimmingCharacters(in: .whitespacesAndNewlines)
         guard text.count >= 3, text != m.content else { return }
-        // A save that only changes case or punctuation updates `m` itself; the old row goes only
-        // once a different one holds the new words.
-        if let id = await restore(m, content: text), id != m.id { try? await client.deleteMemory(id: m.id) }
+        do {
+            _ = try await client.reviseMemory(id: m.id, content: text)
+            actionError = nil
+        } catch {
+            actionError = describe(error)
+        }
         await load()
     }
 

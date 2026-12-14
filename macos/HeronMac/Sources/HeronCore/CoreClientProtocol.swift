@@ -54,6 +54,11 @@ public protocol CoreClientProtocol: Sendable {
     func addMemory(content: String, kind: String, source: String, confirmed: Bool) async throws -> Int  // POST /api/memories
     func confirmMemory(id: Int) async throws                                 // POST /api/memories/{id}/confirm
     func deleteMemory(id: Int) async throws                                  // DELETE /api/memories/{id}
+    /// `POST /api/memories/{id}/revise {"content"}`: new wording that keeps the memory's standing (one still waiting for the
+    /// owner keeps waiting). The old wording is kept as history. Returns the id of the current row.
+    func reviseMemory(id: Int, content: String) async throws -> Int          // POST /api/memories/{id}/revise
+    /// `GET /api/memories/{id}/history`: the earlier wordings, newest first.
+    func memoryHistory(id: Int) async throws -> [String]                     // GET /api/memories/{id}/history
     func tasks() async throws -> [TaskItem]                                  // GET /api/tasks
     func addTask(title: String, due: String?) async throws -> Int            // POST /api/tasks
     func setTaskDone(id: Int, done: Bool) async throws                       // POST /api/tasks/{id}

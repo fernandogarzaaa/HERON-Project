@@ -158,6 +158,8 @@ struct PreviewData {
     var suggestions: [Suggestion] = []
     var parked: [ParkedApproval] = []
     var memories: [Memory] = []
+    /// Earlier wordings by the id of the row that holds the current one, newest first.
+    var memoryHistories: [Int: [String]] = [:]
     var tasks: [TaskItem] = []
     var schedules: [ScheduleItem] = []
     var audit: [AuditEntry] = []
