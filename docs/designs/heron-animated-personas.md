@@ -1,7 +1,7 @@
 # Phase 3: Heron animated personas
 
 *   **Author:** fernandogarzaaa (drafted with Hark)
-*   **Status:** Draft, design only. The owner asked for it on 2026-12-15. **No code lands until Agent Link merges** (see [§6](#6-agent-link-dependency)).
+*   **Status:** Decided by Hark for the owner; code gated on Agent Link Phases 1–2. The owner asked for the design on 2026-12-15 and delegated its decisions to Hark the same day (see [Decisions (2026-12-15)](#8-decisions-2026-12-15) and [§6](#6-agent-link-dependency)).
 *   **Date:** 2026-12-15
 *   **Read at:** `main` = `5b323a7c` ("feat(mac): speak replies through one audio engine (#198)"). Line numbers below are from that commit.
 *   **Depends on:** [agent-link.md](agent-link.md) (approved 2026-12-10, Phase 1 being built). This doc only reads it and changes nothing in it.
@@ -135,9 +135,11 @@ Today the avatar is drawn in code with SwiftUI `Canvas` and has no image assets 
 | **Lottie (`.json` / `.lottie`)** | No state machine; one clip per state plus transition clips | JSON, often 20–200 KB per clip; adds `lottie-ios` | Apache-2.0 | After Effects + Bodymovin, or LottieFiles | Widest artist pool. Transitions are cut, not blended. |
 | **Sprite sheet (PNG frames)** | One strip per state | Large at 2x/3x; no dependency | Ours | Any tool | Simplest to validate. Memory grows with frame count. |
 
-**Recommendation:** procedural stays the default and the fallback. Packs start as sprite sheets (no new dependency), and a spike compares Rive and Lottie on CPU and binary size before either is added. A pack is a folder in `~/Library/Application Support/Heron/personas/<pack-id>/` with a `manifest.json` (format, one entry per state, frame rate, licence, author) and its files. A pack that lacks a state falls back to the procedural look for that state; a pack can never remove the approval badge, the error badge or the outside-content mark, which are drawn on top by `AvatarView`.
+**Decision (D3): built-in SwiftUI drawing is the one animation format.** Every look, including every pack, is drawn by `Canvas` and `TimelineView` through `AvatarLook.make(state:reduceMotion:)`. Rive is not adopted: `rive-ios` ships as a prebuilt binary `RiveRuntime.xcframework` (its `Package.swift` is a single `binaryTarget`), with its own C++ runtime and renderer. That would be the Mac package's first dependency, against the "no package dependencies and no resource bundles" rule at the top of `macos/HeronMac/Package.swift` (heron-v1.md item 40), and it is closed binary code inside the process that holds approvals. Lottie (no state machine, cut transitions) and sprite sheets (memory grows with frames, a resource path the package avoids) are not adopted either.
 
-Packs are files the owner adds. They are parsed as data only: no scripts, no remote URLs. A Rive or Lottie file that references a remote image is rejected at import.
+A **pack** is therefore a style, not a movie: a folder in `~/Library/Application Support/Heron/personas/<pack-id>/` with a `manifest.json` that picks one of the built-in shapes (`ripple`, `heron`, `monogram`) and sets bounded parameters per state (palette from the token set, glyph, motion amplitude and speed within fixed ranges), plus at most one optional still PNG per state for the `image` look, read from disk at runtime (not a bundle resource), capped at 512 KB each. A pack that lacks a state falls back to the procedural default for that state; a pack can never remove the approval badge, the error badge or the outside-content mark, which are drawn on top by `AvatarView`.
+
+Packs are files the owner adds. They are parsed as data only: no scripts, no remote URLs, no prompt text, no traits. A manifest field outside the schema, or a parameter outside its range, rejects the whole pack at import. Rive would be reconsidered only if the owner later wants artist-authored animation that `Canvas` cannot draw, and only after the §3.4 budget is measured for it.
 
 ### 3.4 Reduced motion and battery
 
@@ -146,13 +148,24 @@ Packs are files the owner adds. They are parsed as data only: no scripts, no rem
 *   **Thermal state** `.serious` or `.critical`: every loop stops.
 *   **Not visible:** when the window is occluded, minimized or the screen is locked, the `TimelineView` is not driven. The menu-bar icon never animates more than today.
 *   **Idle settles:** the `idle` breathe loop stops after 60 s without events and resumes on the next event.
-*   **Budget (to measure, not assumed):** under 1% of one core while `idle` animates, under 3% while `thinking`, on the owner's M-series Mac, measured with Instruments in the spike.
+*   **Budget (D4, a gate for P3-3 and P3-5):** measured as the Heron app process's CPU above its own baseline with the avatar hidden, on the owner's M-series Mac, window visible, 60 Hz display:
+
+    | Condition | CPU (average, % of one core) | Peak (any 1 s sample) |
+    |---|---|---|
+    | `idle` breathing | ≤ 1.0% | ≤ 3% |
+    | `thinking`, `acting`, `speaking`, `refused` animating | ≤ 3.0% | ≤ 8% |
+    | `idle` settled (60 s, no events), occluded, minimized, locked, or thermal `.serious` | ≤ 0.1% (no frames drawn) | — |
+    | Reduce Motion on, any state | ≤ 0.5% | — |
+    | Low Power Mode or battery < 20%, animating state at 15 fps | ≤ 1.5% | ≤ 4% |
+
+    Also: Activity Monitor "Energy Impact" for the app stays in the same band as with the avatar hidden; the avatar adds ≤ 10 MB resident memory; a one-hour on-battery run with the avatar cycling states drains ≤ 1 percentage point more than the same hour with it hidden.
+*   **Measurement plan.** (1) A debug-only launch flag replays a recorded `CoreEvent` stream that holds each state for 5 minutes, so every run is the same. (2) For each condition above, record `sudo powermetrics -i 1000 --samplers tasks,cpu_power` filtered to the Heron process, plus a Time Profiler trace in Instruments for the worst state; the baseline is the same replay with the avatar hidden. (3) Run on mains and on battery, with Reduce Motion off and on, and once in Low Power Mode. (4) The one-hour drain test reads `pmset -g batt` at the start and end, two runs each way. (5) Results go in a "Measured budget" section appended to this doc in the P3-3 PR, with the machine model and macOS version; P3-3 does not merge while any row is over budget. (6) In CI, a Swift test asserts that the settled, occluded and Reduce Motion looks request no `TimelineView` animation schedule, so the "no frames drawn" rows cannot regress silently.
 
 ## 4. Self-model
 
 ### 4.1 What Heron can report
 
-A read-only core endpoint, `GET /api/self` (name open), returns Heron's own state for the current session as structured data. The model gets a short summary of it in the prompt and a `describe_self` read tool (`Effect::LocalRead`) for detail. The app renders it as a "What Heron can do right now" panel. Every field carries the record it came from.
+A read-only core endpoint, `GET /self` (D9), returns Heron's own state for the current session as structured data. The model gets a short summary of it in the prompt and a `describe_self` read tool (`Effect::LocalRead`) for detail. The app renders it as a "What Heron can do right now" panel. Every field carries the record it came from.
 
 | Report | Built from | Example line |
 |---|---|---|
@@ -210,7 +223,7 @@ Traits are a small fixed set of dials, each with a few named steps. They render 
 | **Owner edit** | Changes a dial or `persona.md` in Settings | Applied, versioned. |
 | **Reset** | "Reset tone" or Reset on a version | Applied, versioned (a reset is a version too). |
 
-Observed signals need at least 3 consistent signals across at least 2 days before a proposal, at most one proposal per trait per week, and one step at a time. Whether a one-step observed change may apply automatically (and be shown afterwards) is open question PQ2; this design defaults to propose-only.
+Observed signals need at least 3 consistent signals across at least 2 days before a proposal, at most one proposal per trait per week, and one step at a time. Observed changes are always proposals and never apply automatically (D2).
 
 ### 5.3 Versions, the history view, diff and reset
 
@@ -235,7 +248,7 @@ Tainted content must never change a persona.
 
 ## 6. Agent Link dependency
 
-Owner decision: **design now, hold the code until Agent Link merges.** Below is the exact overlap, read from agent-link.md's work-unit table and file list.
+Decision (D1, 2026-12-15): **code starts once Agent Link Phases 1–2 are verified on `main`**, meaning the `verify-p2` gate in agent-link.md's work-unit table passes on `main`. It does not wait for Agent Link Phase 3 (identity) or for this whole design to be finished. Below is the exact overlap, read from agent-link.md's work-unit table and file list.
 
 ### 6.1 Overlaps with Agent Link (these wait)
 
@@ -261,33 +274,40 @@ These touch no Agent Link path (`src/link/**`, `speak_first.rs`, voice routes, `
 *   **Copy rule** in the Safety block and `persona::DEFAULT`, plus the eval set (§2.2).
 *   **Persona records in the core** (`agent_id`, look, traits), without any Mac UI.
 
-**What waits on Agent Link merging:** every Mac change (states, looks, packs, history view, Personas tab), anything about listening, audio speaking, presence or the menu bar, and per-persona voices. **What waits on Agent Link Phase 3 identity specifically:** voice-applied changes and any copy implying Heron knows who is speaking.
-
-Per the owner, even the independent items are held until Agent Link merges; the list says what can go first after that, and what can be built in parallel with Agent Link Phase 3 if the owner chooses.
+**What waits on `verify-p2` on `main`:** everything, including the independent items above, so no Phase 3 code branch is open while Agent Link Phases 1–2 are still moving. After that gate, P3-1 to P3-5 proceed and may run in parallel with Agent Link Phase 3, staying off its paths. **What waits on Agent Link Phase 3 identity specifically (full `verify`):** voice-applied changes, per-persona voices that depend on U9/U10, and any copy implying Heron knows who is speaking (P3-6).
 
 ## 7. Phased rollout
 
 | Phase | Contents | Gate |
 |---|---|---|
 | **P3-0 (this PR)** | Design doc only | Owner review |
-| **P3-1 Honest core** | Copy rule (Safety block, `DEFAULT`, eval), `tool_end.decision`, self-model API + `describe_self`, persona versions for today's `persona.md` | Agent Link merged (see PQ1); `cargo test`, clippy, new tests: `self_model_line_without_source_is_dropped`, `self_model_redacts_in_tainted_session`, `persona_save_writes_version`, `persona_reset_is_a_version` |
+| **P3-1 Honest core** | Copy rule (Safety block, `DEFAULT`, eval), `tool_end.decision`, self-model API + `describe_self`, persona versions for today's `persona.md` | Agent Link `verify-p2` passing on `main` (D1); `cargo test`, clippy, new tests: `self_model_line_without_source_is_dropped`, `self_model_redacts_in_tainted_session`, `persona_save_writes_version`, `persona_reset_is_a_version` |
 | **P3-2 Traits** | Trait store, Tone block, explicit-feedback path, proposals, tainted refusal | P3-1; tests: `trait_change_refused_when_tainted`, `policy_identical_across_traits`, `safety_block_identical_across_traits` |
 | **P3-3 Mac states** | `acting`, `refused`, `listening` (fed by Agent Link), outside-content mark, Reduce Motion and battery rules | Agent Link Phase 2 (`verify-p2`) on `main`; Swift tests for each transition and Reduce Motion look; snapshot re-record named in the PR |
 | **P3-4 Personas and history** | Personas per agent, core-owned look, migration from `avatarStyle`, "How Heron has changed" view with diff and reset, Personas settings | P3-2, P3-3 |
-| **P3-5 Packs** | Sprite-sheet packs, import validation; Rive/Lottie spike, then one of them if the spike passes the CPU budget | P3-4; spike doc records measured CPU and binary size |
+| **P3-5 Packs** | Data-only style packs drawn by `Canvas` (D3), optional still image per state, import validation | P3-4; the §3.4 budget re-measured with a pack active and recorded in this doc |
 | **P3-6 Voice and identity** | Per-persona voice, voice-originated proposals applied only under an `Owner` verdict | Agent Link Phase 3 (U9, U10, U13) merged and "Trust my verified voice" on |
 
 Each phase works alone and can stop there.
 
-## 8. Open questions
+## 8. Decisions (2026-12-15)
 
-*   **PQ1: What does "Agent Link lands" mean for the hold?** Phase 1 merged, `verify-p2` (Phases 1–2), or the full `verify` including identity? Proposed: P3-1 and P3-2 start after `verify-p2`; P3-6 waits for full `verify`.
-*   **PQ2: May an observed one-step trait change apply automatically** (shown afterwards and undoable), or must every observed change be approved? Default here: propose-only.
-*   **PQ3: Rive or Lottie** for packs, or sprites only? Decided by the P3-5 spike.
-*   **PQ4: Should "recent mistakes" include memories the owner deleted or edited?** The memory routes allow edit and delete (`server.rs:249`), but whether a deletion is recorded with its reason needs checking before it can be a sourced line.
-*   **PQ5: Phone and Telegram.** Do personas show there (name and tone only, no animation)? Proposed: tone and name yes, look no.
-*   **PQ6: Copy rule strictness.** Should Heron answer "are you conscious?" with a fixed line, or in its own words under the rule? Proposed: own words, eval-checked.
-*   **PQ7: Persona count cap.** 8 extra personas per agent is a guess.
+The owner delegated these decisions to Hark on 2026-12-15. Each replaces an open question from the first draft (PQ numbers kept for reference).
+
+*   **D1 (PQ1) Code starts after Agent Link `verify-p2` passes on `main`.** P3-1 to P3-5 start then; P3-6 waits for Agent Link's full `verify`. Rationale: Phases 1–2 are when the shared Mac files (avatar, menu bar, Settings, audio) stop moving, and waiting for identity would block work that never needs it.
+*   **D2 (PQ2) Observed trait changes are propose-only, always.** Each needs the owner's tap. Rationale: auto-apply would turn passive signals into a write path into the prompt, and asking costs at most one card per trait per week.
+*   **D3 (PQ3) One animation format: built-in SwiftUI drawing (`Canvas` + `TimelineView`).** No Rive, Lottie or sprite sheets; packs are data-only style manifests (§3.3). Rationale: `rive-ios` is a prebuilt binary framework with its own renderer and would be the Mac package's first dependency, against its stated no-dependency rule; `Canvas` already drives the shipped avatar and is a pure, replay-testable function.
+*   **D4 (§3.4) CPU and battery budget:** ≤ 1% of one core idle-breathing, ≤ 3% in active states, ≤ 0.1% when settled or not visible, ≤ 1 percentage point extra battery per hour, confirmed by the §3.4 measurement plan before P3-3 merges. Rationale: the avatar is ambient, so it should cost about what a menu-bar clock does, and hard numbers make the gate checkable.
+*   **D5 (PQ4) "Recent mistakes" excludes memories the owner edited or deleted.** Rationale: a deletion is the owner tidying, not evidence Heron erred, and keeping deleted memory text to cite it would keep what the owner chose to remove.
+*   **D6 (PQ5) Phone, Telegram and the web UI get the persona's name and tone, not its look.** Rationale: the Tone block is rendered in the core, so every channel gets it for free; those surfaces have no avatar, and a static image adds nothing to trust.
+*   **D7 (PQ6) Heron answers "are you conscious?" in its own words under the copy rule, never a canned line.** The Safety-block line is the floor and the §2.2 eval checks it; the eval becomes gating once stable over 20 runs. Rationale: a fixed line reads as evasive, while the rule plus the eval keeps every answer factual.
+*   **D8 (PQ7) At most 8 extra personas per agent (9 including the default); no automatic cap on version history.** Rationale: 9 fits the conversation-header switcher without scrolling. History rows are small (traits plus at most 4,000 characters, about 2 MB per 500 versions), pruning would break "reset to any version", and the owner's "Delete history" stays.
+*   **D9 The self-model route is `GET /self`.** Rationale: it matches the core's existing unprefixed routes (`/runs`, `/grants`, `/egress`).
+*   **Safety stance, unchanged and binding on every decision above:** Heron makes no consciousness or feelings claims (§2.2); traits, personas and packs never touch permission mode, rules, grants, approvals, memory trust, egress or the Safety block (§5.1); and only owner-typed turns in an untainted session can change a persona (§5.4).
+
+## Open questions
+
+*   None needs a product decision. The only open items are measurements, settled on the owner's Mac by the §3.4 plan during P3-3: the measured CPU and battery figures, and whether the 60 s idle-settle delay needs tuning to hold the idle row.
 
 ## 9. Risks and mitigations
 
@@ -298,10 +318,10 @@ Each phase works alone and can stop there.
 | A trait weakens warnings or approvals | Owner approves something without the facts | Approval detail and warnings are outside the trait store; policy and Safety-block identity tests |
 | Self-model leaks private paths or memories to a room or a web page | Privacy | Counts-only in tainted and desk sessions; full panel owner-only |
 | Self-model invents | Owner trusts a false statement about permissions | No source, no line; `describe_self` is the only source the model may cite |
-| Animation drains battery or CPU | Owner turns it off, or the Mac runs hot | Budget measured in the spike; Low Power, thermal, occlusion and idle-settle rules; procedural fallback |
-| Merge conflicts with Agent Link | Lost work, broken snapshots | No code until Agent Link merges; Mac work after `verify-p2`; P3-1/P3-2 touch no Agent Link path |
-| Persona packs carry hostile content | Remote fetches, crashes | Data-only manifest, no remote URLs, size cap, procedural fallback per state, badges and outside-content mark always drawn on top |
-| History grows without bound | Disk use | Versions are small (traits plus a text up to 4,000 chars); "Delete history" for the owner; optional cap of 500 versions per persona (open) |
+| Animation drains battery or CPU | Owner turns it off, or the Mac runs hot | Hard budget and measurement plan (§3.4, D4) gate P3-3; Low Power, thermal, occlusion and idle-settle rules; procedural fallback |
+| Merge conflicts with Agent Link | Lost work, broken snapshots | No code until Agent Link `verify-p2` passes on `main` (D1); P3-1/P3-2 touch no Agent Link path; P3-6 waits for full `verify` |
+| Persona packs carry hostile content | Remote fetches, crashes | Data-only manifest, no remote URLs, size cap, `Canvas`-only rendering (D3), procedural fallback per state, badges and outside-content mark always drawn on top |
+| History grows without bound | Disk use | Versions are small (traits plus a text up to 4,000 chars); "Delete history" for the owner; no automatic cap (D8) |
 | Eval is noisy | Flaky CI | Eval scored, not gating, until it is stable over 20 runs |
 
 --------------------------------------------------------------------------------
