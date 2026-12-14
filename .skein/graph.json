@@ -607,11 +607,12 @@
     "shipped": {},
     "status": "claimed",
     "title": "Gate for Phases 1-2",
-    "version": 2,
+    "version": 3,
     "worktree": {
       "base_branch": "281e39399f75a4657ed8a0b30e9900dcd5c0650c",
-      "branch": null,
-      "path": null
+      "base_commit": "281e39399f75a4657ed8a0b30e9900dcd5c0650c",
+      "branch": "skein/AL-verify-p2",
+      "path": "/Users/inan/Documents/PERSONAL/HERON-Project/.claude/worktrees/agent-link-p2/.skein/worktrees/AL-verify-p2"
     }
   },
   "HS-W1": {
