@@ -16,6 +16,7 @@ enum ComputerUseApp {
     private static var presenter: AlertPresenter?
     /// The co-pilot overlays (ghost cursor; dedicated display), held here: the bridge keeps them weakly.
     private static var overlay: DriverOverlay?
+    private static var frame: DisplayFramePanel?
     private static let pill = DrivingPill()
 
     /// The core started or restarted on `endpoint`. Every permit from before is dropped (CUJ 6).
@@ -31,15 +32,34 @@ enum ComputerUseApp {
             let book = PermitBook()
             let presenter = AlertPresenter()
             self.presenter = presenter
-            let bridge = DriverBridge(desktop: SystemDesktop(), book: book, presenter: presenter,
+            let desktop = SystemDesktop()
+            let bridge = DriverBridge(desktop: desktop, book: book, presenter: presenter,
                                       policy: { AppPolicy(defaults: .standard) })
             self.bridge = bridge
+            var overlays: [DriverOverlay] = []
             if GhostCursor.enabled(.standard) {
-                let ghost = GhostCursorOverlay(view: GhostCursorPanel(), primaryHeight: { CGDisplayBounds(CGMainDisplayID()).height })
-                self.overlay = ghost
-                await bridge.setOverlay(ghost)
+                overlays.append(GhostCursorOverlay(view: GhostCursorPanel(), primaryHeight: { CGDisplayBounds(CGMainDisplayID()).height }))
             }
-            book.onChange = { live in Task { @MainActor in pill.show(live) } }
+            // The dedicated display, when the owner chose one and it is connected.
+            var frame: DisplayFramePanel?
+            if let id = DisplayChoice.chosen(.standard), DisplayFramePanel.screen(for: id) != nil {
+                overlays.append(DedicatedDisplayOverlay(desktop: desktop, policy: DisplayPolicy(bounds: CGDisplayBounds(id))))
+                let panel = DisplayFramePanel(displayID: id)
+                panel.onStop = { stopDriving() }
+                frame = panel
+            }
+            self.frame = frame
+            if !overlays.isEmpty {
+                let overlay = CompositeOverlay(overlays)
+                self.overlay = overlay
+                await bridge.setOverlay(overlay)
+            }
+            book.onChange = { live in
+                Task { @MainActor in
+                    pill.show(live)
+                    ComputerUseApp.frame?.show(live != nil)
+                }
+            }
             pill.onStop = { stopDriving() }
             StopHotKey.install { stopDriving() }
             await run(bridge: bridge, connection: connection, book: book)
@@ -56,6 +76,8 @@ enum ComputerUseApp {
         connection = nil
         presenter = nil
         overlay = nil
+        frame?.show(false)
+        frame = nil
         pill.show(nil)
     }
 

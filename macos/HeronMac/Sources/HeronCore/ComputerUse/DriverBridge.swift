@@ -61,14 +61,15 @@ public protocol DriverOverlay: AnyObject, Sendable {
     func willAct(on frame: CGRect, bundleID: String) async
     /// Whether a window may be acted on; `nil` means yes. A refusal answers that code.
     func refusal(forWindow frame: CGRect, bundleID: String) -> DriverError?
-    /// The driver observed a permitted app for the first time in this permit.
-    func didFirstObserve(bundleID: String, windowFrame: CGRect)
+    /// The driver observed a permitted app for the first time in this permit. True when the
+    /// overlay moved its window (onto the dedicated display), so the driver reads it again.
+    func didFirstObserve(bundleID: String, windowFrame: CGRect) -> Bool
 }
 
 public extension DriverOverlay {
     func willAct(on frame: CGRect, bundleID: String) async {}
     func refusal(forWindow frame: CGRect, bundleID: String) -> DriverError? { nil }
-    func didFirstObserve(bundleID: String, windowFrame: CGRect) {}
+    func didFirstObserve(bundleID: String, windowFrame: CGRect) -> Bool { false }
 }
 
 /// Runs each `computer_request` through the checks, in order, and stops at the first failure
@@ -188,13 +189,16 @@ public actor DriverBridge {
     /// never leave the driver.
     private func read(_ bundle: String) -> ElementTree? {
         guard var tree = desktop.observe(bundleID: bundle) else { return nil }
+        if observed[bundle] == nil, overlay?.didFirstObserve(bundleID: bundle, windowFrame: tree.windowFrame) == true,
+           let moved = desktop.observe(bundleID: bundle) {
+            tree = moved
+        }
         tree.elements = tree.elements.map { e in
             var e = e
             if Classifier.isSecure(e) { e.value = "" }
             return e
         }
         tree = Self.capped(tree, maxElements: limits.maxElements, maxCharacters: limits.maxCharacters)
-        if observed[bundle] == nil { overlay?.didFirstObserve(bundleID: bundle, windowFrame: tree.windowFrame) }
         observed[bundle] = tree
         return tree
     }
@@ -287,17 +291,19 @@ public actor DriverBridge {
         guard let seen = observed[bundle] else { return .refused(r.id, .staleElement) }
         let words = policy().extraWords
 
-        // Resolve the element (5), against a fresh read.
+        // The window must still be where Heron may act (the dedicated display), then resolve the
+        // element (5) against a fresh read.
+        let fresh = desktop.observe(bundleID: bundle)
+        if let refusal = overlay?.refusal(forWindow: (fresh ?? seen).windowFrame, bundleID: bundle) {
+            return await outside(r, refusal, bundle: bundle)
+        }
         var element: ElementInfo?
         if let n = a.element {
-            guard let old = seen.element(n), let fresh = desktop.observe(bundleID: bundle), let cur = fresh.element(n),
+            guard let old = seen.element(n), let fresh, let cur = fresh.element(n),
                   cur.role == old.role, cur.label == old.label,
                   abs(cur.frame.midX - old.frame.midX) <= limits.staleTolerance, abs(cur.frame.midY - old.frame.midY) <= limits.staleTolerance
             else { return .refused(r.id, .staleElement) }
             element = cur
-            if let refusal = overlay?.refusal(forWindow: fresh.windowFrame, bundleID: bundle) { return .refused(r.id, refusal) }
-        } else if let refusal = overlay?.refusal(forWindow: seen.windowFrame, bundleID: bundle) {
-            return .refused(r.id, refusal)
         }
         if let e = element, Classifier.isRefused(e) { return .refused(r.id, .appDenied) }
         let cls = element.map { Classifier.classify($0, extraWords: words) }
@@ -394,6 +400,16 @@ public actor DriverBridge {
         lastActionAt = now()
         guard let tree = read(bundle) else { return .refused(r.id, .actionFailed) }
         return DriverAnswer(id: r.id, ok: true, observation: tree)
+    }
+
+    /// D3: a driven window left Heron's display. The run pauses; on Resume the window is moved
+    /// back, and the model is told to observe again. Nothing is acted on.
+    private func outside(_ r: DriverRequest, _ refusal: DriverError, bundle: String) async -> DriverAnswer {
+        guard refusal == .windowOutsideDisplay else { return .refused(r.id, refusal) }
+        guard await pause(.windowLeftDisplay) else { return stopped(r) }
+        observed[bundle] = nil
+        _ = read(bundle)
+        return .refused(r.id, .windowOutsideDisplay)
     }
 
     private func card(_ seen: ElementTree, _ reason: StepCard.Reason, _ r: DriverRequest) async -> StepChoice {
