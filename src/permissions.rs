@@ -425,7 +425,10 @@ impl Policy {
     /// [`Policy::once_only`], counting a named agent's ask rules too.
     pub fn once_only_narrowed(&self, tool: &str, summary: &str, narrowing: Option<&Narrowing>) -> bool {
         let key = format!("{tool}:{summary}");
-        self.ask.read().unwrap().iter().any(|(_, g)| g.is_match(&key)) || narrowing.is_some_and(|n| n.ask.iter().any(|(_, g)| g.is_match(&key)))
+        // An email draft is one click from being sent: it is asked about each time, like an ask rule.
+        tool == crate::tools::mail_draft::NAME
+            || self.ask.read().unwrap().iter().any(|(_, g)| g.is_match(&key))
+            || narrowing.is_some_and(|n| n.ask.iter().any(|(_, g)| g.is_match(&key)))
     }
 
     /// The mode a run is held to: the owner's mode, capped by a named agent's ceiling.

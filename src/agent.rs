@@ -1397,6 +1397,9 @@ pub(crate) mod tests {
             ("read_meeting", json!({"id": "m"}), LocalRead),
             ("save_meeting_notes", json!({"id": "m", "notes": "n"}), LocalStateWrite),
         ];
+        // Built in on a Mac only (src/tools/mail_draft.rs).
+        #[cfg(target_os = "macos")]
+        let table = [table, vec![("draft_email", json!({"to": ["a@example.com"], "subject": "s", "body": "b"}), ExternalWrite)]].concat();
         let mut covered = std::collections::BTreeSet::new();
         for (name, args, want) in &table {
             let tool = agent.tools.get(name).unwrap_or_else(|| panic!("no tool {name}"));

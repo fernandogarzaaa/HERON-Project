@@ -413,6 +413,7 @@ public final class ActivityStore {
         case "search_files", "find_files": "Searched"
         case "shell": "Ran"
         case "send_email": "Sent an email:"
+        case "draft_email": "Opened an email draft"
         case "web_search": "Searched the web for"
         default: "Used \(e.tool):"
         }
