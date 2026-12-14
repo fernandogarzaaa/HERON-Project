@@ -1,4 +1,4 @@
-Version: 2
+Version: 3
 
 # Accepted risks
 
@@ -27,3 +27,26 @@ ask Heron to read files you don't trust from a folder that also holds private on
 [remediation matrix](engineering/REMEDIATION_MATRIX.md#accepted-risks).
 
 Status: Accepted by the owner (fernandogarzaaa) on 2026-11-18.
+
+## R-2: Phone access over your local network
+
+**What can go wrong.** When you set `bind` under `[server]` to your Mac's network address so your
+phone can reach Heron, anyone on that network can reach the same port. Heron serves HTTPS there
+(`tls = true`) with a certificate it makes itself, and refuses to start with plain HTTP unless you
+set `allow_plain_http = true`. The certificate is not vouched for by anyone: the phone trusts it
+only because you type in the fingerprint Heron prints. If you type a fingerprint from somewhere
+else, the phone trusts that certificate instead. With `allow_plain_http`, the token and every
+reply cross the network readable, so anyone who can watch the network can take the token. With
+the token, another device can ask Heron questions and answer waiting approvals: the three calls
+the phone makes. Everything else is refused from another device. A browser opening the HTTPS web
+page warns that the certificate isn't trusted.
+
+**Who is exposed.** Anyone who binds Heron to a network address. To reduce it, keep `bind` on
+`127.0.0.1` unless you use the phone, use `tls = true` and copy the fingerprint from the Mac's own
+screen, and turn on `allow_plain_http` only on a network that encrypts by itself, such as a
+Tailscale address. Don't put Heron behind `tailscale serve` or another proxy on the Mac: Heron
+would see the phone's requests as coming from the Mac and give them the Mac's full access.
+
+**Where it is tracked.** R-2, added with the HTTPS listener (src/server_tls.rs).
+
+Status: Awaiting the owner's signature.

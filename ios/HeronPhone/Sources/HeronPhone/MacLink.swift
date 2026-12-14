@@ -1,16 +1,36 @@
 import Foundation
+import CryptoKit
+import Security
 
 /// How the phone reaches the Mac. The token is the one Heron printed at startup.
 /// It is sent only as a header, and it is never written into this repository.
+///
+/// `fingerprint` is the certificate fingerprint Heron prints when `[server] tls` is on. With one,
+/// the phone talks HTTPS and accepts only that certificate (see `PinnedTrust`). Without one, it
+/// talks plain HTTP, which Heron serves beyond the Mac only when the owner turned on
+/// `allow_plain_http` for a network that encrypts by itself.
 public struct MacLink: Equatable, Sendable {
     public var host: String
     public var port: Int
     public var token: String
+    public var fingerprint: String
 
-    public init(host: String, port: Int, token: String) {
+    public init(host: String, port: Int, token: String, fingerprint: String = "") {
         self.host = host
         self.port = port
         self.token = token
+        self.fingerprint = fingerprint
+    }
+
+    /// The pinned SHA-256 as 64 uppercase hex digits, `.unpinned` when none was entered, or `.invalid`
+    /// when what was entered isn't a SHA-256 fingerprint (then nothing is sent).
+    public enum Pin: Equatable, Sendable { case unpinned, sha256(String), invalid }
+
+    public var pin: Pin {
+        let digits = fingerprint.uppercased().filter { !":- \n\t".contains($0) }
+        if digits.isEmpty { return .unpinned }
+        guard digits.count == 64, digits.allSatisfy({ $0.isHexDigit }) else { return .invalid }
+        return .sha256(String(digits))
     }
 
     public func call(path: String, method: String, json: String?) -> URLRequest? {
@@ -19,8 +39,9 @@ public struct MacLink: Equatable, Sendable {
         guard !host.isEmpty, !token.isEmpty, (1...65535).contains(port) else { return nil }
         guard !host.contains("://"), !host.contains("/"), !host.contains("@"), !host.contains(" ") else { return nil }
         guard !path.contains("?"), !path.contains("#"), !path.contains(" ") else { return nil }
+        guard pin != .invalid else { return nil }
         var parts = URLComponents()
-        parts.scheme = "http"
+        parts.scheme = pin == .unpinned ? "http" : "https"
         parts.host = host
         parts.port = port
         let trimmed = path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
@@ -52,6 +73,35 @@ public struct MacLink: Equatable, Sendable {
         guard ownerIsPresent, id > 0 else { return nil }
         let action = allow ? "approve" : "dismiss"
         return call(path: "approvals/\(id)", method: "POST", json: #"{"action":"\#(action)"}"#)
+    }
+}
+
+/// Accepts the Mac's certificate only when its SHA-256 matches the pinned fingerprint. No
+/// certificate authority is consulted: Heron's certificate is self-signed, and the pin is what the
+/// owner typed from the Mac's own screen.
+public final class PinnedTrust: NSObject, URLSessionDelegate, @unchecked Sendable {
+    public let sha256: String
+
+    public init(sha256: String) { self.sha256 = sha256 }
+
+    /// Whether a certificate (DER bytes) is the pinned one.
+    public static func matches(certificateDER: Data, pin: String) -> Bool {
+        let digest = SHA256.hash(data: certificateDER).map { String(format: "%02X", $0) }.joined()
+        return !pin.isEmpty && digest == pin.uppercased()
+    }
+
+    /// The async form of the challenge callback, so its signature doesn't depend on the SDK's
+    /// `@Sendable` annotations on the completion-handler form.
+    public func urlSession(_ session: URLSession, didReceive challenge: URLAuthenticationChallenge) async
+        -> (URLSession.AuthChallengeDisposition, URLCredential?) {
+        guard challenge.protectionSpace.authenticationMethod == NSURLAuthenticationMethodServerTrust,
+              let trust = challenge.protectionSpace.serverTrust,
+              let chain = SecTrustCopyCertificateChain(trust) as? [SecCertificate],
+              let leaf = chain.first,
+              Self.matches(certificateDER: SecCertificateCopyData(leaf) as Data, pin: sha256) else {
+            return (.cancelAuthenticationChallenge, nil)
+        }
+        return (.useCredential, URLCredential(trust: trust))
     }
 }
 

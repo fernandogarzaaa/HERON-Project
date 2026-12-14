@@ -300,6 +300,19 @@ pub struct ServerConfig {
     pub port: u16,
     /// How long a live approval waits for an answer before it is parked for later.
     pub approval_timeout_secs: u64,
+    /// Serve HTTPS when `bind` is not a loopback address. Heron makes a self-signed certificate
+    /// (kept in `<home>/tls/`) unless `tls_cert` and `tls_key` name the owner's own, and prints its
+    /// SHA-256 fingerprint for the phone to pin. Ignored on loopback, which stays plain HTTP.
+    pub tls: bool,
+    /// The owner's own certificate chain and private key (PEM). Both or neither.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tls_cert: Option<std::path::PathBuf>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tls_key: Option<std::path::PathBuf>,
+    /// Serve plain HTTP on a non-loopback `bind` anyway. Off: Heron refuses to start, because the
+    /// token and every reply would cross the network readable. Turn it on only on a network that
+    /// encrypts by itself, such as a Tailscale address. See docs/ACCEPTED_RISKS.md (R-2).
+    pub allow_plain_http: bool,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -464,7 +477,7 @@ impl Default for PermissionConfig {
 
 impl Default for ServerConfig {
     fn default() -> Self {
-        ServerConfig { bind: "127.0.0.1".into(), port: 7878, approval_timeout_secs: 900 }
+        ServerConfig { bind: "127.0.0.1".into(), port: 7878, approval_timeout_secs: 900, tls: false, tls_cert: None, tls_key: None, allow_plain_http: false }
     }
 }
 
@@ -1631,6 +1644,10 @@ ask = []                             # e.g. ["shell:*git push*"]; asks every tim
 [server]
 bind = "127.0.0.1"
 port = 7878
+# For your phone on the same network: bind to this Mac's address and turn on HTTPS. Heron prints
+# a certificate fingerprint at startup; type it into the phone with the address, port and token.
+# tls = true
+# allow_plain_http = false           # plain HTTP off this computer is refused unless this is true
 
 # Connect any MCP server; its tools become available to the agent.
 # [mcp.servers.filesystem]

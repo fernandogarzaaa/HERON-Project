@@ -110,7 +110,9 @@ mod tests {
         assert!(version() >= 2, "retiring an accepted risk must raise Version so the notice shows again");
         assert!(!TEXT.contains("## C35-8:"), "C35-8 is no longer an accepted risk");
         assert!(TEXT.contains("## R-1:"));
-        assert_eq!(TEXT.lines().filter(|line| line.starts_with("## R-")).count(), 1);
+        // R-2 (phone access over the local network) came with `[server] tls`, and raised Version to 3.
+        assert!(TEXT.contains("## R-2:") && version() >= 3);
+        assert_eq!(TEXT.lines().filter(|line| line.starts_with("## R-")).count(), 2);
     }
 
     #[test]
