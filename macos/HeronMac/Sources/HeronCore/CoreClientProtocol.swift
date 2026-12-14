@@ -66,6 +66,14 @@ public protocol CoreClientProtocol: Sendable {
     func schedules() async throws -> [ScheduleItem]                          // GET /api/schedules
     func runSchedule(id: Int) async throws                                   // POST /api/schedules/{id}/run
     func setScheduleEnabled(id: Int, enabled: Bool) async throws             // POST /api/schedules/{id}
+    // Recipes: shareable automation templates. Import needs a dry run's `check` and saves the automation off,
+    // with no permissions.
+    func recipes() async throws -> [RecipeSummary]                           // GET /api/recipes
+    func previewRecipe(_ source: RecipeSource, values: [String: String]) async throws -> RecipePreview // POST /api/recipes/preview
+    func dryRunRecipe(_ source: RecipeSource, values: [String: String]) async throws -> RecipeDryRun   // POST /api/recipes/dry-run
+    /// Returns the new schedule's id. Throws `CoreError.failed` (409) without a matching dry run.
+    func importRecipe(_ source: RecipeSource, values: [String: String], check: String) async throws -> Int // POST /api/recipes/import
+    func exportRecipe(scheduleID: Int) async throws -> String                // GET /api/recipes/export/{id}
     func audit() async throws -> AuditLog                                    // GET /api/audit
     func egress() async throws -> [EgressEntry]                              // GET /api/egress
     func runs() async throws -> [RunSummary]                                 // GET /api/runs

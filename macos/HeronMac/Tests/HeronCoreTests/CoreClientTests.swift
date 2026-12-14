@@ -199,6 +199,27 @@ final class CoreClientTests: XCTestCase {
         XCTAssertEqual(seen.path, "/api/memories/12/history")
     }
 
+    func testRecipeImportSendsTheValuesAndTheDryRunCheck() async throws {
+        let client = makeClient { _ in .init(200, json: #"{"id":9,"name":"Watch","enabled":false,"allow":""}"#) }
+        let id = try await client.importRecipe(.bundled("ticket-watch"), values: ["url": "https://example.com"], check: "abc123")
+        XCTAssertEqual(id, 9)
+        let seen = try XCTUnwrap(StubProtocol.seen.first)
+        XCTAssertEqual(seen.method, "POST")
+        XCTAssertEqual(seen.path, "/api/recipes/import")
+        let sent = try body(seen)
+        XCTAssertEqual(sent["bundled"] as? String, "ticket-watch")
+        XCTAssertEqual(sent["check"] as? String, "abc123")
+        XCTAssertEqual((sent["values"] as? [String: String])?["url"], "https://example.com")
+    }
+
+    func testRecipeDryRunDecodesItsSteps() async throws {
+        let client = makeClient { _ in .init(200, json: #"{"status":"ok","steps":[{"id":"page","what":"web_fetch","status":"ok","output":"(dry run)","ms":0}],"notices":[],"error":null,"check":"c1","outline":"1. Use web_fetch"}"#) }
+        let dry = try await client.dryRunRecipe(.text("{}"), values: [:])
+        XCTAssertEqual(dry.check, "c1")
+        XCTAssertEqual(dry.steps.map(\.id), ["page"])
+        XCTAssertEqual(try XCTUnwrap(StubProtocol.seen.first).path, "/api/recipes/dry-run")
+    }
+
     func testMacMailMessagesGoToTheMailLocalRoute() async throws {
         let client = makeClient { _ in .init(200, json: #"{"indexed":1}"#) }
         try await client.connectSource(.localMail(messages: [LocalMailMessage(id: "<a@x>", from: "Dana", subject: "Hi", date: 1_795_100_000, account: "iCloud", body: "Text")]))

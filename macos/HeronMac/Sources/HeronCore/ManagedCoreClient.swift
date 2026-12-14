@@ -181,6 +181,13 @@ public final class ManagedCoreClient: CoreClientProtocol, @unchecked Sendable {
     public func setAwareness(_ enabled: Bool) async throws { try await current().setAwareness(enabled) }
     public func grants() async throws -> [Grant] { try await current().grants() }
     public func revokeGrant(rule: String) async throws { try await current().revokeGrant(rule: rule) }
+    public func recipes() async throws -> [RecipeSummary] { try await current().recipes() }
+    public func previewRecipe(_ source: RecipeSource, values: [String: String]) async throws -> RecipePreview { try await current().previewRecipe(source, values: values) }
+    public func dryRunRecipe(_ source: RecipeSource, values: [String: String]) async throws -> RecipeDryRun { try await current().dryRunRecipe(source, values: values) }
+    public func importRecipe(_ source: RecipeSource, values: [String: String], check: String) async throws -> Int {
+        try await current().importRecipe(source, values: values, check: check)
+    }
+    public func exportRecipe(scheduleID: Int) async throws -> String { try await current().exportRecipe(scheduleID: scheduleID) }
     public func nevers() async throws -> [NeverRule] { try await current().nevers() }
     public func removeNever(rule: String) async throws { try await current().removeNever(rule: rule) }
     public func askRules() async throws -> [AskRule] { try await current().askRules() }

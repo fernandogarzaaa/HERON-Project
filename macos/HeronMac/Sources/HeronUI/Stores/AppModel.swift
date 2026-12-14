@@ -53,6 +53,8 @@ public final class AppModel {
     public let askRules: AskRulesStore
     /// The Memory screen's review sheet.
     public let memoryReview: MemoryReviewStore
+    /// The Schedules screen's recipe sheet.
+    public let recipes: RecipesStore
     public let runs: RunsStore
     public let voice: VoiceStore
     /// Heron's voice: what is said aloud, and the one place that stops it.
@@ -116,6 +118,7 @@ public final class AppModel {
         agents = AgentsStore(client: client)
         askRules = AskRulesStore(client: client)
         memoryReview = MemoryReviewStore(client: client)
+        recipes = RecipesStore(client: client)
         runs = RunsStore(client: client)
         // One engine for Heron's voice and for Talk: the echo canceller needs to know what is playing.
         let shared = SharedAudioEngine()

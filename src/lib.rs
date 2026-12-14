@@ -35,6 +35,7 @@ pub mod memory;
 pub mod oauth;
 pub mod permissions;
 pub mod pocket;
+pub mod recipes;
 pub mod persona;
 pub mod profile_card;
 pub mod proactive;
