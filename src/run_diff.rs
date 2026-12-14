@@ -197,12 +197,13 @@ fn line_ops(old: &[&str], new: &[&str]) -> Option<Vec<Op>> {
             ops.push(Op::Same(head + i, head + j));
             i += 1;
             j += 1;
-        } else if j < n.len() && (i == o.len() || lcs[i * w + j + 1] >= lcs[(i + 1) * w + j]) {
-            ops.push(Op::Add(head + j));
-            j += 1;
-        } else {
+        } else if i < o.len() && (j == n.len() || lcs[(i + 1) * w + j] >= lcs[i * w + j + 1]) {
+            // On a tie, the removal comes first, so a replaced line reads `-old` then `+new`.
             ops.push(Op::Remove(head + i));
             i += 1;
+        } else {
+            ops.push(Op::Add(head + j));
+            j += 1;
         }
     }
     let (ob, nb) = (old.len() - tail, new.len() - tail);
