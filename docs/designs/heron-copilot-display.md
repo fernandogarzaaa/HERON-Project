@@ -1,7 +1,7 @@
 # Phase 2: co-pilot desktop
 
 *   **Author:** fernandogarzaaa (drafted with Hark)
-*   **Status:** Draft, design and implementation approved by the owner; PRs open as drafts
+*   **Status:** Draft; design and implementation approved by the owner; implementation PRs #213, #214, #217, #218, #220 open as drafts
 *   **Date:** 2026-12-15
 *   **Read at:** `main` = `5b323a7c`.
 *   **Builds on:** [heron-computer-use.md](heron-computer-use.md) (the Accessibility driver, "the base doc" below). Everything there still holds unless this doc says otherwise. Where `main` already differs from the base doc, `main` wins and this doc says so (§1).
@@ -241,15 +241,15 @@ The owner wants the avatar to feel alive in Phase 2 (idle breathing, a glance to
 
 ## Work units (as PRs)
 
-| PR branch | What | Depends on |
-|---|---|---|
-| `review/copilot-design` | this doc | none |
-| `review/copilot-core-bridge` | Rust: bridge, tools, routes, `[computer]` config | none |
-| `review/copilot-ax-driver` | Swift: Desktop seam, classifier, policy, permit book, driver bridge, SystemDesktop | core-bridge (wire contract) |
-| `review/copilot-ghost-cursor` | Swift: ghost cursor path and panel, AX-only actions | ax-driver (stacked) |
-| `review/copilot-display` | Swift: display policy, window moves, border and Stop | ghost-cursor (stacked) |
-| `review/copilot-sandbox-vm` | Swift: VM library, spec, clone/reset, Virtualization config and window | ax-driver (stacked) |
-| (later) | checkout handover code (§8) | ax-driver |
+| PR | Branch | What | Base |
+|---|---|---|---|
+| #211 | `review/copilot-design` | this doc | `main` |
+| #213 | `review/copilot-core-bridge` | Rust: bridge, tools, routes, `[computer]` config, tool lock | `main` |
+| #214 | `review/copilot-ax-driver` | Swift: Desktop seam, classifier, policy, permit book, driver bridge, SystemDesktop, pill, stop shortcut | `main` |
+| #217 | `review/copilot-ghost-cursor` | Swift: ghost cursor path and panel | #214 (stacked) |
+| #218 | `review/copilot-display` | Swift: display policy, window moves, border and Stop | #217 (stacked) |
+| #220 | `review/copilot-sandbox-vm` | Swift: VM library, spec, clone/reset, Virtualization config and window, guest `RemoteDesktop` | #218 (stacked; needs `Desktop.moveWindow`) |
+| (later) | | checkout handover code (§8), S15/S16 | #214 |
 
 ## Follow-ups outside these PRs (fenced paths)
 
