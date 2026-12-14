@@ -2687,6 +2687,7 @@ dependencies = [
  "libc",
  "open",
  "ort",
+ "pulldown-cmark",
  "regex",
  "reqwest",
  "rfd",
@@ -2709,6 +2710,7 @@ dependencies = [
  "uuid",
  "windows-sys 0.59.0",
  "winresource",
+ "zip",
 ]
 
 [[package]]

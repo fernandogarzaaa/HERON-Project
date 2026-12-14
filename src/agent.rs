@@ -1368,6 +1368,8 @@ pub(crate) mod tests {
             ("write_file", json!({"path": "a.txt", "content": "x"}), WorkspaceWrite),
             ("write_file", json!({"path": "../a.txt", "content": "x"}), Privileged),
             ("edit_file", json!({"path": "a.txt", "old": "x", "new": "y"}), WorkspaceWrite),
+            ("create_document", json!({"path": "report.docx", "markdown": "# Report"}), WorkspaceWrite),
+            ("create_slides", json!({"path": "deck.pptx", "markdown": "# Deck"}), WorkspaceWrite),
             ("shell", json!({"command": "ls -la"}), LocalRead),
             ("shell", json!({"command": "cargo build"}), ProcessExec),
             ("shell", json!({"command": "cat ~/.npmrc"}), SensitiveRead),
