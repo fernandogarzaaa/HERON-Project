@@ -43,11 +43,12 @@
     "shipped": {},
     "status": "claimed",
     "title": "Presence, mute, pause and speak-first in the core",
-    "version": 2,
+    "version": 3,
     "worktree": {
       "base_branch": "local-sync/agent-link-p2",
-      "branch": null,
-      "path": null
+      "base_commit": "ce656649141edfe1950b266b3372c2393e755ed1",
+      "branch": "skein/AL-U7",
+      "path": "/Users/inan/Documents/PERSONAL/HERON-Project/.claude/worktrees/agent-link-p2/.skein/worktrees/AL-U7"
     }
   },
   "AL-U8": {
