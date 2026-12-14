@@ -16,6 +16,7 @@ pub mod connectors;
 mod credential_transaction;
 pub mod egress;
 pub mod embed;
+pub mod grant_usage;
 pub mod eval;
 pub mod hermes;
 pub mod events;

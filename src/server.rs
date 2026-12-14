@@ -1486,7 +1486,12 @@ async fn accept_provider_version(State(st): S, Path(id): Path<String>, Json(b): 
 async fn list_grants(State(st): S) -> std::result::Result<Response, ApiError> {
     // Including what another Heron on this home granted or revoked since this one last looked.
     st.app.reload_rules();
-    let grants: Vec<Value> = st.app.policy.allow_rules().into_iter().map(|rule| json!({"kind": if rule.starts_with("read:") { "read" } else { "tool" }, "rule": rule})).collect();
+    // `last_used` (additive): when a call this rule covers last ran, from recent activity rows, or null.
+    let recent = st.app.store.audit_log(crate::grant_usage::RECENT_ROWS).unwrap_or_default();
+    let grants: Vec<Value> = st.app.policy.allow_rules().into_iter().map(|rule| {
+        let last_used = crate::grant_usage::last_used(&recent, &rule, None);
+        json!({"kind": if rule.starts_with("read:") { "read" } else { "tool" }, "rule": rule, "last_used": last_used})
+    }).collect();
     let mut response = Json(json!(grants)).into_response();
     if let Some(notice) = st.app.config_notice() {
         response.headers_mut().insert("x-heron-notice", header::HeaderValue::from_static(notice));
@@ -1517,9 +1522,11 @@ struct SessionGrantBody {
 /// Grants that last for one conversation, not the standing rules from Settings.
 async fn list_session_grants(State(st): S) -> ApiResult {
     let mut items = Vec::new();
+    let recent = st.app.store.audit_log(crate::grant_usage::RECENT_ROWS).unwrap_or_default();
     for (session_id, rule) in st.app.store.session_grants()? {
         let title = st.app.store.session_title(&session_id);
-        items.push(json!({"session_id": session_id, "title": title, "rule": rule}));
+        let last_used = crate::grant_usage::last_used(&recent, &rule, Some(&session_id));
+        items.push(json!({"session_id": session_id, "title": title, "rule": rule, "last_used": last_used}));
     }
     Ok(Json(json!(items)))
 }
@@ -5024,6 +5031,23 @@ mod tests {
         assert_eq!(h.json("GET", "/skills", Value::Null).await.as_array().unwrap().len(), 0);
         assert_eq!(h.send("DELETE", "/skills/standup", Value::Null).await.status, 404);
         assert_eq!(h.send("DELETE", "/skills/..", Value::Null).await.status, 404);
+    }
+
+    #[tokio::test]
+    async fn grants_say_when_they_were_last_used() {
+        let h = harness(scripted(vec![]), true, |c| c.permissions.allow = vec!["task_add:*".into()]).await;
+        h.app.policy.add_allow("shell:git *").unwrap();
+        h.app.persist_rules();
+        h.app.store.kv_set("grants:chat-1", &serde_json::to_string(&["shell:ls *"]).unwrap()).unwrap();
+        h.app.store.audit("chat-1", "shell", r#"{"command":"git status"}"#, "allowed", "");
+        h.app.store.audit("chat-1", "shell", r#"{"command":"ls src"}"#, "approved-for-conversation", "");
+        let grants = h.json("GET", "/grants", Value::Null).await;
+        let used = |list: &Value, rule: &str| list.as_array().unwrap().iter().find(|g| g["rule"] == rule).map(|g| g["last_used"].clone()).unwrap();
+        let git = used(&grants, "shell:git *");
+        assert!(git.as_str().is_some_and(|t| chrono::DateTime::parse_from_rfc3339(t).is_ok()), "{git}");
+        assert_eq!(used(&grants, "task_add:*"), Value::Null, "never used");
+        let session = h.json("GET", "/session-grants", Value::Null).await;
+        assert!(used(&session, "shell:ls *").is_string(), "{session}");
     }
 
     #[tokio::test]
