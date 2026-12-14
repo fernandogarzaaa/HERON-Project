@@ -203,11 +203,12 @@
     "shipped": {},
     "status": "claimed",
     "title": "Mac presence and hands-free",
-    "version": 2,
+    "version": 3,
     "worktree": {
       "base_branch": "13d9dceae26b9d56cc37cf1e72c62deb99438de2",
-      "branch": null,
-      "path": null
+      "base_commit": "13d9dceae26b9d56cc37cf1e72c62deb99438de2",
+      "branch": "skein/AL-U8",
+      "path": "/Users/inan/Documents/PERSONAL/HERON-Project/.claude/worktrees/agent-link-p2/.skein/worktrees/AL-U8"
     }
   },
   "AL-U8d": {
