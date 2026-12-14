@@ -937,6 +937,10 @@ impl Agent {
                 _ => return format!("Error: arguments for '{name}' were not a valid JSON object. Call the tool again with valid JSON."),
             };
 
+            // Computer use's tool lock: while this session's driving permit is live, only the permit's tools run.
+            if let Some(refusal) = crate::computer::bridge::lock_refusal(&ctx.cfg.home, &ctx.session_id, name) {
+                return refusal;
+            }
             if name == DELEGATE {
                 return self.delegate(&args, ctx, &call.id, sink).await;
             }
@@ -1041,7 +1045,8 @@ impl Agent {
 
             sink(Event::ToolStart { id: call.id.clone(), name: name.into(), summary: preview(&summary, 160), risk });
             // The shell tool enforces its own (argument-controlled) timeout.
-            let limit = if name == "shell" { Duration::from_secs(1900) } else { Duration::from_secs(self.cfg.agent.tool_timeout_secs) };
+            // The computer tools bound their own waits (the permit sheet, the permit's expiry), at most an hour.
+            let limit = if name == "shell" { Duration::from_secs(1900) } else if name.starts_with("computer_") { Duration::from_secs(3700) } else { Duration::from_secs(self.cfg.agent.tool_timeout_secs) };
             let outcome = if risk.mutates() {
                 let frame = current_run();
                 match &frame {
