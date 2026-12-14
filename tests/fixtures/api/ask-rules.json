@@ -1,0 +1,7 @@
+[
+  {
+    "in_file": true,
+    "rule": "shell:*git push*",
+    "tool": "shell"
+  }
+]

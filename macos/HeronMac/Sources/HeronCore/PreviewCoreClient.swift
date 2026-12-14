@@ -684,6 +684,34 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
         }
     }
 
+    public func askRules() async throws -> [AskRule] { with { $0.askRules } }
+
+    /// Refuses what the core refuses (an empty rule, one with no `tool:`, an unbalanced `[`), with a sentence like its own.
+    public func addAskRule(rule: String) async throws -> [AskRule] {
+        try with { d in
+            guard !rule.isEmpty, rule == rule.trimmingCharacters(in: .whitespacesAndNewlines) else {
+                throw CoreError.failed("an ask rule cannot be empty or start or end with a space")
+            }
+            guard rule == "*" || rule.contains(":") else { throw CoreError.failed("an ask rule is tool:pattern, such as shell:*git push*") }
+            guard rule.filter({ $0 == "[" }).count == rule.filter({ $0 == "]" }).count else {
+                throw CoreError.failed("'\(rule)' is not a valid glob")
+            }
+            if !d.askRules.contains(where: { $0.rule == rule }) {
+                let tool = rule.split(separator: ":", maxSplits: 1).first.map(String.init) ?? rule
+                d.askRules.append(AskRule(rule: rule, tool: tool, inFile: true))
+            }
+            return d.askRules
+        }
+    }
+
+    public func removeAskRule(rule: String) async throws -> [AskRule] {
+        try with { d in
+            guard d.askRules.contains(where: { $0.rule == rule }) else { throw CoreError.notFound }
+            d.askRules.removeAll { $0.rule == rule }
+            return d.askRules
+        }
+    }
+
     /// Checks the fields as the core does (same sentences), then marks the row connected.
     public func connectSource(_ source: SourceConnection) async throws {
         try with { d in

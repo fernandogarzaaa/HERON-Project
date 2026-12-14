@@ -179,6 +179,9 @@ public final class ManagedCoreClient: CoreClientProtocol, @unchecked Sendable {
     public func revokeGrant(rule: String) async throws { try await current().revokeGrant(rule: rule) }
     public func nevers() async throws -> [NeverRule] { try await current().nevers() }
     public func removeNever(rule: String) async throws { try await current().removeNever(rule: rule) }
+    public func askRules() async throws -> [AskRule] { try await current().askRules() }
+    public func addAskRule(rule: String) async throws -> [AskRule] { try await current().addAskRule(rule: rule) }
+    public func removeAskRule(rule: String) async throws -> [AskRule] { try await current().removeAskRule(rule: rule) }
     public func connectSource(_ source: SourceConnection) async throws { try await current().connectSource(source) }
     public func disconnectSource(id: String) async throws { try await current().disconnectSource(id: id) }
     public func oauthProviders() async throws -> [OAuthProviderStatus] { try await current().oauthProviders() }

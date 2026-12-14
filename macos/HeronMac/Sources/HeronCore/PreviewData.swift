@@ -170,6 +170,8 @@ struct PreviewData {
     var nevers: [NeverRule] = []
     /// When set, the next `removeNever` throws it (a test hook), so a screen can show a failed removal.
     var neverRemovalFailure: CoreError?
+    /// `GET /api/ask-rules`. Empty in the sample, as on a fresh install.
+    var askRules: [AskRule] = []
     /// When set, the next `connectSource` or `disconnectSource` throws it (a test hook).
     var sourceFailure: CoreError?
     var settingsFailure: CoreError?
