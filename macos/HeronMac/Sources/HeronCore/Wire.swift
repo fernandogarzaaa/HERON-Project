@@ -258,6 +258,15 @@ public enum CoreWire {
         return RunUndoResult(undone: dto.undone, conflict: dto.conflict?.why, confirm: dto.conflict?.confirm)
     }
 
+    /// `GET /api/runs/{id}/diff`.
+    public static func runDiff(_ data: Data) throws -> [RunFileDiff] {
+        struct File: Decodable { var path: String; var status: String; var lines: [String]; var added: Int; var removed: Int; var truncated: Bool; var note: String? }
+        struct Body: Decodable { var files: [File] }
+        return try decode(Body.self, data).files.map {
+            RunFileDiff(path: $0.path, status: $0.status, lines: $0.lines, added: $0.added, removed: $0.removed, truncated: $0.truncated, note: $0.note)
+        }
+    }
+
     public static func tasks(_ data: Data) throws -> [TaskItem] {
         struct DTO: Decodable { var id: Int; var title: String; var notes: String; var status: String; var due: String?; var owner: String }
         return try decode([DTO].self, data).map {

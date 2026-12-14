@@ -67,6 +67,8 @@ public protocol CoreClientProtocol: Sendable {
     func setBackgroundService(_ on: Bool) async throws                       // POST /api/service
     /// `POST /api/runs/{id}/undo-files`. `restoreAnyway` quotes the confirmation a conflict returned.
     func undoRunFiles(id: String, restoreAnyway: String?) async throws -> RunUndoResult
+    /// `GET /api/runs/{id}/diff`: what the run did to each file. Read only.
+    func runDiff(id: String) async throws -> [RunFileDiff]
 
     // Named agents
     func agents() async throws -> [NamedAgent]                               // GET /api/agents

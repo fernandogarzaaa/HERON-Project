@@ -328,6 +328,11 @@ public final class RunsStore {
     public private(set) var undoMessage: String?
     /// The confirmation a conflict returned, quoted back to restore that one file anyway.
     public private(set) var undoConfirm: String?
+    /// What the selected run did to each file, from `GET /api/runs/{id}/diff`.
+    public private(set) var diffs: [RunFileDiff] = []
+    /// The run `diffs` belongs to, so a slow answer for an earlier selection is never shown.
+    public private(set) var diffRunID: String?
+    public private(set) var diffFailure: String?
 
     public init(client: any CoreClientProtocol) { self.client = client }
 
@@ -340,6 +345,33 @@ public final class RunsStore {
             loadState = .loaded
         } catch {
             loadState = .failed(describe(error))
+        }
+    }
+
+    /// Load the selected run's file diffs. A run with no file edits, or a core without the route, shows none.
+    public func loadDiff() async {
+        guard let run = selected, !run.files.isEmpty else {
+            diffs = []; diffRunID = selectedID; diffFailure = nil
+            return
+        }
+        let id = run.id
+        do {
+            let loaded = try await client.runDiff(id: id)
+            guard selectedID == id else { return }
+            diffs = loaded; diffRunID = id; diffFailure = nil
+        } catch {
+            guard selectedID == id else { return }
+            diffs = []; diffRunID = id; diffFailure = describe(error)
+        }
+    }
+
+    /// "+3 −1", or what kind of change it was when no lines are shown.
+    public static func diffStat(_ d: RunFileDiff) -> String {
+        switch d.status {
+        case "unchanged": return "No change"
+        case "created" where d.lines.isEmpty: return "Created"
+        case "deleted" where d.lines.isEmpty: return "Deleted"
+        default: return d.lines.isEmpty ? "Changed" : "+\(d.added) −\(d.removed)"
         }
     }
 
@@ -356,6 +388,7 @@ public final class RunsStore {
                 undoMessage = result.undone.isEmpty ? "Nothing to put back." : "Restored \(result.undone.count) file\(result.undone.count == 1 ? "" : "s")."
             }
             await load()
+            await loadDiff()
         } catch {
             undoMessage = describe(error)
         }

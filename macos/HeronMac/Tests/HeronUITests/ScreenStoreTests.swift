@@ -527,6 +527,23 @@ final class ScreenStoreTests: XCTestCase {
         XCTAssertEqual(store.active.count, 3)
     }
 
+    // MARK: Runs
+
+    func testRunsLoadTheSelectedRunsFileDiff() async throws {
+        let client = try await makeClient()
+        let store = RunsStore(client: client)
+        await store.load()
+        store.selectedID = store.runs.first?.id
+        await store.loadDiff()
+        XCTAssertEqual(store.diffRunID, "turn:preview")
+        XCTAssertNil(store.diffFailure)
+        let diff = try XCTUnwrap(store.diffs.first)
+        XCTAssertEqual(diff.path, "notes.md")
+        XCTAssertTrue(diff.lines.contains("+Ferry at 9"))
+        XCTAssertEqual(RunsStore.diffStat(diff), "+1 −1")
+        XCTAssertEqual(RunsStore.diffStat(RunFileDiff(path: "a.png", status: "created", lines: [], added: 0, removed: 0, truncated: false, note: "Not text")), "Created")
+    }
+
     // MARK: Activity
 
     func testActivityFiltersAndSentences() async throws {

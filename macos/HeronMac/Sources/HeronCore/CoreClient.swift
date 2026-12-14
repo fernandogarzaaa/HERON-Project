@@ -307,6 +307,10 @@ public final class CoreClient: CoreClientProtocol, Sendable {
         return try CoreWire.runUndo(try await send("POST", "/runs/\(segment(id))/undo-files", body: body))
     }
 
+    public func runDiff(id: String) async throws -> [RunFileDiff] {
+        try CoreWire.runDiff(try await send("GET", "/runs/\(segment(id))/diff"))
+    }
+
     public func addTask(title: String, due: String?) async throws -> Int {
         var body: [String: Any] = ["title": title]
         if let due, !due.isEmpty { body["due"] = due }

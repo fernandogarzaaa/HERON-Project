@@ -592,6 +592,32 @@ public struct RunUndoResult: Sendable, Equatable {
     }
 }
 
+/// One file in `GET /api/runs/{id}/diff`: what the run did to it, as unified-style lines
+/// (`@@ …`, ` context`, `-old`, `+new`).
+public struct RunFileDiff: Sendable, Equatable, Hashable, Identifiable {
+    public var path: String
+    /// `created`, `changed`, `deleted` or `unchanged`.
+    public var status: String
+    public var lines: [String]
+    public var added: Int
+    public var removed: Int
+    public var truncated: Bool
+    /// Why the diff isn't shown in full (binary, too large, the run's version is gone).
+    public var note: String?
+
+    public var id: String { path }
+
+    public init(path: String, status: String, lines: [String], added: Int, removed: Int, truncated: Bool, note: String?) {
+        self.path = path
+        self.status = status
+        self.lines = lines
+        self.added = added
+        self.removed = removed
+        self.truncated = truncated
+        self.note = note
+    }
+}
+
 /// One run from `GET /api/runs`, with the changes the owner can review.
 public struct RunSummary: Sendable, Equatable, Identifiable, Hashable {
     public var id: String

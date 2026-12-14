@@ -244,6 +244,7 @@ fn build_router(app: Arc<App>, token: String, loopback_only: bool, http: crate::
         .route("/service", get(get_service).post(set_service))
         .route("/runs", get(list_runs))
         .route("/runs/{run_id}/undo-files", post(undo_run_files))
+        .route("/runs/{run_id}/diff", get(run_files_diff))
         .route("/mode", post(set_mode))
         .route("/memories", get(list_memories).post(add_memory))
         .route("/memories/{id}", post(edit_memory).delete(delete_memory))
@@ -1656,6 +1657,12 @@ async fn undo_run_files(State(st): S, Path(run_id): Path<String>, Json(b): Json<
         crate::run_undo::UndoRun::Active => Err(ApiError(StatusCode::CONFLICT, "run_active".into())),
         crate::run_undo::UndoRun::Done(report) => Ok(Json(report.json())),
     }
+}
+
+/// What one run did to each file, as a line diff (read only). An unknown run is a 404.
+async fn run_files_diff(State(st): S, Path(run_id): Path<String>) -> ApiResult {
+    let files = crate::run_diff::run_diff(&st.app.store, &run_id)?.ok_or_else(|| ApiError(StatusCode::NOT_FOUND, "unknown_run".into()))?;
+    Ok(Json(json!({"run_id": run_id, "files": files.iter().map(|f| f.json()).collect::<Vec<_>>()})))
 }
 
 // ---------- memory / tasks / schedules / inbox / audit ----------
@@ -7408,6 +7415,38 @@ mod tests {
         assert_eq!(std::fs::read_to_string(ws.join("a.md")).unwrap(), "old");
         let row = h.app.store.audit_log(5).unwrap().into_iter().find(|a| a.tool == "undo_run").unwrap();
         assert_eq!((row.decision.as_str(), row.session_id.as_str()), ("user", "s"));
+    }
+
+    #[tokio::test]
+    async fn run_diff_shows_a_runs_file_changes_without_writing() {
+        let h = harness(scripted(vec![]), true, |_| {}).await;
+        let ws = h.app.workspace.clone();
+        std::fs::create_dir_all(&ws).unwrap();
+        std::fs::write(ws.join("a.md"), "old\n").unwrap();
+        let ctx = crate::tools::ToolCtx {
+            workspace: ws.clone(),
+            store: h.app.store.clone(),
+            memory: h.app.memory.clone(),
+            session_id: "s".into(),
+            cfg: h.app.cfg(),
+            tainted: Default::default(),
+            seen_urls: Default::default(),
+        };
+        let frame = crate::agent::RunFrame::new("run-diff-api".into(), ws.clone(), h.app.store.clone(), crate::agent::null_sink());
+        crate::agent::in_run(frame, async {
+            crate::tools::ToolRegistry::builtin().get("write_file").unwrap().call(&json!({"path": "a.md", "content": "new\n"}), &ctx).await.unwrap();
+        })
+        .await;
+        let audit_rows = h.app.store.audit_log(50).unwrap().len();
+        let missing = h.send("GET", "/runs/missing/diff", Value::Null).await;
+        assert_eq!(missing.status, 404);
+        let body = h.json("GET", "/runs/run-diff-api/diff", Value::Null).await;
+        let file = &body["files"][0];
+        assert!(file["path"].as_str().unwrap().ends_with("a.md"), "{body}");
+        assert_eq!(file["status"], "changed");
+        assert_eq!(file["lines"], json!(["@@ -1,1 +1,1 @@", "-old", "+new"]));
+        assert_eq!(std::fs::read_to_string(ws.join("a.md")).unwrap(), "new\n", "reading the diff changes nothing");
+        assert_eq!(h.app.store.audit_log(50).unwrap().len(), audit_rows, "and logs nothing");
     }
 
     #[tokio::test]

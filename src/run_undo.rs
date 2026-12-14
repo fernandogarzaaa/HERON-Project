@@ -153,6 +153,14 @@ fn load(store: &Store, run_id: &str) -> Result<Option<RunRecord>> {
     }
 }
 
+/// The checkpoints filed under `run_id`, oldest first, as `(checkpoint id, path)`. `None` when no
+/// file write was recorded for the run. Read only, for [`crate::run_diff`].
+pub(crate) fn recorded_checkpoints(store: &Store, run_id: &str) -> Result<Option<Vec<(i64, String)>>> {
+    Ok(load(store, run_id)?
+        .filter(|rec| !rec.files.is_empty())
+        .map(|rec| rec.files.into_iter().map(|f| (f.id, f.path)).collect()))
+}
+
 /// A file the undo did not restore, and why.
 #[derive(Debug, PartialEq)]
 pub struct SkippedFile {
@@ -819,5 +827,41 @@ mod tests {
         };
         assert_eq!(report.undone.len(), 1, "{report:?}");
         assert_eq!(std::fs::read_to_string(&file).unwrap(), "old");
+    }
+
+    #[tokio::test]
+    async fn a_runs_diff_spans_its_writes_and_follows_later_edits() {
+        let dir = tempfile::tempdir().unwrap();
+        let c = ctx(&dir.path().join("ws"));
+        std::fs::write(c.workspace.join("a.md"), "one\ntwo\nthree\n").unwrap();
+        during(&c, "run-diff", async {
+            write(&c, "a.md", "one\n2\nthree\n").await;
+            write(&c, "a.md", "one\n2\nthree\nfour\n").await;
+            write(&c, "new.md", "hello\n").await;
+        })
+        .await;
+        let diffs = crate::run_diff::run_diff(&c.store, "run-diff").unwrap().expect("the run wrote files");
+        assert_eq!(diffs.len(), 2, "one entry per file: {diffs:?}");
+        assert!(diffs[0].path.ends_with("a.md"));
+        assert_eq!(diffs[0].status, "changed");
+        assert_eq!((diffs[0].added, diffs[0].removed), (2, 1), "first write to last: {:?}", diffs[0].lines);
+        assert!(diffs[0].lines.contains(&"-two".to_string()) && diffs[0].lines.contains(&"+four".to_string()));
+        assert_eq!(diffs[1].status, "created");
+        assert_eq!(diffs[1].lines, vec!["@@ -0,0 +1,1 @@", "+hello"]);
+
+        // A later run writes a.md again: the first run's version comes from that run's saved copy.
+        during(&c, "run-later", async { write(&c, "a.md", "rewritten\n").await }).await;
+        let again = crate::run_diff::run_diff(&c.store, "run-diff").unwrap().unwrap();
+        assert_eq!(again[0], diffs[0], "the diff is the same after a later write");
+
+        // Someone edits new.md by hand: no copy of the run's version exists, and the diff says so.
+        std::fs::write(c.workspace.join("new.md"), "edited by hand\n").unwrap();
+        let edited = crate::run_diff::run_diff(&c.store, "run-diff").unwrap().unwrap();
+        assert!(edited[1].lines.is_empty());
+        assert!(edited[1].note.as_deref().unwrap_or("").contains("changed again"));
+
+        assert!(crate::run_diff::run_diff(&c.store, "no-such-run").unwrap().is_none());
+        // Reading the diff wrote nothing.
+        assert_eq!(std::fs::read_to_string(c.workspace.join("a.md")).unwrap(), "rewritten\n");
     }
 }
