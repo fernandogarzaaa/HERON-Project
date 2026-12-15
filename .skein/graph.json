@@ -70,7 +70,7 @@
       "claim_token": "ce9600dfa5234691a9e809fd954a2381",
       "claimed_at": "2026-12-15T03:15:15.202756+00:00",
       "holder": "agent-2",
-      "last_heartbeat": "2026-12-15T03:15:15.202756+00:00",
+      "last_heartbeat": "2026-12-15T03:40:29.190913+00:00",
       "node_version": 1,
       "ttl_seconds": 1800,
       "worker_id": "agent-2"
@@ -93,9 +93,9 @@
     "retry_at": null,
     "retry_backoff_seconds": 60.0,
     "shipped": {},
-    "status": "claimed",
+    "status": "in_progress",
     "title": "Phase 2 review fixes, Mac app",
-    "version": 3,
+    "version": 53,
     "worktree": {
       "base_branch": "local-sync/agent-link-p2",
       "base_commit": "737427f44a2fd26c6359ade9f5e337799dd1977f",
@@ -219,7 +219,16 @@
     }
   },
   "AL-P2-mut": {
-    "attempts": [],
+    "attempts": [
+      {
+        "attempt_id": "757ef3f4c3a645c8b33fdb8f7d9b6276",
+        "ended_at": "2026-12-15T03:40:42.361474+00:00",
+        "error": "completion command failed (adapter exit=0); see evidence",
+        "holder": "agent-1",
+        "outcome": "failed",
+        "started_at": "2026-12-15T02:06:02.062001+00:00"
+      }
+    ],
     "attempts_used": 0,
     "backend": "claude_build_rust",
     "backend_config": {
@@ -231,19 +240,31 @@
     ],
     "change_policy": "warn",
     "claim": {
-      "attempt_id": "757ef3f4c3a645c8b33fdb8f7d9b6276",
-      "base_branch": "local-sync/agent-link-p2",
-      "claim_token": "875fd6be39fd49e78019b3cdb9c7bae0",
-      "claimed_at": "2026-12-15T02:06:02.062001+00:00",
-      "holder": "agent-1",
-      "last_heartbeat": "2026-12-15T03:14:59.099235+00:00",
-      "node_version": 1,
-      "ttl_seconds": 1800,
-      "worker_id": "agent-1"
+      "attempt_id": null,
+      "base_branch": null,
+      "claim_token": null,
+      "claimed_at": null,
+      "holder": null,
+      "last_heartbeat": null,
+      "node_version": null,
+      "ttl_seconds": null,
+      "worker_id": null
     },
     "depends_on": [],
-    "evidence": [],
-    "handoff_note": null,
+    "evidence": [
+      {
+        "command": "env -u OPENROUTER_API_KEY cargo test --locked && cargo clippy --locked --all-targets -- -D warnings && env -u OPENROUTER_API_KEY testteeth run --base 5b323a7c --fail-under 95 -q",
+        "duration_ms": 5400066,
+        "exit_code": 124,
+        "output_ref": "/Users/inan/Documents/PERSONAL/HERON-Project/.claude/worktrees/agent-link-p2/.skein/evidence/AL-P2-mut_20261215T021042205908_0.log"
+      },
+      {
+        "command": "<adapter:claude_build_rust>",
+        "exit_code": 0,
+        "output_ref": "/Users/inan/Documents/PERSONAL/HERON-Project/.claude/worktrees/agent-link-p2/.skein/evidence/AL-P2-mut_20261215T034042288091_adapter.log"
+      }
+    ],
+    "handoff_note": "completion command failed (adapter exit=0); see evidence",
     "id": "AL-P2-mut",
     "integration_for": null,
     "intent": {
@@ -256,12 +277,12 @@
     "rejected_count": 0,
     "removed": false,
     "result": null,
-    "retry_at": null,
+    "retry_at": "2026-12-15T03:41:38.950703+00:00",
     "retry_backoff_seconds": 60.0,
     "shipped": {},
-    "status": "in_progress",
+    "status": "unclaimed",
     "title": "Kill Phase 2 surviving mutants",
-    "version": 140,
+    "version": 192,
     "worktree": {
       "base_branch": "local-sync/agent-link-p2",
       "base_commit": "e118d0dfd7cdd919194dbfb97ec9e9676ee1d17f",
