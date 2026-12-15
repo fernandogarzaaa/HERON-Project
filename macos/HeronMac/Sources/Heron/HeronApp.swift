@@ -34,12 +34,15 @@ final class Runtime {
                 case .starting: model.coreStatus = .starting
                 case .running(let endpoint):
                     ShortcutBridge.remember(endpoint)
+                    ComputerUseApp.coreChanged(endpoint)
                     model.coreStatus = .running
                 case .restarted(let endpoint):
                     ShortcutBridge.remember(endpoint)
+                    ComputerUseApp.coreChanged(endpoint)
                     model.coreStatus = .restarted; model.dismissedRestartBanner = false
                     model.chat.coreWentAway()
                 case .stopped(let details):
+                    ComputerUseApp.coreStopped()
                     model.coreStatus = .stopped(details: details)
                     model.chat.coreWentAway()
                 }
