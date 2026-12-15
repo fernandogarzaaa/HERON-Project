@@ -90,7 +90,7 @@ Six answers accept risks that the review, the U0 spike or the code review on #19
 *   **When:** The owner turns on Settings › Agent Link.
 *   **Then:**
     1.  A consent sheet states what is used and kept: the camera checks whether someone is at the desk, the microphone listens only then, nothing is recorded, and one frame leaves the Mac only when the owner asks Heron to look.
-    2.  On Continue, macOS shows its own Camera and Microphone prompts, and Speech Recognition if not yet granted. If the owner refuses one, the switch turns off and Settings names the missing permission with an "Open System Settings" button.
+    2.  On Continue, macOS shows its own Camera and Microphone prompts, Speech Recognition if not yet granted, and Screen Recording. The sheet says Screen Recording is used only to read browser window titles to notice a Google Meet call, never to capture the screen. If the owner refuses Camera, Microphone or Speech Recognition, the switch turns off and Settings names the missing permission with an "Open System Settings" button. If the owner refuses Screen Recording, Agent Link still works and only the Google Meet rule is off; Settings says so in one line.
     3.  Enrollment starts: about 10 seconds of face capture and three spoken sentences. Until enrollment completes, Agent Link runs with every spoken turn treated as outside content, and Settings says "Not enrolled: Heron will ask before changing anything you say."
     4.  The menu-bar icon gains a state dot, and the menu starts with **Pause Agent Link**.
 
@@ -280,7 +280,7 @@ A spoof (a video of the owner, T2) can therefore read the owner's data aloud and
 | `POST /link/mute` | `{"minutes": 60}` (0 clears) | `200 {"muted_until_ms"}`; sets kv `link:mute_until` | `400` over 1440 |
 | `POST /link/pause` | `{"paused": bool}` | `204`; Pause lives in Swift, this tells the core to stop speak-first and reject desk input while paused | none |
 
-A stop command posted to `/voice/utterance` returns `200 {"stop": true, "muted_until_ms": i64 | null}` and stores nothing.
+A stop command posted to `/voice/utterance` returns `200 {"stop": true, "muted_until_ms": i64 | null}`. It stores no transcript. The core writes one `link stop` audit row with no text, and "not now" stores the mute-until time in kv `link:mute_until` so the mute survives a core restart.
 
 If Swift has not posted a frame within 5 seconds of `look_request`, `camera_look` returns "The camera did not send a frame" and the id expires.
 
@@ -326,7 +326,7 @@ If Swift has not posted a frame within 5 seconds of `look_request`, `camera_look
 
 **`Observers/PresenceObserver.swift`** (new, in harness2 §8's `Observers/` folder):
 
-*   **Cheap gate first.** It does nothing while the screen is locked, the lid is closed, Agent Link is paused, or the input idle time is over 10 minutes (`CGEventSource.secondsSinceLastEventType`). In the idle case it samples one frame every 5 seconds to notice a return.
+*   **Cheap gate first.** It does nothing while the screen is locked, the display is asleep, Agent Link is paused, or the input idle time is over 10 minutes (`CGEventSource.secondsSinceLastEventType`). In the idle case it samples one frame every 5 seconds to notice a return.
 *   **Otherwise** it runs `AVCaptureSession` at the lowest preset (`.vga640x480` or lower), and `VNDetectFaceRectanglesRequest` on 1 frame per second, or 2 per second for 10 seconds after a change.
 *   **State changes and a heartbeat.** It posts `{faces, face_score, enrollment_version}` to `POST /presence` on each change and every 5 seconds. The core applies the face threshold, as it does for utterances, so Swift never decides who is present. The core stamps each post with its own receive time and treats a state older than 12 seconds as absent (T11). `face_score` is null until U10.
 *   **No frame storage.** Frames are released immediately and never written. The pixel buffer used for "look at this" is copied only on request ([§8](#8-look-at-this)).
@@ -337,9 +337,9 @@ The terms *present*, *owner present* and *owner alone* are defined in Terms at t
 
 **Controls** reuse harness2 §8 conventions:
 
-*   The consent key is `observe_consent:agent_link:1`.
+*   The consent key is `observe_consent:agent_link:1`. Until harness2's consent store exists, the Mac app keeps it in `UserDefaults` and clears it when the switch turns off.
 *   **Pause Agent Link** in the menu bar.
-*   Everything stops on screen lock.
+*   Everything stops on screen lock or display sleep. There is no separate lid check: closing the lid sleeps the display, except in clamshell mode with an external display, where the Mac is still in use.
 *   The phone cannot pause or turn on Agent Link in this design.
 
 | Control | Camera | Mic | Speaks first | Answers when spoken to | Lasts |
@@ -356,7 +356,7 @@ The terms *present*, *owner present* and *owner alone* are defined in Terms at t
 
 1.  **Sound gate.** `SNClassifySoundRequest`, the built-in classifier, watches the shared input. Speech-class confidence ≥ 0.6 opens recognition.
 2.  **Recognition.** `SFSpeechRecognizer` with `requiresOnDeviceRecognition = true`, as `SystemTalkCapture` already does. The audio buffer lives only in the request.
-3.  **Call detection.** While any process other than Heron is capturing audio, listening pauses. This avoids transcribing calls, including a call on the same microphone Heron uses. A device-level flag such as `kAudioDevicePropertyDeviceIsRunningSomewhere` cannot do this on a shared device, because it also reports Heron's own use. Instead the listener reads Core Audio's process objects (`kAudioHardwarePropertyProcessObjectList`), skips the one whose `kAudioProcessPropertyPID` is Heron's own, and pauses while any other has `kAudioProcessPropertyIsRunningInput` set. If those properties are unavailable on the running macOS, hands-free listening stays off, and Settings › Agent Link says why. The implementing unit confirms the minimum macOS for these properties. A call can also play through the speakers with its microphone muted, so listening also pauses while a known call app is playing audio: a process with `kAudioProcessPropertyIsRunningOutput` set whose bundle id is on a fixed list (FaceTime, Zoom, Microsoft Teams, Webex, Slack, Discord, WhatsApp, Skype, and a browser while its window title names Google Meet). By the owner's choice, other playback such as music or video does not pause listening; a call app missing from the list is an accepted risk (see [Owner choices vs. review findings](#owner-choices-vs-review-findings)).
+3.  **Call detection.** While any process other than Heron is capturing audio, listening pauses. This avoids transcribing calls, including a call on the same microphone Heron uses. A device-level flag such as `kAudioDevicePropertyDeviceIsRunningSomewhere` cannot do this on a shared device, because it also reports Heron's own use. Instead the listener reads Core Audio's process objects (`kAudioHardwarePropertyProcessObjectList`), skips the one whose `kAudioProcessPropertyPID` is Heron's own, and pauses while any other has `kAudioProcessPropertyIsRunningInput` set. If those properties are unavailable on the running macOS, hands-free listening stays off, and Settings › Agent Link says why. The implementing unit confirms the minimum macOS for these properties. A call can also play through the speakers with its microphone muted, so listening also pauses while a known call app is playing audio: a process with `kAudioProcessPropertyIsRunningOutput` set whose bundle id is on a fixed list (FaceTime, Zoom, Microsoft Teams, Webex, Slack, Discord, WhatsApp, Skype, and a browser while one of its windows has a title naming Google Meet). Reading another app's window title needs Screen Recording permission (owner choice, 2026-12-15), which the consent sheet asks for. Titles are read from `CGWindowListCopyWindowInfo` only for a browser that is playing audio, and are never stored, logged or sent to the core. Without the permission the Meet rule is off. By the owner's choice, other playback such as music or video does not pause listening; a call app missing from the list is an accepted risk (see [Owner choices vs. review findings](#owner-choices-vs-review-findings)).
 4.  **Core checks, in this order.** Swift posts each final hands-free transcript to `POST /voice/utterance` with `source: "desk"`.
     1.  **Stop commands.** A transcript whose normalized text is exactly "stop", "not now", "quiet" or "be quiet", optionally after the agent's name, stops playback and, for "not now", mutes spoken alerts for an hour. It is matched first, from any voice and during playback, and is exempt from the echo drop. It needs no verdict because it only tightens.
     2.  **Echo drop**, below.
@@ -448,6 +448,8 @@ Delivery::Speak{details: bool} | Delivery::Silent
           or muted (not-now), or 3 spoken in the last 60 min
   Speak{details: presence.owner_alone} otherwise   // owner_alone is false until U10, so Phase 2 speaks `line` only
 ```
+
+The "3 spoken in the last 60 min" count is kept in memory, so a core restart resets it. That is accepted: the per-key `link:spoken:*` kv rows still stop the same alert from being spoken twice within 30 minutes across a restart.
 
 `Silent` posts nothing new. Each trigger already has a notification from today's path (the brief at `morning_brief_at`, the meeting note 45 minutes ahead, the urgent-mail notice), and that notification stands. `line` is content-free ("Your meeting starts in 5 minutes", "You have an urgent email"); `details` names the meeting or sender.
 
