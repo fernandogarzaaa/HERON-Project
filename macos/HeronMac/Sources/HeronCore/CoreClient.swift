@@ -419,6 +419,28 @@ public final class CoreClient: CoreClientProtocol, Sendable {
     public func setAwareness(_ enabled: Bool) async throws { try await send("POST", "/awareness", body: ["enabled": enabled]) }
     public func grants() async throws -> [Grant] { try CoreWire.grants(try await send("GET", "/grants")) }
     public func revokeGrant(rule: String) async throws { try await send("DELETE", "/grants", body: ["rule": rule]) }
+    public func recipes() async throws -> [RecipeSummary] { try CoreWire.recipes(try await send("GET", "/recipes")) }
+    public func previewRecipe(_ source: RecipeSource, values: [String: String]) async throws -> RecipePreview {
+        var body = source.body
+        body["values"] = values
+        return try CoreWire.recipePreview(try await send("POST", "/recipes/preview", body: body))
+    }
+    public func dryRunRecipe(_ source: RecipeSource, values: [String: String]) async throws -> RecipeDryRun {
+        var body = source.body
+        body["values"] = values
+        return try CoreWire.recipeDryRun(try await send("POST", "/recipes/dry-run", body: body))
+    }
+    public func importRecipe(_ source: RecipeSource, values: [String: String], check: String) async throws -> Int {
+        var body = source.body
+        body["values"] = values
+        body["check"] = check
+        return try identifier(try await send("POST", "/recipes/import", body: body))
+    }
+    public func exportRecipe(scheduleID: Int) async throws -> String {
+        let o = try object(try await send("GET", "/recipes/export/\(scheduleID)"))
+        guard let text = o["text"] as? String else { throw CoreError.failed("The core sent no recipe.") }
+        return text
+    }
     public func nevers() async throws -> [NeverRule] { try CoreWire.nevers(try await send("GET", "/nevers")) }
     public func removeNever(rule: String) async throws { try await send("DELETE", "/nevers", body: ["rule": rule]) }
     public func askRules() async throws -> [AskRule] { try CoreWire.askRules(try await send("GET", "/ask-rules")) }

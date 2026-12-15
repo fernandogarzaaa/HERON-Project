@@ -585,6 +585,7 @@ struct TasksView: View {
 struct SchedulesView: View {
     @Bindable var model: AppModel
     @Environment(\.heronTheme) private var theme
+    @State private var showsRecipes = false
 
     private var schedules: SchedulesStore { model.schedules }
 
@@ -599,6 +600,15 @@ struct SchedulesView: View {
                 group("Active", schedules.active)
                 group("Held", schedules.held)
             }
+        }
+        .overlay(alignment: .topTrailing) {
+            Button("Recipes…") { showsRecipes = true }
+                .buttonStyle(HButtonStyle(.secondary))
+                .help("Import a shared automation, or start from an example.")
+                .padding(Spacing.s3)
+        }
+        .sheet(isPresented: $showsRecipes, onDismiss: { Task { await schedules.load() } }) {
+            RecipesView(store: model.recipes, onDone: { showsRecipes = false })
         }
     }
 

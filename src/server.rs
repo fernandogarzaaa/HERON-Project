@@ -145,6 +145,7 @@ impl ServerState {
 
 mod ask_rules_api;
 mod memory_review_api;
+mod recipes_api;
 
 type S = State<Arc<ServerState>>;
 type ApiResult = std::result::Result<Json<Value>, ApiError>;
@@ -266,6 +267,11 @@ fn build_router(app: Arc<App>, token: String, loopback_only: bool, http: crate::
         .route("/schedules", get(list_schedules).post(add_schedule))
         .route("/schedules/{id}", post(update_schedule).delete(delete_schedule))
         .route("/schedules/{id}/run", post(run_schedule))
+        .route("/recipes", get(recipes_api::list_recipes))
+        .route("/recipes/preview", post(recipes_api::preview_recipe))
+        .route("/recipes/dry-run", post(recipes_api::dry_run_recipe))
+        .route("/recipes/import", post(recipes_api::import_recipe))
+        .route("/recipes/export/{id}", get(recipes_api::export_recipe))
         .route("/hooks", post(create_hook))
         .route("/schedules/{id}/runs", get(schedule_runs))
         .route("/inbox", get(get_inbox))

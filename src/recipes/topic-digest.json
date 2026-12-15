@@ -1,0 +1,15 @@
+{
+  "recipe": 1,
+  "name": "Weekly topic digest",
+  "description": "Once a week, searches the web for a topic, asks the AI model for a short summary, and adds a task to read the best link.",
+  "when": "every monday at 9:00",
+  "placeholders": [
+    {"name": "topic", "label": "Topic", "example": "Rust async runtimes"}
+  ],
+  "steps": [
+    {"id": "found", "do": "tool", "tool": "web_search", "args": {"query": "[[topic]]"}},
+    {"id": "sum", "do": "ask", "prompt": "In five bullet points, what is new this week about [[topic]]? Use only these results:\n{{ steps.found.out }}"},
+    {"id": "todo", "do": "tool", "tool": "task_add", "args": {"title": "Read this week's [[topic]] digest"}},
+    {"id": "tell", "do": "notify", "title": "[[topic]] this week", "text": "{{ steps.sum.out }}"}
+  ]
+}

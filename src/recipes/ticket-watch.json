@@ -1,0 +1,16 @@
+{
+  "recipe": 1,
+  "name": "Watch a page for a phrase",
+  "description": "Checks a web page on a schedule and tells you when a phrase appears or disappears, such as \"sold out\" on a ticket page.",
+  "when": "every 2h",
+  "placeholders": [
+    {"name": "url", "label": "Page to watch", "example": "https://example.com/tickets"},
+    {"name": "phrase", "label": "Phrase to look for", "example": "sold out"}
+  ],
+  "steps": [
+    {"id": "page", "do": "tool", "tool": "web_fetch", "args": {"url": "[[url]]"}},
+    {"id": "check", "do": "if", "condition": "{{ steps.page.out }} contains \"[[phrase]]\"",
+     "then": [{"id": "still", "do": "stop", "reason": "the phrase is still there"}],
+     "else": [{"id": "tell", "do": "notify", "title": "Page changed", "text": "\"[[phrase]]\" is no longer on [[url]]."}]}
+  ]
+}

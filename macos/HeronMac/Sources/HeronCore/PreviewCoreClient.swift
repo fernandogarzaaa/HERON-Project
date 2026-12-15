@@ -568,6 +568,66 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
 
     public func schedules() async throws -> [ScheduleItem] { with { $0.schedules } }
 
+    // MARK: Recipes (one bundled example, as the core describes it)
+
+    static let sampleRecipe = RecipeSummary(id: "ticket-watch", name: "Watch a page for a phrase",
+                                             description: "Checks a web page on a schedule and tells you when a phrase appears or disappears.",
+                                             when: "every 2h",
+                                             placeholders: [RecipePlaceholder(name: "url", label: "Page to watch", example: "https://example.com/tickets"),
+                                                            RecipePlaceholder(name: "phrase", label: "Phrase to look for", example: "sold out")])
+
+    private func previewRecipeFor(_ source: RecipeSource) throws -> RecipeSummary {
+        switch source {
+        case .bundled(let id) where id == Self.sampleRecipe.id: return Self.sampleRecipe
+        case .bundled: throw CoreError.notFound
+        case .text(let text):
+            guard text.contains("\"recipe\"") || text.contains("recipe =") else { throw CoreError.failed("this is not a Heron recipe") }
+            return Self.sampleRecipe
+        }
+    }
+
+    private static func checkFor(_ values: [String: String]) -> String {
+        "preview-" + values.keys.sorted().map { "\($0)=\(values[$0] ?? "")" }.joined(separator: "&")
+    }
+
+    public func recipes() async throws -> [RecipeSummary] { [Self.sampleRecipe] }
+
+    public func previewRecipe(_ source: RecipeSource, values: [String: String]) async throws -> RecipePreview {
+        let r = try previewRecipeFor(source)
+        let missing = r.placeholders.map(\.name).filter { (values[$0] ?? "").trimmingCharacters(in: .whitespaces).isEmpty }
+        guard missing.isEmpty else { return RecipePreview(name: r.name, description: r.description, when: r.when, placeholders: r.placeholders, missing: missing) }
+        return RecipePreview(name: r.name, description: r.description, when: r.when, placeholders: r.placeholders, missing: [],
+                             outline: "1. Use web_fetch {\"url\":\"\(values["url"] ?? "")\"}\n2. If the page contains \"\(values["phrase"] ?? "")\": stop, otherwise tell you",
+                             usesModel: false,
+                             needs: [RecipeNeed(step: "page", tool: "web_fetch", effect: "network", sentence: "reads a web page you named", waits: false)])
+    }
+
+    public func dryRunRecipe(_ source: RecipeSource, values: [String: String]) async throws -> RecipeDryRun {
+        let preview = try await previewRecipe(source, values: values)
+        if let name = preview.missing.first { throw CoreError.failed("no value for [[\(name)]]") }
+        return RecipeDryRun(status: "ok", steps: [RecipeDryRunStep(id: "page", what: "web_fetch", status: "ok", output: "(dry run: would call web_fetch with {\"url\":\"\(values["url"] ?? "")\"})"),
+                                                  RecipeDryRunStep(id: "check", what: "if", status: "ok", output: "no")],
+                            check: Self.checkFor(values))
+    }
+
+    public func importRecipe(_ source: RecipeSource, values: [String: String], check: String) async throws -> Int {
+        let r = try previewRecipeFor(source)
+        guard check == Self.checkFor(values) else { throw CoreError.failed("Run the dry run of this recipe, with these values, before importing it.") }
+        return with { d in
+            let id = (d.schedules.map(\.id).max() ?? 0) + 1
+            d.schedules.append(ScheduleItem(id: id, name: r.name, prompt: "automation", trigger: r.when, enabled: false, nextRun: nil, lastRun: nil,
+                                            lastResult: nil, tokens: 0, heldReason: "Imported recipe: off until you turn it on", permissionsNote: "May only read and look things up"))
+            return id
+        }
+    }
+
+    public func exportRecipe(scheduleID: Int) async throws -> String {
+        try with { d in
+            guard let s = d.schedules.first(where: { $0.id == scheduleID }) else { throw CoreError.notFound }
+            return "{\"recipe\": 1, \"name\": \"\(s.name)\", \"when\": \"\(s.trigger)\", \"steps\": []}"
+        }
+    }
+
     public func runSchedule(id: Int) async throws {
         try with { d in
             guard let i = d.schedules.firstIndex(where: { $0.id == id }) else { throw CoreError.notFound }

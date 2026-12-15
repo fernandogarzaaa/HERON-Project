@@ -19,6 +19,11 @@ public enum CoreWire {
         try decoder().decode(type, from: data)
     }
 
+    /// `GET /api/recipes`, `POST /api/recipes/preview`, `POST /api/recipes/dry-run`.
+    public static func recipes(_ data: Data) throws -> [RecipeSummary] { try decode([RecipeSummary].self, data) }
+    public static func recipePreview(_ data: Data) throws -> RecipePreview { try decode(RecipePreview.self, data) }
+    public static func recipeDryRun(_ data: Data) throws -> RecipeDryRun { try decode(RecipeDryRun.self, data) }
+
     private static func date(_ unix: Int) -> Date { Date(timeIntervalSince1970: TimeInterval(unix)) }
 
     // MARK: Endpoint line

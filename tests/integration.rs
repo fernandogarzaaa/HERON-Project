@@ -1714,3 +1714,43 @@ async fn api_memory_review_round_trip() {
     assert!(deleted.status().is_success());
     assert!(api.get_json("/memories").await.as_array().unwrap().is_empty());
 }
+
+/// Heron recipes (Phase 2): the bundled examples are listed, a preview names the permissions a recipe needs,
+/// import is refused until a dry run of the same filled recipe, and the imported automation is off with no
+/// permissions. It exports back as a recipe.
+#[tokio::test(flavor = "multi_thread")]
+async fn api_recipes_preview_dry_run_import_export() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = scripted_app(dir.path(), vec![], |_| {}).await;
+    let api = serve(app.clone()).await;
+    let listed = api.get_json("/recipes").await;
+    let ids: Vec<&str> = listed.as_array().unwrap().iter().map(|r| r["id"].as_str().unwrap()).collect();
+    assert_eq!(ids, vec!["ticket-watch", "morning-agenda", "topic-digest"]);
+
+    let values = json!({"url": "https://example.com/tickets", "phrase": "sold out"});
+    let preview = api.post_json("/recipes/preview", json!({"bundled": "ticket-watch"})).await;
+    assert_eq!(preview["missing"], json!(["url", "phrase"]), "{preview}");
+    let preview = api.post_json("/recipes/preview", json!({"bundled": "ticket-watch", "values": values})).await;
+    assert_eq!(preview["needs"][0]["tool"], "web_fetch", "{preview}");
+    assert_eq!(preview["uses_model"], false);
+
+    let body = json!({"bundled": "ticket-watch", "values": values});
+    assert_eq!(api.status_of_post("/recipes/import", body.clone()).await, 409, "no dry run, no import");
+    let dry = api.post_json("/recipes/dry-run", body.clone()).await;
+    assert_eq!(dry["status"], "ok", "{dry}");
+    assert!(dry["steps"][0]["output"].as_str().unwrap().starts_with("(dry run"), "{dry}");
+    let mut with_check = body.clone();
+    with_check["check"] = dry["check"].clone();
+    let imported = api.post_json("/recipes/import", with_check).await;
+    assert_eq!((imported["enabled"].clone(), imported["allow"].clone()), (json!(false), json!("")));
+    let id = imported["id"].as_i64().unwrap();
+    let saved = app.store.get_schedule(id).unwrap();
+    assert!(!saved.enabled && saved.allow.is_empty());
+
+    let exported = api.get_json(&format!("/recipes/export/{id}")).await;
+    let text = exported["text"].as_str().unwrap();
+    assert!(text.contains("https://example.com/tickets"), "{text}");
+    let again = api.post_json("/recipes/preview", json!({"text": text})).await;
+    assert_eq!(again["missing"], json!([]), "{again}");
+    assert_eq!(api.status_of_post("/recipes/preview", json!({"text": "not a recipe"})).await, 400);
+}
