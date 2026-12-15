@@ -132,9 +132,16 @@ fn check_text(text: &str) -> Result<()> {
 /// A shared database handle lets several asynchronous adapters atomically
 /// deduplicate event IDs and serialize delivery acknowledgements. SQLite is
 /// intentionally separate from HERON's agent DB migration lifecycle.
+///
+/// Message text (`channel_inbox.text`, `channel_outbox.text`) is sealed with the same field key
+/// as `heron.db` (`Config::database_key` for the folder holding the spool) through
+/// [`crate::fieldcrypt`]. Identifiers stay plaintext: they are matched by equality and indexed.
 #[derive(Clone)]
 pub struct ChannelStore {
     db: Arc<Mutex<Connection>>,
+    /// The field key, when one could be read or created. Without it text is stored as before,
+    /// the same fallback `heron.db` uses.
+    text_key: Option<Arc<str>>,
 }
 
 /// Run `attempt` again after a short wait while it fails as busy, until `budget` has passed on `now`.
@@ -294,6 +301,7 @@ impl ChannelStore {
             .file_name()
             .context("The channel spool path must include a file name")?;
         let path = parent.join(filename);
+        let text_key = crate::config::Config::database_key(&parent).ok();
         // Never follow a pre-existing symlink to an arbitrary database or
         // chmod another file through a symlinked channels.db path.
         match std::fs::symlink_metadata(&path) {
@@ -325,7 +333,7 @@ impl ChannelStore {
                 OpenFlags::SQLITE_OPEN_READ_WRITE
                     | OpenFlags::SQLITE_OPEN_CREATE
                     | OpenFlags::SQLITE_OPEN_NOFOLLOW,
-            )?),
+            )?, text_key.clone()),
         );
         #[cfg(windows)]
         drop(spool_file);
@@ -334,10 +342,15 @@ impl ChannelStore {
 
     #[cfg(test)]
     pub(crate) fn in_memory() -> Result<Self> {
-        Self::init(Connection::open_in_memory()?)
+        Self::init(Connection::open_in_memory()?, None)
     }
 
-    fn init(mut db: Connection) -> Result<Self> {
+    #[cfg(test)]
+    pub(crate) fn in_memory_with_key(key: &str) -> Result<Self> {
+        Self::init(Connection::open_in_memory()?, Some(key.to_string()))
+    }
+
+    fn init(mut db: Connection, text_key: Option<String>) -> Result<Self> {
         db.busy_timeout(std::time::Duration::from_secs(5))?;
         db.execute_batch(
             "PRAGMA journal_mode=DELETE;
@@ -415,8 +428,45 @@ impl ChannelStore {
              CREATE INDEX IF NOT EXISTS idx_channel_outbox_terminal_at ON channel_outbox(status, terminal_at);",
         )?;
         Self::backfill_message_keys(&tx)?;
+        if let Some(key) = text_key.as_deref() {
+            Self::seal_plaintext_rows(&tx, key)?;
+        }
         tx.commit()?;
-        Ok(Self { db: Arc::new(Mutex::new(db)) })
+        Ok(Self { db: Arc::new(Mutex::new(db)), text_key: text_key.map(Arc::from) })
+    }
+
+    /// Encrypt message text written before the spool sealed it. Runs inside the schema
+    /// transaction on every open; rows already sealed, and the empty text left on terminal rows,
+    /// are skipped, so running it again changes nothing. `secure_delete` overwrites the old cells.
+    fn seal_plaintext_rows(tx: &rusqlite::Transaction<'_>, key: &str) -> Result<()> {
+        for (table, id_col) in [("channel_inbox", "rowid"), ("channel_outbox", "id")] {
+            let rows: Vec<(i64, String)> = tx
+                .prepare(&format!(
+                    "SELECT {id_col}, text FROM {table} WHERE text <> '' AND substr(text, 1, 5) <> 'enc1:'"
+                ))?
+                .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+                .collect::<rusqlite::Result<_>>()?;
+            let update = format!("UPDATE {table} SET text=?1 WHERE {id_col}=?2");
+            for (id, text) in rows {
+                let Ok(sealed) = crate::fieldcrypt::seal(key, &text) else { continue };
+                tx.execute(&update, params![sealed, id])?;
+            }
+        }
+        Ok(())
+    }
+
+    fn seal_text(key: Option<&str>, text: &str) -> String {
+        key.and_then(|key| crate::fieldcrypt::seal(key, text).ok()).unwrap_or_else(|| text.to_string())
+    }
+
+    /// Plaintext (a legacy row, or one written without a key) reads as stored. Sealed text that
+    /// this key cannot open is an error; it is never handed out as ciphertext.
+    fn open_text(key: Option<&str>, stored: &str) -> Result<String, ()> {
+        match key {
+            Some(key) => crate::fieldcrypt::try_open(key, stored),
+            None if crate::fieldcrypt::is_sealed(stored) => Err(()),
+            None => Ok(stored.to_string()),
+        }
     }
 
     /// Chunks queued before message_key existed carry it only inside their own key ("reply:0",
@@ -519,7 +569,8 @@ impl ChannelStore {
             params![
                 event.identity.kind.name(), event.identity.account_id,
                 event.identity.chat_id, event.identity.sender_id,
-                event.provider_message_id, event.thread_id, event.text, now
+                event.provider_message_id, event.thread_id,
+                Self::seal_text(self.text_key.as_deref(), &event.text), now
             ],
         )?;
         tx.commit()?;
@@ -571,7 +622,7 @@ impl ChannelStore {
         let mut db = self.db.lock().unwrap_or_else(|e| e.into_inner());
         let tx = Self::write_tx(&mut db)?;
         Self::prune_terminal_history(&tx, now)?;
-        let ids = Self::insert_parts(&tx, identity, thread_id, chunks, key, now)?;
+        let ids = Self::insert_parts(&tx, self.text_key.as_deref(), identity, thread_id, chunks, key, now)?;
         if Self::close_inbound(&tx, answers, provider_message_id, now)? != 1 {
             bail!("The update this reply answers is no longer open");
         }
@@ -608,7 +659,7 @@ impl ChannelStore {
         let mut db = self.db.lock().unwrap_or_else(|e| e.into_inner());
         let tx = Self::write_tx(&mut db)?;
         Self::prune_terminal_history(&tx, now)?;
-        let ids = Self::insert_parts(&tx, identity, thread_id, chunks, key, now)?;
+        let ids = Self::insert_parts(&tx, self.text_key.as_deref(), identity, thread_id, chunks, key, now)?;
         tx.commit()?;
         Ok(ids)
     }
@@ -627,6 +678,7 @@ impl ChannelStore {
 
     fn insert_parts(
         tx: &rusqlite::Transaction<'_>,
+        text_key: Option<&str>,
         identity: &ChannelIdentity,
         thread_id: Option<&str>,
         chunks: &[String],
@@ -643,7 +695,10 @@ impl ChannelStore {
                 params![identity.kind.name(), identity.account_id, chunk_key],
                 |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
             ).optional()?;
-            if let Some((chat,sender,text)) = prior {
+            if let Some((chat,sender,stored)) = prior {
+                let Ok(text) = Self::open_text(text_key, &stored) else {
+                    bail!("Outbound key was reused for a queued message this key cannot read");
+                };
                 if chat != identity.chat_id || sender != identity.sender_id
                     || (!text.is_empty() && text != chunks[index]) {
                     bail!("Outbound key was reused for different message content or identity");
@@ -666,7 +721,7 @@ impl ChannelStore {
                  (kind,account_id,chat_id,sender_id,thread_id,text,idempotency_key,queued_at,next_attempt,message_key)
                  VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?8,?9)",
                 params![identity.kind.name(), identity.account_id, identity.chat_id,
-                        identity.sender_id, thread_id, text, chunk_key, now, key],
+                        identity.sender_id, thread_id, Self::seal_text(text_key, text), chunk_key, now, key],
             )?;
             ids.push(tx.query_row(
                 "SELECT id FROM channel_outbox
@@ -700,7 +755,7 @@ impl ChannelStore {
         let lease = uuid::Uuid::new_v4().simple().to_string();
         let mut db = self.db.lock().unwrap_or_else(|e| e.into_inner());
         let tx = Self::write_tx(&mut db)?;
-        let batch: Vec<OutboundMessage> = {
+        let fetched: Vec<OutboundMessage> = {
             let mut stmt = tx.prepare(
                 "SELECT id,chat_id,sender_id,thread_id,text,attempts
                  FROM channel_outbox
@@ -733,6 +788,19 @@ impl ChannelStore {
             })?;
             rows.collect::<rusqlite::Result<Vec<_>>>()?
         };
+        // Open each text before leasing. A row this key cannot read is given up whole, so a
+        // provider is never handed ciphertext and the chat is not blocked behind it.
+        let mut readable = Vec::with_capacity(fetched.len());
+        for mut msg in fetched {
+            match Self::open_text(self.text_key.as_deref(), &msg.text) {
+                Ok(text) => {
+                    msg.text = text;
+                    readable.push(msg);
+                }
+                Err(()) => Self::fail_message(&tx, msg.id, now)?,
+            }
+        }
+        let batch = readable;
         for msg in &batch {
             tx.execute(
                 "UPDATE channel_outbox SET status='leased',next_attempt=?2,lease_token=?3 WHERE id=?1",
@@ -815,13 +883,31 @@ impl ChannelStore {
     /// discard them before forwarding any queued outgoing messages.
     pub fn discard_stale_approval_prompts(&self, kind: ChannelKind, account: &str, now: i64) -> Result<usize> {
         check_id(account)?;
-        let db = self.db.lock().unwrap_or_else(|e| e.into_inner());
-        Ok(db.execute(
-            "UPDATE channel_outbox SET status='failed',text='',terminal_at=?1
-             WHERE kind=?2 AND account_id=?3 AND status IN ('pending','leased')
-               AND text LIKE 'Heron wants permission (%'",
-            params![now, kind.name(), account],
-        )?)
+        // Text is sealed, so the match runs here on the opened text instead of a SQL LIKE. The
+        // comparison is ASCII case-insensitive, as LIKE was.
+        const PROMPT: &str = "heron wants permission (";
+        let mut db = self.db.lock().unwrap_or_else(|e| e.into_inner());
+        let tx = Self::write_tx(&mut db)?;
+        let rows: Vec<(i64, String)> = tx
+            .prepare(
+                "SELECT id, text FROM channel_outbox
+                 WHERE kind=?1 AND account_id=?2 AND status IN ('pending','leased')",
+            )?
+            .query_map(params![kind.name(), account], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<rusqlite::Result<_>>()?;
+        let mut discarded = 0;
+        for (id, stored) in rows {
+            let Ok(text) = Self::open_text(self.text_key.as_deref(), &stored) else { continue };
+            let head = text.get(..PROMPT.len()).unwrap_or("");
+            if head.eq_ignore_ascii_case(PROMPT) {
+                discarded += tx.execute(
+                    "UPDATE channel_outbox SET status='failed',text='',terminal_at=?1 WHERE id=?2",
+                    params![now, id],
+                )?;
+            }
+        }
+        tx.commit()?;
+        Ok(discarded)
     }
 
     /// Local account revocation discards cached messages and unsent responses.
@@ -1673,4 +1759,136 @@ mod tests {
         assert_eq!(store.enqueue(&identity, None, "pending reply", "pending-key", now + 2).unwrap(), pending_id);
     }
 
+
+    // ---------- message text encrypted at rest ----------
+
+    const KEY_A: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+    const KEY_B: &str = "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210";
+
+    fn raw_texts(store: &ChannelStore, table: &str) -> Vec<String> {
+        let db = store.db.lock().unwrap();
+        let mut st = db.prepare(&format!("SELECT text FROM {table} ORDER BY rowid")).unwrap();
+        st.query_map([], |r| r.get(0)).unwrap().collect::<rusqlite::Result<Vec<String>>>().unwrap()
+    }
+
+    fn secret_inbound(message_id: &str, text: &str) -> InboundMessage {
+        InboundMessage { text: text.into(), ..inbound(message_id) }
+    }
+
+    #[test]
+    fn message_text_is_sealed_on_disk_and_reads_back_whole() {
+        let store = ChannelStore::in_memory_with_key(KEY_A).unwrap();
+        assert!(store.accept_inbound(&owner(), &secret_inbound("u1", "my bank PIN is 4321"), 100).unwrap());
+        let parts = ["first SECRET part".to_string(), "second SECRET part".to_string()];
+        store.enqueue_parts(&owner(), None, &parts, "reply", 100).unwrap();
+        for table in ["channel_inbox", "channel_outbox"] {
+            for text in raw_texts(&store, table) {
+                assert!(text.starts_with("enc1:"), "{table} kept plaintext: {text}");
+                assert!(!text.contains("SECRET") && !text.contains("4321"), "{table} leaked: {text}");
+            }
+        }
+        // The same chunks queued again are recognised through the cipher (random nonces differ).
+        store.enqueue_parts(&owner(), None, &parts, "reply", 100).unwrap();
+        assert_eq!(store.count_pending().unwrap(), 2);
+        let changed = ["first SECRET part".to_string(), "edited".to_string()];
+        assert!(store.enqueue_parts(&owner(), None, &changed, "reply", 100).is_err());
+        let head = store.due(ChannelKind::Telegram, "bot-1", 100, 5).unwrap();
+        assert_eq!(head.len(), 1);
+        assert_eq!(head[0].text, "first SECRET part");
+        store.delivered(head[0].id, &owner(), &head[0].lease, Some("tg-1"), 100).unwrap();
+        let tail = store.due(ChannelKind::Telegram, "bot-1", 100, 5).unwrap();
+        assert_eq!(tail[0].text, "second SECRET part");
+    }
+
+    #[test]
+    fn opening_an_old_spool_seals_its_plaintext_once_and_keeps_it_readable() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("channels.db");
+        drop(ChannelStore::open(&path).unwrap());
+        {
+            let conn = crate::test_isolation::open_connection(&path).unwrap();
+            conn.execute_batch(
+                "INSERT INTO channel_inbox(kind,account_id,chat_id,sender_id,provider_message_id,text,received_at)
+                   VALUES ('telegram','bot-1','42','42','u1','legacy inbound SECRET',100);
+                 INSERT INTO channel_outbox(kind,account_id,chat_id,sender_id,text,idempotency_key,queued_at,next_attempt,message_key)
+                   VALUES ('telegram','bot-1','42','42','legacy reply SECRET','old:0',100,100,'old');
+                 INSERT INTO channel_outbox(kind,account_id,chat_id,sender_id,text,idempotency_key,queued_at,next_attempt,status,terminal_at)
+                   VALUES ('telegram','bot-1','42','42','','done:0',90,90,'sent',95);",
+            ).unwrap();
+        }
+        let first = ChannelStore::open(&path).unwrap();
+        let inbox = raw_texts(&first, "channel_inbox");
+        let outbox = raw_texts(&first, "channel_outbox");
+        assert!(inbox[0].starts_with("enc1:") && !inbox[0].contains("SECRET"));
+        assert!(outbox[0].starts_with("enc1:") && !outbox[0].contains("SECRET"));
+        assert_eq!(outbox[1], "", "the empty text of a terminal row is left alone");
+        drop(first);
+        let second = ChannelStore::open(&path).unwrap();
+        assert_eq!(raw_texts(&second, "channel_inbox"), inbox, "a second open re-sealed sealed rows");
+        assert_eq!(raw_texts(&second, "channel_outbox"), outbox, "a second open re-sealed sealed rows");
+        let key = crate::config::Config::database_key(dir.path()).unwrap();
+        assert_eq!(crate::fieldcrypt::open(&key, &inbox[0]), "legacy inbound SECRET");
+        let due = second.due(ChannelKind::Telegram, "bot-1", 100, 5).unwrap();
+        assert_eq!(due.len(), 1);
+        assert_eq!(due[0].text, "legacy reply SECRET");
+        // A queued reply retried by its caller after the upgrade still matches its old row.
+        let parts = ["legacy reply SECRET".to_string()];
+        second.enqueue_parts(&owner(), None, &parts, "old", 101).unwrap();
+        assert_eq!(second.count_pending().unwrap(), 1);
+    }
+
+    #[test]
+    fn plaintext_rows_still_read_during_the_transition() {
+        let store = ChannelStore::in_memory_with_key(KEY_A).unwrap();
+        {
+            // A row written by an older process sharing the spool, after this one migrated.
+            let db = store.db.lock().unwrap();
+            db.execute(
+                "INSERT INTO channel_outbox(kind,account_id,chat_id,sender_id,text,idempotency_key,queued_at,next_attempt,message_key)
+                 VALUES ('telegram','bot-1','42','42','plain from an older build','legacy:0',100,100,'legacy')",
+                [],
+            ).unwrap();
+        }
+        let parts = ["plain from an older build".to_string()];
+        store.enqueue_parts(&owner(), None, &parts, "legacy", 100).unwrap();
+        assert_eq!(store.count_pending().unwrap(), 1, "the plaintext row was matched, not duplicated");
+        let due = store.due(ChannelKind::Telegram, "bot-1", 100, 5).unwrap();
+        assert_eq!(due[0].text, "plain from an older build");
+        // Without a key nothing is sealed and plaintext reads as it always did.
+        let keyless = ChannelStore::in_memory().unwrap();
+        keyless.enqueue(&owner(), None, "no key here", "k", 100).unwrap();
+        assert_eq!(raw_texts(&keyless, "channel_outbox"), ["no key here"]);
+        assert_eq!(keyless.due(ChannelKind::Telegram, "bot-1", 100, 5).unwrap()[0].text, "no key here");
+    }
+
+    #[test]
+    fn a_wrong_key_never_hands_out_ciphertext() {
+        let store = ChannelStore::in_memory_with_key(KEY_A).unwrap();
+        store.enqueue(&owner(), None, "for your eyes only", "secret", 100).unwrap();
+        store.enqueue(&owner(), None, "Heron wants permission (write_file)", "prompt", 100).unwrap();
+        let wrong = ChannelStore { db: store.db.clone(), text_key: Some(Arc::from(KEY_B)) };
+        let keyless = ChannelStore { db: store.db.clone(), text_key: None };
+        assert!(wrong.enqueue(&owner(), None, "for your eyes only", "secret", 101).is_err());
+        assert!(keyless.enqueue(&owner(), None, "for your eyes only", "secret", 101).is_err());
+        assert_eq!(wrong.discard_stale_approval_prompts(ChannelKind::Telegram, "bot-1", 101).unwrap(), 0);
+        // One row per chat is due at a time; each unreadable one is given up in turn.
+        for _ in 0..2 {
+            let due = wrong.due(ChannelKind::Telegram, "bot-1", 101, 5).unwrap();
+            assert!(due.is_empty(), "undecryptable rows were handed out: {:?}", due.iter().map(|m| &m.text).collect::<Vec<_>>());
+        }
+        assert_eq!(store.count_failed().unwrap(), 2, "rows the key cannot read are given up");
+        assert_eq!(store.count_pending().unwrap(), 0);
+        assert!(raw_texts(&store, "channel_outbox").iter().all(String::is_empty));
+    }
+
+    #[test]
+    fn sealed_approval_prompts_are_still_found_and_discarded() {
+        let spool = ChannelStore::in_memory_with_key(KEY_A).unwrap();
+        spool.enqueue(&owner(), None, "HERON WANTS PERMISSION (shell): yes or no", "old-approval", 100).unwrap();
+        let ordinary = spool.enqueue(&owner(), None, "Heron wants a coffee", "notice", 100).unwrap();
+        assert_eq!(spool.discard_stale_approval_prompts(ChannelKind::Telegram, "bot-1", 101).unwrap(), 1);
+        let due = spool.due(ChannelKind::Telegram, "bot-1", 101, 5).unwrap();
+        assert_eq!(due.len(), 1);
+        assert_eq!(due[0].id, ordinary);
+    }
 }
