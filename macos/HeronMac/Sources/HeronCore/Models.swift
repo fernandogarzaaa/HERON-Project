@@ -675,6 +675,50 @@ public struct TaskItem: Sendable, Equatable, Identifiable {
     }
 }
 
+/// One step of `GET /api/schedules/{id}/dry-run`: what it would do, with nothing done.
+public struct DryRunStep: Sendable, Equatable, Identifiable {
+    /// The step's place in the report (a step inside a loop can appear more than once).
+    public var id: Int
+    public var stepID: String
+    public var depth: Int
+    /// tool, ask, agent, if, for_each, set, notify, stop.
+    public var kind: String
+    public var what: String
+    public var input: String?
+    /// For a tool step: allowed, asks or refused.
+    public var decision: String?
+    /// "only if \"check\" is yes" when the step depends on a condition the dry run can't decide.
+    public var onlyIf: String?
+
+    public init(id: Int, stepID: String, depth: Int, kind: String, what: String, input: String?, decision: String?, onlyIf: String?) {
+        self.id = id
+        self.stepID = stepID
+        self.depth = depth
+        self.kind = kind
+        self.what = what
+        self.input = input
+        self.decision = decision
+        self.onlyIf = onlyIf
+    }
+}
+
+/// `GET /api/schedules/{id}/dry-run`.
+public struct ScheduleDryRun: Sendable, Equatable {
+    public var steps: [DryRunStep]
+    public var ends: String?
+    public var wouldAsk: Int
+    public var wouldRefuse: Int
+    public var usesModel: Bool
+
+    public init(steps: [DryRunStep], ends: String?, wouldAsk: Int, wouldRefuse: Int, usesModel: Bool) {
+        self.steps = steps
+        self.ends = ends
+        self.wouldAsk = wouldAsk
+        self.wouldRefuse = wouldRefuse
+        self.usesModel = usesModel
+    }
+}
+
 public struct ScheduleItem: Sendable, Equatable, Identifiable {
     public var id: Int
     public var name: String

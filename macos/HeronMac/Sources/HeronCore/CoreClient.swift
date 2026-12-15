@@ -325,6 +325,7 @@ public final class CoreClient: CoreClientProtocol, Sendable {
 
     public func schedules() async throws -> [ScheduleItem] { try CoreWire.schedules(try await send("GET", "/schedules")) }
     public func runSchedule(id: Int) async throws { try await send("POST", "/schedules/\(id)/run", body: [:]) }
+    public func dryRunSchedule(id: Int) async throws -> ScheduleDryRun { try CoreWire.dryRun(try await send("GET", "/schedules/\(id)/dry-run")) }
 
     /// The core has no route to pause or resume one schedule: `POST /api/schedules/{id}` accepts only `may`
     /// (what the job may do unattended). Rather than send a request that answers 400, this says so (DESIGN-CHOICES.md).

@@ -313,6 +313,36 @@ public final class SchedulesStore {
     }
 
     public func runNow(_ s: ScheduleItem) async { try? await client.runSchedule(id: s.id); await load() }
+
+    /// The dry run shown under one schedule: what each step would do, with nothing done.
+    public private(set) var dryRunReport: ScheduleDryRun?
+    public private(set) var dryRunFor: Int?
+    public private(set) var dryRunError: String?
+
+    public func dryRun(_ s: ScheduleItem) async {
+        dryRunFor = s.id
+        dryRunReport = nil
+        dryRunError = nil
+        do {
+            let report = try await client.dryRunSchedule(id: s.id)
+            guard dryRunFor == s.id else { return }
+            dryRunReport = report
+        } catch {
+            guard dryRunFor == s.id else { return }
+            dryRunError = describe(error)
+        }
+    }
+
+    public func closeDryRun() { dryRunFor = nil; dryRunReport = nil; dryRunError = nil }
+
+    /// "Nothing would wait for you." / "2 steps would wait for your approval, 1 would be refused."
+    public static func dryRunSummary(_ r: ScheduleDryRun) -> String {
+        var parts: [String] = []
+        if r.wouldAsk > 0 { parts.append("\(r.wouldAsk) step\(r.wouldAsk == 1 ? "" : "s") would wait for your approval") }
+        if r.wouldRefuse > 0 { parts.append("\(r.wouldRefuse) would not be allowed") }
+        let head = parts.isEmpty ? "Every step could go ahead without asking." : parts.joined(separator: ", ") + "."
+        return r.usesModel ? head + " A real run would also call the AI model." : head
+    }
     public func setEnabled(_ s: ScheduleItem, _ enabled: Bool) async { try? await client.setScheduleEnabled(id: s.id, enabled: enabled); await load() }
 }
 

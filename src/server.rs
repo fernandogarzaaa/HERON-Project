@@ -258,6 +258,7 @@ fn build_router(app: Arc<App>, token: String, loopback_only: bool, http: crate::
         .route("/schedules", get(list_schedules).post(add_schedule))
         .route("/schedules/{id}", post(update_schedule).delete(delete_schedule))
         .route("/schedules/{id}/run", post(run_schedule))
+        .route("/schedules/{id}/dry-run", get(dry_run_schedule))
         .route("/hooks", post(create_hook))
         .route("/schedules/{id}/runs", get(schedule_runs))
         .route("/inbox", get(get_inbox))
@@ -1862,6 +1863,12 @@ async fn list_schedules(State(st): S) -> ApiResult {
         })
         .collect();
     Ok(Json(json!(items)))
+}
+
+/// What each step of an automation would do, with nothing done (read only). Unknown id: 404.
+async fn dry_run_schedule(State(st): S, Path(id): Path<i64>) -> ApiResult {
+    let report = crate::dry_run::schedule(&st.app, id).map_err(|e| bad(&format!("{e:#}")))?.ok_or_else(|| ApiError(StatusCode::NOT_FOUND, "unknown_schedule".into()))?;
+    Ok(Json(report.json()))
 }
 
 async fn add_schedule(State(st): S, Json(b): Json<Value>) -> ApiResult {
@@ -7071,6 +7078,35 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
         assert_eq!(status, "approved", "the action ran to the end and recorded its outcome");
+    }
+
+    #[tokio::test]
+    async fn a_dry_run_describes_each_step_and_changes_nothing() {
+        let h = harness(scripted(vec![]), true, |_| {}).await;
+        let later = crate::util::now_ts() + 86_400 * 365;
+        let id = h.app.store.add_schedule("tidy", "0 9 * * *", "automation", later, "").unwrap();
+        let steps = json!([
+            {"id": "files", "do": "tool", "tool": "list_dir", "args": {"path": "."}},
+            {"id": "save", "do": "tool", "tool": "write_file", "args": {"path": "dry.md", "content": "{{ steps.files.out }}"}},
+            {"id": "tell", "do": "notify", "text": "Tidied."},
+        ]);
+        h.app.store.set_schedule_workflow(id, &steps.to_string()).unwrap();
+        let audit_rows = h.app.store.audit_log(50).unwrap().len();
+        let body = h.json("GET", &format!("/schedules/{id}/dry-run"), Value::Null).await;
+        let listed: Vec<&str> = body["steps"].as_array().unwrap().iter().map(|s| s["id"].as_str().unwrap()).collect();
+        assert_eq!(listed, vec!["files", "save", "tell"], "{body}");
+        assert_eq!(body["steps"][0]["tool"]["decision"], "allowed", "{body}");
+        assert_eq!(body["steps"][1]["tool"]["decision"], "asks", "an unattended write waits for the owner: {body}");
+        assert!(body["steps"][1]["input"].as_str().unwrap().contains("«output of step files»"), "{body}");
+        assert_eq!(body["would_ask"], 1);
+        assert!(!h.app.workspace.join("dry.md").exists(), "nothing was written");
+        assert!(h.app.store.inbox(true, 10).unwrap().is_empty(), "nothing was delivered");
+        assert_eq!(h.app.store.audit_log(50).unwrap().len(), audit_rows, "nothing was logged as done");
+        assert!(h.app.store.get_schedule(id).unwrap().last_run.is_none(), "no run was recorded");
+
+        assert_eq!(h.send("GET", "/schedules/99999/dry-run", Value::Null).await.status, 404);
+        let plain = h.app.store.add_schedule("ask", "0 9 * * *", "summarize my day", later, "").unwrap();
+        assert_eq!(h.send("GET", &format!("/schedules/{plain}/dry-run"), Value::Null).await.status, 400, "a plain request has no steps");
     }
 
     /// Start a core on a fresh home with one notify-only automation already due, and return the

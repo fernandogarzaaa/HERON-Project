@@ -60,6 +60,8 @@ public protocol CoreClientProtocol: Sendable {
     func deleteTask(id: Int) async throws                                    // DELETE /api/tasks/{id}
     func schedules() async throws -> [ScheduleItem]                          // GET /api/schedules
     func runSchedule(id: Int) async throws                                   // POST /api/schedules/{id}/run
+    /// `GET /api/schedules/{id}/dry-run`: what each step would do. Nothing runs.
+    func dryRunSchedule(id: Int) async throws -> ScheduleDryRun
     func setScheduleEnabled(id: Int, enabled: Bool) async throws             // POST /api/schedules/{id}
     func audit() async throws -> AuditLog                                    // GET /api/audit
     func egress() async throws -> [EgressEntry]                              // GET /api/egress

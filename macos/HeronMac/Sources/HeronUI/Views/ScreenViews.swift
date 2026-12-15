@@ -607,6 +607,13 @@ struct SchedulesView: View {
     }
 
     private func row(_ s: ScheduleItem) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            summaryRow(s)
+            if schedules.dryRunFor == s.id { dryRunPanel }
+        }
+    }
+
+    private func summaryRow(_ s: ScheduleItem) -> some View {
         HStack(alignment: .top, spacing: Spacing.s3) {
             VStack(alignment: .leading, spacing: 2) {
                 Text(s.name).font(HeronFont.body.weight(.semibold)).foregroundStyle(theme.ink)
@@ -619,6 +626,8 @@ struct SchedulesView: View {
                 }.font(HeronFont.sub).foregroundStyle(theme.ink3)
             }
             Spacer()
+            Button("Dry run") { Task { await schedules.dryRun(s) } }.buttonStyle(HButtonStyle(.link))
+                .help("Shows what each step would do. Nothing runs, nothing is written and nothing is sent.")
             if s.enabled {
                 Button("Run now") { Task { await schedules.runNow(s) } }.buttonStyle(HButtonStyle(.secondary))
             } else {
@@ -627,6 +636,42 @@ struct SchedulesView: View {
         }
         .padding(.horizontal, Spacing.s4).padding(.vertical, 10)
         .accessibilityElement(children: .contain)
+    }
+
+    /// The dry run under the schedule that asked for it.
+    @ViewBuilder private var dryRunPanel: some View {
+        VStack(alignment: .leading, spacing: Spacing.s2) {
+            HStack {
+                SectionLabel("Dry run: nothing was done")
+                Spacer()
+                Button("Close") { schedules.closeDryRun() }.buttonStyle(HButtonStyle(.link))
+            }
+            if let error = schedules.dryRunError {
+                Text(error).font(HeronFont.callout).foregroundStyle(theme.ink2).fixedSize(horizontal: false, vertical: true)
+            } else if let report = schedules.dryRunReport {
+                Text(SchedulesStore.dryRunSummary(report)).font(HeronFont.callout).foregroundStyle(theme.ink2)
+                ForEach(report.steps) { step in
+                    VStack(alignment: .leading, spacing: 1) {
+                        HStack(alignment: .firstTextBaseline, spacing: Spacing.s2) {
+                            Text(step.stepID).font(HeronFont.mono).foregroundStyle(theme.ink3)
+                            Text(step.what).foregroundStyle(step.decision == "refused" ? theme.danger : theme.ink).fixedSize(horizontal: false, vertical: true)
+                            Spacer(minLength: 0)
+                            if step.decision == "asks" { HTag("Asks you", tone: .neutral) }
+                        }
+                        if let only = step.onlyIf { Text(String(only.prefix(1)).uppercased() + String(only.dropFirst())).font(HeronFont.sub).foregroundStyle(theme.ink3) }
+                        if let input = step.input, !input.isEmpty {
+                            Text(input).font(HeronFont.mono).foregroundStyle(theme.ink2).lineLimit(3).textSelection(.enabled)
+                        }
+                    }
+                    .padding(.leading, CGFloat(step.depth) * Spacing.s4)
+                }
+                if let ends = report.ends { Text(ends).font(HeronFont.callout).foregroundStyle(theme.ink2) }
+            } else {
+                Text("Working it out…").font(HeronFont.callout).foregroundStyle(theme.ink3)
+            }
+        }
+        .padding(.horizontal, Spacing.s4).padding(.bottom, Spacing.s3)
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 }
 
