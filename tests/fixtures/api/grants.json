@@ -1,6 +1,7 @@
 [
   {
     "kind": "tool",
+    "last_used": null,
     "rule": "shell:git *"
   }
 ]
