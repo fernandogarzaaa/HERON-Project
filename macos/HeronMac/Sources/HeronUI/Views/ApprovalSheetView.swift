@@ -97,6 +97,12 @@ public struct ApprovalSheetView: View {
 
     private var offersScope: Bool { request.canSession || request.canAlways }
 
+    /// Esc on a high-risk sheet denies. Nil otherwise: there "Don't allow" carries the cancel shortcut.
+    private var escapeAction: (() -> Void)? {
+        guard request.isHighRisk else { return nil }
+        return { onAnswer(.deny) }
+    }
+
     public var body: some View {
         VStack(alignment: .leading, spacing: Spacing.s4) {
             header
@@ -118,6 +124,9 @@ public struct ApprovalSheetView: View {
         .overlay(RoundedRectangle(cornerRadius: Radius.sheet, style: .continuous).stroke(theme.cardBorder, lineWidth: theme.cardBorderWidth))
         .accessibilityElement(children: .contain)
         .accessibilityLabel(ApprovalCopy.title(request))
+        // High risk: Return is "Don't allow" (the default button), so Esc can't be its cancel shortcut too.
+        // Esc still denies, as it does on a normal-risk sheet through "Don't allow"'s cancel shortcut.
+        .onExitCommand(perform: escapeAction)
     }
 
     private var header: some View {

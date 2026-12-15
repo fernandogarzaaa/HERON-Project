@@ -231,10 +231,10 @@ struct InboxView: View {
             if inbox.showsWaiting && inbox.approvals.waitingCount > 0 {
                 Section {
                     ForEach(inbox.approvals.live) { r in
-                        row(title: r.summary, summary: r.reason ?? r.detail, time: nil, dot: theme.waitingMark).tag(InboxStore.Selection.live(r.id))
+                        row(title: r.summary, summary: r.reason ?? r.detail, time: nil, dot: theme.waitingMark, tainted: r.tainted).tag(InboxStore.Selection.live(r.id))
                     }
                     ForEach(inbox.approvals.parked) { p in
-                        row(title: p.summary, summary: "From “\(p.origin)”", time: Fmt.relative(p.timestamp), dot: theme.waitingMark)
+                        row(title: p.summary, summary: "From “\(p.origin)”", time: Fmt.relative(p.timestamp), dot: theme.waitingMark, tainted: p.tainted)
                             .tag(InboxStore.Selection.parked(p.id))
                     }
                 } header: { SectionLabel("Waiting for you") }
@@ -259,12 +259,13 @@ struct InboxView: View {
         .listStyle(.inset).scrollContentBackground(.hidden)
     }
 
-    private func row(title: String, summary: String, time: String?, dot: Color?) -> some View {
+    private func row(title: String, summary: String, time: String?, dot: Color?, tainted: Bool = false) -> some View {
         HStack(alignment: .top, spacing: Spacing.s2) {
             Circle().fill(dot ?? .clear).frame(width: 8, height: 8).padding(.top, 6).accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 1) {
                 Text(title).font(HeronFont.body.weight(.semibold)).foregroundStyle(theme.ink).lineLimit(1)
                 Text(summary).font(HeronFont.callout).foregroundStyle(theme.ink2).lineLimit(1)
+                if tainted { OutsideContentChip() }
             }
             Spacer(minLength: 0)
             if let time { Text(time).font(HeronFont.sub).foregroundStyle(theme.ink3) }
@@ -307,15 +308,23 @@ struct InboxView: View {
     private func parkedDetail(_ p: ParkedApproval) -> some View {
         let request = p.asRequest
         return VStack(alignment: .leading, spacing: Spacing.s4) {
-            Text(ApprovalCopy.title(request)).font(HeronFont.title2).foregroundStyle(theme.ink)
+            HStack(alignment: .firstTextBaseline, spacing: Spacing.s2) {
+                Text(ApprovalCopy.title(request)).font(HeronFont.title2).foregroundStyle(theme.ink)
+                if p.tainted { OutsideContentChip() }
+            }
             Text("Heron wanted to do this at \(Fmt.time(p.timestamp)) during “\(p.origin)”. Nobody was here to answer, so it skipped this step and carried on.")
                 .foregroundStyle(theme.ink2).fixedSize(horizontal: false, vertical: true)
             Text(p.detail.isEmpty ? p.summary : p.detail).font(HeronFont.mono).foregroundStyle(theme.ink)
                 .frame(maxWidth: .infinity, alignment: .leading).padding(Spacing.s3)
                 .background(RoundedRectangle(cornerRadius: Radius.control, style: .continuous).fill(theme.raised)).textSelection(.enabled)
+            ApprovalCardFacts(tool: p.tool, summary: p.summary, detail: p.detail, risk: p.risk, tainted: p.tainted)
             VStack(alignment: .leading, spacing: Spacing.s2) {
                 ForEach(Array(ApprovalCopy.impact(request).enumerated()), id: \.offset) { _, line in
                     Label(line.text, systemImage: line.symbol).foregroundStyle(theme.ink)
+                }
+                if p.tainted {
+                    Label(ApprovalCopy.taintedLine(request), systemImage: "globe").foregroundStyle(theme.outside)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
             }
             HStack {
@@ -663,7 +672,7 @@ struct ActivityView: View {
     private func timelineRow(_ entry: AuditEntry, last: Bool) -> some View {
         HStack(alignment: .top, spacing: Spacing.s3) {
             VStack(spacing: 0) {
-                Circle().fill(entry.isRefused ? theme.danger : theme.accent).frame(width: 8, height: 8).padding(.top, 6)
+                StepDot(state: StepState.audit(entry)).padding(.top, 6)
                 if !last { Rectangle().fill(theme.hairline).frame(width: 1).frame(maxHeight: .infinity) }
             }
             .frame(width: 12)
@@ -672,7 +681,7 @@ struct ActivityView: View {
                     Text(Fmt.time(entry.timestamp)).monospacedDigit().foregroundStyle(theme.ink3)
                     Text(entry.agentName).font(HeronFont.body.weight(.semibold)).foregroundStyle(theme.ink)
                     Spacer(minLength: Spacing.s2)
-                    HTag(ActivityStore.decisionLabel(entry), tone: entry.isRefused ? .danger : .neutral)
+                    HTag(ActivityStore.decisionLabel(entry), tone: StepState.audit(entry).tone)
                 }
                 Text(ActivityStore.sentence(entry)).foregroundStyle(theme.ink).lineLimit(2)
                 if !entry.result.isEmpty {
@@ -709,12 +718,20 @@ struct RunsView: View {
             } else {
                 HStack(alignment: .top, spacing: 0) {
                     List(runs.runs, selection: Bindable(runs).selectedID) { run in
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(run.title.isEmpty ? "Untitled run" : run.title).foregroundStyle(theme.ink).lineLimit(1)
-                            Text("\(run.status) · \(Fmt.time(run.started))").font(HeronFont.sub).foregroundStyle(theme.ink3)
+                        let state = StepState.run(run.status)
+                        HStack(alignment: .top, spacing: Spacing.s2) {
+                            StepDot(state: state).padding(.top, 6)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(run.title.isEmpty ? "Untitled run" : run.title).foregroundStyle(theme.ink).lineLimit(1)
+                                HStack(spacing: Spacing.s2) {
+                                    HTag(state.label, tone: state.tone)
+                                    Text(Fmt.time(run.started)).font(HeronFont.sub).monospacedDigit().foregroundStyle(theme.ink3)
+                                }
+                            }
                         }
                         .tag(run.id)
-                        .accessibilityLabel("\(run.title.isEmpty ? "Untitled run" : run.title), \(run.status)")
+                        .accessibilityElement(children: .combine)
+                        .accessibilityLabel("\(run.title.isEmpty ? "Untitled run" : run.title), \(state.label)")
                     }
                     .frame(minWidth: 220, idealWidth: 260, maxWidth: 320)
                     detail
