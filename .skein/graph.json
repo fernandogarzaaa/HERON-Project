@@ -61,9 +61,17 @@
         "holder": "agent-2",
         "outcome": "failed",
         "started_at": "2026-12-15T03:15:15.202756+00:00"
+      },
+      {
+        "attempt_id": "30f0afd438a74eb6924e6ed492b46e63",
+        "ended_at": "2026-12-15T09:29:20.252450+00:00",
+        "error": "completion command failed (adapter exit=0); see evidence",
+        "holder": "agent-2",
+        "outcome": "failed",
+        "started_at": "2026-12-15T09:14:40.786582+00:00"
       }
     ],
-    "attempts_used": 0,
+    "attempts_used": 1,
     "backend": "claude_build_swift",
     "backend_config": {
       "effort": "high",
@@ -74,28 +82,28 @@
     ],
     "change_policy": "warn",
     "claim": {
-      "attempt_id": "30f0afd438a74eb6924e6ed492b46e63",
-      "base_branch": "local-sync/agent-link-p2",
-      "claim_token": "aa49c6673ecd4b5280548ecd58e6a23d",
-      "claimed_at": "2026-12-15T09:14:40.786582+00:00",
-      "holder": "agent-2",
-      "last_heartbeat": "2026-12-15T09:15:11.375281+00:00",
-      "node_version": 158,
-      "ttl_seconds": 1800,
-      "worker_id": "agent-2"
+      "attempt_id": null,
+      "base_branch": null,
+      "claim_token": null,
+      "claimed_at": null,
+      "holder": null,
+      "last_heartbeat": null,
+      "node_version": null,
+      "ttl_seconds": null,
+      "worker_id": null
     },
     "depends_on": [],
     "evidence": [
       {
-        "command": "swift build --package-path macos/HeronMac 2>&1 | tee /dev/stderr | grep -q \"is unavailable from asynchronous contexts\" && exit 1; swift test --package-path macos/HeronMac && L=\"$(swift test list --package-path macos/HeronMac)\" && for t in test_replyAfterLockIsNotReadAloud test_replyAfterPauseIsNotReadAloud test_missingFramesCloseTheMic test_cameraDisconnectStopsListening test_safariWebKitAudioWithMeetPausesListener test_faceTimeConferenceDaemonIsACall test_meetCodeTitlePausesListener test_callStartedBetweenTicksBlocksPost test_closingCameraPostsNobodyPresent test_idleModeStopsContinuousCapture; do echo \"$L\" | grep -q \"AgentLinkTests/$t\" || exit 1; done",
-        "duration_ms": 3600132,
-        "exit_code": 124,
-        "output_ref": "/Users/inan/Documents/PERSONAL/HERON-Project/.claude/worktrees/agent-link-p2/.skein/evidence/AL-P2-fixmac_20261215T033221738423_0.log"
+        "command": "swift build --package-path macos/HeronMac 2>&1 | tee /dev/stderr | grep -q \"is unavailable from asynchronous contexts\" && exit 1; timeout 1200 swift test --package-path macos/HeronMac && L=\"$(swift test list --package-path macos/HeronMac)\" && for t in test_replyAfterLockIsNotReadAloud test_replyAfterPauseIsNotReadAloud test_missingFramesCloseTheMic test_cameraDisconnectStopsListening test_safariWebKitAudioWithMeetPausesListener test_faceTimeConferenceDaemonIsACall test_meetCodeTitlePausesListener test_callStartedBetweenTicksBlocksPost test_closingCameraPostsNobodyPresent test_idleModeStopsContinuousCapture; do echo \"$L\" | grep -q \"AgentLinkTests/$t\" || exit 1; done",
+        "duration_ms": 156162,
+        "exit_code": 1,
+        "output_ref": "/Users/inan/Documents/PERSONAL/HERON-Project/.claude/worktrees/agent-link-p2/.skein/evidence/AL-P2-fixmac_20261215T092643680685_0.log"
       },
       {
         "command": "<adapter:claude_build_swift>",
         "exit_code": 0,
-        "output_ref": "/Users/inan/Documents/PERSONAL/HERON-Project/.claude/worktrees/agent-link-p2/.skein/evidence/AL-P2-fixmac_20261215T043221887474_adapter.log"
+        "output_ref": "/Users/inan/Documents/PERSONAL/HERON-Project/.claude/worktrees/agent-link-p2/.skein/evidence/AL-P2-fixmac_20261215T092919881093_adapter.log"
       }
     ],
     "handoff_note": "completion command failed (adapter exit=0); see evidence",
@@ -111,12 +119,12 @@
     "rejected_count": 0,
     "removed": false,
     "result": null,
-    "retry_at": null,
+    "retry_at": "2026-12-15T09:31:46.584917+00:00",
     "retry_backoff_seconds": 60.0,
     "shipped": {},
-    "status": "in_progress",
+    "status": "unclaimed",
     "title": "Phase 2 review fixes, Mac app",
-    "version": 161,
+    "version": 190,
     "worktree": {
       "base_branch": "local-sync/agent-link-p2",
       "base_commit": "737427f44a2fd26c6359ade9f5e337799dd1977f",
@@ -274,7 +282,7 @@
       "claim_token": "cabcb3c1c6f54460b6d3ebde3c82d8fc",
       "claimed_at": "2026-12-15T09:15:27.521536+00:00",
       "holder": "agent-1",
-      "last_heartbeat": "2026-12-15T09:15:27.521536+00:00",
+      "last_heartbeat": "2026-12-15T09:29:06.174274+00:00",
       "node_version": 553,
       "ttl_seconds": 1800,
       "worker_id": "agent-1"
@@ -309,9 +317,9 @@
     "retry_at": null,
     "retry_backoff_seconds": 60.0,
     "shipped": {},
-    "status": "claimed",
+    "status": "in_progress",
     "title": "Kill Phase 2 surviving mutants",
-    "version": 555,
+    "version": 582,
     "worktree": {
       "base_branch": "local-sync/agent-link-p2",
       "base_commit": "e118d0dfd7cdd919194dbfb97ec9e9676ee1d17f",
