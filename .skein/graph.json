@@ -116,7 +116,7 @@
     "shipped": {},
     "status": "claimed",
     "title": "Phase 2 review fixes, Mac app",
-    "version": 159,
+    "version": 160,
     "worktree": {
       "base_branch": "local-sync/agent-link-p2",
       "base_commit": "737427f44a2fd26c6359ade9f5e337799dd1977f",
