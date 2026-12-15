@@ -2070,7 +2070,7 @@ impl App {
             Ok(t) => ("approved", crate::util::truncate_middle(&t, 4000)),
             Err(e) => ("failed", format!("{e:#}")),
         };
-        self.store.audit(&parked.session_id, &parked.tool, &crate::util::redact_secrets(&preview(&parked.args, 600)), "approved-later", &crate::util::redact_secrets(&preview(&text, 300)));
+        self.store.audit_row(&crate::store::AuditRow { session_id: &parked.session_id, tool: &parked.tool, args: &crate::util::redact_secrets(&preview(&parked.args, 600)), decision: "approved-later", result: &crate::util::redact_secrets(&preview(&text, 300)), tainted: parked.tainted, ..Default::default() });
         self.store.resolve_approval(id, status, Some(&text))?;
         if status == "failed" {
             anyhow::bail!("It did not work: {text}");
@@ -2128,7 +2128,7 @@ impl App {
             crate::journal::Guarded::Ran(Err(e)) => ("failed", format!("{e:#}")),
             crate::journal::Guarded::NotRun(t) => ("failed", t),
         };
-        self.store.audit(&parked.session_id, &parked.tool, &crate::util::redact_secrets(&preview(&parked.args, 600)), "approved-later", &crate::util::redact_secrets(&preview(&text, 300)));
+        self.store.audit_row(&crate::store::AuditRow { session_id: &parked.session_id, tool: &parked.tool, args: &crate::util::redact_secrets(&preview(&parked.args, 600)), decision: "approved-later", result: &crate::util::redact_secrets(&preview(&text, 300)), tainted: parked.tainted, ..Default::default() });
         self.store.resolve_approval(id, status, Some(&text))?;
         if status == "failed" {
             anyhow::bail!("It did not work: {text}");

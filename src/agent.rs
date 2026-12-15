@@ -362,7 +362,7 @@ fn note_no_run_frame(agent: &Agent, session_id: &str) {
     {
         static SAID: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
         if !SAID.swap(true, std::sync::atomic::Ordering::SeqCst) {
-            agent.audit(session_id, "journal", "", "no-run-frame", "");
+            agent.audit(session_id, "journal", "", "no-run-frame", "", false);
         }
     }
     #[cfg(test)]
@@ -908,10 +908,11 @@ impl Agent {
         Some(tool.risk(&args, ctx))
     }
 
-    /// Append to the activity log, recording which model acted.
-    fn audit(&self, session_id: &str, tool: &str, args: &str, decision: &str, result: &str) {
+    /// Append to the activity log, recording which model acted and whether outside content was in
+    /// the run when the step was decided (the taint an approval card shows).
+    fn audit(&self, session_id: &str, tool: &str, args: &str, decision: &str, result: &str, tainted: bool) {
         let (provider, cli_version) = self.llm.audit_identity();
-        self.store.audit_row(&crate::store::AuditRow { session_id, tool, args, decision, result, provider: &provider, cli_version: &cli_version });
+        self.store.audit_row(&crate::store::AuditRow { session_id, tool, args, decision, result, provider: &provider, cli_version: &cli_version, tainted });
     }
 }
 
@@ -960,7 +961,7 @@ impl Agent {
             let gate = if risk.mutates() { crate::journal::pending_ask_again(&ctx.store, &ctx.cfg.home, &ctx.session_id, name, &args_hash) } else { None };
             let verdict = self.policy.decide_narrowed(&Call { tool: name, summary: &summary, effect: risk, read_target: target.as_deref() }, ctx, narrowing.as_ref());
             let deny = |decision: &str, reason: &str, shown: String| {
-                self.audit(&ctx.session_id, name, &audit_args, decision, reason);
+                self.audit(&ctx.session_id, name, &audit_args, decision, reason, tainted);
                 note_network(&ctx.store, &ctx.session_id, &args, &summary, risk, false, 0);
                 sink(Event::ToolStart { id: call.id.clone(), name: name.into(), summary: preview(&summary, 160), risk });
                 sink(Event::ToolEnd { id: call.id.clone(), name: name.into(), ok: false, preview: shown });
@@ -1033,7 +1034,7 @@ impl Agent {
                         Approval::Session => "approved",
                         Approval::Deny(reason) => {
                             let reason = reason.unwrap_or_else(|| "the user declined this action".into());
-                            self.audit(&ctx.session_id, name, &audit_args, credential_decision(risk, "denied-by-user"), &reason);
+                            self.audit(&ctx.session_id, name, &audit_args, credential_decision(risk, "denied-by-user"), &reason, tainted);
                             note_network(&ctx.store, &ctx.session_id, &args, &summary, risk, false, 0);
                             sink(Event::ToolStart { id: call.id.clone(), name: name.into(), summary: preview(&summary, 160), risk });
                             sink(Event::ToolEnd { id: call.id.clone(), name: name.into(), ok: false, preview: "Not allowed, so this was not done.".into() });
@@ -1070,7 +1071,7 @@ impl Agent {
                 match crate::journal::guarded(&ctx.store, &ctx.cfg.home, intent, limit, tool.call(&args, ctx)).await {
                     crate::journal::Guarded::Ran(r) => r,
                     crate::journal::Guarded::NotRun(text) => {
-                        self.audit(&ctx.session_id, name, &audit_args, "journal-failed", &text);
+                        self.audit(&ctx.session_id, name, &audit_args, "journal-failed", &text, tainted);
                         sink(Event::ToolEnd { id: call.id.clone(), name: name.into(), ok: false, preview: preview(&text, 200) });
                         return format!("Error: {text}");
                     }
@@ -1108,7 +1109,7 @@ impl Agent {
                 (false, true) => format!("Error: {}", wrap_untrusted(name, &text)),
                 (false, false) => format!("Error: {text}"),
             };
-            self.audit(&ctx.session_id, name, &audit_args, credential_decision(risk, decision), &redact_secrets(&preview(&text, 300)));
+            self.audit(&ctx.session_id, name, &audit_args, credential_decision(risk, decision), &redact_secrets(&preview(&text, 300)), tainted);
             if ok {
                 if let Some(run) = current_run() {
                     let _ = crate::runs::note(&ctx.store, &run.run_id, &ctx.session_id, name, &summary);

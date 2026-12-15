@@ -1754,3 +1754,31 @@ async fn api_recipes_preview_dry_run_import_export() {
     assert_eq!(again["missing"], json!([]), "{again}");
     assert_eq!(api.status_of_post("/recipes/preview", json!({"text": "not a recipe"})).await, 400);
 }
+
+/// An activity row carries the same outside-content mark an approval card does: a step taken in a
+/// conversation that has read outside content is `tainted` in `/api/audit`, a clean one is not, and
+/// the chain still checks out with both kinds in it.
+#[tokio::test]
+async fn api_audit_marks_steps_taken_after_outside_content() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(dir.path().join("ws")).unwrap();
+    let list = || ScriptedLlm::tool_call("list_dir", json!({"path": "."}));
+    let script = vec![list(), Message::assistant("Clean."), list(), Message::assistant("Outside.")];
+    let app = scripted_app(dir.path(), script, |_| {}).await;
+    heron::risk_notice::accept_current(&app.store).unwrap();
+    let clean = app.store.create_session("", "app").unwrap();
+    let outside = app.store.create_session("", "app").unwrap();
+    app.store.kv_set(&format!("tainted:{outside}"), "1").unwrap();
+    let api = serve(app).await;
+
+    api.chat(json!({"message": "list it", "session_id": clean})).await.all().await;
+    api.chat(json!({"message": "list it", "session_id": outside})).await.all().await;
+
+    let audit = api.get_json("/audit").await;
+    assert_eq!(audit["intact"], true, "{audit}");
+    let mark = |sid: &str| -> Vec<Value> {
+        audit["entries"].as_array().unwrap().iter().filter(|e| e["session_id"] == sid && e["tool"] == "list_dir").map(|e| e["tainted"].clone()).collect()
+    };
+    assert_eq!(mark(&clean), vec![json!(false)], "{audit}");
+    assert_eq!(mark(&outside), vec![json!(true)], "{audit}");
+}
