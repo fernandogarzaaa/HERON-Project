@@ -2,6 +2,7 @@
 //! policy layer can decide without knowing tool internals.
 
 pub mod fs;
+pub mod mail_draft;
 pub mod personal;
 pub mod office;
 pub mod shell;
@@ -189,6 +190,9 @@ impl ToolRegistry {
         for t in fs::tools().into_iter().chain(shell::tools()).chain(web::tools()).chain(personal::tools()).chain(office::tools()).chain(crate::meeting::tools()) {
             r.register(Arc::new(t));
         }
+        // An email draft opens in the Mac's mail app, which only a Mac has. Heron never sends it.
+        #[cfg(target_os = "macos")]
+        r.register(Arc::new(mail_draft::DraftEmail::from_env()));
         r
     }
 

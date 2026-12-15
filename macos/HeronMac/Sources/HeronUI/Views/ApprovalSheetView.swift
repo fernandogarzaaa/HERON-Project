@@ -9,6 +9,7 @@ public enum ApprovalCopy {
         case "write_file", "edit_file": return "Create a file in your working folder?"
         case "shell", "run_command": return "Run a command on this Mac?"
         case "send_email": return "Send an email?"
+        case "draft_email": return "Open an email draft in your mail app?"
         case "read_file", "list_dir", "search_files", "find_files": return "Read outside your working folder?"
         case "web_search", "fetch_url": return "Look something up on the web?"
         default:
@@ -19,6 +20,8 @@ public enum ApprovalCopy {
 
     /// High-risk actions name the action ("Send", "Delete"), never just "Allow".
     public static func primaryTitle(_ r: ApprovalRequest) -> String {
+        // A draft is only opened: the owner presses Send in the mail app, never Heron.
+        if r.tool == "draft_email" { return "Open draft" }
         guard r.isHighRisk else { return "Allow" }
         let t = r.tool.lowercased()
         if t.contains("send") || t.contains("email") || t.contains("post") { return "Send" }
@@ -31,6 +34,10 @@ public enum ApprovalCopy {
 
     /// What changes, and whether it can be undone.
     public static func impact(_ r: ApprovalRequest) -> [Impact] {
+        if r.tool == "draft_email" {
+            return [Impact(symbol: "envelope", text: "Opens a draft in your mail app. Heron doesn't send it."),
+                    Impact(symbol: "hand.tap", text: "Nothing is sent until you press Send there. Close the draft to throw it away.")]
+        }
         switch r.risk {
         case "write", "state":
             return [Impact(symbol: "doc.text", text: "Changes a file in your working folder."),
@@ -49,6 +56,9 @@ public enum ApprovalCopy {
             return [Impact(symbol: "exclamationmark.triangle", text: r.isHighRisk ? "It can't be undone." : "Changes something on this Mac.")]
         }
     }
+
+    /// Whether the sheet warns "Can't be undone". A draft can: it is closed without sending.
+    public static func cannotBeUndone(_ r: ApprovalRequest) -> Bool { r.isHighRisk && r.tool != "draft_email" }
 
     /// The violet line for a conversation that has read outside content.
     public static func taintedLine(_ r: ApprovalRequest) -> String {
@@ -136,7 +146,7 @@ public struct ApprovalSheetView: View {
                 HStack(alignment: .firstTextBaseline, spacing: Spacing.s2) {
                     Text(ApprovalCopy.title(request)).font(HeronFont.title2).foregroundStyle(theme.ink)
                         .accessibilityAddTraits(.isHeader)
-                    if request.isHighRisk { HTag("Can't be undone", tone: .danger) }
+                    if ApprovalCopy.cannotBeUndone(request) { HTag("Can't be undone", tone: .danger) }
                 }
                 if let reason = request.reason {
                     Text(reason).font(HeronFont.callout).foregroundStyle(theme.ink2).fixedSize(horizontal: false, vertical: true)
