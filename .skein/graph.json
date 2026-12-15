@@ -177,10 +177,20 @@
     },
     "retry_at": null,
     "retry_backoff_seconds": 60.0,
-    "shipped": {},
+    "shipped": {
+      "local-sync/agent-link-p2": {
+        "base_commit": "737427f44a2fd26c6359ade9f5e337799dd1977f",
+        "diverged": false,
+        "forced": false,
+        "merge_commit": "4d241c074fd614ad081819246656302da6f425ac",
+        "result_commit": "432e15ce190e59539a19e3c7bf0e4bb6e9a952e8",
+        "shipped_at": "2026-12-15T09:54:55.154658+00:00",
+        "target_branch": "local-sync/agent-link-p2"
+      }
+    },
     "status": "done",
     "title": "Phase 2 review fixes, Mac app",
-    "version": 200,
+    "version": 201,
     "worktree": {
       "base_branch": "local-sync/agent-link-p2",
       "base_commit": "737427f44a2fd26c6359ade9f5e337799dd1977f",
@@ -338,7 +348,7 @@
       "claim_token": "cabcb3c1c6f54460b6d3ebde3c82d8fc",
       "claimed_at": "2026-12-15T09:15:27.521536+00:00",
       "holder": "agent-1",
-      "last_heartbeat": "2026-12-15T09:42:45.539646+00:00",
+      "last_heartbeat": "2026-12-15T09:54:28.617069+00:00",
       "node_version": 553,
       "ttl_seconds": 1800,
       "worker_id": "agent-1"
@@ -375,7 +385,7 @@
     "shipped": {},
     "status": "in_progress",
     "title": "Kill Phase 2 surviving mutants",
-    "version": 609,
+    "version": 632,
     "worktree": {
       "base_branch": "local-sync/agent-link-p2",
       "base_commit": "e118d0dfd7cdd919194dbfb97ec9e9676ee1d17f",
