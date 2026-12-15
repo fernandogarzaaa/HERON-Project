@@ -94,6 +94,14 @@ enum Cmd {
     Inbox,
     /// Show the audit log of tool actions
     Audit,
+    /// Check a package name against its live registry before installing it (slopguard)
+    Slopguard {
+        /// Package name, optionally with @version or ==version
+        name: String,
+        /// Registry: npm, pypi, or crates (default npm)
+        #[arg(long, default_value = "npm")]
+        registry: String,
+    },
     /// Show recent runs and the changes each one made
     Runs,
     /// Save a meeting transcript and read it back
@@ -1099,6 +1107,25 @@ async fn real_main() -> Result<()> {
                 println!("{}  {:<8} {:<40} {:>10} bytes  {:<10} {}", fmt_ts(row.ts), row.decision, row.host, row.bytes, row.surface, row.agent);
             }
             Ok(())
+        }
+        Cmd::Slopguard { name, registry } => {
+            let registry = heron::slopguard::Registry::parse(&registry)
+                .ok_or_else(|| anyhow::anyhow!("unknown registry {registry:?}: use npm, pypi, or crates"))?;
+            // Reuse the install-command parser so name@version and name==version split the same way.
+            let verb = match registry {
+                heron::slopguard::Registry::Npm => "npm install",
+                heron::slopguard::Registry::PyPi => "pip install",
+                heron::slopguard::Registry::Crates => "cargo add",
+            };
+            let targets = heron::slopguard::install_targets(&format!("{verb} {name}"));
+            let target = targets.first().ok_or_else(|| anyhow::anyhow!("not a registry package name: {name}"))?;
+            let result = heron::slopguard::check_package(target).await?;
+            println!("{}", result.explain());
+            std::process::exit(match result.verdict {
+                heron::slopguard::Verdict::Safe => 0,
+                heron::slopguard::Verdict::Suspicious => 1,
+                heron::slopguard::Verdict::Hallucinated => 2,
+            });
         }
         Cmd::Audit => {
             let (checked, altered) = app.store.verify_audit()?;
