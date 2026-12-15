@@ -62,6 +62,7 @@ public protocol CoreClientProtocol: Sendable {
     func runSchedule(id: Int) async throws                                   // POST /api/schedules/{id}/run
     func setScheduleEnabled(id: Int, enabled: Bool) async throws             // POST /api/schedules/{id}
     func audit() async throws -> AuditLog                                    // GET /api/audit
+    func egress() async throws -> [EgressEntry]                              // GET /api/egress
     func runs() async throws -> [RunSummary]                                 // GET /api/runs
     func backgroundService() async throws -> Bool                            // GET /api/service
     func setBackgroundService(_ on: Bool) async throws                       // POST /api/service

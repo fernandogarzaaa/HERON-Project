@@ -400,10 +400,12 @@ public final class RunsStore {
 @MainActor
 @Observable
 public final class ActivityStore {
-    public enum Filter: String, CaseIterable, Sendable { case all = "All", changes = "Changes", refused = "Refused" }
+    public enum Filter: String, CaseIterable, Sendable { case all = "All", changes = "Changes", refused = "Refused", network = "Network" }
 
     public let client: any CoreClientProtocol
     public private(set) var log = AuditLog(entries: [], intact: true)
+    /// Every outbound connection the core recorded, newest first. Empty on a core that doesn't serve `/api/egress`.
+    public private(set) var egress: [EgressEntry] = []
     public var filter: Filter = .all
     public private(set) var loadState: LoadState = .idle
     /// Bumps when something the audit log records has happened, so the screen reloads.
@@ -428,13 +430,38 @@ public final class ActivityStore {
             case .all: true
             case .changes: e.isChange && !e.isRefused
             case .refused: e.isRefused
+            case .network: false
             }
         }
     }
 
+    /// The Network filter shows connections instead of actions.
+    public var isEmpty: Bool { filter == .network ? egress.isEmpty : log.entries.isEmpty }
+
     public func load() async {
         loadState = .loading
         do { log = try await client.audit(); loadState = .loaded } catch { loadState = .failed(describe(error)) }
+        // The network list is extra: an older core without the route still shows the timeline.
+        egress = (try? await client.egress()) ?? []
+    }
+
+    /// "api.github.com · 17.8 KB" or "paste.example.net · blocked".
+    public static func egressDetail(_ e: EgressEntry) -> String {
+        if e.isDenied { return "\(e.host) · blocked" }
+        guard e.bytes > 0 else { return e.host }
+        return "\(e.host) · \(ByteCountFormatter.string(fromByteCount: Int64(e.bytes), countStyle: .file))"
+    }
+
+    /// "From the desktop app", "From a schedule"…
+    public static func egressSource(_ e: EgressEntry) -> String {
+        switch e.surface {
+        case "desktop": "From the app"
+        case "telegram": "From Telegram"
+        case "daemon": "From a schedule or automation"
+        case "mcp": "From an MCP client"
+        case "": "From Heron"
+        default: "From \(e.surface)"
+        }
     }
 
     /// "Wrote ~/Work/drafts/northwind-reply.md".

@@ -315,6 +315,20 @@ final class ModelDecodingTests: XCTestCase {
         XCTAssertEqual(legacy.entries[0].agentName, "Heron", "a core from before the agent field is Heron")
     }
 
+    func testEgress() throws {
+        let json = """
+        {"entries":[{"id":7,"ts":1,"host":"api.github.com","surface":"desktop","agent":"heron","session_id":"s","bytes":512,"decision":"allowed","approval_id":""},{"id":6,"ts":0,"host":"evil.example","surface":"daemon","agent":"mango","session_id":"t","bytes":0,"decision":"denied","approval_id":"a1"}]}
+        """
+        let rows = try CoreWire.egress(Data(json.utf8))
+        XCTAssertEqual(rows.map(\.id), [7, 6])
+        XCTAssertEqual(rows[0].host, "api.github.com")
+        XCTAssertEqual(rows[0].sessionID, "s")
+        XCTAssertEqual(rows[0].bytes, 512)
+        XCTAssertFalse(rows[0].isDenied)
+        XCTAssertTrue(rows[1].isDenied)
+        XCTAssertEqual(rows[1].surface, "daemon")
+    }
+
     func testAuditNamesTheAgentWhenTheCoreSendsOne() throws {
         let json = """
         {"intact":true,"entries":[{"ts":1,"session_id":"s","tool":"write_file","args":"a","decision":"approved","result":"ok","provider":"demo","cli_version":"","agent_id":"mango","agent_name":"Mango"}]}

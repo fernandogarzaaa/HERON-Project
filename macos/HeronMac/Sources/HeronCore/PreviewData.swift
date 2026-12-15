@@ -161,6 +161,7 @@ struct PreviewData {
     var tasks: [TaskItem] = []
     var schedules: [ScheduleItem] = []
     var audit: [AuditEntry] = []
+    var egressLog: [EgressEntry] = []
     /// Named agents other than Heron, who is always listed and is not stored here.
     var namedAgents: [NamedAgent] = []
     /// The composer chip's agent on the last `sendMessage`, when one was sent.
@@ -301,6 +302,10 @@ struct PreviewData {
                        result: "Read 40 lines", provider: "claude-cli", cliVersion: "2.1.4"),
             AuditEntry(id: 3, timestamp: h(-3), sessionID: "s1", tool: "shell", args: "rm -rf ~/Library", decision: "refused",
                        result: "Refused", provider: "claude-cli", cliVersion: "2.1.4", agentID: "mango", agentName: "Mango"),
+        ]
+        d.egressLog = [
+            EgressEntry(id: 2, timestamp: h(-1), host: "api.github.com", surface: "desktop", agent: "heron", sessionID: "s1", bytes: 18_240, decision: "allowed"),
+            EgressEntry(id: 1, timestamp: h(-2), host: "paste.example.net", surface: "daemon", agent: "mango", sessionID: "s1", bytes: 0, decision: "denied"),
         ]
         d.providers = [
             ProviderStatus(id: "claude-cli", displayName: "Claude Code", installed: true, version: "2.1.4", testedRange: "2.0 to 2.1",
