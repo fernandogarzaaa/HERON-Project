@@ -6,7 +6,7 @@ import HeronCore
 /// left out of captures, set from `OverlayPanelSpec.ghost` (heron-copilot-display.md §3, D1).
 final class GhostCursorPanel: GhostCursorView, @unchecked Sendable {
     @MainActor private var panel: NSPanel?
-    @MainActor private var fade: DispatchWorkItem?
+    @MainActor private var fade: Task<Void, Never>?
 
     @MainActor
     static func apply(_ spec: OverlayPanelSpec, to panel: NSPanel) {
@@ -55,9 +55,13 @@ final class GhostCursorPanel: GhostCursorView, @unchecked Sendable {
                         panel.animator().setFrameOrigin(origin)
                     }, completionHandler: { done.resume() })
                 }
-                let item = DispatchWorkItem { [weak panel] in panel?.orderOut(nil) }
-                self.fade = item
-                DispatchQueue.main.asyncAfter(deadline: .now() + 1.5, execute: item)
+                // Fades after the last action. A main-actor task, not a DispatchWorkItem, whose
+                // Sendable block could not touch the panel.
+                self.fade = Task { @MainActor [weak panel] in
+                    try? await Task.sleep(for: GhostCursor.fadeAfter)
+                    guard !Task.isCancelled else { return }
+                    panel?.orderOut(nil)
+                }
             }
         }
     }

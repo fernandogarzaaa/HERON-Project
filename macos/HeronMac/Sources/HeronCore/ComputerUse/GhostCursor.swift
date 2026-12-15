@@ -79,8 +79,9 @@ public struct OverlayPanelSpec: Sendable, Equatable {
     public static let border = OverlayPanelSpec()
 }
 
-/// Glides the ghost to each target before the action, then the driver acts.
-public protocol GhostCursorView: AnyObject {
+/// Glides the ghost to each target before the action, then the driver acts. Sendable: the
+/// overlay calls it from the driver actor's executor.
+public protocol GhostCursorView: AnyObject, Sendable {
     /// Moves the ghost to `point` (AppKit coordinates) over `seconds` and returns when it arrives.
     func glide(to point: CGPoint, seconds: Double) async
     func hide()
@@ -89,18 +90,28 @@ public protocol GhostCursorView: AnyObject {
 /// The overlay the driver calls. It only draws; it never refuses an action.
 public final class GhostCursorOverlay: DriverOverlay, @unchecked Sendable {
     private let view: GhostCursorView
-    private let primaryHeight: () -> CGFloat
+    /// Called from the driver actor, never the main actor, so it must be Sendable.
+    private let primaryHeight: @Sendable () -> CGFloat
+    private let lock = NSLock()
     private var last: CGPoint?
 
-    public init(view: GhostCursorView, primaryHeight: @escaping () -> CGFloat) {
+    public init(view: GhostCursorView, primaryHeight: @escaping @Sendable () -> CGFloat) {
         self.view = view
         self.primaryHeight = primaryHeight
     }
 
     public func willAct(on frame: CGRect, bundleID: String) async {
         let target = GhostCursor.target(forAXFrame: frame, primaryHeight: primaryHeight())
+        let seconds = moved(to: target)
+        await view.glide(to: target, seconds: seconds)
+    }
+
+    /// Records the new target under the lock and answers how long the glide there takes.
+    private func moved(to target: CGPoint) -> Double {
+        lock.lock()
+        defer { lock.unlock() }
         let seconds = last.map { GhostCursor.duration(from: $0, to: target) } ?? GhostCursor.minGlide
         last = target
-        await view.glide(to: target, seconds: seconds)
+        return seconds
     }
 }
