@@ -157,6 +157,7 @@ public final class ManagedCoreClient: CoreClientProtocol, @unchecked Sendable {
     public func undoRunFiles(id: String, restoreAnyway: String?) async throws -> RunUndoResult {
         try await current().undoRunFiles(id: id, restoreAnyway: restoreAnyway)
     }
+    public func runDiff(id: String) async throws -> [RunFileDiff] { try await current().runDiff(id: id) }
     public func agents() async throws -> [NamedAgent] { try await current().agents() }
     public func addAgent(name: String) async throws -> NamedAgent { try await current().addAgent(name: name) }
     public func editAgent(id: String, instructions: String, ceiling: PermissionMode, voice: AgentVoice?) async throws -> NamedAgent {

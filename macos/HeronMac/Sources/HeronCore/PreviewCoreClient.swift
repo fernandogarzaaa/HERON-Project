@@ -514,6 +514,12 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
         RunUndoResult(undone: ["notes.md"], conflict: nil, confirm: nil)
     }
 
+    public func runDiff(id _: String) async throws -> [RunFileDiff] {
+        [RunFileDiff(path: "notes.md", status: "changed",
+                     lines: ["@@ -1,3 +1,3 @@", " # Trip", "-Ferry at 10", "+Ferry at 9", " Pack the charger"],
+                     added: 1, removed: 1, truncated: false, note: nil)]
+    }
+
     public func addTask(title: String, due: String?) async throws -> Int {
         with { d in
             let id = (d.tasks.map(\.id).max() ?? 0) + 1

@@ -733,6 +733,7 @@ struct RunsView: View {
                     Text(run.title.isEmpty ? "Untitled run" : run.title).font(HeronFont.title3).foregroundStyle(theme.ink)
                     Text(run.id).font(HeronFont.mono).foregroundStyle(theme.ink3).textSelection(.enabled)
                     group("Files", run.files)
+                    fileChanges(run)
                     group("Memories", run.memories)
                     group("Schedules", run.schedules)
                     group("Shell", run.shell)
@@ -758,6 +759,28 @@ struct RunsView: View {
         }
     }
 
+    /// What the run did to each file, read from the run's saved copies, before the owner decides to undo.
+    @ViewBuilder private func fileChanges(_ run: RunSummary) -> some View {
+        Group {
+            if !run.files.isEmpty {
+                VStack(alignment: .leading, spacing: Spacing.s2) {
+                    SectionLabel("What changed")
+                    if runs.diffRunID != run.id {
+                        Text("Loading the changes…").font(HeronFont.sub).foregroundStyle(theme.ink3)
+                    } else if let failure = runs.diffFailure {
+                        Text("Couldn't load the changes: \(failure)").font(HeronFont.sub).foregroundStyle(theme.ink2)
+                            .fixedSize(horizontal: false, vertical: true)
+                    } else if runs.diffs.isEmpty {
+                        Text("No saved copies to compare for this run.").font(HeronFont.sub).foregroundStyle(theme.ink3)
+                    } else {
+                        ForEach(runs.diffs) { RunDiffCard(diff: $0) }
+                    }
+                }
+            }
+        }
+        .task(id: run.id) { await runs.loadDiff() }
+    }
+
     @ViewBuilder private func group(_ title: String, _ changes: [RunChange]) -> some View {
         if !changes.isEmpty {
             VStack(alignment: .leading, spacing: Spacing.s2) {
@@ -776,5 +799,67 @@ struct RunsView: View {
                 }
             }
         }
+    }
+}
+
+/// One file's diff in the Runs screen: the path, the size of the change, then the lines in a monospaced,
+/// selectable block that scrolls sideways for long lines. Removed lines are red, added lines green.
+struct RunDiffCard: View {
+    let diff: RunFileDiff
+    @Environment(\.heronTheme) private var theme
+    /// The tallest the line block gets before it scrolls.
+    static let maxHeight: CGFloat = 320
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: Spacing.s2) {
+            HStack(alignment: .firstTextBaseline, spacing: Spacing.s2) {
+                Text(diff.path).font(HeronFont.mono).foregroundStyle(theme.ink).lineLimit(1).truncationMode(.head)
+                    .help(diff.path)
+                Spacer(minLength: Spacing.s2)
+                HTag(RunsStore.diffStat(diff), tone: .neutral)
+            }
+            if let note = diff.note {
+                Text(note).font(HeronFont.sub).foregroundStyle(theme.ink2).fixedSize(horizontal: false, vertical: true)
+            }
+            if !diff.lines.isEmpty {
+                ScrollView([.vertical, .horizontal]) {
+                    VStack(alignment: .leading, spacing: 0) {
+                        ForEach(Array(diff.lines.enumerated()), id: \.offset) { _, line in
+                            Text(line.isEmpty ? " " : line)
+                                .font(HeronFont.mono)
+                                .foregroundStyle(color(line))
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .background(background(line))
+                        }
+                    }
+                    .padding(Spacing.s2)
+                    .textSelection(.enabled)
+                }
+                .frame(maxHeight: Self.maxHeight)
+                .background(RoundedRectangle(cornerRadius: Radius.control, style: .continuous).fill(theme.raised))
+                .accessibilityLabel("Changes to \(diff.path): \(diff.added) lines added, \(diff.removed) removed")
+            }
+            if diff.truncated {
+                Text("Only the first part of this change is shown.").font(HeronFont.sub).foregroundStyle(theme.ink3)
+            }
+        }
+        .padding(Spacing.s3)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(RoundedRectangle(cornerRadius: Radius.card, style: .continuous).fill(theme.surface))
+        .overlay(RoundedRectangle(cornerRadius: Radius.card, style: .continuous).stroke(theme.cardBorder, lineWidth: theme.cardBorderWidth))
+    }
+
+    private func color(_ line: String) -> Color {
+        if line.hasPrefix("@@") { return theme.ink3 }
+        if line.hasPrefix("+") { return theme.ok }
+        if line.hasPrefix("-") { return theme.danger }
+        return theme.ink
+    }
+
+    private func background(_ line: String) -> Color {
+        if line.hasPrefix("@@") { return .clear }
+        if line.hasPrefix("+") { return theme.okSoft }
+        if line.hasPrefix("-") { return theme.dangerSoft }
+        return .clear
     }
 }

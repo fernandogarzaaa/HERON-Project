@@ -633,3 +633,16 @@ final class ModelDecodingTests: XCTestCase {
         XCTAssertThrowsError(try CoreWire.endpoint(line: "Listening on http://127.0.0.1:1"))
     }
 }
+
+extension ModelDecodingTests {
+    func testRunDiffDecodes() throws {
+        let json = #"{"run_id":"turn:1","files":[{"path":"/w/a.md","status":"changed","lines":["@@ -1,1 +1,1 @@","-old","+new"],"added":1,"removed":1,"truncated":false,"note":null},{"path":"/w/b.png","status":"created","lines":[],"added":0,"removed":0,"truncated":false,"note":"Not text, so it is not shown line by line (0 → 3 bytes)."}]}"#
+        let files = try CoreWire.runDiff(Data(json.utf8))
+        XCTAssertEqual(files.count, 2)
+        XCTAssertEqual(files[0].lines, ["@@ -1,1 +1,1 @@", "-old", "+new"])
+        XCTAssertEqual(files[0].added, 1)
+        XCTAssertNil(files[0].note)
+        XCTAssertEqual(files[1].status, "created")
+        XCTAssertNotNil(files[1].note)
+    }
+}
