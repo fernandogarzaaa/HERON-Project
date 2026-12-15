@@ -277,6 +277,9 @@ fn build_router(app: Arc<App>, token: String, loopback_only: bool, http: crate::
         .route("/voice/utterance", post(voice_utterance))
         .route("/voice/speak", get(voice_speak))
         .route("/voice/played", post(voice_played))
+        .route("/presence", post(post_presence))
+        .route("/link/mute", post(link_mute))
+        .route("/link/pause", post(link_pause))
         .route("/voices", get(list_voices))
         .route("/hermes", get(list_hermes).post(import_hermes))
         .route("/hermes/accept", post(accept_hermes))
@@ -479,6 +482,7 @@ async fn get_settings(State(st): S) -> ApiResult {
     settings["voice_id"] = json!(cfg.agent.voice_id);
     settings["espeak_path"] = json!(cfg.agent.espeak_path);
     settings["read_replies_aloud"] = json!(cfg.agent.read_replies_aloud);
+    settings["urgent_senders"] = json!(cfg.agent.urgent_senders);
     Ok(Json(settings))
 }
 
@@ -731,6 +735,9 @@ fn apply_settings(body: &Value, cfg: &mut Config) -> std::result::Result<(), Api
     }
     if let Some(v) = body.get("read_replies_aloud").and_then(|v| v.as_bool()) {
         cfg.agent.read_replies_aloud = v;
+    }
+    if let Some(v) = body.get("urgent_senders") {
+        cfg.agent.urgent_senders = crate::link::triage::parse_urgent_senders(v).map_err(|e| bad(&e))?;
     }
     Ok(())
 }
@@ -1156,6 +1163,35 @@ async fn voice_played(State(st): S, Json(body): Json<Value>) -> std::result::Res
     Ok(StatusCode::NO_CONTENT)
 }
 
+/// What the Mac app's camera sees at the desk: a face count and, once identity exists, a score. The
+/// core decides who is present, keeps it in memory only and publishes changes as `presence` events.
+/// Refused while Agent Link is off.
+async fn post_presence(State(st): S, Json(body): Json<Value>) -> std::result::Result<StatusCode, ApiError> {
+    let report = crate::link::presence::parse(&body).map_err(|e| bad(&e))?;
+    if !st.app.cfg().agent.agent_link {
+        return Err(ApiError(StatusCode::CONFLICT, "Agent Link is off, so Heron is not watching the desk.".into()));
+    }
+    st.app.record_presence(&report);
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// "Not now": mute spoken alerts for `minutes` (0 clears). Muting only makes Heron quieter, so it
+/// needs no verification. The alerts still arrive as their usual notifications.
+async fn link_mute(State(st): S, Json(body): Json<Value>) -> ApiResult {
+    let minutes = crate::link::speak_first::parse_mute(&body).map_err(|e| bad(&e))?;
+    let until = crate::link::speak_first::set_mute(&st.app.store, minutes, crate::link::speak_first::wall_ms()).map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")))?;
+    st.app.store.audit("", "link mute", "", if until.is_some() { "muted" } else { "cleared" }, &format!("minutes={minutes}"));
+    Ok(Json(json!({"muted_until_ms": until})))
+}
+
+/// Pause lives in the Mac app; this tells the core, which then speaks nothing first and refuses
+/// hands-free desk turns until it is resumed. Talk still works. In memory only.
+async fn link_pause(State(st): S, Json(body): Json<Value>) -> std::result::Result<StatusCode, ApiError> {
+    let paused = body.get("paused").and_then(Value::as_bool).ok_or_else(|| bad("paused must be true or false."))?;
+    st.app.link.set_paused(paused);
+    Ok(StatusCode::NO_CONTENT)
+}
+
 /// One spoken turn from the Mac's own microphone: Talk or hands-free at the desk. Siri stays on
 /// `/ask`. The core decides whether the words are the owner's ([`crate::link::verdict`]) and picks
 /// the conversation; the turn then runs as a chat does, under the `room` policy, and the stream
@@ -1165,6 +1201,9 @@ async fn voice_utterance(State(st): S, Json(body): Json<Value>) -> std::result::
     let link = crate::link::LinkConfig::from_agent(&st.app.cfg().agent);
     if !link.admits(input.source) {
         return Err(ApiError(StatusCode::CONFLICT, "Agent Link is off, so Heron is not listening at the desk.".into()));
+    }
+    if input.source == crate::link::Source::Desk && st.app.link.paused() {
+        return Err(ApiError(StatusCode::CONFLICT, "Agent Link is paused, so Heron is not listening at the desk.".into()));
     }
     if crate::risk_notice::blocks(&st.app.store) {
         return Err(ApiError(StatusCode::PRECONDITION_REQUIRED, "risk_notice_not_accepted".into()));
@@ -2924,7 +2963,8 @@ async fn connect_source(State(st): S, Path(name): Path<String>, Json(b): Json<Va
             // Prove the sign-in works before saving anything.
             crate::mail::fetch_recent(host, port, tls, username, password, 1).await?;
             cfg.store_secret("email_password", password)?;
-            let email = crate::config::EmailConfig { host: host.to_string(), port, username: username.to_string(), tls };
+            let authserv_id = text("authserv_id").unwrap_or_default().to_string();
+            let email = crate::config::EmailConfig { host: host.to_string(), port, username: username.to_string(), tls, authserv_id };
             app.update_config(ConfigChange::edit(|c| c.sources.email = Some(email)))?;
             json!({"indexed": crate::sources::sync_email(app).await?})
         }
@@ -3960,6 +4000,117 @@ mod tests {
         let unsigned = h.send_with_token("POST", "/voice/played", json!({"text": "x", "start_ms": 1, "end_ms": 2}), None).await;
         assert_eq!(unsigned.status, 401);
         assert!(h.app.store.kv_get("voice_played").is_none());
+    }
+
+    /// Every kv row and the audit row count: what a memory-only route must leave as it was.
+    fn stored_state(store: &Store) -> (Vec<String>, i64) {
+        store
+            .with_conn(|c| {
+                let mut st = c.prepare("SELECT k || '=' || v FROM kv ORDER BY k")?;
+                let kv = st.query_map([], |r| r.get(0))?.collect::<rusqlite::Result<Vec<String>>>()?;
+                let audit = c.query_row("SELECT COUNT(*) FROM audit", [], |r| r.get(0))?;
+                Ok((kv, audit))
+            })
+            .unwrap()
+    }
+
+    /// Bus events of `kind`, until the bus has been quiet for a moment.
+    async fn bus_events(bus: &mut crate::events::Subscription, kind: &str) -> Vec<Value> {
+        let mut out = vec![];
+        while let Ok(Some(crate::events::Item::Event(e))) = tokio::time::timeout(Duration::from_millis(150), bus.next()).await {
+            if e.kind() == kind {
+                out.push(e.json.clone());
+            }
+        }
+        out
+    }
+
+    #[tokio::test]
+    async fn presence_is_never_persisted() {
+        let h = harness(scripted(vec![]), true, |cfg| cfg.agent.agent_link = true).await;
+        let mut bus = h.app.events.subscribe(None);
+        let before = stored_state(&h.app.store);
+        for body in [json!({"faces": 1, "face_score": null, "enrollment_version": null}), json!({"faces": 1}), json!({"faces": 2, "face_score": 0.4, "enrollment_version": "v1"}), json!({"faces": 0})] {
+            assert_eq!(h.send("POST", "/presence", body).await.status, 204);
+        }
+        assert_eq!(stored_state(&h.app.store), before, "nothing reaches kv or the audit log");
+        assert!(!h.app.link.presence.current(crate::link::clock::now_ms()).present(), "the last report said nobody");
+        // Changes are published, a repeated state is not, and nothing names a score.
+        let published = bus_events(&mut bus, "presence").await;
+        assert_eq!(published, vec![json!({"type": "presence", "faces": 1, "owner": false}), json!({"type": "presence", "faces": 2, "owner": false}), json!({"type": "presence", "faces": 0, "owner": false})]);
+        // No enrollment: a high score does not make anyone the owner.
+        assert_eq!(h.send("POST", "/presence", json!({"faces": 1, "face_score": 0.99, "enrollment_version": "v1"})).await.status, 204);
+        assert!(!h.app.link.presence.current(crate::link::clock::now_ms()).owner);
+        // Malformed reports are refused; with Agent Link off, so is every report.
+        for bad in [json!({}), json!({"faces": "1"}), json!({"faces": 1, "frame": "x"}), json!([1])] {
+            assert_eq!(h.send("POST", "/presence", bad).await.status, 400);
+        }
+        h.json("POST", "/settings", json!({"agent_link": false})).await;
+        assert_eq!(h.send("POST", "/presence", json!({"faces": 1})).await.status, 409);
+        let unsigned = h.send_with_token("POST", "/presence", json!({"faces": 1}), None).await;
+        assert_eq!(unsigned.status, 401);
+    }
+
+    #[tokio::test]
+    async fn not_now_mutes_for_an_hour() {
+        let h = harness(scripted(vec![]), true, |cfg| cfg.agent.agent_link = true).await;
+        let before = crate::link::speak_first::wall_ms();
+        let muted = h.json("POST", "/link/mute", json!({"minutes": 60})).await;
+        let until = muted["muted_until_ms"].as_i64().expect("an end time");
+        let after = crate::link::speak_first::wall_ms();
+        assert!(until >= before + 3_600_000 && until <= after + 3_600_000, "one hour from now: {until}");
+        assert_eq!(h.app.store.kv_get(crate::link::speak_first::MUTE_KEY), Some(until.to_string()), "kept across a restart");
+        // While muted, an alert is not spoken, though someone is at the desk.
+        let someone = crate::link::Presence { faces: 1, owner: false, received_ms: 0 };
+        let alert = crate::link::speak_first::Alert { kind: crate::link::speak_first::Kind::Meeting, key: "meeting:a".into(), line: "Your meeting starts in 5 minutes.".into(), details: String::new() };
+        let clock = |now: i64| crate::brief::Clock { now, day: "2026-12-15".into(), day_start: 0, day_end: 0, minutes: 9 * 60 };
+        let now = crate::util::now_ts();
+        assert_eq!(h.app.speak_first_at(&alert, &someone, &clock(now)), crate::link::speak_first::Delivery::Silent);
+        assert_eq!(h.app.speak_first_at(&alert, &someone, &clock(now + 59 * 60)), crate::link::speak_first::Delivery::Silent);
+        assert_eq!(h.app.speak_first_at(&alert, &someone, &clock(until / 1_000 + 1)), crate::link::speak_first::Delivery::Speak { details: false }, "an hour later it speaks");
+        // 0 clears; more than a day is refused; the mute is audited without text.
+        assert_eq!(h.json("POST", "/link/mute", json!({"minutes": 0})).await, json!({"muted_until_ms": null}));
+        assert_eq!(crate::link::speak_first::muted_until(&h.app.store, crate::link::speak_first::wall_ms()), None);
+        assert_eq!(h.send("POST", "/link/mute", json!({"minutes": 1441})).await.status, 400);
+        assert_eq!(h.send("POST", "/link/mute", json!({})).await.status, 400);
+        assert!(h.app.store.audit_log(20).unwrap().iter().any(|r| r.tool == "link mute" && r.decision == "muted" && r.result == "minutes=60"));
+        assert_eq!(crate::link::speak_first::NOT_NOW_MINUTES, 60);
+    }
+
+    #[tokio::test]
+    async fn pause_stops_speak_first() {
+        let h = harness(scripted(vec![Message::assistant("heard")]), true, |cfg| cfg.agent.agent_link = true).await;
+        let someone = crate::link::Presence { faces: 1, owner: false, received_ms: 0 };
+        let clock = crate::brief::Clock { now: crate::util::now_ts(), day: "2026-12-15".into(), day_start: 0, day_end: 0, minutes: 9 * 60 };
+        let alert = |key: &str| crate::link::speak_first::Alert { kind: crate::link::speak_first::Kind::Urgent, key: key.into(), line: "You have an urgent email.".into(), details: String::new() };
+        let mut bus = h.app.events.subscribe(None);
+        assert_eq!(h.send("POST", "/link/pause", json!({"paused": true})).await.status, 204);
+        assert!(h.app.link.paused());
+        assert_eq!(h.app.speak_first_at(&alert("urgent:1"), &someone, &clock), crate::link::speak_first::Delivery::Silent);
+        // Hands-free desk turns are refused while paused; Talk still works.
+        assert_eq!(h.send("POST", "/voice/utterance", utterance("desk", "Heron, hello", None)).await.status, 409);
+        assert_eq!(h.send("POST", "/voice/utterance", utterance("talk", "hello", None)).await.status, 200);
+        assert_eq!(h.send("POST", "/link/pause", json!({"paused": "yes"})).await.status, 400);
+        assert!(bus_events(&mut bus, "speak").await.is_empty(), "nothing was spoken while paused");
+        // Resumed: the same alert speaks.
+        assert_eq!(h.send("POST", "/link/pause", json!({"paused": false})).await.status, 204);
+        assert_eq!(h.app.speak_first_at(&alert("urgent:1"), &someone, &clock), crate::link::speak_first::Delivery::Speak { details: false });
+        assert_eq!(bus_events(&mut bus, "speak").await.len(), 1);
+        // Heron's own pause stops it too.
+        h.app.set_paused(true);
+        assert_eq!(h.app.speak_first_at(&alert("urgent:2"), &someone, &clock), crate::link::speak_first::Delivery::Silent);
+        // Pause is memory only.
+        assert!(h.app.store.kv_get("link:paused").is_none());
+    }
+
+    #[tokio::test]
+    async fn urgent_senders_setting_round_trips() {
+        let h = harness(scripted(vec![]), true, |_| {}).await;
+        assert_eq!(h.json("GET", "/settings", Value::Null).await["urgent_senders"], json!([]));
+        let saved = h.json("POST", "/settings", json!({"urgent_senders": ["Dana@Example.com"]})).await;
+        assert_eq!(saved["urgent_senders"], json!(["dana@example.com"]));
+        assert_eq!(h.send("POST", "/settings", json!({"urgent_senders": ["not an address"]})).await.status, 400);
+        assert_eq!(h.app.cfg().agent.urgent_senders, vec!["dana@example.com".to_string()]);
     }
 
     #[tokio::test]
@@ -7072,7 +7223,7 @@ mod tests {
     async fn the_mac_apps_core_sends_notifications_to_the_app_from_the_first_tick() {
         let (notes, inbox) = first_tick_notifications(true).await;
         assert_eq!(inbox, vec!["digest".to_string()]);
-        assert_eq!(notes, vec![json!({"type": "notification", "title": "digest", "body": "All done."})]);
+        assert_eq!(notes, vec![json!({"type": "notification", "title": "digest", "body": "All done.", "kind": "other", "priority": "normal"})]);
     }
 
     #[tokio::test]

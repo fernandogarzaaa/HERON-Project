@@ -75,11 +75,14 @@ pub struct EmailConfig {
     pub username: String,
     /// Only ever false for a server on this computer (testing). Remote servers always use TLS.
     pub tls: bool,
+    /// The authserv-id the owner's own receiving server writes in `Authentication-Results`, such as
+    /// `mx.google.com`. Only that server's header is read for DMARC; empty means none is.
+    pub authserv_id: String,
 }
 
 impl Default for EmailConfig {
     fn default() -> Self {
-        EmailConfig { host: String::new(), port: 993, username: String::new(), tls: true }
+        EmailConfig { host: String::new(), port: 993, username: String::new(), tls: true, authserv_id: String::new() }
     }
 }
 
@@ -276,6 +279,9 @@ pub struct AgentConfig {
     /// Speak typed conversations' replies aloud too. Off until the owner turns it on. Replies to
     /// spoken turns and speak-first alerts are spoken either way.
     pub read_replies_aloud: bool,
+    /// Addresses smart triage treats as urgent, without asking the model, when their mail passed
+    /// DMARC. Optional: triage works without them.
+    pub urgent_senders: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -412,6 +418,7 @@ impl Default for AgentConfig {
             voice_id: crate::voices::AgentVoice::default().voice_id,
             espeak_path: String::new(),
             read_replies_aloud: false,
+            urgent_senders: vec![],
         }
     }
 }
@@ -1620,6 +1627,7 @@ link_owner_verdict = false           # trust a verified voice; even then every s
 # voice_id = "af_heart"
 espeak_path = ""                     # absolute path to espeak-ng for better Kokoro pronunciation, e.g. /opt/homebrew/bin/espeak-ng. Empty = off; PATH is never searched
 read_replies_aloud = false           # also speak the replies of typed conversations
+urgent_senders = []                  # Agent Link: senders whose mail, when it passed DMARC, is spoken as urgent
 
 [permissions]
 mode = "ask"                         # readonly | ask | auto | yolo

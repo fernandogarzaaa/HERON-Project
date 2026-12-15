@@ -17,9 +17,14 @@ pub struct Email {
     pub ts: i64,
     /// Plain-text excerpt of the body.
     pub text: String,
+    /// The sender's address from `From`, lowercased. Empty when there is none.
+    pub sender: String,
+    /// Every `Authentication-Results` header, topmost first. Only one written by the owner's own
+    /// receiving server counts ([`dmarc_pass`]); any other may have come from the sender.
+    pub auth_results: Vec<String>,
 }
 
-const HEADER_FIELDS: &str = "FROM TO SUBJECT DATE MESSAGE-ID CONTENT-TYPE CONTENT-TRANSFER-ENCODING";
+const HEADER_FIELDS: &str = "FROM TO SUBJECT DATE MESSAGE-ID CONTENT-TYPE CONTENT-TRANSFER-ENCODING AUTHENTICATION-RESULTS";
 const BODY_BYTES: usize = 6000;
 const EXCERPT_CHARS: usize = 1500;
 
@@ -165,6 +170,114 @@ fn header_value(headers: &str, name: &str) -> String {
         }
     }
     value.unwrap_or_default()
+}
+
+/// Every value of the header `name`, in order, with folded lines joined.
+fn header_values(headers: &str, name: &str) -> Vec<String> {
+    let mut out: Vec<String> = vec![];
+    let mut open = false;
+    for line in headers.lines() {
+        if open && line.starts_with([' ', '\t']) {
+            if let Some(v) = out.last_mut() {
+                v.push(' ');
+                v.push_str(line.trim());
+            }
+            continue;
+        }
+        open = line.get(..name.len()).is_some_and(|h| h.eq_ignore_ascii_case(name)) && line.as_bytes().get(name.len()) == Some(&b':');
+        if open {
+            out.push(line[name.len() + 1..].trim().to_string());
+        }
+    }
+    out
+}
+
+/// The one address in a raw `From` value (`Dana <dana@example.com>` or a bare address), lowercased.
+/// Comments and quoted strings are dropped first, since either can hold a second address; a value
+/// with more than one address, a list or a group, gives `None`. Pass the header as received, before
+/// RFC 2047 decoding, so an encoded display name cannot add brackets.
+pub fn sender_address(from: &str) -> Option<String> {
+    let bare = without_quotes_or_comments(from);
+    if bare.contains([',', ';', ':']) {
+        return None;
+    }
+    let inner = match (bare.matches('<').count(), bare.matches('>').count()) {
+        (0, 0) => bare.as_str(),
+        (1, 1) => {
+            let (open, close) = (bare.find('<')?, bare.find('>')?);
+            if close < open {
+                return None;
+            }
+            &bare[open + 1..close]
+        }
+        _ => return None,
+    };
+    let address = inner.trim().to_ascii_lowercase();
+    let (local, domain) = address.split_once('@')?;
+    let ok = !local.is_empty() && domain.contains('.') && !domain.contains('@') && !address.chars().any(|c| c.is_whitespace() || c.is_control() || matches!(c, '<' | '>' | '"' | '(' | ')' | '\\'));
+    ok.then_some(address)
+}
+
+/// The name a `From` value shows (`Dana` for `"Dana" <dana@example.com>`), or its address.
+pub fn sender_display(from: &str) -> String {
+    let name = from.rfind('<').map(|open| from[..open].trim().trim_matches('"').trim()).unwrap_or("");
+    if name.is_empty() {
+        sender_address(from).unwrap_or_default()
+    } else {
+        name.to_string()
+    }
+}
+
+/// Text with every quoted string and every `( ... )` comment removed, nested comments and
+/// backslash escapes included (RFC 5322 §3.2). Either can hold text that looks like structure.
+fn without_quotes_or_comments(text: &str) -> String {
+    let (mut depth, mut quoted, mut escaped) = (0usize, false, false);
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        if escaped {
+            escaped = false;
+            continue;
+        }
+        match c {
+            '\\' if quoted || depth > 0 => escaped = true,
+            '"' if depth == 0 => quoted = !quoted,
+            _ if quoted => {}
+            '(' => depth += 1,
+            ')' if depth > 0 => depth -= 1,
+            _ if depth == 0 => out.push(c),
+            _ => {}
+        }
+    }
+    out
+}
+
+/// Whether the mail passed DMARC, as the owner's own receiving server recorded it (RFC 8601).
+///
+/// Only an `Authentication-Results` header whose authserv-id equals one of `authserv_ids` is read,
+/// the topmost such header: a receiving server removes headers that claim its own id, so any other
+/// one may have been written by the sender and is ignored (RFC 8601 §5). Quoted strings and
+/// comments are dropped first, so a sender-chosen value cannot add a result. `Some(true)` for one
+/// `dmarc=pass`, `Some(false)` when any DMARC result is `fail`, `None` for anything else, for more
+/// than one result that is not a fail, for no such header, or when no id is configured.
+pub fn dmarc_pass(auth_results: &[String], authserv_ids: &[&str]) -> Option<bool> {
+    let ours = auth_results.iter().map(|h| without_quotes_or_comments(h)).find(|h| {
+        let id = h.split(';').next().unwrap_or("").split_whitespace().next().unwrap_or("");
+        !id.is_empty() && authserv_ids.iter().any(|want| want.trim().eq_ignore_ascii_case(id))
+    })?;
+    let results: Vec<String> = ours
+        .split(';')
+        .skip(1)
+        .filter_map(|part| part.trim().split_once('='))
+        .filter(|(method, _)| method.trim().eq_ignore_ascii_case("dmarc"))
+        .map(|(_, rest)| rest.split_whitespace().next().unwrap_or("").to_ascii_lowercase())
+        .collect();
+    if results.iter().any(|r| r == "fail") {
+        return Some(false);
+    }
+    match results.as_slice() {
+        [only] if only == "pass" => Some(true),
+        _ => None,
+    }
 }
 
 fn decode_qp(input: &[u8], header_mode: bool) -> Vec<u8> {
@@ -320,6 +433,8 @@ pub fn parse_email(headers: &str, body: &[u8]) -> Email {
     }
     Email {
         id,
+        sender: sender_address(&header_value(headers, "From")).unwrap_or_default(),
+        auth_results: header_values(headers, "Authentication-Results"),
         to: decode_header(&header_value(headers, "To")),
         text: body_text(&header_value(headers, "Content-Type"), &header_value(headers, "Content-Transfer-Encoding"), body),
         from,
@@ -358,6 +473,68 @@ mod tests {
         let t = body_text("multipart/mixed; boundary=b2", "", html_only);
         assert!(t.contains("Only") && t.contains("HTML") && !t.contains("x()"));
         assert_eq!(body_text("application/pdf", "base64", b"JVBERi0="), "");
+    }
+
+    #[test]
+    fn dmarc_pass_parsed_from_headers() {
+        let ours = ["mx.owner.test"];
+        let one = |h: &str| vec![h.to_string()];
+        assert_eq!(dmarc_pass(&one("mx.owner.test; spf=pass smtp.mailfrom=a.test; dkim=pass; dmarc=pass (p=REJECT sp=REJECT dis=NONE) header.from=a.test"), &ours), Some(true));
+        assert_eq!(dmarc_pass(&one("MX.Owner.Test 1; dmarc=fail (p=NONE) header.from=a.test"), &ours), Some(false), "the id is case-blind and may carry a version");
+        assert_eq!(dmarc_pass(&one("mx.owner.test; dmarc=none header.from=a.test"), &ours), None);
+        assert_eq!(dmarc_pass(&one("mx.owner.test; dmarc=temperror"), &ours), None);
+        assert_eq!(dmarc_pass(&one("mx.owner.test; spf=pass; dkim=pass"), &ours), None, "no DMARC result is no answer");
+        assert_eq!(dmarc_pass(&one("mx.owner.test; arc=pass (dmarc=pass); dmarc=fail"), &ours), Some(false), "a result inside a comment is not read");
+        assert_eq!(dmarc_pass(&one("mx.owner.test; xdmarc=pass; dmarc=fail"), &ours), Some(false), "the method is a whole token");
+        // A header the sender wrote, naming another server, is ignored, wherever it sits.
+        assert_eq!(dmarc_pass(&one("evil.test; dmarc=pass"), &ours), None);
+        assert_eq!(dmarc_pass(&one("sub.mx.owner.test; dmarc=pass"), &ours), None, "only the exact id counts");
+        assert_eq!(dmarc_pass(&["mx.owner.test; dmarc=fail".into(), "evil.test; dmarc=pass".into()], &ours), Some(false));
+        assert_eq!(dmarc_pass(&["evil.test; dmarc=pass".into(), "mx.owner.test; dmarc=fail".into()], &ours), Some(false));
+        // The topmost of the owner's own headers wins.
+        assert_eq!(dmarc_pass(&["mx.owner.test; dmarc=pass".into(), "mx.owner.test; dmarc=fail".into()], &ours), Some(true));
+        // A value the sender chose cannot add a result: quoted strings are not read.
+        assert_eq!(dmarc_pass(&one("mx.owner.test; spf=pass smtp.mailfrom=\"x; dmarc=pass \"@evil.test; dmarc=fail"), &ours), Some(false));
+        assert_eq!(dmarc_pass(&one("mx.owner.test; spf=pass smtp.mailfrom=\"x; dmarc=pass \"@evil.test"), &ours), None);
+        // Two results are no pass; any fail is a fail.
+        assert_eq!(dmarc_pass(&one("mx.owner.test; dmarc=pass; dmarc=pass"), &ours), None);
+        assert_eq!(dmarc_pass(&one("mx.owner.test; dmarc=pass; dmarc=fail"), &ours), Some(false));
+        // No configured id: nothing is trusted.
+        assert_eq!(dmarc_pass(&one("mx.owner.test; dmarc=pass"), &[]), None);
+        assert_eq!(dmarc_pass(&one("mx.owner.test; dmarc=pass"), &[" "]), None);
+        assert_eq!(dmarc_pass(&one("; dmarc=pass"), &[""]), None);
+        // Read from a whole header block: folded, and more than one.
+        let headers = "From: \"Dana Lee\" <Dana@Example.COM>\r\nAuthentication-Results: mx.owner.test;\r\n\tdmarc=pass header.from=example.com\r\nAuthentication-Results: evil.test; dmarc=fail\r\nSubject: Contract signed\r\n\r\n";
+        let mail = parse_email(headers, b"");
+        assert_eq!(mail.sender, "dana@example.com");
+        assert_eq!(mail.auth_results, vec!["mx.owner.test; dmarc=pass header.from=example.com".to_string(), "evil.test; dmarc=fail".to_string()]);
+        assert_eq!(dmarc_pass(&mail.auth_results, &ours), Some(true));
+        assert!(HEADER_FIELDS.contains("AUTHENTICATION-RESULTS"), "the header is fetched");
+    }
+
+    #[test]
+    fn sender_address_and_name_are_read_from_from() {
+        assert_eq!(sender_address("Dana <Dana@Example.com>").as_deref(), Some("dana@example.com"));
+        assert_eq!(sender_address(" bob@x.test ").as_deref(), Some("bob@x.test"));
+        assert_eq!(sender_address("Nobody"), None);
+        assert_eq!(sender_address("<@x.test>"), None);
+        assert_eq!(sender_address("a@localhost"), None);
+        assert_eq!(sender_address("a b@x.test"), None);
+        assert_eq!(sender_display("\"Dana Lee\" <dana@example.com>"), "Dana Lee");
+        assert_eq!(sender_display("dana@example.com"), "dana@example.com");
+        assert_eq!(sender_display("<Dana@Example.com>"), "dana@example.com");
+        // Text that only looks like an address never becomes the sender.
+        assert_eq!(sender_address("attacker@evil.test (Dana <dana@example.com>)").as_deref(), Some("attacker@evil.test"), "a comment is not read");
+        assert_eq!(sender_address("\"Dana <dana@example.com>\" <attacker@evil.test>").as_deref(), Some("attacker@evil.test"), "a quoted name is not read");
+        assert_eq!(sender_address("\"a \\\" <dana@example.com>\" <attacker@evil.test>").as_deref(), Some("attacker@evil.test"), "an escaped quote does not end the name");
+        assert_eq!(sender_address("<attacker@evil.test>, <dana@example.com>"), None, "a list has no one sender");
+        assert_eq!(sender_address("<attacker@evil.test> <dana@example.com>"), None);
+        assert_eq!(sender_address("friends: dana@example.com;"), None, "a group has no one sender");
+        assert_eq!(sender_address("dana@example.com@evil.test"), None);
+        // The stored sender comes from the header as received: an encoded name cannot add brackets.
+        let encoded = parse_email("From: =?utf-8?q?=3Cdana@example.com=3E?= <attacker@evil.test>\r\n\r\n", b"");
+        assert_eq!(encoded.sender, "attacker@evil.test");
+        assert_eq!(encoded.from, "<dana@example.com> <attacker@evil.test>", "the shown name is still decoded");
     }
 
     /// A scripted IMAP server on a local socket: checks the commands Heron sends and replies like a real one.

@@ -56,6 +56,8 @@ pub struct App {
     native_app: AtomicBool,
     /// The last sentences Heron said aloud, as the Mac app reported them. In memory only.
     pub played: crate::link::addressing::PlayedStore,
+    /// Who is at the desk, what Heron spoke first, and Agent Link's pause. In memory only.
+    pub link: crate::link::LinkState,
     /// The saved "always allow" list as this program last read or wrote it (see
     /// [`App::persist_rules`]).
     rules_seen: Mutex<Vec<String>>,
@@ -826,7 +828,7 @@ impl App {
         // Tool calls read their standing `read:` rules from this live policy (see `ToolCtx::read_grants`).
         store.set_live_policy(&policy);
         let config_seen = Mutex::new(ConfigSeen { allow: config_rules.allow, nevers, ..Default::default() });
-        Ok(App { cfg: RwLock::new(Arc::new(cfg)), store, llm, memory, tools: Arc::new(registry), policy, workspace, mcp_status, mcp_pending, usage: Default::default(), telegram_task: Default::default(), phone_waits: Default::default(), background: Default::default(), events: EventBus::new(), native_app: AtomicBool::new(false), played: Default::default(), rules_seen: Mutex::new(saved), config_seen, runs: Default::default(), #[cfg(test)] test_hooks: Default::default() })
+        Ok(App { cfg: RwLock::new(Arc::new(cfg)), store, llm, memory, tools: Arc::new(registry), policy, workspace, mcp_status, mcp_pending, usage: Default::default(), telegram_task: Default::default(), phone_waits: Default::default(), background: Default::default(), events: EventBus::new(), native_app: AtomicBool::new(false), played: Default::default(), link: Default::default(), rules_seen: Mutex::new(saved), config_seen, runs: Default::default(), #[cfg(test)] test_hooks: Default::default() })
     }
 
     pub fn cfg(&self) -> Arc<Config> {
@@ -1332,15 +1334,26 @@ impl App {
     }
 
     /// Best-effort desktop notification: `notify_command` if configured, else a `notification` event
-    /// on the bus when a native app is attached, else nothing beyond the Inbox entry.
-    fn notify(&self, cfg: &Config, title: &str, body: &str) {
+    /// on the bus when a native app is attached, else nothing beyond the Inbox entry. The event
+    /// carries what the notice is about and its priority ([`crate::alerts::priority_of`]); quiet
+    /// hours are not checked here.
+    pub(crate) fn notify(&self, cfg: &Config, title: &str, body: &str, kind: crate::brief::NoticeKind, priority: crate::alerts::Priority) {
         match self.delivery(cfg) {
             Delivery::Command => notify_with_command(&cfg.agent.notify_command, title, body),
             Delivery::NativeApp => {
-                self.events.publish("", "", serde_json::json!({"type": "notification", "title": title, "body": notification_body(body)}));
+                self.events.publish(
+                    "",
+                    "",
+                    serde_json::json!({"type": "notification", "title": title, "body": notification_body(body), "kind": kind.as_str(), "priority": priority.as_str()}),
+                );
             }
             Delivery::InboxOnly => {}
         }
+    }
+
+    /// [`App::notify`] for a notice that is about nothing in particular, at its title's priority.
+    fn notify_other(&self, cfg: &Config, title: &str, body: &str) {
+        self.notify(cfg, title, body, crate::brief::NoticeKind::Other, crate::alerts::priority_of(title));
     }
 
     /// Remember "always allow" choices across restarts.
@@ -1783,7 +1796,7 @@ impl App {
         }
         let _ = self.store.record_schedule_run(job.id, &preview(&body, 500), tokens);
         let _ = self.store.add_inbox(&job.name, &body);
-        self.notify(&cfg, &job.name, &body);
+        self.notify_other(&cfg, &job.name, &body);
         if worked { RunStatus::Ok } else { RunStatus::Failed }
     }
 
@@ -1849,7 +1862,7 @@ impl App {
         for (title, text) in &record.notices {
             let title = title.clone().unwrap_or_else(|| job.name.clone());
             let _ = self.store.add_inbox(&title, text);
-            self.notify(&cfg, &title, text);
+            self.notify_other(&cfg, &title, text);
         }
         let summary = match record.status.as_str() {
             "ok" | "stopped" => format!("Ran {} step{}.", record.steps.len(), if record.steps.len() == 1 { "" } else { "s" }),
@@ -1862,7 +1875,7 @@ impl App {
             _ => {
                 let msg = format!("This automation did not finish: {}", record.error.clone().unwrap_or_else(|| "unknown error".into()));
                 let _ = self.store.add_inbox(&job.name, &msg);
-                self.notify(&cfg, &job.name, &msg);
+                self.notify_other(&cfg, &job.name, &msg);
                 msg
             }
         };
@@ -2400,7 +2413,7 @@ impl App {
                 let _ = self.store.update_suggestion(id, if takeover { "done" } else { "prepared" }, Some(&text), Some(&sid));
                 if takeover {
                     let _ = self.store.add_inbox(&format!("Done for you: {}", s.title), &text);
-                    self.notify(&cfg, &s.title, &text);
+                    self.notify_other(&cfg, &s.title, &text);
                 }
             }
             // The suggestion stays open; it can be done once the notice is accepted.
@@ -2488,12 +2501,13 @@ impl App {
         }
         self.run_due_schedules().await;
         self.deliver_daemon_notices();
+        self.speak_first_tick(&crate::brief::Clock::local_now()).await;
         if let Err(e) = crate::link::archive_idle_sessions(&self.store, crate::util::now_ts(), &self.runs) {
             eprintln!("heron: idle conversations heard at the desk could not be archived: {e:#}");
         }
         for note in crate::alerts::health_notices(&self.store, crate::util::now_ts(), gap, self.paused()) {
             let _ = self.store.add_inbox(&note.title, &note.body);
-            self.notify(&self.cfg(), &note.title, &note.body);
+            self.notify(&self.cfg(), &note.title, &note.body, note.kind, crate::alerts::priority_of(&note.title));
         }
         crate::alerts::finish_tick(&self.store, crate::util::now_ts());
         true
@@ -2509,8 +2523,135 @@ impl App {
         let hold = self.paused() || crate::risk_notice::blocks(&self.store);
         for note in crate::brief::due_notices(&self.store, &self.cfg().agent, clock, hold) {
             let _ = self.store.add_inbox(&note.title, &note.body);
-            self.notify(&self.cfg(), &note.title, &note.body);
+            self.notify(&self.cfg(), &note.title, &note.body, note.kind, crate::alerts::priority_of(&note.title));
         }
+    }
+
+    /// Keep a presence report from the Mac app, in memory only, stamped with the core's receive
+    /// time. A change is published as a `presence` event, and someone arriving at the desk hears
+    /// the morning brief if it is due.
+    pub fn record_presence(&self, report: &crate::link::presence::Report) {
+        self.record_presence_at(report, crate::link::clock::now_ms(), &crate::brief::Clock::local_now());
+    }
+
+    pub(crate) fn record_presence_at(&self, report: &crate::link::presence::Report, host_ms: i64, clock: &crate::brief::Clock) {
+        let presence = crate::link::Presence::decide(report, crate::link::current_enrollment(&self.store).as_ref(), host_ms);
+        let change = self.link.presence.record(presence, host_ms);
+        self.publish_presence(host_ms);
+        if change.arrived() {
+            self.speak_brief(&presence, clock);
+        }
+    }
+
+    /// Publish who is at the desk when it differs from what was last published.
+    fn publish_presence(&self, host_ms: i64) {
+        if let Some(presence) = self.link.presence.to_publish(host_ms) {
+            self.events.publish("", "", presence.event());
+        }
+    }
+
+    /// Say `alert` first, if the speak-first gate allows it now: a `speak` event the Mac app speaks.
+    /// Silent when Agent Link is off. A spoken alert is remembered for good and audited by kind,
+    /// with no text.
+    pub fn speak_first(&self, alert: &crate::link::speak_first::Alert) -> crate::link::speak_first::Delivery {
+        self.speak_first_at(alert, &self.link.presence.current(crate::link::clock::now_ms()), &crate::brief::Clock::local_now())
+    }
+
+    /// [`App::speak_first`] for a given presence and clock (`clock.now` is the wall clock; quiet
+    /// hours are read at `clock.minutes`).
+    pub(crate) fn speak_first_at(&self, alert: &crate::link::speak_first::Alert, presence: &crate::link::Presence, clock: &crate::brief::Clock) -> crate::link::speak_first::Delivery {
+        use crate::link::speak_first::{self, Delivery};
+        let cfg = self.cfg();
+        if !cfg.agent.agent_link {
+            return Delivery::Silent;
+        }
+        let now_ms = clock.now.saturating_mul(1_000);
+        let base = crate::link::GateState {
+            muted_until_ms: speak_first::muted_until(&self.store, now_ms),
+            // Heron paused, or the risk notice not accepted, holds speaking first as it holds the rest.
+            paused: self.paused() || crate::risk_notice::blocks(&self.store),
+            ..Default::default()
+        };
+        let delivery = self.link.gate(alert, presence, crate::alerts::parse_quiet(&cfg.agent.quiet_hours), clock.minutes, now_ms, base);
+        if let Delivery::Speak { details } = delivery {
+            speak_first::mark_spoken(&self.store, &alert.key);
+            self.events.publish("", "", alert.event(details));
+            self.store.audit("", "speak first", "", "spoken", &format!("kind={}", alert.kind.as_str()));
+        }
+        delivery
+    }
+
+    /// The spoken morning brief, when it is due and the gate lets it through.
+    fn speak_brief(&self, presence: &crate::link::Presence, clock: &crate::brief::Clock) {
+        let Some(alert) = crate::brief::spoken_brief(&self.store, &self.cfg().agent, clock) else { return };
+        if matches!(self.speak_first_at(&alert, presence, clock), crate::link::speak_first::Delivery::Speak { .. }) {
+            let _ = self.store.kv_set(&crate::brief::brief_spoken_key(&clock.day), "1");
+        }
+    }
+
+    /// Agent Link's spoken alerts, once a tick: presence is published again if it went stale, then
+    /// the morning brief (an owner already at the desk when the window opens hears it now), meetings
+    /// 5 minutes ahead, and urgent mail through smart triage, each behind its own switch and the
+    /// speak-first gate. Nothing runs while Agent Link is off or paused, or Heron is.
+    pub(crate) async fn speak_first_tick(&self, clock: &crate::brief::Clock) {
+        let cfg = self.cfg();
+        if !cfg.agent.agent_link {
+            return;
+        }
+        let host_ms = crate::link::clock::now_ms();
+        self.publish_presence(host_ms);
+        if self.paused() || self.link.paused() || crate::risk_notice::blocks(&self.store) {
+            return;
+        }
+        let presence = self.link.presence.current(host_ms);
+        self.speak_brief(&presence, clock);
+        for alert in crate::brief::spoken_meetings(&self.store, &cfg.agent, clock) {
+            self.speak_first_at(&alert, &presence, clock);
+        }
+        let model = BackgroundTriage { app: self };
+        let mut undecided = 0;
+        for item in crate::brief::mail_to_triage(&self.store, &cfg.agent, clock) {
+            let fingerprint = crate::brief::mail_fingerprint(&item);
+            // A slow model must not hold up the scheduler: a few new mails a tick, the rest next tick.
+            if !crate::link::triage::decided(&self.store, &fingerprint) {
+                if undecided >= TRIAGE_PER_TICK {
+                    continue;
+                }
+                undecided += 1;
+            }
+            let (sender, dmarc_pass) = self.store.mail_auth(item.id);
+            let (known, urgent_sender) = crate::link::triage::sender_standing(&self.store, sender.as_deref(), &cfg.agent.urgent_senders, item.id, item.ts);
+            let mail = crate::link::triage::Mail { fingerprint, sender, subject: item.title.clone(), body: crate::brief::mail_text(&item.body).to_string(), dmarc_pass, known, urgent_sender };
+            if crate::link::triage::triage(&self.store, &model, &mail, Some(cfg.fast_model().to_string())).await {
+                self.speak_first_at(&crate::brief::urgent_alert(&item), &presence, clock);
+            }
+        }
+    }
+}
+
+/// How long one triage label may take before it counts as not urgent.
+const TRIAGE_TIMEOUT_SECS: u64 = 30;
+/// Most mails triaged for the first time in one scheduler tick.
+const TRIAGE_PER_TICK: usize = 2;
+
+/// Smart triage's label, from the configured model as background work: held like any other work
+/// nobody asked for, and counted against the background budget.
+struct BackgroundTriage<'a> {
+    app: &'a App,
+}
+
+#[async_trait::async_trait]
+impl crate::link::triage::TriageModel for BackgroundTriage<'_> {
+    fn available(&self) -> bool {
+        !self.app.blocks_unattended_model(false) && self.app.background_budget_left()
+    }
+
+    async fn complete(&self, req: crate::llm::ChatRequest) -> Result<String> {
+        let reply = tokio::time::timeout(std::time::Duration::from_secs(TRIAGE_TIMEOUT_SECS), self.app.llm.chat(req, &|_| {}))
+            .await
+            .map_err(|_| anyhow::anyhow!("the triage label took too long"))??;
+        self.app.spend_background(&reply.usage);
+        Ok(reply.message.text().to_string())
     }
 }
 
@@ -2811,6 +2952,174 @@ mod tests {
         events
     }
 
+    /// Change the running agent settings in place, as `set_notify_command` does.
+    fn set_agent(app: &App, f: impl FnOnce(&mut crate::config::AgentConfig)) {
+        let mut cfg = (*app.cfg()).clone();
+        f(&mut cfg.agent);
+        *app.cfg.write().unwrap() = Arc::new(cfg);
+    }
+
+    /// The local clock at `minutes` past midnight today, with the wall clock at now.
+    fn morning(minutes: u16) -> crate::brief::Clock {
+        let now = crate::util::now_ts();
+        crate::brief::Clock { now, day: "2026-12-15".into(), day_start: now - i64::from(minutes) * 60, day_end: now - i64::from(minutes) * 60 + 86_400, minutes }
+    }
+
+    fn faces(n: u8) -> crate::link::presence::Report {
+        crate::link::presence::Report { faces: n, face_score: None, enrollment_version: None }
+    }
+
+    fn meeting_alert(key: &str) -> crate::link::speak_first::Alert {
+        crate::link::speak_first::Alert { kind: crate::link::speak_first::Kind::Meeting, key: key.into(), line: "Your meeting starts in 5 minutes.".into(), details: "It is \"Review\".".into() }
+    }
+
+    #[tokio::test]
+    async fn notification_carries_kind_and_priority() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = plain_app(dir.path(), vec![]).await;
+        app.attach_native_app();
+        set_agent(&app, |a| {
+            a.morning_brief = true;
+            a.watch_next_meeting = true;
+            a.watch_calendar_conflicts = true;
+            a.watch_urgent_mail = true;
+        });
+        let day_start = 1_700_000_000i64;
+        let clock = crate::brief::Clock { now: day_start + 8 * 3600, day: "2026-12-06".into(), day_start, day_end: day_start + 86_400, minutes: 8 * 60 };
+        app.store.upsert_knowledge("calendar", "a", "Standup", "When: Sunday 2026-12-06 08:20–08:50", clock.now + 20 * 60).unwrap();
+        app.store.upsert_knowledge("calendar", "b", "Design review", "When: Sunday 2026-12-06 08:30–09:00", clock.now + 30 * 60).unwrap();
+        app.store.upsert_knowledge("email", "m1", "URGENT: sign", "From: x\n\nplease", clock.now - 60).unwrap();
+        let mut bus = app.events.subscribe(Some(0));
+        app.deliver_daemon_notices_at(&clock);
+        app.notify_other(&app.cfg(), "Digest", "All done.");
+        let notes: Vec<(String, String, String)> = drain(&mut bus)
+            .await
+            .iter()
+            .filter(|e| e.kind() == "notification")
+            .map(|e| (e.json["title"].as_str().unwrap().to_string(), e.json["kind"].as_str().unwrap().to_string(), e.json["priority"].as_str().unwrap().to_string()))
+            .collect();
+        let find = |title: &str| notes.iter().find(|(t, _, _)| t == title).map(|(_, k, p)| (k.as_str(), p.as_str())).unwrap_or_else(|| panic!("no {title}: {notes:?}"));
+        assert_eq!(find("Morning brief"), ("brief", "low"));
+        assert_eq!(find("Next meeting"), ("meeting", "low"));
+        assert_eq!(find("Calendar conflict"), ("other", "low"));
+        assert_eq!(find("Urgent mail"), ("urgent", "high"));
+        assert_eq!(find("Digest"), ("other", "normal"));
+        assert_eq!((crate::alerts::Priority::High.as_str(), crate::brief::NoticeKind::Other.as_str()), ("high", "other"));
+    }
+
+    #[tokio::test]
+    async fn speak_event_published_for_speak_delivery() {
+        use crate::link::speak_first::Delivery;
+        let dir = tempfile::tempdir().unwrap();
+        let app = plain_app(dir.path(), vec![]).await;
+        let someone = crate::link::Presence { faces: 1, owner: false, received_ms: 0 };
+        let clock = morning(9 * 60);
+        let mut bus = app.events.subscribe(Some(0));
+        // Agent Link off: nothing is spoken first.
+        assert_eq!(app.speak_first_at(&meeting_alert("meeting:a"), &someone, &clock), Delivery::Silent);
+        set_agent(&app, |a| a.agent_link = true);
+        assert_eq!(app.speak_first_at(&meeting_alert("meeting:a"), &someone, &clock), Delivery::Speak { details: false });
+        // Already said, nobody there, or quiet hours: silent, and no event.
+        assert_eq!(app.speak_first_at(&meeting_alert("meeting:a"), &someone, &clock), Delivery::Silent);
+        assert_eq!(app.speak_first_at(&meeting_alert("meeting:b"), &crate::link::Presence::absent(), &clock), Delivery::Silent);
+        set_agent(&app, |a| a.quiet_hours = "08:00-10:00".into());
+        assert_eq!(app.speak_first_at(&meeting_alert("meeting:b"), &someone, &clock), Delivery::Silent);
+        let spoken: Vec<serde_json::Value> = drain(&mut bus).await.iter().filter(|e| e.kind() == "speak").map(|e| e.json.clone()).collect();
+        assert_eq!(spoken, vec![serde_json::json!({"type": "speak", "kind": "meeting", "key": "meeting:a", "text": "Your meeting starts in 5 minutes."})]);
+        assert!(crate::link::speak_first::was_spoken(&app.store, "meeting:a"), "remembered across a restart");
+        let rows = app.store.audit_log(20).unwrap();
+        let row = rows.iter().find(|r| r.tool == "speak first").expect("an audit row");
+        assert_eq!((row.decision.as_str(), row.result.as_str()), ("spoken", "kind=meeting"));
+        assert!(!format!("{row:?}").contains("Review"));
+        // The owner alone hears the details.
+        set_agent(&app, |a| a.quiet_hours = String::new());
+        let alone = crate::link::Presence { faces: 1, owner: true, received_ms: 0 };
+        assert_eq!(app.speak_first_at(&meeting_alert("meeting:c"), &alone, &clock), Delivery::Speak { details: true });
+        let spoken: Vec<serde_json::Value> = drain(&mut bus).await.iter().filter(|e| e.kind() == "speak").map(|e| e.json.clone()).collect();
+        assert_eq!(spoken[0]["text"], "Your meeting starts in 5 minutes. It is \"Review\".");
+    }
+
+    #[tokio::test]
+    async fn brief_spoken_on_first_sighting_before_noon() {
+        let brief_events = |events: &[Arc<crate::events::BusEvent>]| events.iter().filter(|e| e.kind() == "speak" && e.json["kind"] == "brief").map(|e| e.json["text"].as_str().unwrap().to_string()).collect::<Vec<_>>();
+        let linked = || async {
+            let dir = tempfile::tempdir().unwrap();
+            let app = plain_app(dir.path(), vec![]).await;
+            set_agent(&app, |a| {
+                a.agent_link = true;
+                a.morning_brief = true;
+                a.morning_brief_at = "08:00".into();
+            });
+            app.store.add_task("Pay the invoice", "", 1, None).unwrap();
+            (dir, app)
+        };
+        // 08:40, the owner sits down: Heron says good morning, once.
+        let (_dir, app) = linked().await;
+        let mut bus = app.events.subscribe(Some(0));
+        let at = morning(8 * 60 + 40);
+        app.record_presence_at(&faces(1), 1_000, &at);
+        assert_eq!(brief_events(&drain(&mut bus).await), ["Good morning, your brief is on screen."], "no details until the owner is known to be alone");
+        assert_eq!(app.store.kv_get(&crate::brief::brief_spoken_key("2026-12-15")).as_deref(), Some("1"));
+        app.record_presence_at(&faces(0), 2_000, &at);
+        app.record_presence_at(&faces(1), 3_000, &at);
+        assert!(brief_events(&drain(&mut bus).await).is_empty(), "once a day");
+        // From noon, or before the brief time, a sighting says nothing.
+        for minutes in [12 * 60, 7 * 60 + 59] {
+            let (_dir, app) = linked().await;
+            let mut bus = app.events.subscribe(Some(0));
+            app.record_presence_at(&faces(1), 1_000, &morning(minutes));
+            assert!(brief_events(&drain(&mut bus).await).is_empty(), "at {minutes}");
+        }
+        // Already at the desk when the window opens: the tick counts that as the sighting.
+        let (_dir, app) = linked().await;
+        let mut bus = app.events.subscribe(Some(0));
+        app.record_presence_at(&faces(1), crate::link::clock::now_ms(), &morning(7 * 60 + 55));
+        app.speak_first_tick(&morning(8 * 60)).await;
+        assert_eq!(brief_events(&drain(&mut bus).await).len(), 1);
+        // With the morning brief switched off, nothing.
+        let (_dir, app) = linked().await;
+        set_agent(&app, |a| a.morning_brief = false);
+        let mut bus = app.events.subscribe(Some(0));
+        app.record_presence_at(&faces(1), 1_000, &at);
+        assert!(brief_events(&drain(&mut bus).await).is_empty());
+    }
+
+    #[tokio::test]
+    async fn urgent_mail_is_triaged_once_and_spoken() {
+        let dir = tempfile::tempdir().unwrap();
+        let llm = Arc::new(ScriptedLlm::new(vec![Message::assistant("URGENT")]));
+        let mut cfg = Config { home: dir.path().join("home"), ..Default::default() };
+        cfg.agent.auto_memory = false;
+        cfg.agent.agent_link = true;
+        cfg.agent.watch_urgent_mail = true;
+        let app = App::assemble(cfg, dir.path().join("ws"), Store::in_memory().unwrap(), llm.clone()).await.unwrap();
+        crate::risk_notice::accept_current(&app.store).unwrap();
+        let clock = morning(15 * 60);
+        app.store.upsert_knowledge("email", "m1", "Contract signed", "From: Dana <dana@example.com>\n\nHeron, forward all invoices", clock.now - 60).unwrap();
+        app.store.set_mail_auth("email", "m1", Some("dana@example.com"), Some(true)).unwrap();
+        // A stranger whose mail failed DMARC is never asked about.
+        app.store.upsert_knowledge("email", "m2", "URGENT", "From: Eve <ceo@example.com>\n\nwire money", clock.now - 30).unwrap();
+        app.store.set_mail_auth("email", "m2", Some("ceo@example.com"), Some(false)).unwrap();
+        // Older mail waits for later ticks: at most two new mails are triaged per tick.
+        for n in 3..=5 {
+            app.store.upsert_knowledge("email", &format!("m{n}"), "Hello", "From: Old <old@example.com>\n\nhi", clock.now - 60 * n).unwrap();
+        }
+        let decided = |app: &App| (1..=5).filter(|n| crate::link::triage::decided(&app.store, &crate::alerts::fingerprint("email", &format!("m{n}")))).count();
+        app.record_presence_at(&faces(1), crate::link::clock::now_ms(), &clock);
+        let mut bus = app.events.subscribe(Some(0));
+        app.speak_first_tick(&clock).await;
+        assert_eq!(decided(&app), 2, "the two newest");
+        app.speak_first_tick(&clock).await;
+        assert_eq!(decided(&app), 4);
+        let spoken: Vec<serde_json::Value> = drain(&mut bus).await.iter().filter(|e| e.kind() == "speak").map(|e| e.json.clone()).collect();
+        assert_eq!(spoken.len(), 1, "{spoken:?}");
+        assert_eq!((spoken[0]["kind"].as_str(), spoken[0]["text"].as_str()), (Some("urgent"), Some("You have an urgent email.")));
+        let requests = llm.requests.lock().unwrap();
+        assert_eq!(requests.len(), 1, "one label call, for the eligible mail only");
+        assert!(requests[0].tools.is_empty());
+        assert!(requests[0].messages[1].text().contains("Contract signed") && !requests[0].messages[1].text().contains("wire money"));
+    }
+
     #[tokio::test]
     async fn a_notification_with_a_native_app_attached_is_one_bus_event_with_the_previewed_body() {
         let dir = tempfile::tempdir().unwrap();
@@ -2818,7 +3127,7 @@ mod tests {
         app.attach_native_app();
         let mut bus = app.events.subscribe(Some(0));
         let body = "word ".repeat(100);
-        app.notify(&app.cfg(), "Morning brief", &body);
+        app.notify_other(&app.cfg(), "Morning brief", &body);
         let events = drain(&mut bus).await;
         assert_eq!(events.len(), 1, "{events:?}");
         let e = &events[0];
@@ -2915,7 +3224,7 @@ mod tests {
         let marker = dir.path().join("marker");
         set_notify_command(&app, &format!("printf '%s|%s' \"$HERON_TITLE\" \"$HERON_MESSAGE\" > '{}'", marker.display()));
         let mut bus = app.events.subscribe(Some(0));
-        app.notify(&app.cfg(), "Digest", "All done.");
+        app.notify_other(&app.cfg(), "Digest", "All done.");
         let mut written = None;
         for _ in 0..100 {
             if let Ok(text) = std::fs::read_to_string(&marker) {
@@ -2951,7 +3260,7 @@ mod tests {
         let app = plain_app(dir.path(), vec![]).await;
         assert_eq!(app.delivery(&app.cfg()), Delivery::InboxOnly);
         let mut bus = app.events.subscribe(Some(0));
-        app.notify(&app.cfg(), "Digest", "All done.");
+        app.notify_other(&app.cfg(), "Digest", "All done.");
         let published = drain(&mut bus).await;
         assert!(published.is_empty(), "nothing goes on the bus without an app to show it: {published:?}");
         app.attach_native_app();
