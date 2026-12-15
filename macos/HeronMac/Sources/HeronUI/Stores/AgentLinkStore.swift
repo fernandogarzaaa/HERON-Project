@@ -430,10 +430,12 @@ public final class AgentLinkStore {
     /// Talk is about to open (true) or has closed (false): hands-free listening steps aside while it has the microphone.
     public func talkOpened(_ open: Bool) { listener.setTalkOpen(open) }
 
-    /// Looks again at calls and at an empty desk.
+    /// Looks again at the camera, at calls and at an empty desk.
     public func tick() {
         // Screen Recording can be given or taken away in System Settings while Agent Link runs.
         if isOn { screenRecordingOff = !permissions.screenRecordingGranted }
+        // The camera first: a camera that went quiet is closed, and that empties the desk before the listener looks at it.
+        observer.tick()
         listener.tick()
     }
 

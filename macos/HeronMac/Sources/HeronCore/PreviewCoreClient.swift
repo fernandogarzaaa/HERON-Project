@@ -513,13 +513,11 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
     private var launchAtLogin = false
 
     public func backgroundService() async throws -> Bool {
-        lock.lock(); defer { lock.unlock() }
-        return launchAtLogin
+        lock.withLock { launchAtLogin }
     }
 
     public func setBackgroundService(_ on: Bool) async throws {
-        lock.lock(); defer { lock.unlock() }
-        launchAtLogin = on
+        lock.withLock { launchAtLogin = on }
     }
 
     public func runs() async throws -> [RunSummary] {
