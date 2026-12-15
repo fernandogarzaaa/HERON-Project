@@ -138,6 +138,8 @@ td select{padding:4px 8px;border:1px solid var(--line);border-radius:6px;backgro
 .step.ok::before{background:var(--slate)}
 .step.err::before{border-color:var(--danger);background:var(--danger)}
 .step.run::before{border-color:var(--talon);background:var(--talon);animation:hover 1.1s ease-in-out infinite}
+/* a step whose run ended (stopped, failed or disconnected) before its result arrived */
+.step.stopped::before{border-style:dashed;border-color:var(--muted);background:var(--paper)}
 @keyframes hover{0%,100%{transform:translateY(-2px)}50%{transform:translateY(2px)}}
 .step button{all:unset;cursor:pointer;display:block;width:100%}
 .step button:focus-visible{outline:2px solid var(--slate);outline-offset:2px;border-radius:4px}
@@ -626,6 +628,9 @@ function newTurn() {
     // The reply is complete: stop the writing cursor and offer what can be done with it.
     done() {
       turn.querySelectorAll('.prose.live').forEach(p => p.classList.remove('live'));
+      // A step still marked running never got its result (Stop, an error, or a dropped connection):
+      // stop its moving dot so the page does not claim work is still under way.
+      turn.querySelectorAll('.step.run').forEach(li => { li.classList.remove('run'); li.classList.add('stopped'); });
       if (prose && raw.trim()) { prose.innerHTML = md(raw); const text = raw, acts = el('div', 'acts'), b = el('button', '', 'Copy'); b.setAttribute('aria-label', 'Copy this reply');
         b.onclick = async () => { b.textContent = (await copyText(text)) ? 'Copied' : 'Could not copy'; setTimeout(() => { b.textContent = 'Copy'; }, 1600); };
         acts.append(b); prose.after(acts); }
