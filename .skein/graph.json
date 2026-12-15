@@ -42,11 +42,12 @@
     "shipped": {},
     "status": "claimed",
     "title": "Google Meet call rule with Screen Recording",
-    "version": 2,
+    "version": 3,
     "worktree": {
       "base_branch": "local-sync/agent-link-p2",
-      "branch": null,
-      "path": null
+      "base_commit": "2f2ed3a04de795be23d39a94911f12ef686fe148",
+      "branch": "skein/AL-P2-meet",
+      "path": "/Users/inan/Documents/PERSONAL/HERON-Project/.claude/worktrees/agent-link-p2/.skein/worktrees/AL-P2-meet"
     }
   },
   "AL-P2-mut": {
