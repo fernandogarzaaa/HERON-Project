@@ -466,10 +466,20 @@
     },
     "retry_at": null,
     "retry_backoff_seconds": 60.0,
-    "shipped": {},
+    "shipped": {
+      "local-sync/agent-link-p2": {
+        "base_commit": "1830656c946e5fba9c9c7919b88e160f3e4dd4d5",
+        "diverged": false,
+        "forced": false,
+        "merge_commit": "63063e35c3d31c4ec1bf64a576fed64deb5071ff",
+        "result_commit": "281e39399f75a4657ed8a0b30e9900dcd5c0650c",
+        "shipped_at": "2026-12-15T02:05:29.518068+00:00",
+        "target_branch": "local-sync/agent-link-p2"
+      }
+    },
     "status": "done",
     "title": "Phase 1-2 docs",
-    "version": 23,
+    "version": 24,
     "worktree": {
       "base_branch": "1830656c946e5fba9c9c7919b88e160f3e4dd4d5",
       "base_commit": "1830656c946e5fba9c9c7919b88e160f3e4dd4d5",
