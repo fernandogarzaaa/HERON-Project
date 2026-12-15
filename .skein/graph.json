@@ -13,15 +13,15 @@
     ],
     "change_policy": "warn",
     "claim": {
-      "attempt_id": null,
-      "base_branch": null,
-      "claim_token": null,
-      "claimed_at": null,
-      "holder": null,
-      "last_heartbeat": null,
-      "node_version": null,
-      "ttl_seconds": null,
-      "worker_id": null
+      "attempt_id": "e09f0014e0c9472b88e3d18ac4122499",
+      "base_branch": "f05cc5af870dd33d2a62cbd592bb866510681b32",
+      "claim_token": "304a065d56254431a1bc83cc4a9d7a7b",
+      "claimed_at": "2026-12-15T12:06:56.045245+00:00",
+      "holder": "agent-1",
+      "last_heartbeat": "2026-12-15T12:06:56.045245+00:00",
+      "node_version": 1,
+      "ttl_seconds": 1800,
+      "worker_id": "agent-1"
     },
     "depends_on": [
       "AL-P2-mut"
@@ -43,11 +43,11 @@
     "retry_at": null,
     "retry_backoff_seconds": 60.0,
     "shipped": {},
-    "status": "unclaimed",
+    "status": "claimed",
     "title": "Phase 2 review fixes, core",
-    "version": 1,
+    "version": 2,
     "worktree": {
-      "base_branch": null,
+      "base_branch": "f05cc5af870dd33d2a62cbd592bb866510681b32",
       "branch": null,
       "path": null
     }
