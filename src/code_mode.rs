@@ -90,7 +90,7 @@ pub fn schema(limits: &Limits) -> Value {
                 "Run a small Rhai script that calls your tools in a loop and returns only what it prints (plus its final value). \
                  Use it for bulk or repetitive work: more than 3 similar calls, or many results you only need a summary of. \
                  Every tool is a function taking one object map of its arguments and returning its text output, e.g. \
-                 `let t = read_file(#{{path: \"a.txt\"}}); print(t.len());` or `call(\"tool_name\", #{{...}})`. \
+                 `let t = read_file(#{{path: \"a.txt\"}}); print(t.len());` or `tool(\"tool_name\", #{{...}})`. \
                  `json(text)` parses JSON, `to_json(value)` writes it. A tool error throws (catch it with try/catch); a refused call stops the program. \
                  Each call is checked and approved exactly as if you made it directly. Limits: {} tool calls, {}s of script time, output cut at {} characters. \
                  No files, network or commands except through tools. `delegate` and `run_program` cannot be called from a script.",
@@ -143,7 +143,7 @@ fn scriptable_name(name: &str) -> bool {
     const RESERVED: &[&str] = &[
         "fn", "let", "const", "if", "else", "while", "loop", "for", "in", "do", "until", "return", "throw", "try", "catch", "break", "continue", "switch",
         "import", "export", "as", "private", "global", "this", "true", "false", "is", "Fn", "call", "curry", "is_def_var", "is_def_fn", "is_shared",
-        "type_of", "print", "debug", "eval", "json", "to_json", "var", "static", "shared", "sync", "async", "await", "yield", "with", "module", "package",
+        "type_of", "print", "debug", "eval", "tool", "json", "to_json", "var", "static", "shared", "sync", "async", "await", "yield", "with", "module", "package",
         "spawn", "thread", "new", "use", "public", "protected", "super", "goto", "exit", "match", "case", "default", "void", "null", "nil",
     ];
     let mut chars = name.chars();
@@ -240,11 +240,11 @@ fn run_script(code: &str, tools: &[String], limits: &Limits, tx: tokio::sync::mp
     };
     {
         let invoke = invoke.clone();
-        engine.register_fn("call", move |name: &str, args: Map| invoke(name, args));
+        engine.register_fn("tool", move |name: &str, args: Map| invoke(name, args));
     }
     {
         let invoke = invoke.clone();
-        engine.register_fn("call", move |name: &str| invoke(name, Map::new()));
+        engine.register_fn("tool", move |name: &str| invoke(name, Map::new()));
     }
     for tool in tools.iter().filter(|t| scriptable_name(t)) {
         let (with_args, no_args) = (invoke.clone(), invoke.clone());
@@ -563,7 +563,7 @@ mod tests {
             assert!(!r.agent.workspace.join(format!("f{i}.txt")).exists());
         }
         let out = tool_result(&s);
-        assert!(out.starts_with("Permission denied") && !out.contains("swallowed") && !out.contains("after"), "a refusal cannot be caught: {out}");
+        assert!(out.starts_with("Permission denied") && out.trim_end().ends_with("Output before it stopped:"), "a refusal cannot be caught, and nothing after it printed: {out}");
         let writes: Vec<_> = audit(&r.agent.store).into_iter().filter(|e| e.tool == "write_file").collect();
         assert_eq!(writes.len(), 1, "nothing ran after the refusal");
         assert_eq!(writes[0].decision, "denied-by-user");
@@ -628,7 +628,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_program_cannot_nest_or_delegate() {
-        let code = "try { call(\"run_program\", #{code: \"1\"}); } catch (e) { print(e); } try { call(\"delegate\", #{task: \"x\"}); } catch (e) { print(e); }";
+        let code = "try { tool(\"run_program\", #{code: \"1\"}); } catch (e) { print(e); } try { tool(\"delegate\", #{task: \"x\"}); } catch (e) { print(e); }";
         let r = rig(vec![program(code), Message::assistant("done")], Mode::Auto, Arc::new(AllowAll), true);
         let s = turn(&r).await;
         let out = tool_result(&s);

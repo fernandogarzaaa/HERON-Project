@@ -498,7 +498,7 @@ impl PromptSource {
     /// The section headings this source writes into the prompt.
     pub fn headings(&self) -> &'static [&'static str] {
         match self {
-            PromptSource::BaseInstructions => &["# Environment", "# How to work", "# Safety", "# Memory"],
+            PromptSource::BaseInstructions => &["# Environment", "# How to work", "# Safety", "# Memory", "# Code mode"],
             PromptSource::Persona => &["# Your character"],
             PromptSource::CoreMemories => &["## About the user"],
             PromptSource::RelevantConfirmed => &["## Possibly relevant memories"],

@@ -31,7 +31,7 @@ for id in json(list_tickets(#{state: "todo"})).ids {
 print(`moved ${moved}`);
 ```
 
-Also available: `call("tool_name", #{...})` for any tool (including names that are not identifiers), `json(text)` and `to_json(value)`. A tool error throws and can be caught with `try`/`catch`. A refused call stops the program and cannot be caught.
+Also available: `tool("tool_name", #{...})` for any tool (including names that are not identifiers), `json(text)` and `to_json(value)`. A tool error throws and can be caught with `try`/`catch`. A refused call stops the program and cannot be caught.
 
 ## Safety argument
 
