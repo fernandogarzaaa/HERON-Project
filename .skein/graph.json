@@ -65,15 +65,15 @@
     ],
     "change_policy": "warn",
     "claim": {
-      "attempt_id": null,
-      "base_branch": null,
-      "claim_token": null,
-      "claimed_at": null,
-      "holder": null,
-      "last_heartbeat": null,
-      "node_version": null,
-      "ttl_seconds": null,
-      "worker_id": null
+      "attempt_id": "b9fba3d84c8f4af1b03d5d2c5edd19a5",
+      "base_branch": "local-sync/agent-link-p2",
+      "claim_token": "ce9600dfa5234691a9e809fd954a2381",
+      "claimed_at": "2026-12-15T03:15:15.202756+00:00",
+      "holder": "agent-2",
+      "last_heartbeat": "2026-12-15T03:15:15.202756+00:00",
+      "node_version": 1,
+      "ttl_seconds": 1800,
+      "worker_id": "agent-2"
     },
     "depends_on": [],
     "evidence": [],
@@ -93,11 +93,11 @@
     "retry_at": null,
     "retry_backoff_seconds": 60.0,
     "shipped": {},
-    "status": "unclaimed",
+    "status": "claimed",
     "title": "Phase 2 review fixes, Mac app",
-    "version": 1,
+    "version": 2,
     "worktree": {
-      "base_branch": null,
+      "base_branch": "local-sync/agent-link-p2",
       "branch": null,
       "path": null
     }
