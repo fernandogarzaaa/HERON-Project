@@ -147,10 +147,20 @@
     },
     "retry_at": null,
     "retry_backoff_seconds": 60.0,
-    "shipped": {},
+    "shipped": {
+      "local-sync/agent-link-p2": {
+        "base_commit": "ce656649141edfe1950b266b3372c2393e755ed1",
+        "diverged": false,
+        "forced": false,
+        "merge_commit": "ff131269908bba987170c0c28a30f36166682d23",
+        "result_commit": "19081c082d2cf6f153a31a6759431cbfa7fac246",
+        "shipped_at": "2026-12-15T02:05:28.812989+00:00",
+        "target_branch": "local-sync/agent-link-p2"
+      }
+    },
     "status": "done",
     "title": "Presence, mute, pause and speak-first in the core",
-    "version": 61,
+    "version": 62,
     "worktree": {
       "base_branch": "local-sync/agent-link-p2",
       "base_commit": "ce656649141edfe1950b266b3372c2393e755ed1",
