@@ -1,0 +1,200 @@
+//! Suggestion-card routes (docs/designs/heron-proactive-onboarding.md §6, §7, §11).
+//!
+//! `approve` is the only action that starts work. It starts the card's fixed brief in a new
+//! conversation of origin `proactive`, tainted before its first turn, under the normal approval
+//! sheet: any write or send inside it asks first. No card does anything else on approval.
+
+use super::{bad, run_chat, ApiError, ApiResult, ServerState, S};
+use crate::agent::{Origin, Session};
+use crate::proactive::{evidence::Source, rules, Kind};
+use crate::store::Card;
+use axum::extract::{Path, State};
+use axum::http::StatusCode;
+use axum::Json;
+use serde_json::{json, Value};
+use std::sync::Arc;
+
+/// The most a "tell Heron why" note keeps.
+const MAX_NOTE_CHARS: usize = 200;
+/// The most text an edited brief may carry.
+const MAX_EDIT_CHARS: usize = 4_000;
+
+pub(super) fn list_cards(st: &ServerState) -> ApiResult {
+    st.app.store.expire_cards(crate::util::now_ts())?;
+    Ok(Json(json!(st.app.store.list_cards(true, 20)?)))
+}
+
+/// Start a conversation's run in the background, as `/chat` does, without streaming it here: the
+/// app follows it on `/api/events`. None when the conversation is already busy.
+fn start_run(st: &Arc<ServerState>, session: Session, message: String) -> Option<String> {
+    let sid = session.id.clone();
+    let run_id = crate::events::new_run_id();
+    let mut running = st.running.lock().unwrap();
+    if running.contains_key(&sid) {
+        return None;
+    }
+    st.app.publish_run_start(&sid, &run_id);
+    let handle = tokio::spawn(run_chat(st.clone(), session, message, run_id.clone(), false));
+    running.insert(sid, (run_id.clone(), handle));
+    Some(run_id)
+}
+
+fn gone() -> ApiError {
+    ApiError(StatusCode::GONE, "That suggestion has expired.".into())
+}
+
+fn answered() -> ApiError {
+    ApiError(StatusCode::CONFLICT, "That suggestion was already answered.".into())
+}
+
+/// One card answered. Bodies are §11's: approve, accept, snooze, dismiss and never.
+pub(super) async fn answer(st: &Arc<ServerState>, card: Card, b: Value) -> ApiResult {
+    let store = &st.app.store;
+    let now = crate::util::now_ts();
+    let action = b.get("action").and_then(|a| a.as_str()).unwrap_or("");
+    if card.status == "new" && card.expires_at.is_some_and(|t| t <= now) {
+        store.answer_card(card.id, "expired", None, None)?;
+        return Err(gone());
+    }
+    match action {
+        "approve" => {
+            // A second approve (a double click, another window) returns the conversation it started.
+            if card.status == "approved" {
+                return Ok(Json(json!({"status": "approved", "session_id": card.session_id, "run_id": Value::Null})));
+            }
+            if card.status != "new" {
+                return Err(if card.status == "expired" { gone() } else { answered() });
+            }
+            if Kind::parse(&card.kind).is_none() || card.class != "run" {
+                return Err(bad("This kind of suggestion can't be approved here."));
+            }
+            if crate::risk_notice::blocks(store) {
+                return Err(ApiError(StatusCode::PRECONDITION_REQUIRED, "risk_notice_not_accepted".into()));
+            }
+            // The owner may edit the brief. Their typing does not launder the evidence it points at,
+            // so the conversation is tainted either way.
+            let brief = match b.get("edit").and_then(|e| e.get("text")).and_then(|t| t.as_str()).map(str::trim) {
+                Some(t) if !t.is_empty() => {
+                    if t.chars().count() > MAX_EDIT_CHARS {
+                        return Err(bad("That brief is too long."));
+                    }
+                    format!("{t}\n\n{}", card.prompt)
+                }
+                _ => card.prompt.clone(),
+            };
+            let session = Session::create_with_origin(store, &format!("✦ {}", card.title), Origin::Proactive)?;
+            store.kv_set(&format!("tainted:{}", session.id), "1")?;
+            session.tainted.store(true, std::sync::atomic::Ordering::SeqCst);
+            let sid = session.id.clone();
+            store.answer_card(card.id, "approved", None, Some(&sid))?;
+            let run_id = start_run(st, session, brief);
+            Ok(Json(json!({"status": "approved", "session_id": sid, "run_id": run_id})))
+        }
+        // Status only: never a prompt, and nothing starts.
+        "accept" => {
+            store.answer_card(card.id, "accepted", None, None)?;
+            Ok(Json(json!({"status": "accepted", "session_id": card.session_id})))
+        }
+        "snooze" => {
+            store.answer_card(card.id, "snoozed", None, None)?;
+            Ok(Json(json!({"status": "snoozed"})))
+        }
+        "dismiss" => {
+            // A plain dismiss, from older clients, means "not useful".
+            let reason = match b.get("reason").and_then(|r| r.as_str()) {
+                None | Some("not_useful") => "not_useful",
+                Some("done") => "done",
+                Some(_) => return Err(bad("Unknown reason.")),
+            };
+            store.answer_card(card.id, "dismissed", Some(reason), None)?;
+            // "Tell Heron why": the owner's own words, typed in the app.
+            if let Some(note) = b.get("note").and_then(|n| n.as_str()).map(str::trim).filter(|n| !n.is_empty()) {
+                let note: String = note.chars().filter(|c| !c.is_control()).take(MAX_NOTE_CHARS).collect();
+                let _ = st.app.memory.save(&format!("About Heron's suggestions: {note}"), "preference", "", 0.6, "user").await;
+            }
+            Ok(Json(json!({"status": "dismissed"})))
+        }
+        "never" => {
+            let kind = card.kind.as_str();
+            let lead = card.evidence.as_array().and_then(|a| a.first()).cloned().unwrap_or(Value::Null);
+            let (rule_kind, source, key, label) = match b.get("scope").and_then(|s| s.as_str()) {
+                Some("kind") => (kind.to_string(), "*".to_string(), "*".to_string(), format!("No {} cards", kind.replace('_', " "))),
+                Some("source") => {
+                    let (Some(source), Some(key)) = (lead["source"].as_str(), lead["key"].as_str()) else { return Err(bad("This suggestion has nothing to rule out.")) };
+                    if source != Source::Mail.as_str() && source != Source::Calendar.as_str() {
+                        return Err(bad("This suggestion has nothing to rule out."));
+                    }
+                    (kind.to_string(), source.to_string(), key.to_lowercase(), lead["label"].as_str().unwrap_or(key).to_string())
+                }
+                Some("topic") => {
+                    let topic = b.get("topic").and_then(|t| t.as_str()).and_then(rules::topic).ok_or_else(|| bad("Type a topic first."))?;
+                    ("*".to_string(), "*".to_string(), topic.clone(), format!("Anything about {topic}"))
+                }
+                _ => return Err(bad("Unknown scope.")),
+            };
+            let rule_id = store.add_suggestion_rule(&rule_kind, &source, &key, &label, "card")?;
+            store.answer_card(card.id, "dismissed", Some("never"), None)?;
+            rule_out_open_cards(st)?;
+            Ok(Json(json!({"status": "dismissed", "rule_id": rule_id})))
+        }
+        _ => Err(bad("Unknown action.")),
+    }
+}
+
+/// Open cards a rule now stops are taken down. They do not count against the bar.
+fn rule_out_open_cards(st: &ServerState) -> anyhow::Result<()> {
+    let ruleset = st.app.store.suggestion_rules()?;
+    for card in st.app.store.list_cards(true, 200)? {
+        let Some(kind) = Kind::parse(&card.kind) else { continue };
+        let hit = card.evidence.as_array().into_iter().flatten().any(|e| {
+            let source = match e["source"].as_str() {
+                Some("mail") => Source::Mail,
+                Some("calendar") => Source::Calendar,
+                _ => return false,
+            };
+            let item = crate::proactive::Evidence { id: String::new(), source, origin: String::new(), reference: 0, label: String::new(), key: e["key"].as_str().unwrap_or("").to_string(), title: card.title.clone(), excerpt: String::new(), ts: 0 };
+            ruleset.iter().any(|r| rules::blocks(r, kind, &item))
+        });
+        if hit {
+            st.app.store.answer_card(card.id, "dismissed", Some("ruled_out"), None)?;
+        }
+    }
+    Ok(())
+}
+
+pub(super) async fn list_rules(State(st): S) -> ApiResult {
+    Ok(Json(json!(st.app.store.suggestion_rules()?)))
+}
+
+/// A topic rule from onboarding or Settings.
+pub(super) async fn add_rule(State(st): S, Json(b): Json<Value>) -> ApiResult {
+    let origin = match b.get("origin").and_then(|o| o.as_str()) {
+        Some(o @ ("onboarding" | "settings")) => o,
+        _ => return Err(bad("Unknown origin.")),
+    };
+    let topic = b.get("topic").and_then(|t| t.as_str()).and_then(rules::topic).ok_or_else(|| bad("Type a topic first."))?;
+    let id = st.app.store.add_suggestion_rule("*", "*", &topic, &format!("Anything about {topic}"), origin)?;
+    rule_out_open_cards(&st)?;
+    Ok(Json(json!({"id": id})))
+}
+
+pub(super) async fn delete_rule(State(st): S, Path(id): Path<i64>) -> ApiResult {
+    if !st.app.store.delete_suggestion_rule(id)? {
+        return Err(ApiError(StatusCode::NOT_FOUND, "That rule no longer exists.".into()));
+    }
+    Ok(Json(json!({"ok": true})))
+}
+
+/// The sources cards may be made from, as `POST /api/awareness` takes them.
+pub(super) fn parse_sources(v: &Value) -> std::result::Result<Vec<String>, ApiError> {
+    let list = v.as_array().ok_or_else(|| bad("sources must be a list."))?;
+    let mut out: Vec<String> = vec![];
+    for s in list {
+        match s.as_str() {
+            Some(s @ ("mail" | "calendar")) if !out.iter().any(|o| o == s) => out.push(s.to_string()),
+            Some("mail" | "calendar") => {}
+            _ => return Err(bad("Unknown suggestion source.")),
+        }
+    }
+    Ok(out)
+}

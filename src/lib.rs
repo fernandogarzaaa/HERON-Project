@@ -37,6 +37,7 @@ pub mod permissions;
 pub mod pocket;
 pub mod persona;
 pub mod profile_card;
+pub mod proactive;
 pub mod proactivity_events;
 pub mod protect;
 pub mod repeat;
