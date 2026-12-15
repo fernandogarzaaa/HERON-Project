@@ -1219,8 +1219,9 @@ async fn voice_utterance(State(st): S, Json(body): Json<Value>) -> std::result::
     let input = match screened {
         // Only quieter, so no verdict and no risk notice stand in front of it.
         crate::link::Screened::Stop(stop) => {
+            // Spoken input only tightens: a longer mute the owner set stays.
             let until = if stop.mutes() {
-                crate::link::speak_first::set_mute(&st.app.store, crate::link::speak_first::NOT_NOW_MINUTES, crate::link::speak_first::wall_ms()).map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")))?
+                Some(crate::link::speak_first::extend_mute(&st.app.store, crate::link::speak_first::NOT_NOW_MINUTES, crate::link::speak_first::wall_ms()).map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")))?)
             } else {
                 None
             };
@@ -4135,6 +4136,29 @@ mod tests {
         assert_eq!(h.send("POST", "/presence", json!({"faces": 1})).await.status, 409);
         let unsigned = h.send_with_token("POST", "/presence", json!({"faces": 1}), None).await;
         assert_eq!(unsigned.status, 401);
+    }
+
+    /// An unverified voice saying "not now" keeps a longer mute the owner set; it may only lengthen one.
+    #[tokio::test]
+    async fn spoken_not_now_never_shortens_a_mute() {
+        let h = harness(scripted(vec![Message::assistant("never")]), true, |cfg| cfg.agent.agent_link = true).await;
+        let not_now = || {
+            let mut body = utterance("desk", "Not now.", None);
+            body["heron_speaking"] = json!(true);
+            body.as_object_mut().unwrap().remove("evidence");
+            body
+        };
+        let day = h.json("POST", "/link/mute", json!({"minutes": 1440})).await["muted_until_ms"].as_i64().expect("an end time");
+        let reply = h.json("POST", "/voice/utterance", not_now()).await;
+        assert_eq!(reply, json!({"stop": true, "muted_until_ms": day}), "the day-long mute stays");
+        assert_eq!(crate::link::speak_first::muted_until(&h.app.store, crate::link::speak_first::wall_ms()), Some(day));
+        // A shorter mute is lengthened to the hour.
+        h.json("POST", "/link/mute", json!({"minutes": 5})).await;
+        let before = crate::link::speak_first::wall_ms();
+        let until = h.json("POST", "/voice/utterance", not_now()).await["muted_until_ms"].as_i64().expect("an end time");
+        assert!(until >= before + 3_600_000 && until <= crate::link::speak_first::wall_ms() + 3_600_000, "one hour from now: {until}");
+        // The owner's own route still sets any value, shorter included.
+        assert_eq!(h.json("POST", "/link/mute", json!({"minutes": 1})).await["muted_until_ms"].as_i64().map(|u| u < until), Some(true));
     }
 
     #[tokio::test]

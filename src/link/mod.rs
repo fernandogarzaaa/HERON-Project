@@ -98,6 +98,13 @@ impl LinkState {
         *spoken = state.spoken;
         delivery
     }
+
+    /// Give back what [`LinkState::gate`] reserved for `key` at `now_ms` when the alert was then
+    /// held before it went out: it neither counts against the cap nor blocks a repeat.
+    pub fn unreserve(&self, key: &str, now_ms: i64) {
+        let mut spoken = self.spoken.lock().unwrap_or_else(|p| p.into_inner());
+        spoken.retain(|(at, k)| !(*at == now_ms && k == key));
+    }
 }
 
 /// The enrollment the verdict checks against. Enrollment is stored with identity (U9); until then

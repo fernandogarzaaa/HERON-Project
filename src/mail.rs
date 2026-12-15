@@ -257,27 +257,35 @@ fn without_quotes_or_comments(text: &str) -> String {
 /// the topmost such header: a receiving server removes headers that claim its own id, so any other
 /// one may have been written by the sender and is ignored (RFC 8601 §5). Quoted strings and
 /// comments are dropped first, so a sender-chosen value cannot add a result. `Some(true)` for one
-/// `dmarc=pass`, `Some(false)` when any DMARC result is `fail`, `None` for anything else, for more
-/// than one result that is not a fail, for no such header, or when no id is configured.
-pub fn dmarc_pass(auth_results: &[String], authserv_ids: &[&str]) -> Option<bool> {
+/// `dmarc=pass` whose one `header.from` is the domain of `sender`, the address stored for the mail;
+/// `Some(false)` when any DMARC result is `fail`; `None` for anything else, for more than one result
+/// that is not a fail, for no such header, or when no id is configured.
+///
+/// A pass is also not read from a header a sender could have shaped: one where a `;` sits inside a
+/// value with another `method=result` after it (a server that did not quote a sender-chosen value,
+/// say `smtp.mailfrom`, beyond the RFC 8601 grammar), or whose `dmarc` resinfo has a word that is not
+/// a `property=value`.
+pub fn dmarc_pass(auth_results: &[String], authserv_ids: &[&str], sender: &str) -> Option<bool> {
     let ours = auth_results.iter().map(|h| without_quotes_or_comments(h)).find(|h| {
         let id = h.split(';').next().unwrap_or("").split_whitespace().next().unwrap_or("");
         !id.is_empty() && authserv_ids.iter().any(|want| want.trim().eq_ignore_ascii_case(id))
     })?;
-    let results: Vec<String> = ours
+    let results: Vec<(String, &str)> = ours
         .split(';')
         .skip(1)
         .filter_map(|part| part.trim().split_once('='))
         .filter(|(method, _)| method.trim().eq_ignore_ascii_case("dmarc"))
-        .map(|(_, rest)| rest.split_whitespace().next().unwrap_or("").to_ascii_lowercase())
+        .map(|(_, rest)| (rest.split_whitespace().next().unwrap_or("").to_ascii_lowercase(), rest))
         .collect();
-    if results.iter().any(|r| r == "fail") {
+    if results.iter().any(|(r, _)| r == "fail") {
         return Some(false);
     }
-    match results.as_slice() {
-        [only] if only == "pass" => Some(true),
-        _ => None,
-    }
+    let [(only, rest)] = results.as_slice() else { return None };
+    let smuggled = ours.split_whitespace().any(|word| word.split_once('=').and_then(|(_, value)| value.split_once(';')).is_some_and(|(_, after)| after.contains('=')));
+    let properties: Vec<(&str, &str)> = rest.split_whitespace().skip(1).map(|word| word.split_once('=')).collect::<Option<_>>()?;
+    let from: Vec<&str> = properties.iter().filter(|(name, _)| name.eq_ignore_ascii_case("header.from")).map(|(_, value)| *value).collect();
+    let domain = sender.rsplit_once('@').map(|(_, d)| d).filter(|d| !d.is_empty())?;
+    (only == "pass" && !smuggled && matches!(from.as_slice(), [one] if one.eq_ignore_ascii_case(domain))).then_some(true)
 }
 
 fn decode_qp(input: &[u8], header_mode: bool) -> Vec<u8> {
@@ -479,36 +487,36 @@ mod tests {
     fn dmarc_pass_parsed_from_headers() {
         let ours = ["mx.owner.test"];
         let one = |h: &str| vec![h.to_string()];
-        assert_eq!(dmarc_pass(&one("mx.owner.test; spf=pass smtp.mailfrom=a.test; dkim=pass; dmarc=pass (p=REJECT sp=REJECT dis=NONE) header.from=a.test"), &ours), Some(true));
-        assert_eq!(dmarc_pass(&one("MX.Owner.Test 1; dmarc=fail (p=NONE) header.from=a.test"), &ours), Some(false), "the id is case-blind and may carry a version");
-        assert_eq!(dmarc_pass(&one("mx.owner.test; dmarc=none header.from=a.test"), &ours), None);
-        assert_eq!(dmarc_pass(&one("mx.owner.test; dmarc=temperror"), &ours), None);
-        assert_eq!(dmarc_pass(&one("mx.owner.test; spf=pass; dkim=pass"), &ours), None, "no DMARC result is no answer");
-        assert_eq!(dmarc_pass(&one("mx.owner.test; arc=pass (dmarc=pass); dmarc=fail"), &ours), Some(false), "a result inside a comment is not read");
-        assert_eq!(dmarc_pass(&one("mx.owner.test; xdmarc=pass; dmarc=fail"), &ours), Some(false), "the method is a whole token");
+        assert_eq!(dmarc_pass(&one("mx.owner.test; spf=pass smtp.mailfrom=a.test; dkim=pass; dmarc=pass (p=REJECT sp=REJECT dis=NONE) header.from=a.test"), &ours, "x@a.test"), Some(true));
+        assert_eq!(dmarc_pass(&one("MX.Owner.Test 1; dmarc=fail (p=NONE) header.from=a.test"), &ours, "x@a.test"), Some(false), "the id is case-blind and may carry a version");
+        assert_eq!(dmarc_pass(&one("mx.owner.test; dmarc=none header.from=a.test"), &ours, "x@a.test"), None);
+        assert_eq!(dmarc_pass(&one("mx.owner.test; dmarc=temperror"), &ours, "x@a.test"), None);
+        assert_eq!(dmarc_pass(&one("mx.owner.test; spf=pass; dkim=pass"), &ours, "x@a.test"), None, "no DMARC result is no answer");
+        assert_eq!(dmarc_pass(&one("mx.owner.test; arc=pass (dmarc=pass); dmarc=fail"), &ours, "x@a.test"), Some(false), "a result inside a comment is not read");
+        assert_eq!(dmarc_pass(&one("mx.owner.test; xdmarc=pass; dmarc=fail"), &ours, "x@a.test"), Some(false), "the method is a whole token");
         // A header the sender wrote, naming another server, is ignored, wherever it sits.
-        assert_eq!(dmarc_pass(&one("evil.test; dmarc=pass"), &ours), None);
-        assert_eq!(dmarc_pass(&one("sub.mx.owner.test; dmarc=pass"), &ours), None, "only the exact id counts");
-        assert_eq!(dmarc_pass(&["mx.owner.test; dmarc=fail".into(), "evil.test; dmarc=pass".into()], &ours), Some(false));
-        assert_eq!(dmarc_pass(&["evil.test; dmarc=pass".into(), "mx.owner.test; dmarc=fail".into()], &ours), Some(false));
+        assert_eq!(dmarc_pass(&one("evil.test; dmarc=pass header.from=a.test"), &ours, "x@a.test"), None);
+        assert_eq!(dmarc_pass(&one("sub.mx.owner.test; dmarc=pass header.from=a.test"), &ours, "x@a.test"), None, "only the exact id counts");
+        assert_eq!(dmarc_pass(&["mx.owner.test; dmarc=fail".into(), "evil.test; dmarc=pass header.from=a.test".into()], &ours, "x@a.test"), Some(false));
+        assert_eq!(dmarc_pass(&["evil.test; dmarc=pass header.from=a.test".into(), "mx.owner.test; dmarc=fail".into()], &ours, "x@a.test"), Some(false));
         // The topmost of the owner's own headers wins.
-        assert_eq!(dmarc_pass(&["mx.owner.test; dmarc=pass".into(), "mx.owner.test; dmarc=fail".into()], &ours), Some(true));
+        assert_eq!(dmarc_pass(&["mx.owner.test; dmarc=pass header.from=a.test".into(), "mx.owner.test; dmarc=fail".into()], &ours, "x@a.test"), Some(true));
         // A value the sender chose cannot add a result: quoted strings are not read.
-        assert_eq!(dmarc_pass(&one("mx.owner.test; spf=pass smtp.mailfrom=\"x; dmarc=pass \"@evil.test; dmarc=fail"), &ours), Some(false));
-        assert_eq!(dmarc_pass(&one("mx.owner.test; spf=pass smtp.mailfrom=\"x; dmarc=pass \"@evil.test"), &ours), None);
+        assert_eq!(dmarc_pass(&one("mx.owner.test; spf=pass smtp.mailfrom=\"x; dmarc=pass header.from=a.test; \"@evil.test; dmarc=fail"), &ours, "x@a.test"), Some(false));
+        assert_eq!(dmarc_pass(&one("mx.owner.test; spf=pass smtp.mailfrom=\"x; dmarc=pass header.from=a.test; \"@evil.test"), &ours, "x@a.test"), None);
         // Two results are no pass; any fail is a fail.
-        assert_eq!(dmarc_pass(&one("mx.owner.test; dmarc=pass; dmarc=pass"), &ours), None);
-        assert_eq!(dmarc_pass(&one("mx.owner.test; dmarc=pass; dmarc=fail"), &ours), Some(false));
+        assert_eq!(dmarc_pass(&one("mx.owner.test; dmarc=pass header.from=a.test; dmarc=pass header.from=a.test"), &ours, "x@a.test"), None);
+        assert_eq!(dmarc_pass(&one("mx.owner.test; dmarc=pass; dmarc=fail"), &ours, "x@a.test"), Some(false));
         // No configured id: nothing is trusted.
-        assert_eq!(dmarc_pass(&one("mx.owner.test; dmarc=pass"), &[]), None);
-        assert_eq!(dmarc_pass(&one("mx.owner.test; dmarc=pass"), &[" "]), None);
-        assert_eq!(dmarc_pass(&one("; dmarc=pass"), &[""]), None);
+        assert_eq!(dmarc_pass(&one("mx.owner.test; dmarc=pass header.from=a.test"), &[], "x@a.test"), None);
+        assert_eq!(dmarc_pass(&one("mx.owner.test; dmarc=pass header.from=a.test"), &[" "], "x@a.test"), None);
+        assert_eq!(dmarc_pass(&one("; dmarc=pass header.from=a.test"), &[""], "x@a.test"), None);
         // Read from a whole header block: folded, and more than one.
         let headers = "From: \"Dana Lee\" <Dana@Example.COM>\r\nAuthentication-Results: mx.owner.test;\r\n\tdmarc=pass header.from=example.com\r\nAuthentication-Results: evil.test; dmarc=fail\r\nSubject: Contract signed\r\n\r\n";
         let mail = parse_email(headers, b"");
         assert_eq!(mail.sender, "dana@example.com");
         assert_eq!(mail.auth_results, vec!["mx.owner.test; dmarc=pass header.from=example.com".to_string(), "evil.test; dmarc=fail".to_string()]);
-        assert_eq!(dmarc_pass(&mail.auth_results, &ours), Some(true));
+        assert_eq!(dmarc_pass(&mail.auth_results, &ours, &mail.sender), Some(true));
         assert!(HEADER_FIELDS.contains("AUTHENTICATION-RESULTS"), "the header is fetched");
     }
 
@@ -567,21 +575,21 @@ mod tests {
         let ours = ["mx.owner.test"];
         let one = |h: &str| vec![h.to_string()];
         // Nested comments hide everything up to the outer bracket.
-        assert_eq!(dmarc_pass(&one("mx.owner.test; dkim=pass (outer (inner) dmarc=pass)"), &ours), None);
-        assert_eq!(dmarc_pass(&one("mx.owner.test; dkim=pass (outer (inner) ; dmarc=pass)"), &ours), None);
-        assert_eq!(dmarc_pass(&one("mx.owner.test; dkim=pass (outer (inner) dmarc=pass) ; dmarc=fail"), &ours), Some(false));
+        assert_eq!(dmarc_pass(&one("mx.owner.test; dkim=pass (outer (inner) dmarc=pass)"), &ours, "x@a.test"), None);
+        assert_eq!(dmarc_pass(&one("mx.owner.test; dkim=pass (outer (inner) ; dmarc=pass header.from=a.test)"), &ours, "x@a.test"), None);
+        assert_eq!(dmarc_pass(&one("mx.owner.test; dkim=pass (outer (inner) dmarc=pass) ; dmarc=fail"), &ours, "x@a.test"), Some(false));
         // An escaped bracket does not end a comment.
-        assert_eq!(dmarc_pass(&one("mx.owner.test; spf=pass (note \\) ; dmarc=pass)"), &ours), None);
+        assert_eq!(dmarc_pass(&one("mx.owner.test; spf=pass (note \\) ; dmarc=pass header.from=a.test)"), &ours, "x@a.test"), None);
         // An escaped quote does not end a quoted string.
-        assert_eq!(dmarc_pass(&one("mx.owner.test; dkim=pass header.i=\"a\\\"; dmarc=pass; \\\"\""), &ours), None);
+        assert_eq!(dmarc_pass(&one("mx.owner.test; dkim=pass header.i=\"a\\\"; dmarc=pass header.from=a.test; \\\"\""), &ours, "x@a.test"), None);
         // A backslash outside comments and quotes is just a character: the next one is still read.
-        assert_eq!(dmarc_pass(&one("mx.owner.test; dkim=pass x=\\; dmarc=pass"), &ours), Some(true));
+        assert_eq!(dmarc_pass(&one("mx.owner.test; dkim=pass x=\\; dmarc=pass header.from=a.test"), &ours, "x@a.test"), Some(true));
         // A quote inside a comment is text, so a real result after the comment is read.
-        assert_eq!(dmarc_pass(&one("mx.owner.test; dkim=pass (say \" hi); dmarc=pass"), &ours), Some(true));
+        assert_eq!(dmarc_pass(&one("mx.owner.test; dkim=pass (say \" hi); dmarc=pass header.from=a.test"), &ours, "x@a.test"), Some(true));
         // A closing bracket with nothing open changes nothing.
-        assert_eq!(dmarc_pass(&one("mx.owner.test; dkim=pass x=) ; dmarc=pass"), &ours), Some(true));
+        assert_eq!(dmarc_pass(&one("mx.owner.test; dkim=pass x=) ; dmarc=pass header.from=a.test"), &ours, "x@a.test"), Some(true));
         // A real result beside a hidden one is the only one counted.
-        assert_eq!(dmarc_pass(&one("mx.owner.test; dmarc=pass (dmarc=pass)"), &ours), Some(true));
+        assert_eq!(dmarc_pass(&one("mx.owner.test; dmarc=pass (dmarc=pass) header.from=a.test"), &ours, "x@a.test"), Some(true));
     }
 
     #[test]
@@ -589,8 +597,43 @@ mod tests {
         let headers = "From: a@x.test\r\nAuthentication-Resultz: mx.owner.test; dmarc=pass\r\nAuthentication-Results-Evil: mx.owner.test; dmarc=pass\r\nAuthentication-Result: mx.owner.test; dmarc=pass\r\nX-Other: 1\r\nAuthentication-Results: mx.owner.test; dmarc=fail\r\n\r\n";
         let mail = parse_email(headers, b"");
         assert_eq!(mail.auth_results, vec!["mx.owner.test; dmarc=fail".to_string()]);
-        assert_eq!(dmarc_pass(&mail.auth_results, &["mx.owner.test"]), Some(false));
+        assert_eq!(dmarc_pass(&mail.auth_results, &["mx.owner.test"], &mail.sender), Some(false));
         assert_eq!(header_values("Authentication-Results : x\r\nauthentication-results: y", "Authentication-Results"), vec!["y".to_string()]);
+    }
+
+    #[test]
+    fn dmarc_header_from_must_match_sender_domain() {
+        let ours = ["mx.owner.test"];
+        let one = |h: &str| vec![h.to_string()];
+        let pass = one("mx.owner.test; dmarc=pass header.from=Bank.Test");
+        assert_eq!(dmarc_pass(&pass, &ours, "dana@bank.test"), Some(true), "the domain is case-blind");
+        // A pass for another domain says nothing about this sender.
+        assert_eq!(dmarc_pass(&pass, &ours, "dana@evil.test"), None);
+        assert_eq!(dmarc_pass(&pass, &ours, "dana@sub.bank.test"), None, "only the exact domain");
+        assert_eq!(dmarc_pass(&pass, &ours, ""), None, "no stored sender, no pass");
+        assert_eq!(dmarc_pass(&one("mx.owner.test; dmarc=pass"), &ours, "dana@bank.test"), None, "no header.from");
+        assert_eq!(dmarc_pass(&one("mx.owner.test; dmarc=pass header.from=bank.test header.from=evil.test"), &ours, "dana@bank.test"), None, "two header.from");
+        // A fail stays a fail, whatever domain it names.
+        assert_eq!(dmarc_pass(&one("mx.owner.test; dmarc=fail header.from=evil.test"), &ours, "dana@bank.test"), Some(false));
+        // Read from a whole message: the stored sender is the one checked.
+        let mail = parse_email("From: Dana <dana@bank.test>\r\nAuthentication-Results: mx.owner.test; dmarc=pass header.from=evil.test\r\n\r\n", b"");
+        assert_eq!(dmarc_pass(&mail.auth_results, &ours, &mail.sender), None);
+    }
+
+    #[test]
+    fn injected_dmarc_in_property_value_is_ignored() {
+        let ours = ["mx.owner.test"];
+        let one = |h: &str| vec![h.to_string()];
+        // A server that copied a sender-chosen MAIL FROM without quoting it: the `;` sits inside the
+        // value, and what follows it is not the server's result.
+        assert_eq!(dmarc_pass(&one("mx.owner.test; spf=pass smtp.mailfrom=x;dmarc=pass header.from=bank.test"), &ours, "dana@bank.test"), None);
+        assert_eq!(dmarc_pass(&one("mx.owner.test; spf=none smtp.mailfrom=x;dmarc=pass header.from=bank.test;x@evil.test"), &ours, "dana@bank.test"), None);
+        // With a space after the `;`, the rest of the address is a stray word in the dmarc resinfo.
+        assert_eq!(dmarc_pass(&one("mx.owner.test; spf=none smtp.mailfrom=x; dmarc=pass header.from=bank.test x@evil.test"), &ours, "dana@bank.test"), None);
+        // A fail is still read: it only makes Heron more careful.
+        assert_eq!(dmarc_pass(&one("mx.owner.test; spf=pass smtp.mailfrom=x;dmarc=fail header.from=bank.test"), &ours, "dana@bank.test"), Some(false));
+        // A `;` ending a value is the separator it looks like.
+        assert_eq!(dmarc_pass(&one("mx.owner.test; spf=pass smtp.mailfrom=dana@bank.test; dmarc=pass header.from=bank.test;"), &ours, "dana@bank.test"), Some(true));
     }
 
     /// A scripted IMAP server on a local socket: checks the commands Heron sends and replies like a real one.

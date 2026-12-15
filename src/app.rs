@@ -2573,12 +2573,31 @@ impl App {
             ..Default::default()
         };
         let delivery = self.link.gate(alert, presence, crate::alerts::parse_quiet(&cfg.agent.quiet_hours), clock.minutes, now_ms, base);
-        if let Delivery::Speak { details } = delivery {
-            speak_first::mark_spoken(&self.store, &alert.key);
-            self.events.publish("", "", alert.event(details));
-            self.store.audit("", "speak first", "", "spoken", &format!("kind={}", alert.kind.as_str()));
+        match delivery {
+            Delivery::Speak { details } if !self.publish_spoken(alert, details, now_ms) => Delivery::Silent,
+            _ => delivery,
         }
-        delivery
+    }
+
+    /// Say an alert the gate let through. Agent Link, both pauses, the risk notice and the mute are
+    /// read again right before it goes out; when any now holds it, nothing is published or marked,
+    /// and the slot the gate reserved under the hourly cap is given back. Only a published alert is
+    /// remembered as spoken and audited, by kind, with no text.
+    pub(crate) fn publish_spoken(&self, alert: &crate::link::speak_first::Alert, details: bool, now_ms: i64) -> bool {
+        use crate::link::speak_first;
+        let held = !self.cfg().agent.agent_link
+            || self.paused()
+            || self.link.paused()
+            || crate::risk_notice::blocks(&self.store)
+            || speak_first::muted_until(&self.store, now_ms).is_some();
+        if held {
+            self.link.unreserve(&alert.key, now_ms);
+            return false;
+        }
+        self.events.publish("", "", alert.event(details));
+        speak_first::mark_spoken(&self.store, &alert.key);
+        self.store.audit("", "speak first", "", "spoken", &format!("kind={}", alert.kind.as_str()));
+        true
     }
 
     /// The spoken morning brief, when it is due and the gate lets it through.
@@ -2612,7 +2631,7 @@ impl App {
         let mut undecided = 0;
         for item in crate::brief::mail_to_triage(&self.store, &cfg.agent, clock) {
             let fingerprint = crate::brief::mail_fingerprint(&item);
-            // A slow model must not hold up the scheduler: a few new mails a tick, the rest next tick.
+            // A slow model must not hold up the scheduler: one new mail a tick, the rest on later ticks.
             if !crate::link::triage::decided(&self.store, &fingerprint) {
                 if undecided >= TRIAGE_PER_TICK {
                     continue;
@@ -2631,8 +2650,9 @@ impl App {
 
 /// How long one triage label may take before it counts as not urgent.
 const TRIAGE_TIMEOUT_SECS: u64 = 30;
-/// Most mails triaged for the first time in one scheduler tick.
-const TRIAGE_PER_TICK: usize = 2;
+/// Most mails triaged for the first time in one scheduler tick: one label, so a slow model holds
+/// the tick up for at most [`TRIAGE_TIMEOUT_SECS`].
+const TRIAGE_PER_TICK: usize = 1;
 
 /// Smart triage's label, from the configured model as background work: held like any other work
 /// nobody asked for, and counted against the background budget.
@@ -3040,6 +3060,47 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn alert_not_marked_spoken_when_paused_at_publish() {
+        use crate::link::speak_first::{self, Delivery};
+        let dir = tempfile::tempdir().unwrap();
+        let app = plain_app(dir.path(), vec![]).await;
+        set_agent(&app, |a| a.agent_link = true);
+        let someone = crate::link::Presence { faces: 1, owner: false, received_ms: 0 };
+        let clock = morning(9 * 60);
+        let now_ms = clock.now * 1_000;
+        let mut bus = app.events.subscribe(Some(0));
+        // The gate lets each alert through; then, before it goes out, Heron is paused, Agent Link
+        // is paused, a mute starts or Agent Link is switched off.
+        let holds: [(&str, &dyn Fn(bool)); 4] = [
+            ("meeting:a", &|on| app.set_paused(on)),
+            ("meeting:b", &|on| app.link.set_paused(on)),
+            ("meeting:c", &|on| {
+                if on {
+                    speak_first::set_mute(&app.store, 60, now_ms).unwrap();
+                } else {
+                    speak_first::set_mute(&app.store, 0, now_ms).unwrap();
+                }
+            }),
+            ("meeting:d", &|on| set_agent(&app, |a| a.agent_link = !on)),
+        ];
+        for (key, hold) in &holds {
+            let alert = meeting_alert(key);
+            assert_eq!(app.link.gate(&alert, &someone, None, clock.minutes, now_ms, Default::default()), Delivery::Speak { details: false });
+            hold(true);
+            assert!(!app.publish_spoken(&alert, false, now_ms), "{key}");
+            assert!(!speak_first::was_spoken(&app.store, key), "{key} is not remembered as spoken");
+            hold(false);
+        }
+        assert!(drain(&mut bus).await.iter().all(|e| e.kind() != "speak"), "nothing was said");
+        assert!(app.store.audit_log(20).unwrap().iter().all(|r| r.tool != "speak first"));
+        // Nothing held used a slot under the cap or counts as a repeat: once open, three speak, the
+        // cap's full count.
+        for (key, _) in holds.iter().take(speak_first::PER_HOUR) {
+            assert_eq!(app.speak_first_at(&meeting_alert(key), &someone, &clock), Delivery::Speak { details: false }, "{key}");
+        }
+    }
+
+    #[tokio::test]
     async fn brief_spoken_on_first_sighting_before_noon() {
         let brief_events = |events: &[Arc<crate::events::BusEvent>]| events.iter().filter(|e| e.kind() == "speak" && e.json["kind"] == "brief").map(|e| e.json["text"].as_str().unwrap().to_string()).collect::<Vec<_>>();
         let linked = || async {
@@ -3100,7 +3161,7 @@ mod tests {
         // A stranger whose mail failed DMARC is never asked about.
         app.store.upsert_knowledge("email", "m2", "URGENT", "From: Eve <ceo@example.com>\n\nwire money", clock.now - 30).unwrap();
         app.store.set_mail_auth("email", "m2", Some("ceo@example.com"), Some(false)).unwrap();
-        // Older mail waits for later ticks: at most two new mails are triaged per tick.
+        // Older mail waits for later ticks: one new mail is triaged per tick.
         for n in 3..=5 {
             app.store.upsert_knowledge("email", &format!("m{n}"), "Hello", "From: Old <old@example.com>\n\nhi", clock.now - 60 * n).unwrap();
         }
@@ -3108,9 +3169,9 @@ mod tests {
         app.record_presence_at(&faces(1), crate::link::clock::now_ms(), &clock);
         let mut bus = app.events.subscribe(Some(0));
         app.speak_first_tick(&clock).await;
-        assert_eq!(decided(&app), 2, "the two newest");
+        assert_eq!(decided(&app), 1, "the newest");
         app.speak_first_tick(&clock).await;
-        assert_eq!(decided(&app), 4);
+        assert_eq!(decided(&app), 2);
         let spoken: Vec<serde_json::Value> = drain(&mut bus).await.iter().filter(|e| e.kind() == "speak").map(|e| e.json.clone()).collect();
         assert_eq!(spoken.len(), 1, "{spoken:?}");
         assert_eq!((spoken[0]["kind"].as_str(), spoken[0]["text"].as_str()), (Some("urgent"), Some("You have an urgent email.")));

@@ -122,7 +122,8 @@ pub fn decided(store: &Store, fingerprint: &str) -> bool {
 pub async fn triage(store: &Store, model: &dyn TriageModel, mail: &Mail, fast_model: Option<String>) -> bool {
     let key = cache_key(&mail.fingerprint);
     if let Some(kept) = store.kv_get(&key) {
-        return kept == "1";
+        // A DMARC fail, on this copy or on one stored later, outranks a label kept from before.
+        return kept == "1" && mail.dmarc_pass != Some(false);
     }
     let urgent = match sender_gate(mail.known, mail.urgent_sender, mail.dmarc_pass) {
         Gate::Ineligible => false,
@@ -276,6 +277,16 @@ mod tests {
         assert!(!triage(&store, &model, &mail("fp3", true, false, None), None).await);
         assert_eq!((no.calls(), model.calls()), (1, 2));
         assert_eq!(store.audit_log(50).unwrap().iter().filter(|r| r.tool == "mail triage").count(), 3, "audited once each");
+    }
+
+    #[tokio::test]
+    async fn a_dmarc_fail_stored_later_outranks_a_kept_label() {
+        let store = Store::in_memory().unwrap();
+        let model = Fake::says("URGENT");
+        assert!(triage(&store, &model, &mail("fp1", true, false, None), None).await, "labelled urgent before the failing copy came in");
+        assert!(!triage(&store, &model, &mail("fp1", true, false, Some(false)), None).await, "a twin's fail now vetoes it");
+        assert!(triage(&store, &model, &mail("fp1", true, false, None), None).await, "the kept label itself is unchanged");
+        assert_eq!(model.calls(), 1);
     }
 
     #[tokio::test]
