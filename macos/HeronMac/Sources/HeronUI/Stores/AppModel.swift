@@ -53,6 +53,8 @@ public final class AppModel {
     public let voice: VoiceStore
     /// Heron's voice: what is said aloud, and the one place that stops it.
     public let audio: AudioOut
+    /// Agent Link: the switch, Pause, "Not now", presence and hands-free listening, and the alerts Heron says on its own.
+    public let link: AgentLinkStore
     public let settings: SettingsStore
     public let persona: PersonaStore
     public let firstRun: FirstRunStore
@@ -92,9 +94,11 @@ public final class AppModel {
     /// - Parameters:
     ///   - audio: Heron's voice. The app builds one on the shared audio engine; tests pass one with a fake engine.
     ///   - capture: what Talk listens with. Without one, Talk listens on the same engine Heron speaks on.
+    ///   - link: Agent Link. Without one, the app builds it on the real camera, microphone and lock watcher, none of which
+    ///     does anything until the switch is on.
     public init(client: any CoreClientProtocol, preferences: DisplayPreferences? = nil,
                 userFirstName: String? = nil, notifier: (any NotificationPosting)? = nil,
-                audio: AudioOut? = nil, capture: (any TalkCapture)? = nil,
+                audio: AudioOut? = nil, capture: (any TalkCapture)? = nil, link: AgentLinkStore? = nil,
                 now: @escaping () -> Date = Date.init) {
         self.client = client
         self.notifier = notifier
@@ -115,6 +119,7 @@ public final class AppModel {
         let shared = SharedAudioEngine()
         let voiceOut = audio ?? AudioOut(client: client, engine: SystemPlaybackEngine(shared: shared), system: SystemVoiceRenderer())
         self.audio = voiceOut
+        self.link = link ?? AgentLinkStore.system(client: client, audio: voiceOut, shared: shared)
         voice = VoiceStore(capture: capture ?? SystemTalkCapture(shared: shared))
         settings = SettingsStore(client: client)
         persona = PersonaStore(client: client)
@@ -125,6 +130,12 @@ public final class AppModel {
         voice.onTalkPress = { [weak voiceOut] in voiceOut?.stop() }
         voice.onStop = { [weak voiceOut] in voiceOut?.stop() }
         voice.onReplyStarted = { [weak self] runID in self?.replyIsSpoken(runID: runID) }
+        // Hands-free listening gives the microphone to Talk while it is open, and a "not now" heard in Talk mutes alerts too.
+        voice.onOpenChanged = { [weak self] open in self?.link.talkOpened(open) }
+        voice.onMuted = { [weak self] untilMs in self?.link.muted(untilMs: untilMs) }
+        // What the desk listener hears starts runs like Talk does: its replies are read aloud, and the risk notice comes first.
+        self.link.listener.onReplyStarted = { [weak self] runID in self?.replyIsSpoken(runID: runID) }
+        self.link.listener.onRiskNotice = { [weak self] in self?.chat.requestRiskNotice() }
         voice.onUtterance = { [weak self] phrase in
             guard let self else { return }
             await self.voice.apply(phrase.words, chat: self.chat, approvalWaiting: !self.approvals.live.isEmpty, startedAtMs: phrase.startMs)
@@ -220,6 +231,7 @@ public final class AppModel {
         _ = await (a, b, c, d, e, f, g, h)
         await carryVoiceToCore()
         await settings.loadVoice()
+        await link.load()
         await settings.refreshLocalCalendarIfConnected()
         await settings.refreshLocalMailIfConnected()
     }
@@ -261,8 +273,17 @@ public final class AppModel {
     /// Sends one event to the avatar and the stores. Public so tests and U4b's replay can drive it directly.
     public func route(_ event: CoreEvent) {
         activity.observe(event)
-        if case .notification(let title, let body) = event.kind {
+        if case .notification(let title, let body, _, _) = event.kind {
             postNotification(seq: event.seq, title: title, body: body)
+            return
+        }
+        // What the core says about the desk, and what Heron should say unasked, belong to no conversation and no avatar state.
+        if case .speak(_, _, let text) = event.kind {
+            link.speak(text, seq: event.seq)
+            return
+        }
+        if case .presence(let faces, let owner) = event.kind {
+            link.presenceChanged(faces: faces, owner: owner)
             return
         }
         avatar.handle(event)
@@ -278,6 +299,7 @@ public final class AppModel {
         case .resync:
             lastNotifiedSeq = 0
             notificationGeneration += 1
+            link.resynchronized()
             Task { await resynchronize() }
         case .runEnd, .approvalParked:
             chat.handle(event)

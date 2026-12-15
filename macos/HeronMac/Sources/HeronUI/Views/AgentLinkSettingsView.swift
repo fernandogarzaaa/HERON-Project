@@ -1,0 +1,169 @@
+import SwiftUI
+import AppKit
+import HeronCore
+
+/// Settings › Agent Link (agent-link.md §12): the one switch, what it is doing, the permissions macOS did not give,
+/// the enrollment line, and the addresses smart triage always treats as urgent.
+struct AgentLinkTab: View {
+    @Bindable var model: AppModel
+    @State private var newSender = ""
+    @Environment(\.heronTheme) private var theme
+
+    private var link: AgentLinkStore { model.link }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: Spacing.s4) {
+            Text("Agent Link lets \(model.agentName) use this Mac's camera and microphone. The camera checks whether someone is at the desk. The microphone listens only then, on this Mac. Nothing is recorded.")
+                .foregroundStyle(theme.ink2)
+                .fixedSize(horizontal: false, vertical: true)
+            switchRow
+            if link.isOn {
+                stateRow
+                Text(AgentLinkStore.notEnrolledLine)
+                    .font(HeronFont.callout).foregroundStyle(theme.outside)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            if !link.missingPermissions.isEmpty { missingRow }
+            if let note = link.handsFreeNote {
+                Text("Hands-free listening is off: \(note)").font(HeronFont.callout).foregroundStyle(theme.ink2)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            if let error = link.error {
+                Text(error).font(HeronFont.callout).foregroundStyle(theme.danger).fixedSize(horizontal: false, vertical: true)
+            }
+            urgentSenders
+            Button("Voice settings…") { model.openSettings(.voice) }.buttonStyle(HButtonStyle(.link))
+        }
+        .sheet(isPresented: Binding(get: { link.showsConsent }, set: { if !$0 { link.cancelConsent() } })) {
+            AgentLinkConsentView(name: model.agentName,
+                                 onCancel: { link.cancelConsent() },
+                                 onContinue: { Task { await link.confirmConsent() } })
+        }
+        .task { await model.link.load() }
+    }
+
+    private var switchRow: some View {
+        Toggle("Agent Link", isOn: Binding(get: { link.isOn || link.showsConsent || link.isTurningOn },
+                                           set: { on in Task { await link.setSwitch(on) } }))
+            .disabled(link.isTurningOn)
+            .accessibilityHint("Turns the camera and microphone on or off for \(model.agentName)")
+    }
+
+    private var stateRow: some View {
+        VStack(alignment: .leading, spacing: Spacing.s2) {
+            Label(link.statusText, systemImage: link.status == .listening ? "ear" : link.status == .speaking ? "speaker.wave.2" : "eye")
+                .foregroundStyle(theme.ink)
+            if let seen = link.deskPresence {
+                Text(seen.faces == 0 ? "Nobody is at the desk." : seen.faces == 1 ? "Someone is at the desk." : "\(seen.faces) people are at the desk.")
+                    .font(HeronFont.callout).foregroundStyle(theme.ink2)
+            }
+            if let line = link.mutedLine {
+                HStack {
+                    Text(line).font(HeronFont.callout).foregroundStyle(theme.ink2)
+                    Button("Unmute") { Task { await link.clearNotNow() } }.buttonStyle(HButtonStyle(.link))
+                }
+            }
+            HStack(spacing: Spacing.s2) {
+                Button(link.isPaused ? "Resume Agent Link" : "Pause Agent Link") { Task { await link.setPaused(!link.isPaused) } }
+                    .buttonStyle(HButtonStyle(.secondary))
+                Button("Not now") { Task { await link.notNow() } }
+                    .buttonStyle(HButtonStyle(.secondary))
+                    .help("Mutes what Heron says on its own for an hour")
+            }
+        }
+    }
+
+    private var missingRow: some View {
+        VStack(alignment: .leading, spacing: Spacing.s2) {
+            ForEach(link.missingPermissions, id: \.self) { permission in
+                HStack(alignment: .firstTextBaseline, spacing: Spacing.s2) {
+                    Text("Agent Link needs \(permission.title). Turn it on in System Settings, then switch Agent Link on again.")
+                        .font(HeronFont.callout).foregroundStyle(theme.danger).fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: Spacing.s2)
+                    if let url = permission.settingsURL {
+                        Button("Open System Settings") { NSWorkspace.shared.open(url) }.buttonStyle(HButtonStyle(.secondary))
+                    }
+                }
+            }
+        }
+    }
+
+    private var urgentSenders: some View {
+        VStack(alignment: .leading, spacing: Spacing.s2) {
+            SectionLabel("Urgent senders")
+            Text("Optional. Heron already decides which email is urgent on its own. Mail from these addresses is always treated as urgent when the sender checks out, and Heron says one line about it. The message is never read aloud.")
+                .font(HeronFont.callout).foregroundStyle(theme.ink2).fixedSize(horizontal: false, vertical: true)
+            ForEach(link.urgentSenders, id: \.self) { address in
+                HStack {
+                    Text(address).font(HeronFont.mono).foregroundStyle(theme.ink)
+                    Spacer()
+                    Button("Remove") { Task { await link.removeUrgentSender(address) } }
+                        .buttonStyle(HButtonStyle(.secondary))
+                        .accessibilityLabel("Remove \(address)")
+                }
+            }
+            HStack(spacing: Spacing.s2) {
+                TextField("name@example.com", text: $newSender)
+                    .textFieldStyle(.roundedBorder).frame(maxWidth: 320)
+                    .onSubmit(addSender)
+                    .accessibilityLabel("Urgent sender address")
+                Button("Add", action: addSender).buttonStyle(HButtonStyle(.secondary))
+                    .disabled(newSender.trimmingCharacters(in: .whitespaces).isEmpty)
+            }
+            if let error = link.urgentError {
+                Text(error).font(HeronFont.callout).foregroundStyle(theme.danger).fixedSize(horizontal: false, vertical: true)
+            }
+        }
+    }
+
+    private func addSender() {
+        let text = newSender
+        Task { if await link.addUrgentSender(text) { newSender = "" } }
+    }
+}
+
+/// What the sheet says before anything is switched on: what is used, what is kept, and what leaves the Mac.
+struct AgentLinkConsentView: View {
+    let name: String
+    let onCancel: () -> Void
+    let onContinue: () -> Void
+    @Environment(\.heronTheme) private var theme
+
+    /// The sentences of the consent, one per line, so a test can see each one is there.
+    static func lines(name: String) -> [String] {
+        [
+            "The camera checks whether someone is at the desk. Only a face count is used. No picture is kept.",
+            "The microphone listens only while someone is at the desk, and turns what it hears into text on this Mac. No audio is recorded.",
+            "\(name) answers out loud, and says a few things on its own: your morning brief, a meeting five minutes before it starts, and urgent email.",
+            "What \(name) hears is treated as outside content until it can tell it is you. Anything that changes or sends something still asks you first, and nothing you say can approve it.",
+            "Pause, Not now and the off switch are in the menu bar. Everything stops when the screen locks.",
+        ]
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: Spacing.s4) {
+            Text("Turn on Agent Link?").font(HeronFont.title2).foregroundStyle(theme.ink).accessibilityAddTraits(.isHeader)
+            VStack(alignment: .leading, spacing: Spacing.s2) {
+                ForEach(Self.lines(name: name), id: \.self) { line in
+                    HStack(alignment: .firstTextBaseline, spacing: Spacing.s2) {
+                        Text("•").foregroundStyle(theme.ink3).accessibilityHidden(true)
+                        Text(line).foregroundStyle(theme.ink).fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+            }
+            Text("macOS will ask to use the Camera, the Microphone and Speech Recognition next. If you say no to one, Agent Link stays off.")
+                .font(HeronFont.callout).foregroundStyle(theme.ink2).fixedSize(horizontal: false, vertical: true)
+            HStack {
+                Spacer()
+                Button("Cancel", action: onCancel).buttonStyle(HButtonStyle(.secondary)).keyboardShortcut(.cancelAction)
+                Button("Continue", action: onContinue).buttonStyle(HButtonStyle(.primary)).keyboardShortcut(.defaultAction)
+            }
+        }
+        .padding(Spacing.s6)
+        .frame(width: 520, alignment: .leading)
+        .background(theme.surface)
+        .overlay(RoundedRectangle(cornerRadius: Radius.sheet, style: .continuous).stroke(theme.cardBorder, lineWidth: theme.cardBorderWidth))
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Turn on Agent Link?")
+    }
+}

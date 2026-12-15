@@ -519,6 +519,22 @@ public final class CoreClient: CoreClientProtocol, Sendable {
 
     public func setReadRepliesAloud(_ on: Bool) async throws { try await send("POST", "/settings", body: ["read_replies_aloud": on]) }
     public func setEspeakPath(_ path: String) async throws { try await send("POST", "/settings", body: ["espeak_path": path]) }
+
+    // MARK: Agent Link
+
+    public func setAgentLink(_ on: Bool) async throws { try await send("POST", "/settings", body: ["agent_link": on]) }
+    public func setUrgentSenders(_ addresses: [String]) async throws { try await send("POST", "/settings", body: ["urgent_senders": addresses]) }
+
+    public func postPresence(faces: Int, faceScore: Double?, enrollmentVersion: String?) async throws {
+        try await send("POST", "/presence", body: CoreWire.presenceBody(faces: faces, faceScore: faceScore, enrollmentVersion: enrollmentVersion))
+    }
+
+    public func setLinkPaused(_ paused: Bool) async throws { try await send("POST", "/link/pause", body: ["paused": paused]) }
+
+    @discardableResult
+    public func muteSpokenAlerts(minutes: Int) async throws -> Int64? {
+        try CoreWire.muteAnswer(try await send("POST", "/link/mute", body: ["minutes": minutes]))
+    }
 }
 
 private struct CodingKeyName: CodingKey {

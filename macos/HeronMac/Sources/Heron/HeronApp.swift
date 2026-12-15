@@ -79,7 +79,7 @@ struct HeronApp: App {
         MenuBarExtra(isInserted: Bindable(model.preferences).showMenuBarExtra) {
             MenuBarContent(model: model)
         } label: {
-            Image(nsImage: MenuBarIcon.image(waiting: model.waitingCount > 0))
+            Image(nsImage: MenuBarIcon.image(waiting: model.waitingCount > 0, link: model.link.status))
         }
         .menuBarExtraStyle(.window)
     }

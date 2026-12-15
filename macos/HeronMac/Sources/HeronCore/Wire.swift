@@ -74,7 +74,7 @@ public enum CoreWire {
             throw DecodingError.dataCorrupted(.init(codingPath: [], debugDescription: "expected a JSON object"))
         }
         if o["dropped"] as? Bool == true { return .dropped }
-        if o["stop"] as? Bool == true { return .stop }
+        if o["stop"] as? Bool == true { return .stop(mutedUntilMs: (o["muted_until_ms"] as? NSNumber)?.int64Value) }
         throw DecodingError.dataCorrupted(.init(codingPath: [], debugDescription: "an utterance answer is a stream, dropped or stop"))
     }
 
@@ -415,6 +415,7 @@ public enum CoreWire {
             var cliModel: String?
             var egress: String?; var egressAllow: [String]?; var denyLocalPorts: [Int]?; var maxRepeats: Int?
             var voiceEngine: String?; var voiceId: String?; var espeakPath: String?; var readRepliesAloud: Bool?
+            var agentLink: Bool?; var urgentSenders: [String]?
         }
         let d = try decode(DTO.self, data)
         struct Awareness: Decodable { var enabled: Bool }
@@ -428,7 +429,28 @@ public enum CoreWire {
                             egress: d.egress ?? "allowlist", egressAllow: d.egressAllow ?? [], denyLocalPorts: d.denyLocalPorts ?? [],
                             maxRepeats: d.maxRepeats ?? 4,
                             voiceEngine: filled(d.voiceEngine) ?? AgentVoice.kokoro, voiceID: filled(d.voiceId) ?? AgentVoice.defaultVoiceID,
-                            espeakPath: d.espeakPath ?? "", readRepliesAloud: d.readRepliesAloud ?? false)
+                            espeakPath: d.espeakPath ?? "", readRepliesAloud: d.readRepliesAloud ?? false,
+                            agentLink: d.agentLink ?? false, urgentSenders: d.urgentSenders ?? [])
+    }
+
+    // MARK: Agent Link
+
+    /// The body of `POST /api/presence`: how many faces the camera saw, and nothing else. The score and the enrollment
+    /// version are null until the Mac can tell whose face it is, and the core decides who is present from them.
+    public static func presenceBody(faces: Int, faceScore: Double?, enrollmentVersion: String?) -> [String: Any] {
+        [
+            "faces": max(0, min(faces, 255)),
+            "face_score": faceScore.map { $0 as Any } ?? NSNull(),
+            "enrollment_version": enrollmentVersion.map { $0 as Any } ?? NSNull(),
+        ]
+    }
+
+    /// The answer of `POST /api/link/mute`: `{"muted_until_ms"}` on the wall clock, null once the mute is cleared.
+    public static func muteAnswer(_ data: Data) throws -> Int64? {
+        guard let o = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            throw DecodingError.dataCorrupted(.init(codingPath: [], debugDescription: "expected a JSON object"))
+        }
+        return (o["muted_until_ms"] as? NSNumber)?.int64Value
     }
 
     /// `GET /api/voices`: `{"engines":[{"id","available","reason"}],"voices":[{"engine","id","name"}]}`.
@@ -621,7 +643,11 @@ public enum CoreWire {
         case "usage": return make(.usage(prompt: o["prompt"] as? Int ?? 0, completion: o["completion"] as? Int ?? 0))
         case "model": return make(.model(name: try str("name"), why: o["why"] as? String ?? ""))
         case "notice": return make(.notice(try str("text")))
-        case "notification": return make(.notification(title: try str("title"), body: o["body"] as? String ?? ""))
+        case "notification":
+            return make(.notification(title: try str("title"), body: o["body"] as? String ?? "",
+                                      kind: o["kind"] as? String ?? "other", priority: o["priority"] as? String ?? "normal"))
+        case "presence": return make(.presence(faces: try int("faces"), owner: o["owner"] as? Bool ?? false))
+        case "speak": return make(.speak(kind: o["kind"] as? String ?? "other", key: o["key"] as? String ?? "", text: try str("text")))
         case "learned": return make(.learned(o["items"] as? [String] ?? []))
         case "verdict": return make(.verdict(isOwner: try str("verdict") == "owner", reason: o["reason"] as? String ?? ""))
         case "done": return make(.done(text: o["text"] as? String ?? "", title: o["title"] as? String))
