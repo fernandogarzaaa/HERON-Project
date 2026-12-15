@@ -42,11 +42,12 @@
     "shipped": {},
     "status": "claimed",
     "title": "Kill Phase 2 surviving mutants",
-    "version": 2,
+    "version": 3,
     "worktree": {
       "base_branch": "local-sync/agent-link-p2",
-      "branch": null,
-      "path": null
+      "base_commit": "e118d0dfd7cdd919194dbfb97ec9e9676ee1d17f",
+      "branch": "skein/AL-P2-mut",
+      "path": "/Users/inan/Documents/PERSONAL/HERON-Project/.claude/worktrees/agent-link-p2/.skein/worktrees/AL-P2-mut"
     }
   },
   "AL-U7": {
