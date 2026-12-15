@@ -61,6 +61,7 @@ extension ParkedApproval {
 struct TodayView: View {
     @Bindable var model: AppModel
     @Environment(\.heronTheme) private var theme
+    @Environment(\.openSettings) private var openSettings
 
     private var today: TodayStore { model.today }
 
@@ -117,7 +118,12 @@ struct TodayView: View {
                     }
                 }
             } else {
-                Text("Nothing on the calendar today.").foregroundStyle(theme.ink2)
+                VStack(alignment: .leading, spacing: Spacing.s1) {
+                    Text("Nothing on the calendar today.").foregroundStyle(theme.ink2)
+                    // An empty day and an unconnected calendar look the same here, so offer the way to check.
+                    Button("Connect or manage calendars") { model.openSettings(.connections); openSettings() }
+                        .buttonStyle(HButtonStyle(.link))
+                }
             }
         }
     }
@@ -176,7 +182,10 @@ struct TodayView: View {
                     }
                 }
             } else {
-                Text("No tasks are due.").foregroundStyle(theme.ink2)
+                VStack(alignment: .leading, spacing: Spacing.s1) {
+                    Text("No tasks are due.").foregroundStyle(theme.ink2)
+                    Button("Open Tasks") { model.selection = .tasks }.buttonStyle(HButtonStyle(.link))
+                }
             }
         }
     }
