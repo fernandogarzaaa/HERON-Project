@@ -412,6 +412,9 @@ public final class CoreClient: CoreClientProtocol, Sendable {
     public func revokeGrant(rule: String) async throws { try await send("DELETE", "/grants", body: ["rule": rule]) }
     public func nevers() async throws -> [NeverRule] { try CoreWire.nevers(try await send("GET", "/nevers")) }
     public func removeNever(rule: String) async throws { try await send("DELETE", "/nevers", body: ["rule": rule]) }
+    public func askRules() async throws -> [AskRule] { try CoreWire.askRules(try await send("GET", "/ask-rules")) }
+    public func addAskRule(rule: String) async throws -> [AskRule] { try CoreWire.askRules(try await send("POST", "/ask-rules", body: ["rule": rule])) }
+    public func removeAskRule(rule: String) async throws -> [AskRule] { try CoreWire.askRules(try await send("DELETE", "/ask-rules", body: ["rule": rule])) }
     public func connectSource(_ source: SourceConnection) async throws {
         var body: [String: Any] = [:]
         switch source {

@@ -32,6 +32,7 @@ final class ModelDecodingTests: XCTestCase {
             "agents.json": { _ = try CoreWire.agents($0) },
             "grants.json": { _ = try CoreWire.grants($0) },
             "nevers.json": { _ = try CoreWire.nevers($0) },
+            "ask-rules.json": { _ = try CoreWire.askRules($0) },
             "persona.json": { _ = try CoreWire.persona($0) },
             "providers.json": { _ = try CoreWire.providers($0, settings: nil) },
             "risk-notice.json": { _ = try CoreWire.riskNotice($0) },
@@ -345,6 +346,12 @@ final class ModelDecodingTests: XCTestCase {
         XCTAssertEqual(PermissionMode.readonly.clamped(to: .yolo), .readonly)
         XCTAssertEqual(PermissionMode.ask.ceilingChoices, [.readonly, .ask])
         XCTAssertEqual(PermissionMode.readonly.ceilingChoices, [.readonly])
+    }
+
+    func testAskRules() throws {
+        let rules = try CoreWire.askRules(try Fixtures.data("ask-rules.json"))
+        XCTAssertEqual(rules, [AskRule(rule: "shell:*git push*", tool: "shell", inFile: true)])
+        XCTAssertEqual(try CoreWire.askRules(Data("[]".utf8)), [])
     }
 
     func testNeversCarryTheRuleItsToolAndWhereItLives() throws {

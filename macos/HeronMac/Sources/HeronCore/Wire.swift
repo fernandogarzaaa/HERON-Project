@@ -406,6 +406,12 @@ public enum CoreWire {
         return try decode([DTO].self, data).map { NeverRule(rule: $0.rule, tool: $0.tool, inFile: $0.inFile) }
     }
 
+    /// `GET /api/ask-rules`, and the list `POST`/`DELETE /api/ask-rules` answer with.
+    public static func askRules(_ data: Data) throws -> [AskRule] {
+        struct DTO: Decodable { var rule: String; var tool: String; var inFile: Bool }
+        return try decode([DTO].self, data).map { AskRule(rule: $0.rule, tool: $0.tool, inFile: $0.inFile) }
+    }
+
     /// `GET /api/settings`, plus the three routes the Connections tab needs (`/api/sources`, `/api/awareness`,
     /// `/api/telegram`). Those are optional: when one is unavailable its part stays at the empty default.
     public static func settings(_ data: Data, sources: Data? = nil, awareness: Data? = nil, telegram: Data? = nil) throws -> CoreSettings {

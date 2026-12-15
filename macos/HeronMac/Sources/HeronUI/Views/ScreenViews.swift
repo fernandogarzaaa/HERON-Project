@@ -626,6 +626,7 @@ struct SchedulesView: View {
 struct ActivityView: View {
     @Bindable var model: AppModel
     @Environment(\.heronTheme) private var theme
+    @State private var showsAskRules = false
 
     private var activity: ActivityStore { model.activity }
 
@@ -636,6 +637,9 @@ struct ActivityView: View {
                     ForEach(ActivityStore.Filter.allCases, id: \.self) { Text($0.rawValue).tag($0) }
                 }.pickerStyle(.segmented).labelsHidden().frame(maxWidth: 260)
                 Spacer()
+                Button("Always ask…") { showsAskRules = true }
+                    .buttonStyle(HButtonStyle(.secondary))
+                    .help("Rules that make one action ask every time, in every mode.")
                 if activity.log.intact { Label("Log intact", systemImage: "checkmark.seal").font(HeronFont.sub).foregroundStyle(theme.ok) }
                 else { Label("Log was changed", systemImage: "exclamationmark.triangle").font(HeronFont.sub).foregroundStyle(theme.danger) }
             }
@@ -650,6 +654,9 @@ struct ActivityView: View {
                 }
             }
             .task(id: activity.generation) { await activity.load() }
+        }
+        .sheet(isPresented: $showsAskRules) {
+            AskRulesSheet(store: model.askRules, onDone: { showsAskRules = false })
         }
     }
 

@@ -820,6 +820,24 @@ public struct NeverRule: Sendable, Equatable, Identifiable {
     }
 }
 
+/// One "always ask" rule from `GET /api/ask-rules` (heron-parity.md CUJ P-4): a call it matches asks every time,
+/// in every mode, Yolo included, and only **Allow once** or **Deny** answers it.
+public struct AskRule: Sendable, Equatable, Identifiable {
+    /// The exact glob on `tool:summary`, such as `shell:*git push*`. `DELETE /api/ask-rules` takes it back verbatim.
+    public var rule: String
+    /// The tool the rule is about (`shell`).
+    public var tool: String
+    /// Whether `config.toml` lists the rule.
+    public var inFile: Bool
+    public var id: String { rule }
+
+    public init(rule: String, tool: String, inFile: Bool) {
+        self.rule = rule
+        self.tool = tool
+        self.inFile = inFile
+    }
+}
+
 public struct RuleNotice: Sendable, Equatable, Identifiable {
     public var rule: String
     public var notice: String

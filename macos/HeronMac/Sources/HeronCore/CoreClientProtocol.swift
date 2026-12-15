@@ -97,6 +97,12 @@ public protocol CoreClientProtocol: Sendable {
     func nevers() async throws -> [NeverRule]                                // GET /api/nevers
     /// `DELETE /api/nevers {"rule"}`. Throws `CoreError.notFound` (404) for a rule that isn't a "never".
     func removeNever(rule: String) async throws                              // DELETE /api/nevers
+    func askRules() async throws -> [AskRule]                                // GET /api/ask-rules
+    /// `POST /api/ask-rules {"rule"}`. Returns the list as it is now. Throws `CoreError.failed` with the core's reason
+    /// for a rule that isn't a `tool:pattern` glob (400 `bad_rule`).
+    func addAskRule(rule: String) async throws -> [AskRule]                  // POST /api/ask-rules
+    /// `DELETE /api/ask-rules {"rule"}`. Throws `CoreError.notFound` (404) for a rule that isn't an ask rule.
+    func removeAskRule(rule: String) async throws -> [AskRule]               // DELETE /api/ask-rules
     /// `POST /api/sources/{name}`. Returns once the core has proved the sign-in (email) or finished the first sync;
     /// throws `CoreError.failed` with the core's user-facing sentence ("Heron could not find that folder…").
     func connectSource(_ source: SourceConnection) async throws

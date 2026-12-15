@@ -140,6 +140,8 @@ impl ServerState {
     }
 }
 
+mod ask_rules_api;
+
 type S = State<Arc<ServerState>>;
 type ApiResult = std::result::Result<Json<Value>, ApiError>;
 
@@ -315,6 +317,7 @@ fn build_router(app: Arc<App>, token: String, loopback_only: bool, http: crate::
         .route("/skills", get(list_skills))
         .route("/skills/{name}", delete(delete_skill))
         .route("/nevers", get(list_nevers).delete(remove_never))
+        .route("/ask-rules", get(ask_rules_api::list_ask_rules).post(ask_rules_api::add_ask_rule).delete(ask_rules_api::remove_ask_rule))
         .route("/toolchain", get(get_toolchain))
         .route("/toolchain/trust", post(trust_toolchain))
         .layer(middleware::from_fn_with_state(state.clone(), auth));

@@ -1647,3 +1647,36 @@ async fn api_fixtures_match_the_live_core() {
     assert!(error.get("code").is_some(), "{error}");
     check_stream_fixture("events-error.jsonl", &normalize_stream(&error_run, &folders));
 }
+
+/// `GET/POST/DELETE /api/ask-rules` (heron-parity.md CUJ P-4): an ask rule added over the API is saved in
+/// `config.toml`, listed with its tool, refused when it is not a glob, and removed exactly as written. A
+/// never rule is not an ask rule, so DELETE leaves it alone.
+#[tokio::test(flavor = "multi_thread")]
+async fn api_ask_rules_round_trip() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = scripted_app(dir.path(), vec![], |c| c.permissions.deny = vec!["web_fetch:*competitor.com*".into()]).await;
+    let api = serve(app.clone()).await;
+    assert_eq!(api.get_json("/ask-rules").await, json!([]));
+
+    let added = api.post_json("/ask-rules", json!({"rule": "shell:*git push*"})).await;
+    assert_eq!(added, json!([{"rule": "shell:*git push*", "tool": "shell", "in_file": true}]));
+    let listed = api.get_json("/ask-rules").await;
+    assert_eq!(listed, added);
+    check_response_fixture("ask-rules.json", &listed, &[]);
+    let on_disk = Config::read_saved(&dir.path().join("home")).unwrap();
+    assert_eq!(on_disk.permissions.ask, vec!["shell:*git push*".to_string()]);
+    assert!(app.policy.once_only("shell", "git push && rm -rf build"), "the live policy asks for it, once only");
+
+    let bad = api.post("/ask-rules").json(&json!({"rule": "shell:[push"})).send().await.unwrap();
+    assert_eq!(bad.status().as_u16(), 400);
+    assert_eq!(bad.json::<Value>().await.unwrap()["error"], "bad_rule");
+
+    let delete = |rule: &str| api.http.delete(format!("{}/api/ask-rules", api.base)).header("x-heron-token", &api.token).json(&json!({"rule": rule})).send();
+    assert_eq!(delete("web_fetch:*competitor.com*").await.unwrap().status().as_u16(), 404, "a never rule is not lifted here");
+    assert!(app.policy.deny_rules().contains(&"web_fetch:*competitor.com*".to_string()));
+    let removed = delete("shell:*git push*").await.unwrap();
+    assert!(removed.status().is_success());
+    assert_eq!(removed.json::<Value>().await.unwrap(), json!([]));
+    assert!(Config::read_saved(&dir.path().join("home")).unwrap().permissions.ask.is_empty());
+    assert_eq!(delete("shell:*git push*").await.unwrap().status().as_u16(), 404);
+}

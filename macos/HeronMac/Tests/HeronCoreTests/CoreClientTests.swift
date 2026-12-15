@@ -145,6 +145,43 @@ final class CoreClientTests: XCTestCase {
         XCTAssertEqual(try body(seen)["rule"] as? String, "web_fetch:*example.com*")
     }
 
+    func testAskRulesAreListedAddedAndRemovedWithTheRule() async throws {
+        let list = try Fixtures.text("ask-rules.json")
+        let client = makeClient { _ in .init(200, json: list) }
+        let rules = try await client.askRules()
+        XCTAssertEqual(rules.map(\.rule), ["shell:*git push*"])
+        var seen = try XCTUnwrap(StubProtocol.seen.first)
+        XCTAssertEqual(seen.method, "GET")
+        XCTAssertEqual(seen.path, "/api/ask-rules")
+        XCTAssertEqual(seen.token, "secret-token")
+
+        let adder = makeClient { _ in .init(200, json: list) }
+        let added = try await adder.addAskRule(rule: "shell:*git push*")
+        XCTAssertEqual(added.map(\.tool), ["shell"])
+        seen = try XCTUnwrap(StubProtocol.seen.first)
+        XCTAssertEqual(seen.method, "POST")
+        XCTAssertEqual(seen.path, "/api/ask-rules")
+        XCTAssertEqual(try body(seen)["rule"] as? String, "shell:*git push*")
+
+        let remover = makeClient { _ in .init(200, json: "[]") }
+        let left = try await remover.removeAskRule(rule: "shell:*git push*")
+        XCTAssertEqual(left, [])
+        seen = try XCTUnwrap(StubProtocol.seen.first)
+        XCTAssertEqual(seen.method, "DELETE")
+        XCTAssertEqual(seen.path, "/api/ask-rules")
+        XCTAssertEqual(try body(seen)["rule"] as? String, "shell:*git push*")
+    }
+
+    func testABadAskRuleCarriesTheCoresReason() async throws {
+        let client = makeClient { _ in .init(400, json: #"{"error":"bad_rule","message":"an ask rule is tool:pattern, such as shell:*git push*"}"#) }
+        do {
+            _ = try await client.addAskRule(rule: "gitpush")
+            XCTFail("a bad rule was accepted")
+        } catch CoreError.failed(let message) {
+            XCTAssertEqual(message, "an ask rule is tool:pattern, such as shell:*git push*")
+        }
+    }
+
     func testMacMailMessagesGoToTheMailLocalRoute() async throws {
         let client = makeClient { _ in .init(200, json: #"{"indexed":1}"#) }
         try await client.connectSource(.localMail(messages: [LocalMailMessage(id: "<a@x>", from: "Dana", subject: "Hi", date: 1_795_100_000, account: "iCloud", body: "Text")]))
