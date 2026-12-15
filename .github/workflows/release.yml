@@ -1,11 +1,9 @@
 name: Release
-# Tags continue to build normally. The one-time controlled v0.3.0 trigger
-# exists so GitHub Actions can mint the tag from an audited main SHA even when
-# the release operator's connector cannot create Git tags directly.
+# A release is a pushed v* tag. (The one-time release/v0.3.0-publish trigger that
+# minted v0.3.0 from main was removed once that release was published.)
 on:
   push:
     tags: ["v*"]
-    branches: ["release/v0.3.0-publish"]
 permissions:
   contents: read
 
@@ -26,12 +24,6 @@ jobs:
           if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
             tag="$GITHUB_REF_NAME"
             target="$GITHUB_SHA"
-          elif [[ "$GITHUB_REF" == "refs/heads/release/v0.3.0-publish" ]]; then
-            tag="v0.3.0"
-            target="${{ github.event.before }}"
-            [[ "$target" =~ ^[0-9a-f]{40}$ ]] || { echo "Expected an existing commit as release target"; exit 1; }
-            main_head=$(gh api "repos/$GITHUB_REPOSITORY/branches/main" --jq .commit.sha)
-            [[ "$target" == "$main_head" ]] || { echo "Main moved since this release branch was cut; refusing to tag a stale commit"; exit 1; }
           else
             echo "Unknown release trigger: $GITHUB_REF"
             exit 1
