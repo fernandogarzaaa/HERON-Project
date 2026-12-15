@@ -14,7 +14,9 @@ The local API implements OAuth 2.0 authorization-code flow with PKCE (S256) for 
 client**. System-browser consent returns to a **loopback callback**. The callback accepts only
 a one-time, ten-minute state created by the authenticated local API. The OAuth code, verifier,
 access token and refresh token are never included in model tool schemas, UI JSON, or query-string
-launch URLs. No client secret is used. A refresh token is kept through HERON's credential vault
+launch URLs. No user-entered client secret is accepted; a Google build may bundle Google's
+non-confidential desktop client secret, sent only to Google's token endpoint with the bundled client ID
+(see "Provider registration" below). A refresh token is kept through HERON's credential vault
 (macOS Keychain / Windows Credential Manager; Linux sign-in is disabled). Disconnect first
 deletes that provider's locally indexed records and associated source memories, then the token, so
 a failed disconnect leaves the account listed and can be retried. Facts the user also stated are
