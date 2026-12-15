@@ -66,7 +66,7 @@ impl RunRecord {
 /// Which of the listed kinds this tool is, if it is one of them.
 pub fn kind_of(tool: &str) -> Option<&'static str> {
     match tool {
-        "write_file" | "edit_file" => Some("file"),
+        "write_file" | "edit_file" | "create_document" | "create_slides" => Some("file"),
         "remember" | "forget" => Some("memory"),
         "schedule_add" | "schedule_remove" => Some("schedule"),
         "shell" => Some("shell"),

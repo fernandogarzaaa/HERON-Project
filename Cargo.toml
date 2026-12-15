@@ -33,6 +33,10 @@ ignore = "0.4"
 libc = "0.2"
 open = "5"
 regex = "1"
+# Documents and slide decks (src/tools/office): Markdown in, Office zip packages out. Pure Rust:
+# deflate goes through zlib-rs, and no other compression method is built.
+pulldown-cmark = { version = "0.13", default-features = false }
+zip = { version = "9.9", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-native-roots", "json", "stream", "gzip"] }
 # `bundled` compiles SQLite into the binary (FTS5 included). Default features
 # pull the wasm VFS, which this native build does not use.
