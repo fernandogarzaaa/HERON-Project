@@ -63,23 +63,25 @@ public struct AudioProcess: Sendable, Equatable {
     }
 }
 
-/// The titles of one app's on-screen windows. Reading another app's titles needs Screen Recording access, so the detector
-/// only asks while that is allowed. A title is compared and dropped: it is never stored, logged or sent anywhere.
+/// The titles of one app's windows. Reading another app's titles needs Screen Recording access, so the detector only asks
+/// while that is allowed. A title is compared and dropped: it is never stored, logged or sent anywhere.
 public protocol WindowTitleSource: Sendable {
-    /// Titles of the on-screen windows owned by `ownerPID`, or by another process of the same browser (`bundleID` is the
-    /// browser's own id): audio comes from a helper process, while the windows belong to the app itself.
+    /// Titles of the windows owned by `ownerPID`, or by another process of the same browser (`bundleID` is the browser's
+    /// own id): audio comes from a helper process, while the windows belong to the app itself. A window that is not on
+    /// screen at the moment (another Space, behind others) counts: the call goes on in it.
     func onScreenTitles(ownerPID: Int32, bundleID: String) -> [String]
 }
 
-/// `CGWindowListCopyWindowInfo`: `kCGWindowName` of each on-screen window, filtered by `kCGWindowOwnerPID`. Without Screen
-/// Recording macOS leaves other apps' names out, so this returns nothing then. Creating one reads nothing.
+/// `CGWindowListCopyWindowInfo`: `kCGWindowName` of each window, filtered by `kCGWindowOwnerPID`. Without Screen Recording
+/// macOS leaves other apps' names out, so this returns nothing then. Creating one reads nothing.
 public struct CGWindowTitleSource: WindowTitleSource {
     public init() {}
 
     public func onScreenTitles(ownerPID: Int32, bundleID: String) -> [String] {
         var owners: Set<Int32> = [ownerPID]
         for app in NSRunningApplication.runningApplications(withBundleIdentifier: bundleID) { owners.insert(app.processIdentifier) }
-        guard let windows = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]]
+        // Not `.optionOnScreenOnly`: a Meet tab in a window on another Space or behind others is still a call in progress.
+        guard let windows = CGWindowListCopyWindowInfo([.excludeDesktopElements], kCGNullWindowID) as? [[String: Any]]
         else { return [] }
         return windows.compactMap { window in
             guard let pid = (window[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value, owners.contains(pid) else { return nil }
@@ -92,11 +94,13 @@ public struct CGWindowTitleSource: WindowTitleSource {
 /// Heron does not transcribe it. A call can also play through the speakers with its microphone muted, so a process on the
 /// list of call apps that is playing audio counts too. Other playback (music, video) does not: that is the owner's
 /// choice, and a call app missing from this list is an accepted risk. A browser playing audio counts only while one of its
-/// on-screen windows has a title naming Google Meet, and only when titles can be read (Screen Recording allowed).
+/// windows has a title naming Google Meet, and only when titles can be read (Screen Recording allowed).
 public enum CallDetection {
     /// Bundle ids of apps that make calls. A helper process of one (`us.zoom.xos.…`) counts as the app.
     public static let callApps: [String] = [
         "com.apple.facetime",
+        // FaceTime's conference daemon: a FaceTime call plays from it, not from the FaceTime app.
+        "com.apple.avconferenced",
         "us.zoom.xos",
         "com.microsoft.teams",
         "com.microsoft.teams2",
@@ -125,16 +129,44 @@ public enum CallDetection {
         "org.mozilla.firefox",
     ]
 
+    /// Where a browser's sound comes from when it is not a process named after the browser: Safari plays through WebKit's
+    /// shared processes (`com.apple.WebKit.GPU`, `com.apple.WebKit.WebContent`, …), Firefox through its plugin container.
+    private static let browserSoundProcesses: [(prefix: String, browser: String)] = [
+        ("com.apple.webkit.", "com.apple.Safari"),
+        ("org.mozilla.plugincontainer", "org.mozilla.firefox"),
+    ]
+
     /// The browser a process belongs to, by its id as macOS spells it. Nil for anything that is not one.
     public static func browser(bundleID: String?) -> String? {
         guard let id = bundleID?.lowercased(), !id.isEmpty else { return nil }
-        return browserApps.first { id == $0.lowercased() || id.hasPrefix($0.lowercased() + ".") }
+        if let named = browserApps.first(where: { id == $0.lowercased() || id.hasPrefix($0.lowercased() + ".") }) { return named }
+        return browserSoundProcesses.first { id.hasPrefix($0.prefix) }?.browser
     }
 
-    /// A window title naming Google Meet: "Meet" with "Google Meet" or "meet.google.com", in any case.
+    /// A window title naming Google Meet: "Meet" with "Google Meet" or "meet.google.com", in any case, or the title of a
+    /// call in progress, "Meet - abc-defg-hij" (a hyphen or an en dash), which is how Meet names the tab once you are in.
     public static func namesGoogleMeet(_ title: String) -> Bool {
         let lowered = title.lowercased()
-        return lowered.contains("meet") && (lowered.contains("google meet") || lowered.contains("meet.google.com"))
+        if lowered.contains("meet") && (lowered.contains("google meet") || lowered.contains("meet.google.com")) { return true }
+        let trimmed = lowered.trimmingCharacters(in: .whitespaces)
+        guard let prefix = ["meet - ", "meet – "].first(where: { trimmed.hasPrefix($0) }) else { return false }
+        return startsWithMeetingCode(trimmed.dropFirst(prefix.count))
+    }
+
+    /// A Meet meeting code: three letters, four letters, three letters, joined by hyphens, and not the start of a longer word.
+    private static func startsWithMeetingCode(_ text: Substring) -> Bool {
+        let parts = [3, 4, 3]
+        var rest = text
+        for (index, length) in parts.enumerated() {
+            let letters = rest.prefix(length)
+            guard letters.count == length, letters.allSatisfy({ $0 >= "a" && $0 <= "z" }) else { return false }
+            rest = rest.dropFirst(length)
+            if index < parts.count - 1 {
+                guard rest.first == "-" else { return false }
+                rest = rest.dropFirst()
+            }
+        }
+        return !(rest.first?.isLetter ?? false)
     }
 
     /// True when a call is in progress. `ownPID` is Heron's own process, whose capture is not a call. `windowTitles` is nil
@@ -419,6 +451,12 @@ public final class DeskListener {
             state = .listening
             return
         }
+        // A call can start between two ticks: look again before the microphone opens.
+        inCall = calls.callInProgress()
+        if inCall {
+            state = .pausedForCall
+            return
+        }
         // Opening the microphone rebuilds the shared audio engine, which would cut a sentence of Heron's off.
         let now = clock()
         if playback?.heronSpeaking(from: now, to: now) == true {
@@ -447,6 +485,12 @@ public final class DeskListener {
         guard isCapturing, gen == generation else { return }
         let words = phrase.words.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !words.isEmpty else { return }
+        // A call can start while a phrase is being recognized: it is not sent, and the microphone closes.
+        if calls.callInProgress() {
+            inCall = true
+            reconcile()
+            return
+        }
         let end = clock()
         let earliest = max(heardUntilMs ?? end, playback?.lastPlaybackEndMs ?? .min)
         let start = min(phrase.startMs ?? earliest, end)

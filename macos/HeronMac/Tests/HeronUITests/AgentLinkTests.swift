@@ -200,6 +200,25 @@ final class AgentLinkTests: XCTestCase {
         XCTFail("Timed out waiting for \(what)", file: file, line: line)
     }
 
+    /// Routes the core's events to the model until a run ends, for at most five seconds, so a run that never ends fails the
+    /// test instead of hanging it.
+    private func routeUntilRunEnds(_ stream: AsyncStream<CoreEvent>, to model: AppModel, file: StaticString = #filePath, line: UInt = #line) async {
+        let reader = Task { @MainActor () -> Bool in
+            for await event in stream {
+                model.route(event)
+                if case .runEnd = event.kind { return true }
+            }
+            return false
+        }
+        let timer = Task {
+            try? await Task.sleep(nanoseconds: 5_000_000_000)
+            reader.cancel()
+        }
+        let ended = await reader.value
+        timer.cancel()
+        XCTAssertTrue(ended, "Timed out waiting for the run to end", file: file, line: line)
+    }
+
     private func audio(_ preview: PreviewCoreClient, engine: FakePlaybackEngine = FakePlaybackEngine(),
                        system: FakeSystemVoice = FakeSystemVoice(), clock: TickingClock = TickingClock()) -> AudioOut {
         AudioOut(client: preview, engine: engine, system: system, clock: { clock.next() })
@@ -778,9 +797,135 @@ final class AgentLinkTests: XCTestCase {
         stale?(7)
         rig.clock.now = 61_000
         rig.source.see(1)
-        await waitUntil("a fresh count") { preview.presenceReports.count == 2 }
-        XCTAssertEqual(preview.presenceReports.map(\.faces), [1, 1])
+        await waitUntil("a fresh count") { preview.presenceReports.count == 3 }
+        XCTAssertEqual(preview.presenceReports.map(\.faces), [1, 0, 1], "closing the camera said nobody is there; the stale 7 was dropped")
         rig.observer.stop()
+    }
+
+    func test_closingCameraPostsNobodyPresent() async throws {
+        let preview = try await client()
+        try await preview.setAgentLink(true)
+        let rig = linkRig(preview)
+        rig.observer.start()
+        rig.clock.now = 1_000
+        rig.source.see(1)
+        await waitUntil("the first count") { preview.presenceReports.count == 1 }
+        // Pause, a locked screen and the switch all close the camera, and the core is told the desk is empty rather than
+        // being left with the count from before.
+        rig.observer.setPaused(true)
+        await waitUntil("the empty desk after Pause") { preview.presenceReports.map(\.faces) == [1, 0] }
+        rig.observer.setPaused(false)
+        rig.clock.now = 2_000
+        rig.source.see(2)
+        await waitUntil("the second count") { preview.presenceReports.count == 3 }
+        rig.observer.setLocked(true)
+        await waitUntil("the empty desk after the lock") { preview.presenceReports.map(\.faces) == [1, 0, 2, 0] }
+        rig.observer.stop()
+        try await Task.sleep(nanoseconds: 50_000_000)
+        XCTAssertEqual(preview.presenceReports.map(\.faces), [1, 0, 2, 0], "a camera that was already closed says nothing again")
+
+        // A post still waiting its turn when the camera closes is dropped: only the empty desk goes out.
+        let queued = try await client()
+        try await queued.setAgentLink(true)
+        let rig2 = linkRig(queued)
+        rig2.observer.start()
+        rig2.source.see(3)
+        await Task.yield()
+        rig2.observer.setPaused(true)
+        await waitUntil("the empty desk") { queued.presenceReports.count >= 1 }
+        try await Task.sleep(nanoseconds: 50_000_000)
+        XCTAssertEqual(queued.presenceReports.map(\.faces), [0], "the 3 never left the Mac")
+        // And the sample that was on its way when the camera closed counts for nothing.
+        rig2.source.seeStale(5)
+        try await Task.sleep(nanoseconds: 50_000_000)
+        XCTAssertEqual(queued.presenceReports.map(\.faces), [0])
+    }
+
+    func test_missingFramesCloseTheMic() async throws {
+        let preview = try await client()
+        let rig = linkRig(preview)
+        await rig.turnLinkOn()
+        rig.clock.now = 1_000
+        rig.source.see(1)
+        await waitUntil("the microphone opens") { rig.capture.isRunning }
+        XCTAssertEqual(rig.store.status, .listening)
+        // The frames stop coming and nothing says why. Less than three seconds on, nothing has changed.
+        rig.clock.now = 3_999
+        rig.store.tick()
+        XCTAssertTrue(rig.capture.isRunning)
+        XCTAssertTrue(rig.observer.isWatching)
+        // Three seconds without a frame: nobody is seen, the camera is closed and the microphone with it.
+        rig.clock.now = 4_000
+        rig.store.tick()
+        XCTAssertFalse(rig.observer.isWatching)
+        XCTAssertFalse(rig.source.isOpen, "the camera that went quiet is closed")
+        XCTAssertFalse(rig.capture.isRunning, "no frames, no microphone")
+        XCTAssertEqual(rig.listener.state, .waiting)
+        await waitUntil("the core to be told nobody is there") { preview.presenceReports.map(\.faces) == [1, 0] }
+
+        // Five seconds later the camera is tried again, and a face brings the microphone back.
+        rig.clock.now = 8_999
+        rig.store.tick()
+        XCTAssertEqual(rig.source.startCount, 1)
+        rig.clock.now = 9_000
+        rig.store.tick()
+        XCTAssertEqual(rig.source.startCount, 2)
+        XCTAssertTrue(rig.observer.isWatching)
+        rig.source.see(1)
+        await waitUntil("the microphone opens again") { rig.capture.isRunning }
+
+        // Frames that keep coming are not silence: each one starts the three seconds again.
+        rig.clock.now = 11_000
+        rig.source.see(1)
+        try await Task.sleep(nanoseconds: 50_000_000)
+        rig.clock.now = 13_000
+        rig.store.tick()
+        XCTAssertTrue(rig.observer.isWatching, "the last frame was two seconds ago")
+        // A camera that is paused is not tried again behind Pause's back.
+        await rig.store.setPaused(true)
+        rig.clock.now = 60_000
+        rig.store.tick()
+        XCTAssertFalse(rig.source.isOpen)
+        XCTAssertEqual(rig.source.startCount, 2)
+    }
+
+    func test_cameraDisconnectStopsListening() async throws {
+        let preview = try await client()
+        let rig = linkRig(preview)
+        await rig.turnLinkOn()
+        rig.clock.now = 1_000
+        rig.source.see(1)
+        await waitUntil("the microphone opens") { rig.capture.isRunning }
+        // The camera is unplugged, or another app takes it, or the session fails: the source says so.
+        rig.source.lose()
+        await waitUntil("the camera to be closed") { !rig.observer.isWatching }
+        XCTAssertEqual(rig.source.stopCount, 1)
+        XCTAssertFalse(rig.source.isOpen)
+        XCTAssertFalse(rig.capture.isRunning, "nobody can be seen, so nothing is listened to")
+        XCTAssertEqual(rig.listener.state, .waiting)
+        XCTAssertNotNil(rig.observer.problem)
+        await waitUntil("the core to be told nobody is there") { preview.presenceReports.map(\.faces) == [1, 0] }
+
+        // While it is gone, trying again fails quietly and the microphone stays closed.
+        rig.source.failure = PresenceSourceError("This Mac has no camera Heron can use.")
+        rig.clock.now = 6_000
+        rig.store.tick()
+        XCTAssertFalse(rig.observer.isWatching)
+        XCTAssertEqual(rig.observer.problem, "This Mac has no camera Heron can use.")
+        XCTAssertFalse(rig.capture.isRunning)
+
+        // Plugged back in: the next try opens it, and a face brings the microphone back.
+        rig.source.failure = nil
+        rig.clock.now = 10_999
+        rig.store.tick()
+        XCTAssertFalse(rig.observer.isWatching, "the next try is five seconds after the last one")
+        rig.clock.now = 11_000
+        rig.store.tick()
+        XCTAssertTrue(rig.observer.isWatching)
+        XCTAssertTrue(rig.source.isOpen)
+        XCTAssertNil(rig.observer.problem)
+        rig.source.see(1)
+        await waitUntil("the microphone opens again") { rig.capture.isRunning }
     }
 
     func test_presenceSamplesSlowlyWhenTheKeyboardIsIdle() async throws {
@@ -792,13 +937,72 @@ final class AgentLinkTests: XCTestCase {
         rig.clock.now = 1_000
         rig.source.see(1)
         await waitUntil("the count") { preview.presenceReports.count == 1 }
-        XCTAssertEqual(rig.source.rates, [1.0, 0.2], "ten minutes without input: one frame every five seconds")
+        XCTAssertEqual(rig.source.rates, [1.0], "ten minutes without input: the camera is closed, not slowed down")
         rig.idle.now = 0
         rig.clock.now = 6_000
+        rig.observer.tick()
         rig.source.see(1)
         await waitUntil("the heartbeat") { preview.presenceReports.count == 2 }
-        XCTAssertEqual(rig.source.rates, [1.0, 0.2, 2.0], "input brings the faster rate back, as the ten seconds after a change are not over")
+        XCTAssertEqual(rig.source.rates, [1.0, 1.0, 2.0], "input brings the faster rate back, as the ten seconds after a change are not over")
+        XCTAssertTrue(rig.source.isOpen, "and the camera stays open")
         rig.observer.stop()
+    }
+
+    func test_idleModeStopsContinuousCapture() async throws {
+        let preview = try await client()
+        try await preview.setAgentLink(true)
+        let rig = linkRig(preview)
+        rig.idle.now = 601
+        rig.observer.start()
+        XCTAssertEqual(rig.source.startCount, 1)
+        rig.clock.now = 1_000
+        rig.source.see(1)
+        await waitUntil("the first frame") { preview.presenceReports.count == 1 }
+        // Ten minutes without input: one frame was enough, and the session stops, so the camera light goes off.
+        XCTAssertFalse(rig.source.isOpen)
+        XCTAssertEqual(rig.source.stopCount, 1)
+        XCTAssertTrue(rig.observer.isWatching, "the desk is still watched, a frame at a time")
+        XCTAssertEqual(rig.observer.faces, 1)
+
+        // It stays closed until five seconds are up.
+        rig.clock.now = 5_999
+        rig.observer.tick()
+        XCTAssertEqual(rig.source.startCount, 1)
+        XCTAssertFalse(rig.source.isOpen)
+        rig.clock.now = 6_000
+        rig.observer.tick()
+        XCTAssertEqual(rig.source.startCount, 2, "start, grab one sample, stop")
+        XCTAssertTrue(rig.source.isOpen)
+        rig.source.see(1)
+        await waitUntil("the second frame") { preview.presenceReports.count == 2 }
+        XCTAssertFalse(rig.source.isOpen)
+        XCTAssertEqual(rig.source.stopCount, 2)
+
+        // A frame that never comes is a camera that went quiet, and the next try is later still.
+        rig.clock.now = 11_000
+        rig.observer.tick()
+        XCTAssertEqual(rig.source.startCount, 3)
+        rig.clock.now = 14_000
+        rig.observer.tick()
+        XCTAssertFalse(rig.observer.isWatching)
+        XCTAssertEqual(rig.source.stopCount, 3)
+        rig.clock.now = 19_000
+        rig.observer.tick()
+        XCTAssertEqual(rig.source.startCount, 4)
+        rig.source.see(1)
+        await waitUntil("the frame after the gap") { preview.presenceReports.map(\.faces) == [1, 1, 0, 1] }
+        XCTAssertFalse(rig.source.isOpen)
+
+        // Input: the next frame finds the owner back, and the camera goes on running.
+        rig.idle.now = 0
+        rig.clock.now = 24_000
+        rig.observer.tick()
+        rig.source.see(1)
+        await waitUntil("the frame after input") { preview.presenceReports.count == 5 }
+        XCTAssertTrue(rig.source.isOpen, "back to continuous capture")
+        XCTAssertEqual(rig.source.startCount, 5)
+        rig.observer.stop()
+        XCTAssertFalse(rig.source.isOpen)
     }
 
     func test_presenceKeepsNoFrame() async throws {
@@ -896,6 +1100,37 @@ final class AgentLinkTests: XCTestCase {
         XCTAssertEqual(blind.listener.state, .unavailable("This version of macOS doesn't say which apps are using the microphone."))
         XCTAssertFalse(blind.capture.isRunning)
         XCTAssertEqual(blind.capture.startCount, 0)
+    }
+
+    func test_callStartedBetweenTicksBlocksPost() async throws {
+        let preview = try await client()
+        let rig = linkRig(preview)
+        rig.listener.start()
+        // A call starts after the last look and before the next tick: the microphone does not open for someone who walks up.
+        rig.calls.inCall = true
+        rig.listener.setPresent(true)
+        XCTAssertEqual(rig.listener.state, .pausedForCall)
+        XCTAssertFalse(rig.capture.isRunning)
+        XCTAssertEqual(rig.capture.startCount, 0)
+
+        // It ends, and listening starts. A second call starts while a phrase is being recognized: the phrase is not sent, and
+        // the microphone closes without waiting for the tick.
+        rig.calls.inCall = false
+        rig.listener.tick()
+        XCTAssertTrue(rig.capture.isRunning)
+        rig.calls.inCall = true
+        rig.capture.hear(HeardPhrase(words: "Heron, what's on today?"))
+        await waitUntil("the microphone to close") { !rig.capture.isRunning }
+        try await Task.sleep(nanoseconds: 50_000_000)
+        XCTAssertTrue(preview.sentUtterances.isEmpty, "a call is not transcribed, not even one phrase of it")
+        XCTAssertEqual(rig.listener.state, .pausedForCall)
+        XCTAssertFalse(rig.listener.isCapturing)
+
+        // With no call the same phrase goes through.
+        rig.calls.inCall = false
+        rig.listener.tick()
+        rig.capture.hear(HeardPhrase(words: "Heron, what's on today?"))
+        await waitUntil("the phrase to reach the core") { preview.sentUtterances.count == 1 }
     }
 
     func test_callDetectionIgnoresHeronsOwnInputAndOtherPlayback() {
@@ -1008,6 +1243,100 @@ final class AgentLinkTests: XCTestCase {
         XCTAssertNil(CallDetection.browser(bundleID: "com.google.ChromeRemoteDesktop"))
         XCTAssertNil(CallDetection.browser(bundleID: nil))
         XCTAssertEqual(CallDetection.browser(bundleID: "com.google.chrome.helper"), "com.google.Chrome")
+    }
+
+    func test_safariWebKitAudioWithMeetPausesListener() async throws {
+        let preview = try await client()
+        let bench = MeetBench(preview: preview, now: now)
+        let rig = bench.rig
+        rig.listener.start()
+        rig.listener.setPresent(true)
+        XCTAssertTrue(rig.capture.isRunning)
+
+        // Safari's sound comes from WebKit's GPU process, not from a process named Safari; its windows are Safari's.
+        bench.processes.all = [AudioProcess(pid: 900_010, bundleID: "com.apple.WebKit.GPU", runningInput: false, runningOutput: true)]
+        bench.titles.byBundle = ["com.apple.Safari": ["Weekly sync - Google Meet"]]
+        rig.listener.tick()
+        XCTAssertFalse(rig.capture.isRunning, "a Meet call in Safari is not transcribed")
+        XCTAssertEqual(rig.listener.state, .pausedForCall)
+        XCTAssertEqual(bench.titles.reads, ["com.apple.Safari"], "only Safari's windows are asked about")
+
+        // The same sound with no Meet window is a video, and WebKit processes that are quiet are not asked about at all.
+        bench.titles.byBundle = ["com.apple.Safari": ["Lo-fi beats - YouTube"]]
+        rig.listener.tick()
+        XCTAssertEqual(rig.listener.state, .listening)
+        let reads = bench.titles.reads.count
+        bench.processes.all = [AudioProcess(pid: 900_011, bundleID: "com.apple.WebKit.WebContent", runningInput: false, runningOutput: false)]
+        bench.titles.byBundle = ["com.apple.Safari": ["Weekly sync - Google Meet"]]
+        rig.listener.tick()
+        XCTAssertEqual(rig.listener.state, .listening)
+        XCTAssertEqual(bench.titles.reads.count, reads)
+
+        // Firefox plays through its plugin container, and Meet in Chrome is not Firefox's call.
+        bench.processes.all = [AudioProcess(pid: 900_012, bundleID: "org.mozilla.plugincontainer", runningInput: false, runningOutput: true)]
+        bench.titles.byBundle = ["com.google.Chrome": ["Weekly sync - Google Meet"], "org.mozilla.firefox": ["Mozilla Firefox"]]
+        rig.listener.tick()
+        XCTAssertEqual(rig.listener.state, .listening)
+        bench.titles.byBundle = ["org.mozilla.firefox": ["Weekly sync - Google Meet"]]
+        rig.listener.tick()
+        XCTAssertEqual(rig.listener.state, .pausedForCall)
+        XCTAssertEqual(bench.titles.reads.last, "org.mozilla.firefox")
+
+        XCTAssertEqual(CallDetection.browser(bundleID: "com.apple.WebKit.GPU"), "com.apple.Safari")
+        XCTAssertEqual(CallDetection.browser(bundleID: "com.apple.WebKit.WebContent.Safari"), "com.apple.Safari")
+        XCTAssertEqual(CallDetection.browser(bundleID: "org.mozilla.plugincontainer"), "org.mozilla.firefox")
+        XCTAssertNil(CallDetection.browser(bundleID: "com.apple.webinspector"), "only WebKit's own processes stand for Safari")
+    }
+
+    func test_faceTimeConferenceDaemonIsACall() async throws {
+        let preview = try await client()
+        let bench = MeetBench(preview: preview, now: now)
+        let rig = bench.rig
+        rig.listener.start()
+        rig.listener.setPresent(true)
+        XCTAssertTrue(rig.capture.isRunning)
+
+        // A FaceTime call plays from the conference daemon while the microphone is muted.
+        bench.processes.all = [AudioProcess(pid: 900_020, bundleID: "com.apple.avconferenced", runningInput: false, runningOutput: true)]
+        rig.listener.tick()
+        XCTAssertFalse(rig.capture.isRunning)
+        XCTAssertEqual(rig.listener.state, .pausedForCall)
+        XCTAssertTrue(bench.titles.reads.isEmpty, "no window title is needed to know it is a call")
+
+        // Idle, the daemon is not a call.
+        bench.processes.all = [AudioProcess(pid: 900_020, bundleID: "com.apple.avconferenced", runningInput: false, runningOutput: false)]
+        rig.listener.tick()
+        XCTAssertEqual(rig.listener.state, .listening)
+        XCTAssertTrue(CallDetection.isCallApp(bundleID: "com.apple.avconferenced"))
+    }
+
+    func test_meetCodeTitlePausesListener() async throws {
+        let preview = try await client()
+        let bench = MeetBench(preview: preview, now: now)
+        let rig = bench.rig
+        rig.listener.start()
+        rig.listener.setPresent(true)
+
+        // Once you are in a call, Meet names the tab "Meet - abc-defg-hij".
+        bench.processes.all = [MeetBench.chrome()]
+        bench.titles.byBundle = ["com.google.Chrome": ["Inbox - Mail", "Meet - abc-defg-hij"]]
+        rig.listener.tick()
+        XCTAssertFalse(rig.capture.isRunning, "a Meet call is not transcribed")
+        XCTAssertEqual(rig.listener.state, .pausedForCall)
+        bench.titles.byBundle = ["com.google.Chrome": ["Meet – abc-defg-hij"]]
+        rig.listener.tick()
+        XCTAssertEqual(rig.listener.state, .pausedForCall, "with an en dash too")
+        bench.titles.byBundle = ["com.google.Chrome": ["Meet - Acme roadmap"]]
+        rig.listener.tick()
+        XCTAssertEqual(rig.listener.state, .listening, "'Meet - ' with no meeting code is not a call")
+
+        for title in ["Meet - abc-defg-hij", "meet – ABC-DEFG-HIJ", "  Meet - abc-defg-hij - Google Chrome", "Meet - abc-defg-hij (1)"] {
+            XCTAssertTrue(CallDetection.namesGoogleMeet(title), title)
+        }
+        for title in ["Meet - ", "Meet - abc-defg", "Meet - abcd-efgh-ijk", "Meet - abc-defg-hijk", "Meet - abc-defg-hi1",
+                      "Meet abc-defg-hij", "Meeting - abc-defg-hij", "Meet the team - abc-defg-hij", "Notes: Meet - abc-defg-hij"] {
+            XCTAssertFalse(CallDetection.namesGoogleMeet(title), title)
+        }
     }
 
     func test_meetRuleOffWithoutScreenRecording() async throws {
@@ -1208,6 +1537,72 @@ final class AgentLinkTests: XCTestCase {
         }
         await waitUntil("the reply to be read") { !preview.speakRequests.isEmpty }
         await waitUntil("the desk session to be listed") { model.chat.heardAtDesk.first?.origin == "desk" }
+    }
+
+    func test_replyAfterLockIsNotReadAloud() async throws {
+        let preview = try await client()
+        let rig = linkRig(preview)
+        let model = AppModel(client: preview, audio: rig.audio, capture: FakeTalkCapture(), link: rig.store, now: { self.now })
+        await rig.turnLinkOn()
+        rig.source.see(1)
+        await waitUntil("the microphone opens") { rig.capture.isRunning }
+        let stream = preview.events(since: nil)
+        rig.capture.hear(HeardPhrase(words: "Heron, what's on today?"))
+        await waitUntil("a run to start") { preview.sentUtterances.count == 1 }
+        // The screen locks before the answer is in: it is shown, and not said.
+        rig.watcher.fire(locked: true)
+        await routeUntilRunEnds(stream, to: model)
+        try await Task.sleep(nanoseconds: 50_000_000)
+        XCTAssertTrue(preview.speakRequests.isEmpty, "a locked screen answers nothing")
+        XCTAssertTrue(rig.engine.scheduled.isEmpty)
+
+        // Nothing is wrong with the speaker: once the screen is unlocked, a spoken turn is read.
+        rig.watcher.fire(locked: false)
+        let next = preview.events(since: nil)
+        await model.voice.apply("what's on my calendar", chat: model.chat)
+        await routeUntilRunEnds(next, to: model)
+        await waitUntil("the reply to be read") { !preview.speakRequests.isEmpty }
+    }
+
+    func test_replyAfterPauseIsNotReadAloud() async throws {
+        let preview = try await client()
+        let rig = linkRig(preview)
+        let model = AppModel(client: preview, audio: rig.audio, capture: FakeTalkCapture(), link: rig.store, now: { self.now })
+        await rig.turnLinkOn()
+        rig.source.see(1)
+        await waitUntil("the microphone opens") { rig.capture.isRunning }
+        let stream = preview.events(since: nil)
+        rig.capture.hear(HeardPhrase(words: "Heron, what's on today?"))
+        await waitUntil("a run to start") { preview.sentUtterances.count == 1 }
+        // The owner pauses Agent Link before the answer is in: the phrase heard at the desk is not answered aloud.
+        await rig.store.setPaused(true)
+        await routeUntilRunEnds(stream, to: model)
+        try await Task.sleep(nanoseconds: 50_000_000)
+        XCTAssertTrue(preview.speakRequests.isEmpty, "a desk phrase is not answered while Agent Link is paused")
+
+        // Paused, Talk still answers (agent-link.md §5: "Talk only").
+        let next = preview.events(since: nil)
+        await model.voice.apply("what's on my calendar", chat: model.chat)
+        await routeUntilRunEnds(next, to: model)
+        await waitUntil("the Talk reply to be read") { !preview.speakRequests.isEmpty }
+        await waitUntil("the Talk reply to finish") { !rig.audio.isSpeaking }
+
+        // Switched off, it is the same: what was heard at the desk is not answered, and Talk is.
+        await rig.store.setPaused(false)
+        // The camera is new after Pause and Heron's own voice has been quiet for longer than the echo margin: the clock is
+        // manual, so it moves on by hand, or the listener would still wait out the end of the Talk reply.
+        rig.clock.now += 2_000
+        rig.source.see(1)
+        await waitUntil("the microphone opens again") { rig.capture.isRunning }
+        let spoken = preview.speakRequests.count
+        let desk = preview.sentUtterances.count
+        let third = preview.events(since: nil)
+        rig.capture.hear(HeardPhrase(words: "Heron, what's on today?"))
+        await waitUntil("a second desk run to start") { preview.sentUtterances.count == desk + 1 }
+        await rig.store.setSwitch(false)
+        await routeUntilRunEnds(third, to: model)
+        try await Task.sleep(nanoseconds: 50_000_000)
+        XCTAssertEqual(preview.speakRequests.count, spoken, "Agent Link is off: a desk phrase is not answered aloud")
     }
 
     func test_menuShowsWatchingListeningSpeaking() async throws {
@@ -1559,8 +1954,8 @@ final class MeetBench {
 /// The camera, counting faces: `see` is a frame with that many in it. It keeps no frame because it has none.
 final class FakePresenceSource: PresenceSource, @unchecked Sendable {
     private let lock = NSLock()
-    private var handler: (@Sendable (Int) -> Void)?
-    private var everHandler: (@Sendable (Int) -> Void)?
+    private var handler: (@Sendable (Int?) -> Void)?
+    private var everHandler: (@Sendable (Int?) -> Void)?
     private var starts = 0
     private var stops = 0
     private var rateLog: [Double] = []
@@ -1572,9 +1967,9 @@ final class FakePresenceSource: PresenceSource, @unchecked Sendable {
     var rates: [Double] { lock.withLock { rateLog } }
     var isOpen: Bool { lock.withLock { handler != nil } }
     /// The newest callback the observer gave, still held after the camera closed.
-    var lastHandler: (@Sendable (Int) -> Void)? { lock.withLock { everHandler } }
+    var lastHandler: (@Sendable (Int?) -> Void)? { lock.withLock { everHandler } }
 
-    func start(framesPerSecond: Double, onFaces: @escaping @Sendable (Int) -> Void) throws {
+    func start(framesPerSecond: Double, onFaces: @escaping @Sendable (Int?) -> Void) throws {
         if let failure { throw failure }
         lock.withLock {
             starts += 1
@@ -1595,6 +1990,10 @@ final class FakePresenceSource: PresenceSource, @unchecked Sendable {
 
     /// A frame with `faces` in it, while the camera is open.
     func see(_ faces: Int) { lock.withLock { handler }?(faces) }
+
+    /// The camera stopped by itself (an error, an interruption, the device unplugged): the source says so. It stays open until
+    /// the observer closes it, as a real session does.
+    func lose() { lock.withLock { handler }?(nil) }
 
     /// A frame that was already on its way when the camera closed.
     func seeStale(_ faces: Int) { lock.withLock { everHandler }?(faces) }

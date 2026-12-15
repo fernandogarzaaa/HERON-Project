@@ -90,6 +90,8 @@ public final class AppModel {
     @ObservationIgnored private var spokenRuns: Set<String> = []
     @ObservationIgnored private var finishedReplies: [(runID: String, text: String)] = []
     @ObservationIgnored private var readRuns: Set<String> = []
+    /// The runs among `spokenRuns` that a phrase heard at the desk started.
+    @ObservationIgnored private var deskRuns: Set<String> = []
 
     /// - Parameters:
     ///   - audio: Heron's voice. The app builds one on the shared audio engine; tests pass one with a fake engine.
@@ -134,7 +136,7 @@ public final class AppModel {
         voice.onOpenChanged = { [weak self] open in self?.link.talkOpened(open) }
         voice.onMuted = { [weak self] untilMs in self?.link.muted(untilMs: untilMs) }
         // What the desk listener hears starts runs like Talk does: its replies are read aloud, and the risk notice comes first.
-        self.link.listener.onReplyStarted = { [weak self] runID in self?.replyIsSpoken(runID: runID) }
+        self.link.listener.onReplyStarted = { [weak self] runID in self?.replyIsSpoken(runID: runID, fromDesk: true) }
         self.link.listener.onRiskNotice = { [weak self] in self?.chat.requestRiskNotice() }
         voice.onUtterance = { [weak self] phrase in
             guard let self else { return }
@@ -313,9 +315,14 @@ public final class AppModel {
 
     // MARK: Speech
 
-    /// A spoken turn started a run: its reply is read aloud, whichever conversation it lands in.
-    public func replyIsSpoken(runID: String) {
+    /// A spoken turn started a run: its reply is read aloud, whichever conversation it lands in. `fromDesk` is a hands-free
+    /// phrase heard at the desk, which Pause, a locked screen and switching Agent Link off all silence (agent-link.md §5).
+    public func replyIsSpoken(runID: String, fromDesk: Bool = false) {
         spokenRuns.insert(runID)
+        if fromDesk {
+            deskRuns.insert(runID)
+            if deskRuns.count > 64 { deskRuns = [runID] }
+        }
         if let done = finishedReplies.first(where: { $0.runID == runID }) { read(runID: runID, text: done.text) }
     }
 
@@ -333,10 +340,25 @@ public final class AppModel {
         }
     }
 
+    /// Whether Agent Link's controls let this reply be spoken now (agent-link.md §5, "Controls"). A locked screen answers
+    /// nothing. While Agent Link is paused or off, only what the owner said to Talk is answered: a phrase heard at the desk
+    /// is dropped, as it may have been heard before the owner paused it.
+    private func mayRead(runID: String) -> Bool {
+        if link.isLocked { return false }
+        guard deskRuns.contains(runID) else { return true }
+        return link.isOn && !link.isPaused
+    }
+
     private func read(runID: String, text: String) {
+        guard mayRead(runID: runID) else {
+            spokenRuns.remove(runID)
+            deskRuns.remove(runID)
+            return
+        }
         guard readRuns.insert(runID).inserted else { return }
         if readRuns.count > 64 { readRuns = [runID] }
         spokenRuns.remove(runID)
+        deskRuns.remove(runID)
         audio.enqueue(text, agent: chat.agent(ofRun: runID) ?? chat.selectedAgentID)
     }
 
