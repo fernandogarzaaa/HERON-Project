@@ -45,8 +45,9 @@ public struct PermitProposal: Sendable, Equatable {
 }
 
 /// The app's own surfaces: the permit sheet, step cards, the pill's pause. Drawn and answered
-/// by the app only; no other client can answer them (CQ5).
-public protocol DriverPresenter: AnyObject {
+/// by the app only; no other client can answer them (CQ5). Sendable: the driver actor holds it
+/// and awaits it from its own executor.
+public protocol DriverPresenter: AnyObject, Sendable {
     /// Shows the permit sheet. Returns the (possibly narrowed) proposal, or nil for Cancel.
     func askPermit(_ proposal: PermitProposal) async -> PermitProposal?
     func askStep(_ card: StepCard) async -> StepChoice
@@ -54,7 +55,8 @@ public protocol DriverPresenter: AnyObject {
 }
 
 /// Hooks for the co-pilot overlays (ghost cursor, dedicated display). No-ops by default.
-public protocol DriverOverlay: AnyObject {
+/// Sendable: the driver actor holds it and calls it from its own executor.
+public protocol DriverOverlay: AnyObject, Sendable {
     /// Called before an action on `frame` (global, top-left origin); the driver waits for it.
     func willAct(on frame: CGRect, bundleID: String) async
     /// Whether a window may be acted on; `nil` means yes. A refusal answers that code.
@@ -85,7 +87,9 @@ public actor DriverBridge {
         public init() {}
     }
 
-    public let book: PermitBook
+    /// Nonisolated: the book is locked, not actor-isolated (see `PermitBook`), so the stop
+    /// shortcut on the main actor reads and clears it without waiting for the driver (G5).
+    public nonisolated let book: PermitBook
     private let desktop: Desktop
     private weak var presenter: DriverPresenter?
     private weak var overlay: DriverOverlay?
@@ -455,8 +459,10 @@ public actor DriverBridge {
         return desktop.open(bundleID: bundle, activate: true)
     }
 
-    /// The stop shortcut, the pill's Stop, a card's Stop driving. Clears the permit at once.
-    public nonisolated func stopNow() {
-        book.end()
+    /// The stop shortcut, the pill's Stop, a card's Stop driving. Clears the permit at once and
+    /// answers the id of the permit it ended, if one was live, so the app can tell the core.
+    @discardableResult
+    public nonisolated func stopNow() -> String? {
+        book.endAny()
     }
 }

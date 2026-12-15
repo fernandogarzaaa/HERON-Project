@@ -11,7 +11,10 @@ import Foundation
 /// Co-pilot rule: the default actions (`perform`, `insertText`, `scroll`) never move the
 /// owner's pointer and never take keyboard focus. The `post…` calls do, and the driver only
 /// reaches them after a step card.
-public protocol Desktop: AnyObject {
+///
+/// Sendable: the driver actor holds it and calls it from its own executor. Implementations
+/// guard their own state (a lock, or none to guard).
+public protocol Desktop: AnyObject, Sendable {
     /// The bundle ID of the app the owner has in front.
     func frontmostBundleID() -> String?
     /// The app's display name and `LSApplicationCategoryType`, when it is installed.

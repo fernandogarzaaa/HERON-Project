@@ -14,8 +14,13 @@ public final class PermitBook: @unchecked Sendable {
     private let lock = NSLock()
     private var live: Live?
     private let now: @Sendable () -> Date
+    private var changeHandler: (@Sendable (Live?) -> Void)?
     /// Called with the permit (or nil) whenever it changes, for the pill and the overlays.
-    public var onChange: (@Sendable (Live?) -> Void)?
+    /// Set from the main actor and read from the driver, so it is kept under the lock too.
+    public var onChange: (@Sendable (Live?) -> Void)? {
+        get { locked { changeHandler } }
+        set { locked { changeHandler = newValue } }
+    }
 
     public init(now: @escaping @Sendable () -> Date = { Date() }) {
         self.now = now
@@ -74,6 +79,19 @@ public final class PermitBook: @unchecked Sendable {
             return true
         }
         if ended { onChange?(nil) }
+        return ended
+    }
+
+    /// Ends whatever permit is live and answers its id, in one step under the lock, so the
+    /// stop shortcut can't end one permit and report another.
+    @discardableResult
+    public func endAny() -> String? {
+        let ended: String? = locked {
+            guard let l = live else { return nil }
+            live = nil
+            return l.permit.id
+        }
+        if ended != nil { onChange?(nil) }
         return ended
     }
 

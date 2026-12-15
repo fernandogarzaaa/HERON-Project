@@ -46,13 +46,14 @@ final class SystemDesktop: Desktop, @unchecked Sendable {
         let config = NSWorkspace.OpenConfiguration()
         config.activates = activate
         let done = DispatchSemaphore(value: 0)
-        var ok = false
+        // The completion runs on another queue: the answer goes through a locked box, never a captured var.
+        let opened = OpenResult()
         NSWorkspace.shared.openApplication(at: url, configuration: config) { app, error in
-            ok = app != nil && error == nil
+            opened.set(app != nil && error == nil)
             done.signal()
         }
         _ = done.wait(timeout: .now() + 10)
-        return ok
+        return opened.value
     }
 
     // MARK: Reading
@@ -248,5 +249,23 @@ final class SystemDesktop: Desktop, @unchecked Sendable {
         // kCGAnyInputEventType. PT-C3: whether posted events from a private source leave this alone.
         guard let any = CGEventType(rawValue: ~0) else { return .infinity }
         return CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: any)
+    }
+}
+
+/// `open`'s answer, written by NSWorkspace's completion queue and read after the wait.
+private final class OpenResult: @unchecked Sendable {
+    private let lock = NSLock()
+    private var ok = false
+
+    func set(_ value: Bool) {
+        lock.lock()
+        ok = value
+        lock.unlock()
+    }
+
+    var value: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return ok
     }
 }

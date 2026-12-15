@@ -53,10 +53,9 @@ enum ComputerUseApp {
 
     /// The stop shortcut, the pill's Stop: the permit goes from the app at once, then the core is told.
     static func stopDriving() {
-        guard let bridge else { return }
-        let permit = bridge.book.current?.permit.id
-        bridge.stopNow()
-        if let permit, let connection { Task { await connection.end(permit: permit) } }
+        // `stopNow` is nonisolated and locked, so this never waits on the driver actor (G5).
+        guard let permit = bridge?.stopNow(), let connection else { return }
+        Task { await connection.end(permit: permit) }
     }
 
     private static func run(bridge: DriverBridge, connection: DriverConnection, book: PermitBook) async {
@@ -143,7 +142,7 @@ final class AlertPresenter: DriverPresenter {
 final class DrivingPill: NSObject {
     private var panel: NSPanel?
     private lazy var label = NSTextField(labelWithString: "")
-    var onStop: (() -> Void)?
+    var onStop: (@MainActor () -> Void)?
 
     func show(_ live: PermitBook.Live?) {
         guard let live else {
