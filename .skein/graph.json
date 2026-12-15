@@ -93,10 +93,20 @@
     },
     "retry_at": null,
     "retry_backoff_seconds": 60.0,
-    "shipped": {},
+    "shipped": {
+      "local-sync/agent-link-p2": {
+        "base_commit": "2f2ed3a04de795be23d39a94911f12ef686fe148",
+        "diverged": true,
+        "forced": true,
+        "merge_commit": "385c2b6df26ae9f4a5140668dad578a874d19d72",
+        "result_commit": "48305082f8a229fdd88040eef8293d787d52547e",
+        "shipped_at": "2026-12-15T02:58:03.125838+00:00",
+        "target_branch": "local-sync/agent-link-p2"
+      }
+    },
     "status": "done",
     "title": "Google Meet call rule with Screen Recording",
-    "version": 25,
+    "version": 26,
     "worktree": {
       "base_branch": "local-sync/agent-link-p2",
       "base_commit": "2f2ed3a04de795be23d39a94911f12ef686fe148",
@@ -122,7 +132,7 @@
       "claim_token": "875fd6be39fd49e78019b3cdb9c7bae0",
       "claimed_at": "2026-12-15T02:06:02.062001+00:00",
       "holder": "agent-1",
-      "last_heartbeat": "2026-12-15T02:19:35.220163+00:00",
+      "last_heartbeat": "2026-12-15T02:57:48.875504+00:00",
       "node_version": 1,
       "ttl_seconds": 1800,
       "worker_id": "agent-1"
@@ -147,7 +157,7 @@
     "shipped": {},
     "status": "in_progress",
     "title": "Kill Phase 2 surviving mutants",
-    "version": 30,
+    "version": 106,
     "worktree": {
       "base_branch": "local-sync/agent-link-p2",
       "base_commit": "e118d0dfd7cdd919194dbfb97ec9e9676ee1d17f",
