@@ -70,7 +70,7 @@
       "claim_token": "ce9600dfa5234691a9e809fd954a2381",
       "claimed_at": "2026-12-15T03:15:15.202756+00:00",
       "holder": "agent-2",
-      "last_heartbeat": "2026-12-15T03:40:29.190913+00:00",
+      "last_heartbeat": "2026-12-15T04:10:07.012506+00:00",
       "node_version": 1,
       "ttl_seconds": 1800,
       "worker_id": "agent-2"
@@ -95,7 +95,7 @@
     "shipped": {},
     "status": "in_progress",
     "title": "Phase 2 review fixes, Mac app",
-    "version": 53,
+    "version": 112,
     "worktree": {
       "base_branch": "local-sync/agent-link-p2",
       "base_commit": "737427f44a2fd26c6359ade9f5e337799dd1977f",
@@ -240,15 +240,15 @@
     ],
     "change_policy": "warn",
     "claim": {
-      "attempt_id": null,
-      "base_branch": null,
-      "claim_token": null,
-      "claimed_at": null,
-      "holder": null,
-      "last_heartbeat": null,
-      "node_version": null,
-      "ttl_seconds": null,
-      "worker_id": null
+      "attempt_id": "6eb156f7620e4c4b8f5c86c5665e428e",
+      "base_branch": "local-sync/agent-link-p2",
+      "claim_token": "5ae10411cf7b43ae8d881ae24f98083c",
+      "claimed_at": "2026-12-15T04:10:15.152046+00:00",
+      "holder": "agent-1",
+      "last_heartbeat": "2026-12-15T04:10:15.152046+00:00",
+      "node_version": 192,
+      "ttl_seconds": 1800,
+      "worker_id": "agent-1"
     },
     "depends_on": [],
     "evidence": [
@@ -277,12 +277,12 @@
     "rejected_count": 0,
     "removed": false,
     "result": null,
-    "retry_at": "2026-12-15T03:41:38.950703+00:00",
+    "retry_at": null,
     "retry_backoff_seconds": 60.0,
     "shipped": {},
-    "status": "unclaimed",
+    "status": "claimed",
     "title": "Kill Phase 2 surviving mutants",
-    "version": 192,
+    "version": 193,
     "worktree": {
       "base_branch": "local-sync/agent-link-p2",
       "base_commit": "e118d0dfd7cdd919194dbfb97ec9e9676ee1d17f",
