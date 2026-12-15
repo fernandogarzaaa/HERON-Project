@@ -1,6 +1,15 @@
 {
   "AL-P2-fixcore": {
-    "attempts": [],
+    "attempts": [
+      {
+        "attempt_id": "e09f0014e0c9472b88e3d18ac4122499",
+        "ended_at": "2026-12-15T12:25:47.781386+00:00",
+        "error": "",
+        "holder": "agent-1",
+        "outcome": "done",
+        "started_at": "2026-12-15T12:06:56.045245+00:00"
+      }
+    ],
     "attempts_used": 0,
     "backend": "claude_build_rust",
     "backend_config": {
@@ -13,21 +22,33 @@
     ],
     "change_policy": "warn",
     "claim": {
-      "attempt_id": "e09f0014e0c9472b88e3d18ac4122499",
-      "base_branch": "f05cc5af870dd33d2a62cbd592bb866510681b32",
-      "claim_token": "304a065d56254431a1bc83cc4a9d7a7b",
-      "claimed_at": "2026-12-15T12:06:56.045245+00:00",
-      "holder": "agent-1",
-      "last_heartbeat": "2026-12-15T12:06:56.045245+00:00",
-      "node_version": 1,
-      "ttl_seconds": 1800,
-      "worker_id": "agent-1"
+      "attempt_id": null,
+      "base_branch": null,
+      "claim_token": null,
+      "claimed_at": null,
+      "holder": null,
+      "last_heartbeat": null,
+      "node_version": null,
+      "ttl_seconds": null,
+      "worker_id": null
     },
     "depends_on": [
       "AL-P2-mut"
     ],
-    "evidence": [],
-    "handoff_note": null,
+    "evidence": [
+      {
+        "command": "env -u OPENROUTER_API_KEY cargo test --locked && cargo clippy --locked --all-targets -- -D warnings && bash eval/require-tests.sh --lib -- spoken_not_now_never_shortens_a_mute dmarc_fail_on_one_copy_vetoes_its_twins known_sender_count_ignores_duplicate_copies alert_not_marked_spoken_when_paused_at_publish dmarc_header_from_must_match_sender_domain injected_dmarc_in_property_value_is_ignored",
+        "duration_ms": 51270,
+        "exit_code": 0,
+        "output_ref": "/Users/inan/Documents/PERSONAL/HERON-Project/.claude/worktrees/agent-link-p2/.skein/evidence/AL-P2-fixcore_20261215T122456262494_0.log"
+      },
+      {
+        "command": "<adapter:claude_build_rust>",
+        "exit_code": 0,
+        "output_ref": "/Users/inan/Documents/PERSONAL/HERON-Project/.claude/worktrees/agent-link-p2/.skein/evidence/AL-P2-fixcore_20261215T122547535772_adapter.log"
+      }
+    ],
+    "handoff_note": "Done. Verification passed. Last output: Language server \"plugin:rust-analyzer-lsp:rust-analyzer\" couldn't start. Start claude --debug in a terminal and have Claude work on a file that server handles. The debug log may have the reason.",
     "id": "AL-P2-fixcore",
     "integration_for": null,
     "intent": {
@@ -39,13 +60,61 @@
     "max_retries": 4,
     "rejected_count": 0,
     "removed": false,
-    "result": null,
+    "result": {
+      "attempt_id": "e09f0014e0c9472b88e3d18ac4122499",
+      "base_commit": "f05cc5af870dd33d2a62cbd592bb866510681b32",
+      "changed_files": [
+        "src/app.rs",
+        "src/link/mod.rs",
+        "src/link/speak_first.rs",
+        "src/link/triage.rs",
+        "src/mail.rs",
+        "src/server.rs",
+        "src/sources.rs",
+        "src/store.rs"
+      ],
+      "commit": "657c0b0df6b6194bfe72d11b4d73a335e4b18e52",
+      "diff_stats": {
+        "src/app.rs": {
+          "added": 72,
+          "deleted": 11
+        },
+        "src/link/mod.rs": {
+          "added": 7,
+          "deleted": 0
+        },
+        "src/link/speak_first.rs": {
+          "added": 15,
+          "deleted": 0
+        },
+        "src/link/triage.rs": {
+          "added": 12,
+          "deleted": 1
+        },
+        "src/mail.rs": {
+          "added": 83,
+          "deleted": 40
+        },
+        "src/server.rs": {
+          "added": 25,
+          "deleted": 1
+        },
+        "src/sources.rs": {
+          "added": 1,
+          "deleted": 1
+        },
+        "src/store.rs": {
+          "added": 139,
+          "deleted": 12
+        }
+      }
+    },
     "retry_at": null,
     "retry_backoff_seconds": 60.0,
     "shipped": {},
-    "status": "claimed",
+    "status": "done",
     "title": "Phase 2 review fixes, core",
-    "version": 3,
+    "version": 41,
     "worktree": {
       "base_branch": "f05cc5af870dd33d2a62cbd592bb866510681b32",
       "base_commit": "f05cc5af870dd33d2a62cbd592bb866510681b32",
