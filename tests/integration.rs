@@ -1680,3 +1680,37 @@ async fn api_ask_rules_round_trip() {
     assert!(Config::read_saved(&dir.path().join("home")).unwrap().permissions.ask.is_empty());
     assert_eq!(delete("shell:*git push*").await.unwrap().status().as_u16(), 404);
 }
+
+/// Memory review (Phase 2): an outside memory is listed unconfirmed, rewording it with `revise` keeps it
+/// waiting and keeps the old wording as history, confirming it makes it the owner's, and deleting it
+/// removes it. An unknown id is 404 for both new routes.
+#[tokio::test(flavor = "multi_thread")]
+async fn api_memory_review_round_trip() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = scripted_app(dir.path(), vec![], |_| {}).await;
+    let api = serve(app.clone()).await;
+    let id = api.post_json("/memories", json!({"content": "Maria leads procurement at Northwind", "kind": "person", "source": "email", "confirmed": false})).await["id"].as_i64().unwrap();
+    let listed = api.get_json("/memories").await;
+    let row = listed.as_array().unwrap().iter().find(|m| m["id"] == id).cloned().unwrap();
+    assert_eq!(row["confirmed"], false, "an outside memory waits for the owner: {row}");
+
+    let revised = api.post_json(&format!("/memories/{id}/revise"), json!({"content": "Maria Alvarez leads procurement at Northwind"})).await;
+    let new_id = revised["id"].as_i64().unwrap();
+    assert_eq!(revised["confirmed"], false, "rewording does not confirm it");
+    let history = api.get_json(&format!("/memories/{new_id}/history")).await;
+    assert_eq!(history["history"], json!(["Maria leads procurement at Northwind"]));
+    let texts: Vec<String> = api.get_json("/memories").await.as_array().unwrap().iter().map(|m| m["content"].as_str().unwrap().to_string()).collect();
+    assert_eq!(texts, vec!["Maria Alvarez leads procurement at Northwind".to_string()], "only the current wording is listed");
+
+    assert_eq!(api.post_json(&format!("/memories/{new_id}/confirm"), json!({})).await["confirmed"], true);
+    let row = api.get_json("/memories").await.as_array().unwrap()[0].clone();
+    assert_eq!(row["confirmed"], true);
+
+    assert_eq!(api.status_of_post(&format!("/memories/{new_id}/revise"), json!({"content": "x"})).await, 400);
+    assert_eq!(api.status_of_post("/memories/99999/revise", json!({"content": "no such memory"})).await, 404);
+    assert_eq!(api.get("/memories/99999/history").send().await.unwrap().status().as_u16(), 404);
+
+    let deleted = api.http.delete(format!("{}/api/memories/{new_id}", api.base)).header("x-heron-token", &api.token).send().await.unwrap();
+    assert!(deleted.status().is_success());
+    assert!(api.get_json("/memories").await.as_array().unwrap().is_empty());
+}

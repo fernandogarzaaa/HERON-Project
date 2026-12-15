@@ -487,6 +487,29 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
         }
     }
 
+    /// As the core does: the new wording gets a new row, the old one becomes history, and the standing is kept.
+    public func reviseMemory(id: Int, content: String) async throws -> Int {
+        try with { d in
+            let text = content.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard text.count >= 3 else { throw CoreError.failed("Write what Heron should remember.") }
+            guard let i = d.memories.firstIndex(where: { $0.id == id }) else { throw CoreError.notFound }
+            let old = d.memories[i]
+            if old.content == text { return id }
+            let newID = (d.memories.map(\.id).max() ?? 0) + 1
+            d.memories[i] = Memory(id: newID, kind: old.kind, content: text, source: old.confirmed ? "user" : old.source,
+                                   confirmed: old.confirmed, uses: old.uses, createdAt: old.createdAt)
+            d.memoryHistories[newID] = [old.content] + (d.memoryHistories.removeValue(forKey: id) ?? [])
+            return newID
+        }
+    }
+
+    public func memoryHistory(id: Int) async throws -> [String] {
+        try with { d in
+            guard d.memories.contains(where: { $0.id == id }) else { throw CoreError.notFound }
+            return d.memoryHistories[id] ?? []
+        }
+    }
+
     public func tasks() async throws -> [TaskItem] { with { $0.tasks } }
 
     private var launchAtLogin = false

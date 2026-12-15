@@ -182,6 +182,23 @@ final class CoreClientTests: XCTestCase {
         }
     }
 
+    func testMemoryRevisionAndHistoryUseTheirRoutes() async throws {
+        let reviser = makeClient { _ in .init(200, json: #"{"id":12,"confirmed":false}"#) }
+        let id = try await reviser.reviseMemory(id: 7, content: "Maria Alvarez leads procurement")
+        XCTAssertEqual(id, 12)
+        var seen = try XCTUnwrap(StubProtocol.seen.first)
+        XCTAssertEqual(seen.method, "POST")
+        XCTAssertEqual(seen.path, "/api/memories/7/revise")
+        XCTAssertEqual(try body(seen)["content"] as? String, "Maria Alvarez leads procurement")
+
+        let historian = makeClient { _ in .init(200, json: #"{"id":12,"history":["Maria leads procurement"]}"#) }
+        let history = try await historian.memoryHistory(id: 12)
+        XCTAssertEqual(history, ["Maria leads procurement"])
+        seen = try XCTUnwrap(StubProtocol.seen.first)
+        XCTAssertEqual(seen.method, "GET")
+        XCTAssertEqual(seen.path, "/api/memories/12/history")
+    }
+
     func testMacMailMessagesGoToTheMailLocalRoute() async throws {
         let client = makeClient { _ in .init(200, json: #"{"indexed":1}"#) }
         try await client.connectSource(.localMail(messages: [LocalMailMessage(id: "<a@x>", from: "Dana", subject: "Hi", date: 1_795_100_000, account: "iCloud", body: "Text")]))

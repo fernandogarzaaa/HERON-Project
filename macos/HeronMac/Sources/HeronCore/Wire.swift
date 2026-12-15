@@ -227,6 +227,12 @@ public enum CoreWire {
 
     // MARK: Memory, tasks, schedules, audit
 
+    /// `GET /api/memories/{id}/history`.
+    public static func memoryHistory(_ data: Data) throws -> [String] {
+        struct DTO: Decodable { var history: [String] }
+        return try decode(DTO.self, data).history
+    }
+
     public static func memories(_ data: Data) throws -> [Memory] {
         struct DTO: Decodable { var id: Int; var kind: String; var content: String; var source: String; var confirmed: Bool; var uses: Int; var createdAt: Int }
         return try decode([DTO].self, data).map {

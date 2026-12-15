@@ -285,6 +285,10 @@ public final class CoreClient: CoreClientProtocol, Sendable {
 
     public func confirmMemory(id: Int) async throws { try await send("POST", "/memories/\(id)/confirm", body: [:]) }
     public func deleteMemory(id: Int) async throws { try await send("DELETE", "/memories/\(id)") }
+    public func reviseMemory(id: Int, content: String) async throws -> Int {
+        try identifier(try await send("POST", "/memories/\(id)/revise", body: ["content": content]))
+    }
+    public func memoryHistory(id: Int) async throws -> [String] { try CoreWire.memoryHistory(try await send("GET", "/memories/\(id)/history")) }
 
     public func tasks() async throws -> [TaskItem] { try CoreWire.tasks(try await send("GET", "/tasks")) }
 
