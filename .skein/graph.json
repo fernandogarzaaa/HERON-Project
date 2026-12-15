@@ -79,7 +79,7 @@
       "claim_token": "aa49c6673ecd4b5280548ecd58e6a23d",
       "claimed_at": "2026-12-15T09:14:40.786582+00:00",
       "holder": "agent-2",
-      "last_heartbeat": "2026-12-15T09:14:40.786582+00:00",
+      "last_heartbeat": "2026-12-15T09:15:11.375281+00:00",
       "node_version": 158,
       "ttl_seconds": 1800,
       "worker_id": "agent-2"
@@ -114,9 +114,9 @@
     "retry_at": null,
     "retry_backoff_seconds": 60.0,
     "shipped": {},
-    "status": "claimed",
+    "status": "in_progress",
     "title": "Phase 2 review fixes, Mac app",
-    "version": 160,
+    "version": 161,
     "worktree": {
       "base_branch": "local-sync/agent-link-p2",
       "base_commit": "737427f44a2fd26c6359ade9f5e337799dd1977f",
@@ -297,9 +297,9 @@
     "id": "AL-P2-mut",
     "integration_for": null,
     "intent": {
-      "completion": "env -u OPENROUTER_API_KEY cargo test --locked && cargo clippy --locked --all-targets -- -D warnings && env -u OPENROUTER_API_KEY testteeth run --base 5b323a7c --fail-under 95 -q",
+      "completion": "env -u OPENROUTER_API_KEY cargo test --locked && cargo clippy --locked --all-targets -- -D warnings && env -u OPENROUTER_API_KEY testteeth run --workers 8 --base 5b323a7c --fail-under 95 -q",
       "constraints": "Non-goals from the doc: voice or camera never approve anything (no route to /approve); no audio, image or video stored; presence is never persisted; no Slint desktop or iOS changes; Siri/AskHeronIntent stays on /api/ask unchanged (owner choice OQ1-B); desk sessions may read personal data (OQ3). Every spoken change or send asks at the desk (OQ4). Everything heard in Phase 2 is still outside content; the Owner verdict stays unreachable. Rust: cargo, clippy clean with -D warnings, no new crate dependencies. Swift: tests in a test class named AgentLinkTests under macos/HeronMac/Tests/HeronUITests, method names test_lowerCamel. Tests must never open the real camera or microphone or trigger a TCC permission prompt: inject fakes. Never write test data into the real ~/.heron; use temp dirs like existing tests. Do not run git; skein commits for you. Keep edits inside your blast radius. Match the surrounding code style and comment voice. Run cargo test with OPENROUTER_API_KEY unset. If bash eval/require-tests.sh is refused in your sandbox, confirm test names with cargo test --locked --lib -- --list | grep. Operation not permitted from cargo tests that bind ports or use Seatbelt is your sandbox, not a failure: the supervisor runs the check unsandboxed.",
-      "context": "Spec: docs/designs/agent-link.md \u00a76, \u00a711, Verification Plan. Phase 2 code is already on this branch. Run tests with cargo test --locked --lib <filter>; tests that bind ports fail in your sandbox and that is not your bug.",
+      "context": "Spec: docs/designs/agent-link.md \u00a76, \u00a711, Verification Plan. Phase 2 code is already on this branch. Run tests with cargo test --locked --lib <filter>; tests that bind ports fail in your sandbox and that is not your bug.\n\nRESUME NOTE (lead, 2026-12-15 17:20): your tests from the earlier attempts are still in this worktree (src/app.rs, src/brief.rs, src/mail.rs). The supervisor's check failed only because the mutation run (about 400 mutants) outlived the time limit, not because of a test or a survivor. Do not rewrite or remove anything. Read the diff, change nothing unless you find a real defect, and finish quickly.",
       "goal": "Kill the surviving cargo-mutants mutants from the Phase 2 gate (testteeth run --base 5b323a7c). Survivors, grouped by file (file line, then mutant lines): src/alerts.rs;src/app.rs; L2603 boolean `||` -> `&&` [survived]; L2603 boolean `||` -> `&&` [survived]; L2646 return-value `!self.app.blocks_unattended...` -> `true` [survived]; L2646 boolean `&&` -> `||` [survived];src/brief.rs; L145 arithmetic `*` -> `+` [survived]; L151 return-value `format!(\"link:brief_spoken:...` -> `String::new()` [survived]; L151 return-value `format!(\"link:brief_spoken:...` -> `\"xyzzy\".into()` [survived];src/link/mod.rs;src/mail.rs; L187 boolean `&&` -> `||` [survived]; L208 comparison `<` -> `==` [survived]; L208 comparison `<` -> `<=` [survived]; L217 boolean `||` -> `&&` [survived]; L242 condition `quoted || depth > 0` -> `true` [survived]; L243 condition `depth == 0` -> `true` [survived]; L246 condition `depth > 0` -> `true` [survived]; L242 comparison `>` -> `==` [survived]; L242 comparison `>` -> `<` [survived]; L242 comparison `>` -> `>=` [survived]; L246 comparison `>` -> `>=` [survived];src/oauth.rs;src/server.rs;src/sources.rs;src/store.rs; Most important: src/mail.rs L187-246 is the sender/DMARC header parsing (Authentication-Results quoting and comment depth): a forged From must never read as a known sender, so write behaviour tests with real header strings (quoted strings, nested comments, dmarc=pass inside a comment must not count). Then src/app.rs L2603/L2646 (speak-first gating) and src/brief.rs L145/L151 (the brief_spoken key per day). Write tests that assert observable behaviour from docs/designs/agent-link.md \u00a711 and \u00a76, not the implementation. Only add tests and, if a test exposes a real bug, the smallest fix. If a mutant is equivalent, say so in your final message with the evidence line. Do not change behaviour otherwise."
     },
     "max_retries": 3,
@@ -311,7 +311,7 @@
     "shipped": {},
     "status": "unclaimed",
     "title": "Kill Phase 2 surviving mutants",
-    "version": 552,
+    "version": 553,
     "worktree": {
       "base_branch": "local-sync/agent-link-p2",
       "base_commit": "e118d0dfd7cdd919194dbfb97ec9e9676ee1d17f",
