@@ -537,6 +537,62 @@ mod tests {
         assert_eq!(encoded.from, "<dana@example.com> <attacker@evil.test>", "the shown name is still decoded");
     }
 
+    #[test]
+    fn a_forged_from_never_reads_as_a_known_sender() {
+        // Brackets in the wrong order are no address, and must not be sliced.
+        assert_eq!(sender_address(">dana@example.com<"), None);
+        assert_eq!(sender_address("Dana > dana@example.com <"), None);
+        // Characters an address cannot hold stay out, whether or not they are spaces.
+        assert_eq!(sender_address("dana)@example.com"), None, "a stray closing bracket is not a comment");
+        assert_eq!(sender_address("dana\\@example.com"), None, "a backslash outside quotes and comments is not an escape");
+        assert_eq!(sender_address("dana\\x@example.com"), None);
+        assert_eq!(sender_address("dana\u{1}@example.com"), None, "a control character");
+        assert_eq!(sender_address("dana\t@example.com <attacker@evil.test>").as_deref(), Some("attacker@evil.test"));
+        assert_eq!(sender_address("da\tna@example.com"), None, "a tab inside the address");
+        // A quote inside a comment is only text: the comment still ends at its own bracket.
+        assert_eq!(sender_address("Dana (say \" hi) <dana@example.com>").as_deref(), Some("dana@example.com"));
+        assert_eq!(sender_address("attacker@evil.test (say \" hi) <dana@example.com>").as_deref(), Some("dana@example.com"), "text after the comment is read");
+        // Comments nest, and an escaped bracket does not close one.
+        assert_eq!(sender_address("attacker@evil.test (a (b) <dana@example.com>)").as_deref(), Some("attacker@evil.test"), "a nested comment ends at the outer bracket");
+        assert_eq!(sender_address("attacker@evil.test (a \\) <dana@example.com>)").as_deref(), Some("attacker@evil.test"), "an escaped bracket stays in the comment");
+        assert_eq!(sender_address("attacker@evil.test (a ((b) \\) c) <dana@example.com>)").as_deref(), Some("attacker@evil.test"));
+        // A bracket that closes nothing leaves the rest of the value as it was.
+        assert_eq!(sender_address("Dana ) <dana@example.com>"), Some("dana@example.com".to_string()));
+        // An escaped quote in a quoted name does not end it; a quote in a comment does not start one.
+        assert_eq!(sender_address("\"Dana \\\" <dana@example.com> \\\"\" <attacker@evil.test>").as_deref(), Some("attacker@evil.test"));
+    }
+
+    #[test]
+    fn dmarc_pass_inside_a_comment_or_quoted_string_does_not_count() {
+        let ours = ["mx.owner.test"];
+        let one = |h: &str| vec![h.to_string()];
+        // Nested comments hide everything up to the outer bracket.
+        assert_eq!(dmarc_pass(&one("mx.owner.test; dkim=pass (outer (inner) dmarc=pass)"), &ours), None);
+        assert_eq!(dmarc_pass(&one("mx.owner.test; dkim=pass (outer (inner) ; dmarc=pass)"), &ours), None);
+        assert_eq!(dmarc_pass(&one("mx.owner.test; dkim=pass (outer (inner) dmarc=pass) ; dmarc=fail"), &ours), Some(false));
+        // An escaped bracket does not end a comment.
+        assert_eq!(dmarc_pass(&one("mx.owner.test; spf=pass (note \\) ; dmarc=pass)"), &ours), None);
+        // An escaped quote does not end a quoted string.
+        assert_eq!(dmarc_pass(&one("mx.owner.test; dkim=pass header.i=\"a\\\"; dmarc=pass; \\\"\""), &ours), None);
+        // A backslash outside comments and quotes is just a character: the next one is still read.
+        assert_eq!(dmarc_pass(&one("mx.owner.test; dkim=pass x=\\; dmarc=pass"), &ours), Some(true));
+        // A quote inside a comment is text, so a real result after the comment is read.
+        assert_eq!(dmarc_pass(&one("mx.owner.test; dkim=pass (say \" hi); dmarc=pass"), &ours), Some(true));
+        // A closing bracket with nothing open changes nothing.
+        assert_eq!(dmarc_pass(&one("mx.owner.test; dkim=pass x=) ; dmarc=pass"), &ours), Some(true));
+        // A real result beside a hidden one is the only one counted.
+        assert_eq!(dmarc_pass(&one("mx.owner.test; dmarc=pass (dmarc=pass)"), &ours), Some(true));
+    }
+
+    #[test]
+    fn only_a_header_with_exactly_the_right_name_is_read() {
+        let headers = "From: a@x.test\r\nAuthentication-Resultz: mx.owner.test; dmarc=pass\r\nAuthentication-Results-Evil: mx.owner.test; dmarc=pass\r\nAuthentication-Result: mx.owner.test; dmarc=pass\r\nX-Other: 1\r\nAuthentication-Results: mx.owner.test; dmarc=fail\r\n\r\n";
+        let mail = parse_email(headers, b"");
+        assert_eq!(mail.auth_results, vec!["mx.owner.test; dmarc=fail".to_string()]);
+        assert_eq!(dmarc_pass(&mail.auth_results, &["mx.owner.test"]), Some(false));
+        assert_eq!(header_values("Authentication-Results : x\r\nauthentication-results: y", "Authentication-Results"), vec!["y".to_string()]);
+    }
+
     /// A scripted IMAP server on a local socket: checks the commands Heron sends and replies like a real one.
     async fn mock_server(accept_login: bool) -> (u16, tokio::task::JoinHandle<Vec<String>>) {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();

@@ -3120,6 +3120,80 @@ mod tests {
         assert!(requests[0].messages[1].text().contains("Contract signed") && !requests[0].messages[1].text().contains("wire money"));
     }
 
+    /// An app with Agent Link on, someone at the desk, and one mail smart triage would send to the model.
+    async fn triage_ready(dir: &std::path::Path, accept_notice: bool) -> (App, Arc<ScriptedLlm>, crate::brief::Clock) {
+        let llm = Arc::new(ScriptedLlm::new(vec![Message::assistant("URGENT")]));
+        let mut cfg = Config { home: dir.join("home"), ..Default::default() };
+        cfg.agent.auto_memory = false;
+        cfg.agent.agent_link = true;
+        cfg.agent.watch_urgent_mail = true;
+        let app = App::assemble(cfg, dir.join("ws"), Store::in_memory().unwrap(), llm.clone()).await.unwrap();
+        if accept_notice {
+            crate::risk_notice::accept_current(&app.store).unwrap();
+        }
+        let clock = morning(15 * 60);
+        app.store.upsert_knowledge("email", "m1", "Contract signed", "From: Dana <dana@example.com>\n\nhi", clock.now - 60).unwrap();
+        app.store.set_mail_auth("email", "m1", Some("dana@example.com"), Some(true)).unwrap();
+        app.record_presence_at(&faces(1), crate::link::clock::now_ms(), &clock);
+        (app, llm, clock)
+    }
+
+    fn mail_decided(app: &App) -> bool {
+        crate::link::triage::decided(&app.store, &crate::alerts::fingerprint("email", "m1"))
+    }
+
+    #[tokio::test]
+    async fn speaking_first_waits_while_paused_or_before_the_risk_notice() {
+        // Control: with nothing in the way, the mail reaches the model and is decided.
+        let dir = tempfile::tempdir().unwrap();
+        let (app, llm, clock) = triage_ready(dir.path(), true).await;
+        app.speak_first_tick(&clock).await;
+        assert_eq!(llm.requests.lock().unwrap().len(), 1);
+        assert!(mail_decided(&app));
+        // Each of these alone stops the tick: nothing is asked of the model, decided, or said.
+        for case in ["heron paused", "agent link paused", "risk notice not accepted"] {
+            let dir = tempfile::tempdir().unwrap();
+            let (app, llm, clock) = triage_ready(dir.path(), case != "risk notice not accepted").await;
+            match case {
+                "heron paused" => app.set_paused(true),
+                "agent link paused" => app.link.set_paused(true),
+                _ if !crate::risk_notice::required() => continue,
+                _ => {}
+            }
+            let mut bus = app.events.subscribe(Some(0));
+            app.speak_first_tick(&clock).await;
+            assert_eq!(llm.requests.lock().unwrap().len(), 0, "{case}: the model was not asked");
+            assert!(!mail_decided(&app), "{case}: nothing was decided");
+            assert!(drain(&mut bus).await.iter().all(|e| e.kind() != "speak"), "{case}: nothing was said");
+        }
+    }
+
+    #[tokio::test]
+    async fn smart_triage_does_not_ask_a_model_that_is_held_or_over_budget() {
+        // Control: a free model is asked, and its label is kept.
+        let dir = tempfile::tempdir().unwrap();
+        let (app, llm, clock) = triage_ready(dir.path(), true).await;
+        set_agent(&app, |a| a.background_tokens_per_day = 100);
+        app.speak_first_tick(&clock).await;
+        assert_eq!(llm.requests.lock().unwrap().len(), 1, "budget left, model free");
+        // The day's background budget is spent.
+        let dir = tempfile::tempdir().unwrap();
+        let (app, llm, clock) = triage_ready(dir.path(), true).await;
+        set_agent(&app, |a| a.background_tokens_per_day = 100);
+        app.store.kv_set(&App::budget_key(), "100").unwrap();
+        app.speak_first_tick(&clock).await;
+        assert_eq!(llm.requests.lock().unwrap().len(), 0, "over budget: the model is not asked");
+        assert!(mail_decided(&app), "the fallback still decided the mail, once");
+        // A subscription login is held for work nobody asked for.
+        let dir = tempfile::tempdir().unwrap();
+        let (app, llm, clock) = triage_ready(dir.path(), true).await;
+        set_llm(&app, |l| l.provider = "claude-cli".into());
+        assert!(app.blocks_unattended_model(false));
+        app.speak_first_tick(&clock).await;
+        assert_eq!(llm.requests.lock().unwrap().len(), 0, "held: the model is not asked");
+        assert!(mail_decided(&app));
+    }
+
     #[tokio::test]
     async fn a_notification_with_a_native_app_attached_is_one_bus_event_with_the_previewed_body() {
         let dir = tempfile::tempdir().unwrap();
