@@ -12,15 +12,15 @@
     ],
     "change_policy": "warn",
     "claim": {
-      "attempt_id": null,
-      "base_branch": null,
-      "claim_token": null,
-      "claimed_at": null,
-      "holder": null,
-      "last_heartbeat": null,
-      "node_version": null,
-      "ttl_seconds": null,
-      "worker_id": null
+      "attempt_id": "757ef3f4c3a645c8b33fdb8f7d9b6276",
+      "base_branch": "local-sync/agent-link-p2",
+      "claim_token": "875fd6be39fd49e78019b3cdb9c7bae0",
+      "claimed_at": "2026-12-15T02:06:02.062001+00:00",
+      "holder": "agent-1",
+      "last_heartbeat": "2026-12-15T02:06:02.062001+00:00",
+      "node_version": 1,
+      "ttl_seconds": 1800,
+      "worker_id": "agent-1"
     },
     "depends_on": [],
     "evidence": [],
@@ -40,11 +40,11 @@
     "retry_at": null,
     "retry_backoff_seconds": 60.0,
     "shipped": {},
-    "status": "unclaimed",
+    "status": "claimed",
     "title": "Kill Phase 2 surviving mutants",
-    "version": 1,
+    "version": 2,
     "worktree": {
-      "base_branch": null,
+      "base_branch": "local-sync/agent-link-p2",
       "branch": null,
       "path": null
     }
