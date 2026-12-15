@@ -104,7 +104,7 @@ async fn search_memories(args: &Value, ctx: &ToolCtx, confirmed: bool) -> Result
         })
         .collect::<Vec<_>>()
         .join("\n")
-        + &also)
+        + also.as_str())
 }
 
 /// Confirmed memories only: what the user said or Heron learned in a clean conversation.

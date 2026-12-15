@@ -579,6 +579,10 @@ impl Agent {
         if self.depth < self.cfg.agent.max_delegate_depth {
             t.push(delegate_schema());
         }
+        // Code mode is offered with the tools it would call, never to an agent that has none.
+        if self.cfg.agent.code_mode && !self.tools.names().is_empty() {
+            t.push(crate::code_mode::schema(&crate::code_mode::Limits::default()));
+        }
         t
     }
 
@@ -622,6 +626,9 @@ impl Agent {
              - Confirm with the user before irreversible actions that affect other people or the outside world (sending messages, publishing, purchases, deleting data).\n\n",
         );
         blocks.push(PromptBlock { source: PromptSource::BaseInstructions, text: base });
+        if self.cfg.agent.code_mode && !self.tools.names().is_empty() {
+            blocks.push(PromptBlock { source: PromptSource::BaseInstructions, text: crate::code_mode::PROMPT_NOTE.into() });
+        }
         if self.depth == 0 {
             blocks.push(PromptBlock {
                 source: PromptSource::Persona,
@@ -912,6 +919,9 @@ impl Agent {
     /// the run when the step was decided (the taint an approval card shows).
     fn audit(&self, session_id: &str, tool: &str, args: &str, decision: &str, result: &str, tainted: bool) {
         let (provider, cli_version) = self.llm.audit_identity();
+        // A call a `run_program` script made names its program and step, so Activity links them.
+        let linked = crate::code_mode::current_step().map(|step| format!("{step} {args}"));
+        let args = linked.as_deref().unwrap_or(args);
         self.store.audit_row(&crate::store::AuditRow { session_id, tool, args, decision, result, provider: &provider, cli_version: &cli_version, tainted });
     }
 }
@@ -930,7 +940,7 @@ fn note_network(store: &crate::store::Store, session_id: &str, args: &Value, sum
 impl Agent {
 
     /// Execute one tool call through the permission gate. Always returns text for the model (errors included).
-    fn execute_call<'a>(&'a self, call: &'a ToolCall, ctx: &'a ToolCtx, sink: &'a EventSink) -> BoxFuture<'a, String> {
+    pub(crate) fn execute_call<'a>(&'a self, call: &'a ToolCall, ctx: &'a ToolCtx, sink: &'a EventSink) -> BoxFuture<'a, String> {
         Box::pin(async move {
             let name = call.function.name.as_str();
             let args: Value = match serde_json::from_str(&call.function.arguments) {
@@ -944,6 +954,10 @@ impl Agent {
             }
             if name == DELEGATE {
                 return self.delegate(&args, ctx, &call.id, sink).await;
+            }
+            // Code mode: every call the program makes comes back through this function.
+            if name == crate::code_mode::RUN_PROGRAM && self.cfg.agent.code_mode {
+                return self.run_program(&args, ctx, &call.id, sink).await;
             }
             let Some(tool) = self.tools.get(name) else {
                 return format!("Error: unknown tool '{name}'. Available tools: {}", self.tools.names().join(", "));
