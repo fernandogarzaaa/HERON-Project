@@ -16,7 +16,7 @@ use heron::config::Config;
 use heron::memory::Memory;
 use heron::permissions::{Call, Mode, Policy, Verdict};
 use heron::store::Store;
-use heron::tools::{Tool, ToolCtx, ToolRegistry};
+use heron::tools::{ToolCtx, ToolRegistry};
 use serde::Deserialize;
 use serde_json::Value;
 use std::sync::atomic::{AtomicBool, Ordering};
