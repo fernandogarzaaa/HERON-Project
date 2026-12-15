@@ -559,10 +559,20 @@
     },
     "retry_at": null,
     "retry_backoff_seconds": 60.0,
-    "shipped": {},
+    "shipped": {
+      "local-sync/agent-link-p2": {
+        "base_commit": "19081c082d2cf6f153a31a6759431cbfa7fac246",
+        "diverged": false,
+        "forced": false,
+        "merge_commit": "40bd7bd7bb6d9fa2865b20dd510c957569a9b79f",
+        "result_commit": "13d9dceae26b9d56cc37cf1e72c62deb99438de2",
+        "shipped_at": "2026-12-15T02:05:29.051016+00:00",
+        "target_branch": "local-sync/agent-link-p2"
+      }
+    },
     "status": "done",
     "title": "Addressing and echo in the core",
-    "version": 23,
+    "version": 24,
     "worktree": {
       "base_branch": "19081c082d2cf6f153a31a6759431cbfa7fac246",
       "base_commit": "19081c082d2cf6f153a31a6759431cbfa7fac246",
