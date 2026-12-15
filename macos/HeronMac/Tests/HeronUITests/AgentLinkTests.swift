@@ -918,6 +918,223 @@ final class AgentLinkTests: XCTestCase {
         XCTAssertFalse(CallDetection.isCallApp(bundleID: nil))
     }
 
+    // MARK: Google Meet (agent-link.md §6, step 3)
+
+    func test_meetTabInBrowserPausesListener() async throws {
+        let preview = try await client()
+        let bench = MeetBench(preview: preview, now: now)
+        let rig = bench.rig
+        rig.listener.start()
+        rig.listener.setPresent(true)
+        XCTAssertTrue(rig.capture.isRunning)
+
+        // Chrome plays audio (through a helper process), and one of its windows is a Meet call.
+        bench.processes.all = [MeetBench.chrome()]
+        bench.titles.byBundle = ["com.google.Chrome": ["Weekly sync - Google Meet"]]
+        rig.listener.tick()
+        XCTAssertFalse(rig.capture.isRunning, "a Meet call is not transcribed")
+        XCTAssertEqual(rig.listener.state, .pausedForCall)
+        XCTAssertEqual(bench.titles.reads, ["com.google.Chrome"], "the helper's windows are the browser's")
+
+        // The tab moves on: listening comes back.
+        bench.titles.byBundle = ["com.google.Chrome": ["Inbox - Mail"]]
+        rig.listener.tick()
+        XCTAssertTrue(rig.capture.isRunning)
+        XCTAssertEqual(rig.listener.state, .listening)
+
+        // Every browser on the list, and the address in any case.
+        let address = FakeWindowTitles()
+        address.fallback = ["MEET.GOOGLE.COM/abc-defg-hij"]
+        for id in ["com.apple.Safari", "com.google.Chrome", "company.thebrowser.Browser", "com.microsoft.edgemac",
+                   "com.brave.Browser", "org.mozilla.firefox", "com.google.Chrome.helper.Renderer"] {
+            let process = AudioProcess(pid: 900_002, bundleID: id, runningInput: false, runningOutput: true)
+            XCTAssertTrue(CallDetection.inCall([process], ownPID: 1, windowTitles: address), id)
+        }
+        XCTAssertTrue(CallDetection.namesGoogleMeet("GOOGLE MEET"))
+        XCTAssertTrue(CallDetection.namesGoogleMeet("meet.google.com/xyz"))
+    }
+
+    func test_browserAudioWithoutMeetDoesNotPause() async throws {
+        let preview = try await client()
+        let bench = MeetBench(preview: preview, now: now)
+        let rig = bench.rig
+        rig.listener.start()
+        rig.listener.setPresent(true)
+
+        // A browser playing a video: no window names Google Meet.
+        bench.processes.all = [MeetBench.chrome()]
+        bench.titles.fallback = ["Lo-fi beats - YouTube", "Meeting notes", "Meet the team - Acme", "Google Docs"]
+        rig.listener.tick()
+        XCTAssertEqual(rig.listener.state, .listening)
+        XCTAssertTrue(rig.capture.isRunning)
+        XCTAssertEqual(rig.capture.startCount, 1, "the microphone never closed")
+        XCTAssertFalse(CallDetection.namesGoogleMeet("Meet the team - Acme"), "'Meet' alone is not Google Meet")
+        XCTAssertFalse(CallDetection.namesGoogleMeet("Google Calendar"), "'Google' alone is not Google Meet")
+
+        // A Meet window in another browser is not this browser's call.
+        bench.titles.byBundle = ["com.apple.Safari": ["Weekly sync - Google Meet"]]
+        bench.titles.fallback = []
+        rig.listener.tick()
+        XCTAssertEqual(rig.listener.state, .listening)
+
+        // A Meet tab with nothing playing from the browser: not a call that is heard, and no title is read for it.
+        bench.titles.fallback = ["Weekly sync - Google Meet"]
+        bench.processes.all = [MeetBench.chrome(playing: false)]
+        let reads = bench.titles.reads.count
+        rig.listener.tick()
+        XCTAssertEqual(rig.listener.state, .listening)
+        XCTAssertEqual(bench.titles.reads.count, reads)
+    }
+
+    func test_meetTitleInNonBrowserDoesNotCount() async throws {
+        let preview = try await client()
+        let bench = MeetBench(preview: preview, now: now)
+        let rig = bench.rig
+        rig.listener.start()
+        rig.listener.setPresent(true)
+
+        // Whatever app plays audio, its windows are only asked about when it is a browser.
+        bench.titles.fallback = ["Google Meet - notes"]
+        bench.processes.all = [
+            AudioProcess(pid: 900_003, bundleID: "com.apple.Notes", runningInput: false, runningOutput: true),
+            AudioProcess(pid: 900_004, bundleID: "com.google.ChromeRemoteDesktop", runningInput: false, runningOutput: true),
+            AudioProcess(pid: 900_005, bundleID: nil, runningInput: false, runningOutput: true),
+        ]
+        rig.listener.tick()
+        XCTAssertEqual(rig.listener.state, .listening)
+        XCTAssertTrue(rig.capture.isRunning)
+        XCTAssertTrue(bench.titles.reads.isEmpty, "no title of a non-browser is read")
+        XCTAssertNil(CallDetection.browser(bundleID: "com.apple.Notes"))
+        XCTAssertNil(CallDetection.browser(bundleID: "com.google.ChromeRemoteDesktop"))
+        XCTAssertNil(CallDetection.browser(bundleID: nil))
+        XCTAssertEqual(CallDetection.browser(bundleID: "com.google.chrome.helper"), "com.google.Chrome")
+    }
+
+    func test_meetRuleOffWithoutScreenRecording() async throws {
+        let preview = try await client()
+        let bench = MeetBench(preview: preview, now: now)
+        let rig = bench.rig
+        // The owner says no to Screen Recording and yes to the rest: Agent Link runs.
+        bench.permissions.refused = [.screenRecording]
+        await rig.turnLinkOn()
+        XCTAssertTrue(rig.store.isOn)
+        XCTAssertTrue(rig.store.missingPermissions.isEmpty, "Screen Recording is not one of the permissions Agent Link needs")
+        XCTAssertTrue(rig.store.screenRecordingOff)
+        XCTAssertTrue(rig.source.isOpen)
+        rig.source.see(1)
+        await waitUntil("the microphone opens") { rig.capture.isRunning }
+
+        // A Meet call in Chrome goes unnoticed, and no title is read.
+        bench.processes.all = [MeetBench.chrome()]
+        bench.titles.fallback = ["Weekly sync - Google Meet"]
+        rig.store.tick()
+        XCTAssertEqual(rig.listener.state, .listening)
+        XCTAssertTrue(rig.capture.isRunning)
+        XCTAssertTrue(bench.titles.reads.isEmpty)
+        XCTAssertTrue(AgentLinkStore.meetRuleOffLine.contains("Screen Recording"))
+        XCTAssertFalse(AgentLinkStore.meetRuleOffLine.contains("\n"), "Settings says it in one line")
+        // Other call rules still hold without it.
+        bench.processes.all = [AudioProcess(pid: 900_006, bundleID: "us.zoom.xos", runningInput: false, runningOutput: true)]
+        rig.store.tick()
+        XCTAssertEqual(rig.listener.state, .pausedForCall)
+
+        // Allowing it in System Settings turns the rule on at the next look, without switching Agent Link again.
+        bench.permissions.refused = []
+        bench.processes.all = []
+        rig.store.tick()
+        XCTAssertEqual(rig.listener.state, .listening, "the Zoom call is over")
+        bench.processes.all = [MeetBench.chrome()]
+        rig.store.tick()
+        XCTAssertFalse(rig.store.screenRecordingOff)
+        XCTAssertEqual(rig.listener.state, .pausedForCall)
+        XCTAssertEqual(bench.titles.reads, ["com.google.Chrome"])
+
+        // Off: no title is read any more.
+        await rig.store.setSwitch(false)
+        let reads = bench.titles.reads.count
+        rig.store.tick()
+        rig.listener.tick()
+        XCTAssertEqual(bench.titles.reads.count, reads)
+        XCTAssertFalse(rig.store.screenRecordingOff)
+        XCTAssertEqual(rig.listener.state, .off)
+
+        // At launch, with consent on record and Screen Recording refused: Agent Link starts again, with no prompt.
+        try await preview.setAgentLink(true)
+        let relaunch = MeetBench(preview: preview, now: now)
+        relaunch.permissions.refused = [.screenRecording]
+        relaunch.rig.defaults.set(true, forKey: AgentLinkStore.consentKey)
+        await relaunch.rig.store.load()
+        XCTAssertTrue(relaunch.rig.store.isOn)
+        XCTAssertTrue(relaunch.rig.store.screenRecordingOff)
+        XCTAssertTrue(relaunch.rig.store.missingPermissions.isEmpty)
+        XCTAssertEqual(relaunch.permissions.requestCount, 0, "launch never asks")
+    }
+
+    func test_consentSheetListsScreenRecording() async throws {
+        let lines = AgentLinkConsentView.lines(name: "Mango").joined(separator: " ")
+        XCTAssertTrue(lines.contains("Screen Recording"))
+        XCTAssertTrue(lines.contains("browser window titles"))
+        XCTAssertTrue(lines.contains("Google Meet"))
+        XCTAssertTrue(lines.contains("never captures the screen"))
+        XCTAssertTrue(lines.contains("optional"))
+        XCTAssertTrue(AgentLinkConsentView.promptLine.contains("Screen Recording"), "macOS's prompt is announced next to camera and microphone")
+        XCTAssertEqual(LinkPermission.screenRecording.title, "Screen Recording")
+        XCTAssertEqual(LinkPermission.screenRecording.settingsURL?.absoluteString.hasSuffix("Privacy_ScreenCapture"), true)
+        XCTAssertFalse(LinkPermission.screenRecording.isRequired)
+        for required in [LinkPermission.camera, .microphone, .speechRecognition] { XCTAssertTrue(required.isRequired) }
+
+        // The sheet comes first, and the prompt only after Continue. Refusing the others still keeps Agent Link off.
+        let preview = try await client()
+        let bench = MeetBench(preview: preview, now: now)
+        let rig = bench.rig
+        bench.permissions.refused = [.camera, .screenRecording]
+        await rig.store.setSwitch(true)
+        XCTAssertTrue(rig.store.showsConsent)
+        XCTAssertEqual(bench.permissions.requestCount, 0)
+        await rig.store.confirmConsent()
+        XCTAssertEqual(bench.permissions.requestCount, 1)
+        XCTAssertFalse(rig.store.isOn)
+        XCTAssertEqual(rig.store.missingPermissions, [.camera], "Screen Recording is not listed as missing")
+    }
+
+    func test_windowTitlesNeverLeaveTheMac() async throws {
+        let preview = try await client()
+        let bench = MeetBench(preview: preview, now: now)
+        let rig = bench.rig
+        await rig.turnLinkOn()
+        rig.source.see(1)
+        await waitUntil("the microphone opens") { rig.capture.isRunning }
+        let marker = "Q3-layoff-plan-4711"
+        bench.processes.all = [MeetBench.chrome()]
+        bench.titles.fallback = ["\(marker) - Google Meet"]
+        rig.store.tick()
+        XCTAssertEqual(rig.listener.state, .pausedForCall, "the title was read, and compared")
+        XCTAssertEqual(bench.titles.reads, ["com.google.Chrome"])
+
+        // Nothing sent to the core, saved, or shown carries it.
+        let core = try await preview.settings()
+        let everything: [String] = [
+            String(describing: preview.presenceReports), String(describing: preview.sentUtterances),
+            String(describing: preview.speakRequests), String(describing: preview.playedReports),
+            String(describing: preview.pauseRequests), String(describing: preview.muteRequests),
+            String(describing: preview.sentMessages), String(describing: core),
+            String(describing: rig.listener.state), rig.listener.sendError ?? "", rig.store.error ?? "",
+            rig.store.statusText, rig.store.handsFreeNote ?? "", rig.store.screenRecordingOff.description,
+            String(describing: rig.defaults.dictionaryRepresentation()),
+        ]
+        for text in everything { XCTAssertFalse(text.contains(marker), text) }
+
+        // The code that reads titles has no way to write one down: no logging and no network in the files it lives in.
+        var root = URL(fileURLWithPath: #filePath)
+        for _ in 0..<3 { root = root.deletingLastPathComponent() }
+        for file in ["Sources/HeronUI/Voice/DeskListener.swift", "Sources/HeronUI/Stores/AgentLinkStore.swift"] {
+            let source = try String(contentsOf: root.appendingPathComponent(file), encoding: .utf8)
+            for banned in ["print(", "NSLog(", "Logger(", "os_log(", "URLSession", "UserDefaults.standard"] {
+                XCTAssertFalse(source.contains(banned), "\(file) uses \(banned)")
+            }
+        }
+    }
+
     func test_soundGateOpensAtSixtyPercentAndClosesAfterAPause() {
         var gate = SoundGate()
         XCTAssertNil(gate.feed(speechConfidence: 0.59, atMs: 0))
@@ -1271,18 +1488,20 @@ final class LinkRig {
     let listener: DeskListener
     let store: AgentLinkStore
 
-    init(preview: PreviewCoreClient, now: Date) {
+    /// - Parameters:
+    ///   - detector: stands in for `calls` when a test wants the real call rules over fake processes and window titles.
+    ///   - permissions: the fake macOS prompts, when the detector needs the same one for its Screen Recording check.
+    init(preview: PreviewCoreClient, now: Date, detector: (any CallDetecting)? = nil, permissions: FakePermissions = FakePermissions()) {
         let engine = FakePlaybackEngine()
         let clock = ManualClock(1_000)
         let idle = ManualClock(0)
         let source = FakePresenceSource()
         let capture = FakeDeskCapture()
         let calls = FakeCallDetector()
-        let permissions = FakePermissions()
         let watcher = FakeSessionWatcher()
         let audio = AudioOut(client: preview, engine: engine, system: FakeSystemVoice(), clock: { clock.now })
         let observer = PresenceObserver(source: source, client: preview, clock: { clock.now }, idleSeconds: { Double(idle.now) })
-        let listener = DeskListener(capture: capture, calls: calls, client: preview, clock: { clock.now })
+        let listener = DeskListener(capture: capture, calls: detector ?? calls, client: preview, clock: { clock.now })
         let defaults = TestDefaults.make()
         self.preview = preview
         self.engine = engine
@@ -1307,6 +1526,33 @@ final class LinkRig {
         XCTAssertTrue(store.showsConsent, "the consent sheet comes first", file: file, line: line)
         await store.confirmConsent()
         XCTAssertTrue(store.isOn, "Agent Link is on", file: file, line: line)
+    }
+}
+
+/// The real call rules over fake Core Audio processes and fake window titles, with the fake macOS prompts answering the
+/// Screen Recording check: no process list, window or permission of this Mac is read.
+@MainActor
+final class MeetBench {
+    let processes: FakeAudioProcessList
+    let titles: FakeWindowTitles
+    let permissions: FakePermissions
+    let rig: LinkRig
+
+    init(preview: PreviewCoreClient, now: Date) {
+        let processes = FakeAudioProcessList()
+        let titles = FakeWindowTitles()
+        let permissions = FakePermissions()
+        self.processes = processes
+        self.titles = titles
+        self.permissions = permissions
+        rig = LinkRig(preview: preview, now: now,
+                      detector: CoreAudioCallDetector(list: processes, titles: titles, screenRecording: permissions),
+                      permissions: permissions)
+    }
+
+    /// A helper process of Chrome, as Core Audio lists the one that plays a tab's sound.
+    static func chrome(playing: Bool = true) -> AudioProcess {
+        AudioProcess(pid: 900_001, bundleID: "com.google.Chrome.helper", runningInput: false, runningOutput: playing)
     }
 }
 
@@ -1406,6 +1652,48 @@ final class FakeCallDetector: CallDetecting, @unchecked Sendable {
     func callInProgress() -> Bool { inCall }
 }
 
+/// Core Audio's process list, as the test says it is.
+final class FakeAudioProcessList: AudioProcessListing, @unchecked Sendable {
+    private let lock = NSLock()
+    private var list: [AudioProcess]? = []
+
+    var all: [AudioProcess]? {
+        get { lock.withLock { list } }
+        set { lock.withLock { list = newValue } }
+    }
+
+    func processes() -> [AudioProcess]? { all }
+}
+
+/// Window titles, as the test says they are: `byBundle` for one browser, `fallback` for any other. It remembers who asked,
+/// so a test can see that nothing was read when it should not have been. It reads no real window.
+final class FakeWindowTitles: WindowTitleSource, @unchecked Sendable {
+    private let lock = NSLock()
+    private var byBundleID: [String: [String]] = [:]
+    private var anyTitles: [String] = []
+    private var asked: [String] = []
+
+    var byBundle: [String: [String]] {
+        get { lock.withLock { byBundleID } }
+        set { lock.withLock { byBundleID = newValue } }
+    }
+
+    var fallback: [String] {
+        get { lock.withLock { anyTitles } }
+        set { lock.withLock { anyTitles = newValue } }
+    }
+
+    /// The browser id of every read, in order.
+    var reads: [String] { lock.withLock { asked } }
+
+    func onScreenTitles(ownerPID: Int32, bundleID: String) -> [String] {
+        lock.withLock {
+            asked.append(bundleID)
+            return byBundleID[bundleID] ?? anyTitles
+        }
+    }
+}
+
 /// macOS's prompts, answered without asking: `refused` is what the owner says no to.
 final class FakePermissions: AgentLinkPermissions, @unchecked Sendable {
     private let lock = NSLock()
@@ -1421,6 +1709,8 @@ final class FakePermissions: AgentLinkPermissions, @unchecked Sendable {
     var requestCount: Int { lock.withLock { asked } }
 
     func missing() -> [LinkPermission] { refused }
+
+    var screenRecordingGranted: Bool { !refused.contains(.screenRecording) }
 
     func request() async -> [LinkPermission] {
         lock.withLock { asked += 1 }

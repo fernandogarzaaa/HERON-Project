@@ -1,5 +1,7 @@
+import AppKit
 import AVFoundation
 import CoreAudio
+import CoreGraphics
 import Foundation
 import Observation
 import SoundAnalysis
@@ -61,10 +63,36 @@ public struct AudioProcess: Sendable, Equatable {
     }
 }
 
+/// The titles of one app's on-screen windows. Reading another app's titles needs Screen Recording access, so the detector
+/// only asks while that is allowed. A title is compared and dropped: it is never stored, logged or sent anywhere.
+public protocol WindowTitleSource: Sendable {
+    /// Titles of the on-screen windows owned by `ownerPID`, or by another process of the same browser (`bundleID` is the
+    /// browser's own id): audio comes from a helper process, while the windows belong to the app itself.
+    func onScreenTitles(ownerPID: Int32, bundleID: String) -> [String]
+}
+
+/// `CGWindowListCopyWindowInfo`: `kCGWindowName` of each on-screen window, filtered by `kCGWindowOwnerPID`. Without Screen
+/// Recording macOS leaves other apps' names out, so this returns nothing then. Creating one reads nothing.
+public struct CGWindowTitleSource: WindowTitleSource {
+    public init() {}
+
+    public func onScreenTitles(ownerPID: Int32, bundleID: String) -> [String] {
+        var owners: Set<Int32> = [ownerPID]
+        for app in NSRunningApplication.runningApplications(withBundleIdentifier: bundleID) { owners.insert(app.processIdentifier) }
+        guard let windows = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]]
+        else { return [] }
+        return windows.compactMap { window in
+            guard let pid = (window[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value, owners.contains(pid) else { return nil }
+            return window[kCGWindowName as String] as? String
+        }
+    }
+}
+
 /// When to leave a call alone (agent-link.md §6, step 3): any other process capturing audio is a call, or a recording, so
 /// Heron does not transcribe it. A call can also play through the speakers with its microphone muted, so a process on the
 /// list of call apps that is playing audio counts too. Other playback (music, video) does not: that is the owner's
-/// choice, and a call app missing from this list is an accepted risk.
+/// choice, and a call app missing from this list is an accepted risk. A browser playing audio counts only while one of its
+/// on-screen windows has a title naming Google Meet, and only when titles can be read (Screen Recording allowed).
 public enum CallDetection {
     /// Bundle ids of apps that make calls. A helper process of one (`us.zoom.xos.…`) counts as the app.
     public static let callApps: [String] = [
@@ -87,11 +115,39 @@ public enum CallDetection {
         return callApps.contains { id == $0 || id.hasPrefix($0 + ".") }
     }
 
-    /// True when a call is in progress. `ownPID` is Heron's own process, whose capture is not a call.
-    public static func inCall(_ processes: [AudioProcess], ownPID: Int32) -> Bool {
+    /// Bundle ids of browsers, where a Google Meet call is a tab. A helper process of one counts as the browser.
+    public static let browserApps: [String] = [
+        "com.apple.Safari",
+        "com.google.Chrome",
+        "company.thebrowser.Browser",
+        "com.microsoft.edgemac",
+        "com.brave.Browser",
+        "org.mozilla.firefox",
+    ]
+
+    /// The browser a process belongs to, by its id as macOS spells it. Nil for anything that is not one.
+    public static func browser(bundleID: String?) -> String? {
+        guard let id = bundleID?.lowercased(), !id.isEmpty else { return nil }
+        return browserApps.first { id == $0.lowercased() || id.hasPrefix($0.lowercased() + ".") }
+    }
+
+    /// A window title naming Google Meet: "Meet" with "Google Meet" or "meet.google.com", in any case.
+    public static func namesGoogleMeet(_ title: String) -> Bool {
+        let lowered = title.lowercased()
+        return lowered.contains("meet") && (lowered.contains("google meet") || lowered.contains("meet.google.com"))
+    }
+
+    /// True when a call is in progress. `ownPID` is Heron's own process, whose capture is not a call. `windowTitles` is nil
+    /// when titles can't be read (Screen Recording is not allowed): the Meet rule is then off, and no title is asked for.
+    public static func inCall(_ processes: [AudioProcess], ownPID: Int32, windowTitles: (any WindowTitleSource)? = nil) -> Bool {
         processes.contains { process in
             guard process.pid != ownPID else { return false }
-            return process.runningInput || (process.runningOutput && isCallApp(bundleID: process.bundleID))
+            if process.runningInput { return true }
+            guard process.runningOutput else { return false }
+            if isCallApp(bundleID: process.bundleID) { return true }
+            // Titles are asked for only while a browser plays audio, and all that is kept of them is "Meet or not".
+            guard let windowTitles, let browserID = browser(bundleID: process.bundleID) else { return false }
+            return windowTitles.onScreenTitles(ownerPID: process.pid, bundleID: browserID).contains(where: namesGoogleMeet)
         }
     }
 }
@@ -104,27 +160,24 @@ public protocol CallDetecting: Sendable {
     func callInProgress() -> Bool
 }
 
+/// Every process Core Audio knows about, with what each is doing. Nil when the list can't be read.
+public protocol AudioProcessListing: Sendable {
+    func processes() -> [AudioProcess]?
+}
+
 /// Core Audio's process objects (`kAudioHardwarePropertyProcessObjectList`): who is capturing and who is playing, per
 /// process, so Heron's own use of the microphone is told apart from a call's. Older macOS versions don't have them.
-public final class CoreAudioCallDetector: CallDetecting, @unchecked Sendable {
+public struct CoreAudioProcessList: AudioProcessListing {
     public init() {}
 
-    public var unavailableReason: String? {
-        processObjects() == nil
-            ? "This version of macOS doesn't say which apps are using the microphone, so Heron can't tell when you are on a call."
-            : nil
-    }
-
-    public func callInProgress() -> Bool {
-        // A list that can't be read is not "no call": nothing is listened to until it can.
-        guard let objects = processObjects() else { return true }
-        let processes = objects.compactMap { object -> AudioProcess? in
+    public func processes() -> [AudioProcess]? {
+        guard let objects = processObjects() else { return nil }
+        return objects.compactMap { object -> AudioProcess? in
             guard let pid: Int32 = number(object, kAudioProcessPropertyPID) else { return nil }
             let input: UInt32 = number(object, kAudioProcessPropertyIsRunningInput) ?? 0
             let output: UInt32 = number(object, kAudioProcessPropertyIsRunningOutput) ?? 0
             return AudioProcess(pid: pid, bundleID: bundleID(object), runningInput: input != 0, runningOutput: output != 0)
         }
-        return CallDetection.inCall(processes, ownPID: ProcessInfo.processInfo.processIdentifier)
     }
 
     private func address(_ selector: AudioObjectPropertySelector) -> AudioObjectPropertyAddress {
@@ -156,6 +209,35 @@ public final class CoreAudioCallDetector: CallDetecting, @unchecked Sendable {
         var size = UInt32(MemoryLayout<Unmanaged<CFString>?>.size)
         guard AudioObjectGetPropertyData(object, &property, 0, nil, &size, &name) == noErr, let name else { return nil }
         return name.takeRetainedValue() as String
+    }
+}
+
+/// The call rules over a process list: who is capturing audio, which call apps are playing it, and, while Screen Recording
+/// allows reading window titles, whether a browser playing audio has a Google Meet window. Creating one reads nothing.
+public final class CoreAudioCallDetector: CallDetecting, @unchecked Sendable {
+    private let list: any AudioProcessListing
+    private let titles: any WindowTitleSource
+    private let screenRecording: any ScreenRecordingAccess
+
+    public init(list: any AudioProcessListing = CoreAudioProcessList(), titles: any WindowTitleSource = CGWindowTitleSource(),
+                screenRecording: any ScreenRecordingAccess) {
+        self.list = list
+        self.titles = titles
+        self.screenRecording = screenRecording
+    }
+
+    public var unavailableReason: String? {
+        list.processes() == nil
+            ? "This version of macOS doesn't say which apps are using the microphone, so Heron can't tell when you are on a call."
+            : nil
+    }
+
+    public func callInProgress() -> Bool {
+        // A list that can't be read is not "no call": nothing is listened to until it can.
+        guard let processes = list.processes() else { return true }
+        // Without Screen Recording the Meet rule is off: no title is asked for.
+        return CallDetection.inCall(processes, ownPID: ProcessInfo.processInfo.processIdentifier,
+                                    windowTitles: screenRecording.screenRecordingGranted ? titles : nil)
     }
 }
 
