@@ -36,9 +36,11 @@ Phase 3 adds face and voice identity, enrollment and "look at this". Until then:
 ## Turning it on
 
 1.  Turn on Settings › Agent Link. A consent sheet says what is used and kept.
-2.  On Continue, macOS asks for the Camera, the Microphone and Speech Recognition. If one is
-    refused, the switch stays off and Settings names the missing permission with an "Open System
-    Settings" button.
+2.  On Continue, macOS asks for the Camera, the Microphone, Speech Recognition and Screen
+    Recording. If one of the first three is refused, the switch stays off and Settings names the
+    missing permission with an "Open System Settings" button. Screen Recording is used only to
+    read browser window titles, to notice a Google Meet call. If it is refused, Agent Link still
+    works and only the Meet check is off; Settings says so.
 3.  The menu bar shows the state (Watching, Listening, Speaking) and gains **Pause Agent Link** and
     **Not now**.
 

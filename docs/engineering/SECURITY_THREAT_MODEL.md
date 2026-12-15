@@ -365,10 +365,10 @@ the owner-signed register [ACCEPTED_RISKS.md](../ACCEPTED_RISKS.md).
     app says so while Talk is open. The 500 ms guard and the echo drop still apply.
 *   With `authserv_id` empty, `dmarc_pass` is always unknown. Strangers are then never spoken
     about, and `urgent_senders` never skip the model.
-*   Design §6 lists a browser whose window title names Google Meet as a call app. The shipped list
-    (`CallDetection.callApps`) has no browser rule. A Meet call with its microphone on still pauses
-    listening, because the browser is capturing input. A Meet call with its microphone muted and
-    its sound on the speakers does not.
+*   The Google Meet check reads browser window titles, which needs Screen Recording permission.
+    If the owner refuses it, a Meet call with its microphone muted and its sound on the speakers
+    does not pause listening. A Meet call with its microphone on still pauses it, because the
+    browser is capturing input. Titles are never stored, logged or sent to the core.
 *   A program holding the loopback token can post any utterance, including forged evidence, as it
     can already post owner text to `/api/chat`. The route stops the app's own spoken turns from
     getting owner trust without evidence; it does not defend against a stolen token (see T9 in
