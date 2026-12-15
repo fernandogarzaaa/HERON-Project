@@ -95,11 +95,12 @@
     "shipped": {},
     "status": "claimed",
     "title": "Phase 2 review fixes, Mac app",
-    "version": 2,
+    "version": 3,
     "worktree": {
       "base_branch": "local-sync/agent-link-p2",
-      "branch": null,
-      "path": null
+      "base_commit": "737427f44a2fd26c6359ade9f5e337799dd1977f",
+      "branch": "skein/AL-P2-fixmac",
+      "path": "/Users/inan/Documents/PERSONAL/HERON-Project/.claude/worktrees/agent-link-p2/.skein/worktrees/AL-P2-fixmac"
     }
   },
   "AL-P2-meet": {
