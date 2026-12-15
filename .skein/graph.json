@@ -45,11 +45,12 @@
     "shipped": {},
     "status": "claimed",
     "title": "Phase 2 review fixes, core",
-    "version": 2,
+    "version": 3,
     "worktree": {
       "base_branch": "f05cc5af870dd33d2a62cbd592bb866510681b32",
-      "branch": null,
-      "path": null
+      "base_commit": "f05cc5af870dd33d2a62cbd592bb866510681b32",
+      "branch": "skein/AL-P2-fixcore",
+      "path": "/Users/inan/Documents/PERSONAL/HERON-Project/.claude/worktrees/agent-link-p2/.skein/worktrees/AL-P2-fixcore"
     }
   },
   "AL-P2-fixmac": {
