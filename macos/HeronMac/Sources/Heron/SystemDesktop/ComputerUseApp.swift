@@ -57,7 +57,7 @@ enum ComputerUseApp {
                 await bridge.setOverlay(overlay)
             }
             // A permit is for one target: switching ends it.
-            desktop.onSwitch = { _ in bridge.stopNow() }
+            desktop.onSwitch = { _ in _ = bridge.stopNow() }
             book.onChange = { live in
                 Task { @MainActor in
                     pill.show(live)

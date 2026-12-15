@@ -119,8 +119,11 @@ final class SandboxMachine: NSObject, ObservableObject, VZVirtualMachineDelegate
             let installer = VZMacOSInstaller(virtualMachine: vm, restoringFromImageAt: local)
             self.installer = installer
             progressObservation = installer.progress.observe(\.fractionCompleted) { [weak self] progress, _ in
+                // KVO calls this off the main actor: take the value here, then hop over with a
+                // strong reference (the machine is main-actor, so Sendable), never the weak var.
                 let value = progress.fractionCompleted
-                Task { @MainActor in self?.installProgress = value }
+                guard let self else { return }
+                Task { @MainActor in self.installProgress = value }
             }
             try await withCheckedThrowingContinuation { (done: CheckedContinuation<Void, Error>) in
                 installer.install { result in done.resume(with: result) }

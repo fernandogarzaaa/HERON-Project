@@ -49,12 +49,18 @@ public final class GuestDesktops: @unchecked Sendable {
 /// blind. When the target changes, `onSwitch` runs so the app can end the live permit.
 public final class SwitchableDesktop: Desktop, @unchecked Sendable {
     private let lock = NSLock()
-    private let targetSource: () -> DesktopTarget
-    private let resolve: (DesktopTarget) -> Desktop?
+    // Called from the driver actor's executor, so every closure here is Sendable.
+    private let targetSource: @Sendable () -> DesktopTarget
+    private let resolve: @Sendable (DesktopTarget) -> Desktop?
     private var last: DesktopTarget?
-    public var onSwitch: ((DesktopTarget) -> Void)?
+    private var switchHandler: (@Sendable (DesktopTarget) -> Void)?
+    /// Set from the main actor, read from the driver: kept under the lock.
+    public var onSwitch: (@Sendable (DesktopTarget) -> Void)? {
+        get { lock.lock(); defer { lock.unlock() }; return switchHandler }
+        set { lock.lock(); switchHandler = newValue; lock.unlock() }
+    }
 
-    public init(targetSource: @escaping () -> DesktopTarget, resolve: @escaping (DesktopTarget) -> Desktop?) {
+    public init(targetSource: @escaping @Sendable () -> DesktopTarget, resolve: @escaping @Sendable (DesktopTarget) -> Desktop?) {
         self.targetSource = targetSource
         self.resolve = resolve
     }
@@ -105,9 +111,10 @@ public final class SwitchableDesktop: Desktop, @unchecked Sendable {
 /// The sandbox Mac's own window is its display (§5.3).
 public final class GatedOverlay: DriverOverlay, @unchecked Sendable {
     private let inner: DriverOverlay
-    private let active: () -> Bool
+    /// Called from the driver actor's executor.
+    private let active: @Sendable () -> Bool
 
-    public init(_ inner: DriverOverlay, active: @escaping () -> Bool) {
+    public init(_ inner: DriverOverlay, active: @escaping @Sendable () -> Bool) {
         self.inner = inner
         self.active = active
     }

@@ -10,7 +10,8 @@ import Foundation
 /// One JSON object per call, one per answer. `exchange` sends a line and returns the reply line
 /// (nil when the guest is gone, which every call treats as failure).
 public final class RemoteDesktop: Desktop, @unchecked Sendable {
-    public typealias Exchange = (Data) -> Data?
+    /// Called from the driver actor's executor.
+    public typealias Exchange = @Sendable (Data) -> Data?
     private let exchange: Exchange
 
     public init(exchange: @escaping Exchange) {
