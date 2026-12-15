@@ -24,6 +24,7 @@ struct AgentLinkTab: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
             if !link.missingPermissions.isEmpty { missingRow }
+            if link.isOn && link.screenRecordingOff { meetRuleRow }
             if let note = link.handsFreeNote {
                 Text("Hands-free listening is off: \(note)").font(HeronFont.callout).foregroundStyle(theme.ink2)
                     .fixedSize(horizontal: false, vertical: true)
@@ -88,6 +89,18 @@ struct AgentLinkTab: View {
         }
     }
 
+    /// Screen Recording is off: Agent Link works, and only the Google Meet rule does not.
+    private var meetRuleRow: some View {
+        HStack(alignment: .firstTextBaseline, spacing: Spacing.s2) {
+            Text(AgentLinkStore.meetRuleOffLine)
+                .font(HeronFont.callout).foregroundStyle(theme.ink2).fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: Spacing.s2)
+            if let url = LinkPermission.screenRecording.settingsURL {
+                Button("Open System Settings") { NSWorkspace.shared.open(url) }.buttonStyle(HButtonStyle(.secondary))
+            }
+        }
+    }
+
     private var urgentSenders: some View {
         VStack(alignment: .leading, spacing: Spacing.s2) {
             SectionLabel("Urgent senders")
@@ -135,10 +148,14 @@ struct AgentLinkConsentView: View {
             "The camera checks whether someone is at the desk. Only a face count is used. No picture is kept.",
             "The microphone listens only while someone is at the desk, and turns what it hears into text on this Mac. No audio is recorded.",
             "\(name) answers out loud, and says a few things on its own: your morning brief, a meeting five minutes before it starts, and urgent email.",
+            "Screen Recording is used only to read browser window titles, so \(name) can notice a Google Meet call and stop listening. It never captures the screen, and no title is kept or sent anywhere. It is optional: without it Agent Link works, and only that rule is off.",
             "What \(name) hears is treated as outside content until it can tell it is you. Anything that changes or sends something still asks you first, and nothing you say can approve it.",
             "Pause, Not now and the off switch are in the menu bar. Everything stops when the screen locks.",
         ]
     }
+
+    /// What macOS will ask next, under the sentences of the consent.
+    static let promptLine = "macOS will ask to use the Camera, the Microphone, Speech Recognition and Screen Recording next. If you say no to one of the first three, Agent Link stays off."
 
     var body: some View {
         VStack(alignment: .leading, spacing: Spacing.s4) {
@@ -151,7 +168,7 @@ struct AgentLinkConsentView: View {
                     }
                 }
             }
-            Text("macOS will ask to use the Camera, the Microphone and Speech Recognition next. If you say no to one, Agent Link stays off.")
+            Text(Self.promptLine)
                 .font(HeronFont.callout).foregroundStyle(theme.ink2).fixedSize(horizontal: false, vertical: true)
             HStack {
                 Spacer()

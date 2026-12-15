@@ -10,27 +10,38 @@ import HeronCore
 
 /// What macOS has to allow before Agent Link can run.
 public enum LinkPermission: String, CaseIterable, Sendable, Equatable {
-    case camera, microphone, speechRecognition
+    case camera, microphone, speechRecognition, screenRecording
 
     public var title: String {
         switch self {
         case .camera: "Camera"
         case .microphone: "Microphone"
         case .speechRecognition: "Speech Recognition"
+        case .screenRecording: "Screen Recording"
         }
     }
+
+    /// Without this one Agent Link can't run. Screen Recording is the exception: it is only used to read browser window
+    /// titles, and without it Agent Link still works, minus the Google Meet rule.
+    public var isRequired: Bool { self != .screenRecording }
 
     public var settingsURL: URL? {
         switch self {
         case .camera: URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Camera")
         case .microphone: URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone")
         case .speechRecognition: URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_SpeechRecognition")
+        case .screenRecording: URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture")
         }
     }
 }
 
-public protocol AgentLinkPermissions: Sendable {
-    /// What is not allowed now. Never asks.
+/// Whether Heron may read other apps' window titles. Checking never asks.
+public protocol ScreenRecordingAccess: Sendable {
+    var screenRecordingGranted: Bool { get }
+}
+
+public protocol AgentLinkPermissions: ScreenRecordingAccess {
+    /// What is not allowed now, optional permissions included. Never asks.
     func missing() -> [LinkPermission]
     /// Asks macOS for what has not been decided yet (its own prompts), and returns what is still not allowed.
     func request() async -> [LinkPermission]
@@ -46,8 +57,12 @@ public struct SystemAgentLinkPermissions: AgentLinkPermissions {
         if AVCaptureDevice.authorizationStatus(for: .video) != .authorized { out.append(.camera) }
         if AVCaptureDevice.authorizationStatus(for: .audio) != .authorized { out.append(.microphone) }
         if SFSpeechRecognizer.authorizationStatus() != .authorized { out.append(.speechRecognition) }
+        if !screenRecordingGranted { out.append(.screenRecording) }
         return out
     }
+
+    /// `CGPreflightScreenCaptureAccess`: never prompts.
+    public var screenRecordingGranted: Bool { CGPreflightScreenCaptureAccess() }
 
     public func request() async -> [LinkPermission] {
         if AVCaptureDevice.authorizationStatus(for: .video) == .notDetermined {
@@ -61,6 +76,9 @@ public struct SystemAgentLinkPermissions: AgentLinkPermissions {
                 SFSpeechRecognizer.requestAuthorization { _ in continuation.resume() }
             }
         }
+        // Last, and only for reading browser window titles, and not once Agent Link is staying off anyway. A refusal is not
+        // fatal: it only turns the Meet rule off.
+        if !screenRecordingGranted, missing().allSatisfy({ !$0.isRequired }) { _ = CGRequestScreenCaptureAccess() }
         return missing()
     }
 }
@@ -126,6 +144,8 @@ public final class AgentLinkStore {
     public static let notNowMinutes = 60
     /// Settings says this until the Mac can tell whose face and voice it hears: nothing heard is the owner's.
     public static let notEnrolledLine = "Not enrolled: Heron will ask before changing anything you say."
+    /// Settings says this while Screen Recording is not allowed.
+    public static let meetRuleOffLine = "Google Meet calls are not noticed: Screen Recording is off. Everything else works."
 
     /// What the menu bar shows.
     public enum Status: Equatable, Sendable { case off, paused, locked, watching, listening, speaking }
@@ -146,6 +166,8 @@ public final class AgentLinkStore {
     public private(set) var isTurningOn = false
     /// What macOS did not allow when the owner last tried, so Settings names it and offers System Settings.
     public private(set) var missingPermissions: [LinkPermission] = []
+    /// Screen Recording is off, so the Google Meet rule is off: Agent Link itself runs. Settings says so in one line.
+    public private(set) var screenRecordingOff = false
     /// Spoken alerts are muted until this time ("Not now"). Nil when they are not.
     public private(set) var mutedUntil: Date?
     public private(set) var urgentSenders: [String] = []
@@ -200,9 +222,11 @@ public final class AgentLinkStore {
         let observer = PresenceObserver(source: CameraPresenceSource(), client: client, clock: { HostClock.nowMs() }, idleSeconds: {
             CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: CGEventType(rawValue: ~0)!)
         })
-        let listener = DeskListener(capture: SystemDeskCapture(shared: shared), calls: CoreAudioCallDetector(), client: client)
+        let permissions = SystemAgentLinkPermissions()
+        let listener = DeskListener(capture: SystemDeskCapture(shared: shared), calls: CoreAudioCallDetector(screenRecording: permissions),
+                                    client: client)
         return AgentLinkStore(client: client, observer: observer, listener: listener, audio: audio,
-                              permissions: SystemAgentLinkPermissions(), watcher: SystemSessionWatcher(), defaults: defaults)
+                              permissions: permissions, watcher: SystemSessionWatcher(), defaults: defaults)
     }
 
     // MARK: What the menu and Settings show
@@ -246,13 +270,14 @@ public final class AgentLinkStore {
         guard let core = try? await client.settings() else { return }
         urgentSenders = core.urgentSenders
         guard core.agentLink, !isOn else { return }
-        let missing = permissions.missing()
+        let missing = permissions.missing().filter(\.isRequired)
         guard defaults.bool(forKey: Self.consentKey), missing.isEmpty else {
             missingPermissions = missing
             try? await client.setAgentLink(false)
             return
         }
         isOn = true
+        screenRecordingOff = !permissions.screenRecordingGranted
         begin()
     }
 
@@ -279,7 +304,8 @@ public final class AgentLinkStore {
         defaults.set(true, forKey: Self.consentKey)
         isTurningOn = true
         defer { isTurningOn = false }
-        missingPermissions = await permissions.request()
+        let missing = await permissions.request()
+        missingPermissions = missing.filter(\.isRequired)
         guard missingPermissions.isEmpty else {
             // The switch stays off, and the consent is not kept for something that did not start.
             defaults.removeObject(forKey: Self.consentKey)
@@ -293,6 +319,7 @@ public final class AgentLinkStore {
             return
         }
         isOn = true
+        screenRecordingOff = missing.contains(.screenRecording)
         begin()
     }
 
@@ -316,6 +343,7 @@ public final class AgentLinkStore {
         isLocked = false
         deskPresence = nil
         missingPermissions = []
+        screenRecordingOff = false
         defaults.removeObject(forKey: Self.consentKey)
         do { try await client.setAgentLink(false) } catch { self.error = describe(error) }
         try? await client.setLinkPaused(false)
@@ -403,7 +431,11 @@ public final class AgentLinkStore {
     public func talkOpened(_ open: Bool) { listener.setTalkOpen(open) }
 
     /// Looks again at calls and at an empty desk.
-    public func tick() { listener.tick() }
+    public func tick() {
+        // Screen Recording can be given or taken away in System Settings while Agent Link runs.
+        if isOn { screenRecordingOff = !permissions.screenRecordingGranted }
+        listener.tick()
+    }
 
     private func startTicking() {
         tickTask?.cancel()
