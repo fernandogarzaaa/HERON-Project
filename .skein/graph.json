@@ -1,4 +1,57 @@
 {
+  "AL-P2-fixcore": {
+    "attempts": [],
+    "attempts_used": 0,
+    "backend": "claude_build_rust",
+    "backend_config": {
+      "effort": "high",
+      "model": "opus"
+    },
+    "blast_radius": [
+      "src/**",
+      "tests/**"
+    ],
+    "change_policy": "warn",
+    "claim": {
+      "attempt_id": null,
+      "base_branch": null,
+      "claim_token": null,
+      "claimed_at": null,
+      "holder": null,
+      "last_heartbeat": null,
+      "node_version": null,
+      "ttl_seconds": null,
+      "worker_id": null
+    },
+    "depends_on": [
+      "AL-P2-mut"
+    ],
+    "evidence": [],
+    "handoff_note": null,
+    "id": "AL-P2-fixcore",
+    "integration_for": null,
+    "intent": {
+      "completion": "env -u OPENROUTER_API_KEY cargo test --locked && cargo clippy --locked --all-targets -- -D warnings && bash eval/require-tests.sh --lib -- spoken_not_now_never_shortens_a_mute dmarc_fail_on_one_copy_vetoes_its_twins known_sender_count_ignores_duplicate_copies alert_not_marked_spoken_when_paused_at_publish dmarc_header_from_must_match_sender_domain injected_dmarc_in_property_value_is_ignored",
+      "constraints": "Non-goals from the doc: voice or camera never approve anything (no route to /approve); no audio, image or video stored; presence is never persisted; no Slint desktop or iOS changes; Siri/AskHeronIntent stays on /api/ask unchanged (owner choice OQ1-B); desk sessions may read personal data (OQ3). Every spoken change or send asks at the desk (OQ4). Everything heard in Phase 2 is still outside content; the Owner verdict stays unreachable. Rust: cargo, clippy clean with -D warnings, no new crate dependencies. Swift: tests in a test class named AgentLinkTests under macos/HeronMac/Tests/HeronUITests, method names test_lowerCamel. Tests must never open the real camera or microphone or trigger a TCC permission prompt: inject fakes. Never write test data into the real ~/.heron; use temp dirs like existing tests. Do not run git; skein commits for you. Keep edits inside your blast radius. Match the surrounding code style and comment voice. Run cargo test with OPENROUTER_API_KEY unset. If bash eval/require-tests.sh is refused in your sandbox, confirm test names with cargo test --locked --lib -- --list | grep. Operation not permitted from cargo tests that bind ports or use Seatbelt is your sandbox, not a failure: the supervisor runs the check unsandboxed.",
+      "context": "Spec: docs/designs/agent-link.md (\u00a75 controls table and presence, \u00a76 hands-free listening and call detection, \u00a711 speak-first). These are fixes from an independent review of the Phase 2 diff (git diff 5b323a7c HEAD). Each finding below was checked against the code by the lead. Fix each with the smallest change and a behaviour test; if after reading the code you find a finding wrong, leave it and say why with the line.",
+      "goal": "Fix these review findings in the Rust core. (R3) src/link/speak_first.rs set_mute always writes now+minutes, and the spoken 'not now' path (src/server.rs ~1223) calls it, so an unverified voice can SHORTEN a longer mute set through POST /link/mute. On the spoken stop path keep the later of the existing mute end and now+60 min (spoken input only tightens); POST /link/mute from the owner may still set any value. Test: spoken_not_now_never_shortens_a_mute. (R4) DMARC is decided per stored row: a forged mail stored by IMAP with dmarc=0 has a Mail.app/OAuth twin stored with dmarc NULL that counts as a known sender and reaches the triage label; twins also double-count toward the known-sender threshold in store.rs mail_count_from. Make a DMARC fail on any stored copy veto its twins (match by Message-ID when present, else sender + timestamp + subject) before triage, and count distinct mails for the known threshold. Tests: dmarc_fail_on_one_copy_vetoes_its_twins, known_sender_count_ignores_duplicate_copies. (R8) src/app.rs ~2577 marks an alert spoken and counts it against the hourly cap before delivery; if the core is paused, muted or the link is off at publish time it must not be marked. Re-check pause/mute/link state immediately before mark_spoken and publish, and only mark on publish. Test: alert_not_marked_spoken_when_paused_at_publish. (R9) src/mail.rs ~262-281: require the dmarc resinfo's header.from to equal the domain of the stored sender, and do not split on ';' inside a property value the parser treats as unquoted beyond the RFC 8601 grammar (treat a resinfo whose value contains a second method=result as malformed). Tests: dmarc_header_from_must_match_sender_domain, injected_dmarc_in_property_value_is_ignored. (R12) speak_first_tick runs up to 2 triage calls with 30 s timeouts inline, delaying the scheduler tick up to 60 s: lower TRIAGE_PER_TICK to 1 or run triage off the tick with a single-flight guard, whichever is smaller. If any test fixture under tests/fixtures/api changes, re-record it."
+    },
+    "max_retries": 4,
+    "rejected_count": 0,
+    "removed": false,
+    "result": null,
+    "retry_at": null,
+    "retry_backoff_seconds": 60.0,
+    "shipped": {},
+    "status": "unclaimed",
+    "title": "Phase 2 review fixes, core",
+    "version": 1,
+    "worktree": {
+      "base_branch": null,
+      "branch": null,
+      "path": null
+    }
+  },
   "AL-P2-fixmac": {
     "attempts": [],
     "attempts_used": 0,
