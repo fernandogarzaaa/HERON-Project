@@ -236,6 +236,8 @@ pub(crate) fn router_with_http(app: Arc<App>, token: String, loopback_only: bool
 }
 
 fn build_router(app: Arc<App>, token: String, loopback_only: bool, http: crate::oauth::ProviderHttp) -> Router {
+    // The Mac app's driver reaches the computer tools through this home's bridge (computer/bridge.rs).
+    crate::computer::bridge::attach(&app.cfg().home, app.events.clone());
     let state = ServerState::new(app, token, loopback_only, http);
     let api = Router::new()
         .route("/state", get(get_state))
@@ -326,6 +328,11 @@ fn build_router(app: Arc<App>, token: String, loopback_only: bool, http: crate::
         .route("/ask-rules", get(ask_rules_api::list_ask_rules).post(ask_rules_api::add_ask_rule).delete(ask_rules_api::remove_ask_rule))
         .route("/toolchain", get(get_toolchain))
         .route("/toolchain/trust", post(trust_toolchain))
+        .route("/computer/status", get(crate::computer::routes::status))
+        .route("/computer/ready", post(crate::computer::routes::ready))
+        .route("/computer/result", post(crate::computer::routes::result))
+        .route("/computer/end", post(crate::computer::routes::end))
+        .route("/computer/pending", get(crate::computer::routes::pending))
         .layer(middleware::from_fn_with_state(state.clone(), auth));
     Router::new()
         .route("/", get(|| async { ([(header::CACHE_CONTROL, "no-store"), (header::HeaderName::from_static("content-security-policy"), "default-src 'self'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'")], Html(INDEX_HTML)) }))
@@ -1232,11 +1239,17 @@ async fn run_chat(st: Arc<ServerState>, session: Session, message: String, run_i
     let sid = session.id.clone();
     // Dropped when this task ends, aborted by a stop or not, so the idle archiver can close it again.
     let _running = st.app.runs.hold(&sid);
+    // Computer use: a typed turn from a client may drive while the Mac app is connected. Dropping the
+    // guard (the turn ended or was aborted) ends the session's permit.
+    let offer = if spoken { None } else { crate::computer::bridge::for_home(&st.app.cfg().home).and_then(|b| b.offer(&sid, &run_id)) };
     let stage = Arc::new(Mutex::new(RunStage::Running));
     // A panic in the turn must still free the conversation and end its stream, or every new
     // message to it is refused as busy until Heron restarts.
     let finished = std::panic::AssertUnwindSafe(run_chat_turn(st.clone(), session, message, run_id.clone(), stage.clone(), spoken)).catch_unwind().await;
     if finished.is_ok() {
+        if let Some(offer) = offer {
+            offer.finish();
+        }
         return;
     }
     let at = *stage.lock().unwrap_or_else(|e| e.into_inner());
@@ -1410,6 +1423,8 @@ async fn cancel(State(st): S, Json(b): Json<SessionBody>) -> ApiResult {
 #[derive(Deserialize)]
 struct EventsQuery {
     since: Option<String>,
+    /// The Mac app's driver id (computer use): the subscription that carries it marks the app connected.
+    driver: Option<String>,
 }
 
 /// Every event on the bus as SSE: after `since` when given, otherwise new events only.
@@ -1418,7 +1433,12 @@ async fn get_events(State(st): S, Query(q): Query<EventsQuery>) -> std::result::
         Some(s) => Some(s.parse::<u64>().map_err(|_| bad("since must be a sequence number"))?),
         None => None,
     };
-    let stream = st.app.events.subscribe(since).into_stream().map(|item| Ok::<_, std::convert::Infallible>(sse(&item)));
+    // Held by the stream, so the driver counts as gone when this response is dropped.
+    let driver = q.driver.as_deref().filter(|d| !d.is_empty() && d.len() <= 128).and_then(|d| crate::computer::bridge::for_home(&st.app.cfg().home).map(|b| b.stream_opened(d)));
+    let stream = st.app.events.subscribe(since).into_stream().map(move |item| {
+        let _held = &driver;
+        Ok::<_, std::convert::Infallible>(sse(&item))
+    });
     Ok(Sse::new(stream).keep_alive(KeepAlive::new().interval(Duration::from_secs(15))).into_response())
 }
 
@@ -7650,5 +7670,67 @@ mod tests {
         assert_eq!(run["shell"][0]["summary"], "ls");
         assert_eq!(run["memories"][0]["summary"], "Prefers the ferry");
         assert!(run["files"].as_array().unwrap().is_empty(), "{body}");
+    }
+
+    // ---- computer use: the Mac app's driver routes ----
+
+    #[tokio::test]
+    async fn computer_routes_need_token() {
+        let h = harness(scripted(vec![]), true, |_| {}).await;
+        for (method, path) in [("GET", "/computer/status"), ("POST", "/computer/ready"), ("POST", "/computer/result"), ("POST", "/computer/end"), ("GET", "/computer/pending")] {
+            let r = h.send_with_token(method, path, json!({}), None).await;
+            assert_eq!(r.status, 401, "{method} {path}");
+        }
+        assert!(!another_device_may_call(&axum::http::Method::POST, "/api/computer/result"), "another device can't answer for the driver");
+        assert!(!another_device_may_call(&axum::http::Method::GET, "/api/computer/pending"));
+    }
+
+    #[tokio::test]
+    async fn ready_binds_driver_stream() {
+        let h = harness(scripted(vec![]), true, |_| {}).await;
+        let status = h.json("GET", "/computer/status", Value::Null).await;
+        assert_eq!(status["enabled"], false, "off by default");
+        assert_eq!(status["driver_ready"], false);
+        assert_eq!(h.send("POST", "/computer/ready", json!({"driver": "d1"})).await.status, 409, "no driver stream is open");
+        let stream = h.send("GET", "/events?driver=d1", Value::Null).await;
+        assert_eq!(stream.status, 200);
+        assert_eq!(h.send("POST", "/computer/ready", json!({"driver": "d1"})).await.status, 204);
+        assert_eq!(h.json("GET", "/computer/status", Value::Null).await["driver_ready"], true);
+        let bridge = crate::computer::bridge::for_home(&h.app.cfg().home).unwrap();
+        assert!(bridge.offer("s", "r").is_some(), "a chat turn may now be offered the tools");
+        drop(stream);
+    }
+
+    #[tokio::test]
+    async fn result_for_unknown_id_is_ignored_and_pending_lists_open_requests() {
+        let h = harness(scripted(vec![]), true, |_| {}).await;
+        assert_eq!(h.send("POST", "/computer/result", json!({"id": "nobody", "ok": true})).await.status, 204);
+        assert_eq!(h.json("GET", "/computer/pending", Value::Null).await, json!([]));
+        let _stream = h.send("GET", "/events?driver=d1", Value::Null).await;
+        assert_eq!(h.send("POST", "/computer/ready", json!({"driver": "d1"})).await.status, 204);
+        let bridge = crate::computer::bridge::for_home(&h.app.cfg().home).unwrap();
+        let b2 = bridge.clone();
+        let waiter = tokio::spawn(async move { b2.request("s", "r", None, json!({"kind": "observe", "app": null}), crate::computer::bridge::Wait::Sheet(Duration::from_secs(10))).await });
+        let mut open = Value::Null;
+        for _ in 0..50 {
+            open = h.json("GET", "/computer/pending", Value::Null).await;
+            if open.as_array().is_some_and(|a| !a.is_empty()) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let id = open[0]["id"].as_str().expect("one open request").to_string();
+        assert_eq!(open[0]["type"], "computer_request");
+        assert_eq!(h.send("POST", "/computer/result", json!({"id": id, "ok": false, "error": "declined"})).await.status, 204);
+        assert_eq!(waiter.await.unwrap(), crate::computer::bridge::Answer::Refused(crate::computer::bridge::ErrorCode::Declined));
+    }
+
+    #[tokio::test]
+    async fn end_route_ends_the_permit() {
+        let h = harness(scripted(vec![]), true, |_| {}).await;
+        let bridge = crate::computer::bridge::for_home(&h.app.cfg().home).unwrap();
+        bridge.set_permit("s", crate::computer::bridge::Permit { id: "p1".into(), goal: "g".into(), apps: vec!["com.apple.Notes".into()], allow_typing: true, max_steps: 60, expires_at: u64::MAX });
+        assert_eq!(h.send("POST", "/computer/end", json!({"permit": "p1", "reason": "owner_stopped"})).await.status, 204);
+        assert!(bridge.permit("s").is_none());
     }
 }

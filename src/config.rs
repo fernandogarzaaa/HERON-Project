@@ -22,6 +22,9 @@ pub struct Config {
     pub mcp: McpConfig,
     pub sources: SourcesConfig,
     pub telegram: TelegramConfig,
+    /// Computer use (heron-computer-use.md §8). Off by default; left out of `config.toml` while it is.
+    #[serde(skip_serializing_if = "ComputerConfig::is_default")]
+    pub computer: ComputerConfig,
     #[serde(skip)]
     pub home: PathBuf,
     /// The standing rules as [`Config::read_saved`] read them from `config.toml`; None when these
@@ -41,6 +44,28 @@ pub struct Config {
 pub struct SavedRules {
     pub allow: Vec<String>,
     pub deny: Vec<String>,
+}
+
+/// Computer use: Heron operates Mac apps through the Mac app's driver, with a permit.
+/// The tools are registered only on macOS and only when `enabled` is on.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ComputerConfig {
+    pub enabled: bool,
+    pub default_max_steps: u32,
+    pub default_minutes: u32,
+}
+
+impl Default for ComputerConfig {
+    fn default() -> Self {
+        ComputerConfig { enabled: false, default_max_steps: crate::computer::bridge::DEFAULT_STEPS, default_minutes: crate::computer::bridge::DEFAULT_MINUTES }
+    }
+}
+
+impl ComputerConfig {
+    pub fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
 }
 
 /// Messaging gateway. The bot token itself is kept with the other secrets.
@@ -339,6 +364,7 @@ impl Default for Config {
             mcp: McpConfig::default(),
             sources: SourcesConfig::default(),
             telegram: TelegramConfig::default(),
+            computer: ComputerConfig::default(),
             home: default_home(),
             loaded_rules: None,
             revision: 0,

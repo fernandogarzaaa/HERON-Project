@@ -791,6 +791,12 @@ impl App {
                 registry.register(Arc::new(tool));
             }
         }
+        // Computer use: macOS only, and only with `[computer] enabled` (off by default).
+        if crate::computer::tools::registered(&cfg) {
+            for tool in crate::computer::tools::tools() {
+                registry.register(Arc::new(tool));
+            }
+        }
         let mut mcp_status = vec![];
         let mut mcp_pending = std::collections::BTreeMap::new();
         for (name, server) in &cfg.mcp.servers {
