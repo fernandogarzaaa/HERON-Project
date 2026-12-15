@@ -14,6 +14,8 @@ enum ComputerUseApp {
     private static var connection: DriverConnection?
     /// Held here: the bridge keeps its presenter weakly.
     private static var presenter: AlertPresenter?
+    /// The co-pilot overlays (ghost cursor; dedicated display), held here: the bridge keeps them weakly.
+    private static var overlay: DriverOverlay?
     private static let pill = DrivingPill()
 
     /// The core started or restarted on `endpoint`. Every permit from before is dropped (CUJ 6).
@@ -32,6 +34,11 @@ enum ComputerUseApp {
             let bridge = DriverBridge(desktop: SystemDesktop(), book: book, presenter: presenter,
                                       policy: { AppPolicy(defaults: .standard) })
             self.bridge = bridge
+            if GhostCursor.enabled(.standard) {
+                let ghost = GhostCursorOverlay(view: GhostCursorPanel(), primaryHeight: { CGDisplayBounds(CGMainDisplayID()).height })
+                self.overlay = ghost
+                await bridge.setOverlay(ghost)
+            }
             book.onChange = { live in Task { @MainActor in pill.show(live) } }
             pill.onStop = { stopDriving() }
             StopHotKey.install { stopDriving() }
@@ -48,6 +55,7 @@ enum ComputerUseApp {
         bridge = nil
         connection = nil
         presenter = nil
+        overlay = nil
         pill.show(nil)
     }
 
