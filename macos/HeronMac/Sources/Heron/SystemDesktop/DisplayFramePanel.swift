@@ -9,7 +9,7 @@ final class DisplayFramePanel: NSObject {
     private var border: NSPanel?
     private var stopPanel: NSPanel?
     private let displayID: CGDirectDisplayID
-    var onStop: (() -> Void)?
+    var onStop: (@MainActor () -> Void)?
 
     init(displayID: CGDirectDisplayID) {
         self.displayID = displayID
