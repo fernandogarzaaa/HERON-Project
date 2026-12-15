@@ -12,15 +12,15 @@
     ],
     "change_policy": "warn",
     "claim": {
-      "attempt_id": null,
-      "base_branch": null,
-      "claim_token": null,
-      "claimed_at": null,
-      "holder": null,
-      "last_heartbeat": null,
-      "node_version": null,
-      "ttl_seconds": null,
-      "worker_id": null
+      "attempt_id": "b191c8e063934391b73db40026bd9a23",
+      "base_branch": "local-sync/agent-link-p2",
+      "claim_token": "85837b03c4244bd7a071c2f1a443e095",
+      "claimed_at": "2026-12-15T02:08:46.710173+00:00",
+      "holder": "agent-2",
+      "last_heartbeat": "2026-12-15T02:08:46.710173+00:00",
+      "node_version": 1,
+      "ttl_seconds": 1800,
+      "worker_id": "agent-2"
     },
     "depends_on": [],
     "evidence": [],
@@ -40,11 +40,11 @@
     "retry_at": null,
     "retry_backoff_seconds": 60.0,
     "shipped": {},
-    "status": "unclaimed",
+    "status": "claimed",
     "title": "Google Meet call rule with Screen Recording",
-    "version": 1,
+    "version": 2,
     "worktree": {
-      "base_branch": null,
+      "base_branch": "local-sync/agent-link-p2",
       "branch": null,
       "path": null
     }
