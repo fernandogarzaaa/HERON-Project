@@ -93,7 +93,8 @@ on resume. User Run/Resume is explicit; restarting the process does not silently
 
 Extend existing Recipe placeholders with optional `type` (`string,number,boolean`),
 `required` and `default`; old documents remain valid. Preserve `[[name]]` filling and its
-anti-template-injection validation. Acceptance criteria are exported with the template;
+anti-template-injection validation. The `criteria` field in Recipe and RecipePreview is an array of Criterion objects, defaulting
+to empty for legacy documents. Placeholder defaults are JSON scalars. Acceptance criteria are exported with the template;
 instantiation snapshots filled inputs and checks. Existing preview/dry-run/import stays the
 permission admission path; imported schedules remain off with empty grants.
 
