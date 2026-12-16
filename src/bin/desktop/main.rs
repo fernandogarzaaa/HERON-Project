@@ -19,6 +19,8 @@ mod sse;
 mod ui_scroll_tests;
 mod ui_state;
 mod views_bridge;
+mod intelligence_client;
+mod intelligence_slint;
 mod views_slint;
 
 use bridge::{Bridge, ChatEvent, HeronClient, UndoOutcome};
@@ -804,6 +806,7 @@ fn main() {
         );
         *ctrl_slot.lock().unwrap() = Some(ctrl.clone());
         bind_window(&window, &ctrl);
+        intelligence_slint::bind(&window, &bridge);
 
         // Sidebar refresh every 30 seconds: the tick syncs the window's
         // current session into the controller, so the sidebar highlights
@@ -972,7 +975,7 @@ mod window_layout_tests {
         ui.set_backend_status("Ready".into());
         ui.set_reduce_motion(true);
         let views = [
-            "chat", "onboarding", "awareness", "memory", "tasks", "reminders", "usage", "activity", "agents", "settings",
+            "chat", "onboarding", "awareness", "memory", "tasks", "reminders", "usage", "activity", "agents", "settings", "intelligence",
         ];
         for state in ["empty", "populated"] {
             if state == "populated" {
@@ -993,12 +996,14 @@ mod window_layout_tests {
                     },
                 ];
                 ui.set_sidebar_sessions(slint::ModelRc::new(slint::VecModel::from(sessions)));
+                ui.set_intelligence_projects(slint::ModelRc::new(slint::VecModel::from(vec![crate::IntelligenceRow { id: "1".into(), title: "Quarterly launch — customer briefing".into() }])));
+                ui.set_intelligence_detail("Task 1 · Verified\nStep draft · Succeeded\nThe milestone is Friday.\nMachine checked: passed\nEvidence: step:draft".into());
                 ui.set_demo(true);
                 ui.set_paused(true);
                 ui.set_awareness_watching(true);
                 ui.set_awareness_proactive("suggest".into());
             }
-            for (width, height) in [(880, 560), (1100, 700), (1440, 900)] {
+            for (width, height) in [(880, 560), (900, 600), (1100, 700), (1440, 900)] {
                 window.set_size(PhysicalSize::new(width, height));
                 for view in views {
                     ui.set_current_view(view.into());
