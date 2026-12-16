@@ -37,6 +37,9 @@ jobs:
           HERON_REQUIRE_SEATBELT: ${{ runner.os == 'macOS' && '1' || '' }}
       - name: Security invariants
         run: cargo test --locked --test security_invariants
+      - name: Prompt-injection regression suite
+        # Corpus in tests/injection/corpus.json. Informational cases print their verdicts and never fail.
+        run: cargo test --locked --test injection -- --nocapture
       - name: Qualify native connector credential vault
         if: runner.os == 'macOS' || runner.os == 'Windows'
         # Exercise the real OS backend with disposable, profile-isolated keys.
