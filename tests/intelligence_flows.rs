@@ -75,12 +75,20 @@ impl Api {
 
 impl Drop for Api {
     fn drop(&mut self) {
-        if let Ok(dir) = std::env::var("HERON_EVIDENCE_DIR") {
-            let _ = std::fs::create_dir_all(&dir);
-            let log = self.log.lock().unwrap();
-            let _ = std::fs::write(Path::new(&dir).join(format!("{}.json", self.name)), serde_json::to_string_pretty(&*log).unwrap());
-        }
+        let log = self.log.lock().unwrap();
+        evidence(&self.name, &log);
     }
+}
+
+/// Keep a scenario's transcript: in `HERON_EVIDENCE_DIR` when set, and as one line on the process's
+/// real stdout (past the test harness's capture), so a CI log carries it for a passing test too.
+fn evidence(name: &str, log: &[Value]) {
+    if let Ok(dir) = std::env::var("HERON_EVIDENCE_DIR") {
+        let _ = std::fs::create_dir_all(&dir);
+        let _ = std::fs::write(Path::new(&dir).join(format!("{name}.json")), serde_json::to_string_pretty(log).unwrap());
+    }
+    let line = format!("INTELLIGENCE-EVIDENCE {name} {}\n", serde_json::to_string(log).unwrap());
+    let _ = std::io::Write::write_all(&mut std::io::stdout(), line.as_bytes());
 }
 
 fn config(home: &Path) -> Config {
@@ -484,10 +492,7 @@ async fn a_killed_core_leaves_completed_effects_done_and_the_in_flight_one_uncer
     assert_eq!(slow_hits.load(std::sync::atomic::Ordering::SeqCst), 2, "only the owner-accepted retry ran again");
     log.lock().unwrap().push(json!({"observed": "effect hits", "effect": hits.load(std::sync::atomic::Ordering::SeqCst), "slow": slow_hits.load(std::sync::atomic::Ordering::SeqCst)}));
     second.kill().ok();
-    if let Ok(dir) = std::env::var("HERON_EVIDENCE_DIR") {
-        let _ = std::fs::create_dir_all(&dir);
-        let _ = std::fs::write(Path::new(&dir).join("4-recovery-crash.json"), serde_json::to_string_pretty(&*log.lock().unwrap()).unwrap());
-    }
+    evidence("4-recovery-crash", &log.lock().unwrap());
 }
 
 // 5 -------------------------------------------------------------------------------------------
@@ -512,6 +517,7 @@ async fn an_enabled_trigger_admits_each_event_once_across_repeats_and_restart() 
     assert_eq!(api.ok("GET", "/executions", None).await["executions"].as_array().unwrap().len(), 0);
     api.ok("POST", &format!("/schedules/{trigger}"), Some(json!({"enabled": true}))).await;
     assert_eq!(core.run_triggers().await, 0, "first sight starts from now");
+    let start = core.store.kv_get(&format!("trigger_cursor:{trigger}")).unwrap();
     core.store.upsert_knowledge("message", "m-2", "invoice 43 from ACME", "Please pay", heron::util::now_ts()).unwrap();
     core.store.upsert_knowledge("message", "m-3", "lunch?", "not a match", heron::util::now_ts()).unwrap();
     assert_eq!(core.run_triggers().await, 1);
@@ -524,7 +530,7 @@ async fn an_enabled_trigger_admits_each_event_once_across_repeats_and_restart() 
     // The same event again, the cursor lost, and a restart: still one execution.
     core.store.upsert_knowledge("message", "m-2", "invoice 43 from ACME", "Please pay", heron::util::now_ts()).unwrap();
     assert_eq!(core.run_triggers().await, 0);
-    core.store.kv_set(&format!("trigger_cursor:{trigger}"), "0").unwrap();
+    core.store.kv_set(&format!("trigger_cursor:{trigger}"), &start).unwrap();
     assert_eq!(core.run_triggers().await, 0, "the receipt dedupes an event seen again");
     assert_eq!(core.store.trigger_receipt_count(trigger).unwrap(), 1);
     drop(api);

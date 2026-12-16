@@ -1355,3 +1355,134 @@ mod tests {
         assert!(Workflow::parse(&json!([{"id": "a", "do": "dance"}])).is_err());
     }
 }
+
+#[cfg(test)]
+mod durable_failure_tests {
+    use super::*;
+    use crate::intelligence::{Checkpoint, StepPhase};
+    use std::sync::Mutex;
+
+    struct Host2 {
+        calls: Mutex<Vec<String>>,
+    }
+
+    #[async_trait::async_trait]
+    impl Host for Host2 {
+        async fn tool(&self, name: &str, _args: &Value) -> std::result::Result<String, String> {
+            self.calls.lock().unwrap().push(name.to_string());
+            match name {
+                "broken" => Err("Error: the service said no".into()),
+                "parked" => Err("Permission denied: nobody is here to approve this right now, so it was NOT done. It has been saved for the user to approve later".into()),
+                other => Ok(format!("ran {other}")),
+            }
+        }
+        async fn ask(&self, _: &str) -> Result<String> {
+            Ok("answer".into())
+        }
+        async fn agent(&self, _: &str) -> Result<String> {
+            Ok("done".into())
+        }
+    }
+
+    #[derive(Default)]
+    struct Steps {
+        saved: Mutex<Vec<(Cursor, Option<Checkpoint>)>>,
+    }
+
+    impl CheckpointSink for Steps {
+        fn save(&self, cursor: &Cursor, step: Option<&Checkpoint>) -> Result<()> {
+            self.saved.lock().unwrap().push((cursor.clone(), step.cloned()));
+            Ok(())
+        }
+    }
+
+    fn host() -> Host2 {
+        Host2 { calls: Mutex::new(vec![]) }
+    }
+
+    fn last_step(sink: &Steps) -> (Cursor, Checkpoint) {
+        let saved = sink.saved.lock().unwrap();
+        let (cursor, step) = saved.last().unwrap();
+        (cursor.clone(), step.clone().unwrap())
+    }
+
+    fn wf(v: Value) -> Workflow {
+        Workflow::parse(&v).unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_template_error_is_a_known_failure_before_any_action_starts() {
+        let (host, sink) = (host(), Steps::default());
+        let w = wf(json!([{"id": "act", "do": "tool", "tool": "effect", "args": {"x": "{{ steps.missing.out }}"}}]));
+        assert!(resume(&host, prepare(&w, initial_context(&json!({}), None)), &sink).await.is_err());
+        assert!(host.calls.lock().unwrap().is_empty(), "no action was attempted");
+        let saved = sink.saved.lock().unwrap();
+        assert!(saved.iter().all(|(_, s)| s.as_ref().map(|s| s.phase) != Some(StepPhase::Running)), "the action was never marked started");
+        let (cursor, step) = saved.last().map(|(c, s)| (c.clone(), s.clone().unwrap())).unwrap();
+        assert_eq!(step.phase, StepPhase::Failed);
+        assert_eq!(step.address, "root/0");
+        assert_eq!(cursor.pending(), Some(("root/0", "act")), "the failed step stays pending");
+    }
+
+    #[tokio::test]
+    async fn a_reported_failure_is_failed_and_resume_cannot_skip_it_until_retried() {
+        let (host, sink) = (host(), Steps::default());
+        let w = wf(json!([
+            {"id": "first", "do": "tool", "tool": "effect", "args": {}},
+            {"id": "bad", "do": "tool", "tool": "broken", "args": {}},
+            {"id": "after", "do": "tool", "tool": "later", "args": {}}
+        ]));
+        assert!(resume(&host, prepare(&w, json!({"steps": {}})), &sink).await.is_err());
+        let (mut cursor, step) = last_step(&sink);
+        assert_eq!(step.phase, StepPhase::Failed, "the tool answered with a failure: not uncertain");
+        assert!(step.output.contains("the service said no"));
+        assert!(resume(&host, cursor.clone(), &sink).await.is_err(), "Resume does not skip the failed step");
+        assert_eq!(*host.calls.lock().unwrap(), vec!["effect", "broken"]);
+        assert!(cursor.rewind_pending("root/0").is_err(), "only the pending address can be retried");
+        let consumed = cursor.consumed;
+        cursor.rewind_pending("root/1").unwrap();
+        assert_eq!(cursor.consumed, consumed - 1, "the retried step's budget is returned");
+        assert_eq!(cursor.pending(), None);
+        assert!(resume(&host, cursor, &sink).await.is_err(), "the retry runs the failed step again, not the next one");
+        assert_eq!(*host.calls.lock().unwrap(), vec!["effect", "broken", "broken"], "the completed first step never reran");
+    }
+
+    #[tokio::test]
+    async fn a_parked_action_waits_and_a_started_action_without_an_answer_is_uncertain() {
+        let (host, sink) = (host(), Steps::default());
+        let w = wf(json!([{"id": "ask_owner", "do": "tool", "tool": "parked", "args": {}}]));
+        assert!(resume(&host, prepare(&w, json!({"steps": {}})), &sink).await.is_err());
+        assert_eq!(last_step(&sink).1.phase, StepPhase::Waiting);
+        // An output too large to keep after the action ran: the effect happened, its record did not.
+        let sink = Steps::default();
+        let w = wf(json!([{"id": "big", "do": "tool", "tool": "x".repeat(10), "args": {}}]));
+        struct Big;
+        #[async_trait::async_trait]
+        impl Host for Big {
+            async fn tool(&self, _: &str, _: &Value) -> std::result::Result<String, String> {
+                Ok("y".repeat(70000))
+            }
+            async fn ask(&self, _: &str) -> Result<String> {
+                Ok(String::new())
+            }
+            async fn agent(&self, _: &str) -> Result<String> {
+                Ok(String::new())
+            }
+        }
+        let error = resume(&Big, prepare(&w, json!({"steps": {}})), &sink).await.unwrap_err();
+        assert!(error.to_string().contains("64 KiB"));
+        assert_eq!(last_step(&sink).1.phase, StepPhase::Uncertain);
+    }
+
+    #[test]
+    fn rewind_refuses_without_a_pending_action_and_outputs_are_by_step() {
+        let w = wf(json!([{"id": "a", "do": "set", "value": 1}]));
+        let mut cursor = prepare(&w, json!({"steps": {"a": {"out": 7}, "b": {"nothing": 1}}}));
+        assert!(cursor.rewind_pending("root/0").is_err());
+        assert_eq!(cursor.outputs(), json!({"a": 7}));
+        let ctx = initial_context(&json!({"file": "x"}), Some("event text"));
+        assert_eq!(ctx["inputs"]["file"], "x");
+        assert_eq!(ctx["trigger"]["event"], "event text");
+        assert_eq!(initial_context(&json!({}), None)["trigger"]["event"], "");
+    }
+}

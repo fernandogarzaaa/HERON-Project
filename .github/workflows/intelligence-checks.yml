@@ -1,0 +1,62 @@
+# Focused checks for the intelligence feature branch, started by hand (workflow_dispatch only).
+# Kept apart from ci.yml, which is unchanged.
+name: Intelligence checks
+on:
+  workflow_dispatch:
+    inputs:
+      check:
+        description: "mutants | swift"
+        required: true
+        default: mutants
+      swift_filter:
+        description: "swift test --filter value"
+        required: false
+        default: Intelligence
+permissions:
+  contents: read
+jobs:
+  mutants:
+    if: inputs.check == 'mutants'
+    name: Mutants (shard ${{ matrix.shard }}/8)
+    runs-on: ubuntu-22.04
+    timeout-minutes: 300
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3, 4, 5, 6, 7]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Linux packages
+        run: sudo apt-get update && sudo apt-get install -y libssl-dev pkg-config
+      - name: Install cargo-mutants
+        run: cargo install --locked cargo-mutants
+      - name: Changed lines in the feature's production files
+        run: |
+          git diff origin/codex/heron-audit-performance...HEAD -- src/workflow.rs src/store/intelligence.rs src/intelligence/runner.rs src/intelligence/verification.rs src/server/intelligence_api.rs src/recipes.rs > feature.diff
+          wc -l feature.diff
+      - name: Mutants on changed lines (complete, unsampled shard)
+        run: |
+          cargo mutants --in-diff feature.diff --shard ${{ matrix.shard }}/8 --timeout 300 --no-shuffle \
+            -o mutants-${{ matrix.shard }} -- --lib --test intelligence_flows
+      - name: Outcomes
+        if: always()
+        run: |
+          for f in caught missed timeout unviable; do echo "== $f"; cat mutants-${{ matrix.shard }}/mutants.out/$f.txt || true; done
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: mutants-${{ matrix.shard }}
+          path: mutants-${{ matrix.shard }}/mutants.out
+  swift:
+    if: inputs.check == 'swift'
+    name: Swift (${{ inputs.swift_filter }})
+    runs-on: macos-15
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - name: Select Xcode
+        run: sudo xcode-select --switch /Applications/Xcode_26.3.app/Contents/Developer
+      - name: Swift tests
+        run: swift test --package-path macos/HeronMac --filter "${{ inputs.swift_filter }}"

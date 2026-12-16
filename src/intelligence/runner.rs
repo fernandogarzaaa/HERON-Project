@@ -484,3 +484,78 @@ pub async fn run_trigger(app: &App, job: &crate::store::Schedule) -> usize {
     }
     started
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::intelligence::{CheckOutcome, ContextKind};
+
+    fn criterion(id: &str, check: Check) -> Criterion {
+        Criterion { id: id.into(), description: String::new(), check }
+    }
+
+    fn result(id: &str, outcome: CheckOutcome) -> CheckResult {
+        CheckResult { criterion_id: id.into(), outcome, observed: String::new(), evidence_ref: None, checked_at: 0 }
+    }
+
+    #[test]
+    fn only_every_criterion_satisfied_is_verified_and_none_is_completed() {
+        let output = criterion("out", Check::OutputContains { step: "s".into(), text: "x".into() });
+        let owner = criterion("owner", Check::OwnerConfirmation);
+        assert_eq!(verdict(&[], &[]), ExecutionPhase::Completed);
+        assert_eq!(verdict(&[output.clone()], &[result("out", CheckOutcome::Passed)]), ExecutionPhase::Verified);
+        assert_eq!(verdict(&[output.clone()], &[result("out", CheckOutcome::Failed)]), ExecutionPhase::NeedsAttention);
+        assert_eq!(verdict(&[output.clone()], &[result("out", CheckOutcome::Unverified)]), ExecutionPhase::NeedsAttention);
+        assert_eq!(verdict(&[output.clone()], &[result("other", CheckOutcome::Passed)]), ExecutionPhase::NeedsAttention, "a result for another criterion is no proof");
+        assert_eq!(verdict(&[output.clone()], &[result("out", CheckOutcome::OwnerConfirmed)]), ExecutionPhase::NeedsAttention, "an owner cannot stand in for a machine predicate");
+        assert_eq!(verdict(&[owner.clone()], &[result("owner", CheckOutcome::Passed)]), ExecutionPhase::NeedsAttention);
+        assert_eq!(verdict(&[owner, output], &[result("owner", CheckOutcome::OwnerConfirmed), result("out", CheckOutcome::Passed)]), ExecutionPhase::Verified);
+    }
+
+    #[test]
+    fn memory_basis_is_conservative() {
+        assert_eq!(memory_basis("user", true), "owner_confirmed");
+        assert_eq!(memory_basis("onboarding", true), "owner_confirmed");
+        assert_eq!(memory_basis("agent", true), "inference", "a model save starts trusted but is not the owner's word");
+        assert_eq!(memory_basis("about", true), "inference");
+        assert_eq!(memory_basis("auto", false), "inference");
+        assert_eq!(memory_basis("user", false), "inference");
+        assert_eq!(memory_basis("email", true), "outside", "confirmed=true alone is not recorded owner confirmation");
+        assert_eq!(memory_basis("calendar", false), "outside");
+    }
+
+    #[test]
+    fn criteria_must_name_steps_of_the_plan_and_be_unique() {
+        let w = Workflow::parse(&json!([{"id": "a", "do": "set", "value": 1}, {"id": "loop", "do": "for_each", "items": "x", "steps": [{"id": "inner", "do": "set", "value": 2}]}])).unwrap();
+        let ok = criterion("c", Check::OutputEquals { step: "inner".into(), value: json!(2) });
+        assert!(validate_criteria(&w, &[ok.clone(), criterion("o", Check::OwnerConfirmation)]).is_ok());
+        assert!(validate_criteria(&w, &[ok.clone(), ok.clone()]).is_err());
+        assert!(validate_criteria(&w, &[criterion(" ", Check::OwnerConfirmation)]).is_err());
+        assert!(validate_criteria(&w, &[criterion("c", Check::OutputContains { step: "nope".into(), text: "x".into() })]).is_err());
+    }
+
+    #[test]
+    fn project_context_renders_only_its_project_and_wraps_outside_entries() {
+        let store = Store::in_memory().unwrap();
+        let a = store.create_project("Alpha", "First").unwrap();
+        let b = store.create_project("Beta", "").unwrap();
+        store.add_project_context(a.id, ContextKind::Decision, "OWNER-LINE", None, super::super::Provenance::Owner).unwrap();
+        store.add_project_context(a.id, ContextKind::Reference, "OUTSIDE-LINE", Some("email:1".into()), super::super::Provenance::External).unwrap();
+        store.add_project_context(b.id, ContextKind::Constraint, "BETA-LINE", None, super::super::Provenance::Owner).unwrap();
+        let text = render_project(&store, a.id);
+        assert!(text.contains("OWNER-LINE") && text.contains("Summary: First") && !text.contains("BETA-LINE"));
+        let wrapped = text.find("<untrusted_content").unwrap();
+        assert!(text.find("OUTSIDE-LINE").unwrap() > wrapped && text.find("OWNER-LINE").unwrap() < wrapped);
+        assert!(text.contains("(ref: email:1)"));
+        assert_eq!(render_project(&store, 999), "");
+        let session = store.create_session("c", "desk").unwrap();
+        assert_eq!(project_block(&store, &session), None);
+        store.bind_session_project(&session, Some(b.id)).unwrap();
+        assert!(project_block(&store, &session).unwrap().contains("BETA-LINE"));
+        for _ in 0..3 {
+            store.add_project_context(b.id, ContextKind::Reference, &"z".repeat(7000), None, super::super::Provenance::Owner).unwrap();
+        }
+        let capped = render_project(&store, b.id);
+        assert!(capped.chars().count() <= 16000 && capped.ends_with("(context cut)\n"));
+    }
+}

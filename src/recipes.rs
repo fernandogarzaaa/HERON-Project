@@ -476,6 +476,50 @@ pub fn import(app: &App, filled: &Filled, check: &str) -> Result<i64> {
 }
 
 #[cfg(test)]
+mod typed_tests {
+    use super::*;
+
+    fn recipe(placeholders: Value) -> Result<Recipe> {
+        Recipe::parse(&json!({"recipe": 1, "name": "R", "when": "daily 08:00", "placeholders": placeholders,
+            "steps": [{"id": "s", "do": "set", "value": "[[a]] [[b]]"}]}).to_string())
+    }
+
+    fn values(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
+        pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect()
+    }
+
+    #[test]
+    fn typed_placeholders_take_defaults_and_reject_wrong_types_before_anything_runs() {
+        let r = recipe(json!([{"name": "a", "type": "number"}, {"name": "b", "type": "boolean", "default": false}])).unwrap();
+        assert_eq!(r.missing(&values(&[])), vec!["a".to_string()]);
+        assert!(r.missing(&values(&[("a", "3")])).is_empty(), "b has a default");
+        assert_eq!(r.typed_values(&values(&[("a", "3")])).unwrap(), json!({"a": 3.0, "b": false}));
+        assert!(r.typed_values(&values(&[("a", "three")])).is_err());
+        assert!(r.fill(&values(&[("a", "three")]), &[]).is_err(), "a value of the wrong type never fills");
+        assert!(r.typed_values(&values(&[("a", "1"), ("b", "yes")])).is_err());
+        assert!(r.typed_values(&values(&[("a", "inf")])).is_err());
+        let filled = r.fill(&values(&[("a", "3"), ("b", "true")]), &[]).unwrap();
+        assert_eq!(filled.workflow.steps[0].kind, StepKind::Set { value: json!("3 true") });
+        let optional = recipe(json!([{"name": "a", "required": false}, {"name": "b", "default": "x"}])).unwrap();
+        assert!(optional.missing(&values(&[])).is_empty());
+        assert_eq!(optional.typed_values(&values(&[])).unwrap(), json!({"a": "", "b": "x"}));
+        assert_eq!(recipe(json!([{"name": "a"}, {"name": "b", "type": "number", "required": false}])).unwrap().typed_values(&values(&[("a", "v")])).unwrap(), json!({"a": "v", "b": null}));
+    }
+
+    #[test]
+    fn bad_types_and_defaults_are_refused_and_legacy_recipes_have_no_criteria() {
+        assert!(recipe(json!([{"name": "a", "type": "date"}, {"name": "b"}])).is_err());
+        assert!(recipe(json!([{"name": "a", "default": [1]}, {"name": "b"}])).is_err());
+        assert!(recipe(json!([{"name": "a", "type": "number", "default": "x"}, {"name": "b"}])).is_err());
+        assert!(recipe(json!([{"name": "a", "default": "{{ steps.x.out }}"}, {"name": "b"}])).is_err());
+        assert!(recipe(json!([{"name": "a", "type": "boolean", "default": true}, {"name": "b", "type": "string"}])).is_ok());
+        for b in BUNDLED {
+            assert!(Recipe::parse(b.text).unwrap().criteria.is_empty(), "{}", b.id);
+        }
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::config::Config;
