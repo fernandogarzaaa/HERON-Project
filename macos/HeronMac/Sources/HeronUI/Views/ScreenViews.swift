@@ -659,7 +659,16 @@ struct ActivityView: View {
 
     private var activity: ActivityStore { model.activity }
 
+    /// The timeline, with what is waiting for the owner and what runs next beside it.
     var body: some View {
+        HStack(spacing: 0) {
+            timeline.frame(maxWidth: .infinity, maxHeight: .infinity)
+            Rectangle().fill(theme.hairline).frame(width: 1)
+            ActivitySidePane(model: model).frame(width: 340)
+        }
+    }
+
+    private var timeline: some View {
         VStack(spacing: 0) {
             HStack {
                 Picker("Filter", selection: Bindable(activity).filter) {
