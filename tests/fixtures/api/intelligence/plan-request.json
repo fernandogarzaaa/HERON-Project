@@ -1,0 +1,24 @@
+{
+  "project_id": 1,
+  "workflow": {
+    "steps": [
+      {
+        "id": "draft",
+        "do": "set",
+        "value": "The milestone is Friday."
+      }
+    ]
+  },
+  "inputs": {},
+  "criteria": [
+    {
+      "id": "brief",
+      "description": "Briefing mentions the milestone",
+      "check": {
+        "kind": "output_contains",
+        "step": "draft",
+        "text": "milestone"
+      }
+    }
+  ]
+}

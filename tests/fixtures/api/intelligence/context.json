@@ -1,0 +1,13 @@
+{
+  "entries": [
+    {
+      "id": 1,
+      "project_id": 1,
+      "kind": "constraint",
+      "content": "Use confirmed sources.",
+      "source_ref": null,
+      "provenance": "owner",
+      "created_at": 1800000000
+    }
+  ]
+}
