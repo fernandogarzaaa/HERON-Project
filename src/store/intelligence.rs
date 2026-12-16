@@ -1,5 +1,5 @@
 use super::*;
-use crate::intelligence::{ContextEntry, ContextKind, Project, Provenance};
+use crate::intelligence::{ContextEntry, ContextKind, Project, Provenance, Execution, ExecutionPhase, Criterion, ExecutionDetail, Checkpoint, CheckResult};
 use serde::{de::DeserializeOwned, Serialize};
 
 pub(super) fn migrate(db: &Connection) -> Result<()> {
@@ -31,6 +31,147 @@ impl Store {
             crate::fieldcrypt::try_open(&key, stored).map_err(|_| anyhow!("cannot decrypt retained work"))?
         } else { stored.to_string() };
         Ok(serde_json::from_str(&plain)?)
+    }
+
+    pub fn create_execution(&self, task_id: i64, project_id: Option<i64>, workflow: crate::workflow::Workflow, inputs: serde_json::Value, criteria: Vec<Criterion>) -> Result<Execution> {
+        let now = now_ts();
+        let id = uuid::Uuid::new_v4().to_string();
+        let session_id = uuid::Uuid::new_v4().simple().to_string()[..12].to_string();
+        let definition_hash = hash_fields(&[&serde_json::to_string(&workflow)?, &serde_json::to_string(&inputs)?, &serde_json::to_string(&criteria)?]);
+        let execution = Execution { id, task_id, project_id, schedule_id: None, session_id, phase: ExecutionPhase::Draft, workflow, inputs, criteria, definition_hash, created_at: now, updated_at: now };
+        let mut db = self.db();
+        let tx = db.transaction()?;
+        tx.execute("INSERT INTO sessions(id,title,created_at,updated_at,origin) VALUES (?,'Work plan',?,?,'automation')", params![execution.session_id,now,now])?;
+        if let Some(id) = project_id {
+            let raw: String = tx.query_row("SELECT payload FROM projects WHERE id=?", [id], |r| r.get(0))?;
+            let project: Project = self.open_intelligence(&raw)?;
+            if project.archived { bail!("project is archived"); }
+            tx.execute("INSERT INTO session_projects(session_id,project_id) VALUES (?,?)", params![execution.session_id,id])?;
+        }
+        tx.execute("INSERT INTO executions(id,task_id,project_id,phase,payload) VALUES (?,?,?,'draft',?)", params![execution.id,task_id,project_id,self.seal_intelligence(&execution)?])?;
+        tx.commit()?;
+        Ok(execution)
+    }
+
+    pub fn execution(&self, id: &str) -> Result<Option<Execution>> {
+        let raw: Option<String> = self.db().query_row("SELECT payload FROM executions WHERE id=?", [id], |r| r.get(0)).optional()?;
+        raw.map(|r| self.open_intelligence(&r)).transpose()
+    }
+
+    pub fn executions(&self, project_id: Option<i64>, task_id: Option<i64>) -> Result<Vec<Execution>> {
+        let db = self.db();
+        let mut query = db.prepare("SELECT payload FROM executions WHERE (? IS NULL OR project_id=?) AND (? IS NULL OR task_id=?) ORDER BY rowid DESC LIMIT 100")?;
+        let rows = query.query_map(params![project_id,project_id,task_id,task_id], |r| r.get::<_,String>(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
+        rows.iter().map(|r| self.open_intelligence(r)).collect()
+    }
+
+    pub fn execution_detail(&self, id: &str) -> Result<Option<ExecutionDetail>> {
+        let mut guard = self.db();
+        let db = guard.transaction()?;
+        let raw: Option<String> = db.query_row("SELECT payload FROM executions WHERE id=?",[id],|r|r.get(0)).optional()?;
+        let Some(raw) = raw else { return Ok(None) };
+        let execution = self.open_intelligence(&raw)?;
+        let mut query = db.prepare("SELECT payload FROM execution_steps WHERE execution_id=? ORDER BY rowid")?;
+        let raw = query.query_map([id], |r| r.get::<_,String>(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
+        let steps = raw.iter().map(|r| self.open_intelligence::<Checkpoint>(r)).collect::<Result<Vec<_>>>()?;
+        let mut query = db.prepare("SELECT payload FROM execution_checks WHERE execution_id=? ORDER BY rowid")?;
+        let raw = query.query_map([id], |r| r.get::<_,String>(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
+        let checks = raw.iter().map(|r| self.open_intelligence::<CheckResult>(r)).collect::<Result<Vec<_>>>()?;
+        Ok(Some(ExecutionDetail { execution, steps, checks }))
+    }
+
+    pub(crate) fn claim_execution(&self, id: &str, owner: &str) -> Result<Execution> {
+        let mut db = self.db();
+        let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let (raw, cancelled): (String,bool) = tx.query_row("SELECT payload,cancel_requested FROM executions WHERE id=?", [id], |r| Ok((r.get(0)?,r.get(1)?)))?;
+        let mut execution: Execution = self.open_intelligence(&raw)?;
+        if cancelled || !matches!(execution.phase, ExecutionPhase::Draft | ExecutionPhase::Ready | ExecutionPhase::Interrupted | ExecutionPhase::Failed) { bail!("execution cannot be started in its current state"); }
+        let rows = {
+            let mut st = tx.prepare("SELECT payload FROM execution_steps WHERE execution_id=?")?;
+            let rows = st.query_map([id], |r| r.get::<_,String>(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
+            rows
+        };
+        for raw in rows {
+            let step: Checkpoint = self.open_intelligence(&raw)?;
+            if matches!(step.phase, crate::intelligence::StepPhase::Uncertain | crate::intelligence::StepPhase::Running | crate::intelligence::StepPhase::Waiting) { bail!("execution needs action reconciliation"); }
+        }
+        if let Some(project_id) = execution.project_id {
+            let raw: String = tx.query_row("SELECT payload FROM projects WHERE id=?", [project_id], |r| r.get(0))?;
+            if self.open_intelligence::<Project>(&raw)?.archived { bail!("project is archived"); }
+        }
+        execution.phase = ExecutionPhase::Running;
+        execution.updated_at = now_ts();
+        tx.execute("UPDATE executions SET phase='running',owner_proc=?,payload=? WHERE id=?", params![owner,self.seal_intelligence(&execution)?,id])?;
+        tx.commit()?;
+        Ok(execution)
+    }
+
+    pub(crate) fn execution_cancelled(&self, id: &str) -> Result<bool> {
+        Ok(self.db().query_row("SELECT cancel_requested FROM executions WHERE id=?", [id], |r| r.get(0))?)
+    }
+
+    pub fn cancel_execution(&self, id: &str) -> Result<()> {
+        let mut db = self.db();
+        let tx = db.transaction()?;
+        let raw: String = tx.query_row("SELECT payload FROM executions WHERE id=?", [id], |r| r.get(0))?;
+        let mut execution: Execution = self.open_intelligence(&raw)?;
+        if matches!(execution.phase, ExecutionPhase::Verified | ExecutionPhase::Completed) { bail!("finished execution cannot be cancelled"); }
+        execution.phase = ExecutionPhase::Cancelled;
+        execution.updated_at = now_ts();
+        tx.execute("UPDATE executions SET cancel_requested=1,phase='cancelled',payload=? WHERE id=?", params![self.seal_intelligence(&execution)?,id])?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub(crate) fn save_execution_checkpoint(&self, id: &str, owner: &str, definition_hash: &str, state: &serde_json::Value, step: &Checkpoint) -> Result<()> {
+        if serde_json::to_vec(state)?.len() > 1024 * 1024 { bail!("execution checkpoint exceeds 1 MiB"); }
+        let mut db = self.db();
+        let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let (raw, current_owner, cancelled): (String, Option<String>, bool) = tx.query_row("SELECT payload,owner_proc,cancel_requested FROM executions WHERE id=?", [id], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?)))?;
+        let execution: Execution = self.open_intelligence(&raw)?;
+        if current_owner.as_deref() != Some(owner) { bail!("execution no longer owned"); }
+        if execution.phase != ExecutionPhase::Running || cancelled {
+            let prior: Option<String> = tx.query_row("SELECT payload FROM execution_steps WHERE execution_id=? AND address=?",params![id,step.address],|r|r.get(0)).optional()?;
+            let finishing_started = prior.map(|raw|self.open_intelligence::<Checkpoint>(&raw)).transpose()?.is_some_and(|prior|prior.phase == crate::intelligence::StepPhase::Running)
+                && matches!(step.phase,crate::intelligence::StepPhase::Succeeded | crate::intelligence::StepPhase::Failed);
+            if execution.phase != ExecutionPhase::Cancelled || !finishing_started { bail!("execution no longer running"); }
+        }
+        if execution.definition_hash != definition_hash { bail!("execution definition changed"); }
+        tx.execute("UPDATE executions SET checkpoint=? WHERE id=?", params![self.seal_intelligence(state)?,id])?;
+        tx.execute("INSERT INTO execution_steps(execution_id,address,payload) VALUES (?,?,?) ON CONFLICT(execution_id,address) DO UPDATE SET payload=excluded.payload", params![id,step.address,self.seal_intelligence(step)?])?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub(crate) fn execution_checkpoint(&self, id: &str) -> Result<Option<serde_json::Value>> {
+        let raw: Option<String> = self.db().query_row("SELECT checkpoint FROM executions WHERE id=?", [id], |r| r.get(0))?;
+        raw.map(|r| self.open_intelligence(&r)).transpose()
+    }
+
+    pub(crate) fn recover_execution(&self, id: &str, home: &std::path::Path) -> Result<bool> {
+        let mut db = self.db();
+        let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let (raw, owner): (String,Option<String>) = tx.query_row("SELECT payload,owner_proc FROM executions WHERE id=?", [id], |r| Ok((r.get(0)?,r.get(1)?)))?;
+        let mut execution: Execution = self.open_intelligence(&raw)?;
+        if execution.phase != ExecutionPhase::Running { return Ok(false); }
+        if let Some(owner) = owner { if !crate::journal::Lease::is_dead(home, &owner) { return Ok(false); } }
+        let rows = {
+            let mut st = tx.prepare("SELECT address,payload FROM execution_steps WHERE execution_id=?")?;
+            let rows = st.query_map([id], |r| Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?)))?.collect::<rusqlite::Result<Vec<_>>>()?;
+            rows
+        };
+        for (address, raw) in rows {
+            let mut step: Checkpoint = self.open_intelligence(&raw)?;
+            if step.phase == crate::intelligence::StepPhase::Running {
+                step.phase = crate::intelligence::StepPhase::Uncertain;
+                tx.execute("UPDATE execution_steps SET payload=? WHERE execution_id=? AND address=?", params![self.seal_intelligence(&step)?,id,address])?;
+            }
+        }
+        execution.phase = ExecutionPhase::Interrupted;
+        execution.updated_at = now_ts();
+        tx.execute("UPDATE executions SET phase='interrupted',owner_proc=NULL,payload=? WHERE id=?",params![self.seal_intelligence(&execution)?,id])?;
+        tx.commit()?;
+        Ok(true)
     }
 
     pub fn bind_session_project(&self, session_id: &str, project_id: Option<i64>) -> Result<()> {
@@ -136,6 +277,62 @@ fn validate_text(text: &str, max: usize, empty: bool) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn plan(store: &Store) -> Execution {
+        let task = store.add_task("Proof", "", 1, None).unwrap();
+        store.create_execution(task, None, crate::workflow::Workflow { steps: vec![] }, serde_json::json!({}), vec![]).unwrap()
+    }
+
+    #[test]
+    fn checkpoint_recovery_preserves_full_context_and_blocks_uncertain_replay() {
+        let home = tempfile::tempdir().unwrap();
+        let store = Store::open(&home.path().join("heron.db")).unwrap();
+        let execution = plan(&store);
+        store.claim_execution(&execution.id,"dead-owner").unwrap();
+        assert!(store.claim_execution(&execution.id,"other").is_err());
+        let state = serde_json::json!({"outputs":{"first":"x".repeat(2000)},"budget":12,"frames":[{"loop":3}]});
+        let step = Checkpoint { address:"loop/3/write".into(), step_id:"write".into(), phase:crate::intelligence::StepPhase::Running, output:"".into(), evidence_ref:None, updated_at:0 };
+        store.save_execution_checkpoint(&execution.id,"dead-owner",&execution.definition_hash,&state,&step).unwrap();
+        assert!(store.save_execution_checkpoint(&execution.id,"other",&execution.definition_hash,&state,&step).is_err());
+        assert!(store.recover_execution(&execution.id,home.path()).unwrap());
+        assert_eq!(store.execution_checkpoint(&execution.id).unwrap(),Some(state));
+        assert_eq!(store.execution_detail(&execution.id).unwrap().unwrap().steps[0].phase,crate::intelligence::StepPhase::Uncertain);
+        assert!(store.claim_execution(&execution.id,"new-owner").is_err());
+    }
+
+    #[test]
+    fn cancellation_keeps_observed_completion_but_rejects_new_steps() {
+        let store = Store::in_memory().unwrap();
+        let execution = plan(&store);
+        store.claim_execution(&execution.id,"owner").unwrap();
+        let mut step = Checkpoint {address:"write".into(),step_id:"write".into(),phase:crate::intelligence::StepPhase::Running,output:"".into(),evidence_ref:None,updated_at:0};
+        store.save_execution_checkpoint(&execution.id,"owner",&execution.definition_hash,&serde_json::json!({}),&step).unwrap();
+        store.cancel_execution(&execution.id).unwrap();
+        step.phase = crate::intelligence::StepPhase::Succeeded;
+        step.output = "file written".into();
+        store.save_execution_checkpoint(&execution.id,"owner",&execution.definition_hash,&serde_json::json!({"write":"file written"}),&step).unwrap();
+        let detail = store.execution_detail(&execution.id).unwrap().unwrap();
+        assert_eq!(detail.execution.phase,ExecutionPhase::Cancelled);
+        assert_eq!(detail.steps[0].output,"file written");
+        step.address = "next".into();
+        step.phase = crate::intelligence::StepPhase::Running;
+        assert!(store.save_execution_checkpoint(&execution.id,"owner",&execution.definition_hash,&serde_json::json!({}),&step).is_err());
+    }
+
+    #[test]
+    fn live_lease_cannot_be_recovered_and_cancel_blocks_checkpoints() {
+        let home = tempfile::tempdir().unwrap();
+        let store = Store::open(&home.path().join("heron.db")).unwrap();
+        crate::journal::Lease::acquire(home.path()).unwrap();
+        let execution = plan(&store);
+        let owner = crate::journal::proc_id();
+        store.claim_execution(&execution.id,owner).unwrap();
+        assert!(!store.recover_execution(&execution.id,home.path()).unwrap());
+        store.cancel_execution(&execution.id).unwrap();
+        assert!(store.execution_cancelled(&execution.id).unwrap());
+        let step = Checkpoint { address:"a".into(),step_id:"a".into(),phase:crate::intelligence::StepPhase::Succeeded,output:"done".into(),evidence_ref:None,updated_at:0 };
+        assert!(store.save_execution_checkpoint(&execution.id,owner,&execution.definition_hash,&serde_json::json!({}),&step).is_err());
+    }
+
     #[test]
     fn project_context_is_isolated_and_reopens_encrypted() {
         let home = tempfile::tempdir().unwrap();
