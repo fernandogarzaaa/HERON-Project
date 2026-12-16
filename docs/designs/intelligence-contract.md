@@ -2,9 +2,9 @@
 
 All routes below are authenticated under `/api`. Responses are JSON. IDs for projects,
 context entries and tasks are integers; execution IDs are UUID strings. Times are Unix
-seconds. Missing objects return 404, invalid lifecycle transitions 409, invalid input400.
+seconds. Missing objects return 404, invalid lifecycle transitions 409, invalid input 400.
 Collections return objects with a plural array key. GET execution is authoritative after
-reconnect. Clients must display server errors and must not infer success from HTTP202.
+reconnect. Clients must display server errors and must not infer success from HTTP 202.
 
 ## Projects and memory
 
@@ -15,7 +15,7 @@ reconnect. Clients must display server errors and must not infer success from HT
 - DELETE `/projects/{id}/context/{entry}` -> `{ok:true}`.
 - POST `/sessions/{id}/project`: `{project_id:integer|null}` -> `{project_id:...}`.
   Binding is permitted only before the first message; changing a populated conversation
-  returns409. Create a new conversation to change project.
+  returns 409. Create a new conversation to change project.
 - GET `/memories/{id}/explanation` -> `{memory,history,basis,evidence_refs:[],evidence_status}`.
   `basis` is `owner_confirmed`, `inference` or `outside`; a source label is not a URL.
   Legacy rows with no actual reference return `evidence_status:"unavailable"`.
@@ -24,8 +24,8 @@ reconnect. Clients must display server errors and must not infer success from HT
 Project fields: `id,name,summary,archived,revision,created_at,updated_at`.
 ContextEntry fields: `id,project_id,kind,content,source_ref,provenance,created_at`.
 Kinds: `decision,constraint,reference,open_question`. Provenance: `owner,external,inference`.
-Project names are1–120 chars, summaries at most4000, context text at most8000;
-rendered project context is capped at16000 chars. Archived projects cannot admit new work.
+Project names are 1–120 chars, summaries at most 4000, context text at most 8000;
+rendered project context is capped at 16000 chars. Archived projects cannot admit new work.
 Project context is injected into the actual Agent prompt; external/inferred entries remain
 untrusted. No context from a different project is selected.
 
@@ -34,8 +34,14 @@ untrusted. No context from a different project is selected.
 - POST `/tasks/{id}/plan`: `{project_id:null,workflow:{steps:[]},inputs:{},criteria:[]}`
   creates a draft Execution. Instead of workflow, `{instruction:"..."}` requests a model
   proposal only. Proposal parsing validates existing Workflow syntax and available tools.
-- GET `/executions?project_id=&task_id=&before=` -> `{executions:[Execution]}` (limit100).
+- GET `/executions?project_id=&task_id=&before=` -> `{executions:[Execution]}` (limit 100).
 - GET `/executions/{id}` -> ExecutionDetail.
+- POST `/executions/{id}/plan`: `{workflow,inputs,criteria}` replaces only a draft plan.
+  Started executions are immutable and return 409.
+- POST `/executions/{id}/reconcile`: `{address,action:"retry",acknowledge_duplicate_risk:true}`
+  requests the existing journal approval/resumer path for an uncertain action; it never
+  marks the step successful. Until that approval actually completes, Resume remains blocked.
+  Unsupported resumers return 409 with Cancel available; no fabricated result is accepted.
 - POST `/executions/{id}/start`, `/resume`, `/cancel` -> ExecutionDetail.
 - POST `/executions/{id}/confirm-criterion`: `{criterion_id:"..."}` -> ExecutionDetail.
   This endpoint accepts only owner-confirmation criteria, never machine predicates.
@@ -49,7 +55,7 @@ needs_attention,failed,cancelled`. Only all passing criteria produce verified. E
 produce completed. Manual task completion remains distinct from verified execution.
 ExecutionDetail: `{execution:Execution,steps:[Checkpoint],checks:[CheckResult]}`.
 Checkpoint: `{address,step_id,phase,output,evidence_ref,updated_at}`; phases
-`prepared,running,succeeded,failed,uncertain,waiting`. `output` is a400-character display
+`prepared,running,succeeded,failed,uncertain,waiting`. `output` is a 400-character display
 preview; it is never used to restore interpreter state.
 Criterion: `{id,description,check:Check}`. Check is tagged by `kind`:
 `output_contains {step,text}`, `output_equals {step,value}`, `artifact_digest {path,sha256}`,
@@ -60,7 +66,7 @@ symlinks and current read policy, then capture a digest. Model prose cannot veri
 
 ## Recovery and storage invariants
 
-Core schema10 adds project/context/session binding, execution/checkpoint/check-result and
+Core schema 10 adds project/context/session binding, execution/checkpoint/check-result and
 trigger-receipt tables to heron.db. Existing backup/restore includes them; pre-upgrade
 snapshot and rollback remain mandatory. Sensitive JSON/text uses authenticated encryption
 with the current database key. Disk key/encryption errors fail closed; in-memory fixtures
@@ -72,7 +78,7 @@ live lease. Dead running executions become interrupted; outstanding running step
 uncertain. Claiming is transactional compare-and-swap. No DB lock is held across a tool call.
 
 Persist selected branches, loop collections/index, full context, consumed step budget and
-output before advancing. Cap checkpoint JSON at1MiB and individual output at64KiB; oversized
+output before advancing. Cap checkpoint JSON at 1 MiB and individual output at 64 KiB; oversized
 output stops with needs_attention rather than silently truncating recovery data. A resumed
 run uses its immutable definition/input hash. Completed steps never rerun. A running effect
 without a durable completion requires reconciliation, not automatic retry. Existing parked
