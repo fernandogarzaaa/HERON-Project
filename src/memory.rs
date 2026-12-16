@@ -694,16 +694,25 @@ mod tests {
         let first = m.vectors(crate::embed::HASH_TAG, LOCAL_DIM, None).unwrap();
         let second = m.vectors(crate::embed::HASH_TAG, LOCAL_DIM, None).unwrap();
         assert_eq!(first, second);
+        assert!(Arc::ptr_eq(&first, &second), "unchanged reads must share the decoded snapshot");
+        let original = first.to_vec();
+        let other = Memory::new(m.store.clone(), None);
+        assert!(Arc::ptr_eq(&first, &other.vectors(crate::embed::HASH_TAG, LOCAL_DIM, None).unwrap()));
         assert_eq!(m.cached_local("april receipts"), local_embed("april receipts"));
         let extra = local_embed("one more note");
         m.store.insert_memory("fact", "one more note", "", 0.5, "user", Some(&to_blob(&extra)), true, crate::embed::HASH_TAG).unwrap();
-        assert_eq!(m.vectors(crate::embed::HASH_TAG, LOCAL_DIM, None).unwrap().len(), 41);
-        // A second handle on the same database shares the cache, and a write through it
-        // still shows up on the first handle.
-        let other = Memory::new(m.store.clone(), None);
+        let updated = m.vectors(crate::embed::HASH_TAG, LOCAL_DIM, None).unwrap();
+        assert_eq!(updated.len(), 41);
+        assert!(!Arc::ptr_eq(&first, &updated), "a write must replace the snapshot");
+        assert_eq!(first.as_ref(), original.as_slice(), "held snapshots remain unchanged");
+        assert!(Arc::ptr_eq(&updated, &other.vectors(crate::embed::HASH_TAG, LOCAL_DIM, None).unwrap()));
         let more = local_embed("shared handle");
         other.store.insert_memory("fact", "shared handle", "", 0.5, "user", Some(&to_blob(&more)), true, crate::embed::HASH_TAG).unwrap();
-        assert_eq!(m.vectors(crate::embed::HASH_TAG, LOCAL_DIM, None).unwrap().len(), 42);
+        let latest = m.vectors(crate::embed::HASH_TAG, LOCAL_DIM, None).unwrap();
+        assert_eq!(latest.len(), 42);
+        assert!(!Arc::ptr_eq(&updated, &latest));
+        assert_eq!(updated.len(), 41);
+        assert!(Arc::ptr_eq(&latest, &other.vectors(crate::embed::HASH_TAG, LOCAL_DIM, None).unwrap()));
     }
 
     #[test]

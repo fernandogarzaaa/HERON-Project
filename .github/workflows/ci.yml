@@ -21,7 +21,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-22.04, macos-latest, windows-latest]
+        os: [ubuntu-22.04, macos-26-intel, windows-latest]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -62,8 +62,6 @@ jobs:
       - name: Linux installer smoke test
         if: runner.os == 'Linux'
         run: bash tests/linux-install-smoke.sh
-      # One macOS job only. A second macos-latest job waits for a runner and is cancelled at
-      # 15 minutes, so the app, eval, and neural checks share the Test job's runner.
       - name: Full history for the upgrade test
         if: runner.os == 'macOS' && github.event_name == 'pull_request'
         run: git fetch --unshallow
