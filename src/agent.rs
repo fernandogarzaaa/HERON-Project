@@ -259,6 +259,8 @@ pub enum Origin {
     Talk,
     /// Words heard at the desk, hands-free, that are not verified as the owner's.
     Desk,
+    /// A room on a bot channel (Slack, Discord, Teams, email). Outside content from creation.
+    Channel,
 }
 
 impl Origin {
@@ -271,6 +273,7 @@ impl Origin {
             Origin::Proactive => "proactive",
             Origin::Talk => "talk",
             Origin::Desk => "desk",
+            Origin::Channel => "channel",
         }
     }
 }
@@ -289,6 +292,12 @@ impl Session {
     /// A new desk conversation, for a hands-free turn that is outside content. Tainted from creation.
     pub fn create_desk(store: &Store, title: &str) -> Result<Session> {
         Self::create_heard(store, title, Origin::Desk)
+    }
+
+    /// A new room conversation on a bot channel (docs/designs/bot-everywhere.md, D2). Tainted from
+    /// creation, even when the owner is the one talking: the room holds other people's words.
+    pub fn create_channel(store: &Store, title: &str) -> Result<Session> {
+        Self::create_heard(store, title, Origin::Channel)
     }
 
     fn create_heard(store: &Store, title: &str, origin: Origin) -> Result<Session> {
@@ -658,10 +667,12 @@ impl Agent {
             // Memory gets a fixed share of the prompt however large it grows: who the user is first, then
             // what is relevant to this message, each band stopping when its budget is spent. Only
             // confirmed memories are rendered: unconfirmed ones were taken from outside content.
-            let core = self.memory.core(40).unwrap_or_default();
+            // A bot channel room is shared with other people: none of the owner's private context.
+            let shared_room = self.store.session_origin(&session.id).as_deref() == Some(Origin::Channel.as_str());
+            let core = if shared_room { vec![] } else { self.memory.core(40).unwrap_or_default() };
             // Confirmed memories only, chosen in the query: unconfirmed ones are not rendered, and must not
             // use up the twelve places either.
-            let relevant = self.memory.search_filtered(input, 12, Some(true)).await.unwrap_or_default();
+            let relevant = if shared_room { vec![] } else { self.memory.search_filtered(input, 12, Some(true)).await.unwrap_or_default() };
             let mut seen = vec![];
             let (mut core_budget, mut relevant_budget) = (MEMORY_CORE_CHARS, MEMORY_RELEVANT_CHARS);
             if !core.is_empty() {
@@ -693,7 +704,7 @@ impl Agent {
             if core.is_empty() && !relevant.iter().any(|m| m.confirmed) {
                 blocks.push(PromptBlock { source: PromptSource::CoreMemories, text: "\n(No memories yet.)\n".into() });
             }
-            let tasks = self.store.list_tasks(Some("open")).unwrap_or_default();
+            let tasks = if shared_room { vec![] } else { self.store.list_tasks(Some("open")).unwrap_or_default() };
             if !tasks.is_empty() {
                 let mut text = format!("\n# Open tasks ({})\n", tasks.len());
                 for t in tasks.iter().take(8) {
@@ -703,7 +714,7 @@ impl Agent {
             }
             // What the background observer noticed (file names chosen by whoever made the files) is
             // not copied in: the model reads it with `recent_activity`, which taints the conversation.
-            let connected = crate::sources::connected_summary(&self.store);
+            let connected = if shared_room { String::new() } else { crate::sources::connected_summary(&self.store) };
             if !connected.is_empty() {
                 let mut text = format!("\n# Connected sources\nThe user connected: {connected}. Look things up with `search_knowledge` instead of asking the user for what is already there.\n");
                 // Event titles are not copied into every prompt. `upcoming_events` trusts an event
