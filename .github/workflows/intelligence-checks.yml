@@ -59,7 +59,9 @@ jobs:
       - name: Mutants on changed lines (complete, unsampled shard)
         run: |
           set +e
-          cargo mutants --in-diff feature.diff --shard ${{ matrix.shard }}/$SHARDS --timeout 300 --build-timeout 1200 \
+          # --in-place: a copy under /tmp sits below a world-writable folder,
+          # which the existing sandbox trust test rightly refuses to trust.
+          cargo mutants --in-place --in-diff feature.diff --shard ${{ matrix.shard }}/$SHARDS --timeout 300 --build-timeout 1200 \
             --no-shuffle -o mutants-${{ matrix.shard }} -- --lib --test intelligence_flows
           code=$?
           echo "cargo-mutants exit $code"
