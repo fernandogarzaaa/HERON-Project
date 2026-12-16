@@ -308,6 +308,10 @@ pub struct AgentConfig {
     /// Speak typed conversations' replies aloud too. Off until the owner turns it on. Replies to
     /// spoken turns and speak-first alerts are spoken either way.
     pub read_replies_aloud: bool,
+    /// Code mode: offer the model `run_program`, a small sandboxed script that calls several tools in
+    /// a loop and returns only what it prints (docs/designs/code-mode.md). Every call inside it goes
+    /// through the same permission gate as a direct call. On by default; `false` removes the tool.
+    pub code_mode: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -448,6 +452,7 @@ impl Default for AgentConfig {
             voice_id: crate::voices::AgentVoice::default().voice_id,
             espeak_path: String::new(),
             read_replies_aloud: false,
+            code_mode: true,
         }
     }
 }
@@ -1656,6 +1661,7 @@ link_owner_verdict = false           # trust a verified voice; even then every s
 # voice_id = "af_heart"
 espeak_path = ""                     # absolute path to espeak-ng for better Kokoro pronunciation, e.g. /opt/homebrew/bin/espeak-ng. Empty = off; PATH is never searched
 read_replies_aloud = false           # also speak the replies of typed conversations
+code_mode = true                     # offer run_program: one sandboxed script for bulk tool work; every call still asks as usual
 
 [permissions]
 mode = "ask"                         # readonly | ask | auto | yolo
