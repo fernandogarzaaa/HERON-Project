@@ -1936,6 +1936,10 @@ impl App {
         let now = crate::util::now_ts();
         let mut fired = 0;
         for job in self.store.triggers().unwrap_or_default() {
+            if crate::intelligence::runner::trigger_task(&job).is_some() {
+                fired += crate::intelligence::runner::run_trigger(self, &job).await;
+                continue;
+            }
             let key = format!("trigger_cursor:{}", job.id);
             let Some((kind, pattern)) = job.cron.split_once(':') else { continue };
             // First sight of a trigger: start from now, so it never fires for things that happened before it existed.

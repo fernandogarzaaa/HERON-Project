@@ -45,6 +45,56 @@ pub struct Placeholder {
     pub label: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub example: String,
+    /// `string` (the default), `number` or `boolean`. Older recipes have none.
+    #[serde(default, rename = "type", skip_serializing_if = "Option::is_none")]
+    pub kind: Option<String>,
+    /// A placeholder is required unless this says otherwise.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub required: Option<bool>,
+    /// A JSON scalar used when the owner gives no value.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default: Option<Value>,
+}
+
+impl Placeholder {
+    fn kind(&self) -> &str {
+        self.kind.as_deref().unwrap_or("string")
+    }
+
+    /// The default as text, as `[[name]]` is filled.
+    fn default_text(&self) -> Option<String> {
+        match self.default.as_ref()? {
+            Value::String(s) => Some(s.clone()),
+            Value::Null => None,
+            other => Some(other.to_string()),
+        }
+    }
+
+    /// The owner's value, or the default; an optional placeholder with neither is empty.
+    fn effective(&self, values: &BTreeMap<String, String>) -> Option<String> {
+        match values.get(&self.name).map(|v| v.trim()).filter(|v| !v.is_empty()) {
+            Some(v) => Some(v.to_string()),
+            None => self.default_text().or_else(|| (self.required == Some(false)).then(String::new)),
+        }
+    }
+
+    /// The value as its declared type, or why it is not one.
+    fn typed(&self, text: &str) -> Result<Value> {
+        Ok(match self.kind() {
+            "number" if text.is_empty() => Value::Null,
+            "number" => {
+                let n: f64 = text.parse().ok().filter(|n: &f64| n.is_finite()).ok_or_else(|| anyhow!("the value for [[{}]] must be a number", self.name))?;
+                json!(n)
+            }
+            "boolean" if text.is_empty() => Value::Null,
+            "boolean" => match text {
+                "true" => json!(true),
+                "false" => json!(false),
+                _ => bail!("the value for [[{}]] must be true or false", self.name),
+            },
+            _ => json!(text),
+        })
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -57,6 +107,10 @@ pub struct Recipe {
     #[serde(default)]
     pub placeholders: Vec<Placeholder>,
     pub steps: Vec<Value>,
+    /// Acceptance checks a run of this recipe is verified against. Empty for older recipes: a run
+    /// with none is Completed, never Verified.
+    #[serde(default)]
+    pub criteria: Vec<crate::intelligence::Criterion>,
 }
 
 /// One of the recipes that ship with Heron.
@@ -165,6 +219,19 @@ impl Recipe {
             if !declared.insert(p.name.clone()) {
                 bail!("the placeholder \"{}\" is declared twice", p.name);
             }
+            if !matches!(p.kind(), "string" | "number" | "boolean") {
+                bail!("the placeholder \"{}\" has a type this Heron does not know: {}", p.name, p.kind());
+            }
+            if let Some(default) = &p.default {
+                if !(default.is_string() || default.is_number() || default.is_boolean()) {
+                    bail!("the default for \"{}\" must be a single value", p.name);
+                }
+                let text = p.default_text().unwrap_or_default();
+                p.typed(&text).map_err(|_| anyhow!("the default for \"{}\" is not a {}", p.name, p.kind()))?;
+                if ["{{", "}}", "[[", "]]"].iter().any(|m| text.contains(m)) || text.chars().any(|c| c.is_control()) {
+                    bail!("the default for \"{}\" cannot hold a template", p.name);
+                }
+            }
         }
         let used = self.used_placeholders();
         if let Some(missing) = used.iter().find(|u| !declared.contains(*u)) {
@@ -187,7 +254,17 @@ impl Recipe {
 
     /// The placeholders the owner has not given a usable value for yet.
     pub fn missing(&self, values: &BTreeMap<String, String>) -> Vec<String> {
-        self.placeholders.iter().filter(|p| values.get(&p.name).is_none_or(|v| v.trim().is_empty())).map(|p| p.name.clone()).collect()
+        self.placeholders.iter().filter(|p| p.effective(values).is_none()).map(|p| p.name.clone()).collect()
+    }
+
+    /// The filled values as their declared types: the inputs a run of this recipe snapshots.
+    pub fn typed_values(&self, values: &BTreeMap<String, String>) -> Result<Value> {
+        let mut out = serde_json::Map::new();
+        for p in &self.placeholders {
+            let text = p.effective(values).ok_or_else(|| anyhow!("no value for [[{}]]", p.name))?;
+            out.insert(p.name.clone(), p.typed(&text)?);
+        }
+        Ok(Value::Object(out))
     }
 
     /// The recipe with every placeholder filled: its `when` and its automation, validated against the
@@ -198,7 +275,9 @@ impl Recipe {
         }
         let mut clean = BTreeMap::new();
         for p in &self.placeholders {
-            let v = values[&p.name].trim();
+            let effective = p.effective(values).unwrap_or_default();
+            let v = effective.as_str();
+            p.typed(v)?;
             if v.chars().count() > 2000 {
                 bail!("the value for [[{}]] is longer than 2000 characters", p.name);
             }
@@ -233,7 +312,7 @@ impl Recipe {
         let raw: Value = serde_json::from_str(&schedule.workflow)?;
         let workflow = Workflow::parse(&raw)?;
         let steps = serde_json::to_value(&workflow.steps)?.as_array().cloned().unwrap_or_default();
-        let recipe = Recipe { recipe: FORMAT, name: schedule.name.clone(), description: String::new(), when: schedule.cron.clone(), placeholders: vec![], steps };
+        let recipe = Recipe { recipe: FORMAT, name: schedule.name.clone(), description: String::new(), when: schedule.cron.clone(), placeholders: vec![], steps, criteria: vec![] };
         recipe.check()?;
         Ok(recipe)
     }
@@ -322,7 +401,7 @@ pub fn preview(app: &App, recipe: &Recipe, values: &BTreeMap<String, String>) ->
     let missing = recipe.missing(values);
     let mut out = json!({
         "name": recipe.name, "description": recipe.description, "when": recipe.when,
-        "placeholders": recipe.placeholders, "missing": missing,
+        "placeholders": recipe.placeholders, "missing": missing, "criteria": recipe.criteria,
         "grants": "none: an imported recipe is saved off, with no permissions",
     });
     if missing.is_empty() {

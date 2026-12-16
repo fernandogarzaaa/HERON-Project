@@ -85,7 +85,7 @@ impl Store {
         let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         let (raw, cancelled): (String,bool) = tx.query_row("SELECT payload,cancel_requested FROM executions WHERE id=?", [id], |r| Ok((r.get(0)?,r.get(1)?)))?;
         let mut execution: Execution = self.open_intelligence(&raw)?;
-        if cancelled || !matches!(execution.phase, ExecutionPhase::Draft | ExecutionPhase::Ready | ExecutionPhase::Interrupted | ExecutionPhase::Failed) { bail!("execution cannot be started in its current state"); }
+        if cancelled || !matches!(execution.phase, ExecutionPhase::Draft | ExecutionPhase::Ready | ExecutionPhase::Interrupted | ExecutionPhase::Failed) { bail!(Immutable); }
         let rows = {
             let mut st = tx.prepare("SELECT payload FROM execution_steps WHERE execution_id=?")?;
             let rows = st.query_map([id], |r| r.get::<_,String>(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
@@ -93,7 +93,7 @@ impl Store {
         };
         for raw in rows {
             let step: Checkpoint = self.open_intelligence(&raw)?;
-            if matches!(step.phase, crate::intelligence::StepPhase::Uncertain | crate::intelligence::StepPhase::Running | crate::intelligence::StepPhase::Waiting) { bail!("execution needs action reconciliation"); }
+            if matches!(step.phase, crate::intelligence::StepPhase::Uncertain | crate::intelligence::StepPhase::Running | crate::intelligence::StepPhase::Waiting | crate::intelligence::StepPhase::Failed) { bail!(Immutable); }
         }
         if let Some(project_id) = execution.project_id {
             let raw: String = tx.query_row("SELECT payload FROM projects WHERE id=?", [project_id], |r| r.get(0))?;
@@ -106,6 +106,7 @@ impl Store {
         Ok(execution)
     }
 
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn execution_cancelled(&self, id: &str) -> Result<bool> {
         Ok(self.db().query_row("SELECT cancel_requested FROM executions WHERE id=?", [id], |r| r.get(0))?)
     }
@@ -115,7 +116,7 @@ impl Store {
         let tx = db.transaction()?;
         let raw: String = tx.query_row("SELECT payload FROM executions WHERE id=?", [id], |r| r.get(0))?;
         let mut execution: Execution = self.open_intelligence(&raw)?;
-        if matches!(execution.phase, ExecutionPhase::Verified | ExecutionPhase::Completed) { bail!("finished execution cannot be cancelled"); }
+        if matches!(execution.phase, ExecutionPhase::Verified | ExecutionPhase::Completed | ExecutionPhase::Cancelled) { bail!(Immutable); }
         execution.phase = ExecutionPhase::Cancelled;
         execution.updated_at = now_ts();
         tx.execute("UPDATE executions SET cancel_requested=1,phase='cancelled',payload=? WHERE id=?", params![self.seal_intelligence(&execution)?,id])?;
@@ -123,7 +124,12 @@ impl Store {
         Ok(())
     }
 
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn save_execution_checkpoint(&self, id: &str, owner: &str, definition_hash: &str, state: &serde_json::Value, step: &Checkpoint) -> Result<()> {
+        self.save_execution_cursor(id, owner, definition_hash, state, Some(step))
+    }
+
+    pub(crate) fn save_execution_cursor(&self, id: &str, owner: &str, definition_hash: &str, state: &serde_json::Value, step: Option<&Checkpoint>) -> Result<()> {
         if serde_json::to_vec(state)?.len() > 1024 * 1024 { bail!("execution checkpoint exceeds 1 MiB"); }
         let mut db = self.db();
         let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
@@ -131,6 +137,7 @@ impl Store {
         let execution: Execution = self.open_intelligence(&raw)?;
         if current_owner.as_deref() != Some(owner) { bail!("execution no longer owned"); }
         if execution.phase != ExecutionPhase::Running || cancelled {
+            let step = step.ok_or_else(|| anyhow::anyhow!("execution no longer running"))?;
             let prior: Option<String> = tx.query_row("SELECT payload FROM execution_steps WHERE execution_id=? AND address=?",params![id,step.address],|r|r.get(0)).optional()?;
             let finishing_started = prior.map(|raw|self.open_intelligence::<Checkpoint>(&raw)).transpose()?.is_some_and(|prior|prior.phase == crate::intelligence::StepPhase::Running)
                 && matches!(step.phase,crate::intelligence::StepPhase::Succeeded | crate::intelligence::StepPhase::Failed);
@@ -138,7 +145,9 @@ impl Store {
         }
         if execution.definition_hash != definition_hash { bail!("execution definition changed"); }
         tx.execute("UPDATE executions SET checkpoint=? WHERE id=?", params![self.seal_intelligence(state)?,id])?;
+        if let Some(step) = step {
         tx.execute("INSERT INTO execution_steps(execution_id,address,payload) VALUES (?,?,?) ON CONFLICT(execution_id,address) DO UPDATE SET payload=excluded.payload", params![id,step.address,self.seal_intelligence(step)?])?;
+        }
         tx.commit()?;
         Ok(())
     }
@@ -267,6 +276,185 @@ impl Store {
         let raw = stmt.query_map([project_id], |r| r.get::<_, String>(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
         raw.iter().map(|r| self.open_intelligence(r)).collect()
     }
+}
+
+/// Where a run left an execution: the phase it finished in and the checks it recorded.
+impl Store {
+    /// Record how the owning run ended. Only the run that still owns a running execution may finish
+    /// it: a cancelled, recovered or re-claimed execution is left as it is.
+    pub(crate) fn finish_execution(&self, id: &str, owner: &str, phase: ExecutionPhase, checks: &[CheckResult]) -> Result<bool> {
+        let mut db = self.db();
+        let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let (raw, current_owner, cancelled): (String, Option<String>, bool) = tx.query_row("SELECT payload,owner_proc,cancel_requested FROM executions WHERE id=?", [id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+        let mut execution: Execution = self.open_intelligence(&raw)?;
+        if cancelled || current_owner.as_deref() != Some(owner) || execution.phase != ExecutionPhase::Running {
+            return Ok(false);
+        }
+        execution.phase = phase;
+        execution.updated_at = now_ts();
+        tx.execute("UPDATE executions SET phase=?,owner_proc=NULL,payload=? WHERE id=?", params![phase_name(phase), self.seal_intelligence(&execution)?, id])?;
+        tx.execute("DELETE FROM execution_checks WHERE execution_id=?", [id])?;
+        for check in checks {
+            tx.execute("INSERT INTO execution_checks(execution_id,criterion_id,payload) VALUES (?,?,?)", params![id, check.criterion_id, self.seal_intelligence(check)?])?;
+        }
+        tx.commit()?;
+        Ok(true)
+    }
+
+    /// Replace the plan of an execution that has not started. Anything started is immutable.
+    pub fn replace_draft_plan(&self, id: &str, workflow: crate::workflow::Workflow, inputs: serde_json::Value, criteria: Vec<Criterion>) -> Result<Option<Execution>> {
+        let mut db = self.db();
+        let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let Some(raw): Option<String> = tx.query_row("SELECT payload FROM executions WHERE id=?", [id], |r| r.get(0)).optional()? else { return Ok(None) };
+        let mut execution: Execution = self.open_intelligence(&raw)?;
+        let started: bool = tx.query_row("SELECT checkpoint IS NOT NULL OR EXISTS(SELECT 1 FROM execution_steps WHERE execution_id=?1) FROM executions WHERE id=?1", [id], |r| r.get(0))?;
+        if execution.phase != ExecutionPhase::Draft || started {
+            bail!(Immutable);
+        }
+        execution.definition_hash = hash_fields(&[&serde_json::to_string(&workflow)?, &serde_json::to_string(&inputs)?, &serde_json::to_string(&criteria)?]);
+        execution.workflow = workflow;
+        execution.inputs = inputs;
+        execution.criteria = criteria;
+        execution.updated_at = now_ts();
+        tx.execute("UPDATE executions SET payload=? WHERE id=?", params![self.seal_intelligence(&execution)?, id])?;
+        tx.commit()?;
+        Ok(Some(execution))
+    }
+
+    /// The owner confirms one owner-confirmation criterion of a run that has finished its steps.
+    /// Machine predicates are never confirmed this way. All criteria satisfied makes it Verified.
+    pub fn confirm_criterion(&self, id: &str, criterion_id: &str) -> Result<()> {
+        let mut db = self.db();
+        let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let raw: String = tx.query_row("SELECT payload FROM executions WHERE id=?", [id], |r| r.get(0))?;
+        let mut execution: Execution = self.open_intelligence(&raw)?;
+        let criterion = execution.criteria.iter().find(|c| c.id == criterion_id).ok_or_else(|| anyhow!("no such criterion"))?;
+        if criterion.check != crate::intelligence::Check::OwnerConfirmation {
+            bail!(Immutable);
+        }
+        if !matches!(execution.phase, ExecutionPhase::NeedsAttention | ExecutionPhase::Verified) {
+            bail!(Immutable);
+        }
+        let result = CheckResult { criterion_id: criterion_id.into(), outcome: crate::intelligence::CheckOutcome::OwnerConfirmed, observed: "Confirmed by the owner".into(), evidence_ref: None, checked_at: now_ts() };
+        tx.execute("INSERT INTO execution_checks(execution_id,criterion_id,payload) VALUES (?,?,?) ON CONFLICT(execution_id,criterion_id) DO UPDATE SET payload=excluded.payload", params![id, criterion_id, self.seal_intelligence(&result)?])?;
+        let raws = {
+            let mut st = tx.prepare("SELECT payload FROM execution_checks WHERE execution_id=?")?;
+            let rows = st.query_map([id], |r| r.get::<_, String>(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
+            rows
+        };
+        let checks = raws.iter().map(|r| self.open_intelligence::<CheckResult>(r)).collect::<Result<Vec<_>>>()?;
+        if all_satisfied(&execution.criteria, &checks) {
+            execution.phase = ExecutionPhase::Verified;
+        }
+        execution.updated_at = now_ts();
+        tx.execute("UPDATE executions SET phase=?,payload=? WHERE id=?", params![phase_name(execution.phase), self.seal_intelligence(&execution)?, id])?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Settle the pending action of a stopped execution: `state` is its cursor after an observed
+    /// result or an owner-accepted retry, and `step` the step's new record. No owner holds the
+    /// execution; it becomes Interrupted, so the owner resumes it explicitly.
+    pub(crate) fn reconcile_execution(&self, id: &str, definition_hash: &str, state: &serde_json::Value, step: &Checkpoint) -> Result<()> {
+        if serde_json::to_vec(state)?.len() > 1024 * 1024 { bail!("execution checkpoint exceeds 1 MiB"); }
+        let mut db = self.db();
+        let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let (raw, owner, cancelled): (String, Option<String>, bool) = tx.query_row("SELECT payload,owner_proc,cancel_requested FROM executions WHERE id=?", [id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+        let mut execution: Execution = self.open_intelligence(&raw)?;
+        if cancelled || owner.is_some() || !matches!(execution.phase, ExecutionPhase::Interrupted | ExecutionPhase::Failed | ExecutionPhase::WaitingApproval | ExecutionPhase::NeedsAttention) {
+            bail!(Immutable);
+        }
+        if execution.definition_hash != definition_hash { bail!("execution definition changed"); }
+        execution.phase = ExecutionPhase::Interrupted;
+        execution.updated_at = now_ts();
+        tx.execute("UPDATE executions SET phase='interrupted',checkpoint=?,payload=? WHERE id=?", params![self.seal_intelligence(state)?, self.seal_intelligence(&execution)?, id])?;
+        tx.execute("INSERT INTO execution_steps(execution_id,address,payload) VALUES (?,?,?) ON CONFLICT(execution_id,address) DO UPDATE SET payload=excluded.payload", params![id, step.address, self.seal_intelligence(step)?])?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Every trigger (enabled or not), for the Triggers list.
+    pub fn all_triggers(&self) -> Result<Vec<super::Schedule>> {
+        let db = self.db();
+        let mut st = db.prepare(&format!("SELECT {SCHED_COLS} FROM schedules WHERE cron LIKE '@%' ORDER BY id"))?;
+        let v = st.query_map([], row_to_schedule)?.collect::<rusqlite::Result<_>>()?;
+        Ok(v)
+    }
+
+    /// Admit one event for a trigger: the receipt, its execution and the trigger's cursor are written
+    /// in one transaction. An event already received admits nothing (and still moves the cursor).
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn admit_trigger_event(&self, trigger_id: i64, event_key: &str, cursor_key: &str, cursor: &str, task_id: i64, workflow: &crate::workflow::Workflow, inputs: serde_json::Value, criteria: &[Criterion]) -> Result<Option<Execution>> {
+        let now = now_ts();
+        let mut db = self.db();
+        let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        tx.execute("INSERT INTO kv(k,v) VALUES (?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v", params![cursor_key, cursor])?;
+        let seen: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM trigger_receipts WHERE trigger_id=? AND event_key=?)", params![trigger_id, event_key], |r| r.get(0))?;
+        if seen {
+            tx.commit()?;
+            return Ok(None);
+        }
+        let id = uuid::Uuid::new_v4().to_string();
+        let session_id = uuid::Uuid::new_v4().simple().to_string()[..12].to_string();
+        let definition_hash = hash_fields(&[&serde_json::to_string(workflow)?, &serde_json::to_string(&inputs)?, &serde_json::to_string(criteria)?]);
+        let execution = Execution { id, task_id, project_id: None, schedule_id: Some(trigger_id), session_id, phase: ExecutionPhase::Ready, workflow: workflow.clone(), inputs, criteria: criteria.to_vec(), definition_hash, created_at: now, updated_at: now };
+        tx.execute("INSERT INTO sessions(id,title,created_at,updated_at,origin) VALUES (?,'Triggered work',?,?,'automation')", params![execution.session_id, now, now])?;
+        // What set the trigger off is outside content: the run's conversation starts tainted.
+        tx.execute("INSERT INTO kv(k,v) VALUES (?,'1') ON CONFLICT(k) DO UPDATE SET v=excluded.v", [format!("tainted:{}", execution.session_id)])?;
+        tx.execute("INSERT INTO executions(id,task_id,project_id,phase,payload) VALUES (?,?,NULL,'ready',?)", params![execution.id, task_id, self.seal_intelligence(&execution)?])?;
+        tx.execute("INSERT INTO trigger_receipts(trigger_id,event_key,execution_id) VALUES (?,?,?)", params![trigger_id, event_key, execution.id])?;
+        tx.commit()?;
+        Ok(Some(execution))
+    }
+
+    /// Admitted executions of a trigger that have not been started yet (including after a restart).
+    pub(crate) fn admitted_ready(&self, trigger_id: i64) -> Result<Vec<String>> {
+        let db = self.db();
+        let mut st = db.prepare("SELECT e.id FROM trigger_receipts r JOIN executions e ON e.id=r.execution_id WHERE r.trigger_id=? AND e.phase='ready' AND e.cancel_requested=0 ORDER BY e.rowid")?;
+        let v = st.query_map([trigger_id], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
+        Ok(v)
+    }
+
+    /// How many events a trigger has admitted, for evidence and tests.
+    pub fn trigger_receipt_count(&self, trigger_id: i64) -> Result<i64> {
+        Ok(self.db().query_row("SELECT COUNT(*) FROM trigger_receipts WHERE trigger_id=?", [trigger_id], |r| r.get(0))?)
+    }
+
+    /// Executions left running by a process that has exited.
+    pub(crate) fn running_execution_ids(&self) -> Result<Vec<String>> {
+        let db = self.db();
+        let mut st = db.prepare("SELECT id FROM executions WHERE phase='running'")?;
+        let v = st.query_map([], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
+        Ok(v)
+    }
+}
+
+/// A lifecycle transition that the execution's state does not allow (HTTP 409).
+#[derive(Debug)]
+pub struct Immutable;
+impl std::fmt::Display for Immutable {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("this execution cannot change in its current state")
+    }
+}
+impl std::error::Error for Immutable {}
+
+pub(crate) fn phase_name(phase: ExecutionPhase) -> String {
+    serde_json::to_value(phase).ok().and_then(|v| v.as_str().map(String::from)).unwrap_or_default()
+}
+
+/// Every criterion has a passing machine check or an owner confirmation (for owner criteria only).
+pub fn all_satisfied(criteria: &[Criterion], checks: &[CheckResult]) -> bool {
+    use crate::intelligence::{Check, CheckOutcome};
+    criteria.iter().all(|c| {
+        checks.iter().any(|r| {
+            r.criterion_id == c.id
+                && match c.check {
+                    Check::OwnerConfirmation => r.outcome == CheckOutcome::OwnerConfirmed,
+                    _ => r.outcome == CheckOutcome::Passed,
+                }
+        })
+    })
 }
 
 fn validate_text(text: &str, max: usize, empty: bool) -> Result<()> {

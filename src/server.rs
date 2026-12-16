@@ -144,6 +144,7 @@ impl ServerState {
 }
 
 mod ask_rules_api;
+mod intelligence_api;
 mod memory_review_api;
 mod recipes_api;
 
@@ -342,6 +343,7 @@ fn build_router(app: Arc<App>, token: String, loopback_only: bool, http: crate::
         .route("/computer/result", post(crate::computer::routes::result))
         .route("/computer/end", post(crate::computer::routes::end))
         .route("/computer/pending", get(crate::computer::routes::pending))
+        .merge(intelligence_api::routes())
         .layer(middleware::from_fn_with_state(state.clone(), auth));
     Router::new()
         .route("/", get(|| async { ([(header::CACHE_CONTROL, "no-store"), (header::HeaderName::from_static("content-security-policy"), "default-src 'self'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'")], Html(INDEX_HTML)) }))

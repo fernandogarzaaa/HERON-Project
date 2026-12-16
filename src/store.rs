@@ -2,6 +2,7 @@
 //! schedules, inbox, audit log and file checkpoints. One file, fully local.
 
 mod intelligence;
+pub use intelligence::{all_satisfied, Immutable};
 
 use crate::llm::Message;
 use crate::util::now_ts;
