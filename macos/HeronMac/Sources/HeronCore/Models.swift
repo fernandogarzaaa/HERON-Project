@@ -720,11 +720,14 @@ public struct AuditEntry: Sendable, Equatable, Identifiable {
     /// The agent that owned the conversation when the action was taken. Older rows, and the default agent, are `heron`.
     public var agentID: String
     public var agentName: String
+    /// Outside content (a web page, an email, another app) was in the run when this step was decided, the
+    /// same mark an approval card carries. False for rows from a core that does not send it.
+    public var tainted: Bool
 
     public var isRefused: Bool { decision.contains("refus") || decision.contains("denied") }
     public var isChange: Bool { !["read_file", "list_dir", "search_files", "find_files", "web_search"].contains(tool) }
 
-    public init(id: Int, timestamp: Date, sessionID: String, tool: String, args: String, decision: String, result: String, provider: String, cliVersion: String, agentID: String = NamedAgent.defaultID, agentName: String = "Heron") {
+    public init(id: Int, timestamp: Date, sessionID: String, tool: String, args: String, decision: String, result: String, provider: String, cliVersion: String, agentID: String = NamedAgent.defaultID, agentName: String = "Heron", tainted: Bool = false) {
         self.id = id
         self.timestamp = timestamp
         self.sessionID = sessionID
@@ -736,6 +739,7 @@ public struct AuditEntry: Sendable, Equatable, Identifiable {
         self.cliVersion = cliVersion
         self.agentID = agentID
         self.agentName = agentName
+        self.tainted = tainted
     }
 }
 

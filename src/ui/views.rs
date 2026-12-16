@@ -323,6 +323,9 @@ pub struct AuditEntry {
     pub decision: String,
     #[serde(default)]
     pub result: String,
+    /// Outside content was in the run when this step was decided. Older cores omit it.
+    #[serde(default)]
+    pub tainted: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
@@ -1550,6 +1553,9 @@ mod tests {
         let log: AuditLog = serde_json::from_str(raw).unwrap();
         assert_eq!(log.entries.len(), 2);
         assert_eq!(log.entries[0].tool, "read_file");
+        assert!(log.entries.iter().all(|e| !e.tainted), "a core from before the mark reads clean");
+        let marked: AuditEntry = serde_json::from_str(r#"{"ts": 1, "session_id": "s", "tool": "shell", "decision": "allowed", "tainted": true}"#).unwrap();
+        assert!(marked.tainted);
         assert_eq!(decision_label("allowed"), "Done");
         assert_eq!(decision_label("denied-by-policy"), "Blocked");
         assert_eq!(decision_label("denied-by-user"), "You didn't allow");

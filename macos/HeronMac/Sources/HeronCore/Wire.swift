@@ -319,6 +319,8 @@ public enum CoreWire {
             /// Absent on a core from before the activity row named its agent. Those rows are Heron's.
             var agentId: String?
             var agentName: String?
+            /// Absent on a core from before activity rows carried the outside-content mark. Those read clean.
+            var tainted: Bool?
         }
         struct DTO: Decodable { var entries: [Entry]; var intact: Bool }
         let d = try decode(DTO.self, data)
@@ -327,7 +329,7 @@ public enum CoreWire {
             AuditEntry(id: n, timestamp: date(e.ts), sessionID: e.sessionId, tool: e.tool, args: e.args, decision: e.decision,
                        result: e.result, provider: e.provider, cliVersion: e.cliVersion,
                        agentID: filled(e.agentId) ?? NamedAgent.defaultID,
-                       agentName: filled(e.agentName) ?? "Heron")
+                       agentName: filled(e.agentName) ?? "Heron", tainted: e.tainted ?? false)
         }
         return AuditLog(entries: entries, intact: d.intact)
     }

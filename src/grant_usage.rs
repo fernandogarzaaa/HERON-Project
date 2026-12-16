@@ -92,7 +92,7 @@ mod tests {
     use super::*;
 
     fn row(ts: i64, session: &str, tool: &str, args: Value, decision: &str) -> AuditEntry {
-        AuditEntry { ts, session_id: session.into(), tool: tool.into(), args: args.to_string(), decision: decision.into(), result: String::new(), provider: String::new(), cli_version: String::new() }
+        AuditEntry { ts, session_id: session.into(), tool: tool.into(), args: args.to_string(), decision: decision.into(), result: String::new(), provider: String::new(), cli_version: String::new(), tainted: false }
     }
 
     #[test]

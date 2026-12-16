@@ -10,6 +10,7 @@
       "provider": "demo",
       "result": "wrote 75 bytes to plan.md",
       "session_id": "d7b37882d0ad",
+      "tainted": false,
       "tool": "write_file",
       "ts": 1795043277
     }

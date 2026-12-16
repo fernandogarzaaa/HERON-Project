@@ -313,6 +313,16 @@ final class ModelDecodingTests: XCTestCase {
         """
         let legacy = try CoreWire.audit(Data(older.utf8))
         XCTAssertEqual(legacy.entries[0].agentName, "Heron", "a core from before the agent field is Heron")
+        XCTAssertFalse(legacy.entries[0].tainted, "a core from before the outside-content mark reads clean")
+        XCTAssertFalse(log.entries[0].tainted)
+    }
+
+    func testAuditCarriesTheOutsideContentMark() throws {
+        let json = """
+        {"intact":true,"entries":[{"ts":2,"session_id":"s","tool":"write_file","args":"a","decision":"approved","result":"ok","provider":"demo","cli_version":"","tainted":true},{"ts":1,"session_id":"s","tool":"read_file","args":"a","decision":"allowed","result":"ok","provider":"demo","cli_version":"","tainted":false}]}
+        """
+        let log = try CoreWire.audit(Data(json.utf8))
+        XCTAssertEqual(log.entries.map(\.tainted), [true, false])
     }
 
     func testEgress() throws {

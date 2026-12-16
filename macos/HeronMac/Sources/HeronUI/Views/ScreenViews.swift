@@ -726,6 +726,7 @@ struct ActivityView: View {
                 HStack(spacing: Spacing.s2) {
                     Text(Fmt.time(entry.timestamp)).monospacedDigit().foregroundStyle(theme.ink3)
                     Text(entry.agentName).font(HeronFont.body.weight(.semibold)).foregroundStyle(theme.ink)
+                    if entry.tainted { OutsideContentChip() }
                     Spacer(minLength: Spacing.s2)
                     HTag(ActivityStore.decisionLabel(entry), tone: StepState.audit(entry).tone)
                 }
@@ -741,7 +742,7 @@ struct ActivityView: View {
         .padding(.horizontal, Spacing.s4)
         .padding(.vertical, 8)
         .accessibilityElement(children: .combine)
-        .accessibilityLabel("\(entry.agentName). \(ActivityStore.sentence(entry)). \(ActivityStore.decisionLabel(entry)).")
+        .accessibilityLabel("\(entry.agentName). \(ActivityStore.sentence(entry)). \(ActivityStore.decisionLabel(entry)).\(entry.tainted ? " \(ApprovalCardCopy.outsideChip)." : "")")
     }
 }
 
