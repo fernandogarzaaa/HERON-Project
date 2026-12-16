@@ -59,6 +59,8 @@ final class Runtime {
 @main
 struct HeronApp: App {
     @State private var model: AppModel
+    /// Sparkle, when this build carries a public update key (AppUpdates.swift).
+    private let updates: AppUpdates?
 
     init() {
         let runtime = Runtime()
@@ -66,6 +68,7 @@ struct HeronApp: App {
         runtime.start(model: model)
         TalkHotKeyInstaller.install { Task { await model.voice.toggle() } }
         _model = State(initialValue: model)
+        updates = AppUpdates.startIfConfigured()
     }
 
     var body: some Scene {
@@ -73,7 +76,10 @@ struct HeronApp: App {
             RootView(model: model)
         }
         .defaultSize(width: 1180, height: 760)
-        .commands { HeronCommands(model: model) }
+        .commands {
+            HeronCommands(model: model)
+            UpdateCommands(updates: updates)
+        }
 
         Settings {
             SettingsView(model: model)
