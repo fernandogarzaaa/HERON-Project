@@ -40,6 +40,7 @@ public final class AppModel {
     public let client: any CoreClientProtocol
     public let preferences: DisplayPreferences
     public let avatar: AvatarModel
+    public let intelligence: IntelligenceStore
     public let chat: ChatStore
     public let approvals: ApprovalsStore
     public let inbox: InboxStore
@@ -107,6 +108,7 @@ public final class AppModel {
         self.preferences = preferences ?? DisplayPreferences()
         self.now = now
         avatar = AvatarModel()
+        intelligence = IntelligenceStore(client: client)
         chat = ChatStore(client: client)
         approvals = ApprovalsStore(client: client)
         inbox = InboxStore(client: client, approvals: approvals)

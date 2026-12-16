@@ -121,3 +121,18 @@ public struct IntelligenceExecutionDetail: Codable, Equatable, Sendable {
     public var checks: [ExecutionCheckResult]
     public var hasUncertainEffects: Bool { steps.contains { $0.phase == .uncertain } }
 }
+
+public extension IntelligenceJSON {
+    subscript(_ key: String) -> IntelligenceJSON {
+        guard case .object(let fields) = self else { return .null }
+        return fields[key] ?? .null
+    }
+    var text: String? { if case .string(let value) = self { return value }; return nil }
+    var values: [IntelligenceJSON] { if case .array(let values) = self { return values }; return [] }
+    var formatted: String {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        guard let data = try? encoder.encode(self) else { return "Unavailable" }
+        return String(decoding: data, as: UTF8.self)
+    }
+}
