@@ -23,6 +23,15 @@ public final class CoreClient: CoreClientProtocol, Sendable {
         self.base = URL(string: "http://127.0.0.1:\(endpoint.port)")!
     }
 
+    public func intelligence(_ request: IntelligenceRequest) async throws -> Data {
+        let wire = request.wire
+        let body = try wire.body.map { try JSONSerialization.jsonObject(with: JSONEncoder().encode($0)) as? [String: Any] } ?? nil
+        let query: [URLQueryItem]
+        if case .executions(let project) = request, let project { query = [URLQueryItem(name: "project_id", value: String(project))] }
+        else { query = [] }
+        return try await send(wire.method, wire.path, query: query, body: body)
+    }
+
     // MARK: Transport
 
     /// Longer than any approved action may run in the core (its tool timeout).
