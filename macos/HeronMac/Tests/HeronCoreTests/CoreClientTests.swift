@@ -536,6 +536,22 @@ final class CoreClientTests: XCTestCase {
         XCTAssertEqual(try body(seen[0]) as NSDictionary, ["cli_model": "opencode/deepseek-v4.1-flash-free"] as NSDictionary)
     }
 
+    func testAPIKeyModelIsSavedThroughSettingsAndRemovedOnRequest() async throws {
+        let client = makeClient { _ in .init(200, json: "{}") }
+        try await client.saveAPIKeyModel(baseURL: "https://api.anthropic.com/v1", model: "claude-sonnet-5-5", apiKey: "  sk-ant-test \n",
+                                         use: true, resetEndpointModels: true)
+        try await client.saveAPIKeyModel(baseURL: "https://api.openai.com/v1", model: "gpt-5.5", apiKey: "   ", use: false, resetEndpointModels: false)
+        try await client.removeAPIKey()
+        let seen = StubProtocol.seen
+        XCTAssertEqual(seen.map(\.path), ["/api/settings", "/api/settings", "/api/settings"])
+        XCTAssertEqual(seen.map(\.method), ["POST", "POST", "POST"])
+        XCTAssertEqual(try body(seen[0]) as NSDictionary, ["base_url": "https://api.anthropic.com/v1", "model": "claude-sonnet-5-5", "api_key": "sk-ant-test",
+                                                           "provider": "http", "fast_model": "", "fallback_models": ""] as NSDictionary)
+        XCTAssertEqual(try body(seen[1]) as NSDictionary, ["base_url": "https://api.openai.com/v1", "model": "gpt-5.5"] as NSDictionary,
+                       "a blank key is left out, so the saved one stays, and the provider in use is not changed")
+        XCTAssertEqual(try body(seen[2]) as NSDictionary, ["remove_api_key": true] as NSDictionary)
+    }
+
     func testApprovingAParkedActionWaitsAsLongAsTheActionMayRun() async throws {
         let client = makeClient { _ in .init(200, json: #"{"result":"ok"}"#) }
         try await client.answerParked(id: 2, action: .approve)
