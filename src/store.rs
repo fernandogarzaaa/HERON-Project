@@ -75,10 +75,12 @@ pub struct Store {
     hash_cache: Arc<Mutex<HashMap<String, Vec<f32>>>>,
 }
 
+pub(crate) type EmbeddingSnapshot = Arc<[(i64, Vec<f32>)]>;
+
 #[derive(Clone)]
 struct EmbedSlot {
     generation: u64,
-    rows: Vec<(i64, Vec<f32>)>,
+    rows: EmbeddingSnapshot,
 }
 
 /// One cached decode. `dims` is the length the caller asked for, so a longer vector from the
@@ -1290,7 +1292,7 @@ impl Store {
     }
 
     /// Decoded vectors from the last search with this filter and length, if nothing has been written since.
-    pub(crate) fn cached_embeddings(&self, embedder: &str, confirmed: Option<bool>, dims: usize, generation: u64) -> Option<Vec<(i64, Vec<f32>)>> {
+    pub(crate) fn cached_embeddings(&self, embedder: &str, confirmed: Option<bool>, dims: usize, generation: u64) -> Option<EmbeddingSnapshot> {
         let cache = self.embed_cache.lock().ok()?;
         let slot = cache.get(&Self::embed_key(embedder, confirmed, dims))?;
         if slot.generation == generation { Some(slot.rows.clone()) } else { None }
@@ -1300,12 +1302,12 @@ impl Store {
         EmbedKey { embedder: embedder.to_string(), confirmed: Self::confirmed_key(confirmed), dims }
     }
 
-    pub(crate) fn store_embeddings(&self, embedder: &str, confirmed: Option<bool>, dims: usize, generation: u64, rows: &[(i64, Vec<f32>)]) {
+    pub(crate) fn store_embeddings(&self, embedder: &str, confirmed: Option<bool>, dims: usize, generation: u64, rows: EmbeddingSnapshot) {
         if self.embed_generation() != generation {
             return;
         }
         if let Ok(mut cache) = self.embed_cache.lock() {
-            cache.insert(Self::embed_key(embedder, confirmed, dims), EmbedSlot { generation, rows: rows.to_vec() });
+            cache.insert(Self::embed_key(embedder, confirmed, dims), EmbedSlot { generation, rows });
         }
     }
 
@@ -1423,10 +1425,14 @@ impl Store {
     }
 
     pub fn list_memories(&self, kind: Option<&str>, limit: usize) -> Result<Vec<MemoryItem>> {
+        self.list_memories_filtered(kind, None, Some(limit))
+    }
+
+    pub(crate) fn list_memories_filtered(&self, kind: Option<&str>, confirmed: Option<bool>, limit: Option<usize>) -> Result<Vec<MemoryItem>> {
         let db = self.db();
-        let sql = format!("SELECT {MEM_COLS} FROM memories WHERE invalid_at IS NULL AND (?1 IS NULL OR kind=?1) ORDER BY importance DESC, updated_at DESC LIMIT ?2");
+        let sql = format!("SELECT {MEM_COLS} FROM memories WHERE invalid_at IS NULL AND (?1 IS NULL OR kind=?1) AND (?2 IS NULL OR confirmed=?2) ORDER BY importance DESC, updated_at DESC LIMIT ?3");
         let mut st = db.prepare(&sql)?;
-        let v = st.query_map(params![kind, limit as i64], row_to_memory)?.collect::<rusqlite::Result<_>>()?;
+        let v = st.query_map(params![kind, confirmed.map(i64::from), limit.map_or(-1, |n| n as i64)], row_to_memory)?.collect::<rusqlite::Result<_>>()?;
         Ok(v)
     }
 
