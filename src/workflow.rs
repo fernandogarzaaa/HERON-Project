@@ -497,6 +497,95 @@ struct Run<'a> {
     ctx: Value,
     record: RunRecord,
     executed: usize,
+    frames: Vec<Frame>,
+    pending: Option<(String, String)>,
+    sink: Option<&'a dyn CheckpointSink>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+enum Frame {
+    Steps {
+        steps: Vec<Step>,
+        next: usize,
+        prefix: String,
+    },
+    Loop {
+        steps: Vec<Step>,
+        items: Vec<Value>,
+        next: usize,
+        item: Value,
+        index: Value,
+        prefix: String,
+    },
+}
+
+/// Private execution state; persist through the encrypted execution store, never activity previews.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Cursor {
+    context: Value,
+    record: RunRecord,
+    consumed: usize,
+    frames: Vec<Frame>,
+    pending: Option<(String, String)>,
+}
+
+pub trait CheckpointSink: Send + Sync {
+    fn save(&self, cursor: &Cursor, step: Option<&crate::intelligence::Checkpoint>) -> Result<()>;
+}
+
+impl Cursor {
+    pub fn context(&self) -> &Value {
+        &self.context
+    }
+    pub fn pending(&self) -> Option<(&str, &str)> {
+        self.pending
+            .as_ref()
+            .map(|(a, id)| (a.as_str(), id.as_str()))
+    }
+    /// Only the journal reconciliation owner may supply an observed completed result.
+    pub fn reconcile_observed(
+        &mut self,
+        address: &str,
+        output: &str,
+        sink: &dyn CheckpointSink,
+    ) -> Result<()> {
+        let (expected, id) = self
+            .pending
+            .as_ref()
+            .ok_or_else(|| anyhow!("no pending action"))?;
+        if expected != address {
+            bail!("pending action address mismatch");
+        }
+        if output.len() > 65536 {
+            bail!("step output exceeds 64 KiB");
+        }
+        let mut next = self.clone();
+        next.context["steps"][id] = json!({"out": output});
+        next.pending = None;
+        next.record.steps.push(StepRecord {
+            id: id.clone(),
+            what: "reconciled".into(),
+            status: "ok".into(),
+            output: crate::util::preview(output, 400),
+            ms: 0,
+        });
+        if serde_json::to_vec(&next)?.len() > 1048576 {
+            bail!("checkpoint exceeds 1 MiB");
+        }
+        sink.save(
+            &next,
+            Some(&crate::intelligence::Checkpoint {
+                address: address.into(),
+                step_id: id.clone(),
+                phase: crate::intelligence::StepPhase::Succeeded,
+                output: crate::util::preview(output, 400),
+                evidence_ref: None,
+                updated_at: chrono::Utc::now().timestamp(),
+            }),
+        )?;
+        *self = next;
+        Ok(())
+    }
 }
 
 enum Flow {
@@ -509,112 +598,297 @@ impl Run<'_> {
         self.ctx["steps"][id] = json!({ "out": out });
     }
 
-    fn log(&mut self, id: &str, what: &str, status: &str, output: &str, started: std::time::Instant) {
-        self.record.steps.push(StepRecord { id: id.to_string(), what: what.to_string(), status: status.to_string(), output: crate::util::preview(output, 400), ms: started.elapsed().as_millis() as u64 });
+    fn log(
+        &mut self,
+        id: &str,
+        what: &str,
+        status: &str,
+        output: &str,
+        started: std::time::Instant,
+    ) {
+        self.record.steps.push(StepRecord {
+            id: id.to_string(),
+            what: what.to_string(),
+            status: status.to_string(),
+            output: crate::util::preview(output, 400),
+            ms: started.elapsed().as_millis() as u64,
+        });
     }
 
-    fn steps<'s>(&'s mut self, steps: &'s [Step]) -> futures_util::future::BoxFuture<'s, Result<Flow>> {
-        Box::pin(async move {
-            for step in steps {
-                self.executed += 1;
-                if self.executed > MAX_STEPS_PER_RUN {
-                    bail!("stopped after {MAX_STEPS_PER_RUN} steps: the automation is looping too much");
+    fn cursor(&self) -> Cursor {
+        Cursor {
+            context: self.ctx.clone(),
+            record: self.record.clone(),
+            consumed: self.executed,
+            frames: self.frames.clone(),
+            pending: self.pending.clone(),
+        }
+    }
+
+    fn checkpoint(&self, step: Option<&crate::intelligence::Checkpoint>) -> Result<()> {
+        if let Some(sink) = self.sink {
+            let cursor = self.cursor();
+            if serde_json::to_vec(&cursor)?.len() > 1048576 {
+                bail!("checkpoint exceeds 1 MiB");
+            }
+            sink.save(&cursor, step)?;
+        }
+        Ok(())
+    }
+
+    async fn steps(&mut self) -> Result<Flow> {
+        if self.pending.is_some() {
+            bail!("pending action requires journal reconciliation");
+        }
+        while let Some(frame) = self.frames.pop() {
+            let (step, address) = match frame {
+                Frame::Steps {
+                    steps,
+                    next,
+                    prefix,
+                } => {
+                    let Some(step) = steps.get(next).cloned() else {
+                        continue;
+                    };
+                    self.frames.push(Frame::Steps {
+                        steps,
+                        next: next + 1,
+                        prefix: prefix.clone(),
+                    });
+                    (step, format!("{prefix}/{next}"))
                 }
-                let started = std::time::Instant::now();
-                match &step.kind {
-                    StepKind::Tool { tool, args } => {
-                        let args = render_value(&self.ctx, args).map_err(|e| anyhow!("step \"{}\": {e}", step.id))?;
-                        let mut attempt = 0;
-                        let out = loop {
-                            match self.host.tool(tool, &args).await {
-                                Ok(text) => break text,
-                                // A refusal is a decision, not a glitch: never retried.
-                                Err(msg) if msg.starts_with("Permission denied") => {
-                                    let waiting = msg.contains("saved for the user to approve");
-                                    self.log(&step.id, tool, if waiting { "waiting" } else { "failed" }, &msg, started);
-                                    self.record.status = if waiting { "waiting" } else { "failed" }.into();
-                                    bail!("step \"{}\" ({tool}) {}", step.id, if waiting { "needs your approval" } else { "was not allowed" });
-                                }
-                                Err(msg) if attempt < step.retry => {
-                                    attempt += 1;
-                                    let _ = msg;
-                                    tokio::time::sleep(std::time::Duration::from_millis(400 * attempt as u64)).await;
-                                }
-                                Err(msg) => {
-                                    self.log(&step.id, tool, "failed", &msg, started);
-                                    bail!("step \"{}\" ({tool}) failed: {}", step.id, crate::util::preview(&msg, 200));
-                                }
-                            }
-                        };
-                        self.log(&step.id, tool, "ok", &out, started);
-                        self.set_out(&step.id, json!(out));
+                Frame::Loop {
+                    steps,
+                    items,
+                    next,
+                    item,
+                    index,
+                    prefix,
+                } => {
+                    if let Some(value) = items.get(next) {
+                        self.ctx["item"] = value.clone();
+                        self.ctx["index"] = json!(next);
+                        self.frames.push(Frame::Loop {
+                            steps: steps.clone(),
+                            items,
+                            next: next + 1,
+                            item,
+                            index,
+                            prefix: prefix.clone(),
+                        });
+                        self.frames.push(Frame::Steps {
+                            steps,
+                            next: 0,
+                            prefix: format!("{prefix}/iteration/{next}"),
+                        });
+                    } else {
+                        self.ctx["item"] = item;
+                        self.ctx["index"] = index;
                     }
-                    StepKind::Ask { prompt } | StepKind::Agent { prompt } => {
-                        let is_agent = matches!(step.kind, StepKind::Agent { .. });
-                        let text = as_text(&render(&self.ctx, prompt).map_err(|e| anyhow!("step \"{}\": {e}", step.id))?);
-                        let what = if is_agent { "agent" } else { "ask" };
-                        let out = if is_agent { self.host.agent(&text).await } else { self.host.ask(&text).await };
-                        match out {
-                            Ok(out) => {
-                                self.log(&step.id, what, "ok", &out, started);
-                                self.set_out(&step.id, json!(out));
+                    continue;
+                }
+            };
+            self.executed += 1;
+            if self.executed > MAX_STEPS_PER_RUN {
+                bail!(
+                    "stopped after {MAX_STEPS_PER_RUN} steps: the automation is looping too much"
+                );
+            }
+            let started = std::time::Instant::now();
+            let external = matches!(
+                step.kind,
+                StepKind::Tool { .. } | StepKind::Ask { .. } | StepKind::Agent { .. }
+            );
+            if external {
+                self.pending = Some((address.clone(), step.id.clone()));
+                self.checkpoint(Some(&crate::intelligence::Checkpoint {
+                    address: address.clone(),
+                    step_id: step.id.clone(),
+                    phase: crate::intelligence::StepPhase::Running,
+                    output: String::new(),
+                    evidence_ref: None,
+                    updated_at: chrono::Utc::now().timestamp(),
+                }))?;
+            }
+            match &step.kind {
+                StepKind::Tool { tool, args } => {
+                    let args = render_value(&self.ctx, args)
+                        .map_err(|e| anyhow!("step \"{}\": {e}", step.id))?;
+                    let mut attempt = 0;
+                    let out = loop {
+                        match self.host.tool(tool, &args).await {
+                            Ok(text) => break text,
+                            // A refusal is a decision, not a glitch: never retried.
+                            Err(msg) if msg.starts_with("Permission denied") => {
+                                let waiting = msg.contains("saved for the user to approve");
+                                self.log(
+                                    &step.id,
+                                    tool,
+                                    if waiting { "waiting" } else { "failed" },
+                                    &msg,
+                                    started,
+                                );
+                                self.record.status =
+                                    if waiting { "waiting" } else { "failed" }.into();
+                                bail!(
+                                    "step \"{}\" ({tool}) {}",
+                                    step.id,
+                                    if waiting {
+                                        "needs your approval"
+                                    } else {
+                                        "was not allowed"
+                                    }
+                                );
                             }
-                            Err(e) => {
-                                self.log(&step.id, what, "failed", &format!("{e:#}"), started);
-                                bail!("step \"{}\" could not reach the AI model: {e:#}", step.id);
+                            Err(msg) if self.sink.is_none() && attempt < step.retry => {
+                                attempt += 1;
+                                let _ = msg;
+                                tokio::time::sleep(std::time::Duration::from_millis(
+                                    400 * attempt as u64,
+                                ))
+                                .await;
+                            }
+                            Err(msg) => {
+                                self.log(&step.id, tool, "failed", &msg, started);
+                                bail!(
+                                    "step \"{}\" ({tool}) failed: {}",
+                                    step.id,
+                                    crate::util::preview(&msg, 200)
+                                );
                             }
                         }
-                    }
-                    StepKind::If { condition: cond, then, otherwise } => {
-                        let yes = condition(&self.ctx, cond).map_err(|e| anyhow!("step \"{}\": {e}", step.id))?;
-                        self.log(&step.id, "if", "ok", if yes { "yes" } else { "no" }, started);
-                        self.set_out(&step.id, json!(yes));
-                        if let Flow::Stop = self.steps(if yes { then } else { otherwise }).await? {
-                            return Ok(Flow::Stop);
+                    };
+                    self.log(&step.id, tool, "ok", &out, started);
+                    self.set_out(&step.id, json!(out));
+                }
+                StepKind::Ask { prompt } | StepKind::Agent { prompt } => {
+                    let is_agent = matches!(step.kind, StepKind::Agent { .. });
+                    let text = as_text(
+                        &render(&self.ctx, prompt)
+                            .map_err(|e| anyhow!("step \"{}\": {e}", step.id))?,
+                    );
+                    let what = if is_agent { "agent" } else { "ask" };
+                    let out = if is_agent {
+                        self.host.agent(&text).await
+                    } else {
+                        self.host.ask(&text).await
+                    };
+                    match out {
+                        Ok(out) => {
+                            self.log(&step.id, what, "ok", &out, started);
+                            self.set_out(&step.id, json!(out));
+                        }
+                        Err(e) => {
+                            self.log(&step.id, what, "failed", &format!("{e:#}"), started);
+                            bail!("step \"{}\" could not reach the AI model: {e:#}", step.id);
                         }
                     }
-                    StepKind::ForEach { items, steps, max } => {
-                        let list = match render(&self.ctx, items).map_err(|e| anyhow!("step \"{}\": {e}", step.id))? {
-                            Value::Array(a) => a,
-                            Value::Null => vec![],
-                            other => as_text(&other).lines().map(str::trim).filter(|l| !l.is_empty()).map(|l| json!(l)).collect(),
-                        };
-                        let cap = max.unwrap_or(DEFAULT_LOOP_MAX).min(DEFAULT_LOOP_MAX * 4);
-                        self.log(&step.id, "for_each", "ok", &format!("{} item(s){}", list.len(), if list.len() > cap { format!(", first {cap} used") } else { String::new() }), started);
-                        self.set_out(&step.id, json!(list.len().min(cap)));
-                        for (index, item) in list.into_iter().take(cap).enumerate() {
-                            self.ctx["item"] = item;
-                            self.ctx["index"] = json!(index);
-                            if let Flow::Stop = self.steps(steps).await? {
-                                return Ok(Flow::Stop);
+                }
+                StepKind::If {
+                    condition: cond,
+                    then,
+                    otherwise,
+                } => {
+                    let yes = condition(&self.ctx, cond)
+                        .map_err(|e| anyhow!("step \"{}\": {e}", step.id))?;
+                    self.log(
+                        &step.id,
+                        "if",
+                        "ok",
+                        if yes { "yes" } else { "no" },
+                        started,
+                    );
+                    self.set_out(&step.id, json!(yes));
+                    self.frames.push(Frame::Steps {
+                        steps: if yes { then.clone() } else { otherwise.clone() },
+                        next: 0,
+                        prefix: format!("{address}/{}", if yes { "then" } else { "else" }),
+                    });
+                }
+                StepKind::ForEach { items, steps, max } => {
+                    let list = match render(&self.ctx, items)
+                        .map_err(|e| anyhow!("step \"{}\": {e}", step.id))?
+                    {
+                        Value::Array(a) => a,
+                        Value::Null => vec![],
+                        other => as_text(&other)
+                            .lines()
+                            .map(str::trim)
+                            .filter(|l| !l.is_empty())
+                            .map(|l| json!(l))
+                            .collect(),
+                    };
+                    let cap = max.unwrap_or(DEFAULT_LOOP_MAX).min(DEFAULT_LOOP_MAX * 4);
+                    self.log(
+                        &step.id,
+                        "for_each",
+                        "ok",
+                        &format!(
+                            "{} item(s){}",
+                            list.len(),
+                            if list.len() > cap {
+                                format!(", first {cap} used")
+                            } else {
+                                String::new()
                             }
-                        }
-                        self.ctx["item"] = Value::Null;
-                    }
-                    StepKind::Set { value } => {
-                        let v = render_value(&self.ctx, value).map_err(|e| anyhow!("step \"{}\": {e}", step.id))?;
-                        self.log(&step.id, "set", "ok", &as_text(&v), started);
-                        self.set_out(&step.id, v);
-                    }
-                    StepKind::Notify { text, title } => {
-                        let body = as_text(&render(&self.ctx, text).map_err(|e| anyhow!("step \"{}\": {e}", step.id))?);
-                        let title = match title {
-                            Some(t) => Some(as_text(&render(&self.ctx, t).map_err(|e| anyhow!("step \"{}\": {e}", step.id))?)),
-                            None => None,
-                        };
-                        self.log(&step.id, "notify", "ok", &body, started);
-                        self.set_out(&step.id, json!(body.clone()));
-                        self.record.notices.push((title, body));
-                    }
-                    StepKind::Stop { reason } => {
-                        self.log(&step.id, "stop", "ok", reason, started);
-                        self.record.status = "stopped".into();
-                        return Ok(Flow::Stop);
-                    }
+                        ),
+                        started,
+                    );
+                    self.set_out(&step.id, json!(list.len().min(cap)));
+                    self.frames.push(Frame::Loop {
+                        steps: steps.clone(),
+                        items: list.into_iter().take(cap).collect(),
+                        next: 0,
+                        item: self.ctx["item"].clone(),
+                        index: self.ctx["index"].clone(),
+                        prefix: address.clone(),
+                    });
+                }
+                StepKind::Set { value } => {
+                    let v = render_value(&self.ctx, value)
+                        .map_err(|e| anyhow!("step \"{}\": {e}", step.id))?;
+                    self.log(&step.id, "set", "ok", &as_text(&v), started);
+                    self.set_out(&step.id, v);
+                }
+                StepKind::Notify { text, title } => {
+                    let body = as_text(
+                        &render(&self.ctx, text)
+                            .map_err(|e| anyhow!("step \"{}\": {e}", step.id))?,
+                    );
+                    let title = match title {
+                        Some(t) => Some(as_text(
+                            &render(&self.ctx, t)
+                                .map_err(|e| anyhow!("step \"{}\": {e}", step.id))?,
+                        )),
+                        None => None,
+                    };
+                    self.log(&step.id, "notify", "ok", &body, started);
+                    self.set_out(&step.id, json!(body.clone()));
+                    self.record.notices.push((title, body));
+                }
+                StepKind::Stop { reason } => {
+                    self.log(&step.id, "stop", "ok", reason, started);
+                    self.record.status = "stopped".into();
+                    self.frames.clear();
+                    self.checkpoint(None)?;
+                    return Ok(Flow::Stop);
                 }
             }
-            Ok(Flow::Continue)
-        })
+            let output = self.ctx["steps"][&step.id]["out"].clone();
+            if self.sink.is_some() && serde_json::to_vec(&output)?.len() > 65536 {
+                bail!("step output exceeds 64 KiB");
+            }
+            self.pending = None;
+            self.checkpoint(Some(&crate::intelligence::Checkpoint {
+                address,
+                step_id: step.id.clone(),
+                phase: crate::intelligence::StepPhase::Succeeded,
+                output: crate::util::preview(&as_text(&output), 400),
+                evidence_ref: None,
+                updated_at: chrono::Utc::now().timestamp(),
+            }))?;
+        }
+        Ok(Flow::Continue)
     }
 }
 
@@ -630,14 +904,89 @@ pub async fn run(host: &dyn Host, workflow: &Workflow, event: Option<&str>) -> R
         "item": null,
         "index": 0,
     });
-    let mut run = Run { host, ctx, record: RunRecord { status: "ok".into(), steps: vec![], notices: vec![], error: None }, executed: 0 };
-    if let Err(e) = run.steps(&workflow.steps).await {
+    let mut run = Run {
+        host,
+        ctx,
+        record: RunRecord {
+            status: "ok".into(),
+            steps: vec![],
+            notices: vec![],
+            error: None,
+        },
+        executed: 0,
+        frames: vec![Frame::Steps {
+            steps: workflow.steps.clone(),
+            next: 0,
+            prefix: "root".into(),
+        }],
+        pending: None,
+        sink: None,
+    };
+    if let Err(e) = run.steps().await {
         if run.record.status == "ok" {
             run.record.status = "failed".into();
         }
         run.record.error = Some(format!("{e:#}"));
     }
     run.record
+}
+
+/// Resume a trusted encrypted cursor under the existing execution owner lease.
+pub async fn resume(host: &dyn Host, cursor: Cursor, sink: &dyn CheckpointSink) -> Result<Cursor> {
+    let mut run = Run {
+        host,
+        ctx: cursor.context,
+        record: cursor.record,
+        executed: cursor.consumed,
+        frames: cursor.frames,
+        pending: cursor.pending,
+        sink: Some(sink),
+    };
+    if let Err(error) = run.steps().await {
+        if let Some((address, id)) = run.pending.as_ref() {
+            if let Some(last) = run.record.steps.last().filter(|last| {
+                last.id == *id && matches!(last.status.as_str(), "waiting" | "failed")
+            }) {
+                run.record.error = Some(format!("{error:#}"));
+                if run.record.status == "ok" {
+                    run.record.status = "failed".into();
+                }
+                run.checkpoint(Some(&crate::intelligence::Checkpoint {
+                    address: address.clone(),
+                    step_id: id.clone(),
+                    phase: if last.status == "waiting" {
+                        crate::intelligence::StepPhase::Waiting
+                    } else {
+                        crate::intelligence::StepPhase::Uncertain
+                    },
+                    output: last.output.clone(),
+                    evidence_ref: None,
+                    updated_at: chrono::Utc::now().timestamp(),
+                }))?;
+            }
+        }
+        return Err(error);
+    }
+    Ok(run.cursor())
+}
+
+pub fn prepare(workflow: &Workflow, context: Value) -> Cursor {
+    Cursor {
+        context,
+        record: RunRecord {
+            status: "ok".into(),
+            steps: vec![],
+            notices: vec![],
+            error: None,
+        },
+        consumed: 0,
+        frames: vec![Frame::Steps {
+            steps: workflow.steps.clone(),
+            next: 0,
+            prefix: "root".into(),
+        }],
+        pending: None,
+    }
 }
 
 #[cfg(test)]
@@ -742,6 +1091,131 @@ mod tests {
         assert!(!calls.iter().any(|c| c.starts_with("ask") || c.starts_with("agent")), "no model call was needed");
         assert_eq!(r.steps.iter().map(|s| s.id.as_str()).collect::<Vec<_>>(), vec!["page", "check", "tell", "files", "each", "note", "note"]);
         assert!(!w.uses_model());
+    }
+
+    #[derive(Default)]
+    struct Saved {
+        states: Mutex<Vec<Cursor>>,
+    }
+    impl CheckpointSink for Saved {
+        fn save(&self, cursor: &Cursor, _: Option<&crate::intelligence::Checkpoint>) -> Result<()> {
+            self.states.lock().unwrap().push(cursor.clone());
+            Ok(())
+        }
+    }
+
+    #[tokio::test]
+    async fn durable_cursor_skips_completed_actions_and_blocks_uncertain_actions() {
+        let host = Fake::default();
+        let sink = Saved::default();
+        let w = wf(json!([
+            {"id":"one","do":"tool","tool":"first","args":{}},
+            {"id":"two","do":"tool","tool":"second","args":{}}
+        ]));
+        let done = resume(&host, prepare(&w, json!({"steps":{}})), &sink)
+            .await
+            .unwrap();
+        assert_eq!(host.calls.lock().unwrap().len(), 2);
+        resume(&host, done, &sink).await.unwrap();
+        assert_eq!(host.calls.lock().unwrap().len(), 2);
+        let mut interrupted = sink.states.lock().unwrap()[0].clone();
+        assert!(resume(&host, interrupted.clone(), &sink).await.is_err());
+        assert_eq!(host.calls.lock().unwrap().len(), 2);
+        assert!(interrupted
+            .reconcile_observed("wrong", "observed", &sink)
+            .is_err());
+        interrupted
+            .reconcile_observed("root/0", "observed", &sink)
+            .unwrap();
+        let restored: Cursor =
+            serde_json::from_slice(&serde_json::to_vec(&interrupted).unwrap()).unwrap();
+        let done = resume(&host, restored, &sink).await.unwrap();
+        assert_eq!(host.calls.lock().unwrap().len(), 3);
+        assert_eq!(done.context()["steps"]["one"]["out"], "observed");
+        assert_eq!(done.consumed, 2);
+    }
+
+    #[tokio::test]
+    async fn durable_nested_cursor_preserves_full_output_and_budget() {
+        let host = Fake::default();
+        let sink = Saved::default();
+        let long = "evidence ".repeat(100);
+        let w = wf(json!([
+            {"id":"value","do":"set","value":long},
+            {"id":"outer","do":"for_each","items":"a\nb","steps":[
+                {"id":"branch","do":"if","condition":"{{ item }} == a","then":[
+                    {"id":"act","do":"tool","tool":"effect","args":{"value":"{{ steps.value.out }}"}}
+                ]}
+            ]}
+        ]));
+        let done = resume(
+            &host,
+            prepare(&w, json!({"steps":{},"item":null,"index":0})),
+            &sink,
+        )
+        .await
+        .unwrap();
+        assert_eq!(done.context()["steps"]["value"]["out"], long);
+        assert_eq!(host.calls.lock().unwrap().len(), 1);
+        let saved = sink
+            .states
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|c| c.pending.is_none() && c.context["steps"]["act"]["out"].is_string())
+            .unwrap()
+            .clone();
+        let consumed = saved.consumed;
+        let reopened = resume(&host, saved, &sink).await.unwrap();
+        assert!(reopened.consumed >= consumed);
+        assert_eq!(reopened.consumed, done.consumed);
+        assert_eq!(host.calls.lock().unwrap().len(), 1);
+        let mut exhausted = prepare(&w, json!({"steps":{}}));
+        exhausted.consumed = MAX_STEPS_PER_RUN;
+        assert!(resume(&host, exhausted, &sink)
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("looping too much"));
+    }
+
+    #[tokio::test]
+    async fn durable_cursor_rejects_oversized_retained_state() {
+        let host = Fake::default();
+        let sink = Saved::default();
+        let w = wf(json!([{"id":"large","do":"set","value":"x".repeat(65537)}]));
+        assert!(resume(&host, prepare(&w, json!({"steps":{}})), &sink)
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("64 KiB"));
+        let w = wf(json!([{"id":"action","do":"tool","tool":"effect","args":{}}]));
+        let cursor = prepare(&w, json!({"steps":{},"inputs":"x".repeat(1048576)}));
+        assert!(resume(&host, cursor, &sink)
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("1 MiB"));
+        assert!(host.calls.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn nested_loops_restore_the_outer_item_and_index() {
+        let host = Fake::default();
+        let w = wf(json!([
+            {"id":"outer", "do":"for_each", "items":"{{ trigger.event | lines }}", "steps":[
+                {"id":"inner", "do":"for_each", "items":"x\ny", "steps":[
+                    {"id":"inside", "do":"set", "value":"{{ item }}"}
+                ]},
+                {"id":"after", "do":"notify", "text":"{{ item }}:{{ index }}"}
+            ]}
+        ]));
+        let result = run(&host, &w, Some("a\nb")).await;
+        assert_eq!(result.status, "ok", "{:?}", result.error);
+        assert_eq!(
+            result.notices,
+            vec![(None, "a:0".into()), (None, "b:1".into())]
+        );
     }
 
     #[tokio::test]

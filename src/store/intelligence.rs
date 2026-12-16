@@ -124,6 +124,10 @@ impl Store {
     }
 
     pub(crate) fn save_execution_checkpoint(&self, id: &str, owner: &str, definition_hash: &str, state: &serde_json::Value, step: &Checkpoint) -> Result<()> {
+        self.save_execution_cursor(id, owner, definition_hash, state, Some(step))
+    }
+
+    pub(crate) fn save_execution_cursor(&self, id: &str, owner: &str, definition_hash: &str, state: &serde_json::Value, step: Option<&Checkpoint>) -> Result<()> {
         if serde_json::to_vec(state)?.len() > 1024 * 1024 { bail!("execution checkpoint exceeds 1 MiB"); }
         let mut db = self.db();
         let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
@@ -131,6 +135,7 @@ impl Store {
         let execution: Execution = self.open_intelligence(&raw)?;
         if current_owner.as_deref() != Some(owner) { bail!("execution no longer owned"); }
         if execution.phase != ExecutionPhase::Running || cancelled {
+            let step = step.ok_or_else(|| anyhow::anyhow!("execution no longer running"))?;
             let prior: Option<String> = tx.query_row("SELECT payload FROM execution_steps WHERE execution_id=? AND address=?",params![id,step.address],|r|r.get(0)).optional()?;
             let finishing_started = prior.map(|raw|self.open_intelligence::<Checkpoint>(&raw)).transpose()?.is_some_and(|prior|prior.phase == crate::intelligence::StepPhase::Running)
                 && matches!(step.phase,crate::intelligence::StepPhase::Succeeded | crate::intelligence::StepPhase::Failed);
@@ -138,7 +143,9 @@ impl Store {
         }
         if execution.definition_hash != definition_hash { bail!("execution definition changed"); }
         tx.execute("UPDATE executions SET checkpoint=? WHERE id=?", params![self.seal_intelligence(state)?,id])?;
+        if let Some(step) = step {
         tx.execute("INSERT INTO execution_steps(execution_id,address,payload) VALUES (?,?,?) ON CONFLICT(execution_id,address) DO UPDATE SET payload=excluded.payload", params![id,step.address,self.seal_intelligence(step)?])?;
+        }
         tx.commit()?;
         Ok(())
     }
