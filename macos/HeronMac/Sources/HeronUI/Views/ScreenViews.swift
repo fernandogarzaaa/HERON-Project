@@ -373,6 +373,8 @@ struct MemoryView: View {
     @Bindable var model: AppModel
     @Environment(\.heronTheme) private var theme
     @Environment(\.openSettings) private var openSettings
+    @State private var explanationID: Int?
+    @State private var showsExplanation = false
     @State private var editingID: Int?
     @State private var draft = ""
     @State private var addText = ""
@@ -473,12 +475,16 @@ struct MemoryView: View {
                     Text(sourceLine(m, checking: checking)).font(HeronFont.sub).foregroundStyle(theme.ink3)
                     Spacer()
                     if checking { Button("Confirm") { Task { await memory.confirm(m) } }.buttonStyle(HButtonStyle(.secondary)) }
+                    Button("Why?") { explanationID = m.id; showsExplanation = true }
                     Button("Edit…") { draft = m.content; editingID = m.id }.buttonStyle(HButtonStyle(.link))
                     Button("Forget") { Task { await memory.forget(m) } }.buttonStyle(HButtonStyle(.link))
                 }
             }
         }
         .padding(.horizontal, Spacing.s4).padding(.vertical, 10)
+        .sheet(isPresented: Binding(get: { showsExplanation && explanationID == m.id }, set: { showsExplanation = $0 })) {
+            MemoryExplanationView(client: model.client, memoryID: m.id)
+        }
     }
 
     private func sourceLine(_ m: Memory, checking: Bool) -> String {
@@ -500,6 +506,8 @@ struct TasksView: View {
     @Bindable var model: AppModel
     @Environment(\.heronTheme) private var theme
     @State private var showDone = false
+    @State private var planningTask: Int?
+    @State private var showsPlan = false
 
     private var tasks: TasksStore { model.tasks }
 
@@ -573,10 +581,14 @@ struct TasksView: View {
             Button { Task { await tasks.toggle(t) } } label: { Image(systemName: "circle").foregroundStyle(theme.ink3) }
                 .buttonStyle(.plain).accessibilityLabel("Mark \(t.title) as done")
             Text(t.title).foregroundStyle(theme.ink)
+            Button("Plan…") { planningTask = t.id; showsPlan = true }
             Spacer()
             HTag(tag.title, tone: tag == .overdue ? .danger : tag == .today ? .accent : .neutral)
         }
         .padding(.horizontal, Spacing.s4).padding(.vertical, 10)
+        .sheet(isPresented: Binding(get: { showsPlan && planningTask == t.id }, set: { showsPlan = $0 })) {
+            IntelligenceExecutionView(store: model.intelligence, taskID: t.id)
+        }
     }
 }
 
@@ -586,6 +598,7 @@ struct SchedulesView: View {
     @Bindable var model: AppModel
     @Environment(\.heronTheme) private var theme
     @State private var showsRecipes = false
+    @State private var showsTrigger = false
 
     private var schedules: SchedulesStore { model.schedules }
 
@@ -602,10 +615,16 @@ struct SchedulesView: View {
             }
         }
         .overlay(alignment: .topTrailing) {
-            Button("Recipes…") { showsRecipes = true }
+            HStack {
+                Button("Event trigger…") { showsTrigger = true }
+                Button("Recipes…") { showsRecipes = true }
+            }
                 .buttonStyle(HButtonStyle(.secondary))
                 .help("Import a shared automation, or start from an example.")
                 .padding(Spacing.s3)
+        }
+        .sheet(isPresented: $showsTrigger, onDismiss: { Task { await schedules.load() } }) {
+            IntelligenceTriggerView(client: model.client)
         }
         .sheet(isPresented: $showsRecipes, onDismiss: { Task { await schedules.load() } }) {
             RecipesView(store: model.recipes, onDone: { showsRecipes = false })
@@ -641,6 +660,7 @@ struct SchedulesView: View {
             Spacer()
             if s.enabled {
                 Button("Run now") { Task { await schedules.runNow(s) } }.buttonStyle(HButtonStyle(.secondary))
+                Button("Pause") { Task { await schedules.setEnabled(s, false) } }.buttonStyle(HButtonStyle(.secondary))
             } else {
                 Button("Turn on") { Task { await schedules.setEnabled(s, true) } }.buttonStyle(HButtonStyle(.secondary))
             }
@@ -656,6 +676,7 @@ struct ActivityView: View {
     @Bindable var model: AppModel
     @Environment(\.heronTheme) private var theme
     @State private var showsAskRules = false
+    @State private var showsExecutions = false
 
     private var activity: ActivityStore { model.activity }
 
@@ -666,6 +687,8 @@ struct ActivityView: View {
                     ForEach(ActivityStore.Filter.allCases, id: \.self) { Text($0.rawValue).tag($0) }
                 }.pickerStyle(.segmented).labelsHidden().frame(maxWidth: 340)
                 Spacer()
+                Button("Executions…") { showsExecutions = true }
+                    .sheet(isPresented: $showsExecutions) { IntelligenceExecutionView(store: model.intelligence) }
                 Button("Always ask…") { showsAskRules = true }
                     .buttonStyle(HButtonStyle(.secondary))
                     .help("Rules that make one action ask every time, in every mode.")

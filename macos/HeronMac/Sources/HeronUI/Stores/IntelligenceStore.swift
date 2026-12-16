@@ -9,6 +9,7 @@ public final class IntelligenceStore {
     public private(set) var executions: [IntelligenceExecution] = []
     public private(set) var detail: IntelligenceExecutionDetail?
     public private(set) var error: String?
+    public private(set) var notice: String?
     public private(set) var busy = false
     public var selectedProject: Int?
     private let client: any CoreClientProtocol
@@ -70,5 +71,31 @@ public final class IntelligenceStore {
     }
     public func executionAction(_ request: IntelligenceRequest) async {
         await perform { detail = try await fetch(request) }
+    }
+    public func propose(task: Int, instruction: String) async {
+        await createExecution(.proposePlan(task, project: selectedProject, instruction: instruction))
+    }
+    public func createDraft(task: Int, body: IntelligenceJSON) async {
+        await createExecution(.createPlan(task, body))
+    }
+    private func createExecution(_ request: IntelligenceRequest) async {
+        await perform {
+            let execution = try await fetch(request, as: IntelligenceExecution.self)
+            detail = try await fetch(.execution(execution.id))
+            executions = try await fetch(.executions(selectedProject), as: Executions.self).executions
+        }
+    }
+    public func editDraft(id: String, body: IntelligenceJSON) async {
+        await executionAction(.editPlan(id, body))
+    }
+    public func editDraftJSON(id: String, text: String) async {
+        do { await editDraft(id: id, body: try JSONDecoder().decode(IntelligenceJSON.self, from: Data(text.utf8))) }
+        catch { self.error = "Invalid draft JSON: \(error.localizedDescription)" }
+    }
+    public func saveRecipe(id: String, name: String, description: String, when: String) async {
+        await perform {
+            _ = try await client.intelligence(.saveRecipe(id, name: name, description: description, when: when))
+            notice = "Recipe saved. Review it in Schedules → Recipes before importing."
+        }
     }
 }
