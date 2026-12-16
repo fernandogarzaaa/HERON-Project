@@ -28,6 +28,8 @@ pub enum ChannelKind {
     Slack,
     WhatsAppCloud,
     Imessage,
+    Teams,
+    Email,
 }
 
 impl ChannelKind {
@@ -38,6 +40,8 @@ impl ChannelKind {
             Self::Slack => "slack",
             Self::WhatsAppCloud => "whatsapp_cloud",
             Self::Imessage => "imessage",
+            Self::Teams => "teams",
+            Self::Email => "email",
         }
     }
 }
