@@ -1,0 +1,203 @@
+use super::*;
+use crate::intelligence::{ContextEntry, ContextKind, Project, Provenance};
+use serde::{de::DeserializeOwned, Serialize};
+
+pub(super) fn migrate(db: &Connection) -> Result<()> {
+    db.execute_batch("CREATE TABLE projects(id INTEGER PRIMARY KEY, payload TEXT NOT NULL);
+CREATE TABLE project_context(id INTEGER PRIMARY KEY, project_id INTEGER NOT NULL REFERENCES projects(id), payload TEXT NOT NULL);
+CREATE INDEX project_context_project ON project_context(project_id,id);
+CREATE TABLE session_projects(session_id TEXT PRIMARY KEY REFERENCES sessions(id), project_id INTEGER NOT NULL REFERENCES projects(id));
+CREATE TABLE executions(id TEXT PRIMARY KEY, task_id INTEGER NOT NULL REFERENCES tasks(id), project_id INTEGER REFERENCES projects(id), phase TEXT NOT NULL, owner_proc TEXT, payload TEXT NOT NULL, checkpoint TEXT, cancel_requested INTEGER NOT NULL DEFAULT 0);
+CREATE INDEX executions_task ON executions(task_id,id);
+CREATE TABLE execution_steps(execution_id TEXT NOT NULL REFERENCES executions(id), address TEXT NOT NULL, payload TEXT NOT NULL, PRIMARY KEY(execution_id,address));
+CREATE TABLE execution_checks(execution_id TEXT NOT NULL REFERENCES executions(id), criterion_id TEXT NOT NULL, payload TEXT NOT NULL, PRIMARY KEY(execution_id,criterion_id));
+CREATE TABLE trigger_receipts(trigger_id INTEGER NOT NULL REFERENCES schedules(id), event_key TEXT NOT NULL, execution_id TEXT NOT NULL REFERENCES executions(id), PRIMARY KEY(trigger_id,event_key));")?;
+    Ok(())
+}
+
+impl Store {
+    pub(crate) fn seal_intelligence<T: Serialize>(&self, value: &T) -> Result<String> {
+        let plain = serde_json::to_string(value)?;
+        let Some(path) = &self.path else { return Ok(plain) };
+        let home = path.parent().ok_or_else(|| anyhow!("database has no parent directory"))?;
+        let key = crate::config::Config::database_key(home)?;
+        crate::fieldcrypt::seal(&key, &plain).map_err(|_| anyhow!("cannot encrypt retained work"))
+    }
+
+    pub(crate) fn open_intelligence<T: DeserializeOwned>(&self, stored: &str) -> Result<T> {
+        let plain = if let Some(path) = &self.path {
+            let home = path.parent().ok_or_else(|| anyhow!("database has no parent directory"))?;
+            let key = crate::config::Config::database_key(home)?;
+            crate::fieldcrypt::try_open(&key, stored).map_err(|_| anyhow!("cannot decrypt retained work"))?
+        } else { stored.to_string() };
+        Ok(serde_json::from_str(&plain)?)
+    }
+
+    pub fn bind_session_project(&self, session_id: &str, project_id: Option<i64>) -> Result<()> {
+        let mut db = self.db();
+        let tx = db.transaction()?;
+        if let Some(id) = project_id {
+            let raw: String = tx.query_row("SELECT payload FROM projects WHERE id=?", [id], |r| r.get(0))?;
+            let project: Project = self.open_intelligence(&raw)?;
+            if project.archived { bail!("project is archived"); }
+        }
+        let exists: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM sessions WHERE id=?)", [session_id], |r| r.get(0))?;
+        if !exists { bail!("session not found"); }
+        let populated: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM messages WHERE session_id=?)", [session_id], |r| r.get(0))?;
+        if populated { bail!("Start a new conversation to change its project."); }
+        tx.execute("DELETE FROM session_projects WHERE session_id=?", [session_id])?;
+        if let Some(id) = project_id {
+            tx.execute("INSERT INTO session_projects(session_id,project_id) VALUES (?,?)", params![session_id,id])?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn session_project(&self, session_id: &str) -> Result<Option<i64>> {
+        Ok(self.db().query_row("SELECT project_id FROM session_projects WHERE session_id=?", [session_id], |r| r.get(0)).optional()?)
+    }
+
+    pub fn update_project(&self, id: i64, name: &str, summary: &str, archived: bool) -> Result<Project> {
+        validate_text(name,120,false)?;
+        validate_text(summary,4000,true)?;
+        let mut db = self.db();
+        let tx = db.transaction()?;
+        let raw: String = tx.query_row("SELECT payload FROM projects WHERE id=?", [id], |r| r.get(0))?;
+        let mut project: Project = self.open_intelligence(&raw)?;
+        project.name = name.trim().into();
+        project.summary = summary.into();
+        project.archived = archived;
+        project.revision += 1;
+        project.updated_at = now_ts();
+        tx.execute("UPDATE projects SET payload=? WHERE id=?", params![self.seal_intelligence(&project)?,id])?;
+        tx.commit()?;
+        Ok(project)
+    }
+
+    pub fn delete_project_context(&self, project_id: i64, id: i64) -> Result<bool> {
+        Ok(self.db().execute("DELETE FROM project_context WHERE id=? AND project_id=?", params![id,project_id])? == 1)
+    }
+
+    pub fn create_project(&self, name: &str, summary: &str) -> Result<Project> {
+        validate_text(name, 120, false)?;
+        validate_text(summary, 4000, true)?;
+        let now = now_ts();
+        let mut project = Project { id: 0, name: name.trim().into(), summary: summary.into(), archived: false, revision: 1, created_at: now, updated_at: now };
+        let mut db = self.db();
+        let tx = db.transaction()?;
+        tx.execute("INSERT INTO projects(payload) VALUES (?)", [self.seal_intelligence(&project)?])?;
+        project.id = tx.last_insert_rowid();
+        tx.execute("UPDATE projects SET payload=? WHERE id=?", params![self.seal_intelligence(&project)?, project.id])?;
+        tx.commit()?;
+        Ok(project)
+    }
+
+    pub fn project(&self, id: i64) -> Result<Option<Project>> {
+        let raw: Option<String> = self.db().query_row("SELECT payload FROM projects WHERE id=?", [id], |r| r.get(0)).optional()?;
+        raw.map(|r| self.open_intelligence(&r)).transpose()
+    }
+
+    pub fn projects(&self) -> Result<Vec<Project>> {
+        let db = self.db();
+        let mut stmt = db.prepare("SELECT payload FROM projects ORDER BY id DESC LIMIT 100")?;
+        let raw = stmt.query_map([], |r| r.get::<_, String>(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
+        raw.iter().map(|r| self.open_intelligence(r)).collect()
+    }
+
+    pub fn add_project_context(&self, project_id: i64, kind: ContextKind, content: &str, source_ref: Option<String>, provenance: Provenance) -> Result<ContextEntry> {
+        validate_text(content, 8000, false)?;
+        if let Some(reference) = &source_ref { validate_text(reference, 2000, true)?; }
+        let mut entry = ContextEntry { id: 0, project_id, kind, content: content.into(), source_ref, provenance, created_at: now_ts() };
+        let mut db = self.db();
+        let tx = db.transaction()?;
+        let raw: String = tx.query_row("SELECT payload FROM projects WHERE id=?", [project_id], |r| r.get(0))?;
+        let project: Project = self.open_intelligence(&raw)?;
+        if project.archived { bail!("project is archived"); }
+        tx.execute("INSERT INTO project_context(project_id,payload) VALUES (?,?)", params![project_id, self.seal_intelligence(&entry)?])?;
+        entry.id = tx.last_insert_rowid();
+        tx.execute("UPDATE project_context SET payload=? WHERE id=?", params![self.seal_intelligence(&entry)?, entry.id])?;
+        tx.commit()?;
+        Ok(entry)
+    }
+
+    pub fn project_context(&self, project_id: i64) -> Result<Vec<ContextEntry>> {
+        let db = self.db();
+        let mut stmt = db.prepare("SELECT payload FROM project_context WHERE project_id=? ORDER BY id LIMIT 100")?;
+        let raw = stmt.query_map([project_id], |r| r.get::<_, String>(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
+        raw.iter().map(|r| self.open_intelligence(r)).collect()
+    }
+}
+
+fn validate_text(text: &str, max: usize, empty: bool) -> Result<()> {
+    if (!empty && text.trim().is_empty()) || text.chars().count() > max { bail!("text must contain {} to {max} characters", if empty { 0 } else { 1 }); }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn project_context_is_isolated_and_reopens_encrypted() {
+        let home = tempfile::tempdir().unwrap();
+        let path = home.path().join("heron.db");
+        let store = Store::open(&path).unwrap();
+        let a = store.create_project("Private project alpha", "Confidential launch plan").unwrap();
+        let b = store.create_project("Project beta", "").unwrap();
+        store.add_project_context(a.id, ContextKind::Constraint, "Secret launch is Friday", None, Provenance::Owner).unwrap();
+        assert!(store.project_context(b.id).unwrap().is_empty());
+        let raw: String = store.db().query_row("SELECT payload FROM project_context", [], |r| r.get(0)).unwrap();
+        assert!(crate::fieldcrypt::is_sealed(&raw));
+        assert!(!raw.contains("Secret launch"));
+        drop(store);
+        let reopened = Store::open(&path).unwrap();
+        assert_eq!(reopened.project_context(a.id).unwrap()[0].content, "Secret launch is Friday");
+        assert_eq!(reopened.project(a.id).unwrap().unwrap(), a);
+    }
+    #[test]
+    fn archive_and_populated_session_reject_new_binding() {
+        let store = Store::in_memory().unwrap();
+        let a = store.create_project("A", "").unwrap();
+        let b = store.create_project("B", "").unwrap();
+        let session = store.create_session("Conversation", "desk").unwrap();
+        store.bind_session_project(&session, Some(a.id)).unwrap();
+        store.db().execute("INSERT INTO messages(session_id,json,created_at) VALUES (?,'{}',0)", [&session]).unwrap();
+        assert!(store.bind_session_project(&session, Some(b.id)).is_err());
+        assert_eq!(store.session_project(&session).unwrap(), Some(a.id));
+        store.update_project(b.id, "B", "", true).unwrap();
+        let empty = store.create_session("New", "desk").unwrap();
+        assert!(store.bind_session_project(&empty, Some(b.id)).is_err());
+        assert!(store.add_project_context(b.id, ContextKind::Decision, "No new work", None, Provenance::Owner).is_err());
+        assert!(store.project_context(b.id).unwrap().is_empty());
+    }
+
+    #[test]
+    fn migration_preserves_v9_data_and_creates_upgrade_snapshot() {
+        let home = tempfile::tempdir().unwrap();
+        let path = home.path().join("heron.db");
+        let mut db = Connection::open(&path).unwrap();
+        super::super::migrate(&mut db, &STEPS[..9]).unwrap();
+        db.execute("INSERT INTO sessions(id,title,created_at,updated_at) VALUES ('old','Kept',0,0)", []).unwrap();
+        drop(db);
+        let store = Store::open(&path).unwrap();
+        assert_eq!(user_version(&store.db()).unwrap(), 10);
+        let title: String = store.db().query_row("SELECT title FROM sessions WHERE id='old'", [], |r| r.get(0)).unwrap();
+        assert_eq!(title, "Kept");
+        let backups: Vec<_> = std::fs::read_dir(home.path().join("backups")).unwrap().map(|p| p.unwrap().path()).collect();
+        assert_eq!(backups.len(), 1);
+        let old = Connection::open(&backups[0]).unwrap();
+        assert_eq!(user_version(&old).unwrap(), 9);
+        store.create_project("New context", "Backed up with the core").unwrap();
+        let copied = home.path().join("copy.db");
+        snapshot_to(&store.db(), &copied).unwrap();
+        let copy = Store::open(&copied).unwrap();
+        assert_eq!(copy.projects().unwrap()[0].name, "New context");
+    }
+
+    #[test]
+    fn invalid_project_input_creates_nothing() {
+        let store = Store::in_memory().unwrap();
+        assert!(store.create_project(" ", "").is_err());
+        assert!(store.create_project(&"a".repeat(121), "").is_err());
+        assert!(store.projects().unwrap().is_empty());
+    }
+}

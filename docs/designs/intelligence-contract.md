@@ -13,6 +13,8 @@ reconnect. Clients must display server errors and must not infer success from HT
 - GET/POST `/projects/{id}/context`: `{entries:[ContextEntry]}` /
   `{kind,content,source_ref:null,provenance:"owner"}` -> ContextEntry.
 - DELETE `/projects/{id}/context/{entry}` -> `{ok:true}`.
+- GET `/sessions/{id}/project` -> `{project_id:integer|null}`; missing session returns 404.
+  Create an empty conversation with existing POST `/sessions` -> `{id}`, bind it, then send.
 - POST `/sessions/{id}/project`: `{project_id:integer|null}` -> `{project_id:...}`.
   Binding is permitted only before the first message; changing a populated conversation
   returns 409. Create a new conversation to change project.
