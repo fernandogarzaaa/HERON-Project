@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- The Mac app can update itself with Sparkle 2: a daily check and Heron › Check for Updates…, with updates signed by an EdDSA key so it works without an Apple Developer ID. It stays off until the owner adds the keys (docs/designs/sparkle-updater.md), and the first build with it is installed by hand once. Releases add `Heron-macos-universal.zip`, the update archive, and `appcast.xml`.
+
 - The Mac app speaks. Replies can be read aloud (Settings › Voice › Read replies aloud, off by default) in Heron's own voice, which is now kept in the core with the other settings. The voice picker plays a sample before you choose and lists only voices this Mac can use. Speech goes through one audio engine with Apple's echo cancelling, the system voice included, and stops when you say stop or press Talk. Settings › Voice can find espeak-ng for better pronunciation.
 
 - Heron can speak. The core streams Kokoro speech sentence by sentence (`GET /api/voice/speak`), lists the voices this build can use with the reason any is missing (`GET /api/voices`), and remembers the last three sentences it said, in memory only, so it can tell its own voice from yours later. espeak-ng, if you install it, is used only at a path you confirm and reads its text on stdin. The bundled Kokoro model is never deleted, a fallback to the system voice says why, and the cloned "owner" voice cannot be picked while Agent Link is on. The Apple Silicon app bundles Kokoro; Intel Macs use the system voice. The app asks for the camera with its own description, and the microphone description now covers Agent Link.

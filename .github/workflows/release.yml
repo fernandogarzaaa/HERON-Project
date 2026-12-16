@@ -59,6 +59,9 @@ jobs:
     runs-on: macos-latest
     outputs:
       signed: ${{ steps.mode.outputs.signed }}
+      # Sparkle (docs/designs/sparkle-updater.md). Both are empty when the update was not signed.
+      sparkle_signature: ${{ steps.sparkle.outputs.signature }}
+      sparkle_public_key: ${{ steps.sparkle.outputs.public_key }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -112,9 +115,13 @@ jobs:
           CODESIGN_IDENTITY: ${{ secrets.MACOS_CODESIGN_IDENTITY }}
           ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
           ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          # Optional override of packaging/macos/sparkle-public-ed-key.txt.
+          SPARKLE_PUBLIC_ED_KEY: ${{ vars.SPARKLE_PUBLIC_ED_KEY }}
         run: bash packaging/macos/build-app.sh --sign
       - name: Build the app, unsigned
         if: steps.mode.outputs.signed != 'true'
+        env:
+          SPARKLE_PUBLIC_ED_KEY: ${{ vars.SPARKLE_PUBLIC_ED_KEY }}
         run: bash packaging/macos/build-app.sh --unsigned
       - name: Delete the signing keychain and the App Store Connect key
         if: always()
@@ -132,10 +139,19 @@ jobs:
         run: |
           xcrun stapler validate dist/Heron.app
           xcrun stapler validate dist/Heron-macos-universal.dmg
+      # Signs the update zip with Sparkle's EdDSA key. With no SPARKLE_ED_PRIVATE_KEY it warns and the
+      # release publishes without an auto-update, so a missing secret never fails a release.
+      - name: Sign the Sparkle update
+        id: sparkle
+        env:
+          SPARKLE_ED_PRIVATE_KEY: ${{ secrets.SPARKLE_ED_PRIVATE_KEY }}
+        run: bash packaging/macos/sparkle-sign.sh dist/Heron-macos-universal.zip dist/Heron.app
       - uses: actions/upload-artifact@v4
         with:
           name: macos
-          path: dist/Heron-macos-universal.dmg
+          path: |
+            dist/Heron-macos-universal.dmg
+            dist/Heron-macos-universal.zip
           if-no-files-found: error
 
   windows:
@@ -195,15 +211,47 @@ jobs:
         with:
           path: release-files
           merge-multiple: true
-      - name: Require all four distribution files
+      - name: Require all five distribution files
         shell: bash
         run: |
           set -euo pipefail
-          for file in Heron-macos-universal.dmg Heron-windows-x64.zip Heron-Setup-windows-x64.exe Heron-linux-x64.tar.gz; do
+          for file in Heron-macos-universal.dmg Heron-macos-universal.zip Heron-windows-x64.zip Heron-Setup-windows-x64.exe Heron-linux-x64.tar.gz; do
             test -s "release-files/$file" || { echo "Missing release artifact: $file"; exit 1; }
           done
       - name: Generate SHA256 checksums
         run: cd release-files && sha256sum Heron-* > SHA256SUMS.txt && cat SHA256SUMS.txt
+      # The Sparkle feed. Installed copies read it from the appcast branch (SUFeedURL in
+      # packaging/macos/Info.plist); a copy is also attached to the release.
+      - name: Write the Sparkle appcast
+        if: needs.macos.outputs.sparkle_signature != ''
+        env:
+          RELEASE_TAG: ${{ needs.source.outputs.tag }}
+          SPARKLE_SIGNATURE: ${{ needs.macos.outputs.sparkle_signature }}
+          SPARKLE_PUBLIC_KEY: ${{ needs.macos.outputs.sparkle_public_key }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          archive=release-files/Heron-macos-universal.zip
+          # The signature must verify with the key inside the app, as installed copies will check it.
+          bash packaging/macos/sparkle-verify.sh "$archive" "$SPARKLE_SIGNATURE" "$SPARKLE_PUBLIC_KEY"
+          existing="$RUNNER_TEMP/appcast-existing.xml"
+          rm -f "$existing"
+          if git ls-remote --exit-code --heads origin appcast >/dev/null; then
+            git fetch --depth=1 origin appcast
+            git show FETCH_HEAD:appcast.xml > "$existing"
+          fi
+          python3 packaging/macos/sparkle-appcast.py \
+            --existing "$existing" \
+            --out release-files/appcast.xml \
+            --version "${RELEASE_TAG#v}" \
+            --url "https://github.com/${GITHUB_REPOSITORY}/releases/download/${RELEASE_TAG}/Heron-macos-universal.zip" \
+            --length "$(stat -c %s "$archive")" \
+            --signature "$SPARKLE_SIGNATURE" \
+            --changelog CHANGELOG.md \
+            --link "https://github.com/${GITHUB_REPOSITORY}/releases/tag/${RELEASE_TAG}"
+      - name: Note a release without a Mac auto-update
+        if: needs.macos.outputs.sparkle_signature == ''
+        run: echo "::warning::The Mac update was not signed (see the macOS job), so the Sparkle appcast is left as it was."
       - name: Publish immutable beta release at pinned revision
         env:
           GH_TOKEN: ${{ github.token }}
@@ -221,6 +269,27 @@ jobs:
           awk -v header="## ${RELEASE_TAG#v} " '/^## / { showing = (index($0, header) == 1) } showing { print }' CHANGELOG.md > "$notes"
           test -s "$notes" || { echo "Missing release notes"; exit 1; }
           if [[ "$MACOS_SIGNED" != "true" ]]; then
-            printf '\n**Note:** the macOS app in this release is unsigned and not notarized. Open it with right-click, then Open.\n' >> "$notes"
+            printf '\n**Note:** the macOS app in this release is unsigned and not notarized. Open it with right-click, then Open (on macOS 15 and later: open it once, then System Settings › Privacy & Security › Open Anyway).\n' >> "$notes"
           fi
           gh release create "$RELEASE_TAG" release-files/* --target "$RELEASE_TARGET" --title "Heron $RELEASE_TAG (Research preview)" --notes-file "$notes" --prerelease
+      # After the release exists, so the feed never points at a file that is not published yet.
+      # The appcast branch holds only appcast.xml; each release adds one commit. [skip ci]: no workflow
+      # runs on it anyway, but a push there should never start one.
+      - name: Publish the Sparkle appcast
+        if: needs.macos.outputs.sparkle_signature != ''
+        env:
+          RELEASE_TAG: ${{ needs.source.outputs.tag }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          parent=()
+          if git ls-remote --exit-code --heads origin appcast >/dev/null; then
+            git fetch --depth=1 origin appcast
+            parent=(-p "$(git rev-parse FETCH_HEAD)")
+          fi
+          blob=$(git hash-object -w release-files/appcast.xml)
+          tree=$(printf '100644 blob %s\tappcast.xml\n' "$blob" | git mktree)
+          commit=$(git -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
+            commit-tree "$tree" "${parent[@]}" -m "appcast: Heron $RELEASE_TAG [skip ci]")
+          git push origin "$commit:refs/heads/appcast"
+          echo "Feed: https://raw.githubusercontent.com/${GITHUB_REPOSITORY}/appcast/appcast.xml"
