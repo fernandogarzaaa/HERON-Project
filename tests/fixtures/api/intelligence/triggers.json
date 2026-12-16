@@ -1,3 +1,19 @@
 {
-  "triggers": []
+  "triggers": [
+    {
+      "id": 1,
+      "name": "Watch briefing files",
+      "cron": "@file:*.md",
+      "prompt": "Summarize changes for review.",
+      "enabled": false,
+      "next_run": null,
+      "last_run": null,
+      "last_result": null,
+      "allow": "",
+      "quiet": false,
+      "last_tokens": 0,
+      "workflow": "",
+      "created_at": 1800000000
+    }
+  ]
 }
