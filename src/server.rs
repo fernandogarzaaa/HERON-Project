@@ -145,6 +145,7 @@ impl ServerState {
 
 mod ask_rules_api;
 mod memory_review_api;
+mod persona_api;
 mod recipes_api;
 
 type S = State<Arc<ServerState>>;
@@ -290,6 +291,11 @@ fn build_router(app: Arc<App>, token: String, loopback_only: bool, http: crate::
         .route("/connectors/custom/{id}", delete(delete_custom_connector))
         .route("/connectors/custom/{id}/api-key", post(set_connector_api_key).delete(delete_connector_api_key))
         .route("/persona", get(get_persona).post(set_persona).delete(reset_persona))
+        .route("/persona/versions", get(persona_api::list_versions))
+        .route("/persona/versions/{id}/restore", post(persona_api::restore_version))
+        .route("/persona/diff", get(persona_api::diff_versions))
+        .route("/persona/tone", post(persona_api::set_tone))
+        .route("/self", get(persona_api::get_self))
         .route("/profile", get(get_profile).post(set_profile))
         .route("/voice/utterance", post(voice_utterance))
         .route("/voice/speak", get(voice_speak))
@@ -2208,12 +2214,14 @@ async fn dismiss_hermes(State(st): S, Json(b): Json<Value>) -> ApiResult {
 
 async fn get_persona(State(st): S) -> ApiResult {
     let cfg = st.app.cfg();
-    Ok(Json(json!({"text": crate::persona::load(&cfg), "is_default": crate::persona::is_default(&cfg), "name": cfg.agent.name, "max": crate::persona::MAX_CHARS})))
+    let tone = crate::persona::current_traits(&st.app.store).unwrap_or_default();
+    Ok(Json(json!({"text": crate::persona::load(&cfg), "is_default": crate::persona::is_default(&cfg), "name": cfg.agent.name, "max": crate::persona::MAX_CHARS, "tone": tone.to_json()})))
 }
 
 async fn set_persona(State(st): S, Json(b): Json<Value>) -> ApiResult {
     if let Some(text) = b.get("text").and_then(|t| t.as_str()) {
-        crate::persona::save(&st.app.cfg(), text)?;
+        let change = crate::persona::Change { text: Some(text.to_string()), note: "edited in Settings".into(), ..Default::default() };
+        crate::persona::apply(&st.app.cfg(), &st.app.store, &change, crate::persona::Cause::Edit, crate::persona::Requester::settings())?;
     }
     if let Some(name) = b.get("name").and_then(|n| n.as_str()).map(str::trim).filter(|n| !n.is_empty() && n.chars().count() <= 40) {
         if name != st.app.cfg().agent.name {
@@ -2224,7 +2232,7 @@ async fn set_persona(State(st): S, Json(b): Json<Value>) -> ApiResult {
 }
 
 async fn reset_persona(State(st): S) -> ApiResult {
-    crate::persona::reset(&st.app.cfg())?;
+    crate::persona::reset_to_default(&st.app.cfg(), &st.app.store, crate::persona::Requester::settings())?;
     get_persona(State(st)).await
 }
 
