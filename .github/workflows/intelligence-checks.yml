@@ -1,7 +1,11 @@
-# Focused checks for the intelligence feature branch, started by hand (workflow_dispatch only).
-# Kept apart from ci.yml, which is unchanged.
+# Focused checks for the intelligence feature branch. Kept apart from
+# ci.yml, which is unchanged. Mutation testing runs on every push to
+# review/intelligence (a workflow_dispatch-only file cannot be started from
+# a branch other than the default one), and can also be started by hand.
 name: Intelligence checks
 on:
+  push:
+    branches: [review/intelligence]
   workflow_dispatch:
     inputs:
       check:
@@ -14,16 +18,31 @@ on:
         default: Intelligence
 permissions:
   contents: read
+concurrency:
+  group: intelligence-checks-${{ github.ref }}
+  cancel-in-progress: true
+env:
+  # Changed production files of the feature (library code only; the
+  # desktop client is UI glue tested through its own binary).
+  MUTANT_FILES: >-
+    src/workflow.rs src/store/intelligence.rs src/store.rs src/intelligence.rs
+    src/intelligence/runner.rs src/intelligence/verification.rs
+    src/server/intelligence_api.rs src/recipes.rs src/app.rs src/server.rs src/agent.rs
+  SHARDS: 16
 jobs:
   mutants:
-    if: inputs.check == 'mutants'
-    name: Mutants (shard ${{ matrix.shard }}/8)
+    if: github.event_name == 'push' || inputs.check == 'mutants'
+    name: Mutants (shard ${{ matrix.shard }}/16)
     runs-on: ubuntu-22.04
-    timeout-minutes: 300
+    timeout-minutes: 350
     strategy:
       fail-fast: false
       matrix:
-        shard: [0, 1, 2, 3, 4, 5, 6, 7]
+        shard: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]
+    env:
+      # Smaller, faster rebuilds per mutant; no test is changed or skipped.
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
     steps:
       - uses: actions/checkout@v4
         with:
@@ -34,23 +53,93 @@ jobs:
         run: cargo install --locked cargo-mutants
       - name: Changed lines in the feature's production files
         run: |
-          git diff origin/codex/heron-audit-performance...HEAD -- src/workflow.rs src/store/intelligence.rs src/intelligence/runner.rs src/intelligence/verification.rs src/server/intelligence_api.rs src/recipes.rs > feature.diff
+          git diff origin/codex/heron-audit-performance...HEAD -- $MUTANT_FILES > feature.diff
           wc -l feature.diff
+          cargo mutants --in-diff feature.diff --list | tee all-mutants.txt | wc -l
       - name: Mutants on changed lines (complete, unsampled shard)
         run: |
-          cargo mutants --in-diff feature.diff --shard ${{ matrix.shard }}/8 --timeout 300 --no-shuffle \
-            -o mutants-${{ matrix.shard }} -- --lib --test intelligence_flows
+          set +e
+          cargo mutants --in-diff feature.diff --shard ${{ matrix.shard }}/$SHARDS --timeout 300 --build-timeout 1200 \
+            --no-shuffle -o mutants-${{ matrix.shard }} -- --lib --test intelligence_flows
+          code=$?
+          echo "cargo-mutants exit $code"
+          echo "$code" > mutants-${{ matrix.shard }}/exit-code
+          # 0 all caught, 2 some missed, 3 some timed out: the run finished.
+          # Anything else (baseline failure, interruption) is not a result.
+          case $code in 0|2|3) exit 0 ;; *) exit $code ;; esac
       - name: Outcomes
         if: always()
         run: |
-          for f in caught missed timeout unviable; do echo "== $f"; cat mutants-${{ matrix.shard }}/mutants.out/$f.txt || true; done
+          for f in caught missed timeout unviable; do
+            echo "== $f $(wc -l < mutants-${{ matrix.shard }}/mutants.out/$f.txt 2>/dev/null || echo n/a)"
+            cat mutants-${{ matrix.shard }}/mutants.out/$f.txt 2>/dev/null || true
+          done
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: mutants-${{ matrix.shard }}
-          path: mutants-${{ matrix.shard }}/mutants.out
+          path: |
+            mutants-${{ matrix.shard }}/mutants.out
+            mutants-${{ matrix.shard }}/exit-code
+            all-mutants.txt
+  mutation-score:
+    needs: mutants
+    if: always() && (github.event_name == 'push' || inputs.check == 'mutants')
+    name: Mutation score (threshold 70%)
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: mutants-*
+          path: shards
+      - name: Score across every shard
+        run: |
+          python3 - <<'EOF'
+          import json, os, sys
+          shards = int(os.environ["SHARDS"])
+          totals = {"caught": 0, "missed": 0, "timeout": 0, "unviable": 0}
+          listed = None
+          problems = []
+          for i in range(shards):
+              base = f"shards/mutants-{i}"
+              out = None
+              for root, _, files in os.walk(base):
+                  if "outcomes.json" in files:
+                      out = os.path.join(root, "outcomes.json")
+                  if "all-mutants.txt" in files and listed is None:
+                      listed = sum(1 for _ in open(os.path.join(root, "all-mutants.txt")))
+              if out is None:
+                  problems.append(f"shard {i}: no outcomes.json (did not run or was interrupted)")
+                  continue
+              data = json.load(open(out))
+              counted = sum(data.get(k, 0) for k in totals)
+              for k in totals:
+                  totals[k] += data.get(k, 0)
+              if counted != data.get("total_mutants"):
+                  problems.append(f"shard {i}: {counted} outcomes for {data.get('total_mutants')} mutants (incomplete)")
+          tested = sum(totals[k] for k in totals)
+          viable = totals["caught"] + totals["missed"] + totals["timeout"]
+          print(f"listed mutants: {listed}; outcomes: {tested}; {totals}")
+          if listed is not None and tested != listed:
+              problems.append(f"outcomes {tested} != listed {listed}")
+          if viable == 0:
+              problems.append("no viable mutants: an empty run is not a pass")
+          for p in problems:
+              print("PROBLEM:", p)
+          if problems:
+              print("MUTATION SCORE: NOT MEASURED (incomplete run)")
+              sys.exit(1)
+          # Timeouts count as not caught.
+          score = 100.0 * totals["caught"] / viable
+          print(f"MUTATION SCORE: {score:.1f}% ({totals['caught']} caught / {viable} viable; "
+                f"{totals['missed']} missed, {totals['timeout']} timeout, {totals['unviable']} unviable excluded); threshold 70%")
+          sys.exit(0 if score >= 70.0 else 1)
+          EOF
+      - name: Missed mutants
+        if: always()
+        run: cat shards/*/mutants.out/missed.txt 2>/dev/null || cat shards/*/*/mutants.out/missed.txt 2>/dev/null || true
   swift:
-    if: inputs.check == 'swift'
+    if: github.event_name == 'workflow_dispatch' && inputs.check == 'swift'
     name: Swift (${{ inputs.swift_filter }})
     runs-on: macos-15
     timeout-minutes: 60
