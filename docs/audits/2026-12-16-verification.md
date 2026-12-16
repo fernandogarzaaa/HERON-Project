@@ -116,9 +116,13 @@ The saved-report suggestions contain four heuristic error-path notices, but no s
 
 The original macOS job [failed before any step ran](https://github.com/fernandogarzaaa/HERON-Project/actions/runs/49824375562/job/153515208062). GitHub reported that no hosted runner could be acquired and identified ARM64 capacity constraints.
 
-The workflow now selects `macos-26-intel`, a supported image in [GitHub's runner inventory](https://github.com/actions/runner-images/blob/main/README.md). This retains native macOS testing on Intel and the universal ARM64/Intel packaging build; it does not claim hosted ARM64 runtime coverage. The local Rust verification and benchmark were performed on Apple silicon.
+An Intel fallback acquired a runner, but its first run [hit the 60-minute limit while compiling the old rollback binary](https://github.com/fernandogarzaaa/HERON-Project/actions/runs/49829203041/job/153532303898). With a 90-minute budget, [the later Intel run](https://github.com/fernandogarzaaa/HERON-Project/actions/runs/49843056476/job/153617780880) passed Rust tests, security invariants, native credentials, desktop tests, Clippy, Swift tests, universal packaging, upgrade/rollback, evaluator tests, and containment tests. An unchanged Swift voice-playback test failed on the first attempt and passed on the single failed-job retry.
 
-The first Intel run passed Rust tests, security invariants, native credentials, desktop tests, Clippy, Swift tests, and universal packaging, then [hit the 60-minute job limit while compiling the old rollback binary](https://github.com/fernandogarzaaa/HERON-Project/actions/runs/49829203041/job/153532303898). The macOS job now has 90 minutes; Linux and Windows retain 60 minutes. Every test command, assertion, step-level timeout, and failure condition remains unchanged. The cancelled upgrade test and subsequent skipped checks are not counted as passes. Final-head CI results are tracked on the PR.
+The Intel job's green status did not establish neural inference. Its informational neural step exited 101 with `no prebuilt binaries available for target x86_64-apple-darwin`; the existing `continue-on-error` setting masked that failure in the job result. This is not counted as a passing neural evaluation.
+
+The workflow now selects the Apple silicon `macos-15` image from [GitHub's runner inventory](https://github.com/actions/runner-images/blob/main/README.md), and explicitly selects [its installed Xcode 26.3](https://github.com/actions/runner-images/blob/main/images/macos/macos-15-arm64-Readme.md) for the modern SDK. This restores a runtime architecture supported by the ONNX dependency while retaining universal ARM64/Intel packaging. Runner availability and actual neural execution still require final-head CI evidence; selecting an image alone is not proof.
+
+The macOS job retains 90 minutes; Linux and Windows retain 60 minutes. Every existing test command, assertion, step-level timeout, and failure condition remains unchanged. The local Rust verification and benchmark were performed on Apple silicon. Final-head CI results are tracked on the PR.
 
 ## Review and release boundaries
 
