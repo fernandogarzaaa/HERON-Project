@@ -41,6 +41,9 @@ public protocol Desktop: AnyObject, Sendable {
     func secureInputOn() -> Bool
     /// Seconds since the owner's last physical mouse or keyboard input.
     func secondsSinceUserInput() -> TimeInterval
+    /// Moves and sizes the app's front window through `AXPosition`/`AXSize` (global, top-left
+    /// origin). It does not raise or focus the window.
+    func moveWindow(bundleID: String, to frame: CGRect) -> Bool
 }
 
 /// The Accessibility actions the driver uses.
