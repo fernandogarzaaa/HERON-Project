@@ -138,6 +138,7 @@ export component MainWindow inherits Window {
     out property <length> debug-sessions-overflow-y: sidebar.sessions-overflow-y;
     out property <length> debug-sidebar-bottom: sidebar.content-bottom;
     public function debug-scroll-view-to-end() {
+        if (root.current-view == "intelligence") { intelligence-view.scroll-to-end(); }
         if (root.current-view == "awareness") { awareness-view.scroll-to-end(); }
         if (root.current-view == "memory") { memory-view.scroll-to-end(); }
         if (root.current-view == "tasks") { tasks-view.scroll-to-end(); }
@@ -563,6 +564,7 @@ export component MainWindow inherits Window {
             intelligence-view := IntelligenceView {
                 width: parent.width; height: parent.height;
                 visible: root.current-view == "intelligence";
+                reduce-motion: root.reduce-motion;
                 project-id <=> root.intelligence-project;
                 execution-id <=> root.intelligence-execution;
                 projects: root.intelligence-projects;
