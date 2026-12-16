@@ -309,7 +309,7 @@ impl Agent {
         let program = uuid::Uuid::new_v4().simple().to_string()[..12].to_string();
         let (provider, cli_version) = self.llm.audit_identity();
         let audit = |decision: &str, args: &str, result: &str| {
-            self.store.audit_row(&crate::store::AuditRow { session_id: &ctx.session_id, tool: RUN_PROGRAM, args, decision, result, provider: &provider, cli_version: &cli_version });
+            self.store.audit_row(&crate::store::AuditRow { session_id: &ctx.session_id, tool: RUN_PROGRAM, args, decision, result, provider: &provider, cli_version: &cli_version, tainted: ctx.tainted.load(Ordering::SeqCst) });
         };
         let code_preview = redact_secrets(&preview(code, 600));
         audit("program-started", &code_preview, &format!("program {program}"));
