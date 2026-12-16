@@ -16,8 +16,7 @@ concurrency:
 jobs:
   test:
     name: Test (${{ matrix.os }})
-    # macOS also runs the app, eval, and neural steps, so this leg is much longer than Linux.
-    timeout-minutes: 60
+    timeout-minutes: ${{ matrix.os == 'macos-26-intel' && 90 || 60 }}
     strategy:
       fail-fast: false
       matrix:

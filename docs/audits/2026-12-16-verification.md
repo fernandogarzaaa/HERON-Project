@@ -116,7 +116,9 @@ The saved-report suggestions contain four heuristic error-path notices, but no s
 
 The original macOS job [failed before any step ran](https://github.com/fernandogarzaaa/HERON-Project/actions/runs/49824375562/job/153515208062). GitHub reported that no hosted runner could be acquired and identified ARM64 capacity constraints.
 
-The workflow now selects `macos-26-intel`, a supported image in [GitHub's runner inventory](https://github.com/actions/runner-images/blob/main/README.md). Every existing macOS step, assertion, timeout, and failure condition remains. This retains native macOS testing on Intel and the universal ARM64/Intel packaging build; it does not claim hosted ARM64 runtime coverage. The local Rust verification and benchmark were performed on Apple silicon. Final-head CI results are tracked on the PR.
+The workflow now selects `macos-26-intel`, a supported image in [GitHub's runner inventory](https://github.com/actions/runner-images/blob/main/README.md). This retains native macOS testing on Intel and the universal ARM64/Intel packaging build; it does not claim hosted ARM64 runtime coverage. The local Rust verification and benchmark were performed on Apple silicon.
+
+The first Intel run passed Rust tests, security invariants, native credentials, desktop tests, Clippy, Swift tests, and universal packaging, then [hit the 60-minute job limit while compiling the old rollback binary](https://github.com/fernandogarzaaa/HERON-Project/actions/runs/49829203041/job/153532303898). The macOS job now has 90 minutes; Linux and Windows retain 60 minutes. Every test command, assertion, step-level timeout, and failure condition remains unchanged. The cancelled upgrade test and subsequent skipped checks are not counted as passes. Final-head CI results are tracked on the PR.
 
 ## Review and release boundaries
 
