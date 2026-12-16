@@ -1,0 +1,69 @@
+import { VerticalBox, HorizontalBox, ComboBox } from "std-widgets.slint";
+import { PageScroll } from "../components/page_scroll.slint";
+import { Button } from "../components/button.slint";
+import { LineEdit } from "../components/line_edit.slint";
+import { Theme } from "../components/theme.slint";
+export struct IntelligenceRow { id: string, title: string }
+export component IntelligenceView inherits Rectangle {
+    in property <[IntelligenceRow]> projects;
+    in property <[IntelligenceRow]> entries;
+    in property <[IntelligenceRow]> executions;
+    in property <string> detail;
+    in property <string> error;
+    in-out property <string> project-id: "";
+    in-out property <string> execution-id: "";
+    private property <string> name;
+    private property <string> summary;
+    private property <string> note;
+    private property <string> task;
+    private property <string> output;
+    private property <string> expected;
+    out property <length> overflow-x: scroll.overflow-x;
+    out property <length> overflow-y: scroll.overflow-y;
+    callback action(string,string,string,string);
+    scroll := PageScroll {
+        width: parent.width; height: parent.height;
+        VerticalBox {
+            width: parent.width; padding: 24px; spacing: 12px;
+            Text { text: "Projects and verified work"; color: Theme.ink; font-size: 24px; }
+            Text { text: "Project notes stay with this project. Global memories remain shared."; color: Theme.muted; wrap: word-wrap; }
+            Button { text: "Refresh"; clicked => { root.action("refresh",root.project-id,"",""); } }
+            if root.error != "": Text { text: root.error; color: Theme.danger; wrap: word-wrap; }
+            for row in root.projects: Button { text: row.title; clicked => { root.project-id=row.id; root.action("project",row.id,"",""); } }
+            HorizontalBox {
+                LineEdit { placeholder-text: "Project name"; text <=> root.name; }
+                LineEdit { placeholder-text: "Project summary"; text <=> root.summary; }
+            }
+            HorizontalBox {
+                Button { text: "Create project"; clicked => { root.action("create-project","",root.name,root.summary); } }
+                Button { text: "Save project"; enabled: root.project-id != ""; clicked => { root.action("update-project",root.project-id,root.name,root.summary); } }
+                Button { text: "Archive project"; enabled: root.project-id != ""; clicked => { root.action("archive-project",root.project-id,"",""); } }
+            }
+            Text { text: "Project context"; color: Theme.ink; font-size: 18px; }
+            for row in root.entries: HorizontalBox {
+                Text { text: row.title; color: Theme.ink; wrap: word-wrap; horizontal-stretch: 1; }
+                Button { text: "Remove"; clicked => { root.action("remove-context",root.project-id,row.id,""); } }
+            }
+            kind := ComboBox { model: ["decision","constraint","reference","open_question"]; }
+            LineEdit { placeholder-text: "A decision, constraint, reference or open question"; text <=> root.note; }
+            Button { text: "Add context"; enabled: root.project-id != ""; clicked => { root.action("add-context",root.project-id,kind.current-value,root.note); } }
+            Text { text: "Plan a task"; color: Theme.ink; font-size: 18px; }
+            LineEdit { placeholder-text: "Task number from Tasks"; text <=> root.task; }
+            LineEdit { placeholder-text: "Goal for Heron to plan, or text for a manual first step"; text <=> root.output; }
+            LineEdit { placeholder-text: "Text the result must contain"; text <=> root.expected; }
+            HorizontalBox {
+                Button { text: "Propose plan"; clicked => { root.action("propose",root.task,root.output,""); } }
+                Button { text: "Create manual draft"; clicked => { root.action("plan",root.task,root.output,root.expected); } }
+                Button { text: "Replace with manual draft"; enabled: root.execution-id != ""; clicked => { root.action("edit-plan",root.execution-id,root.output,root.expected); } }
+            }
+            Text { text: "Execution and evidence"; color: Theme.ink; font-size: 18px; }
+            for row in root.executions: Button { text: row.title; clicked => { root.execution-id=row.id; root.action("execution",row.id,"",""); } }
+            Text { text: root.detail; color: Theme.ink; wrap: word-wrap; }
+            HorizontalBox {
+                Button { text: "Run selected plan"; enabled: root.execution-id != ""; clicked => { root.action("start",root.execution-id,"",""); } }
+                Button { text: "Resume"; enabled: root.execution-id != ""; clicked => { root.action("resume",root.execution-id,"",""); } }
+                Button { text: "Cancel"; enabled: root.execution-id != ""; clicked => { root.action("cancel",root.execution-id,"",""); } }
+            }
+        }
+    }
+}
