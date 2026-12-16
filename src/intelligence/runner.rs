@@ -503,12 +503,12 @@ mod tests {
         let output = criterion("out", Check::OutputContains { step: "s".into(), text: "x".into() });
         let owner = criterion("owner", Check::OwnerConfirmation);
         assert_eq!(verdict(&[], &[]), ExecutionPhase::Completed);
-        assert_eq!(verdict(&[output.clone()], &[result("out", CheckOutcome::Passed)]), ExecutionPhase::Verified);
-        assert_eq!(verdict(&[output.clone()], &[result("out", CheckOutcome::Failed)]), ExecutionPhase::NeedsAttention);
-        assert_eq!(verdict(&[output.clone()], &[result("out", CheckOutcome::Unverified)]), ExecutionPhase::NeedsAttention);
-        assert_eq!(verdict(&[output.clone()], &[result("other", CheckOutcome::Passed)]), ExecutionPhase::NeedsAttention, "a result for another criterion is no proof");
-        assert_eq!(verdict(&[output.clone()], &[result("out", CheckOutcome::OwnerConfirmed)]), ExecutionPhase::NeedsAttention, "an owner cannot stand in for a machine predicate");
-        assert_eq!(verdict(&[owner.clone()], &[result("owner", CheckOutcome::Passed)]), ExecutionPhase::NeedsAttention);
+        assert_eq!(verdict(std::slice::from_ref(&output), &[result("out", CheckOutcome::Passed)]), ExecutionPhase::Verified);
+        assert_eq!(verdict(std::slice::from_ref(&output), &[result("out", CheckOutcome::Failed)]), ExecutionPhase::NeedsAttention);
+        assert_eq!(verdict(std::slice::from_ref(&output), &[result("out", CheckOutcome::Unverified)]), ExecutionPhase::NeedsAttention);
+        assert_eq!(verdict(std::slice::from_ref(&output), &[result("other", CheckOutcome::Passed)]), ExecutionPhase::NeedsAttention, "a result for another criterion is no proof");
+        assert_eq!(verdict(std::slice::from_ref(&output), &[result("out", CheckOutcome::OwnerConfirmed)]), ExecutionPhase::NeedsAttention, "an owner cannot stand in for a machine predicate");
+        assert_eq!(verdict(std::slice::from_ref(&owner), &[result("owner", CheckOutcome::Passed)]), ExecutionPhase::NeedsAttention);
         assert_eq!(verdict(&[owner, output], &[result("owner", CheckOutcome::OwnerConfirmed), result("out", CheckOutcome::Passed)]), ExecutionPhase::Verified);
     }
 

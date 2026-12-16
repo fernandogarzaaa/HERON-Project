@@ -18,9 +18,11 @@ on:
         default: Intelligence
 permissions:
   contents: read
+# One group per commit: a later push must not cancel a mutation run that
+# is still measuring an earlier commit.
 concurrency:
-  group: intelligence-checks-${{ github.ref }}
-  cancel-in-progress: true
+  group: intelligence-checks-${{ github.sha }}
+  cancel-in-progress: false
 env:
   # Changed production files of the feature (library code only; the
   # desktop client is UI glue tested through its own binary).
@@ -31,7 +33,9 @@ env:
   SHARDS: 16
 jobs:
   mutants:
-    if: github.event_name == 'push' || inputs.check == 'mutants'
+    # "[mutants-same-production-code]" in a push's head commit skips a
+    # repeat run when the commit leaves production code unchanged.
+    if: (github.event_name == 'push' && !contains(github.event.head_commit.message, '[mutants-same-production-code]')) || inputs.check == 'mutants'
     name: Mutants (shard ${{ matrix.shard }}/16)
     runs-on: ubuntu-22.04
     timeout-minutes: 350
@@ -86,7 +90,7 @@ jobs:
             all-mutants.txt
   mutation-score:
     needs: mutants
-    if: always() && (github.event_name == 'push' || inputs.check == 'mutants')
+    if: always() && needs.mutants.result != 'skipped' && (github.event_name == 'push' || inputs.check == 'mutants')
     name: Mutation score (threshold 70%)
     runs-on: ubuntu-22.04
     steps:
