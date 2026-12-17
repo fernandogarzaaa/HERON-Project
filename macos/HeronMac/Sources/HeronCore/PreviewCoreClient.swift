@@ -748,9 +748,32 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
                          allowSubscriptionUnattended: d.allowSubscriptionUnattended, connections: d.connections,
                          awareness: d.awareness, phoneConnected: false, cliModel: d.cliModel,
                          egress: d.egress, egressAllow: d.egressAllow, denyLocalPorts: d.denyLocalPorts, maxRepeats: d.maxRepeats,
-                         voiceEngine: d.voiceEngine, voiceID: d.voiceID, espeakPath: d.espeakPath, readRepliesAloud: d.readRepliesAloud)
+                         voiceEngine: d.voiceEngine, voiceID: d.voiceID, espeakPath: d.espeakPath, readRepliesAloud: d.readRepliesAloud,
+                         provider: d.providers.first(where: \.isActive)?.id ?? "http", baseURL: d.baseURL, model: d.httpModel,
+                         keySource: d.apiKeySaved ? "saved" : "none")
         }
     }
+
+    public func saveAPIKeyModel(baseURL: String, model: String, apiKey: String?, use: Bool, resetEndpointModels: Bool) async throws {
+        let key = apiKey?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        with { d in
+            d.apiKeyModelSaves.append(PreviewAPIKeySave(baseURL: baseURL, model: model, sentKey: !key.isEmpty, use: use, resetEndpointModels: resetEndpointModels))
+            d.baseURL = baseURL
+            if !model.isEmpty { d.httpModel = model }
+            if !key.isEmpty { d.apiKeySaved = true }
+            if use {
+                // As the core does when the provider changes: the CLI's model name is dropped.
+                if d.providers.contains(where: \.isActive) { d.cliModel = "" }
+                for i in d.providers.indices { d.providers[i].isActive = false }
+                d.activeModel = d.httpModel
+            }
+        }
+    }
+
+    public func removeAPIKey() async throws { with { $0.apiKeySaved = false } }
+
+    /// Every `saveAPIKeyModel` call, in order, with only whether a key came (a test hook).
+    public var apiKeyModelSaves: [PreviewAPIKeySave] { with { $0.apiKeyModelSaves } }
 
     public func setUnattendedSubscription(_ allowed: Bool) async throws { with { $0.allowSubscriptionUnattended = allowed } }
     public func setCLIModel(_ model: String) async throws { with { $0.cliModel = model } }

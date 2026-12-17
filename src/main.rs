@@ -106,6 +106,11 @@ enum Cmd {
         #[command(subcommand)]
         action: ChannelCmd,
     },
+    /// Heron as a bot in Slack, Discord, Teams or email: connect, pair, allow, limits, on and off
+    Bot {
+        #[command(subcommand)]
+        action: BotCmd,
+    },
     /// Keep the scheduler running after you quit (macOS login item)
     Service {
         #[command(subcommand)]
@@ -167,6 +172,56 @@ enum ChannelCmd {
     },
     /// Which of those chats is paired
     Status,
+}
+
+#[derive(Subcommand)]
+enum BotCmd {
+    /// Each platform: connected, on or off, owner, and how many people and rooms are allowed
+    Status,
+    /// Save a platform's tokens (read from standard input) and settings (--set key=value)
+    Connect {
+        /// slack, discord, teams or email
+        surface: String,
+        #[arg(long = "set")]
+        set: Vec<String>,
+    },
+    /// Change one setting
+    Set { surface: String, key: String, value: String },
+    /// Forget a platform's tokens and owner, and turn it off
+    Disconnect { surface: String },
+    /// Show a code to send Heron from a direct message, to pair yourself as the owner
+    Pair { surface: String },
+    /// Forget the paired owner
+    Unpair { surface: String },
+    /// Let Heron answer a person or a room (anyone who mentions Heron there)
+    Allow {
+        surface: String,
+        /// person or room
+        who: String,
+        id: String,
+    },
+    /// Stop answering a person or a room
+    Disallow { surface: String, who: String, id: String },
+    /// Turn a platform on, or with no platform lift the all-off switch
+    On { surface: Option<String> },
+    /// Turn a platform off, or with no platform every bot at once
+    Off { surface: Option<String> },
+    /// Show or change the rate limits and budget
+    Limits {
+        surface: String,
+        #[arg(long)]
+        sender_gap_secs: Option<i64>,
+        #[arg(long)]
+        per_sender_hour: Option<u32>,
+        #[arg(long)]
+        per_room_hour: Option<u32>,
+        #[arg(long)]
+        per_day: Option<u32>,
+        #[arg(long)]
+        concurrent: Option<usize>,
+        #[arg(long)]
+        turn_tokens: Option<u64>,
+    },
 }
 
 #[derive(Subcommand)]
@@ -893,6 +948,100 @@ fn channel_cmd(app: &App, action: ChannelCmd) -> Result<()> {
     }
 }
 
+fn bot_surface(name: &str) -> Result<heron::bot_channel::Surface> {
+    heron::bot_channel::Surface::parse(name).ok_or_else(|| anyhow::anyhow!("say slack, discord, teams or email"))
+}
+
+/// `heron bot ...` (docs/designs/bot-everywhere.md). A running core picks changes up within seconds.
+fn bot_cmd(app: &App, action: BotCmd) -> Result<()> {
+    use heron::bot_channel as bot;
+    let store = &app.store;
+    let cfg = app.cfg();
+    match action {
+        BotCmd::Status => {
+            for line in bot::status_lines(store, &cfg) {
+                println!("{line}");
+            }
+        }
+        BotCmd::Connect { surface, set } => {
+            let surface = bot_surface(&surface)?;
+            let mut settings = vec![];
+            for pair in set {
+                let Some((key, value)) = pair.split_once('=') else { bail!("--set takes key=value") };
+                settings.push((key.trim().to_string(), value.trim().to_string()));
+            }
+            let mut secrets = vec![];
+            for name in surface.secrets() {
+                eprint!("{name}: ");
+                let mut line = String::new();
+                std::io::stdin().read_line(&mut line)?;
+                secrets.push((*name, line.trim().to_string()));
+            }
+            bot::connect(store, &cfg, surface, &secrets, &settings)?;
+            println!("{} is connected and still off. Next: heron bot pair {0} (or allow), then heron bot on {0}", surface.name());
+        }
+        BotCmd::Set { surface, key, value } => {
+            let surface = bot_surface(&surface)?;
+            bot::set_setting(store, surface, &key, &value)?;
+            println!("saved");
+        }
+        BotCmd::Disconnect { surface } => {
+            let surface = bot_surface(&surface)?;
+            bot::disconnect(store, &cfg, surface)?;
+            println!("{} is disconnected and off.", surface.name());
+        }
+        BotCmd::Pair { surface } => {
+            let surface = bot_surface(&surface)?;
+            let code = bot::pairing_code(store, surface)?;
+            println!("Send this code to Heron in a direct message on {}. It lasts five minutes.", surface.label());
+            println!("{code}");
+        }
+        BotCmd::Unpair { surface } => {
+            bot::unpair(store, bot_surface(&surface)?)?;
+            println!("unpaired");
+        }
+        BotCmd::Allow { surface, who, id } | BotCmd::Disallow { surface, who, id } if bot::Who::parse(&who).is_none() => {
+            let _ = (surface, id);
+            bail!("say person or room, not '{who}'");
+        }
+        BotCmd::Allow { surface, who, id } => {
+            bot::allow(store, bot_surface(&surface)?, bot::Who::parse(&who).expect("checked above"), &id)?;
+            println!("allowed");
+        }
+        BotCmd::Disallow { surface, who, id } => {
+            bot::disallow(store, bot_surface(&surface)?, bot::Who::parse(&who).expect("checked above"), &id)?;
+            println!("no longer allowed");
+        }
+        BotCmd::On { surface } => {
+            let surface = surface.as_deref().map(bot_surface).transpose()?;
+            if let Some(s) = surface {
+                if !bot::connected(&cfg, s) {
+                    bail!("connect {} first: heron bot connect {}", s.label(), s.name());
+                }
+            }
+            bot::turn_on(store, surface)?;
+            println!("on");
+        }
+        BotCmd::Off { surface } => {
+            bot::turn_off(store, surface.as_deref().map(bot_surface).transpose()?)?;
+            println!("off");
+        }
+        BotCmd::Limits { surface, sender_gap_secs, per_sender_hour, per_room_hour, per_day, concurrent, turn_tokens } => {
+            let surface = bot_surface(&surface)?;
+            let mut limits = bot::limits(store, surface);
+            limits.sender_gap_secs = sender_gap_secs.unwrap_or(limits.sender_gap_secs);
+            limits.per_sender_hour = per_sender_hour.unwrap_or(limits.per_sender_hour);
+            limits.per_room_hour = per_room_hour.unwrap_or(limits.per_room_hour);
+            limits.per_day = per_day.unwrap_or(limits.per_day);
+            limits.concurrent = concurrent.unwrap_or(limits.concurrent);
+            limits.turn_tokens = turn_tokens.unwrap_or(limits.turn_tokens);
+            bot::set_limits(store, surface, &limits)?;
+            println!("{}", serde_json::to_string_pretty(&limits)?);
+        }
+    }
+    Ok(())
+}
+
 /// `heron service install|uninstall|status`. The login item runs `heron daemon`.
 fn service_cmd(cfg: &Config, action: &ServiceCmd) -> Result<()> {
     match action {
@@ -1079,6 +1228,7 @@ async fn real_main() -> Result<()> {
             }
         }
         Cmd::Channel { action } => channel_cmd(&app, action),
+        Cmd::Bot { action } => bot_cmd(&app, action),
         Cmd::Meeting { action } => meeting_cmd(&app, action),
         Cmd::Runs => {
             let runs = heron::runs::list(&app.store, 20)?;

@@ -29,6 +29,7 @@ pub enum Surface {
     Discord,
     Imessage,
     Whatsapp,
+    Teams,
 }
 
 impl Surface {
@@ -38,6 +39,7 @@ impl Surface {
             "discord" => Some(Self::Discord),
             "imessage" => Some(Self::Imessage),
             "whatsapp" => Some(Self::Whatsapp),
+            "teams" => Some(Self::Teams),
             _ => None,
         }
     }
@@ -48,6 +50,7 @@ impl Surface {
             Self::Discord => "discord",
             Self::Imessage => "imessage",
             Self::Whatsapp => "whatsapp",
+            Self::Teams => "teams",
         }
     }
 }
@@ -164,6 +167,11 @@ pub fn pair_imessage(store: &Store, handle: &str) -> Result<()> {
     };
     store.kv_set(&pair_key(Surface::Imessage), &serde_json::to_string(&who)?)?;
     Ok(())
+}
+
+/// Forget the paired owner, so the next pairing code binds a new one. Done at the computer only.
+pub fn unpair(store: &Store, surface: Surface) -> Result<()> {
+    store.kv_delete(&pair_key(surface))
 }
 
 /// True only when this exact account, chat and sender is the paired owner.
