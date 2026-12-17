@@ -456,7 +456,7 @@ async fn get_state(State(st): S) -> ApiResult {
     Ok(Json(json!({
         "name": cfg.agent.name, "version": env!("CARGO_PKG_VERSION"), "model": cfg.llm.model, "model_label": model_label(&cfg), "mode": st.app.policy.mode().name(),
         "workspace": st.app.workspace.display().to_string(), "has_key": cred.http_key, "model_ready": cred.model_ready, "provider": cfg.llm.provider, "demo": crate::llm::is_demo(&cfg),
-        "memories": st.app.store.memory_count(), "unread": unread, "paused": st.app.paused(), "waiting": st.app.store.pending_approvals()?.len(), "onboarded": st.app.store.kv_get("onboarded").is_some(), "suggestions": st.app.store.list_suggestions(true, 50)?.len(), "mcp": st.app.mcp_status, "usage": usage,
+        "memories": st.app.store.memory_count(), "unread": unread, "paused": st.app.paused(), "waiting": st.app.store.pending_approvals()?.len(), "onboarded": st.app.store.kv_get("onboarded").is_some(), "suggestions": st.app.store.list_suggestions(true, 50)?.len() + st.app.store.list_cards(true, 100)?.len(), "mcp": st.app.mcp_status, "usage": usage,
         "tools": st.app.tools.names().len(), "os": std::env::consts::OS, "sandbox": crate::sandbox::active(&cfg).name(),
         "risk_notice_accepted": crate::risk_notice::accepted(&st.app.store), "risk_notice_required": crate::risk_notice::required(),
     })))
@@ -3781,6 +3781,15 @@ mod tests {
         assert_eq!(model_label(&cfg), "Codex");
         cfg.llm.provider = "custom-cli".into();
         assert_eq!(model_label(&cfg), "Custom CLI", "a name with no suffix is kept whole");
+    }
+
+    #[tokio::test]
+    async fn state_counts_open_cards_in_the_suggestions_badge() {
+        let h = harness(scripted(vec![]), true, |_| {}).await;
+        assert_eq!(h.json("GET", "/state", Value::Null).await["suggestions"], 0);
+        let card = crate::store::NewCard { kind: "draft_reply".into(), class: "run".into(), title: "Reply to Ana".into(), why: String::new(), prompt: "p".into(), evidence: json!([]), params: json!({}), expires_at: None };
+        h.app.store.add_card(&card).unwrap();
+        assert_eq!(h.json("GET", "/state", Value::Null).await["suggestions"], 1);
     }
 
     #[tokio::test]

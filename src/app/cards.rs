@@ -11,6 +11,10 @@ use anyhow::Result;
 const LAST: &str = "proactive_cards_last";
 const CURSOR: &str = "proactive_cards_cursor";
 const RECORD: &str = "proactive_cards_last_pass";
+/// "<cursor>:<count>": consecutive model failures on the mail after that cursor value.
+const FAILS: &str = "proactive_cards_failures";
+/// After this many failures in a row at one cursor value, the mail is skipped.
+const MAX_FAILS: u32 = 3;
 
 impl App {
     /// Whether suggestion cards are on: a proactivity level other than off, and at least one card source.
@@ -56,13 +60,19 @@ impl App {
         }
         let ruleset = self.store.suggestion_rules()?;
         let cursor: i64 = self.store.kv_get(CURSOR).and_then(|v| v.parse().ok()).unwrap_or(0);
-        let items = evidence::gather(&self.store, &cfg.agent.proactive_sources, cursor, now, &ruleset);
-        // Read up to here whatever happens next, so the same mail is never offered twice.
-        self.store.kv_set(CURSOR, &self.store.max_knowledge_id_all().to_string())?;
+        let (items, mail_cursor) = evidence::gather(&self.store, &cfg.agent.proactive_sources, cursor, now, &ruleset);
+        // Only a finished pass has read this mail: after a model error it is offered again.
+        let advance = || -> Result<()> {
+            if let Some(id) = mail_cursor {
+                self.store.kv_set(CURSOR, &id.to_string())?;
+            }
+            Ok(())
+        };
         // A meeting in the window is evidence on every pass until it starts; the card key stops repeats.
         let recent = self.store.cards_since(now - parse::REPEAT_WINDOW_SECS)?;
         let fresh = items.iter().any(|e| e.source == evidence::Source::Mail || !recent.iter().any(|c| c.evidence.to_string().contains(&format!("\"knowledge:{}\"", e.reference))));
         if items.is_empty() || !fresh {
+            advance()?;
             self.record_card_pass(now, "no_new_evidence", items.len(), 0);
             return Ok(vec![]);
         }
@@ -75,16 +85,26 @@ impl App {
         let reply = match self.llm.chat(req, &|_| {}).await {
             Ok(r) => r,
             Err(e) => {
-                self.record_card_pass(now, if super::is_risk_notice_refusal(&e) { "risk_notice_not_accepted" } else { "model_error" }, items.len(), 0);
+                let refused = super::is_risk_notice_refusal(&e);
+                let fails = if refused { 0 } else { self.count_failure(cursor) };
+                if fails >= MAX_FAILS {
+                    advance()?;
+                    let _ = self.store.kv_set(FAILS, "");
+                    self.record_card_pass(now, "skipped_after_failures", items.len(), 0);
+                } else {
+                    self.record_card_pass(now, if refused { "risk_notice_not_accepted" } else { "model_error" }, items.len(), 0);
+                }
                 return Err(e);
             }
         };
+        let _ = self.store.kv_set(FAILS, "");
         self.spend_background(&reply.usage);
         let (cards, drops) = parse::validate(reply.message.text(), &input);
         let mut ids = vec![];
         for card in &cards {
             ids.push(self.store.add_card(card)?);
         }
+        advance()?;
         let status = if !ids.is_empty() {
             "suggestions_created"
         } else if drops.capped > 0 {
@@ -96,6 +116,17 @@ impl App {
         };
         self.record_card_pass(now, status, items.len(), ids.len());
         Ok(ids)
+    }
+
+    /// Counts a model failure against the mail after `cursor`; a different cursor value starts over.
+    fn count_failure(&self, cursor: i64) -> u32 {
+        let prior = self.store.kv_get(FAILS).and_then(|v| v.split_once(':').and_then(|(c, n)| Some((c.parse::<i64>().ok()?, n.parse::<u32>().ok()?))));
+        let n = match prior {
+            Some((c, n)) if c == cursor => n + 1,
+            _ => 1,
+        };
+        let _ = self.store.kv_set(FAILS, &format!("{cursor}:{n}"));
+        n
     }
 
     /// The pass record: counts and fixed words only, never titles or evidence.
@@ -115,14 +146,116 @@ mod tests {
     use std::sync::Arc;
 
     async fn app_with(answers: Vec<Message>, tweak: impl FnOnce(&mut Config)) -> (tempfile::TempDir, App, Arc<ScriptedLlm>) {
+        let llm = Arc::new(ScriptedLlm::new(answers));
+        let (dir, app) = app_on(llm.clone(), tweak).await;
+        (dir, app, llm)
+    }
+
+    async fn app_on(llm: Arc<dyn crate::llm::Llm>, tweak: impl FnOnce(&mut Config)) -> (tempfile::TempDir, App) {
         let dir = tempfile::tempdir().unwrap();
         let mut cfg = Config { home: dir.path().join("home"), ..Default::default() };
         cfg.agent.auto_memory = false;
         tweak(&mut cfg);
-        let llm = Arc::new(ScriptedLlm::new(answers));
-        let app = App::assemble(cfg, dir.path().join("ws"), Store::in_memory().unwrap(), llm.clone()).await.unwrap();
+        let app = App::assemble(cfg, dir.path().join("ws"), Store::in_memory().unwrap(), llm).await.unwrap();
         crate::risk_notice::accept_current(&app.store).unwrap();
-        (dir, app, llm)
+        (dir, app)
+    }
+
+    /// Fails while `down` is set, then answers like the scripted model it wraps.
+    struct Flaky {
+        down: std::sync::atomic::AtomicBool,
+        inner: Arc<ScriptedLlm>,
+    }
+
+    #[async_trait::async_trait]
+    impl crate::llm::Llm for Flaky {
+        async fn chat(&self, req: crate::llm::ChatRequest, on_delta: crate::llm::DeltaFn<'_>) -> anyhow::Result<crate::llm::ChatResponse> {
+            if self.down.load(std::sync::atomic::Ordering::SeqCst) {
+                anyhow::bail!("the model is down");
+            }
+            self.inner.chat(req, on_delta).await
+        }
+    }
+
+    fn prompt_of(llm: &ScriptedLlm, n: usize) -> String {
+        llm.requests.lock().unwrap()[n].messages[0].text().to_string()
+    }
+
+    /// C23: a failed model call must not use up the mail it was about to read.
+    #[tokio::test]
+    async fn a_model_error_leaves_the_mail_for_the_next_pass() {
+        let inner = Arc::new(ScriptedLlm::new(vec![Message::assistant("[]")]));
+        let flaky = Arc::new(Flaky { down: std::sync::atomic::AtomicBool::new(true), inner: inner.clone() });
+        let (_d, app) = app_on(flaky.clone(), on).await;
+        app.store.upsert_knowledge("google_email", "m1", "Q3 numbers", "From: ana@example.com\nPreview: numbers?", crate::util::now_ts()).unwrap();
+        assert!(app.card_tick().await.is_err());
+        assert!(app.store.kv_get("proactive_cards_last_pass").unwrap().contains("model_error"));
+        flaky.down.store(false, std::sync::atomic::Ordering::SeqCst);
+        assert!(app.card_tick().await.unwrap().is_empty());
+        assert_eq!(inner.requests.lock().unwrap().len(), 1, "the mail the failed pass never offered is offered now");
+        assert!(prompt_of(&inner, 0).contains("Q3 numbers"));
+    }
+
+    /// A mail the model can never answer (context length, refusal) must not be re-sent and paid for every tick.
+    #[tokio::test]
+    async fn a_mail_that_always_fails_is_skipped_after_three_passes() {
+        let inner = Arc::new(ScriptedLlm::new(vec![Message::assistant("[]")]));
+        let flaky = Arc::new(Flaky { down: std::sync::atomic::AtomicBool::new(true), inner: inner.clone() });
+        let (_d, app) = app_on(flaky.clone(), on).await;
+        app.store.upsert_knowledge("google_email", "m1", "Huge thread", "From: ana@example.com\nPreview: numbers?", crate::util::now_ts()).unwrap();
+        for _ in 0..2 {
+            assert!(app.card_tick().await.is_err());
+            assert!(app.store.kv_get("proactive_cards_last_pass").unwrap().contains("model_error"));
+        }
+        assert!(app.card_tick().await.is_err());
+        assert!(app.store.kv_get("proactive_cards_last_pass").unwrap().contains("skipped_after_failures"));
+        flaky.down.store(false, std::sync::atomic::Ordering::SeqCst);
+        assert!(app.card_tick().await.unwrap().is_empty());
+        assert!(inner.requests.lock().unwrap().is_empty(), "the poisoned mail is not offered again");
+        assert!(app.store.kv_get("proactive_cards_last_pass").unwrap().contains("no_new_evidence"));
+    }
+
+    /// A failure that clears before the third try does not count against later mail.
+    #[tokio::test]
+    async fn a_recovered_pass_resets_the_failure_count() {
+        let inner = Arc::new(ScriptedLlm::new(vec![Message::assistant("[]"), Message::assistant("[]")]));
+        let flaky = Arc::new(Flaky { down: std::sync::atomic::AtomicBool::new(true), inner: inner.clone() });
+        let (_d, app) = app_on(flaky.clone(), on).await;
+        let now = crate::util::now_ts();
+        app.store.upsert_knowledge("google_email", "m1", "One", "From: ana@example.com\nPreview: a", now - 20).unwrap();
+        assert!(app.card_tick().await.is_err());
+        assert!(app.card_tick().await.is_err());
+        flaky.down.store(false, std::sync::atomic::Ordering::SeqCst);
+        app.card_tick().await.unwrap();
+        flaky.down.store(true, std::sync::atomic::Ordering::SeqCst);
+        app.store.upsert_knowledge("google_email", "m2", "Two", "From: bo@example.com\nPreview: b", now).unwrap();
+        assert!(app.card_tick().await.is_err());
+        assert!(app.card_tick().await.is_err());
+        assert!(app.store.kv_get("proactive_cards_last_pass").unwrap().contains("model_error"), "two failures on the new cursor do not skip it");
+    }
+
+    /// C23: more new mail than one pass holds is read oldest first, and the rest waits for the next pass.
+    #[tokio::test]
+    async fn a_backlog_is_read_in_order_and_none_of_it_is_skipped() {
+        let (_d, app, llm) = app_with(vec![Message::assistant("[]"), Message::assistant("[]")], on).await;
+        let now = crate::util::now_ts();
+        for n in 1..=12 {
+            let (subject, body) = (format!("Topic-{n:02}"), format!("From: s{n}@example.com\nPreview: hi"));
+            app.store.upsert_knowledge("google_email", &format!("m{n}"), &subject, &body, now - (13 - n) * 10).unwrap();
+        }
+        app.card_tick().await.unwrap();
+        app.card_tick().await.unwrap();
+        let (first, second) = (prompt_of(&llm, 0), prompt_of(&llm, 1));
+        for n in 1..=8 {
+            assert!(first.contains(&format!("Topic-{n:02}")), "pass one reads mail {n}");
+        }
+        assert!(!first.contains("Topic-09"));
+        for n in 9..=12 {
+            assert!(second.contains(&format!("Topic-{n:02}")), "pass two reads mail {n}");
+        }
+        assert!(!second.contains("Topic-08"), "mail already read is not offered again");
+        assert!(app.card_tick().await.unwrap().is_empty());
+        assert_eq!(llm.requests.lock().unwrap().len(), 2, "nothing is left for a third pass");
     }
 
     fn on(cfg: &mut Config) {

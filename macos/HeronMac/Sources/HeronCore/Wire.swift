@@ -226,8 +226,14 @@ public enum CoreWire {
     }
 
     public static func suggestions(_ data: Data) throws -> [Suggestion] {
-        struct DTO: Decodable { var id: Int; var ts: Int; var title: String; var why: String; var prompt: String; var status: String }
-        return try decode([DTO].self, data).map { Suggestion(id: $0.id, timestamp: date($0.ts), title: $0.title, why: $0.why, prompt: $0.prompt, status: $0.status) }
+        // A card has no `prompt`: the core keeps its brief and runs it itself on approval.
+        struct DTO: Decodable {
+            var id: Int; var ts: Int; var title: String; var why: String; var prompt: String?; var status: String
+            var `class`: String?
+        }
+        return try decode([DTO].self, data).map {
+            Suggestion(id: $0.id, timestamp: date($0.ts), title: $0.title, why: $0.why, prompt: $0.prompt ?? "", status: $0.status, cardClass: $0.`class`)
+        }
     }
 
     // MARK: Memory, tasks, schedules, audit
