@@ -23,23 +23,28 @@ const HEADER_FIELDS: &str = "FROM TO SUBJECT DATE MESSAGE-ID CONTENT-TYPE CONTEN
 const BODY_BYTES: usize = 6000;
 const EXCERPT_CHARS: usize = 1500;
 
-fn quote(s: &str) -> String {
+pub(crate) fn quote(s: &str) -> String {
     format!("\"{}\"", s.replace('\\', "\\\\").replace('"', "\\\""))
 }
 
-struct Conn<S> {
-    stream: BufReader<S>,
-    tag: u32,
+/// An IMAP connection. Shared with the email bot (`email_bot.rs`), which adds IDLE.
+pub(crate) struct Conn<S> {
+    pub(crate) stream: BufReader<S>,
+    pub(crate) tag: u32,
 }
 
 /// One untagged response line, with the literals that were attached to it.
-struct Untagged {
-    text: String,
-    literals: Vec<(String, Vec<u8>)>,
+pub(crate) struct Untagged {
+    pub(crate) text: String,
+    pub(crate) literals: Vec<(String, Vec<u8>)>,
 }
 
 impl<S: AsyncRead + AsyncWrite + Unpin> Conn<S> {
-    async fn line(&mut self) -> Result<String> {
+    pub(crate) fn new(stream: S) -> Self {
+        Conn { stream: BufReader::new(stream), tag: 0 }
+    }
+
+    pub(crate) async fn line(&mut self) -> Result<String> {
         let mut buf = Vec::new();
         let n = self.stream.read_until(b'\n', &mut buf).await?;
         if n == 0 {
@@ -49,7 +54,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Conn<S> {
     }
 
     /// Send a command and collect untagged responses until the tagged completion.
-    async fn command(&mut self, cmd: &str) -> Result<Vec<Untagged>> {
+    pub(crate) async fn command(&mut self, cmd: &str) -> Result<Vec<Untagged>> {
         self.tag += 1;
         let tag = format!("k{}", self.tag);
         self.stream.get_mut().write_all(format!("{tag} {cmd}\r\n").as_bytes()).await?;
@@ -149,7 +154,7 @@ pub async fn fetch_recent(host: &str, port: u16, tls: bool, username: &str, pass
 
 // ---------------- message parsing ----------------
 
-fn header_value(headers: &str, name: &str) -> String {
+pub(crate) fn header_value(headers: &str, name: &str) -> String {
     let mut value: Option<String> = None;
     for line in headers.lines() {
         if let Some(v) = &mut value {

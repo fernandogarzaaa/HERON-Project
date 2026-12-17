@@ -1133,10 +1133,22 @@ public struct CoreSettings: Sendable, Equatable {
     public var espeakPath: String
     /// `read_replies_aloud`: also speak the replies of typed conversations. Off by default.
     public var readRepliesAloud: Bool
+    /// `[llm] provider`: `http` (an API-key endpoint) or a CLI provider id.
+    public var provider: String
+    /// `[llm] base_url` and `model`: the API-key endpoint and the model asked for there. Used when `provider` is `http`.
+    public var baseURL: String
+    public var model: String
+    /// Where the API key comes from: `saved` (Heron's secret store), `environment`, or `none`. The key itself is never sent.
+    public var keySource: String
 
     public init(workspace: String, mode: PermissionMode, ruleNotices: [RuleNotice], allowSubscriptionUnattended: Bool, connections: [ConnectionInfo], awareness: Bool, phoneConnected: Bool,
                 cliModel: String = "", egress: String = "allowlist", egressAllow: [String] = [], denyLocalPorts: [Int] = [], maxRepeats: Int = 4,
-                voiceEngine: String = AgentVoice.kokoro, voiceID: String = AgentVoice.defaultVoiceID, espeakPath: String = "", readRepliesAloud: Bool = false) {
+                voiceEngine: String = AgentVoice.kokoro, voiceID: String = AgentVoice.defaultVoiceID, espeakPath: String = "", readRepliesAloud: Bool = false,
+                provider: String = "", baseURL: String = "", model: String = "", keySource: String = "none") {
+        self.provider = provider
+        self.baseURL = baseURL
+        self.model = model
+        self.keySource = keySource
         self.voiceEngine = voiceEngine
         self.voiceID = voiceID
         self.espeakPath = espeakPath
