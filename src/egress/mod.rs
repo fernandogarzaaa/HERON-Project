@@ -1,3 +1,4 @@
+pub mod gate;
 pub mod proxy;
 
 use std::path::{Path, PathBuf};

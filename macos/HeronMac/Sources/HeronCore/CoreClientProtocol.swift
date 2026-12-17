@@ -107,6 +107,12 @@ public protocol CoreClientProtocol: Sendable {
     func settings() async throws -> CoreSettings                             // GET /api/settings
     func setUnattendedSubscription(_ allowed: Bool) async throws             // POST /api/settings
     func setCLIModel(_ model: String) async throws                           // POST /api/settings
+    /// Saves an API-key endpoint: `base_url`, `model`, and `api_key` when one is given (write-only; the core keeps it in
+    /// its secret store). `use` also makes it the provider (`"provider": "http"`). `resetEndpointModels` clears
+    /// `fast_model` and `fallback_models`, names that belonged to the endpoint being replaced.
+    func saveAPIKeyModel(baseURL: String, model: String, apiKey: String?, use: Bool, resetEndpointModels: Bool) async throws // POST /api/settings
+    /// Deletes the saved API key (`{"remove_api_key": true}`).
+    func removeAPIKey() async throws                                         // POST /api/settings
     func setAwareness(_ enabled: Bool) async throws                          // POST /api/awareness
     func grants() async throws -> [Grant]                                    // GET /api/grants
     func revokeGrant(rule: String) async throws                              // DELETE /api/grants
