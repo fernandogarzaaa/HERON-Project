@@ -885,21 +885,35 @@ impl Config {
         // between the path SQLite records and the path the caller used.
         let canonical = dunce::canonicalize(home).unwrap_or_else(|_| home.to_path_buf());
         let home = canonical.as_path();
-        if let Some(existing) = vault::get(home, "heron_db_key") {
-            if database_key_ok(&existing) {
+        // Held across the read so two first callers cannot each mint a key.
+        let mut cache = DATABASE_KEYS.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(cached) = cache.get(home) {
+            return Ok(cached.clone());
+        }
+        match vault::get_checked(home, "heron_db_key") {
+            Ok(Some(existing)) if database_key_ok(&existing) => {
+                cache.insert(home.to_path_buf(), existing.clone());
                 return Ok(existing);
             }
+            Ok(_) => {}
+            // A key may already be stored; minting now would overwrite it and orphan the database.
+            Err(e) if vault_usable(home) => {
+                anyhow::bail!("could not read the database key from {}: {e}", vault::NAME);
+            }
+            Err(_) => {}
         }
         let file = home.join("db.key");
         if let Ok(text) = std::fs::read_to_string(&file) {
             let text = text.trim().to_string();
             if database_key_ok(&text) {
+                cache.insert(home.to_path_buf(), text.clone());
                 return Ok(text);
             }
         }
         let key = new_database_key();
         if vault::set(home, "heron_db_key", &key) {
             let _ = std::fs::remove_file(&file);
+            cache.insert(home.to_path_buf(), key.clone());
             return Ok(key);
         }
         std::fs::create_dir_all(home)?;
@@ -911,6 +925,7 @@ impl Config {
             std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600))?;
         }
         std::fs::rename(&tmp, &file)?;
+        cache.insert(home.to_path_buf(), key.clone());
         Ok(key)
     }
 
@@ -1457,6 +1472,19 @@ mod vault {
         }
         Ok(())
     }
+}
+
+static DATABASE_KEYS: std::sync::LazyLock<std::sync::Mutex<std::collections::HashMap<PathBuf, String>>> =
+    std::sync::LazyLock::new(Default::default);
+
+/// Whether a failed vault read is a real error. Where the platform has no vault, a read always fails.
+fn vault_usable(home: &Path) -> bool {
+    #[cfg(test)]
+    if test_vault::enrolled(home) {
+        return true;
+    }
+    let _ = home;
+    cfg!(any(target_os = "macos", windows))
 }
 
 fn database_key_ok(text: &str) -> bool {
