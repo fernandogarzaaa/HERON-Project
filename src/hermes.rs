@@ -89,7 +89,9 @@ pub fn accept(store: &Store, cfg: &Config, id: &str) -> Result<String> {
     };
     let note = match item.kind.as_str() {
         "soul" => {
-            crate::persona::save(cfg, &item.body)?;
+            // The owner accepted this proposal at the Mac, so it is recorded as their edit.
+            let change = crate::persona::Change { text: Some(item.body.clone()), note: "imported from Hermes".into(), ..Default::default() };
+            crate::persona::apply(cfg, store, &change, crate::persona::Cause::Edit, crate::persona::Requester::settings())?;
             "saved the character".to_string()
         }
         "user" => {

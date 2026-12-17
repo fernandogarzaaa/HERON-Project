@@ -456,6 +456,7 @@ public enum CoreWire {
             var cliModel: String?
             var egress: String?; var egressAllow: [String]?; var denyLocalPorts: [Int]?; var maxRepeats: Int?
             var voiceEngine: String?; var voiceId: String?; var espeakPath: String?; var readRepliesAloud: Bool?
+            var provider: String?; var baseUrl: String?; var model: String?; var keySource: String?
         }
         let d = try decode(DTO.self, data)
         struct Awareness: Decodable { var enabled: Bool }
@@ -469,7 +470,8 @@ public enum CoreWire {
                             egress: d.egress ?? "allowlist", egressAllow: d.egressAllow ?? [], denyLocalPorts: d.denyLocalPorts ?? [],
                             maxRepeats: d.maxRepeats ?? 4,
                             voiceEngine: filled(d.voiceEngine) ?? AgentVoice.kokoro, voiceID: filled(d.voiceId) ?? AgentVoice.defaultVoiceID,
-                            espeakPath: d.espeakPath ?? "", readRepliesAloud: d.readRepliesAloud ?? false)
+                            espeakPath: d.espeakPath ?? "", readRepliesAloud: d.readRepliesAloud ?? false,
+                            provider: d.provider ?? "", baseURL: d.baseUrl ?? "", model: d.model ?? "", keySource: filled(d.keySource) ?? "none")
     }
 
     /// `GET /api/voices`: `{"engines":[{"id","available","reason"}],"voices":[{"engine","id","name"}]}`.

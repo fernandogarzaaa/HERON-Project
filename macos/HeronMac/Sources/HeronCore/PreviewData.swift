@@ -138,6 +138,23 @@ struct PreviewSignInRecord {
     var firstSyncPending = false
 }
 
+/// One `saveAPIKeyModel` call as the preview core saw it. The key is never kept, only whether one came.
+public struct PreviewAPIKeySave: Sendable, Equatable {
+    public var baseURL: String
+    public var model: String
+    public var sentKey: Bool
+    public var use: Bool
+    public var resetEndpointModels: Bool
+
+    public init(baseURL: String, model: String, sentKey: Bool, use: Bool, resetEndpointModels: Bool) {
+        self.baseURL = baseURL
+        self.model = model
+        self.sentKey = sentKey
+        self.use = use
+        self.resetEndpointModels = resetEndpointModels
+    }
+}
+
 /// The sample data behind `PreviewCoreClient`: the content of the mockups in docs/designs/heron-mac-visual/.
 struct PreviewData {
     var sessions: [String: PreviewSession] = [:]
@@ -200,6 +217,13 @@ struct PreviewData {
     var usage = UsageReport(days: [], monthTokens: 0)
     var allowSubscriptionUnattended = false
     var cliModel = ""
+    /// The API-key endpoint (`[llm] base_url`, `model`), as a fresh core has it.
+    var baseURL = "https://openrouter.ai/api/v1"
+    var httpModel = "anthropic/claude-sonnet-5.5"
+    /// Whether an API key is saved. The preview never keeps the key itself.
+    var apiKeySaved = false
+    /// Every `saveAPIKeyModel` call with the key left out, only whether one was sent (a test hook).
+    var apiKeyModelSaves: [PreviewAPIKeySave] = []
     var awareness = true
     var egress = "allowlist"
     var egressAllow = [
