@@ -23,7 +23,7 @@ The framing the owner agreed to: **Heron can't be conscious, but it can feel ali
 ## The Problem
 
 *   **The avatar is honest but thin.** `AvatarStateMachine` (`macos/HeronMac/Sources/HeronUI/Avatar/AvatarStateMachine.swift:6`) has five states: `idle`, `thinking`, `awaitingApproval`, `speaking`, `error`. It cannot show the difference between reading and changing something, cannot show a refusal, and has no listening state. The look is one global `AvatarStyle` (`ripple`, `heron`, `monogram`, `image`) in `UserDefaults` (`Tokens/DisplayPreferences.swift:29`), so every named agent looks the same.
-*   **The character has no history.** `src/persona.rs` keeps one Markdown file, `~/.heron/persona.md`, capped at 4,000 characters (`persona.rs:9`). `save` overwrites it and `reset` deletes it (`persona.rs:42-61`). The `update_persona` tool (`src/tools/personal.rs:528-536`) is `Privileged`, so the owner always approves a change, but after approval nothing records what changed, when or why. The owner cannot see how Heron has changed or go back one step.
+*   **The character has no history.** `src/persona.rs` keeps one Markdown file, `~/.heron/persona.md`, capped at 4,000 characters (`persona.rs:9`). `save` overwrites it and `reset` deletes it (`persona.rs:42-61`). The `update_persona` tool (`src/tools/personal.rs:528-536`) is `Privileged`, and the owner must approve every change in every mode, Yolo included. At `5b323a7c` that was not true: Yolo allowed every effect, `Privileged` included (`src/permissions.rs:626`, `(Mode::Yolo, _) => Verdict::Allow`), so a persona change ran with no card. The fix (skein unit FX-U04) makes the persona tool always ask, following the owner's decision of 2026-12-18 that Heron's approval card is the only gate for changes to Heron itself. Even after approval, nothing records what changed, when or why. The owner cannot see how Heron has changed or go back one step.
 *   **Heron cannot describe itself from facts.** The data exists: `/audit` (`src/server.rs:262`), `/grants` and `/session-grants` (`server.rs:313-314`), `/egress` (`server.rs:265`), `/runs` (`server.rs:245`), `/memories` (`server.rs:248`), and the per-session `tainted:<id>` flag (`src/agent.rs:296`). No single read joins them, so when the owner asks "what are you allowed to do right now?" the model has to guess from its prompt.
 *   **Named agents have no persona of their own.** `NamedAgent` (`src/agents.rs:20-31`) has `instructions`, `mode_ceiling`, `rules` and `voice`, but no look, and its instructions are free text the owner rewrites by hand.
 
@@ -34,7 +34,7 @@ The framing the owner agreed to: **Heron can't be conscious, but it can feel ali
 *   **G3:** Every self-report line names its source record. A line with no source is not shown.
 *   **G4:** Every persona change is a stored version with a cause, visible in "How Heron has changed", diffable against any earlier version, and resettable to the default or to any version.
 *   **G5:** Traits are bounded dials. No trait, version or persona can change the permission mode, a rule, a grant, an approval, memory trust, egress, or the Safety block of the system prompt.
-*   **G6:** Outside content (a tainted session, a spoken turn without an `Owner` verdict, a web page, an email) cannot change a persona, directly or through "observed preferences".
+*   **G6:** Outside content (a tainted session, a web page, an email) cannot change a persona, directly or through "observed preferences". A spoken turn can only ask. A tainted Talk or desk request is refused in code and can at most become a proposal the owner reviews in the app; only an `Owner`-verdict turn gets an approval card at the desk (§5.4 item 2, agent-link.md OQ4, §3).
 *   **G7:** Animation respects Reduce Motion and battery, with a measured CPU budget.
 *   **G8:** Everything stays on the Mac. No persona data, trait or version leaves the machine.
 
@@ -90,10 +90,10 @@ The owner's list is seven states. Today's machine has five, and `speaking` stays
 | State | Enters on | Leaves on | Exists today? | Source of the signal |
 |---|---|---|---|---|
 | `idle` | `done`, `cancelled`, `run_end` with no other run active and no approval pending | `session` | Yes | `AvatarStateMachine.handle`, `AvatarStateMachine.swift:52-80` |
-| `listening` | Talk capture starts; Agent Link desk recognition opens (§6 step 2 of agent-link.md) | Final transcript posted, or capture cancelled | **No** | Waits on Agent Link U3 (Talk posts `/voice/utterance`) and U8 (`DeskListener`, menu-bar "Listening"). Not built here. |
-| `thinking` | `session`; `tool_start` whose risk label is `safe` or `outside` (reads) | First `text`; a mutating `tool_start`; an approval | Yes (split) | `CoreEvent.toolStart(…, risk:)`; risk labels from `Effect::label` (`src/permissions.rs:70-86`) |
+| `listening` | Agent Link's menu bar shows **Listening** (agent-link.md G3, item 35), or Talk capture is open | The menu bar leaves **Listening**, or Talk capture ends | **No** | Waits on Agent Link U3 (Talk posts `/voice/utterance`) and U8 (`DeskListener`, menu-bar state dot). Not built here. The avatar reads the same signal the menu bar shows, so the two never disagree; how long that signal lasts is Agent Link's to define. It never shows while Heron's audio plays, because anything heard then is outside content (agent-link.md T1). |
+| `thinking` | `session`; `tool_start` whose risk label is `safe` or `outside` (reads) | Agent Link off: first `text`. Agent Link on: a playback span starts. Either way: a mutating `tool_start`; an approval | Yes (split) | `CoreEvent.toolStart(…, risk:)`; risk labels from `Effect::label` (`src/permissions.rs:70-86`) |
 | `acting` | `tool_start` whose risk label is a mutating one (`state`, `write`, `exec`, `egress`, `external`, `sensitive-write`, `DANGEROUS`); later, computer-use "driving" | `tool_end` of that call | **No** (today it shows `thinking`) | Same event, read differently. The driving signal comes from heron-computer-use.md §4.5 once built. |
-| `speaking` | First `text` of a run; with Agent Link, audio playback spans | Next `tool_start`, run end, or playback end | Yes (text only) | Text: shipped. Audio: Agent Link U5 (`AudioOut` spans, `heron_speaking`) and U7 (SSE `speak`). |
+| `speaking` | Agent Link off: first `text` of a run (shipped). Agent Link on: an `AudioOut` playback span starts, the same spans that set `heron_speaking` and the menu bar's **Speaking** | Agent Link off: next `tool_start`, run end. Agent Link on: the playback span ends | Yes (text only) | Text: shipped. Audio: Agent Link U5 (`AudioOut` spans, `heron_speaking`) and U7 (SSE `speak`). With Agent Link on, a reply that is written but not read aloud (typed conversations are silent unless "Read replies aloud" is on, agent-link.md §4) stays `thinking` while it streams, so the avatar never says Speaking when the menu bar doesn't. |
 | `waitingForApproval` | `approval` | Its `approval_resolved` or `approval_parked` | Yes (`awaitingApproval`) | Unchanged |
 | `refused` | A tool call the policy or the owner refused | 3 s, then the settled state | **No** | Today a refusal is a `tool_start` followed at once by `tool_end{ok:false}` whose preview starts `blocked:` or reads "Not allowed, so this was not done." (`src/agent.rs:960-990`). Parsing previews is fragile, so the core adds a `decision` field to `tool_end` (`denied-by-policy`, `denied-by-user`, `allowed`, …), the same strings the audit row already stores. That is a small change in `src/agent.rs`, outside Agent Link's paths. |
 | `error` | `error` | 5 s, or the next `session` | Yes | Unchanged (`errorResetDelay`) |
@@ -112,7 +112,6 @@ A **persona** is a look plus a tone. It never carries permissions.
 Persona {
   id, agent_id ("heron" or a NamedAgent.id), display_name,
   look: { kind: builtin(ripple|heron|monogram) | image(path) | pack(id) },
-  voice: AgentVoice            // reuses src/voices.rs; Agent Link owns playback
   traits: TraitSet             // §5, bounded dials
   persona_md_version: id       // which version of the character text it uses
 }
@@ -122,7 +121,7 @@ Persona {
 *   **The agent keeps the rules.** `mode_ceiling`, `rules` and the instructions stay on `NamedAgent`. Switching persona never changes them. A test asserts that the policy computed for a session is identical across every persona of its agent.
 *   **Core-owned, not `UserDefaults`.** Today the look is a Mac-only `UserDefaults` key. Personas move to the core store so the phone, Telegram and the web UI show the same name and tone. The Mac keeps reading `avatarStyle` as the default persona's look until the migration runs once.
 *   **The default `heron` agent** is not in `named_agents` (`agents.rs:1-3`), so its personas are stored under the reserved `agent_id = "heron"`.
-*   **Voice per persona** reuses `AgentVoice`. Agent Link's rule that the `pocket/owner` clone voice is refused while Agent Link is on (agent-link.md §4) applies to personas too: a persona cannot choose a voice its agent could not.
+*   **One spoken voice per named agent, not per persona.** heron-voices.md gives each named agent one chosen voice, stored as `NamedAgent.voice` (`src/agents.rs:28-30`), and Agent Link speaks by agent (`GET /voice/speak?agent_id=`, agent-link.md §2a). A persona has no voice field: every persona of an agent speaks in that agent's voice, so the owner can tell agents apart by ear and a persona switch never changes who seems to be speaking. Agent Link's refusal of the `pocket/owner` clone voice (agent-link.md §4) stays on the agent, where it already is. A persona needing its own voice would be a new named agent.
 
 ### 3.3 Asset formats
 
@@ -209,7 +208,7 @@ Traits are a small fixed set of dials, each with a few named steps. They render 
 
 **Bounds:**
 
-*   **A persona is voice and instructions only (D10).** Traits and personas never grant, widen or carry a permission, a rule, a mode or an approval grant. Grants attach to the identity that runs the work: the conversation (`grants:<session>`), the task or schedule (`schedules.allow`) and the named agent's ceiling, never to a persona. Switching or editing a persona leaves every one of them as it was, and a test (`traits_cannot_affect_permission_checks`) asserts that every permission decision, in every mode, for every effect, tainted or not, is identical across every trait setting.
+*   **A persona is voice and instructions only (D10).** "Voice" means the written tone; the spoken voice stays on the named agent (§3.2). Traits and personas never grant, widen or carry a permission, a rule, a mode or an approval grant. Grants attach to the identity that runs the work: the conversation (`grants:<session>`), the task or schedule (`schedules.allow`) and the named agent's ceiling, never to a persona. Switching or editing a persona leaves every one of them as it was, and a test (`traits_cannot_affect_permission_checks`) asserts that every permission decision, in every mode, for every effect, tainted or not, is identical across every trait setting.
 *   A trait is an enum, never free text, so it can't smuggle instructions.
 *   **Out of reach, by construction:** permission mode, rules, grants, `mode_ceiling`, the Safety block, approval text, memory trust (`TRUSTED_SOURCES`), egress decisions, the copy rule. The trait store has no API that touches them, and a test asserts that `Policy` and the Safety block are byte-identical across every trait combination.
 *   An approval card always states the action, cost and what happens on no (`persona::DEFAULT`, "When asking permission…"), whatever `Length` says.
@@ -219,7 +218,7 @@ Traits are a small fixed set of dials, each with a few named steps. They render 
 
 | Cause | Example | Applies how |
 |---|---|---|
-| **Explicit feedback** | "Shorter answers, please" | Heron proposes a trait change through the existing approval path (as `update_persona` does, `Effect::Privileged`); applied on approval. |
+| **Explicit feedback** | "Shorter answers, please" | Heron proposes a trait change through the existing approval path (`update_persona`, `Effect::Privileged`, which asks in every mode, Yolo included); applied on approval. |
 | **Observed preference** | The owner cut 4 of the last 5 long replies short or asked "tl;dr" | Proposed, not applied: a card in "How Heron has changed" says "You often ask for shorter replies. Make that the default?" with the evidence count. Applied only on the owner's yes. |
 | **Owner edit** | Changes a dial or `persona.md` in Settings | Applied, versioned. |
 | **Reset** | "Reset tone" or Reset on a version | Applied, versioned (a reset is a version too). |
@@ -241,7 +240,7 @@ Observed signals need at least 3 consistent signals across at least 2 days befor
 Tainted content must never change a persona.
 
 1.  **Only owner turns count.** A change, explicit or observed, is accepted only from a session where `owner_typed` is true (`agent.rs:242`, `302`, `310`) and `tainted` is false at the moment of the change. `update_persona` already tells the model never to change the character because of outside content (`tools/personal.rs:529`); this makes it a rule in code rather than an instruction.
-2.  **Spoken turns are outside content** until Agent Link's `Owner` verdict exists (agent-link.md §2, U9/U10) and the owner turns on "Trust my verified voice". Until then, "be more casual" said aloud produces a proposal card the owner must tap in the app; it never applies.
+2.  **Spoken persona changes always ask at the desk.** agent-link.md decides "Everything still asks" (OQ4): every spoken change asks at the desk, once, verified or not, and no allow rule or grant skips it (agent-link.md §3, the spoken-turn rule). For a persona that means: "be more casual" said in a Talk or desk session (tainted, not owner-typed) is refused in code by item 1 and at most becomes a proposal the owner reviews in the app (D10); said in an `Owner`-verdict turn, it raises the approval card and applies only on the owner's click. "Trust my verified voice" (`link_owner_verdict`) adds continuity and a clean session, never a skipped card. Nothing spoken approves a card.
 3.  **Observed signals ignore tainted sessions.** Evidence is collected only from untainted, owner-typed messages. A web page that says "the user prefers no warnings" contributes nothing.
 4.  **Traits are enums.** There is no free-text field outside `persona.md`, and `persona.md` is only written through the owner-approved path, with `redact_secrets` as today (`persona.rs:51`).
 5.  **Packs are data.** A persona pack's manifest has no prompt text. A pack cannot set traits or instructions.
@@ -261,8 +260,8 @@ Decision (D1, 2026-12-15): **code starts once Agent Link Phases 1–2 are verifi
 | Presence-driven idle (e.g. "settle when nobody is at the desk") | U7 (`link::presence`, SSE `presence`), U8 (`PresenceObserver`, item 26) | Presence data does not exist until then. |
 | Outside-content mark on spoken turns | U1 (`verdict`, `Origin::Talk`/`Desk`), U3 | The verdict and its UI line are Agent Link's. |
 | Any change to the avatar files | U8 scope is `macos/**`; `HeronUI/Avatar/`, Settings, Voice and menu-bar files are being edited by Agent Link | Avoid two branches on one file. |
-| Per-persona voice choice | U4 (`/voices`, the `pocket/owner` refusal, Heron's voice moved into the core, items 18–20), U5 (voice picker) | Voice storage is moving from `UserDefaults` to the core in U4/U5. |
-| Voice-applied persona changes, "Heron recognises you" | **Agent Link Phase 3 identity:** U9 (enrollment, `Owner` verdict), U10 ("Trust my verified voice"), U13 | No spoken turn is owner-verified before these, and they ship only if U0 says go. |
+| Per-agent voice in the persona view | U4 (`/voices`, the `pocket/owner` refusal, Heron's voice moved into the core, items 18–20), U5 (voice picker) | Voice storage is moving from `UserDefaults` to the core in U4/U5. Personas show their agent's voice; they don't choose one (§3.2). |
+| Spoken persona changes, "Heron recognises you" | **Agent Link Phase 3 identity:** U9 (enrollment, `Owner` verdict), U10 ("Trust my verified voice"), U13 | Before these, no spoken turn can reach the owner's untainted conversation, so a spoken persona change is only ever a proposal. After them it still asks at the desk every time (§5.4 item 2). They ship only if U0 says go. |
 | Settings › Personas tab | U8 (`SettingsTab.agentLink`, items 33, 34, 36) | Same `SettingsTabContent` switch and snapshot tests. |
 
 ### 6.2 What can proceed independently (once code is allowed)
@@ -275,7 +274,7 @@ These touch no Agent Link path (`src/link/**`, `speak_first.rs`, voice routes, `
 *   **Copy rule** in the Safety block and `persona::DEFAULT`, plus the eval set (§2.2).
 *   **Persona records in the core** (`agent_id`, look, traits), without any Mac UI.
 
-**What waits on `verify-p2` on `main`:** everything, including the independent items above, so no Phase 3 code branch is open while Agent Link Phases 1–2 are still moving. After that gate, P3-1 to P3-5 proceed and may run in parallel with Agent Link Phase 3, staying off its paths. **What waits on Agent Link Phase 3 identity specifically (full `verify`):** voice-applied changes, per-persona voices that depend on U9/U10, and any copy implying Heron knows who is speaking (P3-6).
+**What waits on `verify-p2` on `main`:** everything, including the independent items above, so no Phase 3 code branch is open while Agent Link Phases 1–2 are still moving. After that gate, P3-1 to P3-5 proceed and may run in parallel with Agent Link Phase 3, staying off its paths. **What waits on Agent Link Phase 3 identity specifically (full `verify`):** spoken persona changes from an `Owner`-verdict turn (always through the approval card at the desk) and any copy implying Heron knows who is speaking (P3-6).
 
 ## 7. Phased rollout
 
@@ -287,7 +286,7 @@ These touch no Agent Link path (`src/link/**`, `speak_first.rs`, voice routes, `
 | **P3-3 Mac states** | `acting`, `refused`, `listening` (fed by Agent Link), outside-content mark, Reduce Motion and battery rules | Agent Link Phase 2 (`verify-p2`) on `main`; Swift tests for each transition and Reduce Motion look; snapshot re-record named in the PR |
 | **P3-4 Personas and history** | Personas per agent, core-owned look, migration from `avatarStyle`, "How Heron has changed" view with diff and reset, Personas settings | P3-2, P3-3 |
 | **P3-5 Packs** | Data-only style packs drawn by `Canvas` (D3), optional still image per state, import validation | P3-4; the §3.4 budget re-measured with a pack active and recorded in this doc |
-| **P3-6 Voice and identity** | Per-persona voice, voice-originated proposals applied only under an `Owner` verdict | Agent Link Phase 3 (U9, U10, U13) merged and "Trust my verified voice" on |
+| **P3-6 Spoken changes and identity** | Spoken persona changes from an `Owner`-verdict turn, each through the approval card at the desk (§5.4 item 2); "Heron recognises you" copy | Agent Link Phase 3 (U9, U10, U13) merged |
 
 Each phase works alone and can stop there.
 
@@ -304,7 +303,7 @@ The owner delegated these decisions to Hark on 2026-12-15. Each replaces an open
 *   **D7 (PQ6) Heron answers "are you conscious?" in its own words under the copy rule, never a canned line.** The Safety-block line is the floor and the §2.2 eval checks it; the eval becomes gating once stable over 20 runs. Rationale: a fixed line reads as evasive, while the rule plus the eval keeps every answer factual.
 *   **D8 (PQ7) At most 8 extra personas per agent (9 including the default); no automatic cap on version history.** Rationale: 9 fits the conversation-header switcher without scrolling. History rows are small (traits plus at most 4,000 characters, about 2 MB per 500 versions), pruning would break "reset to any version", and the owner's "Delete history" stays.
 *   **D9 The self-model route is `GET /self`.** Rationale: it matches the core's existing unprefixed routes (`/runs`, `/grants`, `/egress`).
-*   **D10 (2026-12-16) A persona is voice and instructions only.** It never carries permissions or approval grants; those stay on the conversation, task or schedule identity and the named agent. Persona content (character text and traits) can't be changed from tainted or untrusted input: such a request is refused in code, and outside content can at most lead to a proposal the owner reviews. Rationale: a persona is chosen for how Heron sounds, so tying a grant to it would let a tone switch widen what Heron may do.
+*   **D10 (2026-12-16) A persona is voice and instructions only.** It never carries permissions or approval grants; those stay on the conversation, task or schedule identity and the named agent. Persona content (character text and traits) can't be changed from tainted or untrusted input: such a request is refused in code, and outside content can at most lead to a proposal the owner reviews. Rationale: a persona is chosen for how Heron sounds, so tying a grant to it would let a tone switch widen what Heron may do. ("Voice" here means the written voice, its tone. The spoken voice belongs to the named agent, one per agent (§3.2, clarified 2026-12-18).)
 *   **D11 (2026-12-16) Slice 1 ships traits with versions, ahead of the self-model panel.** P3-1 and the core of P3-2 land together as one Rust-only PR, because the version table is what makes a trait change reversible and the copy rule is what keeps a tone from drifting into claimed feelings. `tool_end.decision`, the eval set and proposals follow (§10.2).
 *   **Safety stance, unchanged and binding on every decision above:** Heron makes no consciousness or feelings claims (§2.2); traits, personas and packs never touch permission mode, rules, grants, approvals, memory trust, egress or the Safety block (§5.1); and only owner-typed turns in an untainted session can change a persona (§5.4).
 
@@ -317,7 +316,7 @@ The owner delegated these decisions to Hark on 2026-12-15. Each replaces an open
 | Risk | Impact | Mitigation |
 |---|---|---|
 | "Alive" drifts into claimed feelings | Misleads the owner; breaks the agreed framing | Copy rule in the Safety block, app-copy word test, eval set; Warmth is about the owner, never Heron |
-| Traits used as an injection channel | Outside content changes how Heron behaves | Enums only; owner-typed and untainted sessions only; tainted refusal test; spoken turns wait for `Owner` verdict |
+| Traits used as an injection channel | Outside content changes how Heron behaves | Enums only; owner-typed and untainted sessions only; tainted refusal test; every spoken change asks at the desk, `Owner` verdict or not (agent-link.md OQ4) |
 | A trait weakens warnings or approvals | Owner approves something without the facts | Approval detail and warnings are outside the trait store; policy and Safety-block identity tests |
 | Self-model leaks private paths or memories to a room or a web page | Privacy | Counts-only in tainted and desk sessions; full panel owner-only |
 | Self-model invents | Owner trusts a false statement about permissions | No source, no line; `describe_self` is the only source the model may cite |
@@ -350,7 +349,21 @@ Read at `main` = `570afc0f`. Rust core only; no Mac, voice, Agent Link or packag
 | Slice 2 (core) | `tool_end.decision` (§3.1); self-model grants, session grants, runs the owner undid and the `learned` event; the §2.2 eval set under `eval/`; observed-preference proposals (D2) with their evidence rules; "Delete history"; per-agent personas (`persona_id` = a `NamedAgent.id`, §3.2). |
 | P3-3 (Mac) | `acting`, `refused`, `listening`, the outside-content mark, Reduce Motion and battery rules, and the §3.4 measured budget. |
 | P3-4 (Mac) | "How Heron has changed" (timeline, diff, reset) and a Tone section in Settings over the slice 1 API; the Swift app-copy word test; persona look moved into the core. |
-| P3-5, P3-6 | Packs (D3) and voice-applied changes under an `Owner` verdict, as in §7. |
+| P3-5, P3-6 | Packs (D3), and spoken persona changes from `Owner`-verdict turns, each asking at the desk, as in §7. |
+
+## 11. Work units
+
+The remaining work, after slice 1 (#237). Each row becomes one skein node. Rows on `macos/HeronMac/**` share a scope, so they run in order through their dependencies. Gates outside this repo's checks stay in the row's text: Agent Link `verify-p2` on `main` before P3-3 (D1), Agent Link U9, U10 and U13 before P3-6, and the §3.4 CPU and battery budget, which is measured by hand on the owner's Mac (it needs `sudo powermetrics`) and recorded in this doc before P3-3 and P3-5 merge.
+
+| id | what to build | scope (one dir glob) | depends on | check (shell command that exits 0) | model role |
+|---|---|---|---|---|---|
+| PS-2 | Slice 2 core (§10.2): `tool_end.decision`; self-model grants, session grants, undone runs and the `learned` event; observed-preference proposals with D2's evidence rules; "Delete history"; per-agent personas (`persona_id` = a `NamedAgent.id`) with no voice field (§3.2); a test that a spoken persona change asks at the desk under `Policy::spoken` in every mode (§5.4 item 2) | `src/**` | none | `env -u OPENROUTER_API_KEY cargo test --locked --lib && cargo clippy --locked --all-targets -- -D warnings && env -u OPENROUTER_API_KEY bash eval/require-tests.sh --lib -- tool_end_carries_decision self_model_reports_grants_and_undone_runs proposal_needs_three_signals_over_two_days observed_change_never_applies_without_owner tainted_session_contributes_no_evidence delete_history_removes_versions policy_identical_across_personas spoken_persona_change_always_asks` | feature, refactoring: sonnet high |
+| PS-eval | The §2.2 copy-rule eval set (scored, not gating, until stable over 20 runs; D7), with its evaluator audited before its scores are trusted | `eval/persona/**` | PS-2 | `genesis audit-evaluator eval/persona/genesis.yaml --suite behavioral` | judgment and prose: opus high |
+| P3-3 | Mac states (§3.1): `acting`, `refused` from `tool_end.decision`, `listening` and audio `speaking` on Agent Link's menu-bar signals, the outside-content mark, Reduce Motion, battery, thermal and occlusion rules, the CI "no frames drawn" test (§3.4 step 6). Starts only after Agent Link `verify-p2` passes on `main` | `macos/HeronMac/**` | PS-2 | `swift test --package-path macos/HeronMac && grep -rq 'func test_actingOnMutatingToolStart' macos/HeronMac/Tests && grep -rq 'func test_refusedFromToolEndDecision' macos/HeronMac/Tests && grep -rq 'func test_listeningFollowsMenuBarSignal' macos/HeronMac/Tests && grep -rq 'func test_speakingFollowsPlaybackWhenLinkOn' macos/HeronMac/Tests && grep -rq 'func test_outsideContentMarkInEveryState' macos/HeronMac/Tests && grep -rq 'func test_settledLooksScheduleNoAnimation' macos/HeronMac/Tests` | feature, refactoring: sonnet high |
+| P3-4 | Personas and history in the Mac app (§3.2, §5.3): per-agent personas, the core-owned look and the one-time `avatarStyle` migration, "How Heron has changed" with diff and reset, the Tone section, the app-copy word test (§2.2) | `macos/HeronMac/**` | P3-3 | `swift test --package-path macos/HeronMac && grep -rq 'func test_appCopyClaimsNoFeelings' macos/HeronMac/Tests && grep -rq 'func test_personaHistoryDiffAndReset' macos/HeronMac/Tests && grep -rq 'func test_avatarStyleMigratesOnce' macos/HeronMac/Tests` | feature, refactoring: sonnet high |
+| P3-5 | Data-only style packs drawn by `Canvas` (§3.3, D3): manifest schema, import validation, one optional still per state, badges and the outside-content mark always on top | `macos/HeronMac/**` | P3-4 | `swift test --package-path macos/HeronMac && grep -rq 'func test_packOutsideSchemaRejected' macos/HeronMac/Tests && grep -rq 'func test_packCannotHideBadges' macos/HeronMac/Tests && grep -rq 'func test_packMissingStateFallsBack' macos/HeronMac/Tests` | feature, refactoring: sonnet high |
+| P3-6 | Spoken persona changes from `Owner`-verdict turns, each through the approval card at the desk, and "Heron recognises you" copy (§5.4 item 2, §7). Starts only after Agent Link U9, U10 and U13 merge | `src/**` | PS-2 | `env -u OPENROUTER_API_KEY cargo test --locked --lib && cargo clippy --locked --all-targets -- -D warnings && env -u OPENROUTER_API_KEY bash eval/require-tests.sh --lib -- owner_verdict_persona_change_asks_at_desk talk_session_persona_change_refused` | hardest tasks: opus high |
+| verify | Full gate on the merged branch (P3-6 is gated separately: it ships only if Agent Link's identity work ships, and each phase works alone, §7) | `**` | PS-eval, P3-5 | `env -u OPENROUTER_API_KEY cargo test --locked && cargo clippy --locked --all-targets -- -D warnings && swift test --package-path macos/HeronMac && genesis audit-evaluator eval/persona/genesis.yaml --suite behavioral` | feature, refactoring: sonnet high |
 
 --------------------------------------------------------------------------------
 

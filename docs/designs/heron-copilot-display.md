@@ -19,7 +19,7 @@ Phase 2 is five pieces that build on the base doc's Accessibility (AX) driver:
 2.  **Its own cursor.** macOS has one system pointer. Heron acts through `AXPress` and `AXValue`, so it never moves the owner's pointer and never takes keyboard focus. A **ghost cursor** (a click-through overlay) glides to each element Heron acts on, so the owner can see what it is doing.
 3.  **A dedicated display.** The owner can give Heron one display (a real second screen, or a virtual one where macOS allows it). Heron moves only the windows it drives onto that display, refuses to act on windows outside it, and draws a thin border and a **Stop** control there.
 4.  **The clean sandbox VM.** An opt-in, clean macOS guest built with Apple's Virtualization.framework, for risky or throwaway jobs. It is not a copy of the owner's Mac.
-5.  **Checkout to the pay step.** The co-pilot fills carts and checkout forms, then always stops before the final pay button. It never presses it, never submits payment and never sees a card number (§8).
+5.  **Checkout to the pay step.** The co-pilot fills carts and checkout forms, then always stops before the final pay button. It never presses it, never submits payment and never sees a card number (§8). This is designed, not built: until the checkout unit lands, the driver has no `pay` class, and a pay button is an ordinary irreversible step card that **Allow once** presses (§8, "Status").
 
 Everything is **off by default**.
 
@@ -32,7 +32,8 @@ Everything is **off by default**.
 | `type` | posted key events to the target pid | Set `AXValue` (or `AXSelectedText` to insert at the caret) on the element. Key events are a step-card fallback |
 | Where Heron acts | the owner's whole desktop | optionally only one display (§4), or the sandbox VM (§5) |
 | VM | Alternative D: rejected | **A full clone stays rejected. A clean, opt-in sandbox VM is added** (§5) |
-| Payments | `buy`, `pay`, `checkout`… are irreversible: a step card | The final pay control is never pressed by Heron, not even after **Allow once**: Heron hands over (§8) |
+| Payments | `buy`, `pay`, `checkout`… are irreversible: a step card | The final pay control is never pressed by Heron, not even after **Allow once**: Heron hands over (§8; not built yet, see §8 "Status") |
+| Which turns get the computer tools | `offers_computer` on `ToolCtx`, set by `/api/chat` for the turn; `run_parked` and `act_on_suggestion` leave it false | No `ToolCtx` field. The bridge keeps a per-session offer (`src/computer/bridge.rs:386-416`): `run_chat` registers the session and run when the app's driver is ready, and the tools refuse when the session holds no offer. The offer is made for every non-spoken `run_chat` turn: typed `/api/chat` turns and runs started by approving a card (`src/server/cards.rs:37`, always a tainted session, so rule 6b asks before every action). `run_parked` and `act_on_suggestion` don't go through `run_chat`, so they make no offer of their own. The guard is keyed by session, not by turn, so a parked computer call approved while a typed turn is live in the same session would see that turn's offer; the core unit pins that case with a test. Siri's `/api/ask` doesn't go through `run_chat` either, so Siri turns get no offer. **Spoken turns never get one** (§1) |
 
 ## Goals
 
@@ -41,7 +42,7 @@ Everything is **off by default**.
 *   **P3.** With a dedicated display chosen, Heron refuses every action on a window whose frame is not on that display, and moves a window there (with `AXPosition`) only when the window belongs to a permitted app.
 *   **P4.** Heron never brings an app to the front without a step card.
 *   **P5.** The sandbox VM is clean, opt-in, Apple Silicon only, and shares at most one folder, read-only by default, and no clipboard by default.
-*   **P6.** Heron never presses a final pay control and never reads or types a card number, CVV or card expiry.
+*   **P6.** Heron never presses a final pay control and never reads or types a card number, CVV or card expiry. This holds only once the checkout unit (§8) lands; it does not hold on `main` today.
 *   **P7.** Every security invariant in this doc and the base doc has a unit test against a fake desktop. CI never posts real input, never reads the real screen and never boots a VM.
 
 ## Non-Goals
@@ -50,7 +51,7 @@ Everything is **off by default**.
 *   **Avatar "alive" animation.** Agent Link U8 owns `Avatar/`. This doc lists the wish (§9); the code stays there.
 *   **Screenshots.** Still none. The ghost cursor and the border are drawn from AX frames.
 *   **Settings UI in this phase's PRs.** `SettingsView.swift` is out of these PRs' reach (it is edited by Agent Link). Each switch is a `UserDefaults` key plus the core's `[computer]` keys, and a Settings tab is a follow-up.
-*   **Paying.** Heron never completes a payment (§8).
+*   **Paying.** Heron never completes a payment (§8, with its status and residual risk).
 
 ## Decisions (2026-12-15)
 
@@ -85,6 +86,7 @@ The owner delegated these design calls. Each is final for Phase 2; the safety st
 | Shared folder | one, read-only by default |
 | Clipboard sharing | off by default |
 | Network | off by default |
+| Guest helper reply (§5.3) | one JSON line of at most 1 MiB; at most 2,000 elements and depth 40 per observation; at most 2,000 characters per string; 10 s per call. Draft values, to be checked against PT-C1 trees |
 
 --------------------------------------------------------------------------------
 
@@ -110,7 +112,8 @@ The owner delegated these design calls. Each is final for Phase 2; the safety st
 
 The driver follows the base doc §1, §2, §4 and §7-§8 with the changes in the table above. Concretely:
 
-*   **The core** gains `src/computer/bridge.rs` (pending requests, the bound driver id, the core's permit copy, the drop guard) and `src/computer/tools.rs` (the five tools), registered only on macOS when `[computer] enabled = true`. The tools are refused unless a Mac app driver is bound and the turn came from `/api/chat` (the base doc's `offers_computer`; here kept in the bridge's per-session offer guard so `ToolCtx` and `agent.rs` stay unchanged).
+*   **The core** gains `src/computer/bridge.rs` (pending requests, the bound driver id, the core's permit copy, the drop guard) and `src/computer/tools.rs` (the five tools), registered only on macOS when `[computer] enabled = true`. The tools are refused unless a Mac app driver is bound and the session holds the bridge's per-session offer. This replaces the base doc's `offers_computer` field on `ToolCtx`, so `ToolCtx` and `agent.rs` stay unchanged; the "What changed" table lists which turns get the offer.
+*   **Spoken turns never get the computer tools.** A turn from Agent Link's utterance route (Talk or desk, any verdict, `Owner` included; agent-link.md §2 and §3) is not offered them: `run_chat` makes no offer when the turn is spoken (`src/server.rs:1270`). Agent Link's spoken-turn rule already asks for every change, but a voice that can start a drive at all could steer a permit sheet the owner approves by habit, so spoken turns stay out of computer use entirely. No test pins this yet; the core unit adds `spoken_turn_is_not_offered_computer_tools`.
 *   **The approvals** are `main`'s: `Policy::decide` rule 6b asks for a tainted computer action and for every irreversible one. The app's own step card is a second, independent check for irreversible targets, which a core that misclassified (or a compromised core) can't skip.
 *   **The app** has its own SSE subscription (`/api/events?driver=<id>`), its own small decoder for `computer_request` and `permit_ended`, and posts to `/api/computer/{ready,result,end}`. It does not change `CoreEvent`, `Wire` or `CoreClient` (Agent Link edits those).
 
@@ -133,7 +136,7 @@ The driver follows the base doc §1, §2, §4 and §7-§8 with the changes in th
 
 *   **Choosing.** The owner picks a display by its `CGDirectDisplayID` (stored as `heron.copilot.displayID`). The list is `NSScreen.screens` (real screens) plus, when `CGVirtualDisplay` resolves at run time (D2), "A virtual display". No choice means the whole desktop, as in the base doc.
 *   **Containment (P3).** `DisplayPolicy` (HeronCore, pure) answers for a window frame: `inside` when at least 90% of the window's area is on the display, else `outside`. Every `act` on a window that is `outside` answers `window_outside_display`. Observing it is allowed (it's read-only) but is marked so the model knows.
-*   **Moving windows.** `computer_open_app` and the first observation of a permitted app move that app's driven window onto the display with `AXPosition` (and `AXSize` clamped to the display's visible frame). Only windows of permitted, not hard-denied apps are moved; nothing else on the desktop moves.
+*   **Moving windows.** Only `computer_open_app` moves a window: it places the opened app's driven window on the display with `AXPosition` (and `AXSize` clamped to the display's visible frame). An observation never moves anything, because it is read-only. A permitted app's window that is already open off the display is reported as outside; the next action on it answers `window_outside_display`, and the run pauses with **Move back** on the pill (D3's button, here labelled for a window that was never on the display), so the owner's click moves it. Only windows of permitted, not hard-denied apps are moved; nothing else on the desktop moves. The code at this commit does the opposite: the only window move is in the driver's shared read path, on the first observation of each app (`DriverBridge.read`, `macos/HeronMac/Sources/HeronCore/ComputerUse/DriverBridge.swift:192`, calling `DedicatedDisplayOverlay.didFirstObserve`, `DedicatedDisplay.swift:68-72`), and `computer_open_app` reaches it only through that read. A follow-up moves the placement into `openApp` and takes it out of `read`.
 *   **Front.** Moving a window doesn't raise it. Raising (`AXRaise`) is a step card (P4).
 *   **The frame.** A second click-through panel draws a 3-point border around the display, and a small **Stop** button panel (the only part that takes clicks; `ignoresMouseEvents = false` only for that button's own small panel). **Stop** does what the stop shortcut does (base doc §4.5).
 
@@ -157,7 +160,7 @@ An opt-in, **clean** macOS guest. The owner creates it, installs macOS into it, 
 *   **Storage.** Each VM is a folder under Heron's home: `~/.heron/vm/<name>/` with `disk.img` (sparse), `aux.img` (`VZMacAuxiliaryStorage`), `hardware.bin` (`VZMacHardwareModel.dataRepresentation`), `machine.bin` (`VZMacMachineIdentifier`) and `spec.json`.
 *   **Lifecycle.** create (allocate, download/pick IPSW, install), start, stop (request stop, then force after 20 s), delete (stop, then remove the folder), each a state transition `VMLibrary` checks (you can't delete a running VM or start a deleted one).
 *   **Snapshot / reset to clean.** After setup the owner presses **Save clean state**, which makes an APFS clone (`clonefile(2)`) of `disk.img` and `aux.img` into `clean/`. **Reset to clean** stops the VM and clones them back. Clones cost no space until blocks change. On a volume without clone support the button is disabled with "This disk can't make instant copies".
-*   **Shared folder.** At most one directory, through `VZVirtioFileSystemDeviceConfiguration` with a `VZSingleDirectoryShare(directory: VZSharedDirectory(url:, readOnly: true))`. Read-only unless the owner turns it to read-write. The owner's home folder itself, `~/Library` and any folder containing `.heron` are refused as shares.
+*   **Shared folder.** At most one directory, through `VZVirtioFileSystemDeviceConfiguration` with a `VZSingleDirectoryShare(directory: VZSharedDirectory(url:, readOnly: true))`. Read-only unless the owner turns it to read-write. A folder is refused as a share when, after resolving symlinks, it **is or contains** the owner's home folder, or it **is, contains, or is inside** any of: `~/Library`, Heron's own folder `~/.heron` (and the core's configured home, if different), and the credential folders the core already refuses or treats as secrets (`src/permissions.rs:1056`): `~/.ssh`, `~/.aws`, `~/.gnupg`, `~/.kube`, `~/.docker`, `~/.config/gcloud`. So `~/.heron/vm/x` is refused (inside), `/Users` is refused (contains the home folder), and `~/Documents/Projects` is allowed. A share that holds a secret-looking file from that list (`.env`, `.netrc`, `.git-credentials`, `id_rsa`, `*.pem`) shows a warning but is not refused.
 *   **Clipboard.** Off by default: no `VZSpiceAgentPortAttachment` clipboard port is attached. Turning it on is per VM.
 *   **Network.** Off by default (no network device). On means `VZNATNetworkDeviceAttachment`; there is no bridged mode.
 *   **Entitlement.** The app needs `com.apple.security.virtualization`. It lives in `packaging/macos`, outside these PRs: a follow-up.
@@ -170,6 +173,15 @@ The host's AX API can't see inside a guest; a `VZVirtualMachineView` is one opaq
 *   The VM window is the "dedicated display" for a VM permit: the ghost cursor and the border are drawn on that window.
 *   Installing the guest helper inside the guest is a manual step in Phase 2 (copy from the shared folder); an installer is a follow-up.
 
+**The guest is untrusted.** The owner signs into things and installs apps inside the VM, so the guest helper's replies are treated like input from a stranger, not like the host's own AX reads:
+
+*   **Limits.** The guest helper truncates each string to 2,000 characters before sending. `RemoteDesktop` reads one newline-terminated JSON line per call and enforces the Draft parameters before parsing further: a line over 1 MiB, an observation with more than 2,000 elements or deeper than 40, a string over 2,000 characters, an unknown field, or a reply not received within 10 s closes the vsock connection and ends the VM permit with `guest_protocol_error`. The host truncates nothing; a reply over a limit is never partly trusted.
+*   **The host classifies.** The guest reports raw attributes (role, title, description, identifier, value, frame, the secure-field flag). The host's `Classifier` assigns `plain`, `irreversible`, `secure_field` (and `pay`, §8) itself, so a guest can't label a pay button `plain`. A guest-reported secure-field flag can only tighten (it can mark a field secure, never unmark one).
+*   **Card masking runs on the host too.** The §8 masking is applied to every guest observation in the host before it reaches the core, even though the guest helper also masks.
+*   **The channel only answers.** The host accepts vsock connections only on port 7843 from that VM, sends requests and reads replies. Nothing the guest sends is executed or written to the host, and the vsock channel carries only driver calls, never core API requests.
+*   **Observations are outside content**, as every observation already is (base doc §2: `untrusted_output`, wrapped and tainting).
+*   **Residual risk.** A compromised guest can still report a pay button with a harmless title and role, or hide a card field's secure flag and present its text as a plain label. The host's checks can only judge what the guest reports. Card-shaped values are still masked by shape (§8), and D6 allows checkout in the VM, so a purchase in the VM rests on the owner's own review at the handover and on the step card for every irreversible action.
+
 ### 6. Off by default
 
 | Switch | Where | Default |
@@ -178,7 +190,7 @@ The host's AX API can't see inside a guest; a `VZVirtualMachineView` is one opaq
 | Ghost cursor | `heron.copilot.ghostCursor` | on when computer use is on |
 | Dedicated display | `heron.copilot.displayID` | none (whole desktop) |
 | Sandbox VM | `heron.sandboxVM.enabled` | off |
-| Checkout handover | part of the driver; no switch can make Heron press pay | always on |
+| Checkout handover | part of the driver; no switch can make Heron press pay (§8, not built yet) | always on |
 
 ### 7. Security invariants and their tests
 
@@ -193,24 +205,30 @@ The host's AX API can't see inside a guest; a `VZVirtualMachineView` is one opaq
 | S7 | Bringing an app to the front needs a step card | `test_activateNeedsStepCard`, `test_openAppDoesNotActivate` |
 | S8 | The ghost cursor panel can't take clicks or focus | `test_ghostPanelSpecIsClickThrough` |
 | S9 | Actions outside the dedicated display are refused | `test_actionOutsideDisplayRefused` |
-| S10 | Only permitted apps' windows are moved | `test_onlyPermittedWindowsMove` |
+| S10 | Only permitted apps' windows are moved, and an observation never moves a window | `test_onlyPermittedWindowsMove`, `test_observationNeverMovesWindow` (new; today's first-observation move fails it) |
 | S11 | At most two VMs | `test_thirdVMRefused` |
 | S12 | VM sharing defaults: read-only folder, no clipboard, no network | `test_newVMDefaultsAreClosed` |
-| S13 | Home, Library and Heron's own folder can't be shared | `test_sharingHomeOrHeronRefused` |
+| S13 | The home folder (or a folder containing it) can't be shared; Library, Heron's own folder and the credential folders can't be shared, nor any folder inside or containing them | `test_sharingHomeOrHeronRefused`, `test_sharingInsideHeronOrCredentialFolderRefused` (new) |
 | S14 | Intel refuses with a clear message | `test_intelHostRefusedWithMessage` |
-| S15 | A final pay control is never pressed | `test_payButtonIsHandedOverNeverPressed` |
+| S15 | A final pay control is never pressed (not built, §8) | `test_payButtonIsHandedOverNeverPressed` |
 | S16 | Card fields are never read or typed | `test_cardFieldsNeverReadOrTyped` |
 | S17 | Stop clears the permit without the core | `test_stopClearsPermitWithoutCore` |
+| S18 | A guest reply over a limit or outside the schema ends the VM permit; the host classifies guest elements | `test_guestReplyOverLimitEndsPermit`, `test_hostClassifiesGuestElements` (new) |
+| S19 | Spoken turns are never offered the computer tools | `spoken_turn_is_not_offered_computer_tools` (Rust, new; the rule is in code at `src/server.rs:1270` but untested) |
 
 ### 8. Checkout to the pay step
 
 The owner's words (2026-12-15): the co-pilot fills carts and checkout forms, then always stops before the final pay button for the owner's explicit approval. It never submits payment and never sees card numbers.
+
+**Status: designed, not built.** The driver on `main` has no `pay` class. `ElementClass` is `plain`, `text_input`, `secure_field` and `irreversible` (`macos/HeronMac/Sources/HeronCore/ComputerUse/Classifier.swift:4-9`), and `pay`, `buy`, `order`, `checkout` and `purchase` are only entries in `irreversiblePhrases` (`Classifier.swift:16-21`). So today a pay button gets an irreversible step card, and **Allow once** presses it. The expiry words are not in `securePhrases` (`Classifier.swift:13-14`) either. Everything below, and every "never presses pay" in this doc, holds only once the checkout unit (Work units, "(later)") lands with S15 and S16 passing.
 
 **What Heron does.** Inside a permit whose goal is a purchase, Heron adds items to the cart, sets quantities, picks shipping options and fills name, address, phone and email fields, all through AX (§2), each through the normal checks (the base doc §4.2). Typing is allowed only if the permit allows it.
 
 **The handover.** A **pay control** is any pressable element (base doc §4.3 roles) whose title, description or identifier matches, as a whole word or phrase: `pay`, `pay now`, `place order`, `place your order`, `complete purchase`, `complete order`, `buy now`, `submit order`, `confirm and pay`, `confirm purchase`, `subscribe and pay`, `authorize payment`, or a `pay with …` / `pay $…` label; plus an Apple Pay button (`AXButton` with identifier or description containing `apple pay`).
 
 *   A pay control is a new class, **`pay`**, above `irreversible`. `DriverBridge` never acts on it: not after **Allow once**, not in any mode, not with any setting. An action on a `pay` element answers `pay_handover`.
+*   **Fail closed.** The phrase list is English and can't name every shop's button, so it is not the only trigger. In a **checkout context** (the permit's goal is a purchase, or the window shows a card field, a saved-card picker, an Apple Pay button or a pay control from the list), every pressable element is `pay` when it is `irreversible`, has no title, description or identifier (an icon-only button), or the app is running in a language other than English (how the driver detects the running localisation is settled in the checkout unit, with PT-C1). Outside a checkout context the list alone applies. Handing over a button that wasn't the pay button costs the owner one click; pressing one that was costs money.
+*   **Residual risk.** A control that charges money, labelled with words outside the list (`Continue`, `Get`, `Done`), in an English app, with no card field, saved card or Apple Pay button on screen (one-click buying with a stored payment method), in a permit whose goal isn't a purchase, is `irreversible` or `plain`, not `pay`. If `irreversible`, it gets a step card that **Allow once** presses; if `plain`, it gets no step card from the app. Either way the core's rule 6b still asks before the action, because the run's first observation tainted the session (the observation tools are `untrusted: true`, `src/computer/tools.rs:244-269`). So the owner's own approval of a card naming that button is the last check, and an owner who approves by habit can pay. Hard-denied browsers (CQ4, D6) keep the largest class of such pages out of reach.
 *   On `pay_handover` the driver ends its own action, glides the ghost cursor to the button, draws a ring around it, and shows the **handover card**: "Ready to pay in <app>. Check the order, then press <button title> yourself." with **I'll pay** (dismisses the card; Heron does nothing more) and **Stop driving**. The model is told: "Heron stops before payment. The owner will review and pay."
 *   The run then **pauses** (base doc §4.5) until the owner resumes it from the pill, so Heron can't keep acting on the page while the owner reviews it.
 *   Pressing pay is the owner's own physical click. Heron does not watch for it and does not press anything for them.
@@ -224,7 +242,7 @@ The owner's words (2026-12-15): the co-pilot fills carts and checkout forms, the
 
 **Where it works.** See D6: native shopping apps the owner allows, on the host or in the VM; never a browser. The class, the handover and the masking are pure HeronCore code tested on fixture trees.
 
-**Tests:** `test_payButtonIsHandedOverNeverPressed`, `test_payClassBeatsAllowOnce`, `test_applePayButtonIsPay`, `test_cardFieldsNeverReadOrTyped`, `test_expiryFieldIsSecure`, `test_cardDigitsMaskedInObservation`, `test_savedCardChoiceNeedsStepCard`, `test_handoverPausesRun`.
+**Tests:** `test_payButtonIsHandedOverNeverPressed`, `test_payClassBeatsAllowOnce`, `test_applePayButtonIsPay`, `test_unlabelledButtonInCheckoutIsPay`, `test_irreversibleInCheckoutIsPay`, `test_nonEnglishCheckoutButtonIsPay`, `test_cardFieldsNeverReadOrTyped`, `test_expiryFieldIsSecure`, `test_cardDigitsMaskedInObservation`, `test_savedCardChoiceNeedsStepCard`, `test_handoverPausesRun`.
 
 ### 9. Avatar "alive" polish (Phase 2, Agent Link territory)
 
@@ -249,7 +267,8 @@ The owner wants the avatar to feel alive in Phase 2 (idle breathing, a glance to
 | #217 | `review/copilot-ghost-cursor` | Swift: ghost cursor path and panel | #214 (stacked) |
 | #218 | `review/copilot-display` | Swift: display policy, window moves, border and Stop | #217 (stacked) |
 | #220 | `review/copilot-sandbox-vm` | Swift: VM library, spec, clone/reset, Virtualization config and window, guest `RemoteDesktop` | #218 (stacked; needs `Desktop.moveWindow`) |
-| (later) | | checkout handover code (§8), S15/S16 | #214 |
+| (later) | | checkout handover code (§8: the `pay` class, the fail-closed rule, the expiry words, masking), S15/S16. Until it merges, P6 does not hold | #214 |
+| (later) | | follow-ups from the 2026-12-18 review: S10's observation rule (move the placement from `DriverBridge.read` into `openApp`), S13's inside/contains share check, S18's guest limits, S19's spoken-turn test | #218, #220, #213 |
 
 ## Follow-ups outside these PRs (fenced paths)
 
