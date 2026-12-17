@@ -1,3 +1,4 @@
+import AppKit
 import CoreGraphics
 import XCTest
 @testable import HeronCore
@@ -17,16 +18,22 @@ final class RecordingGhostView: GhostCursorView, @unchecked Sendable {
 }
 
 final class GhostCursorTests: XCTestCase {
-    func test_ghostPanelSpecIsClickThrough() {
-        let spec = OverlayPanelSpec.ghost
-        XCTAssertTrue(spec.ignoresMouseEvents, "it can't take a click")
-        XCTAssertFalse(spec.canBecomeKey, "it can't take keyboard focus")
-        XCTAssertFalse(spec.canBecomeMain)
-        XCTAssertTrue(spec.nonactivating)
-        XCTAssertTrue(spec.borderless)
-        XCTAssertTrue(spec.excludedFromCapture)
-        XCTAssertTrue(spec.joinsAllSpaces && spec.fullScreenAuxiliary && spec.ignoresCycle)
-        XCTAssertEqual(OverlayPanelSpec.border, spec, "the display border is drawn the same way")
+    @MainActor
+    func test_ghostPanelCannotTakeClicksFocusOrCaptures() async {
+        _ = NSApplication.shared
+        // Built as the app builds it (GhostCursorPanel.make).
+        let panel = OverlayPanel(contentRect: NSRect(x: 0, y: 0, width: 38, height: 38), styleMask: [.borderless, .nonactivatingPanel],
+                                 backing: .buffered, defer: false)
+        OverlayPanelSpec.ghost.apply(to: panel)
+        XCTAssertTrue(panel.ignoresMouseEvents, "it can't take a click")
+        XCTAssertFalse(panel.canBecomeKey, "it can't take keyboard focus")
+        XCTAssertFalse(panel.canBecomeMain)
+        XCTAssertEqual(panel.sharingType, .none, "left out of screen captures")
+        XCTAssertTrue(panel.collectionBehavior.isSuperset(of: [.canJoinAllSpaces, .stationary, .fullScreenAuxiliary, .ignoresCycle]))
+        XCTAssertEqual(panel.level, .screenSaver)
+        XCTAssertFalse(panel.hidesOnDeactivate)
+        XCTAssertFalse(panel.isOpaque)
+        XCTAssertEqual(OverlayPanelSpec.border, OverlayPanelSpec.ghost, "the display border is drawn the same way")
     }
 
     func test_ghostPathConvertsAXToCocoa() {
@@ -35,17 +42,20 @@ final class GhostCursorTests: XCTestCase {
         XCTAssertEqual(p, CGPoint(x: 120, y: 980))
     }
 
-    func test_ghostGlideIsEasedAndBounded() {
-        let a = CGPoint(x: 0, y: 0)
-        XCTAssertEqual(GhostCursor.duration(from: a, to: CGPoint(x: 1, y: 0)), GhostCursor.minGlide)
-        XCTAssertEqual(GhostCursor.duration(from: a, to: CGPoint(x: 10_000, y: 0)), GhostCursor.maxGlide)
-        let path = GhostCursor.path(from: a, to: CGPoint(x: 900, y: 0))
-        XCTAssertEqual(path.last, CGPoint(x: 900, y: 0), "it ends on the target")
-        XCTAssertEqual(GhostCursor.ease(0), 0)
-        XCTAssertEqual(GhostCursor.ease(1), 1)
-        XCTAssertLessThan(GhostCursor.ease(0.1), 0.1, "slow start")
-        XCTAssertGreaterThan(GhostCursor.ease(0.9), 0.9, "slow finish")
-        XCTAssertEqual(path.map(\.x), path.map(\.x).sorted(), "it never doubles back")
+    func test_glideTimeFollowsDistanceWithinBounds() async {
+        let view = RecordingGhostView()
+        let overlay = GhostCursorOverlay(view: view, primaryHeight: { 1000 })
+        // Element frames whose centres are at x = 5, 15, 5005 and 4465.
+        for x: CGFloat in [0, 10, 5_000, 4_460] {
+            await overlay.willAct(on: CGRect(x: x, y: 0, width: 10, height: 10), bundleID: Fixture.notes)
+        }
+        let seconds = view.glides.map { $0.1 }
+        XCTAssertEqual(seconds.count, 4)
+        XCTAssertEqual(seconds[0], GhostCursor.minGlide, "the first glide has nowhere to come from")
+        XCTAssertEqual(seconds[1], GhostCursor.minGlide, "a short hop still takes the shortest glide")
+        XCTAssertEqual(seconds[2], GhostCursor.maxGlide, "a long jump is capped")
+        XCTAssertEqual(seconds[3], 540 / GhostCursor.pointsPerSecond, accuracy: 1e-9, "in between, time follows distance")
+        XCTAssertEqual(view.glides.map { $0.0.x }, [5, 15, 5_005, 4_465], "each glide ends on the element's centre")
     }
 
     func test_ghostCursorIsOnUnlessTurnedOff() {

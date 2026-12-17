@@ -197,12 +197,24 @@ final class SystemDesktop: Desktop, @unchecked Sendable {
         return ok
     }
 
-    func hitTest(_ point: CGPoint) -> ElementInfo? {
+    func hitTest(_ point: CGPoint) -> DesktopHit? {
         var found: AXUIElement?
         guard AXUIElementCopyElementAtPosition(systemWide, Float(point.x), Float(point.y), &found) == .success, let el = found else { return nil }
         let label = [string(el, "AXTitle"), string(el, "AXPlaceholderValue")].first { !$0.isEmpty } ?? ""
-        return ElementInfo(n: 0, role: string(el, "AXRole"), subrole: string(el, "AXSubrole"), label: label, frame: frame(el))
+        var pid: pid_t = 0
+        let owner = AXUIElementGetPid(el, &pid) == .success ? NSRunningApplication(processIdentifier: pid)?.bundleIdentifier : nil
+        let ownerPid: Int32? = AXUIElementGetPid(el, &pid) == .success ? pid : nil
+        return DesktopHit(element: ElementInfo(n: 0, role: string(el, "AXRole"), subrole: string(el, "AXSubrole"), label: label, frame: frame(el)),
+                          bundleID: owner, pid: ownerPid)
     }
+
+    func processID(bundleID: String) -> Int32? {
+        NSRunningApplication.runningApplications(withBundleIdentifier: bundleID).first?.processIdentifier
+    }
+
+    func displayBounds() -> [CGRect] { displays() }
+
+    func pasteboardText() -> String? { NSPasteboard.general.string(forType: .string) }
 
     // MARK: Posted input (fallback only, after a step card)
 

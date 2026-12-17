@@ -49,6 +49,9 @@ public enum KeyChords {
         }
     }
 
+    /// Cmd+V types the clipboard, so it goes through the typing rules first.
+    public static func pastes(_ c: KeyChord) -> Bool { c.cmd && !c.shift && c.key == "v" }
+
     /// Key presses that show a step card. `focused` is the class and role of the focused element.
     public static func irreversible(_ c: KeyChord, focusedClass: ElementClass?, focusedRole: String?) -> Bool {
         guard !c.cmd, !c.shift else { return false }
