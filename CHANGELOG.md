@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+## 0.4.0 — 2026-12-17
+
+- Tasks can run as plan–act–verify executions: a plan is checked against its acceptance criteria, each step's progress survives a restart, and an action interrupted by a crash waits for the owner instead of repeating. Projects keep their own context, triggers start work from events, and memory comes with explanations. The data format moves to 11, with a snapshot taken before the upgrade (#244).
+- Heron can answer as a bot on Slack (Socket Mode), Discord (Gateway), Microsoft Teams (preview, behind a flag) and its own email mailbox (IMAP IDLE and SMTP), all on one shared, allow-listed bot core (#239, #240, #241, #242; design in docs/designs/bot-everywhere.md, #238).
+- Personas gain a self-model and versioned adaptive traits (Phase 3, slice 1). The data format moves to 10 (#237).
+- Settings › Model in the Mac app accepts API key models from OpenAI and Anthropic (#236).
+- Core fix: memory trust is preserved, and cached vectors are shared (#243).
+- Safety (M-1): once a conversation has read outside content or a credential, every web fetch, search, connected-app call, external write and shell command asks first, once, in Ask and read-only mode, and in Auto mode for conversations from an outside channel (#215).
+
 - The Mac app can update itself with Sparkle 2: a daily check and Heron › Check for Updates…, with updates signed by an EdDSA key so it works without an Apple Developer ID. It stays off until the owner adds the keys (docs/designs/sparkle-updater.md), and the first build with it is installed by hand once. Releases add `Heron-macos-universal.zip`, the update archive, and `appcast.xml`.
 
 - The Mac app speaks. Replies can be read aloud (Settings › Voice › Read replies aloud, off by default) in Heron's own voice, which is now kept in the core with the other settings. The voice picker plays a sample before you choose and lists only voices this Mac can use. Speech goes through one audio engine with Apple's echo cancelling, the system voice included, and stops when you say stop or press Talk. Settings › Voice can find espeak-ng for better pronunciation.

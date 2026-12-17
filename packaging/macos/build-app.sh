@@ -251,7 +251,11 @@ fi
 mkdir -p "$STAGE"
 cp -R "$APP" "$STAGE/"
 ln -s /Applications "$STAGE/Applications"
-hdiutil create -volname "Heron $VERSION" -srcfolder "$STAGE" -ov -format UDZO "$DMG"
+# hdiutil's own -srcfolder estimate can run short of the bundled Kokoro model ("No space left on
+# device" inside the new volume), so size the image from the staged folder plus a fifth and 64 MB.
+STAGE_MB=$(du -sm "$STAGE" | cut -f1)
+hdiutil create -volname "Heron $VERSION" -srcfolder "$STAGE" -size "$((STAGE_MB + STAGE_MB / 5 + 64))m" \
+  -ov -format UDZO "$DMG"
 rm -rf "$STAGE"
 if [ "$MODE" = sign ]; then
   codesign --force --timestamp --sign "$CODESIGN_IDENTITY" "$DMG"
