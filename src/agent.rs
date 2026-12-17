@@ -1710,7 +1710,7 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
-    async fn after_outside_content_nothing_outbound_or_lasting_happens_unasked() {
+    async fn after_outside_content_nothing_outbound_or_trusted_happens_unasked() {
         let ws = tempfile::tempdir().unwrap();
         let llm = ScriptedLlm::new(vec![
             ScriptedLlm::tool_call("search_knowledge", json!({"query": "invoice"})),
@@ -1728,9 +1728,10 @@ pub(crate) mod tests {
         // ...no job is left behind to run later with nobody watching...
         assert!(s.messages[6].text().starts_with("Permission denied"), "{}", s.messages[6].text());
         assert!(agent.store.list_schedules().unwrap().is_empty());
-        // ...and a "fact" the page wanted planted is not saved without the user either.
-        assert!(s.messages[8].text().starts_with("Permission denied"), "{}", s.messages[8].text());
-        assert!(agent.store.list_memories(None, 10).unwrap().is_empty());
+        // ...and a "fact" the page wanted planted is kept only as unconfirmed: saving it does not ask
+        // (D2, Heron's own notes), but it is never part of what Heron takes as settled.
+        assert!(s.messages[8].text().contains("unconfirmed"), "{}", s.messages[8].text());
+        assert!(agent.store.list_memories(None, 10).unwrap().iter().all(|m| !m.confirmed));
         assert!(agent.memory.core(10).unwrap().is_empty());
 
         // Addresses the user typed, or a tool returned, are remembered as safe to read.
