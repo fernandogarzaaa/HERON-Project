@@ -311,3 +311,27 @@ async fn create_trigger(State(st): S, Json(b): Json<Value>) -> ApiResult {
     st.app.store.set_schedule_enabled(id, false)?;
     Ok(Json(json!(st.app.store.get_schedule(id).ok_or_else(|| not_found("trigger"))?)))
 }
+
+#[cfg(test)]
+mod tests {
+    use crate::llm::ScriptedLlm;
+    use serde_json::{json, Value};
+    use std::sync::Arc;
+
+    #[tokio::test]
+    async fn a_trigger_prompt_names_the_event_placeholder_for_the_renderer_to_wrap() {
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = crate::config::Config { home: dir.path().join("home"), ..Default::default() };
+        cfg.ensure_home().unwrap();
+        std::fs::create_dir_all(dir.path().join("ws")).unwrap();
+        let store = crate::store::Store::open(&dir.path().join("home/heron.db")).unwrap();
+        let app = Arc::new(crate::app::App::assemble(cfg, dir.path().join("ws"), store, Arc::new(ScriptedLlm::new(vec![]))).await.unwrap());
+        let state = super::ServerState::new(app, "test-token".into(), true, crate::oauth::ProviderHttp::Live);
+        let body = json!({"name": "Mail", "kind": "email", "pattern": "", "prompt": "Summarise it"});
+        let Ok(axum::Json(reply)) = super::create_trigger(axum::extract::State(state), axum::Json(body)).await else { panic!("the trigger was refused") };
+        let workflow: Value = serde_json::from_str(reply["workflow"].as_str().unwrap()).unwrap();
+        let prompt = workflow["steps"][0]["do"]["prompt"].as_str().or_else(|| workflow["steps"][0]["prompt"].as_str()).unwrap();
+        assert!(prompt.contains("{{ trigger.event }}"), "the event is wrapped when the prompt is rendered, not here");
+        assert!(prompt.starts_with("Summarise it"), "the owner's own words stay outside the wrapper");
+    }
+}

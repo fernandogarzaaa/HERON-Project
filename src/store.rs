@@ -2497,6 +2497,11 @@ impl Store {
         self.db().query_row("SELECT COALESCE(MAX(id),0) FROM knowledge", [], |r| r.get(0)).unwrap_or(0)
     }
 
+    /// The newest knowledge id of a source family: the bare base and every `base:<account>`.
+    pub fn max_knowledge_id_family(&self, base: &str) -> i64 {
+        self.db().query_row(&format!("SELECT COALESCE(MAX(id),0) FROM knowledge WHERE {}", family_match("source", "?1")), [base], |r| r.get(0)).unwrap_or(0)
+    }
+
     /// The conversation the user last said something in (empty ones, opened and closed, do not count).
     pub fn last_conversation(&self) -> Option<String> {
         self.db().query_row("SELECT s.id FROM sessions s WHERE EXISTS (SELECT 1 FROM messages m WHERE m.session_id=s.id) ORDER BY s.updated_at DESC LIMIT 1", [], |r| r.get(0)).ok()
