@@ -458,7 +458,7 @@ pub async fn sync_email(app: &App) -> Result<usize> {
             changed += 1;
         }
         // Smart triage reads these. DMARC counts only from the owner's own server's header.
-        let dmarc = crate::mail::dmarc_pass(&m.auth_results, &[email.authserv_id.as_str()]);
+        let dmarc = crate::mail::dmarc_pass(&m.auth_results, &[email.authserv_id.as_str()], &m.sender);
         app.store.set_mail_auth("email", &m.id, Some(m.sender.as_str()).filter(|s| !s.is_empty()), dmarc)?;
     }
     Ok(changed)

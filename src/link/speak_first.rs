@@ -145,6 +145,15 @@ pub fn set_mute(store: &Store, minutes: i64, now_ms: i64) -> anyhow::Result<Opti
     Ok(Some(until))
 }
 
+/// "Not now" heard by the microphone: mute for `minutes` from `now_ms`, unless a longer mute is
+/// already in force, which stays. Spoken input only makes Heron quieter, so an unverified voice
+/// cannot shorten a mute the owner set. The end now in force.
+pub fn extend_mute(store: &Store, minutes: i64, now_ms: i64) -> anyhow::Result<i64> {
+    let until = now_ms.saturating_add(minutes.max(0).saturating_mul(60_000)).max(muted_until(store, now_ms).unwrap_or(i64::MIN));
+    store.kv_set(MUTE_KEY, &until.to_string())?;
+    Ok(until)
+}
+
 /// Read a `POST /api/link/mute` body: `{"minutes": 0..=1440}`. The error is the message for a 400.
 pub fn parse_mute(body: &Value) -> std::result::Result<i64, String> {
     let minutes = body.get("minutes").and_then(Value::as_i64).ok_or("minutes is required: a whole number from 0 to 1440")?;
@@ -255,6 +264,12 @@ mod tests {
         for bad in [json!({"minutes": 1441}), json!({"minutes": -1}), json!({"minutes": "60"}), json!({"minutes": 1.5}), json!({})] {
             assert!(parse_mute(&bad).is_err(), "{bad}");
         }
+        // A spoken "not now" never shortens a mute; it does lengthen a shorter one.
+        set_mute(&store, 120, NOW).unwrap();
+        assert_eq!(extend_mute(&store, 60, NOW).unwrap(), NOW + 7_200_000);
+        assert_eq!(muted_until(&store, NOW), Some(NOW + 7_200_000));
+        set_mute(&store, 10, NOW).unwrap();
+        assert_eq!(extend_mute(&store, 60, NOW).unwrap(), NOW + 3_600_000);
         let muted = GateState { muted_until_ms: Some(NOW + 1), ..open() };
         assert_eq!(decide(&alert("a"), &muted, &someone(), None, NOON, NOW), Delivery::Silent);
         assert_eq!(decide(&alert("a"), &muted, &someone(), None, NOON, NOW + 1), Delivery::Speak { details: false });

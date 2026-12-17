@@ -702,6 +702,47 @@ fn to_v7(conn: &Connection) -> Result<()> {
     Ok(())
 }
 
+/// One stored copy of a mail, as [`Store::mail_count_from`] and [`Store::mail_auth`] compare them.
+struct MailCopy {
+    id: i64,
+    message_id: Option<String>,
+    ts: i64,
+    title: String,
+    dmarc_failed: bool,
+}
+
+impl MailCopy {
+    /// Whether two rows from one sender are the same mail: the same Message-ID when both have one,
+    /// else the same date and subject.
+    fn same_mail(&self, other: &MailCopy) -> bool {
+        match (&self.message_id, &other.message_id) {
+            (Some(a), Some(b)) => a == b,
+            _ => self.ts == other.ts && self.title == other.title,
+        }
+    }
+}
+
+/// Which mail each copy is: copies of one mail share the lowest index among them, through a chain of
+/// copies (IMAP and the Mail app share a Message-ID, an OAuth copy only a date and subject).
+fn mail_groups(copies: &[MailCopy]) -> Vec<usize> {
+    let mut groups: Vec<usize> = (0..copies.len()).collect();
+    loop {
+        let next: Vec<usize> = copies.iter().zip(&groups).map(|(copy, own)| copies.iter().zip(&groups).filter(|(c, _)| c.same_mail(copy)).map(|(_, g)| *g).fold(*own, usize::min)).collect();
+        if next == groups {
+            return groups;
+        }
+        groups = next;
+    }
+}
+
+/// The Message-ID a mail row's `ref` holds, without brackets and lowercased: IMAP keeps the header as
+/// received, the Mail app sends it bare. `None` for a ref that is no Message-ID: a provider's own id,
+/// or IMAP's `date|from|subject` stand-in.
+fn message_id(reference: &str) -> Option<String> {
+    let id = reference.trim().trim_start_matches('<').trim_end_matches('>').trim().to_ascii_lowercase();
+    (id.contains('@') && !id.contains(['|', ' ', '<', '>'])).then_some(id)
+}
+
 /// To format 8: who sent a mail row, and whether the owner's own receiving server saw it pass DMARC
 /// (1 pass, 0 fail, NULL unknown). Smart triage reads both; other rows leave them NULL.
 fn to_v8(conn: &Connection) -> Result<()> {
@@ -1999,21 +2040,45 @@ impl Store {
     }
 
     /// The sender and DMARC result stored with a knowledge row; both `None` when unknown or absent.
+    /// One mail can be stored more than once (IMAP, the Mail app, an OAuth account): when DMARC
+    /// failed on any copy of it, every copy reads as failed, so a twin stored with no result cannot
+    /// pass for the sender.
     pub fn mail_auth(&self, id: i64) -> (Option<String>, Option<bool>) {
-        self.db().query_row("SELECT sender, dmarc_pass FROM knowledge WHERE id=?", [id], |r| Ok((r.get(0)?, r.get(1)?))).optional().ok().flatten().unwrap_or((None, None))
+        let (sender, dmarc_pass): (Option<String>, Option<bool>) =
+            self.db().query_row("SELECT sender, dmarc_pass FROM knowledge WHERE id=?", [id], |r| Ok((r.get(0)?, r.get(1)?))).optional().ok().flatten().unwrap_or((None, None));
+        let Some(address) = sender.as_deref().filter(|_| dmarc_pass != Some(false)) else { return (sender, dmarc_pass) };
+        let copies = self.mail_copies(address);
+        let groups = mail_groups(&copies);
+        let mine = copies.iter().zip(&groups).find(|(c, _)| c.id == id).map(|(_, g)| *g);
+        let vetoed = copies.iter().zip(&groups).any(|(c, g)| c.dmarc_failed && Some(*g) == mine);
+        (sender, if vetoed { Some(false) } else { dmarc_pass })
     }
 
-    /// How many mail rows from `sender` are dated in `[from, before)`, leaving out the row `except`
-    /// and any whose DMARC failed.
+    /// How many mails from `sender` are dated in `[from, before)`, leaving out the row `except` and
+    /// its other copies, and any mail whose DMARC failed on any copy. A mail stored more than once
+    /// counts once.
     pub fn mail_count_from(&self, sender: &str, from: i64, before: i64, except: i64) -> usize {
-        self.db()
-            .query_row(
-                "SELECT COUNT(*) FROM knowledge WHERE sender=? AND ts>=? AND ts<? AND id<>? AND (dmarc_pass IS NULL OR dmarc_pass<>0)",
-                params![sender, from, before, except],
-                |r| r.get::<_, i64>(0),
-            )
-            .map(|n| n.max(0) as usize)
-            .unwrap_or(0)
+        let copies = self.mail_copies(sender);
+        let groups = mail_groups(&copies);
+        let left_out: Vec<usize> = copies.iter().zip(&groups).filter(|(c, _)| c.dmarc_failed || c.id == except).map(|(_, g)| *g).collect();
+        let mut mails: Vec<usize> = copies.iter().zip(&groups).filter(|(c, g)| c.ts >= from && c.ts < before && !left_out.contains(g)).map(|(_, g)| *g).collect();
+        mails.sort_unstable();
+        mails.dedup();
+        mails.len()
+    }
+
+    /// Every stored mail row from `sender`, for telling copies of one mail apart.
+    fn mail_copies(&self, sender: &str) -> Vec<MailCopy> {
+        let db = self.db();
+        let Ok(mut st) = db.prepare("SELECT id, ref, ts, title, dmarc_pass FROM knowledge WHERE sender=?") else { return vec![] };
+        let copies = st
+            .query_map([sender], |r| {
+                let reference: String = r.get(1)?;
+                Ok(MailCopy { id: r.get(0)?, message_id: message_id(&reference), ts: r.get(2)?, title: r.get(3)?, dmarc_failed: r.get::<_, Option<bool>>(4)? == Some(false) })
+            })
+            .map(|rows| rows.flatten().collect())
+            .unwrap_or_default();
+        copies
     }
 
     /// Atomically replace a bounded provider snapshot. Unchanged records keep
@@ -2421,6 +2486,68 @@ fn grant_rule_ok(rule: &str) -> bool {
 mod tests {
     use super::*;
 
+    /// One mail row as each source stores it: `(source, ref, subject, ts, dmarc)`.
+    fn add_mail(store: &Store, rows: &[(&str, &str, &str, i64, Option<bool>)]) -> Vec<i64> {
+        rows.iter()
+            .map(|(source, reference, subject, ts, dmarc)| {
+                store.upsert_knowledge(source, reference, subject, "From: Dana <dana@bank.test>\n\nwire the money", *ts).unwrap();
+                store.set_mail_auth(source, reference, Some("dana@bank.test"), *dmarc).unwrap();
+                store.db().query_row("SELECT id FROM knowledge WHERE source=? AND ref=?", params![source, reference], |r| r.get(0)).unwrap()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn dmarc_fail_on_one_copy_vetoes_its_twins() {
+        let store = Store::in_memory().unwrap();
+        let now = 1_800_000_000;
+        // A forged mail read over IMAP fails DMARC; the Mail app and an OAuth account store copies
+        // with no result. IMAP keeps the Message-ID with brackets, the Mail app sends it bare.
+        let ids = add_mail(&store, &[
+            ("email", "<Forged-1@bank.test>", "Wire today", now, Some(false)),
+            ("mail_local", "forged-1@bank.test", "Wire today", now + 2, None),
+            // No Message-ID on either side: the same date and subject are the same mail. An OAuth
+            // copy matches only when its provider's date equals the Date header IMAP read.
+            ("email", "Mon, 1 Jan 2027 09:00:00 +0000|Dana <dana@bank.test>|Invoice", "Invoice", now - 600, Some(false)),
+            ("oauth_google_mail", "18c0ffee", "Invoice", now - 600, None),
+            // Another mail from the same address is untouched, as is an OAuth copy dated otherwise.
+            ("mail_local", "real-2@bank.test", "Lunch", now - 60, None),
+            ("oauth_google_mail", "18c0ffef", "Wire today", now + 5, None),
+        ]);
+        for twin in [ids[1], ids[3]] {
+            assert_eq!(store.mail_auth(twin), (Some("dana@bank.test".into()), Some(false)), "row {twin}");
+            assert_eq!(crate::link::triage::sender_gate(true, true, store.mail_auth(twin).1), crate::link::triage::Gate::Ineligible);
+        }
+        assert_eq!(store.mail_auth(ids[4]).1, None, "a different Message-ID");
+        assert_eq!(store.mail_auth(ids[5]).1, None, "the same subject at another time, with no Message-ID");
+        assert_eq!(store.mail_auth(ids[0]).1, Some(false));
+    }
+
+    #[test]
+    fn known_sender_count_ignores_duplicate_copies() {
+        let store = Store::in_memory().unwrap();
+        let now = 1_800_000_000;
+        // Two real mails, each stored by IMAP and by the Mail app: two mails, not four.
+        let ids = add_mail(&store, &[
+            ("email", "<a@bank.test>", "One", now - 300, Some(true)),
+            ("mail_local", "a@bank.test", "One", now - 300, None),
+            ("email", "<b@bank.test>", "Two", now - 200, None),
+            ("mail_local", "b@bank.test", "Two", now - 199, None),
+            // This mail, and its own copy with a slightly earlier date, are not earlier mail.
+            ("email", "<this@bank.test>", "Now", now, None),
+            ("mail_local", "this@bank.test", "Now", now - 1, None),
+        ]);
+        assert_eq!(store.mail_count_from("dana@bank.test", 0, now, ids[4]), 2);
+        // A chain of copies is one mail: IMAP and the Mail app share a Message-ID, and an OAuth copy
+        // shares the Mail app's date and subject.
+        add_mail(&store, &[("email", "<c@bank.test>", "Three", now - 100, None), ("mail_local", "c@bank.test", "Three", now - 99, None), ("oauth_microsoft_mail", "AAMkAD1", "Three", now - 99, None)]);
+        assert_eq!(store.mail_count_from("dana@bank.test", 0, now, ids[4]), 3);
+        // A copy that failed DMARC takes its twins out of the count.
+        add_mail(&store, &[("oauth_google_mail", "18c0ffee", "Two", now - 199, Some(false))]);
+        assert_eq!(store.mail_count_from("dana@bank.test", 0, now, ids[4]), 2, "\"Two\" is out, through the Mail app copy to the IMAP one");
+        // Mail outside the window is not counted.
+        assert_eq!(store.mail_count_from("dana@bank.test", now - 250, now, ids[4]), 1);
+    }
     #[test]
     fn kv_set_many_rolls_back_all_values_when_one_write_fails() {
         let store = Store::in_memory().unwrap();
