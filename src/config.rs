@@ -22,6 +22,9 @@ pub struct Config {
     pub mcp: McpConfig,
     pub sources: SourcesConfig,
     pub telegram: TelegramConfig,
+    /// Computer use (heron-computer-use.md §8). Off by default; left out of `config.toml` while it is.
+    #[serde(skip_serializing_if = "ComputerConfig::is_default")]
+    pub computer: ComputerConfig,
     #[serde(skip)]
     pub home: PathBuf,
     /// The standing rules as [`Config::read_saved`] read them from `config.toml`; None when these
@@ -41,6 +44,28 @@ pub struct Config {
 pub struct SavedRules {
     pub allow: Vec<String>,
     pub deny: Vec<String>,
+}
+
+/// Computer use: Heron operates Mac apps through the Mac app's driver, with a permit.
+/// The tools are registered only on macOS and only when `enabled` is on.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ComputerConfig {
+    pub enabled: bool,
+    pub default_max_steps: u32,
+    pub default_minutes: u32,
+}
+
+impl Default for ComputerConfig {
+    fn default() -> Self {
+        ComputerConfig { enabled: false, default_max_steps: crate::computer::bridge::DEFAULT_STEPS, default_minutes: crate::computer::bridge::DEFAULT_MINUTES }
+    }
+}
+
+impl ComputerConfig {
+    pub fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
 }
 
 /// Messaging gateway. The bot token itself is kept with the other secrets.
@@ -216,6 +241,13 @@ pub struct AgentConfig {
     /// Do not come up with suggestions while the user is in the middle of something: wait until the
     /// folder has been quiet for this many seconds.
     pub proactive_quiet_secs: u64,
+    /// What suggestion cards may be made from: `mail` and `calendar` (docs/designs/heron-proactive-onboarding.md).
+    /// Empty (the default) makes no cards. Cards are only ever offered; none starts without a click.
+    pub proactive_sources: Vec<String>,
+    /// The most suggestion cards made in any 24 hours.
+    pub proactive_daily_cap: u32,
+    /// The most suggestion cards left unanswered at once.
+    pub proactive_open_cap: u32,
     /// Daily token budget for work Heron starts on its own (suggestions, preparing, taking over,
     /// reflection). 0 = no limit. Reminders you scheduled yourself always run.
     pub background_tokens_per_day: u64,
@@ -282,6 +314,10 @@ pub struct AgentConfig {
     /// Addresses smart triage treats as urgent, without asking the model, when their mail passed
     /// DMARC. Optional: triage works without them.
     pub urgent_senders: Vec<String>,
+    /// Code mode: offer the model `run_program`, a small sandboxed script that calls several tools in
+    /// a loop and returns only what it prints (docs/designs/code-mode.md). Every call inside it goes
+    /// through the same permission gate as a direct call. On by default; `false` removes the tool.
+    pub code_mode: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -338,6 +374,7 @@ impl Default for Config {
             mcp: McpConfig::default(),
             sources: SourcesConfig::default(),
             telegram: TelegramConfig::default(),
+            computer: ComputerConfig::default(),
             home: default_home(),
             loaded_rules: None,
             revision: 0,
@@ -394,6 +431,9 @@ impl Default for AgentConfig {
             proactive_interval_mins: 30,
             proactive_allow: vec!["write_file:*".into(), "edit_file:*".into()],
             proactive_quiet_secs: 180,
+            proactive_sources: vec![],
+            proactive_daily_cap: 8,
+            proactive_open_cap: 5,
             background_tokens_per_day: 150_000,
             daily_token_limit: 0,
             monthly_token_limit: 0,
@@ -419,6 +459,7 @@ impl Default for AgentConfig {
             espeak_path: String::new(),
             read_replies_aloud: false,
             urgent_senders: vec![],
+            code_mode: true,
         }
     }
 }
@@ -1628,6 +1669,7 @@ link_owner_verdict = false           # trust a verified voice; even then every s
 espeak_path = ""                     # absolute path to espeak-ng for better Kokoro pronunciation, e.g. /opt/homebrew/bin/espeak-ng. Empty = off; PATH is never searched
 read_replies_aloud = false           # also speak the replies of typed conversations
 urgent_senders = []                  # Agent Link: senders whose mail, when it passed DMARC, is spoken as urgent
+code_mode = true                     # offer run_program: one sandboxed script for bulk tool work; every call still asks as usual
 
 [permissions]
 mode = "ask"                         # readonly | ask | auto | yolo

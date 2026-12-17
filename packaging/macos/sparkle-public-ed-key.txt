@@ -1,0 +1,6 @@
+# Sparkle's public EdDSA (ed25519) update key, the line `generate_keys` prints after SUPublicEDKey.
+# packaging/macos/build-app.sh copies it into Info.plist (SPARKLE_PUBLIC_ED_KEY in the environment wins).
+# It is a public key, so it belongs in the repository. Its private half is the repository secret
+# SPARKLE_ED_PRIVATE_KEY and the owner's login Keychain, never this file.
+# Until a key is on the line below, builds start no updater. See docs/designs/sparkle-updater.md.
+qMF00SFTvkbSVgohH8UMo6nzXs+sVhh7ru2nEiQFQZ0=

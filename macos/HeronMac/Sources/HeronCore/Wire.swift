@@ -19,6 +19,11 @@ public enum CoreWire {
         try decoder().decode(type, from: data)
     }
 
+    /// `GET /api/recipes`, `POST /api/recipes/preview`, `POST /api/recipes/dry-run`.
+    public static func recipes(_ data: Data) throws -> [RecipeSummary] { try decode([RecipeSummary].self, data) }
+    public static func recipePreview(_ data: Data) throws -> RecipePreview { try decode(RecipePreview.self, data) }
+    public static func recipeDryRun(_ data: Data) throws -> RecipeDryRun { try decode(RecipeDryRun.self, data) }
+
     private static func date(_ unix: Int) -> Date { Date(timeIntervalSince1970: TimeInterval(unix)) }
 
     // MARK: Endpoint line
@@ -227,6 +232,12 @@ public enum CoreWire {
 
     // MARK: Memory, tasks, schedules, audit
 
+    /// `GET /api/memories/{id}/history`.
+    public static func memoryHistory(_ data: Data) throws -> [String] {
+        struct DTO: Decodable { var history: [String] }
+        return try decode(DTO.self, data).history
+    }
+
     public static func memories(_ data: Data) throws -> [Memory] {
         struct DTO: Decodable { var id: Int; var kind: String; var content: String; var source: String; var confirmed: Bool; var uses: Int; var createdAt: Int }
         return try decode([DTO].self, data).map {
@@ -256,6 +267,15 @@ public enum CoreWire {
         struct DTO: Decodable { var undone: [String]; var conflict: Conflict? }
         let dto = try decode(DTO.self, data)
         return RunUndoResult(undone: dto.undone, conflict: dto.conflict?.why, confirm: dto.conflict?.confirm)
+    }
+
+    /// `GET /api/runs/{id}/diff`.
+    public static func runDiff(_ data: Data) throws -> [RunFileDiff] {
+        struct File: Decodable { var path: String; var status: String; var lines: [String]; var added: Int; var removed: Int; var truncated: Bool; var note: String? }
+        struct Body: Decodable { var files: [File] }
+        return try decode(Body.self, data).files.map {
+            RunFileDiff(path: $0.path, status: $0.status, lines: $0.lines, added: $0.added, removed: $0.removed, truncated: $0.truncated, note: $0.note)
+        }
     }
 
     public static func tasks(_ data: Data) throws -> [TaskItem] {
@@ -299,6 +319,8 @@ public enum CoreWire {
             /// Absent on a core from before the activity row named its agent. Those rows are Heron's.
             var agentId: String?
             var agentName: String?
+            /// Absent on a core from before activity rows carried the outside-content mark. Those read clean.
+            var tainted: Bool?
         }
         struct DTO: Decodable { var entries: [Entry]; var intact: Bool }
         let d = try decode(DTO.self, data)
@@ -307,9 +329,22 @@ public enum CoreWire {
             AuditEntry(id: n, timestamp: date(e.ts), sessionID: e.sessionId, tool: e.tool, args: e.args, decision: e.decision,
                        result: e.result, provider: e.provider, cliVersion: e.cliVersion,
                        agentID: filled(e.agentId) ?? NamedAgent.defaultID,
-                       agentName: filled(e.agentName) ?? "Heron")
+                       agentName: filled(e.agentName) ?? "Heron", tainted: e.tainted ?? false)
         }
         return AuditLog(entries: entries, intact: d.intact)
+    }
+
+    /// `{"entries":[{"id":…,"ts":…,"host":…,"surface":…,"agent":…,"session_id":…,"bytes":…,"decision":…}]}`, newest first.
+    public static func egress(_ data: Data) throws -> [EgressEntry] {
+        struct Entry: Decodable {
+            var id: Int; var ts: Int; var host: String
+            var surface: String?; var agent: String?; var sessionId: String?; var bytes: Int?; var decision: String?
+        }
+        struct DTO: Decodable { var entries: [Entry] }
+        return try decode(DTO.self, data).entries.map { e in
+            EgressEntry(id: e.id, timestamp: date(e.ts), host: e.host, surface: e.surface ?? "", agent: e.agent ?? "",
+                        sessionID: e.sessionId ?? "", bytes: e.bytes ?? 0, decision: e.decision ?? "allowed")
+        }
     }
 
     public static func agents(_ data: Data) throws -> [NamedAgent] {
@@ -406,6 +441,12 @@ public enum CoreWire {
         return try decode([DTO].self, data).map { NeverRule(rule: $0.rule, tool: $0.tool, inFile: $0.inFile) }
     }
 
+    /// `GET /api/ask-rules`, and the list `POST`/`DELETE /api/ask-rules` answer with.
+    public static func askRules(_ data: Data) throws -> [AskRule] {
+        struct DTO: Decodable { var rule: String; var tool: String; var inFile: Bool }
+        return try decode([DTO].self, data).map { AskRule(rule: $0.rule, tool: $0.tool, inFile: $0.inFile) }
+    }
+
     /// `GET /api/settings`, plus the three routes the Connections tab needs (`/api/sources`, `/api/awareness`,
     /// `/api/telegram`). Those are optional: when one is unavailable its part stays at the empty default.
     public static func settings(_ data: Data, sources: Data? = nil, awareness: Data? = nil, telegram: Data? = nil) throws -> CoreSettings {
@@ -416,6 +457,7 @@ public enum CoreWire {
             var egress: String?; var egressAllow: [String]?; var denyLocalPorts: [Int]?; var maxRepeats: Int?
             var voiceEngine: String?; var voiceId: String?; var espeakPath: String?; var readRepliesAloud: Bool?
             var agentLink: Bool?; var urgentSenders: [String]?
+            var provider: String?; var baseUrl: String?; var model: String?; var keySource: String?
         }
         let d = try decode(DTO.self, data)
         struct Awareness: Decodable { var enabled: Bool }
@@ -430,7 +472,8 @@ public enum CoreWire {
                             maxRepeats: d.maxRepeats ?? 4,
                             voiceEngine: filled(d.voiceEngine) ?? AgentVoice.kokoro, voiceID: filled(d.voiceId) ?? AgentVoice.defaultVoiceID,
                             espeakPath: d.espeakPath ?? "", readRepliesAloud: d.readRepliesAloud ?? false,
-                            agentLink: d.agentLink ?? false, urgentSenders: d.urgentSenders ?? [])
+                            agentLink: d.agentLink ?? false, urgentSenders: d.urgentSenders ?? [],
+                            provider: d.provider ?? "", baseURL: d.baseUrl ?? "", model: d.model ?? "", keySource: filled(d.keySource) ?? "none")
     }
 
     // MARK: Agent Link

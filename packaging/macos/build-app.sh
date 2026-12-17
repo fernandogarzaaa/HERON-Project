@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Builds dist/Heron.app (universal: Apple silicon + Intel) and dist/Heron-macos-universal.dmg.
+# Builds dist/Heron.app (universal: Apple silicon + Intel), dist/Heron-macos-universal.dmg and
+# dist/Heron-macos-universal.zip (the Sparkle update archive, docs/designs/sparkle-updater.md).
 # Run on macOS from the repository root:
 #
 #   ./packaging/macos/build-app.sh [--sign | --unsigned]
@@ -8,6 +9,10 @@
 #   --sign      Developer ID signature with the hardened runtime, then notarize and staple the app
 #               and the DMG. Needs CODESIGN_IDENTITY, ASC_KEY_PATH, ASC_KEY_ID and ASC_ISSUER_ID.
 #   (neither)   today's behaviour: sign with ${CODESIGN_IDENTITY:--}, no notarization.
+#
+# Sparkle: the public EdDSA update key is $SPARKLE_PUBLIC_ED_KEY, else the key line of
+# packaging/macos/sparkle-public-ed-key.txt. With no key the app is built without SUFeedURL and
+# SUPublicEDKey, and starts no updater.
 #
 # Contents/MacOS/Heron is the SwiftUI app (macos/HeronMac); Contents/MacOS/heron-cli is the Rust core.
 set -euo pipefail
@@ -36,6 +41,20 @@ if [ "$MODE" = sign ]; then
 fi
 
 VERSION=$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)
+
+# Sparkle's public key, checked before the long build. 32 bytes of base64 is 43 characters and one '='.
+SPARKLE_KEY_FILE=packaging/macos/sparkle-public-ed-key.txt
+SPARKLE_KEY=${SPARKLE_PUBLIC_ED_KEY:-}
+if [ -z "$SPARKLE_KEY" ] && [ -f "$SPARKLE_KEY_FILE" ]; then
+  SPARKLE_KEY=$(sed -e 's/#.*//' "$SPARKLE_KEY_FILE" | tr -d '[:space:]')
+fi
+if [ -n "$SPARKLE_KEY" ]; then
+  [[ "$SPARKLE_KEY" =~ ^[A-Za-z0-9+/]{43}=$ ]] \
+    || { echo "The Sparkle public key is not a base64 ed25519 key (expected 44 characters ending in '='): $SPARKLE_KEY" >&2; exit 1; }
+  echo "Sparkle updates on, public key $SPARKLE_KEY"
+else
+  echo "No Sparkle public key ($SPARKLE_KEY_FILE is empty and SPARKLE_PUBLIC_ED_KEY is unset): this build starts no updater"
+fi
 TARGETS="aarch64-apple-darwin x86_64-apple-darwin"
 
 # 0. Kokoro's model and default voice, fetched once and checked against packaging/macos/kokoro.sha256.
@@ -110,15 +129,43 @@ swift build "${SWIFT_ARGS[@]}"
 SWIFT_BIN_DIR=$(swift build "${SWIFT_ARGS[@]}" --show-bin-path)
 SWIFT_BIN="$SWIFT_BIN_DIR/Heron"
 [ -x "$SWIFT_BIN" ] || { echo "SwiftPM built no executable at $SWIFT_BIN" >&2; exit 1; }
+# Sparkle.framework, the binary framework the app links. Where SwiftPM leaves it depends on the build
+# system, so try the product folder first, then the unpacked xcframework.
+SPARKLE_FW=
+for candidate in "$SWIFT_BIN_DIR/Sparkle.framework" "$SWIFT_BIN_DIR/PackageFrameworks/Sparkle.framework"; do
+  if [ -d "$candidate" ]; then SPARKLE_FW=$candidate; break; fi
+done
+if [ -z "$SPARKLE_FW" ]; then
+  SPARKLE_FW=$(find macos/HeronMac/.build/artifacts -type d -path '*/Sparkle.xcframework/macos-*/Sparkle.framework' -print -quit 2>/dev/null || true)
+fi
+[ -n "$SPARKLE_FW" ] && [ -d "$SPARKLE_FW" ] || { echo "Sparkle.framework not found under $SWIFT_BIN_DIR or macos/HeronMac/.build/artifacts" >&2; exit 1; }
+sparkle_archs=$(lipo -archs "$SPARKLE_FW/Versions/B/Sparkle")
+case "$sparkle_archs" in
+  *arm64*x86_64*|*x86_64*arm64*) ;;
+  *) echo "$SPARKLE_FW is not universal (has: $sparkle_archs)" >&2; exit 1 ;;
+esac
 
 # 3. The bundle.
 APP=dist/Heron.app
 DMG=dist/Heron-macos-universal.dmg
 STAGE=dist/dmg
 ZIP=dist/Heron-notarize.zip
-rm -rf "$APP" "$DMG" "$STAGE" "$ZIP"
-mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
+UPDATE_ZIP=dist/Heron-macos-universal.zip
+rm -rf "$APP" "$DMG" "$STAGE" "$ZIP" "$UPDATE_ZIP"
+mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources" "$APP/Contents/Frameworks"
 cp "$SWIFT_BIN" "$APP/Contents/MacOS/Heron"
+# Sparkle goes in Contents/Frameworks. ditto keeps the framework's Versions symlinks, which its signature covers.
+ditto "$SPARKLE_FW" "$APP/Contents/Frameworks/Sparkle.framework"
+# The app loads @rpath/Sparkle.framework; make sure @executable_path/../Frameworks is on its rpath.
+# (Outputs are captured first: with pipefail, `otool | grep -q` can fail on SIGPIPE.)
+heron_libs=$(otool -L "$APP/Contents/MacOS/Heron")
+grep -q '@rpath/Sparkle.framework' <<<"$heron_libs" \
+  || { echo "Contents/MacOS/Heron does not link @rpath/Sparkle.framework:"$'\n'"$heron_libs" >&2; exit 1; }
+heron_loads=$(otool -l "$APP/Contents/MacOS/Heron")
+if ! grep -q 'path @executable_path/../Frameworks ' <<<"$heron_loads"; then
+  # This invalidates the linker's signature; step 4 signs the binary again.
+  install_name_tool -add_rpath @executable_path/../Frameworks "$APP/Contents/MacOS/Heron"
+fi
 # The CLI ships as heron-cli, not heron: macOS uses a case-insensitive
 # filesystem by default, so Heron and heron are the same file and the second
 # copy would silently overwrite the app with the CLI (v0.3.0 shipped a
@@ -131,16 +178,43 @@ if cmp -s "$APP/Contents/MacOS/Heron" "$APP/Contents/MacOS/heron-cli"; then
   echo "Heron and heron-cli are identical; the app binary was overwritten" >&2
   exit 1
 fi
-sed "s/__VERSION__/$VERSION/g" packaging/macos/Info.plist > "$APP/Contents/Info.plist"
+if [ -n "$SPARKLE_KEY" ]; then
+  sed -e "s/__VERSION__/$VERSION/g" -e "s|__SPARKLE_PUBLIC_ED_KEY__|$SPARKLE_KEY|" \
+    packaging/macos/Info.plist > "$APP/Contents/Info.plist"
+else
+  # No key: no feed either, so the app starts no updater (AppUpdates.swift).
+  sed -e "s/__VERSION__/$VERSION/g" -e '/<key>SUFeedURL<\/key>/d' -e '/<key>SUPublicEDKey<\/key>/d' \
+    packaging/macos/Info.plist > "$APP/Contents/Info.plist"
+fi
+if grep -q '__[A-Z_]*__' "$APP/Contents/Info.plist"; then
+  echo "Info.plist still holds a placeholder:" >&2
+  grep '__[A-Z_]*__' "$APP/Contents/Info.plist" >&2
+  exit 1
+fi
+plutil -lint "$APP/Contents/Info.plist"
 cp packaging/icons/icon.icns "$APP/Contents/Resources/icon.icns"
 # Kokoro's files, already checked against the pins. CoreProcess.swift passes this folder to the core as HERON_KOKORO_DIR.
 mkdir -p "$APP/Contents/Resources/kokoro"
 cp "$KOKORO_CACHE/model_q8f16.onnx" "$KOKORO_CACHE/af_heart.bin" "$APP/Contents/Resources/kokoro/"
 
-# 4. Signing. heron-cli first, then the app that contains it. No --deep: each piece is signed on purpose.
+# 4. Signing. Sparkle's helpers and framework first, then heron-cli, then the app that contains them.
+# No --deep: each piece is signed on purpose.
+# sign_sparkle CODESIGN_ARGS...: Sparkle's nested code, inside out, in the order Sparkle documents.
+# Every piece must carry the same identity as the app (ad-hoc here), or the updater refuses to talk to
+# its own installer.
+sign_sparkle() {
+  local fw="$APP/Contents/Frameworks/Sparkle.framework"
+  local v="$fw/Versions/B"
+  if [ -d "$v/XPCServices/Installer.xpc" ]; then codesign "$@" "$v/XPCServices/Installer.xpc"; fi
+  if [ -d "$v/XPCServices/Downloader.xpc" ]; then codesign "$@" --preserve-metadata=entitlements "$v/XPCServices/Downloader.xpc"; fi
+  codesign "$@" "$v/Autoupdate"
+  codesign "$@" "$v/Updater.app"
+  codesign "$@" "$fw"
+}
 case "$MODE" in
   unsigned)
     # Ad-hoc, so the app runs on Apple silicon.
+    sign_sparkle --force --sign -
     codesign --force --sign - "$APP/Contents/MacOS/heron-cli"
     codesign --force --sign - "$APP"
     ;;
@@ -149,6 +223,7 @@ case "$MODE" in
     # The hardened runtime does need one for Calendar access (EventKit, "Use your Mac's Calendar"); without it
     # macOS never shows the permission prompt. It goes on the app only, not on the core binary.
     # Notarization is where the rest is confirmed.
+    sign_sparkle --force --options runtime --timestamp --sign "$CODESIGN_IDENTITY"
     codesign --force --options runtime --timestamp --sign "$CODESIGN_IDENTITY" "$APP/Contents/MacOS/heron-cli"
     codesign --force --options runtime --timestamp --entitlements packaging/macos/Heron.entitlements --sign "$CODESIGN_IDENTITY" "$APP"
     ;;
@@ -156,6 +231,8 @@ case "$MODE" in
     codesign --force --deep --sign "${CODESIGN_IDENTITY:--}" "$APP"
     ;;
 esac
+# The nested code and the seal must verify, or Sparkle will reject the update this app becomes.
+codesign --verify --deep --strict "$APP"
 
 notarize() {
   # $1: a file notarytool accepts (zip, dmg or pkg)
@@ -174,14 +251,22 @@ fi
 mkdir -p "$STAGE"
 cp -R "$APP" "$STAGE/"
 ln -s /Applications "$STAGE/Applications"
-hdiutil create -volname "Heron $VERSION" -srcfolder "$STAGE" -ov -format UDZO "$DMG"
+# hdiutil's own -srcfolder estimate can run short of the bundled Kokoro model ("No space left on
+# device" inside the new volume), so size the image from the staged folder plus a fifth and 64 MB.
+STAGE_MB=$(du -sm "$STAGE" | cut -f1)
+hdiutil create -volname "Heron $VERSION" -srcfolder "$STAGE" -size "$((STAGE_MB + STAGE_MB / 5 + 64))m" \
+  -ov -format UDZO "$DMG"
 rm -rf "$STAGE"
 if [ "$MODE" = sign ]; then
   codesign --force --timestamp --sign "$CODESIGN_IDENTITY" "$DMG"
   notarize "$DMG"
   xcrun stapler staple "$DMG"
 fi
-echo "Built $APP and $DMG"
+
+# 7. The Sparkle update archive: the app alone, symlinks kept (Sparkle's recommended ditto form).
+# The release workflow signs it with the private EdDSA key (packaging/macos/sparkle-sign.sh).
+ditto -c -k --sequesterRsrc --keepParent "$APP" "$UPDATE_ZIP"
+echo "Built $APP, $DMG and $UPDATE_ZIP"
 # The size of the bundled model and the arm64 ONNX Runtime goes in the CHANGELOG.
 echo "App size: $(du -sh "$APP" | cut -f1)  (Kokoro files: $(du -sh "$APP/Contents/Resources/kokoro" | cut -f1))"
 echo "DMG size: $(du -h "$DMG" | cut -f1)"

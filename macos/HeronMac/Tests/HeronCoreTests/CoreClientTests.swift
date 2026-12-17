@@ -145,6 +145,81 @@ final class CoreClientTests: XCTestCase {
         XCTAssertEqual(try body(seen)["rule"] as? String, "web_fetch:*example.com*")
     }
 
+    func testAskRulesAreListedAddedAndRemovedWithTheRule() async throws {
+        let list = try Fixtures.text("ask-rules.json")
+        let client = makeClient { _ in .init(200, json: list) }
+        let rules = try await client.askRules()
+        XCTAssertEqual(rules.map(\.rule), ["shell:*git push*"])
+        var seen = try XCTUnwrap(StubProtocol.seen.first)
+        XCTAssertEqual(seen.method, "GET")
+        XCTAssertEqual(seen.path, "/api/ask-rules")
+        XCTAssertEqual(seen.token, "secret-token")
+
+        let adder = makeClient { _ in .init(200, json: list) }
+        let added = try await adder.addAskRule(rule: "shell:*git push*")
+        XCTAssertEqual(added.map(\.tool), ["shell"])
+        seen = try XCTUnwrap(StubProtocol.seen.first)
+        XCTAssertEqual(seen.method, "POST")
+        XCTAssertEqual(seen.path, "/api/ask-rules")
+        XCTAssertEqual(try body(seen)["rule"] as? String, "shell:*git push*")
+
+        let remover = makeClient { _ in .init(200, json: "[]") }
+        let left = try await remover.removeAskRule(rule: "shell:*git push*")
+        XCTAssertEqual(left, [])
+        seen = try XCTUnwrap(StubProtocol.seen.first)
+        XCTAssertEqual(seen.method, "DELETE")
+        XCTAssertEqual(seen.path, "/api/ask-rules")
+        XCTAssertEqual(try body(seen)["rule"] as? String, "shell:*git push*")
+    }
+
+    func testABadAskRuleCarriesTheCoresReason() async throws {
+        let client = makeClient { _ in .init(400, json: #"{"error":"bad_rule","message":"an ask rule is tool:pattern, such as shell:*git push*"}"#) }
+        do {
+            _ = try await client.addAskRule(rule: "gitpush")
+            XCTFail("a bad rule was accepted")
+        } catch CoreError.failed(let message) {
+            XCTAssertEqual(message, "an ask rule is tool:pattern, such as shell:*git push*")
+        }
+    }
+
+    func testMemoryRevisionAndHistoryUseTheirRoutes() async throws {
+        let reviser = makeClient { _ in .init(200, json: #"{"id":12,"confirmed":false}"#) }
+        let id = try await reviser.reviseMemory(id: 7, content: "Maria Alvarez leads procurement")
+        XCTAssertEqual(id, 12)
+        var seen = try XCTUnwrap(StubProtocol.seen.first)
+        XCTAssertEqual(seen.method, "POST")
+        XCTAssertEqual(seen.path, "/api/memories/7/revise")
+        XCTAssertEqual(try body(seen)["content"] as? String, "Maria Alvarez leads procurement")
+
+        let historian = makeClient { _ in .init(200, json: #"{"id":12,"history":["Maria leads procurement"]}"#) }
+        let history = try await historian.memoryHistory(id: 12)
+        XCTAssertEqual(history, ["Maria leads procurement"])
+        seen = try XCTUnwrap(StubProtocol.seen.first)
+        XCTAssertEqual(seen.method, "GET")
+        XCTAssertEqual(seen.path, "/api/memories/12/history")
+    }
+
+    func testRecipeImportSendsTheValuesAndTheDryRunCheck() async throws {
+        let client = makeClient { _ in .init(200, json: #"{"id":9,"name":"Watch","enabled":false,"allow":""}"#) }
+        let id = try await client.importRecipe(.bundled("ticket-watch"), values: ["url": "https://example.com"], check: "abc123")
+        XCTAssertEqual(id, 9)
+        let seen = try XCTUnwrap(StubProtocol.seen.first)
+        XCTAssertEqual(seen.method, "POST")
+        XCTAssertEqual(seen.path, "/api/recipes/import")
+        let sent = try body(seen)
+        XCTAssertEqual(sent["bundled"] as? String, "ticket-watch")
+        XCTAssertEqual(sent["check"] as? String, "abc123")
+        XCTAssertEqual((sent["values"] as? [String: String])?["url"], "https://example.com")
+    }
+
+    func testRecipeDryRunDecodesItsSteps() async throws {
+        let client = makeClient { _ in .init(200, json: #"{"status":"ok","steps":[{"id":"page","what":"web_fetch","status":"ok","output":"(dry run)","ms":0}],"notices":[],"error":null,"check":"c1","outline":"1. Use web_fetch"}"#) }
+        let dry = try await client.dryRunRecipe(.text("{}"), values: [:])
+        XCTAssertEqual(dry.check, "c1")
+        XCTAssertEqual(dry.steps.map(\.id), ["page"])
+        XCTAssertEqual(try XCTUnwrap(StubProtocol.seen.first).path, "/api/recipes/dry-run")
+    }
+
     func testMacMailMessagesGoToTheMailLocalRoute() async throws {
         let client = makeClient { _ in .init(200, json: #"{"indexed":1}"#) }
         try await client.connectSource(.localMail(messages: [LocalMailMessage(id: "<a@x>", from: "Dana", subject: "Hi", date: 1_795_100_000, account: "iCloud", body: "Text")]))
@@ -459,6 +534,22 @@ final class CoreClientTests: XCTestCase {
         XCTAssertEqual(seen.map(\.path), ["/api/settings"])
         XCTAssertEqual(seen[0].method, "POST")
         XCTAssertEqual(try body(seen[0]) as NSDictionary, ["cli_model": "opencode/deepseek-v4.1-flash-free"] as NSDictionary)
+    }
+
+    func testAPIKeyModelIsSavedThroughSettingsAndRemovedOnRequest() async throws {
+        let client = makeClient { _ in .init(200, json: "{}") }
+        try await client.saveAPIKeyModel(baseURL: "https://api.anthropic.com/v1", model: "claude-sonnet-5-5", apiKey: "  sk-ant-test \n",
+                                         use: true, resetEndpointModels: true)
+        try await client.saveAPIKeyModel(baseURL: "https://api.openai.com/v1", model: "gpt-5.5", apiKey: "   ", use: false, resetEndpointModels: false)
+        try await client.removeAPIKey()
+        let seen = StubProtocol.seen
+        XCTAssertEqual(seen.map(\.path), ["/api/settings", "/api/settings", "/api/settings"])
+        XCTAssertEqual(seen.map(\.method), ["POST", "POST", "POST"])
+        XCTAssertEqual(try body(seen[0]) as NSDictionary, ["base_url": "https://api.anthropic.com/v1", "model": "claude-sonnet-5-5", "api_key": "sk-ant-test",
+                                                           "provider": "http", "fast_model": "", "fallback_models": ""] as NSDictionary)
+        XCTAssertEqual(try body(seen[1]) as NSDictionary, ["base_url": "https://api.openai.com/v1", "model": "gpt-5.5"] as NSDictionary,
+                       "a blank key is left out, so the saved one stays, and the provider in use is not changed")
+        XCTAssertEqual(try body(seen[2]) as NSDictionary, ["remove_api_key": true] as NSDictionary)
     }
 
     func testApprovingAParkedActionWaitsAsLongAsTheActionMayRun() async throws {

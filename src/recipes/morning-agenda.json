@@ -1,0 +1,14 @@
+{
+  "recipe": 1,
+  "name": "Morning agenda",
+  "description": "Every weekday morning, lists today's calendar entries and your open tasks in one notification. It never calls the AI model.",
+  "when": "weekdays at [[time]]",
+  "placeholders": [
+    {"name": "time", "label": "Time of day", "example": "8:00"}
+  ],
+  "steps": [
+    {"id": "events", "do": "tool", "tool": "upcoming_events", "args": {"days": 1}},
+    {"id": "tasks", "do": "tool", "tool": "task_list", "args": {}},
+    {"id": "tell", "do": "notify", "title": "Today", "text": "{{ steps.events.out }}\n\nOpen tasks:\n{{ steps.tasks.out }}"}
+  ]
+}

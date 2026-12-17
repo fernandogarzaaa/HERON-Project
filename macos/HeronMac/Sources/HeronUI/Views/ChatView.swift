@@ -8,6 +8,7 @@ struct ChatView: View {
     @Bindable var model: AppModel
     /// Open every reply's steps, as if "N steps" had been clicked. Snapshots use it to show tool output.
     var expandSteps = false
+    @State private var showsProjects = false
     @Environment(\.heronTheme) private var theme
     @Environment(\.heronTextScale) private var scale
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -16,6 +17,18 @@ struct ChatView: View {
 
     var body: some View {
         VStack(spacing: 0) {
+            VStack(alignment: .leading, spacing: 4) {
+                HStack {
+                    Picker("Project", selection: Binding(get: { chat.projectID }, set: { id in Task { await chat.selectProject(id) } })) {
+                        Text("No project").tag(nil as Int?)
+                        ForEach(model.intelligence.projects) { Text($0.name + ($0.archived ? " · Archived" : "")).tag(Optional($0.id)) }
+                    }.disabled(chat.isRunning || !chat.messages.isEmpty)
+                    Button("Projects…") { showsProjects = true }
+                    if !chat.messages.isEmpty { Button("New conversation") { chat.startNewConversation() } }
+                }
+                if let error = chat.projectError { Text(error).font(.caption).foregroundStyle(.red) }
+                Text("Project context follows this conversation. Confirmed global memories remain shared.").font(.caption).foregroundStyle(.secondary)
+            }.padding(12)
             if chat.messages.isEmpty && !chat.isRunning {
                 firstConversation
             } else {
@@ -23,6 +36,8 @@ struct ChatView: View {
             }
             composer
         }
+        .task { await model.intelligence.load() }
+        .sheet(isPresented: $showsProjects) { IntelligenceProjectsView(store: model.intelligence) }
         .onExitCommand { Task { await chat.stop() } }
         .task(id: chat.answeredElsewhere) {
             guard chat.answeredElsewhere else { return }

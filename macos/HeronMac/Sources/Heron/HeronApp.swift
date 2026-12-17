@@ -34,12 +34,15 @@ final class Runtime {
                 case .starting: model.coreStatus = .starting
                 case .running(let endpoint):
                     ShortcutBridge.remember(endpoint)
+                    ComputerUseApp.coreChanged(endpoint)
                     model.coreStatus = .running
                 case .restarted(let endpoint):
                     ShortcutBridge.remember(endpoint)
+                    ComputerUseApp.coreChanged(endpoint)
                     model.coreStatus = .restarted; model.dismissedRestartBanner = false
                     model.chat.coreWentAway()
                 case .stopped(let details):
+                    ComputerUseApp.coreStopped()
                     model.coreStatus = .stopped(details: details)
                     model.chat.coreWentAway()
                 }
@@ -56,6 +59,8 @@ final class Runtime {
 @main
 struct HeronApp: App {
     @State private var model: AppModel
+    /// Sparkle, when this build carries a public update key (AppUpdates.swift).
+    private let updates: AppUpdates?
 
     init() {
         let runtime = Runtime()
@@ -63,6 +68,7 @@ struct HeronApp: App {
         runtime.start(model: model)
         TalkHotKeyInstaller.install { Task { await model.voice.toggle() } }
         _model = State(initialValue: model)
+        updates = AppUpdates.startIfConfigured()
     }
 
     var body: some Scene {
@@ -70,7 +76,10 @@ struct HeronApp: App {
             RootView(model: model)
         }
         .defaultSize(width: 1180, height: 760)
-        .commands { HeronCommands(model: model) }
+        .commands {
+            HeronCommands(model: model)
+            UpdateCommands(updates: updates)
+        }
 
         Settings {
             SettingsView(model: model)

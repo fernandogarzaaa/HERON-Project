@@ -238,6 +238,7 @@ struct ProviderRows: View {
 public struct FirstRunView: View {
     @Bindable var model: AppModel
     @Environment(\.heronTheme) private var theme
+    @Environment(\.openSettings) private var openSettings
 
     public init(model: AppModel) { self.model = model }
 
@@ -329,7 +330,13 @@ public struct FirstRunView: View {
             AppearancePickers(preferences: model.preferences, agentName: model.persona.draftName)
             HStack {
                 Spacer()
-                Button("Start using Heron") { Task { await model.finishFirstRun() } }
+                Button("Start using Heron") {
+                    Task {
+                        await model.finishFirstRun()
+                        // "Use an API key instead": open Settings › Model on the API key field.
+                        if model.focusAPIKeySection { openSettings() }
+                    }
+                }
                     .buttonStyle(HButtonStyle(.primary)).keyboardShortcut(.defaultAction)
             }
         }

@@ -1,6 +1,9 @@
 //! SQLite persistence: sessions, messages, memories (FTS5 + vectors), tasks,
 //! schedules, inbox, audit log and file checkpoints. One file, fully local.
 
+mod intelligence;
+pub use intelligence::{all_satisfied, Immutable};
+
 use crate::llm::Message;
 use crate::util::now_ts;
 use anyhow::{anyhow, bail, Context, Result};
@@ -19,6 +22,17 @@ fn audit_hash(prev: &str, ts: i64, session: &str, tool: &str, args: &str, decisi
 fn audit_hash_v2(prev: &str, ts: i64, row: &AuditRow) -> String {
     hash_fields(&[prev, &ts.to_string(), row.session_id, row.tool, row.args, row.decision, row.result, row.provider, row.cli_version])
 }
+
+/// Hash version 3: the version 2 fields, then the `tainted` column ("1" when outside content, such
+/// as a web page, an email or another app, was in the run; "0" when not). Every new entry uses it,
+/// so clearing or setting the mark on a stored row no longer matches its hash.
+fn audit_hash_v3(prev: &str, ts: i64, row: &AuditRow) -> String {
+    let tainted = if row.tainted { "1" } else { "0" };
+    hash_fields(&[prev, &ts.to_string(), row.session_id, row.tool, row.args, row.decision, row.result, row.provider, row.cli_version, tainted])
+}
+
+/// The hash version new activity-log entries are written with.
+const AUDIT_HASH_VERSION: i64 = 3;
 
 fn hash_fields(fields: &[&str]) -> String {
     use sha2::{Digest, Sha256};
@@ -42,6 +56,9 @@ pub struct AuditRow<'a> {
     pub result: &'a str,
     pub provider: &'a str,
     pub cli_version: &'a str,
+    /// Outside content was in the run when this step was decided (the same mark an approval card
+    /// carries, from the tool context's taint).
+    pub tainted: bool,
 }
 
 #[derive(Clone)]
@@ -61,10 +78,12 @@ pub struct Store {
     hash_cache: Arc<Mutex<HashMap<String, Vec<f32>>>>,
 }
 
+pub(crate) type EmbeddingSnapshot = Arc<[(i64, Vec<f32>)]>;
+
 #[derive(Clone)]
 struct EmbedSlot {
     generation: u64,
-    rows: Vec<(i64, Vec<f32>)>,
+    rows: EmbeddingSnapshot,
 }
 
 /// One cached decode. `dims` is the length the caller asked for, so a longer vector from the
@@ -227,6 +246,58 @@ pub struct Suggestion {
     pub session_id: Option<String>,
 }
 
+/// A suggestion card: a `suggestions` row with a kind from the catalog. `prompt` is the run's fixed
+/// template and is never sent to clients.
+#[derive(Debug, Clone, Serialize)]
+pub struct Card {
+    pub id: i64,
+    pub ts: i64,
+    pub kind: String,
+    /// direct | run
+    pub class: String,
+    pub title: String,
+    pub why: String,
+    /// new | approved | accepted | snoozed | dismissed | expired
+    pub status: String,
+    /// [{source, account, ref, label, key}]
+    pub evidence: serde_json::Value,
+    pub params: serde_json::Value,
+    pub expires_at: Option<i64>,
+    pub answered_at: Option<i64>,
+    /// not_useful | done | never | ruled_out
+    pub reason: Option<String>,
+    pub session_id: Option<String>,
+    #[serde(skip)]
+    pub prompt: String,
+}
+
+/// A card to save.
+#[derive(Debug, Clone, PartialEq)]
+pub struct NewCard {
+    pub kind: String,
+    pub class: String,
+    pub title: String,
+    pub why: String,
+    pub prompt: String,
+    pub evidence: serde_json::Value,
+    pub params: serde_json::Value,
+    pub expires_at: Option<i64>,
+}
+
+/// "Don't suggest this again": `kind`, `source` and `key` are each a value or `*`. A rule with
+/// `source` `*` and a `key` is a topic, matched against titles and subjects.
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct SuggestionRule {
+    pub id: i64,
+    pub kind: String,
+    pub source: String,
+    pub key: String,
+    pub label: String,
+    /// card | onboarding | settings
+    pub origin: String,
+    pub created_at: i64,
+}
+
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 pub struct EgressEntry {
     pub id: i64,
@@ -253,6 +324,10 @@ pub struct AuditEntry {
     /// and for entries no model made.
     pub provider: String,
     pub cli_version: String,
+    /// Outside content was in the run when this step was decided. False for entries from before
+    /// the mark was recorded.
+    #[serde(default)]
+    pub tainted: bool,
 }
 
 /// The head of the activity log after a chain check.
@@ -272,7 +347,7 @@ pub const SCHEMA_VERSION: i64 = STEPS.len() as i64;
 type Step = fn(&Connection) -> Result<()>;
 
 /// One entry per data format, in order. Step N takes a database from format N-1 to format N.
-const STEPS: &[Step] = &[to_v1, to_v2, to_v3, to_v4, to_v5, to_v6, to_v7, to_v8];
+const STEPS: &[Step] = &[to_v1, to_v2, to_v3, to_v4, to_v5, to_v6, to_v7, to_v8, to_v9, to_v10, intelligence::migrate, to_v12];
 
 /// Format 1: what Heron 0.1.0 shipped.
 const SCHEMA_V1: &str = r#"
@@ -648,6 +723,67 @@ fn to_v3(conn: &Connection) -> Result<()> {
     Ok(())
 }
 
+/// To format 8: suggestion cards. A card is a `suggestions` row with a kind from the fixed catalog
+/// (`crate::proactive::catalog`); older rows keep kind `legacy` and behave as before. Rules are the
+/// owner's "don't suggest this again" choices. Only defaulted columns are added, so older clients
+/// keep reading the table.
+fn to_v8(conn: &Connection) -> Result<()> {
+    for (column, ddl) in [
+        ("kind", "ALTER TABLE suggestions ADD COLUMN kind TEXT NOT NULL DEFAULT 'legacy';"),
+        ("class", "ALTER TABLE suggestions ADD COLUMN class TEXT NOT NULL DEFAULT 'run';"),
+        ("evidence", "ALTER TABLE suggestions ADD COLUMN evidence TEXT NOT NULL DEFAULT '[]';"),
+        ("params", "ALTER TABLE suggestions ADD COLUMN params TEXT NOT NULL DEFAULT '{}';"),
+        ("expires_at", "ALTER TABLE suggestions ADD COLUMN expires_at INTEGER;"),
+        ("answered_at", "ALTER TABLE suggestions ADD COLUMN answered_at INTEGER;"),
+        ("reason", "ALTER TABLE suggestions ADD COLUMN reason TEXT;"),
+        ("origin", "ALTER TABLE suggestions ADD COLUMN origin TEXT NOT NULL DEFAULT 'proactive';"),
+    ] {
+        if !has_column(conn, "suggestions", column) {
+            conn.execute_batch(ddl)?;
+        }
+    }
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS suggestion_rules(
+           id INTEGER PRIMARY KEY, kind TEXT NOT NULL DEFAULT '*', source TEXT NOT NULL DEFAULT '*',
+           key TEXT NOT NULL DEFAULT '*', label TEXT NOT NULL, origin TEXT NOT NULL,
+           created_at INTEGER NOT NULL, UNIQUE(kind, source, key));",
+    )?;
+    Ok(())
+}
+
+/// To format 9: the outside-content mark on activity-log entries, the same `tainted` an approval
+/// carries. Older entries read 0 and keep the hash version they were written with; new entries use
+/// hash version 3, which covers the mark. Only a defaulted column is added.
+fn to_v9(conn: &Connection) -> Result<()> {
+    if !has_column(conn, "audit", "tainted") {
+        conn.execute_batch("ALTER TABLE audit ADD COLUMN tainted INTEGER NOT NULL DEFAULT 0;")?;
+    }
+    Ok(())
+}
+
+/// To format 10: the history of Heron's character and tone (`persona_versions`), one row per
+/// change, never updated (docs/designs/heron-animated-personas.md §5.3). A new table only.
+fn to_v10(conn: &Connection) -> Result<()> {
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS persona_versions(
+            id INTEGER PRIMARY KEY,
+            ts INTEGER NOT NULL,
+            persona_id TEXT NOT NULL DEFAULT 'heron',
+            parent_id INTEGER,
+            traits TEXT NOT NULL DEFAULT '{}',
+            persona_md TEXT NOT NULL,
+            persona_md_sha256 TEXT NOT NULL,
+            cause TEXT NOT NULL CHECK (cause IN ('explicit','observed','edit','reset','migration')),
+            note TEXT NOT NULL DEFAULT '',
+            source_session TEXT NOT NULL DEFAULT '',
+            approved_by_owner INTEGER NOT NULL DEFAULT 0
+        );
+        CREATE INDEX IF NOT EXISTS idx_persona_versions ON persona_versions(persona_id, id);
+        CREATE TRIGGER IF NOT EXISTS persona_versions_no_update BEFORE UPDATE ON persona_versions BEGIN SELECT RAISE(ABORT, 'persona history is append-only'); END;",
+    )?;
+    Ok(())
+}
+
 /// To format 4: the effect journal, which records each action before it runs.
 fn to_v4(conn: &Connection) -> Result<()> {
     crate::journal::sql::step(conn)
@@ -743,9 +879,9 @@ fn message_id(reference: &str) -> Option<String> {
     (id.contains('@') && !id.contains(['|', ' ', '<', '>'])).then_some(id)
 }
 
-/// To format 8: who sent a mail row, and whether the owner's own receiving server saw it pass DMARC
+/// To format 12: who sent a mail row, and whether the owner's own receiving server saw it pass DMARC
 /// (1 pass, 0 fail, NULL unknown). Smart triage reads both; other rows leave them NULL.
-fn to_v8(conn: &Connection) -> Result<()> {
+fn to_v12(conn: &Connection) -> Result<()> {
     for (column, ddl) in [("sender", "ALTER TABLE knowledge ADD COLUMN sender TEXT;"), ("dmarc_pass", "ALTER TABLE knowledge ADD COLUMN dmarc_pass INTEGER;")] {
         if !has_column(conn, "knowledge", column) {
             conn.execute_batch(ddl)?;
@@ -797,10 +933,10 @@ fn append_audit(db: &mut Connection, row: &AuditRow) -> Result<()> {
     let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
     let ts = now_ts();
     let prev: String = tx.query_row("SELECT COALESCE(hash,'') FROM audit ORDER BY id DESC LIMIT 1", [], |r| r.get(0)).unwrap_or_default();
-    let hash = audit_hash_v2(&prev, ts, row);
+    let hash = audit_hash_v3(&prev, ts, row);
     tx.execute(
-        "INSERT INTO audit(ts, session_id, tool, args, decision, result, provider, cli_version, hash_version, hash) VALUES (?,?,?,?,?,?,?,?,2,?)",
-        params![ts, row.session_id, row.tool, args, row.decision, result, row.provider, row.cli_version, hash],
+        "INSERT INTO audit(ts, session_id, tool, args, decision, result, provider, cli_version, tainted, hash_version, hash) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+        params![ts, row.session_id, row.tool, args, row.decision, result, row.provider, row.cli_version, row.tainted as i64, AUDIT_HASH_VERSION, hash],
     )?;
     tx.commit()?;
     Ok(())
@@ -1235,7 +1371,7 @@ impl Store {
     }
 
     /// Decoded vectors from the last search with this filter and length, if nothing has been written since.
-    pub(crate) fn cached_embeddings(&self, embedder: &str, confirmed: Option<bool>, dims: usize, generation: u64) -> Option<Vec<(i64, Vec<f32>)>> {
+    pub(crate) fn cached_embeddings(&self, embedder: &str, confirmed: Option<bool>, dims: usize, generation: u64) -> Option<EmbeddingSnapshot> {
         let cache = self.embed_cache.lock().ok()?;
         let slot = cache.get(&Self::embed_key(embedder, confirmed, dims))?;
         if slot.generation == generation { Some(slot.rows.clone()) } else { None }
@@ -1245,12 +1381,12 @@ impl Store {
         EmbedKey { embedder: embedder.to_string(), confirmed: Self::confirmed_key(confirmed), dims }
     }
 
-    pub(crate) fn store_embeddings(&self, embedder: &str, confirmed: Option<bool>, dims: usize, generation: u64, rows: &[(i64, Vec<f32>)]) {
+    pub(crate) fn store_embeddings(&self, embedder: &str, confirmed: Option<bool>, dims: usize, generation: u64, rows: EmbeddingSnapshot) {
         if self.embed_generation() != generation {
             return;
         }
         if let Ok(mut cache) = self.embed_cache.lock() {
-            cache.insert(Self::embed_key(embedder, confirmed, dims), EmbedSlot { generation, rows: rows.to_vec() });
+            cache.insert(Self::embed_key(embedder, confirmed, dims), EmbedSlot { generation, rows });
         }
     }
 
@@ -1368,10 +1504,14 @@ impl Store {
     }
 
     pub fn list_memories(&self, kind: Option<&str>, limit: usize) -> Result<Vec<MemoryItem>> {
+        self.list_memories_filtered(kind, None, Some(limit))
+    }
+
+    pub(crate) fn list_memories_filtered(&self, kind: Option<&str>, confirmed: Option<bool>, limit: Option<usize>) -> Result<Vec<MemoryItem>> {
         let db = self.db();
-        let sql = format!("SELECT {MEM_COLS} FROM memories WHERE invalid_at IS NULL AND (?1 IS NULL OR kind=?1) ORDER BY importance DESC, updated_at DESC LIMIT ?2");
+        let sql = format!("SELECT {MEM_COLS} FROM memories WHERE invalid_at IS NULL AND (?1 IS NULL OR kind=?1) AND (?2 IS NULL OR confirmed=?2) ORDER BY importance DESC, updated_at DESC LIMIT ?3");
         let mut st = db.prepare(&sql)?;
-        let v = st.query_map(params![kind, limit as i64], row_to_memory)?.collect::<rusqlite::Result<_>>()?;
+        let v = st.query_map(params![kind, confirmed.map(i64::from), limit.map_or(-1, |n| n as i64)], row_to_memory)?.collect::<rusqlite::Result<_>>()?;
         Ok(v)
     }
 
@@ -1789,7 +1929,7 @@ impl Store {
     /// Append to the activity log. The log is append-only (the database refuses changes and deletions)
     /// and every entry carries a hash of itself and the entry before it, so tampering can be detected.
     pub fn audit(&self, session_id: &str, tool: &str, args: &str, decision: &str, result: &str) {
-        self.audit_row(&AuditRow { session_id, tool, args, decision, result, provider: "", cli_version: "" });
+        self.audit_row(&AuditRow { session_id, tool, args, decision, result, provider: "", cli_version: "", tainted: false });
     }
 
     /// Append one entry that also says which model acted. New entries use hash version 2, which
@@ -1819,20 +1959,32 @@ impl Store {
     /// `broken_at` is set when the chain does not match, and then `hash` is the last intact entry.
     pub fn audit_chain(&self) -> Result<AuditChain> {
         let db = self.db();
-        let mut st = db.prepare("SELECT id, ts, session_id, tool, args, decision, result, provider, cli_version, hash_version, hash FROM audit ORDER BY id")?;
-        type Row = (i64, i64, String, String, String, String, String, String, String, Option<i64>, Option<String>);
+        let mut st = db.prepare("SELECT id, ts, session_id, tool, args, decision, result, provider, cli_version, hash_version, hash, tainted FROM audit ORDER BY id")?;
+        type Row = (i64, i64, String, String, String, String, String, String, String, Option<i64>, Option<String>, i64);
         let rows = st.query_map([], |r| -> rusqlite::Result<Row> {
-            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?, r.get(7)?, r.get(8)?, r.get(9)?, r.get(10)?))
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?, r.get(7)?, r.get(8)?, r.get(9)?, r.get(10)?, r.get(11)?))
         })?;
         let (mut prev, mut checked) = (String::new(), 0usize);
         for row in rows {
-            let (id, ts, session, tool, args, decision, result, provider, cli_version, version, hash) = row?;
+            let (id, ts, session, tool, args, decision, result, provider, cli_version, version, hash, tainted) = row?;
             let args = self.open_text(&args);
             let result = self.open_text(&result);
             let Some(hash) = hash else { continue };
+            if tainted != 0 && version.unwrap_or(1) < AUDIT_HASH_VERSION {
+                // Entries from before version 3 were never marked, so a mark on one was added later.
+                return Ok(AuditChain { entries: checked, hash: prev, broken_at: Some(id) });
+            }
             let expected = match version {
                 None => audit_hash(&prev, ts, &session, &tool, &args, &decision, &result),
-                Some(2) => audit_hash_v2(&prev, ts, &AuditRow { session_id: &session, tool: &tool, args: &args, decision: &decision, result: &result, provider: &provider, cli_version: &cli_version }),
+                Some(v @ (2 | 3)) => {
+                    let row = AuditRow { session_id: &session, tool: &tool, args: &args, decision: &decision, result: &result, provider: &provider, cli_version: &cli_version, tainted: tainted != 0 };
+                    if v == 2 {
+                        // Written before the mark was hashed: the formula ignores the column, as before.
+                        audit_hash_v2(&prev, ts, &row)
+                    } else {
+                        audit_hash_v3(&prev, ts, &row)
+                    }
+                }
                 Some(_) => return Ok(AuditChain { entries: checked, hash: prev, broken_at: Some(id) }),
             };
             if hash != expected {
@@ -1882,10 +2034,10 @@ impl Store {
 
     pub fn audit_log(&self, limit: usize) -> Result<Vec<AuditEntry>> {
         let db = self.db();
-        let mut st = db.prepare("SELECT ts, session_id, tool, args, decision, result, provider, cli_version FROM audit ORDER BY id DESC LIMIT ?")?;
+        let mut st = db.prepare("SELECT ts, session_id, tool, args, decision, result, provider, cli_version, tainted FROM audit ORDER BY id DESC LIMIT ?")?;
         let v = st
             .query_map([limit as i64], |r| {
-                Ok(AuditEntry { ts: r.get(0)?, session_id: r.get(1)?, tool: r.get(2)?, args: r.get(3)?, decision: r.get(4)?, result: r.get(5)?, provider: r.get(6)?, cli_version: r.get(7)? })
+                Ok(AuditEntry { ts: r.get(0)?, session_id: r.get(1)?, tool: r.get(2)?, args: r.get(3)?, decision: r.get(4)?, result: r.get(5)?, provider: r.get(6)?, cli_version: r.get(7)?, tainted: r.get::<_, i64>(8)? != 0 })
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
         Ok(v.into_iter().map(|mut entry| {
@@ -2298,7 +2450,7 @@ impl Store {
         let db = self.db();
         let mut st = db.prepare(
             "SELECT id, ts, title, why, prompt, status, result, session_id FROM suggestions
-             WHERE (?1=0 OR status IN ('new','prepared','done','failed')) ORDER BY id DESC LIMIT ?2",
+             WHERE kind='legacy' AND (?1=0 OR status IN ('new','prepared','done','failed')) ORDER BY id DESC LIMIT ?2",
         )?;
         let v = st
             .query_map(params![open_only as i64, limit as i64], |r| {
@@ -2322,6 +2474,129 @@ impl Store {
                 Ok(Suggestion { id: r.get(0)?, ts: r.get(1)?, title: r.get(2)?, why: r.get(3)?, prompt: r.get(4)?, status: r.get(5)?, result: r.get(6)?, session_id: r.get(7)? })
             })
             .ok()
+    }
+
+    // ---------- suggestion cards (docs/designs/heron-proactive-onboarding.md) ----------
+
+    /// Save a card the proposer made and validation kept. `prompt` is Heron's fixed template for the
+    /// run, built by code from the evidence rows, never text the model wrote.
+    pub fn add_card(&self, card: &NewCard) -> Result<i64> {
+        let db = self.db();
+        db.execute(
+            "INSERT INTO suggestions(ts, title, why, prompt, kind, class, evidence, params, expires_at, origin) VALUES (?,?,?,?,?,?,?,?,?,'proactive')",
+            params![now_ts(), card.title, card.why, card.prompt, card.kind, card.class, card.evidence.to_string(), card.params.to_string(), card.expires_at],
+        )?;
+        Ok(db.last_insert_rowid())
+    }
+
+    fn card_rows(&self, sql: &str, args: &[&dyn rusqlite::ToSql]) -> Result<Vec<Card>> {
+        let db = self.db();
+        let mut st = db.prepare(sql)?;
+        let v = st
+            .query_map(args, |r| {
+                let json = |s: String| serde_json::from_str(&s).unwrap_or(serde_json::Value::Null);
+                Ok(Card {
+                    id: r.get(0)?,
+                    ts: r.get(1)?,
+                    kind: r.get(2)?,
+                    class: r.get(3)?,
+                    title: r.get(4)?,
+                    why: r.get(5)?,
+                    status: r.get(6)?,
+                    evidence: json(r.get(7)?),
+                    params: json(r.get(8)?),
+                    expires_at: r.get(9)?,
+                    answered_at: r.get(10)?,
+                    reason: r.get(11)?,
+                    session_id: r.get(12)?,
+                    prompt: r.get(13)?,
+                })
+            })?
+            .collect::<rusqlite::Result<_>>()?;
+        Ok(v)
+    }
+
+    const CARD_COLUMNS: &'static str = "id, ts, kind, class, title, why, status, evidence, params, expires_at, answered_at, reason, session_id, prompt";
+
+    /// Cards newest first. `open_only` keeps the ones still waiting for an answer.
+    pub fn list_cards(&self, open_only: bool, limit: usize) -> Result<Vec<Card>> {
+        self.card_rows(
+            &format!("SELECT {} FROM suggestions WHERE kind!='legacy' AND (?1=0 OR status='new') ORDER BY id DESC LIMIT ?2", Self::CARD_COLUMNS),
+            &[&(open_only as i64), &(limit as i64)],
+        )
+    }
+
+    /// Cards made at or after `since`, newest first (for the daily cap and the 14-day card key check).
+    pub fn cards_since(&self, since: i64) -> Result<Vec<Card>> {
+        self.card_rows(&format!("SELECT {} FROM suggestions WHERE kind!='legacy' AND ts>=?1 ORDER BY id DESC", Self::CARD_COLUMNS), &[&since])
+    }
+
+    /// A card by id. None for a legacy suggestion, which keeps its old routes.
+    pub fn get_card(&self, id: i64) -> Option<Card> {
+        self.card_rows(&format!("SELECT {} FROM suggestions WHERE kind!='legacy' AND id=?1", Self::CARD_COLUMNS), &[&id]).ok()?.into_iter().next()
+    }
+
+    /// Record the owner's answer. The session is kept once set.
+    pub fn answer_card(&self, id: i64, status: &str, reason: Option<&str>, session_id: Option<&str>) -> Result<bool> {
+        let n = self.db().execute(
+            "UPDATE suggestions SET status=?2, reason=COALESCE(?3,reason), session_id=COALESCE(?4,session_id), answered_at=?5 WHERE id=?1 AND kind!='legacy'",
+            params![id, status, reason, session_id, now_ts()],
+        )?;
+        Ok(n > 0)
+    }
+
+    /// Open cards whose time has passed become `expired`. Returns how many.
+    pub fn expire_cards(&self, now: i64) -> Result<usize> {
+        Ok(self.db().execute("UPDATE suggestions SET status='expired' WHERE kind!='legacy' AND status='new' AND expires_at IS NOT NULL AND expires_at<=?1", [now])?)
+    }
+
+    /// The owner's latest answers to cards, newest first: (kind, approved). Only answers that say
+    /// something about usefulness count: approved is yes; "not useful" and "don't suggest" are no.
+    pub fn card_answers(&self, limit: usize) -> Result<Vec<(String, bool)>> {
+        let db = self.db();
+        let mut st = db.prepare(
+            "SELECT kind, status FROM suggestions WHERE kind!='legacy' AND (status='approved' OR (status='dismissed' AND reason IN ('not_useful','never')))
+             ORDER BY COALESCE(answered_at, ts) DESC, id DESC LIMIT ?1",
+        )?;
+        let v = st.query_map([limit as i64], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)? == "approved")))?.collect::<rusqlite::Result<_>>()?;
+        Ok(v)
+    }
+
+    /// The owner's "don't suggest this again" rules, oldest first.
+    pub fn suggestion_rules(&self) -> Result<Vec<SuggestionRule>> {
+        let db = self.db();
+        let mut st = db.prepare("SELECT id, kind, source, key, label, origin, created_at FROM suggestion_rules ORDER BY id")?;
+        let v = st
+            .query_map([], |r| Ok(SuggestionRule { id: r.get(0)?, kind: r.get(1)?, source: r.get(2)?, key: r.get(3)?, label: r.get(4)?, origin: r.get(5)?, created_at: r.get(6)? }))?
+            .collect::<rusqlite::Result<_>>()?;
+        Ok(v)
+    }
+
+    /// Add a rule, or return the id of the same rule already saved.
+    pub fn add_suggestion_rule(&self, kind: &str, source: &str, key: &str, label: &str, origin: &str) -> Result<i64> {
+        let db = self.db();
+        db.execute(
+            "INSERT OR IGNORE INTO suggestion_rules(kind, source, key, label, origin, created_at) VALUES (?,?,?,?,?,?)",
+            params![kind, source, key, label, origin, now_ts()],
+        )?;
+        Ok(db.query_row("SELECT id FROM suggestion_rules WHERE kind=? AND source=? AND key=?", params![kind, source, key], |r| r.get(0))?)
+    }
+
+    pub fn delete_suggestion_rule(&self, id: i64) -> Result<bool> {
+        Ok(self.db().execute("DELETE FROM suggestion_rules WHERE id=?", [id])? > 0)
+    }
+
+    /// Items of a source family added after `after_id`, oldest first (new mail for suggestion cards).
+    pub fn knowledge_after_family(&self, base: &str, after_id: i64, limit: usize) -> Result<Vec<KnowledgeItem>> {
+        self.knowledge_rows(
+            &format!("SELECT id, source, ref, title, body, ts FROM knowledge WHERE {} AND id>?2 ORDER BY id LIMIT ?3", family_match("source", "?1")),
+            &[&base, &after_id, &(limit as i64)],
+        )
+    }
+
+    /// The newest knowledge id of all, so a pass can move its cursor past what it has read.
+    pub fn max_knowledge_id_all(&self) -> i64 {
+        self.db().query_row("SELECT COALESCE(MAX(id),0) FROM knowledge", [], |r| r.get(0)).unwrap_or(0)
     }
 
     /// The conversation the user last said something in (empty ones, opened and closed, do not count).
@@ -2674,14 +2949,72 @@ mod tests {
     }
 
     #[test]
+    fn audit_rows_keep_the_outside_content_mark_inside_the_chain() {
+        let s = Store::in_memory().unwrap();
+        s.audit("s1", "read_file", "a", "allowed", "ok");
+        let row = AuditRow { session_id: "s1", tool: "write_file", args: "b", decision: "approved", result: "wrote", provider: "claude-cli", cli_version: "2.1.3", tainted: true };
+        s.audit_row(&row);
+        s.audit_row(&AuditRow { tainted: false, ..row });
+        assert_eq!(s.verify_audit().unwrap(), (3, None));
+        // Newest first: clean, marked, clean.
+        let log = s.audit_log(10).unwrap();
+        assert_eq!(log.iter().map(|e| e.tainted).collect::<Vec<_>>(), [false, true, false]);
+        let stored: Vec<(i64, Option<i64>)> = s.db().prepare("SELECT tainted, hash_version FROM audit ORDER BY id").unwrap().query_map([], |r| Ok((r.get(0)?, r.get(1)?))).unwrap().map(|v| v.unwrap()).collect();
+        assert_eq!(stored, [(0, Some(3)), (1, Some(3)), (0, Some(3))], "the mark is its own column; every new row is hash version 3");
+        // The mark is hashed: v3 differs with and without it, and from v2.
+        assert_ne!(audit_hash_v3("", 7, &row), audit_hash_v3("", 7, &AuditRow { tainted: false, ..row }));
+        assert_ne!(audit_hash_v3("", 7, &AuditRow { tainted: false, ..row }), audit_hash_v2("", 7, &row));
+        // Stripping the mark breaks the chain at that row.
+        s.db().execute_batch("DROP TRIGGER audit_no_update; UPDATE audit SET tainted=0 WHERE id=2;").unwrap();
+        assert_eq!(s.verify_audit().unwrap(), (1, Some(2)));
+        // So does adding one.
+        s.db().execute_batch("UPDATE audit SET tainted=1 WHERE id=2; UPDATE audit SET tainted=1 WHERE id=3;").unwrap();
+        assert_eq!(s.verify_audit().unwrap(), (2, Some(3)));
+        // Passing a marked row off as version 2 (whose formula ignores the column) is caught too.
+        s.db().execute_batch("UPDATE audit SET tainted=0 WHERE id=3; UPDATE audit SET hash_version=2 WHERE id=2;").unwrap();
+        assert_eq!(s.verify_audit().unwrap(), (1, Some(2)));
+    }
+
+    #[test]
+    fn rows_from_before_version_3_verify_as_before_and_cannot_gain_the_mark() {
+        let s = Store::in_memory().unwrap();
+        // A version 1 row and a version 2 row, as earlier builds wrote them (tainted defaults to 0).
+        let first = audit_hash("", 100, "abc", "read_file", "notes.md", "allowed", "ok");
+        s.db().execute("INSERT INTO audit(ts, session_id, tool, args, decision, result, hash) VALUES (100,'abc','read_file','notes.md','allowed','ok',?)", [&first]).unwrap();
+        let old = AuditRow { session_id: "abc", tool: "shell", args: "ls", decision: "allowed", result: "ok", provider: "codex-cli", cli_version: "0.164.0", tainted: false };
+        let second = audit_hash_v2(&first, 101, &old);
+        s.db().execute("INSERT INTO audit(ts, session_id, tool, args, decision, result, provider, cli_version, hash_version, hash) VALUES (101,'abc','shell','ls','allowed','ok','codex-cli','0.164.0',2,?)", [&second]).unwrap();
+        s.audit_row(&AuditRow { tainted: true, ..old });
+        assert_eq!(s.verify_audit().unwrap(), (3, None));
+        assert_eq!(s.audit_log(10).unwrap().iter().map(|e| e.tainted).collect::<Vec<_>>(), [true, false, false]);
+        // A mark added to an entry from before version 3 is not something Heron wrote.
+        s.db().execute_batch("DROP TRIGGER audit_no_update; UPDATE audit SET tainted=1 WHERE id=2;").unwrap();
+        assert_eq!(s.verify_audit().unwrap(), (1, Some(2)));
+        s.db().execute_batch("UPDATE audit SET tainted=0 WHERE id=2; UPDATE audit SET tainted=1 WHERE id=1;").unwrap();
+        assert_eq!(s.verify_audit().unwrap(), (0, Some(1)));
+    }
+
+    #[test]
+    fn audit_json_says_tainted_and_older_rows_read_clean() {
+        let s = Store::in_memory().unwrap();
+        // A row from before the mark: no hash_version at all (the version 1 formula).
+        s.db().execute("INSERT INTO audit(ts, session_id, tool, args, decision, result, hash) VALUES (1,'s','shell','ls','allowed','ok',NULL)", []).unwrap();
+        s.audit_row(&AuditRow { session_id: "s", tool: "shell", args: "ls", decision: "allowed", result: "ok", tainted: true, ..Default::default() });
+        let log = s.audit_log(10).unwrap();
+        let json = serde_json::to_value(&log).unwrap();
+        assert_eq!(json[0]["tainted"], true, "{json}");
+        assert_eq!(json[1]["tainted"], false, "{json}");
+    }
+
+    #[test]
     fn audit_v2_hash_covers_provider_and_version() {
         let s = Store::in_memory().unwrap();
-        let row = AuditRow { session_id: "s1", tool: "shell", args: "ls", decision: "allowed", result: "ok", provider: "claude-cli", cli_version: "2.1.3" };
+        let row = AuditRow { session_id: "s1", tool: "shell", args: "ls", decision: "allowed", result: "ok", provider: "claude-cli", cli_version: "2.1.3", tainted: false };
         s.audit_row(&row);
         s.audit("s1", "read_file", "a", "allowed", "ok");
         assert_eq!(s.verify_audit().unwrap(), (2, None));
         let (provider, version, hash_version): (String, String, Option<i64>) = s.db().query_row("SELECT provider, cli_version, hash_version FROM audit WHERE id=1", [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).unwrap();
-        assert_eq!((provider.as_str(), version.as_str(), hash_version), ("claude-cli", "2.1.3", Some(2)));
+        assert_eq!((provider.as_str(), version.as_str(), hash_version), ("claude-cli", "2.1.3", Some(AUDIT_HASH_VERSION)));
         let log = s.audit_log(10).unwrap();
         assert_eq!((log[1].provider.as_str(), log[1].cli_version.as_str()), ("claude-cli", "2.1.3"), "the activity log shows which model acted");
         assert_eq!((log[0].provider.as_str(), log[0].cli_version.as_str()), ("", ""));
@@ -2700,7 +3033,7 @@ mod tests {
         s.db().execute_batch("UPDATE audit SET hash_version=NULL WHERE id=1;").unwrap();
         assert_eq!(s.verify_audit().unwrap(), (0, Some(1)));
         // Nor as a hash version this build does not know.
-        s.db().execute_batch("UPDATE audit SET hash_version=3 WHERE id=1;").unwrap();
+        s.db().execute_batch("UPDATE audit SET hash_version=4 WHERE id=1;").unwrap();
         assert_eq!(s.verify_audit().unwrap(), (0, Some(1)));
     }
 
@@ -2714,14 +3047,14 @@ mod tests {
             s.db().execute("INSERT INTO audit(ts, session_id, tool, args, decision, result, hash) VALUES (?, 'abc', ?, 'notes.md', ?, 'ok', ?)", params![ts, tool, decision, hash]).unwrap();
         }
         // New entries chain on from them with version 2, then an old-style entry again.
-        s.audit_row(&AuditRow { session_id: "abc", tool: "shell", args: "ls", decision: "allowed", result: "ok", provider: "codex-cli", cli_version: "0.164.0" });
+        s.audit_row(&AuditRow { session_id: "abc", tool: "shell", args: "ls", decision: "allowed", result: "ok", provider: "codex-cli", cli_version: "0.164.0", tainted: false });
         s.audit("abc", "list_dir", ".", "allowed", "ok");
         let last: String = s.db().query_row("SELECT hash FROM audit ORDER BY id DESC LIMIT 1", [], |r| r.get(0)).unwrap();
         let old_style = audit_hash(&last, 200, "abc", "read_file", "b.md", "allowed", "ok");
         s.db().execute("INSERT INTO audit(ts, session_id, tool, args, decision, result, hash) VALUES (200, 'abc', 'read_file', 'b.md', 'allowed', 'ok', ?)", [&old_style]).unwrap();
         assert_eq!(s.verify_audit().unwrap(), (5, None));
         let versions: Vec<Option<i64>> = s.db().prepare("SELECT hash_version FROM audit ORDER BY id").unwrap().query_map([], |r| r.get(0)).unwrap().collect::<rusqlite::Result<_>>().unwrap();
-        assert_eq!(versions, vec![None, None, Some(2), Some(2), None]);
+        assert_eq!(versions, vec![None, None, Some(AUDIT_HASH_VERSION), Some(AUDIT_HASH_VERSION), None]);
         // Tampering with an old row is still caught by the old formula.
         s.db().execute_batch("DROP TRIGGER audit_no_update; UPDATE audit SET decision='denied' WHERE id=2;").unwrap();
         assert_eq!(s.verify_audit().unwrap(), (1, Some(2)));
@@ -3062,7 +3395,7 @@ mod upgrade_tests {
         assert!(log.iter().all(|e| e.provider.is_empty() && e.cli_version.is_empty()));
         assert_eq!(s.verify_audit().unwrap(), (2, None));
         // New rows chain on from them.
-        s.audit_row(&AuditRow { session_id: "abc123", tool: "shell", args: "ls", decision: "allowed", result: "ok", provider: "claude-cli", cli_version: "2.1.0" });
+        s.audit_row(&AuditRow { session_id: "abc123", tool: "shell", args: "ls", decision: "allowed", result: "ok", provider: "claude-cli", cli_version: "2.1.0", tainted: false });
         assert_eq!(s.verify_audit().unwrap(), (3, None));
         // The upgrade kept a copy of the format-2 database first.
         let kept = copies(&db, "heron-before-upgrade-from-v2-");
@@ -3073,6 +3406,36 @@ mod upgrade_tests {
         // Running the step again on an upgraded database changes nothing.
         to_v3(&s.db()).unwrap();
         assert_eq!(s.verify_audit().unwrap(), (3, None));
+    }
+
+    #[test]
+    fn to_v9_adds_the_audit_mark_and_keeps_the_chain() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("heron.db");
+        let first = audit_hash("", 100, "abc123", "read_file", "notes.md", "allowed", "ok");
+        let old = AuditRow { session_id: "abc123", tool: "shell", args: "ls", decision: "allowed", result: "ok", provider: "claude-cli", cli_version: "2.1.0", tainted: false };
+        let second = audit_hash_v2(&first, 101, &old);
+        {
+            let mut conn = crate::test_isolation::open_connection(&db).unwrap();
+            migrate(&mut conn, &STEPS[..8]).unwrap();
+            assert_eq!(user_version(&conn).unwrap(), 8);
+            assert!(!has_column(&conn, "audit", "tainted"));
+            conn.execute("INSERT INTO audit(ts, session_id, tool, args, decision, result, hash) VALUES (100,'abc123','read_file','notes.md','allowed','ok',?)", [&first]).unwrap();
+            conn.execute("INSERT INTO audit(ts, session_id, tool, args, decision, result, provider, cli_version, hash_version, hash) VALUES (101,'abc123','shell','ls','allowed','ok','claude-cli','2.1.0',2,?)", [&second]).unwrap();
+        }
+        let s = Store::open(&db).unwrap();
+        assert_eq!(s.schema_version().unwrap(), SCHEMA_VERSION);
+        assert!(has_column(&s.db(), "audit", "tainted"));
+        // Older entries read clean and verify with the formulas they were written with.
+        assert_eq!(s.audit_log(10).unwrap().iter().map(|e| e.tainted).collect::<Vec<_>>(), [false, false]);
+        assert_eq!(s.verify_audit().unwrap(), (2, None));
+        // New entries chain on from them as version 3, mark included.
+        s.audit_row(&AuditRow { tainted: true, ..old });
+        assert_eq!(s.verify_audit().unwrap(), (3, None));
+        let (tainted, version): (i64, Option<i64>) = s.db().query_row("SELECT tainted, hash_version FROM audit WHERE id=3", [], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
+        assert_eq!((tainted, version), (1, Some(AUDIT_HASH_VERSION)));
+        let kept = copies(&db, "heron-before-upgrade-from-v8-");
+        assert_eq!(kept.len(), 1, "{kept:?}");
     }
 
     #[test]
@@ -3187,12 +3550,64 @@ mod upgrade_tests {
     /// If this fails you changed the schema. Do not edit an existing step: add a new one to `STEPS`
     /// (which raises `SCHEMA_VERSION`), then update the two values below together.
     #[test]
+    fn to_v10_adds_persona_history_and_keeps_everything() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("heron.db");
+        {
+            let mut conn = crate::test_isolation::open_connection(&db).unwrap();
+            migrate(&mut conn, &STEPS[..9]).unwrap();
+            assert_eq!(user_version(&conn).unwrap(), 9);
+            conn.execute("INSERT INTO kv(k, v) VALUES ('tainted:abc', '1')", []).unwrap();
+        }
+        let s = Store::open(&db).unwrap();
+        assert_eq!(s.schema_version().unwrap(), SCHEMA_VERSION);
+        assert_eq!(s.kv_get("tainted:abc").as_deref(), Some("1"));
+        let n: i64 = s.db().query_row("SELECT COUNT(*) FROM persona_versions", [], |r| r.get(0)).unwrap();
+        assert_eq!(n, 0);
+        let err = s.db().execute("INSERT INTO persona_versions(ts, persona_md, persona_md_sha256, cause) VALUES (1,'x','y','vibes')", []).unwrap_err();
+        assert!(err.to_string().contains("CHECK"), "{err}");
+    }
+
+    #[test]
+    fn to_v12_adds_mail_sender_columns_to_a_format_11_database_and_keeps_its_mail() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("heron.db");
+        {
+            let mut conn = crate::test_isolation::open_connection(&db).unwrap();
+            migrate(&mut conn, &STEPS[..11]).unwrap();
+            assert_eq!(user_version(&conn).unwrap(), 11);
+            assert!(!has_column(&conn, "knowledge", "sender"));
+            conn.execute("INSERT INTO knowledge(source, ref, title, body, ts) VALUES ('mail', '<a@b>', 'Rent', 'due', 5)", []).unwrap();
+        }
+        let s = Store::open(&db).unwrap();
+        assert_eq!(s.schema_version().unwrap(), 12);
+        let row: (String, Option<String>, Option<bool>) =
+            s.db().query_row("SELECT title, sender, dmarc_pass FROM knowledge WHERE ref='<a@b>'", [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).unwrap();
+        assert_eq!(row, ("Rent".to_string(), None, None));
+        s.set_mail_auth("mail", "<a@b>", Some("dana@bank.test"), Some(true)).unwrap();
+        to_v12(&s.db()).unwrap();
+        let index: i64 = s.db().query_row("SELECT COUNT(*) FROM sqlite_master WHERE type='index' AND name='idx_knowledge_sender'", [], |r| r.get(0)).unwrap();
+        assert_eq!(index, 1);
+        let sender: Option<String> = s.db().query_row("SELECT sender FROM knowledge WHERE ref='<a@b>'", [], |r| r.get(0)).unwrap();
+        assert_eq!(sender.as_deref(), Some("dana@bank.test"));
+    }
+
+    #[test]
+    fn a_new_database_starts_at_format_12_with_the_mail_sender_columns() {
+        let s = Store::in_memory().unwrap();
+        assert_eq!(s.schema_version().unwrap(), 12);
+        assert!(has_column(&s.db(), "knowledge", "sender"));
+        assert!(has_column(&s.db(), "knowledge", "dmarc_pass"));
+        assert!(has_column(&s.db(), "suggestions", "kind"));
+    }
+
+    #[test]
     fn the_schema_cannot_change_without_a_new_version() {
         use sha2::{Digest, Sha256};
         let s = Store::in_memory().unwrap();
         let text = shape(&s.db()).join("\n");
         let fingerprint: String = Sha256::digest(text.as_bytes()).iter().take(8).map(|b| format!("{b:02x}")).collect();
-        assert_eq!((SCHEMA_VERSION, fingerprint.as_str()), (8, "d3a484e718ead307"), "the schema is now:\n{text}");
+        assert_eq!((SCHEMA_VERSION, fingerprint.as_str()), (12, "a4677e8a973adb11"), "the schema is now:\n{text}");
     }
 
     fn parked(s: &Store, n: usize) -> i64 {

@@ -110,6 +110,8 @@ public final class ManagedCoreClient: CoreClientProtocol, @unchecked Sendable {
 
     // MARK: Forwarding
 
+    public func intelligence(_ request: IntelligenceRequest) async throws -> Data { try await current().intelligence(request) }
+
     public func state() async throws -> CoreState { try await current().state() }
     public func sessions() async throws -> [SessionSummary] { try await current().sessions() }
     public func session(id: String) async throws -> SessionDetail { try await current().session(id: id) }
@@ -143,6 +145,8 @@ public final class ManagedCoreClient: CoreClientProtocol, @unchecked Sendable {
     }
     public func confirmMemory(id: Int) async throws { try await current().confirmMemory(id: id) }
     public func deleteMemory(id: Int) async throws { try await current().deleteMemory(id: id) }
+    public func reviseMemory(id: Int, content: String) async throws -> Int { try await current().reviseMemory(id: id, content: content) }
+    public func memoryHistory(id: Int) async throws -> [String] { try await current().memoryHistory(id: id) }
     public func tasks() async throws -> [TaskItem] { try await current().tasks() }
     public func addTask(title: String, due: String?) async throws -> Int { try await current().addTask(title: title, due: due) }
     public func setTaskDone(id: Int, done: Bool) async throws { try await current().setTaskDone(id: id, done: done) }
@@ -151,12 +155,14 @@ public final class ManagedCoreClient: CoreClientProtocol, @unchecked Sendable {
     public func runSchedule(id: Int) async throws { try await current().runSchedule(id: id) }
     public func setScheduleEnabled(id: Int, enabled: Bool) async throws { try await current().setScheduleEnabled(id: id, enabled: enabled) }
     public func audit() async throws -> AuditLog { try await current().audit() }
+    public func egress() async throws -> [EgressEntry] { try await current().egress() }
     public func runs() async throws -> [RunSummary] { try await current().runs() }
     public func backgroundService() async throws -> Bool { try await current().backgroundService() }
     public func setBackgroundService(_ on: Bool) async throws { try await current().setBackgroundService(on) }
     public func undoRunFiles(id: String, restoreAnyway: String?) async throws -> RunUndoResult {
         try await current().undoRunFiles(id: id, restoreAnyway: restoreAnyway)
     }
+    public func runDiff(id: String) async throws -> [RunFileDiff] { try await current().runDiff(id: id) }
     public func agents() async throws -> [NamedAgent] { try await current().agents() }
     public func addAgent(name: String) async throws -> NamedAgent { try await current().addAgent(name: name) }
     public func editAgent(id: String, instructions: String, ceiling: PermissionMode, voice: AgentVoice?) async throws -> NamedAgent {
@@ -174,11 +180,25 @@ public final class ManagedCoreClient: CoreClientProtocol, @unchecked Sendable {
     public func settings() async throws -> CoreSettings { try await current().settings() }
     public func setUnattendedSubscription(_ allowed: Bool) async throws { try await current().setUnattendedSubscription(allowed) }
     public func setCLIModel(_ model: String) async throws { try await current().setCLIModel(model) }
+    public func saveAPIKeyModel(baseURL: String, model: String, apiKey: String?, use: Bool, resetEndpointModels: Bool) async throws {
+        try await current().saveAPIKeyModel(baseURL: baseURL, model: model, apiKey: apiKey, use: use, resetEndpointModels: resetEndpointModels)
+    }
+    public func removeAPIKey() async throws { try await current().removeAPIKey() }
     public func setAwareness(_ enabled: Bool) async throws { try await current().setAwareness(enabled) }
     public func grants() async throws -> [Grant] { try await current().grants() }
     public func revokeGrant(rule: String) async throws { try await current().revokeGrant(rule: rule) }
+    public func recipes() async throws -> [RecipeSummary] { try await current().recipes() }
+    public func previewRecipe(_ source: RecipeSource, values: [String: String]) async throws -> RecipePreview { try await current().previewRecipe(source, values: values) }
+    public func dryRunRecipe(_ source: RecipeSource, values: [String: String]) async throws -> RecipeDryRun { try await current().dryRunRecipe(source, values: values) }
+    public func importRecipe(_ source: RecipeSource, values: [String: String], check: String) async throws -> Int {
+        try await current().importRecipe(source, values: values, check: check)
+    }
+    public func exportRecipe(scheduleID: Int) async throws -> String { try await current().exportRecipe(scheduleID: scheduleID) }
     public func nevers() async throws -> [NeverRule] { try await current().nevers() }
     public func removeNever(rule: String) async throws { try await current().removeNever(rule: rule) }
+    public func askRules() async throws -> [AskRule] { try await current().askRules() }
+    public func addAskRule(rule: String) async throws -> [AskRule] { try await current().addAskRule(rule: rule) }
+    public func removeAskRule(rule: String) async throws -> [AskRule] { try await current().removeAskRule(rule: rule) }
     public func connectSource(_ source: SourceConnection) async throws { try await current().connectSource(source) }
     public func disconnectSource(id: String) async throws { try await current().disconnectSource(id: id) }
     public func oauthProviders() async throws -> [OAuthProviderStatus] { try await current().oauthProviders() }

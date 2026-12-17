@@ -23,6 +23,15 @@ public final class CoreClient: CoreClientProtocol, Sendable {
         self.base = URL(string: "http://127.0.0.1:\(endpoint.port)")!
     }
 
+    public func intelligence(_ request: IntelligenceRequest) async throws -> Data {
+        let wire = request.wire
+        let body = try wire.body.map { try JSONSerialization.jsonObject(with: JSONEncoder().encode($0)) as? [String: Any] } ?? nil
+        let query: [URLQueryItem]
+        if case .executions(let project) = request, let project { query = [URLQueryItem(name: "project_id", value: String(project))] }
+        else { query = [] }
+        return try await send(wire.method, wire.path, query: query, body: body)
+    }
+
     // MARK: Transport
 
     /// Longer than any approved action may run in the core (its tool timeout).
@@ -285,6 +294,10 @@ public final class CoreClient: CoreClientProtocol, Sendable {
 
     public func confirmMemory(id: Int) async throws { try await send("POST", "/memories/\(id)/confirm", body: [:]) }
     public func deleteMemory(id: Int) async throws { try await send("DELETE", "/memories/\(id)") }
+    public func reviseMemory(id: Int, content: String) async throws -> Int {
+        try identifier(try await send("POST", "/memories/\(id)/revise", body: ["content": content]))
+    }
+    public func memoryHistory(id: Int) async throws -> [String] { try CoreWire.memoryHistory(try await send("GET", "/memories/\(id)/history")) }
 
     public func tasks() async throws -> [TaskItem] { try CoreWire.tasks(try await send("GET", "/tasks")) }
 
@@ -305,6 +318,10 @@ public final class CoreClient: CoreClientProtocol, Sendable {
         var body: [String: Any] = [:]
         if let restoreAnyway { body["restore_anyway"] = restoreAnyway }
         return try CoreWire.runUndo(try await send("POST", "/runs/\(segment(id))/undo-files", body: body))
+    }
+
+    public func runDiff(id: String) async throws -> [RunFileDiff] {
+        try CoreWire.runDiff(try await send("GET", "/runs/\(segment(id))/diff"))
     }
 
     public func addTask(title: String, due: String?) async throws -> Int {
@@ -329,6 +346,7 @@ public final class CoreClient: CoreClientProtocol, Sendable {
     }
 
     public func audit() async throws -> AuditLog { try CoreWire.audit(try await send("GET", "/audit")) }
+    public func egress() async throws -> [EgressEntry] { try CoreWire.egress(try await send("GET", "/egress")) }
 
     public func agents() async throws -> [NamedAgent] { try CoreWire.agents(try await send("GET", "/agents")) }
 
@@ -403,6 +421,21 @@ public final class CoreClient: CoreClientProtocol, Sendable {
         try await send("POST", "/settings", body: ["cli_model": model])
     }
 
+    public func saveAPIKeyModel(baseURL: String, model: String, apiKey: String?, use: Bool, resetEndpointModels: Bool) async throws {
+        try await send("POST", "/settings", body: Self.apiKeyModelBody(baseURL: baseURL, model: model, apiKey: apiKey, use: use, resetEndpointModels: resetEndpointModels))
+    }
+
+    /// The `POST /api/settings` body of `saveAPIKeyModel`. A blank key is left out, so the saved one stays.
+    static func apiKeyModelBody(baseURL: String, model: String, apiKey: String?, use: Bool, resetEndpointModels: Bool) -> [String: Any] {
+        var body: [String: Any] = ["base_url": baseURL, "model": model]
+        if let key = apiKey?.trimmingCharacters(in: .whitespacesAndNewlines), !key.isEmpty { body["api_key"] = key }
+        if use { body["provider"] = "http" }
+        if resetEndpointModels { body["fast_model"] = ""; body["fallback_models"] = "" }
+        return body
+    }
+
+    public func removeAPIKey() async throws { try await send("POST", "/settings", body: ["remove_api_key": true]) }
+
     public func setUnattendedSubscription(_ allowed: Bool) async throws {
         try await send("POST", "/settings", body: ["allow_unattended_subscription": allowed])
     }
@@ -410,8 +443,33 @@ public final class CoreClient: CoreClientProtocol, Sendable {
     public func setAwareness(_ enabled: Bool) async throws { try await send("POST", "/awareness", body: ["enabled": enabled]) }
     public func grants() async throws -> [Grant] { try CoreWire.grants(try await send("GET", "/grants")) }
     public func revokeGrant(rule: String) async throws { try await send("DELETE", "/grants", body: ["rule": rule]) }
+    public func recipes() async throws -> [RecipeSummary] { try CoreWire.recipes(try await send("GET", "/recipes")) }
+    public func previewRecipe(_ source: RecipeSource, values: [String: String]) async throws -> RecipePreview {
+        var body = source.body
+        body["values"] = values
+        return try CoreWire.recipePreview(try await send("POST", "/recipes/preview", body: body))
+    }
+    public func dryRunRecipe(_ source: RecipeSource, values: [String: String]) async throws -> RecipeDryRun {
+        var body = source.body
+        body["values"] = values
+        return try CoreWire.recipeDryRun(try await send("POST", "/recipes/dry-run", body: body))
+    }
+    public func importRecipe(_ source: RecipeSource, values: [String: String], check: String) async throws -> Int {
+        var body = source.body
+        body["values"] = values
+        body["check"] = check
+        return try identifier(try await send("POST", "/recipes/import", body: body))
+    }
+    public func exportRecipe(scheduleID: Int) async throws -> String {
+        let o = try object(try await send("GET", "/recipes/export/\(scheduleID)"))
+        guard let text = o["text"] as? String else { throw CoreError.failed("The core sent no recipe.") }
+        return text
+    }
     public func nevers() async throws -> [NeverRule] { try CoreWire.nevers(try await send("GET", "/nevers")) }
     public func removeNever(rule: String) async throws { try await send("DELETE", "/nevers", body: ["rule": rule]) }
+    public func askRules() async throws -> [AskRule] { try CoreWire.askRules(try await send("GET", "/ask-rules")) }
+    public func addAskRule(rule: String) async throws -> [AskRule] { try CoreWire.askRules(try await send("POST", "/ask-rules", body: ["rule": rule])) }
+    public func removeAskRule(rule: String) async throws -> [AskRule] { try CoreWire.askRules(try await send("DELETE", "/ask-rules", body: ["rule": rule])) }
     public func connectSource(_ source: SourceConnection) async throws {
         var body: [String: Any] = [:]
         switch source {

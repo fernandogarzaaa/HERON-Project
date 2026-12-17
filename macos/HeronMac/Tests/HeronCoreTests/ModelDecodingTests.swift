@@ -32,6 +32,7 @@ final class ModelDecodingTests: XCTestCase {
             "agents.json": { _ = try CoreWire.agents($0) },
             "grants.json": { _ = try CoreWire.grants($0) },
             "nevers.json": { _ = try CoreWire.nevers($0) },
+            "ask-rules.json": { _ = try CoreWire.askRules($0) },
             "persona.json": { _ = try CoreWire.persona($0) },
             "providers.json": { _ = try CoreWire.providers($0, settings: nil) },
             "risk-notice.json": { _ = try CoreWire.riskNotice($0) },
@@ -44,10 +45,44 @@ final class ModelDecodingTests: XCTestCase {
         let names = try Fixtures.names()
         XCTAssertFalse(names.isEmpty, "no fixtures found at \(Fixtures.directory.path)")
         for name in names {
+            // The intelligence routes' recordings live in their own folder; every file in it needs a decoder too.
+            if name == "intelligence" { try checkIntelligenceFixtures(); continue }
             guard let decode = decoders[name] else { XCTFail("tests/fixtures/api/\(name) has no decoder in ModelDecodingTests"); continue }
             XCTAssertNoThrow(try decode(try Fixtures.data(name)), name)
         }
+        XCTAssertTrue(names.contains("intelligence"), "intelligence is expected in tests/fixtures/api/ but missing")
         for name in decoders.keys where !names.contains(name) { XCTFail("\(name) is expected in tests/fixtures/api/ but missing") }
+    }
+
+    /// Typed decoders where the app decodes a type; where the app reads untyped JSON, the fields its views read.
+    private func checkIntelligenceFixtures() throws {
+        struct Projects: Decodable { let projects: [IntelligenceProject] }
+        struct Context: Decodable { let entries: [ProjectContextEntry] }
+        struct Executions: Decodable { let executions: [IntelligenceExecution] }
+        let json = { (data: Data) throws -> IntelligenceJSON in try JSONDecoder().decode(IntelligenceJSON.self, from: data) }
+        let decoders: [String: (Data) throws -> Void] = [
+            "projects.json": { XCTAssertFalse(try JSONDecoder().decode(Projects.self, from: $0).projects.isEmpty) },
+            "project.json": { _ = try JSONDecoder().decode(IntelligenceProject.self, from: $0) },
+            "context.json": { XCTAssertFalse(try JSONDecoder().decode(Context.self, from: $0).entries.isEmpty) },
+            "executions.json": { XCTAssertFalse(try JSONDecoder().decode(Executions.self, from: $0).executions.isEmpty) },
+            "execution-detail.json": { _ = try JSONDecoder().decode(IntelligenceExecutionDetail.self, from: $0) },
+            "execution-interrupted.json": { _ = try JSONDecoder().decode(IntelligenceExecutionDetail.self, from: $0) },
+            "memory-explanation.json": {
+                let e = try json($0)
+                XCTAssertNotNil(e["memory"]["content"].text, "explanation has memory.content")
+                XCTAssertNotNil(e["basis"].text, "explanation has a basis")
+                guard case .array = e["evidence_refs"] else { return XCTFail("explanation has an evidence_refs list") }
+            },
+            "triggers.json": { XCTAssertFalse(try json($0)["triggers"].values.isEmpty, "triggers list is present") },
+            "plan-request.json": { XCTAssertFalse(try json($0)["workflow"]["steps"].values.isEmpty, "plan request has steps") },
+        ]
+        let folder = Fixtures.directory.appendingPathComponent("intelligence", isDirectory: true)
+        let names = try FileManager.default.contentsOfDirectory(atPath: folder.path).filter { !$0.hasPrefix(".") }.sorted()
+        for name in names {
+            guard let decode = decoders[name] else { XCTFail("tests/fixtures/api/intelligence/\(name) has no decoder in ModelDecodingTests"); continue }
+            XCTAssertNoThrow(try decode(try Data(contentsOf: folder.appendingPathComponent(name))), "intelligence/\(name)")
+        }
+        for name in decoders.keys where !names.contains(name) { XCTFail("intelligence/\(name) is expected in tests/fixtures/api/intelligence/ but missing") }
     }
 
     // MARK: Values, so a lenient decoder can't pass by returning defaults
@@ -312,6 +347,30 @@ final class ModelDecodingTests: XCTestCase {
         """
         let legacy = try CoreWire.audit(Data(older.utf8))
         XCTAssertEqual(legacy.entries[0].agentName, "Heron", "a core from before the agent field is Heron")
+        XCTAssertFalse(legacy.entries[0].tainted, "a core from before the outside-content mark reads clean")
+        XCTAssertFalse(log.entries[0].tainted)
+    }
+
+    func testAuditCarriesTheOutsideContentMark() throws {
+        let json = """
+        {"intact":true,"entries":[{"ts":2,"session_id":"s","tool":"write_file","args":"a","decision":"approved","result":"ok","provider":"demo","cli_version":"","tainted":true},{"ts":1,"session_id":"s","tool":"read_file","args":"a","decision":"allowed","result":"ok","provider":"demo","cli_version":"","tainted":false}]}
+        """
+        let log = try CoreWire.audit(Data(json.utf8))
+        XCTAssertEqual(log.entries.map(\.tainted), [true, false])
+    }
+
+    func testEgress() throws {
+        let json = """
+        {"entries":[{"id":7,"ts":1,"host":"api.github.com","surface":"desktop","agent":"heron","session_id":"s","bytes":512,"decision":"allowed","approval_id":""},{"id":6,"ts":0,"host":"evil.example","surface":"daemon","agent":"mango","session_id":"t","bytes":0,"decision":"denied","approval_id":"a1"}]}
+        """
+        let rows = try CoreWire.egress(Data(json.utf8))
+        XCTAssertEqual(rows.map(\.id), [7, 6])
+        XCTAssertEqual(rows[0].host, "api.github.com")
+        XCTAssertEqual(rows[0].sessionID, "s")
+        XCTAssertEqual(rows[0].bytes, 512)
+        XCTAssertFalse(rows[0].isDenied)
+        XCTAssertTrue(rows[1].isDenied)
+        XCTAssertEqual(rows[1].surface, "daemon")
     }
 
     func testAuditNamesTheAgentWhenTheCoreSendsOne() throws {
@@ -345,6 +404,12 @@ final class ModelDecodingTests: XCTestCase {
         XCTAssertEqual(PermissionMode.readonly.clamped(to: .yolo), .readonly)
         XCTAssertEqual(PermissionMode.ask.ceilingChoices, [.readonly, .ask])
         XCTAssertEqual(PermissionMode.readonly.ceilingChoices, [.readonly])
+    }
+
+    func testAskRules() throws {
+        let rules = try CoreWire.askRules(try Fixtures.data("ask-rules.json"))
+        XCTAssertEqual(rules, [AskRule(rule: "shell:*git push*", tool: "shell", inFile: true)])
+        XCTAssertEqual(try CoreWire.askRules(Data("[]".utf8)), [])
     }
 
     func testNeversCarryTheRuleItsToolAndWhereItLives() throws {
@@ -416,6 +481,17 @@ final class ModelDecodingTests: XCTestCase {
         XCTAssertFalse(s.awareness)
         XCTAssertFalse(s.phoneConnected)
         XCTAssertEqual(s.cliModel, "", "the fixture's cli_model")
+        XCTAssertEqual([s.provider, s.baseURL, s.model, s.keySource], ["http", "demo", "anthropic/claude-sonnet-5.5", "none"])
+    }
+
+    func testSettingsReadTheAPIKeyEndpointButNeverAKey() throws {
+        let json = #"{"workspace":"/w","mode":"ask","rule_notices":[],"allow_unattended_subscription":false,"provider":"http","base_url":"https://api.anthropic.com/v1","model":"claude-sonnet-5-5","key_source":"saved"}"#
+        let s = try CoreWire.settings(Data(json.utf8))
+        XCTAssertEqual([s.provider, s.baseURL, s.model, s.keySource], ["http", "https://api.anthropic.com/v1", "claude-sonnet-5-5", "saved"])
+        // An older core without these: nothing is in use and no key is reported.
+        let older = #"{"workspace":"/w","mode":"ask","rule_notices":[],"allow_unattended_subscription":false}"#
+        let o = try CoreWire.settings(Data(older.utf8))
+        XCTAssertEqual([o.provider, o.baseURL, o.keySource], ["", "", "none"])
     }
 
     func testSettingsReadTheCLIModel() throws {
@@ -662,5 +738,18 @@ final class ModelDecodingTests: XCTestCase {
         let e = try CoreWire.endpoint(line: #"{"port":51234,"token":"abc","background_owner":false,"version":"0.3.1"}"#)
         XCTAssertEqual(e, CoreEndpoint(port: 51234, token: "abc", backgroundOwner: false, version: "0.3.1"))
         XCTAssertThrowsError(try CoreWire.endpoint(line: "Listening on http://127.0.0.1:1"))
+    }
+}
+
+extension ModelDecodingTests {
+    func testRunDiffDecodes() throws {
+        let json = #"{"run_id":"turn:1","files":[{"path":"/w/a.md","status":"changed","lines":["@@ -1,1 +1,1 @@","-old","+new"],"added":1,"removed":1,"truncated":false,"note":null},{"path":"/w/b.png","status":"created","lines":[],"added":0,"removed":0,"truncated":false,"note":"Not text, so it is not shown line by line (0 → 3 bytes)."}]}"#
+        let files = try CoreWire.runDiff(Data(json.utf8))
+        XCTAssertEqual(files.count, 2)
+        XCTAssertEqual(files[0].lines, ["@@ -1,1 +1,1 @@", "-old", "+new"])
+        XCTAssertEqual(files[0].added, 1)
+        XCTAssertNil(files[0].note)
+        XCTAssertEqual(files[1].status, "created")
+        XCTAssertNotNil(files[1].note)
     }
 }

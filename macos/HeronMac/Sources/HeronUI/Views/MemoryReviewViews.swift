@@ -1,0 +1,120 @@
+import SwiftUI
+import HeronCore
+
+/// The review sheet opened from the Memory screen: one memory at a time, with Confirm, Edit, Forget and Skip, its
+/// earlier wordings, and Confirm all (which asks first).
+struct MemoryReviewView: View {
+    let store: MemoryReviewStore
+    let onDone: () -> Void
+    @Environment(\.heronTheme) private var theme
+    @State private var confirmingAll = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: Spacing.s4) {
+            HStack {
+                Text("Review what Heron remembers").font(HeronFont.title2).foregroundStyle(theme.ink).accessibilityAddTraits(.isHeader)
+                Spacer()
+                Picker("Show", selection: Bindable(store).scope) {
+                    ForEach(MemoryReviewStore.Scope.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+                }
+                .pickerStyle(.segmented).labelsHidden().frame(width: 200)
+                .onChange(of: store.scope) { Task { await store.start() } }
+            }
+            Text(MemoryReviewCopy.intro).foregroundStyle(theme.ink2).fixedSize(horizontal: false, vertical: true)
+            if let message = store.error {
+                Text(message).foregroundStyle(theme.danger).fixedSize(horizontal: false, vertical: true)
+                    .accessibilityLabel("Couldn't change this memory. \(message)")
+            }
+            if let m = store.current {
+                card(m)
+            } else {
+                Text(MemoryReviewCopy.finished(reviewed: store.reviewed)).foregroundStyle(theme.ink2)
+                    .frame(maxWidth: .infinity, alignment: .leading).padding(.vertical, Spacing.s4)
+            }
+            HStack {
+                if store.waitingCount > 1 {
+                    Button("Confirm all \(store.waitingCount) waiting…") { confirmingAll = true }
+                        .buttonStyle(HButtonStyle(.secondary)).disabled(store.isWorking)
+                }
+                Spacer()
+                Button("Done", action: onDone).buttonStyle(HButtonStyle(.secondary)).keyboardShortcut(.cancelAction)
+            }
+        }
+        .padding(Spacing.s6)
+        .frame(width: 560, alignment: .leading)
+        .background(theme.surface)
+        .task { await store.start() }
+        .confirmationDialog("Confirm \(store.waitingCount) memories?", isPresented: $confirmingAll, titleVisibility: .visible) {
+            Button("Confirm all") { Task { await store.confirmAllWaiting() } }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text(MemoryReviewCopy.confirmAllWarning)
+        }
+    }
+
+    private func card(_ m: Memory) -> some View {
+        VStack(alignment: .leading, spacing: Spacing.s3) {
+            HStack(spacing: Spacing.s2) {
+                if !m.confirmed { HTag("Not used until you confirm", tone: .waiting) }
+                Text(MemoryReviewCopy.sourceLine(m)).font(HeronFont.sub).foregroundStyle(theme.ink3)
+                Spacer()
+                Text("\(store.remaining) left").font(HeronFont.sub).foregroundStyle(theme.ink3).monospacedDigit()
+            }
+            if store.isEditing {
+                TextField("Memory", text: Bindable(store).draft, axis: .vertical).textFieldStyle(.roundedBorder)
+                    .accessibilityLabel("New wording")
+                HStack {
+                    Button("Save wording") { Task { await store.saveEdit() } }.buttonStyle(HButtonStyle(.primary)).disabled(store.isWorking)
+                    Button("Cancel") { store.cancelEdit() }.buttonStyle(HButtonStyle(.secondary))
+                }
+            } else {
+                Text(m.content).font(HeronFont.body).foregroundStyle(theme.ink).fixedSize(horizontal: false, vertical: true)
+                    .textSelection(.enabled)
+            }
+            if !store.history.isEmpty {
+                VStack(alignment: .leading, spacing: 2) {
+                    SectionLabel("Earlier wording")
+                    ForEach(Array(store.history.enumerated()), id: \.offset) { _, old in
+                        Text(old).font(HeronFont.callout).foregroundStyle(theme.ink2).strikethrough()
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+            }
+            if !store.isEditing {
+                HStack(spacing: Spacing.s2) {
+                    Button(m.confirmed ? "Keep" : "Confirm") { Task { await store.confirm() } }
+                        .buttonStyle(HButtonStyle(.primary)).disabled(store.isWorking)
+                    Button("Edit…") { store.beginEdit() }.buttonStyle(HButtonStyle(.secondary))
+                    Button("Forget") { Task { await store.forget() } }.buttonStyle(HButtonStyle(.danger)).disabled(store.isWorking)
+                    Spacer()
+                    Button("Skip") { Task { await store.skip() } }.buttonStyle(HButtonStyle(.link))
+                }
+            }
+        }
+        .padding(Spacing.s4)
+        .background(RoundedRectangle(cornerRadius: Radius.control, style: .continuous).fill(theme.raised))
+        .accessibilityElement(children: .contain)
+    }
+}
+
+/// The review sheet's words. Public so tests check them directly.
+public enum MemoryReviewCopy {
+    public static let intro = "Heron uses confirmed memories in every conversation. Ones it learned from email, documents or the web wait until you confirm them. Rewording one keeps the old wording, and keeps it waiting."
+    public static let confirmAllWarning = "Heron will use each of them in every conversation. You can still edit or forget any of them later."
+
+    public static func finished(reviewed: Int) -> String {
+        reviewed == 0 ? "Nothing is waiting for you." : "All done. You went through \(reviewed) memor\(reviewed == 1 ? "y" : "ies")."
+    }
+
+    public static func sourceLine(_ m: Memory) -> String {
+        let source: String = switch m.source {
+        case "user": "You told Heron"
+        case "email": "From email"
+        case "calendar": "From your calendar"
+        case "documents": "From documents"
+        case "agent", "auto": "Heron noticed"
+        default: "From \(m.source)"
+        }
+        return "\(source) · \(m.kind)"
+    }
+}

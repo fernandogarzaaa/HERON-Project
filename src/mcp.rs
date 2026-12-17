@@ -311,7 +311,7 @@ async fn serve_with<R: AsyncBufRead + Unpin, W: AsyncWrite + Unpin>(reader: R, m
                         let verdict = policy.decide(&crate::permissions::Call { tool: name, summary: &summary, effect, read_target: target.as_deref() }, ctx);
                         let audit_args = crate::util::redact_secrets(&crate::util::preview(&args.to_string(), 600));
                         let decision = if verdict == crate::permissions::Verdict::Allow { "allowed-mcp" } else { "refused-mcp" };
-                        ctx.store.audit_row(&crate::store::AuditRow { session_id: &ctx.session_id, tool: name, args: &audit_args, decision, result: "", provider: "mcp", cli_version: "" });
+                        ctx.store.audit_row(&crate::store::AuditRow { session_id: &ctx.session_id, tool: name, args: &audit_args, decision, result: "", provider: "mcp", cli_version: "", tainted: ctx.tainted.load(std::sync::atomic::Ordering::SeqCst) });
                         Ok(match verdict {
                             crate::permissions::Verdict::Allow => match tool.call(&args, ctx).await {
                                 Ok(text) => json!({"content": [{"type": "text", "text": text}], "isError": false}),

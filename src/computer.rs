@@ -11,6 +11,10 @@
 
 use crate::permissions::Effect;
 
+pub mod bridge;
+pub mod routes;
+pub mod tools;
+
 /// What the model asked to do on the desktop.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Action {

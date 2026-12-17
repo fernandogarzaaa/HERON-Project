@@ -124,6 +124,9 @@ public final class ChatStore {
     /// The last sidebar action that failed (rename, pin, archive, delete), shown under the list.
     public private(set) var sessionActionError: String?
     public private(set) var currentSessionID: String?
+    public private(set) var projectID: Int?
+    public private(set) var projectError: String?
+    private var projectBindingKnown = true
     public private(set) var messages: [ChatMessage] = []
     public var composer = ""
     /// The composer chip. An empty send still names Heron, so a later message can leave a named agent.
@@ -255,6 +258,13 @@ public final class ChatStore {
         loadState = .loading
         do {
             let detail = try await client.session(id: id)
+            projectID = nil
+            projectBindingKnown = false
+            do {
+                projectID = try await IntelligenceStore(client: client).conversationProject(session: id)
+                projectBindingKnown = true
+                projectError = nil
+            } catch { projectError = describe(error) }
             currentSessionID = id
             currentRunID = nil
             var loaded = detail.messages.map { m in
@@ -285,6 +295,9 @@ public final class ChatStore {
     }
 
     public func startNewConversation() {
+        projectID = nil
+        projectError = nil
+        projectBindingKnown = true
         currentSessionID = nil
         currentRunID = nil
         messages = []
@@ -296,6 +309,21 @@ public final class ChatStore {
         composer = ""
     }
 
+    public func selectProject(_ id: Int?) async {
+        guard !isRunning, messages.isEmpty else {
+            projectError = "Start a new conversation to change projects."
+            return
+        }
+        do {
+            if let session = currentSessionID {
+                _ = try await client.intelligence(.bindProject(session, id))
+            }
+            projectID = id
+            projectBindingKnown = true
+            projectError = nil
+        } catch { projectError = describe(error) }
+    }
+
     /// Sends the composer text (or `text` when given, as "Prep my day" does).
     public func send(_ text: String? = nil, title: String? = nil) async {
         let body = (text ?? composer).trimmingCharacters(in: .whitespacesAndNewlines)
@@ -304,6 +332,10 @@ public final class ChatStore {
         awaitingStart = true
         do {
             let agent = selectedAgentID
+            guard projectBindingKnown else { throw CoreError.failed("Reload this conversation to check its project before sending.") }
+            if currentSessionID == nil, let projectID {
+                currentSessionID = try await IntelligenceStore(client: client).newConversation(project: projectID)
+            }
             let start = try await client.sendMessage(sessionID: currentSessionID, message: body, title: title, agent: agent)
             remember(agent: agent, ofRun: start.runID)
             currentSessionID = start.sessionID

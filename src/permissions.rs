@@ -425,7 +425,10 @@ impl Policy {
     /// [`Policy::once_only`], counting a named agent's ask rules too.
     pub fn once_only_narrowed(&self, tool: &str, summary: &str, narrowing: Option<&Narrowing>) -> bool {
         let key = format!("{tool}:{summary}");
-        self.ask.read().unwrap().iter().any(|(_, g)| g.is_match(&key)) || narrowing.is_some_and(|n| n.ask.iter().any(|(_, g)| g.is_match(&key)))
+        // An email draft is one click from being sent: it is asked about each time, like an ask rule.
+        tool == crate::tools::mail_draft::NAME
+            || self.ask.read().unwrap().iter().any(|(_, g)| g.is_match(&key))
+            || narrowing.is_some_and(|n| n.ask.iter().any(|(_, g)| g.is_match(&key)))
     }
 
     /// The mode a run is held to: the owner's mode, capped by a named agent's ceiling.
@@ -522,6 +525,8 @@ impl Policy {
     /// its ask rules with the owner's ask rules, and its ceiling caps the mode.
     pub fn decide_narrowed(&self, call: &Call, ctx: &ToolCtx, narrowing: Option<&Narrowing>) -> Verdict {
         let verdict = self.decide_unreviewed(call, ctx, narrowing);
+        // M-1: a credential read or outside content, then egress, asks (see `egress::gate`).
+        let verdict = crate::egress::gate::tighten(verdict, self.mode_narrowed(narrowing), call, ctx);
         if self.local_review() {
             crate::review::tighten(verdict, crate::review::local_advice(call.effect))
         } else {
@@ -1736,7 +1741,9 @@ mod tests {
             (SensitiveRead, [Q, Q, Q, Q], [Q, Q, Q, Q]),
             (SensitiveWrite, [d(), Q, Q, Q], [d(), Q, Q, Q]),
             (ProcessExec, [d(), Q, A, A], [d(), Q, Q, Q]),
-            (NetworkRead, [A, A, A, A], [A, A, A, A]),
+            // After outside content, Ask and read-only mode ask even for an address already in the
+            // conversation (M-1, `egress::gate`).
+            (NetworkRead, [A, A, A, A], [Q, Q, A, A]),
             (NetworkEgress, [A, A, A, A], [Q, Q, Q, Q]),
             (ExternalWrite, [d(), Q, Q, A], [d(), Q, Q, Q]),
             (Privileged, [d(), Q, Q, A], [d(), Q, Q, Q]),

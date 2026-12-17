@@ -4,6 +4,7 @@ import Foundation
 /// with `PreviewCoreClient` stubs and U4b adds the `URLSession` client. Each method maps to one route
 /// of the API in heron-v1.md §3 and §4 (`GET /api/state` is `state()`, and so on).
 public protocol CoreClientProtocol: Sendable {
+    func intelligence(_ request: IntelligenceRequest) async throws -> Data
     /// What the endpoint line said. `backgroundOwner == false` shows the "another Heron" banner.
     var endpoint: CoreEndpoint { get }
 
@@ -54,6 +55,11 @@ public protocol CoreClientProtocol: Sendable {
     func addMemory(content: String, kind: String, source: String, confirmed: Bool) async throws -> Int  // POST /api/memories
     func confirmMemory(id: Int) async throws                                 // POST /api/memories/{id}/confirm
     func deleteMemory(id: Int) async throws                                  // DELETE /api/memories/{id}
+    /// `POST /api/memories/{id}/revise {"content"}`: new wording that keeps the memory's standing (one still waiting for the
+    /// owner keeps waiting). The old wording is kept as history. Returns the id of the current row.
+    func reviseMemory(id: Int, content: String) async throws -> Int          // POST /api/memories/{id}/revise
+    /// `GET /api/memories/{id}/history`: the earlier wordings, newest first.
+    func memoryHistory(id: Int) async throws -> [String]                     // GET /api/memories/{id}/history
     func tasks() async throws -> [TaskItem]                                  // GET /api/tasks
     func addTask(title: String, due: String?) async throws -> Int            // POST /api/tasks
     func setTaskDone(id: Int, done: Bool) async throws                       // POST /api/tasks/{id}
@@ -61,12 +67,23 @@ public protocol CoreClientProtocol: Sendable {
     func schedules() async throws -> [ScheduleItem]                          // GET /api/schedules
     func runSchedule(id: Int) async throws                                   // POST /api/schedules/{id}/run
     func setScheduleEnabled(id: Int, enabled: Bool) async throws             // POST /api/schedules/{id}
+    // Recipes: shareable automation templates. Import needs a dry run's `check` and saves the automation off,
+    // with no permissions.
+    func recipes() async throws -> [RecipeSummary]                           // GET /api/recipes
+    func previewRecipe(_ source: RecipeSource, values: [String: String]) async throws -> RecipePreview // POST /api/recipes/preview
+    func dryRunRecipe(_ source: RecipeSource, values: [String: String]) async throws -> RecipeDryRun   // POST /api/recipes/dry-run
+    /// Returns the new schedule's id. Throws `CoreError.failed` (409) without a matching dry run.
+    func importRecipe(_ source: RecipeSource, values: [String: String], check: String) async throws -> Int // POST /api/recipes/import
+    func exportRecipe(scheduleID: Int) async throws -> String                // GET /api/recipes/export/{id}
     func audit() async throws -> AuditLog                                    // GET /api/audit
+    func egress() async throws -> [EgressEntry]                              // GET /api/egress
     func runs() async throws -> [RunSummary]                                 // GET /api/runs
     func backgroundService() async throws -> Bool                            // GET /api/service
     func setBackgroundService(_ on: Bool) async throws                       // POST /api/service
     /// `POST /api/runs/{id}/undo-files`. `restoreAnyway` quotes the confirmation a conflict returned.
     func undoRunFiles(id: String, restoreAnyway: String?) async throws -> RunUndoResult
+    /// `GET /api/runs/{id}/diff`: what the run did to each file. Read only.
+    func runDiff(id: String) async throws -> [RunFileDiff]
 
     // Named agents
     func agents() async throws -> [NamedAgent]                               // GET /api/agents
@@ -91,12 +108,24 @@ public protocol CoreClientProtocol: Sendable {
     func settings() async throws -> CoreSettings                             // GET /api/settings
     func setUnattendedSubscription(_ allowed: Bool) async throws             // POST /api/settings
     func setCLIModel(_ model: String) async throws                           // POST /api/settings
+    /// Saves an API-key endpoint: `base_url`, `model`, and `api_key` when one is given (write-only; the core keeps it in
+    /// its secret store). `use` also makes it the provider (`"provider": "http"`). `resetEndpointModels` clears
+    /// `fast_model` and `fallback_models`, names that belonged to the endpoint being replaced.
+    func saveAPIKeyModel(baseURL: String, model: String, apiKey: String?, use: Bool, resetEndpointModels: Bool) async throws // POST /api/settings
+    /// Deletes the saved API key (`{"remove_api_key": true}`).
+    func removeAPIKey() async throws                                         // POST /api/settings
     func setAwareness(_ enabled: Bool) async throws                          // POST /api/awareness
     func grants() async throws -> [Grant]                                    // GET /api/grants
     func revokeGrant(rule: String) async throws                              // DELETE /api/grants
     func nevers() async throws -> [NeverRule]                                // GET /api/nevers
     /// `DELETE /api/nevers {"rule"}`. Throws `CoreError.notFound` (404) for a rule that isn't a "never".
     func removeNever(rule: String) async throws                              // DELETE /api/nevers
+    func askRules() async throws -> [AskRule]                                // GET /api/ask-rules
+    /// `POST /api/ask-rules {"rule"}`. Returns the list as it is now. Throws `CoreError.failed` with the core's reason
+    /// for a rule that isn't a `tool:pattern` glob (400 `bad_rule`).
+    func addAskRule(rule: String) async throws -> [AskRule]                  // POST /api/ask-rules
+    /// `DELETE /api/ask-rules {"rule"}`. Throws `CoreError.notFound` (404) for a rule that isn't an ask rule.
+    func removeAskRule(rule: String) async throws -> [AskRule]               // DELETE /api/ask-rules
     /// `POST /api/sources/{name}`. Returns once the core has proved the sign-in (email) or finished the first sync;
     /// throws `CoreError.failed` with the core's user-facing sentence ("Heron could not find that folder…").
     func connectSource(_ source: SourceConnection) async throws

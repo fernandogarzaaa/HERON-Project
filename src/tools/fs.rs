@@ -46,7 +46,7 @@ fn written_path(ctx: &ToolCtx, raw: &str) -> PathBuf {
 /// user's folders outside the working folder ask unless a folder was granted. Both the name given
 /// and the file a link really points at are judged, so a harmless-looking link in a repository
 /// cannot lead a read to a secret.
-fn read_risk(args: &Value, ctx: &ToolCtx) -> Effect {
+pub(crate) fn read_risk(args: &Value, ctx: &ToolCtx) -> Effect {
     let raw = path_summary(args);
     let resolved = classify_path(&resolve_path(&ctx.workspace, &raw), &ctx.workspace, &ctx.cfg, false);
     stricter(resolved, classify_path(&written_path(ctx, &raw), &ctx.workspace, &ctx.cfg, false))
@@ -54,7 +54,7 @@ fn read_risk(args: &Value, ctx: &ToolCtx) -> Effect {
 
 /// The agent must never quietly rewrite its own settings, permission rules, skills, memory or keys:
 /// a write into Heron's home is Refused, like a read.
-fn write_risk(args: &Value, ctx: &ToolCtx) -> Effect {
+pub(crate) fn write_risk(args: &Value, ctx: &ToolCtx) -> Effect {
     let raw = path_summary(args);
     let resolved = classify_path(&resolve_path(&ctx.workspace, &raw), &ctx.workspace, &ctx.cfg, true);
     stricter(resolved, classify_path(&written_path(ctx, &raw), &ctx.workspace, &ctx.cfg, true))
@@ -480,7 +480,7 @@ fn save_copy_beside(original: &Path, bytes: &[u8]) -> Result<String> {
 /// will look like afterwards, then write the new content in one step. If the write fails nothing is
 /// kept. If Heron stops between the two, the record says what the file should have become, so undo
 /// can see that it never did (or that someone has changed it since) instead of guessing.
-fn write_with_checkpoint(ctx: &ToolCtx, path: &Path, bytes: &[u8]) -> Result<()> {
+pub(crate) fn write_with_checkpoint(ctx: &ToolCtx, path: &Path, bytes: &[u8]) -> Result<()> {
     let prev = if path.exists() { Some(std::fs::read(path)?) } else { None };
     let id = ctx.store.save_checkpoint(&ctx.session_id, &path.to_string_lossy(), prev.as_deref(), Some(&content_hash(bytes)))?;
     if let Err(e) = write_atomic(path, bytes) {
@@ -922,7 +922,7 @@ async fn find_files(args: &Value, ctx: &ToolCtx) -> Result<String> {
 }
 
 /// Path as shown to the user: relative when inside the workspace, absolute otherwise.
-fn shown(path: &Path, ctx: &ToolCtx) -> String {
+pub(crate) fn shown(path: &Path, ctx: &ToolCtx) -> String {
     path.strip_prefix(&ctx.workspace).map(|p| p.display().to_string()).unwrap_or_else(|_| path.display().to_string())
 }
 

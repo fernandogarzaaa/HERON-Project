@@ -54,6 +54,7 @@ public enum PreviewSpeech: Sendable, Equatable {
 public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
     public let endpoint: CoreEndpoint
 
+    private let intelligenceState = PreviewIntelligence()
     private let lock = NSLock()
     private var data: PreviewData
     private let now: Date
@@ -255,6 +256,20 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
     }
 
     // MARK: State and conversations
+
+    public func intelligence(_ request: IntelligenceRequest) async throws -> Data {
+        if case .newSession = request {
+            let id = UUID().uuidString
+            seedSession(id: id, title: "New conversation", origin: "user", messages: 0)
+            return try JSONEncoder().encode(["id": id])
+        }
+        if case .sessionProject(let id) = request { _ = try await session(id: id) }
+        if case .bindProject(let id, _) = request {
+            let detail = try await session(id: id)
+            guard detail.messages.isEmpty else { throw CoreError.failed("Start a new conversation to change its project.") }
+        }
+        return try await intelligenceState.request(request)
+    }
 
     public func state() async throws -> CoreState {
         let hook = lock.withLock { () -> (@Sendable () async -> Void)? in
@@ -508,6 +523,29 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
         }
     }
 
+    /// As the core does: the new wording gets a new row, the old one becomes history, and the standing is kept.
+    public func reviseMemory(id: Int, content: String) async throws -> Int {
+        try with { d in
+            let text = content.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard text.count >= 3 else { throw CoreError.failed("Write what Heron should remember.") }
+            guard let i = d.memories.firstIndex(where: { $0.id == id }) else { throw CoreError.notFound }
+            let old = d.memories[i]
+            if old.content == text { return id }
+            let newID = (d.memories.map(\.id).max() ?? 0) + 1
+            d.memories[i] = Memory(id: newID, kind: old.kind, content: text, source: old.confirmed ? "user" : old.source,
+                                   confirmed: old.confirmed, uses: old.uses, createdAt: old.createdAt)
+            d.memoryHistories[newID] = [old.content] + (d.memoryHistories.removeValue(forKey: id) ?? [])
+            return newID
+        }
+    }
+
+    public func memoryHistory(id: Int) async throws -> [String] {
+        try with { d in
+            guard d.memories.contains(where: { $0.id == id }) else { throw CoreError.notFound }
+            return d.memoryHistories[id] ?? []
+        }
+    }
+
     public func tasks() async throws -> [TaskItem] { with { $0.tasks } }
 
     private var launchAtLogin = false
@@ -531,6 +569,12 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
 
     public func undoRunFiles(id _: String, restoreAnyway _: String?) async throws -> RunUndoResult {
         RunUndoResult(undone: ["notes.md"], conflict: nil, confirm: nil)
+    }
+
+    public func runDiff(id _: String) async throws -> [RunFileDiff] {
+        [RunFileDiff(path: "notes.md", status: "changed",
+                     lines: ["@@ -1,3 +1,3 @@", " # Trip", "-Ferry at 10", "+Ferry at 9", " Pack the charger"],
+                     added: 1, removed: 1, truncated: false, note: nil)]
     }
 
     public func addTask(title: String, due: String?) async throws -> Int {
@@ -558,6 +602,66 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
 
     public func schedules() async throws -> [ScheduleItem] { with { $0.schedules } }
 
+    // MARK: Recipes (one bundled example, as the core describes it)
+
+    static let sampleRecipe = RecipeSummary(id: "ticket-watch", name: "Watch a page for a phrase",
+                                             description: "Checks a web page on a schedule and tells you when a phrase appears or disappears.",
+                                             when: "every 2h",
+                                             placeholders: [RecipePlaceholder(name: "url", label: "Page to watch", example: "https://example.com/tickets"),
+                                                            RecipePlaceholder(name: "phrase", label: "Phrase to look for", example: "sold out")])
+
+    private func previewRecipeFor(_ source: RecipeSource) throws -> RecipeSummary {
+        switch source {
+        case .bundled(let id) where id == Self.sampleRecipe.id: return Self.sampleRecipe
+        case .bundled: throw CoreError.notFound
+        case .text(let text):
+            guard text.contains("\"recipe\"") || text.contains("recipe =") else { throw CoreError.failed("this is not a Heron recipe") }
+            return Self.sampleRecipe
+        }
+    }
+
+    private static func checkFor(_ values: [String: String]) -> String {
+        "preview-" + values.keys.sorted().map { "\($0)=\(values[$0] ?? "")" }.joined(separator: "&")
+    }
+
+    public func recipes() async throws -> [RecipeSummary] { [Self.sampleRecipe] }
+
+    public func previewRecipe(_ source: RecipeSource, values: [String: String]) async throws -> RecipePreview {
+        let r = try previewRecipeFor(source)
+        let missing = r.placeholders.map(\.name).filter { (values[$0] ?? "").trimmingCharacters(in: .whitespaces).isEmpty }
+        guard missing.isEmpty else { return RecipePreview(name: r.name, description: r.description, when: r.when, placeholders: r.placeholders, missing: missing) }
+        return RecipePreview(name: r.name, description: r.description, when: r.when, placeholders: r.placeholders, missing: [],
+                             outline: "1. Use web_fetch {\"url\":\"\(values["url"] ?? "")\"}\n2. If the page contains \"\(values["phrase"] ?? "")\": stop, otherwise tell you",
+                             usesModel: false,
+                             needs: [RecipeNeed(step: "page", tool: "web_fetch", effect: "network", sentence: "reads a web page you named", waits: false)])
+    }
+
+    public func dryRunRecipe(_ source: RecipeSource, values: [String: String]) async throws -> RecipeDryRun {
+        let preview = try await previewRecipe(source, values: values)
+        if let name = preview.missing.first { throw CoreError.failed("no value for [[\(name)]]") }
+        return RecipeDryRun(status: "ok", steps: [RecipeDryRunStep(id: "page", what: "web_fetch", status: "ok", output: "(dry run: would call web_fetch with {\"url\":\"\(values["url"] ?? "")\"})"),
+                                                  RecipeDryRunStep(id: "check", what: "if", status: "ok", output: "no")],
+                            check: Self.checkFor(values))
+    }
+
+    public func importRecipe(_ source: RecipeSource, values: [String: String], check: String) async throws -> Int {
+        let r = try previewRecipeFor(source)
+        guard check == Self.checkFor(values) else { throw CoreError.failed("Run the dry run of this recipe, with these values, before importing it.") }
+        return with { d in
+            let id = (d.schedules.map(\.id).max() ?? 0) + 1
+            d.schedules.append(ScheduleItem(id: id, name: r.name, prompt: "automation", trigger: r.when, enabled: false, nextRun: nil, lastRun: nil,
+                                            lastResult: nil, tokens: 0, heldReason: "Imported recipe: off until you turn it on", permissionsNote: "May only read and look things up"))
+            return id
+        }
+    }
+
+    public func exportRecipe(scheduleID: Int) async throws -> String {
+        try with { d in
+            guard let s = d.schedules.first(where: { $0.id == scheduleID }) else { throw CoreError.notFound }
+            return "{\"recipe\": 1, \"name\": \"\(s.name)\", \"when\": \"\(s.trigger)\", \"steps\": []}"
+        }
+    }
+
     public func runSchedule(id: Int) async throws {
         try with { d in
             guard let i = d.schedules.firstIndex(where: { $0.id == id }) else { throw CoreError.notFound }
@@ -575,6 +679,7 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
     }
 
     public func audit() async throws -> AuditLog { with { AuditLog(entries: $0.audit, intact: true) } }
+    public func egress() async throws -> [EgressEntry] { with { $0.egressLog } }
 
     /// The agent id the last `sendMessage` named, if it named one.
     public func lastSentAgent() -> String? { with { $0.lastSentAgent } }
@@ -678,9 +783,32 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
                          awareness: d.awareness, phoneConnected: false, cliModel: d.cliModel,
                          egress: d.egress, egressAllow: d.egressAllow, denyLocalPorts: d.denyLocalPorts, maxRepeats: d.maxRepeats,
                          voiceEngine: d.voiceEngine, voiceID: d.voiceID, espeakPath: d.espeakPath, readRepliesAloud: d.readRepliesAloud,
-                         agentLink: d.agentLink, urgentSenders: d.urgentSenders)
+                         agentLink: d.agentLink, urgentSenders: d.urgentSenders,
+                         provider: d.providers.first(where: \.isActive)?.id ?? "http", baseURL: d.baseURL, model: d.httpModel,
+                         keySource: d.apiKeySaved ? "saved" : "none")
         }
     }
+
+    public func saveAPIKeyModel(baseURL: String, model: String, apiKey: String?, use: Bool, resetEndpointModels: Bool) async throws {
+        let key = apiKey?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        with { d in
+            d.apiKeyModelSaves.append(PreviewAPIKeySave(baseURL: baseURL, model: model, sentKey: !key.isEmpty, use: use, resetEndpointModels: resetEndpointModels))
+            d.baseURL = baseURL
+            if !model.isEmpty { d.httpModel = model }
+            if !key.isEmpty { d.apiKeySaved = true }
+            if use {
+                // As the core does when the provider changes: the CLI's model name is dropped.
+                if d.providers.contains(where: \.isActive) { d.cliModel = "" }
+                for i in d.providers.indices { d.providers[i].isActive = false }
+                d.activeModel = d.httpModel
+            }
+        }
+    }
+
+    public func removeAPIKey() async throws { with { $0.apiKeySaved = false } }
+
+    /// Every `saveAPIKeyModel` call, in order, with only whether a key came (a test hook).
+    public var apiKeyModelSaves: [PreviewAPIKeySave] { with { $0.apiKeyModelSaves } }
 
     public func setUnattendedSubscription(_ allowed: Bool) async throws { with { $0.allowSubscriptionUnattended = allowed } }
     public func setCLIModel(_ model: String) async throws { with { $0.cliModel = model } }
@@ -701,6 +829,34 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
             if let failure = d.neverRemovalFailure { d.neverRemovalFailure = nil; throw failure }
             guard d.nevers.contains(where: { $0.rule == rule }) else { throw CoreError.notFound }
             d.nevers.removeAll { $0.rule == rule }
+        }
+    }
+
+    public func askRules() async throws -> [AskRule] { with { $0.askRules } }
+
+    /// Refuses what the core refuses (an empty rule, one with no `tool:`, an unbalanced `[`), with a sentence like its own.
+    public func addAskRule(rule: String) async throws -> [AskRule] {
+        try with { d in
+            guard !rule.isEmpty, rule == rule.trimmingCharacters(in: .whitespacesAndNewlines) else {
+                throw CoreError.failed("an ask rule cannot be empty or start or end with a space")
+            }
+            guard rule == "*" || rule.contains(":") else { throw CoreError.failed("an ask rule is tool:pattern, such as shell:*git push*") }
+            guard rule.filter({ $0 == "[" }).count == rule.filter({ $0 == "]" }).count else {
+                throw CoreError.failed("'\(rule)' is not a valid glob")
+            }
+            if !d.askRules.contains(where: { $0.rule == rule }) {
+                let tool = rule.split(separator: ":", maxSplits: 1).first.map(String.init) ?? rule
+                d.askRules.append(AskRule(rule: rule, tool: tool, inFile: true))
+            }
+            return d.askRules
+        }
+    }
+
+    public func removeAskRule(rule: String) async throws -> [AskRule] {
+        try with { d in
+            guard d.askRules.contains(where: { $0.rule == rule }) else { throw CoreError.notFound }
+            d.askRules.removeAll { $0.rule == rule }
+            return d.askRules
         }
     }
 

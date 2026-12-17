@@ -61,6 +61,7 @@ extension ParkedApproval {
 struct TodayView: View {
     @Bindable var model: AppModel
     @Environment(\.heronTheme) private var theme
+    @Environment(\.openSettings) private var openSettings
 
     private var today: TodayStore { model.today }
 
@@ -117,7 +118,12 @@ struct TodayView: View {
                     }
                 }
             } else {
-                Text("Nothing on the calendar today.").foregroundStyle(theme.ink2)
+                VStack(alignment: .leading, spacing: Spacing.s1) {
+                    Text("Nothing on the calendar today.").foregroundStyle(theme.ink2)
+                    // An empty day and an unconnected calendar look the same here, so offer the way to check.
+                    Button("Connect or manage calendars") { model.openSettings(.connections); openSettings() }
+                        .buttonStyle(HButtonStyle(.link))
+                }
             }
         }
     }
@@ -176,7 +182,10 @@ struct TodayView: View {
                     }
                 }
             } else {
-                Text("No tasks are due.").foregroundStyle(theme.ink2)
+                VStack(alignment: .leading, spacing: Spacing.s1) {
+                    Text("No tasks are due.").foregroundStyle(theme.ink2)
+                    Button("Open Tasks") { model.selection = .tasks }.buttonStyle(HButtonStyle(.link))
+                }
             }
         }
     }
@@ -222,10 +231,10 @@ struct InboxView: View {
             if inbox.showsWaiting && inbox.approvals.waitingCount > 0 {
                 Section {
                     ForEach(inbox.approvals.live) { r in
-                        row(title: r.summary, summary: r.reason ?? r.detail, time: nil, dot: theme.waitingMark).tag(InboxStore.Selection.live(r.id))
+                        row(title: r.summary, summary: r.reason ?? r.detail, time: nil, dot: theme.waitingMark, tainted: r.tainted).tag(InboxStore.Selection.live(r.id))
                     }
                     ForEach(inbox.approvals.parked) { p in
-                        row(title: p.summary, summary: "From “\(p.origin)”", time: Fmt.relative(p.timestamp), dot: theme.waitingMark)
+                        row(title: p.summary, summary: "From “\(p.origin)”", time: Fmt.relative(p.timestamp), dot: theme.waitingMark, tainted: p.tainted)
                             .tag(InboxStore.Selection.parked(p.id))
                     }
                 } header: { SectionLabel("Waiting for you") }
@@ -250,12 +259,13 @@ struct InboxView: View {
         .listStyle(.inset).scrollContentBackground(.hidden)
     }
 
-    private func row(title: String, summary: String, time: String?, dot: Color?) -> some View {
+    private func row(title: String, summary: String, time: String?, dot: Color?, tainted: Bool = false) -> some View {
         HStack(alignment: .top, spacing: Spacing.s2) {
             Circle().fill(dot ?? .clear).frame(width: 8, height: 8).padding(.top, 6).accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 1) {
                 Text(title).font(HeronFont.body.weight(.semibold)).foregroundStyle(theme.ink).lineLimit(1)
                 Text(summary).font(HeronFont.callout).foregroundStyle(theme.ink2).lineLimit(1)
+                if tainted { OutsideContentChip() }
             }
             Spacer(minLength: 0)
             if let time { Text(time).font(HeronFont.sub).foregroundStyle(theme.ink3) }
@@ -298,15 +308,23 @@ struct InboxView: View {
     private func parkedDetail(_ p: ParkedApproval) -> some View {
         let request = p.asRequest
         return VStack(alignment: .leading, spacing: Spacing.s4) {
-            Text(ApprovalCopy.title(request)).font(HeronFont.title2).foregroundStyle(theme.ink)
+            HStack(alignment: .firstTextBaseline, spacing: Spacing.s2) {
+                Text(ApprovalCopy.title(request)).font(HeronFont.title2).foregroundStyle(theme.ink)
+                if p.tainted { OutsideContentChip() }
+            }
             Text("Heron wanted to do this at \(Fmt.time(p.timestamp)) during “\(p.origin)”. Nobody was here to answer, so it skipped this step and carried on.")
                 .foregroundStyle(theme.ink2).fixedSize(horizontal: false, vertical: true)
             Text(p.detail.isEmpty ? p.summary : p.detail).font(HeronFont.mono).foregroundStyle(theme.ink)
                 .frame(maxWidth: .infinity, alignment: .leading).padding(Spacing.s3)
                 .background(RoundedRectangle(cornerRadius: Radius.control, style: .continuous).fill(theme.raised)).textSelection(.enabled)
+            ApprovalCardFacts(tool: p.tool, summary: p.summary, detail: p.detail, risk: p.risk, tainted: p.tainted)
             VStack(alignment: .leading, spacing: Spacing.s2) {
                 ForEach(Array(ApprovalCopy.impact(request).enumerated()), id: \.offset) { _, line in
                     Label(line.text, systemImage: line.symbol).foregroundStyle(theme.ink)
+                }
+                if p.tainted {
+                    Label(ApprovalCopy.taintedLine(request), systemImage: "globe").foregroundStyle(theme.outside)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
             }
             HStack {
@@ -355,9 +373,12 @@ struct MemoryView: View {
     @Bindable var model: AppModel
     @Environment(\.heronTheme) private var theme
     @Environment(\.openSettings) private var openSettings
+    @State private var explanationID: Int?
+    @State private var showsExplanation = false
     @State private var editingID: Int?
     @State private var draft = ""
     @State private var addText = ""
+    @State private var reviewing = false
     @FocusState private var searchFocused: Bool
 
     private var memory: MemoryStore { model.memory }
@@ -374,6 +395,9 @@ struct MemoryView: View {
                             .foregroundStyle(theme.ink2)
                     }
                     controls
+                    if let message = memory.actionError {
+                        Text(message).font(HeronFont.callout).foregroundStyle(theme.danger).fixedSize(horizontal: false, vertical: true)
+                    }
                     if !memory.toCheck.isEmpty { section("To check", memory.toCheck, checking: true) }
                     if !memory.confirmed.isEmpty { section("Confirmed", memory.confirmed, checking: false) }
                 }
@@ -415,6 +439,12 @@ struct MemoryView: View {
             .padding(6).frame(width: 180)
             .background(RoundedRectangle(cornerRadius: Radius.control, style: .continuous).fill(theme.raised))
             Button("Search") { searchFocused = true }.keyboardShortcut("f", modifiers: .command).opacity(0).frame(width: 0)
+            Button(memory.unconfirmedCount > 0 ? "Review \(memory.unconfirmedCount) waiting…" : "Review…") { reviewing = true }
+                .buttonStyle(HButtonStyle(.secondary))
+                .help("Go through what Heron remembers one at a time: confirm, reword or forget each.")
+        }
+        .sheet(isPresented: $reviewing, onDismiss: { Task { await memory.load() } }) {
+            MemoryReviewView(store: model.memoryReview, onDone: { reviewing = false })
         }
     }
 
@@ -445,12 +475,16 @@ struct MemoryView: View {
                     Text(sourceLine(m, checking: checking)).font(HeronFont.sub).foregroundStyle(theme.ink3)
                     Spacer()
                     if checking { Button("Confirm") { Task { await memory.confirm(m) } }.buttonStyle(HButtonStyle(.secondary)) }
+                    Button("Why?") { explanationID = m.id; showsExplanation = true }
                     Button("Edit…") { draft = m.content; editingID = m.id }.buttonStyle(HButtonStyle(.link))
                     Button("Forget") { Task { await memory.forget(m) } }.buttonStyle(HButtonStyle(.link))
                 }
             }
         }
         .padding(.horizontal, Spacing.s4).padding(.vertical, 10)
+        .sheet(isPresented: Binding(get: { showsExplanation && explanationID == m.id }, set: { showsExplanation = $0 })) {
+            MemoryExplanationView(client: model.client, memoryID: m.id)
+        }
     }
 
     private func sourceLine(_ m: Memory, checking: Bool) -> String {
@@ -472,6 +506,8 @@ struct TasksView: View {
     @Bindable var model: AppModel
     @Environment(\.heronTheme) private var theme
     @State private var showDone = false
+    @State private var planningTask: Int?
+    @State private var showsPlan = false
 
     private var tasks: TasksStore { model.tasks }
 
@@ -545,10 +581,14 @@ struct TasksView: View {
             Button { Task { await tasks.toggle(t) } } label: { Image(systemName: "circle").foregroundStyle(theme.ink3) }
                 .buttonStyle(.plain).accessibilityLabel("Mark \(t.title) as done")
             Text(t.title).foregroundStyle(theme.ink)
+            Button("Plan…") { planningTask = t.id; showsPlan = true }
             Spacer()
             HTag(tag.title, tone: tag == .overdue ? .danger : tag == .today ? .accent : .neutral)
         }
         .padding(.horizontal, Spacing.s4).padding(.vertical, 10)
+        .sheet(isPresented: Binding(get: { showsPlan && planningTask == t.id }, set: { showsPlan = $0 })) {
+            IntelligenceExecutionView(store: model.intelligence, taskID: t.id)
+        }
     }
 }
 
@@ -557,6 +597,8 @@ struct TasksView: View {
 struct SchedulesView: View {
     @Bindable var model: AppModel
     @Environment(\.heronTheme) private var theme
+    @State private var showsRecipes = false
+    @State private var showsTrigger = false
 
     private var schedules: SchedulesStore { model.schedules }
 
@@ -571,6 +613,21 @@ struct SchedulesView: View {
                 group("Active", schedules.active)
                 group("Held", schedules.held)
             }
+        }
+        .overlay(alignment: .topTrailing) {
+            HStack {
+                Button("Event trigger…") { showsTrigger = true }
+                Button("Recipes…") { showsRecipes = true }
+            }
+                .buttonStyle(HButtonStyle(.secondary))
+                .help("Import a shared automation, or start from an example.")
+                .padding(Spacing.s3)
+        }
+        .sheet(isPresented: $showsTrigger, onDismiss: { Task { await schedules.load() } }) {
+            IntelligenceTriggerView(client: model.client)
+        }
+        .sheet(isPresented: $showsRecipes, onDismiss: { Task { await schedules.load() } }) {
+            RecipesView(store: model.recipes, onDone: { showsRecipes = false })
         }
     }
 
@@ -603,6 +660,7 @@ struct SchedulesView: View {
             Spacer()
             if s.enabled {
                 Button("Run now") { Task { await schedules.runNow(s) } }.buttonStyle(HButtonStyle(.secondary))
+                Button("Pause") { Task { await schedules.setEnabled(s, false) } }.buttonStyle(HButtonStyle(.secondary))
             } else {
                 Button("Turn on") { Task { await schedules.setEnabled(s, true) } }.buttonStyle(HButtonStyle(.secondary))
             }
@@ -617,6 +675,8 @@ struct SchedulesView: View {
 struct ActivityView: View {
     @Bindable var model: AppModel
     @Environment(\.heronTheme) private var theme
+    @State private var showsAskRules = false
+    @State private var showsExecutions = false
 
     private var activity: ActivityStore { model.activity }
 
@@ -625,29 +685,63 @@ struct ActivityView: View {
             HStack {
                 Picker("Filter", selection: Bindable(activity).filter) {
                     ForEach(ActivityStore.Filter.allCases, id: \.self) { Text($0.rawValue).tag($0) }
-                }.pickerStyle(.segmented).labelsHidden().frame(maxWidth: 260)
+                }.pickerStyle(.segmented).labelsHidden().frame(maxWidth: 340)
                 Spacer()
+                Button("Executions…") { showsExecutions = true }
+                    .sheet(isPresented: $showsExecutions) { IntelligenceExecutionView(store: model.intelligence) }
+                Button("Always ask…") { showsAskRules = true }
+                    .buttonStyle(HButtonStyle(.secondary))
+                    .help("Rules that make one action ask every time, in every mode.")
                 if activity.log.intact { Label("Log intact", systemImage: "checkmark.seal").font(HeronFont.sub).foregroundStyle(theme.ok) }
                 else { Label("Log was changed", systemImage: "exclamationmark.triangle").font(HeronFont.sub).foregroundStyle(theme.danger) }
             }
             .padding(.horizontal, Spacing.s4).padding(.vertical, Spacing.s2)
             Rectangle().fill(theme.hairline).frame(height: 1)
-            ScreenScaffold(loading: activity.loadState.isLoading, failure: activity.loadState.failureText, isEmpty: activity.log.entries.isEmpty,
-                           empty: EmptyStateView(title: "No activity yet", text: "Every action Heron takes is listed here, with the agent and who allowed it.")) {
+            ScreenScaffold(loading: activity.loadState.isLoading, failure: activity.loadState.failureText, isEmpty: activity.isEmpty,
+                           empty: emptyState) {
                 VStack(alignment: .leading, spacing: 0) {
-                    ForEach(Array(activity.entries.enumerated()), id: \.element.id) { index, entry in
-                        timelineRow(entry, last: index == activity.entries.count - 1)
+                    if activity.filter == .network {
+                        ForEach(activity.egress) { connectionRow($0) }
+                    } else {
+                        ForEach(Array(activity.entries.enumerated()), id: \.element.id) { index, entry in
+                            timelineRow(entry, last: index == activity.entries.count - 1)
+                        }
                     }
                 }
             }
             .task(id: activity.generation) { await activity.load() }
         }
+        .sheet(isPresented: $showsAskRules) {
+            AskRulesSheet(store: model.askRules, onDone: { showsAskRules = false })
+        }
+    }
+
+    private var emptyState: EmptyStateView {
+        activity.filter == .network
+            ? EmptyStateView(title: "No connections yet", text: "Every site Heron's tools reach, or are stopped from reaching, is listed here.")
+            : EmptyStateView(title: "No activity yet", text: "Every action Heron takes is listed here, with the agent and who allowed it.")
+    }
+
+    private func connectionRow(_ e: EgressEntry) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: Spacing.s3) {
+            Text(Fmt.time(e.timestamp)).monospacedDigit().foregroundStyle(theme.ink3)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(ActivityStore.egressDetail(e)).font(HeronFont.mono).foregroundStyle(theme.ink).lineLimit(1).truncationMode(.middle)
+                Text(ActivityStore.egressSource(e)).font(HeronFont.sub).foregroundStyle(theme.ink2)
+            }
+            Spacer(minLength: Spacing.s2)
+            HTag(e.isDenied ? "Blocked" : "Sent", tone: e.isDenied ? .danger : .neutral)
+        }
+        .padding(.horizontal, Spacing.s4)
+        .padding(.vertical, 8)
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("\(e.isDenied ? "Blocked" : "Sent") \(e.host). \(ActivityStore.egressSource(e)).")
     }
 
     private func timelineRow(_ entry: AuditEntry, last: Bool) -> some View {
         HStack(alignment: .top, spacing: Spacing.s3) {
             VStack(spacing: 0) {
-                Circle().fill(entry.isRefused ? theme.danger : theme.accent).frame(width: 8, height: 8).padding(.top, 6)
+                StepDot(state: StepState.audit(entry)).padding(.top, 6)
                 if !last { Rectangle().fill(theme.hairline).frame(width: 1).frame(maxHeight: .infinity) }
             }
             .frame(width: 12)
@@ -655,8 +749,9 @@ struct ActivityView: View {
                 HStack(spacing: Spacing.s2) {
                     Text(Fmt.time(entry.timestamp)).monospacedDigit().foregroundStyle(theme.ink3)
                     Text(entry.agentName).font(HeronFont.body.weight(.semibold)).foregroundStyle(theme.ink)
+                    if entry.tainted { OutsideContentChip() }
                     Spacer(minLength: Spacing.s2)
-                    HTag(ActivityStore.decisionLabel(entry), tone: entry.isRefused ? .danger : .neutral)
+                    HTag(ActivityStore.decisionLabel(entry), tone: StepState.audit(entry).tone)
                 }
                 Text(ActivityStore.sentence(entry)).foregroundStyle(theme.ink).lineLimit(2)
                 if !entry.result.isEmpty {
@@ -670,7 +765,7 @@ struct ActivityView: View {
         .padding(.horizontal, Spacing.s4)
         .padding(.vertical, 8)
         .accessibilityElement(children: .combine)
-        .accessibilityLabel("\(entry.agentName). \(ActivityStore.sentence(entry)). \(ActivityStore.decisionLabel(entry)).")
+        .accessibilityLabel("\(entry.agentName). \(ActivityStore.sentence(entry)). \(ActivityStore.decisionLabel(entry)).\(entry.tainted ? " \(ApprovalCardCopy.outsideChip)." : "")")
     }
 }
 
@@ -693,12 +788,20 @@ struct RunsView: View {
             } else {
                 HStack(alignment: .top, spacing: 0) {
                     List(runs.runs, selection: Bindable(runs).selectedID) { run in
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(run.title.isEmpty ? "Untitled run" : run.title).foregroundStyle(theme.ink).lineLimit(1)
-                            Text("\(run.status) · \(Fmt.time(run.started))").font(HeronFont.sub).foregroundStyle(theme.ink3)
+                        let state = StepState.run(run.status)
+                        HStack(alignment: .top, spacing: Spacing.s2) {
+                            StepDot(state: state).padding(.top, 6)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(run.title.isEmpty ? "Untitled run" : run.title).foregroundStyle(theme.ink).lineLimit(1)
+                                HStack(spacing: Spacing.s2) {
+                                    HTag(state.label, tone: state.tone)
+                                    Text(Fmt.time(run.started)).font(HeronFont.sub).monospacedDigit().foregroundStyle(theme.ink3)
+                                }
+                            }
                         }
                         .tag(run.id)
-                        .accessibilityLabel("\(run.title.isEmpty ? "Untitled run" : run.title), \(run.status)")
+                        .accessibilityElement(children: .combine)
+                        .accessibilityLabel("\(run.title.isEmpty ? "Untitled run" : run.title), \(state.label)")
                     }
                     .frame(minWidth: 220, idealWidth: 260, maxWidth: 320)
                     detail
@@ -717,6 +820,7 @@ struct RunsView: View {
                     Text(run.title.isEmpty ? "Untitled run" : run.title).font(HeronFont.title3).foregroundStyle(theme.ink)
                     Text(run.id).font(HeronFont.mono).foregroundStyle(theme.ink3).textSelection(.enabled)
                     group("Files", run.files)
+                    fileChanges(run)
                     group("Memories", run.memories)
                     group("Schedules", run.schedules)
                     group("Shell", run.shell)
@@ -742,6 +846,28 @@ struct RunsView: View {
         }
     }
 
+    /// What the run did to each file, read from the run's saved copies, before the owner decides to undo.
+    @ViewBuilder private func fileChanges(_ run: RunSummary) -> some View {
+        Group {
+            if !run.files.isEmpty {
+                VStack(alignment: .leading, spacing: Spacing.s2) {
+                    SectionLabel("What changed")
+                    if runs.diffRunID != run.id {
+                        Text("Loading the changes…").font(HeronFont.sub).foregroundStyle(theme.ink3)
+                    } else if let failure = runs.diffFailure {
+                        Text("Couldn't load the changes: \(failure)").font(HeronFont.sub).foregroundStyle(theme.ink2)
+                            .fixedSize(horizontal: false, vertical: true)
+                    } else if runs.diffs.isEmpty {
+                        Text("No saved copies to compare for this run.").font(HeronFont.sub).foregroundStyle(theme.ink3)
+                    } else {
+                        ForEach(runs.diffs) { RunDiffCard(diff: $0) }
+                    }
+                }
+            }
+        }
+        .task(id: run.id) { await runs.loadDiff() }
+    }
+
     @ViewBuilder private func group(_ title: String, _ changes: [RunChange]) -> some View {
         if !changes.isEmpty {
             VStack(alignment: .leading, spacing: Spacing.s2) {
@@ -760,5 +886,67 @@ struct RunsView: View {
                 }
             }
         }
+    }
+}
+
+/// One file's diff in the Runs screen: the path, the size of the change, then the lines in a monospaced,
+/// selectable block that scrolls sideways for long lines. Removed lines are red, added lines green.
+struct RunDiffCard: View {
+    let diff: RunFileDiff
+    @Environment(\.heronTheme) private var theme
+    /// The tallest the line block gets before it scrolls.
+    static let maxHeight: CGFloat = 320
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: Spacing.s2) {
+            HStack(alignment: .firstTextBaseline, spacing: Spacing.s2) {
+                Text(diff.path).font(HeronFont.mono).foregroundStyle(theme.ink).lineLimit(1).truncationMode(.head)
+                    .help(diff.path)
+                Spacer(minLength: Spacing.s2)
+                HTag(RunsStore.diffStat(diff), tone: .neutral)
+            }
+            if let note = diff.note {
+                Text(note).font(HeronFont.sub).foregroundStyle(theme.ink2).fixedSize(horizontal: false, vertical: true)
+            }
+            if !diff.lines.isEmpty {
+                ScrollView([.vertical, .horizontal]) {
+                    VStack(alignment: .leading, spacing: 0) {
+                        ForEach(Array(diff.lines.enumerated()), id: \.offset) { _, line in
+                            Text(line.isEmpty ? " " : line)
+                                .font(HeronFont.mono)
+                                .foregroundStyle(color(line))
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .background(background(line))
+                        }
+                    }
+                    .padding(Spacing.s2)
+                    .textSelection(.enabled)
+                }
+                .frame(maxHeight: Self.maxHeight)
+                .background(RoundedRectangle(cornerRadius: Radius.control, style: .continuous).fill(theme.raised))
+                .accessibilityLabel("Changes to \(diff.path): \(diff.added) lines added, \(diff.removed) removed")
+            }
+            if diff.truncated {
+                Text("Only the first part of this change is shown.").font(HeronFont.sub).foregroundStyle(theme.ink3)
+            }
+        }
+        .padding(Spacing.s3)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(RoundedRectangle(cornerRadius: Radius.card, style: .continuous).fill(theme.surface))
+        .overlay(RoundedRectangle(cornerRadius: Radius.card, style: .continuous).stroke(theme.cardBorder, lineWidth: theme.cardBorderWidth))
+    }
+
+    private func color(_ line: String) -> Color {
+        if line.hasPrefix("@@") { return theme.ink3 }
+        if line.hasPrefix("+") { return theme.ok }
+        if line.hasPrefix("-") { return theme.danger }
+        return theme.ink
+    }
+
+    private func background(_ line: String) -> Color {
+        if line.hasPrefix("@@") { return .clear }
+        if line.hasPrefix("+") { return theme.okSoft }
+        if line.hasPrefix("-") { return theme.dangerSoft }
+        return .clear
     }
 }

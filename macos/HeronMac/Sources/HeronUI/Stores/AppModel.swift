@@ -40,6 +40,7 @@ public final class AppModel {
     public let client: any CoreClientProtocol
     public let preferences: DisplayPreferences
     public let avatar: AvatarModel
+    public let intelligence: IntelligenceStore
     public let chat: ChatStore
     public let approvals: ApprovalsStore
     public let inbox: InboxStore
@@ -49,6 +50,12 @@ public final class AppModel {
     public let schedules: SchedulesStore
     public let activity: ActivityStore
     public let agents: AgentsStore
+    /// "Always ask" rules, opened from the Activity screen.
+    public let askRules: AskRulesStore
+    /// The Memory screen's review sheet.
+    public let memoryReview: MemoryReviewStore
+    /// The Schedules screen's recipe sheet.
+    public let recipes: RecipesStore
     public let runs: RunsStore
     public let voice: VoiceStore
     /// Heron's voice: what is said aloud, and the one place that stops it.
@@ -61,6 +68,8 @@ public final class AppModel {
 
     public var selection: Destination = .today
     public var settingsTab: SettingsTab = .general
+    /// Set when first run's "Use an API key instead" finishes: Settings › Model opens with the API key field focused.
+    public var focusAPIKeySection = false
     public private(set) var state: CoreState?
     /// True until the first bootstrap says the user is onboarded.
     public private(set) var needsFirstRun = true
@@ -107,6 +116,7 @@ public final class AppModel {
         self.preferences = preferences ?? DisplayPreferences()
         self.now = now
         avatar = AvatarModel()
+        intelligence = IntelligenceStore(client: client)
         chat = ChatStore(client: client)
         approvals = ApprovalsStore(client: client)
         inbox = InboxStore(client: client, approvals: approvals)
@@ -116,6 +126,9 @@ public final class AppModel {
         schedules = SchedulesStore(client: client)
         activity = ActivityStore(client: client)
         agents = AgentsStore(client: client)
+        askRules = AskRulesStore(client: client)
+        memoryReview = MemoryReviewStore(client: client)
+        recipes = RecipesStore(client: client)
         runs = RunsStore(client: client)
         // One engine for Heron's voice and for Talk: the echo canceller needs to know what is playing.
         let shared = SharedAudioEngine()
@@ -214,7 +227,7 @@ public final class AppModel {
         await firstRun.finish(persona: persona)
         needsFirstRun = false
         isRerunningSetup = false
-        if firstRun.wantsAPIKey { settingsTab = .model }
+        if firstRun.wantsAPIKey { settingsTab = .model; focusAPIKeySection = true }
         selection = .today
         await refreshState()
         await loadAll()

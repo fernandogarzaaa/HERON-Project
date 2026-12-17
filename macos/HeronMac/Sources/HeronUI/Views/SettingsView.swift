@@ -182,6 +182,7 @@ private struct ModelTab: View {
     var body: some View {
         let store = model.settings
         VStack(alignment: .leading, spacing: Spacing.s4) {
+            APIKeyModelSection(model: model)
             RowGroup {
                 ForEach(Array(store.providers.enumerated()), id: \.element.id) { i, p in
                     if i > 0 { RowDivider() }

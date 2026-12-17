@@ -593,6 +593,32 @@ public struct RunUndoResult: Sendable, Equatable {
     }
 }
 
+/// One file in `GET /api/runs/{id}/diff`: what the run did to it, as unified-style lines
+/// (`@@ …`, ` context`, `-old`, `+new`).
+public struct RunFileDiff: Sendable, Equatable, Hashable, Identifiable {
+    public var path: String
+    /// `created`, `changed`, `deleted` or `unchanged`.
+    public var status: String
+    public var lines: [String]
+    public var added: Int
+    public var removed: Int
+    public var truncated: Bool
+    /// Why the diff isn't shown in full (binary, too large, the run's version is gone).
+    public var note: String?
+
+    public var id: String { path }
+
+    public init(path: String, status: String, lines: [String], added: Int, removed: Int, truncated: Bool, note: String?) {
+        self.path = path
+        self.status = status
+        self.lines = lines
+        self.added = added
+        self.removed = removed
+        self.truncated = truncated
+        self.note = note
+    }
+}
+
 /// One run from `GET /api/runs`, with the changes the owner can review.
 public struct RunSummary: Sendable, Equatable, Identifiable, Hashable {
     public var id: String
@@ -695,11 +721,14 @@ public struct AuditEntry: Sendable, Equatable, Identifiable {
     /// The agent that owned the conversation when the action was taken. Older rows, and the default agent, are `heron`.
     public var agentID: String
     public var agentName: String
+    /// Outside content (a web page, an email, another app) was in the run when this step was decided, the
+    /// same mark an approval card carries. False for rows from a core that does not send it.
+    public var tainted: Bool
 
     public var isRefused: Bool { decision.contains("refus") || decision.contains("denied") }
     public var isChange: Bool { !["read_file", "list_dir", "search_files", "find_files", "web_search"].contains(tool) }
 
-    public init(id: Int, timestamp: Date, sessionID: String, tool: String, args: String, decision: String, result: String, provider: String, cliVersion: String, agentID: String = NamedAgent.defaultID, agentName: String = "Heron") {
+    public init(id: Int, timestamp: Date, sessionID: String, tool: String, args: String, decision: String, result: String, provider: String, cliVersion: String, agentID: String = NamedAgent.defaultID, agentName: String = "Heron", tainted: Bool = false) {
         self.id = id
         self.timestamp = timestamp
         self.sessionID = sessionID
@@ -711,6 +740,7 @@ public struct AuditEntry: Sendable, Equatable, Identifiable {
         self.cliVersion = cliVersion
         self.agentID = agentID
         self.agentName = agentName
+        self.tainted = tainted
     }
 }
 
@@ -721,6 +751,33 @@ public struct AuditLog: Sendable, Equatable {
     public init(entries: [AuditEntry], intact: Bool) {
         self.entries = entries
         self.intact = intact
+    }
+}
+
+/// One outbound connection the core recorded (`GET /api/egress`): where Heron's tools sent data, and whether it went.
+public struct EgressEntry: Sendable, Equatable, Identifiable {
+    public var id: Int
+    public var timestamp: Date
+    public var host: String
+    /// Where the conversation came from: `desktop`, `telegram`, `daemon` (schedules and automations) or `mcp`.
+    public var surface: String
+    public var agent: String
+    public var sessionID: String
+    public var bytes: Int
+    /// `allowed` or `denied`.
+    public var decision: String
+
+    public var isDenied: Bool { decision == "denied" }
+
+    public init(id: Int, timestamp: Date, host: String, surface: String, agent: String, sessionID: String, bytes: Int, decision: String) {
+        self.id = id
+        self.timestamp = timestamp
+        self.host = host
+        self.surface = surface
+        self.agent = agent
+        self.sessionID = sessionID
+        self.bytes = bytes
+        self.decision = decision
     }
 }
 
@@ -811,6 +868,24 @@ public struct NeverRule: Sendable, Equatable, Identifiable {
     /// The tool the rule is about (`web_fetch`).
     public var tool: String
     /// Whether `config.toml` lists the rule. False means only Heron's own store holds it.
+    public var inFile: Bool
+    public var id: String { rule }
+
+    public init(rule: String, tool: String, inFile: Bool) {
+        self.rule = rule
+        self.tool = tool
+        self.inFile = inFile
+    }
+}
+
+/// One "always ask" rule from `GET /api/ask-rules` (heron-parity.md CUJ P-4): a call it matches asks every time,
+/// in every mode, Yolo included, and only **Allow once** or **Deny** answers it.
+public struct AskRule: Sendable, Equatable, Identifiable {
+    /// The exact glob on `tool:summary`, such as `shell:*git push*`. `DELETE /api/ask-rules` takes it back verbatim.
+    public var rule: String
+    /// The tool the rule is about (`shell`).
+    public var tool: String
+    /// Whether `config.toml` lists the rule.
     public var inFile: Bool
     public var id: String { rule }
 
@@ -1063,13 +1138,25 @@ public struct CoreSettings: Sendable, Equatable {
     public var agentLink: Bool
     /// `urgent_senders`: addresses smart triage always treats as urgent (the core keeps them lowercase). Optional.
     public var urgentSenders: [String]
+    /// `[llm] provider`: `http` (an API-key endpoint) or a CLI provider id.
+    public var provider: String
+    /// `[llm] base_url` and `model`: the API-key endpoint and the model asked for there. Used when `provider` is `http`.
+    public var baseURL: String
+    public var model: String
+    /// Where the API key comes from: `saved` (Heron's secret store), `environment`, or `none`. The key itself is never sent.
+    public var keySource: String
 
     public init(workspace: String, mode: PermissionMode, ruleNotices: [RuleNotice], allowSubscriptionUnattended: Bool, connections: [ConnectionInfo], awareness: Bool, phoneConnected: Bool,
                 cliModel: String = "", egress: String = "allowlist", egressAllow: [String] = [], denyLocalPorts: [Int] = [], maxRepeats: Int = 4,
                 voiceEngine: String = AgentVoice.kokoro, voiceID: String = AgentVoice.defaultVoiceID, espeakPath: String = "", readRepliesAloud: Bool = false,
-                agentLink: Bool = false, urgentSenders: [String] = []) {
+                agentLink: Bool = false, urgentSenders: [String] = [],
+                provider: String = "", baseURL: String = "", model: String = "", keySource: String = "none") {
         self.agentLink = agentLink
         self.urgentSenders = urgentSenders
+        self.provider = provider
+        self.baseURL = baseURL
+        self.model = model
+        self.keySource = keySource
         self.voiceEngine = voiceEngine
         self.voiceID = voiceID
         self.espeakPath = espeakPath

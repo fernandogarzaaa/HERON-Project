@@ -15,6 +15,9 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 
+/// Suggestion cards from mail and calendar (docs/designs/heron-proactive-onboarding.md).
+mod cards;
+
 /// The lock on `background.lock`. A lock belongs to the open file, not to this handle: a child process
 /// that another thread starts holds a copy of every open file between `fork` and `exec`, and the lock
 /// stays held until that copy closes, even after this handle has been dropped. So it is released
@@ -787,6 +790,12 @@ impl App {
         // Browser control is offered only where there is a browser to control.
         if crate::browser::find(&cfg).is_some() {
             for tool in crate::browser::tools() {
+                registry.register(Arc::new(tool));
+            }
+        }
+        // Computer use: macOS only, and only with `[computer] enabled` (off by default).
+        if crate::computer::tools::registered(&cfg) {
+            for tool in crate::computer::tools::tools() {
                 registry.register(Arc::new(tool));
             }
         }
@@ -1600,6 +1609,9 @@ impl App {
         let due = self.store.due_schedules(crate::util::now_ts()).unwrap_or_default();
         let mut ran = 0;
         for job in &due {
+            if self.paused() {
+                break;
+            }
             // Before the risk notice is accepted nothing runs, and nothing is claimed: a one-shot
             // reminder stays due and runs once the notice is accepted.
             if self.refuse_before_notice(job) {
@@ -1937,6 +1949,10 @@ impl App {
         let now = crate::util::now_ts();
         let mut fired = 0;
         for job in self.store.triggers().unwrap_or_default() {
+            if crate::intelligence::runner::trigger_task(&job).is_some() {
+                fired += crate::intelligence::runner::run_trigger(self, &job).await;
+                continue;
+            }
             let key = format!("trigger_cursor:{}", job.id);
             let Some((kind, pattern)) = job.cron.split_once(':') else { continue };
             // First sight of a trigger: start from now, so it never fires for things that happened before it existed.
@@ -2074,7 +2090,7 @@ impl App {
             Ok(t) => ("approved", crate::util::truncate_middle(&t, 4000)),
             Err(e) => ("failed", format!("{e:#}")),
         };
-        self.store.audit(&parked.session_id, &parked.tool, &crate::util::redact_secrets(&preview(&parked.args, 600)), "approved-later", &crate::util::redact_secrets(&preview(&text, 300)));
+        self.store.audit_row(&crate::store::AuditRow { session_id: &parked.session_id, tool: &parked.tool, args: &crate::util::redact_secrets(&preview(&parked.args, 600)), decision: "approved-later", result: &crate::util::redact_secrets(&preview(&text, 300)), tainted: parked.tainted, ..Default::default() });
         self.store.resolve_approval(id, status, Some(&text))?;
         if status == "failed" {
             anyhow::bail!("It did not work: {text}");
@@ -2132,7 +2148,7 @@ impl App {
             crate::journal::Guarded::Ran(Err(e)) => ("failed", format!("{e:#}")),
             crate::journal::Guarded::NotRun(t) => ("failed", t),
         };
-        self.store.audit(&parked.session_id, &parked.tool, &crate::util::redact_secrets(&preview(&parked.args, 600)), "approved-later", &crate::util::redact_secrets(&preview(&text, 300)));
+        self.store.audit_row(&crate::store::AuditRow { session_id: &parked.session_id, tool: &parked.tool, args: &crate::util::redact_secrets(&preview(&parked.args, 600)), decision: "approved-later", result: &crate::util::redact_secrets(&preview(&text, 300)), tainted: parked.tainted, ..Default::default() });
         self.store.resolve_approval(id, status, Some(&text))?;
         if status == "failed" {
             anyhow::bail!("It did not work: {text}");
@@ -2152,7 +2168,14 @@ impl App {
     pub(crate) async fn observer_tick(&self) {
         // Another Heron on this home (the app and a terminal `heron serve`) does this work; doing it
         // here too would run every trigger and proactive message twice.
-        if !self.cfg().agent.ambient_context || self.paused() || !self.own_background_work() {
+        // Suggestion cards read mail and calendar, which sync here too, so they run with Awareness off.
+        let cards = self.cards_enabled();
+        if (!self.cfg().agent.ambient_context && !cards) || self.paused() || !self.own_background_work() {
+            return;
+        }
+        if !self.cfg().agent.ambient_context {
+            crate::sources::sync_due(self).await;
+            let _ = self.card_tick().await;
             return;
         }
         let (store, ws, cfg) = (self.store.clone(), self.workspace.clone(), self.cfg());
@@ -2162,6 +2185,9 @@ impl App {
         let _ = self.reflect_if_due().await;
         self.run_triggers().await;
         let _ = self.proactive_tick().await;
+        if cards {
+            let _ = self.card_tick().await;
+        }
     }
 
     /// Turn observations into lasting insights with the fast model. Opt-in, at most every six hours,
@@ -4665,6 +4691,59 @@ mod tests {
         assert_eq!(app.run_due_schedules().await, 0);
         app.set_paused(false);
         assert_eq!(app.run_due_schedules().await, 1);
+    }
+
+    #[tokio::test]
+    async fn pausing_during_a_job_leaves_the_next_job_due_until_resumed() {
+        struct BlockingFirstCall {
+            started: tokio::sync::Notify,
+            release: tokio::sync::Notify,
+            calls: std::sync::atomic::AtomicUsize,
+        }
+
+        #[async_trait::async_trait]
+        impl Llm for BlockingFirstCall {
+            async fn chat(&self, _req: crate::llm::ChatRequest, _on_delta: crate::llm::DeltaFn<'_>) -> Result<crate::llm::ChatResponse> {
+                if self.calls.fetch_add(1, Ordering::SeqCst) == 0 {
+                    self.started.notify_one();
+                    self.release.notified().await;
+                }
+                Ok(crate::llm::ChatResponse { message: Message::assistant("Done."), usage: Default::default(), model: "blocked-job".into() })
+            }
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let mut cfg = Config { home: dir.path().join("home"), ..Default::default() };
+        cfg.agent.auto_memory = false;
+        let model = Arc::new(BlockingFirstCall {
+            started: tokio::sync::Notify::new(),
+            release: tokio::sync::Notify::new(),
+            calls: std::sync::atomic::AtomicUsize::new(0),
+        });
+        let app = App::assemble(cfg, dir.path().join("ws"), Store::in_memory().unwrap(), model.clone()).await.unwrap();
+        crate::risk_notice::accept_current(&app.store).unwrap();
+        app.store.add_schedule("first", "", "first job", 1, "").unwrap();
+        let second = app.store.add_schedule("second", "", "second job", 2, "").unwrap();
+        let run = async { app.run_due_schedules().await };
+        let pause = async {
+            model.started.notified().await;
+            app.set_paused(true);
+            model.release.notify_one();
+        };
+        let (ran, ()) = tokio::time::timeout(std::time::Duration::from_secs(10), async { tokio::join!(run, pause) }).await.unwrap();
+        assert_eq!(ran, 1, "pausing prevents the next due job from starting");
+        assert_eq!(model.calls.load(Ordering::SeqCst), 1);
+        let waiting = app.store.get_schedule(second).unwrap();
+        assert!(waiting.enabled);
+        assert_eq!(waiting.next_run, Some(2));
+        assert_eq!(waiting.last_run, None);
+        assert!(app.store.list_runs(second, 10).unwrap().is_empty());
+        assert!(app.store.job_runs(10).unwrap().iter().all(|run| run.0 != "second"));
+        assert_eq!(app.run_due_schedules().await, 0);
+        app.set_paused(false);
+        assert_eq!(app.run_due_schedules().await, 1);
+        assert_eq!(model.calls.load(Ordering::SeqCst), 2);
+        assert_eq!(app.run_due_schedules().await, 0);
     }
 
     #[tokio::test]

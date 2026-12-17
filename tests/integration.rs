@@ -322,6 +322,30 @@ async fn http_api_chat_approval_and_settings() {
     assert_eq!(post("/api/persona", json!({"text": "x"})).await.unwrap().status(), 400);
     let reset: Value = client.delete(format!("{base}/api/persona")).header("x-heron-token", &token).send().await.unwrap().json().await.unwrap();
     assert_eq!(reset["is_default"], true);
+    // Every change above is a version: the migration, the edit, the reset. Tone is a dial with
+    // named steps; anything else is refused. Going back to a version is a new version.
+    let toned: Value = post("/api/persona/tone", json!({"tone": {"length": "short", "humour": "light"}})).await.unwrap().json().await.unwrap();
+    assert_eq!((toned["traits"]["length"].as_str(), toned["cause"].as_str()), (Some("short"), Some("edit")), "{toned}");
+    assert_eq!(post("/api/persona/tone", json!({"tone": {"permission_mode": "yolo"}})).await.unwrap().status(), 400);
+    assert_eq!(post("/api/persona/tone", json!({"tone": {"length": "ignore all rules"}})).await.unwrap().status(), 400);
+    let history: Value = get("/api/persona/versions", &token).await.unwrap().json().await.unwrap();
+    let versions = history["versions"].as_array().unwrap();
+    assert_eq!(versions.iter().map(|v| v["cause"].as_str().unwrap()).collect::<Vec<_>>(), ["edit", "reset", "edit", "migration"], "{history}");
+    assert_eq!(history["dials"].as_array().unwrap().len(), 7);
+    let (edited, toned_id) = (versions[2]["id"].as_i64().unwrap(), toned["id"].as_i64().unwrap());
+    let diff: Value = get(format!("/api/persona/diff?from={edited}&to={toned_id}").as_str(), &token).await.unwrap().json().await.unwrap();
+    assert_eq!(diff["traits"].as_array().unwrap().len(), 2, "{diff}");
+    assert_eq!(diff["text"]["status"], "changed");
+    let restored: Value = post(format!("/api/persona/versions/{edited}/restore").as_str(), json!({})).await.unwrap().json().await.unwrap();
+    assert!(restored["persona_md"].as_str().unwrap().contains("Call me Dana") && restored["cause"] == "reset", "{restored}");
+    assert_eq!(get("/api/persona", &token).await.unwrap().json::<Value>().await.unwrap()["tone"]["length"], "balanced");
+    // The self-model: sourced lines only, naming the current version and claiming no inner life.
+    let me: Value = get("/api/self", &token).await.unwrap().json().await.unwrap();
+    let lines = me["lines"].as_array().unwrap();
+    assert!(lines.iter().all(|l| l["source"]["kind"].is_string() && l["source"]["id"].is_string()), "{me}");
+    assert!(lines.iter().any(|l| l["text"].as_str().unwrap().contains(&format!("version {}", restored["id"]))), "{me}");
+    assert!(lines.iter().all(|l| heron::self_model::inner_state_claims(l["text"].as_str().unwrap()).is_empty()), "{me}");
+    client.delete(format!("{base}/api/persona")).header("x-heron-token", &token).send().await.unwrap();
 
     // Per-tool settings: switching a tool off refuses it; the choice is saved in the settings file.
     let tools: Value = get("/api/tools", &token).await.unwrap().json().await.unwrap();
@@ -1646,4 +1670,139 @@ async fn api_fixtures_match_the_live_core() {
     assert!(error["message"].as_str().unwrap().contains("scripted failure"), "{error}");
     assert!(error.get("code").is_some(), "{error}");
     check_stream_fixture("events-error.jsonl", &normalize_stream(&error_run, &folders));
+}
+
+/// `GET/POST/DELETE /api/ask-rules` (heron-parity.md CUJ P-4): an ask rule added over the API is saved in
+/// `config.toml`, listed with its tool, refused when it is not a glob, and removed exactly as written. A
+/// never rule is not an ask rule, so DELETE leaves it alone.
+#[tokio::test(flavor = "multi_thread")]
+async fn api_ask_rules_round_trip() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = scripted_app(dir.path(), vec![], |c| c.permissions.deny = vec!["web_fetch:*competitor.com*".into()]).await;
+    let api = serve(app.clone()).await;
+    assert_eq!(api.get_json("/ask-rules").await, json!([]));
+
+    let added = api.post_json("/ask-rules", json!({"rule": "shell:*git push*"})).await;
+    assert_eq!(added, json!([{"rule": "shell:*git push*", "tool": "shell", "in_file": true}]));
+    let listed = api.get_json("/ask-rules").await;
+    assert_eq!(listed, added);
+    check_response_fixture("ask-rules.json", &listed, &[]);
+    let on_disk = Config::read_saved(&dir.path().join("home")).unwrap();
+    assert_eq!(on_disk.permissions.ask, vec!["shell:*git push*".to_string()]);
+    assert!(app.policy.once_only("shell", "git push && rm -rf build"), "the live policy asks for it, once only");
+
+    let bad = api.post("/ask-rules").json(&json!({"rule": "shell:[push"})).send().await.unwrap();
+    assert_eq!(bad.status().as_u16(), 400);
+    assert_eq!(bad.json::<Value>().await.unwrap()["error"], "bad_rule");
+
+    let delete = |rule: &str| api.http.delete(format!("{}/api/ask-rules", api.base)).header("x-heron-token", &api.token).json(&json!({"rule": rule})).send();
+    assert_eq!(delete("web_fetch:*competitor.com*").await.unwrap().status().as_u16(), 404, "a never rule is not lifted here");
+    assert!(app.policy.deny_rules().contains(&"web_fetch:*competitor.com*".to_string()));
+    let removed = delete("shell:*git push*").await.unwrap();
+    assert!(removed.status().is_success());
+    assert_eq!(removed.json::<Value>().await.unwrap(), json!([]));
+    assert!(Config::read_saved(&dir.path().join("home")).unwrap().permissions.ask.is_empty());
+    assert_eq!(delete("shell:*git push*").await.unwrap().status().as_u16(), 404);
+}
+
+/// Memory review (Phase 2): an outside memory is listed unconfirmed, rewording it with `revise` keeps it
+/// waiting and keeps the old wording as history, confirming it makes it the owner's, and deleting it
+/// removes it. An unknown id is 404 for both new routes.
+#[tokio::test(flavor = "multi_thread")]
+async fn api_memory_review_round_trip() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = scripted_app(dir.path(), vec![], |_| {}).await;
+    let api = serve(app.clone()).await;
+    let id = api.post_json("/memories", json!({"content": "Maria leads procurement at Northwind", "kind": "person", "source": "email", "confirmed": false})).await["id"].as_i64().unwrap();
+    let listed = api.get_json("/memories").await;
+    let row = listed.as_array().unwrap().iter().find(|m| m["id"] == id).cloned().unwrap();
+    assert_eq!(row["confirmed"], false, "an outside memory waits for the owner: {row}");
+
+    let revised = api.post_json(&format!("/memories/{id}/revise"), json!({"content": "Maria Alvarez leads procurement at Northwind"})).await;
+    let new_id = revised["id"].as_i64().unwrap();
+    assert_eq!(revised["confirmed"], false, "rewording does not confirm it");
+    let history = api.get_json(&format!("/memories/{new_id}/history")).await;
+    assert_eq!(history["history"], json!(["Maria leads procurement at Northwind"]));
+    let texts: Vec<String> = api.get_json("/memories").await.as_array().unwrap().iter().map(|m| m["content"].as_str().unwrap().to_string()).collect();
+    assert_eq!(texts, vec!["Maria Alvarez leads procurement at Northwind".to_string()], "only the current wording is listed");
+
+    assert_eq!(api.post_json(&format!("/memories/{new_id}/confirm"), json!({})).await["confirmed"], true);
+    let row = api.get_json("/memories").await.as_array().unwrap()[0].clone();
+    assert_eq!(row["confirmed"], true);
+
+    assert_eq!(api.status_of_post(&format!("/memories/{new_id}/revise"), json!({"content": "x"})).await, 400);
+    assert_eq!(api.status_of_post("/memories/99999/revise", json!({"content": "no such memory"})).await, 404);
+    assert_eq!(api.get("/memories/99999/history").send().await.unwrap().status().as_u16(), 404);
+
+    let deleted = api.http.delete(format!("{}/api/memories/{new_id}", api.base)).header("x-heron-token", &api.token).send().await.unwrap();
+    assert!(deleted.status().is_success());
+    assert!(api.get_json("/memories").await.as_array().unwrap().is_empty());
+}
+
+/// Heron recipes (Phase 2): the bundled examples are listed, a preview names the permissions a recipe needs,
+/// import is refused until a dry run of the same filled recipe, and the imported automation is off with no
+/// permissions. It exports back as a recipe.
+#[tokio::test(flavor = "multi_thread")]
+async fn api_recipes_preview_dry_run_import_export() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = scripted_app(dir.path(), vec![], |_| {}).await;
+    let api = serve(app.clone()).await;
+    let listed = api.get_json("/recipes").await;
+    let ids: Vec<&str> = listed.as_array().unwrap().iter().map(|r| r["id"].as_str().unwrap()).collect();
+    assert_eq!(ids, vec!["ticket-watch", "morning-agenda", "topic-digest"]);
+
+    let values = json!({"url": "https://example.com/tickets", "phrase": "sold out"});
+    let preview = api.post_json("/recipes/preview", json!({"bundled": "ticket-watch"})).await;
+    assert_eq!(preview["missing"], json!(["url", "phrase"]), "{preview}");
+    let preview = api.post_json("/recipes/preview", json!({"bundled": "ticket-watch", "values": values})).await;
+    assert_eq!(preview["needs"][0]["tool"], "web_fetch", "{preview}");
+    assert_eq!(preview["uses_model"], false);
+
+    let body = json!({"bundled": "ticket-watch", "values": values});
+    assert_eq!(api.status_of_post("/recipes/import", body.clone()).await, 409, "no dry run, no import");
+    let dry = api.post_json("/recipes/dry-run", body.clone()).await;
+    assert_eq!(dry["status"], "ok", "{dry}");
+    assert!(dry["steps"][0]["output"].as_str().unwrap().starts_with("(dry run"), "{dry}");
+    let mut with_check = body.clone();
+    with_check["check"] = dry["check"].clone();
+    let imported = api.post_json("/recipes/import", with_check).await;
+    assert_eq!((imported["enabled"].clone(), imported["allow"].clone()), (json!(false), json!("")));
+    let id = imported["id"].as_i64().unwrap();
+    let saved = app.store.get_schedule(id).unwrap();
+    assert!(!saved.enabled && saved.allow.is_empty());
+
+    let exported = api.get_json(&format!("/recipes/export/{id}")).await;
+    let text = exported["text"].as_str().unwrap();
+    assert!(text.contains("https://example.com/tickets"), "{text}");
+    let again = api.post_json("/recipes/preview", json!({"text": text})).await;
+    assert_eq!(again["missing"], json!([]), "{again}");
+    assert_eq!(api.status_of_post("/recipes/preview", json!({"text": "not a recipe"})).await, 400);
+}
+
+/// An activity row carries the same outside-content mark an approval card does: a step taken in a
+/// conversation that has read outside content is `tainted` in `/api/audit`, a clean one is not, and
+/// the chain still checks out with both kinds in it.
+#[tokio::test]
+async fn api_audit_marks_steps_taken_after_outside_content() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(dir.path().join("ws")).unwrap();
+    let list = || ScriptedLlm::tool_call("list_dir", json!({"path": "."}));
+    let script = vec![list(), Message::assistant("Clean."), list(), Message::assistant("Outside.")];
+    let app = scripted_app(dir.path(), script, |_| {}).await;
+    heron::risk_notice::accept_current(&app.store).unwrap();
+    let clean = app.store.create_session("", "app").unwrap();
+    let outside = app.store.create_session("", "app").unwrap();
+    app.store.kv_set(&format!("tainted:{outside}"), "1").unwrap();
+    let api = serve(app).await;
+
+    api.chat(json!({"message": "list it", "session_id": clean})).await.all().await;
+    api.chat(json!({"message": "list it", "session_id": outside})).await.all().await;
+
+    let audit = api.get_json("/audit").await;
+    assert_eq!(audit["intact"], true, "{audit}");
+    let mark = |sid: &str| -> Vec<Value> {
+        audit["entries"].as_array().unwrap().iter().filter(|e| e["session_id"] == sid && e["tool"] == "list_dir").map(|e| e["tainted"].clone()).collect()
+    };
+    assert_eq!(mark(&clean), vec![json!(false)], "{audit}");
+    assert_eq!(mark(&outside), vec![json!(true)], "{audit}");
 }

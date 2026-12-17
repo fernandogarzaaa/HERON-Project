@@ -1,0 +1,603 @@
+{
+  "baseline": "570afc0f3a007da96e437d1e75ef8af09199ae4c",
+  "candidate": {
+    "src/app.rs": "4d9b57571c33545d404690824336deca5ca56e9b",
+    "src/memory.rs": "bd8240c1ef9d5372def7bddeea7bd83ee707c237",
+    "src/store.rs": "3b2c16adac94b15b7b903d5381b62bbc8b4b7697"
+  },
+  "runs": [
+    {
+      "side": "baseline",
+      "metrics_ms": {
+        "vectors_cold": [
+          6.211958,
+          0.722625,
+          0.591167,
+          0.6296670000000001,
+          0.653166
+        ],
+        "vectors_warm": [
+          0.366375,
+          0.082291,
+          0.082083,
+          0.09175,
+          0.29325
+        ],
+        "search_cold": [
+          6.832916,
+          4.042833,
+          180.4095,
+          21.010417,
+          41.297458
+        ],
+        "search_warm": [
+          2.582375,
+          4.399708,
+          25.461542,
+          6.873708,
+          6.534125
+        ],
+        "hash_cold": [
+          28.288208,
+          32.443708,
+          67.220167,
+          82.330292,
+          24.156791
+        ],
+        "hash_warm": [
+          0.983459,
+          0.132084,
+          2.022583,
+          0.198042,
+          0.13125
+        ]
+      },
+      "output": "\nrunning 1 test\ntest memory::tests::bench_embed_cache ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1216 filtered out; finished in 0.91s\n\nHERON_BENCH n=2000 vectors_cold=[6.211958ms, 722.625\u00b5s, 591.167\u00b5s, 629.667\u00b5s, 653.166\u00b5s]\nHERON_BENCH n=2000 vectors_warm=[366.375\u00b5s, 82.291\u00b5s, 82.083\u00b5s, 91.75\u00b5s, 293.25\u00b5s]\nHERON_BENCH n=2000 search_cold=[6.832916ms, 4.042833ms, 180.4095ms, 21.010417ms, 41.297458ms]\nHERON_BENCH n=2000 search_warm=[2.582375ms, 4.399708ms, 25.461542ms, 6.873708ms, 6.534125ms]\nHERON_BENCH n=2000 hash_cold=[28.288208ms, 32.443708ms, 67.220167ms, 82.330292ms, 24.156791ms]\nHERON_BENCH n=2000 hash_warm=[983.459\u00b5s, 132.084\u00b5s, 2.022583ms, 198.042\u00b5s, 131.25\u00b5s]\n"
+    },
+    {
+      "side": "candidate",
+      "metrics_ms": {
+        "vectors_cold": [
+          32.721417,
+          2.129583,
+          1.878666,
+          3.046416,
+          1.865791
+        ],
+        "vectors_warm": [
+          0.00025,
+          0.00029099999999999997,
+          0.000542,
+          0.0005409999999999999,
+          0.000334
+        ],
+        "search_cold": [
+          55.698334,
+          4.057,
+          25.416709,
+          134.493667,
+          12.7345
+        ],
+        "search_warm": [
+          4.228083,
+          32.0625,
+          11.077125,
+          14.07125,
+          1.8665
+        ],
+        "hash_cold": [
+          20.8675,
+          8.31175,
+          142.787625,
+          23.69475,
+          22.887083
+        ],
+        "hash_warm": [
+          0.146292,
+          0.143958,
+          0.30312500000000003,
+          0.6021660000000001,
+          0.34500000000000003
+        ]
+      },
+      "output": "\nrunning 1 test\ntest memory::tests::bench_embed_cache ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1219 filtered out; finished in 0.73s\n\nHERON_BENCH n=2000 vectors_cold=[32.721417ms, 2.129583ms, 1.878666ms, 3.046416ms, 1.865791ms]\nHERON_BENCH n=2000 vectors_warm=[250ns, 291ns, 542ns, 541ns, 334ns]\nHERON_BENCH n=2000 search_cold=[55.698334ms, 4.057ms, 25.416709ms, 134.493667ms, 12.7345ms]\nHERON_BENCH n=2000 search_warm=[4.228083ms, 32.0625ms, 11.077125ms, 14.07125ms, 1.8665ms]\nHERON_BENCH n=2000 hash_cold=[20.8675ms, 8.31175ms, 142.787625ms, 23.69475ms, 22.887083ms]\nHERON_BENCH n=2000 hash_warm=[146.292\u00b5s, 143.958\u00b5s, 303.125\u00b5s, 602.166\u00b5s, 345\u00b5s]\n"
+    },
+    {
+      "side": "baseline",
+      "metrics_ms": {
+        "vectors_cold": [
+          21.580166,
+          3.396917,
+          1.926875,
+          7.465833,
+          4.958875
+        ],
+        "vectors_warm": [
+          2.031333,
+          1.450708,
+          1.61175,
+          0.405792,
+          0.546334
+        ],
+        "search_cold": [
+          11.945375,
+          15.176583,
+          268.079666,
+          6.547958,
+          50.670709
+        ],
+        "search_warm": [
+          5.966958,
+          31.154625,
+          32.076292,
+          8.89075,
+          33.504958
+        ],
+        "hash_cold": [
+          40.665625,
+          29.555709,
+          290.422916,
+          53.71875,
+          46.592042
+        ],
+        "hash_warm": [
+          72.179459,
+          0.33441699999999996,
+          0.152417,
+          0.35295800000000005,
+          3.164166
+        ]
+      },
+      "output": "\nrunning 1 test\ntest memory::tests::bench_embed_cache ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1216 filtered out; finished in 1.32s\n\nHERON_BENCH n=2000 vectors_cold=[21.580166ms, 3.396917ms, 1.926875ms, 7.465833ms, 4.958875ms]\nHERON_BENCH n=2000 vectors_warm=[2.031333ms, 1.450708ms, 1.61175ms, 405.792\u00b5s, 546.334\u00b5s]\nHERON_BENCH n=2000 search_cold=[11.945375ms, 15.176583ms, 268.079666ms, 6.547958ms, 50.670709ms]\nHERON_BENCH n=2000 search_warm=[5.966958ms, 31.154625ms, 32.076292ms, 8.89075ms, 33.504958ms]\nHERON_BENCH n=2000 hash_cold=[40.665625ms, 29.555709ms, 290.422916ms, 53.71875ms, 46.592042ms]\nHERON_BENCH n=2000 hash_warm=[72.179459ms, 334.417\u00b5s, 152.417\u00b5s, 352.958\u00b5s, 3.164166ms]\n"
+    },
+    {
+      "side": "candidate",
+      "metrics_ms": {
+        "vectors_cold": [
+          1.249166,
+          0.64525,
+          0.6420410000000001,
+          1.573792,
+          0.606583
+        ],
+        "vectors_warm": [
+          0.000125,
+          0.0016250000000000001,
+          0.000417,
+          0.000417,
+          0.000292
+        ],
+        "search_cold": [
+          2.758125,
+          4.308125,
+          65.66425,
+          92.436125,
+          7.537542
+        ],
+        "search_warm": [
+          23.12775,
+          4.6955,
+          3.678208,
+          6.887833,
+          2.798208
+        ],
+        "hash_cold": [
+          17.47825,
+          75.926291,
+          100.575083,
+          25.530667,
+          36.411208
+        ],
+        "hash_warm": [
+          0.184708,
+          0.1315,
+          0.132334,
+          0.13775,
+          0.187125
+        ]
+      },
+      "output": "\nrunning 1 test\ntest memory::tests::bench_embed_cache ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1219 filtered out; finished in 0.78s\n\nHERON_BENCH n=2000 vectors_cold=[1.249166ms, 645.25\u00b5s, 642.041\u00b5s, 1.573792ms, 606.583\u00b5s]\nHERON_BENCH n=2000 vectors_warm=[125ns, 1.625\u00b5s, 417ns, 417ns, 292ns]\nHERON_BENCH n=2000 search_cold=[2.758125ms, 4.308125ms, 65.66425ms, 92.436125ms, 7.537542ms]\nHERON_BENCH n=2000 search_warm=[23.12775ms, 4.6955ms, 3.678208ms, 6.887833ms, 2.798208ms]\nHERON_BENCH n=2000 hash_cold=[17.47825ms, 75.926291ms, 100.575083ms, 25.530667ms, 36.411208ms]\nHERON_BENCH n=2000 hash_warm=[184.708\u00b5s, 131.5\u00b5s, 132.334\u00b5s, 137.75\u00b5s, 187.125\u00b5s]\n"
+    },
+    {
+      "side": "baseline",
+      "metrics_ms": {
+        "vectors_cold": [
+          2.5135,
+          0.663333,
+          0.6314160000000001,
+          0.612125,
+          0.611625
+        ],
+        "vectors_warm": [
+          0.453542,
+          0.104541,
+          0.08783400000000001,
+          0.095375,
+          0.090417
+        ],
+        "search_cold": [
+          4.297208,
+          4.420584,
+          11.417625,
+          61.142875,
+          22.27325
+        ],
+        "search_warm": [
+          2.036958,
+          19.301875,
+          4.924041,
+          11.539833,
+          4.715083
+        ],
+        "hash_cold": [
+          14.10975,
+          18.461958,
+          167.108333,
+          35.357125,
+          14.36325
+        ],
+        "hash_warm": [
+          2.306875,
+          0.33845800000000004,
+          0.328583,
+          0.258083,
+          1.450333
+        ]
+      },
+      "output": "\nrunning 1 test\ntest memory::tests::bench_embed_cache ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1216 filtered out; finished in 0.61s\n\nHERON_BENCH n=2000 vectors_cold=[2.5135ms, 663.333\u00b5s, 631.416\u00b5s, 612.125\u00b5s, 611.625\u00b5s]\nHERON_BENCH n=2000 vectors_warm=[453.542\u00b5s, 104.541\u00b5s, 87.834\u00b5s, 95.375\u00b5s, 90.417\u00b5s]\nHERON_BENCH n=2000 search_cold=[4.297208ms, 4.420584ms, 11.417625ms, 61.142875ms, 22.27325ms]\nHERON_BENCH n=2000 search_warm=[2.036958ms, 19.301875ms, 4.924041ms, 11.539833ms, 4.715083ms]\nHERON_BENCH n=2000 hash_cold=[14.10975ms, 18.461958ms, 167.108333ms, 35.357125ms, 14.36325ms]\nHERON_BENCH n=2000 hash_warm=[2.306875ms, 338.458\u00b5s, 328.583\u00b5s, 258.083\u00b5s, 1.450333ms]\n"
+    },
+    {
+      "side": "candidate",
+      "metrics_ms": {
+        "vectors_cold": [
+          2.449584,
+          1.737125,
+          1.207959,
+          1.58625,
+          0.7946660000000001
+        ],
+        "vectors_warm": [
+          0.001209,
+          0.00045799999999999997,
+          0.000417,
+          0.000208,
+          0.00033299999999999996
+        ],
+        "search_cold": [
+          4.541375,
+          3.834209,
+          116.380625,
+          5.879875,
+          33.49125
+        ],
+        "search_warm": [
+          4.779208,
+          2.563042,
+          4.872209,
+          8.734292,
+          11.415292
+        ],
+        "hash_cold": [
+          10.379,
+          30.271417,
+          24.3485,
+          23.69675,
+          89.290625
+        ],
+        "hash_warm": [
+          0.579875,
+          1.18975,
+          0.42775,
+          0.634334,
+          0.985459
+        ]
+      },
+      "output": "\nrunning 1 test\ntest memory::tests::bench_embed_cache ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1219 filtered out; finished in 0.62s\n\nHERON_BENCH n=2000 vectors_cold=[2.449584ms, 1.737125ms, 1.207959ms, 1.58625ms, 794.666\u00b5s]\nHERON_BENCH n=2000 vectors_warm=[1.209\u00b5s, 458ns, 417ns, 208ns, 333ns]\nHERON_BENCH n=2000 search_cold=[4.541375ms, 3.834209ms, 116.380625ms, 5.879875ms, 33.49125ms]\nHERON_BENCH n=2000 search_warm=[4.779208ms, 2.563042ms, 4.872209ms, 8.734292ms, 11.415292ms]\nHERON_BENCH n=2000 hash_cold=[10.379ms, 30.271417ms, 24.3485ms, 23.69675ms, 89.290625ms]\nHERON_BENCH n=2000 hash_warm=[579.875\u00b5s, 1.18975ms, 427.75\u00b5s, 634.334\u00b5s, 985.459\u00b5s]\n"
+    },
+    {
+      "side": "baseline",
+      "metrics_ms": {
+        "vectors_cold": [
+          1.42625,
+          0.637083,
+          0.678,
+          0.616833,
+          2.013167
+        ],
+        "vectors_warm": [
+          0.095458,
+          0.08600000000000001,
+          0.084375,
+          0.083958,
+          0.275167
+        ],
+        "search_cold": [
+          3.627958,
+          2.452917,
+          2.499875,
+          62.735167,
+          11.094
+        ],
+        "search_warm": [
+          2.101542,
+          1.834875,
+          1.828459,
+          8.869959,
+          6.67325
+        ],
+        "hash_cold": [
+          29.276291,
+          49.834291,
+          38.814875,
+          9.434792,
+          36.957333
+        ],
+        "hash_warm": [
+          0.5421670000000001,
+          0.29616699999999996,
+          0.139292,
+          0.137625,
+          0.138167
+        ]
+      },
+      "output": "\nrunning 1 test\ntest memory::tests::bench_embed_cache ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1216 filtered out; finished in 0.47s\n\nHERON_BENCH n=2000 vectors_cold=[1.42625ms, 637.083\u00b5s, 678\u00b5s, 616.833\u00b5s, 2.013167ms]\nHERON_BENCH n=2000 vectors_warm=[95.458\u00b5s, 86\u00b5s, 84.375\u00b5s, 83.958\u00b5s, 275.167\u00b5s]\nHERON_BENCH n=2000 search_cold=[3.627958ms, 2.452917ms, 2.499875ms, 62.735167ms, 11.094ms]\nHERON_BENCH n=2000 search_warm=[2.101542ms, 1.834875ms, 1.828459ms, 8.869959ms, 6.67325ms]\nHERON_BENCH n=2000 hash_cold=[29.276291ms, 49.834291ms, 38.814875ms, 9.434792ms, 36.957333ms]\nHERON_BENCH n=2000 hash_warm=[542.167\u00b5s, 296.167\u00b5s, 139.292\u00b5s, 137.625\u00b5s, 138.167\u00b5s]\n"
+    },
+    {
+      "side": "candidate",
+      "metrics_ms": {
+        "vectors_cold": [
+          1.186459,
+          0.805875,
+          1.805334,
+          1.008042,
+          0.5732910000000001
+        ],
+        "vectors_warm": [
+          0.0005,
+          0.00033299999999999996,
+          0.000709,
+          0.000625,
+          0.000292
+        ],
+        "search_cold": [
+          2.472416,
+          6.010542,
+          3.305084,
+          2.619417,
+          5.1835
+        ],
+        "search_warm": [
+          7.204292,
+          2.644792,
+          1.769917,
+          2.129291,
+          78.946417
+        ],
+        "hash_cold": [
+          12.201042,
+          7.429833,
+          76.674292,
+          20.650083,
+          76.855666
+        ],
+        "hash_warm": [
+          0.478875,
+          0.135125,
+          0.133291,
+          0.352833,
+          23.670292
+        ]
+      },
+      "output": "\nrunning 1 test\ntest memory::tests::bench_embed_cache ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1219 filtered out; finished in 0.49s\n\nHERON_BENCH n=2000 vectors_cold=[1.186459ms, 805.875\u00b5s, 1.805334ms, 1.008042ms, 573.291\u00b5s]\nHERON_BENCH n=2000 vectors_warm=[500ns, 333ns, 709ns, 625ns, 292ns]\nHERON_BENCH n=2000 search_cold=[2.472416ms, 6.010542ms, 3.305084ms, 2.619417ms, 5.1835ms]\nHERON_BENCH n=2000 search_warm=[7.204292ms, 2.644792ms, 1.769917ms, 2.129291ms, 78.946417ms]\nHERON_BENCH n=2000 hash_cold=[12.201042ms, 7.429833ms, 76.674292ms, 20.650083ms, 76.855666ms]\nHERON_BENCH n=2000 hash_warm=[478.875\u00b5s, 135.125\u00b5s, 133.291\u00b5s, 352.833\u00b5s, 23.670292ms]\n"
+    },
+    {
+      "side": "baseline",
+      "metrics_ms": {
+        "vectors_cold": [
+          2.696167,
+          0.7100420000000001,
+          0.620375,
+          0.5986670000000001,
+          0.6031660000000001
+        ],
+        "vectors_warm": [
+          2.167917,
+          0.101583,
+          0.085292,
+          0.088916,
+          0.084709
+        ],
+        "search_cold": [
+          2.8965,
+          80.937875,
+          22.33525,
+          3.295709,
+          27.977375
+        ],
+        "search_warm": [
+          1.892667,
+          12.34075,
+          8.500209,
+          1.926584,
+          2.988667
+        ],
+        "hash_cold": [
+          7.784667,
+          131.756875,
+          41.332417,
+          43.033625,
+          21.98875
+        ],
+        "hash_warm": [
+          0.155125,
+          1.789,
+          0.147041,
+          0.484375,
+          0.44379199999999996
+        ]
+      },
+      "output": "\nrunning 1 test\ntest memory::tests::bench_embed_cache ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1216 filtered out; finished in 0.75s\n\nHERON_BENCH n=2000 vectors_cold=[2.696167ms, 710.042\u00b5s, 620.375\u00b5s, 598.667\u00b5s, 603.166\u00b5s]\nHERON_BENCH n=2000 vectors_warm=[2.167917ms, 101.583\u00b5s, 85.292\u00b5s, 88.916\u00b5s, 84.709\u00b5s]\nHERON_BENCH n=2000 search_cold=[2.8965ms, 80.937875ms, 22.33525ms, 3.295709ms, 27.977375ms]\nHERON_BENCH n=2000 search_warm=[1.892667ms, 12.34075ms, 8.500209ms, 1.926584ms, 2.988667ms]\nHERON_BENCH n=2000 hash_cold=[7.784667ms, 131.756875ms, 41.332417ms, 43.033625ms, 21.98875ms]\nHERON_BENCH n=2000 hash_warm=[155.125\u00b5s, 1.789ms, 147.041\u00b5s, 484.375\u00b5s, 443.792\u00b5s]\n"
+    },
+    {
+      "side": "candidate",
+      "metrics_ms": {
+        "vectors_cold": [
+          1.10225,
+          0.889583,
+          0.566292,
+          0.561833,
+          0.572958
+        ],
+        "vectors_warm": [
+          0.000417,
+          0.000375,
+          0.00020899999999999998,
+          0.00020899999999999998,
+          0.000125
+        ],
+        "search_cold": [
+          2.749083,
+          2.315666,
+          2.313959,
+          5.722042,
+          4.020083
+        ],
+        "search_warm": [
+          1.895083,
+          1.674333,
+          8.260917,
+          2.218458,
+          54.719791
+        ],
+        "hash_cold": [
+          28.019084,
+          14.578208,
+          12.708083,
+          9.582792,
+          13.126041
+        ],
+        "hash_warm": [
+          1.464042,
+          0.140833,
+          0.138916,
+          0.170834,
+          0.319834
+        ]
+      },
+      "output": "\nrunning 1 test\ntest memory::tests::bench_embed_cache ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1219 filtered out; finished in 0.24s\n\nHERON_BENCH n=2000 vectors_cold=[1.10225ms, 889.583\u00b5s, 566.292\u00b5s, 561.833\u00b5s, 572.958\u00b5s]\nHERON_BENCH n=2000 vectors_warm=[417ns, 375ns, 209ns, 209ns, 125ns]\nHERON_BENCH n=2000 search_cold=[2.749083ms, 2.315666ms, 2.313959ms, 5.722042ms, 4.020083ms]\nHERON_BENCH n=2000 search_warm=[1.895083ms, 1.674333ms, 8.260917ms, 2.218458ms, 54.719791ms]\nHERON_BENCH n=2000 hash_cold=[28.019084ms, 14.578208ms, 12.708083ms, 9.582792ms, 13.126041ms]\nHERON_BENCH n=2000 hash_warm=[1.464042ms, 140.833\u00b5s, 138.916\u00b5s, 170.834\u00b5s, 319.834\u00b5s]\n"
+    }
+  ],
+  "summary": {
+    "vectors_cold": {
+      "baseline": {
+        "median_ms": 0.653166,
+        "range_ms": [
+          0.620375,
+          4.958875
+        ]
+      },
+      "candidate": {
+        "median_ms": 1.008042,
+        "range_ms": [
+          0.572958,
+          2.129583
+        ]
+      },
+      "ratio": 0.6479551447261126
+    },
+    "vectors_warm": {
+      "baseline": {
+        "median_ms": 0.09175,
+        "range_ms": [
+          0.08600000000000001,
+          1.450708
+        ]
+      },
+      "candidate": {
+        "median_ms": 0.000417,
+        "range_ms": [
+          0.00020899999999999998,
+          0.0005
+        ]
+      },
+      "ratio": 220.02398081534773
+    },
+    "search_cold": {
+      "baseline": {
+        "median_ms": 15.176583,
+        "range_ms": [
+          3.627958,
+          22.33525
+        ]
+      },
+      "candidate": {
+        "median_ms": 5.879875,
+        "range_ms": [
+          2.749083,
+          25.416709
+        ]
+      },
+      "ratio": 2.5811064010714513
+    },
+    "search_warm": {
+      "baseline": {
+        "median_ms": 4.924041,
+        "range_ms": [
+          2.101542,
+          31.154625
+        ]
+      },
+      "candidate": {
+        "median_ms": 4.6955,
+        "range_ms": [
+          2.218458,
+          11.077125
+        ]
+      },
+      "ratio": 1.0486723458630605
+    },
+    "hash_cold": {
+      "baseline": {
+        "median_ms": 36.957333,
+        "range_ms": [
+          18.461958,
+          46.592042
+        ]
+      },
+      "candidate": {
+        "median_ms": 22.887083,
+        "range_ms": [
+          13.126041,
+          36.411208
+        ]
+      },
+      "ratio": 1.614768164208606
+    },
+    "hash_warm": {
+      "baseline": {
+        "median_ms": 0.33845800000000004,
+        "range_ms": [
+          0.139292,
+          0.44379199999999996
+        ]
+      },
+      "candidate": {
+        "median_ms": 0.30312500000000003,
+        "range_ms": [
+          0.13775,
+          0.634334
+        ]
+      },
+      "ratio": 1.116562474226804
+    }
+  },
+  "environment": {
+    "rustc": "1.99.1 (58cf8f9c3 2026-10-13)",
+    "platform": "aarch64-apple-darwin",
+    "logical_cpus": 10,
+    "build": "release, repository defaults including opt-level=3 and thin LTO",
+    "load": "heavy concurrent builds; load average reached 160 during preparation",
+    "fixture_memories": 2000,
+    "dimensions": 384
+  }
+}

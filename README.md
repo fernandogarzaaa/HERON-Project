@@ -44,7 +44,7 @@ Heron reads and writes files, runs commands, searches and reads the web, keeps l
 
 ## Install
 
-Heron v1 is a research preview, qualified on macOS only. **No v1 release has been published yet.** The preview ships after the owner's 14-day trial (G9) and the [release checklist](docs/release-checklist.md). Until then, build it from source as shown below, then follow [Getting started on a Mac](docs/getting-started-mac.md): it takes you from installing a CLI to a first reply. The beta installers below are for [v0.3.4](https://github.com/fernandogarzaaa/HERON-Project/releases/tag/v0.3.4), not the preview. They check the download against the published checksums before installing anything.
+Heron v1 is a research preview, qualified on macOS only. **No v1 release has been published yet.** The preview ships after the owner's 14-day trial (G9) and the [release checklist](docs/release-checklist.md). Until then, build it from source as shown below, then follow [Getting started on a Mac](docs/getting-started-mac.md): it takes you from installing a CLI to a first reply. The beta installers below are for [v0.4.1](https://github.com/fernandogarzaaa/HERON-Project/releases/tag/v0.4.1), not the preview. They check the download against the published checksums before installing anything.
 
 **macOS** (Apple silicon and Intel, macOS 14 or later; the qualified platform)
 
@@ -56,32 +56,32 @@ To build the preview yourself (needs Rust and Xcode 15.3 or later), run this fro
 
 That build has an ad-hoc signature, not a notarized one, so macOS may ask you to allow it the first time, under System Settings › Privacy & Security. When the preview is released, its `Heron-macos-universal.dmg` will be signed and notarized and open with a normal double-click.
 
-The v0.3.4 files, named as the release workflow publishes them:
+The v0.4.1 files, named as the release workflow publishes them:
 
-- [Heron-macos-universal.dmg](https://github.com/fernandogarzaaa/HERON-Project/releases/download/v0.3.4/Heron-macos-universal.dmg)
-- [Heron-Setup-windows-x64.exe](https://github.com/fernandogarzaaa/HERON-Project/releases/download/v0.3.4/Heron-Setup-windows-x64.exe)
-- [Heron-windows-x64.zip](https://github.com/fernandogarzaaa/HERON-Project/releases/download/v0.3.4/Heron-windows-x64.zip)
-- [Heron-linux-x64.tar.gz](https://github.com/fernandogarzaaa/HERON-Project/releases/download/v0.3.4/Heron-linux-x64.tar.gz)
-- [SHA256SUMS.txt](https://github.com/fernandogarzaaa/HERON-Project/releases/download/v0.3.4/SHA256SUMS.txt)
+- [Heron-macos-universal.dmg](https://github.com/fernandogarzaaa/HERON-Project/releases/download/v0.4.1/Heron-macos-universal.dmg)
+- [Heron-Setup-windows-x64.exe](https://github.com/fernandogarzaaa/HERON-Project/releases/download/v0.4.1/Heron-Setup-windows-x64.exe)
+- [Heron-windows-x64.zip](https://github.com/fernandogarzaaa/HERON-Project/releases/download/v0.4.1/Heron-windows-x64.zip)
+- [Heron-linux-x64.tar.gz](https://github.com/fernandogarzaaa/HERON-Project/releases/download/v0.4.1/Heron-linux-x64.tar.gz)
+- [SHA256SUMS.txt](https://github.com/fernandogarzaaa/HERON-Project/releases/download/v0.4.1/SHA256SUMS.txt)
 
-The v0.3.4 one-line installer downloads the macOS or Linux asset above and checks it:
+The v0.4.1 one-line installer downloads the macOS or Linux asset above and checks it:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/fernandogarzaaa/HERON-Project/v0.3.4/scripts/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/fernandogarzaaa/HERON-Project/v0.4.1/scripts/install.sh | sh
 ```
 
 **Windows** (10 or 11, 64-bit; unqualified)
 
 ```powershell
-irm https://raw.githubusercontent.com/fernandogarzaaa/HERON-Project/v0.3.4/scripts/install.ps1 | iex
+irm https://raw.githubusercontent.com/fernandogarzaaa/HERON-Project/v0.4.1/scripts/install.ps1 | iex
 ```
 
-Or download [Heron-Setup-windows-x64.exe](https://github.com/fernandogarzaaa/HERON-Project/releases/download/v0.3.4/Heron-Setup-windows-x64.exe) and run it (no administrator rights needed), or unzip [Heron-windows-x64.zip](https://github.com/fernandogarzaaa/HERON-Project/releases/download/v0.3.4/Heron-windows-x64.zip) anywhere and open `Heron.exe`.
+Or download [Heron-Setup-windows-x64.exe](https://github.com/fernandogarzaaa/HERON-Project/releases/download/v0.4.1/Heron-Setup-windows-x64.exe) and run it (no administrator rights needed), or unzip [Heron-windows-x64.zip](https://github.com/fernandogarzaaa/HERON-Project/releases/download/v0.4.1/Heron-windows-x64.zip) anywhere and open `Heron.exe`.
 
 **Linux** (x86_64, requires fontconfig and OpenGL runtime libraries; unqualified)
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/fernandogarzaaa/HERON-Project/v0.3.4/scripts/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/fernandogarzaaa/HERON-Project/v0.4.1/scripts/install.sh | sh
 ```
 
 Then connect a model. The main path is a CLI you already use: install Claude Code or Codex, log in inside the CLI itself (for example `claude auth login`), then open Heron, which looks for it (or pick it as the provider in Settings). The Tier 1 CLIs and their login commands are in [docs/cli-providers.md](docs/cli-providers.md#tier-1-clis). On first launch Heron shows the risk notice, then walks you through the rest: tell Heron about yourself, and connect what you like. An API key, or the built-in demo, which needs no key, also works.
@@ -122,11 +122,19 @@ heron -c                  continue the last conversation
 heron run "summarize README.md"        one request, then exit (stdin is included if piped)
 heron serve               the app in your browser + scheduler
 heron daemon              scheduler only
+heron init                write a commented starter config
 heron doctor              check configuration, connectivity and the database
-heron backup             save a complete copy of your data (also in Settings)
-heron restore <file>     put a saved copy back; what is there now is saved first
+heron providers           list model providers (HTTP and CLIs) with install and login status
+heron backup              save a complete copy of your data (also in Settings)
+heron restore <file>      put a saved copy back; what is there now is saved first
 heron eval                measure memory retrieval quality (offline, built-in test set)
-heron memory | tasks | schedules | inbox | audit | sessions
+heron memory | tasks | schedules | inbox | audit | sessions | runs
+heron undo-run <id>       put back the files one run wrote or edited
+heron usage               tokens used, what is left, and where the month is heading
+heron egress              recent outbound network destinations
+heron meeting save | list | show     keep a meeting transcript and read it back
+heron channel pair | status          pair Slack, Discord, iMessage or WhatsApp with this Mac
+heron service install | uninstall | status   keep the scheduler running after you quit (macOS login item)
 heron mcp-serve           expose memory and tasks to other apps over MCP
 ```
 
@@ -323,7 +331,7 @@ Platform verification: every push runs the test suite and builds the desktop app
 - No voice, mobile app, email sending, calendar writing, or one-click OAuth connectors.
 - Browser control needs Chrome, Edge, Chromium or Brave to be installed. It reads pages as text and a numbered list of controls (no screenshots or vision), sees only the top page (not embedded frames), lists at most 80 controls, and does not upload or download files. It has been tested against a local test site with a real browser, not against the public web's sign-in walls and bot checks.
 
-- Email is read-only IMAP with an app password (Gmail, iCloud, Fastmail, Yahoo). Outlook.com / Microsoft 365 require OAuth, which is not implemented. Only the 60 most recent inbox messages are indexed, as text excerpts.
+- Email through IMAP is read-only with an app password (Gmail, iCloud, Fastmail, Yahoo); only the 60 most recent inbox messages are indexed, as text excerpts. Google and Microsoft 365 sign-in (read-only mail and calendar) is an OAuth beta that is still under review and needs an app registration built in; see [docs/oauth-integrations.md](docs/oauth-integrations.md).
 - Calendar: repeating events are moved to their next occurrence for daily, weekly, monthly and yearly rules; multi-day patterns such as "every Tue and Thu" are approximated from the first occurrence, and other time zones are read as local time.
 - Facts learned from email, calendar and documents come from content other people wrote. They are stored with lower importance than what you say directly and the extraction prompt treats the content as data, but a deliberately misleading email could still plant a wrong fact; review Memory from time to time.
 - Proactive suggestions, "take over", reflection and learning need a real model and spend tokens; they are all off until you turn them on.
@@ -334,7 +342,6 @@ Platform verification: every push runs the test suite and builds the desktop app
 - Web search uses DuckDuckGo's HTML page, which can change or rate-limit.
 - On Linux, saved keys are protected by file permissions only (no desktop keyring integration yet).
 - Scheduled jobs run only while the app, `heron serve`, or `heron daemon` is running.
-- No voice, no email/calendar integrations built in (add them through MCP servers).
 
 ## License
 

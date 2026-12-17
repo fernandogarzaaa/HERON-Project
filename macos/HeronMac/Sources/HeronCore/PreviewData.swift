@@ -138,6 +138,23 @@ struct PreviewSignInRecord {
     var firstSyncPending = false
 }
 
+/// One `saveAPIKeyModel` call as the preview core saw it. The key is never kept, only whether one came.
+public struct PreviewAPIKeySave: Sendable, Equatable {
+    public var baseURL: String
+    public var model: String
+    public var sentKey: Bool
+    public var use: Bool
+    public var resetEndpointModels: Bool
+
+    public init(baseURL: String, model: String, sentKey: Bool, use: Bool, resetEndpointModels: Bool) {
+        self.baseURL = baseURL
+        self.model = model
+        self.sentKey = sentKey
+        self.use = use
+        self.resetEndpointModels = resetEndpointModels
+    }
+}
+
 /// The sample data behind `PreviewCoreClient`: the content of the mockups in docs/designs/heron-mac-visual/.
 struct PreviewData {
     var sessions: [String: PreviewSession] = [:]
@@ -158,9 +175,12 @@ struct PreviewData {
     var suggestions: [Suggestion] = []
     var parked: [ParkedApproval] = []
     var memories: [Memory] = []
+    /// Earlier wordings by the id of the row that holds the current one, newest first.
+    var memoryHistories: [Int: [String]] = [:]
     var tasks: [TaskItem] = []
     var schedules: [ScheduleItem] = []
     var audit: [AuditEntry] = []
+    var egressLog: [EgressEntry] = []
     /// Named agents other than Heron, who is always listed and is not stored here.
     var namedAgents: [NamedAgent] = []
     /// The composer chip's agent on the last `sendMessage`, when one was sent.
@@ -170,6 +190,8 @@ struct PreviewData {
     var nevers: [NeverRule] = []
     /// When set, the next `removeNever` throws it (a test hook), so a screen can show a failed removal.
     var neverRemovalFailure: CoreError?
+    /// `GET /api/ask-rules`. Empty in the sample, as on a fresh install.
+    var askRules: [AskRule] = []
     /// When set, the next `connectSource` or `disconnectSource` throws it (a test hook).
     var sourceFailure: CoreError?
     var settingsFailure: CoreError?
@@ -195,6 +217,13 @@ struct PreviewData {
     var usage = UsageReport(days: [], monthTokens: 0)
     var allowSubscriptionUnattended = false
     var cliModel = ""
+    /// The API-key endpoint (`[llm] base_url`, `model`), as a fresh core has it.
+    var baseURL = "https://openrouter.ai/api/v1"
+    var httpModel = "anthropic/claude-sonnet-5.5"
+    /// Whether an API key is saved. The preview never keeps the key itself.
+    var apiKeySaved = false
+    /// Every `saveAPIKeyModel` call with the key left out, only whether one was sent (a test hook).
+    var apiKeyModelSaves: [PreviewAPIKeySave] = []
     var awareness = true
     var egress = "allowlist"
     var egressAllow = [
@@ -307,6 +336,10 @@ struct PreviewData {
                        result: "Read 40 lines", provider: "claude-cli", cliVersion: "2.1.4"),
             AuditEntry(id: 3, timestamp: h(-3), sessionID: "s1", tool: "shell", args: "rm -rf ~/Library", decision: "refused",
                        result: "Refused", provider: "claude-cli", cliVersion: "2.1.4", agentID: "mango", agentName: "Mango"),
+        ]
+        d.egressLog = [
+            EgressEntry(id: 2, timestamp: h(-1), host: "api.github.com", surface: "desktop", agent: "heron", sessionID: "s1", bytes: 18_240, decision: "allowed"),
+            EgressEntry(id: 1, timestamp: h(-2), host: "paste.example.net", surface: "daemon", agent: "mango", sessionID: "s1", bytes: 0, decision: "denied"),
         ]
         d.providers = [
             ProviderStatus(id: "claude-cli", displayName: "Claude Code", installed: true, version: "2.1.4", testedRange: "2.0 to 2.1",

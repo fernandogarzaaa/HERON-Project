@@ -1,0 +1,128 @@
+import XCTest
+import SwiftUI
+import HeronCore
+@testable import HeronUI
+
+/// Memory review (Phase 2): waiting memories come first, Confirm and Forget act through the core, a reworded waiting
+/// memory keeps waiting and shows its earlier wording, Confirm all confirms only what is still waiting, and the sheet
+/// draws.
+@MainActor
+final class MemoryReviewTests: XCTestCase {
+    private func client() async throws -> PreviewCoreClient {
+        let client = PreviewCoreClient()
+        for m in try await client.memories(query: nil) { try await client.deleteMemory(id: m.id) }
+        _ = try await client.addMemory(content: "Sam prefers morning meetings", kind: "preference", source: "user", confirmed: true)
+        _ = try await client.addMemory(content: "Maria leads procurement at Northwind", kind: "person", source: "email", confirmed: false)
+        _ = try await client.addMemory(content: "The Q3 review is in Lisbon", kind: "project", source: "documents", confirmed: false)
+        return client
+    }
+
+    func testWaitingMemoriesComeFirstAndConfirmAndForgetActThroughTheCore() async throws {
+        let client = try await client()
+        let store = MemoryReviewStore(client: client)
+        await store.start()
+        XCTAssertEqual(store.queue.count, 2, "the Waiting scope holds only unconfirmed memories")
+        XCTAssertEqual(store.current?.content, "Maria leads procurement at Northwind")
+        await store.confirm()
+        XCTAssertEqual(store.current?.content, "The Q3 review is in Lisbon")
+        await store.forget()
+        XCTAssertTrue(store.isFinished)
+        XCTAssertEqual(store.reviewed, 2)
+        let left = try await client.memories(query: nil)
+        XCTAssertEqual(left.map(\.content).sorted(), ["Maria leads procurement at Northwind", "Sam prefers morning meetings"])
+        XCTAssertTrue(left.allSatisfy(\.confirmed))
+        XCTAssertEqual(MemoryReviewCopy.finished(reviewed: store.reviewed), "All done. You went through 2 memories.")
+    }
+
+    func testRewordingAWaitingMemoryKeepsItWaitingAndShowsTheEarlierWording() async throws {
+        let client = try await client()
+        let store = MemoryReviewStore(client: client)
+        await store.start()
+        store.beginEdit()
+        store.draft = "  Maria Alvarez leads procurement at Northwind "
+        await store.saveEdit()
+        XCTAssertNil(store.error)
+        XCTAssertFalse(store.isEditing)
+        let current = try XCTUnwrap(store.current)
+        XCTAssertEqual(current.content, "Maria Alvarez leads procurement at Northwind")
+        XCTAssertFalse(current.confirmed, "rewording does not confirm it")
+        XCTAssertEqual(current.source, "email")
+        XCTAssertEqual(store.history, ["Maria leads procurement at Northwind"])
+        let saved = try await client.memories(query: nil)
+        XCTAssertFalse(saved.contains { $0.content == "Maria leads procurement at Northwind" }, "only the new wording is current")
+    }
+
+    func testTooShortWordingIsRefusedAndChangesNothing() async throws {
+        let client = try await client()
+        let store = MemoryReviewStore(client: client)
+        await store.start()
+        store.beginEdit()
+        store.draft = "x"
+        await store.saveEdit()
+        XCTAssertNotNil(store.error)
+        XCTAssertEqual(store.current?.content, "Maria leads procurement at Northwind")
+    }
+
+    func testConfirmAllConfirmsOnlyWhatIsWaitingAndEverythingScopeListsConfirmedToo() async throws {
+        let client = try await client()
+        let store = MemoryReviewStore(client: client)
+        store.scope = .everything
+        await store.start()
+        XCTAssertEqual(store.queue.count, 3)
+        XCTAssertEqual(store.queue.last?.content, "Sam prefers morning meetings", "confirmed memories come after the waiting ones")
+        XCTAssertEqual(store.waitingCount, 2)
+        await store.confirmAllWaiting()
+        XCTAssertTrue(store.isFinished)
+        let all = try await client.memories(query: nil)
+        XCTAssertTrue(all.allSatisfy(\.confirmed))
+    }
+
+    func testMemoryStoreEditGoesThroughReviseAndKeepsStanding() async throws {
+        let client = try await client()
+        let memory = MemoryStore(client: client)
+        await memory.load()
+        let waiting = try XCTUnwrap(memory.toCheck.first { $0.source == "email" })
+        await memory.edit(waiting, content: "Maria Alvarez leads procurement")
+        XCTAssertNil(memory.actionError)
+        let edited = try XCTUnwrap(memory.memories.first { $0.content == "Maria Alvarez leads procurement" })
+        XCTAssertFalse(edited.confirmed)
+        let history = try await client.memoryHistory(id: edited.id)
+        XCTAssertEqual(history, ["Maria leads procurement at Northwind"])
+    }
+
+    // MARK: Snapshot
+
+    func testReviewSheetLight() async throws {
+        let client = try await client()
+        let store = MemoryReviewStore(client: client)
+        await store.start()
+        try snapshotOnceRecorded(MemoryReviewView(store: store, onDone: {}), name: "memory-review-light", size: CGSize(width: 560, height: 0), dark: false)
+    }
+
+    func testReviewSheetDark() async throws {
+        let client = try await client()
+        let store = MemoryReviewStore(client: client)
+        await store.start()
+        try snapshotOnceRecorded(MemoryReviewView(store: store, onDone: {}), name: "memory-review-dark", size: CGSize(width: 560, height: 0), dark: true)
+    }
+
+    /// The usual record-and-fail-once snapshot once a reference exists for any macOS. Until the owner records one
+    /// (`HERON_RECORD_SNAPSHOTS=1 swift test` on their Mac, then review the PNGs), the view must still render, and the
+    /// comparison is skipped, so CI on another macOS major doesn't record a picture nobody reviewed.
+    private func snapshotOnceRecorded<V: View>(_ view: V, name: String, size: CGSize, dark: Bool) throws {
+        let recorded = (try? FileManager.default.contentsOfDirectory(atPath: Snapshot.directory.path))?
+            .contains { $0.hasPrefix("\(name).macos") && $0.hasSuffix(".png") } ?? false
+        if recorded || ProcessInfo.processInfo.environment["HERON_RECORD_SNAPSHOTS"] != nil {
+            try assertSnapshot(view, name: name, size: size, dark: dark)
+            return
+        }
+        let theme = HeronTheme.resolve(theme: .dusk, accent: .system, isDark: dark)
+        let themed = view.environment(\.colorScheme, dark ? .dark : .light).environment(\.heronTheme, theme)
+            .environment(\.heronSnapshotMode, true).environment(\.heronFlatScroll, true)
+            .frame(width: size.width, alignment: .topLeading).background(theme.window)
+        let image = try Snapshot.render(themed, width: size.width, height: size.height)
+        XCTAssertGreaterThan(image.width, 0)
+        XCTAssertGreaterThan(image.height, 0)
+        throw XCTSkip("No reference for \(name) yet: record it on the owner's Mac with HERON_RECORD_SNAPSHOTS=1.")
+    }
+}

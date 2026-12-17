@@ -146,6 +146,8 @@ public final class MemoryStore {
     public private(set) var loadState: LoadState = .idle
     /// The memory just forgotten, so the view can offer Undo for 5 seconds.
     public private(set) var lastForgotten: Memory?
+    /// Why the last edit failed, shown on the Memory screen until the next one succeeds.
+    public private(set) var actionError: String?
 
     public init(client: any CoreClientProtocol) { self.client = client }
 
@@ -190,13 +192,17 @@ public final class MemoryStore {
 
     public func clearUndo() { lastForgotten = nil }
 
-    /// The core has no update route, so an edit is a forget plus an add (DESIGN-CHOICES.md).
+    /// New wording through `POST /api/memories/{id}/revise`: the old wording is kept as history, and a memory
+    /// still waiting for the owner keeps waiting, with its source. A failure is kept in `actionError`.
     public func edit(_ m: Memory, content: String) async {
         let text = content.trimmingCharacters(in: .whitespacesAndNewlines)
         guard text.count >= 3, text != m.content else { return }
-        // A save that only changes case or punctuation updates `m` itself; the old row goes only
-        // once a different one holds the new words.
-        if let id = await restore(m, content: text), id != m.id { try? await client.deleteMemory(id: m.id) }
+        do {
+            _ = try await client.reviseMemory(id: m.id, content: text)
+            actionError = nil
+        } catch {
+            actionError = describe(error)
+        }
         await load()
     }
 
@@ -328,6 +334,11 @@ public final class RunsStore {
     public private(set) var undoMessage: String?
     /// The confirmation a conflict returned, quoted back to restore that one file anyway.
     public private(set) var undoConfirm: String?
+    /// What the selected run did to each file, from `GET /api/runs/{id}/diff`.
+    public private(set) var diffs: [RunFileDiff] = []
+    /// The run `diffs` belongs to, so a slow answer for an earlier selection is never shown.
+    public private(set) var diffRunID: String?
+    public private(set) var diffFailure: String?
 
     public init(client: any CoreClientProtocol) { self.client = client }
 
@@ -340,6 +351,33 @@ public final class RunsStore {
             loadState = .loaded
         } catch {
             loadState = .failed(describe(error))
+        }
+    }
+
+    /// Load the selected run's file diffs. A run with no file edits, or a core without the route, shows none.
+    public func loadDiff() async {
+        guard let run = selected, !run.files.isEmpty else {
+            diffs = []; diffRunID = selectedID; diffFailure = nil
+            return
+        }
+        let id = run.id
+        do {
+            let loaded = try await client.runDiff(id: id)
+            guard selectedID == id else { return }
+            diffs = loaded; diffRunID = id; diffFailure = nil
+        } catch {
+            guard selectedID == id else { return }
+            diffs = []; diffRunID = id; diffFailure = describe(error)
+        }
+    }
+
+    /// "+3 −1", or what kind of change it was when no lines are shown.
+    public static func diffStat(_ d: RunFileDiff) -> String {
+        switch d.status {
+        case "unchanged": return "No change"
+        case "created" where d.lines.isEmpty: return "Created"
+        case "deleted" where d.lines.isEmpty: return "Deleted"
+        default: return d.lines.isEmpty ? "Changed" : "+\(d.added) −\(d.removed)"
         }
     }
 
@@ -356,6 +394,7 @@ public final class RunsStore {
                 undoMessage = result.undone.isEmpty ? "Nothing to put back." : "Restored \(result.undone.count) file\(result.undone.count == 1 ? "" : "s")."
             }
             await load()
+            await loadDiff()
         } catch {
             undoMessage = describe(error)
         }
@@ -367,10 +406,12 @@ public final class RunsStore {
 @MainActor
 @Observable
 public final class ActivityStore {
-    public enum Filter: String, CaseIterable, Sendable { case all = "All", changes = "Changes", refused = "Refused" }
+    public enum Filter: String, CaseIterable, Sendable { case all = "All", changes = "Changes", refused = "Refused", network = "Network" }
 
     public let client: any CoreClientProtocol
     public private(set) var log = AuditLog(entries: [], intact: true)
+    /// Every outbound connection the core recorded, newest first. Empty on a core that doesn't serve `/api/egress`.
+    public private(set) var egress: [EgressEntry] = []
     public var filter: Filter = .all
     public private(set) var loadState: LoadState = .idle
     /// Bumps when something the audit log records has happened, so the screen reloads.
@@ -395,13 +436,38 @@ public final class ActivityStore {
             case .all: true
             case .changes: e.isChange && !e.isRefused
             case .refused: e.isRefused
+            case .network: false
             }
         }
     }
 
+    /// The Network filter shows connections instead of actions.
+    public var isEmpty: Bool { filter == .network ? egress.isEmpty : log.entries.isEmpty }
+
     public func load() async {
         loadState = .loading
         do { log = try await client.audit(); loadState = .loaded } catch { loadState = .failed(describe(error)) }
+        // The network list is extra: an older core without the route still shows the timeline.
+        egress = (try? await client.egress()) ?? []
+    }
+
+    /// "api.github.com · 17.8 KB" or "paste.example.net · blocked".
+    public static func egressDetail(_ e: EgressEntry) -> String {
+        if e.isDenied { return "\(e.host) · blocked" }
+        guard e.bytes > 0 else { return e.host }
+        return "\(e.host) · \(ByteCountFormatter.string(fromByteCount: Int64(e.bytes), countStyle: .file))"
+    }
+
+    /// "From the desktop app", "From a schedule"…
+    public static func egressSource(_ e: EgressEntry) -> String {
+        switch e.surface {
+        case "desktop": "From the app"
+        case "telegram": "From Telegram"
+        case "daemon": "From a schedule or automation"
+        case "mcp": "From an MCP client"
+        case "": "From Heron"
+        default: "From \(e.surface)"
+        }
     }
 
     /// "Wrote ~/Work/drafts/northwind-reply.md".
@@ -413,6 +479,7 @@ public final class ActivityStore {
         case "search_files", "find_files": "Searched"
         case "shell": "Ran"
         case "send_email": "Sent an email:"
+        case "draft_email": "Opened an email draft"
         case "web_search": "Searched the web for"
         default: "Used \(e.tool):"
         }

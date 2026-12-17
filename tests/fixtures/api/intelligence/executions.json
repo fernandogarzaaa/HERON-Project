@@ -1,0 +1,36 @@
+{
+  "executions": [
+    {
+      "id": "00000000-0000-4000-8000-000000000001",
+      "task_id": 1,
+      "project_id": 1,
+      "schedule_id": null,
+      "session_id": "fixture-session",
+      "phase": "verified",
+      "workflow": {
+        "steps": [
+          {
+            "id": "draft",
+            "do": "set",
+            "value": "The milestone is Friday."
+          }
+        ]
+      },
+      "inputs": {},
+      "criteria": [
+        {
+          "id": "brief",
+          "description": "Briefing mentions the milestone",
+          "check": {
+            "kind": "output_contains",
+            "step": "draft",
+            "text": "milestone"
+          }
+        }
+      ],
+      "definition_hash": "fixture-definition-hash",
+      "created_at": 1800000000,
+      "updated_at": 1800000001
+    }
+  ]
+}

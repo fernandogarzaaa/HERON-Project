@@ -2,6 +2,22 @@
 
 ## Unreleased
 
+## 0.4.1 — 2026-12-18
+
+- The Mac app's Sparkle auto-updater is now on. This release is the first signed with the project's EdDSA update key (#246), and `appcast.xml` on the `appcast` branch lists it, so installed copies find later releases by themselves (daily check, or Heron › Check for Updates…).
+- The Mac app is still unsigned and not notarized. Install this release by hand once: drag Heron from the DMG to /Applications (updates can't replace a copy run from Downloads or the DMG), then open it past Gatekeeper with right-click › Open on macOS 14, or System Settings › Privacy & Security › Open Anyway on macOS 15 and later. Updates after it arrive through Sparkle.
+
+## 0.4.0 — 2026-12-17
+
+- Tasks can run as plan–act–verify executions: a plan is checked against its acceptance criteria, each step's progress survives a restart, and an action interrupted by a crash waits for the owner instead of repeating. Projects keep their own context, triggers start work from events, and memory comes with explanations. The data format moves to 11, with a snapshot taken before the upgrade (#244).
+- Heron can answer as a bot on Slack (Socket Mode), Discord (Gateway), Microsoft Teams (preview, behind a flag) and its own email mailbox (IMAP IDLE and SMTP), all on one shared, allow-listed bot core (#239, #240, #241, #242; design in docs/designs/bot-everywhere.md, #238).
+- Personas gain a self-model and versioned adaptive traits (Phase 3, slice 1). The data format moves to 10 (#237).
+- Settings › Model in the Mac app accepts API key models from OpenAI and Anthropic (#236).
+- Core fix: memory trust is preserved, and cached vectors are shared (#243).
+- Safety (M-1): once a conversation has read outside content or a credential, every web fetch, search, connected-app call, external write and shell command asks first, once, in Ask and read-only mode, and in Auto mode for conversations from an outside channel (#215).
+
+- The Mac app can update itself with Sparkle 2: a daily check and Heron › Check for Updates…, with updates signed by an EdDSA key so it works without an Apple Developer ID. It stays off until the owner adds the keys (docs/designs/sparkle-updater.md), and the first build with it is installed by hand once. Releases add `Heron-macos-universal.zip`, the update archive, and `appcast.xml`.
+
 - The Mac app speaks. Replies can be read aloud (Settings › Voice › Read replies aloud, off by default) in Heron's own voice, which is now kept in the core with the other settings. The voice picker plays a sample before you choose and lists only voices this Mac can use. Speech goes through one audio engine with Apple's echo cancelling, the system voice included, and stops when you say stop or press Talk. Settings › Voice can find espeak-ng for better pronunciation.
 
 - Heron can speak. The core streams Kokoro speech sentence by sentence (`GET /api/voice/speak`), lists the voices this build can use with the reason any is missing (`GET /api/voices`), and remembers the last three sentences it said, in memory only, so it can tell its own voice from yours later. espeak-ng, if you install it, is used only at a path you confirm and reads its text on stdin. The bundled Kokoro model is never deleted, a fallback to the system voice says why, and the cloned "owner" voice cannot be picked while Agent Link is on. The Apple Silicon app bundles Kokoro; Intel Macs use the system voice. The app asks for the camera with its own description, and the microphone description now covers Agent Link.

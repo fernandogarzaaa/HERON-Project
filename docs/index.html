@@ -58,7 +58,7 @@
   .hero { padding: 96px 0 72px; }
   h1 {
     font-family: var(--serif);
-    font-weight: 500;
+    font-weight: 600;
     font-size: clamp(42px, 7vw, 68px);
     line-height: 1.08;
     letter-spacing: -0.015em;
@@ -66,7 +66,8 @@
     max-width: 15ch;
     text-wrap: balance;
   }
-  h1 em { font-style: italic; color: var(--amber-soft); }
+  /* The Mac app uses the serif semibold and upright for display; gold means "waiting for you", so the emphasis stays plain. */
+  h1 em { font-style: normal; color: inherit; }
   .lede { font-size: 20px; line-height: 1.6; color: var(--muted); max-width: 56ch; margin: 0 0 32px; }
   .cta-row { display: flex; flex-wrap: wrap; align-items: center; gap: 16px; margin-bottom: 40px; }
   .btn {
@@ -104,6 +105,7 @@
   }
   .dl:hover { border-color: var(--amber); background: var(--surface-2); transform: translateY(-3px); }
   .dl .os { font-family: var(--serif); font-size: 22px; }
+  .dl .support { color: var(--faint); font-size: 13px; letter-spacing: 0.02em; }
   .dl .file { color: var(--muted); font-size: 14px; font-family: var(--mono); }
   .dl .meta { color: var(--faint); font-size: 14px; margin-top: auto; display: flex; justify-content: space-between; align-items: center; }
   .dl .go { font-size: 20px; color: var(--amber); transition: transform 0.25s ease; }
@@ -164,6 +166,37 @@
   .js .reveal { opacity: 0; transform: translateY(16px); transition: opacity 0.6s ease, transform 0.6s cubic-bezier(0.22, 1, 0.36, 1); }
   .js .reveal.in { opacity: 1; transform: translateY(0); }
 
+  /* Hero clip: a CSS-only loop of one request, so the page shows Heron asking first
+     without a video file. Four frames cross-fade over 12 s. Under reduced motion it is
+     a still of the last frame. The figure has a text caption for screen readers. */
+  .clip { margin: 44px 0 0; max-width: 560px; }
+  .clip .screen {
+    position: relative; height: 188px; border-radius: 14px; overflow: hidden;
+    background: var(--surface); border: 1px solid var(--line);
+  }
+  .clip .chrome { display: flex; gap: 6px; padding: 10px 14px; border-bottom: 1px solid var(--line); }
+  .clip .chrome i { width: 9px; height: 9px; border-radius: 50%; background: var(--line-strong); }
+  .clip .frame {
+    position: absolute; inset: 30px 0 0 0; padding: 18px 20px;
+    display: flex; flex-direction: column; gap: 10px; justify-content: center;
+    opacity: 0; animation: clip-frame 12s infinite;
+  }
+  .clip .f2 { animation-delay: 3s; }
+  .clip .f3 { animation-delay: 6s; }
+  .clip .f4 { animation-delay: 9s; }
+  @keyframes clip-frame { 0% { opacity: 0; transform: translateY(6px); } 4%, 23% { opacity: 1; transform: none; } 27%, 100% { opacity: 0; } }
+  .clip .bubble { align-self: flex-end; background: var(--surface-2); border: 1px solid var(--line); border-radius: 12px 12px 4px 12px; padding: 8px 12px; font-size: 15px; }
+  .clip .say { color: var(--muted); font-size: 15px; }
+  .clip .card { border: 1px solid var(--amber); border-radius: 12px; padding: 10px 14px; background: var(--surface-2); }
+  .clip .card b { display: block; font-size: 15px; }
+  .clip .card code { font-family: var(--mono); font-size: 13px; color: var(--muted); }
+  .clip .buttons { display: flex; gap: 8px; margin-top: 8px; }
+  .clip .buttons span { font-size: 13px; padding: 3px 12px; border-radius: 999px; border: 1px solid var(--line-strong); color: var(--muted); }
+  .clip .buttons .yes { background: var(--amber); border-color: var(--amber); color: #191410; font-weight: 600; }
+  .clip .log { font-family: var(--mono); font-size: 13px; color: var(--muted); }
+  .clip .log .ok { color: var(--amber-soft); }
+  .clip figcaption { color: var(--faint); font-size: 14px; margin-top: 10px; }
+
   @media (max-width: 720px) {
     .hero { padding: 64px 0 56px; }
     .downloads { grid-template-columns: 1fr; }
@@ -175,6 +208,8 @@
   @media (prefers-reduced-motion: reduce) {
     html { scroll-behavior: auto; }
     .rise { opacity: 1; transform: none; animation: none; }
+    .clip .frame { animation: none; }
+    .clip .f4 { opacity: 1; }
     .js .reveal { opacity: 1; transform: none; transition: none; }
     .btn, .dl, .dl .go, .btn-primary .arrow { transition: none; }
   }
@@ -187,7 +222,7 @@
     <a class="wordmark" href="#" translate="no" aria-label="Heron, back to the top"><span class="dot" aria-hidden="true"></span>Heron</a>
     <nav class="nav-links" aria-label="Main">
       <a href="#download">Download</a>
-      <a href="https://github.com/fernandogarzaaa/HERON-Project/releases/tag/v0.3.1">Releases</a>
+      <a href="https://github.com/fernandogarzaaa/HERON-Project/releases/tag/v0.3.4">Releases</a>
       <a href="https://github.com/fernandogarzaaa/HERON-Project">Source</a>
     </nav>
   </div>
@@ -202,32 +237,45 @@
         <a class="btn btn-primary" href="#download">Download Heron <span class="arrow" aria-hidden="true">&darr;</span></a>
         <a class="btn btn-ghost" href="https://github.com/fernandogarzaaa/HERON-Project">Read the source</a>
       </div>
-      <p class="status rise rise-5">Beta, version 0.3.1 &middot; Apache&nbsp;2.0 &middot; macOS, Windows and Linux</p>
+      <p class="status rise rise-5">Beta, version 0.3.4 &middot; Apache&nbsp;2.0 &middot; macOS, Windows and Linux</p>
+      <figure class="clip rise rise-5" aria-labelledby="clip-caption">
+        <div class="screen" aria-hidden="true">
+          <div class="chrome"><i></i><i></i><i></i></div>
+          <div class="frame f1"><span class="bubble">Tidy my trip notes and add the ferry time.</span></div>
+          <div class="frame f2"><span class="say">Heron read <code>notes/trip.md</code> and wrote a change. It needs your say-so to save it.</span></div>
+          <div class="frame f3"><div class="card"><b>Change a file in your working folder?</b><code>edit_file notes/trip.md &middot; +1 &minus;1</code><div class="buttons"><span>Don&rsquo;t allow</span><span class="yes">Allow once</span></div></div></div>
+          <div class="frame f4"><span class="log"><span class="ok">&check; Allowed once</span> &middot; edited notes/trip.md &middot; in the activity log, undo available</span></div>
+        </div>
+        <figcaption id="clip-caption">One request: Heron proposes a file change, asks before saving it, and logs what it did so it can be undone.</figcaption>
+      </figure>
     </div>
   </div>
 
   <section id="download" aria-labelledby="download-heading">
     <div class="wrap">
       <h2 id="download-heading">Download</h2>
-      <p class="section-note">Version 0.3.1, the current beta. Pick your system.</p>
+      <p class="section-note">Version 0.3.4, the current beta. Pick your system.</p>
       <div class="downloads">
-        <a class="dl" data-os="mac" href="https://github.com/fernandogarzaaa/HERON-Project/releases/download/v0.3.1/Heron-macos-universal.dmg">
+        <a class="dl" data-os="mac" href="https://github.com/fernandogarzaaa/HERON-Project/releases/download/v0.3.4/Heron-macos-universal.dmg">
           <span class="os">macOS</span>
+          <span class="support">Qualified for the preview</span>
           <span class="file">Heron-macos-universal.dmg</span>
-          <span class="meta"><span>Apple silicon and Intel &middot; 14&nbsp;MB</span><span class="go" aria-hidden="true">&nearr;</span></span>
+          <span class="meta"><span>Apple silicon and Intel &middot; 24&nbsp;MB</span><span class="go" aria-hidden="true">&nearr;</span></span>
         </a>
-        <a class="dl" data-os="win" href="https://github.com/fernandogarzaaa/HERON-Project/releases/download/v0.3.1/Heron-Setup-windows-x64.exe">
+        <a class="dl" data-os="win" href="https://github.com/fernandogarzaaa/HERON-Project/releases/download/v0.3.4/Heron-Setup-windows-x64.exe">
           <span class="os">Windows</span>
+          <span class="support">Beta, not yet qualified</span>
           <span class="file">Heron-Setup-windows-x64.exe</span>
-          <span class="meta"><span>Installer &middot; 11&nbsp;MB</span><span class="go" aria-hidden="true">&nearr;</span></span>
+          <span class="meta"><span>Installer &middot; 21&nbsp;MB</span><span class="go" aria-hidden="true">&nearr;</span></span>
         </a>
-        <a class="dl" data-os="linux" href="https://github.com/fernandogarzaaa/HERON-Project/releases/download/v0.3.1/Heron-linux-x64.tar.gz">
+        <a class="dl" data-os="linux" href="https://github.com/fernandogarzaaa/HERON-Project/releases/download/v0.3.4/Heron-linux-x64.tar.gz">
           <span class="os">Linux</span>
+          <span class="support">Beta, not yet qualified</span>
           <span class="file">Heron-linux-x64.tar.gz</span>
-          <span class="meta"><span>Tarball, install script inside &middot; 13&nbsp;MB</span><span class="go" aria-hidden="true">&nearr;</span></span>
+          <span class="meta"><span>Tarball, install script inside &middot; 31&nbsp;MB</span><span class="go" aria-hidden="true">&nearr;</span></span>
         </a>
       </div>
-      <p class="fineprint">Prefer the portable Windows build? Grab the <a href="https://github.com/fernandogarzaaa/HERON-Project/releases/download/v0.3.1/Heron-windows-x64.zip">zip (13&nbsp;MB)</a> instead. Checksums are in <code>SHA256SUMS.txt</code> on the <a href="https://github.com/fernandogarzaaa/HERON-Project/releases/tag/v0.3.1">release page</a>.</p>
+      <p class="fineprint">Prefer the portable Windows build? Grab the <a href="https://github.com/fernandogarzaaa/HERON-Project/releases/download/v0.3.4/Heron-windows-x64.zip">zip (29&nbsp;MB)</a> instead. Checksums are in <code>SHA256SUMS.txt</code> on the <a href="https://github.com/fernandogarzaaa/HERON-Project/releases/tag/v0.3.4">release page</a>.</p>
     </div>
   </section>
 

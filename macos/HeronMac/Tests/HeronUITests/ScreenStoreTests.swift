@@ -527,6 +527,23 @@ final class ScreenStoreTests: XCTestCase {
         XCTAssertEqual(store.active.count, 3)
     }
 
+    // MARK: Runs
+
+    func testRunsLoadTheSelectedRunsFileDiff() async throws {
+        let client = try await makeClient()
+        let store = RunsStore(client: client)
+        await store.load()
+        store.selectedID = store.runs.first?.id
+        await store.loadDiff()
+        XCTAssertEqual(store.diffRunID, "turn:preview")
+        XCTAssertNil(store.diffFailure)
+        let diff = try XCTUnwrap(store.diffs.first)
+        XCTAssertEqual(diff.path, "notes.md")
+        XCTAssertTrue(diff.lines.contains("+Ferry at 9"))
+        XCTAssertEqual(RunsStore.diffStat(diff), "+1 −1")
+        XCTAssertEqual(RunsStore.diffStat(RunFileDiff(path: "a.png", status: "created", lines: [], added: 0, removed: 0, truncated: false, note: "Not text")), "Created")
+    }
+
     // MARK: Activity
 
     func testActivityFiltersAndSentences() async throws {
@@ -544,6 +561,19 @@ final class ScreenStoreTests: XCTestCase {
         XCTAssertEqual(ActivityStore.decisionLabel(store.log.entries[2]), "Refused")
         XCTAssertEqual(store.log.entries.map(\.agentName), ["Heron", "Heron", "Mango"])
         XCTAssertTrue(store.log.intact)
+    }
+
+    func testActivityNetworkFilterListsConnections() async throws {
+        let store = ActivityStore(client: try await makeClient())
+        await store.load()
+        store.filter = .network
+        XCTAssertTrue(store.entries.isEmpty, "the network filter shows connections, not actions")
+        XCTAssertFalse(store.isEmpty)
+        XCTAssertEqual(store.egress.map(\.host), ["api.github.com", "paste.example.net"])
+        XCTAssertEqual(ActivityStore.egressDetail(store.egress[1]), "paste.example.net · blocked")
+        XCTAssertEqual(ActivityStore.egressSource(store.egress[0]), "From the app")
+        XCTAssertEqual(ActivityStore.egressSource(store.egress[1]), "From a schedule or automation")
+        XCTAssertTrue(ActivityStore.egressDetail(store.egress[0]).hasPrefix("api.github.com · "))
     }
 
     func testTheTimelineAdvancesWhenAToolOrApprovalIsRecorded() async throws {
@@ -1282,6 +1312,21 @@ final class ScreenStoreTests: XCTestCase {
         await store.useAPIKeyInstead()
         XCTAssertEqual(store.step, .sources)
         XCTAssertTrue(store.wantsAPIKey)
+    }
+
+    func testUseAnAPIKeyInsteadLandsOnTheAPIKeySectionAfterFirstRun() async throws {
+        let client = try await makeClient(accepted: false)
+        let model = AppModel(client: client, preferences: DisplayPreferences(defaults: TestDefaults.make()),
+                             userFirstName: "Sam", now: { self.now })
+        await model.bootstrap()
+        model.stopEvents()
+        model.firstRun.accepted = true
+        await model.firstRun.accept()
+        await model.firstRun.useAPIKeyInstead()
+        model.firstRun.continueFromSources()
+        await model.finishFirstRun()
+        XCTAssertEqual(model.settingsTab, .model)
+        XCTAssertTrue(model.focusAPIKeySection, "Settings opens with the API key field focused")
     }
 
     func testFirstRunStepsRunInOrderWithSourcesBetweenModelAndName() {

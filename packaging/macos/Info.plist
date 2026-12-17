@@ -25,6 +25,12 @@
   <string>With Agent Link on, Heron checks whether someone is at the desk. No picture is saved. One picture is sent to your model only when you ask Heron to look.</string>
   <key>NSSpeechRecognitionUsageDescription</key>
   <string>Heron turns what you say into text on this Mac. Audio is not sent anywhere and is not saved.</string>
+  <!-- Sparkle auto-updates (docs/designs/sparkle-updater.md). build-app.sh fills in the public key, or removes
+       SUFeedURL and SUPublicEDKey when it has none, and then the app starts no updater. Keep each on one line. -->
+  <key>SUFeedURL</key><string>https://raw.githubusercontent.com/fernandogarzaaa/HERON-Project/appcast/appcast.xml</string>
+  <key>SUPublicEDKey</key><string>__SPARKLE_PUBLIC_ED_KEY__</string>
+  <key>SUEnableAutomaticChecks</key><true/>
+  <key>SUScheduledCheckInterval</key><integer>86400</integer>
   <key>NSAppTransportSecurity</key>
   <dict><key>NSAllowsLocalNetworking</key><true/></dict>
 </dict>

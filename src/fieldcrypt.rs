@@ -38,6 +38,25 @@ pub fn open(key_hex: &str, stored: &str) -> String {
     cipher.decrypt(Nonce::from_slice(nonce), ct).ok().and_then(|bytes| String::from_utf8(bytes).ok()).unwrap_or_else(|| stored.to_string())
 }
 
+/// Like [`open`], but a value that carries the cipher prefix and cannot be decrypted with this key
+/// (a wrong or replaced key, a damaged row) is an error instead of coming back as ciphertext.
+/// Plaintext without the prefix still comes back unchanged, so legacy rows read as before.
+pub fn try_open(key_hex: &str, stored: &str) -> Result<String, ()> {
+    if !stored.starts_with(PREFIX) {
+        return Ok(stored.to_string());
+    }
+    let opened = open(key_hex, stored);
+    if opened == stored {
+        return Err(());
+    }
+    Ok(opened)
+}
+
+/// Whether a stored value carries the cipher prefix.
+pub fn is_sealed(stored: &str) -> bool {
+    stored.starts_with(PREFIX)
+}
+
 fn decode_key(text: &str) -> Result<[u8; 32], ()> {
     if text.len() != 64 {
         return Err(());
@@ -61,5 +80,18 @@ mod tests {
         assert_eq!(open(&key, &sealed), "book the ferry");
         assert_eq!(open(&key, "book the ferry"), "book the ferry");
         assert_ne!(sealed, "book the ferry");
+    }
+
+    #[test]
+    fn try_open_refuses_a_wrong_key_and_passes_plaintext_through() {
+        let key = "ab".repeat(32);
+        let other = "cd".repeat(32);
+        let sealed = seal(&key, "meet at noon").unwrap();
+        assert!(is_sealed(&sealed));
+        assert_eq!(try_open(&key, &sealed), Ok("meet at noon".to_string()));
+        assert_eq!(try_open(&other, &sealed), Err(()));
+        assert_eq!(try_open("not-a-key", &sealed), Err(()));
+        assert_eq!(try_open(&other, "legacy plain text"), Ok("legacy plain text".to_string()));
+        assert!(!is_sealed("legacy plain text"));
     }
 }
