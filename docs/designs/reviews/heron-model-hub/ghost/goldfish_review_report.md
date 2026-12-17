@@ -1,0 +1,48 @@
+# Ghost (C6): Goldfish review resolution ledger
+
+* **Target:** `docs/designs/heron-ghost.md`, revised 2026-12-10.
+* **Source:** `consolidated_review_report.md` (4 Blockers, 16 Majors, 14 Nits), plus the coordinator's notes:
+  * E7 owns "Do it";
+  * C6 owns `Surface::Ghost`;
+  * the E3 gate is a line in `gates.md`.
+* **Totals:** 30 fixed, 1 fixed in part, 3 contested.
+  * **Fixed:** B1-B4, M1-M15, and Nits N1-N5, N7-N11 and N14.
+  * **Fixed in part:** M16.
+  * **Contested:** N6, N12 and N13.
+
+| id | decision | what changed / why contested |
+|---|---|---|
+| B1 | PROPOSE FIX | The "Do it" accept path is now E7's (`9cd4eddb`). The doc depends on its gate line and does not rebuild it. New unit H1 (`src/agents.rs`) makes `route_chat` open a thread from a tainted or not-owner-typed one as `Origin::Proactive`, with kv taint set. GHO-9 is now end to end (`tests/integration.rs`): it posts the prompt into the returned session, with an explicit agent, and with `@Name`, asserts tainted, not owner-typed and `web_fetch` = Ask, and checks that a deleted id returns 404. Its twin `route_chat_without_taint_carry_turns_red` is in H1. Asked of E7 (§4a): create the session as `Origin::Proactive`, or run the first turn in the core. GHO-9 stays red until it does (Risk R3). |
+| B2 | PROPOSE FIX | The walk-and-proof is replaced by one pure 20-cell table, `ghost::plan(rung, label) -> Plan {rank_used, card, run, notify, keep_for_reflection}` (§2). Dispatch reads only `plan.run` (§0). GHO-2 is `rung_ceiling <= rung` over the plan. GHO-3 is `rank_used <= label`, Ask iff both are Act, and run/notify need Observe. `rank` no longer takes the rung. "Cumulative dispatch" is now the table itself. |
+| B3 | PROPOSE FIX | New §5a, `ghost::notice`: fixed title, empty body, `kind=other`, Normal priority. Titles appear only with the opt-in `ghost_notify_details` (off), and even then capped, redacted and with no body. Inbox rows written by Ghost use the same fixed text, so the Telegram forward carries nothing model-written. Phase A changes today's Takeover notify and inbox calls (H3). "Change" and "send" are defined, and the owner copy is narrowed to match. New GT12 and GHO-10 with a twin. |
+| B4 | PROPOSE FIX | The E3 owner is named as "no owner; self-evolution §10 is the candidate" (Agent Link declined). Capture-side rules move to E3 as needs N1-N3. N2 (per-event public columns) is flagged as new against the vault's fixed-query rule (also in the umbrella's E3 row). The E3-bound units H15 and H16 and `verify` check `^E3: merged` in `gates.md`, instead of depending on a non-unit. Old Q6 was removed, and E3-only controls are hidden until H15 and H16. Self-evolution `:491` ("Ghost mode's observe step can write") is listed for correction; Ghost writes nothing. |
+| M1 | PROPOSE FIX | Ghost no longer writes memory. Rank store queues for `reflect_if_due`, which now saves through the new insert-only `Memory::insert_outside_note` (H9): it never merges or supersedes, and accepts only the `project`/`workflow` kinds and the `observed` source. GHO-4 asserts that every pre-existing row is unchanged, with twin `an_outside_note_via_save_turns_red`. A Confirm sheet shows the exact text, its provenance and a diff against the nearest confirmed memory. GT3's residual risk now names owner Confirm of a `workflow` note. |
+| M2 | PROPOSE FIX | Store now goes through reflect (§4b), so there is no duplicate writer. Reflect keeps its own switch. The Off and Suggest copy now says that reflect can still keep notes. Whether Reflect should need Observe or above is new Open Question 6. |
+| M3 | PROPOSE FIX | `ghost::start_session` persists the taint as `Origin::Proactive` (owner_typed false). GHO-1 reloads the session through `Session::load`. Its twin is a session built with `Session::create`. The `owner_typed` and `seen_urls` half is asserted by GHO-9. |
+| M4 | PROPOSE FIX | The pass gates return before the proposer call when the rung is Off, when paused, when the budget is spent, or when looking away (after E3), each with a fixed status (§0). H10 tests that no model call is made. GHO-7 and GHO-6 assert "no proposer call". |
+| M5 | PROPOSE FIX | App lists, looking away, GHO-6 and the menu "looking away" row move to H15 and H16 (after E3) and are not shown before. Ghost no longer has its own capture exclusion list. Its lists (after E3) are only allow/quiet for *triggering*, and E3 owns capture exclusions (N3). Contested in part: the `Feed` trait stays, because M6 shows that the evidence and lull gates must go through it for H15 to avoid touching `src/app.rs`. |
+| M6 | PROPOSE FIX | Exact `FeedSource`, `FeedEvent`, `LookAway`, `Feed` and `feeds`/`looking_away` are given (§6). `AmbientFeed` keeps the `file`/`chat` kinds and today's describe. H10 moves the evidence count, the lull check and the prompt text onto `feeds()`, so H15 changes only `src/ghost/**`. Matching is exact on `bundle_id`, case-insensitive, and feeds combine as "any Away or Stale means looking away". The untestable test `excluded_app_text_never_reaches_proposer` is gone. |
+| M7 | PROPOSE FIX | The build is split. Phase A is H1-H6: route_chat taint, the Ghost run module, the Act path with notices and status, web and Slint copy, and the invariants. Phase B is H7-H14. |
+| M8 | PROPOSE FIX | `run_policy` denies `computer_*:*` next to `mcp__*:*`. Asserted in GHO-5 and by `act_cannot_use_computer_tools`. |
+| M9 | PROPOSE FIX | H15 depends on `verify-a`, which is after H10. H13 checks the `AL-U8:` gate line, merged or not approved (Agent Link U8 edits the Settings and menu files), and H14 follows H13. |
+| M10 | PROPOSE FIX | Rank rule 1 now reads "None, non-finite, or < FLOOR". `infinite_confidence_is_none` was added. |
+| M11 | PROPOSE FIX | The H4 and H12 checks gained positive greps (an exact sentence counted twice, labels, the opt-in key, the confirm-sheet text). The per-file mutation targets are reworded as PR review targets; the gate stays at `--fail-under 70`. |
+| M12 | PROPOSE FIX | Copy at `index.html:335`, `:354` and `:905` and at `awareness.slint:108` was added, with H5 as a stated security exemption to the Slint non-goal. Slint and Mac "Do it" are E7's, which already changed `ScreenViews`, `ContentStores` and the client files. The menu-bar mechanism is chosen (§7: a computed `menuBarShown`, with the stored preference kept). Confirm is on the Memories pages (H12, H13). GT6 now names its residual. |
+| M13 | PROPOSE FIX | An interruption is recorded at dispatch, before the next event is ranked. The rung is re-read before each event. Downgrade behaviour is specified (§5). Tests: `cap_cannot_be_exceeded_within_a_pass`, `rung_lowered_mid_pass_starts_no_ask_run`. |
+| M14 | PROPOSE FIX | New §9 suggestion state table, with the new `waiting` status replacing `done`. It defines novelty, which states count for the backlog, and that read-only parking neither notifies nor counts. |
+| M15 | PROPOSE FIX | §5, the API, Swift `setGhost`, the NFR and H10 now agree on the keys `ghost_max_interruptions_per_hour`, `ghost_max_stores_per_day` and `ghost_notify_details`. ACT_BAR and FLOOR are constants. The quiet-hours default is stated as off. kv keys and the local day are listed in the NFR. |
+| M16 | PROPOSE FIX (partial) | Added: a traceability table, Problem bullets P1-P7, and goals renamed GL-1 to GL-10. The twin claim is per row, and rows without a twin say why. "M-6" now cites `heron-v1.md:54`. "Umbrella fixes" goes in the final report. Open questions are marked "decided by the owner at approval", with the units that change for each. Contested: an open question with a recommended answer is how the brief requires owner calls to be recorded. |
+| N1 | PROPOSE FIX | CHANGELOG lines go to H3 and H10, which ship the behaviour. Their scopes do not cover `CHANGELOG.md`, so an umbrella exception is requested. |
+| N2 | PROPOSE FIX | The threat list now runs GT1-GT12. U.DOC copies it. |
+| N3 | PROPOSE FIX | The pre-step content is specified, the H2 check greps `pub mod ghost;`, and H2 adds to `mod.rs` without recreating it. |
+| N4 | PROPOSE FIX | H6 and H11 are scoped `tests/**`, because GHO-9 needs the HTTP harness in `tests/integration.rs`. This is a deliberate widening, stated in the doc. |
+| N5 | PROPOSE FIX | `verify-a` and `verify` now run clippy. H10 runs `--lib`, and its route tests are lib tests in `src/server.rs`'s module through `src/**`. |
+| N6 | CONTEST | The common brief requires `test_lowerCamel` Swift names so that `swift test list \| grep` checks match. There are 23 existing `test_` names. The "re-record snapshots" text was dropped. |
+| N7 | PROPOSE FIX | `rank` has one 3-argument signature, and GHO-2 now calls `plan`. |
+| N8 | PROPOSE FIX | `needs_changes` is defined once as new in Phase B, defaulting to false. |
+| N9 | PROPOSE FIX | Suggest stays card-only and silent (Open Question 5 records the alternative). |
+| N10 | PROPOSE FIX | Ghost writes no memory. Reflect keeps `observed`. Harness2's `observation` source belongs to E3's owner (self-evolution brief N1). |
+| N11 | PROPOSE FIX | Today's 80/4000 drops are kept before ranking. `alerts::local_minutes` is used. |
+| N12 | CONTEST | The common brief allows pseudocode and schemas. The thresholds come from the source ideas, and a re-implementer needs them. R7 (presence) was removed. |
+| N13 | CONTEST (partly fixed) | CUJ ids are now G-1 to G-8 with Then and What-goes-wrong. Heading case follows `heron-auto-router.md`. Alternative F was relabelled. |
+| N14 | PROPOSE FIX | The Suggest copy no longer says "keeps nothing". The cross-feature `origin_tainted` counter is noted as unchanged: Ghost adds no new pass. |
