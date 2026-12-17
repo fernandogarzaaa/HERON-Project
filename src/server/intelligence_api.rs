@@ -306,8 +306,7 @@ async fn create_trigger(State(st): S, Json(b): Json<Value>) -> ApiResult {
     let criteria = criteria_of(&b)?;
     runner::validate_criteria(&workflow, &criteria)?;
     let task = st.app.store.add_task(&format!("Trigger: {name}"), "Work started by an event trigger.", 1, None)?;
-    let id = st.app.store.add_trigger(&name, &format!("@{kind}:{pattern}"), prompt, "")?;
-    st.app.store.set_schedule_workflow(id, &json!({ "steps": workflow.steps, "criteria": criteria, "execution_task": task }).to_string())?;
-    st.app.store.set_schedule_enabled(id, false)?;
+    let stored = json!({ "steps": workflow.steps, "criteria": criteria, "execution_task": task }).to_string();
+    let id = st.app.store.add_trigger_off(&name, &format!("@{kind}:{pattern}"), prompt, &stored, "")?;
     Ok(Json(json!(st.app.store.get_schedule(id).ok_or_else(|| not_found("trigger"))?)))
 }

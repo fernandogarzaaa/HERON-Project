@@ -1645,11 +1645,29 @@ impl Store {
         Ok(db.last_insert_rowid())
     }
 
+    /// An event trigger saved in one insert, off, with its steps in place (see [`Store::add_automation_off`]).
+    pub fn add_trigger_off(&self, name: &str, trigger: &str, prompt: &str, workflow_json: &str, allow: &str) -> Result<i64> {
+        let db = self.db();
+        db.execute("INSERT INTO schedules(name, cron, prompt, next_run, created_at, allow, workflow, enabled) VALUES (?,?,?,NULL,?,?,?,0)", params![name, trigger, prompt, now_ts(), allow, workflow_json])?;
+        Ok(db.last_insert_rowid())
+    }
+
     pub fn triggers(&self) -> Result<Vec<Schedule>> {
         let db = self.db();
         let mut st = db.prepare(&format!("SELECT {SCHED_COLS} FROM schedules WHERE enabled=1 AND cron LIKE '@%' ORDER BY id"))?;
         let v = st.query_map([], row_to_schedule)?.collect::<rusqlite::Result<_>>()?;
         Ok(v)
+    }
+
+    /// An automation saved in one insert, off, with its steps in place. Made in two steps, a tick
+    /// or a trigger could meet an enabled job with no steps, or one that is not yet off.
+    pub fn add_automation_off(&self, name: &str, cron: &str, next_run: Option<i64>, workflow_json: &str, allow: &str) -> Result<i64> {
+        let db = self.db();
+        db.execute(
+            "INSERT INTO schedules(name, cron, prompt, next_run, created_at, allow, workflow, enabled) VALUES (?,?,'automation',?,?,?,?,0)",
+            params![name, cron, next_run, now_ts(), allow, workflow_json],
+        )?;
+        Ok(db.last_insert_rowid())
     }
 
     pub fn set_schedule_workflow(&self, id: i64, workflow_json: &str) -> Result<()> {
@@ -1687,9 +1705,23 @@ impl Store {
     }
 
     /// Pause or resume a job without deleting it. A paused job is not due.
-    /// Resume leaves its next time as it was, so an overdue job can run again.
+    /// Resume leaves its next time as it was, so an overdue job can run again. An imported recipe is
+    /// the exception: it was never run by its owner yet, so one that sat off past its time waits for
+    /// its next time instead of running the moment it is switched on.
     pub fn set_schedule_enabled(&self, id: i64, enabled: bool) -> Result<bool> {
-        Ok(self.db().execute("UPDATE schedules SET enabled=? WHERE id=?", params![enabled as i64, id])? > 0)
+        let db = self.db();
+        if enabled {
+            let row: Option<(String, Option<i64>, String)> = db.query_row("SELECT cron, next_run, workflow FROM schedules WHERE id=?", [id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).optional()?;
+            if let Some((cron, Some(due), workflow)) = row {
+                let now = now_ts();
+                if due <= now && crate::job_opts::JobOpts::from_stored(&workflow).imported {
+                    if let Some(next) = crate::schedule::next_run(&cron, chrono::Local::now()) {
+                        db.execute("UPDATE schedules SET next_run=? WHERE id=?", params![next, id])?;
+                    }
+                }
+            }
+        }
+        Ok(db.execute("UPDATE schedules SET enabled=? WHERE id=?", params![enabled as i64, id])? > 0)
     }
 
     pub fn record_schedule_run(&self, id: i64, result: &str, tokens: u64) -> Result<()> {

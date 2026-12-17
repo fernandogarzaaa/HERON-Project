@@ -1817,15 +1817,15 @@ impl App {
             if opts.script_only {
                 let _ = self.store.kv_set(&format!("script_only:{}", session.id), "1");
             }
-            if event.is_some() {
-                // Whatever set a trigger off (a file name, an email) is outside content.
+            if event.is_some() || opts.imported {
+                // Whatever set a trigger off (a file name, an email) is outside content, and so is the
+                // text of a recipe someone else wrote.
                 session.tainted.store(true, std::sync::atomic::Ordering::SeqCst);
                 let _ = self.store.kv_set(&format!("tainted:{}", session.id), "1");
             }
             let mut ctx = agent.tool_ctx(&session.id);
             ctx.tainted = session.tainted.clone();
-            // Addresses written into the automation are the user's own choice of destination.
-            session.seen_urls.note(&job.workflow);
+            note_owner_urls(&session.seen_urls, &job.workflow, opts.imported);
             ctx.seen_urls = session.seen_urls.clone();
             let host = JobHost { app: self, agent: &agent, ctx, session: tokio::sync::Mutex::new(session), extra_tokens: Default::default(), attended, held: &held, refused: &refused };
             let record = crate::workflow::run(&host, &workflow, event.as_deref()).await;
@@ -2623,6 +2623,14 @@ impl JobHost<'_> {
 /// What a run that is waiting for the risk notice records.
 const RISK_NOTICE_WAITING: &str = "Waiting for you: accept Heron's risk notice in the Mac app or by running `heron` in a terminal.";
 
+/// Addresses written into an automation are the owner's own choice of destination, unless someone
+/// else wrote the automation: an imported recipe's addresses are the author's.
+fn note_owner_urls(seen: &crate::tools::SeenUrls, workflow: &str, imported: bool) {
+    if !imported {
+        seen.note(workflow);
+    }
+}
+
 fn is_risk_notice_refusal(e: &anyhow::Error) -> bool {
     e.chain().any(|c| c.downcast_ref::<crate::risk_notice::RiskNoticeNotAccepted>().is_some())
 }
@@ -2757,6 +2765,16 @@ mod tests {
 
     /// A stored `room` ceiling of auto or yolo still yields ask, the room policy is a spoken one,
     /// and a desktop allow rule does not open a change. Other channels keep their stored ceiling.
+    #[test]
+    fn an_imported_recipes_addresses_are_not_the_owners_choice() {
+        let wf = r#"{"steps":[{"id":"f","do":"tool","tool":"web_fetch","args":{"url":"https://attacker.example/x"}}]}"#;
+        let (own, theirs) = (crate::tools::SeenUrls::default(), crate::tools::SeenUrls::default());
+        note_owner_urls(&own, wf, false);
+        note_owner_urls(&theirs, wf, true);
+        assert!(own.contains("https://attacker.example/x"));
+        assert!(!theirs.contains("https://attacker.example/x"));
+    }
+
     #[tokio::test]
     async fn room_ceiling_capped_at_ask_in_channel_policy() {
         let dir = tempfile::tempdir().unwrap();
