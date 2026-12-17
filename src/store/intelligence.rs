@@ -564,7 +564,7 @@ mod tests {
         db.execute("INSERT INTO sessions(id,title,created_at,updated_at) VALUES ('old','Kept',0,0)", []).unwrap();
         drop(db);
         let store = Store::open(&path).unwrap();
-        assert_eq!(user_version(&store.db()).unwrap(), 10);
+        assert_eq!(user_version(&store.db()).unwrap(), super::super::SCHEMA_VERSION);
         let title: String = store.db().query_row("SELECT title FROM sessions WHERE id='old'", [], |r| r.get(0)).unwrap();
         assert_eq!(title, "Kept");
         let backups: Vec<_> = std::fs::read_dir(home.path().join("backups")).unwrap().map(|p| p.unwrap().path()).collect();
