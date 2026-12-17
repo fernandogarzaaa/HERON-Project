@@ -521,7 +521,7 @@ async fn an_enabled_trigger_admits_each_event_once_across_repeats_and_restart() 
     assert_eq!(api.ok("GET", "/executions", None).await["executions"].as_array().unwrap().len(), 0);
     api.ok("POST", &format!("/schedules/{trigger}"), Some(json!({"enabled": true}))).await;
     assert_eq!(core.run_triggers().await, 0, "first sight starts from now");
-    let start = core.store.kv_get(&format!("trigger_cursor:{trigger}")).unwrap();
+    let start = core.store.kv_get(&format!("trigger_cursor_v2:{trigger}")).unwrap();
     core.store.upsert_knowledge("message", "m-2", "invoice 43 from ACME", "Please pay", heron::util::now_ts()).unwrap();
     core.store.upsert_knowledge("message", "m-3", "lunch?", "not a match", heron::util::now_ts()).unwrap();
     assert_eq!(core.run_triggers().await, 1);
@@ -534,7 +534,7 @@ async fn an_enabled_trigger_admits_each_event_once_across_repeats_and_restart() 
     // The same event again, the cursor lost, and a restart: still one execution.
     core.store.upsert_knowledge("message", "m-2", "invoice 43 from ACME", "Please pay", heron::util::now_ts()).unwrap();
     assert_eq!(core.run_triggers().await, 0);
-    core.store.kv_set(&format!("trigger_cursor:{trigger}"), &start).unwrap();
+    core.store.kv_set(&format!("trigger_cursor_v2:{trigger}"), &start).unwrap();
     assert_eq!(core.run_triggers().await, 0, "the receipt dedupes an event seen again");
     assert_eq!(core.store.trigger_receipt_count(trigger).unwrap(), 1);
     drop(api);
