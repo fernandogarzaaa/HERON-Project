@@ -3,3 +3,4 @@
 # It is a public key, so it belongs in the repository. Its private half is the repository secret
 # SPARKLE_ED_PRIVATE_KEY and the owner's login Keychain, never this file.
 # Until a key is on the line below, builds start no updater. See docs/designs/sparkle-updater.md.
+qMF00SFTvkbSVgohH8UMo6nzXs+sVhh7ru2nEiQFQZ0=
