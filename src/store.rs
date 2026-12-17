@@ -152,6 +152,8 @@ pub struct MemoryItem {
     pub source: String,
     /// False for facts taken from outside material that the user has not vouched for yet.
     pub confirmed: bool,
+    /// Whether `source` is outside content, by the core's own rule ([`crate::memory::is_outside`]).
+    pub outside: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub score: Option<f64>,
     /// For a search result, which of the search's rankings found it: `words` (it shares a word with
@@ -890,6 +892,7 @@ fn append_audit(db: &mut Connection, row: &AuditRow) -> Result<()> {
 }
 
 fn row_to_memory(r: &rusqlite::Row) -> rusqlite::Result<MemoryItem> {
+    let source: String = r.get(8)?;
     Ok(MemoryItem {
         id: r.get(0)?,
         kind: r.get(1)?,
@@ -899,7 +902,8 @@ fn row_to_memory(r: &rusqlite::Row) -> rusqlite::Result<MemoryItem> {
         created_at: r.get(5)?,
         updated_at: r.get(6)?,
         uses: r.get(7)?,
-        source: r.get(8)?,
+        outside: crate::memory::is_outside(&source),
+        source,
         confirmed: r.get::<_, i64>(9)? != 0,
         score: None,
         matched: Vec::new(),
@@ -1402,6 +1406,28 @@ impl Store {
         self.db().execute("UPDATE memories SET invalid_at=?, superseded_by=? WHERE id=? AND invalid_at IS NULL", params![now_ts(), new_id, old_id])?;
         self.invalidate_embed_cache();
         Ok(())
+    }
+
+    /// Store a new wording and retire `old_id` in one transaction. If `old_id` is no longer current,
+    /// nothing is stored and the caller gets an error.
+    #[allow(clippy::too_many_arguments)]
+    pub fn replace_memory(&self, old_id: i64, kind: &str, content: &str, tags: &str, importance: f64, source: &str, embedding: Option<&[u8]>, confirmed: bool, embedder: &str) -> Result<i64> {
+        let now = now_ts();
+        let mut db = self.db();
+        let tx = db.transaction()?;
+        tx.execute(
+            "INSERT INTO memories(kind, content, tags, importance, source, created_at, updated_at, embedding, confirmed, embedder) VALUES (?,?,?,?,?,?,?,?,?,?)",
+            params![kind, content, tags, importance, source, now, now, embedding, confirmed as i64, embedder],
+        )?;
+        let new_id = tx.last_insert_rowid();
+        let retired = tx.execute("UPDATE memories SET invalid_at=?, superseded_by=? WHERE id=? AND invalid_at IS NULL", params![now, new_id, old_id])?;
+        if retired == 0 {
+            return Err(anyhow::anyhow!("This memory changed; reload and try again."));
+        }
+        tx.commit()?;
+        drop(db);
+        self.invalidate_embed_cache();
+        Ok(new_id)
     }
 
     /// Retire a fact the owner removed, without naming a replacement.

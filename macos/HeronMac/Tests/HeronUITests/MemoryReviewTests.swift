@@ -77,6 +77,26 @@ final class MemoryReviewTests: XCTestCase {
         XCTAssertTrue(all.allSatisfy(\.confirmed))
     }
 
+    func testConfirmAllSaysHowManyCameFromOutsideSources() async throws {
+        let client = try await client()
+        _ = try await client.addMemory(content: "Sam likes tea", kind: "preference", source: "auto", confirmed: false)
+        _ = try await client.addMemory(content: "Invoices go out on Friday", kind: "fact", source: "google_email:work", confirmed: false)
+        let store = MemoryReviewStore(client: client)
+        await store.start()
+        XCTAssertEqual(store.waitingCount, 4)
+        XCTAssertEqual(store.waitingOutsideCount, 3, "email, documents and an account's mail are outside; Heron's own `auto` is not")
+        XCTAssertEqual(MemoryReviewCopy.confirmAllLabel(waiting: 4, outside: 3), "Confirm all 4 waiting (3 from outside sources)…")
+        XCTAssertEqual(MemoryReviewCopy.confirmAllLabel(waiting: 3, outside: 1), "Confirm all 3 waiting (1 from an outside source)…")
+        XCTAssertEqual(MemoryReviewCopy.confirmAllLabel(waiting: 2, outside: 0), "Confirm all 2 waiting…")
+        XCTAssertTrue(MemoryReviewCopy.confirmAllMessage(outside: 3).contains("3 of them came from outside sources"))
+        XCTAssertEqual(MemoryReviewCopy.confirmAllMessage(outside: 0), MemoryReviewCopy.confirmAllWarning)
+        // Skipping one moves it out of what Confirm all would confirm, and out of the count.
+        XCTAssertEqual(store.current?.source, "email", "the fixture order puts the oldest waiting memory first")
+        await store.skip()
+        XCTAssertEqual(store.waitingCount, 3)
+        XCTAssertEqual(store.waitingOutsideCount, 2)
+    }
+
     func testMemoryStoreEditGoesThroughReviseAndKeepsStanding() async throws {
         let client = try await client()
         let memory = MemoryStore(client: client)
