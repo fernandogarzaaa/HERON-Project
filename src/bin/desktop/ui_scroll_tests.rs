@@ -12,8 +12,18 @@ use slint::platform::{WindowAdapter, WindowEvent};
 use slint::{ComponentHandle, LogicalPosition, Model, ModelRc, PhysicalSize, SharedString, StyledText, VecModel};
 use std::rc::Rc;
 
-const VIEWS: [&str; 10] = [
-    "chat", "onboarding", "awareness", "memory", "tasks", "reminders", "usage", "activity", "agents", "settings",
+const VIEWS: [&str; 11] = [
+    "chat",
+    "onboarding",
+    "awareness",
+    "memory",
+    "tasks",
+    "reminders",
+    "usage",
+    "activity",
+    "agents",
+    "settings",
+    "intelligence",
 ];
 
 fn prose(label: &str) -> String {
@@ -262,6 +272,21 @@ fn fill_with_long_content(ui: &MainWindow) {
             })
             .collect(),
     ));
+
+    // Projects and verified work: names, context notes and step results
+    // can all be a pasted link or path.
+    let intelligence_rows = |label: &str, n: usize| {
+        model(
+            (0..n)
+                .map(|i| crate::IntelligenceRow { id: format!("{label}-{i}").into(), title: both(&format!("{label} {i}")) })
+                .collect(),
+        )
+    };
+    ui.set_intelligence_projects(intelligence_rows("Project", 12));
+    ui.set_intelligence_entries(intelligence_rows("Decision", 20));
+    ui.set_intelligence_executions(intelligence_rows("Execution", 12));
+    ui.set_intelligence_detail(format!("{}\n{}\nEvidence: {PATH}", both("Step result"), both("Machine checked")).into());
+    ui.set_intelligence_error(both("Could not reach the core"));
 
     ui.set_settings_key_note(prose("Key").into());
     ui.set_settings_sandbox_note(format!("Files outside {PATH} need approval.").into());

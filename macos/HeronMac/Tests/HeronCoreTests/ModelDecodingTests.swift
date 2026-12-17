@@ -45,10 +45,44 @@ final class ModelDecodingTests: XCTestCase {
         let names = try Fixtures.names()
         XCTAssertFalse(names.isEmpty, "no fixtures found at \(Fixtures.directory.path)")
         for name in names {
+            // The intelligence routes' recordings live in their own folder; every file in it needs a decoder too.
+            if name == "intelligence" { try checkIntelligenceFixtures(); continue }
             guard let decode = decoders[name] else { XCTFail("tests/fixtures/api/\(name) has no decoder in ModelDecodingTests"); continue }
             XCTAssertNoThrow(try decode(try Fixtures.data(name)), name)
         }
+        XCTAssertTrue(names.contains("intelligence"), "intelligence is expected in tests/fixtures/api/ but missing")
         for name in decoders.keys where !names.contains(name) { XCTFail("\(name) is expected in tests/fixtures/api/ but missing") }
+    }
+
+    /// Typed decoders where the app decodes a type; where the app reads untyped JSON, the fields its views read.
+    private func checkIntelligenceFixtures() throws {
+        struct Projects: Decodable { let projects: [IntelligenceProject] }
+        struct Context: Decodable { let entries: [ProjectContextEntry] }
+        struct Executions: Decodable { let executions: [IntelligenceExecution] }
+        let json = { (data: Data) throws -> IntelligenceJSON in try JSONDecoder().decode(IntelligenceJSON.self, from: data) }
+        let decoders: [String: (Data) throws -> Void] = [
+            "projects.json": { XCTAssertFalse(try JSONDecoder().decode(Projects.self, from: $0).projects.isEmpty) },
+            "project.json": { _ = try JSONDecoder().decode(IntelligenceProject.self, from: $0) },
+            "context.json": { XCTAssertFalse(try JSONDecoder().decode(Context.self, from: $0).entries.isEmpty) },
+            "executions.json": { XCTAssertFalse(try JSONDecoder().decode(Executions.self, from: $0).executions.isEmpty) },
+            "execution-detail.json": { _ = try JSONDecoder().decode(IntelligenceExecutionDetail.self, from: $0) },
+            "execution-interrupted.json": { _ = try JSONDecoder().decode(IntelligenceExecutionDetail.self, from: $0) },
+            "memory-explanation.json": {
+                let e = try json($0)
+                XCTAssertNotNil(e["memory"]["content"].text, "explanation has memory.content")
+                XCTAssertNotNil(e["basis"].text, "explanation has a basis")
+                guard case .array = e["evidence_refs"] else { return XCTFail("explanation has an evidence_refs list") }
+            },
+            "triggers.json": { XCTAssertFalse(try json($0)["triggers"].values.isEmpty, "triggers list is present") },
+            "plan-request.json": { XCTAssertFalse(try json($0)["workflow"]["steps"].values.isEmpty, "plan request has steps") },
+        ]
+        let folder = Fixtures.directory.appendingPathComponent("intelligence", isDirectory: true)
+        let names = try FileManager.default.contentsOfDirectory(atPath: folder.path).filter { !$0.hasPrefix(".") }.sorted()
+        for name in names {
+            guard let decode = decoders[name] else { XCTFail("tests/fixtures/api/intelligence/\(name) has no decoder in ModelDecodingTests"); continue }
+            XCTAssertNoThrow(try decode(try Data(contentsOf: folder.appendingPathComponent(name))), "intelligence/\(name)")
+        }
+        for name in decoders.keys where !names.contains(name) { XCTFail("intelligence/\(name) is expected in tests/fixtures/api/intelligence/ but missing") }
     }
 
     // MARK: Values, so a lenient decoder can't pass by returning defaults

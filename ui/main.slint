@@ -12,6 +12,7 @@
 // next action obvious. Animation budget: 150ms for sidebar feedback, 180ms for
 // view fades, 0ms when reduce-motion is on. See docs/slint-bridge.md.
 
+import { IntelligenceView, IntelligenceRow } from "views/intelligence.slint";
 import { AboutSlint, StandardButton } from "std-widgets.slint";
 import { Theme } from "components/theme.slint";
 import { ChatMsg } from "components/message.slint";
@@ -69,6 +70,14 @@ export component AboutDialog inherits Dialog {
 }
 
 export component MainWindow inherits Window {
+    in-out property <[IntelligenceRow]> intelligence-projects;
+    in-out property <[IntelligenceRow]> intelligence-entries;
+    in-out property <[IntelligenceRow]> intelligence-executions;
+    in-out property <string> intelligence-detail;
+    in-out property <string> intelligence-error;
+    in-out property <string> intelligence-project;
+    in-out property <string> intelligence-execution;
+    callback intelligence-action(string,string,string,string);
     title: "Heron — Research preview";
     background: Theme.paper;
     min-width: 880px;
@@ -98,6 +107,7 @@ export component MainWindow inherits Window {
     // How far the current view's scroll region runs past its visible
     // area. Horizontal overflow means some text did not wrap.
     out property <length> debug-view-overflow-x:
+        root.current-view == "intelligence" ? intelligence-view.overflow-x :
         root.current-view == "awareness" ? awareness-view.overflow-x :
         root.current-view == "memory" ? memory-view.overflow-x :
         root.current-view == "tasks" ? tasks-view.overflow-x :
@@ -109,6 +119,7 @@ export component MainWindow inherits Window {
         root.current-view == "settings" ? settings-view.overflow-x :
         chat-view.thread-overflow-x;
     out property <length> debug-view-overflow-y:
+        root.current-view == "intelligence" ? intelligence-view.overflow-y :
         root.current-view == "awareness" ? awareness-view.overflow-y :
         root.current-view == "memory" ? memory-view.overflow-y :
         root.current-view == "tasks" ? tasks-view.overflow-y :
@@ -127,6 +138,7 @@ export component MainWindow inherits Window {
     out property <length> debug-sessions-overflow-y: sidebar.sessions-overflow-y;
     out property <length> debug-sidebar-bottom: sidebar.content-bottom;
     public function debug-scroll-view-to-end() {
+        if (root.current-view == "intelligence") { intelligence-view.scroll-to-end(); }
         if (root.current-view == "awareness") { awareness-view.scroll-to-end(); }
         if (root.current-view == "memory") { memory-view.scroll-to-end(); }
         if (root.current-view == "tasks") { tasks-view.scroll-to-end(); }
@@ -500,6 +512,10 @@ export component MainWindow inherits Window {
                 activated => { root.palette-open = true; }
             }
         }
+        Menu {
+            title: "Work";
+            MenuItem { title: "Projects and verified work"; activated => { root.current-view="intelligence"; root.intelligence-action("refresh","","",""); } }
+        }
         // Do not advertise an inert Edit > Copy command. The old menu
         // item had no activated callback; native text inputs retain their
         // own copy shortcut and completed chat messages have Copy buttons.
@@ -530,7 +546,7 @@ export component MainWindow inherits Window {
             avatar-state: root.avatar-state;
             presence: root.presence;
             sessions: root.sidebar-sessions;
-            navigate(v) => { root.sidebar-navigate(v); }
+            navigate(v) => { if v == "intelligence" { root.current-view=v; root.intelligence-action("refresh","","",""); } else { root.sidebar-navigate(v); } }
             open-session(id) => { root.sidebar-open-session(id); }
             new-conversation => { root.sidebar-new-conversation(); }
         }
@@ -545,6 +561,19 @@ export component MainWindow inherits Window {
         // Every branch is real: chat, awareness, memory, tasks,
         // reminders, usage, activity, onboarding, and settings.
         content := Rectangle {
+            intelligence-view := IntelligenceView {
+                width: parent.width; height: parent.height;
+                visible: root.current-view == "intelligence";
+                reduce-motion: root.reduce-motion;
+                project-id <=> root.intelligence-project;
+                execution-id <=> root.intelligence-execution;
+                projects: root.intelligence-projects;
+                entries: root.intelligence-entries;
+                executions: root.intelligence-executions;
+                detail: root.intelligence-detail;
+                error: root.intelligence-error;
+                action(a,b,c,d) => { root.intelligence-action(a,b,c,d); }
+            }
             horizontal-stretch: 1;
             vertical-stretch: 1;
             // Hidden view branches and their scrollable children must not

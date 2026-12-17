@@ -41,6 +41,7 @@ public enum PreviewSpeech: Sendable, Equatable {
 public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
     public let endpoint: CoreEndpoint
 
+    private let intelligenceState = PreviewIntelligence()
     private let lock = NSLock()
     private var data: PreviewData
     private let now: Date
@@ -242,6 +243,20 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
     }
 
     // MARK: State and conversations
+
+    public func intelligence(_ request: IntelligenceRequest) async throws -> Data {
+        if case .newSession = request {
+            let id = UUID().uuidString
+            seedSession(id: id, title: "New conversation", origin: "user", messages: 0)
+            return try JSONEncoder().encode(["id": id])
+        }
+        if case .sessionProject(let id) = request { _ = try await session(id: id) }
+        if case .bindProject(let id, _) = request {
+            let detail = try await session(id: id)
+            guard detail.messages.isEmpty else { throw CoreError.failed("Start a new conversation to change its project.") }
+        }
+        return try await intelligenceState.request(request)
+    }
 
     public func state() async throws -> CoreState {
         let hook = lock.withLock { () -> (@Sendable () async -> Void)? in

@@ -4,6 +4,7 @@ import Foundation
 /// with `PreviewCoreClient` stubs and U4b adds the `URLSession` client. Each method maps to one route
 /// of the API in heron-v1.md §3 and §4 (`GET /api/state` is `state()`, and so on).
 public protocol CoreClientProtocol: Sendable {
+    func intelligence(_ request: IntelligenceRequest) async throws -> Data
     /// What the endpoint line said. `backgroundOwner == false` shows the "another Heron" banner.
     var endpoint: CoreEndpoint { get }
 

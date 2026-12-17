@@ -660,6 +660,9 @@ impl Agent {
                     ),
                 });
             }
+            if let Some(text) = crate::intelligence::runner::project_block(&self.store, &session.id) {
+                blocks.push(PromptBlock { source: PromptSource::BaseInstructions, text });
+            }
             blocks.push(PromptBlock {
                 source: PromptSource::BaseInstructions,
                 text: "# Memory\n\

@@ -110,6 +110,8 @@ public final class ManagedCoreClient: CoreClientProtocol, @unchecked Sendable {
 
     // MARK: Forwarding
 
+    public func intelligence(_ request: IntelligenceRequest) async throws -> Data { try await current().intelligence(request) }
+
     public func state() async throws -> CoreState { try await current().state() }
     public func sessions() async throws -> [SessionSummary] { try await current().sessions() }
     public func session(id: String) async throws -> SessionDetail { try await current().session(id: id) }
