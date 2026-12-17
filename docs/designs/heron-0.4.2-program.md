@@ -24,6 +24,7 @@
 | [heron-marketplaces-and-plugins.md](heron-marketplaces-and-plugins.md) (C5) | Draft, revision 2 | 13 | Plugins tab: MCP registry, private servers, data-only bundles |
 | [heron-self-evolution.md](heron-self-evolution.md) | Draft, revision 2 | 36 | Failure log, lessons, draft-PR fixes behind cards, self-knowledge, E3 capture behind the privacy floor, ADAM bridge |
 | [heron-ghost.md](heron-ghost.md) (C6) | Draft, refreshed | 18 | Ghost ladder and quiet filter (policy only); GHOST-Chimera status |
+| [heron-agent-board-and-federation.md](heron-agent-board-and-federation.md) | New, draft (revision 4, two Goldfish rounds); design-first, no unit starts before owner approval | 29 | Agent board (Phase B), guests on the board (Phase G), federation with peers over an A2A subset (Phase F) |
 
 Not refreshed in this batch (line numbers still at `28fa551b`): [heron-bots.md](heron-bots.md) (C3, needed for per-agent model F5/F6), [heron-borrowed-cli-login.md](heron-borrowed-cli-login.md) (C2), [heron-artifacts.md](heron-artifacts.md) (C4). C3 needs a refresh before its units start.
 
@@ -43,7 +44,8 @@ Schema step numbers are assigned by the coordinator in this order: 12 Agent Link
 10. **Self-evolution Graph 5:** ADAM bridge (needs only Graph 1; can run beside 8-9).
 11. **Self-evolution Graph 3:** provider lines and switching (needs C1.P5, C1.P7).
 12. **E3 capture** (self-evolution Graph 4, then Ghost H15-H16) only after both gate lines below.
-13. **Later, each a new owner decision:** C5 7c (plugin engine), learned grants as grant cards, a read-only GHOST-Chimera bridge, linking the `adam-*` crates.
+13. **Agent board and federation**, each phase only after the owner approves it: Phase B (BD0-BD7; its schema step is assigned after 15), then Phase G, then Phase F.
+14. **Later, each a new owner decision:** C5 7c (plugin engine), learned grants as grant cards, a read-only GHOST-Chimera bridge, linking the `adam-*` crates.
 
 ## Gates
 
@@ -51,6 +53,7 @@ The orchestrating session adds a line here, at the start of a line, only after c
 
 * A1 line, format `A1: stable signing shipped <version>`: written when a release signed with a stable identity has shipped and an update kept its Screen Recording and Accessibility grants.
 * Privacy floor line, format `PRIVACY-FLOOR: approved <date>`: written by the owner after reading [heron-self-evolution.md](heron-self-evolution.md) §10.
+* Agent board and federation lines, formats `BOARD-B: approved <date>`, `BOARD-G: approved <date>`, `BOARD-F: approved <date>`: written only after the owner approves that phase of [heron-agent-board-and-federation.md](heron-agent-board-and-federation.md). BD0, GU1 and FD1 grep for them.
 
 ## Open questions for the owner
 
@@ -67,3 +70,4 @@ The orchestrating session adds a line here, at the start of a line, only after c
 11. **Ghost settings** (umbrella D8, C6 Q1-Q7). Recommended: accept as written.
 12. **GHOST-Chimera.** Keep using it beside Heron? If yes, a read-only metadata bridge needs its own design; if no, nothing to do.
 13. **Owner actions outside the code:** create the Entra app and set the repository variables `HERON_GOOGLE_OAUTH_CLIENT_ID` and `HERON_MICROSOFT_OAUTH_CLIENT_ID` (F06); decide whether to take the Google client through verification to Production (the only end to the 7-day sign-out); in the ADAM repository, bump rusqlite to 0.43 and gate the embedder-download tests before any crate linking is considered.
+14. **Agent board and federation** ([heron-agent-board-and-federation.md](heron-agent-board-and-federation.md) Open Questions): approve Phases B, G and F separately; recommended defaults: caps of 6 turns and 200,000 tokens per owner post; MCP for the local guest door; an A2A subset with Heron signatures for peers; no Heron-run relay (the owner's own tunnel); every share read asks; new peers are inbox-only.
