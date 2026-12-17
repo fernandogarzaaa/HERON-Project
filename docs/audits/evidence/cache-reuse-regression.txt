@@ -1,0 +1,15 @@
+---- memory::tests::a_repeated_read_returns_the_same_vectors_until_a_fact_changes stdout ----
+
+thread 'memory::tests::a_repeated_read_returns_the_same_vectors_until_a_fact_changes' (66249920) panicked at src/memory.rs:697:9:
+unchanged reads must share the decoded snapshot
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    memory::tests::a_repeated_read_returns_the_same_vectors_until_a_fact_changes
+
+test result: FAILED. 52 passed; 1 failed; 1 ignored; 0 measured; 1166 filtered out; finished in 2.48s
+
+error: test failed, to rerun pass `-p heron --lib`
+
+*** result: Failure(101)

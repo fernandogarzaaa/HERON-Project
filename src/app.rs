@@ -1596,6 +1596,9 @@ impl App {
         let due = self.store.due_schedules(crate::util::now_ts()).unwrap_or_default();
         let mut ran = 0;
         for job in &due {
+            if self.paused() {
+                break;
+            }
             // Before the risk notice is accepted nothing runs, and nothing is claimed: a one-shot
             // reminder stays due and runs once the notice is accepted.
             if self.refuse_before_notice(job) {
@@ -4240,6 +4243,59 @@ mod tests {
         assert_eq!(app.run_due_schedules().await, 0);
         app.set_paused(false);
         assert_eq!(app.run_due_schedules().await, 1);
+    }
+
+    #[tokio::test]
+    async fn pausing_during_a_job_leaves_the_next_job_due_until_resumed() {
+        struct BlockingFirstCall {
+            started: tokio::sync::Notify,
+            release: tokio::sync::Notify,
+            calls: std::sync::atomic::AtomicUsize,
+        }
+
+        #[async_trait::async_trait]
+        impl Llm for BlockingFirstCall {
+            async fn chat(&self, _req: crate::llm::ChatRequest, _on_delta: crate::llm::DeltaFn<'_>) -> Result<crate::llm::ChatResponse> {
+                if self.calls.fetch_add(1, Ordering::SeqCst) == 0 {
+                    self.started.notify_one();
+                    self.release.notified().await;
+                }
+                Ok(crate::llm::ChatResponse { message: Message::assistant("Done."), usage: Default::default(), model: "blocked-job".into() })
+            }
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let mut cfg = Config { home: dir.path().join("home"), ..Default::default() };
+        cfg.agent.auto_memory = false;
+        let model = Arc::new(BlockingFirstCall {
+            started: tokio::sync::Notify::new(),
+            release: tokio::sync::Notify::new(),
+            calls: std::sync::atomic::AtomicUsize::new(0),
+        });
+        let app = App::assemble(cfg, dir.path().join("ws"), Store::in_memory().unwrap(), model.clone()).await.unwrap();
+        crate::risk_notice::accept_current(&app.store).unwrap();
+        app.store.add_schedule("first", "", "first job", 1, "").unwrap();
+        let second = app.store.add_schedule("second", "", "second job", 2, "").unwrap();
+        let run = async { app.run_due_schedules().await };
+        let pause = async {
+            model.started.notified().await;
+            app.set_paused(true);
+            model.release.notify_one();
+        };
+        let (ran, ()) = tokio::time::timeout(std::time::Duration::from_secs(10), async { tokio::join!(run, pause) }).await.unwrap();
+        assert_eq!(ran, 1, "pausing prevents the next due job from starting");
+        assert_eq!(model.calls.load(Ordering::SeqCst), 1);
+        let waiting = app.store.get_schedule(second).unwrap();
+        assert!(waiting.enabled);
+        assert_eq!(waiting.next_run, Some(2));
+        assert_eq!(waiting.last_run, None);
+        assert!(app.store.list_runs(second, 10).unwrap().is_empty());
+        assert!(app.store.job_runs(10).unwrap().iter().all(|run| run.0 != "second"));
+        assert_eq!(app.run_due_schedules().await, 0);
+        app.set_paused(false);
+        assert_eq!(app.run_due_schedules().await, 1);
+        assert_eq!(model.calls.load(Ordering::SeqCst), 2);
+        assert_eq!(app.run_due_schedules().await, 0);
     }
 
     #[tokio::test]

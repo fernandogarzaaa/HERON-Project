@@ -1,0 +1,71 @@
+{
+  "verdict": "NOT VERIFIED: incomplete within execution budget",
+  "threshold_percent": 70,
+  "budget_seconds": 600,
+  "stopped_after_seconds": 590.2688184159342,
+  "planned_mutants": [
+    "src/app.rs:1593:9: replace App::run_due_schedules -> usize with 0",
+    "src/app.rs:1593:9: replace App::run_due_schedules -> usize with 1",
+    "src/memory.rs:242:9: replace Memory::vectors -> Result<EmbeddingSnapshot> with Ok(Default::default())",
+    "src/memory.rs:256:42: replace == with != in Memory::vectors",
+    "src/memory.rs:304:9: replace Memory::save_detailed -> Result<Saved> with Ok(Default::default())",
+    "src/memory.rs:318:20: replace >= with < in Memory::save_detailed",
+    "src/memory.rs:319:89: delete ! in Memory::save_detailed",
+    "src/memory.rs:457:9: replace Memory::rank -> Result<Vec<MemoryItem>> with Ok(vec![])",
+    "src/memory.rs:457:9: replace Memory::rank -> Result<Vec<MemoryItem>> with Ok(vec![Default::default()])",
+    "src/store.rs:1306:9: replace Store::store_embeddings with ()",
+    "src/store.rs:1428:9: replace Store::list_memories -> Result<Vec<MemoryItem>> with Ok(vec![])",
+    "src/store.rs:1428:9: replace Store::list_memories -> Result<Vec<MemoryItem>> with Ok(vec![Default::default()])",
+    "src/store.rs:1432:9: replace Store::list_memories_filtered -> Result<Vec<MemoryItem>> with Ok(vec![])",
+    "src/store.rs:1432:9: replace Store::list_memories_filtered -> Result<Vec<MemoryItem>> with Ok(vec![Default::default()])"
+  ],
+  "completed_mutants": [
+    {
+      "name": "src/app.rs:1593:9: replace App::run_due_schedules -> usize with 0",
+      "outcome": "CaughtMutant",
+      "phase_seconds": {
+        "Build": 36.943010416999996,
+        "Test": 12.7077135
+      }
+    },
+    {
+      "name": "src/app.rs:1593:9: replace App::run_due_schedules -> usize with 1",
+      "outcome": "CaughtMutant",
+      "phase_seconds": {
+        "Build": 26.60243025,
+        "Test": 12.017748833
+      }
+    },
+    {
+      "name": "src/memory.rs:242:9: replace Memory::vectors -> Result<EmbeddingSnapshot> with Ok(Default::default())",
+      "outcome": "CaughtMutant",
+      "phase_seconds": {
+        "Build": 24.773656708,
+        "Test": 3.47949725
+      }
+    },
+    {
+      "name": "src/memory.rs:256:42: replace == with != in Memory::vectors",
+      "outcome": "MissedMutant",
+      "phase_seconds": {
+        "Build": 22.751772833,
+        "Test": 3.785874208
+      }
+    },
+    {
+      "name": "src/memory.rs:304:9: replace Memory::save_detailed -> Result<Saved> with Ok(Default::default())",
+      "outcome": "Unviable",
+      "phase_seconds": {
+        "Build": 4.990076208
+      }
+    }
+  ],
+  "baseline": {
+    "outcome": "Success",
+    "phase_seconds": {
+      "Build": 410.695577292,
+      "Test": 4.804941167
+    }
+  },
+  "score_percent": null
+}
