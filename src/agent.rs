@@ -917,14 +917,14 @@ impl Agent {
 
     /// Call one tool on behalf of an automation step, through exactly the same checks as a tool call the
     /// model makes (permissions, approvals, the outside-content rule, audit). Returns the raw output, or
-    /// the refusal or error message.
-    pub async fn call_tool(&self, ctx: &ToolCtx, name: &str, args: &Value) -> std::result::Result<String, String> {
+    /// the refusal or error, told apart by how the call ended and never by its text.
+    pub async fn call_tool(&self, ctx: &ToolCtx, name: &str, args: &Value) -> std::result::Result<String, crate::workflow::ToolError> {
         let call = ToolCall { id: format!("auto_{}", uuid::Uuid::new_v4().simple()), kind: "function".into(), function: crate::llm::FunctionCall { name: name.to_string(), arguments: args.to_string() } };
-        let out = self.execute_call(&call, ctx, &null_sink()).await;
-        if out.starts_with("Permission denied") || out.starts_with("Error:") {
-            Err(out)
-        } else {
-            Ok(crate::util::unwrap_untrusted(&out).to_string())
+        let done = self.execute_typed(&call, ctx, &null_sink()).await;
+        match done.settled {
+            Settled::Ran => Ok(crate::util::unwrap_untrusted(&done.text).to_string()),
+            Settled::Refused => Err(crate::workflow::ToolError::Refused(done.text)),
+            Settled::Failed => Err(crate::workflow::ToolError::Failed(done.text)),
         }
     }
 
@@ -956,30 +956,61 @@ fn note_network(store: &crate::store::Store, session_id: &str, args: &Value, sum
     crate::egress::record(store, crate::egress::Note { host: &host, surface: &surface, agent: &agent, session_id, bytes, allowed, approval_id: &approval });
 }
 
+/// How a tool call ended. Code that must tell a refusal from a failure from a result reads this,
+/// never the text: a tool's own output can start with any words.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Settled {
+    Ran,
+    Failed,
+    Refused,
+}
+
+/// A finished call: the text for the model, how it ended, and whether the text came from outside
+/// Heron. `outside` is true whenever the call was not known to be clean.
+pub(crate) struct Done {
+    pub text: String,
+    pub settled: Settled,
+    pub outside: bool,
+}
+
+impl Done {
+    fn clean(text: String, settled: Settled) -> Self {
+        Self { text, settled, outside: false }
+    }
+}
+
 impl Agent {
 
     /// Execute one tool call through the permission gate. Always returns text for the model (errors included).
     pub(crate) fn execute_call<'a>(&'a self, call: &'a ToolCall, ctx: &'a ToolCtx, sink: &'a EventSink) -> BoxFuture<'a, String> {
+        Box::pin(async move { self.execute_typed(call, ctx, sink).await.text })
+    }
+
+    /// [`Agent::execute_call`], with how the call ended beside its text.
+    pub(crate) fn execute_typed<'a>(&'a self, call: &'a ToolCall, ctx: &'a ToolCtx, sink: &'a EventSink) -> BoxFuture<'a, Done> {
         Box::pin(async move {
             let name = call.function.name.as_str();
             let args: Value = match serde_json::from_str(&call.function.arguments) {
                 Ok(v @ Value::Object(_)) => v,
-                _ => return format!("Error: arguments for '{name}' were not a valid JSON object. Call the tool again with valid JSON."),
+                _ => return Done::clean(format!("Error: arguments for '{name}' were not a valid JSON object. Call the tool again with valid JSON."), Settled::Failed),
             };
 
             // Computer use's tool lock: while this session's driving permit is live, only the permit's tools run.
             if let Some(refusal) = crate::computer::bridge::lock_refusal(&ctx.cfg.home, &ctx.session_id, name) {
-                return refusal;
+                return Done::clean(refusal, Settled::Failed);
             }
             if name == DELEGATE {
-                return self.delegate(&args, ctx, &call.id, sink).await;
+                let text = self.delegate(&args, ctx, &call.id, sink).await;
+                // A sub-agent may have read outside content; its summary is not known to be clean.
+                return Done { text, settled: Settled::Ran, outside: ctx.tainted.load(std::sync::atomic::Ordering::SeqCst) };
             }
             // Code mode: every call the program makes comes back through this function.
             if name == crate::code_mode::RUN_PROGRAM && self.cfg.agent.code_mode {
-                return self.run_program(&args, ctx, &call.id, sink).await;
+                let (text, settled) = self.run_program(&args, ctx, &call.id, sink).await;
+                return Done::clean(text, settled);
             }
             let Some(tool) = self.tools.get(name) else {
-                return format!("Error: unknown tool '{name}'. Available tools: {}", self.tools.names().join(", "));
+                return Done::clean(format!("Error: unknown tool '{name}'. Available tools: {}", self.tools.names().join(", ")), Settled::Failed);
             };
 
             let summary = tool.summary(&args);
@@ -1004,7 +1035,7 @@ impl Agent {
                 Verdict::Deny(reason) => {
                     let reason = if risk == Effect::Refused { crate::permissions::refused_text(name, &args, ctx, reason) } else { reason };
                     deny(credential_decision(risk, "denied-by-policy"), &reason, format!("blocked: {reason}"));
-                    return format!("Permission denied: {reason}. Do not retry or work around this; tell the user.");
+                    return Done::clean(format!("Permission denied: {reason}. Do not retry or work around this; tell the user."), Settled::Refused);
                 }
                 _ if gate.is_some() => {
                     let gate = gate.expect("checked above");
@@ -1015,18 +1046,18 @@ impl Agent {
                     };
                     if let Some(text) = refusal {
                         deny("denied-by-policy", text, format!("blocked: {text}"));
-                        return format!("Permission denied: {text} Do not retry or work around this; tell the user.");
+                        return Done::clean(format!("Permission denied: {text} Do not retry or work around this; tell the user."), Settled::Refused);
                     }
                     let detail = format!("{GATE_DETAIL}\n\n{}", tool.detail(&args, ctx));
                     let req = ApprovalRequest { tool: name.into(), summary: summary.clone(), risk, detail, tainted, args: args.clone(), session_id: ctx.session_id.clone(), always_rule: None, once_only: false };
                     if let Approval::Deny(reason) = self.approver.approve(&req).await {
                         let reason = reason.unwrap_or_else(|| "the user declined this action".into());
                         deny("denied-by-user", &reason, "Not allowed, so this was not done.".into());
-                        return format!("Permission denied: {reason}. Do not retry or work around this; ask the user how they want to proceed.");
+                        return Done::clean(format!("Permission denied: {reason}. Do not retry or work around this; ask the user how they want to proceed."), Settled::Refused);
                     }
                     if !crate::journal::supersede(&ctx.store, &gate).unwrap_or(false) {
                         deny("denied-by-policy", GATE_RUNNING, format!("blocked: {GATE_RUNNING}"));
-                        return format!("Permission denied: {GATE_RUNNING} Do not retry or work around this; tell the user.");
+                        return Done::clean(format!("Permission denied: {GATE_RUNNING} Do not retry or work around this; tell the user."), Settled::Refused);
                     }
                     "approved"
                 }
@@ -1071,7 +1102,7 @@ impl Agent {
                             note_network(&ctx.store, &ctx.session_id, &args, &summary, risk, false, 0);
                             sink(Event::ToolStart { id: call.id.clone(), name: name.into(), summary: preview(&summary, 160), risk });
                             sink(Event::ToolEnd { id: call.id.clone(), name: name.into(), ok: false, preview: "Not allowed, so this was not done.".into() });
-                            return format!("Permission denied: {reason}. Do not retry or work around this; ask the user how they want to proceed.");
+                            return Done::clean(format!("Permission denied: {reason}. Do not retry or work around this; ask the user how they want to proceed."), Settled::Refused);
                         }
                     }
                 }
@@ -1106,7 +1137,7 @@ impl Agent {
                     crate::journal::Guarded::NotRun(text) => {
                         self.audit(&ctx.session_id, name, &audit_args, "journal-failed", &text, tainted);
                         sink(Event::ToolEnd { id: call.id.clone(), name: name.into(), ok: false, preview: preview(&text, 200) });
-                        return format!("Error: {text}");
+                        return Done::clean(format!("Error: {text}"), Settled::Failed);
                     }
                 }
             } else {
@@ -1149,7 +1180,7 @@ impl Agent {
                 }
             }
             sink(Event::ToolEnd { id: call.id.clone(), name: name.into(), ok, preview: preview(&text, 200) });
-            text
+            Done { text, settled: if ok { Settled::Ran } else { Settled::Failed }, outside }
         })
     }
 

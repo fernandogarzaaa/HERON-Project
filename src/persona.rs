@@ -53,8 +53,14 @@ fn path(cfg: &Config) -> std::path::PathBuf {
     cfg.home.join("persona.md")
 }
 
+/// The character text for the system prompt. `save` refuses a text over [`MAX_CHARS`], but the file
+/// can be edited by hand, so the cap is applied here too.
 pub fn load(cfg: &Config) -> String {
-    std::fs::read_to_string(path(cfg)).ok().map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).unwrap_or_else(|| DEFAULT.trim().to_string())
+    std::fs::read_to_string(path(cfg))
+        .ok()
+        .map(|s| s.trim().chars().take(MAX_CHARS).collect::<String>().trim_end().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| DEFAULT.trim().to_string())
 }
 
 pub fn is_default(cfg: &Config) -> bool {
@@ -571,6 +577,16 @@ mod tests {
         assert!(save(&cfg, &"x".repeat(MAX_CHARS + 1)).is_err());
         reset(&cfg).unwrap();
         assert!(is_default(&cfg));
+    }
+
+    #[test]
+    fn a_hand_edited_persona_file_is_capped_when_loaded() {
+        let (_d, cfg, _s) = setup();
+        cfg.ensure_home().unwrap();
+        std::fs::write(path(&cfg), format!("# Who you are\n{}", "- Be terse.\n".repeat(5_000))).unwrap();
+        let loaded = load(&cfg);
+        assert!(loaded.chars().count() <= MAX_CHARS, "{} chars reached the prompt", loaded.chars().count());
+        assert!(loaded.starts_with("# Who you are"));
     }
 
     #[test]

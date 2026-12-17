@@ -423,7 +423,7 @@ struct DryHost;
 
 #[async_trait::async_trait]
 impl Host for DryHost {
-    async fn tool(&self, name: &str, args: &Value) -> std::result::Result<String, String> {
+    async fn tool(&self, name: &str, args: &Value) -> std::result::Result<String, crate::workflow::ToolError> {
         Ok(format!("(dry run: would call {name} with {})", crate::util::preview(&args.to_string(), 200)))
     }
     async fn ask(&self, prompt: &str) -> Result<String> {
