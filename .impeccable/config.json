@@ -20,6 +20,15 @@
         ],
         "createdAt": "2026-11-18T13:57:06.018Z",
         "reason": "Agent: static pass pairs dark-mode tokens with light-mode backgrounds; rendered contrast measured in headless Chrome passes AA in light and dark"
+      },
+      {
+        "rule": "pulsing-dot",
+        "value": "*",
+        "files": [
+          "assets/index.html"
+        ],
+        "createdAt": "2026-12-17T22:25:15.660Z",
+        "reason": "Claude triage 2026-12-18: the pulse is the .thinking indicator (assets/index.html:247-249), shown only while a reply is generating, so it tracks live state; pre-existing from main"
       }
     ]
   }
