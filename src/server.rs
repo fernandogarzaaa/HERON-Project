@@ -145,6 +145,7 @@ impl ServerState {
 
 mod ask_rules_api;
 mod memory_review_api;
+mod persona_api;
 mod recipes_api;
 
 type S = State<Arc<ServerState>>;
@@ -290,6 +291,11 @@ fn build_router(app: Arc<App>, token: String, loopback_only: bool, http: crate::
         .route("/connectors/custom/{id}", delete(delete_custom_connector))
         .route("/connectors/custom/{id}/api-key", post(set_connector_api_key).delete(delete_connector_api_key))
         .route("/persona", get(get_persona).post(set_persona).delete(reset_persona))
+        .route("/persona/versions", get(persona_api::list_versions))
+        .route("/persona/versions/{id}/restore", post(persona_api::restore_version))
+        .route("/persona/diff", get(persona_api::diff_versions))
+        .route("/persona/tone", post(persona_api::set_tone))
+        .route("/self", get(persona_api::get_self))
         .route("/profile", get(get_profile).post(set_profile))
         .route("/voice/utterance", post(voice_utterance))
         .route("/voice/speak", get(voice_speak))
@@ -368,6 +374,7 @@ async fn run_server(app: Arc<App>, listener: tokio::net::TcpListener, router: Ro
     tokio::spawn(app.clone().observer_loop());
     crate::telegram::spawn_if_configured(&app);
     crate::slack_bot::spawn_if_configured(&app);
+    crate::email_bot::spawn_if_configured(&app);
     axum::serve(listener, router.into_make_service_with_connect_info::<std::net::SocketAddr>()).await?;
     Ok(())
 }
@@ -522,6 +529,11 @@ pub(crate) fn save_settings(app: &App, body: &Value) -> std::result::Result<bool
     apply_settings(body, &mut preview)?;
     check_voice_settings(app, body, &preview.agent)?;
     let text = |k: &str| body.get(k).and_then(|v| v.as_str()).map(|s| s.trim().to_string());
+    // `"remove_api_key": true` deletes the saved key (the Mac's Settings › Model › Remove). An empty
+    // `api_key` still keeps it, so a form that never touched the field cannot clear it by accident.
+    if body.get("remove_api_key").and_then(Value::as_bool) == Some(true) {
+        app.cfg().store_api_key("")?;
+    }
     if let Some(key) = text("api_key").filter(|k| !k.is_empty()) {
         app.cfg().store_api_key(&key)?;
     }
@@ -2209,12 +2221,14 @@ async fn dismiss_hermes(State(st): S, Json(b): Json<Value>) -> ApiResult {
 
 async fn get_persona(State(st): S) -> ApiResult {
     let cfg = st.app.cfg();
-    Ok(Json(json!({"text": crate::persona::load(&cfg), "is_default": crate::persona::is_default(&cfg), "name": cfg.agent.name, "max": crate::persona::MAX_CHARS})))
+    let tone = crate::persona::current_traits(&st.app.store).unwrap_or_default();
+    Ok(Json(json!({"text": crate::persona::load(&cfg), "is_default": crate::persona::is_default(&cfg), "name": cfg.agent.name, "max": crate::persona::MAX_CHARS, "tone": tone.to_json()})))
 }
 
 async fn set_persona(State(st): S, Json(b): Json<Value>) -> ApiResult {
     if let Some(text) = b.get("text").and_then(|t| t.as_str()) {
-        crate::persona::save(&st.app.cfg(), text)?;
+        let change = crate::persona::Change { text: Some(text.to_string()), note: "edited in Settings".into(), ..Default::default() };
+        crate::persona::apply(&st.app.cfg(), &st.app.store, &change, crate::persona::Cause::Edit, crate::persona::Requester::settings())?;
     }
     if let Some(name) = b.get("name").and_then(|n| n.as_str()).map(str::trim).filter(|n| !n.is_empty() && n.chars().count() <= 40) {
         if name != st.app.cfg().agent.name {
@@ -2225,7 +2239,7 @@ async fn set_persona(State(st): S, Json(b): Json<Value>) -> ApiResult {
 }
 
 async fn reset_persona(State(st): S) -> ApiResult {
-    crate::persona::reset(&st.app.cfg())?;
+    crate::persona::reset_to_default(&st.app.cfg(), &st.app.store, crate::persona::Requester::settings())?;
     get_persona(State(st)).await
 }
 
@@ -3779,6 +3793,26 @@ mod tests {
         h.app.cfg().store_api_key("sk-leftover").unwrap();
         let state = h.json("GET", "/state", Value::Null).await;
         assert_eq!((&state["has_key"], &state["model_ready"], &state["provider"]), (&json!(false), &json!(true), &json!("claude-cli")));
+    }
+
+    #[tokio::test]
+    async fn settings_save_and_remove_the_api_key_without_echoing_it() {
+        let h = harness(scripted(vec![]), true, |_| {}).await;
+        let saved = h.json("POST", "/settings", json!({"api_key": "sk-ant-test", "base_url": "https://api.anthropic.com/v1", "model": "claude-sonnet-5-5", "provider": "http"})).await;
+        assert_eq!((&saved["key_source"], &saved["base_url"], &saved["model"], &saved["provider"]), (&json!("saved"), &json!("https://api.anthropic.com/v1"), &json!("claude-sonnet-5-5"), &json!("http")));
+        assert!(!saved.to_string().contains("sk-ant-test"), "the key is never sent back");
+        assert_eq!(h.app.cfg().stored_api_key().as_deref(), Some("sk-ant-test"));
+        // An empty key keeps the saved one.
+        assert_eq!(h.json("POST", "/settings", json!({"api_key": ""})).await["key_source"], "saved");
+        // A bad value in the same body changes nothing, the key included.
+        assert_eq!(h.send("POST", "/settings", json!({"remove_api_key": true, "base_url": "ftp://nope"})).await.status, 400);
+        assert_eq!(h.app.cfg().stored_api_key().as_deref(), Some("sk-ant-test"));
+        let removed = h.json("POST", "/settings", json!({"remove_api_key": true})).await;
+        assert_eq!(removed["key_source"], "none");
+        assert_eq!(h.app.cfg().stored_api_key(), None);
+        // Removing and saving in one body leaves the new key.
+        h.json("POST", "/settings", json!({"remove_api_key": true, "api_key": "sk-openai-new"})).await;
+        assert_eq!(h.app.cfg().stored_api_key().as_deref(), Some("sk-openai-new"));
     }
 
     #[tokio::test]

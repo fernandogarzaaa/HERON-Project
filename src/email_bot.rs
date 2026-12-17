@@ -1,0 +1,676 @@
+//! Email: Heron's own mailbox (docs/designs/bot-everywhere.md, "Heron identity").
+//!
+//! A dedicated mailbox the owner made for Heron, signed in with an app password. Heron receives
+//! with IMAP IDLE (RFC 2177), falling back to a poll every 60 seconds where the server has no IDLE,
+//! and keeps `mail.rs`'s read-only habit: the inbox is opened with EXAMINE, messages are fetched
+//! with `BODY.PEEK`, and Heron remembers the last UID it handled (with UIDVALIDITY) instead of
+//! changing flags. Mail that was already there when Heron first connects is not answered.
+//!
+//! A `From:` header can be forged, so a sender counts only when it is allowed **and** the topmost
+//! `Authentication-Results` header (the one the receiving provider adds) shows `dmarc=pass` for the
+//! `From` domain, or an aligned `dkim=pass`. Mail where Heron is only in CC, auto-replies, bounces
+//! and list mail are ignored. Replies go out over SMTP submission (465 implicit TLS, or 587 with
+//! STARTTLS) to the sender only, threaded with `In-Reply-To` and `References`, and marked
+//! `Auto-Submitted: auto-replied` so two bots cannot loop. The password is read from the vault and
+//! never logged.
+
+use crate::app::App;
+use crate::bot_channel::{self, Delivery, Gateway, Heard, Surface, Transport};
+use crate::mail::{header_value, quote, Conn};
+use anyhow::{anyhow, bail, Context, Result};
+use async_trait::async_trait;
+use base64::Engine;
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::sync::Arc;
+use std::time::Duration;
+use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
+
+const BODY_BYTES: usize = 8000;
+/// A reply body Heron will send.
+const MAX_CHARS: usize = 20_000;
+/// RFC 2177: re-issue IDLE at least every 29 minutes.
+const IDLE_SECS: u64 = 25 * 60;
+
+/// Start the email supervisor. It does nothing (and reads no secret) until the owner connects the
+/// mailbox and turns email on.
+pub fn spawn_if_configured(app: &Arc<App>) {
+    bot_channel::supervise(app, Surface::Email, |app| Box::pin(connect(app)));
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Mailbox {
+    address: String,
+    imap_host: String,
+    imap_port: u16,
+    smtp_host: String,
+    smtp_port: u16,
+}
+
+fn mailbox(app: &App) -> Result<Mailbox> {
+    let store = &app.store;
+    let get = |key: &str| bot_channel::setting(store, Surface::Email, key);
+    let address = get("address").ok_or_else(|| anyhow!("set Heron's address: heron bot set email address heron@example.com"))?.to_ascii_lowercase();
+    if !address.contains('@') {
+        bail!("'{address}' is not an email address");
+    }
+    Ok(Mailbox {
+        address,
+        imap_host: get("imap_host").ok_or_else(|| anyhow!("set the IMAP host: heron bot set email imap_host imap.gmail.com"))?,
+        imap_port: get("imap_port").and_then(|p| p.parse().ok()).unwrap_or(993),
+        smtp_host: get("smtp_host").ok_or_else(|| anyhow!("set the SMTP host: heron bot set email smtp_host smtp.gmail.com"))?,
+        smtp_port: get("smtp_port").and_then(|p| p.parse().ok()).unwrap_or(465),
+    })
+}
+
+async fn connect(app: Arc<App>) -> Result<()> {
+    let mailbox = match mailbox(&app) {
+        Ok(found) => found,
+        Err(err) => {
+            eprintln!("HERON Email: {err}");
+            tokio::time::sleep(Duration::from_secs(30)).await;
+            return Ok(());
+        }
+    };
+    let password = bot_channel::secret(&app.cfg(), "email_password")?;
+    run(app, mailbox, password).await
+}
+
+/// TLS to a mail server, or plain TCP to this computer (tests only).
+async fn mail_stream(host: &str, port: u16) -> Result<Box<dyn bot_channel::Io>> {
+    if host == "127.0.0.1" {
+        let tcp = tokio::net::TcpStream::connect((host, port)).await.with_context(|| format!("could not reach {host}:{port}"))?;
+        return Ok(Box::new(tcp));
+    }
+    bot_channel::tls_stream(host, port).await
+}
+
+// ---------------- reading ----------------
+
+/// The address inside a `From:`/`To:` value, lowercased.
+fn addresses(value: &str) -> Vec<String> {
+    value
+        .split(',')
+        .filter_map(|part| {
+            let part = part.trim();
+            let inner = match (part.rfind('<'), part.rfind('>')) {
+                (Some(a), Some(b)) if a < b => &part[a + 1..b],
+                _ => part,
+            };
+            let inner = inner.trim().trim_matches('"').to_ascii_lowercase();
+            (inner.contains('@') && !inner.chars().any(|c| c.is_whitespace() || c.is_control())).then_some(inner)
+        })
+        .collect()
+}
+
+fn domain(address: &str) -> &str {
+    address.rsplit_once('@').map(|(_, d)| d).unwrap_or("")
+}
+
+/// The topmost `Authentication-Results` (the receiving provider's) passes DMARC for the `From`
+/// domain, or DKIM with a signing domain aligned with it.
+fn authenticated(headers: &str, from: &str) -> bool {
+    let results = header_value(headers, "Authentication-Results").to_ascii_lowercase();
+    let from_domain = domain(from);
+    if from_domain.is_empty() {
+        return false;
+    }
+    let clauses: Vec<&str> = results.split(';').map(str::trim).collect();
+    let field = |clause: &str, key: &str| clause.split_whitespace().find_map(|w| w.strip_prefix(key)).map(|v| v.trim_matches(['"', '(', ')']).to_string());
+    let dmarc = clauses.iter().any(|c| c.starts_with("dmarc=pass") && field(c, "header.from=").is_some_and(|d| d == from_domain));
+    let dkim = clauses.iter().any(|c| {
+        c.starts_with("dkim=pass") && field(c, "header.d=").or_else(|| field(c, "header.i=").map(|i| domain(&i).to_string())).is_some_and(|d| d == from_domain || from_domain.ends_with(&format!(".{d}")))
+    });
+    dmarc || dkim
+}
+
+/// Auto-replies, bounces and list mail are never answered (RFC 3834).
+fn automated(headers: &str, from: &str) -> bool {
+    let auto = header_value(headers, "Auto-Submitted").to_ascii_lowercase();
+    let precedence = header_value(headers, "Precedence").to_ascii_lowercase();
+    let local = from.split('@').next().unwrap_or("");
+    (!auto.is_empty() && auto != "no")
+        || !header_value(headers, "List-Id").is_empty()
+        || !header_value(headers, "List-Unsubscribe").is_empty()
+        || matches!(precedence.as_str(), "bulk" | "list" | "junk" | "auto_reply")
+        || matches!(local, "mailer-daemon" | "postmaster" | "noreply" | "no-reply" | "donotreply")
+}
+
+/// A short, stable id for a long Message-ID.
+fn short(id: &str) -> String {
+    let digest = Sha256::digest(id.as_bytes());
+    digest.iter().take(10).map(|b| format!("{b:02x}")).collect()
+}
+
+/// What a reply to a thread needs, kept per thread.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+struct ReplyTo {
+    message_id: String,
+    references: String,
+    subject: String,
+}
+
+fn reply_key(thread: &str) -> String {
+    format!("bot:email:reply:{thread}")
+}
+
+/// One fetched message as a heard message, plus what a reply to it needs. None for mail Heron
+/// does not answer at all.
+fn heard_from(headers: &str, body: &[u8], me: &str) -> Option<(Heard, ReplyTo)> {
+    let from = addresses(&header_value(headers, "From")).into_iter().next()?;
+    let to = addresses(&header_value(headers, "To"));
+    let message_id = header_value(headers, "Message-ID");
+    if message_id.is_empty() {
+        return None;
+    }
+    let references = header_value(headers, "References");
+    let in_reply_to = header_value(headers, "In-Reply-To");
+    let root = references.split_whitespace().next().map(str::to_string).filter(|r| !r.is_empty()).or_else(|| (!in_reply_to.is_empty()).then(|| in_reply_to.clone())).unwrap_or_else(|| message_id.clone());
+    let subject = crate::mail::decode_header(&header_value(headers, "Subject"));
+    let text = crate::mail::body_text(&header_value(headers, "Content-Type"), &header_value(headers, "Content-Transfer-Encoding"), body);
+    // Heron answers mail sent to it, not mail it is copied on.
+    let addressed = to.iter().any(|a| a == me);
+    let from_bot = from == me || automated(headers, &from) || !authenticated(headers, &from);
+    let thread = short(&root);
+    let heard = Heard {
+        surface: Surface::Email,
+        account_id: me.to_string(),
+        chat_id: from.clone(),
+        sender_id: from.clone(),
+        sender_name: from.clone(),
+        message_id: short(&message_id),
+        thread_id: Some(thread),
+        text: format!("Subject: {subject}\n\n{text}").trim().to_string(),
+        direct: addressed,
+        mentioned: addressed,
+        from_bot,
+    };
+    let refs = if references.is_empty() { message_id.clone() } else { format!("{references} {message_id}") };
+    Some((heard, ReplyTo { message_id, references: refs, subject }))
+}
+
+/// Where the reader left off in this mailbox: UIDVALIDITY and the last UID handled.
+fn cursor(store: &crate::store::Store) -> Option<(u64, u64)> {
+    let text = store.kv_get("bot:email:cursor")?;
+    let (validity, uid) = text.split_once(':')?;
+    Some((validity.parse().ok()?, uid.parse().ok()?))
+}
+
+fn bracket_number(items: &[crate::mail::Untagged], key: &str) -> Option<u64> {
+    items.iter().find_map(|u| {
+        let at = u.text.find(&format!("[{key} "))?;
+        u.text[at + key.len() + 2..].split(']').next()?.trim().parse().ok()
+    })
+}
+
+/// The UID in a FETCH response line.
+fn fetched_uid(text: &str) -> Option<u64> {
+    let upper = text.to_ascii_uppercase();
+    let at = upper.find("UID ")?;
+    upper[at + 4..].split(|c: char| !c.is_ascii_digit()).next()?.parse().ok()
+}
+
+enum Woke {
+    NewMail,
+    Timeout,
+    Stop,
+}
+
+/// RFC 2177 IDLE: wait for `EXISTS`, a timeout, or the gateway to stop, then `DONE`.
+async fn idle<S: AsyncRead + AsyncWrite + Unpin>(c: &mut Conn<S>, gateway: &Gateway) -> Result<Woke> {
+    c.tag += 1;
+    let tag = format!("k{}", c.tag);
+    c.stream.get_mut().write_all(format!("{tag} IDLE\r\n").as_bytes()).await?;
+    c.stream.get_mut().flush().await?;
+    let first = c.line().await?;
+    if !first.starts_with('+') {
+        bail!("the mail server would not IDLE");
+    }
+    let until = tokio::time::Instant::now() + Duration::from_secs(IDLE_SECS);
+    let woke = loop {
+        if gateway.superseded() {
+            break Woke::Stop;
+        }
+        if tokio::time::Instant::now() >= until {
+            break Woke::Timeout;
+        }
+        let mut buf = Vec::new();
+        match tokio::time::timeout(Duration::from_secs(1), c.stream.read_until(b'\n', &mut buf)).await {
+            Err(_) => continue,
+            Ok(Ok(0)) | Ok(Err(_)) => bail!("the mail server closed the connection"),
+            Ok(Ok(_)) => {
+                let line = String::from_utf8_lossy(&buf).to_ascii_uppercase();
+                if line.contains(" EXISTS") {
+                    break Woke::NewMail;
+                }
+            }
+        }
+    };
+    c.stream.get_mut().write_all(b"DONE\r\n").await?;
+    c.stream.get_mut().flush().await?;
+    loop {
+        let line = c.line().await?;
+        if line.starts_with(&format!("{tag} ")) {
+            break;
+        }
+    }
+    Ok(woke)
+}
+
+/// Fetch everything after the cursor, hand each message to the gateway, and move the cursor.
+async fn read_new<S: AsyncRead + AsyncWrite + Unpin>(c: &mut Conn<S>, gateway: &Arc<Gateway>, me: &str) -> Result<()> {
+    let store = &gateway.app.store;
+    let examined = c.command("EXAMINE INBOX").await.context("could not open the inbox")?;
+    let validity = bracket_number(&examined, "UIDVALIDITY").unwrap_or(0);
+    let next = bracket_number(&examined, "UIDNEXT").unwrap_or(1);
+    let last = match cursor(store) {
+        Some((v, uid)) if v == validity => uid,
+        // First connection, or the mailbox was rebuilt: start from now, never answer old mail.
+        _ => {
+            let start = next.saturating_sub(1);
+            store.kv_set("bot:email:cursor", &format!("{validity}:{start}"))?;
+            start
+        }
+    };
+    if next <= last + 1 {
+        return Ok(());
+    }
+    let fetched = c.command(&format!("UID FETCH {}:* (UID BODY.PEEK[HEADER] BODY.PEEK[TEXT]<0.{BODY_BYTES}>)", last + 1)).await.context("could not read new mail")?;
+    let mut newest = last;
+    for item in fetched {
+        let Some(uid) = fetched_uid(&item.text) else { continue };
+        // `n:*` always returns the newest message, even when it is older than `n`.
+        if uid <= last {
+            continue;
+        }
+        newest = newest.max(uid);
+        let headers = item.literals.iter().find(|(l, _)| l.to_ascii_uppercase().contains("BODY[HEADER]")).map(|(_, d)| String::from_utf8_lossy(d).to_string()).unwrap_or_default();
+        let body = item.literals.iter().find(|(l, _)| l.to_ascii_uppercase().contains("BODY[TEXT]")).map(|(_, d)| d.clone()).unwrap_or_default();
+        if let Some((heard, reply)) = heard_from(&headers, &body, me) {
+            if let Some(thread) = &heard.thread_id {
+                let _ = store.kv_set(&reply_key(thread), &serde_json::to_string(&reply)?);
+            }
+            gateway.hear(heard).await;
+        }
+    }
+    store.kv_set("bot:email:cursor", &format!("{validity}:{newest}"))?;
+    Ok(())
+}
+
+async fn imap_session(gateway: &Arc<Gateway>, mailbox: &Mailbox, password: &str) -> Result<()> {
+    let stream = mail_stream(&mailbox.imap_host, mailbox.imap_port).await?;
+    let mut c = Conn::new(stream);
+    let greeting = c.line().await?;
+    if !greeting.starts_with("* OK") {
+        bail!("unexpected greeting from the mail server");
+    }
+    c.command(&format!("LOGIN {} {}", quote(&mailbox.address), quote(password))).await.map_err(|_| anyhow!("the mail server refused Heron's sign-in; check the address and the app password"))?;
+    let caps = c.command("CAPABILITY").await?;
+    let can_idle = caps.iter().any(|u| u.text.to_ascii_uppercase().split_whitespace().any(|w| w == "IDLE"));
+    loop {
+        read_new(&mut c, gateway, &mailbox.address).await?;
+        if can_idle {
+            match idle(&mut c, gateway).await? {
+                Woke::Stop => break,
+                Woke::NewMail | Woke::Timeout => continue,
+            }
+        } else {
+            for _ in 0..60 {
+                if gateway.superseded() {
+                    let _ = c.command("LOGOUT").await;
+                    return Ok(());
+                }
+                tokio::time::sleep(Duration::from_secs(1)).await;
+            }
+        }
+    }
+    let _ = c.command("LOGOUT").await;
+    Ok(())
+}
+
+// ---------------- sending ----------------
+
+struct Smtp {
+    mailbox: Mailbox,
+    password: String,
+    store: crate::store::Store,
+}
+
+/// One SMTP reply: its code and whether it was the last line.
+async fn smtp_reply<S: AsyncRead + Unpin>(reader: &mut BufReader<S>) -> Result<u16> {
+    loop {
+        let mut line = String::new();
+        if reader.read_line(&mut line).await? == 0 {
+            bail!("the mail server closed the connection");
+        }
+        let code = line.get(..3).and_then(|c| c.parse::<u16>().ok()).ok_or_else(|| anyhow!("the mail server sent an unreadable reply"))?;
+        if line.as_bytes().get(3) != Some(&b'-') {
+            return Ok(code);
+        }
+    }
+}
+
+async fn smtp_step<S: AsyncRead + AsyncWrite + Unpin>(reader: &mut BufReader<S>, line: &str, want: u16) -> Result<u16> {
+    reader.get_mut().write_all(line.as_bytes()).await?;
+    reader.get_mut().flush().await?;
+    let code = smtp_reply(reader).await?;
+    if code / 100 != want / 100 {
+        // The code alone: some servers echo the command, and AUTH carries the password.
+        bail!(SmtpRefused(code));
+    }
+    Ok(code)
+}
+
+#[derive(Debug)]
+struct SmtpRefused(u16);
+
+impl std::fmt::Display for SmtpRefused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "the mail server refused the message (SMTP {})", self.0)
+    }
+}
+
+impl std::error::Error for SmtpRefused {}
+
+/// No CR or LF can reach a header from outside text.
+fn header_safe(text: &str) -> String {
+    text.chars().map(|c| if c.is_control() { ' ' } else { c }).collect::<String>().trim().to_string()
+}
+
+/// RFC 2047 for a subject that is not plain ASCII.
+fn encode_subject(subject: &str) -> String {
+    if subject.is_ascii() {
+        subject.to_string()
+    } else {
+        format!("=?UTF-8?B?{}?=", base64::engine::general_purpose::STANDARD.encode(subject.as_bytes()))
+    }
+}
+
+/// The whole reply message, dot-stuffed and ready for DATA.
+fn compose(from: &str, to: &str, reply: &ReplyTo, text: &str) -> String {
+    let subject = header_safe(&reply.subject);
+    let subject = if subject.to_ascii_lowercase().starts_with("re:") { subject } else { format!("Re: {subject}") };
+    let id = format!("<{}@{}>", uuid::Uuid::new_v4().simple(), domain(from));
+    let body = base64::engine::general_purpose::STANDARD.encode(text.as_bytes());
+    let wrapped: Vec<String> = body.as_bytes().chunks(76).map(|c| String::from_utf8_lossy(c).to_string()).collect();
+    let mut message = String::new();
+    message.push_str(&format!("From: Heron <{from}>\r\nTo: <{to}>\r\nSubject: {}\r\nDate: {}\r\nMessage-ID: {id}\r\n", encode_subject(&subject), chrono::Utc::now().to_rfc2822()));
+    if !reply.message_id.is_empty() {
+        message.push_str(&format!("In-Reply-To: {}\r\nReferences: {}\r\n", header_safe(&reply.message_id), header_safe(&reply.references)));
+    }
+    message.push_str("Auto-Submitted: auto-replied\r\nMIME-Version: 1.0\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Transfer-Encoding: base64\r\n\r\n");
+    message.push_str(&wrapped.join("\r\n"));
+    message.push_str("\r\n");
+    message
+}
+
+impl Smtp {
+    async fn send(&self, to: &str, message: &str) -> Result<()> {
+        let mb = &self.mailbox;
+        let auth = base64::engine::general_purpose::STANDARD.encode(format!("\0{}\0{}", mb.address, self.password));
+        let local = mb.smtp_host == "127.0.0.1";
+        let stream: Box<dyn bot_channel::Io> = if mb.smtp_port == 465 && !local {
+            bot_channel::tls_stream(&mb.smtp_host, mb.smtp_port).await?
+        } else {
+            let tcp = tokio::net::TcpStream::connect((mb.smtp_host.as_str(), mb.smtp_port)).await.with_context(|| format!("could not reach {}:{}", mb.smtp_host, mb.smtp_port))?;
+            if local {
+                Box::new(tcp)
+            } else {
+                // 587: STARTTLS before anything that carries a password.
+                let mut reader = BufReader::new(tcp);
+                if smtp_reply(&mut reader).await? != 220 {
+                    bail!("the mail server did not greet Heron");
+                }
+                smtp_step(&mut reader, "EHLO heron\r\n", 250).await?;
+                smtp_step(&mut reader, "STARTTLS\r\n", 220).await?;
+                let tcp = reader.into_inner();
+                Box::new(starttls(&mb.smtp_host, tcp).await?)
+            }
+        };
+        let mut reader = BufReader::new(stream);
+        let upgraded = mb.smtp_port != 465 && !local;
+        if !upgraded && smtp_reply(&mut reader).await? != 220 {
+            bail!("the mail server did not greet Heron");
+        }
+        smtp_step(&mut reader, "EHLO heron\r\n", 250).await?;
+        smtp_step(&mut reader, &format!("AUTH PLAIN {auth}\r\n"), 235).await.map_err(|_| anyhow!("the mail server refused Heron's sign-in; check the app password"))?;
+        smtp_step(&mut reader, &format!("MAIL FROM:<{}>\r\n", mb.address), 250).await?;
+        smtp_step(&mut reader, &format!("RCPT TO:<{}>\r\n", header_safe(to)), 250).await?;
+        smtp_step(&mut reader, "DATA\r\n", 354).await?;
+        let stuffed: String = message.split("\r\n").map(|l| if l.starts_with('.') { format!(".{l}") } else { l.to_string() }).collect::<Vec<_>>().join("\r\n");
+        smtp_step(&mut reader, &format!("{stuffed}\r\n.\r\n"), 250).await?;
+        let _ = smtp_step(&mut reader, "QUIT\r\n", 221).await;
+        Ok(())
+    }
+}
+
+async fn starttls(host: &str, tcp: tokio::net::TcpStream) -> Result<tokio_rustls::client::TlsStream<tokio::net::TcpStream>> {
+    use tokio_rustls::rustls;
+    let mut roots = rustls::RootCertStore::empty();
+    for cert in rustls_native_certs::load_native_certs().certs {
+        let _ = roots.add(cert);
+    }
+    #[allow(deprecated)] // ring's provider is the one this process already uses
+    let config = rustls::ClientConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider())).with_safe_default_protocol_versions()?.with_root_certificates(roots).with_no_client_auth();
+    let name = rustls::pki_types::ServerName::try_from(host.to_string()).map_err(|_| anyhow!("'{host}' is not a valid server name"))?;
+    tokio_rustls::TlsConnector::from(Arc::new(config)).connect(name, tcp).await.with_context(|| format!("could not establish a secure connection to {host}"))
+}
+
+#[async_trait]
+impl Transport for Smtp {
+    async fn post(&self, chat_id: &str, thread_id: Option<&str>, text: &str) -> Delivery {
+        let reply: ReplyTo = thread_id.and_then(|t| self.store.kv_get(&reply_key(t))).and_then(|v| serde_json::from_str(&v).ok()).unwrap_or_default();
+        let message = compose(&self.mailbox.address, chat_id, &reply, text);
+        match self.send(chat_id, &message).await {
+            Ok(()) => Delivery::Sent(None),
+            Err(err) => match err.downcast_ref::<SmtpRefused>() {
+                Some(SmtpRefused(code)) if *code >= 500 => Delivery::Refused,
+                _ => Delivery::Retry { after: Some(60) },
+            },
+        }
+    }
+
+    fn max_chars(&self) -> usize {
+        MAX_CHARS
+    }
+}
+
+async fn run(app: Arc<App>, mailbox: Mailbox, password: String) -> Result<()> {
+    let smtp = Smtp { mailbox: mailbox.clone(), password: password.clone(), store: app.store.clone() };
+    let gateway = Gateway::new(app, Surface::Email, &mailbox.address, Arc::new(smtp))?;
+    let _outbox = gateway.start_outbox();
+    loop {
+        if gateway.superseded() {
+            return Ok(());
+        }
+        imap_session(&gateway, &mailbox, &password).await?;
+        // A session ends on stop or after the server's own limit (Gmail: about a day); go again.
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::bot_channel::tests::{app_with, until};
+    use crate::bot_channel::{allow, turn_on, Who};
+    use crate::llm::Message;
+    use std::sync::Mutex;
+
+    const ME: &str = "heron@example.com";
+
+    fn headers(from: &str, to: &str, auth: &str, extra: &str) -> String {
+        format!("Authentication-Results: mx.example.com; dkim=pass header.i=@example.org header.s=s1; spf=pass smtp.mailfrom={from}; {auth}\r\nAuthentication-Results: evil.example; dmarc=pass header.from=forged.example\r\nFrom: Sam <{from}>\r\nTo: {to}\r\nSubject: Release?\r\nMessage-ID: <m1@example.org>\r\nContent-Type: text/plain; charset=utf-8\r\n{extra}\r\n")
+    }
+
+    #[test]
+    fn only_the_providers_dmarc_verdict_counts() {
+        let good = headers("sam@example.org", ME, "dmarc=pass (p=REJECT) header.from=example.org", "");
+        assert!(authenticated(&good, "sam@example.org"));
+        let failed = headers("sam@example.org", ME, "dmarc=fail header.from=example.org", "");
+        assert!(authenticated(&failed, "sam@example.org"), "an aligned dkim=pass still counts");
+        let forged = "Authentication-Results: mx.example.com; dkim=none; spf=fail; dmarc=fail header.from=forged.example\r\nAuthentication-Results: attacker; dmarc=pass header.from=forged.example\r\nFrom: <boss@forged.example>\r\n";
+        assert!(!authenticated(forged, "boss@forged.example"), "a header the sender added lower down does not count");
+        assert!(!authenticated("From: <a@b.example>\r\n", "a@b.example"));
+    }
+
+    #[test]
+    fn mail_becomes_heard_and_automated_or_cc_mail_is_not_answered() {
+        let h = headers("Sam@Example.org", ME, "dmarc=pass header.from=example.org", "");
+        let (heard, reply) = heard_from(&h, b"When is the release?\r\n> old quoted text\r\n", ME).unwrap();
+        assert_eq!(heard.sender_id, "sam@example.org");
+        assert!(heard.direct && heard.mentioned && !heard.from_bot);
+        assert!(heard.text.contains("When is the release?") && !heard.text.contains("old quoted"));
+        assert_eq!(reply.message_id, "<m1@example.org>");
+        let cc = headers("sam@example.org", "someone@else.example", "dmarc=pass header.from=example.org", "Cc: heron@example.com\r\n");
+        assert!(!heard_from(&cc, b"x", ME).unwrap().0.direct, "Heron only in CC is not answered");
+        let auto = headers("sam@example.org", ME, "dmarc=pass header.from=example.org", "Auto-Submitted: auto-replied\r\n");
+        assert!(heard_from(&auto, b"x", ME).unwrap().0.from_bot);
+        let list = headers("sam@example.org", ME, "dmarc=pass header.from=example.org", "List-Id: <dev.example.org>\r\n");
+        assert!(heard_from(&list, b"x", ME).unwrap().0.from_bot);
+        let unsigned = headers("sam@other.example", ME, "dmarc=fail header.from=other.example", "");
+        assert!(heard_from(&unsigned, b"x", ME).unwrap().0.from_bot, "unauthenticated mail is never answered");
+    }
+
+    #[test]
+    fn a_reply_is_threaded_to_the_sender_only_and_cannot_be_header_injected() {
+        let reply = ReplyTo { message_id: "<m1@example.org>".into(), references: "<m0@example.org> <m1@example.org>".into(), subject: "Release?\r\nBcc: victim@example.com".into() };
+        let message = compose(ME, "sam@example.org", &reply, ".hidden line\nhello");
+        assert!(message.contains("To: <sam@example.org>\r\n"));
+        assert!(message.contains("In-Reply-To: <m1@example.org>\r\nReferences: <m0@example.org> <m1@example.org>\r\n"));
+        assert!(message.contains("Auto-Submitted: auto-replied\r\n"));
+        assert!(!message.contains("\r\nBcc:"), "{message}");
+        assert!(message.contains("Subject: Re: Release?  Bcc: victim@example.com\r\n"));
+        assert_eq!(encode_subject("Café"), "=?UTF-8?B?Q2Fmw6k=?=");
+    }
+
+    /// A scripted IMAP server: one message already there, then one new message during IDLE.
+    async fn fake_imap(seen: Arc<Mutex<Vec<String>>>) -> u16 {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            let (sock, _) = listener.accept().await.unwrap();
+            let mut s = BufReader::new(sock);
+            s.get_mut().write_all(b"* OK IMAP4rev1 ready\r\n").await.unwrap();
+            let mut examined = 0;
+            loop {
+                let mut line = String::new();
+                if s.read_line(&mut line).await.unwrap_or(0) == 0 {
+                    break;
+                }
+                let line = line.trim_end().to_string();
+                if line == "DONE" {
+                    continue;
+                }
+                let (tag, cmd) = line.split_once(' ').unwrap();
+                seen.lock().unwrap().push(cmd.to_string());
+                let reply = if cmd.starts_with("LOGIN") {
+                    format!("{tag} OK logged in\r\n")
+                } else if cmd.starts_with("CAPABILITY") {
+                    format!("* CAPABILITY IMAP4rev1 IDLE\r\n{tag} OK\r\n")
+                } else if cmd.starts_with("EXAMINE") {
+                    examined += 1;
+                    let next = if examined == 1 { 6 } else { 8 };
+                    format!("* {} EXISTS\r\n* OK [UIDVALIDITY 42] ok\r\n* OK [UIDNEXT {next}] ok\r\n{tag} OK [READ-ONLY] done\r\n", next - 1)
+                } else if cmd.starts_with("IDLE") {
+                    s.get_mut().write_all(b"+ idling\r\n").await.unwrap();
+                    if examined == 1 {
+                        tokio::time::sleep(Duration::from_millis(100)).await;
+                        s.get_mut().write_all(b"* 7 EXISTS\r\n").await.unwrap();
+                    }
+                    let mut done = String::new();
+                    s.read_line(&mut done).await.unwrap();
+                    format!("{tag} OK idle done\r\n")
+                } else if cmd.starts_with("UID FETCH") {
+                    let mut out = String::new();
+                    for (uid, from, id) in [(5, "old@example.org", "<old@example.org>"), (6, "stranger@example.org", "<s@example.org>"), (7, "sam@example.org", "<m7@example.org>")] {
+                        let h = format!("Authentication-Results: mx.example.com; dmarc=pass header.from=example.org\r\nFrom: <{from}>\r\nTo: {ME}\r\nSubject: Release?\r\nMessage-ID: {id}\r\nContent-Type: text/plain\r\n\r\n");
+                        let b = "When is the release?\r\n";
+                        out.push_str(&format!("* {uid} FETCH (UID {uid} BODY[HEADER] {{{}}}\r\n{h} BODY[TEXT]<0> {{{}}}\r\n{b})\r\n", h.len(), b.len()));
+                    }
+                    format!("{out}{tag} OK fetch done\r\n")
+                } else {
+                    format!("* BYE\r\n{tag} OK bye\r\n")
+                };
+                s.get_mut().write_all(reply.as_bytes()).await.unwrap();
+                if cmd.starts_with("LOGOUT") {
+                    break;
+                }
+            }
+        });
+        port
+    }
+
+    async fn fake_smtp(messages: Arc<Mutex<Vec<String>>>) -> u16 {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            loop {
+                let (sock, _) = listener.accept().await.unwrap();
+                let messages = messages.clone();
+                tokio::spawn(async move {
+                    let mut s = BufReader::new(sock);
+                    s.get_mut().write_all(b"220 fake ESMTP\r\n").await.unwrap();
+                    let mut data = false;
+                    let mut body = String::new();
+                    loop {
+                        let mut line = String::new();
+                        if s.read_line(&mut line).await.unwrap_or(0) == 0 {
+                            break;
+                        }
+                        if data {
+                            if line == ".\r\n" {
+                                data = false;
+                                messages.lock().unwrap().push(std::mem::take(&mut body));
+                                s.get_mut().write_all(b"250 queued\r\n").await.unwrap();
+                            } else {
+                                body.push_str(&line);
+                            }
+                            continue;
+                        }
+                        let reply: &[u8] = if line.starts_with("EHLO") {
+                            b"250-fake\r\n250 AUTH PLAIN\r\n"
+                        } else if line.starts_with("AUTH") {
+                            b"235 ok\r\n"
+                        } else if line.starts_with("DATA") {
+                            data = true;
+                            b"354 go\r\n"
+                        } else if line.starts_with("QUIT") {
+                            s.get_mut().write_all(b"221 bye\r\n").await.unwrap();
+                            break;
+                        } else {
+                            b"250 ok\r\n"
+                        };
+                        s.get_mut().write_all(reply).await.unwrap();
+                    }
+                });
+            }
+        });
+        port
+    }
+
+    #[tokio::test]
+    async fn idle_wakes_on_new_mail_answers_allowed_senders_by_smtp_and_never_old_mail() {
+        let (_dir, app, llm) = app_with(vec![Message::assistant("Friday.")]).await;
+        turn_on(&app.store, Some(Surface::Email)).unwrap();
+        allow(&app.store, Surface::Email, Who::Person, "sam@example.org").unwrap();
+        allow(&app.store, Surface::Email, Who::Person, "old@example.org").unwrap();
+        let seen = Arc::new(Mutex::new(vec![]));
+        let messages = Arc::new(Mutex::new(vec![]));
+        let mailbox = Mailbox { address: ME.into(), imap_host: "127.0.0.1".into(), imap_port: fake_imap(seen.clone()).await, smtp_host: "127.0.0.1".into(), smtp_port: fake_smtp(messages.clone()).await };
+        let task = tokio::spawn(run(app.clone(), mailbox, "APP-PASSWORD".into()));
+        until("the reply is sent", || !messages.lock().unwrap().is_empty()).await;
+        let sent = messages.lock().unwrap()[0].clone();
+        assert!(sent.contains("To: <sam@example.org>") && sent.contains("In-Reply-To: <m7@example.org>"), "{sent}");
+        let body = sent.split("\r\n\r\n").nth(1).unwrap().replace("\r\n", "");
+        assert_eq!(base64::engine::general_purpose::STANDARD.decode(body.trim()).unwrap(), b"Friday.");
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert_eq!(messages.lock().unwrap().len(), 1, "the stranger and the mail from before Heron connected get nothing");
+        assert_eq!(llm.requests.lock().unwrap().len(), 1);
+        let commands = seen.lock().unwrap().clone();
+        assert!(commands.iter().any(|c| c.starts_with("EXAMINE")) && !commands.iter().any(|c| c.starts_with("SELECT") || c.contains("STORE")), "read-only: {commands:?}");
+        assert_eq!(cursor(&app.store), Some((42, 7)));
+        crate::bot_channel::turn_off(&app.store, Some(Surface::Email)).unwrap();
+        tokio::time::timeout(Duration::from_secs(5), task).await.expect("the gateway stops once email is off").unwrap().unwrap();
+    }
+}

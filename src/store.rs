@@ -342,7 +342,7 @@ pub const SCHEMA_VERSION: i64 = STEPS.len() as i64;
 type Step = fn(&Connection) -> Result<()>;
 
 /// One entry per data format, in order. Step N takes a database from format N-1 to format N.
-const STEPS: &[Step] = &[to_v1, to_v2, to_v3, to_v4, to_v5, to_v6, to_v7, to_v8, to_v9];
+const STEPS: &[Step] = &[to_v1, to_v2, to_v3, to_v4, to_v5, to_v6, to_v7, to_v8, to_v9, to_v10];
 
 /// Format 1: what Heron 0.1.0 shipped.
 const SCHEMA_V1: &str = r#"
@@ -753,6 +753,29 @@ fn to_v9(conn: &Connection) -> Result<()> {
     if !has_column(conn, "audit", "tainted") {
         conn.execute_batch("ALTER TABLE audit ADD COLUMN tainted INTEGER NOT NULL DEFAULT 0;")?;
     }
+    Ok(())
+}
+
+/// To format 10: the history of Heron's character and tone (`persona_versions`), one row per
+/// change, never updated (docs/designs/heron-animated-personas.md §5.3). A new table only.
+fn to_v10(conn: &Connection) -> Result<()> {
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS persona_versions(
+            id INTEGER PRIMARY KEY,
+            ts INTEGER NOT NULL,
+            persona_id TEXT NOT NULL DEFAULT 'heron',
+            parent_id INTEGER,
+            traits TEXT NOT NULL DEFAULT '{}',
+            persona_md TEXT NOT NULL,
+            persona_md_sha256 TEXT NOT NULL,
+            cause TEXT NOT NULL CHECK (cause IN ('explicit','observed','edit','reset','migration')),
+            note TEXT NOT NULL DEFAULT '',
+            source_session TEXT NOT NULL DEFAULT '',
+            approved_by_owner INTEGER NOT NULL DEFAULT 0
+        );
+        CREATE INDEX IF NOT EXISTS idx_persona_versions ON persona_versions(persona_id, id);
+        CREATE TRIGGER IF NOT EXISTS persona_versions_no_update BEFORE UPDATE ON persona_versions BEGIN SELECT RAISE(ABORT, 'persona history is append-only'); END;",
+    )?;
     Ok(())
 }
 
@@ -3354,12 +3377,31 @@ mod upgrade_tests {
     /// If this fails you changed the schema. Do not edit an existing step: add a new one to `STEPS`
     /// (which raises `SCHEMA_VERSION`), then update the two values below together.
     #[test]
+    fn to_v10_adds_persona_history_and_keeps_everything() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("heron.db");
+        {
+            let mut conn = crate::test_isolation::open_connection(&db).unwrap();
+            migrate(&mut conn, &STEPS[..9]).unwrap();
+            assert_eq!(user_version(&conn).unwrap(), 9);
+            conn.execute("INSERT INTO kv(k, v) VALUES ('tainted:abc', '1')", []).unwrap();
+        }
+        let s = Store::open(&db).unwrap();
+        assert_eq!(s.schema_version().unwrap(), SCHEMA_VERSION);
+        assert_eq!(s.kv_get("tainted:abc").as_deref(), Some("1"));
+        let n: i64 = s.db().query_row("SELECT COUNT(*) FROM persona_versions", [], |r| r.get(0)).unwrap();
+        assert_eq!(n, 0);
+        let err = s.db().execute("INSERT INTO persona_versions(ts, persona_md, persona_md_sha256, cause) VALUES (1,'x','y','vibes')", []).unwrap_err();
+        assert!(err.to_string().contains("CHECK"), "{err}");
+    }
+
+    #[test]
     fn the_schema_cannot_change_without_a_new_version() {
         use sha2::{Digest, Sha256};
         let s = Store::in_memory().unwrap();
         let text = shape(&s.db()).join("\n");
         let fingerprint: String = Sha256::digest(text.as_bytes()).iter().take(8).map(|b| format!("{b:02x}")).collect();
-        assert_eq!((SCHEMA_VERSION, fingerprint.as_str()), (9, "db4005b46483a5d8"), "the schema is now:\n{text}");
+        assert_eq!((SCHEMA_VERSION, fingerprint.as_str()), (10, "b9b6dca5f56c4c0f"), "the schema is now:\n{text}");
     }
 
     fn parked(s: &Store, n: usize) -> i64 {
