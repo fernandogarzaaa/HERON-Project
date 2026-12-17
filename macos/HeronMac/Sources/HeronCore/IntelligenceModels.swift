@@ -57,6 +57,8 @@ public enum ExecutionPhase: String, Codable, Sendable {
     }
     public var canEdit: Bool { self == .draft }
     public var isActive: Bool { self == .running || self == .verifying }
+    /// Phases that change without the owner acting (a step finishes, an approval is answered elsewhere).
+    public var isLive: Bool { isActive || self == .waiting_approval }
 }
 
 public struct ExecutionCriterion: Codable, Equatable, Sendable, Identifiable {

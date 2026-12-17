@@ -9,17 +9,7 @@ public enum LoadState: Equatable, Sendable {
     case failed(String)
 }
 
-func describe(_ error: Error) -> String {
-    switch error {
-    case CoreError.failed(let m): return m
-    case CoreError.notFound: return "That item no longer exists."
-    case CoreError.sessionBusy: return "Heron is still working on this conversation."
-    case CoreError.riskNoticeNotAccepted: return "Accept the risk notice first."
-    case CoreError.riskNoticeOutdated: return "The risk notice was updated."
-    case CoreError.coreStopped: return "Heron's core isn't running."
-    default: return error.localizedDescription
-    }
-}
+func describe(_ error: Error) -> String { error.localizedDescription }
 
 // MARK: Chat
 
@@ -332,6 +322,11 @@ public final class ChatStore {
         awaitingStart = true
         do {
             let agent = selectedAgentID
+            if !projectBindingKnown, let session = currentSessionID {
+                projectID = try await IntelligenceStore(client: client).conversationProject(session: session)
+                projectBindingKnown = true
+                projectError = nil
+            }
             guard projectBindingKnown else { throw CoreError.failed("Reload this conversation to check its project before sending.") }
             if currentSessionID == nil, let projectID {
                 currentSessionID = try await IntelligenceStore(client: client).newConversation(project: projectID)

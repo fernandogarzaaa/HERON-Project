@@ -587,7 +587,7 @@ struct TasksView: View {
         }
         .padding(.horizontal, Spacing.s4).padding(.vertical, 10)
         .sheet(isPresented: Binding(get: { showsPlan && planningTask == t.id }, set: { showsPlan = $0 })) {
-            IntelligenceExecutionView(store: model.intelligence, taskID: t.id)
+            SheetStore(model: model) { IntelligenceExecutionView(store: $0, taskID: t.id) }
         }
     }
 }
@@ -603,6 +603,31 @@ struct SchedulesView: View {
     private var schedules: SchedulesStore { model.schedules }
 
     var body: some View {
+        VStack(spacing: 0) {
+            header
+            Rectangle().fill(theme.hairline).frame(height: 1)
+            content
+        }
+        .sheet(isPresented: $showsTrigger, onDismiss: { Task { await schedules.load() } }) {
+            IntelligenceTriggerView(client: model.client)
+        }
+        .sheet(isPresented: $showsRecipes, onDismiss: { Task { await schedules.load() } }) {
+            RecipesView(store: model.recipes, onDone: { showsRecipes = false })
+        }
+    }
+
+    private var header: some View {
+        HStack {
+            Spacer()
+            Button("Event trigger…") { showsTrigger = true }
+            Button("Recipes…") { showsRecipes = true }
+        }
+        .buttonStyle(HButtonStyle(.secondary))
+        .help("Import a shared automation, or start from an example.")
+        .padding(.horizontal, Spacing.s4).padding(.vertical, Spacing.s2)
+    }
+
+    var content: some View {
         ScreenScaffold(loading: schedules.loadState.isLoading, failure: schedules.loadState.failureText, isEmpty: schedules.schedules.isEmpty,
                        empty: EmptyStateView(title: "No schedules yet",
                                              text: "Have Heron brief you every morning or watch for an email, without being asked each time.",
@@ -613,21 +638,6 @@ struct SchedulesView: View {
                 group("Active", schedules.active)
                 group("Held", schedules.held)
             }
-        }
-        .overlay(alignment: .topTrailing) {
-            HStack {
-                Button("Event trigger…") { showsTrigger = true }
-                Button("Recipes…") { showsRecipes = true }
-            }
-                .buttonStyle(HButtonStyle(.secondary))
-                .help("Import a shared automation, or start from an example.")
-                .padding(Spacing.s3)
-        }
-        .sheet(isPresented: $showsTrigger, onDismiss: { Task { await schedules.load() } }) {
-            IntelligenceTriggerView(client: model.client)
-        }
-        .sheet(isPresented: $showsRecipes, onDismiss: { Task { await schedules.load() } }) {
-            RecipesView(store: model.recipes, onDone: { showsRecipes = false })
         }
     }
 
@@ -688,7 +698,7 @@ struct ActivityView: View {
                 }.pickerStyle(.segmented).labelsHidden().frame(maxWidth: 340)
                 Spacer()
                 Button("Executions…") { showsExecutions = true }
-                    .sheet(isPresented: $showsExecutions) { IntelligenceExecutionView(store: model.intelligence) }
+                    .sheet(isPresented: $showsExecutions) { SheetStore(model: model) { IntelligenceExecutionView(store: $0) } }
                 Button("Always ask…") { showsAskRules = true }
                     .buttonStyle(HButtonStyle(.secondary))
                     .help("Rules that make one action ask every time, in every mode.")

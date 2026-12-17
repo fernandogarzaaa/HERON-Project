@@ -59,6 +59,8 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
     private var beforeStateReturns: (@Sendable () async -> Void)?
     private var sendFailure: CoreError?
     private var cancelFailure: CoreError?
+    private var projectLookupFailure: CoreError?
+    private var intelligenceHook: (@Sendable (IntelligenceRequest) async throws -> Data?)?
     private var pinned: Set<String> = []
     private var archived: Set<String> = []
     /// Every `sendMessage` text, and every utterance with the conversation it named, in order (test hooks).
@@ -123,6 +125,9 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
 
     /// Every `cancel` throws `error` until it is set back to nil.
     public func failCancels(with error: CoreError?) { lock.withLock { cancelFailure = error } }
+
+    /// The next conversation-project lookup throws `error`, then lookups work again.
+    public func failNextProjectLookup(with error: CoreError) { lock.withLock { projectLookupFailure = error } }
 
     /// The texts `sendMessage` took, in order: what typing (and nothing spoken) puts through `/api/chat`.
     public var sentMessages: [String] { lock.withLock { typedMessages } }
@@ -244,13 +249,22 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
 
     // MARK: State and conversations
 
+    /// Tests: answers intelligence requests before the preview does. Returning nil falls through to it.
+    public func interceptIntelligence(_ hook: (@Sendable (IntelligenceRequest) async throws -> Data?)?) {
+        lock.withLock { intelligenceHook = hook }
+    }
+
     public func intelligence(_ request: IntelligenceRequest) async throws -> Data {
+        if let hook = lock.withLock({ intelligenceHook }), let data = try await hook(request) { return data }
         if case .newSession = request {
             let id = UUID().uuidString
             seedSession(id: id, title: "New conversation", origin: "user", messages: 0)
             return try JSONEncoder().encode(["id": id])
         }
-        if case .sessionProject(let id) = request { _ = try await session(id: id) }
+        if case .sessionProject(let id) = request {
+            if let failure = lock.withLock({ () -> CoreError? in defer { projectLookupFailure = nil }; return projectLookupFailure }) { throw failure }
+            _ = try await session(id: id)
+        }
         if case .bindProject(let id, _) = request {
             let detail = try await session(id: id)
             guard detail.messages.isEmpty else { throw CoreError.failed("Start a new conversation to change its project.") }
