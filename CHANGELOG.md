@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+## 0.4.1 — 2026-12-18
+
+- The Mac app's Sparkle auto-updater is now on. This release is the first signed with the project's EdDSA update key (#246), and `appcast.xml` on the `appcast` branch lists it, so installed copies find later releases by themselves (daily check, or Heron › Check for Updates…).
+- The Mac app is still unsigned and not notarized. Install this release by hand once: drag Heron from the DMG to /Applications (updates can't replace a copy run from Downloads or the DMG), then open it past Gatekeeper with right-click › Open on macOS 14, or System Settings › Privacy & Security › Open Anyway on macOS 15 and later. Updates after it arrive through Sparkle.
+
 ## 0.4.0 — 2026-12-17
 
 - Tasks can run as plan–act–verify executions: a plan is checked against its acceptance criteria, each step's progress survives a restart, and an action interrupted by a crash waits for the owner instead of repeating. Projects keep their own context, triggers start work from events, and memory comes with explanations. The data format moves to 11, with a snapshot taken before the upgrade (#244).
