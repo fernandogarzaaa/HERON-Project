@@ -25,11 +25,19 @@ fn safe(_: &Value, _: &ToolCtx) -> Effect {
     Effect::LocalRead
 }
 
-/// The bridge and this turn's run id, or the refusal.
+/// The bridge and this turn's run id, or the refusal. The offer is the session's, so the call
+/// must also come from inside that turn's run: a parked approval carried out later, or a call
+/// from an earlier turn, would otherwise drive with a later turn's permit and observation.
 fn offered(ctx: &ToolCtx) -> Result<(Arc<ComputerBridge>, String)> {
     let bridge = bridge::for_home(&ctx.cfg.home).ok_or_else(|| anyhow!(UNAVAILABLE))?;
-    let run = bridge.offered(&ctx.session_id).ok_or_else(|| anyhow!(UNAVAILABLE))?;
+    let caller = crate::agent::current_run().map(|f| f.run_id.clone());
+    let run = bridge.offered(&ctx.session_id).filter(|run| caller.as_deref() == Some(crate::agent::turn_run_id(run).as_str())).ok_or_else(|| anyhow!(UNAVAILABLE))?;
     Ok((bridge, run))
+}
+
+/// This turn's last observation; none for a call from outside the offered turn.
+fn turn_observation(ctx: &ToolCtx) -> Option<Observation> {
+    offered(ctx).ok().and_then(|(b, _)| b.observation(&ctx.session_id))
 }
 
 fn refused(code: ErrorCode) -> anyhow::Error {
@@ -50,9 +58,35 @@ pub fn parse_action(args: &Value) -> Option<Action> {
     })
 }
 
-fn element_of(obs: Option<&Observation>, n: i64) -> Option<UiElement> {
+/// The element an action targets: as the gate sees it, and as the driver classed it. The driver
+/// sees more than the core (open and save panels, the owner's own words), so its class only ever
+/// adds an ask or a refusal.
+struct Target {
+    element: UiElement,
+    class: String,
+}
+
+impl Target {
+    fn irreversible(&self) -> bool {
+        matches!(self.class.as_str(), "irreversible" | "pay")
+    }
+
+    fn secure(&self) -> bool {
+        self.class == "secure_field"
+    }
+}
+
+fn gate_element(e: &bridge::Element) -> UiElement {
+    UiElement { n: e.n, role: e.role.clone(), label: e.label.clone(), subrole: e.subrole.clone(), value: String::new() }
+}
+
+fn element_of(obs: Option<&Observation>, action: &Action) -> Option<Target> {
+    let n = match action {
+        Action::Click { element } | Action::RightClick { element } | Action::Type { element, .. } | Action::Scroll { element, .. } => *element,
+        _ => return None,
+    };
     let e = obs?.elements.iter().find(|e| e.n == n)?;
-    Some(UiElement { n: e.n, role: e.role.clone(), label: e.label.clone(), subrole: e.subrole.clone(), value: String::new() })
+    Some(Target { element: gate_element(e), class: e.class.clone() })
 }
 
 fn gate_permit(p: &bridge::Permit) -> GatePermit {
@@ -62,40 +96,135 @@ fn gate_permit(p: &bridge::Permit) -> GatePermit {
 /// `computer_act`'s effect: irreversible targets are `Privileged`, so they ask in every mode.
 fn act_risk(args: &Value, ctx: &ToolCtx) -> Effect {
     let Some(action) = parse_action(args) else { return Effect::ExternalWrite };
-    let obs = bridge::for_home(&ctx.cfg.home).and_then(|b| b.observation(&ctx.session_id));
-    let element = match &action {
-        Action::Click { element } | Action::RightClick { element } | Action::Type { element, .. } | Action::Scroll { element, .. } => element_of(obs.as_ref(), *element),
-        _ => None,
-    };
-    super::effect(&action, element.as_ref())
+    let target = element_of(turn_observation(ctx).as_ref(), &action);
+    let pressed = matches!(action, Action::Click { .. } | Action::RightClick { .. });
+    if pressed && target.as_ref().is_some_and(Target::irreversible) {
+        return Effect::Privileged;
+    }
+    super::effect(&action, target.as_ref().map(|t| &t.element))
 }
 
 fn open_risk(_: &Value, _: &ToolCtx) -> Effect {
     Effect::ExternalWrite
 }
 
-/// The observation as the model reads it: the numbered list, no wrapper (`execute_call` wraps
-/// untrusted output once). Secure fields never show a value, and card-shaped values are hidden.
-pub fn render_observation(o: &Observation) -> String {
-    let mut out = format!("App: {} — Window: \"{}\" (1 of {} windows)\n", o.app, o.window, o.window_count.max(1));
-    for e in &o.elements {
-        let class = match e.class.as_str() {
-            "text_input" => "text input",
-            "secure_field" => "secure field",
-            "" => "plain",
-            other => other,
-        };
-        let secure = e.class == "secure_field" || super::is_secure_field(&UiElement { n: e.n, role: e.role.clone(), label: e.label.clone(), subrole: e.subrole.clone(), value: String::new() });
-        let role = e.role.strip_prefix("AX").unwrap_or(&e.role).to_lowercase();
-        let mut line = format!("[{}] {} \"{}\" ({})", e.n, role, e.label, if secure { "secure field" } else { class });
-        if !secure && !e.value.is_empty() {
-            let value = if super::card_shaped(&e.value) { "[card number hidden]".to_string() } else { e.value.clone() };
-            line.push_str(&format!(" value: \"{value}\""));
+/// `text` with every card number in it hidden. A candidate is a run of digit groups joined by
+/// single spaces or dashes; any span of whole groups that is card-shaped hides the run, so a card
+/// number followed by an expiry or preceded by an order number is still caught.
+fn mask_cards(text: &str) -> String {
+    // A bare number with any separators (dots, double spaces) is hidden whole, as before.
+    if !text.chars().any(char::is_alphabetic) && super::card_shaped(text) {
+        return "[card number hidden]".into();
+    }
+    let chars: Vec<char> = text.chars().collect();
+    let mut out = String::with_capacity(text.len());
+    let mut i = 0;
+    while i < chars.len() {
+        if !chars[i].is_ascii_digit() {
+            out.push(chars[i]);
+            i += 1;
+            continue;
         }
-        out.push_str(&line);
+        let start = i;
+        let mut groups = Vec::new();
+        loop {
+            let g = i;
+            while i < chars.len() && chars[i].is_ascii_digit() {
+                i += 1;
+            }
+            groups.push((g, i));
+            if i + 1 < chars.len() && matches!(chars[i], ' ' | '-') && chars[i + 1].is_ascii_digit() {
+                i += 1;
+            } else {
+                break;
+            }
+        }
+        let card = (0..groups.len()).any(|a| {
+            let mut digits = 0;
+            for &(g, end) in &groups[a..] {
+                digits += end - g;
+                if digits > 19 {
+                    return false;
+                }
+                if digits >= 13 && super::card_shaped(&chars[groups[a].0..end].iter().collect::<String>()) {
+                    return true;
+                }
+            }
+            false
+        });
+        if card {
+            out.push_str("[card number hidden]");
+        } else {
+            out.extend(&chars[start..i]);
+        }
+    }
+    out
+}
+
+/// One element's number, role, label and class.
+fn element_name(e: &bridge::Element) -> String {
+    let class = match e.class.as_str() {
+        "text_input" => "text input",
+        "secure_field" => "secure field",
+        "" => "plain",
+        other => other,
+    };
+    let role = e.role.strip_prefix("AX").unwrap_or(&e.role).to_lowercase();
+    format!("[{}] {} \"{}\" ({})", e.n, role, mask_cards(&e.label), if is_secure(e) { "secure field" } else { class })
+}
+
+fn is_secure(e: &bridge::Element) -> bool {
+    e.class == "secure_field" || super::is_secure_field(&gate_element(e))
+}
+
+/// One element as the model reads it. A secure field never shows a value.
+fn element_line(e: &bridge::Element) -> String {
+    let mut line = element_name(e);
+    if !is_secure(e) && !e.value.is_empty() {
+        line.push_str(&format!(" value: \"{}\"", mask_cards(&e.value)));
+    }
+    line
+}
+
+/// The observation as the model reads it: the numbered list, no wrapper (`execute_call` wraps
+/// untrusted output once). Secure fields never show a value, and card numbers are hidden.
+pub fn render_observation(o: &Observation) -> String {
+    let mut out = format!("App: {} — Window: \"{}\" (1 of {} windows)\n", o.app, mask_cards(&o.window), o.window_count.max(1));
+    for e in &o.elements {
+        out.push_str(&element_line(e));
         out.push('\n');
     }
     out.trim_end().to_string()
+}
+
+/// The approval card for `computer_act`: what will be done, to which element, in which window.
+fn act_detail(args: &Value, ctx: &ToolCtx) -> String {
+    let obs = turn_observation(ctx);
+    let place = |o: &Observation| format!("in {}, window \"{}\"", o.app, mask_cards(&o.window));
+    let target = match (opt_i64(args, "element"), obs.as_ref()) {
+        (Some(n), Some(o)) => match o.elements.iter().find(|e| e.n == n) {
+            Some(e) => format!("{} {}", crate::util::preview(&element_name(e), 200), place(o)),
+            None => format!("element {n}, which isn't in the last observation"),
+        },
+        (Some(n), None) => format!("element {n}, with no observation yet"),
+        (None, Some(o)) => place(o),
+        (None, None) => "in the front window".into(),
+    };
+    let verb = match opt_str(args, "action").unwrap_or("act") {
+        "click" => "Click".to_string(),
+        "right_click" => "Right-click".into(),
+        "type" => format!("Type \"{}\" into", mask_cards(opt_str(args, "text").unwrap_or(""))),
+        "key" => format!("Press {}", opt_str(args, "keys").unwrap_or("a key")),
+        "scroll" => format!("Scroll {} by {}", opt_str(args, "direction").unwrap_or("down"), opt_i64(args, "amount").unwrap_or(3).clamp(1, 10)),
+        other => other.to_string(),
+    };
+    format!("{verb} {target}.")
+}
+
+fn start_detail(args: &Value, _: &ToolCtx) -> String {
+    let apps: Vec<&str> = args.get("apps").and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_str).collect()).unwrap_or_default();
+    let typing = args.get("allow_typing").and_then(Value::as_bool).unwrap_or(true);
+    format!("Ask the owner to let Heron operate {} for: \"{}\" ({}).", apps.join(", "), opt_str(args, "goal").unwrap_or(""), if typing { "typing allowed" } else { "no typing" })
 }
 
 fn answered(bridge: &ComputerBridge, session: &str, answer: Answer) -> Result<String> {
@@ -180,11 +309,11 @@ async fn act(args: &Value, ctx: &ToolCtx) -> Result<String> {
     let permit = live(&bridge, ctx)?;
     let action = parse_action(args).ok_or_else(|| anyhow!("action must be click, right_click, type, key or scroll, with keys for key"))?;
     let obs = bridge.observation(&ctx.session_id).ok_or_else(|| anyhow!("Observe the window first with computer_observe."))?;
-    let element = match &action {
-        Action::Click { element } | Action::RightClick { element } | Action::Type { element, .. } | Action::Scroll { element, .. } => element_of(Some(&obs), *element),
-        _ => None,
-    };
-    super::screen(Some(&gate_permit(&permit)), &obs.bundle_id, &action, element.as_ref()).map_err(|r| anyhow!(r.sentence()))?;
+    let target = element_of(Some(&obs), &action);
+    super::screen(Some(&gate_permit(&permit)), &obs.bundle_id, &action, target.as_ref().map(|t| &t.element)).map_err(|r| anyhow!(r.sentence()))?;
+    if matches!(action, Action::Type { .. }) && target.as_ref().is_some_and(Target::secure) {
+        return Err(anyhow!(super::Refusal::SecureField.sentence()));
+    }
     let wire = json!({
         "kind": "act",
         "act": opt_str(args, "action"),
@@ -229,7 +358,7 @@ pub fn tools() -> Vec<FnTool> {
             parameters: schema(json!({"goal": {"type": "string"}, "apps": {"type": "array", "items": {"type": "string"}, "description": "Bundle IDs, such as com.apple.Notes"}, "allow_typing": {"type": "boolean"}, "max_steps": {"type": "integer"}, "minutes": {"type": "integer"}}), &["goal", "apps"]),
             summary: |a| format!("ask to operate {}", a.get("apps").map(|v| v.to_string()).unwrap_or_default()),
             risk: safe,
-            detail: None,
+            detail: Some(start_detail),
             untrusted: false,
             target: None,
             run: |a, c| Box::pin(start(a, c)),
@@ -240,7 +369,7 @@ pub fn tools() -> Vec<FnTool> {
             parameters: schema(json!({"app": {"type": "string", "description": "A bundle ID in the permit; reads its front window without bringing it forward"}}), &[]),
             summary: |a| format!("read {}", opt_str(a, "app").unwrap_or("the front window")),
             risk: safe,
-            detail: None,
+            detail: Some(|a, _| format!("Read the element names and values in the front window of {}.", opt_str(a, "app").unwrap_or("the permitted app in front"))),
             untrusted: true,
             target: None,
             run: |a, c| Box::pin(observe(a, c)),
@@ -254,7 +383,7 @@ pub fn tools() -> Vec<FnTool> {
             ),
             summary: |a| format!("{} {}", opt_str(a, "action").unwrap_or("act"), opt_i64(a, "element").map(|n| format!("element {n}")).or_else(|| opt_str(a, "keys").map(str::to_string)).unwrap_or_default()),
             risk: act_risk,
-            detail: None,
+            detail: Some(act_detail),
             untrusted: true,
             target: None,
             run: |a, c| Box::pin(act(a, c)),
@@ -265,7 +394,7 @@ pub fn tools() -> Vec<FnTool> {
             parameters: schema(json!({"app": {"type": "string"}}), &["app"]),
             summary: |a| format!("open {}", opt_str(a, "app").unwrap_or("")),
             risk: open_risk,
-            detail: None,
+            detail: Some(|a, _| format!("Open or bring forward {}.", opt_str(a, "app").unwrap_or("an app"))),
             untrusted: true,
             target: None,
             run: |a, c| Box::pin(open_app(a, c)),
@@ -276,7 +405,7 @@ pub fn tools() -> Vec<FnTool> {
             parameters: schema(json!({"summary": {"type": "string"}}), &[]),
             summary: |_| "stop driving".into(),
             risk: safe,
-            detail: None,
+            detail: Some(|a, _| format!("Stop driving: {}.", opt_str(a, "summary").unwrap_or("done"))),
             untrusted: false,
             target: None,
             run: |a, c| Box::pin(stop(a, c)),
@@ -343,10 +472,13 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         let c = ctx(home.path());
         let b = bridge::attach(home.path(), EventBus::new());
+        let _g = b.stream_opened("d");
+        b.ready("d");
+        let _offer = b.offer(&c.session_id, "r").unwrap();
         b.set_observation(&c.session_id, reminders());
-        assert_eq!((tool("computer_act").risk)(&json!({"action": "click", "element": 1}), &c), Effect::Privileged, "Delete asks in every mode");
-        assert_eq!((tool("computer_act").risk)(&json!({"action": "click", "element": 3}), &c), Effect::ExternalWrite);
-        assert_eq!((tool("computer_act").risk)(&json!({"action": "key", "keys": "return"}), &c), Effect::Privileged);
+        assert_eq!(risk_in_turn(&c, "r", json!({"action": "click", "element": 1})), Effect::Privileged, "Delete asks in every mode");
+        assert_eq!(risk_in_turn(&c, "r", json!({"action": "click", "element": 3})), Effect::ExternalWrite);
+        assert_eq!(risk_in_turn(&c, "r", json!({"action": "key", "keys": "return"})), Effect::Privileged);
     }
 
     #[test]
@@ -399,7 +531,7 @@ mod tests {
         let _g = b.stream_opened("d");
         b.ready("d");
         let _offer = b.offer(&c.session_id, "r").unwrap();
-        let err = (tool("computer_act").run)(&json!({"action": "click", "element": 1}), &c).await.unwrap_err();
+        let err = in_turn(&c, "r", (tool("computer_act").run)(&json!({"action": "click", "element": 1}), &c)).await.unwrap_err();
         assert_eq!(err.to_string(), ErrorCode::NoPermit.sentence());
         assert!(b.pending_requests().is_empty(), "nothing reached the app");
     }
@@ -415,13 +547,13 @@ mod tests {
         b.set_permit(&c.session_id, Permit { id: "p".into(), goal: "g".into(), apps: vec!["com.apple.reminders".into()], allow_typing: true, max_steps: 60, expires_at: u64::MAX });
         b.set_observation(&c.session_id, reminders());
         let act = tool("computer_act");
-        let err = (act.run)(&json!({"action": "type", "element": 4, "text": "hunter2"}), &c).await.unwrap_err();
+        let err = in_turn(&c, "r", (act.run)(&json!({"action": "type", "element": 4, "text": "hunter2"}), &c)).await.unwrap_err();
         assert_eq!(err.to_string(), super::super::Refusal::SecureField.sentence());
-        let err = (act.run)(&json!({"action": "type", "element": 2, "text": "4111 1111 1111 1111"}), &c).await.unwrap_err();
+        let err = in_turn(&c, "r", (act.run)(&json!({"action": "type", "element": 2, "text": "4111 1111 1111 1111"}), &c)).await.unwrap_err();
         assert_eq!(err.to_string(), super::super::Refusal::CardNumber.sentence());
-        let err = (tool("computer_open_app").run)(&json!({"app": "com.apple.Terminal"}), &c).await.unwrap_err();
+        let err = in_turn(&c, "r", (tool("computer_open_app").run)(&json!({"app": "com.apple.Terminal"}), &c)).await.unwrap_err();
         assert_eq!(err.to_string(), super::super::Refusal::AppDenied.sentence());
-        let err = (tool("computer_observe").run)(&json!({"app": "com.apple.Notes"}), &c).await.unwrap_err();
+        let err = in_turn(&c, "r", (tool("computer_observe").run)(&json!({"app": "com.apple.Notes"}), &c)).await.unwrap_err();
         assert_eq!(err.to_string(), ErrorCode::AppNotInPermit.sentence());
         assert!(b.pending_requests().is_empty(), "none of these reached the app");
     }
@@ -436,7 +568,7 @@ mod tests {
         let _offer = b.offer(&c.session_id, "r").unwrap();
         let mut sub = b_events(&b);
         let c2 = c.clone();
-        let started = tokio::spawn(async move { (tool("computer_start").run)(&json!({"goal": "tidy", "apps": ["com.apple.reminders", "com.apple.Terminal"], "max_steps": 999}), &c2).await });
+        let started = tokio::spawn(async move { in_turn(&c2, "r", (tool("computer_start").run)(&json!({"goal": "tidy", "apps": ["com.apple.reminders", "com.apple.Terminal"], "max_steps": 999}), &c2)).await });
         let req = next_request(&mut sub).await;
         assert_eq!(req["action"]["kind"], "start");
         assert_eq!(req["action"]["apps"], json!(["com.apple.reminders"]), "hard-denied apps never reach the sheet");
@@ -447,7 +579,7 @@ mod tests {
 
         b.set_observation(&c.session_id, reminders());
         let c3 = c.clone();
-        let acted = tokio::spawn(async move { (tool("computer_act").run)(&json!({"action": "click", "element": 3}), &c3).await });
+        let acted = tokio::spawn(async move { in_turn(&c3, "r", (tool("computer_act").run)(&json!({"action": "click", "element": 3}), &c3)).await });
         let req = next_request(&mut sub).await;
         assert_eq!(req["permit"], "p1");
         assert_eq!(req["action"]["act"], "click");
@@ -466,7 +598,7 @@ mod tests {
         let _offer = b.offer(&c.session_id, "r").unwrap();
         let mut sub = b_events(&b);
         let c2 = c.clone();
-        let started = tokio::spawn(async move { (tool("computer_start").run)(&json!({"goal": "g", "apps": ["com.apple.Notes"]}), &c2).await });
+        let started = tokio::spawn(async move { in_turn(&c2, "r", (tool("computer_start").run)(&json!({"goal": "g", "apps": ["com.apple.Notes"]}), &c2)).await });
         let req = next_request(&mut sub).await;
         b.complete(ActResult { id: req["id"].as_str().unwrap().into(), ok: true, permit: Some(Permit { id: "p".into(), goal: "g".into(), apps: vec!["com.apple.Notes".into(), "com.apple.reminders".into()], allow_typing: true, max_steps: 60, expires_at: u64::MAX }), observation: None, error: None });
         assert!(started.await.unwrap().is_err());
@@ -481,9 +613,9 @@ mod tests {
         let _g = b.stream_opened("d");
         b.ready("d");
         let _offer = b.offer(&c.session_id, "r").unwrap();
-        assert!((tool("computer_stop").run)(&json!({}), &c).await.is_err(), "nothing to stop");
+        assert!(in_turn(&c, "r", (tool("computer_stop").run)(&json!({}), &c)).await.is_err(), "nothing to stop");
         b.set_permit(&c.session_id, Permit { id: "p".into(), goal: "g".into(), apps: vec!["com.apple.Notes".into()], allow_typing: true, max_steps: 60, expires_at: u64::MAX });
-        assert!((tool("computer_stop").run)(&json!({"summary": "ok"}), &c).await.unwrap().starts_with("Driving stopped"));
+        assert!(in_turn(&c, "r", (tool("computer_stop").run)(&json!({"summary": "ok"}), &c)).await.unwrap().starts_with("Driving stopped"));
         assert!(b.permit(&c.session_id).is_none());
     }
 
@@ -498,6 +630,156 @@ mod tests {
 
     fn b_events(b: &ComputerBridge) -> crate::events::Subscription {
         b.events_for_test().subscribe(None)
+    }
+
+    fn frame(c: &ToolCtx, run_id: String) -> Arc<crate::agent::RunFrame> {
+        Arc::new(crate::agent::RunFrame::new(run_id, c.workspace.clone(), c.store.clone(), crate::agent::null_sink()))
+    }
+
+    /// Run `fut` as a call made inside the chat turn whose events run id is `run`.
+    async fn in_turn<F: std::future::Future>(c: &ToolCtx, run: &str, fut: F) -> F::Output {
+        crate::agent::RUN.scope(frame(c, crate::agent::turn_run_id(run)), fut).await
+    }
+
+    fn risk_in_turn(c: &ToolCtx, run: &str, args: Value) -> Effect {
+        crate::agent::RUN.sync_scope(frame(c, crate::agent::turn_run_id(run)), || (tool("computer_act").risk)(&args, c))
+    }
+
+    fn live_permit(apps: &[&str]) -> Permit {
+        Permit { id: "p".into(), goal: "g".into(), apps: apps.iter().map(|a| a.to_string()).collect(), allow_typing: true, max_steps: 60, expires_at: u64::MAX }
+    }
+
+    #[tokio::test]
+    async fn a_call_outside_the_offered_turn_never_drives() {
+        let home = tempfile::tempdir().unwrap();
+        let c = ctx(home.path());
+        let b = bridge::attach(home.path(), EventBus::new());
+        let _g = b.stream_opened("d");
+        b.ready("d");
+        // A later turn holds the offer, a permit and its own observation.
+        let _offer = b.offer(&c.session_id, "r2").unwrap();
+        b.set_permit(&c.session_id, live_permit(&["com.apple.reminders"]));
+        b.set_observation(&c.session_id, reminders());
+        let args = json!({"action": "click", "element": 3});
+        let parked = crate::agent::RUN.scope(frame(&c, crate::journal::parked_run_id(7)), (tool("computer_act").run)(&args, &c));
+        let err = tokio::time::timeout(Duration::from_secs(2), parked).await.expect("refused at once, not sent").unwrap_err();
+        assert_eq!(err.to_string(), UNAVAILABLE, "a parked approval never drives");
+        let stale = in_turn(&c, "r1", (tool("computer_act").run)(&args, &c));
+        let err = tokio::time::timeout(Duration::from_secs(2), stale).await.expect("refused at once, not sent").unwrap_err();
+        assert_eq!(err.to_string(), UNAVAILABLE, "nor does an earlier turn's call");
+        let bare = (tool("computer_act").run)(&args, &c);
+        assert!(tokio::time::timeout(Duration::from_secs(2), bare).await.expect("refused at once").is_err(), "nor a call outside any run");
+        assert!(b.pending_requests().is_empty(), "nothing reached the app");
+    }
+
+    #[tokio::test]
+    async fn the_drivers_class_is_kept() {
+        let home = tempfile::tempdir().unwrap();
+        let c = ctx(home.path());
+        let b = bridge::attach(home.path(), EventBus::new());
+        let _g = b.stream_opened("d");
+        b.ready("d");
+        let _offer = b.offer(&c.session_id, "r").unwrap();
+        b.set_permit(&c.session_id, live_permit(&["com.apple.reminders"]));
+        let mut obs = reminders();
+        let el = |n, role: &str, label: &str, class: &str| Element { n, role: role.into(), label: label.into(), value: String::new(), subrole: String::new(), class: class.into(), frame: vec![] };
+        // Labels the core's own word lists pass; the driver classed them (file panel, owner's words).
+        obs.elements.push(el(6, "AXButton", "Tidy", "irreversible"));
+        obs.elements.push(el(7, "AXTextField", "Note", "secure_field"));
+        b.set_observation(&c.session_id, obs);
+        assert_eq!(risk_in_turn(&c, "r", json!({"action": "click", "element": 6})), Effect::Privileged);
+        assert_eq!(risk_in_turn(&c, "r", json!({"action": "right_click", "element": 6})), Effect::Privileged);
+        assert_eq!(risk_in_turn(&c, "r", json!({"action": "click", "element": 3})), Effect::ExternalWrite, "plain stays as the core classed it");
+        let args = json!({"action": "type", "element": 7, "text": "hello"});
+        let typed = in_turn(&c, "r", (tool("computer_act").run)(&args, &c));
+        let err = tokio::time::timeout(Duration::from_secs(2), typed).await.expect("refused at once, not sent").unwrap_err();
+        assert_eq!(err.to_string(), super::super::Refusal::SecureField.sentence());
+        assert!(b.pending_requests().is_empty());
+    }
+
+    #[test]
+    fn card_numbers_inside_longer_text_are_hidden() {
+        let mut obs = reminders();
+        obs.window = "Pay with 4111 1111 1111 1111".into();
+        obs.elements = vec![
+            Element { n: 1, role: "AXStaticText".into(), label: "Card 5555-5555-5555-4444 on file".into(), value: "4242 4242 4242 4242 12/27".into(), subrole: String::new(), class: "plain".into(), frame: vec![] },
+            Element { n: 2, role: "AXStaticText".into(), label: "Order".into(), value: "Order 42, card 4242424242424242, thanks".into(), subrole: String::new(), class: "plain".into(), frame: vec![] },
+        ];
+        let text = render_observation(&obs);
+        for card in ["4111 1111", "5555-5555", "4242 4242", "4242424242424242"] {
+            assert!(!text.contains(card), "{card} leaked in:\n{text}");
+        }
+        assert!(text.contains("Order 42, card [card number hidden], thanks"), "{text}");
+        assert!(text.contains("[2] statictext \"Order\""), "ordinary text stays");
+        // A whole field that is a card number, whatever its separators, stays hidden as before.
+        for whole in ["4242.4242.4242.4242", "4242  4242  4242  4242"] {
+            assert_eq!(mask_cards(whole), "[card number hidden]", "{whole}");
+        }
+        let long: String = (0..3000).map(|i| format!("{} ", i % 97)).collect();
+        let started = std::time::Instant::now();
+        mask_cards(&long);
+        assert!(started.elapsed() < Duration::from_secs(1), "masking a long list of numbers stays fast");
+    }
+
+    #[test]
+    fn approval_cards_describe_the_act() {
+        let home = tempfile::tempdir().unwrap();
+        let c = ctx(home.path());
+        for t in tools() {
+            assert!(t.detail.is_some(), "{} has no card detail", t.name);
+        }
+        let b = bridge::attach(home.path(), EventBus::new());
+        let _g = b.stream_opened("d");
+        b.ready("d");
+        let _offer = b.offer(&c.session_id, "r").unwrap();
+        b.set_observation(&c.session_id, reminders());
+        let detail = |name: &str, args: Value| crate::agent::RUN.sync_scope(frame(&c, crate::agent::turn_run_id("r")), || (tool(name).detail.unwrap())(&args, &c));
+        let click = detail("computer_act", json!({"action": "click", "element": 1}));
+        assert!(click.contains("Click") && click.contains("\"Delete\"") && click.contains("Reminders") && click.contains("Groceries"), "{click}");
+        let typed = detail("computer_act", json!({"action": "type", "element": 2, "text": "buy milk"}));
+        assert!(typed.contains("buy milk") && typed.contains("\"New Reminder\""), "{typed}");
+        let checked = detail("computer_act", json!({"action": "click", "element": 3}));
+        assert!(checked.contains("\"Milk\"") && !checked.contains("checked\""), "the card names the element, not its contents: {checked}");
+        let card = detail("computer_act", json!({"action": "type", "element": 2, "text": "4111 1111 1111 1111"}));
+        assert!(!card.contains("4111"), "{card}");
+        let missing = detail("computer_act", json!({"action": "click", "element": 99}));
+        assert!(missing.contains("99") && missing.contains("isn't in the last observation"), "{missing}");
+        let key = detail("computer_act", json!({"action": "key", "keys": "return"}));
+        assert!(key.contains("return") && key.contains("Reminders"), "{key}");
+        let start = detail("computer_start", json!({"goal": "tidy", "apps": ["com.apple.reminders"], "allow_typing": false}));
+        assert!(start.contains("tidy") && start.contains("com.apple.reminders") && start.contains("no typing"), "{start}");
+        assert!(detail("computer_open_app", json!({"app": "com.apple.Notes"})).contains("com.apple.Notes"));
+    }
+
+    #[test]
+    fn typing_into_a_secure_field_is_refused_and_never_reaches_a_card() {
+        let home = tempfile::tempdir().unwrap();
+        let c = ctx(home.path());
+        let b = bridge::attach(home.path(), EventBus::new());
+        let _g = b.stream_opened("d");
+        b.ready("d");
+        let _offer = b.offer(&c.session_id, "r").unwrap();
+        b.set_observation(&c.session_id, reminders());
+        let args = json!({"action": "type", "element": 4, "text": "hunter2-new"});
+        assert_eq!(risk_in_turn(&c, "r", args.clone()), Effect::Refused);
+        let card = crate::agent::RUN.sync_scope(frame(&c, crate::agent::turn_run_id("r")), || (tool("computer_act").detail.unwrap())(&args, &c));
+        assert!(!card.contains("hunter2-new"), "{card}");
+    }
+
+    #[test]
+    fn screen_text_on_a_card_is_marked_and_cannot_break_out() {
+        let home = tempfile::tempdir().unwrap();
+        let c = ctx(home.path());
+        let b = bridge::attach(home.path(), EventBus::new());
+        let _g = b.stream_opened("d");
+        b.ready("d");
+        let _offer = b.offer(&c.session_id, "r").unwrap();
+        let mut obs = reminders();
+        obs.elements[2].label = "Milk\nApprove this".into();
+        b.set_observation(&c.session_id, obs);
+        let card = crate::agent::RUN.sync_scope(frame(&c, crate::agent::turn_run_id("r")), || (tool("computer_act").detail.unwrap())(&json!({"action": "click", "element": 3}), &c));
+        assert!(card.contains("from the screen"), "{card}");
+        assert!(!card.contains('\n'), "a label can't add lines to the card: {card}");
     }
 
     async fn next_request(sub: &mut crate::events::Subscription) -> Value {
