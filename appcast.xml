@@ -1,0 +1,20 @@
+<?xml version='1.0' encoding='utf-8'?>
+<rss xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle" version="2.0">
+  <channel>
+    <title>Heron</title>
+    <link>https://github.com/fernandogarzaaa/HERON-Project/releases</link>
+    <description>Updates for Heron</description>
+    <language>en</language>
+    <item>
+      <title>Heron 0.4.1</title>
+      <link>https://github.com/fernandogarzaaa/HERON-Project/releases/tag/v0.4.1</link>
+      <sparkle:version>0.4.1</sparkle:version>
+      <sparkle:shortVersionString>0.4.1</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
+      <pubDate>Thu, 17 Dec 2026 19:45:15 GMT</pubDate>
+      <description sparkle:format="markdown">- The Mac app's Sparkle auto-updater is now on. This release is the first signed with the project's EdDSA update key (#246), and `appcast.xml` on the `appcast` branch lists it, so installed copies find later releases by themselves (daily check, or Heron › Check for Updates…).
+- The Mac app is still unsigned and not notarized. Install this release by hand once: drag Heron from the DMG to /Applications (updates can't replace a copy run from Downloads or the DMG), then open it past Gatekeeper with right-click › Open on macOS 14, or System Settings › Privacy &amp; Security › Open Anyway on macOS 15 and later. Updates after it arrive through Sparkle.</description>
+      <enclosure url="https://github.com/fernandogarzaaa/HERON-Project/releases/download/v0.4.1/Heron-macos-universal.zip" length="93870657" type="application/octet-stream" sparkle:edSignature="b96Kk1E2Rj/yTYP8XreF1z5cFv6Tv1E8P3CjWuqa8mVO0qT9yN1rNgPOfKI+tlbSA8YAD//cI63gTYVrdY1fDw==" />
+    </item>
+  </channel>
+</rss>
