@@ -1,7 +1,7 @@
 # Phase 3: Heron animated personas
 
 *   **Author:** fernandogarzaaa (drafted with Hark)
-*   **Status:** Decided by Hark for the owner; code gated on Agent Link Phases 1–2. The owner asked for the design on 2026-12-15 and delegated its decisions to Hark the same day (see [Decisions (2026-12-15)](#8-decisions-2026-12-15) and [§6](#6-agent-link-dependency)).
+*   **Status:** Decided by Hark for the owner. Agent Link merged to `main` on 2026-12-14 and the owner lifted the code hold on 2026-12-16, so slice 1 (the Rust core, see [§10](#10-slice-1-the-rust-core-2026-12-16)) is in review; the Mac UI follows. The owner asked for the design on 2026-12-15 and delegated its decisions to Hark the same day (see [Decisions (2026-12-15)](#8-decisions-2026-12-15) and [§6](#6-agent-link-dependency)).
 *   **Date:** 2026-12-15
 *   **Read at:** `main` = `5b323a7c` ("feat(mac): speak replies through one audio engine (#198)"). Line numbers below are from that commit.
 *   **Depends on:** [agent-link.md](agent-link.md) (approved 2026-12-10, Phase 1 being built). This doc only reads it and changes nothing in it.
@@ -209,6 +209,7 @@ Traits are a small fixed set of dials, each with a few named steps. They render 
 
 **Bounds:**
 
+*   **A persona is voice and instructions only (D10).** Traits and personas never grant, widen or carry a permission, a rule, a mode or an approval grant. Grants attach to the identity that runs the work: the conversation (`grants:<session>`), the task or schedule (`schedules.allow`) and the named agent's ceiling, never to a persona. Switching or editing a persona leaves every one of them as it was, and a test (`traits_cannot_affect_permission_checks`) asserts that every permission decision, in every mode, for every effect, tainted or not, is identical across every trait setting.
 *   A trait is an enum, never free text, so it can't smuggle instructions.
 *   **Out of reach, by construction:** permission mode, rules, grants, `mode_ceiling`, the Safety block, approval text, memory trust (`TRUSTED_SOURCES`), egress decisions, the copy rule. The trait store has no API that touches them, and a test asserts that `Policy` and the Safety block are byte-identical across every trait combination.
 *   An approval card always states the action, cost and what happens on no (`persona::DEFAULT`, "When asking permission…"), whatever `Length` says.
@@ -303,6 +304,8 @@ The owner delegated these decisions to Hark on 2026-12-15. Each replaces an open
 *   **D7 (PQ6) Heron answers "are you conscious?" in its own words under the copy rule, never a canned line.** The Safety-block line is the floor and the §2.2 eval checks it; the eval becomes gating once stable over 20 runs. Rationale: a fixed line reads as evasive, while the rule plus the eval keeps every answer factual.
 *   **D8 (PQ7) At most 8 extra personas per agent (9 including the default); no automatic cap on version history.** Rationale: 9 fits the conversation-header switcher without scrolling. History rows are small (traits plus at most 4,000 characters, about 2 MB per 500 versions), pruning would break "reset to any version", and the owner's "Delete history" stays.
 *   **D9 The self-model route is `GET /self`.** Rationale: it matches the core's existing unprefixed routes (`/runs`, `/grants`, `/egress`).
+*   **D10 (2026-12-16) A persona is voice and instructions only.** It never carries permissions or approval grants; those stay on the conversation, task or schedule identity and the named agent. Persona content (character text and traits) can't be changed from tainted or untrusted input: such a request is refused in code, and outside content can at most lead to a proposal the owner reviews. Rationale: a persona is chosen for how Heron sounds, so tying a grant to it would let a tone switch widen what Heron may do.
+*   **D11 (2026-12-16) Slice 1 ships traits with versions, ahead of the self-model panel.** P3-1 and the core of P3-2 land together as one Rust-only PR, because the version table is what makes a trait change reversible and the copy rule is what keeps a tone from drifting into claimed feelings. `tool_end.decision`, the eval set and proposals follow (§10.2).
 *   **Safety stance, unchanged and binding on every decision above:** Heron makes no consciousness or feelings claims (§2.2); traits, personas and packs never touch permission mode, rules, grants, approvals, memory trust, egress or the Safety block (§5.1); and only owner-typed turns in an untainted session can change a persona (§5.4).
 
 ## Open questions
@@ -323,6 +326,31 @@ The owner delegated these decisions to Hark on 2026-12-15. Each replaces an open
 | Persona packs carry hostile content | Remote fetches, crashes | Data-only manifest, no remote URLs, size cap, `Canvas`-only rendering (D3), procedural fallback per state, badges and outside-content mark always drawn on top |
 | History grows without bound | Disk use | Versions are small (traits plus a text up to 4,000 chars); "Delete history" for the owner; no automatic cap (D8) |
 | Eval is noisy | Flaky CI | Eval scored, not gating, until it is stable over 20 runs |
+
+## 10. Slice 1: the Rust core (2026-12-16)
+
+Read at `main` = `570afc0f`. Rust core only; no Mac, voice, Agent Link or packaging code beyond the two schema lines of `packaging/macos/upgrade-test.sh` (owner-approved).
+
+### 10.1 What slice 1 implements
+
+*   **Data format 10.** `to_v10` adds `persona_versions` (`id`, `ts`, `persona_id` = `heron`, `parent_id`, `traits` JSON, `persona_md`, `persona_md_sha256`, `cause` checked against `explicit|observed|edit|reset|migration`, `note`, `source_session`, `approved_by_owner`), an index, and a trigger that refuses every `UPDATE`. A new table only; nothing existing changes. `SCHEMA_VERSION` 9 → 10.
+*   **Versions (`src/persona.rs`).** Every change through `persona::apply` writes `persona.md` and records a version; the first use records a `migration` version of what was there, and a file edited outside Heron is recorded as an `edit` the next time it is read through versions. `reset_to_default` and `restore(id)` are versions too, so either can be undone. `diff(a, b)` returns the dials that moved and a line diff of the text (reusing `run_diff::compare`).
+*   **Traits.** The seven dials of §5.1 as fixed keys with named steps (`DIALS`). A value outside its steps, or an unknown key, is refused, so no trait carries free text. Each non-default step renders one fixed line in a `## Tone settings` block inside `# Your character`, which restates that tone never changes what Heron may do, that approvals keep their full detail, and that the character text wins on a conflict. All-default renders nothing, so today's prompt is unchanged for an owner who never sets a dial.
+*   **Who may change it (§5.4, D10).** `apply`, `reset_to_default` and `restore` refuse, writing nothing, unless the request comes from Settings or from an owner-typed conversation (`user` or `telegram` origin) with no outside content, checked against both the tool context's taint and the stored `tainted:<session>` mark. `observed` and `migration` causes are refused from `apply` (proposals are not built yet).
+*   **Copy rule (§2.2).** `self_model::SAFETY_LINE` is appended to the fixed Safety block, and a matching line is in `persona::DEFAULT`. `self_model::inner_state_claims` finds first-person claims of feelings, moods, sentience or consciousness (including "I'm not sure whether I'm conscious"), while letting through negations and instructions about the rule ("Never say you are conscious"). A character text that holds a claim is refused on save.
+*   **Self-model (§4, first cut).** `self_model::describe` returns sourced lines: what Heron is, permission mode, the fixed limits, the current character and tone version and its non-default dials, whether this conversation holds outside content, refusals in the last 7 days (audit), outside hosts in the last 24 hours (egress), and memories waiting for confirmation. A line without a source is dropped. In a tainted or not-owner-typed conversation it gives counts only, no hosts or tool names.
+*   **Tools.** `update_persona` now takes `persona` and/or `tone` (both optional, one required), shows each dial change on the approval card, and refuses in code from a tainted or not-owner-typed conversation. New `describe_self` (`LocalRead`) returns the self-model.
+*   **API (local-only, like the other settings routes).** `GET /api/self`, `GET /api/persona/versions`, `GET /api/persona/diff?from=&to=`, `POST /api/persona/tone`, `POST /api/persona/versions/{id}/restore`. `GET /api/persona` gains `tone`. `POST /api/persona` and `DELETE /api/persona` now record versions (the delete resets tone as well as text). The Hermes import records its character as an owner `edit`.
+*   **Tests.** `persona_save_writes_version`, `persona_reset_is_a_version_and_can_be_undone`, `history_is_append_only`, `a_file_edited_outside_heron_is_recorded_as_an_edit`, `trait_change_refused_when_tainted`, `traits_take_only_listed_steps`, `a_character_that_claims_feelings_is_refused`, `tone_lines_never_touch_safety_or_claim_feelings`, `traits_cannot_affect_permission_checks`, `claims_of_an_inner_life_are_found`, `facts_and_instructions_about_the_rule_pass`, `self_model_line_without_source_is_dropped`, `an_empty_store_reports_nothing_yet_with_sources`, `self_model_redacts_in_tainted_session`, `to_v10_adds_persona_history_and_keeps_everything`, and an `/api/persona/*` + `/api/self` round trip in `tests/integration.rs`.
+
+### 10.2 What follows
+
+| Next | Contents |
+|---|---|
+| Slice 2 (core) | `tool_end.decision` (§3.1); self-model grants, session grants, runs the owner undid and the `learned` event; the §2.2 eval set under `eval/`; observed-preference proposals (D2) with their evidence rules; "Delete history"; per-agent personas (`persona_id` = a `NamedAgent.id`, §3.2). |
+| P3-3 (Mac) | `acting`, `refused`, `listening`, the outside-content mark, Reduce Motion and battery rules, and the §3.4 measured budget. |
+| P3-4 (Mac) | "How Heron has changed" (timeline, diff, reset) and a Tone section in Settings over the slice 1 API; the Swift app-copy word test; persona look moved into the core. |
+| P3-5, P3-6 | Packs (D3) and voice-applied changes under an `Owner` verdict, as in §7. |
 
 --------------------------------------------------------------------------------
 
