@@ -98,6 +98,9 @@ fn act_risk(args: &Value, ctx: &ToolCtx) -> Effect {
     let Some(action) = parse_action(args) else { return Effect::ExternalWrite };
     let target = element_of(turn_observation(ctx).as_ref(), &action);
     let pressed = matches!(action, Action::Click { .. } | Action::RightClick { .. });
+    if matches!(action, Action::Type { .. }) && target.as_ref().is_some_and(|t| t.secure() || super::is_secure_field(&t.element)) {
+        return Effect::Refused;
+    }
     if pressed && target.as_ref().is_some_and(Target::irreversible) {
         return Effect::Privileged;
     }
@@ -197,13 +200,25 @@ pub fn render_observation(o: &Observation) -> String {
     out.trim_end().to_string()
 }
 
+/// Text read off the screen, for the approval card: one line, quoted, and marked as not Heron's own.
+fn screen_text(text: &str) -> String {
+    let one_line = mask_cards(text).split_whitespace().collect::<Vec<_>>().join(" ").replace('"', "'");
+    format!("\"{}\" (text from the screen)", crate::util::preview(&one_line, 120))
+}
+
 /// The approval card for `computer_act`: what will be done, to which element, in which window.
 fn act_detail(args: &Value, ctx: &ToolCtx) -> String {
     let obs = turn_observation(ctx);
-    let place = |o: &Observation| format!("in {}, window \"{}\"", o.app, mask_cards(&o.window));
+    let place = |o: &Observation| format!("in {}, window {}", o.app, screen_text(&o.window));
+    let mut secure = false;
     let target = match (opt_i64(args, "element"), obs.as_ref()) {
         (Some(n), Some(o)) => match o.elements.iter().find(|e| e.n == n) {
-            Some(e) => format!("{} {}", crate::util::preview(&element_name(e), 200), place(o)),
+            Some(e) => {
+                secure = is_secure(e);
+                let role = e.role.strip_prefix("AX").unwrap_or(&e.role).to_lowercase();
+                let label = if secure { "a secure field".to_string() } else { screen_text(&e.label) };
+                format!("[{}] {} {} {}", e.n, role, label, place(o))
+            }
             None => format!("element {n}, which isn't in the last observation"),
         },
         (Some(n), None) => format!("element {n}, with no observation yet"),
@@ -213,6 +228,7 @@ fn act_detail(args: &Value, ctx: &ToolCtx) -> String {
     let verb = match opt_str(args, "action").unwrap_or("act") {
         "click" => "Click".to_string(),
         "right_click" => "Right-click".into(),
+        "type" if secure => "Type into".to_string(),
         "type" => format!("Type \"{}\" into", mask_cards(opt_str(args, "text").unwrap_or(""))),
         "key" => format!("Press {}", opt_str(args, "keys").unwrap_or("a key")),
         "scroll" => format!("Scroll {} by {}", opt_str(args, "direction").unwrap_or("down"), opt_i64(args, "amount").unwrap_or(3).clamp(1, 10)),
