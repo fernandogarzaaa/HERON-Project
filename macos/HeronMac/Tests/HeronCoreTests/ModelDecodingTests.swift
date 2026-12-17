@@ -481,6 +481,17 @@ final class ModelDecodingTests: XCTestCase {
         XCTAssertFalse(s.awareness)
         XCTAssertFalse(s.phoneConnected)
         XCTAssertEqual(s.cliModel, "", "the fixture's cli_model")
+        XCTAssertEqual([s.provider, s.baseURL, s.model, s.keySource], ["http", "demo", "anthropic/claude-sonnet-5.5", "none"])
+    }
+
+    func testSettingsReadTheAPIKeyEndpointButNeverAKey() throws {
+        let json = #"{"workspace":"/w","mode":"ask","rule_notices":[],"allow_unattended_subscription":false,"provider":"http","base_url":"https://api.anthropic.com/v1","model":"claude-sonnet-5-5","key_source":"saved"}"#
+        let s = try CoreWire.settings(Data(json.utf8))
+        XCTAssertEqual([s.provider, s.baseURL, s.model, s.keySource], ["http", "https://api.anthropic.com/v1", "claude-sonnet-5-5", "saved"])
+        // An older core without these: nothing is in use and no key is reported.
+        let older = #"{"workspace":"/w","mode":"ask","rule_notices":[],"allow_unattended_subscription":false}"#
+        let o = try CoreWire.settings(Data(older.utf8))
+        XCTAssertEqual([o.provider, o.baseURL, o.keySource], ["", "", "none"])
     }
 
     func testSettingsReadTheCLIModel() throws {

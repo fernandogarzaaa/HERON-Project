@@ -66,6 +66,8 @@ public final class AppModel {
 
     public var selection: Destination = .today
     public var settingsTab: SettingsTab = .general
+    /// Set when first run's "Use an API key instead" finishes: Settings › Model opens with the API key field focused.
+    public var focusAPIKeySection = false
     public private(set) var state: CoreState?
     /// True until the first bootstrap says the user is onboarded.
     public private(set) var needsFirstRun = true
@@ -212,7 +214,7 @@ public final class AppModel {
         await firstRun.finish(persona: persona)
         needsFirstRun = false
         isRerunningSetup = false
-        if firstRun.wantsAPIKey { settingsTab = .model }
+        if firstRun.wantsAPIKey { settingsTab = .model; focusAPIKeySection = true }
         selection = .today
         await refreshState()
         await loadAll()

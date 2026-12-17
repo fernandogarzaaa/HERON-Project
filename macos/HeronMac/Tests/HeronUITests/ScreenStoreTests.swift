@@ -1314,6 +1314,21 @@ final class ScreenStoreTests: XCTestCase {
         XCTAssertTrue(store.wantsAPIKey)
     }
 
+    func testUseAnAPIKeyInsteadLandsOnTheAPIKeySectionAfterFirstRun() async throws {
+        let client = try await makeClient(accepted: false)
+        let model = AppModel(client: client, preferences: DisplayPreferences(defaults: TestDefaults.make()),
+                             userFirstName: "Sam", now: { self.now })
+        await model.bootstrap()
+        model.stopEvents()
+        model.firstRun.accepted = true
+        await model.firstRun.accept()
+        await model.firstRun.useAPIKeyInstead()
+        model.firstRun.continueFromSources()
+        await model.finishFirstRun()
+        XCTAssertEqual(model.settingsTab, .model)
+        XCTAssertTrue(model.focusAPIKeySection, "Settings opens with the API key field focused")
+    }
+
     func testFirstRunStepsRunInOrderWithSourcesBetweenModelAndName() {
         XCTAssertEqual(FirstRunStore.Step.allCases.map(\.title),
                        ["Read the risks", "Connect a model", "Connect your sources", "Make it yours"])
