@@ -173,7 +173,11 @@ async fn task_update(args: &Value, ctx: &ToolCtx) -> Result<String> {
     let id = opt_i64(args, "id").ok_or_else(|| anyhow::anyhow!("missing task id"))?;
     if let Some(s) = opt_str(args, "status") {
         if s == "deleted" {
-            return Ok(if ctx.store.delete_task(id)? { format!("deleted task #{id}") } else { format!("no task #{id}") });
+            return Ok(match ctx.store.delete_task(id)? {
+                Some(0) => format!("deleted task #{id}"),
+                Some(n) => format!("deleted task #{id} and {n} finished work plan(s)"),
+                None => format!("no task #{id}"),
+            });
         }
         if !["open", "in_progress", "done"].contains(&s) {
             bail!("status must be open, in_progress, done or deleted");
