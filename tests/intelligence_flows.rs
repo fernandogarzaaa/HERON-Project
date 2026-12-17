@@ -403,7 +403,11 @@ async fn a_killed_core_leaves_completed_effects_done_and_the_in_flight_one_uncer
     let ws = dir.path().join("ws");
     std::fs::create_dir_all(&ws).unwrap();
     std::fs::create_dir_all(&home).unwrap();
-    std::fs::write(home.join("config.toml"), format!("[llm]\nbase_url = \"demo\"\n[agent]\nworkspace = {:?}\nauto_memory = false\nambient_context = false\n", ws)).unwrap();
+    // Auto mode: the first fetch taints the work plan's conversation, and in Ask mode the egress gate
+    // (`egress::gate`, M-1) would then park the second fetch for approval before it is ever in flight.
+    // This test is about a crash mid-step, not approvals; a work plan's session is not an outside
+    // channel, so in Auto mode the gate leaves both planned fetches to run.
+    std::fs::write(home.join("config.toml"), format!("[llm]\nbase_url = \"demo\"\n[agent]\nworkspace = {:?}\nauto_memory = false\nambient_context = false\n[permissions]\nmode = \"auto\"\n", ws)).unwrap();
     let spawn_core = || {
         let mut child = std::process::Command::new(env!("CARGO_BIN_EXE_heron"))
             .args(["serve", "--print-endpoint"])
