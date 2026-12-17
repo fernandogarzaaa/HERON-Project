@@ -412,6 +412,21 @@ public final class CoreClient: CoreClientProtocol, Sendable {
         try await send("POST", "/settings", body: ["cli_model": model])
     }
 
+    public func saveAPIKeyModel(baseURL: String, model: String, apiKey: String?, use: Bool, resetEndpointModels: Bool) async throws {
+        try await send("POST", "/settings", body: Self.apiKeyModelBody(baseURL: baseURL, model: model, apiKey: apiKey, use: use, resetEndpointModels: resetEndpointModels))
+    }
+
+    /// The `POST /api/settings` body of `saveAPIKeyModel`. A blank key is left out, so the saved one stays.
+    static func apiKeyModelBody(baseURL: String, model: String, apiKey: String?, use: Bool, resetEndpointModels: Bool) -> [String: Any] {
+        var body: [String: Any] = ["base_url": baseURL, "model": model]
+        if let key = apiKey?.trimmingCharacters(in: .whitespacesAndNewlines), !key.isEmpty { body["api_key"] = key }
+        if use { body["provider"] = "http" }
+        if resetEndpointModels { body["fast_model"] = ""; body["fallback_models"] = "" }
+        return body
+    }
+
+    public func removeAPIKey() async throws { try await send("POST", "/settings", body: ["remove_api_key": true]) }
+
     public func setUnattendedSubscription(_ allowed: Bool) async throws {
         try await send("POST", "/settings", body: ["allow_unattended_subscription": allowed])
     }

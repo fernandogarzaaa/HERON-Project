@@ -1026,9 +1026,9 @@ impl Agent {
                 // Already allowed for this conversation by the user (never for risky actions, never once
                 // outside content is present, never for an ask rule or a spoken turn's change, and never
                 // for anything chained after the approved command).
-                Verdict::Ask if !self.policy.once_only_call(name, &summary, risk, narrowing.as_ref()) && may_grant_for_conversation(name, risk, tainted) && session_grant(ctx, name, &summary, target.as_deref()) => "approved-for-conversation",
+                Verdict::Ask if !self.policy.once_only_call(name, &summary, risk, narrowing.as_ref()) && !crate::egress::gate::holds(self.policy.mode_narrowed(narrowing.as_ref()), risk, ctx) && may_grant_for_conversation(name, risk, tainted) && session_grant(ctx, name, &summary, target.as_deref()) => "approved-for-conversation",
                 Verdict::Ask => {
-                    let once_only = self.policy.once_only_call(name, &summary, risk, narrowing.as_ref());
+                    let once_only = self.policy.once_only_call(name, &summary, risk, narrowing.as_ref()) || crate::egress::gate::holds(self.policy.mode_narrowed(narrowing.as_ref()), risk, ctx);
                     let standing = if once_only { None } else { always_rule(name, &summary, target.as_deref()) };
                     let req = ApprovalRequest { tool: name.into(), summary: summary.clone(), risk, detail: tool.detail(&args, ctx), tainted, args: args.clone(), session_id: ctx.session_id.clone(), always_rule: standing, once_only };
                     match self.approver.approve(&req).await {
