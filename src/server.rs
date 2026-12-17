@@ -521,6 +521,11 @@ pub(crate) fn save_settings(app: &App, body: &Value) -> std::result::Result<bool
     apply_settings(body, &mut preview)?;
     check_voice_settings(app, body, &preview.agent)?;
     let text = |k: &str| body.get(k).and_then(|v| v.as_str()).map(|s| s.trim().to_string());
+    // `"remove_api_key": true` deletes the saved key (the Mac's Settings › Model › Remove). An empty
+    // `api_key` still keeps it, so a form that never touched the field cannot clear it by accident.
+    if body.get("remove_api_key").and_then(Value::as_bool) == Some(true) {
+        app.cfg().store_api_key("")?;
+    }
     if let Some(key) = text("api_key").filter(|k| !k.is_empty()) {
         app.cfg().store_api_key(&key)?;
     }
@@ -3778,6 +3783,26 @@ mod tests {
         h.app.cfg().store_api_key("sk-leftover").unwrap();
         let state = h.json("GET", "/state", Value::Null).await;
         assert_eq!((&state["has_key"], &state["model_ready"], &state["provider"]), (&json!(false), &json!(true), &json!("claude-cli")));
+    }
+
+    #[tokio::test]
+    async fn settings_save_and_remove_the_api_key_without_echoing_it() {
+        let h = harness(scripted(vec![]), true, |_| {}).await;
+        let saved = h.json("POST", "/settings", json!({"api_key": "sk-ant-test", "base_url": "https://api.anthropic.com/v1", "model": "claude-sonnet-5-5", "provider": "http"})).await;
+        assert_eq!((&saved["key_source"], &saved["base_url"], &saved["model"], &saved["provider"]), (&json!("saved"), &json!("https://api.anthropic.com/v1"), &json!("claude-sonnet-5-5"), &json!("http")));
+        assert!(!saved.to_string().contains("sk-ant-test"), "the key is never sent back");
+        assert_eq!(h.app.cfg().stored_api_key().as_deref(), Some("sk-ant-test"));
+        // An empty key keeps the saved one.
+        assert_eq!(h.json("POST", "/settings", json!({"api_key": ""})).await["key_source"], "saved");
+        // A bad value in the same body changes nothing, the key included.
+        assert_eq!(h.send("POST", "/settings", json!({"remove_api_key": true, "base_url": "ftp://nope"})).await.status, 400);
+        assert_eq!(h.app.cfg().stored_api_key().as_deref(), Some("sk-ant-test"));
+        let removed = h.json("POST", "/settings", json!({"remove_api_key": true})).await;
+        assert_eq!(removed["key_source"], "none");
+        assert_eq!(h.app.cfg().stored_api_key(), None);
+        // Removing and saving in one body leaves the new key.
+        h.json("POST", "/settings", json!({"remove_api_key": true, "api_key": "sk-openai-new"})).await;
+        assert_eq!(h.app.cfg().stored_api_key().as_deref(), Some("sk-openai-new"));
     }
 
     #[tokio::test]
