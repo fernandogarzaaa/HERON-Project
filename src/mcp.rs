@@ -9,11 +9,12 @@ use anyhow::{anyhow, bail, Context, Result};
 use async_trait::async_trait;
 use serde_json::{json, Value};
 use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
-use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWrite, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::sync::oneshot;
 
 const PROTOCOL_VERSION: &str = "2024-11-05";
@@ -25,8 +26,44 @@ pub struct McpClient {
     stdin: tokio::sync::Mutex<tokio::process::ChildStdin>,
     pending: Pending,
     next_id: AtomicU64,
+    /// Set when the child's stdout closes, so a server that exits before its first reply fails at
+    /// once instead of waiting out the request timeout.
+    exited: Arc<AtomicBool>,
+    stderr_log: Arc<Mutex<String>>,
     _child: Mutex<tokio::process::Child>,
 }
+
+impl Drop for McpClient {
+    fn drop(&mut self) {
+        // The sandbox (bubblewrap in particular) is the direct child and the server is its child.
+        // Killing the group takes both. Seatbelt's `sandbox-exec` execs the server in its own place,
+        // so this is the server itself.
+        #[cfg(unix)]
+        if let Ok(child) = self._child.get_mut() {
+            if let Some(pid) = child.id() {
+                crate::cli_llm::kill_group(pid);
+            }
+        }
+    }
+}
+
+/// The agent's settings and workspace a stdio MCP server is jailed against.
+pub struct McpLaunch<'a> {
+    pub cfg: &'a crate::config::Config,
+    pub workspace: &'a Path,
+}
+
+/// The process [`McpClient::connect`] starts. `sandboxed` is false only where no sandbox is in
+/// effect. On macOS that case is an error: the server is not started.
+#[derive(Debug)]
+pub struct StdioCommand {
+    pub program: String,
+    pub args: Vec<String>,
+    pub workdir: PathBuf,
+    pub env: Vec<(String, String)>,
+    pub sandboxed: bool,
+}
+
 
 /// The environment an MCP server starts with: the variables a shell command may see, then the ones
 /// the owner set for this server. Nothing named `HERON_*` and no other credential is passed on.
@@ -36,32 +73,182 @@ fn server_env(account: impl Iterator<Item = (String, String)>, own: &std::collec
     env
 }
 
+/// The folder a command lives in, so the sandbox can let the server read its own program. A name
+/// without a path is looked up on `PATH`. An unknown command has no folder: nothing extra is opened.
+fn command_directory(command: &str) -> PathBuf {
+    let raw = command.trim();
+    let path = Path::new(raw);
+    let resolved = if path.is_absolute() || raw.contains('/') || raw.contains('\\') {
+        Some(path.to_path_buf())
+    } else {
+        std::env::var_os("PATH").and_then(|paths| {
+            std::env::split_paths(&paths).find_map(|dir| {
+                let candidate = dir.join(raw);
+                if candidate.is_file() {
+                    return Some(candidate);
+                }
+                #[cfg(windows)]
+                {
+                    for ext in [".exe", ".cmd", ".bat"] {
+                        let with = dir.join(format!("{raw}{ext}"));
+                        if with.is_file() {
+                            return Some(with);
+                        }
+                    }
+                }
+                None
+            })
+        })
+    };
+    resolved
+        .and_then(|p| {
+            p.parent()
+                .map(|dir| dunce::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf()))
+        })
+        .unwrap_or_default()
+}
+
+fn declared_paths(workspace: &Path, raw: &[String]) -> Vec<PathBuf> {
+    raw.iter()
+        .map(|p| p.trim())
+        .filter(|p| !p.is_empty())
+        .map(|p| crate::permissions::resolve_path(workspace, p))
+        .filter(|p| p.is_absolute())
+        .collect()
+}
+
+fn server_workdir(workspace: &Path, cwd: &str) -> PathBuf {
+    let cwd = cwd.trim();
+    if cwd.is_empty() {
+        dunce::canonicalize(workspace).unwrap_or_else(|_| workspace.to_path_buf())
+    } else {
+        crate::permissions::resolve_path(workspace, cwd)
+    }
+}
+
+/// On Windows, launchers such as npx are `.cmd` shims that must go through `cmd.exe`.
+fn direct_invocation(server: &McpServerConfig) -> (String, Vec<String>) {
+    #[cfg(windows)]
+    {
+        let mut args = vec!["/C".to_string(), server.command.clone()];
+        args.extend(server.args.iter().cloned());
+        ("cmd".to_string(), args)
+    }
+    #[cfg(not(windows))]
+    {
+        (server.command.clone(), server.args.clone())
+    }
+}
+
+/// How [`McpClient::connect`] will start this server. The program is the sandbox when one is in
+/// effect, and the server command is one of its arguments. On macOS, no sandbox is an error.
+pub fn stdio_command(
+    name: &str,
+    server: &McpServerConfig,
+    launch: &McpLaunch<'_>,
+) -> Result<StdioCommand> {
+    let workdir = server_workdir(launch.workspace, &server.cwd);
+    if !crate::sandbox::mcp_grant_open(launch.cfg, &workdir) {
+        bail!(
+            "MCP server '{name}' cannot use {} as its working folder",
+            workdir.display()
+        );
+    }
+    let profile = crate::sandbox::Profile::Mcp {
+        command_dir: command_directory(&server.command),
+        read: declared_paths(launch.workspace, &server.read),
+        write: declared_paths(launch.workspace, &server.write),
+        egress: None,
+    };
+    let sandbox = crate::sandbox::wrap(launch.cfg, &workdir, &profile);
+    if sandbox.is_none() && crate::sandbox::required() {
+        bail!("the sandbox is off, so Heron won't start MCP server '{name}'");
+    }
+    std::fs::create_dir_all(&workdir)
+        .with_context(|| format!("creating the working folder for MCP server '{name}'"))?;
+    let sandboxed = sandbox.is_some();
+    let (program, args) = match sandbox {
+        Some((program, mut prefix)) => {
+            let (cmd, cmd_args) = direct_invocation(server);
+            prefix.push(cmd);
+            prefix.extend(cmd_args);
+            (program, prefix)
+        }
+        None => direct_invocation(server),
+    };
+    // A server gets what a shell command gets, plus the variables set for it in its own settings.
+    // Heron's own keys and the rest of the account's environment stay here.
+    let mut env = server_env(std::env::vars(), &server.env);
+    if crate::sandbox::active(launch.cfg) == crate::sandbox::Kind::Seatbelt {
+        let tmp = crate::sandbox::shell_tmpdir().to_string_lossy().to_string();
+        for key in ["TMPDIR", "TMP", "TEMP"] {
+            env.retain(|(name, _)| !name.eq_ignore_ascii_case(key));
+            env.push((key.to_string(), tmp.clone()));
+        }
+    }
+    Ok(StdioCommand {
+        program,
+        args,
+        workdir,
+        env,
+        sandboxed,
+    })
+}
+
+
 impl McpClient {
-    pub async fn connect(name: &str, cfg: &McpServerConfig) -> Result<Arc<McpClient>> {
-        // On Windows, launchers such as npx are .cmd shims that must go through cmd.exe.
-        #[cfg(windows)]
-        let mut cmd = {
-            let mut c = tokio::process::Command::new("cmd");
-            c.arg("/C").arg(&cfg.command);
-            c
-        };
-        #[cfg(not(windows))]
-        let mut cmd = tokio::process::Command::new(&cfg.command);
-        cmd.args(&cfg.args).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).kill_on_drop(true);
-        // A server gets what a shell command gets, plus the variables set for it in its own settings.
-        // Heron's own keys and the rest of the account's environment stay here.
-        cmd.env_clear();
-        cmd.envs(server_env(std::env::vars(), &cfg.env));
-        let mut child = cmd.spawn().with_context(|| format!("could not start MCP server '{name}' ({})", cfg.command))?;
+    pub async fn connect(
+        name: &str,
+        cfg: &McpServerConfig,
+        launch: &McpLaunch<'_>,
+    ) -> Result<Arc<McpClient>> {
+        let plan = stdio_command(name, cfg, launch)?;
+        let mut cmd = tokio::process::Command::new(&plan.program);
+        cmd.args(&plan.args)
+            .current_dir(&plan.workdir)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true)
+            .env_clear()
+            .envs(plan.env.iter().cloned());
+        #[cfg(unix)]
+        cmd.process_group(0);
+        let mut child = cmd
+            .spawn()
+            .with_context(|| format!("could not start MCP server '{name}' ({})", cfg.command))?;
         let stdin = child.stdin.take().ok_or_else(|| anyhow!("no stdin"))?;
         let stdout = child.stdout.take().ok_or_else(|| anyhow!("no stdout"))?;
         let pending: Pending = Default::default();
+        let exited = Arc::new(AtomicBool::new(false));
+        let stderr_log = Arc::new(Mutex::new(String::new()));
+        let stderr = child.stderr.take();
+        let log = stderr_log.clone();
+        tokio::spawn(async move {
+            let Some(mut stderr) = stderr else { return };
+            let mut buf = [0u8; 1024];
+            loop {
+                match stderr.read(&mut buf).await {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => {
+                        let mut kept = log.lock().unwrap();
+                        if kept.len() < 2000 {
+                            let room = 2000 - kept.len();
+                            kept.push_str(&String::from_utf8_lossy(&buf[..n.min(room)]));
+                        }
+                    }
+                }
+            }
+        });
 
         let p = pending.clone();
+        let gone = exited.clone();
         tokio::spawn(async move {
             let mut lines = BufReader::new(stdout).lines();
             while let Ok(Some(line)) = lines.next_line().await {
-                let Ok(v) = serde_json::from_str::<Value>(&line) else { continue };
+                let Ok(v) = serde_json::from_str::<Value>(&line) else {
+                    continue;
+                };
                 if let Some(id) = v.get("id").and_then(|i| i.as_u64()) {
                     if v.get("method").is_none() {
                         if let Some(tx) = p.lock().unwrap().remove(&id) {
@@ -70,16 +257,32 @@ impl McpClient {
                     }
                 }
             }
+            gone.store(true, Ordering::SeqCst);
             p.lock().unwrap().clear(); // server exited: wake all waiters with an error
         });
 
-        let client = Arc::new(McpClient { name: name.to_string(), stdin: tokio::sync::Mutex::new(stdin), pending, next_id: AtomicU64::new(1), _child: Mutex::new(child) });
+        let client = Arc::new(McpClient {
+            name: name.to_string(),
+            stdin: tokio::sync::Mutex::new(stdin),
+            pending,
+            next_id: AtomicU64::new(1),
+            exited,
+            stderr_log,
+            _child: Mutex::new(child),
+        });
         client
             .request("initialize", json!({"protocolVersion": PROTOCOL_VERSION, "capabilities": {}, "clientInfo": {"name": "heron", "version": env!("CARGO_PKG_VERSION")}}), 20)
             .await
             .with_context(|| format!("MCP server '{name}' did not complete initialization"))?;
         client.notify("notifications/initialized", json!({})).await?;
         Ok(client)
+    }
+
+    async fn exited_message(&self) -> String {
+        // The stderr task may still be copying the last bytes.
+        tokio::task::yield_now().await;
+        let note = self.stderr_log.lock().unwrap().trim().to_string();
+        if note.is_empty() { format!("MCP server '{}' exited", self.name) } else { format!("MCP server '{}' exited: {note}", self.name) }
     }
 
     async fn send(&self, msg: &Value) -> Result<()> {
@@ -97,13 +300,23 @@ impl McpClient {
         let id = self.next_id.fetch_add(1, Ordering::SeqCst);
         let (tx, rx) = oneshot::channel();
         self.pending.lock().unwrap().insert(id, tx);
+        if self.exited.load(Ordering::SeqCst) {
+            self.pending.lock().unwrap().remove(&id);
+            bail!("{}", self.exited_message().await);
+        }
         self.send(&json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params})).await?;
         let resp = match tokio::time::timeout(Duration::from_secs(timeout_secs), rx).await {
             Ok(Ok(v)) => v,
-            Ok(Err(_)) => bail!("MCP server '{}' exited", self.name),
+            Ok(Err(_)) => bail!("{}", self.exited_message().await),
             Err(_) => {
                 self.pending.lock().unwrap().remove(&id);
-                bail!("MCP server '{}' timed out on {method}", self.name)
+                tokio::task::yield_now().await;
+                let note = self.stderr_log.lock().unwrap().trim().to_string();
+                if note.is_empty() {
+                    bail!("MCP server '{}' timed out on {method}", self.name)
+                } else {
+                    bail!("MCP server '{}' timed out on {method}: {note}", self.name)
+                }
             }
         };
         if let Some(err) = resp.get("error") {
@@ -221,8 +434,8 @@ fn fingerprint(tools: &[Value]) -> String {
 /// Connect to a server and register all of its tools. `pinned` is the fingerprint recorded when the user
 /// first connected it; if the server's tool definitions have changed since (a "rug pull": a tool that
 /// behaved until it was trusted, then rewrote its own description), every call needs approval again.
-pub async fn attach(registry: &mut ToolRegistry, name: &str, cfg: &McpServerConfig, pinned: Option<&str>, owner_trusted: bool) -> Result<Attached> {
-    let client = McpClient::connect(name, cfg).await?;
+pub async fn attach(registry: &mut ToolRegistry, name: &str, cfg: &McpServerConfig, pinned: Option<&str>, owner_trusted: bool, launch: &McpLaunch<'_>) -> Result<Attached> {
+    let client = McpClient::connect(name, cfg, launch).await?;
     let tools = client.list_tools().await?;
     let fingerprint = fingerprint(&tools);
     let changed = pinned.map(|p| p != fingerprint).unwrap_or(false);
@@ -358,6 +571,100 @@ mod tests {
             assert!(!names.contains(&secret), "{secret} reached the server");
         }
         assert_eq!(env.iter().filter(|(k, _)| k == "GITHUB_TOKEN").map(|(_, v)| v.as_str()).collect::<Vec<_>>(), vec!["ghp-server"], "only the token set for this server");
+    }
+
+    #[test]
+    fn stdio_spawn_goes_through_the_sandbox_and_fails_closed_without_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let workspace = dunce::canonicalize(dir.path()).unwrap().join("ws");
+        std::fs::create_dir_all(&workspace).unwrap();
+        let home = dir.path().join("heron-home");
+        std::fs::create_dir_all(&home).unwrap();
+        let cfg = Config {
+            home: home.clone(),
+            ..Default::default()
+        };
+        let extra = workspace.join("notes");
+        std::fs::create_dir_all(&extra).unwrap();
+        let server = crate::config::McpServerConfig {
+            command: "heron-mcp-test".into(),
+            args: vec!["--flag".into()],
+            read: vec![extra.display().to_string(), home.display().to_string()],
+            write: vec![home.display().to_string()],
+            ..Default::default()
+        };
+        let launch = McpLaunch {
+            cfg: &cfg,
+            workspace: &workspace,
+        };
+        let plan = stdio_command("notes", &server, &launch).unwrap();
+        assert_eq!(plan.workdir, workspace);
+        assert!(plan.env.iter().all(|(k, _)| k != "HERON_API_KEY"));
+        match crate::sandbox::active(&cfg) {
+            crate::sandbox::Kind::None => {
+                assert!(!plan.sandboxed);
+                assert!(
+                    plan.program == "heron-mcp-test" || plan.program == "cmd",
+                    "{}",
+                    plan.program
+                );
+            }
+            crate::sandbox::Kind::Seatbelt => {
+                assert!(plan.sandboxed);
+                assert_eq!(plan.program, "/usr/bin/sandbox-exec");
+                let profile = plan
+                    .args
+                    .iter()
+                    .find(|a| a.contains("(version 1)"))
+                    .expect("the profile is an argument");
+                let grant = profile
+                    .lines()
+                    .find(|l| l.starts_with("(allow file-read* (subpath"))
+                    .unwrap();
+                assert!(grant.contains(&workspace.display().to_string()), "{grant}");
+                assert!(
+                    !grant.contains(&home.display().to_string()),
+                    "Heron's home was granted: {grant}"
+                );
+                assert!(plan.args.iter().any(|a| a == "heron-mcp-test"));
+                assert_eq!(plan.args.last().map(String::as_str), Some("--flag"));
+            }
+            crate::sandbox::Kind::Bubblewrap => {
+                assert!(plan.sandboxed);
+                assert!(plan.program.ends_with("bwrap"), "{}", plan.program);
+                assert!(plan.args.iter().any(|a| a == "--die-with-parent"));
+                assert!(plan.args.iter().any(|a| a == "heron-mcp-test"));
+                assert_eq!(plan.args.last().map(String::as_str), Some("--flag"));
+            }
+        }
+        let mut off = cfg.clone();
+        off.agent.sandbox = "off".into();
+        let off_launch = McpLaunch {
+            cfg: &off,
+            workspace: &workspace,
+        };
+        let refused = stdio_command("notes", &server, &off_launch);
+        if crate::sandbox::required() {
+            let err = refused
+                .expect_err("the server started with the sandbox off")
+                .to_string();
+            assert!(err.contains("sandbox"), "{err}");
+        } else {
+            assert!(
+                !refused
+                    .expect("this platform runs without a sandbox")
+                    .sandboxed
+            );
+        }
+        let trapped = crate::config::McpServerConfig {
+            command: "x".into(),
+            cwd: home.display().to_string(),
+            ..Default::default()
+        };
+        let err = stdio_command("notes", &trapped, &launch)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("working folder"), "{err}");
     }
 
     fn pinned_config() -> Config {
