@@ -5,6 +5,7 @@ import Foundation
 /// of the API in heron-v1.md §3 and §4 (`GET /api/state` is `state()`, and so on).
 public protocol CoreClientProtocol: Sendable {
     func intelligence(_ request: IntelligenceRequest) async throws -> Data
+    func evolution(_ request: EvolutionRequest) async throws -> Data
     /// What the endpoint line said. `backgroundOwner == false` shows the "another Heron" banner.
     var endpoint: CoreEndpoint { get }
 
@@ -208,6 +209,10 @@ public struct ChatStart: Sendable, Equatable {
 }
 
 public extension CoreClientProtocol {
+    func evolution(_ request: EvolutionRequest) async throws -> Data {
+        throw CoreError.failed("This client does not support evolution.")
+    }
+
     /// The owner's conversations, without the ones a schedule made.
     func sessions() async throws -> [SessionSummary] { try await sessions(includeScheduled: false) }
 

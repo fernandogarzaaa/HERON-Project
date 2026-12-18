@@ -949,12 +949,15 @@ impl Agent {
             if let Some(stop) = stop {
                 let text = crate::repeat::stop_text(&stop, max_repeats);
                 sink(Event::Notice(text.clone()));
+                self.sense_limitation(session.tainted.load(std::sync::atomic::Ordering::SeqCst), "agent", &text);
                 stopped = Some(text);
                 break;
             }
 
             if step + 1 == max_steps {
-                sink(Event::Notice(format!("step limit ({max_steps}) reached — wrapping up")));
+                let text = format!("step limit ({max_steps}) reached — wrapping up");
+                sink(Event::Notice(text.clone()));
+                self.sense_limitation(session.tainted.load(std::sync::atomic::Ordering::SeqCst), "agent", &text);
             }
         }
 
@@ -1054,6 +1057,13 @@ impl Done {
 
 impl Agent {
 
+    /// A tool failure, a missing capability, a timeout, or a repeated fallback. Permission denials
+    /// are not sent here. Sensing never changes the turn's result.
+    fn sense_limitation(&self, tainted: bool, location: &str, text: &str) {
+        let kind = if location == "agent" { crate::evolution::SignalKind::Limitation } else { crate::evolution::signals::kind_for_tool_failure(location, text) };
+        crate::evolution::signals::sense(&self.store, self.cfg.as_ref(), kind, location, text, tainted);
+    }
+
     /// Execute one tool call through the permission gate. Always returns text for the model (errors included).
     pub(crate) fn execute_call<'a>(&'a self, call: &'a ToolCall, ctx: &'a ToolCtx, sink: &'a EventSink) -> BoxFuture<'a, String> {
         Box::pin(async move { self.execute_typed(call, ctx, sink).await.text })
@@ -1085,7 +1095,9 @@ impl Agent {
                 return Done::clean(text, settled);
             }
             let Some(tool) = self.tools.get(name) else {
-                return Done::clean(format!("Error: unknown tool '{name}'. Available tools: {}", self.tools.names().join(", ")), Settled::Failed);
+                let text = format!("Error: unknown tool '{name}'. Available tools: {}", self.tools.names().join(", "));
+                self.sense_limitation(ctx.tainted.load(std::sync::atomic::Ordering::SeqCst), name, &text);
+                return Done::clean(text, Settled::Failed);
             };
 
             let summary = tool.summary(&args);
@@ -1211,6 +1223,7 @@ impl Agent {
                     crate::journal::Guarded::Ran(r) => r,
                     crate::journal::Guarded::NotRun(text) => {
                         self.audit(&ctx.session_id, name, &audit_args, "journal-failed", &text, tainted);
+                        self.sense_limitation(tainted, name, &text);
                         sink(Event::ToolEnd { id: call.id.clone(), name: name.into(), ok: false, preview: preview(&text, 200) });
                         return Done::clean(format!("Error: {text}"), Settled::Failed);
                     }
@@ -1226,7 +1239,11 @@ impl Agent {
             }
             let (ok, raw) = match outcome {
                 Ok(t) => (true, t),
-                Err(e) => (false, format!("{e:#}")),
+                Err(e) => {
+                    let text = format!("{e:#}");
+                    self.sense_limitation(ctx.tainted.load(std::sync::atomic::Ordering::SeqCst), name, &text);
+                    (false, text)
+                }
             };
             // `upcoming_events` is trusted for an event the owner organized. A listing that
             // includes an invite taints the turn, the same as any other outside text.
@@ -1603,6 +1620,7 @@ pub(crate) mod tests {
             ("use_skill", json!({"name": "x"}), LocalRead),
             ("read_meeting", json!({"id": "m"}), LocalRead),
             ("save_meeting_notes", json!({"id": "m", "notes": "n"}), LocalStateWrite),
+            ("request_evolution", json!({"capability": "export a calendar", "why": "there is no ics tool"}), LocalStateWrite),
         ];
         // Built in on a Mac only (src/tools/mail_draft.rs).
         #[cfg(target_os = "macos")]

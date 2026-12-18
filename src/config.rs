@@ -31,6 +31,9 @@ pub struct Config {
     /// How long conversations are kept. Left out of `config.toml` while it is the default.
     #[serde(skip_serializing_if = "ConversationsConfig::is_default")]
     pub conversations: ConversationsConfig,
+    /// Self-evolution. Left out of `config.toml` while it is the default (record only, no repo).
+    #[serde(skip_serializing_if = "EvolutionConfig::is_default")]
+    pub evolution: EvolutionConfig,
     #[serde(skip)]
     pub home: PathBuf,
     /// The standing rules as [`Config::read_saved`] read them from `config.toml`; None when these
@@ -84,6 +87,53 @@ pub struct ConversationsConfig {
 }
 
 impl ConversationsConfig {
+    pub fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
+/// How the organism may study a gap and, after the owner accepts on this Mac, rebuild itself.
+///
+/// The defaults record nothing into a checkout and do not run the compiler. Web research stays off
+/// until the owner sets `research = "web"`, and that path is egress. `signing` is ad-hoc or a free
+/// self-signed certificate. Notarization is not a value here.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct EvolutionConfig {
+    /// Checkout the organism edits. Empty disables drafting a patch.
+    pub repo_path: String,
+    /// Bundle to swap. Empty uses `<home>/evolution/current/Heron.app` and never touches `/Applications`.
+    pub bundle_path: String,
+    /// `execute` runs the verification commands. `record` plans them. `scripted` is the test runner.
+    pub verify: String,
+    /// `record` writes a stand-in bundle. `macos` runs `packaging/macos/build-app.sh`.
+    pub driver: String,
+    /// `offline` writes a local gap note. `web` searches (the `request_evolution` tool then sends the query out).
+    pub research: String,
+    /// `unsigned` (ad-hoc) or `self-signed`. `sign` is refused.
+    pub signing: String,
+    /// How long an Accept nonce stays valid, in seconds.
+    pub approval_ttl_secs: u64,
+    /// When a checkout is configured, a clean capability gap drafts a candidate on its own.
+    pub auto_draft: bool,
+}
+
+impl Default for EvolutionConfig {
+    fn default() -> Self {
+        EvolutionConfig {
+            repo_path: String::new(),
+            bundle_path: String::new(),
+            verify: "record".into(),
+            driver: "record".into(),
+            research: "offline".into(),
+            signing: "unsigned".into(),
+            approval_ttl_secs: 1800,
+            auto_draft: true,
+        }
+    }
+}
+
+impl EvolutionConfig {
     pub fn is_default(&self) -> bool {
         *self == Self::default()
     }
@@ -441,6 +491,7 @@ impl Default for Config {
             telegram: TelegramConfig::default(),
             computer: ComputerConfig::default(),
             conversations: ConversationsConfig::default(),
+            evolution: EvolutionConfig::default(),
             home: default_home(),
             loaded_rules: None,
             revision: 0,

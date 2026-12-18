@@ -115,6 +115,8 @@ public final class ManagedCoreClient: CoreClientProtocol, @unchecked Sendable {
 
     public func intelligence(_ request: IntelligenceRequest) async throws -> Data { try await current().intelligence(request) }
 
+    public func evolution(_ request: EvolutionRequest) async throws -> Data { try await current().evolution(request) }
+
     public func state() async throws -> CoreState { try await current().state() }
     public func sessions(includeScheduled: Bool) async throws -> [SessionSummary] { try await current().sessions(includeScheduled: includeScheduled) }
     public func session(id: String) async throws -> SessionDetail { try await current().session(id: id) }

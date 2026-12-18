@@ -145,6 +145,20 @@ impl ServerState {
     }
 }
 
+impl crate::evolution::routes::EvolutionAccess for Arc<ServerState> {
+    fn store(&self) -> crate::store::Store {
+        self.app.store.clone()
+    }
+
+    fn evolution_config(&self) -> crate::config::EvolutionConfig {
+        self.app.cfg().evolution.clone()
+    }
+
+    fn home(&self) -> std::path::PathBuf {
+        self.app.cfg().home.clone()
+    }
+}
+
 mod ask_rules_api;
 mod intelligence_api;
 mod memory_review_api;
@@ -380,6 +394,7 @@ fn build_router_with_installs(app: Arc<App>, token: String, loopback_only: bool,
         .route("/organism/runs/{id}/pressure", get(organism_pressure))
         .route("/organism/runs/{id}/usage", post(organism_usage))
         .merge(intelligence_api::routes())
+        .merge(crate::evolution::routes::routes::<Arc<ServerState>>())
         .layer(middleware::from_fn_with_state(state.clone(), auth));
     Router::new()
         .route("/", get(|| async { ([(header::CACHE_CONTROL, "no-store"), (header::HeaderName::from_static("content-security-policy"), "default-src 'self'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'")], Html(INDEX_HTML)) }))
@@ -529,6 +544,9 @@ pub async fn start_endpoint(app: Arc<App>, bind: &str, port: u16) -> Result<Star
     // Before anything can be started from the app: if this Heron is to own background work, it takes
     // ownership (and reports what the previous one left unfinished) now, never in the middle of its own work.
     let background_owner = app.own_background_work();
+    if let Err(err) = crate::evolution::health::reconcile_on_boot(&app.store, app.cfg().as_ref()) {
+        eprintln!("heron: upgrade health check could not finish: {err:#}");
+    }
     let router = router_with(app.clone(), token.clone(), addr.ip().is_loopback());
     let task = tokio::spawn(run_server(app, listener, router));
     Ok(Started { url, port: addr.port(), token, background_owner, task })

@@ -509,6 +509,7 @@ public final class ActivityStore {
         case "send_email": "Sent an email:"
         case "draft_email": "Opened an email draft"
         case "web_search": "Searched the web for"
+        case "request_evolution": "Asked to evolve"
         default: "Used \(e.tool):"
         }
         return e.args.isEmpty ? verb : "\(verb) \(e.args)"

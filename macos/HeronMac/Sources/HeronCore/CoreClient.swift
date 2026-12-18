@@ -33,6 +33,17 @@ public final class CoreClient: CoreClientProtocol, Sendable {
         return try await send(wire.method, wire.path, query: query, body: body)
     }
 
+    public func evolution(_ request: EvolutionRequest) async throws -> Data {
+        let wire = request.wire
+        let body: [String: Any]?
+        if let data = wire.body {
+            body = try JSONSerialization.jsonObject(with: data) as? [String: Any]
+        } else {
+            body = nil
+        }
+        return try await send(wire.method, wire.path, body: body)
+    }
+
     // MARK: Transport
 
     /// Longer than any approved action may run in the core (its tool timeout).

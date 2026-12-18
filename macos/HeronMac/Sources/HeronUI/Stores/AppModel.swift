@@ -3,7 +3,7 @@ import Observation
 import HeronCore
 
 public enum Destination: String, CaseIterable, Sendable, Identifiable, Hashable {
-    case today, chat, inbox, memory, tasks, schedules, activity, agents, runs
+    case today, chat, inbox, memory, tasks, schedules, activity, agents, runs, evolution
     public var id: String { rawValue }
     public var title: String { rawValue.capitalized }
     public var symbol: String {
@@ -17,10 +17,15 @@ public enum Destination: String, CaseIterable, Sendable, Identifiable, Hashable 
         case .activity: "list.bullet.rectangle"
         case .agents: "person.2"
         case .runs: "list.bullet.indent"
+        case .evolution: "arrow.triangle.2.circlepath"
         }
     }
-    /// ⌘1 to ⌘9.
-    public var shortcutDigit: Int { (Self.allCases.firstIndex(of: self) ?? 0) + 1 }
+    /// ⌘1 to ⌘9 for the first nine pages. Evolution is reached from the sidebar.
+    public var shortcutDigit: Int? {
+        guard self != .evolution else { return nil }
+        let numbered = Self.allCases.filter { $0 != .evolution }
+        return (numbered.firstIndex(of: self) ?? 0) + 1
+    }
 }
 
 /// What `CoreProcess` (U4b) reports. U4a only renders it.
@@ -62,6 +67,8 @@ public final class AppModel {
     /// The Schedules screen's recipe sheet.
     public let recipes: RecipesStore
     public let runs: RunsStore
+    /// Self-evolution: sensed limitations and owner-accepted upgrades.
+    public let evolution: EvolutionStore
     /// Persistent-run continuity: context pressure, handoffs, and the feedback loop.
     public let organism: OrganismStore
     public let voice: VoiceStore
@@ -138,6 +145,7 @@ public final class AppModel {
         memoryReview = MemoryReviewStore(client: client)
         recipes = RecipesStore(client: client)
         runs = RunsStore(client: client)
+        evolution = EvolutionStore(client: client, poster: notifier)
         organism = OrganismStore()
         // One engine for Heron's voice and for Talk: the echo canceller needs to know what is playing.
         let shared = SharedAudioEngine()
@@ -446,6 +454,7 @@ public final class AppModel {
         case .activity: await activity.load()
         case .agents: await agents.load()
         case .runs: await runs.load()
+        case .evolution: await evolution.load()
         }
     }
 
