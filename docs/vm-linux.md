@@ -21,7 +21,7 @@ The target machine is an Apple M5 MacBook Pro with 24 GB of RAM, macOS 27, and a
 
 Swift `HeronVMBackend` (`macos/HeronMac/Sources/HeronCore/VM/`) and Rust `VmRuntime` (`src/vm/`) describe the same operations: create, boot, pause, resume, stop, reset, status, resources, shared folders, exec, GUI action, save golden image, spawn ephemeral, tear down.
 
-`LinuxVMBackend` implements them with `VZVirtualMachine` on Apple silicon: EFI boot, a virtio block disk, a virtio NAT NIC, a virtio socket on port 5022, and virtiofs shares. `MacOSDesktopVMBackend` implements the same protocol and refuses every call. Phase 2 will fill that type with `VZMacOSVirtualMachine`, `VZMacPlatformConfiguration`, and `VZMacOSBootLoader` (an IPSW restore and a hardware model). No Phase 2 code runs today.
+`LinuxVMBackend` implements them with `VZVirtualMachine` on Apple silicon: EFI boot, a virtio block disk, a virtio NAT NIC, a virtio socket on port 5022, and virtiofs shares. `MacOSDesktopVMBackend` is the macOS desktop guest (`VZMacOSVirtualMachine`: a `VZVirtualMachine` with a Mac platform). Its install, clone, and pixel-input path is described in `docs/vm-macos.md`.
 
 The daemon exposes the owner routes under `/api/vm` (loopback and the per-launch token; another device cannot call them) and an SSE stream at `GET /api/vm/events`. The Mac app polls `GET /api/vm/pending` and posts results. Agent tools do not talk to the hypervisor directly. They go through `Policy::decide`, then the bridge.
 
@@ -126,7 +126,7 @@ Rust tests use `MockRuntime`. Swift tests use `MockVMBackend`, the path rules, t
 
 8. Spawn a task with id `notes-1`. It should appear as its own running VM and should not list any shared folders. Tear it down and confirm `~/.heron/vms/ephemeral/notes-1` is gone and the golden image is still there.
 
-9. The macOS desktop segment explains Phase 2 and does not start a VM.
+9. The macOS desktop segment installs and drives a separate guest. Pixel actions stay in that guest. See `docs/vm-macos.md`.
 
 To boot from a test instead of the app, on the Mac only:
 

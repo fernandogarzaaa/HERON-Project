@@ -4,18 +4,25 @@ import HeronCore
 
 struct VMConsoleView: NSViewRepresentable {
     let machine: VZVirtualMachine?
+    var locksDisplaySize = false
+    var onView: ((VZVirtualMachineView) -> Void)?
 
     func makeNSView(context: Context) -> VZVirtualMachineView {
         let view = VZVirtualMachineView()
         view.capturesSystemKeys = false
+        view.automaticallyReconfiguresDisplay = !locksDisplaySize
         view.virtualMachine = machine
+        onView?(view)
         return view
     }
 
     func updateNSView(_ view: VZVirtualMachineView, context: Context) {
+        view.capturesSystemKeys = false
+        view.automaticallyReconfiguresDisplay = !locksDisplaySize
         if view.virtualMachine !== machine {
             view.virtualMachine = machine
         }
+        onView?(view)
     }
 }
 
@@ -37,13 +44,7 @@ struct VMSectionView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: Spacing.s4) {
             kindPicker
-            if kind == .macOSDesktop {
-                Text("A macOS desktop VM uses VZMacOSVirtualMachine. That backend is Phase 2, so these controls stay off.")
-                    .font(HeronFont.callout)
-                    .foregroundStyle(.secondary)
-            } else {
-                linuxControls
-            }
+            controlsBody
             if let error = store.error {
                 Text(error).font(HeronFont.callout).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true)
             }
@@ -65,15 +66,24 @@ struct VMSectionView: View {
         }
     }
 
-    private var linuxControls: some View {
+    private var noun: String { kind == .macOSDesktop ? "macOS desktop" : "Linux" }
+
+    private var controlsBody: some View {
         VStack(alignment: .leading, spacing: Spacing.s4) {
             status
+            if let fraction = store.installFraction {
+                ProgressView(value: fraction) {
+                    Text(store.installPhase.isEmpty ? "Installing" : store.installPhase).font(HeronFont.callout)
+                }
+            }
             console
             controls
             resources
             shares
             ephemeral
-            Text("Shell commands use this VM when shell_backend is \"vm\". Pixel actions are the vm_gui tool. Both go through the same permission prompts as every other tool.")
+            Text(kind == .macOSDesktop
+                ? "Create downloads an IPSW and installs it in this VM. Pixel actions stay inside the guest console and never touch this Mac's desktop. A tainted run cannot add a shared folder."
+                : "Shell commands use this VM when shell_backend is \"vm\". Pixel actions are the vm_gui tool. Both go through the same permission prompts as every other tool.")
                 .font(HeronFont.callout)
                 .foregroundStyle(.secondary)
         }
@@ -86,7 +96,7 @@ struct VMSectionView: View {
                 Text("\(selected.id) · \(selected.power.rawValue)").font(HeronFont.mono)
                 Text(selected.message).font(HeronFont.callout).foregroundStyle(.secondary)
             } else {
-                Text("No Linux VM yet.").font(HeronFont.callout).foregroundStyle(.secondary)
+                Text("No \(noun) VM yet.").font(HeronFont.callout).foregroundStyle(.secondary)
             }
         }
     }
@@ -94,11 +104,13 @@ struct VMSectionView: View {
     @ViewBuilder private var console: some View {
         SectionLabel("Console")
         if let machine = store.machine() {
-            VMConsoleView(machine: machine)
+            VMConsoleView(machine: machine, locksDisplaySize: kind == .macOSDesktop) { view in
+                store.attachConsole(view)
+            }
                 .frame(height: 220)
                 .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
         } else {
-            Text("The console appears when a Linux VM is running.")
+            Text("The console appears when a \(noun) VM is running.")
                 .font(HeronFont.callout)
                 .foregroundStyle(.secondary)
                 .frame(maxWidth: .infinity, minHeight: 80, alignment: .leading)
@@ -159,7 +171,9 @@ struct VMSectionView: View {
                 Button("Tear down") { Task { await store.teardownTask() } }.buttonStyle(HButtonStyle(.secondary))
             }
             Button("Save workspace VM as golden image") { Task { await store.saveGolden() } }.buttonStyle(HButtonStyle(.secondary))
-            Text("Spawn clones the golden disk with APFS copy-on-write under ~/.heron/vms/ephemeral and deletes only that folder when the task ends.")
+            Text(kind == .macOSDesktop
+                ? "Spawn clones the golden macOS disk and auxiliary storage with APFS copy-on-write, gives the clone a new machine identifier, and deletes only that folder when the task ends."
+                : "Spawn clones the golden disk with APFS copy-on-write under ~/.heron/vms/ephemeral and deletes only that folder when the task ends.")
                 .font(HeronFont.callout).foregroundStyle(.secondary)
         }
     }

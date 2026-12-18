@@ -20,18 +20,25 @@ public final class VMHost {
     public func coreChanged(_ endpoint: CoreEndpoint) {
         task?.cancel()
         let client = VMDaemonClient(endpoint: endpoint)
-        task = Task { [linux] in
+        task = Task { [linux, macosDesktop] in
             if let overview = try? await client.overview() {
-                linux.setLocations(home: URL(fileURLWithPath: overview.home), workspace: URL(fileURLWithPath: overview.workspace))
+                let home = URL(fileURLWithPath: overview.home)
+                let workspace = URL(fileURLWithPath: overview.workspace)
+                linux.setLocations(home: home, workspace: workspace)
+                macosDesktop.setLocations(home: home, workspace: workspace)
             }
             while !Task.isCancelled {
                 try? await client.hello()
                 if let pending = try? await client.pending() {
                     for request in pending.pending {
                         if !request.home.isEmpty {
-                            linux.setLocations(home: URL(fileURLWithPath: request.home), workspace: URL(fileURLWithPath: request.workspace))
+                            let home = URL(fileURLWithPath: request.home)
+                            let workspace = URL(fileURLWithPath: request.workspace)
+                            linux.setLocations(home: home, workspace: workspace)
+                            macosDesktop.setLocations(home: home, workspace: workspace)
                         }
-                        let result = await linux.perform(request)
+                        let backend: any HeronVMBackend = request.kind == VMBackendKind.macOSDesktop.rawValue ? macosDesktop : linux
+                        let result = await backend.perform(request)
                         try? await client.finish(result)
                     }
                 }

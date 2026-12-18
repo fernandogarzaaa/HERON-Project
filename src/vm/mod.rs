@@ -2,9 +2,9 @@
 //!
 //! The Mac app owns the hypervisor (`HeronVMBackend` in HeronCore). This module is the
 //! daemon's side: the request contract, the path and GUI policy, and the bridge the app
-//! fulfills. A Linux workspace VM is runnable. A macOS desktop VM is named so it can be
-//! added later without a new shape. When the VM is selected for shell commands and it is
-//! not running, the command is refused. It is never run on the host instead.
+//! fulfills. A Linux workspace VM and a macOS desktop VM are both runnable. When the VM
+//! selected for shell commands is not running, the command is refused. It is never run
+//! on the host instead. A tainted run cannot mount a host folder into either VM.
 
 mod bridge;
 mod frame;

@@ -68,21 +68,32 @@ async fn dispatch(request: VmRequest, ctx: &ToolCtx) -> Result<super::VmResponse
     Ok(response)
 }
 
-fn with_target(args: &Value, ctx: &ToolCtx, mut request: VmRequest) -> VmRequest {
+fn with_target(args: &Value, ctx: &ToolCtx, mut request: VmRequest) -> Result<VmRequest> {
+    match opt_str(args, "kind") {
+        None | Some("linux") => {}
+        Some("macos_desktop") => {
+            request.kind = "macos_desktop".into();
+            if request.vm_id == "linux" {
+                request.vm_id = "desktop".into();
+            }
+        }
+        Some(other) => anyhow::bail!("unknown vm kind {other}"),
+    }
     if let Some(task) = opt_str(args, "task_id") {
         request.task_id = task.to_string();
     }
     request.home = ctx.cfg.home.display().to_string();
     request.workspace = ctx.workspace.display().to_string();
-    request
+    request.tainted = ctx.tainted.load(Ordering::SeqCst);
+    Ok(request)
 }
 
 pub fn tools() -> Vec<FnTool> {
     vec![
         FnTool {
             name: "vm_exec",
-            description: "Run a bash command inside Heron's Linux VM and return its output and exit code. Use task_id to target an ephemeral clone. Fails if that VM is not running. Never runs on the host.",
-            parameters: schema(json!({"command": {"type": "string"}, "timeout_secs": {"type": "integer"}, "task_id": {"type": "string", "description": "Ephemeral VM task id. Omit for the workspace VM."}}), &["command"]),
+            description: "Run a bash command inside Heron's Linux VM and return its output and exit code. Use task_id to target an ephemeral clone. kind macos_desktop has no shell and is refused. Fails if that VM is not running. Never runs on the host.",
+            parameters: schema(json!({"command": {"type": "string"}, "timeout_secs": {"type": "integer"}, "task_id": {"type": "string", "description": "Ephemeral VM task id. Omit for the workspace VM."}, "kind": {"type": "string", "description": "linux (default) or macos_desktop."}}), &["command"]),
             summary: |args| args.get("command").and_then(|v| v.as_str()).unwrap_or("").to_string(),
             risk: |args, _| classify_shell(args.get("command").and_then(|v| v.as_str()).unwrap_or("")),
             detail: None,
@@ -93,7 +104,7 @@ pub fn tools() -> Vec<FnTool> {
                     let command = crate::tools::arg_str(args, "command")?;
                     let timeout = opt_i64(args, "timeout_secs").unwrap_or(ctx.cfg.agent.tool_timeout_secs as i64).clamp(1, 1800) as u64;
                     if let Some(task) = opt_str(args, "task_id") {
-                        let mut request = with_target(args, ctx, VmRequest::named("exec", "linux"));
+                        let mut request = with_target(args, ctx, VmRequest::named("exec", "linux"))?;
                         request.command = command.to_string();
                         request.timeout_secs = timeout;
                         request.task_id = task.to_string();
@@ -106,9 +117,9 @@ pub fn tools() -> Vec<FnTool> {
         },
         FnTool {
             name: "vm_gui",
-            description: "Drive the Linux VM by pixels: screenshot, click, double_click, type_text, key_press, scroll, or launch_browser. browser_id isolates a browser profile. Fails if the VM is not running. Never runs on the host.",
+            description: "Drive a guest by pixels: screenshot, click, double_click, type_text, key_press, scroll, or launch_browser. kind is linux (default) or macos_desktop. Clicks in the macOS desktop stay inside that VM and never touch the host desktop. The macOS guest has no browser launcher. browser_id isolates a Linux browser profile. Fails if the VM is not running. Never runs on the host.",
             parameters: schema(
-                json!({"action": {"type": "string"}, "x": {"type": "integer"}, "y": {"type": "integer"}, "dx": {"type": "integer"}, "dy": {"type": "integer"}, "text": {"type": "string"}, "key": {"type": "string"}, "url": {"type": "string"}, "browser_id": {"type": "string"}, "task_id": {"type": "string"}}),
+                json!({"action": {"type": "string"}, "x": {"type": "integer"}, "y": {"type": "integer"}, "dx": {"type": "integer"}, "dy": {"type": "integer"}, "text": {"type": "string"}, "key": {"type": "string"}, "url": {"type": "string"}, "browser_id": {"type": "string"}, "task_id": {"type": "string"}, "kind": {"type": "string", "description": "linux (default) or macos_desktop."}}),
                 &["action"],
             ),
             summary: |args| gui_from(args).summary(),
@@ -121,7 +132,7 @@ pub fn tools() -> Vec<FnTool> {
                     let action = gui_from(args);
                     let effect = action.effect();
                     action.validate()?;
-                    let mut request = with_target(args, ctx, VmRequest::named("gui", "linux"));
+                    let mut request = with_target(args, ctx, VmRequest::named("gui", "linux"))?;
                     request.gui = Some(action.clone());
                     let response = dispatch(request, ctx).await?;
                     if matches!(effect, Effect::NetworkEgress) {
@@ -139,8 +150,8 @@ pub fn tools() -> Vec<FnTool> {
         },
         FnTool {
             name: "vm_task",
-            description: "Spawn or tear down an ephemeral Linux VM cloned from the golden disk. Spawn fails if there is no golden image. Teardown deletes only that task's ephemeral directory. Never touches the host workspace.",
-            parameters: schema(json!({"action": {"type": "string", "enum": ["spawn", "teardown"]}, "task_id": {"type": "string"}}), &["action", "task_id"]),
+            description: "Spawn or tear down an ephemeral VM cloned from the golden disk. kind is linux (default) or macos_desktop. A macOS clone copies the golden disk and auxiliary storage and gets a new machine identifier. Spawn fails if there is no golden image. The clone has no shared folders. Teardown deletes only that task's ephemeral directory. Never touches the host workspace.",
+            parameters: schema(json!({"action": {"type": "string", "enum": ["spawn", "teardown"]}, "task_id": {"type": "string"}, "kind": {"type": "string", "description": "linux (default) or macos_desktop."}}), &["action", "task_id"]),
             summary: |args| format!("{} {}", args.get("action").and_then(|v| v.as_str()).unwrap_or("vm"), args.get("task_id").and_then(|v| v.as_str()).unwrap_or("")),
             risk: |_, _| Effect::ProcessExec,
             detail: None,
@@ -155,7 +166,7 @@ pub fn tools() -> Vec<FnTool> {
                         "teardown" => "teardown_ephemeral",
                         _ => anyhow::bail!("vm_task action must be spawn or teardown"),
                     };
-                    let mut request = with_target(args, ctx, VmRequest::named(op, "linux"));
+                    let mut request = with_target(args, ctx, VmRequest::named(op, "linux"))?;
                     request.task_id = task_id.to_string();
                     if op == "spawn_ephemeral" {
                         request.resources = crate::vm::VmResources::ephemeral_default();

@@ -54,6 +54,9 @@ pub struct VmRequest {
     pub home: String,
     #[serde(default)]
     pub workspace: String,
+    /// Set by the agent loop. Owner routes leave this false. A tainted run cannot mount a host folder.
+    #[serde(default)]
+    pub tainted: bool,
 }
 
 fn default_vm() -> String {
@@ -82,6 +85,7 @@ impl Default for VmRequest {
             gui: None,
             home: String::new(),
             workspace: String::new(),
+            tainted: false,
         }
     }
 }
@@ -142,7 +146,8 @@ struct Machine {
 struct Inner {
     machines: HashMap<String, Machine>,
     ephemeral: HashMap<String, Machine>,
-    golden: bool,
+    golden_linux: bool,
+    golden_macos: bool,
     pub commands: Vec<String>,
     pub guis: Vec<String>,
     home: PathBuf,
@@ -158,7 +163,8 @@ impl MockRuntime {
             inner: Mutex::new(Inner {
                 machines: HashMap::new(),
                 ephemeral: HashMap::new(),
-                golden: false,
+                golden_linux: false,
+                golden_macos: false,
                 commands: Vec::new(),
                 guis: Vec::new(),
                 home,
@@ -179,11 +185,6 @@ impl MockRuntime {
 impl VmRuntime for MockRuntime {
     async fn handle(&self, request: VmRequest) -> Result<VmResponse, VmFail> {
         let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        if request.kind == "macos_desktop" {
-            return Err(VmFail::Rejected(
-                "macOS desktop VMs (VZMacOSVirtualMachine) are Phase 2 and are not built".into(),
-            ));
-        }
         let id = request.id.clone();
         let response =
             |ok, status: Option<VmStatus>, statuses: Vec<VmStatus>, error: String| VmResponse {
@@ -205,7 +206,7 @@ impl VmRuntime for MockRuntime {
             "create" => {
                 let status = VmStatus {
                     id: request.vm_id.clone(),
-                    kind: "linux".into(),
+                    kind: request.kind.clone(),
                     power: "stopped".into(),
                     resources: request.resources.clone(),
                     shares: request.shares.clone(),
@@ -294,12 +295,25 @@ impl VmRuntime for MockRuntime {
                         "stop the VM before saving the golden image".into(),
                     ));
                 }
-                inner.golden = true;
+                if request.kind == "macos_desktop" || status.kind == "macos_desktop" {
+                    inner.golden_macos = true;
+                } else {
+                    inner.golden_linux = true;
+                }
                 Ok(response(true, Some(status), Vec::new(), String::new()))
             }
             "spawn_ephemeral" => {
-                if !inner.golden {
-                    return Err(VmFail::Rejected("there is no golden Linux disk yet".into()));
+                let ready = if request.kind == "macos_desktop" {
+                    inner.golden_macos
+                } else {
+                    inner.golden_linux
+                };
+                if !ready {
+                    return Err(VmFail::Rejected(if request.kind == "macos_desktop" {
+                        "there is no golden macOS disk yet".into()
+                    } else {
+                        "there is no golden Linux disk yet".into()
+                    }));
                 }
                 if inner.ephemeral.contains_key(&request.task_id) {
                     return Err(VmFail::Rejected("that ephemeral VM already exists".into()));
@@ -308,7 +322,7 @@ impl VmRuntime for MockRuntime {
                     .map_err(|err| VmFail::Rejected(err.to_string()))?;
                 let status = VmStatus {
                     id: format!("eph-{}", request.task_id),
-                    kind: "linux".into(),
+                    kind: request.kind.clone(),
                     power: "running".into(),
                     resources: request.resources.clone(),
                     shares: Vec::new(),
@@ -332,6 +346,12 @@ impl VmRuntime for MockRuntime {
                 Ok(response(true, None, Vec::new(), String::new()))
             }
             "exec" => {
+                if request.kind == "macos_desktop" {
+                    return Err(VmFail::Rejected(
+                        "the macOS desktop VM has no shell, so Heron will not run this on the host"
+                            .into(),
+                    ));
+                }
                 let running = target_running(&inner, &request)?;
                 if !running {
                     return Err(VmFail::Unavailable(

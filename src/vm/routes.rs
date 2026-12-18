@@ -395,12 +395,12 @@ mod tests {
             json!({"vm_id": "desk", "kind": "macos_desktop"}),
         )
         .await;
-        assert_eq!(macos.status(), StatusCode::BAD_REQUEST);
-        assert!(macos
-            .text()
-            .await
-            .unwrap()
-            .contains("VZMacOSVirtualMachine"));
+        assert_eq!(
+            macos.status(),
+            StatusCode::OK,
+            "{}",
+            macos.text().await.unwrap_or_default()
+        );
 
         let spawned = post("/api/vm/ephemeral".into(), json!({"task_id": "task1"})).await;
         assert_eq!(
