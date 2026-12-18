@@ -119,7 +119,7 @@ impl Effect {
     }
 
     /// How strict a path classification is, so the stricter of two readings of one path wins.
-    fn strictness(&self) -> u8 {
+    pub(crate) fn strictness(&self) -> u8 {
         match self {
             Effect::Forbidden => 6,
             Effect::Refused => 5,
@@ -131,9 +131,25 @@ impl Effect {
     }
 }
 
-/// The stricter of two classifications of the same path (as given, and as it really resolves).
+/// The stricter of two classifications of one call (a path as given and as it really resolves, or the
+/// write and the read of a tool that does both). The result is decided no looser than either reading
+/// in every mode, so it is not always one of the two: a call that both changes something and reads a
+/// secret is `SensitiveWrite` (changes, so read-only refuses it; secret, so every mode asks), and one
+/// that changes something and reads outside the working folder is `Privileged` (changes, and asks
+/// everywhere but unrestricted mode, as the outside read does).
 pub fn stricter(a: Effect, b: Effect) -> Effect {
-    if b.strictness() > a.strictness() { b } else { a }
+    if a == b {
+        return a;
+    }
+    let (hi, lo) = if b.strictness() > a.strictness() { (b, a) } else { (a, b) };
+    if hi.strictness() >= Effect::Refused.strictness() {
+        return hi;
+    }
+    match hi {
+        Effect::SensitiveRead | Effect::SensitiveWrite | Effect::Privileged if lo.strictness() == 4 || (hi == Effect::SensitiveRead && lo.mutates()) => Effect::SensitiveWrite,
+        Effect::OutsideRead if lo.mutates() => Effect::Privileged,
+        _ => hi,
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]

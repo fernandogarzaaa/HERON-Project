@@ -324,25 +324,28 @@ fn decide_plain(mode: Mode, effect: Effect) -> Verdict {
 /// The path effects `classify_path` returns, so the pairs `stricter` sees from the file tools.
 const PATH_EFFECTS: [Effect; 6] = [Effect::LocalRead, Effect::WorkspaceWrite, Effect::OutsideRead, Effect::SensitiveRead, Effect::Privileged, Effect::Refused];
 
-/// INV-21: `stricter` returns one of its arguments and the one with the higher strictness score.
-/// Exhaustive over 13 x 13.
+/// INV-21: `stricter` is commutative in strictness, never looser than either argument by strictness score, and
+/// absorbing: stricter(s, a) = s. It returns one of its arguments except where the two readings need
+/// a combined effect (INV-22). Exhaustive over 13 x 13.
 #[test]
-fn inv21_stricter_picks_one_of_its_arguments() {
+fn inv21_stricter_is_a_join_of_its_arguments() {
     for a in Effect::ALL {
         for b in Effect::ALL {
             let s = stricter(a, b);
-            assert!(s == a || s == b);
+            assert_eq!(s.strictness(), stricter(b, a).strictness(), "{a:?} {b:?}");
+            assert!(s.strictness() >= a.strictness().max(b.strictness()), "{a:?} {b:?} -> {s:?}");
+            if s != a && s != b {
+                assert!(matches!(s, Effect::SensitiveWrite | Effect::Privileged), "{a:?} {b:?} -> {s:?}");
+            }
             assert_eq!(stricter(s, a), s);
             assert_eq!(stricter(s, b), s);
         }
     }
 }
 
-/// INV-22 (counterexample): "the stricter of two readings wins" should mean the combined effect is
-/// decided no looser than either reading. Over the path effects and every mode it is not: ties in
-/// the strictness score pick the first argument. See invariants.md#INV-22.
+/// INV-22: "the stricter of two readings wins" means the combined effect is decided no looser than
+/// either reading, in every mode. See invariants.md#INV-22.
 #[test]
-#[ignore = "counterexample: see orchestrate/heron-fixall/invariants.md#INV-22"]
 fn inv22_stricter_is_decided_no_looser_than_either_reading() {
     let mut bad = vec![];
     for a in PATH_EFFECTS {
@@ -378,11 +381,10 @@ fn create_document(ctx: &ToolCtx, mode: Mode, args: serde_json::Value) -> (Effec
     (effect, Policy::new(mode, &[], &[]).decide(&Call { tool: "create_document", summary: &summary, effect, read_target: None }, ctx))
 }
 
-/// INV-23 (counterexample): read-only mode refuses every tool that writes a file. `create_document`
+/// INV-23: read-only mode refuses every tool that writes a file. `create_document`
 /// with a secret `source` is judged `SensitiveRead` (strictness 4 beats `WorkspaceWrite` 1), which
 /// does not mutate, so read-only mode asks instead of refusing; approved, it writes the file.
 #[tokio::test]
-#[ignore = "counterexample: see orchestrate/heron-fixall/invariants.md#INV-23"]
 async fn inv23_read_only_refuses_create_document_with_a_secret_source() {
     let dir = tempfile::tempdir().unwrap();
     let ctx = office_ctx(dir.path());
@@ -395,12 +397,11 @@ async fn inv23_read_only_refuses_create_document_with_a_secret_source() {
     assert!(matches!(verdict, Verdict::Deny(_)), "read-only: {effect:?} -> {verdict:?}, and an approval writes out.docx");
 }
 
-/// INV-24 (counterexample): copying a secret asks in every mode (step 5). `create_document` writing
+/// INV-24: copying a secret asks in every mode (step 5). `create_document` writing
 /// outside the working folder from a secret source is judged `Privileged` (tie at strictness 4,
 /// first argument wins), so unrestricted mode allows it unasked, and the conversation is not
 /// marked as holding a secret.
 #[tokio::test]
-#[ignore = "counterexample: see orchestrate/heron-fixall/invariants.md#INV-24"]
 async fn inv24_a_secret_source_asks_in_unrestricted_mode() {
     let dir = tempfile::tempdir().unwrap();
     let ctx = office_ctx(dir.path());
@@ -428,7 +429,7 @@ fn inv25_own_state_write_is_exactly_task_add_and_remember() {
     }
 }
 
-/// INV-26 (counterexample): every origin that is outside content from creation is gated in Auto
+/// INV-26: every origin that is outside content from creation is gated in Auto
 /// mode like `talk` and `desk`. `channel` (a bot room) is tainted from creation but is not in
 /// `OUTSIDE_CHANNELS`, so in Auto mode a fetch of an address from the room is not asked about.
 #[test]
