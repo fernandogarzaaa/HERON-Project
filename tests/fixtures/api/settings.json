@@ -19,6 +19,7 @@
   "cli_config_dir": "",
   "cli_model": "",
   "cli_subscription": {},
+  "conversations_expire_after_days": 0,
   "daemon_mode": "ask",
   "deny_local_ports": [],
   "egress": "allowlist",
