@@ -466,6 +466,8 @@ pub enum PromptTrust {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PromptSource {
     BaseInstructions,
+    /// Clock, workspace, and permission mode. Changes every turn, so it stays after the cached prefix.
+    TurnContext,
     Persona,
     CoreMemories,
     RelevantConfirmed,
@@ -479,8 +481,9 @@ pub enum PromptSource {
 }
 
 impl PromptSource {
-    pub const ALL: [PromptSource; 11] = [
+    pub const ALL: [PromptSource; 12] = [
         PromptSource::BaseInstructions,
+        PromptSource::TurnContext,
         PromptSource::Persona,
         PromptSource::CoreMemories,
         PromptSource::RelevantConfirmed,
@@ -497,8 +500,21 @@ impl PromptSource {
         match self {
             PromptSource::RelevantUnconfirmed | PromptSource::Ambient | PromptSource::Calendar => PromptTrust::Outside,
             PromptSource::SessionSummary => PromptTrust::SameAsSession,
-            _ => PromptTrust::Trusted,
+            PromptSource::BaseInstructions
+            | PromptSource::TurnContext
+            | PromptSource::Persona
+            | PromptSource::CoreMemories
+            | PromptSource::RelevantConfirmed
+            | PromptSource::OpenTasks
+            | PromptSource::ConnectedSources
+            | PromptSource::Skills => PromptTrust::Trusted,
         }
+    }
+
+    /// Instructions and persona stay byte-for-byte stable across the steps of a turn. The clock,
+    /// retrieved memories, tasks, and skills do not, so they are rendered after this prefix.
+    pub fn cache_stable(&self) -> bool {
+        matches!(self, PromptSource::BaseInstructions | PromptSource::Persona)
     }
 
     /// Whether the block's body is free text that may carry headings of its own: the user's
@@ -510,7 +526,8 @@ impl PromptSource {
     /// The section headings this source writes into the prompt.
     pub fn headings(&self) -> &'static [&'static str] {
         match self {
-            PromptSource::BaseInstructions => &["# Environment", "# How to work", "# Safety", "# Memory", "# Code mode"],
+            PromptSource::BaseInstructions => &["# How to work", "# Safety", "# Memory", "# Code mode"],
+            PromptSource::TurnContext => &["# Current context", "# Environment"],
             PromptSource::Persona => &["# Your character"],
             PromptSource::CoreMemories => &["## About the user"],
             PromptSource::RelevantConfirmed => &["## Possibly relevant memories"],
@@ -617,8 +634,8 @@ impl Agent {
         let shared_room = self.store.session_origin(&session.id).as_deref() == Some(Origin::Channel.as_str());
         let workspace_line = if shared_room { String::new() } else { format!("- Workspace (default directory for files and commands): {}\n", self.workspace.display()) };
         let mode_line = if shared_room { String::new() } else { format!("- Permission mode: {}\n", self.policy.mode_narrowed(crate::agents::narrowing_for_session(&self.store, &session.id).as_ref()).name()) };
-        base.push_str(&format!(
-            "# Environment\n- Now: {} ({})\n- OS: {} (the shell tool runs {})\n{workspace_line}{mode_line}\n",
+        let mut turn_context = Some(format!(
+            "\n# Current context\n# Environment\n- Now: {} ({})\n- OS: {} (the shell tool runs {})\n{workspace_line}{mode_line}\n",
             now.format("%A, %Y-%m-%d %H:%M"),
             now.format("UTC%:z"),
             std::env::consts::OS,
@@ -678,6 +695,12 @@ impl Agent {
                  Use what you know naturally; do not recite it back.\n"
                     .into(),
             });
+            if self.cfg.agent.ambient_context && !shared_room {
+                blocks.push(PromptBlock { source: PromptSource::BaseInstructions, text: "\nFor what the user has been working on lately in the working folder (recently changed files, focus areas, branch), call `recent_activity`.\n".into() });
+            }
+            // The clock, folder, and permission mode change between turns. They open the volatile tail,
+            // after the instructions, so a prompt-cache breakpoint can sit on the stable prefix.
+            blocks.push(PromptBlock { source: PromptSource::TurnContext, text: turn_context.take().unwrap_or_default() });
             // Memory gets a fixed share of the prompt however large it grows: who the user is first, then
             // what is relevant to this message, each band stopping when its budget is spent. Only
             // confirmed memories are rendered: unconfirmed ones were taken from outside content.
@@ -736,9 +759,6 @@ impl Agent {
                 }
                 blocks.push(PromptBlock { source: PromptSource::ConnectedSources, text });
             }
-            if self.cfg.agent.ambient_context && !shared_room {
-                blocks.push(PromptBlock { source: PromptSource::BaseInstructions, text: "\nFor what the user has been working on lately in the working folder (recently changed files, focus areas, branch), call `recent_activity`.\n".into() });
-            }
             let skills = if shared_room { vec![] } else { crate::skills::load_all(&self.cfg.skills_dir()) };
             if !skills.is_empty() {
                 let mut text = String::from("\n# Available skills\nLoad one with `use_skill` before doing a task it covers.\n");
@@ -748,14 +768,28 @@ impl Agent {
                 blocks.push(PromptBlock { source: PromptSource::Skills, text });
             }
         }
+        if let Some(text) = turn_context {
+            blocks.push(PromptBlock { source: PromptSource::TurnContext, text });
+        }
         if let Some(s) = &session.summary {
             blocks.push(PromptBlock { source: PromptSource::SessionSummary, text: format!("\n# Summary of the earlier part of this conversation\n{s}\n") });
         }
         blocks
     }
 
-    async fn system_prompt(&self, session: &Session, input: &str) -> String {
-        render_prompt(&self.prompt_blocks(session, input).await)
+    /// The system prompt and how many leading bytes stay identical across the steps of this turn.
+    async fn system_prompt(&self, session: &Session, input: &str) -> (String, usize) {
+        let blocks = self.prompt_blocks(session, input).await;
+        let kept: Vec<&PromptBlock> = blocks.iter().filter(|b| b.source.trust() != PromptTrust::Outside).collect();
+        let prefix = kept.iter().take_while(|b| b.source.cache_stable()).map(|b| b.text.len()).sum();
+        let text = kept.iter().map(|b| b.text.as_str()).collect();
+        (text, prefix)
+    }
+
+    fn system_message(text: String, cache_prefix: usize) -> Message {
+        let mut message = Message::system(text);
+        message.cache_prefix = Some(cache_prefix);
+        message
     }
 
     fn push(&self, session: &mut Session, msg: Message) {
@@ -816,7 +850,7 @@ impl Agent {
         if self.depth == 0 && session.persist && self.cfg.agent.ambient_context {
             self.store.observe("chat", &session.id, crate::util::now_ts()); // when the user is active, not what they said
         }
-        let system = self.system_prompt(session, input).await;
+        let (system, cache_prefix) = self.system_prompt(session, input).await;
         let tools = self.tool_schemas();
         let mut repeats = crate::repeat::RepeatGuard::default();
         let max_repeats = self.cfg.agent.max_repeats;
@@ -850,7 +884,7 @@ impl Agent {
             }
             self.compact_if_needed(session, sink).await;
             let mut messages = Vec::with_capacity(session.messages.len() + 1);
-            messages.push(Message::system(system.clone()));
+            messages.push(Self::system_message(system.clone(), cache_prefix));
             messages.extend(session.messages.iter().cloned());
 
             let s = sink.clone();
@@ -873,6 +907,8 @@ impl Agent {
                 let mut u = self.usage.lock().unwrap();
                 u.prompt_tokens += resp.usage.prompt_tokens;
                 u.completion_tokens += resp.usage.completion_tokens;
+                u.cache_creation_tokens += resp.usage.cache_creation_tokens;
+                u.cache_read_tokens += resp.usage.cache_read_tokens;
                 sink(Event::Usage(u.clone()));
             }
             let calls = resp.message.tool_calls.clone();
@@ -929,7 +965,7 @@ impl Agent {
             None => "[system notice] You have reached the step limit for this turn. Without calling any tools, tell the user what you accomplished, what is unfinished, and how to continue.".to_string(),
         };
         self.push(session, Message::user(closing));
-        let mut messages = vec![Message::system(system)];
+        let mut messages = vec![Self::system_message(system, cache_prefix)];
         messages.extend(session.messages.iter().cloned());
         let s = sink.clone();
         // The closing report is subject to the same economy as the rest of the turn: the cheaper model
@@ -1635,7 +1671,7 @@ pub(crate) mod tests {
     #[tokio::test]
     async fn bad_arguments_and_unknown_tools_are_reported_to_the_model() {
         let ws = tempfile::tempdir().unwrap();
-        let bad = Message { role: "assistant".into(), content: None, tool_call_id: None, tool_calls: vec![
+        let bad = Message { role: "assistant".into(), content: None, tool_call_id: None, thinking: vec![], cache_prefix: None, tool_calls: vec![
             ToolCall { id: "a".into(), kind: "function".into(), function: FunctionCall { name: "read_file".into(), arguments: "{not json".into() } },
             ToolCall { id: "b".into(), kind: "function".into(), function: FunctionCall { name: "teleport".into(), arguments: "{}".into() } },
             ToolCall { id: "c".into(), kind: "function".into(), function: FunctionCall { name: "read_file".into(), arguments: "{\"path\":\"missing.txt\"}".into() } },
@@ -2109,6 +2145,46 @@ pub(crate) mod tests {
         let out = agent.run_turn(&mut s, "go", &null_sink()).await.unwrap();
         assert!(out.contains("ran out of steps"));
         assert!(llm.requests.lock().unwrap().last().unwrap().tools.is_empty());
+    }
+
+    /// The clock and retrieved memories sit after the instructions, so a prompt cache can reuse them.
+    #[tokio::test]
+    async fn the_cached_prompt_prefix_excludes_the_clock_and_memories() {
+        let ws = tempfile::tempdir().unwrap();
+        let (agent, _) = agent_with(ScriptedLlm::new(vec![]), Mode::Ask, Arc::new(DenyAll), ws.path());
+        agent.memory.save("The user's dentist is Dr Lindqvist", "person", "", 0.9, "user").await.unwrap();
+        let session = Session::create(&agent.store, "").unwrap();
+        let (text, prefix) = agent.system_prompt(&session, "dentist").await;
+        assert!(prefix > 0 && prefix < text.len(), "prefix {prefix} of {}", text.len());
+        let (stable, tail) = text.split_at(prefix);
+        assert!(stable.contains("# How to work") && stable.contains("# Safety"), "{stable}");
+        assert!(!stable.contains("# Environment") && !stable.contains("Dr Lindqvist"), "{stable}");
+        assert!(tail.contains("# Current context") && tail.contains("# Environment"), "{tail}");
+        assert!(tail.contains("Dr Lindqvist"), "{tail}");
+    }
+
+    /// Thinking blocks travel with the assistant message into the next tool step and the sealed transcript.
+    #[tokio::test]
+    async fn thinking_blocks_are_kept_for_the_next_tool_step() {
+        let ws = tempfile::tempdir().unwrap();
+        let mut call = ScriptedLlm::tool_call("list_dir", json!({"path": "."}));
+        call.thinking.push(crate::llm::ThinkingBlock::thinking("look in the folder", "sig-loop"));
+        let llm = ScriptedLlm::new(vec![call, Message::assistant("Two files.")]);
+        let (agent, llm) = agent_with(llm, Mode::Auto, Arc::new(DenyAll), ws.path());
+        let mut session = Session::create(&agent.store, "").unwrap();
+        agent.run_turn(&mut session, "what is here?", &null_sink()).await.unwrap();
+        let reqs = llm.requests.lock().unwrap();
+        assert!(reqs.len() >= 2, "the tool loop makes a second call");
+        let kept = reqs[1].messages.iter().find(|m| m.role == "assistant").expect("assistant turn");
+        assert_eq!(kept.thinking[0].thinking, "look in the folder");
+        assert_eq!(kept.thinking[0].signature, "sig-loop");
+        let loaded = Session::load(&agent.store, &session.id).unwrap();
+        let stored = loaded.messages.iter().find(|m| !m.thinking.is_empty()).expect("persisted thinking");
+        assert_eq!(stored.thinking[0].signature, "sig-loop");
+        assert!(reqs[0].messages[0].cache_prefix.is_some());
+        let prefix = reqs[0].messages[0].cache_prefix.unwrap();
+        let (stable, _) = reqs[0].messages[0].text().split_at(prefix);
+        assert!(stable.contains("# Safety") && !stable.contains("# Environment"));
     }
 
     /// Every block in the system prompt comes from a registered source with a trust class, and

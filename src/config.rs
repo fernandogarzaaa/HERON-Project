@@ -227,6 +227,9 @@ pub struct LlmConfig {
     /// Let scheduled and other unattended work call a CLI provider that is a subscription login.
     /// Off by default: such work waits for the user instead.
     pub allow_unattended_subscription: bool,
+    /// Native Anthropic thinking. `"adaptive"` (the default, also an empty value) sends
+    /// `thinking: {type: "adaptive"}`. `"off"` disables it. OpenAI-compatible providers ignore this.
+    pub thinking: String,
     /// Extra argv for "custom-cli", with {prompt} and {model} placeholders.
     /// If no arg contains {prompt}, the prompt is appended as the last arg.
     pub cli_args: Vec<String>,
@@ -502,6 +505,7 @@ impl Default for LlmConfig {
             cli_subscription: BTreeMap::new(),
             allow_unattended_subscription: false,
             cli_args: vec![],
+            thinking: "adaptive".into(),
         }
     }
 }
@@ -1819,7 +1823,8 @@ max_tokens = 8192
 # "kiro-cli", "muse-cli", "goose-cli", or "custom-cli". Run `heron providers`
 # to see install status. Full list, login steps and safety rules are in
 # docs/cli-providers.md. Login happens in the CLI itself, never in Heron.
-provider = "http"                    # "http" = the endpoint above
+provider = "http"                    # "http" = the endpoint above; "anthropic" = native Messages API
+thinking = "adaptive"                # Anthropic only: "adaptive" or "off"
 cli_command = ""                     # empty = resolve the provider's binary
 cli_model = ""                       # empty = the CLI's subscription default
 cli_config_dir = ""                  # e.g. a second CLAUDE_CONFIG_DIR
