@@ -3595,6 +3595,52 @@ mod upgrade_tests {
     }
 
     #[test]
+    fn an_upgrade_waits_for_an_older_heron_that_still_holds_the_database_then_refuses() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("heron.db");
+        released_database(&db);
+        let older = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(dir.path().join("background.lock")).unwrap();
+        older.lock().unwrap();
+
+        let err = format!("{:#}", Store::open_checked_waiting(&db, std::time::Duration::from_millis(250)).err().expect("an older core holds the database"));
+        assert!(err.contains("still using") && err.contains("not upgraded"), "{err}");
+        assert_eq!(user_version(&crate::test_isolation::open_connection(&db).unwrap()).unwrap(), 0, "nothing was migrated while the older Heron held the database");
+        assert!(copies(&db, "heron-before-upgrade-").is_empty(), "nor was a copy made");
+
+        older.unlock().unwrap();
+        let s = Store::open_checked_waiting(&db, std::time::Duration::from_millis(250)).unwrap();
+        assert_eq!(s.schema_version().unwrap(), SCHEMA_VERSION, "once the older one is gone the upgrade runs");
+    }
+
+    #[test]
+    fn an_upgrade_starts_as_soon_as_the_older_heron_lets_go() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("heron.db");
+        released_database(&db);
+        let older = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(dir.path().join("background.lock")).unwrap();
+        older.lock().unwrap();
+        let releaser = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(300));
+            older.unlock().unwrap();
+        });
+        let started = std::time::Instant::now();
+        let s = Store::open_checked_waiting(&db, std::time::Duration::from_secs(10)).unwrap();
+        releaser.join().unwrap();
+        assert_eq!(s.schema_version().unwrap(), SCHEMA_VERSION);
+        assert!(started.elapsed() < std::time::Duration::from_secs(5), "it did not sit out the whole wait");
+    }
+
+    #[test]
+    fn a_database_already_at_this_format_opens_even_while_another_heron_holds_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("heron.db");
+        drop(Store::open(&db).unwrap());
+        let other = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(dir.path().join("background.lock")).unwrap();
+        other.lock().unwrap();
+        assert!(Store::open_checked_waiting(&db, std::time::Duration::from_millis(50)).is_ok(), "no upgrade is owed, so there is nothing to wait for");
+    }
+
+    #[test]
     fn conversation_text_is_encrypted_and_a_plaintext_row_still_reads() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("heron.db");
