@@ -3416,6 +3416,7 @@ mod tests {
         fn spawn(&self, _p: &std::path::Path, _a: &[String], _e: &[(String, String)]) -> std::io::Result<tokio::process::Child> {
             let mut cmd = tokio::process::Command::new("/bin/sh");
             cmd.arg("-c").arg("echo started; sleep 30").stdin(std::process::Stdio::null()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped());
+            #[cfg(unix)]
             cmd.process_group(0);
             cmd.spawn()
         }
@@ -3460,6 +3461,7 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn install_route_409_when_busy() {
         let h = install_harness(sleeping(true), |_| {}).await;

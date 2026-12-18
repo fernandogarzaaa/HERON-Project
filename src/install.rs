@@ -124,6 +124,8 @@ impl InstallRunner for RealRunner {
             .kill_on_drop(false);
         #[cfg(unix)]
         cmd.process_group(0);
+        #[cfg(windows)]
+        cmd.creation_flags(windows_flags::CREATE_NEW_PROCESS_GROUP | windows_flags::CREATE_NO_WINDOW);
         cmd.spawn()
     }
     fn detect(&self, binary: &str) -> Option<PathBuf> {
@@ -281,17 +283,44 @@ impl Installs {
         unsafe {
             libc::killpg(pgid as libc::pid_t, libc::SIGTERM);
         }
-        let job = self.job.clone();
-        let grace = *self.grace.lock().unwrap();
-        tokio::spawn(async move {
-            tokio::time::sleep(grace).await;
-            let still_running = job.lock().unwrap().as_ref().is_some_and(|j| j.id == job_id && !j.done);
-            if still_running {
-                crate::cli_llm::kill_group(pgid);
-            }
-        });
+        #[cfg(windows)]
+        terminate_tree(pgid);
+        #[cfg(not(windows))]
+        {
+            let job = self.job.clone();
+            let grace = *self.grace.lock().unwrap();
+            tokio::spawn(async move {
+                tokio::time::sleep(grace).await;
+                let still_running = job.lock().unwrap().as_ref().is_some_and(|j| j.id == job_id && !j.done);
+                if still_running {
+                    crate::cli_llm::kill_group(pgid);
+                }
+            });
+        }
+        #[cfg(windows)]
+        let _ = job_id;
         true
     }
+}
+
+#[cfg(windows)]
+mod windows_flags {
+    pub const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
+    pub const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+}
+
+/// Windows has no process groups to signal and no SIGTERM, so Cancel ends the install and everything
+/// it started (`npm.cmd` runs `node`) with `taskkill /T /F` on the child's id.
+#[cfg(windows)]
+fn terminate_tree(pid: u32) {
+    use std::os::windows::process::CommandExt;
+    let _ = std::process::Command::new("taskkill")
+        .args(["/PID", &pid.to_string(), "/T", "/F"])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .creation_flags(windows_flags::CREATE_NO_WINDOW)
+        .spawn();
 }
 
 async fn pump<R: tokio::io::AsyncRead + Unpin>(stream: Option<R>, job: Arc<Mutex<Option<JobState>>>, id: u64) {
@@ -471,6 +500,7 @@ mod tests {
             self.spawned.lock().unwrap().push((program.to_path_buf(), args.to_vec(), env.to_vec()));
             let mut cmd = tokio::process::Command::new("/bin/sh");
             cmd.arg("-c").arg(&self.script).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped());
+            #[cfg(unix)]
             cmd.process_group(0);
             cmd.spawn()
         }
@@ -482,6 +512,7 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
     async fn wait_done(installs: &Installs, id: &str) -> Value {
         for _ in 0..200 {
             let s = installs.status(id, 0).expect("a job");
@@ -493,6 +524,7 @@ mod tests {
         panic!("the install did not finish");
     }
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn install_runs_the_table_command_and_streams_output() {
         let runner = FakeRunner::new("echo out-line; echo err-line >&2");
@@ -509,6 +541,7 @@ mod tests {
         assert_eq!(spawned[0].1, argv(&["install", "-g", "@anthropic-ai/claude-code@2.1.352"]));
     }
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn install_success_redetects() {
         let runner = FakeRunner::new("echo done");
@@ -526,6 +559,7 @@ mod tests {
         assert!(missing["error"].as_str().unwrap().contains("claude"), "{missing}");
     }
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn install_failure_reports_the_exit_code() {
         let runner = FakeRunner::new("echo npm error code EACCES; exit 243");
@@ -537,6 +571,7 @@ mod tests {
         assert_eq!(s["installed"], Value::Null, "nothing to re-detect after a failure");
     }
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn install_output_reports_dropped_lines() {
         let runner = FakeRunner::new("i=0; while [ $i -lt 700 ]; do echo line $i; i=$((i+1)); done");
@@ -552,6 +587,7 @@ mod tests {
         assert_eq!((tail["dropped"].clone(), tail["lines"].as_array().unwrap().len()), (json!(false), 10));
     }
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn install_refuses_a_second_job_and_a_page() {
         let runner = FakeRunner::new("sleep 30");
