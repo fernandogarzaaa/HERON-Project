@@ -381,29 +381,40 @@ fn create_document(ctx: &ToolCtx, mode: Mode, args: serde_json::Value) -> (Effec
 /// INV-23 (counterexample): read-only mode refuses every tool that writes a file. `create_document`
 /// with a secret `source` is judged `SensitiveRead` (strictness 4 beats `WorkspaceWrite` 1), which
 /// does not mutate, so read-only mode asks instead of refusing; approved, it writes the file.
-#[test]
+#[tokio::test]
 #[ignore = "counterexample: see orchestrate/heron-fixall/invariants.md#INV-23"]
-fn inv23_read_only_refuses_create_document_with_a_secret_source() {
+async fn inv23_read_only_refuses_create_document_with_a_secret_source() {
     let dir = tempfile::tempdir().unwrap();
     let ctx = office_ctx(dir.path());
-    let (effect, verdict) = create_document(&ctx, Mode::ReadOnly, serde_json::json!({"path": "out.docx", "source": ".env"}));
-    assert!(matches!(verdict, Verdict::Deny(_)), "read-only: {effect:?} -> {verdict:?}");
+    let args = serde_json::json!({"path": "out.docx", "source": ".env"});
+    let (effect, verdict) = create_document(&ctx, Mode::ReadOnly, args.clone());
+    if verdict == Verdict::Ask {
+        let approved = crate::tools::ToolRegistry::builtin().get("create_document").unwrap().call(&args, &ctx).await;
+        assert!(approved.is_ok() && ctx.workspace.join("out.docx").exists(), "an approved ask writes the file: {approved:?}");
+    }
+    assert!(matches!(verdict, Verdict::Deny(_)), "read-only: {effect:?} -> {verdict:?}, and an approval writes out.docx");
 }
 
 /// INV-24 (counterexample): copying a secret asks in every mode (step 5). `create_document` writing
 /// outside the working folder from a secret source is judged `Privileged` (tie at strictness 4,
 /// first argument wins), so unrestricted mode allows it unasked, and the conversation is not
 /// marked as holding a secret.
-#[test]
+#[tokio::test]
 #[ignore = "counterexample: see orchestrate/heron-fixall/invariants.md#INV-24"]
-fn inv24_a_secret_source_asks_in_unrestricted_mode() {
+async fn inv24_a_secret_source_asks_in_unrestricted_mode() {
     let dir = tempfile::tempdir().unwrap();
     let ctx = office_ctx(dir.path());
     let outside = dunce::canonicalize(dir.path()).unwrap().join("synced").join("out.docx");
-    let (effect, verdict) = create_document(&ctx, Mode::Yolo, serde_json::json!({"path": outside.to_string_lossy(), "source": ".env"}));
+    let args = serde_json::json!({"path": outside.to_string_lossy(), "source": ".env"});
+    let (effect, verdict) = create_document(&ctx, Mode::Yolo, args.clone());
     let read = crate::tools::ToolRegistry::builtin().get("read_file").unwrap().risk(&serde_json::json!({"path": ".env"}), &ctx);
     assert_eq!(read, Effect::SensitiveRead, "the same source read alone is a secret read");
-    assert_ne!(verdict, Verdict::Allow, "unrestricted: {effect:?} -> {verdict:?}");
+    if verdict == Verdict::Allow {
+        let wrote = crate::tools::ToolRegistry::builtin().get("create_document").unwrap().call(&args, &ctx).await;
+        assert!(wrote.is_ok() && outside.exists(), "the allowed call runs: {wrote:?}");
+        assert!(!gate::holds_secret(&ctx), "and the conversation is not marked as holding a secret");
+    }
+    assert_ne!(verdict, Verdict::Allow, "unrestricted: {effect:?} -> {verdict:?}, and {} was written from .env", outside.display());
 }
 
 /// INV-25: the D2 exception is exactly `task_add` and `remember` as `LocalStateWrite`.

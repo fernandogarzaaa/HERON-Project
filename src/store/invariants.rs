@@ -126,19 +126,36 @@ fn inv36_delete_task_is_all_or_nothing_for_every_phase() {
     }
 }
 
-/// INV-37 (counterexample): deleting a conversation removes every row kept for it in `kv`.
-/// `delete_session_in` removes the pin, archive, agent and taint marks, but not the conversation's
-/// grants, its credential-read mark, its `session_from` link or its `script_only` mark.
+/// INV-37 (counterexample): deleting a conversation (DELETE /api/sessions/{id} calls only
+/// `delete_session`) leaves nothing of it behind except the append-only activity log. Left today:
+/// four `kv` keys (its folder grants, which `session_grants` still lists in Settings, its
+/// credential-read mark, `session_from`, `script_only`) and its rows in `approvals`, `checkpoints`
+/// (earlier file contents), `suggestions` and `egress_log`.
 #[test]
 #[ignore = "counterexample: see orchestrate/heron-fixall/invariants.md#INV-37"]
-fn inv37_deleting_a_conversation_leaves_nothing_in_kv() {
+fn inv37_deleting_a_conversation_leaves_nothing_behind() {
     let store = Store::in_memory().unwrap();
     let id = store.create_session("t", "user").unwrap();
-    for key in [format!("pinned:{id}"), format!("tainted:{id}"), format!("session_agent:{id}"), format!("grants:{id}"), format!("egress-gate:secret-read:{id}"), format!("session_from:{id}"), format!("script_only:{id}")] {
+    for key in [format!("pinned:{id}"), format!("tainted:{id}"), format!("session_agent:{id}"), format!("egress-gate:secret-read:{id}"), format!("session_from:{id}"), format!("script_only:{id}")] {
         store.kv_set(&key, "1").unwrap();
     }
+    store.kv_set(&format!("grants:{id}"), &serde_json::to_string(&["shell:ls *"]).unwrap()).unwrap();
+    assert!(store.session_grants().unwrap().iter().any(|(s, _)| *s == id));
+    store.park_approval(&id, "shell", "{}", "ls", "ls", "exec", false, "user").unwrap();
+    store.db().execute("INSERT INTO checkpoints(ts,session_id,path,existed,prev) VALUES (0,?,'/w/a.txt',1,x'73656372657421')", [&id]).unwrap();
+    store.db().execute("INSERT INTO suggestions(ts,title,prompt,session_id) VALUES (0,'t','p',?)", [&id]).unwrap();
+    store.db().execute("INSERT INTO egress_log(ts,host,surface,session_id,decision) VALUES (0,'example.com','web',?,'allow')", [&id]).unwrap();
     store.delete_session(&id).unwrap();
-    let left: Vec<String> = store.db().prepare("SELECT k FROM kv WHERE k LIKE ?").unwrap().query_map([format!("%{id}%")], |r| r.get(0)).unwrap().collect::<rusqlite::Result<_>>().unwrap();
+    let mut left: Vec<String> = store.db().prepare("SELECT k FROM kv WHERE k LIKE ?").unwrap().query_map([format!("%{id}%")], |r| r.get(0)).unwrap().collect::<rusqlite::Result<_>>().unwrap();
+    for table in ["messages", "approvals", "checkpoints", "suggestions", "egress_log", "session_projects"] {
+        let n: i64 = store.db().query_row(&format!("SELECT COUNT(*) FROM {table} WHERE session_id=?"), [&id], |r| r.get(0)).unwrap();
+        if n > 0 {
+            left.push(format!("{table}: {n} row(s)"));
+        }
+    }
+    if store.session_grants().unwrap().iter().any(|(s, _)| *s == id) {
+        left.push("session_grants() still lists its grant".into());
+    }
     assert!(left.is_empty(), "left behind: {left:?}");
 }
 

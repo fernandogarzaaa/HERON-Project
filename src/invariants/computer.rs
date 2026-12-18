@@ -48,15 +48,13 @@ fn inv27_a_known_secure_field_is_never_typed_into() {
 
 /// INV-28 (counterexample): the core gate refuses typing into a secure field however the target is
 /// named. A `type` whose element is not in the last observation (or that gives only x/y, which the
-/// core never parses into an element) and a `key` press reach the app with no secure-field check
-/// in the core. The Mac app's own secure-input check is the only guard left (not verified here).
+/// core never parses into an element) reaches the app with no secure-field check in the core. The
+/// Mac driver checks the focused element and secure input itself (DriverBridge.swift:336-339,450).
 #[test]
 #[ignore = "counterexample: see orchestrate/heron-fixall/invariants.md#INV-28"]
 fn inv28_the_core_refuses_typing_without_a_known_target() {
     let unknown = Action::Type { element: -1, text: "hunter2".into() };
     assert!(screen(Some(&permit(true)), NOTES, &unknown, None).is_err(), "type with no known element");
-    let key = Action::Key { keys: "h".into() };
-    assert!(screen(Some(&permit(true)), NOTES, &key, None).is_err(), "a key press into whatever has focus");
 }
 
 fn luhn_complete(prefix: &[u8]) -> Vec<u8> {
@@ -268,5 +266,70 @@ fn inv35_a_permit_never_outlives_its_turn() {
                 assert_eq!(b.offered("s"), started_in, "{seq:?}");
             }
         }
+    }
+}
+
+/// INV-40 (counterexample): the core accepts only a permit no wider than the one it asked for,
+/// time included. `start` compares apps, typing and steps with the request, never `expires_at`,
+/// so a one-minute request answered with a permit that never expires starts driving.
+#[tokio::test]
+#[ignore = "counterexample: see orchestrate/heron-fixall/invariants.md#INV-40"]
+async fn inv40_a_permit_longer_than_asked_is_refused() {
+    use crate::agent::{null_sink, turn_run_id, RunFrame, RUN};
+    let home = tempfile::tempdir().unwrap();
+    let mut c = crate::permissions::test_ctx(false);
+    let mut cfg = (*c.cfg).clone();
+    cfg.home = home.path().to_path_buf();
+    c.cfg = Arc::new(cfg);
+    let b = bridge::attach(home.path(), EventBus::new());
+    let _g = b.stream_opened("d");
+    b.ready("d");
+    let _offer = b.offer(&c.session_id, "r").unwrap();
+    let mut sub = b.events_for_test().subscribe(None);
+    let start = crate::computer::tools::tools().into_iter().find(|t| t.name == "computer_start").unwrap();
+    let c2 = c.clone();
+    let started = tokio::spawn(async move {
+        let frame = Arc::new(RunFrame::new(turn_run_id("r"), c2.workspace.clone(), c2.store.clone(), null_sink()));
+        RUN.scope(frame, (start.run)(&serde_json::json!({"goal": "g", "apps": [NOTES], "minutes": 1}), &c2)).await
+    });
+    let req = loop {
+        let item = tokio::time::timeout(std::time::Duration::from_secs(5), sub.next()).await.expect("a request").expect("open");
+        let v = item.json();
+        if v["type"] == "computer_request" {
+            break v;
+        }
+    };
+    assert_eq!(req["action"]["minutes"], 1);
+    b.complete(bridge::ActResult { id: req["id"].as_str().unwrap().into(), ok: true, permit: Some(LivePermit { id: "p".into(), goal: "g".into(), apps: vec![NOTES.into()], allow_typing: true, max_steps: 5, expires_at: u64::MAX }), observation: None, error: None });
+    let answer = started.await.unwrap();
+    assert!(answer.is_err(), "a permit that never expires was accepted: {answer:?}");
+}
+
+fn luhn_spec(digits: &[u32]) -> bool {
+    let sum: u32 = digits.iter().rev().enumerate().map(|(i, d)| if i % 2 == 1 { (d * 2) / 10 + (d * 2) % 10 } else { *d }).sum();
+    (13..=19).contains(&digits.len()) && sum % 10 == 0
+}
+
+/// INV-65 (property side): `card_shaped` agrees with the Luhn specification (13 to 19 digits, any
+/// non-digit characters ignored) on random texts of 0..=25 digits with random separators and
+/// letters, seed 65, 20,000 cases, plus fixed vectors.
+#[test]
+fn inv65_card_shaped_matches_the_luhn_spec() {
+    assert!(card_shaped("4111 1111 1111 1111"));
+    assert!(!card_shaped("4111 1111 1111 1112"));
+    assert!(card_shaped("378282246310005"));
+    let mut rng = Rng::new(65);
+    let noise = [' ', '-', '.', 'a', '/'];
+    for _ in 0..20_000 {
+        let n = rng.below(26);
+        let digits: Vec<u32> = (0..n).map(|_| rng.below(10) as u32).collect();
+        let mut text = String::new();
+        for d in &digits {
+            if rng.below(4) == 0 {
+                text.push(*rng.pick(&noise));
+            }
+            text.push(char::from_digit(*d, 10).unwrap());
+        }
+        assert_eq!(card_shaped(&text), luhn_spec(&digits), "{text:?}");
     }
 }
