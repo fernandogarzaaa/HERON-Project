@@ -483,7 +483,7 @@ impl TelegramApprover {
         let (tx, rx) = oneshot::channel();
         self.bot.app.phone_waits.lock().unwrap_or_else(|e| e.into_inner()).insert(id, tx);
         let delivered = self.bot.call("sendMessage", json!({"chat_id": self.chat, "text": "Waiting for approval at the Mac."})).await.is_ok();
-        self.bot.app.events.publish(&req.session_id, "telegram", json!({"type": "approval_parked", "parked_id": id, "tool": req.tool, "summary": req.summary, "risk": req.risk.label(), "detail": req.detail, "tainted": req.tainted}));
+        self.bot.app.events.publish(&req.session_id, "telegram", json!({"type": "approval_parked", "id": uuid::Uuid::new_v4().to_string(), "parked_id": id, "tool": req.tool, "summary": req.summary, "risk": req.risk.label(), "detail": req.detail, "tainted": req.tainted}));
         if !delivered {
             take_phone_turn(&self.bot.app, id);
             return Approval::Deny(Some(crate::permissions::PARKED_FOR_LATER.into()));
@@ -492,6 +492,7 @@ impl TelegramApprover {
         match tokio::time::timeout(wait, rx).await {
             Ok(Ok(true)) => {
                 self.bot.app.store.audit(&req.session_id, &req.tool, "", "approved-at-mac", "once");
+                let _ = self.bot.app.store.resolve_approval(id, "approved", Some("Approved at the Mac; ran in the bot's turn"));
                 Approval::Once
             }
             Ok(Ok(false)) => Approval::Deny(Some("denied at the Mac".into())),
@@ -1749,6 +1750,68 @@ mod tests {
         assert!(matches!(task.await.unwrap(), Approval::Once));
         assert!(app.store.pending_approvals().unwrap().is_empty());
         assert!(app.store.audit_log(5).unwrap().iter().any(|row| row.decision == "approved-at-mac"));
+    }
+
+    #[tokio::test]
+    async fn a_parked_phone_ask_reaches_the_mac_with_an_id_and_is_closed_once_approved() {
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = Config { home: dir.path().join("home"), ..Default::default() };
+        cfg.ensure_home().unwrap();
+        let app = Arc::new(App::assemble(cfg, dir.path().join("ws"), Store::in_memory().unwrap(), Arc::new(ScriptedLlm::new(vec![]))).await.unwrap());
+        app.store.kv_set("telegram_chat", "42").unwrap();
+        app.store.kv_set("telegram_pairing_epoch", "phone-mode").unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let bot = Bot {
+            client: reqwest::Client::new(),
+            base: format!("http://127.0.0.1:{port}/botTEST"),
+            app: app.clone(),
+            account_id: "phone-mode".into(),
+            pairing_epoch: "phone-mode".into(),
+            spool: ChannelStore::open(&app.cfg().home.join("channels.db")).unwrap(),
+            dispatch_lock: Arc::new(tokio::sync::Mutex::new(())),
+        };
+        let approver = TelegramApprover { bot, chat: 42, shared: Arc::<Shared>::default() };
+        let req = ApprovalRequest {
+            tool: "shell".into(),
+            summary: "echo".into(),
+            risk: Effect::ProcessExec,
+            detail: "echo hi".into(),
+            tainted: false,
+            args: json!({}),
+            session_id: "s".into(),
+            always_rule: None,
+            once_only: false,
+        };
+        let mut sub = app.events.subscribe(Some(0));
+        let task = tokio::spawn(async move { approver.approve(&req).await });
+        let (mut sock, _) = listener.accept().await.unwrap();
+        let mut buf = vec![0u8; 4096];
+        let _ = sock.read(&mut buf).await.unwrap();
+        let reply = b"{\"ok\":true,\"result\":{}}";
+        let header = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", reply.len());
+        sock.write_all(header.as_bytes()).await.unwrap();
+        sock.write_all(reply).await.unwrap();
+        let event = tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                match sub.next().await {
+                    Some(crate::events::Item::Event(e)) if e.kind() == "approval_parked" => break e.json.clone(),
+                    Some(_) => continue,
+                    None => panic!("the bus ended"),
+                }
+            }
+        })
+        .await
+        .expect("an approval_parked event is published");
+        assert!(event["id"].as_str().is_some_and(|id| !id.is_empty()), "the Mac drops an event with no id: {event}");
+        let id = app.store.pending_approvals().unwrap()[0].id;
+        assert_eq!(event["parked_id"], id);
+        let tx = take_phone_turn(&app, id).unwrap();
+        assert!(app.store.claim_approval(id).unwrap());
+        tx.send(true).unwrap();
+        assert!(matches!(task.await.unwrap(), Approval::Once));
+        let row = app.store.get_approval(id).unwrap();
+        assert_eq!(row.status, "approved", "an approved ask is not left running");
     }
 
     #[tokio::test]

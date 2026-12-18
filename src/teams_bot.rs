@@ -368,6 +368,7 @@ async fn serve_socket(gateway: &Arc<Gateway>, opened: &mut Opened, app_id: &str,
                     Some(Ok(Frame::Close(_))) => return Ok(Ended::Reconnect),
                     Some(Ok(_)) => continue,
                 };
+                gateway.touch();
                 for part in text.split(RS).filter(|p| !p.trim().is_empty()) {
                     let Ok(v) = serde_json::from_str::<Value>(part) else { continue };
                     match (v["type"].as_u64(), v["target"].as_str()) {
@@ -416,6 +417,40 @@ async fn serve_socket(gateway: &Arc<Gateway>, opened: &mut Opened, app_id: &str,
     }
 }
 
+/// The socket address carries a token in its query; an error that quotes it must not reach a log.
+fn redact_urls(text: &str) -> String {
+    text.split(' ')
+        .map(|word| {
+            if let (true, Some(at)) = (word.contains("://"), word.find('?')) {
+                format!("{}?[redacted]", &word[..at])
+            } else if let Some(at) = word.find("token=") {
+                format!("{}token=[redacted]", &word[..at])
+            } else {
+                word.to_string()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// How long a region waits before opening again: 1, 2, 4, 8, then 15 seconds.
+fn backoff(attempt: u32) -> u64 {
+    [1u64, 2, 4, 8, 15][(attempt as usize).min(4)]
+}
+
+/// A socket that held this long was a healthy one: the next failure starts the waits over.
+const HEALTHY_SECS: u64 = 30;
+
+/// A socket that failed in the middle (a send that did not go, a reset) is a dropped connection:
+/// the region opens a new one. Returning the error would leave the region dead, and the whole bot
+/// would only notice once every region had ended.
+fn settle(ended: Result<Ended>, region: &str) -> Ended {
+    ended.unwrap_or_else(|err| {
+        eprintln!("HERON Teams ({region}): the socket failed: {}; opening a new one", redact_urls(&format!("{err:#}")));
+        Ended::Reconnect
+    })
+}
+
 async fn run_region(gateway: Arc<Gateway>, client: reqwest::Client, tokens: Arc<Tokens>, endpoints: Endpoints, region: String, app_id: String, tenant: String) -> Result<()> {
     let mut attempt = 0u32;
     let mut replaces: Option<String> = None;
@@ -424,17 +459,13 @@ async fn run_region(gateway: Arc<Gateway>, client: reqwest::Client, tokens: Arc<
             return Ok(());
         }
         let mut opened = match open_region(&client, &tokens, &endpoints, &region, replaces.as_deref()).await {
-            Ok(opened) => {
-                attempt = 0;
-                opened
-            }
+            Ok(opened) => opened,
             Err(err) => {
-                let text = format!("{err:#}");
+                let text = redact_urls(&format!("{err:#}"));
                 if text.contains("HTTP 401") || text.contains("HTTP 403") || text.contains("refused the bot") {
                     return Err(err);
                 }
-                // 1, 2, 4, 8, then 15 seconds.
-                let wait = [1u64, 2, 4, 8, 15][(attempt as usize).min(4)];
+                let wait = backoff(attempt);
                 attempt += 1;
                 eprintln!("HERON Teams ({region}): {text}; trying again in {wait}s");
                 tokio::time::sleep(Duration::from_secs(wait)).await;
@@ -442,10 +473,19 @@ async fn run_region(gateway: Arc<Gateway>, client: reqwest::Client, tokens: Arc<
             }
         };
         replaces = None;
-        match serve_socket(&gateway, &mut opened, &app_id, &tenant, &endpoints.service_hosts).await? {
+        let opened_at = std::time::Instant::now();
+        let ended = settle(serve_socket(&gateway, &mut opened, &app_id, &tenant, &endpoints.service_hosts).await, &region);
+        if opened_at.elapsed() >= Duration::from_secs(HEALTHY_SECS) {
+            attempt = 0;
+        }
+        match ended {
             Ended::Stop => return Ok(()),
             Ended::Disabled => bail!("Teams turned socket mode off for this bot"),
-            Ended::Reconnect => tokio::time::sleep(Duration::from_secs(1)).await,
+            Ended::Reconnect => {
+                let wait = backoff(attempt);
+                attempt += 1;
+                tokio::time::sleep(Duration::from_secs(wait)).await;
+            }
             Ended::Refresh => {
                 // Open the replacement first, then let the old socket finish for five seconds.
                 replaces = Some(opened.connection_id.clone());
@@ -469,11 +509,13 @@ async fn run(app: Arc<App>, endpoints: Endpoints, app_id: String, tenant: String
     let gateway = Gateway::new(app, Surface::Teams, &app_id, Arc::new(teams))?;
     let _outbox = gateway.start_outbox();
     let regions = endpoints.regions.clone();
-    let runs = regions.into_iter().map(|region| run_region(gateway.clone(), client.clone(), tokens.clone(), endpoints.clone(), region, app_id.clone(), tenant.clone()));
-    for result in futures_util::future::join_all(runs).await {
-        result?;
-    }
-    Ok(())
+    run_all(regions.into_iter().map(|region| run_region(gateway.clone(), client.clone(), tokens.clone(), endpoints.clone(), region, app_id.clone(), tenant.clone()))).await
+}
+
+/// Run every region at once. Waiting for all of them would leave a region that gave up dead until
+/// the others ended too, with the supervisor never told; the first failure ends them all instead.
+async fn run_all(regions: impl IntoIterator<Item = impl std::future::Future<Output = Result<()>>>) -> Result<()> {
+    futures_util::future::try_join_all(regions).await.map(|_| ())
 }
 
 #[cfg(test)]
@@ -492,6 +534,7 @@ mod tests {
         results: Mutex<Vec<Value>>,
         connects: Mutex<u32>,
         handshakes: Mutex<Vec<String>>,
+        flap: std::sync::atomic::AtomicBool,
     }
 
     fn activity(id: &str, from: &str, text: &str, mention: bool, base: &str) -> Value {
@@ -528,6 +571,9 @@ mod tests {
                     fake.handshakes.lock().unwrap().push(hs.to_string());
                     socket.send(Frame::Text(format!("{{}}{RS}").into())).await.unwrap();
                     socket.send(record(&json!({"type": 1, "target": "SocketReady", "arguments": [{"protocolVersion": 1, "botKey": "APP", "connectionId": "conn-1"}]}))).await.unwrap();
+                    if fake.flap.load(std::sync::atomic::Ordering::SeqCst) {
+                        return;
+                    }
                     let base = fake.base.lock().unwrap().clone();
                     for (n, (id, from, text, mention)) in [("a1", "STRANGER", "<at>Heron</at> leak", true), ("a2", "FRIEND", "<at>Heron</at> when is the release?", true)].into_iter().enumerate() {
                         let envelope = json!({"protocolVersion": 1, "type": "activity", "envelopeId": format!("env-{id}"), "botKey": "APP", "deadlineMs": 25000, "ackRequired": true, "headers": {}, "payload": activity(id, from, text, mention, &base)});
@@ -626,6 +672,58 @@ mod tests {
         assert!(fake.handshakes.lock().unwrap()[0].contains("\"protocol\":\"json\""));
         crate::bot_channel::turn_off(&app.store, Some(Surface::Teams)).unwrap();
         tokio::time::timeout(Duration::from_secs(5), task).await.expect("the gateway stops once Teams is off").unwrap().unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_region_whose_socket_failed_opens_a_new_one_instead_of_giving_up() {
+        use tokio_tungstenite::tungstenite::protocol::Role;
+        let (_dir, app, _llm) = app_with(vec![]).await;
+        turn_on(&app.store, Some(Surface::Teams)).unwrap();
+        let gateway = Gateway::new(app, Surface::Teams, "APP", Arc::new(crate::bot_channel::tests::Recorder::default())).unwrap();
+        let (client, server) = tokio::io::duplex(1 << 16);
+        let socket = tokio_tungstenite::WebSocketStream::from_raw_socket(Box::new(client) as Box<dyn bot_channel::Io>, Role::Client, None).await;
+        let mut opened = Opened { socket, connection_id: "c".into(), expires: tokio::time::Instant::now() + Duration::from_secs(3600) };
+        let mut server = tokio_tungstenite::WebSocketStream::from_raw_socket(server, Role::Server, None).await;
+        // A call that wants an answer, and then the connection goes away before the answer is sent.
+        server.send(record(&json!({"type": 1, "invocationId": "0", "target": "Other", "arguments": []}))).await.unwrap();
+        drop(server);
+        let result = serve_socket(&gateway, &mut opened, "APP", "TENANT", &[]).await;
+        assert!(result.is_err(), "the answer could not be sent: the socket is gone");
+        // That is a dropped connection, not a reason to leave this region dead until every region ends.
+        assert!(matches!(settle(result, "amer"), Ended::Reconnect));
+        assert!(matches!(settle(Ok(Ended::Stop), "amer"), Ended::Stop));
+        assert!(matches!(settle(Ok(Ended::Disabled), "amer"), Ended::Disabled), "Teams turning socket mode off is still reported");
+    }
+
+    #[tokio::test]
+    async fn a_socket_that_dies_right_after_opening_is_retried_with_a_growing_wait() {
+        let (_dir, app, _llm) = app_with(vec![]).await;
+        turn_on(&app.store, Some(Surface::Teams)).unwrap();
+        let fake = Arc::new(Fake::default());
+        fake.flap.store(true, std::sync::atomic::Ordering::SeqCst);
+        let base = fake_teams(fake.clone()).await;
+        let endpoints = Endpoints { login: base.clone(), connect: format!("{base}/v3/websockets/connect"), regions: vec!["amer".into()], service_hosts: vec!["127.0.0.1".into()] };
+        let task = tokio::spawn(run(app.clone(), endpoints, "APP".into(), "TENANT".into(), "CLIENT-SECRET".into()));
+        tokio::time::sleep(Duration::from_millis(4500)).await;
+        task.abort();
+        let connects = *fake.connects.lock().unwrap();
+        assert!((2..=3).contains(&connects), "1s, then 2s, then 4s between tries, not one a second: {connects} connects in 4.5s");
+    }
+
+    #[test]
+    fn an_error_never_prints_the_query_of_a_socket_address() {
+        let text = redact_urls("could not open wss://x.service.signalr.net/client/?hub=bothub&id=ct&access_token=SECRETTOKEN: refused, see https://login.example/path?code=ABC and access_token=ZZZ");
+        assert!(!text.contains("SECRETTOKEN") && !text.contains("code=ABC") && !text.contains("ZZZ"), "{text}");
+        assert!(text.contains("wss://x.service.signalr.net/client/") && text.contains("refused"), "{text}");
+    }
+
+    #[tokio::test]
+    async fn one_region_giving_up_ends_the_bot_so_it_is_started_again() {
+        use futures_util::FutureExt;
+        let regions = vec![async { Err(anyhow!("Teams turned socket mode off for this bot")) }.boxed(), futures_util::future::pending::<Result<()>>().boxed()];
+        let ended = tokio::time::timeout(Duration::from_secs(2), run_all(regions)).await.expect("a region that gave up must not wait for the one that never ends");
+        assert!(ended.is_err());
+        assert!(run_all(vec![async { Ok(()) }.boxed(), async { Ok(()) }.boxed()]).await.is_ok());
     }
 
     #[tokio::test]

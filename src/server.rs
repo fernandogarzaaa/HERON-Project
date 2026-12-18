@@ -2387,11 +2387,20 @@ async fn answer_approval(State(st): S, peer: Option<axum::Extension<ConnectInfo<
                 }
             }
             if let Some(tx) = crate::telegram::take_phone_turn(&st.app, id) {
+                // The turn was stopped (`stop`, `off`) and its task is gone: nobody is waiting, so
+                // nothing will run. Say so, and close the ask instead of leaving it waiting.
+                if tx.is_closed() {
+                    let _ = st.app.store.dismiss_approval(id);
+                    return Err(bad("That reply was stopped, so nothing ran."));
+                }
                 if !st.app.store.claim_approval(id)? {
                     let _ = tx.send(false);
                     return Err(bad("That request is no longer waiting."));
                 }
-                let _ = tx.send(true);
+                if tx.send(true).is_err() {
+                    let _ = st.app.store.resolve_approval(id, "dismissed", Some("The reply was stopped, so nothing ran."));
+                    return Err(bad("That reply was stopped, so nothing ran."));
+                }
                 return Ok(Json(json!({"result": "The phone turn will do this now."})));
             }
             match tokio::spawn({
@@ -7539,6 +7548,24 @@ mod tests {
         assert_eq!(std::fs::read_to_string(h.app.workspace.join("later.txt")).unwrap(), "carried out");
         assert!(h.app.store.pending_approvals().unwrap().is_empty());
         assert_eq!(h.send("POST", &approve, json!({"action": "approve"})).await.status, 400, "and only once");
+    }
+
+    /// A bot's turn that was stopped (`stop`, `off`, a reconnect that lost it) leaves its ask parked
+    /// with nobody waiting. Approving it must say so, not claim it "will do this now".
+    #[tokio::test]
+    async fn approving_a_bot_ask_whose_turn_was_stopped_says_nothing_ran() {
+        let h = harness(scripted(vec![]), false, |_| {}).await;
+        let sid = h.app.store.create_session("slack room", "channel").unwrap();
+        let id = h.app.store.park_approval(&sid, "task_add", "{\"title\":\"t\"}", "t", "", "state", false, "slack").unwrap();
+        let (tx, rx) = tokio::sync::oneshot::channel::<bool>();
+        h.app.phone_waits.lock().unwrap().insert(id, tx);
+        drop(rx); // the stopped turn's task is gone
+        let refused = h.send("POST", &format!("/approvals/{id}"), json!({"action": "approve"})).await;
+        assert_eq!(refused.status, 400);
+        assert!(refused.json().await["error"].as_str().unwrap().contains("nothing ran"));
+        let row = h.app.store.get_approval(id).unwrap();
+        assert_eq!(row.status, "dismissed", "the ask does not stay 'running' or waiting");
+        assert!(h.app.phone_waits.lock().unwrap().is_empty());
     }
 
     /// An approved action that takes a while, as a build or a test run does.

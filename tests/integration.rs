@@ -1806,3 +1806,34 @@ async fn api_audit_marks_steps_taken_after_outside_content() {
     assert_eq!(mark(&clean), vec![json!(false)], "{audit}");
     assert_eq!(mark(&outside), vec![json!(true)], "{audit}");
 }
+
+fn bot_connect(home: &Path, args: &[&str], stdin: &str) -> std::process::Output {
+    use std::io::Write;
+    let mut child = std::process::Command::new(env!("CARGO_BIN_EXE_heron"))
+        .args(["bot", "connect"])
+        .args(args)
+        .env("HERON_HOME", home)
+        .env("HERON_TEST_ISOLATION", "1")
+        .env("HERON_BASE_URL", "demo")
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    child.stdin.take().unwrap().write_all(stdin.as_bytes()).unwrap();
+    child.wait_with_output().unwrap()
+}
+
+#[test]
+fn bot_connect_teams_asks_for_the_app_id_and_tenant_id_unless_given() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join("home");
+    let asked = bot_connect(&home, &["teams"], "\n\n\n");
+    let stderr = String::from_utf8_lossy(&asked.stderr);
+    assert!(!asked.status.success());
+    assert!(stderr.contains("teams_app_id"), "it asks for the app id: {stderr}");
+    let given = bot_connect(&home, &["teams", "--set", "teams_app_id=APP", "--set", "teams_tenant_id=TEN"], "\n");
+    let stderr = String::from_utf8_lossy(&given.stderr);
+    assert!(!stderr.contains("teams_app_id: ") && !stderr.contains("teams_tenant_id: "), "settings given as flags are not asked again: {stderr}");
+    assert!(stderr.contains("teams_client_secret"), "{stderr}");
+}

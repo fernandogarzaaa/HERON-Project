@@ -544,6 +544,21 @@ impl ChannelStore {
         Ok(())
     }
 
+    /// Whether the platform's message was accepted before (any status). Reads only, so a repeat can
+    /// be recognised before it is charged against a rate limit.
+    pub fn has_inbound(&self, kind: ChannelKind, account: &str, provider_message_id: &str) -> Result<bool> {
+        check_id(provider_message_id)?;
+        let db = self.db.lock().unwrap_or_else(|e| e.into_inner());
+        Ok(db
+            .query_row(
+                "SELECT 1 FROM channel_inbox WHERE kind=?1 AND account_id=?2 AND provider_message_id=?3",
+                params![kind.name(), account, provider_message_id],
+                |_| Ok(()),
+            )
+            .optional()?
+            .is_some())
+    }
+
     /// Refuse unpaired or spoofed senders before writing *any* content.
     /// Returns false for a duplicate provider event; duplicates are scoped
     /// by platform and bot account, not by a global message ID.

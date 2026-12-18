@@ -27,7 +27,7 @@ use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::collections::{BTreeSet, HashMap, VecDeque};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 use tokio::sync::oneshot;
@@ -106,8 +106,22 @@ impl Surface {
         }
     }
 
-    fn key(self, what: &str) -> String {
+    /// Settings without which the surface cannot start; `heron bot connect` asks for them.
+    pub fn required_settings(self) -> &'static [&'static str] {
+        match self {
+            Self::Slack | Self::Discord => &[],
+            Self::Teams => &["teams_app_id", "teams_tenant_id"],
+            Self::Email => &["address", "imap_host", "smtp_host"],
+        }
+    }
+
+    pub(crate) fn key(self, what: &str) -> String {
         format!("bot:{}:{what}", self.name())
+    }
+
+    /// Where the Discord adapter records that a channel is a thread of another (empty: it is not).
+    pub(crate) fn parent_key(self, chat_id: &str) -> String {
+        self.key(&format!("parent:{chat_id}"))
     }
 }
 
@@ -318,8 +332,38 @@ pub fn secret(cfg: &crate::config::Config, name: &str) -> Result<String> {
     cfg.vault_only_secret_checked(name)?.filter(|v| !v.is_empty()).ok_or_else(|| anyhow!("{name} is not saved"))
 }
 
+/// Settings the owner must give before the surface can start, which `heron bot connect` asks for.
+pub fn missing_settings(store: &crate::store::Store, surface: Surface, given: &[(String, String)]) -> Vec<&'static str> {
+    surface.required_settings().iter().copied().filter(|key| !given.iter().any(|(k, v)| k == key && !v.trim().is_empty()) && setting(store, surface, key).is_none()).collect()
+}
+
+/// How long a surface may be quiet and still count as connected. Mail only hears the server again
+/// at the end of an IDLE round.
+fn quiet_limit_secs(surface: Surface) -> i64 {
+    match surface {
+        Surface::Email => 7 * 60,
+        _ => 2 * 60,
+    }
+}
+
+fn health(seen: Option<i64>, now: i64, surface: Surface) -> String {
+    let Some(seen) = seen else { return "not connected".into() };
+    let age = (now - seen).max(0);
+    if age <= quiet_limit_secs(surface) {
+        "connected".into()
+    } else if age < 2 * 3600 {
+        format!("last seen {} min ago", (age / 60).max(1))
+    } else {
+        format!("last seen {} h ago", age / 3600)
+    }
+}
+
 /// One line per surface for `heron bot status`. Names state, never message text.
 pub fn status_lines(store: &crate::store::Store, cfg: &crate::config::Config) -> Vec<String> {
+    status_lines_at(store, &|surface| connected(cfg, surface), crate::util::now_ts())
+}
+
+pub fn status_lines_at(store: &crate::store::Store, has_credentials: &dyn Fn(Surface) -> bool, now: i64) -> Vec<String> {
     let mut out = vec![];
     if all_off(store) {
         out.push("all bots are OFF (heron bot on)".to_string());
@@ -332,15 +376,16 @@ pub fn status_lines(store: &crate::store::Store, cfg: &crate::config::Config) ->
             (Some(_), None) => "owner not paired".to_string(),
         };
         out.push(format!(
-            "{:<8} {:<13} {:<3}  {}  {} people, {} rooms allowed",
+            "{:<8} {:<22} {:<3}  {}  {} people, {} rooms allowed",
             surface.name(),
-            if connected(cfg, surface) { "connected" } else { "not connected" },
+            if has_credentials(surface) { health(store.kv_get(&surface.key("seen")).and_then(|v| v.parse().ok()), now, surface) } else { "not connected".to_string() },
             if is_on(store, surface) { "on" } else { "off" },
             owner,
             list.people.len(),
             list.rooms.len()
         ));
     }
+    out.push("Bots answer only while Heron is open: quitting the app stops them, and the background scheduler does not run them.".to_string());
     out
 }
 
@@ -376,9 +421,15 @@ impl Heard {
         ChannelIdentity { kind: self.surface.kind(), account_id: self.account_id.clone(), chat_id: self.chat_id.clone(), sender_id: self.sender_id.clone() }
     }
 
-    /// One conversation per room and thread.
+    /// One conversation per room and thread. On Teams and Discord `thread_id` is only the message a
+    /// reply answers (a real thread there has its own conversation or channel id), so it is no part
+    /// of the key: every mention in a room would otherwise start a new conversation.
     fn room_thread(&self) -> String {
-        format!("{}:{}", self.chat_id, self.thread_id.as_deref().unwrap_or("-"))
+        let thread = match self.surface {
+            Surface::Teams | Surface::Discord => None,
+            Surface::Slack | Surface::Email => self.thread_id.as_deref(),
+        };
+        format!("{}:{}", self.chat_id, thread.unwrap_or("-"))
     }
 }
 
@@ -422,10 +473,32 @@ fn is_owner(store: &crate::store::Store, heard: &Heard) -> bool {
 
 /// Whether a sender or room is still one Heron may answer. Checked again before every send, so a
 /// person or room taken off the list mid-turn does not get the reply.
-fn allowed(store: &crate::store::Store, surface: Surface, account_id: &str, chat_id: &str, sender_id: &str) -> bool {
+///
+/// An entry is the platform's own id, or `account/id` as the design writes it (`T0123/U0456`). A
+/// Teams channel covers the conversations of its threads (`<channel>;messageid=<n>`), and a Discord
+/// thread is covered by its parent channel, which the adapter records (`learn_parent`).
+pub(crate) fn allowed(store: &crate::store::Store, surface: Surface, account_id: &str, chat_id: &str, sender_id: &str) -> bool {
     let list = allow_list(store, surface);
     let sender = if surface == Surface::Email { sender_id.to_ascii_lowercase() } else { sender_id.to_string() };
-    owner(store, surface).is_some_and(|o| o.account_id == account_id && o.sender_id == sender_id) || list.people.contains(&sender) || list.rooms.contains(chat_id)
+    if owner(store, surface).is_some_and(|o| o.account_id == account_id && o.sender_id == sender_id) {
+        return true;
+    }
+    let account = if surface == Surface::Email { account_id.to_ascii_lowercase() } else { account_id.to_string() };
+    let mut rooms = vec![chat_id.to_string()];
+    match surface {
+        Surface::Teams => rooms.extend(chat_id.split_once(";messageid=").map(|(channel, _)| channel.to_string())),
+        Surface::Discord => rooms.extend(store.kv_get(&surface.parent_key(chat_id)).filter(|p| !p.is_empty())),
+        Surface::Slack | Surface::Email => {}
+    }
+    list.people.contains(&sender)
+        || list.people.contains(&format!("{account}/{sender}"))
+        || rooms.iter().any(|room| list.rooms.contains(room) || list.rooms.contains(&format!("{account}/{room}")))
+}
+
+/// Whether Heron may answer this message at all, for the adapter that must not keep state for mail
+/// from a stranger or from an unauthenticated sender. Counts nothing against any limit.
+pub(crate) fn is_answerable(store: &crate::store::Store, heard: &Heard) -> bool {
+    !heard.from_bot && allowed(store, heard.surface, &heard.account_id, &heard.chat_id, &heard.sender_id)
 }
 
 /// Recent turns, for D5's rate limits. Kept in memory; the daily count is in the store.
@@ -496,7 +569,12 @@ pub fn admit(store: &crate::store::Store, heard: &Heard, paused: bool, rate: &mu
     if !allowed(store, heard.surface, &heard.account_id, &heard.chat_id, &heard.sender_id) {
         return Admit::Ignore("stranger");
     }
-    if !rate.take(store, heard.surface, &heard.sender_id, &heard.chat_id, &limits(store, heard.surface), now) {
+    // The owner is not held to the gap between two turns, only to the hourly and daily limits.
+    let mut limit = limits(store, heard.surface);
+    if owner {
+        limit.sender_gap_secs = 0;
+    }
+    if !rate.take(store, heard.surface, &heard.sender_id, &heard.chat_id, &limit, now) {
         return Admit::Limited;
     }
     Admit::Turn { owner }
@@ -575,6 +653,17 @@ fn chunks(text: &str, max_chars: usize) -> Vec<String> {
 struct OwnerApprover {
     app: Arc<App>,
     surface: Surface,
+    /// The id of the ask this turn waits on at the Mac, or 0. A waiting turn holds no room and no slot.
+    parked: Arc<AtomicI64>,
+}
+
+/// Clears the turn's parked id however the wait ends, including the task being aborted.
+struct ParkedGuard(Arc<AtomicI64>);
+
+impl Drop for ParkedGuard {
+    fn drop(&mut self) {
+        self.0.store(0, Ordering::Relaxed);
+    }
 }
 
 #[async_trait]
@@ -590,12 +679,16 @@ impl Approver for OwnerApprover {
         };
         let (tx, rx) = oneshot::channel();
         app.phone_waits.lock().unwrap_or_else(|e| e.into_inner()).insert(id, tx);
-        app.events.publish(&req.session_id, self.surface.name(), json!({"type": "approval_parked", "parked_id": id, "tool": req.tool, "summary": req.summary, "risk": req.risk.label(), "detail": req.detail, "tainted": req.tainted}));
+        self.parked.store(id, Ordering::Relaxed);
+        let _parked = ParkedGuard(self.parked.clone());
+        // The Mac decodes the event only with an `id`; a bot's ask has no live approval, so it gets its own.
+        app.events.publish(&req.session_id, self.surface.name(), json!({"type": "approval_parked", "id": uuid::Uuid::new_v4().to_string(), "parked_id": id, "tool": req.tool, "summary": req.summary, "risk": req.risk.label(), "detail": req.detail, "tainted": req.tainted}));
         let _ = app.store.add_inbox(&format!("A {} request is waiting for your approval", self.surface.label()), &format!("Someone in {} asked Heron for something that needs your approval ({}). Open Approvals to allow or deny it.", self.surface.label(), req.tool));
         let wait = Duration::from_secs(app.cfg().server.approval_timeout_secs);
         match tokio::time::timeout(wait, rx).await {
             Ok(Ok(true)) => {
                 app.store.audit(&req.session_id, &req.tool, "", "approved-at-mac", "once");
+                let _ = app.store.resolve_approval(id, "approved", Some("Approved at the Mac; ran in the bot's turn"));
                 Approval::Once
             }
             Ok(Ok(false)) => Approval::Deny(Some("the owner denied it".into())),
@@ -628,7 +721,8 @@ pub trait Transport: Send + Sync {
 }
 
 struct Running {
-    n: u64,
+    room: String,
+    parked: Arc<AtomicI64>,
     session_id: String,
     run_id: String,
     handle: tokio::task::AbortHandle,
@@ -637,11 +731,33 @@ struct Running {
 
 #[derive(Default)]
 struct Shared {
-    running: Mutex<HashMap<String, Running>>,
+    running: Mutex<HashMap<u64, Running>>,
     next: AtomicU64,
     rate: Mutex<RateBook>,
     /// Rooms told they hit a limit, and the hour they were told.
     told_limited: Mutex<HashMap<String, i64>>,
+    /// Messages answered with a limit or "still working" notice, not accepted as a turn: a resend of
+    /// one is not answered or charged again. Bounded; the oldest are forgotten first.
+    refused: Mutex<(std::collections::HashSet<String>, std::collections::VecDeque<String>)>,
+}
+
+const REFUSED_KEPT: usize = 512;
+
+/// One account's turns and limits, for as long as this process runs. A reconnect builds a new
+/// [`Gateway`] but not a new `Shared`: the turns still running keep their stop, their reply and the
+/// rate book. The bool is true when this process has not served the account before.
+fn shared_state(app: &App, surface: Surface, account_id: &str) -> (Arc<Shared>, bool) {
+    static ALL: OnceLock<Mutex<HashMap<String, Arc<Shared>>>> = OnceLock::new();
+    let mut all = ALL.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner());
+    let key = format!("{}#{}#{account_id}", app.cfg().home.display(), surface.name());
+    match all.get(&key) {
+        Some(shared) => (shared.clone(), false),
+        None => {
+            let shared = Arc::new(Shared::default());
+            all.insert(key, shared.clone());
+            (shared, true)
+        }
+    }
 }
 
 /// One connected bot account. Adapters build it once per connection and call [`Gateway::hear`]
@@ -655,19 +771,35 @@ pub struct Gateway {
     shared: Arc<Shared>,
     started: String,
     dispatch: tokio::sync::Mutex<()>,
+    touched: AtomicI64,
 }
 
 impl Gateway {
     pub fn new(app: Arc<App>, surface: Surface, account_id: &str, transport: Arc<dyn Transport>) -> Result<Arc<Gateway>> {
         let spool = ChannelStore::open(&app.cfg().home.join("channels.db")).context("the secure local queue cannot open")?;
-        // A turn left unfinished by a crash may have used a tool. It is not run again.
-        if let Ok(count) = spool.mark_interrupted(surface.kind(), account_id, crate::util::now_ts()) {
-            if count > 0 {
-                let _ = app.store.add_inbox(&format!("{count} {} request(s) may have been interrupted", surface.label()), "Heron stopped while answering them. They were not run again.");
+        let (shared, first) = shared_state(&app, surface, account_id);
+        // A turn left unfinished by a crash may have used a tool. It is not run again. Only when this
+        // process first serves the account: a reconnect finds its own turns still running.
+        if first {
+            if let Ok(count) = spool.mark_interrupted(surface.kind(), account_id, crate::util::now_ts()) {
+                if count > 0 {
+                    let _ = app.store.add_inbox(&format!("{count} {} request(s) may have been interrupted", surface.label()), "Heron stopped while answering them. They were not run again.");
+                }
             }
         }
         let started = generation(&app.store, surface);
-        Ok(Arc::new(Gateway { app, surface, account_id: account_id.to_string(), transport, spool, shared: Default::default(), started, dispatch: tokio::sync::Mutex::new(()) }))
+        let gateway = Arc::new(Gateway { app, surface, account_id: account_id.to_string(), transport, spool, shared, started, dispatch: tokio::sync::Mutex::new(()), touched: AtomicI64::new(0) });
+        gateway.touch();
+        Ok(gateway)
+    }
+
+    /// The adapter heard from the platform just now: what `heron bot status` calls connected. Written
+    /// at most every ten seconds.
+    pub fn touch(&self) {
+        let now = crate::util::now_ts();
+        if self.touched.swap(now, Ordering::Relaxed) + 10 <= now {
+            let _ = self.app.store.kv_set(&self.surface.key("seen"), &now.to_string());
+        }
     }
 
     /// True once this gateway should stop: the surface was turned off, or its credentials or
@@ -694,6 +826,11 @@ impl Gateway {
 
     /// Answer one authenticated message, or ignore it. Returns quickly: a turn runs on its own task.
     pub async fn hear(self: &Arc<Self>, heard: Heard) {
+        // A message the platform sends again (Slack retries, a Discord resume) was already answered or
+        // refused once: it is neither charged against a limit nor told "at my limit".
+        if self.spool.has_inbound(self.surface.kind(), &heard.account_id, &heard.message_id).unwrap_or(false) || self.was_refused(&heard) {
+            return;
+        }
         let now = crate::util::now_ts();
         let verdict = {
             let mut rate = self.shared.rate.lock().unwrap_or_else(|e| e.into_inner());
@@ -704,6 +841,7 @@ impl Gateway {
             Admit::Pair => self.pair(&heard).await,
             Admit::Command(command) => self.command(&heard, command).await,
             Admit::Limited => {
+                self.remember_refused(&heard);
                 let hour = now / 3600;
                 let first = self.shared.told_limited.lock().unwrap_or_else(|e| e.into_inner()).insert(heard.chat_id.clone(), hour) != Some(hour);
                 if first {
@@ -714,11 +852,38 @@ impl Gateway {
         }
     }
 
+    fn refused_key(heard: &Heard) -> String {
+        format!("{}/{}", heard.account_id, heard.message_id)
+    }
+
+    fn was_refused(&self, heard: &Heard) -> bool {
+        self.shared.refused.lock().unwrap_or_else(|e| e.into_inner()).0.contains(&Self::refused_key(heard))
+    }
+
+    fn remember_refused(&self, heard: &Heard) {
+        let mut refused = self.shared.refused.lock().unwrap_or_else(|e| e.into_inner());
+        let key = Self::refused_key(heard);
+        if refused.0.insert(key.clone()) {
+            refused.1.push_back(key);
+            while refused.1.len() > REFUSED_KEPT {
+                if let Some(old) = refused.1.pop_front() {
+                    refused.0.remove(&old);
+                }
+            }
+        }
+    }
+
     async fn pair(&self, heard: &Heard) {
         let Some(pairing) = heard.surface.pairing() else { return };
+        // Only text shaped like a code is an attempt: a stranger's "hi" must not use up the five
+        // wrong guesses and lock the owner out. (`channel_pair::new_code` makes eight hex characters.)
+        let guess = heard.text.trim();
+        if guess.len() != 8 || !guess.chars().all(|c| c.is_ascii_hexdigit()) {
+            return;
+        }
         let who = Paired { account_id: heard.account_id.clone(), chat_id: heard.chat_id.clone(), sender_id: heard.sender_id.clone() };
         // Wrong, late or locked codes get no answer: a stranger learns nothing.
-        if let Ok(PairAttempt::Paired) = channel_pair::try_pair(&self.app.store, pairing, &heard.text, &who) {
+        if let Ok(PairAttempt::Paired) = channel_pair::try_pair(&self.app.store, pairing, guess, &who) {
             let _ = self.transport.post(&heard.chat_id, None, &format!("Paired. Heron answers you here, and in {} rooms you allow at your Mac. Everyone else is ignored.", heard.surface.label())).await;
         }
     }
@@ -763,8 +928,10 @@ impl Gateway {
         let limits = limits(&self.app.store, self.surface);
         {
             let running = self.shared.running.lock().unwrap_or_else(|e| e.into_inner());
-            if running.contains_key(&key) || running.len() >= limits.concurrent {
+            let awake = |r: &&Running| r.parked.load(Ordering::Relaxed) == 0;
+            if running.values().filter(awake).any(|r| r.room == key) || running.values().filter(awake).count() >= limits.concurrent {
                 drop(running);
+                self.remember_refused(&heard);
                 let _ = self.queue(&heard, "Still working on the last request here.", None);
                 return;
             }
@@ -795,6 +962,8 @@ impl Gateway {
         let (stopped, done) = oneshot::channel::<()>();
         let gateway = self.clone();
         let (task_sid, task_run) = (sid.clone(), run_id.clone());
+        let parked = Arc::new(AtomicI64::new(0));
+        let task_parked = parked.clone();
         let mut running = self.shared.running.lock().unwrap_or_else(|e| e.into_inner());
         let task = tokio::spawn(async move {
             let _stopped = stopped;
@@ -802,13 +971,13 @@ impl Gateway {
             let app = gateway.app.clone();
             app.reload_rules();
             let input = turn_input(&heard, owner);
-            let mut agent = app.agent(Arc::new(OwnerApprover { app: app.clone(), surface: gateway.surface }));
+            let mut agent = app.agent(Arc::new(OwnerApprover { app: app.clone(), surface: gateway.surface, parked: task_parked }));
             agent.policy = channel_policy(&app);
             agent.token_limit = Some(limits.turn_tokens);
             let sink = app.sink_for(&task_sid, &task_run);
             let frame = crate::agent::RunFrame::new(crate::agent::turn_run_id(&task_run), app.workspace.clone(), app.store.clone(), sink.clone());
             let outcome = crate::agent::in_run(frame, agent.run_turn(&mut session, &input, &sink)).await;
-            if !gateway.finish(&heard.room_thread(), n) {
+            if !gateway.finish(n) {
                 return; // stopped: the stop ends the run on the bus
             }
             app.publish_outcome(&task_sid, &task_run, outcome.as_deref());
@@ -828,18 +997,12 @@ impl Gateway {
                 eprintln!("HERON {}: a reply could not be queued: {err}", gateway.surface.label());
             }
         });
-        running.insert(key, Running { n, session_id: sid, run_id, handle: task.abort_handle(), done });
+        running.insert(n, Running { room: key, parked, session_id: sid, run_id, handle: task.abort_handle(), done });
     }
 
     /// The turn numbered `n` in this room is over. False when a stop got there first.
-    fn finish(&self, key: &str, n: u64) -> bool {
-        let mut running = self.shared.running.lock().unwrap_or_else(|e| e.into_inner());
-        if running.get(key).is_some_and(|r| r.n == n) {
-            running.remove(key);
-            true
-        } else {
-            false
-        }
+    fn finish(&self, n: u64) -> bool {
+        self.shared.running.lock().unwrap_or_else(|e| e.into_inner()).remove(&n).is_some()
     }
 
     /// Abort every running turn and end each run on the bus once its task has stopped.
@@ -847,6 +1010,11 @@ impl Gateway {
         let halted: Vec<Running> = self.shared.running.lock().unwrap_or_else(|e| e.into_inner()).drain().map(|(_, r)| r).collect();
         let n = halted.len();
         for r in halted {
+            let waiting = r.parked.load(Ordering::Relaxed);
+            if waiting != 0 {
+                self.app.phone_waits.lock().unwrap_or_else(|e| e.into_inner()).remove(&waiting);
+                let _ = self.app.store.dismiss_approval(waiting);
+            }
             crate::journal::request_cancel(&crate::agent::turn_run_id(&r.run_id));
             r.handle.abort();
             let events = self.app.events.clone();
@@ -1260,6 +1428,76 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
+    async fn chatter_in_the_dm_does_not_lock_the_owner_out_of_pairing_but_real_guesses_do() {
+        const CHATTER: [&str; 6] = ["hey there", "hello you", "thank you", "are you up", "see you ok", "ok thanks"];
+        assert!(CHATTER.iter().all(|t| t.chars().filter(char::is_ascii_alphanumeric).count() == 8));
+        let (_dir, app, _llm) = app_with(vec![]).await;
+        turn_on(&app.store, Some(Surface::Slack)).unwrap();
+        let code = pairing_code(&app.store, Surface::Slack).unwrap();
+        let rec = Arc::new(Recorder::default());
+        let gateway = Gateway::new(app.clone(), Surface::Slack, "T1", rec.clone()).unwrap();
+        let dm = |text: &str| {
+            let mut h = heard(Surface::Slack, "UOWNER", "D1", text);
+            h.direct = true;
+            h
+        };
+        for chatter in CHATTER {
+            gateway.hear(dm(chatter)).await;
+        }
+        for guess in ["deadbeef", "12345678", "ABCDEF01", "00000000", "ffffffff"] {
+            assert_ne!(guess, code);
+            gateway.hear(dm(guess)).await;
+        }
+        gateway.hear(dm(&code)).await;
+        assert!(rec.posts.lock().unwrap().is_empty(), "five wrong eight-digit guesses lock the code, even the right one");
+        assert!(owner(&app.store, Surface::Slack).is_none());
+
+        let code = pairing_code(&app.store, Surface::Slack).unwrap();
+        for chatter in CHATTER {
+            gateway.hear(dm(chatter)).await;
+        }
+        gateway.hear(dm(&code.to_ascii_lowercase())).await;
+        assert!(rec.posts.lock().unwrap()[0].2.starts_with("Paired."), "the code still works after chatter, in any case");
+    }
+
+    #[test]
+    fn teams_and_email_ask_for_the_settings_they_cannot_start_without() {
+        let store = Store::in_memory().unwrap();
+        assert_eq!(missing_settings(&store, Surface::Teams, &[]), vec!["teams_app_id", "teams_tenant_id"]);
+        assert_eq!(missing_settings(&store, Surface::Teams, &[("teams_app_id".into(), "A".into())]), vec!["teams_tenant_id"]);
+        set_setting(&store, Surface::Teams, "teams_tenant_id", "T").unwrap();
+        assert_eq!(missing_settings(&store, Surface::Teams, &[("teams_app_id".into(), "A".into())]), Vec::<&str>::new(), "saved before counts");
+        assert!(missing_settings(&store, Surface::Slack, &[]).is_empty());
+        assert_eq!(missing_settings(&store, Surface::Email, &[]), vec!["address", "imap_host", "smtp_host"]);
+    }
+
+    #[test]
+    fn status_says_what_each_bot_is_doing_not_what_is_configured() {
+        let store = Store::in_memory().unwrap();
+        let lines = |now: i64| status_lines_at(&store, &|_| true, now);
+        let line = |lines: &[String], name: &str| lines.iter().find(|l| l.starts_with(name)).cloned().unwrap();
+        assert!(line(&lines(1000), "slack").contains("not connected"), "tokens saved but never connected");
+        store.kv_set(&Surface::Slack.key("seen"), "1000").unwrap();
+        store.kv_set(&Surface::Email.key("seen"), "1000").unwrap();
+        assert!(line(&lines(1030), "slack").contains(" connected"), "{:?}", lines(1030));
+        assert!(!line(&lines(1030), "slack").contains("not connected"));
+        assert!(line(&lines(1000 + 10 * 60), "slack").contains("last seen 10 min ago"), "{:?}", lines(1600));
+        assert!(line(&lines(1000 + 5 * 60), "email").contains(" connected"), "mail has a longer quiet spell between IDLE rounds");
+        assert!(lines(1000).iter().any(|l| l.contains("only while Heron is open")), "bots stop when the app quits");
+        let none = status_lines_at(&store, &|_| false, 1000);
+        assert!(line(&none, "teams").contains("not connected"));
+    }
+
+    #[tokio::test]
+    async fn a_gateway_that_hears_the_platform_marks_itself_seen() {
+        let (_dir, app, _llm) = app_with(vec![]).await;
+        let gateway = Gateway::new(app.clone(), Surface::Slack, "T1", Arc::new(Recorder::default())).unwrap();
+        gateway.touch();
+        let seen: i64 = app.store.kv_get(&Surface::Slack.key("seen")).expect("recorded").parse().unwrap();
+        assert!((crate::util::now_ts() - seen).abs() <= 2);
+    }
+
+    #[tokio::test]
     async fn a_person_taken_off_the_list_mid_turn_does_not_get_the_reply() {
         let (_dir, app, _llm) = app_with(vec![]).await;
         turn_on(&app.store, Some(Surface::Slack)).unwrap();
@@ -1294,5 +1532,362 @@ pub(crate) mod tests {
         assert!(allow_list(&store, Surface::Email).people.contains("you@example.com"));
         assert!(allow(&store, Surface::Slack, Who::Person, "has space").is_err());
         assert!(pairing_code(&store, Surface::Email).is_err(), "email allows senders by address instead");
+    }
+
+    fn phone_wait(app: &App, id: i64) -> oneshot::Sender<bool> {
+        app.phone_waits.lock().unwrap().remove(&id).expect("the turn waits on the Mac")
+    }
+
+    #[tokio::test]
+    async fn a_parked_bot_ask_reaches_the_mac_with_an_id() {
+        let (_dir, app, _llm) = app_with(vec![ScriptedLlm::tool_call("remember", json!({"content": "x"})), Message::assistant("ok")]).await;
+        turn_on(&app.store, Some(Surface::Slack)).unwrap();
+        pair_owner(&app.store, Surface::Slack, "UOWNER");
+        let gateway = Gateway::new(app.clone(), Surface::Slack, "T1", Arc::new(Recorder::default())).unwrap();
+        let mut sub = app.events.subscribe(Some(0));
+        gateway.hear(heard(Surface::Slack, "UOWNER", "C1", "remember x")).await;
+        until("the ask is parked", || app.store.pending_approvals().unwrap().len() == 1).await;
+        let parked = app.store.pending_approvals().unwrap()[0].id;
+        let event = tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                match sub.next().await {
+                    Some(crate::events::Item::Event(e)) if e.kind() == "approval_parked" => break e.json.clone(),
+                    Some(_) => continue,
+                    None => panic!("the bus ended"),
+                }
+            }
+        })
+        .await
+        .expect("an approval_parked event is published");
+        assert!(event["id"].as_str().is_some_and(|id| !id.is_empty()), "the Mac drops an event with no id: {event}");
+        assert_eq!(event["parked_id"], parked);
+        phone_wait(&app, parked).send(false).unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_turn_parked_for_the_owner_does_not_block_another_sender_in_the_room() {
+        let (_dir, app, _llm) = app_with(vec![ScriptedLlm::tool_call("remember", json!({"content": "x"})), Message::assistant("hello friend"), Message::assistant("first done")]).await;
+        turn_on(&app.store, Some(Surface::Slack)).unwrap();
+        pair_owner(&app.store, Surface::Slack, "UOWNER");
+        allow(&app.store, Surface::Slack, Who::Person, "UFRIEND").unwrap();
+        let rec = Arc::new(Recorder::default());
+        let gateway = Gateway::new(app.clone(), Surface::Slack, "T1", rec.clone()).unwrap();
+        let _outbox = gateway.start_outbox();
+        gateway.hear(heard(Surface::Slack, "UOWNER", "C1", "remember x")).await;
+        until("the ask is parked", || app.store.pending_approvals().unwrap().len() == 1).await;
+        gateway.hear(heard(Surface::Slack, "UFRIEND", "C1", "hi there")).await;
+        until("the second sender is answered", || !rec.posts.lock().unwrap().is_empty()).await;
+        let posts = rec.posts.lock().unwrap().iter().map(|p| p.2.clone()).collect::<Vec<_>>();
+        assert_eq!(posts, vec!["hello friend".to_string()], "a real turn, not 'Still working'");
+        let id = app.store.pending_approvals().unwrap()[0].id;
+        phone_wait(&app, id).send(false).unwrap();
+    }
+
+    #[tokio::test]
+    async fn parked_turns_do_not_use_up_the_concurrent_limit() {
+        let (_dir, app, _llm) = app_with(vec![
+            ScriptedLlm::tool_call("remember", json!({"content": "a"})),
+            ScriptedLlm::tool_call("remember", json!({"content": "b"})),
+            Message::assistant("third answered"),
+            Message::assistant("a done"),
+            Message::assistant("b done"),
+        ])
+        .await;
+        turn_on(&app.store, Some(Surface::Slack)).unwrap();
+        pair_owner(&app.store, Surface::Slack, "UOWNER");
+        allow(&app.store, Surface::Slack, Who::Person, "UFRIEND").unwrap();
+        let rec = Arc::new(Recorder::default());
+        let gateway = Gateway::new(app.clone(), Surface::Slack, "T1", rec.clone()).unwrap();
+        let _outbox = gateway.start_outbox();
+        gateway.hear(heard(Surface::Slack, "UOWNER", "C1", "a")).await;
+        until("the first ask is parked", || app.store.pending_approvals().unwrap().len() == 1).await;
+        gateway.hear(heard(Surface::Slack, "UOWNER", "C2", "b")).await;
+        until("the second ask is parked", || app.store.pending_approvals().unwrap().len() == 2).await;
+        gateway.hear(heard(Surface::Slack, "UFRIEND", "C3", "hello")).await;
+        until("the third is answered", || !rec.posts.lock().unwrap().is_empty()).await;
+        assert_eq!(rec.posts.lock().unwrap()[0].2, "third answered");
+        for p in app.store.pending_approvals().unwrap() {
+            phone_wait(&app, p.id).send(false).unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn an_approved_bot_ask_is_closed_not_left_running() {
+        let (_dir, app, _llm) = app_with(vec![ScriptedLlm::tool_call("remember", json!({"content": "x"})), Message::assistant("ok")]).await;
+        turn_on(&app.store, Some(Surface::Slack)).unwrap();
+        pair_owner(&app.store, Surface::Slack, "UOWNER");
+        let rec = Arc::new(Recorder::default());
+        let gateway = Gateway::new(app.clone(), Surface::Slack, "T1", rec.clone()).unwrap();
+        let _outbox = gateway.start_outbox();
+        gateway.hear(heard(Surface::Slack, "UOWNER", "C1", "remember x")).await;
+        until("the ask is parked", || app.store.pending_approvals().unwrap().len() == 1).await;
+        let id = app.store.pending_approvals().unwrap()[0].id;
+        let tx = phone_wait(&app, id);
+        assert!(app.store.claim_approval(id).unwrap());
+        tx.send(true).unwrap();
+        until("the reply is posted", || !rec.posts.lock().unwrap().is_empty()).await;
+        let row = app.store.get_approval(id).unwrap();
+        assert_eq!(row.status, "approved", "the Approvals list must not show it as running for ever");
+        assert!(row.result.unwrap_or_default().contains("Approved at the Mac"));
+    }
+
+    #[tokio::test]
+    async fn stopping_the_replies_dismisses_the_asks_they_were_waiting_on() {
+        let (_dir, app, _llm) = app_with(vec![ScriptedLlm::tool_call("remember", json!({"content": "x"})), Message::assistant("ok")]).await;
+        turn_on(&app.store, Some(Surface::Slack)).unwrap();
+        pair_owner(&app.store, Surface::Slack, "UOWNER");
+        let rec = Arc::new(Recorder::default());
+        let gateway = Gateway::new(app.clone(), Surface::Slack, "T1", rec.clone()).unwrap();
+        gateway.hear(heard(Surface::Slack, "UOWNER", "C1", "remember x")).await;
+        until("the ask is parked", || app.store.pending_approvals().unwrap().len() == 1).await;
+        let id = app.store.pending_approvals().unwrap()[0].id;
+        let mut dm = heard(Surface::Slack, "UOWNER", "D1", "stop");
+        dm.direct = true;
+        gateway.hear(dm).await;
+        assert_eq!(app.store.get_approval(id).unwrap().status, "dismissed");
+        assert!(app.store.pending_approvals().unwrap().is_empty(), "a halted turn leaves no ask for the owner to answer");
+    }
+
+    #[test]
+    fn the_owner_may_follow_up_inside_the_sender_gap_but_others_may_not() {
+        let store = Store::in_memory().unwrap();
+        turn_on(&store, Some(Surface::Slack)).unwrap();
+        pair_owner(&store, Surface::Slack, "UOWNER");
+        allow(&store, Surface::Slack, Who::Room, "C1").unwrap();
+        let mut rate = RateBook::default();
+        let owner = heard(Surface::Slack, "UOWNER", "C1", "hi");
+        assert_eq!(admit(&store, &owner, false, &mut rate, 1000), Admit::Turn { owner: true });
+        assert_eq!(admit(&store, &owner, false, &mut rate, 1003), Admit::Turn { owner: true }, "the owner's quick follow-up is not 'at my limit'");
+        let guest = heard(Surface::Slack, "UGUEST", "C1", "hi");
+        assert_eq!(admit(&store, &guest, false, &mut rate, 1010), Admit::Turn { owner: false });
+        assert_eq!(admit(&store, &guest, false, &mut rate, 1013), Admit::Limited, "everyone else keeps the gap");
+        set_limits(&store, Surface::Slack, &Limits { per_sender_hour: 2, ..Default::default() }).unwrap();
+        assert_eq!(admit(&store, &owner, false, &mut rate, 1015), Admit::Limited, "the owner still has the hourly limit");
+    }
+
+    #[tokio::test]
+    async fn a_reconnect_keeps_the_reply_of_a_turn_still_running() {
+        let (_dir, app, _llm) = app_with(vec![ScriptedLlm::tool_call("remember", json!({"content": "x"})), Message::assistant("ok")]).await;
+        turn_on(&app.store, Some(Surface::Slack)).unwrap();
+        pair_owner(&app.store, Surface::Slack, "UOWNER");
+        let before = Gateway::new(app.clone(), Surface::Slack, "T1", Arc::new(Recorder::default())).unwrap();
+        before.hear(heard(Surface::Slack, "UOWNER", "C1", "remember x")).await;
+        until("the ask is parked", || app.store.pending_approvals().unwrap().len() == 1).await;
+        // The socket drops and the supervisor connects again while the owner has not answered yet.
+        let rec = Arc::new(Recorder::default());
+        let after = Gateway::new(app.clone(), Surface::Slack, "T1", rec.clone()).unwrap();
+        let _outbox = after.start_outbox();
+        let id = app.store.pending_approvals().unwrap()[0].id;
+        phone_wait(&app, id).send(true).unwrap();
+        until("the reply is posted", || !rec.posts.lock().unwrap().is_empty()).await;
+        assert_eq!(rec.posts.lock().unwrap()[0].2, "ok");
+        let notes = app.store.inbox(false, 20).unwrap();
+        assert!(notes.iter().all(|n| !n.title.contains("interrupted")), "no false interrupted note: {notes:?}");
+    }
+
+    #[tokio::test]
+    async fn stop_after_a_reconnect_still_halts_the_old_turn() {
+        let (_dir, app, _llm) = app_with(vec![ScriptedLlm::tool_call("remember", json!({"content": "x"})), Message::assistant("ok")]).await;
+        turn_on(&app.store, Some(Surface::Slack)).unwrap();
+        pair_owner(&app.store, Surface::Slack, "UOWNER");
+        let before = Gateway::new(app.clone(), Surface::Slack, "T1", Arc::new(Recorder::default())).unwrap();
+        before.hear(heard(Surface::Slack, "UOWNER", "C1", "remember x")).await;
+        until("the ask is parked", || app.store.pending_approvals().unwrap().len() == 1).await;
+        let rec = Arc::new(Recorder::default());
+        let after = Gateway::new(app.clone(), Surface::Slack, "T1", rec.clone()).unwrap();
+        let mut dm = heard(Surface::Slack, "UOWNER", "D1", "stop");
+        dm.direct = true;
+        after.hear(dm).await;
+        assert_eq!(rec.posts.lock().unwrap()[0].2, "Stopped 1 reply(ies).", "the new connection can stop what the old one started");
+    }
+
+    #[tokio::test]
+    async fn allow_list_entries_with_an_account_prefix_match_and_so_do_teams_channels_and_discord_threads() {
+        let (_dir, app, _llm) = app_with(vec![Message::assistant("hi")]).await;
+        let store = &app.store;
+        turn_on(store, Some(Surface::Slack)).unwrap();
+        pair_owner(store, Surface::Slack, "UOWNER");
+        allow(store, Surface::Slack, Who::Person, "T1/UFRIEND").unwrap();
+        allow(store, Surface::Slack, Who::Room, "T1/C9").unwrap();
+        assert!(allowed(store, Surface::Slack, "T1", "C1", "UFRIEND"), "the design's T0123/U0456 form");
+        assert!(allowed(store, Surface::Slack, "T1", "C9", "UANYONE"));
+        assert!(!allowed(store, Surface::Slack, "T2", "C9", "UFRIEND"), "another workspace's id is not this entry");
+        allow(store, Surface::Teams, Who::Room, "19:room@thread.tacv2").unwrap();
+        assert!(allowed(store, Surface::Teams, "APP", "19:room@thread.tacv2;messageid=1700", "U"), "a channel covers its threads");
+        assert!(!allowed(store, Surface::Teams, "APP", "19:other@thread.tacv2;messageid=1700", "U"));
+        allow(store, Surface::Discord, Who::Room, "PARENT").unwrap();
+        assert!(!allowed(store, Surface::Discord, "BOT", "THREAD", "U"));
+        store.kv_set("bot:discord:parent:THREAD", "PARENT").unwrap();
+        assert!(allowed(store, Surface::Discord, "BOT", "THREAD", "U"), "a thread is covered by its parent channel");
+        // The reply goes out too: it is checked again from the stored identity.
+        let rec = Arc::new(Recorder::default());
+        let gateway = Gateway::new(app.clone(), Surface::Slack, "T1", rec.clone()).unwrap();
+        let _outbox = gateway.start_outbox();
+        gateway.hear(heard(Surface::Slack, "UFRIEND", "C1", "hello")).await;
+        until("the reply is posted", || !rec.posts.lock().unwrap().is_empty()).await;
+    }
+
+    #[tokio::test]
+    async fn a_message_the_platform_sends_again_is_not_charged_or_answered() {
+        let (_dir, app, _llm) = app_with(vec![Message::assistant("hi")]).await;
+        turn_on(&app.store, Some(Surface::Slack)).unwrap();
+        pair_owner(&app.store, Surface::Slack, "UOWNER");
+        allow(&app.store, Surface::Slack, Who::Person, "UP").unwrap();
+        let rec = Arc::new(Recorder::default());
+        let gateway = Gateway::new(app.clone(), Surface::Slack, "T1", rec.clone()).unwrap();
+        let _outbox = gateway.start_outbox();
+        let first = heard(Surface::Slack, "UP", "C1", "hello");
+        gateway.hear(first.clone()).await;
+        until("the reply is posted", || !rec.posts.lock().unwrap().is_empty()).await;
+        gateway.hear(first.clone()).await;
+        gateway.hear(first).await;
+        tokio::time::sleep(Duration::from_millis(900)).await;
+        let posts = rec.posts.lock().unwrap().clone();
+        assert_eq!(posts.len(), 1, "a repeat is neither answered nor told 'at my limit': {posts:?}");
+    }
+
+    #[tokio::test]
+    async fn a_limited_message_sent_again_is_not_answered_once_the_limit_lifts() {
+        let (_dir, app, llm) = app_with(vec![Message::assistant("one"), Message::assistant("two")]).await;
+        turn_on(&app.store, Some(Surface::Slack)).unwrap();
+        pair_owner(&app.store, Surface::Slack, "UOWNER");
+        allow(&app.store, Surface::Slack, Who::Person, "UP").unwrap();
+        set_limits(&app.store, Surface::Slack, &Limits { sender_gap_secs: 2, ..Default::default() }).unwrap();
+        let rec = Arc::new(Recorder::default());
+        let gateway = Gateway::new(app.clone(), Surface::Slack, "T1", rec.clone()).unwrap();
+        let _outbox = gateway.start_outbox();
+        gateway.hear(heard(Surface::Slack, "UP", "C1", "first")).await;
+        until("the first is answered", || !rec.posts.lock().unwrap().is_empty()).await;
+        let second = heard(Surface::Slack, "UP", "C1", "second");
+        gateway.hear(second.clone()).await;
+        tokio::time::sleep(Duration::from_millis(2400)).await;
+        gateway.hear(second).await;
+        tokio::time::sleep(Duration::from_millis(600)).await;
+        assert_eq!(llm.requests.lock().unwrap().len(), 1, "the resent message was refused once and is not run now");
+    }
+
+    #[tokio::test]
+    async fn a_message_answered_still_working_is_not_answered_again_when_the_platform_resends_it() {
+        let (_dir, app, llm) = app_with(vec![Message::assistant("late answer")]).await;
+        turn_on(&app.store, Some(Surface::Slack)).unwrap();
+        pair_owner(&app.store, Surface::Slack, "UOWNER");
+        allow(&app.store, Surface::Slack, Who::Person, "UP").unwrap();
+        let rec = Arc::new(Recorder::default());
+        let gateway = Gateway::new(app.clone(), Surface::Slack, "T1", rec.clone()).unwrap();
+        let _outbox = gateway.start_outbox();
+        let busy = heard(Surface::Slack, "UP", "C1", "busy");
+        let task = tokio::spawn(std::future::pending::<()>());
+        let (_stopped, done) = oneshot::channel::<()>();
+        gateway.shared.running.lock().unwrap().insert(99, Running { room: busy.room_thread(), parked: Arc::new(AtomicI64::new(0)), session_id: "s".into(), run_id: "r".into(), handle: task.abort_handle(), done });
+        let again = heard(Surface::Slack, "UP", "C1", "again");
+        gateway.hear(again.clone()).await;
+        until("told it is busy", || rec.posts.lock().unwrap().len() == 1).await;
+        gateway.shared.running.lock().unwrap().remove(&99);
+        tokio::time::sleep(Duration::from_millis(1100)).await;
+        gateway.hear(again).await;
+        tokio::time::sleep(Duration::from_millis(600)).await;
+        assert_eq!(llm.requests.lock().unwrap().len(), 0, "the resend of a message already answered 'still working' does not start a turn");
+        assert_eq!(rec.posts.lock().unwrap().len(), 1);
+        task.abort();
+    }
+
+    #[test]
+    fn teams_and_discord_mentions_in_one_room_share_a_conversation_but_slack_and_email_threads_do_not() {
+        for surface in [Surface::Teams, Surface::Discord] {
+            let mut a = heard(surface, "U", "room", "hi");
+            a.thread_id = Some("m1".into());
+            let mut b = a.clone();
+            b.thread_id = Some("m2".into());
+            assert_eq!(a.room_thread(), b.room_thread(), "{surface:?}: the thread id there is only the message to reply to");
+        }
+        for surface in [Surface::Slack, Surface::Email] {
+            let mut a = heard(surface, "U", "room", "hi");
+            a.thread_id = Some("t1".into());
+            let mut b = a.clone();
+            b.thread_id = Some("t2".into());
+            assert_ne!(a.room_thread(), b.room_thread(), "{surface:?}: a real thread is its own conversation");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_shared_room_prompt_carries_no_workspace_mode_or_skills() {
+        let (_dir, app, llm) = app_with(vec![Message::assistant("fine")]).await;
+        std::fs::create_dir_all(app.cfg().skills_dir()).unwrap();
+        std::fs::write(app.cfg().skills_dir().join("garden-report.md"), "---\ndescription: Write the weekly garden report\n---\nSteps go here, long enough to count.\n").unwrap();
+        turn_on(&app.store, Some(Surface::Slack)).unwrap();
+        pair_owner(&app.store, Surface::Slack, "UOWNER");
+        allow(&app.store, Surface::Slack, Who::Person, "UP").unwrap();
+        let rec = Arc::new(Recorder::default());
+        let gateway = Gateway::new(app.clone(), Surface::Slack, "T1", rec.clone()).unwrap();
+        let _outbox = gateway.start_outbox();
+        gateway.hear(heard(Surface::Slack, "UP", "C1", "hello")).await;
+        until("the reply is posted", || !rec.posts.lock().unwrap().is_empty()).await;
+        let req = llm.requests.lock().unwrap()[0].clone();
+        let all: String = req.messages.iter().filter_map(|m| m.content.clone()).collect::<Vec<_>>().join("\n");
+        assert!(all.contains("# Environment") && all.contains("OS:"), "the system prompt is in the request");
+        assert!(!all.contains(&app.workspace.display().to_string()), "no workspace path in a shared room");
+        assert!(!all.contains("Permission mode"), "no permission mode in a shared room");
+        assert!(!all.contains("garden-report"), "no skills list in a shared room");
+    }
+
+    #[tokio::test]
+    async fn a_channel_prompt_does_not_point_at_the_owners_recent_activity() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut cfg = Config { home: dir.path().join("home"), ..Default::default() };
+        cfg.agent.auto_memory = false;
+        cfg.agent.ambient_context = true;
+        cfg.ensure_home().unwrap();
+        let llm = Arc::new(ScriptedLlm::new(vec![Message::assistant("room"), Message::assistant("dm")]));
+        let app = Arc::new(App::assemble(cfg, dir.path().join("ws"), Store::open(&dir.path().join("home/heron.db")).unwrap(), llm.clone()).await.unwrap());
+        crate::risk_notice::accept_current(&app.store).unwrap();
+        turn_on(&app.store, Some(Surface::Slack)).unwrap();
+        pair_owner(&app.store, Surface::Slack, "UOWNER");
+        allow(&app.store, Surface::Slack, Who::Person, "UP").unwrap();
+        let rec = Arc::new(Recorder::default());
+        let gateway = Gateway::new(app.clone(), Surface::Slack, "T1", rec.clone()).unwrap();
+        let _outbox = gateway.start_outbox();
+        gateway.hear(heard(Surface::Slack, "UP", "C1", "hello")).await;
+        until("the room is answered", || rec.posts.lock().unwrap().len() == 1).await;
+        let mut dm = heard(Surface::Slack, "UOWNER", "D1", "hello");
+        dm.direct = true;
+        gateway.hear(dm).await;
+        until("the dm is answered", || rec.posts.lock().unwrap().len() == 2).await;
+        let text = |i: usize| llm.requests.lock().unwrap()[i].messages.iter().filter_map(|m| m.content.clone()).collect::<Vec<_>>().join("\n");
+        assert!(!text(0).contains("recent_activity"), "a room is not told how to read the owner's folder activity");
+        assert!(!text(1).contains("recent_activity"), "a bot DM is a channel session too");
+    }
+
+    #[test]
+    fn only_mail_heron_may_answer_is_worth_keeping_state_for() {
+        let store = Store::in_memory().unwrap();
+        turn_on(&store, Some(Surface::Email)).unwrap();
+        allow(&store, Surface::Email, Who::Person, "sam@example.org").unwrap();
+        let mut mail = heard(Surface::Email, "Sam@Example.org", "sam@example.org", "hi");
+        mail.account_id = "heron@example.com".into();
+        assert!(is_answerable(&store, &mail));
+        let mut forged = mail.clone();
+        forged.from_bot = true;
+        assert!(!is_answerable(&store, &forged), "mail that failed authentication stores nothing");
+        let mut stranger = mail.clone();
+        stranger.sender_id = "eve@example.net".into();
+        assert!(!is_answerable(&store, &stranger));
+    }
+
+    #[tokio::test]
+    async fn strangers_chatting_in_a_dm_do_not_lock_pairing() {
+        let (_dir, app, _llm) = app_with(vec![]).await;
+        turn_on(&app.store, Some(Surface::Slack)).unwrap();
+        let code = pairing_code(&app.store, Surface::Slack).unwrap();
+        let rec = Arc::new(Recorder::default());
+        let gateway = Gateway::new(app.clone(), Surface::Slack, "T1", rec.clone()).unwrap();
+        for text in ["hello there", "hi", "what is this bot?", "can you help me", "are you there", "hello again"] {
+            let mut dm = heard(Surface::Slack, "USTRANGER", "D2", text);
+            dm.direct = true;
+            gateway.hear(dm).await;
+        }
+        let mut dm = heard(Surface::Slack, "UOWNER", "D1", &code);
+        dm.direct = true;
+        gateway.hear(dm).await;
+        assert!(rec.posts.lock().unwrap().first().is_some_and(|p| p.2.starts_with("Paired.")), "the owner can still pair");
     }
 }
