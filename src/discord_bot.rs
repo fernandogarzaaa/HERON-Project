@@ -131,6 +131,10 @@ fn thread_parent(channel: &Value) -> String {
 /// the answer where `bot_channel` reads it: an allowed channel covers its threads. Best effort: when
 /// Discord cannot say, the thread is simply not covered.
 async fn learn_parent(discord: &Discord, store: &crate::store::Store, heard: &Heard) {
+    learn_parent_within(discord, store, heard, Duration::from_secs(30)).await;
+}
+
+async fn learn_parent_within(discord: &Discord, store: &crate::store::Store, heard: &Heard, wait: Duration) {
     if heard.direct || !heard.mentioned || heard.from_bot {
         return;
     }
@@ -138,7 +142,7 @@ async fn learn_parent(discord: &Discord, store: &crate::store::Store, heard: &He
     if store.kv_get(&key).is_some() {
         return;
     }
-    if let Ok(channel) = discord.get(&format!("/channels/{}", heard.chat_id)).await {
+    if let Ok(Ok(channel)) = tokio::time::timeout(wait, discord.get(&format!("/channels/{}", heard.chat_id))).await {
         let _ = store.kv_set(&key, &thread_parent(&channel));
     }
 }
@@ -376,6 +380,57 @@ mod tests {
         let base = format!("http://{}", api.local_addr().unwrap());
         tokio::spawn(async move { axum::serve(api, router).await.unwrap() });
         base
+    }
+
+    async fn channel_lookups(status: u16, delay: Duration) -> (Discord, Arc<std::sync::atomic::AtomicUsize>) {
+        let hits = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counted = hits.clone();
+        let router = Router::new().route("/channels/{channel}", get(move || {
+            let counted = counted.clone();
+            async move {
+                counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                tokio::time::sleep(delay).await;
+                (axum::http::StatusCode::from_u16(status).unwrap(), Json(json!({"id": "C2", "type": 0})))
+            }
+        }));
+        let api = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", api.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(api, router).await.unwrap() });
+        (Discord { client: reqwest::Client::new(), base, token: "T".into() }, hits)
+    }
+
+    fn mention(chat: &str, sender: &str) -> Heard {
+        heard_from(&message("m", sender, chat, "<@BOT> hi", true)["d"], "BOT").unwrap()
+    }
+
+    #[tokio::test]
+    async fn an_allowed_room_costs_no_thread_lookup() {
+        let (_dir, app, _llm) = app_with(vec![]).await;
+        allow(&app.store, Surface::Discord, Who::Room, "C1").unwrap();
+        let (discord, hits) = channel_lookups(200, Duration::ZERO).await;
+        learn_parent(&discord, &app.store, &mention("C1", "FRIEND")).await;
+        assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), 0, "the message is already allowed, so the read loop does not wait on Discord");
+    }
+
+    #[tokio::test]
+    async fn a_failed_thread_lookup_is_not_repeated_for_ten_minutes() {
+        let (_dir, app, _llm) = app_with(vec![]).await;
+        let (discord, hits) = channel_lookups(500, Duration::ZERO).await;
+        learn_parent(&discord, &app.store, &mention("C2", "STRANGER")).await;
+        learn_parent(&discord, &app.store, &mention("C2", "STRANGER")).await;
+        learn_parent(&discord, &app.store, &mention("C2", "OTHER")).await;
+        assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), 1, "a stranger cannot make every mention a network call");
+    }
+
+    #[tokio::test]
+    async fn a_slow_thread_lookup_gives_up_within_the_wait_and_is_remembered() {
+        let (_dir, app, _llm) = app_with(vec![]).await;
+        let (discord, hits) = channel_lookups(200, Duration::from_secs(20)).await;
+        let started = std::time::Instant::now();
+        learn_parent_within(&discord, &app.store, &mention("C2", "STRANGER"), Duration::from_millis(150)).await;
+        assert!(started.elapsed() < Duration::from_secs(3));
+        learn_parent_within(&discord, &app.store, &mention("C2", "STRANGER"), Duration::from_millis(150)).await;
+        assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), 1);
     }
 
     #[test]

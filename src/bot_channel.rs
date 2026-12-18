@@ -437,7 +437,7 @@ fn is_owner(store: &crate::store::Store, heard: &Heard) -> bool {
 /// An entry is the platform's own id, or `account/id` as the design writes it (`T0123/U0456`). A
 /// Teams channel covers the conversations of its threads (`<channel>;messageid=<n>`), and a Discord
 /// thread is covered by its parent channel, which the adapter records (`learn_parent`).
-fn allowed(store: &crate::store::Store, surface: Surface, account_id: &str, chat_id: &str, sender_id: &str) -> bool {
+pub(crate) fn allowed(store: &crate::store::Store, surface: Surface, account_id: &str, chat_id: &str, sender_id: &str) -> bool {
     let list = allow_list(store, surface);
     let sender = if surface == Surface::Email { sender_id.to_ascii_lowercase() } else { sender_id.to_string() };
     if owner(store, surface).is_some_and(|o| o.account_id == account_id && o.sender_id == sender_id) {
