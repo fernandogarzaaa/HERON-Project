@@ -26,6 +26,8 @@ public enum Destination: String, CaseIterable, Sendable, Identifiable, Hashable 
 /// What `CoreProcess` (U4b) reports. U4a only renders it.
 public enum CoreStatus: Equatable, Sendable {
     case starting, running
+    /// The core is alive but slow to start, probably backing up and migrating the data after an update: shows "Starting Heron… (this can take a while after an update)".
+    case upgrading
     /// The core exited once and was restarted: shows a dismissable banner.
     case restarted
     /// The core stopped twice within a minute: shows the "Heron's core stopped" card.

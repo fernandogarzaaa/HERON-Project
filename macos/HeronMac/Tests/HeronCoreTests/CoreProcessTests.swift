@@ -22,9 +22,16 @@ final class FakeCore {
     let script: URL
 
     /// `exitFirst(n)`: the first `n` runs exit at once, later ones wait for stdin.
-    enum Behaviour { case exitAtOnce, waitForStdin, exitFirst(Int) }
+    enum Behaviour { case exitAtOnce, waitForStdin, exitFirst(Int)
+        /// Never prints an endpoint line and never exits by itself.
+        case hang
+        /// Exits with status 3 without printing an endpoint line.
+        case dieBeforeEndpoint
+    }
 
-    init(_ behaviour: Behaviour) throws {
+    /// `startDelay` seconds pass before the endpoint line, as when the core backs up and migrates first.
+    /// `progress`: stderr lines printed `interval` seconds apart before anything else, as the core does while it works.
+    init(_ behaviour: Behaviour, startDelay: Double = 0, progress: (lines: Int, interval: Double)? = nil) throws {
         directory = FileManager.default.temporaryDirectory.appendingPathComponent("heron-fake-core-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         script = directory.appendingPathComponent("heron-cli")
@@ -33,7 +40,18 @@ final class FakeCore {
         case .exitAtOnce: tail = "exit 0"
         case .waitForStdin: tail = "cat > /dev/null\necho closed > \"$dir/stdin-closed\""
         case .exitFirst(let n): tail = "[ $n -le \(n) ] && exit 0\ncat > /dev/null"
+        case .hang, .dieBeforeEndpoint: tail = ""
         }
+        let beforeEndpoint: String
+        switch behaviour {
+        case .hang: beforeEndpoint = "exec sleep 600"
+        case .dieBeforeEndpoint: beforeEndpoint = "exit 3"
+        default: beforeEndpoint = ""
+        }
+        let progressLoop = progress.map { "i=0; while [ $i -lt \($0.lines) ]; do echo \"working $i\" >&2; sleep \($0.interval); i=$((i+1)); done" } ?? ""
+        let endpointLine = beforeEndpoint.isEmpty
+            ? "echo \"{\\\"port\\\":$((9000+n)),\\\"token\\\":\\\"token$n\\\",\\\"background_owner\\\":true,\\\"version\\\":\\\"0.0.0\\\"}\""
+            : beforeEndpoint
         let body = """
         #!/bin/sh
         dir="\(directory.path)"
@@ -41,7 +59,9 @@ final class FakeCore {
         n=$((n+1))
         echo $n > "$dir/count"
         echo "$@" > "$dir/args"
-        echo "{\\"port\\":$((9000+n)),\\"token\\":\\"token$n\\",\\"background_owner\\":true,\\"version\\":\\"0.0.0\\"}"
+        \(progressLoop)
+        \(startDelay > 0 ? "sleep \(startDelay)" : "")
+        \(endpointLine)
         \(tail)
         """
         try body.write(to: script, atomically: true, encoding: .utf8)
@@ -148,6 +168,62 @@ final class CoreProcessTests: XCTestCase {
         let seen = try await collect(stream, until: { isStopped($0.last) })
         guard case .stopped(let details) = seen.last else { return XCTFail("expected stopped") }
         XCTAssertTrue(details.contains("couldn't start"), details)
+    }
+
+    /// Audit D2: backup and migration run before the endpoint line, so a first start after an update can take
+    /// longer than the wait. A core that is still alive is not a failed core.
+    func testASlowFirstStartIsWaitedForInsteadOfStopped() async throws {
+        let core = try FakeCore(.waitForStdin, startDelay: 1.5)
+        let process = CoreProcess(launch: .init(executable: core.script), restartWindow: 60, endpointTimeout: 0.5,
+                                  now: StepClock(step: 0).now)
+        defer { process.stop(grace: 0.2) }
+        let stream = process.statuses()
+        process.start()
+        let seen = try await collect(stream, until: { isStopped($0.last) || $0.last?.endpoint != nil })
+        XCTAssertEqual(seen, [.starting, .upgrading, .running(endpoint(1))], "\(seen)")
+        let count = try String(contentsOf: core.directory.appendingPathComponent("count"), encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines)
+        XCTAssertEqual(count, "1", "the slow core was not killed and started again")
+    }
+
+    func testAHungCoreIsTerminatedAfterTheCeiling() async throws {
+        let core = try FakeCore(.hang)
+        let process = CoreProcess(launch: .init(executable: core.script), restartWindow: 60, endpointTimeout: 0.2,
+                                  startCeiling: 0.8, now: StepClock(step: 0).now)
+        defer { process.stop(grace: 0.2) }
+        let stream = process.statuses()
+        process.start()
+        let seen = try await collect(stream, until: { isStopped($0.last) })
+        XCTAssertTrue(seen.contains(.upgrading), "\(seen)")
+        guard case .stopped(let details) = seen.last else { return XCTFail("expected stopped, got \(String(describing: seen.last))") }
+        XCTAssertTrue(details.contains("No endpoint line within"), details)
+        let count = try String(contentsOf: core.directory.appendingPathComponent("count"), encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines)
+        XCTAssertEqual(count, "2", "the hung core was terminated once and started once more")
+    }
+
+    func testProgressLinesFromTheCoreExtendTheCeiling() async throws {
+        let core = try FakeCore(.waitForStdin, progress: (lines: 6, interval: 0.4))
+        let process = CoreProcess(launch: .init(executable: core.script), restartWindow: 60, endpointTimeout: 0.2,
+                                  startCeiling: 1.0, now: StepClock(step: 0).now)
+        defer { process.stop(grace: 0.2) }
+        let stream = process.statuses()
+        process.start()
+        let seen = try await collect(stream, until: { isStopped($0.last) || $0.last?.endpoint != nil })
+        XCTAssertEqual(seen.last, .running(endpoint(1)), "\(seen)")
+        let count = try String(contentsOf: core.directory.appendingPathComponent("count"), encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines)
+        XCTAssertEqual(count, "1")
+    }
+
+    func testACoreThatDiesDuringTheSlowStartWaitStopsWithTheExitRecorded() async throws {
+        let core = try FakeCore(.dieBeforeEndpoint, startDelay: 0.8)
+        let process = CoreProcess(launch: .init(executable: core.script), restartWindow: 60, endpointTimeout: 0.2,
+                                  startCeiling: 30, now: StepClock(step: 0).now)
+        defer { process.stop(grace: 0.2) }
+        let stream = process.statuses()
+        process.start()
+        let seen = try await collect(stream, until: { isStopped($0.last) })
+        XCTAssertTrue(seen.contains(.upgrading), "\(seen)")
+        guard case .stopped(let details) = seen.last else { return XCTFail("expected stopped, got \(String(describing: seen.last))") }
+        XCTAssertTrue(details.contains("exited with status 3"), details)
     }
 
     func testQuittingClosesTheCoresStdin() async throws {

@@ -53,6 +53,9 @@ public final class CoreProcess: @unchecked Sendable {
 
     public enum Status: Sendable, Equatable {
         case starting
+        /// The core is alive but has not printed its endpoint within `endpointTimeout`: it is backing up and
+        /// migrating the data after an update. It is waited for, not restarted.
+        case upgrading
         case running(CoreEndpoint)
         /// The core exited once and is running again, at a new endpoint.
         case restarted(CoreEndpoint)
@@ -62,7 +65,7 @@ public final class CoreProcess: @unchecked Sendable {
         public var endpoint: CoreEndpoint? {
             switch self {
             case .running(let e), .restarted(let e): e
-            case .starting, .stopped: nil
+            case .starting, .upgrading, .stopped: nil
             }
         }
     }
@@ -73,6 +76,8 @@ public final class CoreProcess: @unchecked Sendable {
         var generation: Int
         var isRestart: Bool
         var gotEndpoint = false
+        /// The last time the core said anything on stderr before its endpoint line. The start ceiling counts from here.
+        var lastProgress = DispatchTime.now()
         var outputClosed = false
         var exit: (status: Int32, reason: Process.TerminationReason)?
     }
@@ -80,6 +85,7 @@ public final class CoreProcess: @unchecked Sendable {
     private let launch: Launch
     private let restartWindow: TimeInterval
     private let endpointTimeout: TimeInterval
+    private let startCeiling: TimeInterval
     private let now: @Sendable () -> Date
 
     private let lock = NSLock()
@@ -92,10 +98,11 @@ public final class CoreProcess: @unchecked Sendable {
     private var observers: [UUID: AsyncStream<Status>.Continuation] = [:]
 
     public init(launch: Launch, restartWindow: TimeInterval = 60, endpointTimeout: TimeInterval = 20,
-                now: @escaping @Sendable () -> Date = Date.init) {
+                startCeiling: TimeInterval = 600, now: @escaping @Sendable () -> Date = Date.init) {
         self.launch = launch
         self.restartWindow = restartWindow
         self.endpointTimeout = endpointTimeout
+        self.startCeiling = startCeiling
         self.now = now
     }
 
@@ -193,8 +200,9 @@ public final class CoreProcess: @unchecked Sendable {
         read(stderr.fileHandleForReading, generation: gen, isOutput: false)
         let timeout = endpointTimeout
         DispatchQueue.global().asyncAfter(deadline: .now() + timeout) { [weak self] in
-            self?.endpointTimedOut(generation: gen)
+            self?.endpointIsLate(generation: gen)
         }
+        scheduleCeilingCheck(generation: gen, after: startCeiling)
     }
 
     private func read(_ handle: FileHandle, generation gen: Int, isOutput: Bool) {
@@ -220,6 +228,10 @@ public final class CoreProcess: @unchecked Sendable {
             // The endpoint line carries the token that opens the core's API: it never goes into the tail, which
             // the "Heron's core stopped" card shows and copies.
             guard isOutput, let endpoint = try? CoreWire.endpoint(line: line) else {
+                if !isOutput, gen == generation, var running = current, !running.gotEndpoint {
+                    running.lastProgress = .now()
+                    current = running
+                }
                 tail.append(line)
                 if tail.count > 20 { tail.removeFirst(tail.count - 20) }
                 return
@@ -231,13 +243,36 @@ public final class CoreProcess: @unchecked Sendable {
         }
     }
 
-    private func endpointTimedOut(generation gen: Int) {
-        let process: Process? = lock.withLock {
-            guard gen == generation, let running = current, !running.gotEndpoint else { return nil }
-            tail.append("No endpoint line within \(Int(endpointTimeout)) seconds.")
-            return running.process
+    /// Backup and migration run before the endpoint line, so a first start after an update can be slow. A core that
+    /// is still alive is not killed at `endpointTimeout`: the app says the start is slow and keeps waiting. A core
+    /// that dies meanwhile is handled by `exited`. The wait has a ceiling (`scheduleCeilingCheck`).
+    private func endpointIsLate(generation gen: Int) {
+        lock.withLock {
+            guard gen == generation, let running = current, !running.gotEndpoint, running.exit == nil else { return }
+            publish(.upgrading)
         }
-        process?.terminate()
+    }
+
+    /// A core that prints no endpoint line and no stderr line for `startCeiling` is hung. It is terminated, which
+    /// takes the same path as any exit: the first one restarts it, a second within the window stops it for good.
+    /// Any stderr line before the endpoint moves the ceiling out again.
+    private func scheduleCeilingCheck(generation gen: Int, after delay: TimeInterval) {
+        DispatchQueue.global().asyncAfter(deadline: .now() + max(delay, 0.01)) { [weak self] in
+            guard let self else { return }
+            enum Verdict { case done, wait(TimeInterval), hung(Process) }
+            let verdict: Verdict = self.lock.withLock {
+                guard gen == self.generation, let running = self.current, !running.gotEndpoint, running.exit == nil else { return .done }
+                let idle = Double(DispatchTime.now().uptimeNanoseconds &- running.lastProgress.uptimeNanoseconds) / 1e9
+                if idle < self.startCeiling { return .wait(self.startCeiling - idle) }
+                self.tail.append("No endpoint line within \(Int(self.startCeiling)) seconds.")
+                return .hung(running.process)
+            }
+            switch verdict {
+            case .done: break
+            case .wait(let remaining): self.scheduleCeilingCheck(generation: gen, after: remaining)
+            case .hung(let process): process.terminate()
+            }
+        }
     }
 
     /// The process ended. Its last words may still be in the pipe (the endpoint line of a core that exits at

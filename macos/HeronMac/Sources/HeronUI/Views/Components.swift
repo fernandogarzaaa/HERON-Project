@@ -312,6 +312,8 @@ struct BannerView: View {
     let text: String
     var actionTitle: String?
     var action: (() -> Void)?
+    var secondaryTitle: String?
+    var secondaryAction: (() -> Void)?
     var onDismiss: (() -> Void)?
     @Environment(\.heronTheme) private var theme
 
@@ -321,6 +323,7 @@ struct BannerView: View {
             Text(text).foregroundStyle(fg == theme.ink ? theme.ink : theme.ink)
             Spacer(minLength: 0)
             if let actionTitle, let action { Button(actionTitle, action: action).buttonStyle(HButtonStyle(.link)) }
+            if let secondaryTitle, let secondaryAction { Button(secondaryTitle, action: secondaryAction).buttonStyle(HButtonStyle(.link)) }
             if let onDismiss {
                 Button(action: onDismiss) { Image(systemName: "xmark") }
                     .buttonStyle(.plain).accessibilityLabel("Dismiss").foregroundStyle(theme.ink2)
