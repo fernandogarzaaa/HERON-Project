@@ -130,9 +130,9 @@ fn inv36_delete_task_is_all_or_nothing_for_every_phase() {
 /// `delete_session`) leaves nothing of it behind except the append-only activity log. Left today:
 /// four `kv` keys (its folder grants, which `session_grants` still lists in Settings, its
 /// credential-read mark, `session_from`, `script_only`) and its rows in `approvals`, `checkpoints`
-/// (earlier file contents), `suggestions` and `egress_log`.
+/// (earlier file contents), `suggestions` and `egress_log`. The egress ledger is append-only in the
+/// database (a trigger refuses deletes), so it stays with the activity log and is not counted.
 #[test]
-#[ignore = "counterexample: see orchestrate/heron-fixall/invariants.md#INV-37"]
 fn inv37_deleting_a_conversation_leaves_nothing_behind() {
     let store = Store::in_memory().unwrap();
     let id = store.create_session("t", "user").unwrap();
@@ -147,7 +147,7 @@ fn inv37_deleting_a_conversation_leaves_nothing_behind() {
     store.db().execute("INSERT INTO egress_log(ts,host,surface,session_id,decision) VALUES (0,'example.com','web',?,'allow')", [&id]).unwrap();
     store.delete_session(&id).unwrap();
     let mut left: Vec<String> = store.db().prepare("SELECT k FROM kv WHERE k LIKE ?").unwrap().query_map([format!("%{id}%")], |r| r.get(0)).unwrap().collect::<rusqlite::Result<_>>().unwrap();
-    for table in ["messages", "approvals", "checkpoints", "suggestions", "egress_log", "session_projects"] {
+    for table in ["messages", "approvals", "checkpoints", "suggestions", "session_projects"] {
         let n: i64 = store.db().query_row(&format!("SELECT COUNT(*) FROM {table} WHERE session_id=?"), [&id], |r| r.get(0)).unwrap();
         if n > 0 {
             left.push(format!("{table}: {n} row(s)"));

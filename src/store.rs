@@ -1348,6 +1348,14 @@ impl Store {
         // The activity log stays: it is append-only.
         tx.execute("DELETE FROM kv WHERE k=?", [format!("session_agent:{id}")])?;
         tx.execute("DELETE FROM kv WHERE k=?", [format!("tainted:{id}")])?;
+        // Its folder grants and marks, and what it parked or saved, go with it. The egress ledger
+        // stays beside the activity log: the database refuses changes to it.
+        for key in ["grants", "egress-gate:secret-read", "session_from", "script_only"] {
+            tx.execute("DELETE FROM kv WHERE k=?", [format!("{key}:{id}")])?;
+        }
+        for table in ["approvals", "checkpoints", "suggestions"] {
+            tx.execute(&format!("DELETE FROM {table} WHERE session_id=?"), [id])?;
+        }
         Ok(())
     }
 
