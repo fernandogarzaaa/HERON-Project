@@ -492,6 +492,7 @@ impl TelegramApprover {
         match tokio::time::timeout(wait, rx).await {
             Ok(Ok(true)) => {
                 self.bot.app.store.audit(&req.session_id, &req.tool, "", "approved-at-mac", "once");
+                let _ = self.bot.app.store.resolve_approval(id, "approved", Some("Approved at the Mac; ran in the bot's turn"));
                 Approval::Once
             }
             Ok(Ok(false)) => Approval::Deny(Some("denied at the Mac".into())),

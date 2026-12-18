@@ -648,6 +648,7 @@ impl Approver for OwnerApprover {
         match tokio::time::timeout(wait, rx).await {
             Ok(Ok(true)) => {
                 app.store.audit(&req.session_id, &req.tool, "", "approved-at-mac", "once");
+                let _ = app.store.resolve_approval(id, "approved", Some("Approved at the Mac; ran in the bot's turn"));
                 Approval::Once
             }
             Ok(Ok(false)) => Approval::Deny(Some("the owner denied it".into())),
@@ -929,6 +930,11 @@ impl Gateway {
         let halted: Vec<Running> = self.shared.running.lock().unwrap_or_else(|e| e.into_inner()).drain().map(|(_, r)| r).collect();
         let n = halted.len();
         for r in halted {
+            let waiting = r.parked.load(Ordering::Relaxed);
+            if waiting != 0 {
+                self.app.phone_waits.lock().unwrap_or_else(|e| e.into_inner()).remove(&waiting);
+                let _ = self.app.store.dismiss_approval(waiting);
+            }
             crate::journal::request_cancel(&crate::agent::turn_run_id(&r.run_id));
             r.handle.abort();
             let events = self.app.events.clone();
