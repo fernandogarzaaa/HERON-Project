@@ -117,15 +117,15 @@ pub fn create(store: &Store, name: &str, instructions: &str, mode_ceiling: &str,
     Ok(agent)
 }
 
-/// Replace the editable fields of one saved agent. The id stays. Heron cannot be edited here.
-pub fn update(store: &Store, id: &str, name: &str, instructions: &str, mode_ceiling: &str, call_names: Vec<String>) -> Result<NamedAgent> {
+/// Replace the editable fields of one saved agent. A field left out (`None`, empty name or call names) keeps its stored value. The id stays. Heron cannot be edited here.
+pub fn update(store: &Store, id: &str, name: &str, instructions: Option<&str>, mode_ceiling: Option<&str>, call_names: Vec<String>) -> Result<NamedAgent> {
     if id == "heron" {
         bail!("default_agent");
     }
     let existing = load(store)?.into_iter().find(|agent| agent.id == id).ok_or_else(|| anyhow::anyhow!("unknown_agent"))?;
     let name = if name.trim().is_empty() { existing.name } else { name.trim().to_string() };
     let call_names = if call_names.is_empty() { existing.call_names } else { call_names };
-    let agent = NamedAgent { id: id.to_string(), name, call_names, instructions: instructions.to_string(), mode_ceiling: mode_ceiling.to_string(), rules: existing.rules, voice: existing.voice };
+    let agent = NamedAgent { id: id.to_string(), name, call_names, instructions: instructions.map_or(existing.instructions, str::to_string), mode_ceiling: mode_ceiling.map_or(existing.mode_ceiling, str::to_string), rules: existing.rules, voice: existing.voice };
     save(store, &agent)?;
     Ok(agent)
 }
