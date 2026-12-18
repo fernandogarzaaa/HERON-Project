@@ -741,9 +741,14 @@ fn write_current_into(work: &std::path::Path, current: &CurrentState, allow: &st
     Ok(written)
 }
 
-/// The ceiling a channel's turns run under.
-pub(crate) fn channel_ceiling(_channel: &str, stored: Option<&str>) -> Mode {
-    crate::permissions::channel_ceiling_or_default(stored)
+/// The ceiling a channel's turns run under. A name Settings cannot store a ceiling for fails closed
+/// to read-only instead of the ask default, so a misspelt channel never runs looser than a named one.
+pub(crate) fn channel_ceiling(channel: &str, stored: Option<&str>) -> Mode {
+    if crate::permissions::CHANNELS.contains(&channel) {
+        crate::permissions::channel_ceiling_or_default(stored)
+    } else {
+        Mode::ReadOnly
+    }
 }
 
 impl App {
@@ -1285,9 +1290,9 @@ impl App {
     /// `room` carries spoken turns. It is held at ask whatever ceiling is stored, so an old row
     /// cannot loosen it, and it is a spoken policy: every change or send asks, once only.
     pub fn channel_policy(&self, channel: &str) -> Arc<Policy> {
-        let channel = if channel == "phone" { crate::permissions::PHONE_CALL } else { channel };
+        debug_assert!(crate::permissions::CHANNELS.contains(&channel), "channel_policy for a channel Settings has no ceiling for: {channel}");
         let stored = self.store.channel_ceiling(channel).ok().flatten();
-        let mut ceiling = crate::permissions::channel_ceiling_or_default(stored.as_deref());
+        let mut ceiling = channel_ceiling(channel, stored.as_deref());
         let spoken = channel == crate::link::ROOM;
         if spoken {
             ceiling = crate::permissions::cap_mode(ceiling, Mode::Ask);
