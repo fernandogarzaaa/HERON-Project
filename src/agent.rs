@@ -776,6 +776,22 @@ impl Agent {
         self.turn(session, input, sink).await
     }
 
+    /// The model this turn is pinned to, and why. A job's pin wins. Otherwise the named agent the
+    /// conversation runs as may carry one, and its delegates share the conversation, so they use it too.
+    /// An agent list that cannot be read pins nothing: the run is already held to read-only.
+    fn turn_pin(&self, session_id: &str) -> (Option<String>, Option<String>) {
+        if let Some(pin) = &self.model_pin {
+            return (Some(pin.clone()), None);
+        }
+        match crate::agents::bound_agent(&self.store, session_id) {
+            Ok(Some(agent)) => match agent.model.filter(|m| crate::job_opts::check_model_pin(m).is_ok()) {
+                Some(model) => (Some(model), Some(format!("{}'s own model", agent.name))),
+                None => (None, None),
+            },
+            _ => (None, None),
+        }
+    }
+
     async fn turn(&self, session: &mut Session, input: &str, sink: &EventSink) -> Result<String> {
         // A working folder inside Heron's home, a CLI login or a personal store never starts a turn,
         // whichever surface asked for it.
@@ -807,6 +823,7 @@ impl Agent {
         let budget = crate::usage::Budget::now(&self.store, &self.cfg);
         let route = crate::usage::route(&self.cfg, budget.level, input);
         let max_steps = budget.max_steps(self.cfg.agent.max_steps);
+        let (pin, pin_why) = self.turn_pin(&session.id);
         let system = match budget.guidance() {
             Some(g) => format!("{system}\n\n# Token allowance\n{g}"),
             None => system,
@@ -835,14 +852,16 @@ impl Agent {
 
             let s = sink.clone();
             // A request sent to the cheaper model moves to the main one once it proves to need real work.
-            let model = if let Some(pin) = &self.model_pin {
+            let model = if let Some(pin) = &pin {
                 Some(pin.clone())
             } else {
                 route.model.clone().filter(|_| route.escalate_after.map(|n| step < n).unwrap_or(true))
             };
             let choosing = self.depth == 0 && !self.cfg.llm.fast_model.trim().is_empty() && self.cfg.llm.fast_model.trim() != self.cfg.llm.model;
             if choosing && step == 0 {
-                sink(Event::Model { name: model.clone().unwrap_or_else(|| self.cfg.llm.model.clone()), why: route.why.to_string() });
+                sink(Event::Model { name: model.clone().unwrap_or_else(|| self.cfg.llm.model.clone()), why: pin_why.clone().unwrap_or_else(|| route.why.to_string()) });
+            } else if step == 0 && self.depth == 0 && pin_why.is_some() {
+                sink(Event::Model { name: model.clone().unwrap_or_default(), why: pin_why.clone().unwrap_or_default() });
             } else if choosing && route.model.is_some() && route.escalate_after == Some(step) {
                 sink(Event::Model { name: self.cfg.llm.model.clone(), why: "this turned out to need more work".into() });
             }
@@ -909,7 +928,7 @@ impl Agent {
         let s = sink.clone();
         // The closing report is subject to the same economy as the rest of the turn: the cheaper model
         // when the allowance is nearly gone, and the reduced reply allowance.
-        let closing_model = if let Some(pin) = &self.model_pin { Some(pin.clone()) } else { route.model.clone().filter(|_| route.escalate_after.is_none()) };
+        let closing_model = if let Some(pin) = &pin { Some(pin.clone()) } else { route.model.clone().filter(|_| route.escalate_after.is_none()) };
         let resp = self.llm.chat(ChatRequest { messages, tools: vec![], model: closing_model, max_tokens: budget.reply_tokens(self.cfg.llm.max_tokens) }, &move |t| s(Event::Text(t.to_string()))).await?;
         let text = resp.message.text().to_string();
         self.push(session, Message::assistant(text.clone()));

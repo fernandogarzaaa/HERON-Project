@@ -59,6 +59,9 @@ pub fn validate(agent: &NamedAgent) -> Result<()> {
         bail!("bad_agent mode_ceiling");
     }
     crate::voices::validate_voice(&agent.voice, false)?;
+    if let Some(model) = &agent.model {
+        crate::job_opts::check_model_pin(model).map_err(|_| anyhow::anyhow!("bad_agent model"))?;
+    }
     if reserved(&agent.name) || agent.call_names.iter().any(|c| reserved(c)) {
         bail!("bad_agent reserved");
     }
@@ -131,6 +134,22 @@ pub fn update(store: &Store, id: &str, name: &str, instructions: &str, mode_ceil
     let agent = NamedAgent { id: id.to_string(), name, call_names, instructions: instructions.to_string(), mode_ceiling: mode_ceiling.to_string(), rules: existing.rules, voice: existing.voice, model: existing.model };
     save(store, &agent)?;
     Ok(agent)
+}
+
+/// Set or clear one saved agent's model. An empty name clears it. Nothing is saved when the name
+/// is refused. The model is a name on the configured provider, so it cannot change what the agent may do.
+pub fn set_model(store: &Store, id: &str, model: &str) -> Result<NamedAgent> {
+    if id == "heron" {
+        bail!("default_agent");
+    }
+    let mut agents = load(store)?;
+    let Some(agent) = agents.iter_mut().find(|agent| agent.id == id) else { bail!("unknown_agent") };
+    let model = model.trim();
+    agent.model = if model.is_empty() { None } else { Some(model.to_string()) };
+    validate(agent)?;
+    let saved = agent.clone();
+    store_all(store, &agents)?;
+    Ok(saved)
 }
 
 pub fn owner_voice_recorded(store: &Store) -> bool {
