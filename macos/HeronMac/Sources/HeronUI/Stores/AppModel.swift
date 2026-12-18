@@ -67,7 +67,10 @@ public final class AppModel {
     /// The Schedules screen's recipe sheet.
     public let recipes: RecipesStore
     public let runs: RunsStore
+    /// Self-evolution: sensed limitations and owner-accepted upgrades.
     public let evolution: EvolutionStore
+    /// Persistent-run continuity: context pressure, handoffs, and the feedback loop.
+    public let organism: OrganismStore
     public let voice: VoiceStore
     /// Heron's voice: what is said aloud, and the one place that stops it.
     public let audio: AudioOut
@@ -143,6 +146,7 @@ public final class AppModel {
         recipes = RecipesStore(client: client)
         runs = RunsStore(client: client)
         evolution = EvolutionStore(client: client, poster: notifier)
+        organism = OrganismStore()
         // One engine for Heron's voice and for Talk: the echo canceller needs to know what is playing.
         let shared = SharedAudioEngine()
         let voiceOut = audio ?? AudioOut(client: client, engine: SystemPlaybackEngine(shared: shared), system: SystemVoiceRenderer())
@@ -155,6 +159,16 @@ public final class AppModel {
         persona = PersonaStore(client: client)
         firstRun = FirstRunStore(client: client)
         chat.onOtherApproval = { [weak self] event in self?.addToFeed(event) }
+        organism.onFollow = { [weak self] session in Task { await self?.chat.open(id: session) } }
+        organism.onCommand = { [weak self] command in
+            Task { [weak self] in
+                guard let self else { return }
+                switch command {
+                case .pause(let id): try? await self.client.setOrganismPaused(id, true)
+                case .resume(let id): try? await self.client.setOrganismPaused(id, false)
+                }
+            }
+        }
         voice.playback = voiceOut
         // A Talk press or a stop command ends Heron's speech at once.
         voice.onTalkPress = { [weak voiceOut] in voiceOut?.stop() }
@@ -319,6 +333,7 @@ public final class AppModel {
             link.presenceChanged(faces: faces, owner: owner)
             return
         }
+        organism.apply(event, openSession: chat.currentSessionID)
         avatar.handle(event)
         if case .done(let text, _) = event.kind { replyFinished(event, text: text) }
         switch event.kind {

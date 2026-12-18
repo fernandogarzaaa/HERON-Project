@@ -284,6 +284,11 @@ public final class CoreClient: CoreClientProtocol, Sendable {
     public func setMode(_ mode: PermissionMode) async throws { try await send("POST", "/mode", body: ["mode": mode.rawValue]) }
     public func setPaused(_ paused: Bool) async throws { try await send("POST", "/pause", body: ["paused": paused]) }
 
+    public func setOrganismPaused(_ id: String, _ paused: Bool) async throws {
+        let path = paused ? "/organism/runs/\(id)/pause" : "/organism/runs/\(id)/resume"
+        _ = try await send("POST", path, body: [:])
+    }
+
     // MARK: Today and inbox
 
     public func today() async throws -> TodaySummary { try CoreWire.today(try await send("GET", "/today")) }

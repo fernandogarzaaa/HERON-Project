@@ -138,6 +138,7 @@ public final class ManagedCoreClient: CoreClientProtocol, @unchecked Sendable {
     public func answerParked(id: Int, action: ParkedAction) async throws { try await current().answerParked(id: id, action: action) }
     public func setMode(_ mode: PermissionMode) async throws { try await current().setMode(mode) }
     public func setPaused(_ paused: Bool) async throws { try await current().setPaused(paused) }
+    public func setOrganismPaused(_ id: String, _ paused: Bool) async throws { try await current().setOrganismPaused(id, paused) }
     public func today() async throws -> TodaySummary { try await current().today() }
     public func inbox() async throws -> [InboxItem] { try await current().inbox() }
     public func markInboxRead() async throws { try await current().markInboxRead() }

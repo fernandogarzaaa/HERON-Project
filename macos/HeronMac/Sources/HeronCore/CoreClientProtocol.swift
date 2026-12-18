@@ -190,6 +190,8 @@ public protocol CoreClientProtocol: Sendable {
     func postPresence(faces: Int, faceScore: Double?, enrollmentVersion: String?) async throws
     /// `POST /api/link/pause`: Pause lives in the app. This tells the core to speak nothing first and to refuse hands-free input.
     func setLinkPaused(_ paused: Bool) async throws
+    /// `POST /api/organism/runs/{id}/pause` or `/resume`. The bar moves first; this tells the core.
+    func setOrganismPaused(_ id: String, _ paused: Bool) async throws
     /// `POST /api/link/mute`: "Not now". Mutes spoken alerts for `minutes` (0 clears). Returns when the mute ends, as wall-clock
     /// milliseconds since 1970, or nil once cleared.
     @discardableResult

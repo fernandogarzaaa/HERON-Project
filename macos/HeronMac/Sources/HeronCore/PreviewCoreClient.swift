@@ -543,6 +543,7 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
 
     public func setMode(_ mode: PermissionMode) async throws { with { $0.mode = mode } }
     public func setPaused(_ paused: Bool) async throws { with { $0.paused = paused } }
+    public func setOrganismPaused(_ id: String, _ paused: Bool) async throws { _ = (id, paused) }
 
     public func today() async throws -> TodaySummary {
         let today = PreviewData.isoDay(now, offset: 0)

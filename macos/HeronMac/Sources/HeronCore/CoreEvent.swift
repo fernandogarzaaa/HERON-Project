@@ -48,6 +48,12 @@ public struct CoreEvent: Sendable, Equatable {
         /// and `hint`, how to sign in, in words), `risk_notice_not_accepted`, `workspace_refused`, or nil.
         case error(message: String, code: String?, provider: String?, version: String?, login: String? = nil, hint: String? = nil)
         case runEnd
+        /// One pass of a persistent run's verify loop.
+        case feedbackTick(iteration: Int, verdict: String, status: String)
+        /// How full the session's context window is.
+        case contextPressure(utilization: Double, threshold: Double, estimatedTokens: Int, contextLimit: Int)
+        /// The run moved from one session to a fresh one. `tainted` is never cleared by the move.
+        case sessionHandoff(fromSession: String, toSession: String, generation: Int, reason: String, tainted: Bool)
         /// The client fell behind or asked for a `since` the ring no longer holds: reload, then continue.
         case resync(oldest: Int)
     }

@@ -502,6 +502,9 @@ public enum CoreWire {
             var agentLink: Bool?; var urgentSenders: [String]?
             var provider: String?; var baseUrl: String?; var model: String?; var keySource: String?
             var conversationsExpireAfterDays: Int?
+            var modelContextLimit: Int?
+            var handoffThreshold: Double?
+            var organismMaxIterations: Int?
         }
         let d = try decode(DTO.self, data)
         struct Awareness: Decodable { var enabled: Bool }
@@ -518,7 +521,9 @@ public enum CoreWire {
                             espeakPath: d.espeakPath ?? "", readRepliesAloud: d.readRepliesAloud ?? false,
                             agentLink: d.agentLink ?? false, urgentSenders: d.urgentSenders ?? [],
                             provider: d.provider ?? "", baseURL: d.baseUrl ?? "", model: d.model ?? "", keySource: filled(d.keySource) ?? "none",
-                            conversationsExpireAfterDays: d.conversationsExpireAfterDays ?? 0)
+                            conversationsExpireAfterDays: d.conversationsExpireAfterDays ?? 0,
+                            modelContextLimit: d.modelContextLimit ?? 0, handoffThreshold: d.handoffThreshold ?? 0.82,
+                            organismMaxIterations: d.organismMaxIterations ?? 8)
     }
 
     // MARK: Agent Link
@@ -708,6 +713,8 @@ public enum CoreWire {
             guard let v = o[k] as? Int else { throw DecodingError.keyNotFound(AnyKey(k), .init(codingPath: [], debugDescription: "\(type) event has no \(k)")) }
             return v
         }
+        func optionalInt(_ k: String) -> Int? { o[k] as? Int ?? (o[k] as? NSNumber)?.intValue }
+        func number(_ k: String) -> Double { (o[k] as? NSNumber)?.doubleValue ?? (o[k] as? Double) ?? Double(o[k] as? Int ?? 0) }
         let seq = o["seq"] as? Int
         let sessionID = o["session_id"] as? String
         let runID = o["run_id"] as? String
@@ -743,6 +750,14 @@ public enum CoreWire {
         case "error":
             return make(.error(message: o["message"] as? String ?? "", code: o["code"] as? String, provider: o["provider"] as? String, version: o["version"] as? String, login: o["login"] as? String, hint: o["hint"] as? String))
         case "run_end": return make(.runEnd)
+        case "feedback_tick":
+            return make(.feedbackTick(iteration: optionalInt("iteration") ?? 0, verdict: o["verdict"] as? String ?? "", status: o["status"] as? String ?? ""))
+        case "context_pressure":
+            return make(.contextPressure(utilization: number("utilization"), threshold: number("threshold"),
+                                         estimatedTokens: optionalInt("estimated_tokens") ?? 0, contextLimit: optionalInt("context_limit") ?? 0))
+        case "session_handoff":
+            return make(.sessionHandoff(fromSession: o["from_session_id"] as? String ?? "", toSession: o["to_session_id"] as? String ?? "",
+                                        generation: optionalInt("generation") ?? 0, reason: o["reason"] as? String ?? "", tainted: o["tainted"] as? Bool ?? false))
         case "resync": return Envelope(seq: nil, event: CoreEvent(seq: 0, kind: .resync(oldest: try int("oldest"))))
         default: return Envelope(seq: seq, event: nil)
         }

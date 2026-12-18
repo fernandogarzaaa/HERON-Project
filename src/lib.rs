@@ -44,6 +44,7 @@ pub mod mcp;
 pub mod meeting;
 pub mod memory;
 pub mod oauth;
+pub mod organism;
 pub mod permissions;
 pub mod pocket;
 pub mod recipes;
