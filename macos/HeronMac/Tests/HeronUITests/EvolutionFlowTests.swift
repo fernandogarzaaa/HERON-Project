@@ -2,11 +2,12 @@ import XCTest
 @testable import HeronCore
 @testable import HeronUI
 
+@MainActor
 final class EvolutionFlowTests: XCTestCase {
     func testReadyCandidatePostsANotificationAndAcceptSendsTheBoundApproval() async {
         let poster = Recorder()
         let state = State()
-        let store = EvolutionStore(fetch: { request in try await state.handle(request) }, poster: poster)
+        let store = EvolutionStore(fetch: { @Sendable request in try await state.handle(request) }, poster: poster)
         await store.load()
         XCTAssertEqual(store.readyCount, 1)
         XCTAssertEqual(poster.titles, ["Evolution ready: Evolve: export a calendar"])
@@ -22,7 +23,7 @@ final class EvolutionFlowTests: XCTestCase {
         let state = State()
         state.fence = "deny_policy"
         state.status = "Proposed"
-        let store = EvolutionStore(fetch: { request in try await state.handle(request) })
+        let store = EvolutionStore(fetch: { @Sendable request in try await state.handle(request) })
         await store.load()
         XCTAssertEqual(store.readyCount, 0)
         XCTAssertFalse(store.candidates[0].fence.allowsAccept)
