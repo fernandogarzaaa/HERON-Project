@@ -364,7 +364,7 @@ impl Requester<'_> {
     /// by typing (here or on Telegram), as `agent::Session` decides it, and tainted when the
     /// context or the stored mark says so.
     pub fn from_tool(ctx: &crate::tools::ToolCtx) -> Requester<'_> {
-        let owner_typed = ctx.store.session_origin(&ctx.session_id).is_none_or(|o| o == "user" || o == "telegram");
+        let owner_typed = ctx.store.session_origin(&ctx.session_id).is_none_or(|o| o == "user" || o == "telegram" || o == "phone");
         let tainted = ctx.tainted.load(std::sync::atomic::Ordering::SeqCst);
         Requester { session: &ctx.session_id, owner_typed, tainted }
     }

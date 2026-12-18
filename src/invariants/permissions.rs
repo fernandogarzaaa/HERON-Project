@@ -7,7 +7,7 @@ use crate::tools::ToolCtx;
 const MODES: [Mode; 4] = [Mode::ReadOnly, Mode::Ask, Mode::Auto, Mode::Yolo];
 
 /// Every origin a session can be created with (`Origin::as_str`), and a session with no origin row.
-const ORIGINS: [Option<Origin>; 9] = [None, Some(Origin::User), Some(Origin::Telegram), Some(Origin::Schedule), Some(Origin::Automation), Some(Origin::Proactive), Some(Origin::Talk), Some(Origin::Desk), Some(Origin::Channel)];
+const ORIGINS: [Option<Origin>; 10] = [None, Some(Origin::User), Some(Origin::Phone), Some(Origin::Telegram), Some(Origin::Schedule), Some(Origin::Automation), Some(Origin::Proactive), Some(Origin::Talk), Some(Origin::Desk), Some(Origin::Channel)];
 
 /// The tools `decide` names, plus a stand-in for every other tool. `shell` is tried with a simple
 /// and a compound command, because allow rules treat them differently.
@@ -317,46 +317,54 @@ fn inv20_a_channel_ceiling_is_never_yolo() {
     assert_eq!(channel_ceiling_or_default(None), Mode::Ask);
 }
 
-fn decide_plain(mode: Mode, effect: Effect) -> Verdict {
-    Policy::new(mode, &[], &[]).decide(&Call { tool: "tool", summary: "x", effect, read_target: None }, &test_ctx(false))
-}
-
-/// The path effects `classify_path` returns, so the pairs `stricter` sees from the file tools.
-const PATH_EFFECTS: [Effect; 6] = [Effect::LocalRead, Effect::WorkspaceWrite, Effect::OutsideRead, Effect::SensitiveRead, Effect::Privileged, Effect::Refused];
-
-/// INV-21: `stricter` returns one of its arguments and the one with the higher strictness score.
-/// Exhaustive over 13 x 13.
+/// INV-21: `stricter` is a join over all 13 effects. It is commutative, idempotent and absorbing
+/// (stricter(s, a) = s for s = stricter(a, b)), `Forbidden` and `Refused` absorb everything, and where
+/// exactly one argument changes something the result changes something too. Exhaustive over 13 x 13.
 #[test]
-fn inv21_stricter_picks_one_of_its_arguments() {
+fn inv21_stricter_is_a_join_of_its_arguments() {
     for a in Effect::ALL {
+        assert_eq!(stricter(a, a), a);
         for b in Effect::ALL {
             let s = stricter(a, b);
-            assert!(s == a || s == b);
-            assert_eq!(stricter(s, a), s);
-            assert_eq!(stricter(s, b), s);
+            assert_eq!(s, stricter(b, a), "{a:?} {b:?}");
+            assert_eq!(stricter(s, a), s, "{a:?} {b:?} -> {s:?}");
+            assert_eq!(stricter(s, b), s, "{a:?} {b:?} -> {s:?}");
+            if a.mutates() || b.mutates() {
+                assert!(s.mutates() || matches!(s, Effect::Refused), "{a:?} {b:?} -> {s:?} would let read-only mode through");
+            }
+            if matches!(a, Effect::Forbidden) || matches!(b, Effect::Forbidden) {
+                assert_eq!(s, Effect::Forbidden, "{a:?} {b:?}");
+            }
         }
     }
 }
 
-/// INV-22 (counterexample): "the stricter of two readings wins" should mean the combined effect is
-/// decided no looser than either reading. Over the path effects and every mode it is not: ties in
-/// the strictness score pick the first argument. See invariants.md#INV-22.
+/// INV-22: "the stricter of two readings wins" means the combined effect is decided no looser than
+/// either reading. Exhaustive over 13 x 13 effects, 4 modes, tainted and clean, the user, phone, Telegram and
+/// bot-room origins, a credential held or not, and no allow rule or a `*` allow rule.
 #[test]
-#[ignore = "counterexample: see orchestrate/heron-fixall/invariants.md#INV-22"]
 fn inv22_stricter_is_decided_no_looser_than_either_reading() {
+    let ctxs: Vec<Ctx> = contexts().into_iter().filter(|c| matches!(c.origin, Some(Origin::User | Origin::Phone | Origin::Telegram | Origin::Channel))).collect();
+    assert_eq!(ctxs.len(), 16);
     let mut bad = vec![];
-    for a in PATH_EFFECTS {
-        for b in PATH_EFFECTS {
-            for mode in MODES {
-                let combined = decide_plain(mode, stricter(a, b));
-                let worst = rank(&decide_plain(mode, a)).min(rank(&decide_plain(mode, b)));
-                if rank(&combined) > worst {
-                    bad.push(format!("{mode:?} stricter({a:?}, {b:?}) = {:?} -> {combined:?}", stricter(a, b)));
+    for allow in [vec![], vec!["*".to_string()]] {
+        let policies: Vec<Policy> = MODES.iter().map(|m| Policy::new(*m, &allow, &[])).collect();
+        for a in Effect::ALL {
+            for b in Effect::ALL {
+                let j = stricter(a, b);
+                for c in ctxs.iter() {
+                    for (i, mode) in MODES.iter().enumerate() {
+                        let got = decide(&policies[i], c, "tool", "x", j, None);
+                        let worst = rank(&decide(&policies[i], c, "tool", "x", a, None)).min(rank(&decide(&policies[i], c, "tool", "x", b, None)));
+                        if rank(&got) > worst {
+                            bad.push(format!("{mode:?} allow={allow:?} origin={:?} tainted={} secret={} stricter({a:?}, {b:?}) = {j:?} -> {got:?}", c.origin, c.tainted, c.secret));
+                        }
+                    }
                 }
             }
         }
     }
-    assert!(bad.is_empty(), "{}", bad.join("\n"));
+    assert!(bad.is_empty(), "{} looser:\n{}", bad.len(), bad.join("\n"));
 }
 
 fn office_ctx(dir: &std::path::Path) -> ToolCtx {
@@ -378,11 +386,10 @@ fn create_document(ctx: &ToolCtx, mode: Mode, args: serde_json::Value) -> (Effec
     (effect, Policy::new(mode, &[], &[]).decide(&Call { tool: "create_document", summary: &summary, effect, read_target: None }, ctx))
 }
 
-/// INV-23 (counterexample): read-only mode refuses every tool that writes a file. `create_document`
-/// with a secret `source` is judged `SensitiveRead` (strictness 4 beats `WorkspaceWrite` 1), which
-/// does not mutate, so read-only mode asks instead of refusing; approved, it writes the file.
+/// INV-23: read-only mode refuses every tool that writes a file, whatever it reads on the way.
+/// `create_document` with a secret `source` writes a file and reads a secret, so it is judged
+/// `SensitiveWrite` and read-only mode refuses it.
 #[tokio::test]
-#[ignore = "counterexample: see orchestrate/heron-fixall/invariants.md#INV-23"]
 async fn inv23_read_only_refuses_create_document_with_a_secret_source() {
     let dir = tempfile::tempdir().unwrap();
     let ctx = office_ctx(dir.path());
@@ -395,12 +402,10 @@ async fn inv23_read_only_refuses_create_document_with_a_secret_source() {
     assert!(matches!(verdict, Verdict::Deny(_)), "read-only: {effect:?} -> {verdict:?}, and an approval writes out.docx");
 }
 
-/// INV-24 (counterexample): copying a secret asks in every mode (step 5). `create_document` writing
-/// outside the working folder from a secret source is judged `Privileged` (tie at strictness 4,
-/// first argument wins), so unrestricted mode allows it unasked, and the conversation is not
-/// marked as holding a secret.
+/// INV-24: copying a secret asks in every mode (step 5), unrestricted mode included.
+/// `create_document` writing outside the working folder from a secret source is judged
+/// `SensitiveWrite`, and the conversation is marked as holding a secret.
 #[tokio::test]
-#[ignore = "counterexample: see orchestrate/heron-fixall/invariants.md#INV-24"]
 async fn inv24_a_secret_source_asks_in_unrestricted_mode() {
     let dir = tempfile::tempdir().unwrap();
     let ctx = office_ctx(dir.path());
@@ -417,6 +422,30 @@ async fn inv24_a_secret_source_asks_in_unrestricted_mode() {
     assert_ne!(verdict, Verdict::Allow, "unrestricted: {effect:?} -> {verdict:?}, and {} was written from .env", outside.display());
 }
 
+/// INV-24b: writing a secret-named path asks in every mode but read-only, which refuses it. The
+/// path is `.env` in the working folder and a secret outside it.
+#[test]
+fn inv24b_writing_a_secret_named_path_asks_in_yolo() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = office_ctx(dir.path());
+    let write_file = crate::tools::ToolRegistry::builtin().get("write_file").unwrap();
+    let outside = dunce::canonicalize(dir.path()).unwrap().join("elsewhere").join(".env");
+    for path in [".env".to_string(), outside.to_string_lossy().to_string()] {
+        let args = serde_json::json!({"path": path, "content": "TOKEN=x"});
+        let effect = write_file.risk(&args, &ctx);
+        assert_eq!(effect, Effect::SensitiveWrite, "{path}");
+        let summary = write_file.summary(&args);
+        for (mode, want_ask) in [(Mode::Ask, true), (Mode::Auto, true), (Mode::Yolo, true)] {
+            for allow in [vec![], vec!["*".to_string()], vec!["write_file:*".to_string()]] {
+                let v = Policy::new(mode, &allow, &[]).decide(&Call { tool: "write_file", summary: &summary, effect, read_target: None }, &ctx);
+                assert_eq!(v == Verdict::Ask, want_ask, "{mode:?} {allow:?} {path}: {v:?}");
+            }
+        }
+        let v = Policy::new(Mode::ReadOnly, &[], &[]).decide(&Call { tool: "write_file", summary: &summary, effect, read_target: None }, &ctx);
+        assert!(matches!(v, Verdict::Deny(_)), "{path}: {v:?}");
+    }
+}
+
 /// INV-25: the D2 exception is exactly `task_add` and `remember` as `LocalStateWrite`.
 /// Exhaustive over the 11 calls x 13 effects.
 #[test]
@@ -428,11 +457,10 @@ fn inv25_own_state_write_is_exactly_task_add_and_remember() {
     }
 }
 
-/// INV-26 (counterexample): every origin that is outside content from creation is gated in Auto
+/// INV-26: every origin that is outside content from creation is gated in Auto
 /// mode like `talk` and `desk`. `channel` (a bot room) is tainted from creation but is not in
 /// `OUTSIDE_CHANNELS`, so in Auto mode a fetch of an address from the room is not asked about.
 #[test]
-#[ignore = "counterexample: see orchestrate/heron-fixall/invariants.md#INV-26"]
 fn inv26_every_tainted_from_creation_origin_is_gated_in_auto() {
     let p = Policy::new(Mode::Auto, &[], &[]);
     for origin in [Origin::Talk, Origin::Desk, Origin::Channel] {

@@ -118,22 +118,68 @@ impl Effect {
         matches!(self, Effect::LocalRead | Effect::NetworkRead)
     }
 
-    /// How strict a path classification is, so the stricter of two readings of one path wins.
-    fn strictness(&self) -> u8 {
+    /// What `decide` does with this effect, as a set of obligations. A bit means "the decision for
+    /// this effect is at least this strict here", so an effect whose set contains another's decides
+    /// no looser than it in every mode, taint state, origin and rule set.
+    fn obligations(&self) -> u16 {
+        const MUT: u16 = 1; // read-only refuses it, a spoken turn asks
+        const RO_ASK: u16 = 2; // read-only does not allow it silently
+        const TAINT: u16 = 4; // asks after outside content
+        const GATE: u16 = 8; // asks wherever the egress gate applies, with a credential or outside content held
+        const ASK_MODE: u16 = 16; // Ask mode asks when no allow rule covers it
+        const AUTO: u16 = 32; // Auto mode asks
+        const YOLO: u16 = 64; // unrestricted mode asks
+        const HIGH: u16 = 128; // no standing rule allows it
+        const MUTATING: u16 = MUT | RO_ASK;
+        const ASKS: u16 = RO_ASK | TAINT | GATE | ASK_MODE | AUTO | HIGH;
         match self {
-            Effect::Forbidden => 6,
-            Effect::Refused => 5,
-            Effect::Privileged | Effect::SensitiveRead | Effect::SensitiveWrite => 4,
-            Effect::OutsideRead => 2,
-            Effect::WorkspaceWrite => 1,
-            _ => 0,
+            Effect::LocalRead => 0,
+            Effect::NetworkRead => GATE,
+            Effect::NetworkEgress => GATE | TAINT,
+            // Not TAINT: `own_state_write` lets a task or a memory be added after outside content.
+            Effect::LocalStateWrite => MUTATING,
+            Effect::WorkspaceWrite => MUTATING | TAINT | ASK_MODE,
+            Effect::ProcessExec => MUTATING | TAINT | ASK_MODE | GATE,
+            Effect::ExternalWrite => MUTATING | TAINT | ASK_MODE | GATE | AUTO,
+            Effect::OutsideRead => ASKS,
+            Effect::SensitiveRead => ASKS | YOLO,
+            Effect::Privileged => MUTATING | ASKS,
+            Effect::SensitiveWrite => MUTATING | ASKS | YOLO,
+            // Forbidden also beats a deny rule's wording and Refused, so it alone has the last bit.
+            Effect::Refused => u16::MAX >> 1,
+            Effect::Forbidden => u16::MAX,
         }
     }
 }
 
-/// The stricter of two classifications of the same path (as given, and as it really resolves).
+/// The stricter of two classifications of one call (a path as given and as it really resolves, or the
+/// write and the read of a tool that does both). The result is the least strict effect that is decided
+/// no looser than either reading in every mode, taint state, origin and rule set, so it is not always
+/// one of the two. A call that changes something and reads a secret is `SensitiveWrite` (read-only
+/// refuses it, every other mode asks). One that changes something and reads outside the working folder
+/// is `Privileged` (no standing rule opens it, as for the outside read). One that changes something and
+/// fetches is at least `ProcessExec` (asked about once a credential or outside content is held).
 pub fn stricter(a: Effect, b: Effect) -> Effect {
-    if b.strictness() > a.strictness() { b } else { a }
+    if a == b {
+        return a;
+    }
+    let need = a.obligations() | b.obligations();
+    const WEAKEST_FIRST: [Effect; 13] = [
+        Effect::LocalRead,
+        Effect::NetworkRead,
+        Effect::NetworkEgress,
+        Effect::LocalStateWrite,
+        Effect::WorkspaceWrite,
+        Effect::ProcessExec,
+        Effect::ExternalWrite,
+        Effect::OutsideRead,
+        Effect::SensitiveRead,
+        Effect::Privileged,
+        Effect::SensitiveWrite,
+        Effect::Refused,
+        Effect::Forbidden,
+    ];
+    WEAKEST_FIRST.into_iter().find(|e| e.obligations() & need == need).unwrap_or(Effect::Forbidden)
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -175,7 +221,10 @@ impl Mode {
 
 /// Channels that can carry a turn from somewhere other than the desktop.
 /// A ceiling for one of these is stored in `channel_settings`.
-pub const CHANNELS: [&str; 3] = ["telegram", "phone-call", "room"];
+pub const CHANNELS: [&str; 3] = ["telegram", PHONE_CALL, "room"];
+
+/// The channel name for turns asked from another device. The name Settings stores the ceiling under.
+pub const PHONE_CALL: &str = "phone-call";
 
 /// The stricter of two modes. Read-only is stricter than ask, then auto, then yolo.
 pub fn cap_mode(mode: Mode, ceiling: Mode) -> Mode {
@@ -1415,7 +1464,8 @@ pub fn classify_path(path: &Path, workspace: &Path, cfg: &Config, write: bool) -
         let inside = [Some(p), p_alias.as_deref()].into_iter().flatten().any(|p| is_inside(p, workspace) || workspace_alias.as_deref().is_some_and(|w| is_inside(p, w)));
         match (write, secret, inside) {
             (true, false, true) => Effect::WorkspaceWrite,
-            (true, _, _) => Effect::Privileged,
+            (true, true, _) => Effect::SensitiveWrite,
+            (true, false, false) => Effect::Privileged,
             (false, true, _) => Effect::SensitiveRead,
             (false, false, true) => Effect::LocalRead,
             (false, false, false) if roots.in_user_root(p) => Effect::OutsideRead,
@@ -2032,7 +2082,8 @@ mod tests {
         assert_eq!(classify_path(std::path::Path::new(r"C:\Users\me\.ssh\id_rsa"), &w, &cfg, false), Effect::SensitiveRead);
         assert_eq!(classify_path(std::path::Path::new(r"C:\Users\me\project\.env"), &w, &cfg, false), Effect::SensitiveRead);
         assert_eq!(classify_path(&resolve_path(&w, ".env"), &w, &cfg, false), Effect::SensitiveRead);
-        assert_eq!(classify_path(&resolve_path(&w, ".env"), &w, &cfg, true), Effect::Privileged);
+        assert_eq!(classify_path(&resolve_path(&w, ".env"), &w, &cfg, true), Effect::SensitiveWrite);
+        assert_eq!(classify_path(&resolve_path(&w, "../.env"), &w, &cfg, true), Effect::SensitiveWrite);
         assert_eq!(classify_path(&resolve_path(&w, "~/.ssh/id_rsa"), &w, &cfg, false), Effect::SensitiveRead);
         assert_eq!(classify_path(&resolve_path(&w, "src/environment.rs"), &w, &cfg, false), Effect::LocalRead);
         // Heron's own home is Refused, whatever the file.

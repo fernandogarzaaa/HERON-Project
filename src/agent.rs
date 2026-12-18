@@ -249,6 +249,8 @@ pub enum Origin {
     User,
     /// A message from the user's phone.
     Telegram,
+    /// A turn the owner's paired device asked of the desktop over `/api/ask`.
+    Phone,
     /// A schedule or a watch.
     Schedule,
     /// An automation's steps.
@@ -268,6 +270,7 @@ impl Origin {
         match self {
             Origin::User => "user",
             Origin::Telegram => "telegram",
+            Origin::Phone => "phone",
             Origin::Schedule => "schedule",
             Origin::Automation => "automation",
             Origin::Proactive => "proactive",
@@ -308,7 +311,7 @@ impl Session {
     }
 
     pub fn create_with_origin(store: &Store, title: &str, origin: Origin) -> Result<Session> {
-        let owner_typed = matches!(origin, Origin::User | Origin::Telegram);
+        let owner_typed = matches!(origin, Origin::User | Origin::Telegram | Origin::Phone);
         Ok(Session { id: store.create_session(title, origin.as_str())?, messages: vec![], summary: None, persist: true, tainted: Default::default(), seen_urls: Default::default(), owner_typed })
     }
 
@@ -316,7 +319,7 @@ impl Session {
         let id = store.resolve_session(id)?;
         let tainted = Arc::new(std::sync::atomic::AtomicBool::new(store.kv_get(&format!("tainted:{id}")).is_some()));
         let messages = store.load_messages(&id)?;
-        let owner_typed = store.session_origin(&id).is_none_or(|o| o == Origin::User.as_str() || o == Origin::Telegram.as_str());
+        let owner_typed = store.session_origin(&id).is_none_or(|o| o == Origin::User.as_str() || o == Origin::Telegram.as_str() || o == Origin::Phone.as_str());
         let seen_urls = crate::tools::SeenUrls::default();
         for m in messages.iter().filter(|m| owner_typed && typed_by_owner(m)) {
             seen_urls.note(&crate::util::without_untrusted(m.text()));

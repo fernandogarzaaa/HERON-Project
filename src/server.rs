@@ -1412,7 +1412,7 @@ async fn ask(State(st): S, peer: Option<axum::Extension<ConnectInfo<std::net::So
     }
     st.app.reload_rules();
     let title = crate::util::preview(&message, 60);
-    let mut session = crate::agent::Session::create(&st.app.store, &title)?;
+    let mut session = crate::agent::Session::create_with_origin(&st.app.store, &title, if remote { crate::agent::Origin::Phone } else { crate::agent::Origin::User })?;
     let sid = session.id.clone();
     let run_id = crate::events::new_run_id();
     st.app.publish_run_start(&sid, &run_id);
@@ -1421,7 +1421,7 @@ async fn ask(State(st): S, peer: Option<axum::Extension<ConnectInfo<std::net::So
     // A turn asked from another device runs under that channel's ceiling (ask by default), as a
     // Telegram turn does, not at the desktop mode.
     if remote {
-        agent.policy = st.app.channel_policy("phone");
+        agent.policy = st.app.channel_policy(crate::permissions::PHONE_CALL);
     }
     let sink = st.app.sink_for(&sid, &run_id);
     let frame = crate::agent::RunFrame::new(crate::agent::turn_run_id(&run_id), st.app.workspace.clone(), st.app.store.clone(), sink.clone());
@@ -2380,7 +2380,16 @@ async fn answer_approval(State(st): S, peer: Option<axum::Extension<ConnectInfo<
                 let allowed = st.app.store.get_approval(id).is_some_and(|p| {
                     let risk = crate::permissions::Effect::ALL.into_iter().find(|e| e.label() == p.risk);
                     let args = serde_json::from_str(&p.args).unwrap_or(Value::Null);
-                    risk.is_some_and(|risk| crate::telegram::remote_approvable(risk, p.tainted, &args))
+                    risk.is_some_and(|risk| {
+                        crate::telegram::remote_approvable(risk, p.tainted, &args) && {
+                            // The call is decided again under the phone ceiling: a parked call the ceiling
+                            // would refuse (read-only, say) cannot be let through by a tap on the phone.
+                            let ctx = st.app.agent(Arc::new(crate::permissions::DenyAll)).tool_ctx(&p.session_id);
+                            ctx.tainted.store(p.tainted, std::sync::atomic::Ordering::SeqCst);
+                            let call = crate::permissions::Call { tool: &p.tool, summary: &p.summary, effect: risk, read_target: None };
+                            !matches!(st.app.channel_policy(crate::permissions::PHONE_CALL).decide(&call, &ctx), crate::permissions::Verdict::Deny(_))
+                        }
+                    })
                 });
                 if !allowed {
                     return Err(approve_at_the_mac());
@@ -5306,6 +5315,66 @@ mod tests {
         let waiting: Vec<i64> = h.app.store.pending_approvals().unwrap().iter().map(|a| a.id).collect();
         assert!(waiting.contains(&risky) && waiting.contains(&tainted), "refused requests stay waiting for the Mac");
         assert_eq!(h.json("POST", &format!("/approvals/{risky}"), json!({"action": "dismiss"})).await, json!({"dismissed": true}));
+    }
+
+    /// The ceiling Settings stores for `phone-call` is the one an ask from another device runs under.
+    #[tokio::test]
+    async fn a_read_only_phone_call_ceiling_stops_a_phone_ask_writing() {
+        let h = harness(scripted(vec![write("phone.txt", "ok"), Message::assistant("No.")]), true, |c| {
+            c.server.bind = "0.0.0.0".into();
+            c.permissions.mode = "yolo".into();
+        })
+        .await;
+        h.app.store.set_channel_ceiling("phone-call", "readonly").unwrap();
+        h.json("POST", "/ask", json!({"message": "write it"})).await;
+        assert!(!h.app.workspace.join("phone.txt").exists(), "a read-only phone ceiling let the phone write");
+        assert!(h.app.store.pending_approvals().unwrap().iter().all(|a| a.tool != "write_file"), "a read-only phone turn asked instead of refusing");
+    }
+
+    /// A phone cannot approve a parked call the phone ceiling would refuse, even one it may otherwise allow once.
+    #[tokio::test]
+    async fn a_read_only_phone_ceiling_stops_another_device_approving_a_parked_write() {
+        let h = harness(scripted(vec![]), true, |c| {
+            c.server.bind = "0.0.0.0".into();
+            c.permissions.mode = "yolo".into();
+        })
+        .await;
+        let sid = h.app.store.create_session("job", "phone").unwrap();
+        let args = json!({"path": "later.txt", "content": "x"});
+        let park = || h.app.store.park_approval(&sid, "write_file", &args.to_string(), "write later.txt", "", crate::permissions::Effect::WorkspaceWrite.label(), false, "Phone").unwrap();
+        let before = park();
+        assert_eq!(h.send("POST", &format!("/approvals/{before}"), json!({"action": "approve"})).await.status, 200, "ask ceiling: a working-folder file is allowed once from the phone");
+        assert!(h.app.workspace.join("later.txt").exists());
+        std::fs::remove_file(h.app.workspace.join("later.txt")).unwrap();
+
+        h.app.store.set_channel_ceiling(crate::permissions::PHONE_CALL, "readonly").unwrap();
+        let id = h.app.store.park_approval(&sid, "write_file", &args.to_string(), "write later.txt again", "", crate::permissions::Effect::WorkspaceWrite.label(), false, "Phone").unwrap();
+        assert_eq!(h.send("POST", &format!("/approvals/{id}"), json!({"action": "approve"})).await.status, 403);
+        assert!(!h.app.workspace.join("later.txt").exists(), "a read-only phone ceiling let the phone approve a write");
+        assert!(h.app.store.pending_approvals().unwrap().iter().any(|a| a.id == id), "the refused request stays waiting for the Mac");
+    }
+
+    /// A phone ask is its own origin, so the Auto-mode egress gate covers it like Telegram.
+    #[tokio::test]
+    async fn a_phone_ask_session_is_gated_like_the_other_outside_channels() {
+        let h = harness(scripted(vec![Message::assistant("Hello.")]), true, |c| {
+            c.server.bind = "0.0.0.0".into();
+        })
+        .await;
+        h.app.store.set_channel_ceiling(crate::permissions::PHONE_CALL, "auto").unwrap();
+        h.app.policy.set_mode(crate::permissions::Mode::Auto);
+        let reply = h.json("POST", "/ask", json!({"message": "hello"})).await;
+        let sid = reply["session_id"].as_str().unwrap().to_string();
+        assert_eq!(h.app.store.session_origin(&sid).as_deref(), Some("phone"));
+        let ctx = h.app.agent(Arc::new(crate::permissions::DenyAll)).tool_ctx(&sid);
+        assert!(crate::egress::gate::from_outside_channel(&ctx));
+        crate::egress::gate::note_secret(&ctx);
+        let call = crate::permissions::Call { tool: "web_fetch", summary: "https://example.com/?q=x", effect: crate::permissions::Effect::NetworkEgress, read_target: None };
+        let policy = h.app.channel_policy(crate::permissions::PHONE_CALL);
+        assert_eq!(policy.decide(&call, &ctx), crate::permissions::Verdict::Ask, "a credential in a phone conversation gates its egress in Auto");
+        let desktop = h.app.agent(Arc::new(crate::permissions::DenyAll)).tool_ctx(&h.app.store.create_session("d", "user").unwrap());
+        crate::egress::gate::note_secret(&desktop);
+        assert_eq!(policy.decide(&call, &desktop), crate::permissions::Verdict::Allow, "the desktop's own conversation is unchanged");
     }
 
     #[tokio::test]
