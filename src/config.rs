@@ -392,11 +392,13 @@ impl LlmConfig {
     /// Keep the key variable from belonging to a different host than the endpoint. An environment key
     /// wins over the saved one, so a known provider's variable left behind after the endpoint changed
     /// would send that provider's key to the new host: a 401 at another known provider, a leaked key at
-    /// a custom one. A known endpoint gets its own provider's variable; any other host gets the neutral
-    /// `HERON_API_KEY`. A variable the user picked themselves is never touched.
+    /// a custom one, and `HERON_API_KEY` left behind by a custom host would be used for a known provider.
+    /// A known endpoint gets its own provider's variable; any other host gets the neutral `HERON_API_KEY`.
+    /// Both directions apply only to the names Heron manages (the provider variables and `HERON_API_KEY`);
+    /// a variable the user picked themselves is never touched.
     pub fn align_key_env(&mut self) {
         let Some(host) = url::Url::parse(&self.base_url).ok().and_then(|u| u.host_str().map(str::to_ascii_lowercase)) else { return };
-        if !PROVIDER_KEY_VARS.iter().any(|(_, var)| *var == self.api_key_env) {
+        if self.api_key_env != "HERON_API_KEY" && !PROVIDER_KEY_VARS.iter().any(|(_, var)| *var == self.api_key_env) {
             return;
         }
         self.api_key_env = PROVIDER_KEY_VARS.iter().find(|(h, _)| *h == host).map_or("HERON_API_KEY", |(_, var)| var).to_string();
