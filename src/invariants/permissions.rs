@@ -7,7 +7,7 @@ use crate::tools::ToolCtx;
 const MODES: [Mode; 4] = [Mode::ReadOnly, Mode::Ask, Mode::Auto, Mode::Yolo];
 
 /// Every origin a session can be created with (`Origin::as_str`), and a session with no origin row.
-const ORIGINS: [Option<Origin>; 9] = [None, Some(Origin::User), Some(Origin::Telegram), Some(Origin::Schedule), Some(Origin::Automation), Some(Origin::Proactive), Some(Origin::Talk), Some(Origin::Desk), Some(Origin::Channel)];
+const ORIGINS: [Option<Origin>; 10] = [None, Some(Origin::User), Some(Origin::Phone), Some(Origin::Telegram), Some(Origin::Schedule), Some(Origin::Automation), Some(Origin::Proactive), Some(Origin::Talk), Some(Origin::Desk), Some(Origin::Channel)];
 
 /// The tools `decide` names, plus a stand-in for every other tool. `shell` is tried with a simple
 /// and a compound command, because allow rules treat them differently.
@@ -340,12 +340,12 @@ fn inv21_stricter_is_a_join_of_its_arguments() {
 }
 
 /// INV-22: "the stricter of two readings wins" means the combined effect is decided no looser than
-/// either reading. Exhaustive over 13 x 13 effects, 4 modes, tainted and clean, the user, Telegram and
+/// either reading. Exhaustive over 13 x 13 effects, 4 modes, tainted and clean, the user, phone, Telegram and
 /// bot-room origins, a credential held or not, and no allow rule or a `*` allow rule.
 #[test]
 fn inv22_stricter_is_decided_no_looser_than_either_reading() {
-    let ctxs: Vec<Ctx> = contexts().into_iter().filter(|c| matches!(c.origin, Some(Origin::User | Origin::Telegram | Origin::Channel))).collect();
-    assert_eq!(ctxs.len(), 12);
+    let ctxs: Vec<Ctx> = contexts().into_iter().filter(|c| matches!(c.origin, Some(Origin::User | Origin::Phone | Origin::Telegram | Origin::Channel))).collect();
+    assert_eq!(ctxs.len(), 16);
     let mut bad = vec![];
     for allow in [vec![], vec!["*".to_string()]] {
         let policies: Vec<Policy> = MODES.iter().map(|m| Policy::new(*m, &allow, &[])).collect();

@@ -1412,7 +1412,7 @@ async fn ask(State(st): S, peer: Option<axum::Extension<ConnectInfo<std::net::So
     }
     st.app.reload_rules();
     let title = crate::util::preview(&message, 60);
-    let mut session = crate::agent::Session::create(&st.app.store, &title)?;
+    let mut session = crate::agent::Session::create_with_origin(&st.app.store, &title, if remote { crate::agent::Origin::Phone } else { crate::agent::Origin::User })?;
     let sid = session.id.clone();
     let run_id = crate::events::new_run_id();
     st.app.publish_run_start(&sid, &run_id);
