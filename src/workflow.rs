@@ -180,30 +180,46 @@ fn eval_expr(ctx: &Value, expr: &str) -> Result<Value> {
 /// Render a template. A string that is exactly one `{{ ... }}` keeps its type (a list stays a list);
 /// otherwise values are inserted as text.
 pub fn render(ctx: &Value, template: &str) -> Result<Value> {
+    render_marked(ctx, template, false)
+}
+
+/// Render a prompt for a model step: the trigger event is outside content, so every interpolation
+/// that reads it (`trigger.event`, `inputs.event`, or a whole `trigger` or `inputs`) reaches the
+/// model inside the untrusted wrapper after its filters ran. Wrapping the source instead would let
+/// `lines | limit(2) | last` cut the wrapper away.
+fn render_for_model(ctx: &Value, template: &str) -> Result<Value> {
+    render_marked(ctx, template, ctx["trigger"]["event"].as_str().is_some_and(|e| !e.is_empty()))
+}
+
+fn reads_outside_event(expr: &str) -> bool {
+    let path = expr.split('|').next().unwrap_or("");
+    let mut parts = path.split('.').map(str::trim);
+    matches!((parts.next(), parts.next()), (Some("trigger" | "inputs"), None | Some("event")))
+}
+
+fn eval_marked(ctx: &Value, expr: &str, wrap: bool) -> Result<Value> {
+    let v = eval_expr(ctx, expr)?;
+    if wrap && reads_outside_event(expr) {
+        return Ok(Value::String(crate::util::wrap_untrusted("trigger", &as_text(&v))));
+    }
+    Ok(v)
+}
+
+fn render_marked(ctx: &Value, template: &str, wrap: bool) -> Result<Value> {
     let t = template.trim();
     if t.starts_with("{{") && t.ends_with("}}") && t.matches("{{").count() == 1 {
-        return eval_expr(ctx, &t[2..t.len() - 2]);
+        return eval_marked(ctx, &t[2..t.len() - 2], wrap);
     }
     let mut out = String::new();
     let mut rest = template;
     while let Some(start) = rest.find("{{") {
         out.push_str(&rest[..start]);
         let end = rest[start..].find("}}").ok_or_else(|| anyhow!("a \"{{{{\" is never closed in: {template}"))?;
-        out.push_str(&as_text(&eval_expr(ctx, &rest[start + 2..start + end])?));
+        out.push_str(&as_text(&eval_marked(ctx, &rest[start + 2..start + end], wrap)?));
         rest = &rest[start + end + 2..];
     }
     out.push_str(rest);
     Ok(Value::String(out))
-}
-
-/// The context a model-bound prompt is rendered with: the trigger event is outside content, so it
-/// reaches the model inside the untrusted wrapper wherever the prompt places it.
-fn model_ctx(ctx: &Value) -> Value {
-    let mut ctx = ctx.clone();
-    if let Some(event) = ctx["trigger"]["event"].as_str().filter(|e| !e.is_empty()) {
-        ctx["trigger"]["event"] = Value::String(crate::util::wrap_untrusted("trigger", event));
-    }
-    ctx
 }
 
 /// Render every string inside a JSON value.
@@ -751,7 +767,7 @@ impl Run<'_> {
             // known failure with no effect, never an uncertain action.
             let rendered = match &step.kind {
                 StepKind::Tool { args, .. } => Some(render_value(&self.ctx, args).map_err(|e| anyhow!("step \"{}\": {e}", step.id))?),
-                StepKind::Ask { prompt } | StepKind::Agent { prompt } => Some(json!(as_text(&render(&model_ctx(&self.ctx), prompt).map_err(|e| anyhow!("step \"{}\": {e}", step.id))?))),
+                StepKind::Ask { prompt } | StepKind::Agent { prompt } => Some(json!(as_text(&render_for_model(&self.ctx, prompt).map_err(|e| anyhow!("step \"{}\": {e}", step.id))?))),
                 _ => None,
             };
             if external {
