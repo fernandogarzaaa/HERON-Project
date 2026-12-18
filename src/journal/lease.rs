@@ -143,6 +143,19 @@ pub(crate) mod tests {
         path
     }
 
+    /// Sweeps until `want` leases are gone. A process being spawned on another thread briefly holds
+    /// a copy of every open descriptor, and so of every lock, so one sweep can miss a lease that was
+    /// just released. The miss is safe (a lease is never removed while locked) and the next sweep gets it.
+    fn sweep_until(heron_home: &Path, except: &[String], want: usize) -> usize {
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        let mut removed = sweep(heron_home, except);
+        while removed < want && std::time::Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(2));
+            removed += sweep(heron_home, except);
+        }
+        removed
+    }
+
     #[test]
     fn missing_lease_file_counts_as_dead() {
         let home = tempfile::tempdir().unwrap();
@@ -196,10 +209,39 @@ pub(crate) mod tests {
         assert!(lease_path(home.path(), proc_id()).exists());
         assert!(!Lease::is_dead(home.path(), proc_id()));
         drop(live);
-        assert_eq!(sweep(home.path(), &[]), 2);
+        assert_eq!(sweep_until(home.path(), &[], 2), 2);
         assert!(!lease_path(home.path(), "live").exists());
         assert!(!kept.exists());
         assert!(lease_path(home.path(), proc_id()).exists());
         Lease::release(home.path());
+    }
+
+    #[test]
+    fn a_released_lease_is_swept_while_other_threads_spawn_processes() {
+        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let spawners: Vec<_> = (0..8)
+            .map(|_| {
+                let stop = stop.clone();
+                std::thread::spawn(move || {
+                    while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+                        let _ = std::process::Command::new("/usr/bin/true").status();
+                    }
+                })
+            })
+            .collect();
+        let mut missed = 0;
+        for _ in 0..300 {
+            let home = tempfile::tempdir().unwrap();
+            let live = hold_lease(home.path(), "live");
+            drop(live);
+            if sweep_until(home.path(), &[], 1) != 1 {
+                missed += 1;
+            }
+        }
+        stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        for s in spawners {
+            s.join().unwrap();
+        }
+        assert_eq!(missed, 0, "released leases that were never swept");
     }
 }
