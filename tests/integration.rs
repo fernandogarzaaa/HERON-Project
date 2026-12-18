@@ -384,19 +384,21 @@ async fn mcp_client_talks_to_a_real_server_and_detects_changed_tools() {
     use heron::config::McpServerConfig;
     use heron::tools::{ToolCtx, ToolRegistry};
     let dir = tempfile::tempdir().unwrap();
+    let root = dunce::canonicalize(dir.path()).unwrap();
     let mut server = McpServerConfig { command: env!("CARGO_BIN_EXE_heron").to_string(), args: vec!["mcp-serve".into()], ..Default::default() };
-    server.env.insert("HERON_HOME".into(), dir.path().join("server-home").to_string_lossy().to_string());
+    server.env.insert("HERON_HOME".into(), root.join("server-home").to_string_lossy().to_string());
     server.env.insert("HERON_TEST_ISOLATION".into(), "1".into());
     server.env.insert("HERON_BASE_URL".into(), "demo".into());
+    let cfg = Config { home: root.join("client-home"), ..Default::default() };
+    let launch = heron::mcp::McpLaunch { cfg: &cfg, workspace: &root };
 
     // First connection: tools are discovered and usable.
     let mut registry = ToolRegistry::new();
-    let attached = heron::mcp::attach(&mut registry, "other-heron", &server, None, false).await.unwrap();
+    let attached = heron::mcp::attach(&mut registry, "other-heron", &server, None, false, &launch).await.unwrap();
     assert_eq!(attached.tools, heron::mcp::SERVED_TOOLS.len());
     assert!(!attached.changed);
     let store = Store::in_memory().unwrap();
-    let cfg = Config { home: dir.path().join("client-home"), ..Default::default() };
-    let ctx = ToolCtx { workspace: dir.path().to_path_buf(), memory: heron::memory::Memory::new(store.clone(), None), store, session_id: "t".into(), cfg: Arc::new(cfg), tainted: Default::default(), seen_urls: Default::default() };
+    let ctx = ToolCtx { workspace: dir.path().to_path_buf(), memory: heron::memory::Memory::new(store.clone(), None), store, session_id: "t".into(), cfg: Arc::new(cfg.clone()), tainted: Default::default(), seen_urls: Default::default() };
     let remember = registry.get("mcp__other-heron__remember").unwrap();
     assert_eq!(remember.risk(&json!({}), &ctx), heron::permissions::Effect::ExternalWrite, "an unknown app's tool is assumed able to change things elsewhere");
     assert!(remember.untrusted_output());
@@ -412,9 +414,9 @@ async fn mcp_client_talks_to_a_real_server_and_detects_changed_tools() {
 
     // Same definitions as pinned: unchanged. A different pin (the server changed its tools): flagged, always asks.
     let mut again = ToolRegistry::new();
-    assert!(!heron::mcp::attach(&mut again, "other-heron", &server, Some(&attached.fingerprint), false).await.unwrap().changed);
+    assert!(!heron::mcp::attach(&mut again, "other-heron", &server, Some(&attached.fingerprint), false, &launch).await.unwrap().changed);
     let mut changed = ToolRegistry::new();
-    assert!(heron::mcp::attach(&mut changed, "other-heron", &server, Some("0000000000000000"), false).await.unwrap().changed);
+    assert!(heron::mcp::attach(&mut changed, "other-heron", &server, Some("0000000000000000"), false, &launch).await.unwrap().changed);
     assert_eq!(changed.get("mcp__other-heron__remember").unwrap().risk(&json!({}), &ctx), heron::permissions::Effect::Privileged);
 }
 

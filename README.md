@@ -212,7 +212,11 @@ fast_model = "anthropic/claude-haiku-5.5"   # background work: summaries, learni
 [mcp.servers.files]
 command = "npx"
 args = ["-y", "@modelcontextprotocol/server-filesystem", "/Users/me/Documents"]
+read = ["/Users/me/Documents"]
+write = ["/Users/me/Documents"]
 ```
+
+A stdio server runs inside the operating-system sandbox. It can read its own program, its working folder and the folders named in `read`, and it can change its working folder and the folders named in `write`. Heron's own data, private keys and other refused paths stay closed. On macOS, Heron will not start the server without that sandbox.
 
 The API key is read from the environment, or from the OS credential store when saved from the app (macOS Keychain, Windows Credential Manager; an owner-only `~/.heron/secrets.json` on Linux). It is never written to the config, the database, the logs, or passed to commands the agent runs.
 
