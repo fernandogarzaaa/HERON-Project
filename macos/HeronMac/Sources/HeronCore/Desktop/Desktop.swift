@@ -32,8 +32,15 @@ public protocol Desktop: AnyObject, Sendable {
     func scroll(element: Int, bundleID: String, direction: ScrollDirection, amount: Int) -> Bool
     /// Opens the app. `activate: false` launches or reveals it without bringing it to the front.
     func open(bundleID: String, activate: Bool) -> Bool
-    /// The element at a global point (top-left origin), for the hit test before a posted click.
-    func hitTest(_ point: CGPoint) -> ElementInfo?
+    /// The element at a global point (top-left origin) and the app that owns it, for the hit
+    /// test before a posted click.
+    func hitTest(_ point: CGPoint) -> DesktopHit?
+    /// The pid of the running app with this bundle ID, nil when unknown or not running.
+    func processID(bundleID: String) -> Int32?
+    /// The active displays' bounds, global with a top-left origin.
+    func displayBounds() -> [CGRect]
+    /// The clipboard's text, for the typing rules before a paste. It never leaves the driver.
+    func pasteboardText() -> String?
     /// Posted input. It moves the system pointer or goes through the keyboard: fallback only.
     func postClick(at point: CGPoint, right: Bool) -> Bool
     func postKey(_ chord: KeyChord, bundleID: String) -> Bool
@@ -158,6 +165,21 @@ public struct ElementInfo: Sendable, Equatable, Codable {
     public var names: String { [label, description, identifier].filter { !$0.isEmpty }.joined(separator: " ") }
 }
 
+/// What a hit test found: the element and the bundle ID of the process that owns it.
+public struct DesktopHit: Sendable, Equatable {
+    public var element: ElementInfo
+    /// Nil when the owner can't be told; the driver then refuses to click.
+    public var bundleID: String?
+    /// The owner's process; nil when it can't be told. Two processes can share a bundle ID.
+    public var pid: Int32?
+
+    public init(element: ElementInfo, bundleID: String?, pid: Int32? = nil) {
+        self.element = element
+        self.bundleID = bundleID
+        self.pid = pid
+    }
+}
+
 /// The front window of one app, as read.
 public struct ElementTree: Sendable, Equatable, Codable {
     public var app: String
@@ -204,4 +226,8 @@ public struct ElementTree: Sendable, Equatable, Codable {
 
     public func element(_ n: Int) -> ElementInfo? { elements.first { $0.n == n } }
     public var focused: ElementInfo? { elements.first { $0.focused } }
+}
+
+public extension Desktop {
+    func processID(bundleID: String) -> Int32? { nil }
 }

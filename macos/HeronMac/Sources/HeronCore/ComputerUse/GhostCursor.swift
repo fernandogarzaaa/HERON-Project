@@ -36,21 +36,6 @@ public enum GhostCursor {
         let distance = hypot(Double(b.x - a.x), Double(b.y - a.y))
         return min(max(distance / pointsPerSecond, minGlide), maxGlide)
     }
-
-    /// Smoothstep easing, 0 to 1.
-    public static func ease(_ t: Double) -> Double {
-        let t = min(max(t, 0), 1)
-        return t * t * (3 - 2 * t)
-    }
-
-    /// The points of a glide at `fps`, ending exactly on `b`.
-    public static func path(from a: CGPoint, to b: CGPoint, fps: Double = 60) -> [CGPoint] {
-        let frames = max(1, Int((duration(from: a, to: b) * fps).rounded(.up)))
-        return (1...frames).map { i in
-            let k = CGFloat(ease(Double(i) / Double(frames)))
-            return CGPoint(x: a.x + (b.x - a.x) * k, y: a.y + (b.y - a.y) * k)
-        }
-    }
 }
 
 /// How the ghost cursor's window is set up. The app applies exactly this to its `NSPanel`, and a

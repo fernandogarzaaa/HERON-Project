@@ -21,7 +21,12 @@ public final class FakeDesktop: Desktop, @unchecked Sendable {
     public var secureInput = false
     /// What `secondsSinceUserInput` answers; a large number means the owner hasn't touched anything.
     public var idleSeconds: TimeInterval = 10_000
-    public var hit: ElementInfo?
+    public var hit: DesktopHit?
+    /// What `processID` answers, per bundle ID.
+    public var pids: [String: Int32] = [:]
+    /// Two side-by-side displays, as in the dedicated-display tests.
+    public var displays: [CGRect] = [CGRect(x: 0, y: 0, width: 1440, height: 900), CGRect(x: 1440, y: 0, width: 1920, height: 1080)]
+    public var pasteboard: String?
     /// Runs after each recorded call, so a test can change the window in reply.
     public var afterCall: ((Call) -> Void)?
     public private(set) var calls: [Call] = []
@@ -82,7 +87,10 @@ public final class FakeDesktop: Desktop, @unchecked Sendable {
         return trees[bundleID] != nil
     }
 
-    public func hitTest(_ point: CGPoint) -> ElementInfo? { hit }
+    public func hitTest(_ point: CGPoint) -> DesktopHit? { hit }
+    public func processID(bundleID: String) -> Int32? { pids[bundleID] }
+    public func displayBounds() -> [CGRect] { displays }
+    public func pasteboardText() -> String? { pasteboard }
 
     public func postClick(at point: CGPoint, right: Bool) -> Bool {
         record(.postClick(point, right: right))

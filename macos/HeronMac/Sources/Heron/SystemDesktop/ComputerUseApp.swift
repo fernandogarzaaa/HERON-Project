@@ -13,7 +13,8 @@ enum ComputerUseApp {
     private static var bridge: DriverBridge?
     private static var connection: DriverConnection?
     /// Held here: the bridge keeps its presenter weakly.
-    private static var presenter: AlertPresenter?
+    private static var presenter: CardPresenter?
+    private static var surface: AlertSurface?
     /// The co-pilot overlays (ghost cursor; dedicated display), held here: the bridge keeps them weakly.
     private static var overlay: DriverOverlay?
     private static var frame: DisplayFramePanel?
@@ -30,7 +31,9 @@ enum ComputerUseApp {
             // Accessibility is asked for only when computer use is on.
             guard SystemDesktop.trusted(prompt: true) else { return }
             let book = PermitBook()
-            let presenter = AlertPresenter()
+            let surface = AlertSurface()
+            self.surface = surface
+            let presenter = CardPresenter(surface: surface)
             self.presenter = presenter
             let desktop = SystemDesktop()
             let bridge = DriverBridge(desktop: desktop, book: book, presenter: presenter,
@@ -74,6 +77,9 @@ enum ComputerUseApp {
         bridge?.stopNow()
         bridge = nil
         connection = nil
+        // An open card would otherwise keep the old driver waiting.
+        surface?.closeAll()
+        surface = nil
         presenter = nil
         overlay = nil
         frame?.show(false)
@@ -109,61 +115,67 @@ enum ComputerUseApp {
 }
 
 /// The permit sheet, step cards and pauses as alerts drawn by the app itself (CQ5). An alert
-/// takes focus, which is the point: the owner is being asked.
+/// takes focus, which is the point: the owner is being asked. Each alert is shown as a window,
+/// never with `runModal`, so the main thread keeps running while it is open.
 @MainActor
-final class AlertPresenter: DriverPresenter {
-    nonisolated func askPermit(_ p: PermitProposal) async -> PermitProposal? {
-        await MainActor.run {
-            let alert = NSAlert()
-            alert.messageText = "Let Heron drive \(p.apps.joined(separator: ", "))?"
-            var text = ""
-            if p.tainted { text += "Proposed after Heron read outside content.\n\n" }
-            text += "Goal (model text): \(p.goal)\n\nTyping: \(p.allowTyping ? "allowed" : "not allowed") · Up to \(p.maxSteps) steps · \(p.minutes) minutes.\n\nHeron acts without moving your pointer. Press ⌃⌥⌘. to stop."
-            alert.informativeText = text
-            alert.addButton(withTitle: "Start driving")
-            alert.addButton(withTitle: "Cancel")
-            NSApp.activate(ignoringOtherApps: true)
-            return alert.runModal() == .alertFirstButtonReturn ? p : nil
+final class AlertSurface: CardSurface {
+    private var open: [OpenAlert] = []
+    private var closeObservers: [ObjectIdentifier: NSObjectProtocol] = [:]
+
+    func show(_ prompt: CardPrompt, answer: @escaping @MainActor (Int?) -> Void) {
+        let alert = NSAlert()
+        alert.messageText = prompt.title
+        alert.informativeText = prompt.detail
+        for title in prompt.buttons { alert.addButton(withTitle: title) }
+        let card = OpenAlert(alert)
+        card.onAnswer = { [weak self] index in
+            if let observer = self?.closeObservers.removeValue(forKey: ObjectIdentifier(card)) { NotificationCenter.default.removeObserver(observer) }
+            alert.window.orderOut(nil)
+            self?.open.removeAll { $0.alert === alert }
+            answer(index)
         }
+        for (index, button) in alert.buttons.enumerated() {
+            button.tag = index
+            button.target = card
+            button.action = #selector(OpenAlert.pressed(_:))
+        }
+        open.append(card)
+        // Esc or the close button ends the window without pressing a button: that is a Stop or Cancel,
+        // not a card that stays unanswered while the driver waits.
+        closeObservers[ObjectIdentifier(card)] = NotificationCenter.default.addObserver(
+            forName: NSWindow.willCloseNotification, object: alert.window, queue: .main
+        ) { [weak card] _ in
+            MainActor.assumeIsolated { card?.answer(nil) }
+        }
+        alert.layout()
+        alert.window.level = .modalPanel
+        alert.window.center()
+        NSApp.activate(ignoringOtherApps: true)
+        alert.window.makeKeyAndOrderFront(nil)
     }
 
-    nonisolated func askStep(_ card: StepCard) async -> StepChoice {
-        await MainActor.run {
-            let alert = NSAlert()
-            alert.messageText = "Heron wants to act in \(card.app)"
-            let what: String
-            switch card.reason {
-            case let .irreversible(role, title): what = "\(role.replacingOccurrences(of: "AX", with: "")) “\(title)”. This can send, delete or change something."
-            case .irreversibleKey(let key): what = "Press \(key). This can send or delete something."
-            case let .unresolvedTarget(x, y): what = "Click at \(Int(x)), \(Int(y)), where there's no element Heron can read."
-            case .needsPointer(let detail): what = "Heron needs to use your pointer or keyboard for this step: \(detail)."
-            case .bringToFront(let app): what = "Bring \(app) to the front."
-            }
-            alert.informativeText = "Window: \(card.window)\n\n\(what)" + (card.modelReason.map { "\n\nModel's reason: \($0)" } ?? "")
-            alert.addButton(withTitle: "Allow once")
-            alert.addButton(withTitle: "Skip")
-            alert.addButton(withTitle: "Stop driving")
-            NSApp.activate(ignoringOtherApps: true)
-            switch alert.runModal() {
-            case .alertFirstButtonReturn: return .allowOnce
-            case .alertSecondButtonReturn: return .skip
-            default: return .stop
-            }
-        }
+    /// Closes every open alert, answering none of its buttons, so no driver waits on it forever.
+    func closeAll() {
+        for card in open { card.answer(nil) }
+    }
+}
+
+/// One open alert, the target of its buttons.
+@MainActor
+private final class OpenAlert: NSObject {
+    let alert: NSAlert
+    var onAnswer: (@MainActor (Int?) -> Void)?
+
+    init(_ alert: NSAlert) {
+        self.alert = alert
     }
 
-    nonisolated func paused(_ reason: PauseReason) async -> PauseChoice {
-        await MainActor.run {
-            let alert = NSAlert()
-            switch reason {
-            case .ownerInput: alert.messageText = "Paused, you took over"
-            case .systemPrompt(let app): alert.messageText = "Paused while \(app) is asking for something"
-            case .windowLeftDisplay: alert.messageText = "Heron's window left its display"
-            }
-            alert.addButton(withTitle: "Resume")
-            alert.addButton(withTitle: "Stop")
-            return alert.runModal() == .alertFirstButtonReturn ? .resume : .stop
-        }
+    @objc func pressed(_ sender: NSButton) { answer(sender.tag) }
+
+    func answer(_ index: Int?) {
+        let onAnswer = self.onAnswer
+        self.onAnswer = nil
+        onAnswer?(index)
     }
 }
 
