@@ -629,11 +629,12 @@ fn apply_settings(body: &Value, cfg: &mut Config) -> std::result::Result<(), Api
         cfg.llm.fallback_models = v.split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect();
     }
     if let Some(v) = text("provider") {
-        if v != "http" && crate::cli_llm::spec_for(&v).is_none() {
+        if v != "http" && !v.eq_ignore_ascii_case("anthropic") && crate::cli_llm::spec_for(&v).is_none() {
             return Err(bad(
-                "Unknown provider. Pick \"http\" or one of the ids listed by `heron providers`.",
+                "Unknown provider. Pick \"http\", \"anthropic\", or one of the ids listed by `heron providers`.",
             ));
         }
+        let v = if v.eq_ignore_ascii_case("anthropic") { "anthropic".to_string() } else { v };
         // A model name belongs to one CLI: switching drops it, so Claude Code is never started with
         // an OpenCode model. A cli_model in the same body is applied below.
         if v != cfg.llm.provider {
@@ -940,6 +941,8 @@ async fn get_session(State(st): S, Path(id): Path<String>) -> ApiResult {
     // Every step is saved as it happens, so a reply cut short (a crash, a closed window) can be picked up again.
     let interrupted = !busy && messages.last().map(|m| m.role == "tool" || m.role == "user" || !m.tool_calls.is_empty()).unwrap_or(false);
     let origin = st.app.store.session_origin(&id).unwrap_or_else(|| "user".into());
+    // Reasoning stays in the sealed transcript for the next model call. Clients see the answer only.
+    let messages: Vec<Value> = messages.iter().map(crate::llm::Message::client_json).collect();
     Ok(Json(json!({"id": id, "title": st.app.store.session_title(&id), "messages": messages, "busy": busy, "interrupted": interrupted, "origin": origin})))
 }
 
