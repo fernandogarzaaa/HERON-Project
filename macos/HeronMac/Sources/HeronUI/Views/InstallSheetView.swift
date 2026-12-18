@@ -22,6 +22,12 @@ struct InstallSheetView: View {
             }
             if store.phase == .confirming {
                 Text(InstallStore.warning).font(HeronFont.callout).foregroundStyle(theme.ink2).fixedSize(horizontal: false, vertical: true)
+                if store.showsScriptWarning {
+                    Text(InstallStore.scriptsWarning).font(HeronFont.callout).foregroundStyle(theme.ink2).fixedSize(horizontal: false, vertical: true)
+                        .accessibilityLabel(InstallStore.scriptsWarning)
+                } else if store.showsScriptsSkipped {
+                    Text(InstallStore.scriptsSkipped).font(HeronFont.callout).foregroundStyle(theme.ink2).fixedSize(horizontal: false, vertical: true)
+                }
                 if store.showsHomebrewNote {
                     Text(InstallStore.homebrewNote).font(HeronFont.callout).foregroundStyle(theme.ink2).fixedSize(horizontal: false, vertical: true)
                 }

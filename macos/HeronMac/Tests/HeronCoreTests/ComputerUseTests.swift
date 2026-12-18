@@ -623,6 +623,23 @@ final class ComputerUseTests: XCTestCase {
         XCTAssertTrue(same.ok, "\(String(describing: same.error))")
     }
 
+    func test_unknownPidFailsClosedWhenTheOtherPidIsKnown() async {
+        await driving()
+        presenter.stepAnswer = .allowOnce
+        desktop.pids[Fixture.notes] = 100
+        desktop.hit = DesktopHit(element: Fixture.el(0, "AXStaticText", "Packing list"), bundleID: Fixture.notes)
+        let missingHit = await act(DriverAct(kind: .click, x: 300, y: 300))
+        XCTAssertEqual(missingHit.error, .targetMoved, "the app's pid is known and the hit's is not")
+        desktop.hit = DesktopHit(element: Fixture.el(0, "AXButton", "Pin note"), bundleID: Fixture.notes)
+        let missingHitFallback = await act(DriverAct(kind: .click, element: 8))
+        XCTAssertEqual(missingHitFallback.error, .targetMoved)
+        desktop.pids[Fixture.notes] = nil
+        desktop.hit = DesktopHit(element: Fixture.el(0, "AXStaticText", "Packing list"), bundleID: Fixture.notes, pid: 100)
+        let missingApp = await act(DriverAct(kind: .click, x: 300, y: 300))
+        XCTAssertEqual(missingApp.error, .targetMoved, "the hit names a process and the app's pid cannot be told")
+        XCTAssertFalse(desktop.postedInput)
+    }
+
     func test_coordinateClickStaysOnTheDedicatedDisplay() async {
         let second = DisplayPolicy(bounds: CGRect(x: 1440, y: 0, width: 1920, height: 1080))
         let desktop = FakeDesktop(Fixture.notesTree())

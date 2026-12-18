@@ -464,7 +464,8 @@ pub fn needs(app: &App, workflow: &Workflow) -> Vec<Need> {
             let effect = app.tools.get(tool).map(|t| t.risk(args, &ctx)).unwrap_or(Effect::ExternalWrite);
             // A refused or forbidden call is denied outright: it never waits for the owner.
             let blocked = matches!(effect, Effect::Refused | Effect::Forbidden);
-            // Heron's own additive notes and tasks do not wait after outside content (owner decision D2).
+            // Adding a task does not wait after outside content (owner decision D2). `remember` does:
+            // the save can be recalled in a later clean turn, so the preview says it waits.
             let changes = (effect.mutates() || effect.sends_out()) && !crate::permissions::own_state_write(tool, effect);
             let waits = !blocked && (changes || effect.high() || matches!(effect, Effect::SensitiveRead | Effect::OutsideRead));
             Need { step: step.to_string(), tool: tool.to_string(), effect: effect.label().to_string(), sentence: sentence(effect).to_string(), waits, blocked, per_call: false }

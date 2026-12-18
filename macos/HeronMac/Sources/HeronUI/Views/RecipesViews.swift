@@ -80,6 +80,7 @@ struct RecipesView: View {
                             Text(need.tool).font(HeronFont.mono).foregroundStyle(theme.ink)
                             Text(need.sentence).foregroundStyle(theme.ink2)
                             Spacer()
+                            if need.perCall { HTag(RecipeNeed.perCallTag, tone: .waiting) }
                             if need.waits { HTag("waits for you", tone: .waiting) }
                         }
                         .padding(.horizontal, Spacing.s4).padding(.vertical, 8)
