@@ -8,7 +8,7 @@ struct AskHeronIntent: AppIntent {
     static var title: LocalizedStringResource = "Ask Heron"
     static var description = IntentDescription("Ask Heron to do something on this Mac.")
 
-    @Parameter(title: "Request")
+    @Parameter(title: "Request", requestValueDialog: "What should Heron do?")
     var request: String
 
     func perform() async throws -> some IntentResult & ProvidesDialog {
@@ -21,7 +21,9 @@ struct HeronShortcuts: AppShortcutsProvider {
     static var appShortcuts: [AppShortcut] {
         AppShortcut(
             intent: AskHeronIntent(),
-            phrases: ["Ask \(.applicationName) \(\.$request)"],
+            // A free-text parameter cannot be spoken inside a phrase (App Intents allows only entities and enums
+            // there), and the metadata extraction rejects the whole app if one is. Siri asks for the request next.
+            phrases: ["Ask \(.applicationName)", "Ask \(.applicationName) to do something"],
             shortTitle: "Ask Heron",
             systemImageName: "bird"
         )

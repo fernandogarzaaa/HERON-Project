@@ -12,12 +12,17 @@ final class Runtime {
     let client: any CoreClientProtocol
     let process: CoreProcess?
 
+    /// `~/Library/Application Support/Heron/core.pid`: the core this app launched, for the next launch to stop first.
+    private static var corePidFile: URL {
+        FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("Heron/core.pid")
+    }
+
     init(environment: [String: String] = ProcessInfo.processInfo.environment) {
         if environment["HERON_PREVIEW"] == "1" {
             client = PreviewCoreClient(pace: .milliseconds(450))
             process = nil
         } else {
-            let process = CoreProcess(launch: .bundled(environment: environment))
+            let process = CoreProcess(launch: .bundled(environment: environment), pidFile: Self.corePidFile)
             self.process = process
             client = ManagedCoreClient(process: process)
         }

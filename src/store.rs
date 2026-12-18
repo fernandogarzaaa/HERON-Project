@@ -426,6 +426,43 @@ const PRAGMAS: &str = "PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON;";
 /// How many copies made before upgrades are kept. Copies made by hand or before a restore are never removed.
 const KEEP_UPGRADE_SNAPSHOTS: usize = 3;
 
+/// How long an upgrade waits for an older Heron that still holds this home. The Mac app asks its previous core
+/// to exit before it starts a new one, so this only covers a core the app did not start (a terminal `heron serve`,
+/// or an older app).
+const OLDER_HERON_WAIT: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// Never change the data format under a Heron that is still running on the old one: it would go on writing
+/// rows in the old shape into the new tables. The Heron that runs background work holds `background.lock` for as
+/// long as it lives (the operating system lets go of it when it dies), so a lock that cannot be taken means
+/// another one is still there. Wait for it to exit, then give up and leave the database untouched.
+fn wait_for_older_heron(db: &Path, wait: std::time::Duration) -> Result<()> {
+    let Some(home) = db.parent() else { return Ok(()) };
+    let lock = home.join("background.lock");
+    if !lock.exists() {
+        return Ok(());
+    }
+    let Ok(file) = std::fs::OpenOptions::new().write(true).open(&lock) else { return Ok(()) };
+    let deadline = std::time::Instant::now() + wait;
+    let mut said = false;
+    loop {
+        if file.try_lock().is_ok() {
+            let _ = file.unlock();
+            return Ok(());
+        }
+        if !said {
+            said = true;
+            eprintln!("heron: another Heron is still using this data. Waiting up to {} seconds for it to exit before upgrading.", wait.as_secs().max(1));
+        }
+        if std::time::Instant::now() >= deadline {
+            bail!(
+                "{} was not upgraded: an older Heron is still using it. Quit that Heron (the Heron app, or a terminal `heron serve` or `heron daemon`) and open this one again. Nothing was changed.",
+                db.display()
+            );
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+}
+
 fn user_version(conn: &Connection) -> Result<i64> {
     Ok(conn.query_row("PRAGMA user_version", [], |r| r.get(0))?)
 }
@@ -1002,7 +1039,7 @@ impl Store {
     /// the `backups` folder beside it. The upgrade runs as one transaction: it either finishes or leaves
     /// the file exactly as it was. A database written by a newer Heron is refused and not touched.
     pub fn open(path: &Path) -> Result<Store> {
-        Self::open_checked(path).map_err(|e| {
+        Self::open_checked_waiting(path, OLDER_HERON_WAIT).map_err(|e| {
             // SQLite saying the file itself is broken: say what can be done about it.
             let broken = e.chain().filter_map(|c| c.downcast_ref::<rusqlite::Error>()).any(|c| matches!(c.sqlite_error_code(), Some(rusqlite::ErrorCode::DatabaseCorrupt | rusqlite::ErrorCode::NotADatabase)));
             if broken {
@@ -1013,7 +1050,7 @@ impl Store {
         })
     }
 
-    fn open_checked(path: &Path) -> Result<Store> {
+    fn open_checked_waiting(path: &Path, wait: std::time::Duration) -> Result<Store> {
         crate::test_isolation::refuse_real_data_dir(path);
         if let Some(p) = path.parent() {
             std::fs::create_dir_all(p)?;
@@ -1031,6 +1068,7 @@ impl Store {
         conn.execute_batch(PRAGMAS)?;
         if found < SCHEMA_VERSION {
             if has_data(&conn)? {
+                wait_for_older_heron(path, wait)?;
                 let problems = damage(&conn).unwrap_or_else(|e| vec![e.to_string()]);
                 if !problems.is_empty() {
                     bail!("{} is damaged and was not upgraded ({}). {}.", path.display(), problems.join("; "), damaged_database_guidance(path));
@@ -3618,6 +3656,52 @@ mod upgrade_tests {
 
         to_v4(&s.db()).unwrap();
         assert_eq!(s.db().query_row("SELECT count(*) FROM effects", [], |r| r.get::<_, i64>(0)).unwrap(), 1);
+    }
+
+    #[test]
+    fn an_upgrade_waits_for_an_older_heron_that_still_holds_the_database_then_refuses() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("heron.db");
+        released_database(&db);
+        let older = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(dir.path().join("background.lock")).unwrap();
+        older.lock().unwrap();
+
+        let err = format!("{:#}", Store::open_checked_waiting(&db, std::time::Duration::from_millis(250)).err().expect("an older core holds the database"));
+        assert!(err.contains("still using") && err.contains("not upgraded"), "{err}");
+        assert_eq!(user_version(&crate::test_isolation::open_connection(&db).unwrap()).unwrap(), 0, "nothing was migrated while the older Heron held the database");
+        assert!(copies(&db, "heron-before-upgrade-").is_empty(), "nor was a copy made");
+
+        older.unlock().unwrap();
+        let s = Store::open_checked_waiting(&db, std::time::Duration::from_millis(250)).unwrap();
+        assert_eq!(s.schema_version().unwrap(), SCHEMA_VERSION, "once the older one is gone the upgrade runs");
+    }
+
+    #[test]
+    fn an_upgrade_starts_as_soon_as_the_older_heron_lets_go() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("heron.db");
+        released_database(&db);
+        let older = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(dir.path().join("background.lock")).unwrap();
+        older.lock().unwrap();
+        let releaser = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(300));
+            older.unlock().unwrap();
+        });
+        let started = std::time::Instant::now();
+        let s = Store::open_checked_waiting(&db, std::time::Duration::from_secs(10)).unwrap();
+        releaser.join().unwrap();
+        assert_eq!(s.schema_version().unwrap(), SCHEMA_VERSION);
+        assert!(started.elapsed() < std::time::Duration::from_secs(5), "it did not sit out the whole wait");
+    }
+
+    #[test]
+    fn a_database_already_at_this_format_opens_even_while_another_heron_holds_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("heron.db");
+        drop(Store::open(&db).unwrap());
+        let other = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(dir.path().join("background.lock")).unwrap();
+        other.lock().unwrap();
+        assert!(Store::open_checked_waiting(&db, std::time::Duration::from_millis(50)).is_ok(), "no upgrade is owed, so there is nothing to wait for");
     }
 
     #[test]
