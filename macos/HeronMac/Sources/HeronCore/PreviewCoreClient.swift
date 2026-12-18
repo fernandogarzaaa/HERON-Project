@@ -1237,6 +1237,9 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
 
     // MARK: Agent Link
 
+    /// Keeps every `POST /api/presence` waiting until released (a test hook).
+    public func holdPresencePosts(_ held: Bool) { with { $0.presencePostsHeld = held } }
+
     /// Every `POST /api/presence` body, in order (a test hook).
     public var presenceReports: [PreviewPresenceReport] { with { $0.presenceReports } }
 
@@ -1281,6 +1284,7 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
 
     /// As the core does: refused while Agent Link is off.
     public func postPresence(faces: Int, faceScore: Double?, enrollmentVersion: String?) async throws {
+        while with({ $0.presencePostsHeld }) { try await Task.sleep(nanoseconds: 1_000_000) }
         try with { d in
             guard d.agentLink else { throw CoreError.failed("Agent Link is off, so Heron is not watching the desk.") }
             d.presenceReports.append(PreviewPresenceReport(faces: faces, faceScore: faceScore, enrollmentVersion: enrollmentVersion))

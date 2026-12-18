@@ -824,21 +824,26 @@ final class AgentLinkTests: XCTestCase {
         try await Task.sleep(nanoseconds: 50_000_000)
         XCTAssertEqual(preview.presenceReports.map(\.faces), [1, 0, 2, 0], "a camera that was already closed says nothing again")
 
-        // A post still waiting its turn when the camera closes is dropped: only the empty desk goes out.
+        // A post still waiting its turn when the camera closes is dropped: only the empty desk goes out. The 1 is held in
+        // flight so the 3 is certain to be queued behind it when the camera closes.
         let queued = try await client()
         try await queued.setAgentLink(true)
+        queued.holdPresencePosts(true)
         let rig2 = linkRig(queued)
         rig2.observer.start()
+        rig2.source.see(1)
+        await waitUntil("the 1 counted") { rig2.observer.faces == 1 }
         rig2.source.see(3)
-        await Task.yield()
+        await waitUntil("the 3 counted") { rig2.observer.faces == 3 }
         rig2.observer.setPaused(true)
-        await waitUntil("the empty desk") { queued.presenceReports.count >= 1 }
+        queued.holdPresencePosts(false)
+        await waitUntil("the empty desk") { queued.presenceReports.count >= 2 }
         try await Task.sleep(nanoseconds: 50_000_000)
-        XCTAssertEqual(queued.presenceReports.map(\.faces), [0], "the 3 never left the Mac")
+        XCTAssertEqual(queued.presenceReports.map(\.faces), [1, 0], "the 3 never left the Mac")
         // And the sample that was on its way when the camera closed counts for nothing.
         rig2.source.seeStale(5)
         try await Task.sleep(nanoseconds: 50_000_000)
-        XCTAssertEqual(queued.presenceReports.map(\.faces), [0])
+        XCTAssertEqual(queued.presenceReports.map(\.faces), [1, 0])
     }
 
     func test_missingFramesCloseTheMic() async throws {

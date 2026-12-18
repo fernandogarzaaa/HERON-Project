@@ -254,6 +254,8 @@ struct PreviewData {
     var agentLink = false
     var urgentSenders: [String] = []
     var presenceReports: [PreviewPresenceReport] = []
+    /// While true, `postPresence` waits before it records anything, so a test can keep a post in flight.
+    var presencePostsHeld = false
     var pauseRequests: [Bool] = []
     var muteRequests: [Int] = []
     /// When spoken alerts are muted until, on the wall clock in milliseconds. Nil when they are not.
