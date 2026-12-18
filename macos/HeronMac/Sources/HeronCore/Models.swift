@@ -1233,13 +1233,20 @@ public struct CoreSettings: Sendable, Equatable {
     public var keySource: String
     /// `conversations_expire_after_days`: 0 keeps every conversation, 7, 30 or 90 deletes the idle ones older than that.
     public var conversationsExpireAfterDays: Int
+    /// `model_context_limit`: the context window used for handoff pressure. 0 uses the agent's token budget.
+    public var modelContextLimit: Int
+    /// `handoff_threshold`: fraction of that window that starts a session handoff.
+    public var handoffThreshold: Double
+    /// `organism_max_iterations`: how many feedback-loop passes one persistent run may take.
+    public var organismMaxIterations: Int
 
     public init(workspace: String, mode: PermissionMode, ruleNotices: [RuleNotice], allowSubscriptionUnattended: Bool, connections: [ConnectionInfo], awareness: Bool, phoneConnected: Bool,
                 cliModel: String = "", egress: String = "allowlist", egressAllow: [String] = [], denyLocalPorts: [Int] = [], maxRepeats: Int = 4,
                 voiceEngine: String = AgentVoice.kokoro, voiceID: String = AgentVoice.defaultVoiceID, espeakPath: String = "", readRepliesAloud: Bool = false,
                 agentLink: Bool = false, urgentSenders: [String] = [],
                 provider: String = "", baseURL: String = "", model: String = "", keySource: String = "none",
-                conversationsExpireAfterDays: Int = 0) {
+                conversationsExpireAfterDays: Int = 0,
+                modelContextLimit: Int = 0, handoffThreshold: Double = 0.82, organismMaxIterations: Int = 8) {
         self.agentLink = agentLink
         self.urgentSenders = urgentSenders
         self.provider = provider
@@ -1247,6 +1254,9 @@ public struct CoreSettings: Sendable, Equatable {
         self.model = model
         self.keySource = keySource
         self.conversationsExpireAfterDays = conversationsExpireAfterDays
+        self.modelContextLimit = modelContextLimit
+        self.handoffThreshold = handoffThreshold
+        self.organismMaxIterations = organismMaxIterations
         self.voiceEngine = voiceEngine
         self.voiceID = voiceID
         self.espeakPath = espeakPath

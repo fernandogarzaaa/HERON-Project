@@ -368,6 +368,17 @@ fn build_router_with_installs(app: Arc<App>, token: String, loopback_only: bool,
         .route("/computer/end", post(crate::computer::routes::end))
         .route("/computer/pending", get(crate::computer::routes::pending))
         .merge(crate::vm::api())
+        .route("/organism/runs", get(list_organism_runs).post(create_organism_run))
+        .route("/organism/runs/{id}", get(get_organism_run))
+        .route("/organism/runs/{id}/pause", post(pause_organism_run))
+        .route("/organism/runs/{id}/resume", post(resume_organism_run))
+        .route("/organism/runs/{id}/cancel", post(cancel_organism_run))
+        .route("/organism/runs/{id}/iterations", get(organism_iterations))
+        .route("/organism/runs/{id}/tick", post(tick_organism_run))
+        .route("/organism/runs/{id}/handoff", post(handoff_organism_run))
+        .route("/organism/runs/{id}/handoffs", get(organism_handoffs))
+        .route("/organism/runs/{id}/pressure", get(organism_pressure))
+        .route("/organism/runs/{id}/usage", post(organism_usage))
         .merge(intelligence_api::routes())
         .layer(middleware::from_fn_with_state(state.clone(), auth));
     Router::new()
@@ -380,10 +391,73 @@ fn build_router_with_installs(app: Arc<App>, token: String, loopback_only: bool,
         .with_state(state)
 }
 
+fn organism_of(app: &App) -> crate::organism::Organism {
+    crate::organism::Organism::from_app(app)
+}
+
+fn organism_result(result: std::result::Result<Value, crate::organism::OrganismError>) -> ApiResult {
+    match result {
+        Ok(value) => Ok(Json(value)),
+        Err(crate::organism::OrganismError::NotFound) => Err(ApiError(StatusCode::NOT_FOUND, "That persistent run does not exist.".into())),
+        Err(crate::organism::OrganismError::Conflict(message)) => Err(ApiError(StatusCode::CONFLICT, message)),
+        Err(crate::organism::OrganismError::Invalid(message)) => Err(ApiError(StatusCode::BAD_REQUEST, message)),
+        Err(crate::organism::OrganismError::Store(error)) => Err(ApiError(StatusCode::BAD_REQUEST, format!("{error:#}"))),
+    }
+}
+
+async fn list_organism_runs(State(st): S) -> ApiResult {
+    organism_result(crate::organism::routes::list_runs(&organism_of(&st.app)))
+}
+
+async fn create_organism_run(State(st): S, Json(body): Json<Value>) -> ApiResult {
+    organism_result(crate::organism::routes::create_run(&organism_of(&st.app), &body))
+}
+
+async fn get_organism_run(State(st): S, Path(id): Path<String>) -> ApiResult {
+    organism_result(crate::organism::routes::get_run(&organism_of(&st.app), &id))
+}
+
+async fn pause_organism_run(State(st): S, Path(id): Path<String>) -> ApiResult {
+    organism_result(crate::organism::routes::pause(&organism_of(&st.app), &id))
+}
+
+async fn resume_organism_run(State(st): S, Path(id): Path<String>) -> ApiResult {
+    organism_result(crate::organism::routes::resume(&organism_of(&st.app), &id))
+}
+
+async fn cancel_organism_run(State(st): S, Path(id): Path<String>) -> ApiResult {
+    organism_result(crate::organism::routes::cancel(&organism_of(&st.app), &id))
+}
+
+async fn organism_iterations(State(st): S, Path(id): Path<String>) -> ApiResult {
+    organism_result(crate::organism::routes::iterations(&organism_of(&st.app), &id))
+}
+
+async fn tick_organism_run(State(st): S, Path(id): Path<String>) -> ApiResult {
+    organism_result(crate::organism::routes::tick(&organism_of(&st.app), &id).await)
+}
+
+async fn handoff_organism_run(State(st): S, Path(id): Path<String>, Json(body): Json<Value>) -> ApiResult {
+    organism_result(crate::organism::routes::handoff(&organism_of(&st.app), &id, &body).await)
+}
+
+async fn organism_handoffs(State(st): S, Path(id): Path<String>) -> ApiResult {
+    organism_result(crate::organism::routes::handoffs(&organism_of(&st.app), &id))
+}
+
+async fn organism_pressure(State(st): S, Path(id): Path<String>) -> ApiResult {
+    organism_result(crate::organism::routes::pressure(&organism_of(&st.app), &id))
+}
+
+async fn organism_usage(State(st): S, Path(id): Path<String>, Json(body): Json<Value>) -> ApiResult {
+    organism_result(crate::organism::routes::note_usage(&organism_of(&st.app), &id, &body).await)
+}
+
 pub async fn serve(app: Arc<App>, listener: tokio::net::TcpListener, token: String) -> Result<()> {
     // Before anything can be started from the app: if this Heron is to own background work, it takes
     // ownership (and reports what the previous one left unfinished) now, never in the middle of its own work.
     app.own_background_work();
+    crate::organism::Organism::recover(&app.store)?;
     run_server(app.clone(), listener, router(app, token)).await
 }
 
@@ -525,6 +599,9 @@ async fn get_settings(State(st): S) -> ApiResult {
         "rule_notices": st.app.policy.rule_notices().into_iter().map(|(rule, notice)| json!({"rule": rule, "notice": notice})).collect::<Vec<_>>(),
         "mcp": st.app.mcp_status, "mcp_changed": st.app.mcp_pending.keys().collect::<Vec<_>>(),
     });
+    settings["model_context_limit"] = json!(cfg.agent.model_context_limit);
+    settings["handoff_threshold"] = json!(cfg.agent.handoff_threshold);
+    settings["organism_max_iterations"] = json!(cfg.agent.organism_max_iterations);
     settings["local_reviewer"] = json!(cfg.agent.local_reviewer);
     settings["wake_word"] = json!(cfg.agent.wake_word);
     settings["wake_phrase"] = json!(cfg.agent.wake_phrase);
@@ -637,11 +714,12 @@ fn apply_settings(body: &Value, cfg: &mut Config) -> std::result::Result<(), Api
         cfg.llm.fallback_models = v.split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect();
     }
     if let Some(v) = text("provider") {
-        if v != "http" && crate::cli_llm::spec_for(&v).is_none() {
+        if v != "http" && !v.eq_ignore_ascii_case("anthropic") && crate::cli_llm::spec_for(&v).is_none() {
             return Err(bad(
-                "Unknown provider. Pick \"http\" or one of the ids listed by `heron providers`.",
+                "Unknown provider. Pick \"http\", \"anthropic\", or one of the ids listed by `heron providers`.",
             ));
         }
+        let v = if v.eq_ignore_ascii_case("anthropic") { "anthropic".to_string() } else { v };
         // A model name belongs to one CLI: switching drops it, so Claude Code is never started with
         // an OpenCode model. A cli_model in the same body is applied below.
         if v != cfg.llm.provider {
@@ -709,6 +787,15 @@ fn apply_settings(body: &Value, cfg: &mut Config) -> std::result::Result<(), Api
             return Err(bad("max_repeats must be 0 or at least 2."));
         }
         cfg.agent.max_repeats = n;
+    }
+    if let Some(v) = body.get("model_context_limit") {
+        cfg.agent.model_context_limit = v.as_u64().ok_or_else(|| bad("model_context_limit must be a number of tokens."))?;
+    }
+    if let Some(v) = body.get("handoff_threshold") {
+        cfg.agent.handoff_threshold = v.as_f64().filter(|n| n.is_finite() && *n > 0.0 && *n <= 1.0).ok_or_else(|| bad("handoff_threshold must be greater than 0 and at most 1."))?;
+    }
+    if let Some(v) = body.get("organism_max_iterations") {
+        cfg.agent.organism_max_iterations = v.as_u64().and_then(|n| u32::try_from(n).ok()).filter(|n| *n >= 1).ok_or_else(|| bad("organism_max_iterations must be at least 1."))?;
     }
     if let Some(v) = body.get("egress") {
         let v = v.as_str().map(str::trim).filter(|v| matches!(*v, "allowlist" | "open")).ok_or_else(|| bad("egress must be \"allowlist\" or \"open\"."))?;
@@ -948,6 +1035,8 @@ async fn get_session(State(st): S, Path(id): Path<String>) -> ApiResult {
     // Every step is saved as it happens, so a reply cut short (a crash, a closed window) can be picked up again.
     let interrupted = !busy && messages.last().map(|m| m.role == "tool" || m.role == "user" || !m.tool_calls.is_empty()).unwrap_or(false);
     let origin = st.app.store.session_origin(&id).unwrap_or_else(|| "user".into());
+    // Reasoning stays in the sealed transcript for the next model call. Clients see the answer only.
+    let messages: Vec<Value> = messages.iter().map(crate::llm::Message::client_json).collect();
     Ok(Json(json!({"id": id, "title": st.app.store.session_title(&id), "messages": messages, "busy": busy, "interrupted": interrupted, "origin": origin})))
 }
 

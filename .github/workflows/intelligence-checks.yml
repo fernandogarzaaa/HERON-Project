@@ -24,8 +24,7 @@ concurrency:
   group: intelligence-checks-${{ github.sha }}
   cancel-in-progress: false
 env:
-  # Changed production files of the feature (library code only; the
-  # desktop client is UI glue tested through its own binary).
+  # Changed production files of the feature (library code only).
   MUTANT_FILES: >-
     src/workflow.rs src/store/intelligence.rs src/store.rs src/intelligence.rs
     src/intelligence/runner.rs src/intelligence/verification.rs

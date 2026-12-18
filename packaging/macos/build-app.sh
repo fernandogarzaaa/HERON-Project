@@ -119,7 +119,7 @@ fetch_kokoro() {
 fetch_kokoro onnx/model_q8f16.onnx model_q8f16.onnx
 fetch_kokoro voices/af_heart.bin af_heart.bin
 
-# 1. The core. --features desktop is not set, so Slint isn't built.
+# 1. The core: the heron CLI and daemon. The Mac window is the SwiftUI app below.
 installed=$(rustup target list --installed)
 for target in $TARGETS; do
   case "$installed" in

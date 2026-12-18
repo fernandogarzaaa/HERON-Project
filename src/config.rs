@@ -177,6 +177,9 @@ pub struct LlmConfig {
     /// Let scheduled and other unattended work call a CLI provider that is a subscription login.
     /// Off by default: such work waits for the user instead.
     pub allow_unattended_subscription: bool,
+    /// Native Anthropic thinking. `"adaptive"` (the default, also an empty value) sends
+    /// `thinking: {type: "adaptive"}`. `"off"` disables it. OpenAI-compatible providers ignore this.
+    pub thinking: String,
     /// Extra argv for "custom-cli", with {prompt} and {model} placeholders.
     /// If no arg contains {prompt}, the prompt is appended as the last arg.
     pub cli_args: Vec<String>,
@@ -342,6 +345,23 @@ pub struct AgentConfig {
     /// a loop and returns only what it prints (docs/designs/code-mode.md). Every call inside it goes
     /// through the same permission gate as a direct call. On by default; `false` removes the tool.
     pub code_mode: bool,
+    /// Model context window, in tokens, for session-handoff pressure. 0 uses `context_tokens`.
+    #[serde(default)]
+    pub model_context_limit: u64,
+    /// Fraction of the context window that freezes the session and hands the run to a fresh one.
+    #[serde(default = "default_handoff_threshold")]
+    pub handoff_threshold: f64,
+    /// How many feedback-loop iterations one persistent run may take before it stops.
+    #[serde(default = "default_organism_iterations")]
+    pub organism_max_iterations: u32,
+}
+
+fn default_handoff_threshold() -> f64 {
+    0.82
+}
+
+fn default_organism_iterations() -> u32 {
+    8
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -454,6 +474,7 @@ impl Default for LlmConfig {
             cli_subscription: BTreeMap::new(),
             allow_unattended_subscription: false,
             cli_args: vec![],
+            thinking: "adaptive".into(),
         }
     }
 }
@@ -512,6 +533,9 @@ impl Default for AgentConfig {
             read_replies_aloud: false,
             urgent_senders: vec![],
             code_mode: true,
+            model_context_limit: 0,
+            handoff_threshold: default_handoff_threshold(),
+            organism_max_iterations: default_organism_iterations(),
         }
     }
 }
@@ -534,6 +558,12 @@ impl AgentConfig {
         }
         if !matches!(self.shell_backend.as_str(), "" | "host" | "vm") {
             bail!("shell_backend must be \"host\" or \"vm\".");
+        }
+        if !self.handoff_threshold.is_finite() || self.handoff_threshold <= 0.0 || self.handoff_threshold > 1.0 {
+            bail!("handoff_threshold must be greater than 0 and at most 1.");
+        }
+        if self.organism_max_iterations == 0 {
+            bail!("organism_max_iterations must be at least 1.");
         }
         Ok(())
     }
@@ -1785,7 +1815,8 @@ max_tokens = 8192
 # "kiro-cli", "muse-cli", "goose-cli", or "custom-cli". Run `heron providers`
 # to see install status. Full list, login steps and safety rules are in
 # docs/cli-providers.md. Login happens in the CLI itself, never in Heron.
-provider = "http"                    # "http" = the endpoint above
+provider = "http"                    # "http" = the endpoint above; "anthropic" = native Messages API
+thinking = "adaptive"                # Anthropic only: "adaptive" or "off"
 cli_command = ""                     # empty = resolve the provider's binary
 cli_model = ""                       # empty = the CLI's subscription default
 cli_config_dir = ""                  # e.g. a second CLAUDE_CONFIG_DIR

@@ -121,7 +121,7 @@ The Qwen org listing from the Hub API contained two repos: `Qwen/Qwen4-35B-A3B` 
 
 No API key was present in the environment. `POST https://router.huggingface.co/v1/chat/completions` for this model returned 401. OpenRouter's public model list, fetched the same day, has `qwen/qwen4-max` at a non-zero price (prompt 0.000001425, completion 0.000004275 per token as they quote it). That id is the hosted flagship, not these open weights. No zero-price Qwen4 id was in that list. A 33.54 GiB Q4 file does not fit in 15 GiB of RAM, so it was not downloaded.
 
-Heron's Ollama preset fills the model name `llama3.3` and the base URL `http://localhost:11434/v1` (`Preset::Ollama` in `src/bin/desktop/setup.rs`). Ollama was not running, and `llama3.3` was **not measured**. The parity design's remark that a 7–8B local model is weaker at tools is a design note, not the preset the Settings button writes.
+The Ollama preset that lived in the retired Slint settings screen filled the model name `llama3.3` and the base URL `http://localhost:11434/v1`. Ollama was not running, and `llama3.3` was **not measured**. The parity design's remark that a 7–8B local model is weaker at tools is a design note, not a measurement.
 
 ### Tool-call harness
 

@@ -2255,6 +2255,8 @@ impl Accumulator {
             content: Some(reply),
             tool_calls: calls,
             tool_call_id: None,
+            thinking: Vec::new(),
+            cache_prefix: None,
         };
         ChatResponse {
             message,
