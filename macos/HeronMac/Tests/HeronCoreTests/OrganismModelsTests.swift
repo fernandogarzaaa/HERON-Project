@@ -5,17 +5,25 @@ final class OrganismModelsTests: XCTestCase {
     func testWireDecodesFeedbackPressureAndHandoff() throws {
         let feedback = try CoreWire.envelope(Data(#"{"type":"feedback_tick","seq":4,"session_id":"s1","run_id":"run","iteration":2,"verdict":"partial","status":"active"}"#.utf8)).event
         guard case .feedbackTick(let iteration, let verdict, let status) = feedback?.kind else { return XCTFail("\(String(describing: feedback))") }
-        XCTAssertEqual((iteration, verdict, status, feedback?.runID), (2, "partial", "active", "run"))
+        XCTAssertEqual(iteration, 2)
+        XCTAssertEqual(verdict, "partial")
+        XCTAssertEqual(status, "active")
+        XCTAssertEqual(feedback?.runID, "run")
 
         let pressure = try CoreWire.envelope(Data(#"{"type":"context_pressure","seq":5,"session_id":"s1","run_id":"run","utilization":0.9,"threshold":0.82,"estimated_tokens":90,"context_limit":100}"#.utf8)).event
         guard case .contextPressure(let utilization, let threshold, let estimated, let limit) = pressure?.kind else { return XCTFail() }
         XCTAssertEqual(utilization, 0.9, accuracy: 0.001)
         XCTAssertEqual(threshold, 0.82, accuracy: 0.001)
-        XCTAssertEqual((estimated, limit), (90, 100))
+        XCTAssertEqual(estimated, 90)
+        XCTAssertEqual(limit, 100)
 
         let handoff = try CoreWire.envelope(Data(#"{"type":"session_handoff","seq":6,"session_id":"s1","run_id":"run","from_session_id":"s1","to_session_id":"s2","generation":1,"reason":"context_pressure","tainted":true}"#.utf8)).event
         guard case .sessionHandoff(let from, let to, let generation, let reason, let tainted) = handoff?.kind else { return XCTFail() }
-        XCTAssertEqual((from, to, generation, reason, tainted), ("s1", "s2", 1, "context_pressure", true))
+        XCTAssertEqual(from, "s1")
+        XCTAssertEqual(to, "s2")
+        XCTAssertEqual(generation, 1)
+        XCTAssertEqual(reason, "context_pressure")
+        XCTAssertTrue(tainted)
     }
 
     func testHandoffChainFollowsOnlyTheOpenSessionAndKeepsTaint() {
@@ -28,7 +36,9 @@ final class OrganismModelsTests: XCTestCase {
 
         let tick = CoreEvent(seq: 2, sessionID: "s1", runID: "run", kind: .feedbackTick(iteration: 3, verdict: "error", status: "active"))
         XCTAssertNil(continuity.apply(tick))
-        XCTAssertEqual((continuity.iteration, continuity.verdict, continuity.status), (3, "error", "active"))
+        XCTAssertEqual(continuity.iteration, 3)
+        XCTAssertEqual(continuity.verdict, "error")
+        XCTAssertEqual(continuity.status, "active")
 
         let first = CoreEvent(seq: 3, sessionID: "s1", runID: "run", kind: .sessionHandoff(fromSession: "s1", toSession: "s2", generation: 1, reason: "context_pressure", tainted: true))
         XCTAssertEqual(continuity.apply(first), "s2")
