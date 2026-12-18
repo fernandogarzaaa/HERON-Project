@@ -383,6 +383,12 @@ pub struct McpServerConfig {
     pub env: BTreeMap<String, String>,
     /// Trusted servers' tools run without asking (still subject to deny rules).
     pub trust: bool,
+    /// Working directory. Empty means the agent's workspace.
+    pub cwd: String,
+    /// Extra folders this server may read. Heron's home, Refused paths and secrets stay closed.
+    pub read: Vec<String>,
+    /// Extra folders this server may change. The same paths stay closed.
+    pub write: Vec<String>,
 }
 
 impl Default for Config {
@@ -1773,10 +1779,15 @@ port = 7878
 # [conversations]
 # expire_after_days = 0
 
-# Connect any MCP server; its tools become available to the agent.
+# Connect any MCP server; its tools become available to the agent. The process runs inside the
+# operating-system sandbox (Seatbelt on macOS, bubblewrap on Linux): it can read its own program,
+# its working folder and the folders named below, and it cannot read Heron's data or key folders.
 # [mcp.servers.filesystem]
 # command = "npx"
 # args = ["-y", "@modelcontextprotocol/server-filesystem", "/home/me/Documents"]
+# cwd = ""                           # empty = the working folder
+# read = ["/home/me/Documents"]      # extra folders the server may read
+# write = ["/home/me/Documents"]     # extra folders the server may change
 # trust = false
 # trusted = []                       # pinned callers, e.g. ["mcp-serve"]. Empty taints every caller.
 "#;
@@ -2144,11 +2155,15 @@ mod tests {
 
     #[test]
     fn mcp_servers_parse() {
-        let c: Config = toml::from_str("[mcp.servers.fs]\ncommand='x'\nargs=['a']\ntrust=true\n[mcp]\ntrusted=['mcp-serve']\n").unwrap();
+        let c: Config = toml::from_str("[mcp.servers.fs]\ncommand='x'\nargs=['a']\ntrust=true\ncwd='/srv/ws'\nread=['/srv/docs']\nwrite=['/srv/docs']\n[mcp]\ntrusted=['mcp-serve']\n").unwrap();
         assert!(c.mcp.servers["fs"].trust);
+        assert_eq!(c.mcp.servers["fs"].cwd, "/srv/ws");
+        assert_eq!(c.mcp.servers["fs"].read, vec!["/srv/docs".to_string()]);
+        assert_eq!(c.mcp.servers["fs"].write, vec!["/srv/docs".to_string()]);
         assert_eq!(c.mcp.trusted, vec!["mcp-serve".to_string()]);
         let bare: Config = toml::from_str("[mcp.servers.fs]\ncommand='x'\n").unwrap();
         assert!(bare.mcp.trusted.is_empty(), "the allowlist defaults to empty");
+        assert!(bare.mcp.servers["fs"].cwd.is_empty() && bare.mcp.servers["fs"].read.is_empty() && bare.mcp.servers["fs"].write.is_empty());
     }
 
     #[test]

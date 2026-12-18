@@ -720,3 +720,170 @@ async fn a_loosened_verdict_turns_the_sweep_red() {
     let (policy_found, _) = spoken_violations(dir.path(), ignores_the_face_span).await;
     assert!(policy_found.is_empty(), "{}", policy_found.join("\n"));
 }
+
+/// Stdio MCP children are started through the sandbox. Heron's home is not a grant, a missing
+/// sandbox on macOS refuses the spawn, and a working folder inside Heron's home is refused
+/// everywhere. Owner trust and taint are unchanged: this only closes the process boundary.
+#[test]
+fn mcp_stdio_children_are_jailed_and_fail_closed() {
+    use heron::config::McpServerConfig;
+    use heron::mcp::{stdio_command, McpLaunch};
+    use heron::sandbox::{self, Kind};
+    let dir = tempfile::tempdir().unwrap();
+    let workspace = dunce::canonicalize(dir.path()).unwrap().join("ws");
+    let home = dir.path().join("heron-home");
+    std::fs::create_dir_all(&workspace).unwrap();
+    std::fs::create_dir_all(&home).unwrap();
+    let home = dunce::canonicalize(&home).unwrap();
+    let cfg = Config {
+        home: home.clone(),
+        ..Default::default()
+    };
+    let notes = workspace.join("notes");
+    std::fs::create_dir_all(&notes).unwrap();
+    let server = McpServerConfig {
+        command: "heron-mcp-test".into(),
+        args: vec!["serve".into()],
+        read: vec![notes.display().to_string(), home.display().to_string()],
+        write: vec![notes.display().to_string(), home.display().to_string()],
+        ..Default::default()
+    };
+    let launch = McpLaunch {
+        cfg: &cfg,
+        workspace: &workspace,
+    };
+    let plan = stdio_command("notes", &server, &launch).expect("a jailed spawn");
+    let user_home = if cfg!(windows) {
+        std::path::PathBuf::from("C:/Users/someone")
+    } else {
+        std::path::PathBuf::from("/Users/someone")
+    };
+    let profile = sandbox::seatbelt_mcp_profile(
+        &cfg,
+        &user_home,
+        &workspace,
+        std::path::Path::new("/usr/bin"),
+        &[notes.clone(), home.clone()],
+        &[notes.clone(), home.clone()],
+        None,
+    );
+    let grant = profile
+        .lines()
+        .find(|line| line.starts_with("(allow file-read* (subpath"))
+        .unwrap_or_else(|| panic!("no read grant:\n{profile}"));
+    let write = profile
+        .lines()
+        .find(|line| line.starts_with("(allow file-write*"))
+        .unwrap_or_else(|| panic!("no write grant:\n{profile}"));
+    assert!(
+        grant.contains(&workspace.display().to_string()),
+        "the working folder is not readable:\n{grant}"
+    );
+    assert!(
+        grant.contains(&notes.display().to_string()),
+        "a declared folder is not readable:\n{grant}"
+    );
+    assert!(
+        !grant.contains(&home.display().to_string()),
+        "Heron's home was granted for reading:\n{grant}"
+    );
+    assert!(
+        write.contains(&notes.display().to_string()),
+        "a declared folder is not writable:\n{write}"
+    );
+    assert!(
+        !write.contains(&home.display().to_string()),
+        "Heron's home was granted for writing:\n{write}"
+    );
+    assert!(
+        profile.contains("(deny file-read* (regex #\""),
+        "secret paths are not denied:\n{profile}"
+    );
+    let again = profile
+        .rfind("(deny file-read* file-write*")
+        .expect("Heron's home is not denied after the grants");
+    assert!(
+        profile[again..].contains(&home.display().to_string()),
+        "the last deny does not name Heron's home:\n{}",
+        &profile[again..]
+    );
+    assert!(
+        profile.ends_with(&format!(
+            "{}\n{}\n",
+            sandbox::JOB_CREATION,
+            sandbox::LAUNCH_SERVICES
+        )),
+        "the launch rules are not last"
+    );
+    match sandbox::active(&cfg) {
+        Kind::None => assert!(
+            !plan.sandboxed,
+            "wrapped an MCP server where this computer has no sandbox"
+        ),
+        Kind::Seatbelt => {
+            assert!(
+                plan.sandboxed && plan.program == "/usr/bin/sandbox-exec",
+                "{} {:?}",
+                plan.program,
+                plan.args
+            );
+            let spawned = plan
+                .args
+                .iter()
+                .find(|arg| arg.contains("(version 1)"))
+                .expect("Seatbelt was not given a profile");
+            let spawned_grant = spawned
+                .lines()
+                .find(|line| line.starts_with("(allow file-read* (subpath"))
+                .unwrap();
+            assert!(
+                !spawned_grant.contains(&home.display().to_string()),
+                "the spawned profile grants Heron's home:\n{spawned_grant}"
+            );
+            assert!(
+                plan.args.iter().any(|arg| arg == "heron-mcp-test"),
+                "the server command is not inside the sandbox command"
+            );
+        }
+        Kind::Bubblewrap => {
+            assert!(
+                plan.sandboxed && plan.program.ends_with("bwrap"),
+                "{}",
+                plan.program
+            );
+            assert!(plan.args.iter().any(|arg| arg == "--die-with-parent"));
+            assert!(
+                plan.args.iter().any(|arg| arg == "heron-mcp-test"),
+                "the server command is not inside the sandbox command"
+            );
+        }
+    }
+    let mut off = cfg.clone();
+    off.agent.sandbox = "off".into();
+    let off_launch = McpLaunch {
+        cfg: &off,
+        workspace: &workspace,
+    };
+    let refused = stdio_command("notes", &server, &off_launch);
+    if sandbox::required() {
+        let err = refused
+            .expect_err("macOS started an MCP server with the sandbox off")
+            .to_string();
+        assert!(err.contains("sandbox"), "{err}");
+    } else {
+        assert!(
+            !refused
+                .expect("this platform still starts the server")
+                .sandboxed
+        );
+    }
+    let trapped = McpServerConfig {
+        command: "x".into(),
+        cwd: home.display().to_string(),
+        ..Default::default()
+    };
+    assert!(
+        stdio_command("notes", &trapped, &launch).is_err(),
+        "a server was allowed to run inside Heron's home"
+    );
+}
