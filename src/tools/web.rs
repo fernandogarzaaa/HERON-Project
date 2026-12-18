@@ -172,19 +172,22 @@ fn note_web(ctx: &ToolCtx, url: &str, bytes: i64, allowed: bool) {
     crate::egress::record(&ctx.store, crate::egress::Note { host: &host, surface: &surface, agent: &agent, session_id: &ctx.session_id, bytes, allowed, approval_id: &approval });
 }
 
+/// Keyless public search. Evolution research uses this seam and still treats every hit as outside content.
+pub async fn search_public(query: &str, limit: usize) -> Result<Vec<SearchResult>> {
+    let limit = limit.clamp(1, 20);
+    let url = url::Url::parse_with_params("https://html.duckduckgo.com/html/", &[("q", query)])?;
+    let (_, body) = get_limited(url).await?;
+    Ok(parse_ddg(&String::from_utf8_lossy(&body)).into_iter().take(limit).collect())
+}
+
 async fn web_search(args: &Value, ctx: &ToolCtx) -> Result<String> {
     let query = arg_str(args, "query")?;
     let limit = opt_i64(args, "limit").unwrap_or(8).clamp(1, 20) as usize;
-    let url = url::Url::parse_with_params("https://html.duckduckgo.com/html/", &[("q", query)])?;
-    let (_, body) = match get_limited(url).await {
-        Ok(body) => body,
-        Err(err) => {
-            note_web(ctx, "https://html.duckduckgo.com/html/", 0, true);
-            return Err(anyhow!("search failed: {err}"));
-        }
-    };
-    note_web(ctx, "https://html.duckduckgo.com/html/", body.len() as i64, true);
-    let results = parse_ddg(&String::from_utf8_lossy(&body));
+    let results = search_public(query, limit).await.map_err(|err| {
+        note_web(ctx, "https://html.duckduckgo.com/html/", 0, true);
+        anyhow!("search failed: {err}")
+    })?;
+    note_web(ctx, "https://html.duckduckgo.com/html/", results.len() as i64, true);
     if results.is_empty() {
         return Ok("no results (the search provider returned nothing parseable; try rephrasing or fetch a known URL directly)".into());
     }

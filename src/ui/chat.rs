@@ -264,6 +264,7 @@ pub fn tool_label(name: &str) -> String {
         "save_automation" => "Set up automation",
         "update_persona" => "Changed personality",
         "save_skill" => "Saved skill",
+        "request_evolution" => "Asked to evolve",
         "search_knowledge" => "Searched your email, calendar and documents for",
         "session_search" => "Searched earlier conversations for",
         "if" => "Checked a condition",

@@ -24,6 +24,7 @@ pub mod email_bot;
 pub mod embed;
 pub mod grant_usage;
 pub mod eval;
+pub mod evolution;
 pub mod hermes;
 pub mod events;
 mod fieldcrypt;

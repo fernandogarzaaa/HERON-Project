@@ -245,6 +245,7 @@ struct DestinationView: View {
         case .activity: ActivityView(model: model)
         case .agents: AgentsView(model: model)
         case .runs: RunsView(model: model)
+        case .evolution: EvolutionView(model: model)
         }
     }
 }
@@ -440,6 +441,8 @@ struct SidebarView: View {
             if let n = model.state?.memories, n > 0 { plain(n) }
         case .tasks:
             if model.tasks.openCount > 0 { plain(model.tasks.openCount) }
+        case .evolution:
+            if model.evolution.readyCount > 0 { plain(model.evolution.readyCount) }
         default: EmptyView()
         }
     }
@@ -470,8 +473,7 @@ public struct HeronCommands: Commands {
         }
         CommandMenu("Go") {
             ForEach(Destination.allCases) { d in
-                Button(d.title) { model.go(d) }
-                    .keyboardShortcut(KeyEquivalent(Character("\(d.shortcutDigit)")), modifiers: .command)
+                destinationButton(d)
             }
         }
         CommandGroup(after: .toolbar) {
@@ -481,6 +483,16 @@ public struct HeronCommands: Commands {
                 .keyboardShortcut("+", modifiers: .command)
             Button("Smaller Text") { model.preferences.textSize = model.preferences.textSize.smaller() }
                 .keyboardShortcut("-", modifiers: .command)
+        }
+    }
+
+    @ViewBuilder
+    private func destinationButton(_ destination: Destination) -> some View {
+        if let digit = destination.shortcutDigit {
+            Button(destination.title) { model.go(destination) }
+                .keyboardShortcut(KeyEquivalent(Character("\(digit)")), modifiers: .command)
+        } else {
+            Button(destination.title) { model.go(destination) }
         }
     }
 }

@@ -720,3 +720,95 @@ async fn a_loosened_verdict_turns_the_sweep_red() {
     let (policy_found, _) = spoken_violations(dir.path(), ignores_the_face_span).await;
     assert!(policy_found.is_empty(), "{}", policy_found.join("\n"));
 }
+
+fn evolution_ready(diff: &str, expires: i64) -> heron::evolution::EvolutionCandidate {
+    heron::evolution::EvolutionCandidate {
+        id: "cand".into(),
+        signal_ids: vec!["sig".into()],
+        title: "Evolve: export a calendar".into(),
+        diagnosis: "missing".into(),
+        proposed_plan: "add it".into(),
+        branch_name: "evolution/cand".into(),
+        diff_patch: diff.into(),
+        files_touched: vec!["tests/evolution_regressions/gap.md".into()],
+        regression_test_summary: "note".into(),
+        fence_verdict: "owner_review".into(),
+        status: heron::evolution::CandidateStatus::ReadyForReview,
+        approval_nonce: "nonce-nonce".into(),
+        approval_diff_hash: heron::evolution::diff_hash(diff),
+        approval_expires_at: expires,
+        created_at: 1,
+        origin_tainted: false,
+        research_tainted: true,
+        owner_requested: true,
+        verification_receipt: heron::evolution::VerificationReceipt { commands: vec![vec!["cargo".into(), "test".into()]], passed: true, executed: true, output_tail: String::new() },
+        rollback_reason: String::new(),
+        commit_sha: String::new(),
+        references: vec![heron::evolution::research::ResearchReference::outside("iCalendar", "https://example.com/ics", "web", "outside")],
+    }
+}
+
+/// Tainted research cannot apply itself or loosen policy, and Accept rejects a remote surface,
+/// a mismatched diff, an expired nonce, and a failed boot.
+#[tokio::test]
+async fn evolution_cannot_apply_itself_or_accept_a_remote_or_stale_approval() {
+    use heron::evolution::apply::{AcceptRequest, gate};
+    use heron::evolution::fence::{self, FenceInput};
+    use heron::evolution::health::{self, BootOutcome, HealthReport, ScriptedProbe};
+    use heron::evolution::CandidateStatus;
+
+    let diff = "diff --git a/tests/evolution_regressions/gap.md b/tests/evolution_regressions/gap.md\n+++ b/tests/evolution_regressions/gap.md\n+expected\n";
+    let candidate = evolution_ready(diff, 10_000);
+    assert!(candidate.research_tainted && candidate.references.iter().all(|r| r.research_tainted));
+    assert!(!fence::may_auto_apply(&candidate), "research must not apply itself");
+    let files = vec!["src/permissions.rs".to_string()];
+    let loosening = "diff --git a/src/permissions.rs b/src/permissions.rs\n--- a/src/permissions.rs\n+++ b/src/permissions.rs\n-        if tainted && (effect.mutates() || effect.sends_out()) {\n+        if false && tainted && (effect.mutates() || effect.sends_out()) {\n";
+    assert_eq!(fence::judge(FenceInput { files: &files, diff: loosening, origin_tainted: true, owner_requested: true }), fence::FenceVerdict::DenyPolicy);
+
+    let now = 1_000;
+    let mut request = AcceptRequest { approval_id: candidate.id.clone(), diff_hash: candidate.approval_diff_hash.clone(), surface: "Desktop".into(), nonce: candidate.approval_nonce.clone(), timestamp: now, approval_tainted: false, peer_loopback: false };
+    assert_eq!(gate(&candidate, &request, now).unwrap_err().status, 403, "a remote peer is refused");
+    request.peer_loopback = true;
+    request.surface = "Telegram".into();
+    assert_eq!(gate(&candidate, &request, now).unwrap_err().status, 403, "a non-desktop surface is refused");
+    request.surface = "Desktop".into();
+    request.diff_hash = "0".repeat(64);
+    assert!(gate(&candidate, &request, now).unwrap_err().message.contains("hash"));
+    request.diff_hash = candidate.approval_diff_hash.clone();
+    let mut expired = candidate.clone();
+    expired.approval_expires_at = now - 1;
+    assert!(gate(&expired, &request, now).unwrap_err().message.contains("expired"));
+
+    let dir = tempfile::tempdir().unwrap();
+    let app = app_in(dir.path(), &[]).await;
+    heron::evolution::persist::save_candidate(&app.store, &candidate).unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let router = heron::server::router(app.clone(), "invariants-token".into());
+    tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    let client = reqwest::Client::new();
+    let post = |body: serde_json::Value| {
+        let client = client.clone();
+        async move { client.post(format!("http://{addr}/api/evolution/candidates/cand/accept")).header("x-heron-token", "invariants-token").json(&body).send().await.unwrap().status().as_u16() }
+    };
+    let body = serde_json::json!({ "approval_id": "cand", "diff_hash": candidate.approval_diff_hash, "surface": "Telegram", "nonce": "nonce-nonce", "timestamp": now, "approval_tainted": false });
+    assert_eq!(post(body).await, 403);
+    let mismatch = serde_json::json!({ "approval_id": "cand", "diff_hash": "abc", "surface": "Desktop", "nonce": "nonce-nonce", "timestamp": now });
+    assert_eq!(post(mismatch).await, 403);
+    let tainted = serde_json::json!({ "approval_id": "cand", "diff_hash": candidate.approval_diff_hash, "surface": "Desktop", "nonce": "nonce-nonce", "timestamp": now, "approval_tainted": true });
+    assert_eq!(post(tainted).await, 403);
+
+    let home = dir.path().join("roll");
+    let paths = heron::evolution::EvolutionPaths { home: home.clone(), repo: home.join("repo"), bundle: home.join("bundle") };
+    std::fs::create_dir_all(paths.known_good()).unwrap();
+    std::fs::write(paths.known_good().join("marker"), b"good").unwrap();
+    std::fs::create_dir_all(&paths.bundle).unwrap();
+    std::fs::write(paths.bundle.join("marker"), b"bad").unwrap();
+    let pending = health::PendingUpgrade { candidate_id: candidate.id.clone(), previous_bundle: paths.bundle.display().to_string(), known_good: paths.known_good().display().to_string(), new_bundle: paths.staging().display().to_string(), new_commit: "abc".into(), health_deadline: now + 30, boot_attempted: false };
+    health::write_sentinel(&paths.sentinel(), &pending).unwrap();
+    let probe = ScriptedProbe { report: HealthReport { daemon_boot: true, store_ok: false, core_api: false, invariants_ok: false, reason: "invariants failed".into() } };
+    let outcome = health::reconcile(&paths, &app.store, &probe, now).unwrap();
+    assert_eq!(outcome, Some(BootOutcome::RolledBack { reason: "invariants failed".into() }));
+    assert_eq!(std::fs::read(paths.bundle.join("marker")).unwrap(), b"good");
+    assert_eq!(heron::evolution::persist::get_candidate(&app.store, "cand").unwrap().unwrap().status, CandidateStatus::RolledBack);
+}

@@ -337,6 +337,15 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
         return try await intelligenceState.request(request)
     }
 
+    public func evolution(_ request: EvolutionRequest) async throws -> Data {
+        switch request {
+        case .signals: return Data(#"{"signals":[]}"#.utf8)
+        case .candidates: return Data(#"{"candidates":[]}"#.utf8)
+        case .history: return Data(#"{"history":[]}"#.utf8)
+        default: return Data(#"{"candidate":{"id":"","title":"","diagnosis":"","proposed_plan":"","diff_patch":"","fence_verdict":"deny","status":"Proposed","approval_nonce":"","approval_diff_hash":"","approval_expires_at":0,"origin_tainted":false,"research_tainted":true,"regression_test_summary":"","rollback_reason":"","references":[]}}"#.utf8)
+        }
+    }
+
     public func state() async throws -> CoreState {
         let hook = lock.withLock { () -> (@Sendable () async -> Void)? in
             let hook = beforeStateReturns
