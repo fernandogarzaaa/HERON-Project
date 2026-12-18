@@ -143,19 +143,26 @@ impl HttpLlm {
         rb
     }
 
-    async fn chat_once(&self, model: &str, req: &ChatRequest, on_delta: DeltaFn<'_>) -> Result<ChatResponse, CallError> {
+    fn chat_body(&self, model: &str, req: &ChatRequest) -> Value {
         let mut body = json!({
             "model": model,
             "messages": req.messages,
             "stream": true,
             "stream_options": {"include_usage": true},
-            // Models that think before answering spend this allowance on the thinking too, so a small
-            // cap meant for a short answer would leave no room for the answer itself.
-            "max_tokens": req.max_tokens.unwrap_or(self.max_tokens).max(MIN_REPLY_TOKENS),
         });
+        // Models that think before answering spend this allowance on the thinking too, so a small
+        // cap meant for a short answer would leave no room for the answer itself.
+        // OpenAI's newer models refuse `max_tokens`; other servers (Ollama, vLLM) may know only that one.
+        let key = if url::Url::parse(&self.base_url).ok().and_then(|u| u.host_str().map(|h| h.eq_ignore_ascii_case("api.openai.com"))) == Some(true) { "max_completion_tokens" } else { "max_tokens" };
+        body[key] = json!(req.max_tokens.unwrap_or(self.max_tokens).max(MIN_REPLY_TOKENS));
         if !req.tools.is_empty() {
             body["tools"] = Value::Array(req.tools.clone());
         }
+        body
+    }
+
+    async fn chat_once(&self, model: &str, req: &ChatRequest, on_delta: DeltaFn<'_>) -> Result<ChatResponse, CallError> {
+        let body = self.chat_body(model, req);
         let resp = self.post("/chat/completions").json(&body).send().await.map_err(|e| CallError::retryable(format!("network error: {e}")))?;
         let status = resp.status();
         if !status.is_success() {
@@ -791,6 +798,30 @@ impl Llm for ScriptedLlm {
 mod tests {
     use super::*;
 
+    fn http_llm(base_url: &str) -> HttpLlm {
+        let mut cfg = Config::default();
+        cfg.llm.base_url = base_url.into();
+        HttpLlm::from_config(&cfg).unwrap()
+    }
+
+    #[test]
+    fn openai_is_asked_for_max_completion_tokens_because_it_refuses_max_tokens() {
+        let req = ChatRequest { messages: vec![Message::user("hi")], ..Default::default() };
+        let body = http_llm("https://api.openai.com/v1").chat_body("gpt-5.5", &req);
+        assert_eq!(body["max_completion_tokens"], 8192, "{body}");
+        assert!(body.get("max_tokens").is_none(), "OpenAI's newer models answer 400 to max_tokens: {body}");
+    }
+
+    #[test]
+    fn other_endpoints_keep_max_tokens() {
+        let req = ChatRequest { messages: vec![Message::user("hi")], max_tokens: Some(10), ..Default::default() };
+        for url in ["https://openrouter.ai/api/v1", "https://api.anthropic.com/v1", "http://localhost:11434/v1", "https://api.openai.com.evil.example/v1"] {
+            let body = http_llm(url).chat_body("m", &req);
+            assert_eq!(body["max_tokens"], MIN_REPLY_TOKENS, "{url}: {body}");
+            assert!(body.get("max_completion_tokens").is_none(), "{url}: {body}");
+        }
+    }
+
     #[test]
     fn accumulates_streamed_text_and_tool_calls() {
         let mut acc = StreamAccumulator::default();
@@ -948,9 +979,9 @@ mod tests {
         let cfg = Config { home: dir.path().join("home"), ..Default::default() };
         cfg.ensure_home().unwrap();
         cfg.store_api_key("sk-test").unwrap();
-        crate::config::FORBID_SECRET_READS.store(true, std::sync::atomic::Ordering::SeqCst);
+        crate::config::FORBID_SECRET_READS.set(true);
         let built = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| HttpLlm::from_config(&cfg)));
-        crate::config::FORBID_SECRET_READS.store(false, std::sync::atomic::Ordering::SeqCst);
+        crate::config::FORBID_SECRET_READS.set(false);
         let llm = built.expect("building the HTTP client read the API key").unwrap();
         assert_eq!(llm.key(), Some("sk-test"));
     }

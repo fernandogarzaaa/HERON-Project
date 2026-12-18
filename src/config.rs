@@ -8,9 +8,12 @@ use std::path::{Path, PathBuf};
 // Serialize read-modify-write operations on the legacy secrets file.
 static LEGACY_SECRETS_WRITE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
-/// When set, a secret read panics. Startup tests use it to prove the Keychain is not touched yet.
+// When set on a thread, a secret read on that thread panics. Startup tests use it to prove the
+// Keychain is not touched yet. It is per thread so a test holding it cannot trip a test running beside it.
 #[cfg(test)]
-pub(crate) static FORBID_SECRET_READS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+thread_local! {
+    pub(crate) static FORBID_SECRET_READS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
@@ -382,6 +385,24 @@ impl Default for Config {
     }
 }
 
+/// Each known provider's host and the environment variable that conventionally holds its key.
+const PROVIDER_KEY_VARS: [(&str, &str); 3] = [("openrouter.ai", "OPENROUTER_API_KEY"), ("api.openai.com", "OPENAI_API_KEY"), ("api.anthropic.com", "ANTHROPIC_API_KEY")];
+
+impl LlmConfig {
+    /// Keep the key variable from belonging to a different host than the endpoint. An environment key
+    /// wins over the saved one, so a known provider's variable left behind after the endpoint changed
+    /// would send that provider's key to the new host: a 401 at another known provider, a leaked key at
+    /// a custom one. A known endpoint gets its own provider's variable; any other host gets the neutral
+    /// `HERON_API_KEY`. A variable the user picked themselves is never touched.
+    pub fn align_key_env(&mut self) {
+        let Some(host) = url::Url::parse(&self.base_url).ok().and_then(|u| u.host_str().map(str::to_ascii_lowercase)) else { return };
+        if !PROVIDER_KEY_VARS.iter().any(|(_, var)| *var == self.api_key_env) {
+            return;
+        }
+        self.api_key_env = PROVIDER_KEY_VARS.iter().find(|(h, _)| *h == host).map_or("HERON_API_KEY", |(_, var)| var).to_string();
+    }
+}
+
 impl Default for LlmConfig {
     fn default() -> Self {
         LlmConfig {
@@ -661,6 +682,7 @@ impl Config {
         if let Ok(v) = std::env::var("HERON_MODE") {
             cfg.permissions.mode = v;
         }
+        cfg.llm.align_key_env();
         Ok(cfg)
     }
 
@@ -693,6 +715,7 @@ impl Config {
             }
             c
         };
+        cfg.llm.align_key_env();
         cfg.home = home;
         Ok(cfg)
     }
@@ -940,7 +963,7 @@ impl Config {
     /// Windows Credential Manager) where there is one; otherwise in an owner-only file in the Heron folder.
     pub fn secret(&self, name: &str) -> Option<String> {
         #[cfg(test)]
-        if FORBID_SECRET_READS.load(std::sync::atomic::Ordering::SeqCst) {
+        if FORBID_SECRET_READS.get() {
             panic!("a secret was read while startup must not touch the keychain");
         }
         vault::get(&self.home, name).or_else(|| self.file_secrets().get(name).and_then(|k| k.as_str()).filter(|k| !k.is_empty()).map(|k| k.to_string()))
@@ -1045,7 +1068,7 @@ impl Config {
     /// message: the OS's own text can name accounts, so it goes to the log only.
     pub fn vault_only_secret_checked(&self, name: &str) -> Result<Option<String>> {
         #[cfg(test)]
-        if FORBID_SECRET_READS.load(std::sync::atomic::Ordering::SeqCst) {
+        if FORBID_SECRET_READS.get() {
             panic!("a secret was read while startup must not touch the keychain");
         }
         if !self.vault_available() {
@@ -1901,6 +1924,34 @@ mod tests {
         std::fs::write(dir.path().join("config.toml"), "[agent]\nmax_repeats = 0\negress = \"open\"\negress_allow = [\"*.example.com\"]\ndeny_local_ports = [9000]\n").unwrap();
         let saved = Config::read_saved(dir.path()).unwrap().agent;
         assert_eq!((saved.max_repeats, saved.egress.as_str(), saved.egress_allow, saved.deny_local_ports), (0, "open", vec!["*.example.com".to_string()], vec![9000]));
+    }
+
+    fn key_var_after_loading(toml: &str) -> String {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("config.toml"), toml).unwrap();
+        Config::read_saved(dir.path()).unwrap().llm.api_key_env
+    }
+
+    #[test]
+    fn loading_a_config_whose_endpoint_and_key_variable_disagree_repairs_it() {
+        let anthropic = "[llm]\nbase_url = \"https://api.anthropic.com/v1\"\napi_key_env = \"OPENROUTER_API_KEY\"\n";
+        assert_eq!(key_var_after_loading(anthropic), "ANTHROPIC_API_KEY");
+        let openai = "[llm]\nbase_url = \"https://api.openai.com/v1\"\napi_key_env = \"ANTHROPIC_API_KEY\"\n";
+        assert_eq!(key_var_after_loading(openai), "OPENAI_API_KEY");
+        let agreeing = "[llm]\nbase_url = \"https://api.openai.com/v1\"\napi_key_env = \"OPENAI_API_KEY\"\n";
+        assert_eq!(key_var_after_loading(agreeing), "OPENAI_API_KEY");
+    }
+
+    #[test]
+    fn loading_never_sends_a_providers_key_variable_to_another_host() {
+        for host in ["http://localhost:11434/v1", "https://llm.example.com/v1", "https://api.openai.com.evil.example/v1"] {
+            for var in ["OPENROUTER_API_KEY", "OPENAI_API_KEY", "ANTHROPIC_API_KEY"] {
+                let t = format!("[llm]\nbase_url = \"{host}\"\napi_key_env = \"{var}\"\n");
+                assert_eq!(key_var_after_loading(&t), "HERON_API_KEY", "{var} at {host}");
+            }
+        }
+        let own = "[llm]\nbase_url = \"http://localhost:11434/v1\"\napi_key_env = \"MY_OWN_KEY\"\n";
+        assert_eq!(key_var_after_loading(own), "MY_OWN_KEY", "a variable the owner chose is kept");
     }
 
     #[test]

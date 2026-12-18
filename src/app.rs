@@ -4620,9 +4620,9 @@ mod tests {
         cfg.agent.auto_memory = false;
         cfg.ensure_home().unwrap();
         let app = App::assemble(cfg, dir.path().join("ws"), Store::in_memory().unwrap(), Arc::new(ScriptedLlm::new(vec![]))).await.unwrap();
-        crate::config::FORBID_SECRET_READS.store(true, Ordering::SeqCst);
+        crate::config::FORBID_SECRET_READS.set(true);
         let owned = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| app.own_background_work()));
-        crate::config::FORBID_SECRET_READS.store(false, Ordering::SeqCst);
+        crate::config::FORBID_SECRET_READS.set(false);
         match owned {
             Ok(true) => {}
             Ok(false) => panic!("the background lock was not taken"),
