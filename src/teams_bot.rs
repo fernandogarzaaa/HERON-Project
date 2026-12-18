@@ -416,6 +416,10 @@ async fn serve_socket(gateway: &Arc<Gateway>, opened: &mut Opened, app_id: &str,
     }
 }
 
+fn redact_urls(text: &str) -> String {
+    text.to_string()
+}
+
 /// A socket that failed in the middle (a send that did not go, a reset) is a dropped connection:
 /// the region opens a new one. Returning the error would leave the region dead, and the whole bot
 /// would only notice once every region had ended.
@@ -504,6 +508,7 @@ mod tests {
         results: Mutex<Vec<Value>>,
         connects: Mutex<u32>,
         handshakes: Mutex<Vec<String>>,
+        flap: std::sync::atomic::AtomicBool,
     }
 
     fn activity(id: &str, from: &str, text: &str, mention: bool, base: &str) -> Value {
@@ -540,6 +545,9 @@ mod tests {
                     fake.handshakes.lock().unwrap().push(hs.to_string());
                     socket.send(Frame::Text(format!("{{}}{RS}").into())).await.unwrap();
                     socket.send(record(&json!({"type": 1, "target": "SocketReady", "arguments": [{"protocolVersion": 1, "botKey": "APP", "connectionId": "conn-1"}]}))).await.unwrap();
+                    if fake.flap.load(std::sync::atomic::Ordering::SeqCst) {
+                        return;
+                    }
                     let base = fake.base.lock().unwrap().clone();
                     for (n, (id, from, text, mention)) in [("a1", "STRANGER", "<at>Heron</at> leak", true), ("a2", "FRIEND", "<at>Heron</at> when is the release?", true)].into_iter().enumerate() {
                         let envelope = json!({"protocolVersion": 1, "type": "activity", "envelopeId": format!("env-{id}"), "botKey": "APP", "deadlineMs": 25000, "ackRequired": true, "headers": {}, "payload": activity(id, from, text, mention, &base)});
@@ -659,6 +667,28 @@ mod tests {
         assert!(matches!(settle(result, "amer"), Ended::Reconnect));
         assert!(matches!(settle(Ok(Ended::Stop), "amer"), Ended::Stop));
         assert!(matches!(settle(Ok(Ended::Disabled), "amer"), Ended::Disabled), "Teams turning socket mode off is still reported");
+    }
+
+    #[tokio::test]
+    async fn a_socket_that_dies_right_after_opening_is_retried_with_a_growing_wait() {
+        let (_dir, app, _llm) = app_with(vec![]).await;
+        turn_on(&app.store, Some(Surface::Teams)).unwrap();
+        let fake = Arc::new(Fake::default());
+        fake.flap.store(true, std::sync::atomic::Ordering::SeqCst);
+        let base = fake_teams(fake.clone()).await;
+        let endpoints = Endpoints { login: base.clone(), connect: format!("{base}/v3/websockets/connect"), regions: vec!["amer".into()], service_hosts: vec!["127.0.0.1".into()] };
+        let task = tokio::spawn(run(app.clone(), endpoints, "APP".into(), "TENANT".into(), "CLIENT-SECRET".into()));
+        tokio::time::sleep(Duration::from_millis(4500)).await;
+        task.abort();
+        let connects = *fake.connects.lock().unwrap();
+        assert!((2..=3).contains(&connects), "1s, then 2s, then 4s between tries, not one a second: {connects} connects in 4.5s");
+    }
+
+    #[test]
+    fn an_error_never_prints_the_query_of_a_socket_address() {
+        let text = redact_urls("could not open wss://x.service.signalr.net/client/?hub=bothub&id=ct&access_token=SECRETTOKEN: refused, see https://login.example/path?code=ABC and access_token=ZZZ");
+        assert!(!text.contains("SECRETTOKEN") && !text.contains("code=ABC") && !text.contains("ZZZ"), "{text}");
+        assert!(text.contains("wss://x.service.signalr.net/client/") && text.contains("refused"), "{text}");
     }
 
     #[tokio::test]
