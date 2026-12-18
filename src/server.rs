@@ -604,6 +604,7 @@ fn apply_settings(body: &Value, cfg: &mut Config) -> std::result::Result<(), Api
             return Err(bad("The endpoint URL must start with http:// or https://"));
         }
         cfg.llm.base_url = v;
+        cfg.llm.align_key_env();
     }
     if let Some(v) = text("model").filter(|v| !v.is_empty()) {
         cfg.llm.model = v;
@@ -3817,6 +3818,46 @@ mod tests {
         // Removing and saving in one body leaves the new key.
         h.json("POST", "/settings", json!({"remove_api_key": true, "api_key": "sk-openai-new"})).await;
         assert_eq!(h.app.cfg().stored_api_key().as_deref(), Some("sk-openai-new"));
+    }
+
+    #[tokio::test]
+    async fn saving_an_endpoint_points_the_key_variable_at_the_same_provider() {
+        let h = harness(scripted(vec![]), true, |_| {}).await;
+        // The default key variable is OpenRouter's: an OpenRouter key in the environment would win over the
+        // saved Anthropic key and be sent to Anthropic, which answers 401.
+        assert_eq!(h.app.cfg().llm.api_key_env, "OPENROUTER_API_KEY");
+        h.json("POST", "/settings", json!({"api_key": "sk-ant-test", "base_url": "https://api.anthropic.com/v1"})).await;
+        assert_eq!(h.app.cfg().llm.api_key_env, "ANTHROPIC_API_KEY");
+        h.json("POST", "/settings", json!({"base_url": "https://api.openai.com/v1"})).await;
+        assert_eq!(h.app.cfg().llm.api_key_env, "OPENAI_API_KEY");
+        h.json("POST", "/settings", json!({"base_url": "https://openrouter.ai/api/v1"})).await;
+        assert_eq!(h.app.cfg().llm.api_key_env, "OPENROUTER_API_KEY");
+        // A variable the user chose themselves, or an endpoint of no known provider, is left as it is.
+        h.app.update_config(ConfigChange::edit(|c| c.llm.api_key_env = "MY_OWN_KEY".into())).unwrap();
+        h.json("POST", "/settings", json!({"base_url": "https://api.anthropic.com/v1"})).await;
+        h.json("POST", "/settings", json!({"base_url": "http://localhost:11434/v1"})).await;
+        assert_eq!(h.app.cfg().llm.api_key_env, "MY_OWN_KEY");
+    }
+
+    #[tokio::test]
+    async fn moving_to_a_custom_host_does_not_keep_a_providers_key_variable() {
+        let h = harness(scripted(vec![]), true, |_| {}).await;
+        for from in ["https://api.anthropic.com/v1", "https://api.openai.com/v1", "https://openrouter.ai/api/v1"] {
+            h.json("POST", "/settings", json!({"base_url": from})).await;
+            h.json("POST", "/settings", json!({"base_url": "http://localhost:11434/v1"})).await;
+            assert_eq!(h.app.cfg().llm.api_key_env, "HERON_API_KEY", "{from} key must not follow to localhost");
+        }
+    }
+
+    #[tokio::test]
+    async fn saving_again_repairs_an_endpoint_and_key_variable_that_already_disagree() {
+        let h = harness(scripted(vec![]), true, |_| {}).await;
+        h.app.update_config(ConfigChange::edit(|c| c.llm.base_url = "https://api.anthropic.com/v1".into())).unwrap();
+        h.app.update_config(ConfigChange::edit(|c| c.llm.api_key_env = "OPENROUTER_API_KEY".into())).unwrap();
+        assert_eq!(h.app.cfg().llm.api_key_env, "OPENROUTER_API_KEY");
+        h.json("POST", "/settings", json!({"base_url": "https://api.anthropic.com/v1", "model": "claude-sonnet-5-5"})).await;
+        assert_eq!(h.app.cfg().llm.api_key_env, "ANTHROPIC_API_KEY");
+        assert_eq!(Config::read_saved(&h.app.cfg().home).unwrap().llm.api_key_env, "ANTHROPIC_API_KEY", "and it is saved");
     }
 
     #[tokio::test]
