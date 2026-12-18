@@ -107,7 +107,6 @@ fn inv59_a_present_vault_value_is_never_overwritten() {
 /// remote-device route asks for `channel_policy("phone")`, which has no row, so a `phone-call`
 /// ceiling of read-only never applies and those turns run at ask.
 #[tokio::test]
-#[ignore = "counterexample: see orchestrate/heron-fixall/invariants.md#INV-67"]
 async fn inv67_the_phone_ceiling_applies_to_phone_turns() {
     let dir = tempfile::tempdir().unwrap();
     let mut cfg = Config { home: dir.path().join("home"), ..Default::default() };
