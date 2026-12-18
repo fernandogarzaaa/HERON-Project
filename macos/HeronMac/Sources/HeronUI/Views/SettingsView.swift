@@ -2,7 +2,7 @@ import SwiftUI
 import AppKit
 import HeronCore
 
-/// The standard Settings scene: nine tabs, 720 pt wide.
+/// The standard Settings scene: the settings tabs, 720 pt wide.
 public struct SettingsView: View {
     @Bindable var model: AppModel
 
@@ -43,6 +43,7 @@ struct SettingsTabContent: View {
                 case .usage: UsageTab(model: model)
                 case .voice: VoiceTab(model: model)
                 case .agentLink: AgentLinkTab(model: model)
+                case .virtualMachine: VMSectionView(workspace: model.state?.workspace ?? "")
                 }
             }
             .padding(Spacing.s6)
