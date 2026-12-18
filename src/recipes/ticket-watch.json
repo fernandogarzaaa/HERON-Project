@@ -13,7 +13,6 @@
     {"id": "check", "do": "if", "condition": "{{ steps.state.out }} == appeared",
      "then": [{"id": "appeared", "do": "notify", "title": "Page changed", "text": "\"[[phrase]]\" is now on [[url]]."}],
      "else": [{"id": "gone_check", "do": "if", "condition": "{{ steps.state.out }} == gone",
-               "then": [{"id": "gone", "do": "notify", "title": "Page changed", "text": "\"[[phrase]]\" is no longer on [[url]]."}],
-               "else": [{"id": "quiet", "do": "stop", "reason": "nothing changed since the last check"}]}]}
+               "then": [{"id": "gone", "do": "notify", "title": "Page changed", "text": "\"[[phrase]]\" is no longer on [[url]]."}]}]}
   ]
 }

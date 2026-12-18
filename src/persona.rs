@@ -86,16 +86,16 @@ fn validate(text: &str) -> Result<String> {
     Ok(crate::util::redact_secrets(text))
 }
 
-/// Write the character file without recording a version. Every caller outside this module goes
-/// through [`apply`], which records one.
-pub(crate) fn save(cfg: &Config, text: &str) -> Result<()> {
+/// Write the character file in place, for tests that set one up. `apply` stages and renames.
+#[cfg(test)]
+fn save(cfg: &Config, text: &str) -> Result<()> {
     let text = validate(text)?;
     cfg.ensure_home()?;
     std::fs::write(path(cfg), text)?;
     Ok(())
 }
 
-/// Remove the character file without recording a version. See [`save`].
+/// Remove the character file without recording a version.
 pub(crate) fn reset(cfg: &Config) -> Result<()> {
     let p = path(cfg);
     if p.exists() {
@@ -689,7 +689,8 @@ mod tests {
     fn a_file_edited_outside_heron_is_recorded_as_an_edit() {
         let (_d, cfg, s) = setup();
         ensure_current(&cfg, &s).unwrap();
-        save(&cfg, "# Who you are\n- Edited by hand in a text editor.").unwrap();
+        cfg.ensure_home().unwrap();
+        std::fs::write(path(&cfg), "# Who you are\n- Edited by hand in a text editor.").unwrap();
         let v = ensure_current(&cfg, &s).unwrap();
         assert_eq!(v.cause, Cause::Edit);
         assert!(v.persona_md.contains("Edited by hand"));
