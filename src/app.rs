@@ -4851,11 +4851,9 @@ mod tests {
     impl crate::llm::Llm for ProbeLlm {
         async fn chat(&self, req: crate::llm::ChatRequest, on_delta: crate::llm::DeltaFn<'_>) -> Result<crate::llm::ChatResponse> {
             let runs = self.runs.get().unwrap();
-            for origin in ["schedule", "automation"] {
-                for (id, _) in self.store.sessions_by_origin(origin).unwrap() {
-                    self.held.lock().unwrap().push((origin.to_string(), runs.contains(&id)));
-                }
-            }
+            let newest = ["schedule", "automation"].iter().filter_map(|origin| self.store.sessions_by_origin(origin).unwrap().into_iter().next()).max_by_key(|(_, updated)| *updated);
+            let origin = newest.as_ref().map(|(id, _)| self.store.session_origin(id).unwrap_or_default()).unwrap_or_default();
+            self.held.lock().unwrap().push((origin, newest.is_some_and(|(id, _)| runs.contains(&id))));
             self.inner.chat(req, on_delta).await
         }
 
