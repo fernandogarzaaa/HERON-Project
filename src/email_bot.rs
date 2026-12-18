@@ -619,6 +619,19 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_reply_sent_again_after_a_lost_acknowledgement_carries_the_same_message_id() {
+        let messages = Arc::new(Mutex::new(vec![]));
+        let mailbox = Mailbox { address: ME.into(), imap_host: "127.0.0.1".into(), imap_port: 1, smtp_host: "127.0.0.1".into(), smtp_port: fake_smtp(messages.clone()).await };
+        let smtp = Smtp { mailbox, password: "P".into(), store: crate::store::Store::in_memory().unwrap() };
+        for text in ["Friday.", "Friday.", "Monday."] {
+            assert!(matches!(smtp.post("sam@example.org", Some("t1"), text).await, Delivery::Sent(_)));
+        }
+        let ids: Vec<String> = messages.lock().unwrap().iter().map(|m| header_value(m, "Message-ID")).collect();
+        assert_eq!(ids[0], ids[1], "the retry of one reply is the same mail to the receiving server, which drops the second");
+        assert_ne!(ids[0], ids[2], "a different reply is a different mail");
+    }
+
+    #[tokio::test]
     async fn a_server_that_goes_silent_during_idle_ends_the_session_within_the_bound() {
         let (_dir, app, _llm) = app_with(vec![]).await;
         turn_on(&app.store, Some(Surface::Email)).unwrap();
