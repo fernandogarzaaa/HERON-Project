@@ -1743,7 +1743,7 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
-    async fn a_shared_room_prompt_does_not_point_at_the_owners_recent_activity_but_a_dm_does() {
+    async fn a_channel_prompt_does_not_point_at_the_owners_recent_activity() {
         let dir = tempfile::tempdir().unwrap();
         let mut cfg = Config { home: dir.path().join("home"), ..Default::default() };
         cfg.agent.auto_memory = false;
@@ -1766,7 +1766,7 @@ pub(crate) mod tests {
         until("the dm is answered", || rec.posts.lock().unwrap().len() == 2).await;
         let text = |i: usize| llm.requests.lock().unwrap()[i].messages.iter().filter_map(|m| m.content.clone()).collect::<Vec<_>>().join("\n");
         assert!(!text(0).contains("recent_activity"), "a room is not told how to read the owner's folder activity");
-        assert!(text(1).contains("recent_activity"), "the owner's own DM keeps the hint");
+        assert!(!text(1).contains("recent_activity"), "a bot DM is a channel session too");
     }
 
     #[test]
