@@ -1655,7 +1655,7 @@ impl Store {
     }
 
     /// Deletes a task and its finished work plans. `None` when there is no such task, otherwise how many
-    /// plans went with it. Refused (`TaskBusy`) while a plan is live or a trigger still holds a receipt for one.
+    /// plans went with it. Refused (`TaskBusy`) while a plan is live or a trigger is bound to the task.
     pub fn delete_task(&self, id: i64) -> Result<Option<usize>> {
         let mut db = self.db();
         let tx = db.transaction()?;
@@ -1665,6 +1665,10 @@ impl Store {
         let live: i64 = tx.query_row("SELECT COUNT(*) FROM executions WHERE task_id=? AND phase IN ('ready','running','waiting_approval','interrupted','verifying')", [id], |r| r.get(0))?;
         if live > 0 {
             bail!(TaskBusy(format!("{live} work plan(s) of this task are still active. Cancel them first.")));
+        }
+        let workflows = tx.prepare("SELECT workflow FROM schedules WHERE workflow<>''")?.query_map([], |r| r.get::<_, String>(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
+        if workflows.iter().any(|w| serde_json::from_str::<serde_json::Value>(w).ok().and_then(|v| v.get("execution_task")?.as_i64()) == Some(id)) {
+            bail!(TaskBusy("a trigger is bound to this task. Remove the trigger first.".into()));
         }
         let plans = "SELECT id FROM executions WHERE task_id=?";
         let receipts: i64 = tx.query_row(&format!("SELECT COUNT(*) FROM trigger_receipts WHERE execution_id IN ({plans})"), [id], |r| r.get(0))?;

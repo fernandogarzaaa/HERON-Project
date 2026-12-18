@@ -164,7 +164,6 @@ fn inv37_deleting_a_conversation_leaves_nothing_behind() {
 /// delete; `tasks.id` is a rowid without AUTOINCREMENT, so the next task takes the same id and the
 /// trigger now runs for it.
 #[test]
-#[ignore = "counterexample: see orchestrate/heron-fixall/invariants.md#INV-38"]
 fn inv38_a_trigger_never_moves_to_another_task() {
     let store = Store::in_memory().unwrap();
     let task = store.add_task("Pay the rent", "", 1, None).unwrap();
