@@ -947,8 +947,15 @@ impl Config {
         if let Some(cached) = cache.get(home) {
             return Ok(cached.clone());
         }
-        match vault::get_checked(home, "heron_db_key") {
-            Ok(Some(existing)) => {
+        // A sandboxed process can leave the Security framework waiting on a prompt nobody can
+        // answer. Give the store a moment, then a fresh home keeps the key in a file.
+        let read = vault_answer({
+            let home = home.to_path_buf();
+            move || vault::get_checked(&home, "heron_db_key")
+        });
+        let fresh = !home.join("heron.db").exists() && !home.join("db.key").is_file();
+        match read {
+            Some(Ok(Some(existing))) => {
                 let existing = existing.trim().to_string();
                 if database_key_ok(&existing) {
                     cache.insert(home.to_path_buf(), existing.clone());
@@ -959,21 +966,21 @@ impl Config {
                     anyhow::bail!("the database key stored in {} is not a 64-digit hex key; refusing to replace it", vault::NAME);
                 }
             }
-            Ok(None) => {}
+            Some(Ok(None)) => {}
             // A key may already be stored; minting now would overwrite it and orphan the database.
             // A fresh home is the exception: nothing exists to orphan, and the read can fail because
             // this process is sandboxed away from the Keychain. The file key below is then the copy.
-            Err(e) if vault_usable(home) => {
-                // A fresh home has nothing to orphan. A sandboxed process is refused the Keychain
-                // outright, which is not a locked store that might already hold the key.
+            Some(Err(e)) if vault_usable(home) => {
                 let lower = e.to_ascii_lowercase();
-                let blocked = ["operation not permitted", "not allowed", "notallowed", "sandbox", "osstatus", "interaction", "errsec"].iter().any(|m| lower.contains(m));
-                let fresh = !home.join("heron.db").exists() && !home.join("db.key").is_file();
+                let blocked = ["operation not permitted", "not allowed", "notallowed", "sandbox", "osstatus", "interaction", "errsec", "did not answer"].iter().any(|m| lower.contains(m));
                 if !(blocked && fresh) {
                     anyhow::bail!("could not read the database key from {}: {e}", vault::NAME);
                 }
             }
-            Err(_) => {}
+            None if vault_usable(home) && !fresh => {
+                anyhow::bail!("could not read the database key from {}: the credential store did not answer", vault::NAME);
+            }
+            Some(Err(_)) | None => {}
         }
         let file = home.join("db.key");
         if let Ok(text) = std::fs::read_to_string(&file) {
@@ -984,7 +991,13 @@ impl Config {
             }
         }
         let key = new_database_key();
-        if vault::set(home, "heron_db_key", &key) {
+        let stored = vault_answer({
+            let home = home.to_path_buf();
+            let key = key.clone();
+            move || vault::set(&home, "heron_db_key", &key)
+        })
+        .unwrap_or(false);
+        if stored {
             let _ = std::fs::remove_file(&file);
             cache.insert(home.to_path_buf(), key.clone());
             return Ok(key);
@@ -1558,6 +1571,16 @@ fn vault_usable(home: &Path) -> bool {
     }
     let _ = home;
     cfg!(any(target_os = "macos", windows))
+}
+
+/// Run one credential-store call and give up if it has not answered. The Security framework waits
+/// when a sandboxed process is not allowed to show the Keychain prompt.
+fn vault_answer<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> Option<T> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::Builder::new().name("heron-vault".into()).spawn(move || {
+        let _ = tx.send(work());
+    }).ok()?;
+    rx.recv_timeout(std::time::Duration::from_secs(2)).ok()
 }
 
 fn database_key_ok(text: &str) -> bool {

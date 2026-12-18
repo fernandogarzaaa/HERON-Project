@@ -310,6 +310,7 @@ impl McpClient {
             Ok(Err(_)) => bail!("{}", self.exited_message().await),
             Err(_) => {
                 self.pending.lock().unwrap().remove(&id);
+                tokio::task::yield_now().await;
                 let note = self.stderr_log.lock().unwrap().trim().to_string();
                 if note.is_empty() {
                     bail!("MCP server '{}' timed out on {method}", self.name)
