@@ -106,7 +106,7 @@ impl Surface {
         }
     }
 
-    fn key(self, what: &str) -> String {
+    pub(crate) fn key(self, what: &str) -> String {
         format!("bot:{}:{what}", self.name())
     }
 

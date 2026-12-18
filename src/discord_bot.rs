@@ -131,19 +131,33 @@ fn thread_parent(channel: &Value) -> String {
 /// the answer where `bot_channel` reads it: an allowed channel covers its threads. Best effort: when
 /// Discord cannot say, the thread is simply not covered.
 async fn learn_parent(discord: &Discord, store: &crate::store::Store, heard: &Heard) {
-    learn_parent_within(discord, store, heard, Duration::from_secs(30)).await;
+    learn_parent_within(discord, store, heard, PARENT_WAIT).await;
 }
+
+/// The read loop waits on this lookup, so it is short; a failed one is not asked again for a while.
+const PARENT_WAIT: Duration = Duration::from_secs(5);
+const PARENT_RETRY_SECS: i64 = 10 * 60;
 
 async fn learn_parent_within(discord: &Discord, store: &crate::store::Store, heard: &Heard, wait: Duration) {
     if heard.direct || !heard.mentioned || heard.from_bot {
         return;
     }
     let key = Surface::Discord.parent_key(&heard.chat_id);
-    if store.kv_get(&key).is_some() {
+    if store.kv_get(&key).is_some() || bot_channel::allowed(store, Surface::Discord, &heard.account_id, &heard.chat_id, &heard.sender_id) {
         return;
     }
-    if let Ok(Ok(channel)) = tokio::time::timeout(wait, discord.get(&format!("/channels/{}", heard.chat_id))).await {
-        let _ = store.kv_set(&key, &thread_parent(&channel));
+    let failed_key = Surface::Discord.key(&format!("parent_failed:{}", heard.chat_id));
+    let now = crate::util::now_ts();
+    if store.kv_get(&failed_key).and_then(|at| at.parse::<i64>().ok()).is_some_and(|at| now - at < PARENT_RETRY_SECS) {
+        return;
+    }
+    match tokio::time::timeout(wait, discord.get(&format!("/channels/{}", heard.chat_id))).await {
+        Ok(Ok(channel)) => {
+            let _ = store.kv_set(&key, &thread_parent(&channel));
+        }
+        _ => {
+            let _ = store.kv_set(&failed_key, &now.to_string());
+        }
     }
 }
 
