@@ -40,6 +40,7 @@ public final class AppModel {
     public let client: any CoreClientProtocol
     public let preferences: DisplayPreferences
     public let avatar: AvatarModel
+    /// Feeds the project picker. Sheets take their own from `makeIntelligenceStore()`.
     public let intelligence: IntelligenceStore
     public let chat: ChatStore
     public let approvals: ApprovalsStore
@@ -188,6 +189,9 @@ public final class AppModel {
     }
 
     // MARK: Start
+
+    /// A store for one sheet, so an error or an open plan in one sheet never shows in another.
+    public func makeIntelligenceStore() -> IntelligenceStore { IntelligenceStore(client: client) }
 
     public func bootstrap() async {
         // First, so nothing the core publishes while the screens load is missed: its scheduler runs

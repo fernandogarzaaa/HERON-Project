@@ -7,10 +7,15 @@ public final class IntelligenceStore {
     public private(set) var projects: [IntelligenceProject] = []
     public private(set) var context: [ProjectContextEntry] = []
     public private(set) var executions: [IntelligenceExecution] = []
-    public private(set) var detail: IntelligenceExecutionDetail?
+    public private(set) var detail: IntelligenceExecutionDetail? { didSet { generation += 1 } }
     public private(set) var error: String?
     public private(set) var notice: String?
     public private(set) var busy = false
+    /// Set after `pollFailureLimit` polls in a row fail, and cleared by the next poll that works.
+    public private(set) var pollWarning: String?
+    public static let pollFailureLimit = 3
+    private var generation = 0
+    private var pollFailures = 0
     public var selectedProject: Int?
     private let client: any CoreClientProtocol
     public init(client: any CoreClientProtocol) { self.client = client }
@@ -26,7 +31,7 @@ public final class IntelligenceStore {
     }
     private func perform(_ action: () async throws -> Void) async {
         guard !busy else { return }
-        busy = true; error = nil
+        busy = true; error = nil; generation += 1
         defer { busy = false }
         do { try await action() } catch { self.error = error.localizedDescription }
     }
@@ -36,12 +41,14 @@ public final class IntelligenceStore {
             executions = try await fetch(.executions(selectedProject), as: Executions.self).executions
         }
     }
-    public func saveProject(id: Int? = nil, name: String, summary: String, archived: Bool = false) async {
+    @discardableResult
+    public func saveProject(id: Int? = nil, name: String, summary: String, archived: Bool = false) async -> Int? {
+        var saved: Int?
         await perform {
-            let project = try await fetch(.saveProject(id, name: name, summary: summary, archived: archived), as: IntelligenceProject.self)
-            selectedProject = project.id
+            saved = try await fetch(.saveProject(id, name: name, summary: summary, archived: archived), as: IntelligenceProject.self).id
             projects = try await fetch(.projects, as: Projects.self).projects
         }
+        return saved
     }
     public func loadContext(project: Int) async {
         await perform { context = try await fetch(.context(project), as: Entries.self).entries }
@@ -68,6 +75,29 @@ public final class IntelligenceStore {
     }
     public func openExecution(id: String) async {
         await perform { detail = try await fetch(.execution(id)) }
+    }
+    /// The poll: it neither takes the busy flag nor clears the error, so it cannot drop an owner's click
+    /// or wipe a message they are reading. A result that lands after an action started is dropped,
+    /// because it was read before the action and would put old data back.
+    public func refreshExecution(id: String) async {
+        let started = generation
+        do {
+            let fresh = try await fetch(.execution(id), as: IntelligenceExecutionDetail.self)
+            guard generation == started, detail?.execution.id == id else { return }
+            pollFailures = 0; pollWarning = nil
+            detail = fresh
+        } catch {
+            guard generation == started else { return }
+            pollFailures += 1
+            if pollFailures >= Self.pollFailureLimit {
+                pollWarning = "Heron can't refresh this plan right now. What you see may be out of date."
+            }
+        }
+    }
+    /// The execution the sheet should keep refreshing, or nil once nothing more can change by itself.
+    public var liveExecutionID: String? {
+        guard let execution = detail?.execution, execution.phase.isLive else { return nil }
+        return execution.id
     }
     public func executionAction(_ request: IntelligenceRequest) async {
         await perform { detail = try await fetch(request) }

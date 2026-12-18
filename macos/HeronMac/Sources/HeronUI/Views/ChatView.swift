@@ -37,7 +37,9 @@ struct ChatView: View {
             composer
         }
         .task { await model.intelligence.load() }
-        .sheet(isPresented: $showsProjects) { IntelligenceProjectsView(store: model.intelligence) }
+        .sheet(isPresented: $showsProjects, onDismiss: { Task { await model.intelligence.load() } }) {
+            SheetStore(model: model) { IntelligenceProjectsView(store: $0) }
+        }
         .onExitCommand { Task { await chat.stop() } }
         .task(id: chat.answeredElsewhere) {
             guard chat.answeredElsewhere else { return }

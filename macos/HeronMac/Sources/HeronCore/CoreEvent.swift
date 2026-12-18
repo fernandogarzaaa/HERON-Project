@@ -77,3 +77,16 @@ public enum CoreError: Error, Sendable, Equatable {
     case coreStopped(details: String)
     case failed(String)
 }
+
+extension CoreError: LocalizedError {
+    public var errorDescription: String? {
+        switch self {
+        case .failed(let message): message
+        case .notFound: "That item no longer exists."
+        case .sessionBusy: "Heron is still working on this conversation."
+        case .riskNoticeNotAccepted: "Accept the risk notice first."
+        case .riskNoticeOutdated: "The risk notice was updated."
+        case .coreStopped: "Heron's core isn't running."
+        }
+    }
+}
