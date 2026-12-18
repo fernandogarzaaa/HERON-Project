@@ -349,7 +349,7 @@ pub const SCHEMA_VERSION: i64 = STEPS.len() as i64;
 type Step = fn(&Connection) -> Result<()>;
 
 /// One entry per data format, in order. Step N takes a database from format N-1 to format N.
-const STEPS: &[Step] = &[to_v1, to_v2, to_v3, to_v4, to_v5, to_v6, to_v7, to_v8, to_v9, to_v10, intelligence::migrate, to_v12];
+const STEPS: &[Step] = &[to_v1, to_v2, to_v3, to_v4, to_v5, to_v6, to_v7, to_v8, to_v9, to_v10, intelligence::migrate, to_v12, to_v13];
 
 /// Format 1: what Heron 0.1.0 shipped.
 const SCHEMA_V1: &str = r#"
@@ -890,6 +890,18 @@ fn to_v12(conn: &Connection) -> Result<()> {
         }
     }
     conn.execute_batch("CREATE INDEX IF NOT EXISTS idx_knowledge_sender ON knowledge(sender, ts);")?;
+    Ok(())
+}
+
+/// To format 13: the conversation a scheduled run wrote to (`job_runs.session_id`, NULL for runs made
+/// before and after the conversation is deleted) and why an approval asked (`approvals.ask_reason`).
+fn to_v13(conn: &Connection) -> Result<()> {
+    if !has_column(conn, "job_runs", "session_id") {
+        conn.execute_batch("ALTER TABLE job_runs ADD COLUMN session_id TEXT;")?;
+    }
+    if !has_column(conn, "approvals", "ask_reason") {
+        conn.execute_batch("ALTER TABLE approvals ADD COLUMN ask_reason TEXT NOT NULL DEFAULT '';")?;
+    }
     Ok(())
 }
 
@@ -3685,7 +3697,7 @@ mod upgrade_tests {
             conn.execute("INSERT INTO knowledge(source, ref, title, body, ts) VALUES ('mail', '<a@b>', 'Rent', 'due', 5)", []).unwrap();
         }
         let s = Store::open(&db).unwrap();
-        assert_eq!(s.schema_version().unwrap(), 12);
+        assert_eq!(s.schema_version().unwrap(), SCHEMA_VERSION);
         let row: (String, Option<String>, Option<bool>) =
             s.db().query_row("SELECT title, sender, dmarc_pass FROM knowledge WHERE ref='<a@b>'", [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).unwrap();
         assert_eq!(row, ("Rent".to_string(), None, None));
@@ -3698,9 +3710,31 @@ mod upgrade_tests {
     }
 
     #[test]
-    fn a_new_database_starts_at_format_12_with_the_mail_sender_columns() {
+    fn job_run_session_and_ask_reason_columns_upgrade() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("heron.db");
+        {
+            let mut conn = crate::test_isolation::open_connection(&db).unwrap();
+            migrate(&mut conn, &STEPS[..12]).unwrap();
+            assert_eq!(user_version(&conn).unwrap(), 12);
+            assert!(!has_column(&conn, "job_runs", "session_id"));
+            assert!(!has_column(&conn, "approvals", "ask_reason"));
+            conn.execute("INSERT INTO job_runs(schedule_id, name, due_at, started_at, status) VALUES (7, 'digest', 1, 2, 'ok')", []).unwrap();
+            conn.execute("INSERT INTO approvals(ts, session_id, tool, args, summary, detail, risk) VALUES (5, 's', 'shell', '{}', 'run it', '', 'exec')", []).unwrap();
+        }
+        let s = Store::open(&db).unwrap();
+        assert_eq!(s.schema_version().unwrap(), 13);
+        let run: (String, Option<String>) = s.db().query_row("SELECT name, session_id FROM job_runs WHERE schedule_id=7", [], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
+        assert_eq!(run, ("digest".to_string(), None), "the old run keeps its row and links to no conversation");
+        let approval: (String, String) = s.db().query_row("SELECT summary, ask_reason FROM approvals", [], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
+        assert_eq!(approval, ("run it".to_string(), String::new()), "the old approval keeps its row and has an empty reason");
+        to_v13(&s.db()).unwrap();
+    }
+
+    #[test]
+    fn a_new_database_starts_at_the_current_format_with_the_mail_sender_columns() {
         let s = Store::in_memory().unwrap();
-        assert_eq!(s.schema_version().unwrap(), 12);
+        assert_eq!(s.schema_version().unwrap(), SCHEMA_VERSION);
         assert!(has_column(&s.db(), "knowledge", "sender"));
         assert!(has_column(&s.db(), "knowledge", "dmarc_pass"));
         assert!(has_column(&s.db(), "suggestions", "kind"));
@@ -3712,7 +3746,7 @@ mod upgrade_tests {
         let s = Store::in_memory().unwrap();
         let text = shape(&s.db()).join("\n");
         let fingerprint: String = Sha256::digest(text.as_bytes()).iter().take(8).map(|b| format!("{b:02x}")).collect();
-        assert_eq!((SCHEMA_VERSION, fingerprint.as_str()), (12, "a4677e8a973adb11"), "the schema is now:\n{text}");
+        assert_eq!((SCHEMA_VERSION, fingerprint.as_str()), (13, "0000000000000000"), "the schema is now:\n{text}");
     }
 
     fn parked(s: &Store, n: usize) -> i64 {
