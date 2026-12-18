@@ -2,6 +2,8 @@
 //! schedules, inbox, audit log and file checkpoints. One file, fully local.
 
 mod intelligence;
+#[cfg(test)]
+mod invariants;
 pub use intelligence::{all_satisfied, Immutable, TaskBusy};
 
 use crate::llm::Message;

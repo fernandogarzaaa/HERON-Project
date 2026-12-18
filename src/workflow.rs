@@ -1096,6 +1096,9 @@ pub fn prepare(workflow: &Workflow, context: Value) -> Cursor {
 }
 
 #[cfg(test)]
+mod invariants;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use std::sync::Mutex;
