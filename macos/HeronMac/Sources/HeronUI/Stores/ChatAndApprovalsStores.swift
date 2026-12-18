@@ -691,7 +691,7 @@ public final class ChatStore {
         case .runEnd:
             endRun()
             Task { await loadSessions() }
-        case .usage, .model, .notice, .notification, .presence, .speak, .learned, .verdict, .resync:
+        case .usage, .model, .notice, .notification, .presence, .speak, .learned, .verdict, .resync, .feedbackTick, .contextPressure, .sessionHandoff:
             break
         }
     }

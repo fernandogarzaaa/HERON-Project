@@ -29,6 +29,9 @@ struct ChatView: View {
                 if let error = chat.projectError { Text(error).font(.caption).foregroundStyle(.red) }
                 Text("Project context follows this conversation. Confirmed global memories remain shared.").font(.caption).foregroundStyle(.secondary)
             }.padding(12)
+            if model.organism.continuity.isVisible {
+                OrganismContinuityBar(store: model.organism)
+            }
             if chat.messages.isEmpty && !chat.isRunning {
                 firstConversation
             } else {

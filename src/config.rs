@@ -339,6 +339,23 @@ pub struct AgentConfig {
     /// a loop and returns only what it prints (docs/designs/code-mode.md). Every call inside it goes
     /// through the same permission gate as a direct call. On by default; `false` removes the tool.
     pub code_mode: bool,
+    /// Model context window, in tokens, for session-handoff pressure. 0 uses `context_tokens`.
+    #[serde(default)]
+    pub model_context_limit: u64,
+    /// Fraction of the context window that freezes the session and hands the run to a fresh one.
+    #[serde(default = "default_handoff_threshold")]
+    pub handoff_threshold: f64,
+    /// How many feedback-loop iterations one persistent run may take before it stops.
+    #[serde(default = "default_organism_iterations")]
+    pub organism_max_iterations: u32,
+}
+
+fn default_handoff_threshold() -> f64 {
+    0.82
+}
+
+fn default_organism_iterations() -> u32 {
+    8
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -502,6 +519,9 @@ impl Default for AgentConfig {
             read_replies_aloud: false,
             urgent_senders: vec![],
             code_mode: true,
+            model_context_limit: 0,
+            handoff_threshold: default_handoff_threshold(),
+            organism_max_iterations: default_organism_iterations(),
         }
     }
 }
@@ -521,6 +541,12 @@ impl AgentConfig {
         }
         if self.deny_local_ports.contains(&0) {
             bail!("Port 0 can't be denied.");
+        }
+        if !self.handoff_threshold.is_finite() || self.handoff_threshold <= 0.0 || self.handoff_threshold > 1.0 {
+            bail!("handoff_threshold must be greater than 0 and at most 1.");
+        }
+        if self.organism_max_iterations == 0 {
+            bail!("organism_max_iterations must be at least 1.");
         }
         Ok(())
     }

@@ -351,7 +351,7 @@ pub const SCHEMA_VERSION: i64 = STEPS.len() as i64;
 type Step = fn(&Connection) -> Result<()>;
 
 /// One entry per data format, in order. Step N takes a database from format N-1 to format N.
-const STEPS: &[Step] = &[to_v1, to_v2, to_v3, to_v4, to_v5, to_v6, to_v7, to_v8, to_v9, to_v10, intelligence::migrate, to_v12, to_v13];
+const STEPS: &[Step] = &[to_v1, to_v2, to_v3, to_v4, to_v5, to_v6, to_v7, to_v8, to_v9, to_v10, intelligence::migrate, to_v12, to_v13, to_v14];
 
 /// Format 1: what Heron 0.1.0 shipped.
 const SCHEMA_V1: &str = r#"
@@ -941,6 +941,49 @@ fn to_v13(conn: &Connection) -> Result<()> {
     if !has_column(conn, "approvals", "ask_reason") {
         conn.execute_batch("ALTER TABLE approvals ADD COLUMN ask_reason TEXT NOT NULL DEFAULT '';")?;
     }
+    Ok(())
+}
+
+/// To format 14: durable organism runs, their feedback-loop iterations, and session handoff capsules.
+/// A run outlives the daemon, sleep, and the conversation that was holding it. Handoff rows keep the
+/// taint bit in their own column so a capsule cannot be reread as clean.
+fn to_v14(conn: &Connection) -> Result<()> {
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS persistent_runs(
+           id TEXT PRIMARY KEY,
+           status TEXT NOT NULL,
+           session_id TEXT NOT NULL,
+           tainted INTEGER NOT NULL DEFAULT 0,
+           busy INTEGER NOT NULL DEFAULT 0,
+           updated_at INTEGER NOT NULL,
+           body TEXT NOT NULL);
+         CREATE INDEX IF NOT EXISTS idx_persistent_runs_status ON persistent_runs(status, updated_at);
+         CREATE TABLE IF NOT EXISTS feedback_iterations(
+           id INTEGER PRIMARY KEY,
+           run_id TEXT NOT NULL,
+           session_id TEXT NOT NULL,
+           n INTEGER NOT NULL,
+           action TEXT NOT NULL,
+           observation TEXT NOT NULL,
+           verdict TEXT NOT NULL,
+           retry_strategy TEXT NOT NULL DEFAULT '',
+           detail TEXT NOT NULL DEFAULT '{}',
+           created_at INTEGER NOT NULL);
+         CREATE INDEX IF NOT EXISTS idx_feedback_run ON feedback_iterations(run_id, n);
+         CREATE TABLE IF NOT EXISTS session_handoffs(
+           id INTEGER PRIMARY KEY,
+           run_id TEXT NOT NULL,
+           from_session_id TEXT NOT NULL,
+           to_session_id TEXT NOT NULL,
+           generation INTEGER NOT NULL,
+           reason TEXT NOT NULL,
+           capsule TEXT NOT NULL,
+           tainted INTEGER NOT NULL,
+           taint_sources TEXT NOT NULL,
+           created_at INTEGER NOT NULL,
+           UNIQUE(run_id, generation));
+         CREATE INDEX IF NOT EXISTS idx_handoff_run ON session_handoffs(run_id, generation);",
+    )?;
     Ok(())
 }
 
@@ -3900,7 +3943,7 @@ mod upgrade_tests {
             conn.execute("INSERT INTO approvals(ts, session_id, tool, args, summary, detail, risk) VALUES (5, 's', 'shell', '{}', 'run it', '', 'exec')", []).unwrap();
         }
         let s = Store::open(&db).unwrap();
-        assert_eq!(s.schema_version().unwrap(), 13);
+        assert_eq!(s.schema_version().unwrap(), SCHEMA_VERSION);
         let run: (String, Option<String>) = s.db().query_row("SELECT name, session_id FROM job_runs WHERE schedule_id=7", [], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
         assert_eq!(run, ("digest".to_string(), None), "the old run keeps its row and links to no conversation");
         let approval: (String, String) = s.db().query_row("SELECT summary, ask_reason FROM approvals", [], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
@@ -3945,6 +3988,9 @@ mod upgrade_tests {
         assert!(has_column(&s.db(), "knowledge", "sender"));
         assert!(has_column(&s.db(), "knowledge", "dmarc_pass"));
         assert!(has_column(&s.db(), "suggestions", "kind"));
+        assert!(has_column(&s.db(), "persistent_runs", "tainted"));
+        assert!(has_column(&s.db(), "feedback_iterations", "verdict"));
+        assert!(has_column(&s.db(), "session_handoffs", "taint_sources"));
     }
 
     #[test]
@@ -3953,7 +3999,7 @@ mod upgrade_tests {
         let s = Store::in_memory().unwrap();
         let text = shape(&s.db()).join("\n");
         let fingerprint: String = Sha256::digest(text.as_bytes()).iter().take(8).map(|b| format!("{b:02x}")).collect();
-        assert_eq!((SCHEMA_VERSION, fingerprint.as_str()), (13, "027900062e90e5ce"), "the schema is now:\n{text}");
+        assert_eq!((SCHEMA_VERSION, fingerprint.as_str()), (14, "71cd2f25b462d22d"), "the schema is now:\n{text}");
     }
 
     fn parked(s: &Store, n: usize) -> i64 {
