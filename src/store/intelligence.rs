@@ -54,19 +54,19 @@ impl Store {
     }
 
     pub fn execution(&self, id: &str) -> Result<Option<Execution>> {
-        let raw: Option<String> = self.db().query_row("SELECT payload FROM executions WHERE id=?", [id], |r| r.get(0)).optional()?;
+        let raw: Option<String> = self.read().query_row("SELECT payload FROM executions WHERE id=?", [id], |r| r.get(0)).optional()?;
         raw.map(|r| self.open_intelligence(&r)).transpose()
     }
 
     pub fn executions(&self, project_id: Option<i64>, task_id: Option<i64>) -> Result<Vec<Execution>> {
-        let db = self.db();
+        let db = self.read();
         let mut query = db.prepare("SELECT payload FROM executions WHERE (? IS NULL OR project_id=?) AND (? IS NULL OR task_id=?) ORDER BY rowid DESC LIMIT 100")?;
         let rows = query.query_map(params![project_id,project_id,task_id,task_id], |r| r.get::<_,String>(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
         rows.iter().map(|r| self.open_intelligence(r)).collect()
     }
 
     pub fn execution_detail(&self, id: &str) -> Result<Option<ExecutionDetail>> {
-        let mut guard = self.db();
+        let mut guard = self.read();
         let db = guard.transaction()?;
         let raw: Option<String> = db.query_row("SELECT payload FROM executions WHERE id=?",[id],|r|r.get(0)).optional()?;
         let Some(raw) = raw else { return Ok(None) };
@@ -107,7 +107,7 @@ impl Store {
     }
 
     pub(crate) fn execution_cancelled(&self, id: &str) -> Result<bool> {
-        Ok(self.db().query_row("SELECT cancel_requested FROM executions WHERE id=?", [id], |r| r.get(0))?)
+        Ok(self.read().query_row("SELECT cancel_requested FROM executions WHERE id=?", [id], |r| r.get(0))?)
     }
 
     /// A cancelled run stopped a step that had started and recorded no answer: its effect is unknown.
@@ -177,7 +177,7 @@ impl Store {
     }
 
     pub(crate) fn execution_checkpoint(&self, id: &str) -> Result<Option<serde_json::Value>> {
-        let raw: Option<String> = self.db().query_row("SELECT checkpoint FROM executions WHERE id=?", [id], |r| r.get(0))?;
+        let raw: Option<String> = self.read().query_row("SELECT checkpoint FROM executions WHERE id=?", [id], |r| r.get(0))?;
         raw.map(|r| self.open_intelligence(&r)).transpose()
     }
 
@@ -228,7 +228,7 @@ impl Store {
     }
 
     pub fn session_project(&self, session_id: &str) -> Result<Option<i64>> {
-        Ok(self.db().query_row("SELECT project_id FROM session_projects WHERE session_id=?", [session_id], |r| r.get(0)).optional()?)
+        Ok(self.read().query_row("SELECT project_id FROM session_projects WHERE session_id=?", [session_id], |r| r.get(0)).optional()?)
     }
 
     pub fn update_project(&self, id: i64, name: &str, summary: &str, archived: bool) -> Result<Project> {
@@ -267,12 +267,12 @@ impl Store {
     }
 
     pub fn project(&self, id: i64) -> Result<Option<Project>> {
-        let raw: Option<String> = self.db().query_row("SELECT payload FROM projects WHERE id=?", [id], |r| r.get(0)).optional()?;
+        let raw: Option<String> = self.read().query_row("SELECT payload FROM projects WHERE id=?", [id], |r| r.get(0)).optional()?;
         raw.map(|r| self.open_intelligence(&r)).transpose()
     }
 
     pub fn projects(&self) -> Result<Vec<Project>> {
-        let db = self.db();
+        let db = self.read();
         let mut stmt = db.prepare("SELECT payload FROM projects ORDER BY id DESC LIMIT 100")?;
         let raw = stmt.query_map([], |r| r.get::<_, String>(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
         raw.iter().map(|r| self.open_intelligence(r)).collect()
@@ -295,7 +295,7 @@ impl Store {
     }
 
     pub fn project_context(&self, project_id: i64) -> Result<Vec<ContextEntry>> {
-        let db = self.db();
+        let db = self.read();
         let mut stmt = db.prepare("SELECT payload FROM project_context WHERE project_id=? ORDER BY id LIMIT 100")?;
         let raw = stmt.query_map([project_id], |r| r.get::<_, String>(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
         raw.iter().map(|r| self.open_intelligence(r)).collect()
@@ -399,7 +399,7 @@ impl Store {
 
     /// Every trigger (enabled or not), for the Triggers list.
     pub fn all_triggers(&self) -> Result<Vec<super::Schedule>> {
-        let db = self.db();
+        let db = self.read();
         let mut st = db.prepare(&format!("SELECT {SCHED_COLS} FROM schedules WHERE cron LIKE '@%' ORDER BY id"))?;
         let v = st.query_map([], row_to_schedule)?.collect::<rusqlite::Result<_>>()?;
         Ok(v)
@@ -433,7 +433,7 @@ impl Store {
 
     /// Admitted executions of a trigger that have not been started yet (including after a restart).
     pub(crate) fn admitted_ready(&self, trigger_id: i64) -> Result<Vec<String>> {
-        let db = self.db();
+        let db = self.read();
         let mut st = db.prepare("SELECT e.id FROM trigger_receipts r JOIN executions e ON e.id=r.execution_id WHERE r.trigger_id=? AND e.phase='ready' AND e.cancel_requested=0 ORDER BY e.rowid")?;
         let v = st.query_map([trigger_id], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
         Ok(v)
@@ -441,12 +441,12 @@ impl Store {
 
     /// How many events a trigger has admitted, for evidence and tests.
     pub fn trigger_receipt_count(&self, trigger_id: i64) -> Result<i64> {
-        Ok(self.db().query_row("SELECT COUNT(*) FROM trigger_receipts WHERE trigger_id=?", [trigger_id], |r| r.get(0))?)
+        Ok(self.read().query_row("SELECT COUNT(*) FROM trigger_receipts WHERE trigger_id=?", [trigger_id], |r| r.get(0))?)
     }
 
     /// Executions left running by a process that has exited.
     pub(crate) fn running_execution_ids(&self) -> Result<Vec<String>> {
-        let db = self.db();
+        let db = self.read();
         let mut st = db.prepare("SELECT id FROM executions WHERE phase='running'")?;
         let v = st.query_map([], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
         Ok(v)
