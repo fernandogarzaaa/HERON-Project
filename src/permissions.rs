@@ -118,38 +118,68 @@ impl Effect {
         matches!(self, Effect::LocalRead | Effect::NetworkRead)
     }
 
-    /// How strict a path classification is, so the stricter of two readings of one path wins.
-    pub(crate) fn strictness(&self) -> u8 {
+    /// What `decide` does with this effect, as a set of obligations. A bit means "the decision for
+    /// this effect is at least this strict here", so an effect whose set contains another's decides
+    /// no looser than it in every mode, taint state, origin and rule set.
+    fn obligations(&self) -> u16 {
+        const MUT: u16 = 1; // read-only refuses it, a spoken turn asks
+        const RO_ASK: u16 = 2; // read-only does not allow it silently
+        const TAINT: u16 = 4; // asks after outside content
+        const GATE: u16 = 8; // asks wherever the egress gate applies, with a credential or outside content held
+        const ASK_MODE: u16 = 16; // Ask mode asks when no allow rule covers it
+        const AUTO: u16 = 32; // Auto mode asks
+        const YOLO: u16 = 64; // unrestricted mode asks
+        const HIGH: u16 = 128; // no standing rule allows it
+        const MUTATING: u16 = MUT | RO_ASK;
+        const ASKS: u16 = RO_ASK | TAINT | GATE | ASK_MODE | AUTO | HIGH;
         match self {
-            Effect::Forbidden => 6,
-            Effect::Refused => 5,
-            Effect::Privileged | Effect::SensitiveRead | Effect::SensitiveWrite => 4,
-            Effect::OutsideRead => 2,
-            Effect::WorkspaceWrite => 1,
-            _ => 0,
+            Effect::LocalRead => 0,
+            Effect::NetworkRead => GATE,
+            Effect::NetworkEgress => GATE | TAINT,
+            // Not TAINT: `own_state_write` lets a task or a memory be added after outside content.
+            Effect::LocalStateWrite => MUTATING,
+            Effect::WorkspaceWrite => MUTATING | TAINT | ASK_MODE,
+            Effect::ProcessExec => MUTATING | TAINT | ASK_MODE | GATE,
+            Effect::ExternalWrite => MUTATING | TAINT | ASK_MODE | GATE | AUTO,
+            Effect::OutsideRead => ASKS,
+            Effect::SensitiveRead => ASKS | YOLO,
+            Effect::Privileged => MUTATING | ASKS,
+            Effect::SensitiveWrite => MUTATING | ASKS | YOLO,
+            // Forbidden also beats a deny rule's wording and Refused, so it alone has the last bit.
+            Effect::Refused => u16::MAX >> 1,
+            Effect::Forbidden => u16::MAX,
         }
     }
 }
 
 /// The stricter of two classifications of one call (a path as given and as it really resolves, or the
-/// write and the read of a tool that does both). The result is decided no looser than either reading
-/// in every mode, so it is not always one of the two: a call that both changes something and reads a
-/// secret is `SensitiveWrite` (changes, so read-only refuses it; secret, so every mode asks), and one
-/// that changes something and reads outside the working folder is `Privileged` (changes, and asks
-/// everywhere but unrestricted mode, as the outside read does).
+/// write and the read of a tool that does both). The result is the least strict effect that is decided
+/// no looser than either reading in every mode, taint state, origin and rule set, so it is not always
+/// one of the two. A call that changes something and reads a secret is `SensitiveWrite` (read-only
+/// refuses it, every other mode asks). One that changes something and reads outside the working folder
+/// is `Privileged` (no standing rule opens it, as for the outside read). One that changes something and
+/// fetches is at least `ProcessExec` (asked about once a credential or outside content is held).
 pub fn stricter(a: Effect, b: Effect) -> Effect {
     if a == b {
         return a;
     }
-    let (hi, lo) = if b.strictness() > a.strictness() { (b, a) } else { (a, b) };
-    if hi.strictness() >= Effect::Refused.strictness() {
-        return hi;
-    }
-    match hi {
-        Effect::SensitiveRead | Effect::SensitiveWrite | Effect::Privileged if lo.strictness() == 4 || (hi == Effect::SensitiveRead && lo.mutates()) => Effect::SensitiveWrite,
-        Effect::OutsideRead if lo.mutates() => Effect::Privileged,
-        _ => hi,
-    }
+    let need = a.obligations() | b.obligations();
+    const WEAKEST_FIRST: [Effect; 13] = [
+        Effect::LocalRead,
+        Effect::NetworkRead,
+        Effect::NetworkEgress,
+        Effect::LocalStateWrite,
+        Effect::WorkspaceWrite,
+        Effect::ProcessExec,
+        Effect::ExternalWrite,
+        Effect::OutsideRead,
+        Effect::SensitiveRead,
+        Effect::Privileged,
+        Effect::SensitiveWrite,
+        Effect::Refused,
+        Effect::Forbidden,
+    ];
+    WEAKEST_FIRST.into_iter().find(|e| e.obligations() & need == need).unwrap_or(Effect::Forbidden)
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
