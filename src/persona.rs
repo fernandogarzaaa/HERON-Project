@@ -626,6 +626,30 @@ mod tests {
         assert_eq!(d["text"]["status"], "unchanged");
     }
 
+    /// Audit D5: the file and the version row change together or not at all.
+    #[test]
+    fn a_failed_history_write_leaves_the_old_persona_file() {
+        let (_d, cfg, s) = setup();
+        apply(&cfg, &s, &Change { text: Some("# Who you are\n- Dry and brief.\n- Call me Dana.".into()), ..Default::default() }, Cause::Edit, Requester::settings()).unwrap();
+        let before = std::fs::read_to_string(path(&cfg)).unwrap();
+        s.with_conn(|c| Ok(c.execute_batch("CREATE TRIGGER fail_persona BEFORE INSERT ON persona_versions BEGIN SELECT RAISE(ABORT, 'disk full'); END;")?)).unwrap();
+        let err = apply(&cfg, &s, &Change { text: Some("# Who you are\n- Warm and slow.\n- Call me Sam.".into()), ..Default::default() }, Cause::Edit, Requester::settings()).unwrap_err();
+        assert!(err.to_string().contains("disk full"), "{err}");
+        assert_eq!(std::fs::read_to_string(path(&cfg)).unwrap(), before, "the file is still the old persona");
+        assert!(!cfg.home.join("persona.md.tmp").exists(), "no staged file is left behind");
+    }
+
+    #[test]
+    fn a_failed_file_write_records_no_version() {
+        let (_d, cfg, s) = setup();
+        ensure_current(&cfg, &s).unwrap();
+        let before = history(&s, DEFAULT_PERSONA_ID, 10).unwrap().len();
+        std::fs::create_dir_all(path(&cfg)).unwrap();
+        let r = apply(&cfg, &s, &Change { text: Some("# Who you are\n- Warm and slow.\n- Call me Sam.".into()), ..Default::default() }, Cause::Edit, Requester::settings());
+        assert!(r.is_err());
+        assert_eq!(history(&s, DEFAULT_PERSONA_ID, 10).unwrap().len(), before, "a persona that was never saved has no version");
+    }
+
     #[test]
     fn history_is_append_only() {
         let (_d, cfg, s) = setup();
