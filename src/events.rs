@@ -188,7 +188,16 @@ pub fn event_json(e: Event) -> Value {
         Event::ToolStart { id, name, summary, risk } => json!({"type": "tool_start", "id": id, "name": name, "summary": summary, "risk": risk.label()}),
         Event::ToolEnd { id, name, ok, preview } => json!({"type": "tool_end", "id": id, "name": name, "ok": ok, "preview": preview}),
         Event::Notice(t) => json!({"type": "notice", "text": t}),
-        Event::Usage(u) => json!({"type": "usage", "prompt": u.prompt_tokens, "completion": u.completion_tokens}),
+        Event::Usage(u) => {
+            let mut event = json!({"type": "usage", "prompt": u.prompt_tokens, "completion": u.completion_tokens});
+            if u.cache_creation_tokens > 0 {
+                event["cache_creation"] = json!(u.cache_creation_tokens);
+            }
+            if u.cache_read_tokens > 0 {
+                event["cache_read"] = json!(u.cache_read_tokens);
+            }
+            event
+        }
         Event::Model { name, why } => json!({"type": "model", "name": name, "why": why}),
     }
 }
