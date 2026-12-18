@@ -310,7 +310,7 @@ npm runs the package's lifecycle scripts (no `--ignore-scripts`), because Claude
   * The agent list names each agent's model.
   * The app sends `model` only when the owner changed it.
   * A name the core refuses keeps the editor open, and nothing is saved.
-* **Found while building, not fixed (a candidate bug for the owner).** `POST /api/agents/{id}` without `instructions` wipes the instructions. The Mac app always sends every field, so the app is not affected.
+* **Found while building, fixed in U21.** `POST /api/agents/{id}` without `instructions` wiped the instructions (and a missing `mode_ceiling` reset a read-only agent to `ask`). Fixed on `fix/inv-store` (`d17d4cf5`, merged into `integration/0.4.2`): a missing field keeps the stored value.
 * **This conflicts with the umbrella.** [heron-model-hub.md](heron-model-hub.md) § Shared types says C3 adds no new fields to `NamedAgent`. [heron-bots.md](heron-bots.md) keeps bot data in kv `agent_profiles` (owner, round 2, Q3), because an old build drops unknown fields when it saves. Here the field is optional, so an old build that saves the list drops only the model. That narrows nothing.
   * When C3.B8 lands, its `BotProfile.model` (a model ref) supersedes this field. C3.B8 moves the value into `BotProfile.model` and removes `NamedAgent.model`, unless the owner chooses to keep it.
   * This is recorded as an owner call in the umbrella's § Owner choices vs. invariants.
