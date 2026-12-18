@@ -640,10 +640,10 @@ pub fn seatbelt_mcp_profile(
         "(deny file-read* file-write*{})\n",
         subpaths(&homes)
     ));
-    // A server must not ask securityd for a Keychain item. Heron itself, on a fresh home, keeps the
-    // database key in a file when that read is refused.
-    let names: Vec<String> = KEYCHAIN_SERVICES.iter().map(|n| format!(" (global-name \"{n}\")")).collect();
-    p.push_str(&format!("(deny mach-lookup{})\n", names.concat()));
+    // Keychain lookups stay allowed. Denying the securityd mach services does not fail the call:
+    // the Security framework waits for an answer that never comes, and Heron stores its database
+    // key there. File secrets, Heron's home and Refused paths stay closed, and the server still
+    // cannot ask LaunchServices or launchd to run something outside the sandbox.
     p.push_str(&local_sockets(workdir));
     if let Some(egress) = egress {
         p.push_str(&crate::egress::seatbelt_rules(&egress.deny_ports, home));

@@ -310,7 +310,12 @@ impl McpClient {
             Ok(Err(_)) => bail!("{}", self.exited_message().await),
             Err(_) => {
                 self.pending.lock().unwrap().remove(&id);
-                bail!("MCP server '{}' timed out on {method}", self.name)
+                let note = self.stderr_log.lock().unwrap().trim().to_string();
+                if note.is_empty() {
+                    bail!("MCP server '{}' timed out on {method}", self.name)
+                } else {
+                    bail!("MCP server '{}' timed out on {method}: {note}", self.name)
+                }
             }
         };
         if let Some(err) = resp.get("error") {
