@@ -416,16 +416,36 @@ async fn serve_socket(gateway: &Arc<Gateway>, opened: &mut Opened, app_id: &str,
     }
 }
 
+/// The socket address carries a token in its query; an error that quotes it must not reach a log.
 fn redact_urls(text: &str) -> String {
-    text.to_string()
+    text.split(' ')
+        .map(|word| {
+            if let (true, Some(at)) = (word.contains("://"), word.find('?')) {
+                format!("{}?[redacted]", &word[..at])
+            } else if let Some(at) = word.find("token=") {
+                format!("{}token=[redacted]", &word[..at])
+            } else {
+                word.to_string()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
 }
+
+/// How long a region waits before opening again: 1, 2, 4, 8, then 15 seconds.
+fn backoff(attempt: u32) -> u64 {
+    [1u64, 2, 4, 8, 15][(attempt as usize).min(4)]
+}
+
+/// A socket that held this long was a healthy one: the next failure starts the waits over.
+const HEALTHY_SECS: u64 = 30;
 
 /// A socket that failed in the middle (a send that did not go, a reset) is a dropped connection:
 /// the region opens a new one. Returning the error would leave the region dead, and the whole bot
 /// would only notice once every region had ended.
 fn settle(ended: Result<Ended>, region: &str) -> Ended {
     ended.unwrap_or_else(|err| {
-        eprintln!("HERON Teams ({region}): the socket failed: {err:#}; opening a new one");
+        eprintln!("HERON Teams ({region}): the socket failed: {}; opening a new one", redact_urls(&format!("{err:#}")));
         Ended::Reconnect
     })
 }
@@ -438,17 +458,13 @@ async fn run_region(gateway: Arc<Gateway>, client: reqwest::Client, tokens: Arc<
             return Ok(());
         }
         let mut opened = match open_region(&client, &tokens, &endpoints, &region, replaces.as_deref()).await {
-            Ok(opened) => {
-                attempt = 0;
-                opened
-            }
+            Ok(opened) => opened,
             Err(err) => {
-                let text = format!("{err:#}");
+                let text = redact_urls(&format!("{err:#}"));
                 if text.contains("HTTP 401") || text.contains("HTTP 403") || text.contains("refused the bot") {
                     return Err(err);
                 }
-                // 1, 2, 4, 8, then 15 seconds.
-                let wait = [1u64, 2, 4, 8, 15][(attempt as usize).min(4)];
+                let wait = backoff(attempt);
                 attempt += 1;
                 eprintln!("HERON Teams ({region}): {text}; trying again in {wait}s");
                 tokio::time::sleep(Duration::from_secs(wait)).await;
@@ -456,10 +472,19 @@ async fn run_region(gateway: Arc<Gateway>, client: reqwest::Client, tokens: Arc<
             }
         };
         replaces = None;
-        match settle(serve_socket(&gateway, &mut opened, &app_id, &tenant, &endpoints.service_hosts).await, &region) {
+        let opened_at = std::time::Instant::now();
+        let ended = settle(serve_socket(&gateway, &mut opened, &app_id, &tenant, &endpoints.service_hosts).await, &region);
+        if opened_at.elapsed() >= Duration::from_secs(HEALTHY_SECS) {
+            attempt = 0;
+        }
+        match ended {
             Ended::Stop => return Ok(()),
             Ended::Disabled => bail!("Teams turned socket mode off for this bot"),
-            Ended::Reconnect => tokio::time::sleep(Duration::from_secs(1)).await,
+            Ended::Reconnect => {
+                let wait = backoff(attempt);
+                attempt += 1;
+                tokio::time::sleep(Duration::from_secs(wait)).await;
+            }
             Ended::Refresh => {
                 // Open the replacement first, then let the old socket finish for five seconds.
                 replaces = Some(opened.connection_id.clone());
