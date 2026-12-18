@@ -78,3 +78,10 @@ Status: resolved
 * **Graph 3** waits for C1.P5.
 * **Graph 4** (H10 onward) waits for three owner or external facts: `A1`, `PRIVACY-FLOOR`, `E3-DECISIONS` (OQ4, OQ5).
 * **Graph 5** (AD1 onward) waits for `ADAM-OQ1: yes` (OQ1).
+
+
+## Second pass (2026-12-18)
+
+The late finding re-checked: "The ADAM model-acceptance check compares bare tool names, but MCP tools register as `mcp__<server>__<tool>`." It was already fixed by ledger row #3. SI-9 checks the name after the last `__` (line 376). The twin uses `mcp__adam__adam_accept_mutation`, and AD3 checks it.
+
+No other change in this pass. The program doc's unit count for this doc is 45 (it said 44).

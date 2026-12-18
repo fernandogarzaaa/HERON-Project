@@ -8,7 +8,7 @@
   * **Per-agent model** (audit Item 1) is this doc's registry and model refs (P1-P7) plus C3's bot creator (F5, `heron-bots.md` B8-B10) and bot calls (F6, B11-B15). No separate design; [heron-0.4.2-small-features.md](heron-0.4.2-small-features.md) F08 only points here.
   * **Schema number.** `to_vN` is taken on `main` (suggestion cards, #224); `STEPS` holds 11 steps. Agent Link Phase 2 takes step 12 and 0.4.2 F00 step 13, so P1's step is assigned by the coordinator (`to_vN`, gate line `STEPS: vN reserved for C1.P1`).
   * **Already on `main`:** #236 added API-key models for OpenAI and Anthropic in Settings › Model (Mac `APIKeyModelStore`, a `src/server.rs` route). It still stores the one legacy key; P3's migration must read what #236 saves. Audit D1 suspects OpenAI chats fail because the core always sends `max_tokens` (`src/llm.rs:146-155`); PT-1 (P0) checks it per row.
-  * **Install buttons** for missing CLIs are designed in 0.4.2 F05, which replaces `CliSpec.install_hint` with a structured `install` field. P6 rebases onto it.
+  * **Install buttons** for missing CLIs are 0.4.2 F05, built on `feat/install-buttons` (not merged): `CliSpec.install_hint` is replaced by `install: InstallMethod` (`src/install.rs`). P6 rebases onto it.
   * Mutation testing is no longer a gate (owner, 2026-12-18); it is removed from every check.
 * **Umbrella:** [`heron-model-hub.md`](heron-model-hub.md). Features F1 (provider keys), F2 (CLI auto-detect), F4 (model routing). Also the per-provider usage and rate-limit layer (umbrella Goals) and HUB-1 (umbrella Hub invariants), both owned here. Consumers: Self Evolution and C3.
 * **Invariant prefix:** PRV.

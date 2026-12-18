@@ -70,3 +70,20 @@ Status: resolved
 
 * **M2** waits for C1.P2; **M4** for C1.P3; **M6** for U.R; **M7** for U.G0; **M9** for C3.B1; **M10** for C3.B9. C3 ([heron-bots.md](../../../heron-bots.md)) has not been refreshed to `d6ce86d0`, so M9 and M10 are not ready until it is.
 * **M9**'s fixture pre-step is needs-human.
+
+
+## Second pass (2026-12-18)
+
+The late findings relayed to this run were re-checked. Each one is fixed in the text:
+
+| Late finding | Where |
+|---|---|
+| M9 needs `CALLABLE`, which only 7c builds | `script` is opaque in 7b; `CALLABLE` is 7c only (line 46) |
+| PLG-8..14 belong to 7c | Labelled 7c, not built |
+| M2 is missing its dependency on C1.P2 | M2 depends on `M1, C1.P2` (line 591) |
+| M9 is missing its dependency on C3.B1 | M9 depends on `M2, C3.B1` (line 598) |
+| The Plugins tab has several names | One name everywhere, with sections MCP servers, My servers, Bundles, Skills (line 25) |
+| A sidebar tab breaks the 1-9 shortcut test | `Destination.plugins` after Agents with no number shortcut; `ScreenStoreTests.swift:1427` stays as it is |
+| The Skills section has no data source | kv `plugin_skill_origin:{name}` and `skills` in `GET /api/plugins` |
+
+**New fix in this pass.** [heron-model-hub.md](../../../heron-model-hub.md) F9 and F10 still said "A Marketplace screen" and "the same screen". They now name the Plugins tab's sections. The program doc's unit count for this doc is 14 (it said 13).

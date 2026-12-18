@@ -65,3 +65,50 @@ Status: resolved
 * **F05v** is needs-human: it can run only when the owner (or a supervised agent with web access) checks each official page. F05a and F06c depend on it.
 * **F00, F01, F02, F04a** are blocked until the coordinator writes the `AL-P2`, `U03`, `U04` gate lines in the program doc.
 * The rest are ready once their dependencies land.
+
+
+## Second pass (2026-12-18, after the build)
+
+**Late reviewer findings, re-checked against the doc.** Each was already fixed in revision `88fcfc4b`. Confirmed in the text:
+
+| Late finding | Where it is fixed | Ledger row |
+|---|---|---|
+| Cross-unit API contracts missing | Method, path, body, reply and codes for dismiss-all (line 182), settings key, install routes (now as built), preset and secret routes | #6 |
+| F04a ask reasons and "would be allowed now" not buildable | One walk `decide_with_reason`; full `AskReason` list (line 178); "would be allowed now" in Non-Goals (line 65) | #7, #9 |
+| Env allowlist for installs | `env_clear` plus `CHILD_ENV_ALLOWED` and `INSTALL_ENV_EXTRA`, PATH rewrite (line 246) | #16 |
+| F07a storage rules | Vault key `google_oauth_client_secret:<client_id>`, distinct from the build-time Keychain item; Native Keychain only (line 285) | #4, #19-21 |
+| F02 running-session visibility | `App.runs`, scheduled runs held in it (line 145) | #11 |
+
+**Built units synced to the code.** The owner's rule is that the code is the truth, and a doc that diverges is updated in the same change. The branches: `feat/conversations-expiry` (tip `98e15e16`), `feat/install-buttons` (tip `1e990e33`) and `feat/per-agent-model` (tip `4b0e9e3d`). The build session's decision log numbers these differently: its "F01" is per-agent model and its "F03" is the install buttons. They are mapped here by content.
+
+* **Status line, Overview, Non-Goals, Ordering, gates.** These now say which units are built and on which branch. Built rows drop the gate grep, because they were stacked on `integration/0.4.2`, which holds U03, U04 and Agent Link Phase 2. No gate line was written to the program doc.
+* **F00.** Built as format 13. `ask_reason` is unwritten until F04a.
+* **F01.** It is `ChatStore`, not `SessionsStore`. `BulkDeleteResult` gains `skippedPinned` and `failed`. Pinned conversations are skipped unless the owner opts in. The confirmation is an inline panel. Select mode lists every conversation.
+* **F02.**
+  * The keep set covers approvals in `new` or `running`.
+  * Expiry does not run while Heron is paused.
+  * The stamp is written before the pass, and a future-dated stamp re-arms it.
+  * An audit row is written only when something was deleted.
+  * The picker is in Settings › General.
+* **F03.**
+  * `include_scheduled=true|1`.
+  * No run row is written before the risk notice is accepted, and a stuck row becomes `unknown`.
+  * The CLI list still shows runs.
+  * One automation run gives two History rows.
+  * `limit` is clamped to 1-50.
+  * Open transcript opens a normal conversation, not a read-only one. A new alternative records why.
+* **F05.**
+  * The routes are `POST/GET/DELETE /api/providers/{id}/install`, keyed by provider, not job id. Page and NoInstaller return 400, and errors are `{error}` sentences.
+  * `InstallMethod` has `Page{url}` and `NoInstaller`, and no `cask` or `install_page`.
+  * `InstallRunner` has 4 methods, and `INSTALL_ENV_EXTRA` is added.
+  * Windows cancel uses `taskkill /T`.
+  * The table is replaced with the verified rows.
+  * The F05v file is `f05v-install-methods.txt`, and F05v is split into F05v-cli (built) and F05v-presets (needs-human).
+* **F08.** The single-provider slice is written up, with units F08a and F08b. It collides with the umbrella's `NamedAgent` rule, and that is recorded as an owner call in [heron-model-hub.md](../../../heron-model-hub.md).
+* **Microsoft on hold** (owner, 2026-12-17). This is noted in Status, G6, CUJ 5, F06 and F06d. D1 is unchanged.
+
+**Work units judged not ready (replaces the list above).**
+
+* **F05v-presets** is needs-human, and F06c depends on it.
+* **F04a** waits for the branches to merge (it builds on F02 and must not conflict with F05a).
+* **The Microsoft half of F06** waits for the owner.
