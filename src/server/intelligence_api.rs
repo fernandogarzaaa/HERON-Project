@@ -9,6 +9,7 @@ use crate::intelligence::runner;
 use crate::intelligence::{ContextKind, Criterion, ExecutionPhase, Provenance};
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
+use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post};
 use axum::{Json, Router};
 use serde_json::{json, Value};
@@ -148,9 +149,36 @@ fn task_exists(st: &ServerState, id: i64) -> Result<bool, ApiError> {
     Ok(st.app.store.with_conn(|c| Ok(c.query_row("SELECT EXISTS(SELECT 1 FROM tasks WHERE id=?)", [id], |r| r.get::<_, bool>(0))?))?)
 }
 
+/// How long a plan request waits for the model before answering "still proposing". Under the
+/// desktop client's 60 s request timeout.
+fn plan_wait() -> std::time::Duration {
+    let ms = std::env::var("HERON_PLAN_WAIT_MS").ok().and_then(|v| v.parse().ok()).unwrap_or(45_000);
+    std::time::Duration::from_millis(ms)
+}
+
+/// Propose and store the draft on its own task, so a client that stops waiting never loses it.
+/// A fast proposal answers with the draft; a slow one answers 202 and the draft appears in the
+/// task's executions when the model is done.
+async fn propose_draft(st: &Arc<ServerState>, task: i64, project: Option<i64>, instruction: &str) -> Result<Response, ApiError> {
+    let app = st.app.clone();
+    let instruction = instruction.to_string();
+    let job = tokio::spawn(async move {
+        let (workflow, criteria) = runner::propose(&app, &instruction, project).await?;
+        runner::validate_criteria(&workflow, &criteria)?;
+        app.store.create_execution(task, project, workflow, json!({}), criteria).map_err(classify)
+    });
+    match tokio::time::timeout(plan_wait(), job).await {
+        Ok(joined) => {
+            let draft = joined.map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, format!("the proposal stopped: {e}")))??;
+            Ok(Json(json!(draft)).into_response())
+        }
+        Err(_) => Ok((StatusCode::ACCEPTED, Json(json!({"status": "proposing", "task_id": task, "message": "The plan is still being written. It will appear in this task's plans when it is ready."}))).into_response()),
+    }
+}
+
 /// Create a draft execution for a task: from a given plan, from a recipe with the owner's values,
 /// or from a model proposal (`instruction`). Nothing runs until the owner starts it.
-async fn plan_task(State(st): S, Path(task): Path<i64>, Json(b): Json<Value>) -> ApiResult {
+async fn plan_task(State(st): S, Path(task): Path<i64>, Json(b): Json<Value>) -> Result<Response, ApiError> {
     if !task_exists(&st, task)? {
         return Err(not_found("task"));
     }
@@ -159,8 +187,7 @@ async fn plan_task(State(st): S, Path(task): Path<i64>, Json(b): Json<Value>) ->
         st.app.store.project(p)?.ok_or_else(|| not_found("project"))?;
     }
     let (workflow, inputs, criteria) = if let Some(instruction) = b.get("instruction").and_then(Value::as_str) {
-        let (workflow, criteria) = runner::propose(&st.app, instruction, project).await?;
-        (workflow, json!({}), criteria)
+        return propose_draft(&st, task, project, instruction).await;
     } else if let Some(recipe) = b.get("recipe") {
         let recipe: crate::recipes::Recipe = match recipe {
             Value::String(t) => crate::recipes::Recipe::parse(t)?,
@@ -180,7 +207,7 @@ async fn plan_task(State(st): S, Path(task): Path<i64>, Json(b): Json<Value>) ->
         return Err(bad("inputs are an object"));
     }
     runner::validate_criteria(&workflow, &criteria)?;
-    Ok(Json(json!(st.app.store.create_execution(task, project, workflow, inputs, criteria).map_err(classify)?)))
+    Ok(Json(json!(st.app.store.create_execution(task, project, workflow, inputs, criteria).map_err(classify)?)).into_response())
 }
 
 async fn list_executions(State(st): S, Query(q): Query<BTreeMap<String, String>>) -> ApiResult {

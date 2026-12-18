@@ -165,12 +165,18 @@ impl IntelligenceClient {
         project: Option<i64>,
         instruction: &str,
     ) -> Result<Execution> {
-        self.request(
-            Method::POST,
-            &format!("/api/tasks/{task}/plan"),
-            Some(json!({"project_id":project,"instruction":instruction})),
-        )
-        .await
+        let reply = self
+            .0
+            .api(
+                Method::POST,
+                &format!("/api/tasks/{task}/plan"),
+                Some(json!({"project_id":project,"instruction":instruction})),
+            )
+            .await?;
+        if reply["status"] == "proposing" {
+            bail!("The plan is still being written. It will appear in this task's plans when it is ready.");
+        }
+        Ok(serde_json::from_value(reply)?)
     }
     pub async fn create_plan(&self, task: i64, draft: &PlanDraft) -> Result<Execution> {
         self.request(

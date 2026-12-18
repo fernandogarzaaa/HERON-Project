@@ -1456,6 +1456,7 @@ pub(crate) mod tests {
             ("forget", json!({"id": 1}), LocalStateWrite),
             ("task_add", json!({"title": "x"}), LocalStateWrite),
             ("task_list", json!({}), LocalRead),
+            ("page_watch", json!({"key": "k", "phrase": "p", "page": "x"}), LocalRead),
             ("task_update", json!({"id": 1, "status": "done"}), LocalStateWrite),
             ("schedule_add", json!({"when": "daily 9:00", "prompt": "x"}), LocalStateWrite),
             ("schedule_list", json!({}), LocalRead),
