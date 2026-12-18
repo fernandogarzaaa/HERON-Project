@@ -154,8 +154,8 @@ final class BugPropertiesTests: XCTestCase {
         XCTAssertGreaterThan(sentCount, 2)
     }
 
-    /// Typing and pasting obey one set of rules whatever text is typed.
-    func test_typedTextFollowsTheSameRulesAsPastedText() async {
+    /// Typed text is refused exactly when the field is secure, secure input is on, or the text holds a card number, judged against the focus as it is now.
+    func test_typedTextIsRefusedInASecureFieldOrSecureInputOrAsACardNumber() async {
         let pieces = ["hello", " ", "4242 4242 4242 4242", "4242", "-", "x", "\n", "charger", "12"]
         for seed in 0..<120 as Range<UInt64> {
             var r = SeededRandom(seed: seed)

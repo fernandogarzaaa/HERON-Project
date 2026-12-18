@@ -79,3 +79,21 @@ async fn prop_chatter_in_a_dm_never_locks_pairing() {
         assert!(posts.last().is_some_and(|p| p.2.starts_with("Paired.")), "seed {seed}: {sent} chatter messages then the code: {posts:?}");
     }
 }
+
+/// Email addresses compare without case: however an address was typed when it was allowed and
+/// however it arrives, the two are the same sender; a different address is never admitted.
+#[test]
+fn prop_an_email_address_is_admitted_whatever_its_letter_case() {
+    let locals = ["sam", "Sam", "SAM", "sam.lee", "s.am"];
+    let domains = ["example.org", "Example.Org", "EXAMPLE.ORG", "example.com"];
+    for seed in 0..800u64 {
+        let mut r = Rng::new(seed);
+        let store = Store::in_memory().unwrap();
+        let (l1, d1) = (*r.pick(&locals), *r.pick(&domains));
+        allow(&store, Surface::Email, Who::Person, &format!("{l1}@{d1}")).unwrap();
+        let (l2, d2) = (*r.pick(&locals), *r.pick(&domains));
+        let same = l1.eq_ignore_ascii_case(l2) && d1.eq_ignore_ascii_case(d2);
+        let me = *r.pick(&["heron@example.org", "Heron@Example.org"]);
+        assert_eq!(allowed(&store, Surface::Email, me, "thread", &format!("{l2}@{d2}")), same, "seed {seed}: allowed {l1}@{d1}, mail from {l2}@{d2}");
+    }
+}
