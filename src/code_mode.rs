@@ -914,7 +914,8 @@ mod tests {
         std::fs::create_dir_all(&notes).unwrap();
         let file = notes.join("a.md");
         std::fs::write(&file, "hello").unwrap();
-        let code = format!("count_item(#{{n: 4}}); read_file(#{{path: \"{}\"}});", file.display());
+        let literal = file.display().to_string().replace('\\', "\\\\");
+        let code = format!("count_item(#{{n: 4}}); read_file(#{{path: \"{literal}\"}});");
         let r = rig(vec![program(&code), Message::assistant("done")], Mode::Auto, Arc::new(DenyAll), true);
         let s = turn(&r).await;
         let rows = r.agent.store.audit_log(10_000).unwrap();
