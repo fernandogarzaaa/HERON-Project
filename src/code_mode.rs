@@ -916,7 +916,8 @@ mod tests {
         std::fs::write(&file, "hello").unwrap();
         let literal = file.display().to_string().replace('\\', "\\\\");
         let code = format!("count_item(#{{n: 4}}); read_file(#{{path: \"{literal}\"}});");
-        let r = rig(vec![program(&code), Message::assistant("done")], Mode::Auto, Arc::new(DenyAll), true);
+        let grant = format!("read:{}/**", notes.display());
+        let r = rig_with(vec![program(&code), Message::assistant("done")], Policy::new(Mode::Auto, &[grant.clone()], &[]), Arc::new(DenyAll), true);
         let s = turn(&r).await;
         let rows = r.agent.store.audit_log(10_000).unwrap();
         let inner = rows.iter().find(|e| e.tool == "count_item").expect("the call inside the program was logged");
@@ -924,12 +925,7 @@ mod tests {
         assert!(crate::grant_usage::last_used(&rows, "count_item:*", None).is_some());
         assert!(crate::grant_usage::last_used(&rows, "count_item:*", Some(&s.id)).is_none(), "an allowed call is not a conversation grant");
         assert!(crate::grant_usage::last_used(&rows, "shell:*", None).is_none());
-        for e in &rows { eprintln!("DBG row tool={} decision={} args={:?}", e.tool, e.decision, e.args); }
-        {
-            let rule = format!("read:{}/**", notes.display());
-            eprintln!("DBG rule={rule:?} folder={:?} too_broad={} covers_file={}", crate::permissions::read_rule_folder(&rule), crate::permissions::too_broad(&crate::permissions::read_rule_folder(&rule).unwrap()), crate::permissions::read_rule_covers(&rule, &file));
-        }
-        assert!(crate::grant_usage::last_used(&rows, &format!("read:{}/**", notes.display()), None).is_some());
+        assert!(crate::grant_usage::last_used(&rows, &grant, None).is_some());
         assert!(crate::grant_usage::last_used(&rows, &format!("read=:{}", file.display()), None).is_some());
     }
 }
