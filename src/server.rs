@@ -1928,11 +1928,22 @@ async fn delete_memory(State(st): S, Path(id): Path<i64>) -> ApiResult {
 }
 
 fn agent_json(agent: &crate::agents::NamedAgent) -> Value {
-    json!({"id": agent.id, "name": agent.name, "call_names": agent.call_names, "instructions": agent.instructions, "mode_ceiling": agent.mode_ceiling, "voice": {"engine": agent.voice.engine, "voice_id": agent.voice.voice_id}})
+    json!({"id": agent.id, "name": agent.name, "call_names": agent.call_names, "instructions": agent.instructions, "mode_ceiling": agent.mode_ceiling, "voice": {"engine": agent.voice.engine, "voice_id": agent.voice.voice_id}, "model": agent.model})
+}
+
+/// The `model` a request sets, checked before anything is saved. None: not mentioned. Some(""): clear it.
+fn agent_model_field(b: &Value) -> std::result::Result<Option<String>, ApiError> {
+    let Some(model) = b.get("model") else { return Ok(None) };
+    let Some(model) = model.as_str().or(if model.is_null() { Some("") } else { None }) else { return Err(bad("The model is a name, such as claude-haiku.")) };
+    let model = model.trim();
+    if !model.is_empty() {
+        crate::job_opts::check_model_pin(model).map_err(|_| bad("That is not a model name: no spaces, no leading dash, at most 80 characters."))?;
+    }
+    Ok(Some(model.to_string()))
 }
 
 async fn list_named_agents(State(st): S) -> ApiResult {
-    let mut rows = vec![json!({"id": "heron", "name": "Heron", "call_names": ["heron"], "instructions": "", "mode_ceiling": st.app.policy.mode().name()})];
+    let mut rows = vec![json!({"id": "heron", "name": "Heron", "call_names": ["heron"], "instructions": "", "mode_ceiling": st.app.policy.mode().name(), "model": null})];
     for agent in crate::agents::list(&st.app.store)? {
         rows.push(agent_json(&agent));
     }
@@ -1940,12 +1951,19 @@ async fn list_named_agents(State(st): S) -> ApiResult {
 }
 
 async fn add_named_agent(State(st): S, Json(b): Json<Value>) -> ApiResult {
+    let model = agent_model_field(&b)?;
     let name = b.get("name").and_then(|v| v.as_str()).unwrap_or("");
     let instructions = b.get("instructions").and_then(|v| v.as_str()).unwrap_or("");
     let ceiling = b.get("mode_ceiling").and_then(|v| v.as_str()).filter(|s| !s.is_empty()).unwrap_or("ask");
     let call_names = b.get("call_names").and_then(|v| v.as_array()).map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_string)).collect()).unwrap_or_else(|| vec![name.trim().to_string()]);
     match crate::agents::create(&st.app.store, name, instructions, ceiling, call_names) {
-        Ok(agent) => Ok(Json(agent_json(&agent))),
+        Ok(agent) => match model.filter(|m| !m.is_empty()) {
+            Some(model) => match crate::agents::set_model(&st.app.store, &agent.id, &model) {
+                Ok(agent) => Ok(Json(agent_json(&agent))),
+                Err(_) => Err(bad("That agent could not be saved.")),
+            },
+            None => Ok(Json(agent_json(&agent))),
+        },
         Err(e) => {
             let msg = e.to_string();
             if msg.contains("name_taken") {
@@ -1968,6 +1986,7 @@ fn voice_error(msg: &str) -> ApiError {
 }
 
 async fn edit_named_agent(State(st): S, Path(id): Path<String>, Json(b): Json<Value>) -> ApiResult {
+    let model = agent_model_field(&b)?;
     let name = b.get("name").and_then(|v| v.as_str()).unwrap_or("");
     let instructions = b.get("instructions").and_then(|v| v.as_str());
     let ceiling = b.get("mode_ceiling").and_then(|v| v.as_str()).filter(|s| !s.is_empty());
@@ -1979,7 +1998,13 @@ async fn edit_named_agent(State(st): S, Path(id): Path<String>, Json(b): Json<Va
         st.app.with_settings_locked(|cfg| crate::agents::set_voice(&st.app.store, &id, voice, cfg.agent.agent_link)).map_err(|e| voice_error(&e.to_string()))?;
     }
     match crate::agents::update(&st.app.store, &id, name, instructions, ceiling, call_names) {
-        Ok(agent) => Ok(Json(agent_json(&agent))),
+        Ok(agent) => match model {
+            Some(model) => match crate::agents::set_model(&st.app.store, &agent.id, &model) {
+                Ok(agent) => Ok(Json(agent_json(&agent))),
+                Err(_) => Err(bad("That agent could not be saved.")),
+            },
+            None => Ok(Json(agent_json(&agent))),
+        },
         Err(e) => {
             let msg = e.to_string();
             if msg.contains("unknown_agent") {
@@ -4191,6 +4216,27 @@ mod tests {
         assert_eq!((renamed["instructions"].as_str(), renamed["mode_ceiling"].as_str()), (Some("Garden notes."), Some("readonly")));
         let cleared = h.json("POST", "/agents/mango", json!({"instructions": ""})).await;
         assert_eq!((cleared["instructions"].as_str(), cleared["mode_ceiling"].as_str()), (Some(""), Some("readonly")));
+    }
+
+    #[tokio::test]
+    async fn an_agents_model_is_saved_listed_cleared_and_checked() {
+        let h = harness(scripted(vec![]), true, |_| {}).await;
+        let made = h.json("POST", "/agents", json!({"name": "Mango", "model": "claude-haiku"})).await;
+        assert_eq!(made["model"], "claude-haiku");
+        let listed = h.json("GET", "/agents", Value::Null).await;
+        assert_eq!(listed[0]["model"], Value::Null, "Heron itself has no pin");
+        assert_eq!(listed[1]["model"], "claude-haiku");
+        assert_eq!(h.send("POST", "/agents", json!({"name": "Lux", "model": "has space"})).await.status, 400);
+        assert_eq!(h.json("GET", "/agents", Value::Null).await.as_array().unwrap().len(), 2, "a refused create saves nothing");
+        let kept = h.json("POST", "/agents/mango", json!({"instructions": "Keep notes."})).await;
+        assert_eq!(kept["model"], "claude-haiku", "an edit that does not mention the model keeps it");
+        assert_eq!(h.send("POST", "/agents/mango", json!({"model": "-rf"})).await.status, 400);
+        assert_eq!(h.json("GET", "/agents", Value::Null).await[1]["model"], "claude-haiku", "a refused edit changes nothing");
+        let changed = h.json("POST", "/agents/mango", json!({"model": " claude-opus "})).await;
+        assert_eq!(changed["model"], "claude-opus");
+        let cleared = h.json("POST", "/agents/mango", json!({"model": ""})).await;
+        assert_eq!(cleared["model"], Value::Null);
+        assert_eq!(h.json("GET", "/agents", Value::Null).await[1]["model"], Value::Null);
     }
 
     #[tokio::test]

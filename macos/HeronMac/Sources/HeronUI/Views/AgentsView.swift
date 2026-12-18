@@ -94,6 +94,22 @@ struct AgentsView: View {
                 .labelsHidden()
                 Text(store.draftCeiling.sentence).font(HeronFont.callout).foregroundStyle(theme.ink2)
             }
+            VStack(alignment: .leading, spacing: Spacing.s1) {
+                Text("Model").font(HeronFont.subLabel).foregroundStyle(theme.ink3)
+                Picker("Model", selection: Bindable(store).draftOwnModel) {
+                    Text("Same as Heron (default)").tag(false)
+                    Text("A specific model").tag(true)
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                if store.draftOwnModel {
+                    TextField("Model name, such as claude-haiku", text: Bindable(store).draftModel)
+                        .textFieldStyle(.roundedBorder)
+                        .accessibilityLabel("Model name")
+                }
+                Text(store.draftOwnModel ? "Used on the provider Heron is set to. It does not change what this agent may do." : "Runs on whichever model Heron uses.")
+                    .font(HeronFont.callout).foregroundStyle(theme.ink2)
+            }
             VoicePickers(voice: Bindable(store).draftVoice,
                          options: VoiceOptions(listing: model.settings.voiceListing),
                          onPreview: previewAction,
@@ -114,6 +130,9 @@ struct AgentsView: View {
             VStack(alignment: .leading, spacing: 2) {
                 Text(agent.name).font(HeronFont.body.weight(.semibold)).foregroundStyle(theme.ink)
                 Text(detail(agent)).font(HeronFont.callout).foregroundStyle(theme.ink2)
+                if !agent.isDefault {
+                    Text(AgentsStore.modelLine(for: agent)).font(HeronFont.callout).foregroundStyle(theme.ink2)
+                }
                 if !agent.instructions.isEmpty {
                     Text(agent.instructions).font(HeronFont.callout).foregroundStyle(theme.ink3).lineLimit(2)
                 }

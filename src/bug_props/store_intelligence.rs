@@ -68,7 +68,7 @@ fn prop_no_delete_order_hits_a_foreign_key_or_leaves_a_dangling_row() {
                 7 if !sessions.is_empty() => {
                     let s = sessions.swap_remove(r.below(sessions.len()));
                     store.delete_session(&s).unwrap_or_else(|e| panic!("{}: delete_session: {e:#}", ctx(&log)));
-                    assert!(!store.list_sessions(1000).unwrap().iter().any(|x| x.id == s), "{}: a deleted conversation is still listed", ctx(&log));
+                    assert!(!store.list_sessions(1000, true).unwrap().iter().any(|x| x.id == s), "{}: a deleted conversation is still listed", ctx(&log));
                     log.push("delete session".into());
                 }
                 8 if !tasks.is_empty() => {

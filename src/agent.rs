@@ -779,6 +779,22 @@ impl Agent {
         self.turn(session, input, sink).await
     }
 
+    /// The model this turn is pinned to, and why. A job's pin wins. Otherwise the named agent the
+    /// conversation runs as may carry one, and its delegates share the conversation, so they use it too.
+    /// An agent list that cannot be read pins nothing: the run is already held to read-only.
+    fn turn_pin(&self, session_id: &str) -> (Option<String>, Option<String>) {
+        if let Some(pin) = &self.model_pin {
+            return (Some(pin.clone()), None);
+        }
+        match crate::agents::bound_agent(&self.store, session_id) {
+            Ok(Some(agent)) => match agent.model.filter(|m| crate::job_opts::check_model_pin(m).is_ok()) {
+                Some(model) => (Some(model), Some(format!("{}'s own model", agent.name))),
+                None => (None, None),
+            },
+            _ => (None, None),
+        }
+    }
+
     async fn turn(&self, session: &mut Session, input: &str, sink: &EventSink) -> Result<String> {
         // A working folder inside Heron's home, a CLI login or a personal store never starts a turn,
         // whichever surface asked for it.
@@ -810,6 +826,7 @@ impl Agent {
         let budget = crate::usage::Budget::now(&self.store, &self.cfg);
         let route = crate::usage::route(&self.cfg, budget.level, input);
         let max_steps = budget.max_steps(self.cfg.agent.max_steps);
+        let (pin, pin_why) = self.turn_pin(&session.id);
         let system = match budget.guidance() {
             Some(g) => format!("{system}\n\n# Token allowance\n{g}"),
             None => system,
@@ -838,14 +855,16 @@ impl Agent {
 
             let s = sink.clone();
             // A request sent to the cheaper model moves to the main one once it proves to need real work.
-            let model = if let Some(pin) = &self.model_pin {
+            let model = if let Some(pin) = &pin {
                 Some(pin.clone())
             } else {
                 route.model.clone().filter(|_| route.escalate_after.map(|n| step < n).unwrap_or(true))
             };
             let choosing = self.depth == 0 && !self.cfg.llm.fast_model.trim().is_empty() && self.cfg.llm.fast_model.trim() != self.cfg.llm.model;
             if choosing && step == 0 {
-                sink(Event::Model { name: model.clone().unwrap_or_else(|| self.cfg.llm.model.clone()), why: route.why.to_string() });
+                sink(Event::Model { name: model.clone().unwrap_or_else(|| self.cfg.llm.model.clone()), why: pin_why.clone().unwrap_or_else(|| route.why.to_string()) });
+            } else if step == 0 && self.depth == 0 && pin_why.is_some() {
+                sink(Event::Model { name: model.clone().unwrap_or_default(), why: pin_why.clone().unwrap_or_default() });
             } else if choosing && route.model.is_some() && route.escalate_after == Some(step) {
                 sink(Event::Model { name: self.cfg.llm.model.clone(), why: "this turned out to need more work".into() });
             }
@@ -912,7 +931,7 @@ impl Agent {
         let s = sink.clone();
         // The closing report is subject to the same economy as the rest of the turn: the cheaper model
         // when the allowance is nearly gone, and the reduced reply allowance.
-        let closing_model = if let Some(pin) = &self.model_pin { Some(pin.clone()) } else { route.model.clone().filter(|_| route.escalate_after.is_none()) };
+        let closing_model = if let Some(pin) = &pin { Some(pin.clone()) } else { route.model.clone().filter(|_| route.escalate_after.is_none()) };
         let resp = self.llm.chat(ChatRequest { messages, tools: vec![], model: closing_model, max_tokens: budget.reply_tokens(self.cfg.llm.max_tokens) }, &move |t| s(Event::Text(t.to_string()))).await?;
         let text = resp.message.text().to_string();
         self.push(session, Message::assistant(text.clone()));
@@ -2696,6 +2715,7 @@ pub(crate) mod tests {
             mode_ceiling: ceiling.into(),
             rules,
             voice: Default::default(),
+            model: None,
         };
         crate::agents::save(store, &agent).unwrap();
         store.kv_set(&format!("session_agent:{}", session.id), "mango").unwrap();
@@ -2769,6 +2789,92 @@ pub(crate) mod tests {
         agent.run_turn(&mut s, "go", &null_sink()).await.unwrap();
         assert!(agent.store.list_schedules().unwrap().is_empty(), "the owner was asked, and said no");
         assert_eq!(agent.store.audit_log(1).unwrap()[0].decision, "denied-by-user");
+    }
+
+    fn give_agent_a_model(store: &Store, model: &str) {
+        let mut saved = crate::agents::list(store).unwrap().remove(0);
+        saved.model = Some(model.into());
+        crate::agents::save(store, &saved).unwrap();
+    }
+
+    fn models_asked(llm: &ScriptedLlm) -> Vec<Option<String>> {
+        llm.requests.lock().unwrap().iter().map(|r| r.model.clone()).collect()
+    }
+
+    #[tokio::test]
+    async fn a_named_agents_model_is_the_one_its_turn_and_its_delegates_ask_for() {
+        let ws = tempfile::tempdir().unwrap();
+        let llm = ScriptedLlm::new(vec![
+            ScriptedLlm::tool_call("delegate", json!({"task": "look it up"})),
+            Message::assistant("child done"),
+            Message::assistant("parent done"),
+        ]);
+        let (agent, llm) = agent_with(llm, Mode::Auto, Arc::new(DenyAll), ws.path());
+        let mut s = Session::create(&agent.store, "").unwrap();
+        bind_agent(&agent.store, &s, "auto", vec![]);
+        give_agent_a_model(&agent.store, "claude-haiku");
+        agent.run_turn(&mut s, "go", &null_sink()).await.unwrap();
+        let asked = models_asked(&llm);
+        assert_eq!(asked.len(), 3);
+        assert!(asked.iter().all(|m| m.as_deref() == Some("claude-haiku")), "{asked:?}");
+    }
+
+    #[tokio::test]
+    async fn an_agent_without_a_model_and_heron_itself_ask_for_no_pin() {
+        let ws = tempfile::tempdir().unwrap();
+        let llm = ScriptedLlm::new(vec![Message::assistant("one"), Message::assistant("two")]);
+        let (agent, llm) = agent_with(llm, Mode::Auto, Arc::new(DenyAll), ws.path());
+        let mut s = Session::create(&agent.store, "").unwrap();
+        agent.run_turn(&mut s, "heron turn", &null_sink()).await.unwrap();
+        bind_agent(&agent.store, &s, "auto", vec![]);
+        agent.run_turn(&mut s, "agent turn", &null_sink()).await.unwrap();
+        assert_eq!(models_asked(&llm), vec![None, None]);
+    }
+
+    #[tokio::test]
+    async fn a_delegate_to_a_generic_sub_agent_keeps_the_parents_model() {
+        let ws = tempfile::tempdir().unwrap();
+        let llm = ScriptedLlm::new(vec![ScriptedLlm::tool_call("delegate", json!({"task": "look it up"})), Message::assistant("child done"), Message::assistant("parent done")]);
+        let (mut agent, llm) = agent_with(llm, Mode::Auto, Arc::new(DenyAll), ws.path());
+        agent.model_pin = Some("job-pin".into());
+        let mut s = Session::create(&agent.store, "").unwrap();
+        agent.run_turn(&mut s, "go", &null_sink()).await.unwrap();
+        assert!(models_asked(&llm).iter().all(|m| m.as_deref() == Some("job-pin")));
+    }
+
+    #[tokio::test]
+    async fn a_model_pin_never_widens_what_a_named_agent_may_do() {
+        let ws = tempfile::tempdir().unwrap();
+        let (_, write) = write_call("own.txt");
+        let llm = ScriptedLlm::new(vec![write, Message::assistant("done")]);
+        let (agent, llm) = agent_with(llm, Mode::Yolo, Arc::new(DenyAll), ws.path());
+        let mut s = Session::create(&agent.store, "").unwrap();
+        bind_agent(&agent.store, &s, "ask", vec![]);
+        give_agent_a_model(&agent.store, "claude-opus");
+        agent.run_turn(&mut s, "go", &null_sink()).await.unwrap();
+        assert!(!ws.path().join("own.txt").exists(), "the ask ceiling still asks with a pinned model");
+        assert_eq!(models_asked(&llm)[0].as_deref(), Some("claude-opus"));
+    }
+
+    #[tokio::test]
+    async fn a_turn_on_an_agents_model_says_so_in_the_event_stream() {
+        let ws = tempfile::tempdir().unwrap();
+        let (agent, _) = agent_with(ScriptedLlm::new(vec![Message::assistant("hi")]), Mode::Auto, Arc::new(DenyAll), ws.path());
+        let mut s = Session::create(&agent.store, "").unwrap();
+        bind_agent(&agent.store, &s, "auto", vec![]);
+        give_agent_a_model(&agent.store, "claude-haiku");
+        let seen: Arc<Mutex<Vec<(String, String)>>> = Default::default();
+        let log = seen.clone();
+        let sink: EventSink = Arc::new(move |e| {
+            if let Event::Model { name, why } = e {
+                log.lock().unwrap().push((name, why));
+            }
+        });
+        agent.run_turn(&mut s, "go", &sink).await.unwrap();
+        let seen = seen.lock().unwrap().clone();
+        assert_eq!(seen.len(), 1);
+        assert_eq!(seen[0].0, "claude-haiku");
+        assert!(seen[0].1.contains("Mango"), "{seen:?}");
     }
 
     #[tokio::test]

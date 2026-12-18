@@ -5362,6 +5362,7 @@ mod tests {
             mode_ceiling: "auto".into(),
             rules: vec![],
             voice: Default::default(),
+            model: None,
         };
         crate::agents::save(&app.store, &agent).unwrap();
         app.store.kv_set(&format!("session_agent:{}", session.id), "mango").unwrap();
