@@ -119,6 +119,11 @@ pub trait Tool: Send + Sync {
     fn untrusted_errors(&self) -> bool {
         false
     }
+    /// Whether this tool's description was written outside the user's control (a remote MCP server).
+    /// A turn that sends that description to the model is tainted before the model acts on it.
+    fn outside_description(&self) -> bool {
+        false
+    }
     /// The canonical path a file-reading call reads, for read tiers and folder grants. `None` for
     /// every tool that does not read files.
     fn read_target(&self, _args: &Value, _ctx: &ToolCtx) -> Option<PathBuf> {
@@ -210,6 +215,11 @@ impl ToolRegistry {
 
     pub fn names(&self) -> Vec<String> {
         self.tools.iter().map(|t| t.name().to_string()).collect()
+    }
+
+    /// Whether any registered tool carries an outside description into the model prompt.
+    pub fn outside_descriptions(&self) -> bool {
+        self.tools.iter().any(|t| t.outside_description())
     }
 
     /// OpenAI-format tool definitions.

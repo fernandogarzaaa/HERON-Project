@@ -477,6 +477,35 @@ pub struct McpServerConfig {
     pub read: Vec<String>,
     /// Extra folders this server may change. The same paths stay closed.
     pub write: Vec<String>,
+    /// `stdio` when empty. `http` speaks MCP Streamable HTTP and does not start a process.
+    pub transport: String,
+    /// Streamable HTTP endpoint. Empty for a stdio server.
+    pub url: String,
+    /// Public OAuth 2.1 client id for a remote server. Empty until the owner sets one.
+    pub oauth_client_id: String,
+    /// Scopes to request. Empty uses the scopes the server advertises.
+    pub oauth_scopes: Vec<String>,
+    /// How many times each of this server's tools may run. 0 uses the built-in cap.
+    pub max_calls: u32,
+    /// How many of those calls may happen inside one rate window. 0 uses the built-in cap.
+    pub max_calls_per_window: u32,
+    /// Rate window length, in seconds. 0 uses the built-in window.
+    pub budget_window_secs: u64,
+    /// Largest tool result, in bytes, that may be kept. 0 uses the built-in cap.
+    /// A result over this cap is refused. A smaller result that is still over the conversation's
+    /// offload threshold is stored through the tool-output seam.
+    pub max_output_bytes: usize,
+}
+
+impl McpServerConfig {
+    /// A remote server spoken over Streamable HTTP. A stdio server keeps its command and is not this.
+    pub fn streamable_http(&self) -> bool {
+        let transport = self.transport.trim();
+        if transport.eq_ignore_ascii_case("http") || transport.eq_ignore_ascii_case("streamable-http") {
+            return true;
+        }
+        transport.is_empty() && !self.url.trim().is_empty() && self.command.trim().is_empty()
+    }
 }
 
 impl Default for Config {
