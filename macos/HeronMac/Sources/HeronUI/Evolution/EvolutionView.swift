@@ -19,9 +19,9 @@ struct EvolutionView: View {
                 if let error = store.actionError {
                     Text(error).font(HeronFont.callout).foregroundStyle(theme.danger).fixedSize(horizontal: false, vertical: true)
                 }
-                section("Sensed limitations", signals)
-                section("Evolution candidates", candidates)
-                section("History", history)
+                section("Sensed limitations") { signals }
+                section("Evolution candidates") { candidates }
+                section("History") { history }
             }
         }
         .task { await store.load() }
