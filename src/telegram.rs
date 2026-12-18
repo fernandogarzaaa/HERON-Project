@@ -483,7 +483,7 @@ impl TelegramApprover {
         let (tx, rx) = oneshot::channel();
         self.bot.app.phone_waits.lock().unwrap_or_else(|e| e.into_inner()).insert(id, tx);
         let delivered = self.bot.call("sendMessage", json!({"chat_id": self.chat, "text": "Waiting for approval at the Mac."})).await.is_ok();
-        self.bot.app.events.publish(&req.session_id, "telegram", json!({"type": "approval_parked", "parked_id": id, "tool": req.tool, "summary": req.summary, "risk": req.risk.label(), "detail": req.detail, "tainted": req.tainted}));
+        self.bot.app.events.publish(&req.session_id, "telegram", json!({"type": "approval_parked", "id": uuid::Uuid::new_v4().to_string(), "parked_id": id, "tool": req.tool, "summary": req.summary, "risk": req.risk.label(), "detail": req.detail, "tainted": req.tainted}));
         if !delivered {
             take_phone_turn(&self.bot.app, id);
             return Approval::Deny(Some(crate::permissions::PARKED_FOR_LATER.into()));
