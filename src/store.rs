@@ -11,10 +11,10 @@ use crate::util::now_ts;
 use anyhow::{anyhow, bail, Context, Result};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::Serialize;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, TryLockError};
 
 fn audit_hash(prev: &str, ts: i64, session: &str, tool: &str, args: &str, decision: &str, result: &str) -> String {
     hash_fields(&[prev, &ts.to_string(), session, tool, args, decision, result])
@@ -65,7 +65,10 @@ pub struct AuditRow<'a> {
 
 #[derive(Clone)]
 pub struct Store {
-    conn: Arc<Mutex<Connection>>,
+    /// One writing connection and a pool of read-only ones. File databases run in WAL mode, so
+    /// those readers do not queue on the writer or on each other. A `:memory:` database shares one
+    /// cache under a private URI; if that cannot be opened, reads use the writer.
+    pool: Arc<ConnPool>,
     /// Where the database file is; `None` for one that lives only in memory.
     path: Option<PathBuf>,
     /// The live permission policy of the app that owns this store (see [`Store::live_policy`]).
@@ -80,12 +83,42 @@ pub struct Store {
     hash_cache: Arc<Mutex<HashMap<String, Vec<f32>>>>,
 }
 
+/// How many read-only connections a store keeps. Enough for handlers, watchers and vector scans
+/// to run at once, and small enough that tests opening many stores stay light.
+const READER_POOL_SIZE: usize = 4;
+
+struct ConnPool {
+    /// Declared before `writer` so they close first. A read-only connection cannot fold the
+    /// write-ahead log, and the log is removed only when the last connection closes.
+    readers: Vec<Mutex<Connection>>,
+    next_reader: AtomicUsize,
+    writer: Mutex<Connection>,
+}
+
+impl Drop for ConnPool {
+    fn drop(&mut self) {
+        // Close readers, then fold the log, before the writer itself closes. A replaced database
+        // file must not stay readable from a log the readers left behind.
+        self.readers.clear();
+        let writer = self.writer.get_mut().unwrap_or_else(|err| err.into_inner());
+        let _ = writer.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);");
+    }
+}
+
 pub(crate) type EmbeddingSnapshot = Arc<[(i64, Vec<f32>)]>;
 
 #[derive(Clone)]
 struct EmbedSlot {
     generation: u64,
     rows: EmbeddingSnapshot,
+}
+
+/// One current memory vector, as stored for the in-memory search cache.
+struct CachedVector {
+    id: i64,
+    embedder: String,
+    confirmed: bool,
+    vector: Vec<f32>,
 }
 
 /// One cached decode. `dims` is the length the caller asked for, so a longer vector from the
@@ -598,6 +631,83 @@ fn peek_connection(path: &Path) -> Result<Connection> {
     open_stored(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
 }
 
+fn shared_memory_uri() -> String {
+    format!("file:heron-{}?mode=memory&cache=shared", uuid::Uuid::new_v4().simple())
+}
+
+/// A named in-memory database. `cache=shared` lets the writer and the read pool see one database;
+/// a plain `:memory:` connection would be private to itself. `SQLITE_OPEN_NO_MUTEX` is left off:
+/// shared-cache refuses it.
+fn open_shared_memory(uri: &str, write: bool) -> Result<Connection> {
+    let flags = if write {
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE | rusqlite::OpenFlags::SQLITE_OPEN_CREATE
+    } else {
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY
+    } | rusqlite::OpenFlags::SQLITE_OPEN_URI
+        | rusqlite::OpenFlags::SQLITE_OPEN_SHARED_CACHE;
+    Connection::open_with_flags(uri, flags).with_context(|| format!("cannot open {uri}"))
+}
+
+fn configure_reader(conn: &Connection) -> Result<()> {
+    conn.busy_timeout(std::time::Duration::from_secs(5))?;
+    conn.execute_batch("PRAGMA foreign_keys=ON; PRAGMA query_only=ON;")?;
+    let on: i64 = conn.query_row("PRAGMA query_only", [], |row| row.get(0))?;
+    if on != 1 {
+        bail!("read connection is not query-only");
+    }
+    Ok(())
+}
+
+/// A reader is usable when it is query-only and attached to the database the writer migrated.
+fn reader_attached(writer: &Connection, reader: &Connection) -> bool {
+    match (user_version(writer), user_version(reader)) {
+        (Ok(writer_version), Ok(reader_version)) if writer_version == reader_version && writer_version > 0 => {
+            reader.query_row("SELECT count(*) FROM sessions", [], |row| row.get::<_, i64>(0)).is_ok()
+        }
+        _ => false,
+    }
+}
+
+fn open_file_readers(path: &Path, writer: &Connection) -> Vec<Connection> {
+    let mut readers = Vec::with_capacity(READER_POOL_SIZE);
+    for _ in 0..READER_POOL_SIZE {
+        let Ok(conn) = open_stored(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY) else { break };
+        if configure_reader(&conn).is_err() || !reader_attached(writer, &conn) {
+            break;
+        }
+        readers.push(conn);
+    }
+    readers
+}
+
+fn open_memory_readers(uri: &str, writer: &Connection) -> Vec<Connection> {
+    let mut readers = Vec::with_capacity(READER_POOL_SIZE);
+    for _ in 0..READER_POOL_SIZE {
+        let Ok(conn) = open_shared_memory(uri, false) else { break };
+        if configure_reader(&conn).is_err() || !reader_attached(writer, &conn) {
+            break;
+        }
+        readers.push(conn);
+    }
+    readers
+}
+
+fn assemble(writer: Connection, path: Option<PathBuf>, readers: Vec<Connection>) -> Store {
+    let caches = fresh_embed_caches();
+    Store {
+        pool: Arc::new(ConnPool {
+            readers: readers.into_iter().map(Mutex::new).collect(),
+            next_reader: AtomicUsize::new(0),
+            writer: Mutex::new(writer),
+        }),
+        path,
+        live_policy: Default::default(),
+        embed_generation: caches.generation,
+        embed_cache: caches.vectors,
+        hash_cache: caches.hashes,
+    }
+}
+
 /// Every trigger, view or other schema object (anything but a table or an index, whatever the case of
 /// its type) in a database that Heron's own schema does not have, as `"<type> <name>"`.
 /// A copy holding one could run its own SQL on every later write (a trigger on `kv` could reset the
@@ -1097,8 +1207,8 @@ impl Store {
                 migrate(&mut conn, STEPS)?;
             }
         }
-        let caches = fresh_embed_caches();
-        Ok(Store { conn: Arc::new(Mutex::new(conn)), path: Some(path.to_path_buf()), live_policy: Default::default(), embed_generation: caches.generation, embed_cache: caches.vectors, hash_cache: caches.hashes })
+        let readers = open_file_readers(path, &conn);
+        Ok(assemble(conn, Some(path.to_path_buf()), readers))
     }
 
     #[cfg(test)]
@@ -1107,12 +1217,23 @@ impl Store {
     }
 
     pub fn in_memory() -> Result<Store> {
+        let uri = shared_memory_uri();
+        if let Ok(mut conn) = open_shared_memory(&uri, true) {
+            conn.busy_timeout(std::time::Duration::from_secs(5))?;
+            conn.execute_batch(PRAGMAS)?;
+            migrate(&mut conn, STEPS)?;
+            let readers = open_memory_readers(&uri, &conn);
+            if !readers.is_empty() {
+                return Ok(assemble(conn, None, readers));
+            }
+            // Shared cache opened, but a query-only reader could not see it. One connection still works.
+            return Ok(assemble(conn, None, Vec::new()));
+        }
         let mut conn = Connection::open_in_memory()?;
         conn.busy_timeout(std::time::Duration::from_secs(5))?;
         conn.execute_batch(PRAGMAS)?;
         migrate(&mut conn, STEPS)?;
-        let caches = fresh_embed_caches();
-        Ok(Store { conn: Arc::new(Mutex::new(conn)), path: None, live_policy: Default::default(), embed_generation: caches.generation, embed_cache: caches.vectors, hash_cache: caches.hashes })
+        Ok(assemble(conn, None, Vec::new()))
     }
 
     /// The folder that holds the database file. None when the database lives only in memory.
@@ -1122,13 +1243,13 @@ impl Store {
 
     /// The data format of the open database.
     pub fn schema_version(&self) -> Result<i64> {
-        user_version(&self.db())
+        user_version(&self.read())
     }
 
     /// Look for damage: broken pages or indexes, and rows that point at rows which no longer exist.
     /// Returns what was found, in SQLite's words; an empty list means the database is sound.
     pub fn integrity(&self) -> Result<Vec<String>> {
-        integrity_problems(&self.db())
+        integrity_problems(&self.read())
     }
 
     /// Save a complete, consistent copy of the database in the `backups` folder beside it (or at `to`),
@@ -1249,11 +1370,39 @@ impl Store {
         *self.live_policy.write().unwrap_or_else(|e| e.into_inner()) = Arc::downgrade(policy);
     }
 
+    /// The writing connection. Reads that only look go through [`Store::read`] instead, so they do
+    /// not queue behind this lock.
     fn db(&self) -> MutexGuard<'_, Connection> {
-        self.conn.lock().unwrap_or_else(|e| e.into_inner())
+        self.pool.writer.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// Run `f` on the connection while holding the store's lock, recovering a poisoned lock as
+    /// A read-only connection. Callers do not block each other while a free reader remains, and a
+    /// file database in WAL mode does not make them wait on [`Store::db`]. When the pool is empty
+    /// (a private `:memory:` database), this is the writer.
+    fn read(&self) -> MutexGuard<'_, Connection> {
+        let n = self.pool.readers.len();
+        if n == 0 {
+            return self.db();
+        }
+        let start = self.pool.next_reader.fetch_add(1, Ordering::Relaxed);
+        for step in 0..n {
+            let idx = (start + step) % n;
+            match self.pool.readers[idx].try_lock() {
+                Ok(guard) => return guard,
+                Err(TryLockError::Poisoned(poisoned)) => return poisoned.into_inner(),
+                Err(TryLockError::WouldBlock) => {}
+            }
+        }
+        let idx = start % n;
+        self.pool.readers[idx].lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    #[cfg(test)]
+    fn reader_pool_len(&self) -> usize {
+        self.pool.readers.len()
+    }
+
+    /// Run `f` on the writing connection while holding its lock, recovering a poisoned lock as
     /// [`Store::db`] does. `f` must never call a `Store` method: the lock is a `std::sync::Mutex`,
     /// which is not re-entrant, so such a call would deadlock.
     #[allow(dead_code)]
@@ -1274,16 +1423,16 @@ impl Store {
 
     /// Where a conversation came from, or `None` for one that does not exist.
     pub fn session_origin(&self, id: &str) -> Option<String> {
-        self.db().query_row("SELECT origin FROM sessions WHERE id=?", [id], |r| r.get(0)).optional().ok().flatten()
+        self.read().query_row("SELECT origin FROM sessions WHERE id=?", [id], |r| r.get(0)).optional().ok().flatten()
     }
 
     pub fn session_exists(&self, id: &str) -> bool {
-        self.db().query_row("SELECT 1 FROM sessions WHERE id=?", [id], |_| Ok(())).optional().ok().flatten().is_some()
+        self.read().query_row("SELECT 1 FROM sessions WHERE id=?", [id], |_| Ok(())).optional().ok().flatten().is_some()
     }
 
     /// Resolve a full id or unique prefix.
     pub fn resolve_session(&self, prefix: &str) -> Result<String> {
-        let db = self.db();
+        let db = self.read();
         let mut st = db.prepare("SELECT id FROM sessions WHERE id LIKE ? || '%' ORDER BY updated_at DESC LIMIT 2")?;
         let ids: Vec<String> = st.query_map([prefix], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
         match ids.len() {
@@ -1308,7 +1457,7 @@ impl Store {
     }
 
     pub fn load_messages(&self, session_id: &str) -> Result<Vec<Message>> {
-        let db = self.db();
+        let db = self.read();
         let mut st = db.prepare("SELECT json FROM messages WHERE session_id=? ORDER BY id")?;
         let rows: Vec<String> = st.query_map([session_id], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
         Ok(rows.iter().filter_map(|j| serde_json::from_str(&self.open_text(j)).ok()).collect())
@@ -1330,7 +1479,7 @@ impl Store {
     /// so the window holds only conversations the owner or a card started: sessions that a schedule
     /// or an automation made cannot push them out.
     pub fn list_sessions(&self, limit: usize, include_runs: bool) -> Result<Vec<SessionInfo>> {
-        let db = self.db();
+        let db = self.read();
         let mut st = db.prepare(
             "SELECT s.id, s.title, s.created_at, s.updated_at, (SELECT COUNT(*) FROM messages m WHERE m.session_id=s.id), s.origin
              FROM sessions s WHERE (?2 = 1 OR s.origin NOT IN ('schedule', 'automation')) ORDER BY s.updated_at DESC LIMIT ?1",
@@ -1344,7 +1493,7 @@ impl Store {
     /// Conversations that came from `origin`, most recently changed first, each with when it last
     /// changed.
     pub fn sessions_by_origin(&self, origin: &str) -> Result<Vec<(String, i64)>> {
-        let db = self.db();
+        let db = self.read();
         let mut st = db.prepare("SELECT id, updated_at FROM sessions WHERE origin=? ORDER BY updated_at DESC, rowid DESC")?;
         let v = st.query_map([origin], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<_>>()?;
         Ok(v)
@@ -1356,7 +1505,7 @@ impl Store {
     }
 
     pub fn session_title(&self, id: &str) -> String {
-        self.db().query_row("SELECT title FROM sessions WHERE id=?", [id], |r| r.get(0)).unwrap_or_default()
+        self.read().query_row("SELECT title FROM sessions WHERE id=?", [id], |r| r.get(0)).unwrap_or_default()
     }
 
     pub fn set_session_summary(&self, id: &str, summary: &str) -> Result<()> {
@@ -1365,14 +1514,14 @@ impl Store {
     }
 
     pub fn session_summary(&self, id: &str) -> Option<String> {
-        self.db().query_row("SELECT summary FROM sessions WHERE id=?", [id], |r| r.get(0)).ok().flatten()
+        self.read().query_row("SELECT summary FROM sessions WHERE id=?", [id], |r| r.get(0)).ok().flatten()
     }
 
     /// Sessions whose local summary contains `query`. `%` and `_` in the query are matched literally.
     /// The taint flag is the session's own mark.
     pub fn search_session_summaries(&self, query: &str, limit: usize) -> Result<Vec<(String, String, String, bool)>> {
         let pattern = like_contains(query);
-        let db = self.db();
+        let db = self.read();
         let mut st = db.prepare(
             "SELECT s.id, s.title, COALESCE(s.summary,''), CASE WHEN k.v='1' THEN 1 ELSE 0 END
              FROM sessions s LEFT JOIN kv k ON k.k = 'tainted:' || s.id
@@ -1406,7 +1555,7 @@ impl Store {
 
     /// Ids of conversations that last changed before `cutoff_unix` (seconds).
     pub fn sessions_older_than(&self, cutoff_unix: i64) -> Result<Vec<String>> {
-        let db = self.db();
+        let db = self.read();
         let mut st = db.prepare("SELECT id FROM sessions WHERE updated_at < ?")?;
         let ids = st.query_map([cutoff_unix], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
         Ok(ids)
@@ -1414,7 +1563,7 @@ impl Store {
 
     /// Conversations with a request waiting for an answer, or approved and being carried out.
     pub fn sessions_with_open_approvals(&self) -> Result<std::collections::HashSet<String>> {
-        let db = self.db();
+        let db = self.read();
         let mut st = db.prepare("SELECT DISTINCT session_id FROM approvals WHERE status IN ('new', 'running')")?;
         let ids = st.query_map([], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
         Ok(ids)
@@ -1450,7 +1599,7 @@ impl Store {
     /// Every conversation id that has `flag` on.
     pub fn sessions_with_flag(&self, flag: SessionFlag) -> Result<std::collections::HashSet<String>> {
         let prefix = flag.key("");
-        let db = self.db();
+        let db = self.read();
         let mut st = db.prepare("SELECT k FROM kv WHERE substr(k, 1, ?) = ?")?;
         let keys = st.query_map(params![prefix.len() as i64, prefix], |r| r.get::<_, String>(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
         Ok(keys.into_iter().map(|k| k[prefix.len()..].to_string()).collect())
@@ -1460,10 +1609,81 @@ impl Store {
         self.embed_generation.load(Ordering::Relaxed)
     }
 
-    fn invalidate_embed_cache(&self) {
-        self.embed_generation.fetch_add(1, Ordering::Relaxed);
-        if let Ok(mut cache) = self.embed_cache.lock() {
-            cache.clear();
+    /// Little-endian `f32`s, the same layout `memory::to_blob` writes.
+    fn embedding_floats(blob: &[u8]) -> Vec<f32> {
+        blob.as_chunks::<4>().0.iter().map(|chunk| f32::from_le_bytes(*chunk)).collect()
+    }
+
+    fn slot_accepts(key: &EmbedKey, embedder: &str, confirmed: bool, dims: usize) -> bool {
+        if key.embedder != embedder || key.dims != dims {
+            return false;
+        }
+        match key.confirmed {
+            -1 => true,
+            0 => !confirmed,
+            1 => confirmed,
+            _ => false,
+        }
+    }
+
+    /// Drop every cached vector and move the generation forward, so a search that already read the
+    /// old generation cannot store a snapshot from before this change.
+    fn clear_embed_cache(&self) {
+        let mut cache = self.embed_cache.lock().unwrap_or_else(|e| e.into_inner());
+        self.embed_generation.fetch_add(1, Ordering::AcqRel);
+        cache.clear();
+    }
+
+    /// Current vectors for `ids`, read on `db` (the writer). An id that is retired or has no vector
+    /// is absent, which removes it from the cache.
+    fn current_embed_rows(db: &Connection, ids: &[i64]) -> Result<Vec<CachedVector>> {
+        let mut out = Vec::new();
+        for chunk in ids.chunks(200) {
+            let marks = vec!["?"; chunk.len()].join(",");
+            let sql = format!("SELECT id, embedder, confirmed, embedding FROM memories WHERE invalid_at IS NULL AND embedding IS NOT NULL AND id IN ({marks})");
+            let mut st = db.prepare(&sql)?;
+            let rows = st.query_map(rusqlite::params_from_iter(chunk), |row| {
+                Ok(CachedVector { id: row.get(0)?, embedder: row.get(1)?, confirmed: row.get::<_, i64>(2)? != 0, vector: Self::embedding_floats(&row.get::<_, Vec<u8>>(3)?) })
+            })?;
+            for row in rows {
+                let row = row?;
+                if !row.vector.is_empty() {
+                    out.push(row);
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    /// Change only the cached rows for `ids`. `db` must be the writer, still held, so the read of
+    /// those rows and the cache edit cannot pass another write. Slots that were never filled stay
+    /// empty, so a later search still loads the whole set from the database. The generation moves
+    /// with the edit: a snapshot loaded at the previous generation is not written back over this one.
+    fn note_memory_ids(&self, db: &Connection, ids: &[i64]) {
+        if ids.is_empty() {
+            return;
+        }
+        let Ok(rows) = Self::current_embed_rows(db, ids) else {
+            self.clear_embed_cache();
+            return;
+        };
+        let touched: HashSet<i64> = ids.iter().copied().collect();
+        let mut cache = self.embed_cache.lock().unwrap_or_else(|e| e.into_inner());
+        let generation = self.embed_generation.fetch_add(1, Ordering::AcqRel) + 1;
+        for (key, slot) in cache.iter_mut() {
+            let mut next = Vec::with_capacity(slot.rows.len() + rows.len());
+            for (id, vector) in slot.rows.iter() {
+                if !touched.contains(id) {
+                    next.push((*id, vector.clone()));
+                }
+            }
+            for row in &rows {
+                if Self::slot_accepts(key, &row.embedder, row.confirmed, row.vector.len()) {
+                    next.push((row.id, row.vector.clone()));
+                }
+            }
+            slot.rows = next.into();
+            slot.generation = generation;
         }
     }
 
@@ -1477,7 +1697,7 @@ impl Store {
 
     /// Decoded vectors from the last search with this filter and length, if nothing has been written since.
     pub(crate) fn cached_embeddings(&self, embedder: &str, confirmed: Option<bool>, dims: usize, generation: u64) -> Option<EmbeddingSnapshot> {
-        let cache = self.embed_cache.lock().ok()?;
+        let cache = self.embed_cache.lock().unwrap_or_else(|e| e.into_inner());
         let slot = cache.get(&Self::embed_key(embedder, confirmed, dims))?;
         if slot.generation == generation { Some(slot.rows.clone()) } else { None }
     }
@@ -1487,12 +1707,13 @@ impl Store {
     }
 
     pub(crate) fn store_embeddings(&self, embedder: &str, confirmed: Option<bool>, dims: usize, generation: u64, rows: EmbeddingSnapshot) {
-        if self.embed_generation() != generation {
+        let mut cache = self.embed_cache.lock().unwrap_or_else(|e| e.into_inner());
+        // Checked under the same lock as [`Store::note_memory_ids`], so a search that started
+        // before a row change cannot replace the updated slot with the snapshot it loaded.
+        if self.embed_generation.load(Ordering::Acquire) != generation {
             return;
         }
-        if let Ok(mut cache) = self.embed_cache.lock() {
-            cache.insert(Self::embed_key(embedder, confirmed, dims), EmbedSlot { generation, rows });
-        }
+        cache.insert(Self::embed_key(embedder, confirmed, dims), EmbedSlot { generation, rows });
     }
 
     pub(crate) fn cached_hash_vector(&self, text: &str) -> Option<Vec<f32>> {
@@ -1519,23 +1740,25 @@ impl Store {
             "INSERT INTO memories(kind, content, tags, importance, source, created_at, updated_at, embedding, confirmed, embedder) VALUES (?,?,?,?,?,?,?,?,?,?)",
             params![kind, content, tags, importance, source, now, now, embedding, confirmed as i64, embedder],
         )?;
-        self.invalidate_embed_cache();
-        Ok(db.last_insert_rowid())
+        let id = db.last_insert_rowid();
+        self.note_memory_ids(&db, &[id]);
+        Ok(id)
     }
 
     #[allow(clippy::too_many_arguments)]
     pub fn update_memory(&self, id: i64, content: &str, tags: &str, importance: f64, embedding: Option<&[u8]>, confirmed: bool, embedder: &str) -> Result<()> {
-        self.db().execute(
+        let db = self.db();
+        db.execute(
             "UPDATE memories SET content=?, tags=?, importance=?, embedding=?, confirmed=?, embedder=?, updated_at=? WHERE id=?",
             params![content, tags, importance, embedding, confirmed as i64, embedder, now_ts(), id],
         )?;
-        self.invalidate_embed_cache();
+        self.note_memory_ids(&db, &[id]);
         Ok(())
     }
 
     /// Current facts whose vector was made by a different embedder than `embedder` (or is missing).
     pub fn memories_to_reindex(&self, embedder: &str, limit: usize) -> Result<Vec<(i64, String)>> {
-        let db = self.db();
+        let db = self.read();
         let mut st = db.prepare("SELECT id, content FROM memories WHERE invalid_at IS NULL AND (embedding IS NULL OR embedder<>?) ORDER BY id LIMIT ?")?;
         let v = st.query_map(params![embedder, limit as i64], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<_>>()?;
         Ok(v)
@@ -1543,22 +1766,25 @@ impl Store {
 
     /// Flag a vector that no longer fits the current model, so it is made again.
     pub fn mark_embedding_stale(&self, id: i64) -> Result<()> {
-        self.db().execute("UPDATE memories SET embedder='stale' WHERE id=?", [id])?;
-        self.invalidate_embed_cache();
+        let db = self.db();
+        db.execute("UPDATE memories SET embedder='stale' WHERE id=?", [id])?;
+        self.note_memory_ids(&db, &[id]);
         Ok(())
     }
 
     /// Replace only the vector of a memory (re-indexing leaves its text, date and standing untouched).
     pub fn set_memory_embedding(&self, id: i64, embedding: &[u8], embedder: &str) -> Result<()> {
-        self.db().execute("UPDATE memories SET embedding=?, embedder=? WHERE id=?", params![embedding, embedder, id])?;
-        self.invalidate_embed_cache();
+        let db = self.db();
+        db.execute("UPDATE memories SET embedding=?, embedder=? WHERE id=?", params![embedding, embedder, id])?;
+        self.note_memory_ids(&db, &[id]);
         Ok(())
     }
 
     /// Retire a fact in favour of a newer one.
     pub fn supersede_memory(&self, old_id: i64, new_id: i64) -> Result<()> {
-        self.db().execute("UPDATE memories SET invalid_at=?, superseded_by=? WHERE id=? AND invalid_at IS NULL", params![now_ts(), new_id, old_id])?;
-        self.invalidate_embed_cache();
+        let db = self.db();
+        db.execute("UPDATE memories SET invalid_at=?, superseded_by=? WHERE id=? AND invalid_at IS NULL", params![now_ts(), new_id, old_id])?;
+        self.note_memory_ids(&db, &[old_id]);
         Ok(())
     }
 
@@ -1579,21 +1805,21 @@ impl Store {
             return Err(anyhow::anyhow!("This memory changed; reload and try again."));
         }
         tx.commit()?;
-        drop(db);
-        self.invalidate_embed_cache();
+        self.note_memory_ids(&db, &[old_id, new_id]);
         Ok(new_id)
     }
 
     /// Retire a fact the owner removed, without naming a replacement.
     pub fn retire_memory(&self, id: i64) -> Result<()> {
-        self.db().execute("UPDATE memories SET invalid_at=? WHERE id=? AND invalid_at IS NULL", params![now_ts(), id])?;
-        self.invalidate_embed_cache();
+        let db = self.db();
+        db.execute("UPDATE memories SET invalid_at=? WHERE id=? AND invalid_at IS NULL", params![now_ts(), id])?;
+        self.note_memory_ids(&db, &[id]);
         Ok(())
     }
 
     /// Earlier versions of a fact, newest first.
     pub fn memory_history(&self, id: i64) -> Result<Vec<String>> {
-        let db = self.db();
+        let db = self.read();
         let mut out = vec![];
         if db.query_row("SELECT COUNT(*) FROM memories WHERE id=?", [id], |r| r.get::<_, i64>(0))? == 0 {
             return Ok(out);
@@ -1614,9 +1840,10 @@ impl Store {
 
     /// The user vouches for a fact that came from an outside source.
     pub fn confirm_memory(&self, id: i64) -> Result<bool> {
-        let changed = self.db().execute("UPDATE memories SET confirmed=1, importance=MAX(importance, 0.7) WHERE id=?", [id])? > 0;
+        let db = self.db();
+        let changed = db.execute("UPDATE memories SET confirmed=1, importance=MAX(importance, 0.7) WHERE id=?", [id])? > 0;
         if changed {
-            self.invalidate_embed_cache();
+            self.note_memory_ids(&db, &[id]);
         }
         Ok(changed)
     }
@@ -1625,21 +1852,23 @@ impl Store {
     pub fn delete_memory(&self, id: i64) -> Result<bool> {
         let mut db = self.db();
         let tx = db.transaction()?;
+        let mut st = tx.prepare("WITH RECURSIVE chain(id) AS (SELECT id FROM memories WHERE id=?1 UNION SELECT m.id FROM memories m JOIN chain c ON m.superseded_by=c.id) SELECT id FROM chain")?;
+        let ids: Vec<i64> = st.query_map([id], |row| row.get(0))?.collect::<rusqlite::Result<_>>()?;
+        drop(st);
         let changed = tx.execute(
             "WITH RECURSIVE chain(id) AS (SELECT id FROM memories WHERE id=?1 UNION SELECT m.id FROM memories m JOIN chain c ON m.superseded_by=c.id)
              DELETE FROM memories WHERE id IN (SELECT id FROM chain)",
             [id],
         )? > 0;
         tx.commit()?;
-        drop(db);
         if changed {
-            self.invalidate_embed_cache();
+            self.note_memory_ids(&db, &ids);
         }
         Ok(changed)
     }
 
     pub fn get_memory(&self, id: i64) -> Result<Option<MemoryItem>> {
-        Ok(self.db().query_row(&format!("SELECT {MEM_COLS} FROM memories WHERE id=? AND invalid_at IS NULL"), [id], row_to_memory).optional()?)
+        Ok(self.read().query_row(&format!("SELECT {MEM_COLS} FROM memories WHERE id=? AND invalid_at IS NULL"), [id], row_to_memory).optional()?)
     }
 
     pub fn list_memories(&self, kind: Option<&str>, limit: usize) -> Result<Vec<MemoryItem>> {
@@ -1647,7 +1876,7 @@ impl Store {
     }
 
     pub(crate) fn list_memories_filtered(&self, kind: Option<&str>, confirmed: Option<bool>, limit: Option<usize>) -> Result<Vec<MemoryItem>> {
-        let db = self.db();
+        let db = self.read();
         let sql = format!("SELECT {MEM_COLS} FROM memories WHERE invalid_at IS NULL AND (?1 IS NULL OR kind=?1) AND (?2 IS NULL OR confirmed=?2) ORDER BY importance DESC, updated_at DESC LIMIT ?3");
         let mut st = db.prepare(&sql)?;
         let v = st.query_map(params![kind, confirmed.map(i64::from), limit.map_or(-1, |n| n as i64)], row_to_memory)?.collect::<rusqlite::Result<_>>()?;
@@ -1656,7 +1885,7 @@ impl Store {
 
     /// The user's own (confirmed) facts of the given kinds, most important first across all of them.
     pub fn list_confirmed_memories(&self, kinds: &[&str], limit: usize) -> Result<Vec<MemoryItem>> {
-        let db = self.db();
+        let db = self.read();
         let marks = vec!["?"; kinds.len()].join(",");
         let sql = format!("SELECT {MEM_COLS} FROM memories WHERE invalid_at IS NULL AND confirmed=1 AND kind IN ({marks}) ORDER BY importance DESC, updated_at DESC LIMIT {}", limit as i64);
         let mut st = db.prepare(&sql)?;
@@ -1672,7 +1901,7 @@ impl Store {
 
     /// As `memory_embeddings`, keeping only confirmed (`Some(true)`) or only unconfirmed (`Some(false)`) facts.
     pub fn memory_embeddings_where(&self, embedder: &str, confirmed: Option<bool>) -> Result<Vec<(i64, Vec<u8>)>> {
-        let db = self.db();
+        let db = self.read();
         let mut st = db.prepare("SELECT id, embedding FROM memories WHERE embedding IS NOT NULL AND invalid_at IS NULL AND embedder=?1 AND (?2 IS NULL OR confirmed=?2)")?;
         let v = st.query_map(params![embedder, confirmed.map(|c| c as i64)], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<_>>()?;
         Ok(v)
@@ -1686,7 +1915,7 @@ impl Store {
     /// As `fts_memories`, keeping only confirmed (`Some(true)`) or only unconfirmed (`Some(false)`) facts,
     /// chosen in the query so the other kind cannot use up the `limit`.
     pub fn fts_memories_where(&self, match_expr: &str, limit: usize, confirmed: Option<bool>) -> Result<Vec<i64>> {
-        let db = self.db();
+        let db = self.read();
         let mut st = db.prepare(
             "SELECT f.rowid FROM memories_fts f JOIN memories m ON m.id=f.rowid WHERE memories_fts MATCH ?1 AND m.invalid_at IS NULL AND (?3 IS NULL OR m.confirmed=?3) ORDER BY bm25(memories_fts) LIMIT ?2",
         )?;
@@ -1703,7 +1932,7 @@ impl Store {
     }
 
     pub fn memory_count(&self) -> i64 {
-        self.db().query_row("SELECT COUNT(*) FROM memories WHERE invalid_at IS NULL", [], |r| r.get(0)).unwrap_or(0)
+        self.read().query_row("SELECT COUNT(*) FROM memories WHERE invalid_at IS NULL", [], |r| r.get(0)).unwrap_or(0)
     }
 
     // ---------- tasks ----------
@@ -1715,7 +1944,7 @@ impl Store {
     }
 
     pub fn list_tasks(&self, status: Option<&str>) -> Result<Vec<Task>> {
-        let db = self.db();
+        let db = self.read();
         let mut st = db.prepare(
             "SELECT id, title, notes, status, priority, due, created_at, owner FROM tasks WHERE (?1 IS NULL OR status=?1)
              ORDER BY status='done', priority, COALESCE(due,'9999'), id",
@@ -1794,7 +2023,7 @@ impl Store {
     }
 
     fn approval_rows(&self, sql: &str, args: &[&dyn rusqlite::ToSql]) -> Result<Vec<ParkedApproval>> {
-        let db = self.db();
+        let db = self.read();
         let mut st = db.prepare(sql)?;
         let v = st
             .query_map(args, |r| {
@@ -1876,7 +2105,7 @@ impl Store {
     }
 
     pub fn triggers(&self) -> Result<Vec<Schedule>> {
-        let db = self.db();
+        let db = self.read();
         let mut st = db.prepare(&format!("SELECT {SCHED_COLS} FROM schedules WHERE enabled=1 AND cron LIKE '@%' ORDER BY id"))?;
         let v = st.query_map([], row_to_schedule)?.collect::<rusqlite::Result<_>>()?;
         Ok(v)
@@ -1903,7 +2132,7 @@ impl Store {
     }
 
     pub fn get_schedule(&self, id: i64) -> Option<Schedule> {
-        self.db().query_row(&format!("SELECT {SCHED_COLS} FROM schedules WHERE id=?"), [id], row_to_schedule).ok()
+        self.read().query_row(&format!("SELECT {SCHED_COLS} FROM schedules WHERE id=?"), [id], row_to_schedule).ok()
     }
 
     /// Keep the record of an automation run (the last 30 per automation).
@@ -1916,7 +2145,7 @@ impl Store {
 
     /// (when, status, tokens, record JSON), newest first.
     pub fn list_runs(&self, schedule_id: i64, limit: usize) -> Result<Vec<(i64, String, i64, String)>> {
-        let db = self.db();
+        let db = self.read();
         let mut st = db.prepare("SELECT ts, status, tokens, record FROM runs WHERE schedule_id=? ORDER BY id DESC LIMIT ?")?;
         let v = st.query_map(params![schedule_id, limit as i64], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?.collect::<rusqlite::Result<_>>()?;
         Ok(v)
@@ -1957,11 +2186,11 @@ impl Store {
     }
 
     pub fn max_knowledge_id(&self, source: &str) -> i64 {
-        self.db().query_row("SELECT COALESCE(MAX(id),0) FROM knowledge WHERE source=?", [source], |r| r.get(0)).unwrap_or(0)
+        self.read().query_row("SELECT COALESCE(MAX(id),0) FROM knowledge WHERE source=?", [source], |r| r.get(0)).unwrap_or(0)
     }
 
     pub fn unconfirmed_memory_count(&self) -> i64 {
-        self.db().query_row("SELECT COUNT(*) FROM memories WHERE confirmed=0 AND invalid_at IS NULL", [], |r| r.get(0)).unwrap_or(0)
+        self.read().query_row("SELECT COUNT(*) FROM memories WHERE confirmed=0 AND invalid_at IS NULL", [], |r| r.get(0)).unwrap_or(0)
     }
 
 
@@ -1972,14 +2201,14 @@ impl Store {
     }
 
     pub fn list_schedules(&self) -> Result<Vec<Schedule>> {
-        let db = self.db();
+        let db = self.read();
         let mut st = db.prepare(&format!("SELECT {SCHED_COLS} FROM schedules ORDER BY enabled DESC, next_run"))?;
         let v = st.query_map([], row_to_schedule)?.collect::<rusqlite::Result<_>>()?;
         Ok(v)
     }
 
     pub fn due_schedules(&self, now: i64) -> Result<Vec<Schedule>> {
-        let db = self.db();
+        let db = self.read();
         let mut st = db.prepare(&format!("SELECT {SCHED_COLS} FROM schedules WHERE enabled=1 AND next_run IS NOT NULL AND next_run<=? ORDER BY next_run"))?;
         let v = st.query_map([now], row_to_schedule)?.collect::<rusqlite::Result<_>>()?;
         Ok(v)
@@ -2042,7 +2271,7 @@ impl Store {
     /// One schedule's recent runs from `job_runs`, newest first: (started, finished, status, note, conversation).
     #[allow(clippy::type_complexity)]
     pub fn schedule_job_runs(&self, schedule_id: i64, limit: usize) -> Result<Vec<(i64, Option<i64>, String, String, Option<String>)>> {
-        let db = self.db();
+        let db = self.read();
         let mut st = db.prepare(
             "SELECT j.started_at, j.finished_at, j.status, j.note, CASE WHEN s.id IS NULL THEN NULL ELSE j.session_id END
              FROM job_runs j LEFT JOIN sessions s ON s.id = j.session_id WHERE j.schedule_id=? ORDER BY j.id DESC LIMIT ?",
@@ -2053,7 +2282,7 @@ impl Store {
 
     /// Jobs still marked running that started before `started_before` (unix seconds).
     pub fn running_jobs_started_before(&self, started_before: i64) -> Result<Vec<(i64, String)>> {
-        let db = self.db();
+        let db = self.read();
         let mut st = db.prepare("SELECT id, name FROM job_runs WHERE status='running' AND started_at<? ORDER BY id")?;
         let v = st.query_map([started_before], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<_>>()?;
         Ok(v)
@@ -2094,7 +2323,7 @@ impl Store {
     /// Recent runs of scheduled jobs, newest first: (job name, due, started, finished, status, note).
     #[allow(clippy::type_complexity)]
     pub fn job_runs(&self, limit: usize) -> Result<Vec<(String, i64, i64, Option<i64>, String, String)>> {
-        let db = self.db();
+        let db = self.read();
         let mut st = db.prepare("SELECT name, due_at, started_at, finished_at, status, note FROM job_runs ORDER BY id DESC LIMIT ?")?;
         let v = st.query_map([limit as i64], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)))?.collect::<rusqlite::Result<_>>()?;
         Ok(v)
@@ -2125,7 +2354,7 @@ impl Store {
     }
 
     pub fn inbox(&self, unread_only: bool, limit: usize) -> Result<Vec<InboxItem>> {
-        let db = self.db();
+        let db = self.read();
         let mut st = db.prepare("SELECT id, ts, title, body, read FROM inbox WHERE (?1=0 OR read=0) ORDER BY id DESC LIMIT ?2")?;
         let v = st
             .query_map(params![unread_only as i64, limit as i64], |r| Ok(InboxItem { id: r.get(0)?, ts: r.get(1)?, title: r.get(2)?, body: r.get(3)?, read: r.get::<_, i64>(4)? != 0 }))?
@@ -2141,7 +2370,7 @@ impl Store {
         let ids = if ids.len() > 50 { &ids[..50] } else { ids };
         let marks = (1..=ids.len()).map(|i| format!("?{i}")).collect::<Vec<_>>().join(",");
         let sql = format!("SELECT id, ts, title, body, read FROM inbox WHERE id IN ({marks}) ORDER BY id");
-        let db = self.db();
+        let db = self.read();
         let mut st = db.prepare(&sql)?;
         let args: Vec<&dyn rusqlite::ToSql> = ids.iter().map(|id| id as &dyn rusqlite::ToSql).collect();
         let v = st.query_map(args.as_slice(), |r| Ok(InboxItem { id: r.get(0)?, ts: r.get(1)?, title: r.get(2)?, body: r.get(3)?, read: r.get::<_, i64>(4)? != 0 }))?.collect::<rusqlite::Result<_>>()?;
@@ -2154,7 +2383,7 @@ impl Store {
     /// must page forward in ascending ID order so a backlog larger than one
     /// batch cannot cause older notifications to be skipped.
     pub fn inbox_after(&self, after_id: i64, limit: usize) -> Result<Vec<InboxItem>> {
-        let db = self.db();
+        let db = self.read();
         let mut st = db.prepare("SELECT id, ts, title, body, read FROM inbox WHERE id>?1 ORDER BY id ASC LIMIT ?2")?;
         let v = st
             .query_map(params![after_id, limit as i64], |r| Ok(InboxItem { id: r.get(0)?, ts: r.get(1)?, title: r.get(2)?, body: r.get(3)?, read: r.get::<_, i64>(4)? != 0 }))?
@@ -2201,7 +2430,7 @@ impl Store {
     /// The head of the activity log: how many entries checked and the last hash.
     /// `broken_at` is set when the chain does not match, and then `hash` is the last intact entry.
     pub fn audit_chain(&self) -> Result<AuditChain> {
-        let db = self.db();
+        let db = self.read();
         let mut st = db.prepare("SELECT id, ts, session_id, tool, args, decision, result, provider, cli_version, hash_version, hash, tainted FROM audit ORDER BY id")?;
         type Row = (i64, i64, String, String, String, String, String, String, String, Option<i64>, Option<String>, i64);
         let rows = st.query_map([], |r| -> rusqlite::Result<Row> {
@@ -2255,7 +2484,7 @@ impl Store {
     }
 
     pub fn egress_log(&self, limit: usize) -> Result<Vec<EgressEntry>> {
-        let db = self.db();
+        let db = self.read();
         let mut st = db.prepare("SELECT id, ts, host, surface, agent, session_id, bytes, decision, approval_id FROM egress_log ORDER BY id DESC LIMIT ?")?;
         let v = st
             .query_map([limit as i64], |r| {
@@ -2276,7 +2505,7 @@ impl Store {
     }
 
     pub fn audit_log(&self, limit: usize) -> Result<Vec<AuditEntry>> {
-        let db = self.db();
+        let db = self.read();
         let mut st = db.prepare("SELECT ts, session_id, tool, args, decision, result, provider, cli_version, tainted FROM audit ORDER BY id DESC LIMIT ?")?;
         let v = st
             .query_map([limit as i64], |r| {
@@ -2325,7 +2554,7 @@ impl Store {
     #[allow(clippy::type_complexity)]
     pub fn last_checkpoint(&self, session_id: &str) -> Result<Option<(i64, String, Option<Vec<u8>>, Option<String>)>> {
         let row: Option<(i64, String, i64, Option<Vec<u8>>, Option<String>)> = self
-            .db()
+            .read()
             .query_row("SELECT id, path, existed, prev, after_hash FROM checkpoints WHERE session_id=? ORDER BY id DESC LIMIT 1", [session_id], |r| {
                 Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
             })
@@ -2335,7 +2564,7 @@ impl Store {
 
     /// One checkpoint, including the hash of what was there before. None if that row is gone.
     pub fn saved_file(&self, id: i64) -> Result<Option<SavedFile>> {
-        let row = self.db().query_row("SELECT id, ts, session_id, path, existed, prev, after_hash FROM checkpoints WHERE id=?", [id], |r| {
+        let row = self.read().query_row("SELECT id, ts, session_id, path, existed, prev, after_hash FROM checkpoints WHERE id=?", [id], |r| {
             let existed: i64 = r.get(4)?;
             let raw: Option<Vec<u8>> = r.get(5)?;
             let prev = if existed != 0 { Some(raw.unwrap_or_default()) } else { None };
@@ -2347,7 +2576,7 @@ impl Store {
 
     /// Checkpoint ids for `path` that were recorded after `after_id`.
     pub fn later_checkpoint_ids(&self, path: &str, after_id: i64) -> Result<Vec<i64>> {
-        let db = self.db();
+        let db = self.read();
         let mut st = db.prepare("SELECT id FROM checkpoints WHERE path=? AND id>? ORDER BY id")?;
         let ids = st.query_map(params![path, after_id], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
         Ok(ids)
@@ -2355,7 +2584,7 @@ impl Store {
 
     /// When a checkpoint was made (seconds), or None if it is gone.
     pub fn checkpoint_made_at(&self, id: i64) -> Result<Option<i64>> {
-        Ok(self.db().query_row("SELECT ts FROM checkpoints WHERE id=?", [id], |r| r.get(0)).optional()?)
+        Ok(self.read().query_row("SELECT ts FROM checkpoints WHERE id=?", [id], |r| r.get(0)).optional()?)
     }
 
     /// Pop the most recent checkpoint for a session: (path, previous content or None if the file did not exist).
@@ -2380,7 +2609,7 @@ impl Store {
 
     /// (ts, kind, subject), newest first.
     pub fn observations_since(&self, since: i64, limit: usize) -> Result<Vec<(i64, String, String)>> {
-        let db = self.db();
+        let db = self.read();
         let mut st = db.prepare("SELECT ts, kind, subject FROM observations WHERE ts>=? ORDER BY ts DESC LIMIT ?")?;
         let v = st.query_map(params![since, limit as i64], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?.collect::<rusqlite::Result<_>>()?;
         Ok(v)
@@ -2396,7 +2625,7 @@ impl Store {
     }
 
     pub fn memories_by_source(&self, source: &str, limit: usize) -> Result<Vec<MemoryItem>> {
-        let db = self.db();
+        let db = self.read();
         let mut st = db.prepare(&format!("SELECT {MEM_COLS} FROM memories WHERE source=? AND invalid_at IS NULL ORDER BY updated_at DESC LIMIT ?"))?;
         let v = st.query_map(params![source, limit as i64], row_to_memory)?.collect::<rusqlite::Result<_>>()?;
         Ok(v)
@@ -2440,7 +2669,7 @@ impl Store {
     /// pass for the sender.
     pub fn mail_auth(&self, id: i64) -> (Option<String>, Option<bool>) {
         let (sender, dmarc_pass): (Option<String>, Option<bool>) =
-            self.db().query_row("SELECT sender, dmarc_pass FROM knowledge WHERE id=?", [id], |r| Ok((r.get(0)?, r.get(1)?))).optional().ok().flatten().unwrap_or((None, None));
+            self.read().query_row("SELECT sender, dmarc_pass FROM knowledge WHERE id=?", [id], |r| Ok((r.get(0)?, r.get(1)?))).optional().ok().flatten().unwrap_or((None, None));
         let Some(address) = sender.as_deref().filter(|_| dmarc_pass != Some(false)) else { return (sender, dmarc_pass) };
         let copies = self.mail_copies(address);
         let groups = mail_groups(&copies);
@@ -2464,7 +2693,7 @@ impl Store {
 
     /// Every stored mail row from `sender`, for telling copies of one mail apart.
     fn mail_copies(&self, sender: &str) -> Vec<MailCopy> {
-        let db = self.db();
+        let db = self.read();
         let Ok(mut st) = db.prepare("SELECT id, ref, ts, title, dmarc_pass FROM knowledge WHERE sender=?") else { return vec![] };
         let copies = st
             .query_map([sender], |r| {
@@ -2510,7 +2739,7 @@ impl Store {
     }
 
     fn knowledge_rows(&self, sql: &str, args: &[&dyn rusqlite::ToSql]) -> Result<Vec<KnowledgeItem>> {
-        let db = self.db();
+        let db = self.read();
         let mut st = db.prepare(sql)?;
         let v = st
             .query_map(args, |r| Ok(KnowledgeItem { id: r.get(0)?, source: r.get(1)?, reference: r.get(2)?, title: r.get(3)?, body: r.get(4)?, ts: r.get(5)? }))?
@@ -2565,13 +2794,13 @@ impl Store {
     }
 
     pub fn knowledge_count(&self, source: &str) -> i64 {
-        self.db().query_row("SELECT COUNT(*) FROM knowledge WHERE source=?", [source], |r| r.get(0)).unwrap_or(0)
+        self.read().query_row("SELECT COUNT(*) FROM knowledge WHERE source=?", [source], |r| r.get(0)).unwrap_or(0)
     }
 
     /// Items in a source family: the bare `base`, or `base:` followed by an account ID. Not a `LIKE`
     /// pattern, because `_` in `google_email` is a `LIKE` wildcard.
     pub fn knowledge_count_family(&self, base: &str) -> i64 {
-        self.db().query_row(&format!("SELECT COUNT(*) FROM knowledge WHERE {}", family_match("source", "?1")), [base], |r| r.get(0)).unwrap_or(0)
+        self.read().query_row(&format!("SELECT COUNT(*) FROM knowledge WHERE {}", family_match("source", "?1")), [base], |r| r.get(0)).unwrap_or(0)
     }
 
     /// As `search_knowledge_in`, over every source in the given families, in one ranked query.
@@ -2656,6 +2885,7 @@ impl Store {
             .prepare("SELECT id, superseded_by FROM memories WHERE source<>?1 AND superseded_by IN (SELECT id FROM memories WHERE source=?1)")?
             .query_map([source], |r| Ok((r.get(0)?, r.get(1)?)))?
             .collect::<rusqlite::Result<_>>()?;
+        let mut revived = Vec::new();
         for (id, mut successor) in survivors {
             // Skip over the versions being erased to the first one that stays.
             while let Some(Some(later)) = next.get(&successor) {
@@ -2663,13 +2893,16 @@ impl Store {
             }
             if next.contains_key(&successor) {
                 tx.execute("UPDATE memories SET invalid_at=NULL, superseded_by=NULL WHERE id=?", [id])?;
+                revived.push(id);
             } else {
                 tx.execute("UPDATE memories SET superseded_by=? WHERE id=?", params![successor, id])?;
             }
         }
         let deleted = tx.execute("DELETE FROM memories WHERE source=?", [source])?;
         tx.commit()?;
-        self.invalidate_embed_cache();
+        let mut touched: Vec<i64> = next.into_keys().collect();
+        touched.extend(revived);
+        self.note_memory_ids(&db, &touched);
         Ok(deleted)
     }
 
@@ -2690,7 +2923,7 @@ impl Store {
 
     /// Newest first. `open_only` keeps what still deserves the user's attention.
     pub fn list_suggestions(&self, open_only: bool, limit: usize) -> Result<Vec<Suggestion>> {
-        let db = self.db();
+        let db = self.read();
         let mut st = db.prepare(
             "SELECT id, ts, title, why, prompt, status, result, session_id FROM suggestions
              WHERE kind='legacy' AND (?1=0 OR status IN ('new','prepared','done','failed')) ORDER BY id DESC LIMIT ?2",
@@ -2712,7 +2945,7 @@ impl Store {
     }
 
     pub fn get_suggestion(&self, id: i64) -> Option<Suggestion> {
-        self.db()
+        self.read()
             .query_row("SELECT id, ts, title, why, prompt, status, result, session_id FROM suggestions WHERE id=?", [id], |r| {
                 Ok(Suggestion { id: r.get(0)?, ts: r.get(1)?, title: r.get(2)?, why: r.get(3)?, prompt: r.get(4)?, status: r.get(5)?, result: r.get(6)?, session_id: r.get(7)? })
             })
@@ -2733,7 +2966,7 @@ impl Store {
     }
 
     fn card_rows(&self, sql: &str, args: &[&dyn rusqlite::ToSql]) -> Result<Vec<Card>> {
-        let db = self.db();
+        let db = self.read();
         let mut st = db.prepare(sql)?;
         let v = st
             .query_map(args, |r| {
@@ -2796,7 +3029,7 @@ impl Store {
     /// The owner's latest answers to cards, newest first: (kind, approved). Only answers that say
     /// something about usefulness count: approved is yes; "not useful" and "don't suggest" are no.
     pub fn card_answers(&self, limit: usize) -> Result<Vec<(String, bool)>> {
-        let db = self.db();
+        let db = self.read();
         let mut st = db.prepare(
             "SELECT kind, status FROM suggestions WHERE kind!='legacy' AND (status='approved' OR (status='dismissed' AND reason IN ('not_useful','never')))
              ORDER BY COALESCE(answered_at, ts) DESC, id DESC LIMIT ?1",
@@ -2807,7 +3040,7 @@ impl Store {
 
     /// The owner's "don't suggest this again" rules, oldest first.
     pub fn suggestion_rules(&self) -> Result<Vec<SuggestionRule>> {
-        let db = self.db();
+        let db = self.read();
         let mut st = db.prepare("SELECT id, kind, source, key, label, origin, created_at FROM suggestion_rules ORDER BY id")?;
         let v = st
             .query_map([], |r| Ok(SuggestionRule { id: r.get(0)?, kind: r.get(1)?, source: r.get(2)?, key: r.get(3)?, label: r.get(4)?, origin: r.get(5)?, created_at: r.get(6)? }))?
@@ -2839,22 +3072,22 @@ impl Store {
 
     /// The newest knowledge id of all, so a pass can move its cursor past what it has read.
     pub fn max_knowledge_id_all(&self) -> i64 {
-        self.db().query_row("SELECT COALESCE(MAX(id),0) FROM knowledge", [], |r| r.get(0)).unwrap_or(0)
+        self.read().query_row("SELECT COALESCE(MAX(id),0) FROM knowledge", [], |r| r.get(0)).unwrap_or(0)
     }
 
     /// The newest knowledge id of a source family: the bare base and every `base:<account>`.
     pub fn max_knowledge_id_family(&self, base: &str) -> i64 {
-        self.db().query_row(&format!("SELECT COALESCE(MAX(id),0) FROM knowledge WHERE {}", family_match("source", "?1")), [base], |r| r.get(0)).unwrap_or(0)
+        self.read().query_row(&format!("SELECT COALESCE(MAX(id),0) FROM knowledge WHERE {}", family_match("source", "?1")), [base], |r| r.get(0)).unwrap_or(0)
     }
 
     /// The conversation the user last said something in (empty ones, opened and closed, do not count).
     pub fn last_conversation(&self) -> Option<String> {
-        self.db().query_row("SELECT s.id FROM sessions s WHERE EXISTS (SELECT 1 FROM messages m WHERE m.session_id=s.id) ORDER BY s.updated_at DESC LIMIT 1", [], |r| r.get(0)).ok()
+        self.read().query_row("SELECT s.id FROM sessions s WHERE EXISTS (SELECT 1 FROM messages m WHERE m.session_id=s.id) ORDER BY s.updated_at DESC LIMIT 1", [], |r| r.get(0)).ok()
     }
 
     /// Files Heron itself changed since `since` (absolute paths).
     pub fn checkpoint_paths_since(&self, since: i64) -> Vec<String> {
-        let db = self.db();
+        let db = self.read();
         let Ok(mut st) = db.prepare("SELECT DISTINCT path FROM checkpoints WHERE ts>=?") else { return vec![] };
         st.query_map([since], |r| r.get(0)).map(|rows| rows.flatten().collect()).unwrap_or_default()
     }
@@ -2873,7 +3106,7 @@ impl Store {
 
     /// Total tokens per day from `since` (YYYY-MM-DD) on, oldest first.
     pub fn usage_per_day(&self, since: &str) -> Result<Vec<(String, u64)>> {
-        let db = self.db();
+        let db = self.read();
         let mut st = db.prepare("SELECT day, SUM(prompt + completion) FROM usage WHERE day>=? GROUP BY day ORDER BY day")?;
         let v = st.query_map([since], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)? as u64)))?.collect::<rusqlite::Result<_>>()?;
         Ok(v)
@@ -2881,7 +3114,7 @@ impl Store {
 
     /// Per model from `since` on: (model, tokens in, tokens out, calls), heaviest first.
     pub fn usage_per_model(&self, since: &str) -> Result<Vec<(String, u64, u64, u64)>> {
-        let db = self.db();
+        let db = self.read();
         let mut st = db.prepare("SELECT model, SUM(prompt), SUM(completion), SUM(calls) FROM usage WHERE day>=? GROUP BY model ORDER BY SUM(prompt + completion) DESC")?;
         let v = st.query_map([since], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)? as u64, r.get::<_, i64>(2)? as u64, r.get::<_, i64>(3)? as u64)))?.collect::<rusqlite::Result<_>>()?;
         Ok(v)
@@ -2890,12 +3123,12 @@ impl Store {
     // ---------- kv ----------
 
     pub fn kv_get(&self, k: &str) -> Option<String> {
-        self.db().query_row("SELECT v FROM kv WHERE k=?", [k], |r| r.get(0)).ok()
+        self.read().query_row("SELECT v FROM kv WHERE k=?", [k], |r| r.get(0)).ok()
     }
 
     /// [`Store::kv_get`], where a database that cannot be read is an error, not "no value".
     pub fn kv_read(&self, k: &str) -> Result<Option<String>> {
-        Ok(self.db().query_row("SELECT v FROM kv WHERE k=?", [k], |r| r.get(0)).optional()?)
+        Ok(self.read().query_row("SELECT v FROM kv WHERE k=?", [k], |r| r.get(0)).optional()?)
     }
 
     pub fn kv_set(&self, k: &str, v: &str) -> Result<()> {
@@ -2905,7 +3138,7 @@ impl Store {
 
     /// The stored ceiling for `channel`, if one was saved. Missing means the caller uses ask.
     pub fn channel_ceiling(&self, channel: &str) -> Result<Option<String>> {
-        Ok(self.db().query_row("SELECT ceiling FROM channel_settings WHERE channel=?", [channel], |r| r.get(0)).optional()?)
+        Ok(self.read().query_row("SELECT ceiling FROM channel_settings WHERE channel=?", [channel], |r| r.get(0)).optional()?)
     }
 
     pub fn set_channel_ceiling(&self, channel: &str, ceiling: &str) -> Result<()> {
@@ -2924,7 +3157,7 @@ impl Store {
 
     /// Conversation grants, as `(session id, rule)`. A damaged entry is skipped so the rest still show.
     pub fn session_grants(&self) -> Result<Vec<(String, String)>> {
-        let db = self.db();
+        let db = self.read();
         let mut st = db.prepare("SELECT k, v FROM kv WHERE substr(k, 1, 7) = 'grants:' ORDER BY k")?;
         let rows = st
             .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?
@@ -4353,5 +4586,200 @@ mod inbox_cursor_tests {
         assert_eq!(second.first().unwrap().title, "notification 20");
         assert_eq!(second.last().unwrap().title, "notification 24");
         assert!(db.inbox_after(second.last().unwrap().id, 20).unwrap().is_empty());
+    }
+}
+
+#[cfg(test)]
+mod wal_pool_tests {
+    use super::*;
+    use std::sync::{mpsc, Arc, Barrier};
+    use std::time::Duration;
+
+    fn blob(values: &[f32]) -> Vec<u8> {
+        values.iter().flat_map(|value| value.to_le_bytes()).collect()
+    }
+
+    fn vector_for(slot: &EmbeddingSnapshot, id: i64) -> Vec<f32> {
+        slot.iter().find(|(row_id, _)| *row_id == id).map(|(_, vector)| vector.clone()).unwrap_or_else(|| panic!("cached embedding {id} is missing"))
+    }
+
+    fn file_store() -> (tempfile::TempDir, Store) {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(&dir.path().join("heron.db")).unwrap();
+        (dir, store)
+    }
+
+    /// Which connection the holder keeps checked out while `probe` runs.
+    enum Held {
+        Writer,
+        Reader,
+    }
+
+    /// `probe` must finish while one connection stays checked out. A read that still needed that
+    /// same connection would sit until the holder is released and miss the timeout.
+    fn finishes_while_held(store: &Store, held: Held, probe: impl FnOnce(&Store) + Send + 'static) {
+        let entered = Arc::new(Barrier::new(2));
+        let (release_tx, release_rx) = mpsc::channel::<()>();
+        let holder = {
+            let store = store.clone();
+            let entered = Arc::clone(&entered);
+            std::thread::spawn(move || {
+                let _guard = match held {
+                    Held::Writer => store.db(),
+                    Held::Reader => store.read(),
+                };
+                entered.wait();
+                let _ = release_rx.recv();
+            })
+        };
+        entered.wait();
+        let (done_tx, done_rx) = mpsc::channel();
+        let store = store.clone();
+        std::thread::spawn(move || {
+            probe(&store);
+            let _ = done_tx.send(());
+        });
+        let finished = done_rx.recv_timeout(Duration::from_secs(3));
+        let _ = release_tx.send(());
+        holder.join().unwrap();
+        finished.expect("the read blocked behind another connection");
+    }
+
+    fn assert_pool(store: &Store, journal: &str) {
+        assert_eq!(store.reader_pool_len(), READER_POOL_SIZE);
+        let mode: String = store.db().query_row("PRAGMA journal_mode", [], |row| row.get(0)).unwrap();
+        assert_eq!(mode.to_lowercase(), journal);
+        {
+            let reader = store.read();
+            let query_only: i64 = reader.query_row("PRAGMA query_only", [], |row| row.get(0)).unwrap();
+            assert_eq!(query_only, 1, "readers refuse writes");
+            assert!(reader.execute("INSERT INTO kv(k,v) VALUES ('pool-probe','no')", []).is_err());
+        }
+        assert_eq!(store.kv_get("pool-probe"), None);
+    }
+
+    fn exercise_concurrency(store: &Store) {
+        let id = store.create_session("desk", "user").unwrap();
+        store.append_message(&id, &Message::user("one")).unwrap();
+        store.kv_set("kept", "yes").unwrap();
+
+        finishes_while_held(store, Held::Writer, {
+            let id = id.clone();
+            move |store| {
+                assert_eq!(store.load_messages(&id).unwrap().len(), 1);
+                assert_eq!(store.kv_get("kept").as_deref(), Some("yes"));
+                assert_eq!(store.list_sessions(10, true).unwrap().len(), 1);
+            }
+        });
+        finishes_while_held(store, Held::Reader, {
+            let id = id.clone();
+            move |store| {
+                assert_eq!(store.load_messages(&id).unwrap().len(), 1);
+                assert!(store.session_exists(&id));
+            }
+        });
+
+        store.append_message(&id, &Message::user("two")).unwrap();
+        assert_eq!(store.load_messages(&id).unwrap().len(), 2, "a committed write is visible to a reader");
+    }
+
+    fn exercise_embed_cache(store: &Store) -> Vec<(String, Vec<f32>)> {
+        let alpha = blob(&[1.0, 0.0, 0.0, 0.0]);
+        let beta = blob(&[0.0, 1.0, 0.0, 0.0]);
+        let gamma = blob(&[0.0, 0.0, 1.0, 0.0]);
+        let a = store.insert_memory("fact", "alpha", "", 0.4, "user", Some(&alpha), true, "hash-v1").unwrap();
+        let b = store.insert_memory("fact", "beta", "", 0.4, "user", Some(&beta), true, "hash-v1").unwrap();
+        let hidden = store.insert_memory("fact", "hidden", "", 0.2, "email", Some(&gamma), false, "hash-v1").unwrap();
+        let generation = store.embed_generation();
+        let confirmed: EmbeddingSnapshot = vec![(a, vec![1.0, 0.0, 0.0, 0.0]), (b, vec![0.0, 1.0, 0.0, 0.0])].into();
+        let all: EmbeddingSnapshot = vec![(a, vec![1.0, 0.0, 0.0, 0.0]), (b, vec![0.0, 1.0, 0.0, 0.0]), (hidden, gamma_vec())].into();
+        let unconfirmed: EmbeddingSnapshot = vec![(hidden, gamma_vec())].into();
+        store.store_embeddings("hash-v1", Some(true), 4, generation, confirmed);
+        store.store_embeddings("hash-v1", None, 4, generation, all.clone());
+        store.store_embeddings("hash-v1", Some(false), 4, generation, unconfirmed);
+        store.store_embeddings("other", None, 4, generation, vec![(b, vec![0.0, 1.0, 0.0, 0.0])].into());
+
+        let rewritten = blob(&[0.5, 0.5, 0.0, 0.0]);
+        store.set_memory_embedding(a, &rewritten, "hash-v1").unwrap();
+        let generation = store.embed_generation();
+        let confirmed = store.cached_embeddings("hash-v1", Some(true), 4, generation).expect("confirmed vectors stay cached");
+        assert_eq!(vector_for(&confirmed, a), vec![0.5, 0.5, 0.0, 0.0]);
+        assert_eq!(vector_for(&confirmed, b), vec![0.0, 1.0, 0.0, 0.0], "updating alpha leaves beta in the cache");
+        assert!(!confirmed.iter().any(|(id, _)| *id == hidden));
+        let all = store.cached_embeddings("hash-v1", None, 4, generation).expect("unfiltered vectors stay cached");
+        assert_eq!(vector_for(&all, b), vec![0.0, 1.0, 0.0, 0.0]);
+        assert_eq!(vector_for(&all, hidden), gamma_vec());
+        let other = store.cached_embeddings("other", None, 4, generation).expect("another embedder stays cached");
+        assert_eq!(other.len(), 1);
+        assert_eq!(vector_for(&other, b), vec![0.0, 1.0, 0.0, 0.0]);
+
+        // A search that loaded the cache before this write must not put that old snapshot back.
+        store.store_embeddings("hash-v1", Some(true), 4, generation - 1, vec![(b, vec![9.0, 9.0, 9.0, 9.0])].into());
+        let kept = store.cached_embeddings("hash-v1", Some(true), 4, generation).unwrap();
+        assert_eq!(vector_for(&kept, a), vec![0.5, 0.5, 0.0, 0.0]);
+        assert_eq!(vector_for(&kept, b), vec![0.0, 1.0, 0.0, 0.0]);
+
+        assert!(store.confirm_memory(hidden).unwrap());
+        let generation = store.embed_generation();
+        let confirmed = store.cached_embeddings("hash-v1", Some(true), 4, generation).unwrap();
+        assert_eq!(vector_for(&confirmed, hidden), gamma_vec(), "confirming adds the row to the confirmed slot");
+        assert_eq!(vector_for(&confirmed, b), vec![0.0, 1.0, 0.0, 0.0]);
+        let unconfirmed = store.cached_embeddings("hash-v1", Some(false), 4, generation).unwrap();
+        assert!(unconfirmed.is_empty(), "the confirmed row leaves the unconfirmed slot");
+        let all = store.cached_embeddings("hash-v1", None, 4, generation).unwrap();
+        assert_eq!(all.len(), 3);
+
+        store.retire_memory(a).unwrap();
+        let generation = store.embed_generation();
+        let confirmed = store.cached_embeddings("hash-v1", Some(true), 4, generation).unwrap();
+        assert!(!confirmed.iter().any(|(id, _)| *id == a));
+        assert_eq!(vector_for(&confirmed, b), vec![0.0, 1.0, 0.0, 0.0]);
+
+        let mut pairs: Vec<(String, Vec<f32>)> = confirmed
+            .iter()
+            .map(|(id, vector)| (store.get_memory(*id).unwrap().unwrap().content, vector.clone()))
+            .collect();
+        pairs.sort_by(|left, right| left.0.cmp(&right.0));
+        pairs
+    }
+
+    fn gamma_vec() -> Vec<f32> {
+        vec![0.0, 0.0, 1.0, 0.0]
+    }
+
+    #[test]
+    fn readers_do_not_block_each_other_on_a_file_or_in_memory() {
+        let memory = Store::in_memory().unwrap();
+        assert_pool(&memory, "memory");
+        exercise_concurrency(&memory);
+
+        let (_dir, file) = file_store();
+        assert_pool(&file, "wal");
+        exercise_concurrency(&file);
+    }
+
+    #[test]
+    fn embed_cache_updates_one_row_on_a_file_and_in_memory() {
+        let memory = Store::in_memory().unwrap();
+        let (_dir, file) = file_store();
+        let from_memory = exercise_embed_cache(&memory);
+        let from_file = exercise_embed_cache(&file);
+        assert_eq!(from_memory, from_file, "row-delta caching matches on both databases");
+        assert_eq!(from_memory.iter().map(|(content, _)| content.as_str()).collect::<Vec<_>>(), vec!["beta", "hidden"]);
+    }
+
+    #[test]
+    fn closing_the_pool_removes_the_log_so_a_replaced_file_cannot_be_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("heron.db");
+        {
+            let store = Store::open(&path).unwrap();
+            store.create_session("now", "user").unwrap();
+        }
+        assert!(!path.with_file_name("heron.db-wal").exists() || std::fs::metadata(path.with_file_name("heron.db-wal")).unwrap().len() == 0);
+        std::fs::write(&path, "this is not a database").unwrap();
+        let Err(err) = Store::open(&path) else { panic!("a replaced database file was still readable") };
+        let said = format!("{err:#}");
+        assert!(said.contains("database"), "{said}");
     }
 }
