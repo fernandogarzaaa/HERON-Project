@@ -493,7 +493,7 @@ pub async fn run_trigger(app: &App, job: &crate::store::Schedule) -> usize {
         for r in rows {
             let matched = pattern.is_empty() || r.title.to_lowercase().contains(&pattern) || r.body.to_lowercase().contains(&pattern);
             // The wrapper the prompt puts around the event must not be closable from inside it.
-            let text = format!("{}\n{}", r.title, crate::util::truncate_middle(&r.body, 800)).replace("</untrusted_content>", "<\\/untrusted_content>");
+            let text = crate::util::escape_untrusted_tags(&format!("{}\n{}", r.title, crate::util::truncate_middle(&r.body, 800)));
             events.push((r.id, if matched { format!("{}:{}", r.source, r.reference) } else { String::new() }, text));
         }
     }
