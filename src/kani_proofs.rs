@@ -10,7 +10,7 @@ fn v4(bits: u32) -> Ipv4Addr {
     Ipv4Addr::from(bits)
 }
 
-/// INV-40: an IPv4 address and its IPv4-mapped IPv6 form (::ffff:a.b.c.d) get the same answer.
+/// INV-60: an IPv4 address and its IPv4-mapped IPv6 form (::ffff:a.b.c.d) get the same answer.
 #[kani::proof]
 fn private_ip_mapped_v6_agrees_with_v4() {
     let a = v4(kani::any());
@@ -20,7 +20,7 @@ fn private_ip_mapped_v6_agrees_with_v4() {
     assert_eq!(private, is_private_ip(&IpAddr::V6(a.to_ipv6_mapped())));
 }
 
-/// INV-41: NAT64 (64:ff9b::/96) and 6to4 (2002:a.b.c.d::/48) disguise no internal IPv4 address.
+/// INV-61: NAT64 (64:ff9b::/96) and 6to4 (2002:a.b.c.d::/48) disguise no internal IPv4 address.
 #[kani::proof]
 fn private_ip_nat64_and_6to4_agree_with_v4() {
     let a = v4(kani::any());
@@ -37,7 +37,7 @@ fn private_ip_nat64_and_6to4_agree_with_v4() {
     assert_eq!(is_private_ip(&IpAddr::V6(six_to_four)), want);
 }
 
-/// INV-42: every loopback, private, link-local and CGNAT IPv4 address is refused.
+/// INV-62: every loopback, private, link-local and CGNAT IPv4 address is refused.
 #[kani::proof]
 fn private_ip_refuses_internal_v4_ranges() {
     let a = v4(kani::any());
@@ -49,7 +49,7 @@ fn private_ip_refuses_internal_v4_ranges() {
     }
 }
 
-/// INV-43: every ULA (fc00::/7), link-local (fe80::/10), loopback and unspecified IPv6 address is refused.
+/// INV-63: every ULA (fc00::/7), link-local (fe80::/10), loopback and unspecified IPv6 address is refused.
 #[kani::proof]
 fn private_ip_refuses_internal_v6_ranges() {
     let seg: [u16; 8] = kani::any();
@@ -61,7 +61,7 @@ fn private_ip_refuses_internal_v6_ranges() {
     }
 }
 
-/// INV-44: a computer-use permit's limits are always inside [1, cap], whatever the model asked for.
+/// INV-64: a computer-use permit's limits are always inside [1, cap], whatever the model asked for.
 #[kani::proof]
 fn clamp_limits_stays_inside_the_caps() {
     let steps: Option<i64> = kani::any();
@@ -81,7 +81,7 @@ fn luhn_reference(digits: &[u8]) -> bool {
     sum % 10 == 0
 }
 
-/// INV-45: `card_shaped` is exactly "13 to 19 ASCII digits passing Luhn" over digit-only text.
+/// INV-65: `card_shaped` is exactly "13 to 19 ASCII digits passing Luhn" over digit-only text.
 /// Bounded at 16 characters (the common card length); the digit-count gate is checked separately.
 #[kani::proof]
 #[kani::unwind(18)]
@@ -98,7 +98,7 @@ fn card_shaped_matches_luhn_on_16_digits() {
     assert_eq!(card, luhn_reference(&raw));
 }
 
-/// INV-46: fewer than 13 digits is never card-shaped, whatever else the text holds.
+/// INV-66: fewer than 13 digits is never card-shaped, whatever else the text holds.
 #[kani::proof]
 #[kani::unwind(14)]
 fn card_shaped_needs_thirteen_digits() {

@@ -5,9 +5,7 @@
 
 mod permissions;
 mod computer;
-mod store;
 mod text;
-mod memory;
 mod config;
 
 /// A small deterministic generator (SplitMix64), so property loops are reproducible without a
