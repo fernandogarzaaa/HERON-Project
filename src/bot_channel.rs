@@ -1596,6 +1596,51 @@ pub(crate) mod tests {
         assert_eq!(posts.len(), 1, "a repeat is neither answered nor told 'at my limit': {posts:?}");
     }
 
+    #[tokio::test]
+    async fn a_limited_message_sent_again_is_not_answered_once_the_limit_lifts() {
+        let (_dir, app, llm) = app_with(vec![Message::assistant("one"), Message::assistant("two")]).await;
+        turn_on(&app.store, Some(Surface::Slack)).unwrap();
+        pair_owner(&app.store, Surface::Slack, "UOWNER");
+        allow(&app.store, Surface::Slack, Who::Person, "UP").unwrap();
+        set_limits(&app.store, Surface::Slack, &Limits { sender_gap_secs: 1, ..Default::default() }).unwrap();
+        let rec = Arc::new(Recorder::default());
+        let gateway = Gateway::new(app.clone(), Surface::Slack, "T1", rec.clone()).unwrap();
+        let _outbox = gateway.start_outbox();
+        gateway.hear(heard(Surface::Slack, "UP", "C1", "first")).await;
+        until("the first is answered", || !rec.posts.lock().unwrap().is_empty()).await;
+        let second = heard(Surface::Slack, "UP", "C1", "second");
+        gateway.hear(second.clone()).await;
+        tokio::time::sleep(Duration::from_millis(1300)).await;
+        gateway.hear(second).await;
+        tokio::time::sleep(Duration::from_millis(600)).await;
+        assert_eq!(llm.requests.lock().unwrap().len(), 1, "the resent message was refused once and is not run now");
+    }
+
+    #[tokio::test]
+    async fn a_message_answered_still_working_is_not_answered_again_when_the_platform_resends_it() {
+        let (_dir, app, llm) = app_with(vec![Message::assistant("late answer")]).await;
+        turn_on(&app.store, Some(Surface::Slack)).unwrap();
+        pair_owner(&app.store, Surface::Slack, "UOWNER");
+        allow(&app.store, Surface::Slack, Who::Person, "UP").unwrap();
+        let rec = Arc::new(Recorder::default());
+        let gateway = Gateway::new(app.clone(), Surface::Slack, "T1", rec.clone()).unwrap();
+        let _outbox = gateway.start_outbox();
+        let busy = heard(Surface::Slack, "UP", "C1", "busy");
+        let task = tokio::spawn(std::future::pending::<()>());
+        let (_stopped, done) = oneshot::channel::<()>();
+        gateway.shared.running.lock().unwrap().insert(99, Running { n: 99, room: busy.room_thread(), parked: Arc::new(AtomicI64::new(0)), session_id: "s".into(), run_id: "r".into(), handle: task.abort_handle(), done });
+        let again = heard(Surface::Slack, "UP", "C1", "again");
+        gateway.hear(again.clone()).await;
+        until("told it is busy", || rec.posts.lock().unwrap().len() == 1).await;
+        gateway.shared.running.lock().unwrap().remove(&99);
+        tokio::time::sleep(Duration::from_millis(1100)).await;
+        gateway.hear(again).await;
+        tokio::time::sleep(Duration::from_millis(600)).await;
+        assert_eq!(llm.requests.lock().unwrap().len(), 0, "the resend of a message already answered 'still working' does not start a turn");
+        assert_eq!(rec.posts.lock().unwrap().len(), 1);
+        task.abort();
+    }
+
     #[test]
     fn teams_and_discord_mentions_in_one_room_share_a_conversation_but_slack_and_email_threads_do_not() {
         for surface in [Surface::Teams, Surface::Discord] {
