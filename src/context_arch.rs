@@ -800,11 +800,10 @@ preview:
 ";
         vec![
             Message::user("Ship context offload. Constraint: never clear taint."),
-            Message {
-                role: "assistant".into(),
-                content: Some("Decided to keep the five slots.".into()),
-                tool_calls: vec![call("write_file", r#"{"path":"notes.md","content":"x"}"#)],
-                tool_call_id: None,
+            {
+                let mut decision = Message::assistant("Decided to keep the five slots.");
+                decision.tool_calls = vec![call("write_file", r#"{"path":"notes.md","content":"x"}"#)];
+                decision
             },
             Message::tool("c1", "wrote notes.md"),
             Message::tool("c2", preview),
