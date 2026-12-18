@@ -504,9 +504,16 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
         with { d in
             let id = (d.memories.map(\.id).max() ?? 0) + 1
             let trusted = confirmed && ["user", "onboarding", "about", "agent", "auto"].contains(source)
-            d.memories.append(Memory(id: id, kind: kind, content: content, source: source, confirmed: trusted, uses: 0, createdAt: now))
+            d.memories.append(Memory(id: id, kind: kind, content: content, source: source, confirmed: trusted, uses: 0, createdAt: now,
+                                     outside: Self.previewOutside(source)))
             return id
         }
+    }
+
+    /// Stand-in for the flag the core serves (`is_outside` in the core's memory module): preview fixtures only.
+    private static func previewOutside(_ source: String) -> Bool {
+        ["email", "calendar", "documents", "observed", "computer", "outside", "google_email", "google_calendar",
+         "microsoft_email", "microsoft_calendar", "calendar_local", "mail_local"].contains(source.split(separator: ":").first.map(String.init) ?? source)
     }
 
     public func confirmMemory(id: Int) async throws {
@@ -533,7 +540,7 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
             if old.content == text { return id }
             let newID = (d.memories.map(\.id).max() ?? 0) + 1
             d.memories[i] = Memory(id: newID, kind: old.kind, content: text, source: old.confirmed ? "user" : old.source,
-                                   confirmed: old.confirmed, uses: old.uses, createdAt: old.createdAt)
+                                   confirmed: old.confirmed, uses: old.uses, createdAt: old.createdAt, outside: old.outside)
             d.memoryHistories[newID] = [old.content] + (d.memoryHistories.removeValue(forKey: id) ?? [])
             return newID
         }

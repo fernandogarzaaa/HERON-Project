@@ -33,7 +33,7 @@ struct MemoryReviewView: View {
             }
             HStack {
                 if store.waitingCount > 1 {
-                    Button("Confirm all \(store.waitingCount) waiting…") { confirmingAll = true }
+                    Button(MemoryReviewCopy.confirmAllLabel(waiting: store.waitingCount, outside: store.waitingOutsideCount)) { confirmingAll = true }
                         .buttonStyle(HButtonStyle(.secondary)).disabled(store.isWorking)
                 }
                 Spacer()
@@ -48,7 +48,7 @@ struct MemoryReviewView: View {
             Button("Confirm all") { Task { await store.confirmAllWaiting() } }
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text(MemoryReviewCopy.confirmAllWarning)
+            Text(MemoryReviewCopy.confirmAllMessage(outside: store.waitingOutsideCount))
         }
     }
 
@@ -101,6 +101,16 @@ struct MemoryReviewView: View {
 public enum MemoryReviewCopy {
     public static let intro = "Heron uses confirmed memories in every conversation. Ones it learned from email, documents or the web wait until you confirm them. Rewording one keeps the old wording, and keeps it waiting."
     public static let confirmAllWarning = "Heron will use each of them in every conversation. You can still edit or forget any of them later."
+
+    public static func confirmAllLabel(waiting: Int, outside: Int) -> String {
+        outside == 0 ? "Confirm all \(waiting) waiting…"
+            : "Confirm all \(waiting) waiting (\(outside) from \(outside == 1 ? "an outside source" : "outside sources"))…"
+    }
+
+    public static func confirmAllMessage(outside: Int) -> String {
+        outside == 0 ? confirmAllWarning
+            : "\(outside) of them came from outside sources such as email, documents or your calendar, so someone other than you may have written them. \(confirmAllWarning)"
+    }
 
     public static func finished(reviewed: Int) -> String {
         reviewed == 0 ? "Nothing is waiting for you." : "All done. You went through \(reviewed) memor\(reviewed == 1 ? "y" : "ies")."

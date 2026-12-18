@@ -432,6 +432,15 @@ impl Memory {
         Ok(Saved::settled(SaveOutcome::Created(id)))
     }
 
+    /// The owner rewords a memory that is still waiting for them. The new wording takes the old row's
+    /// place (the old one is kept as history) and waits the same way, with the same source. This is not
+    /// a model save, so it skips the rules that keep a model's text beside an unconfirmed row.
+    pub async fn reword_waiting(&self, old: &MemoryItem, content: &str) -> Result<i64> {
+        let content = redact_secrets(content.trim());
+        let (emb, embedder) = self.embed(&content).await;
+        self.store.replace_memory(old.id, &old.kind, &content, &old.tags, old.importance, &old.source, Some(&to_blob(&emb)), false, embedder)
+    }
+
     /// Hybrid search. Returns the best `limit` memories with a relevance score.
     pub async fn search(&self, query: &str, limit: usize) -> Result<Vec<MemoryItem>> {
         self.search_filtered(query, limit, None).await
@@ -782,6 +791,29 @@ mod tests {
         assert!(listed[0].matched.is_empty());
         assert!(!serde_json::to_string(&listed[0]).unwrap().contains("matched"));
         assert!(!label(&listed[0]).contains("Recalled"));
+    }
+
+    #[tokio::test]
+    async fn rewording_a_waiting_memory_twice_from_the_same_row_leaves_one_current_row() {
+        let m = mem();
+        let id = m.save("The user lives in Lisbon", "fact", "", 0.5, "auto").await.unwrap().id();
+        let stale = m.store.get_memory(id).unwrap().unwrap();
+        let first = m.reword_waiting(&stale, "The user lives in Porto").await.unwrap();
+        let second = m.reword_waiting(&stale, "The user lives in Faro").await;
+        assert!(second.is_err(), "the second save names a row that is already retired");
+        let rows = m.store.list_memories_filtered(None, None, None).unwrap();
+        assert_eq!(rows.iter().map(|r| r.id).collect::<Vec<_>>(), vec![first], "exactly one current row, and it is the first reword");
+    }
+
+    #[tokio::test]
+    async fn a_memory_says_whether_it_came_from_outside_by_the_cores_own_rule() {
+        let m = mem();
+        for (source, outside) in [("auto", false), ("user", false), ("email", true), ("google_email:work", true), ("documents", true)] {
+            let id = m.save(&format!("fact from {source}"), "fact", "", 0.5, source).await.unwrap().id();
+            let item = m.store.get_memory(id).unwrap().unwrap();
+            assert_eq!(item.outside, outside, "{source}");
+            assert_eq!(serde_json::to_value(&item).unwrap()["outside"], outside, "{source}: served to the app");
+        }
     }
 
     #[tokio::test]

@@ -307,7 +307,7 @@ struct PreviewData {
         d.memories = [
             Memory(id: 1, kind: "fact", content: "Works Tuesday to Saturday; Mondays are for rest.", source: "user", confirmed: true, uses: 41, createdAt: h(-500)),
             Memory(id: 2, kind: "person", content: "Maria Alvarez is the contact at Northwind.", source: "user", confirmed: true, uses: 12, createdAt: h(-300)),
-            Memory(id: 3, kind: "project", content: "The Northwind rollout starts on 1 December.", source: "email", confirmed: false, uses: 0, createdAt: h(-20)),
+            Memory(id: 3, kind: "project", content: "The Northwind rollout starts on 1 December.", source: "email", confirmed: false, uses: 0, createdAt: h(-20), outside: true),
             Memory(id: 4, kind: "preference", content: "Prefers short replies with the decision first.", source: "agent", confirmed: true, uses: 8, createdAt: h(-200)),
         ]
         d.tasks = [

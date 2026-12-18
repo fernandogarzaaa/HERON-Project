@@ -557,8 +557,10 @@ public struct Memory: Sendable, Equatable, Identifiable {
     public var confirmed: Bool
     public var uses: Int
     public var createdAt: Date
+    /// Whether the core counts `source` as outside content. The core decides; the app never classifies sources.
+    public var outside: Bool
 
-    public init(id: Int, kind: String, content: String, source: String, confirmed: Bool, uses: Int, createdAt: Date) {
+    public init(id: Int, kind: String, content: String, source: String, confirmed: Bool, uses: Int, createdAt: Date, outside: Bool = false) {
         self.id = id
         self.kind = kind
         self.content = content
@@ -566,6 +568,7 @@ public struct Memory: Sendable, Equatable, Identifiable {
         self.confirmed = confirmed
         self.uses = uses
         self.createdAt = createdAt
+        self.outside = outside
     }
 }
 
