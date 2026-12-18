@@ -825,13 +825,14 @@ impl Gateway {
     async fn pair(&self, heard: &Heard) {
         let Some(pairing) = heard.surface.pairing() else { return };
         // Only text shaped like a code is an attempt: a stranger's "hi" must not use up the five
-        // wrong guesses and lock the owner out. (`channel_pair::new_code` makes eight characters.)
-        if heard.text.chars().filter(char::is_ascii_alphanumeric).count() != 8 {
+        // wrong guesses and lock the owner out. (`channel_pair::new_code` makes eight hex characters.)
+        let guess = heard.text.trim();
+        if guess.len() != 8 || !guess.chars().all(|c| c.is_ascii_hexdigit()) {
             return;
         }
         let who = Paired { account_id: heard.account_id.clone(), chat_id: heard.chat_id.clone(), sender_id: heard.sender_id.clone() };
         // Wrong, late or locked codes get no answer: a stranger learns nothing.
-        if let Ok(PairAttempt::Paired) = channel_pair::try_pair(&self.app.store, pairing, &heard.text, &who) {
+        if let Ok(PairAttempt::Paired) = channel_pair::try_pair(&self.app.store, pairing, guess, &who) {
             let _ = self.transport.post(&heard.chat_id, None, &format!("Paired. Heron answers you here, and in {} rooms you allow at your Mac. Everyone else is ignored.", heard.surface.label())).await;
         }
     }
