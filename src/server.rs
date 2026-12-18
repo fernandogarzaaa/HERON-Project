@@ -7690,6 +7690,112 @@ mod tests {
         assert_eq!(h.app.store.list_sessions(100).unwrap().len(), 3, "the empty ones are hidden, not deleted");
     }
 
+    fn run_session(h: &Harness, origin: &str, text: &str) -> String {
+        let id = h.app.store.create_session(text, origin).unwrap();
+        h.app.store.append_message(&id, &Message::user(text)).unwrap();
+        id
+    }
+
+    fn ids(v: &Value) -> Vec<String> {
+        v.as_array().unwrap().iter().map(|s| s["id"].as_str().unwrap().to_string()).collect()
+    }
+
+    #[tokio::test]
+    async fn sidebar_hides_scheduled_sessions() {
+        let h = harness(scripted(vec![]), true, |_| {}).await;
+        let chat = saved_session(&h, "Prep my day");
+        let card = run_session(&h, "proactive", "Do it from a card");
+        run_session(&h, "schedule", "⏰ Morning digest");
+        run_session(&h, "automation", "⚙ Inbox sweep");
+        let listed = ids(&h.json("GET", "/sessions", Value::Null).await);
+        assert_eq!(listed.len(), 2, "{listed:?}");
+        assert!(listed.contains(&chat) && listed.contains(&card), "the owner's chats and cards they started stay: {listed:?}");
+    }
+
+    #[tokio::test]
+    async fn sidebar_keeps_owner_chats_beyond_500_runs() {
+        let h = harness(scripted(vec![]), true, |_| {}).await;
+        let chat = saved_session(&h, "Prep my day");
+        h.app.store.with_conn(|c| Ok(c.execute("UPDATE sessions SET updated_at = updated_at - 1000 WHERE id=?", [&chat])?)).unwrap();
+        for n in 0..600 {
+            h.app.store.create_session(&format!("⏰ run {n}"), "schedule").unwrap();
+        }
+        assert_eq!(ids(&h.json("GET", "/sessions", Value::Null).await), vec![chat]);
+    }
+
+    #[tokio::test]
+    async fn include_scheduled_lists_them() {
+        let h = harness(scripted(vec![]), true, |_| {}).await;
+        let chat = saved_session(&h, "Prep my day");
+        let scheduled = run_session(&h, "schedule", "⏰ Morning digest");
+        let automation = run_session(&h, "automation", "⚙ Inbox sweep");
+        for query in ["include_scheduled=true", "include_scheduled=1"] {
+            let all = ids(&h.json("GET", &format!("/sessions?{query}"), Value::Null).await);
+            assert_eq!(all.len(), 3, "{query}: {all:?}");
+            for id in [&chat, &scheduled, &automation] {
+                assert!(all.contains(id), "{query}: {all:?}");
+            }
+        }
+        let off = ids(&h.json("GET", "/sessions?include_scheduled=false", Value::Null).await);
+        assert_eq!(off, vec![chat]);
+    }
+
+    fn seed_runs(h: &Harness) -> (i64, String, String) {
+        let schedule = h.app.store.add_schedule("Morning digest", "0 9 * * *", "digest", i64::MAX - 1, "").unwrap();
+        let job_session = run_session(h, "schedule", "⏰ Morning digest");
+        let auto_session = run_session(h, "automation", "⚙ Morning digest");
+        h.app
+            .store
+            .with_conn(|c| {
+                c.execute("INSERT INTO job_runs(schedule_id, name, due_at, started_at, finished_at, status, note, session_id) VALUES (?, 'Morning digest', 100, 1000, 1005, 'ok', 'Delivered', ?)", rusqlite::params![schedule, job_session])?;
+                c.execute("INSERT INTO job_runs(schedule_id, name, due_at, started_at, finished_at, status, note, session_id) VALUES (?, 'Morning digest', 100, 3000, 3002, 'failed', 'Model down', NULL)", rusqlite::params![schedule])?;
+                let record = json!({"status": "ok", "steps": [], "notices": [], "error": null, "session_id": auto_session}).to_string();
+                c.execute("INSERT INTO runs(schedule_id, ts, status, tokens, record) VALUES (?, 2000, 'ok', 42, ?)", rusqlite::params![schedule, record])?;
+                Ok(())
+            })
+            .unwrap();
+        (schedule, job_session, auto_session)
+    }
+
+    #[tokio::test]
+    async fn schedule_runs_route_merges_job_and_automation_rows() {
+        let h = harness(scripted(vec![]), true, |_| {}).await;
+        let (schedule, job_session, auto_session) = seed_runs(&h);
+        let body = h.json("GET", &format!("/schedules/{schedule}/runs"), Value::Null).await;
+        let rows = body.as_array().unwrap();
+        assert_eq!(rows.iter().map(|r| r["ts"].as_i64().unwrap()).collect::<Vec<_>>(), vec![3000, 2000, 1000], "newest first: {body}");
+        assert_eq!(rows.iter().map(|r| r["source"].as_str().unwrap()).collect::<Vec<_>>(), vec!["job", "automation", "job"]);
+        assert_eq!(rows[0]["session_id"], Value::Null, "a run with no conversation says so");
+        assert_eq!((rows[0]["status"].as_str(), rows[0]["note"].as_str(), rows[0]["finished_at"].as_i64()), (Some("failed"), Some("Model down"), Some(3002)));
+        assert_eq!(rows[1]["session_id"], json!(auto_session));
+        assert_eq!(rows[2]["session_id"], json!(job_session));
+
+        h.app.store.delete_session(&auto_session).unwrap();
+        h.app.store.delete_session(&job_session).unwrap();
+        let after = h.json("GET", &format!("/schedules/{schedule}/runs"), Value::Null).await;
+        assert!(after.as_array().unwrap().iter().all(|r| r["session_id"].is_null()), "a deleted transcript is reported as gone: {after}");
+        assert_eq!(after.as_array().unwrap().len(), 3, "the runs themselves stay");
+    }
+
+    #[tokio::test]
+    async fn schedule_runs_route_keeps_old_fields() {
+        let h = harness(scripted(vec![]), true, |_| {}).await;
+        let (schedule, _, _) = seed_runs(&h);
+        let body = h.json("GET", &format!("/schedules/{schedule}/runs"), Value::Null).await;
+        let automation = body.as_array().unwrap().iter().find(|r| r["source"] == "automation").unwrap();
+        assert_eq!((automation["ts"].as_i64(), automation["status"].as_str(), automation["tokens"].as_i64()), (Some(2000), Some("ok"), Some(42)));
+        assert_eq!(automation["record"]["status"], "ok");
+        let job = &body[0];
+        assert!(job["tokens"].is_i64() && job["record"].is_object(), "a job row still has numeric tokens and an object record, as the desktop expects: {job}");
+
+        let limited = h.json("GET", &format!("/schedules/{schedule}/runs?limit=2"), Value::Null).await;
+        assert_eq!(limited.as_array().unwrap().len(), 2);
+        let clamped = h.json("GET", &format!("/schedules/{schedule}/runs?limit=9999"), Value::Null).await;
+        assert_eq!(clamped.as_array().unwrap().len(), 3, "an oversized limit is capped, not rejected");
+        let none = h.json("GET", "/schedules/999/runs", Value::Null).await;
+        assert!(none.as_array().unwrap().is_empty());
+    }
+
     #[tokio::test]
     async fn sessions_can_be_renamed_pinned_and_archived() {
         let h = harness(scripted(vec![]), true, |_| {}).await;

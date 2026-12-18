@@ -4587,6 +4587,64 @@ mod tests {
         assert_eq!(app.store.list_runs(digest, 5).unwrap()[0].1, "ok");
     }
 
+    fn job_run_session(app: &App, run: i64) -> Option<String> {
+        app.store.with_conn(|c| Ok(c.query_row("SELECT session_id FROM job_runs WHERE id=?", [run], |r| r.get::<_, Option<String>>(0))?)).unwrap()
+    }
+
+    #[tokio::test]
+    async fn job_run_links_session() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = plain_app(dir.path(), vec![Message::assistant("Stretch now.")]).await;
+        app.store.add_schedule("stretch", "", "remind me to stretch", 1, "").unwrap();
+        assert_eq!(app.run_due_schedules().await, 1);
+        let (run, status): (i64, String) = app.store.with_conn(|c| Ok(c.query_row("SELECT id, status FROM job_runs", [], |r| Ok((r.get(0)?, r.get(1)?)))?)).unwrap();
+        assert_eq!(status, "ok");
+        let sid = job_run_session(&app, run).expect("the run names the conversation it wrote to");
+        assert_eq!(app.store.session_origin(&sid).as_deref(), Some("schedule"));
+        assert_eq!(app.store.session_title(&sid), "⏰ stretch");
+    }
+
+    #[tokio::test]
+    async fn run_now_gets_job_run_row() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = plain_app(dir.path(), vec![Message::assistant("Stretch now.")]).await;
+        let job = app.store.add_schedule("stretch", "0 9 * * *", "remind me to stretch", i64::MAX - 1, "").unwrap();
+        assert!(app.store.job_runs(10).unwrap().is_empty());
+        app.run_now(job).await.unwrap();
+        let runs = app.store.job_runs(10).unwrap();
+        assert_eq!(runs.len(), 1, "{runs:?}");
+        assert_eq!((runs[0].0.as_str(), runs[0].4.as_str()), ("stretch", "ok"));
+        assert!(runs[0].3.is_some(), "the run is finished, not left running");
+        let run: i64 = app.store.with_conn(|c| Ok(c.query_row("SELECT id FROM job_runs", [], |r| r.get(0))?)).unwrap();
+        assert!(job_run_session(&app, run).is_some());
+    }
+
+    #[tokio::test]
+    async fn run_now_before_the_notice_is_accepted_writes_no_run_row() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut cfg = Config { home: dir.path().join("home"), ..Default::default() };
+        cfg.agent.auto_memory = false;
+        let app = App::assemble(cfg, dir.path().join("ws"), Store::in_memory().unwrap(), Arc::new(ScriptedLlm::new(vec![Message::assistant("never")]))).await.unwrap();
+        let job = app.store.add_schedule("stretch", "0 9 * * *", "remind me to stretch", i64::MAX - 1, "").unwrap();
+        assert!(app.run_now(job).await.is_err());
+        assert!(app.store.job_runs(10).unwrap().is_empty(), "nothing is written before the notice is accepted");
+    }
+
+    #[tokio::test]
+    async fn automation_record_has_session() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = plain_app(dir.path(), vec![]).await;
+        let id = app.store.add_schedule("digest", "", "automation", 1, "").unwrap();
+        app.store.set_schedule_workflow(id, &json!([{"id": "todo", "do": "tool", "tool": "task_add", "args": {"title": "Read the digest"}}]).to_string()).unwrap();
+        assert_eq!(app.run_due_schedules().await, 1);
+        let record: serde_json::Value = serde_json::from_str(&app.store.list_runs(id, 5).unwrap()[0].3).unwrap();
+        let sid = record["session_id"].as_str().expect("the record names its conversation");
+        assert_eq!(app.store.session_origin(sid).as_deref(), Some("automation"));
+        assert_eq!(record["status"], "ok", "the old fields stay: {record}");
+        let run: i64 = app.store.with_conn(|c| Ok(c.query_row("SELECT id FROM job_runs", [], |r| r.get(0))?)).unwrap();
+        assert_eq!(job_run_session(&app, run).as_deref(), Some(sid), "the job run row links the same conversation");
+    }
+
     /// Between `fork` and `exec`, a child that another thread starts holds a copy of every open file,
     /// the background lock's included, and the lock stays held until that copy closes. The next owner
     /// must not have to wait for that moment: the lock is released when its owner is dropped.
