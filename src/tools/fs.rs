@@ -480,7 +480,8 @@ fn save_copy_beside(original: &Path, bytes: &[u8]) -> Result<String> {
 /// will look like afterwards, then write the new content in one step. If the write fails nothing is
 /// kept. If Heron stops between the two, the record says what the file should have become, so undo
 /// can see that it never did (or that someone has changed it since) instead of guessing.
-pub(crate) fn write_with_checkpoint(ctx: &ToolCtx, path: &Path, bytes: &[u8]) -> Result<()> {
+pub(crate) fn write_with_checkpoint(permit: &crate::capability_gate::Permit, ctx: &ToolCtx, path: &Path, bytes: &[u8]) -> Result<()> {
+    permit.ensure(crate::capability_gate::ActionKind::FsWrite)?;
     let prev = if path.exists() { Some(std::fs::read(path)?) } else { None };
     let id = ctx.store.save_checkpoint(&ctx.session_id, &path.to_string_lossy(), prev.as_deref(), Some(&content_hash(bytes)))?;
     if let Err(e) = write_atomic(path, bytes) {
@@ -549,12 +550,13 @@ pub fn undo(ctx: &ToolCtx, restore_anyway: Option<&str>) -> Result<Undo> {
         });
     };
     let made_at = ctx.store.checkpoint_made_at(id)?.unwrap_or(0);
-    restore_checkpoint(&ctx.store, id, made_at, &path, prev, after, restore_anyway)
+    restore_checkpoint(&ctx.store, &ctx.session_id, id, made_at, &path, prev, after, restore_anyway)
 }
 
 /// Put one recorded checkpoint back. The same check as [`undo`]: the file must still be what Heron
 /// left, unless `restore_anyway` quotes this checkpoint's own confirmation.
-pub(crate) fn restore_checkpoint(store: &crate::store::Store, id: i64, made_at: i64, path: &str, prev: Option<Vec<u8>>, after: Option<String>, restore_anyway: Option<&str>) -> Result<Undo> {
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn restore_checkpoint(store: &crate::store::Store, session_id: &str, id: i64, made_at: i64, path: &str, prev: Option<Vec<u8>>, after: Option<String>, restore_anyway: Option<&str>) -> Result<Undo> {
     let name = confirmation(id, made_at, path, &prev, &after);
     if restore_anyway.is_some_and(|confirmed| confirmed != name) {
         return Ok(Undo::Stale("Heron has changed another file since you were asked, so this is no longer the change you agreed to restore. Nothing was restored; choose Undo again to see what would be undone now.".into()));
@@ -614,7 +616,8 @@ pub(crate) fn restore_checkpoint(store: &crate::store::Store, id: i64, made_at: 
                 if !still_as_seen() {
                     return Ok(changed_meanwhile());
                 }
-                std::fs::remove_file(file).with_context(|| format!("cannot remove {path}"))?;
+                let permit = crate::capability_gate::admit_owner_undo(store, session_id, path)?;
+                execute_fs_delete(&permit, file)?;
                 if let Some(dir) = file.parent() {
                     sync_dir(dir);
                 }
@@ -669,10 +672,11 @@ async fn read_file(args: &Value, ctx: &ToolCtx) -> Result<String> {
 async fn write_file(args: &Value, ctx: &ToolCtx) -> Result<String> {
     let path = resolve_path(&ctx.workspace, arg_str(args, "path")?);
     let content = arg_str(args, "content")?;
+    let permit = crate::capability_gate::take(crate::capability_gate::ActionKind::FsWrite, &crate::capability_gate::target_of("write_file", args), ctx)?;
     if let Some(parent) = path.parent() {
         tokio::fs::create_dir_all(parent).await?;
     }
-    write_with_checkpoint(ctx, &path, content.as_bytes())?;
+    write_with_checkpoint(&permit, ctx, &path, content.as_bytes())?;
     Ok(format!("wrote {} bytes to {}", content.len(), shown(&path, ctx)))
 }
 
@@ -696,7 +700,8 @@ async fn edit_file(args: &Value, ctx: &ToolCtx) -> Result<String> {
         bail!("old_string occurs {count} times in {}. Add surrounding context to make it unique, or set replace_all=true.", path.display());
     }
     let updated = if replace_all { text.replace(old, new) } else { text.replacen(old, new, 1) };
-    write_with_checkpoint(ctx, &path, updated.as_bytes())?;
+    let permit = crate::capability_gate::take(crate::capability_gate::ActionKind::FsWrite, &crate::capability_gate::target_of("edit_file", args), ctx)?;
+    write_with_checkpoint(&permit, ctx, &path, updated.as_bytes())?;
     Ok(format!("edited {} ({} replacement{})", path.display(), count.min(if replace_all { count } else { 1 }), if replace_all && count > 1 { "s" } else { "" }))
 }
 
@@ -921,6 +926,18 @@ async fn find_files(args: &Value, ctx: &ToolCtx) -> Result<String> {
     .map_err(|e| anyhow!("find failed: {e}"))
 }
 
+/// Remove a file only with a delete capability for this path.
+pub(crate) fn execute_fs_delete(permit: &crate::capability_gate::Permit, path: &Path) -> Result<()> {
+    permit.ensure(crate::capability_gate::ActionKind::FsDelete)?;
+    std::fs::remove_file(path).with_context(|| format!("cannot remove {}", path.display()))?;
+    Ok(())
+}
+
+#[cfg(test)]
+pub(crate) async fn execute_write_for_test(args: &Value, ctx: &ToolCtx) -> Result<String> {
+    write_file(args, ctx).await
+}
+
 /// Path as shown to the user: relative when inside the workspace, absolute otherwise.
 pub(crate) fn shown(path: &Path, ctx: &ToolCtx) -> String {
     path.strip_prefix(&ctx.workspace).map(|p| p.display().to_string()).unwrap_or_else(|_| path.display().to_string())
@@ -1019,6 +1036,16 @@ mod undo_tests {
     use crate::memory::Memory;
     use crate::store::Store;
     use std::sync::Arc;
+
+    async fn write_file(args: &Value, ctx: &ToolCtx) -> Result<String> {
+        let token = crate::capability_gate::harness_token(ctx, "write_file", args, write_risk(args, ctx)).map_err(|e| anyhow!("{e}"))?;
+        crate::capability_gate::scope(token, super::write_file(args, ctx)).await
+    }
+
+    async fn edit_file(args: &Value, ctx: &ToolCtx) -> Result<String> {
+        let token = crate::capability_gate::harness_token(ctx, "edit_file", args, write_risk(args, ctx)).map_err(|e| anyhow!("{e}"))?;
+        crate::capability_gate::scope(token, super::edit_file(args, ctx)).await
+    }
 
     fn ctx(ws: &Path) -> ToolCtx {
         let store = Store::in_memory().unwrap();

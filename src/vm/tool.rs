@@ -92,6 +92,8 @@ pub fn tools() -> Vec<FnTool> {
                 Box::pin(async move {
                     let command = crate::tools::arg_str(args, "command")?;
                     let timeout = opt_i64(args, "timeout_secs").unwrap_or(ctx.cfg.agent.tool_timeout_secs as i64).clamp(1, 1800) as u64;
+                    let permit = crate::capability_gate::take(crate::capability_gate::ActionKind::VmExec, &crate::capability_gate::target_of("vm_exec", args), ctx)?;
+                    permit.ensure(crate::capability_gate::ActionKind::VmExec)?;
                     if let Some(task) = opt_str(args, "task_id") {
                         let mut request = with_target(args, ctx, VmRequest::named("exec", "linux"));
                         request.command = command.to_string();
@@ -100,7 +102,7 @@ pub fn tools() -> Vec<FnTool> {
                         let response = dispatch(request, ctx).await?;
                         return Ok(super::format_exec(&response.stdout, &response.stderr, response.exit_code));
                     }
-                    exec_in_vm(command, timeout, ctx).await
+                    exec_in_vm(&permit, command, timeout, ctx).await
                 })
             },
         },
@@ -118,6 +120,8 @@ pub fn tools() -> Vec<FnTool> {
             target: None,
             run: |args, ctx| {
                 Box::pin(async move {
+                    let _permit = crate::capability_gate::take(crate::capability_gate::ActionKind::VmExec, &crate::capability_gate::target_of("vm_gui", args), ctx)?;
+                    _permit.ensure(crate::capability_gate::ActionKind::VmExec)?;
                     let action = gui_from(args);
                     let effect = action.effect();
                     action.validate()?;
@@ -148,6 +152,8 @@ pub fn tools() -> Vec<FnTool> {
             target: None,
             run: |args, ctx| {
                 Box::pin(async move {
+                    let _permit = crate::capability_gate::take(crate::capability_gate::ActionKind::VmExec, &crate::capability_gate::target_of("vm_task", args), ctx)?;
+                    _permit.ensure(crate::capability_gate::ActionKind::VmExec)?;
                     let action = crate::tools::arg_str(args, "action")?;
                     let task_id = crate::tools::arg_str(args, "task_id")?;
                     let op = match action {

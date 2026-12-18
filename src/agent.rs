@@ -1194,6 +1194,14 @@ impl Agent {
                     }
                 }
             };
+            let capability = match crate::capability_gate::token_for_execution(self.policy.as_ref(), narrowing.as_ref(), &Call { tool: name, summary: &summary, effect: risk, read_target: target.as_deref() }, &args, ctx, decision, None) {
+                Ok(token) => token,
+                Err(err) => {
+                    let text = err.to_string();
+                    deny(credential_decision(risk, "denied-by-policy"), &text, format!("blocked: {text}"));
+                    return Done::clean(format!("Permission denied: {text}. Do not retry or work around this; tell the user."), Settled::Refused);
+                }
+            };
 
             sink(Event::ToolStart { id: call.id.clone(), name: name.into(), summary: preview(&summary, 160), risk });
             // The shell tool enforces its own (argument-controlled) timeout.
@@ -1219,7 +1227,7 @@ impl Agent {
                     workspace: ctx.workspace.clone(),
                     label: None,
                 };
-                match crate::journal::guarded(&ctx.store, &ctx.cfg.home, intent, limit, tool.call(&args, ctx)).await {
+                match crate::journal::guarded(&ctx.store, &ctx.cfg.home, intent, limit, crate::capability_gate::invoke(capability, tool.call(&args, ctx))).await {
                     crate::journal::Guarded::Ran(r) => r,
                     crate::journal::Guarded::NotRun(text) => {
                         self.audit(&ctx.session_id, name, &audit_args, "journal-failed", &text, tainted);
@@ -1229,7 +1237,7 @@ impl Agent {
                     }
                 }
             } else {
-                match tokio::time::timeout(limit, tool.call(&args, ctx)).await {
+                match tokio::time::timeout(limit, crate::capability_gate::invoke(capability, tool.call(&args, ctx))).await {
                     Ok(r) => r,
                     Err(_) => Err(anyhow::anyhow!("tool timed out after {}s", limit.as_secs())),
                 }

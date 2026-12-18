@@ -118,10 +118,11 @@ async fn make(args: &Value, ctx: &ToolCtx, allowed: &[Format]) -> Result<String>
     }
     let title = opt_str(args, "title").map(str::to_string).unwrap_or_else(|| path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default());
     let bytes = render(&md, format, &title)?;
+    let permit = crate::capability_gate::take(crate::capability_gate::ActionKind::FsWrite, &crate::capability_gate::target_of("create_document", args), ctx)?;
     if let Some(parent) = path.parent() {
         tokio::fs::create_dir_all(parent).await?;
     }
-    write_with_checkpoint(ctx, &path, &bytes)?;
+    write_with_checkpoint(&permit, ctx, &path, &bytes)?;
     let what = match format {
         Format::Pptx => format!("{} slides", markdown::slides(&md).len().max(1)),
         _ => format!("{} bytes", bytes.len()),
@@ -172,6 +173,11 @@ pub fn tools() -> Vec<FnTool> {
 mod tests {
     use super::*;
 
+    async fn make(args: &Value, ctx: &ToolCtx, allowed: &[Format]) -> Result<String> {
+        let token = crate::capability_gate::harness_token(ctx, "create_document", args, risk(args, ctx)).map_err(|e| anyhow::anyhow!("{e}"))?;
+        crate::capability_gate::scope(token, super::make(args, ctx, allowed)).await
+    }
+
     fn ctx(dir: &Path) -> ToolCtx {
         let cfg = crate::config::Config { home: dir.join("home"), ..Default::default() };
         let ws = dir.join("ws");
@@ -217,9 +223,9 @@ mod tests {
         crate::agent::in_run(frame, async {
             let tools = crate::tools::ToolRegistry::builtin();
             let slides = tools.get("create_slides").unwrap();
-            slides.call(&json!({"path": "deck.pptx", "markdown": "# One"}), &c).await.unwrap();
-            slides.call(&json!({"path": "deck.pptx", "markdown": "# One\n---\n# Two"}), &c).await.unwrap();
-            tools.get("create_document").unwrap().call(&json!({"path": "brief.pdf", "markdown": "# Brief"}), &c).await.unwrap();
+            crate::capability_gate::harness_call(slides.as_ref(), &json!({"path": "deck.pptx", "markdown": "# One"}), &c).await.unwrap();
+            crate::capability_gate::harness_call(slides.as_ref(), &json!({"path": "deck.pptx", "markdown": "# One\n---\n# Two"}), &c).await.unwrap();
+            crate::capability_gate::harness_call(tools.get("create_document").unwrap().as_ref(), &json!({"path": "brief.pdf", "markdown": "# Brief"}), &c).await.unwrap();
         })
         .await;
         assert!(c.workspace.join("brief.pdf").exists());

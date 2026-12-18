@@ -8,6 +8,7 @@ pub mod ambient;
 pub mod app;
 pub mod bot_channel;
 pub mod brief;
+pub mod capability_gate;
 pub mod browser;
 pub mod channel;
 pub mod channel_pair;

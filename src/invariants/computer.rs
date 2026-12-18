@@ -285,8 +285,10 @@ async fn inv40_a_permit_longer_than_asked_is_refused() {
     let start = crate::computer::tools::tools().into_iter().find(|t| t.name == "computer_start").unwrap();
     let c2 = c.clone();
     let started = tokio::spawn(async move {
+        let args = serde_json::json!({"goal": "g", "apps": [NOTES], "minutes": 1});
+        let token = crate::capability_gate::arm_for_test(&c2, "computer_start", &args).expect("test capability");
         let frame = Arc::new(RunFrame::new(turn_run_id("r"), c2.workspace.clone(), c2.store.clone(), null_sink()));
-        RUN.scope(frame, (start.run)(&serde_json::json!({"goal": "g", "apps": [NOTES], "minutes": 1}), &c2)).await
+        crate::capability_gate::scope(token, RUN.scope(frame, (start.run)(&args, &c2))).await
     });
     let req = loop {
         let item = tokio::time::timeout(std::time::Duration::from_secs(5), sub.next()).await.expect("a request").expect("open");
