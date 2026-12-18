@@ -1,6 +1,7 @@
 import XCTest
 import HeronCore
 
+@MainActor
 final class VMTests: XCTestCase {
     func testGuestAgentMatchesThePackagingScript() throws {
         var root = URL(fileURLWithPath: #filePath)
@@ -91,16 +92,27 @@ final class VMTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: workspace.appendingPathComponent("ran-on-host").path))
         let gui = try await backend.gui(id: "linux", action: GuiAction(action: "click", x: 4, y: 5), taskId: "")
         XCTAssertEqual(gui.message, "click ok")
-        XCTAssertThrowsError(try await backend.spawnEphemeral(taskId: "task1", resources: .ephemeralDefault))
+        do {
+            _ = try await backend.spawnEphemeral(taskId: "task1", resources: .ephemeralDefault)
+            XCTFail("spawned without a golden image")
+        } catch {}
         _ = try await backend.stop(id: "linux")
         _ = try await backend.promoteGolden(id: "linux")
         let ephemeral = try await backend.spawnEphemeral(taskId: "task1", resources: .ephemeralDefault)
         XCTAssertEqual(ephemeral.taskId, "task1")
         XCTAssertTrue(ephemeral.shares.isEmpty)
         try await backend.teardownEphemeral(taskId: "task1")
-        XCTAssertThrowsError(try await backend.teardownEphemeral(taskId: "../x"))
+        do {
+            try await backend.teardownEphemeral(taskId: "../x")
+            XCTFail("tore down a path that leaves the ephemeral directory")
+        } catch {}
         _ = try await backend.stop(id: "linux")
-        XCTAssertThrowsError(try await backend.exec(id: "linux", command: "true", timeout: 1, taskId: ""))
+        do {
+            _ = try await backend.exec(id: "linux", command: "true", timeout: 1, taskId: "")
+            XCTFail("ran a command after the VM stopped")
+        } catch {
+            XCTAssertTrue(error.localizedDescription.contains("will not run this on the host"))
+        }
     }
 
     func testMacOSDesktopBackendIsPhase2() async {
