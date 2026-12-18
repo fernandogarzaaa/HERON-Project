@@ -15,6 +15,9 @@ use anyhow::{anyhow, Result};
 use serde_json::{json, Value};
 use std::sync::Arc;
 
+/// How far past the requested minutes a permit's expiry may sit before the core refuses it.
+const PERMIT_CLOCK_SLACK_SECS: u64 = 30;
+
 pub const UNAVAILABLE: &str = "Computer use isn't available in this conversation.";
 
 fn schema(props: Value, required: &[&str]) -> Value {
@@ -255,7 +258,12 @@ async fn start(args: &Value, ctx: &ToolCtx) -> Result<String> {
         }
     };
     bridge.sheet_closed(&ctx.session_id, &run, false);
-    // The app may narrow a permit, never widen it.
+    // The app may narrow a permit, never widen it, time included. The slack covers the two clocks
+    // and the wait on the owner's sheet.
+    let latest = bridge::now_secs().saturating_add(u64::from(minutes) * 60 + PERMIT_CLOCK_SLACK_SECS);
+    if permit.expires_at > latest {
+        return Err(anyhow!("The app answered with a permit that lasts longer than the one asked for, so driving did not start."));
+    }
     if permit.apps.is_empty() || permit.apps.iter().any(|a| !apps.contains(a) || super::app_denied(a)) || (permit.allow_typing && !typing) || permit.max_steps > steps {
         return Err(anyhow!("The app answered with a permit wider than the one asked for, so driving did not start."));
     }
@@ -554,7 +562,7 @@ mod tests {
         assert_eq!(req["action"]["kind"], "start");
         assert_eq!(req["action"]["apps"], json!(["com.apple.reminders"]), "hard-denied apps never reach the sheet");
         assert_eq!(req["action"]["max_steps"], 200, "clamped to the cap");
-        b.complete(ActResult { id: req["id"].as_str().unwrap().into(), ok: true, permit: Some(Permit { id: "p1".into(), goal: "tidy".into(), apps: vec!["com.apple.reminders".into()], allow_typing: true, max_steps: 60, expires_at: u64::MAX }), observation: None, error: None });
+        b.complete(ActResult { id: req["id"].as_str().unwrap().into(), ok: true, permit: Some(Permit { id: "p1".into(), goal: "tidy".into(), apps: vec!["com.apple.reminders".into()], allow_typing: true, max_steps: 60, expires_at: bridge::now_secs() + 60 }), observation: None, error: None });
         assert!(started.await.unwrap().unwrap().starts_with("Driving permitted"));
         assert!(b.permit(&c.session_id).is_some());
 

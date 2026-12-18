@@ -266,11 +266,10 @@ fn inv35_a_permit_never_outlives_its_turn() {
     }
 }
 
-/// INV-40 (counterexample): the core accepts only a permit no wider than the one it asked for,
+/// INV-40: the core accepts only a permit no wider than the one it asked for,
 /// time included. `start` compares apps, typing and steps with the request, never `expires_at`,
 /// so a one-minute request answered with a permit that never expires starts driving.
 #[tokio::test]
-#[ignore = "counterexample: see orchestrate/heron-fixall/invariants.md#INV-40"]
 async fn inv40_a_permit_longer_than_asked_is_refused() {
     use crate::agent::{null_sink, turn_run_id, RunFrame, RUN};
     let home = tempfile::tempdir().unwrap();
