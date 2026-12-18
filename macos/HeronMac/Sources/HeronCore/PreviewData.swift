@@ -247,6 +247,14 @@ struct PreviewData {
     var speech = PreviewSpeech.pcm([Data(count: 4_800)])
     var speakRequests: [PreviewSpeakRequest] = []
     var playedReports: [PreviewPlayedReport] = []
+    /// Agent Link: the switch and the urgent senders (`GET`/`POST /api/settings`), and what the Mac posted about the desk.
+    var agentLink = false
+    var urgentSenders: [String] = []
+    var presenceReports: [PreviewPresenceReport] = []
+    var pauseRequests: [Bool] = []
+    var muteRequests: [Int] = []
+    /// When spoken alerts are muted until, on the wall clock in milliseconds. Nil when they are not.
+    var mutedUntilMs: Int64?
 
     /// The Mac's own voice always speaks. Kokoro is the default, and Pocket is an optional download this sample doesn't have.
     static let sampleVoices = VoiceListing(

@@ -3,9 +3,22 @@
 //! keeps the last [`KEEP`] sentences, in memory only: nothing here reaches `heron.db`, a log or the
 //! audit trail. The echo drop for hands-free transcripts reads them (a transcript that matches one
 //! of them is Heron's own speech coming back through the microphone).
+//!
+//! It also decides what a hands-free transcript is before any trust check: a stop command, Heron's
+//! own echo, speech meant for someone else, or a line for the agent ([`screen`]). It is pure, so the
+//! rules sit under `cargo test` and in one place; Swift only posts what it heard.
 
+use super::verdict::{Source, UtteranceInput};
+use crate::wake;
 use std::collections::VecDeque;
 use std::sync::Mutex;
+
+/// A hands-free transcript that starts within this long after Heron went quiet needs no name.
+pub const FOLLOW_UP_MS: i64 = 8_000;
+
+/// A transcript is Heron's echo when at least this share of its words, in percent, appear in one of
+/// the last sentences it said. A transcript contained in one of them is the 100% case.
+pub const ECHO_SHARE_PERCENT: usize = 80;
 
 /// How many spoken sentences are kept.
 pub const KEEP: usize = 3;
@@ -71,6 +84,117 @@ impl PlayedStore {
     }
 }
 
+/// A spoken command that quiets Heron.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Stop {
+    /// "stop", "quiet", "be quiet": playback stops.
+    Stop,
+    /// "not now": playback stops and spoken alerts are muted for an hour.
+    NotNow,
+}
+
+impl Stop {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Stop::Stop => "stop",
+            Stop::NotNow => "not_now",
+        }
+    }
+
+    /// Whether the command also mutes spoken alerts.
+    pub fn mutes(self) -> bool {
+        self == Stop::NotNow
+    }
+
+    fn parse(plain: &str) -> Option<Stop> {
+        match plain {
+            "stop" | "quiet" | "be quiet" => Some(Stop::Stop),
+            "not now" => Some(Stop::NotNow),
+            _ => None,
+        }
+    }
+}
+
+/// Why a hands-free transcript was dropped. Neither is stored, logged or sent to a model.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Dropped {
+    /// Heron's own voice coming back through the microphone.
+    Echo,
+    /// Not meant for the agent: no name, no follow-up window, or nothing after the name.
+    Unaddressed,
+}
+
+/// What the core does with one spoken transcript before it asks who said it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Screened {
+    /// A stop command. It needs no verdict: it only makes Heron quieter.
+    Stop(Stop),
+    Dropped(Dropped),
+    /// Go on to the verdict with this text: the transcript, or what follows the agent's name.
+    Forward(String),
+}
+
+/// The stop command `text` is, if it is one: exactly "stop", "not now", "quiet" or "be quiet", with
+/// or without one of the agent's `names` before it ("Heron, stop").
+pub fn stop_command(text: &str, names: &[String]) -> Option<Stop> {
+    Stop::parse(&wake::plain(text)).or_else(|| names.iter().filter_map(|name| wake::strip_prefix(name, text)).find_map(|rest| Stop::parse(&wake::plain(&rest))))
+}
+
+/// Whether `text` is one of the `played` sentences coming back through the microphone: at least
+/// [`ECHO_SHARE_PERCENT`] of its words appear in one of them. Case, punctuation and spacing do not
+/// matter. A transcript with no words is not an echo of anything.
+pub fn is_echo(text: &str, played: &[Played]) -> bool {
+    let heard: Vec<String> = wake::words(text).into_iter().map(|(word, _)| word).collect();
+    if heard.is_empty() {
+        return false;
+    }
+    played.iter().any(|sentence| {
+        let said: Vec<String> = wake::words(&sentence.text).into_iter().map(|(word, _)| word).collect();
+        heard.iter().filter(|word| said.contains(word)).count() * 100 >= heard.len() * ECHO_SHARE_PERCENT
+    })
+}
+
+/// Whether an utterance starting at `start_ms` follows Heron's playback, which ended at
+/// `last_playback_end_ms`, within [`FOLLOW_UP_MS`]. One that began before the playback ended did
+/// not follow it: it overlapped it, so it needs a name like any other.
+fn follows_playback(start_ms: i64, last_playback_end_ms: Option<i64>) -> bool {
+    last_playback_end_ms.is_some_and(|end| (0..=FOLLOW_UP_MS).contains(&start_ms.saturating_sub(end)))
+}
+
+/// Screen one spoken transcript. `names` are what may start it to address the agent (its name, its
+/// call names, the configured wake phrase) and `played` is what Heron last said.
+///
+/// Both sources: a stop command is matched first, from any voice and during playback, and is exempt
+/// from the echo drop. Hands-free (`desk`) transcripts then pass, in this order:
+/// 1. the echo drop;
+/// 2. addressing: kept only when it starts with one of `names`, and then only what follows the name
+///    goes on, or when it starts within [`FOLLOW_UP_MS`] after Heron finished speaking.
+///
+/// Talk is deliberate, so a Talk turn is neither dropped as echo nor needs a name.
+pub fn screen(input: &UtteranceInput, names: &[String], played: &[Played]) -> Screened {
+    if let Some(stop) = stop_command(&input.text, names) {
+        return Screened::Stop(stop);
+    }
+    if input.source != Source::Desk {
+        return Screened::Forward(input.text.clone());
+    }
+    // Nothing but punctuation says nothing to anyone.
+    if wake::words(&input.text).is_empty() {
+        return Screened::Dropped(Dropped::Unaddressed);
+    }
+    if is_echo(&input.text, played) {
+        return Screened::Dropped(Dropped::Echo);
+    }
+    // Of the names that start it, the longest: "Heron two, hi" is for "Heron two", not "Heron".
+    let named = names.iter().filter_map(|name| wake::strip_prefix(name, &input.text)).min_by_key(|rest| rest.len());
+    match named {
+        Some(rest) if rest.is_empty() => Screened::Dropped(Dropped::Unaddressed),
+        Some(rest) => Screened::Forward(rest),
+        None if follows_playback(input.utterance.start, input.last_playback_end_ms) => Screened::Forward(input.text.clone()),
+        None => Screened::Dropped(Dropped::Unaddressed),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -115,5 +239,172 @@ mod tests {
             assert!(PlayedStore::parse(&bad).is_err(), "{why}");
         }
         assert!(PlayedStore::parse(&json!({"text": "x".repeat(MAX_PLAYED_CHARS), "start_ms": 1, "end_ms": 2})).is_ok());
+    }
+
+    use super::super::verdict::tests::{passing, NOW};
+
+    fn names() -> Vec<String> {
+        vec!["Heron".into(), "Mango".into(), "heron".into()]
+    }
+
+    fn said_text(text: &str) -> Played {
+        Played { text: text.into(), start_ms: 0, end_ms: 1 }
+    }
+
+    /// A passing turn with `text` and `source`, and Heron's playback last ending at `last_end`.
+    fn heard(text: &str, source: Source, last_end: Option<i64>) -> UtteranceInput {
+        let mut input = passing(source);
+        input.text = text.into();
+        input.last_playback_end_ms = last_end;
+        input
+    }
+
+    fn desk(text: &str) -> UtteranceInput {
+        heard(text, Source::Desk, None)
+    }
+
+    #[test]
+    fn stop_command_matches_during_playback() {
+        // Heron is speaking, its last sentence is the very word, and nothing else is verified: it still stops.
+        let played = [said_text("Stop."), said_text("Not now.")];
+        for (words, stop) in [
+            ("stop", Stop::Stop),
+            ("Stop.", Stop::Stop),
+            ("STOP!", Stop::Stop),
+            ("quiet", Stop::Stop),
+            ("Be quiet", Stop::Stop),
+            ("be, quiet...", Stop::Stop),
+            ("not now", Stop::NotNow),
+            ("Not now!", Stop::NotNow),
+            ("Heron, stop", Stop::Stop),
+            ("heron stop.", Stop::Stop),
+            ("Mango, not now", Stop::NotNow),
+            ("Heron, be quiet", Stop::Stop),
+        ] {
+            for source in [Source::Desk, Source::Talk] {
+                for speaking in [false, true] {
+                    let mut input = heard(words, source, Some(NOW - 3_000 - 100));
+                    input.heron_speaking = speaking;
+                    input.evidence = None;
+                    assert_eq!(screen(&input, &names(), &played), Screened::Stop(stop), "{words:?} {source:?} speaking={speaking}");
+                }
+            }
+        }
+        assert_eq!((Stop::Stop.as_str(), Stop::NotNow.as_str()), ("stop", "not_now"));
+        assert!(Stop::NotNow.mutes() && !Stop::Stop.mutes(), "only not now mutes");
+        // Only the whole utterance is a command.
+        for words in ["stop it", "please stop", "don't stop", "not now please", "stopwatch", "quiet down", "stop stop", "Heron, stop that", "Heron and stop", "be", "not", "now", "stop, Heron"] {
+            assert_eq!(stop_command(words, &names()), None, "{words:?}");
+        }
+        assert_eq!(stop_command("stop", &[]), Some(Stop::Stop), "no names needed");
+        assert_eq!(stop_command("Heron, stop", &[]), None);
+        // The longest name that starts the transcript is not required: any name followed by the command is enough.
+        let two = vec!["Heron".to_string(), "Heron two".to_string()];
+        assert_eq!(stop_command("Heron two, stop", &two), Some(Stop::Stop));
+    }
+
+    #[test]
+    fn unaddressed_desk_transcript_is_dropped() {
+        let dropped = Screened::Dropped(Dropped::Unaddressed);
+        for words in ["what's on my calendar", "the weather is nice", "tell heron to wait", "heronimus", "heron's calendar", "...", "?!", "Heron", "Heron,", "mango."] {
+            assert_eq!(screen(&desk(words), &names(), &[]), dropped, "{words:?}");
+        }
+        // Addressed: the name or the wake phrase, with the rest forwarded.
+        for (words, rest) in [
+            ("Heron, what's on my calendar after lunch?", "what's on my calendar after lunch?"),
+            ("heron what's next", "what's next"),
+            ("Mango: play something", "play something"),
+            ("  HERON!  hi ", "hi"),
+        ] {
+            assert_eq!(screen(&desk(words), &names(), &[]), Screened::Forward(rest.into()), "{words:?}");
+        }
+        // The configured wake phrase addresses too, even when it is not the agent's name.
+        let named = vec!["Jarvis".to_string(), "hey computer".to_string()];
+        assert_eq!(screen(&desk("Hey computer, lights"), &named, &[]), Screened::Forward("lights".into()));
+        assert_eq!(screen(&desk("heron, lights"), &named, &[]), Screened::Dropped(Dropped::Unaddressed));
+        assert_eq!(screen(&desk("what's next"), &[], &[]), dropped, "an agent with no names hears nothing unprompted");
+        // The longest name that starts it wins, so the agent's whole name is not left in the text.
+        let two = vec!["Heron".to_string(), "Heron two".to_string()];
+        assert_eq!(screen(&desk("Heron two, what's next"), &two, &[]), Screened::Forward("what's next".into()));
+        // Punctuation is ignored, so a comma does not tell "Heron two" from "Heron" and "two".
+        assert_eq!(screen(&desk("Heron, two things"), &two, &[]), Screened::Forward("things".into()));
+        // Talk is deliberate: no name needed, and nothing is dropped as unaddressed.
+        for words in ["what's on my calendar", "...", "heron"] {
+            let input = heard(words, Source::Talk, None);
+            assert_eq!(screen(&input, &names(), &[]), Screened::Forward(words.into()), "{words:?}");
+        }
+    }
+
+    #[test]
+    fn follow_up_window_is_eight_seconds() {
+        assert_eq!(FOLLOW_UP_MS, 8_000);
+        let start = passing(Source::Desk).utterance.start;
+        let after = |gap: i64| heard("what's on my calendar", Source::Desk, Some(start - gap));
+        let kept = Screened::Forward("what's on my calendar".into());
+        let dropped = Screened::Dropped(Dropped::Unaddressed);
+        assert_eq!(screen(&after(0), &names(), &[]), kept, "the instant Heron went quiet");
+        assert_eq!(screen(&after(1), &names(), &[]), kept);
+        assert_eq!(screen(&after(7_999), &names(), &[]), kept);
+        assert_eq!(screen(&after(8_000), &names(), &[]), kept, "eight seconds exactly is inside");
+        assert_eq!(screen(&after(8_001), &names(), &[]), dropped, "a millisecond later it needs a name");
+        // Began before the playback ended: that overlapped it, so it did not follow it.
+        assert_eq!(screen(&after(-1), &names(), &[]), dropped);
+        assert_eq!(screen(&desk("what's on my calendar"), &names(), &[]), dropped, "Heron has said nothing yet");
+        // Inside the window the name is still taken off.
+        let mut named = after(2_000);
+        named.text = "Heron, and tomorrow?".into();
+        assert_eq!(screen(&named, &names(), &[]), Screened::Forward("and tomorrow?".into()));
+        // A bare name has nothing to forward, window or not.
+        let mut bare = after(2_000);
+        bare.text = "Heron".into();
+        assert_eq!(screen(&bare, &names(), &[]), dropped);
+        // Talk needs no window.
+        assert_eq!(screen(&heard("hello", Source::Talk, Some(start - 60_000)), &names(), &[]), Screened::Forward("hello".into()));
+        // A huge or reversed clock does not wrap around into the window.
+        assert_eq!(screen(&heard("hi", Source::Desk, Some(i64::MIN)), &names(), &[]), dropped);
+        assert_eq!(screen(&heard("hi", Source::Desk, Some(i64::MAX)), &names(), &[]), dropped);
+    }
+
+    #[test]
+    fn echo_of_last_sentence_is_dropped() {
+        let store = PlayedStore::default();
+        for text in ["Good morning.", "You have an urgent email from Dana.", "The subject is: Contract signed!", "Your meeting starts in 5 minutes."] {
+            store.record(said_text(text));
+        }
+        let played = store.last();
+        assert_eq!(played.len(), KEEP);
+        let echo = Screened::Dropped(Dropped::Echo);
+        // Whole sentences, in any case and punctuation; a part of one; and a clipped recognition of one.
+        for words in [
+            "you have an urgent email from dana",
+            "YOU HAVE AN URGENT EMAIL FROM DANA!",
+            "urgent email from Dana",
+            "the subject is contract signed",
+            "Contract signed",
+            "your meeting starts in five minutes", // 5 of 6 words: "five" was heard for "5"
+            "Your meeting starts in 5 minutes",
+        ] {
+            assert_eq!(screen(&desk(words), &names(), &played), echo, "{words:?}");
+        }
+        // Echo is dropped before addressing, so a name does not save it, and the name counts as a word that does not match.
+        assert_eq!(screen(&desk("Heron, you have an urgent email from Dana"), &names(), &played), echo);
+        // Only the last three sentences count: "Good morning" is not among them any more.
+        assert_eq!(screen(&desk("Heron, good morning"), &names(), &played), Screened::Forward("good morning".into()));
+        // The share is at least 80% of the transcript's words, not of the sentence's.
+        let one = [said_text("alpha beta gamma delta epsilon")];
+        assert_eq!(screen(&desk("alpha beta gamma delta zulu"), &names(), &one), echo, "4 of 5 is 80%");
+        assert_eq!(screen(&desk("Heron, alpha beta gamma yankee zulu"), &names(), &one), Screened::Forward("alpha beta gamma yankee zulu".into()), "3 of 6 words is not");
+        assert_eq!(screen(&desk("Heron, alpha beta gamma delta zulu yankee"), &names(), &one), Screened::Forward("alpha beta gamma delta zulu yankee".into()), "4 of 7 is under");
+        assert!(!is_echo("alpha beta gamma yankee zulu", &one), "3 of 5 is 60%");
+        assert!(is_echo("alpha", &one) && is_echo("epsilon alpha", &one), "short phrases inside it are echo");
+        assert!(!is_echo("zulu", &one));
+        assert!(!is_echo("alpha zulu", &one), "half is not enough");
+        // Nothing said yet, nothing to echo; and no words is no echo of anything.
+        assert!(!is_echo("anything at all", &[]));
+        assert!(!is_echo("...", &one));
+        // Talk is deliberate: repeating what Heron said is a normal turn there.
+        assert_eq!(screen(&heard("you have an urgent email from Dana", Source::Talk, None), &names(), &played), Screened::Forward("you have an urgent email from Dana".into()));
+        // A stop command is exempt, even when Heron just said exactly that.
+        assert_eq!(screen(&desk("stop"), &names(), &[said_text("Stop")]), Screened::Stop(Stop::Stop));
     }
 }

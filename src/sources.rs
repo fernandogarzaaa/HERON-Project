@@ -320,6 +320,8 @@ pub fn sync_mail_local(app: &App, mail: Vec<LocalMail>) -> Result<usize> {
         let body = format!("From: {}\nAccount: {}\nDate: {}\n\n{}", clip(m.from.trim(), 200), clip(m.account.trim(), 200),
             crate::util::fmt_ts(m.date), clip(m.body.trim(), LOCAL_MAIL_BODY_CHARS));
         app.store.upsert_knowledge("mail_local", id, if subject.is_empty() { "(no subject)" } else { &subject }, &body, m.date)?;
+        // The Mail app gives no authentication results, so DMARC stays unknown.
+        app.store.set_mail_auth("mail_local", id, crate::mail::sender_address(&m.from).as_deref(), None)?;
     }
     app.store.kv_set("mail_local", "1")?;
     Ok(unique.len())
@@ -455,6 +457,9 @@ pub async fn sync_email(app: &App) -> Result<usize> {
         if app.store.upsert_knowledge("email", &m.id, if m.subject.is_empty() { "(no subject)" } else { &m.subject }, &body, m.ts)? {
             changed += 1;
         }
+        // Smart triage reads these. DMARC counts only from the owner's own server's header.
+        let dmarc = crate::mail::dmarc_pass(&m.auth_results, &[email.authserv_id.as_str()], &m.sender);
+        app.store.set_mail_auth("email", &m.id, Some(m.sender.as_str()).filter(|s| !s.is_empty()), dmarc)?;
     }
     Ok(changed)
 }

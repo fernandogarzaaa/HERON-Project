@@ -605,6 +605,44 @@ final class ModelDecodingTests: XCTestCase {
         XCTAssertEqual(kind, .notification(title: "Done", body: ""))
     }
 
+    func test_notificationEventCarriesItsKindAndPriority() throws {
+        let json = #"{"seq":4,"type":"notification","title":"Mail","body":"Dana","kind":"urgent","priority":"high"}"#
+        let kind = try XCTUnwrap(CoreWire.envelope(Data(json.utf8)).event).kind
+        XCTAssertEqual(kind, .notification(title: "Mail", body: "Dana", kind: "urgent", priority: "high"))
+        // An older core says neither: it is a plain notification.
+        let older = try XCTUnwrap(CoreWire.envelope(Data(#"{"seq":5,"type":"notification","title":"Mail","body":"Dana"}"#.utf8)).event).kind
+        XCTAssertEqual(older, .notification(title: "Mail", body: "Dana", kind: "other", priority: "normal"))
+    }
+
+    func test_presenceAndSpeakEventsDecode() throws {
+        let presence = try XCTUnwrap(CoreWire.envelope(Data(#"{"seq":6,"type":"presence","faces":1,"owner":false}"#.utf8)).event)
+        XCTAssertEqual(presence.kind, .presence(faces: 1, owner: false))
+        let speak = try XCTUnwrap(CoreWire.envelope(Data(#"{"seq":7,"type":"speak","kind":"brief","key":"brief:2026-12-14","text":"Good morning."}"#.utf8)).event)
+        XCTAssertEqual(speak.kind, .speak(kind: "brief", key: "brief:2026-12-14", text: "Good morning."))
+        XCTAssertEqual(speak.seq, 7)
+    }
+
+    func test_settingsCarryTheAgentLinkSwitchAndTheUrgentSenders() throws {
+        let base = #""workspace":"/w","mode":"ask","rule_notices":[],"allow_unattended_subscription":false"#
+        let on = try CoreWire.settings(Data(("{" + base + #","agent_link":true,"urgent_senders":["dana@example.com","lee@example.org"]}"#).utf8))
+        XCTAssertTrue(on.agentLink)
+        XCTAssertEqual(on.urgentSenders, ["dana@example.com", "lee@example.org"])
+        let older = try CoreWire.settings(Data(("{" + base + "}").utf8))
+        XCTAssertFalse(older.agentLink)
+        XCTAssertTrue(older.urgentSenders.isEmpty)
+        let recorded = try CoreWire.settings(try Fixtures.data("settings.json"))
+        XCTAssertFalse(recorded.agentLink, "the recorded core has Agent Link off")
+        XCTAssertEqual(recorded.urgentSenders, [])
+    }
+
+    func test_theCoresMuteAnswerGivesTheEndOfTheMute() throws {
+        XCTAssertEqual(try CoreWire.muteAnswer(Data(#"{"muted_until_ms":1795006800000}"#.utf8)), 1_795_006_800_000)
+        XCTAssertNil(try CoreWire.muteAnswer(Data(#"{"muted_until_ms":null}"#.utf8)), "a cleared mute has no end")
+        let body = CoreWire.presenceBody(faces: 2, faceScore: nil, enrollmentVersion: nil)
+        XCTAssertEqual(body["faces"] as? Int, 2)
+        XCTAssertTrue(body["face_score"] is NSNull)
+    }
+
     func testResyncEnvelopeHasNoSequence() throws {
         let envelope = try CoreWire.envelope(Data(#"{"type":"resync","oldest":6}"#.utf8))
         XCTAssertTrue(envelope.isResync)

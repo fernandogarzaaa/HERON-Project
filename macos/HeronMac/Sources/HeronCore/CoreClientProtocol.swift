@@ -168,6 +168,22 @@ public protocol CoreClientProtocol: Sendable {
     func setReadRepliesAloud(_ on: Bool) async throws
     /// `POST /api/settings {espeak_path}`: the absolute path of espeak-ng, or empty for off. The core refuses a relative path.
     func setEspeakPath(_ path: String) async throws
+
+    // Agent Link
+    /// `POST /api/settings {agent_link}`: the switch behind the camera, the microphone and speaking first. Turning it off
+    /// also makes the core delete the face and voice templates. The core refuses it while an agent uses the cloned voice.
+    func setAgentLink(_ on: Bool) async throws
+    /// `POST /api/settings {urgent_senders}`: the addresses smart triage treats as urgent. The core refuses one that isn't an address.
+    func setUrgentSenders(_ addresses: [String]) async throws
+    /// `POST /api/presence`: what the camera saw, as a face count. `faceScore` and `enrollmentVersion` stay nil until the Mac can
+    /// tell whose face it is. Throws `CoreError.failed` when Agent Link is off in the core (409).
+    func postPresence(faces: Int, faceScore: Double?, enrollmentVersion: String?) async throws
+    /// `POST /api/link/pause`: Pause lives in the app. This tells the core to speak nothing first and to refuse hands-free input.
+    func setLinkPaused(_ paused: Bool) async throws
+    /// `POST /api/link/mute`: "Not now". Mutes spoken alerts for `minutes` (0 clears). Returns when the mute ends, as wall-clock
+    /// milliseconds since 1970, or nil once cleared.
+    @discardableResult
+    func muteSpokenAlerts(minutes: Int) async throws -> Int64?
 }
 
 /// The `session` event that starts a run.

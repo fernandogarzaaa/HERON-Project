@@ -60,6 +60,8 @@ public final class AppModel {
     public let voice: VoiceStore
     /// Heron's voice: what is said aloud, and the one place that stops it.
     public let audio: AudioOut
+    /// Agent Link: the switch, Pause, "Not now", presence and hands-free listening, and the alerts Heron says on its own.
+    public let link: AgentLinkStore
     public let settings: SettingsStore
     public let persona: PersonaStore
     public let firstRun: FirstRunStore
@@ -97,13 +99,17 @@ public final class AppModel {
     @ObservationIgnored private var spokenRuns: Set<String> = []
     @ObservationIgnored private var finishedReplies: [(runID: String, text: String)] = []
     @ObservationIgnored private var readRuns: Set<String> = []
+    /// The runs among `spokenRuns` that a phrase heard at the desk started.
+    @ObservationIgnored private var deskRuns: Set<String> = []
 
     /// - Parameters:
     ///   - audio: Heron's voice. The app builds one on the shared audio engine; tests pass one with a fake engine.
     ///   - capture: what Talk listens with. Without one, Talk listens on the same engine Heron speaks on.
+    ///   - link: Agent Link. Without one, the app builds it on the real camera, microphone and lock watcher, none of which
+    ///     does anything until the switch is on.
     public init(client: any CoreClientProtocol, preferences: DisplayPreferences? = nil,
                 userFirstName: String? = nil, notifier: (any NotificationPosting)? = nil,
-                audio: AudioOut? = nil, capture: (any TalkCapture)? = nil,
+                audio: AudioOut? = nil, capture: (any TalkCapture)? = nil, link: AgentLinkStore? = nil,
                 now: @escaping () -> Date = Date.init) {
         self.client = client
         self.notifier = notifier
@@ -128,6 +134,7 @@ public final class AppModel {
         let shared = SharedAudioEngine()
         let voiceOut = audio ?? AudioOut(client: client, engine: SystemPlaybackEngine(shared: shared), system: SystemVoiceRenderer())
         self.audio = voiceOut
+        self.link = link ?? AgentLinkStore.system(client: client, audio: voiceOut, shared: shared)
         voice = VoiceStore(capture: capture ?? SystemTalkCapture(shared: shared))
         settings = SettingsStore(client: client)
         persona = PersonaStore(client: client)
@@ -138,6 +145,12 @@ public final class AppModel {
         voice.onTalkPress = { [weak voiceOut] in voiceOut?.stop() }
         voice.onStop = { [weak voiceOut] in voiceOut?.stop() }
         voice.onReplyStarted = { [weak self] runID in self?.replyIsSpoken(runID: runID) }
+        // Hands-free listening gives the microphone to Talk while it is open, and a "not now" heard in Talk mutes alerts too.
+        voice.onOpenChanged = { [weak self] open in self?.link.talkOpened(open) }
+        voice.onMuted = { [weak self] untilMs in self?.link.muted(untilMs: untilMs) }
+        // What the desk listener hears starts runs like Talk does: its replies are read aloud, and the risk notice comes first.
+        self.link.listener.onReplyStarted = { [weak self] runID in self?.replyIsSpoken(runID: runID, fromDesk: true) }
+        self.link.listener.onRiskNotice = { [weak self] in self?.chat.requestRiskNotice() }
         voice.onUtterance = { [weak self] phrase in
             guard let self else { return }
             await self.voice.apply(phrase.words, chat: self.chat, approvalWaiting: !self.approvals.live.isEmpty, startedAtMs: phrase.startMs)
@@ -233,6 +246,7 @@ public final class AppModel {
         _ = await (a, b, c, d, e, f, g, h)
         await carryVoiceToCore()
         await settings.loadVoice()
+        await link.load()
         await settings.refreshLocalCalendarIfConnected()
         await settings.refreshLocalMailIfConnected()
     }
@@ -274,8 +288,17 @@ public final class AppModel {
     /// Sends one event to the avatar and the stores. Public so tests and U4b's replay can drive it directly.
     public func route(_ event: CoreEvent) {
         activity.observe(event)
-        if case .notification(let title, let body) = event.kind {
+        if case .notification(let title, let body, _, _) = event.kind {
             postNotification(seq: event.seq, title: title, body: body)
+            return
+        }
+        // What the core says about the desk, and what Heron should say unasked, belong to no conversation and no avatar state.
+        if case .speak(_, _, let text) = event.kind {
+            link.speak(text, seq: event.seq)
+            return
+        }
+        if case .presence(let faces, let owner) = event.kind {
+            link.presenceChanged(faces: faces, owner: owner)
             return
         }
         avatar.handle(event)
@@ -291,6 +314,7 @@ public final class AppModel {
         case .resync:
             lastNotifiedSeq = 0
             notificationGeneration += 1
+            link.resynchronized()
             Task { await resynchronize() }
         case .runEnd, .approvalParked:
             chat.handle(event)
@@ -304,9 +328,14 @@ public final class AppModel {
 
     // MARK: Speech
 
-    /// A spoken turn started a run: its reply is read aloud, whichever conversation it lands in.
-    public func replyIsSpoken(runID: String) {
+    /// A spoken turn started a run: its reply is read aloud, whichever conversation it lands in. `fromDesk` is a hands-free
+    /// phrase heard at the desk, which Pause, a locked screen and switching Agent Link off all silence (agent-link.md §5).
+    public func replyIsSpoken(runID: String, fromDesk: Bool = false) {
         spokenRuns.insert(runID)
+        if fromDesk {
+            deskRuns.insert(runID)
+            if deskRuns.count > 64 { deskRuns = [runID] }
+        }
         if let done = finishedReplies.first(where: { $0.runID == runID }) { read(runID: runID, text: done.text) }
     }
 
@@ -324,10 +353,25 @@ public final class AppModel {
         }
     }
 
+    /// Whether Agent Link's controls let this reply be spoken now (agent-link.md §5, "Controls"). A locked screen answers
+    /// nothing. While Agent Link is paused or off, only what the owner said to Talk is answered: a phrase heard at the desk
+    /// is dropped, as it may have been heard before the owner paused it.
+    private func mayRead(runID: String) -> Bool {
+        if link.isLocked { return false }
+        guard deskRuns.contains(runID) else { return true }
+        return link.isOn && !link.isPaused
+    }
+
     private func read(runID: String, text: String) {
+        guard mayRead(runID: runID) else {
+            spokenRuns.remove(runID)
+            deskRuns.remove(runID)
+            return
+        }
         guard readRuns.insert(runID).inserted else { return }
         if readRuns.count > 64 { readRuns = [runID] }
         spokenRuns.remove(runID)
+        deskRuns.remove(runID)
         audio.enqueue(text, agent: chat.agent(ofRun: runID) ?? chat.selectedAgentID)
     }
 

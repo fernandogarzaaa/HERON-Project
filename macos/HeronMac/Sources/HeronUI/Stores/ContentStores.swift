@@ -424,7 +424,7 @@ public final class ActivityStore {
         let reloads: Bool = switch event.kind {
         case .toolEnd, .approval, .approvalResolved, .approvalParked, .done, .cancelled, .runEnd, .resync:
             true
-        case .session, .text, .toolStart, .usage, .model, .notice, .notification, .learned, .verdict, .error:
+        case .session, .text, .toolStart, .usage, .model, .notice, .notification, .presence, .speak, .learned, .verdict, .error:
             false
         }
         if reloads { generation += 1 }

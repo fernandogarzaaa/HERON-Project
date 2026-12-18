@@ -1,4 +1,1182 @@
 {
+  "AL-P2-fixcore": {
+    "attempts": [
+      {
+        "attempt_id": "e09f0014e0c9472b88e3d18ac4122499",
+        "ended_at": "2026-12-15T12:25:47.781386+00:00",
+        "error": "",
+        "holder": "agent-1",
+        "outcome": "done",
+        "started_at": "2026-12-15T12:06:56.045245+00:00"
+      }
+    ],
+    "attempts_used": 0,
+    "backend": "claude_build_rust",
+    "backend_config": {
+      "effort": "high",
+      "model": "opus"
+    },
+    "blast_radius": [
+      "src/**",
+      "tests/**"
+    ],
+    "change_policy": "warn",
+    "claim": {
+      "attempt_id": null,
+      "base_branch": null,
+      "claim_token": null,
+      "claimed_at": null,
+      "holder": null,
+      "last_heartbeat": null,
+      "node_version": null,
+      "ttl_seconds": null,
+      "worker_id": null
+    },
+    "depends_on": [
+      "AL-P2-mut"
+    ],
+    "evidence": [
+      {
+        "command": "env -u OPENROUTER_API_KEY cargo test --locked && cargo clippy --locked --all-targets -- -D warnings && bash eval/require-tests.sh --lib -- spoken_not_now_never_shortens_a_mute dmarc_fail_on_one_copy_vetoes_its_twins known_sender_count_ignores_duplicate_copies alert_not_marked_spoken_when_paused_at_publish dmarc_header_from_must_match_sender_domain injected_dmarc_in_property_value_is_ignored",
+        "duration_ms": 51270,
+        "exit_code": 0,
+        "output_ref": "/Users/inan/Documents/PERSONAL/HERON-Project/.claude/worktrees/agent-link-p2/.skein/evidence/AL-P2-fixcore_20261215T122456262494_0.log"
+      },
+      {
+        "command": "<adapter:claude_build_rust>",
+        "exit_code": 0,
+        "output_ref": "/Users/inan/Documents/PERSONAL/HERON-Project/.claude/worktrees/agent-link-p2/.skein/evidence/AL-P2-fixcore_20261215T122547535772_adapter.log"
+      }
+    ],
+    "handoff_note": "Done. Verification passed. Last output: Language server \"plugin:rust-analyzer-lsp:rust-analyzer\" couldn't start. Start claude --debug in a terminal and have Claude work on a file that server handles. The debug log may have the reason.",
+    "id": "AL-P2-fixcore",
+    "integration_for": null,
+    "intent": {
+      "completion": "env -u OPENROUTER_API_KEY cargo test --locked && cargo clippy --locked --all-targets -- -D warnings && bash eval/require-tests.sh --lib -- spoken_not_now_never_shortens_a_mute dmarc_fail_on_one_copy_vetoes_its_twins known_sender_count_ignores_duplicate_copies alert_not_marked_spoken_when_paused_at_publish dmarc_header_from_must_match_sender_domain injected_dmarc_in_property_value_is_ignored",
+      "constraints": "Non-goals from the doc: voice or camera never approve anything (no route to /approve); no audio, image or video stored; presence is never persisted; no Slint desktop or iOS changes; Siri/AskHeronIntent stays on /api/ask unchanged (owner choice OQ1-B); desk sessions may read personal data (OQ3). Every spoken change or send asks at the desk (OQ4). Everything heard in Phase 2 is still outside content; the Owner verdict stays unreachable. Rust: cargo, clippy clean with -D warnings, no new crate dependencies. Swift: tests in a test class named AgentLinkTests under macos/HeronMac/Tests/HeronUITests, method names test_lowerCamel. Tests must never open the real camera or microphone or trigger a TCC permission prompt: inject fakes. Never write test data into the real ~/.heron; use temp dirs like existing tests. Do not run git; skein commits for you. Keep edits inside your blast radius. Match the surrounding code style and comment voice. Run cargo test with OPENROUTER_API_KEY unset. If bash eval/require-tests.sh is refused in your sandbox, confirm test names with cargo test --locked --lib -- --list | grep. Operation not permitted from cargo tests that bind ports or use Seatbelt is your sandbox, not a failure: the supervisor runs the check unsandboxed.",
+      "context": "Spec: docs/designs/agent-link.md (\u00a75 controls table and presence, \u00a76 hands-free listening and call detection, \u00a711 speak-first). These are fixes from an independent review of the Phase 2 diff (git diff 5b323a7c HEAD). Each finding below was checked against the code by the lead. Fix each with the smallest change and a behaviour test; if after reading the code you find a finding wrong, leave it and say why with the line.",
+      "goal": "Fix these review findings in the Rust core. (R3) src/link/speak_first.rs set_mute always writes now+minutes, and the spoken 'not now' path (src/server.rs ~1223) calls it, so an unverified voice can SHORTEN a longer mute set through POST /link/mute. On the spoken stop path keep the later of the existing mute end and now+60 min (spoken input only tightens); POST /link/mute from the owner may still set any value. Test: spoken_not_now_never_shortens_a_mute. (R4) DMARC is decided per stored row: a forged mail stored by IMAP with dmarc=0 has a Mail.app/OAuth twin stored with dmarc NULL that counts as a known sender and reaches the triage label; twins also double-count toward the known-sender threshold in store.rs mail_count_from. Make a DMARC fail on any stored copy veto its twins (match by Message-ID when present, else sender + timestamp + subject) before triage, and count distinct mails for the known threshold. Tests: dmarc_fail_on_one_copy_vetoes_its_twins, known_sender_count_ignores_duplicate_copies. (R8) src/app.rs ~2577 marks an alert spoken and counts it against the hourly cap before delivery; if the core is paused, muted or the link is off at publish time it must not be marked. Re-check pause/mute/link state immediately before mark_spoken and publish, and only mark on publish. Test: alert_not_marked_spoken_when_paused_at_publish. (R9) src/mail.rs ~262-281: require the dmarc resinfo's header.from to equal the domain of the stored sender, and do not split on ';' inside a property value the parser treats as unquoted beyond the RFC 8601 grammar (treat a resinfo whose value contains a second method=result as malformed). Tests: dmarc_header_from_must_match_sender_domain, injected_dmarc_in_property_value_is_ignored. (R12) speak_first_tick runs up to 2 triage calls with 30 s timeouts inline, delaying the scheduler tick up to 60 s: lower TRIAGE_PER_TICK to 1 or run triage off the tick with a single-flight guard, whichever is smaller. If any test fixture under tests/fixtures/api changes, re-record it."
+    },
+    "max_retries": 4,
+    "rejected_count": 0,
+    "removed": false,
+    "result": {
+      "attempt_id": "e09f0014e0c9472b88e3d18ac4122499",
+      "base_commit": "f05cc5af870dd33d2a62cbd592bb866510681b32",
+      "changed_files": [
+        "src/app.rs",
+        "src/link/mod.rs",
+        "src/link/speak_first.rs",
+        "src/link/triage.rs",
+        "src/mail.rs",
+        "src/server.rs",
+        "src/sources.rs",
+        "src/store.rs"
+      ],
+      "commit": "657c0b0df6b6194bfe72d11b4d73a335e4b18e52",
+      "diff_stats": {
+        "src/app.rs": {
+          "added": 72,
+          "deleted": 11
+        },
+        "src/link/mod.rs": {
+          "added": 7,
+          "deleted": 0
+        },
+        "src/link/speak_first.rs": {
+          "added": 15,
+          "deleted": 0
+        },
+        "src/link/triage.rs": {
+          "added": 12,
+          "deleted": 1
+        },
+        "src/mail.rs": {
+          "added": 83,
+          "deleted": 40
+        },
+        "src/server.rs": {
+          "added": 25,
+          "deleted": 1
+        },
+        "src/sources.rs": {
+          "added": 1,
+          "deleted": 1
+        },
+        "src/store.rs": {
+          "added": 139,
+          "deleted": 12
+        }
+      }
+    },
+    "retry_at": null,
+    "retry_backoff_seconds": 60.0,
+    "shipped": {},
+    "status": "done",
+    "title": "Phase 2 review fixes, core",
+    "version": 41,
+    "worktree": {
+      "base_branch": "f05cc5af870dd33d2a62cbd592bb866510681b32",
+      "base_commit": "f05cc5af870dd33d2a62cbd592bb866510681b32",
+      "branch": "skein/AL-P2-fixcore",
+      "path": "/Users/inan/Documents/PERSONAL/HERON-Project/.claude/worktrees/agent-link-p2/.skein/worktrees/AL-P2-fixcore"
+    }
+  },
+  "AL-P2-fixmac": {
+    "attempts": [
+      {
+        "attempt_id": "b9fba3d84c8f4af1b03d5d2c5edd19a5",
+        "ended_at": "2026-12-15T04:32:21.944895+00:00",
+        "error": "completion command failed (adapter exit=0); see evidence",
+        "holder": "agent-2",
+        "outcome": "failed",
+        "started_at": "2026-12-15T03:15:15.202756+00:00"
+      },
+      {
+        "attempt_id": "30f0afd438a74eb6924e6ed492b46e63",
+        "ended_at": "2026-12-15T09:29:20.252450+00:00",
+        "error": "completion command failed (adapter exit=0); see evidence",
+        "holder": "agent-2",
+        "outcome": "failed",
+        "started_at": "2026-12-15T09:14:40.786582+00:00"
+      },
+      {
+        "attempt_id": "2449c38d41914b3fbc627644df48c783",
+        "ended_at": "2026-12-15T09:42:49.645859+00:00",
+        "error": "",
+        "holder": "agent-2",
+        "outcome": "done",
+        "started_at": "2026-12-15T09:39:29.007935+00:00"
+      }
+    ],
+    "attempts_used": 1,
+    "backend": "claude_build_swift",
+    "backend_config": {
+      "effort": "high",
+      "model": "sonnet"
+    },
+    "blast_radius": [
+      "macos/**"
+    ],
+    "change_policy": "warn",
+    "claim": {
+      "attempt_id": null,
+      "base_branch": null,
+      "claim_token": null,
+      "claimed_at": null,
+      "holder": null,
+      "last_heartbeat": null,
+      "node_version": null,
+      "ttl_seconds": null,
+      "worker_id": null
+    },
+    "depends_on": [],
+    "evidence": [
+      {
+        "command": "swift build --package-path macos/HeronMac 2>&1 | tee /dev/stderr | grep -q \"is unavailable from asynchronous contexts\" && exit 1; timeout 1200 swift test --package-path macos/HeronMac && L=\"$(swift test list --package-path macos/HeronMac)\" && for t in test_replyAfterLockIsNotReadAloud test_replyAfterPauseIsNotReadAloud test_missingFramesCloseTheMic test_cameraDisconnectStopsListening test_safariWebKitAudioWithMeetPausesListener test_faceTimeConferenceDaemonIsACall test_meetCodeTitlePausesListener test_callStartedBetweenTicksBlocksPost test_closingCameraPostsNobodyPresent test_idleModeStopsContinuousCapture; do echo \"$L\" | grep -q \"AgentLinkTests/$t\" || exit 1; done",
+        "duration_ms": 143582,
+        "exit_code": 0,
+        "output_ref": "/Users/inan/Documents/PERSONAL/HERON-Project/.claude/worktrees/agent-link-p2/.skein/evidence/AL-P2-fixmac_20261215T094024797076_0.log"
+      },
+      {
+        "command": "<adapter:claude_build_swift>",
+        "exit_code": 0,
+        "output_ref": "/Users/inan/Documents/PERSONAL/HERON-Project/.claude/worktrees/agent-link-p2/.skein/evidence/AL-P2-fixmac_20261215T094248403048_adapter.log"
+      }
+    ],
+    "handoff_note": "Done. Verification passed. Last output: **Next:** the supervisor reruns the completion check. If `test_replyAfterPauseIsNotReadAloud` still times out, send me the line it fails on.",
+    "id": "AL-P2-fixmac",
+    "integration_for": null,
+    "intent": {
+      "completion": "swift build --package-path macos/HeronMac 2>&1 | tee /dev/stderr | grep -q \"is unavailable from asynchronous contexts\" && exit 1; timeout 1200 swift test --package-path macos/HeronMac && L=\"$(swift test list --package-path macos/HeronMac)\" && for t in test_replyAfterLockIsNotReadAloud test_replyAfterPauseIsNotReadAloud test_missingFramesCloseTheMic test_cameraDisconnectStopsListening test_safariWebKitAudioWithMeetPausesListener test_faceTimeConferenceDaemonIsACall test_meetCodeTitlePausesListener test_callStartedBetweenTicksBlocksPost test_closingCameraPostsNobodyPresent test_idleModeStopsContinuousCapture; do echo \"$L\" | grep -q \"AgentLinkTests/$t\" || exit 1; done",
+      "constraints": "Non-goals from the doc: voice or camera never approve anything (no route to /approve); no audio, image or video stored; presence is never persisted; no Slint desktop or iOS changes; Siri/AskHeronIntent stays on /api/ask unchanged (owner choice OQ1-B); desk sessions may read personal data (OQ3). Every spoken change or send asks at the desk (OQ4). Everything heard in Phase 2 is still outside content; the Owner verdict stays unreachable. Rust: cargo, clippy clean with -D warnings, no new crate dependencies. Swift: tests in a test class named AgentLinkTests under macos/HeronMac/Tests/HeronUITests, method names test_lowerCamel. Tests must never open the real camera or microphone or trigger a TCC permission prompt: inject fakes. Never write test data into the real ~/.heron; use temp dirs like existing tests. Do not run git; skein commits for you. Keep edits inside your blast radius. Match the surrounding code style and comment voice. Run cargo test with OPENROUTER_API_KEY unset. If bash eval/require-tests.sh is refused in your sandbox, confirm test names with cargo test --locked --lib -- --list | grep. Operation not permitted from cargo tests that bind ports or use Seatbelt is your sandbox, not a failure: the supervisor runs the check unsandboxed.",
+      "context": "Spec: docs/designs/agent-link.md (\u00a75 controls table and presence, \u00a76 hands-free listening and call detection, \u00a711 speak-first). These are fixes from an independent review of the Phase 2 diff (git diff 5b323a7c HEAD). Each finding below was checked against the code by the lead. Fix each with the smallest change and a behaviour test; if after reading the code you find a finding wrong, leave it and say why with the line.\n\nRESUME NOTE (lead, 2026-12-15 17:20): your previous attempt's code is still in this worktree. The supervisor's swift test then HUNG: Test Case 'AgentLinkTests test_presenceStopsOnLock' passed, then 'AgentLinkTests test_presenceStopsOnPause' started and never finished (no output for over an hour). That test passed before your change, so your PresenceObserver/CameraPresenceSource changes (the sample-age watchdog, capture-notification observers, idle one-frame-every-5-s sampling, or the faces-0 post on close) introduced a hang: most likely a wait on a frame, timer or notification the fake source never delivers, a timer or Task that keeps the observer alive after pause, or a lock re-entered from close(). Find the cause and fix the production code, not the test (do not weaken or skip test_presenceStopsOnPause). Every timer and watchdog must use the injected clock or scheduler the tests already use, never a real sleep. You cannot run swift test in your sandbox; read the code carefully. The check now runs swift test under timeout 1200.\n\nRESUME NOTE 2 (lead, 2026-12-15 18:20): the hang is gone; the supervisor's swift test now finishes. One failure remains, in your own new test: AgentLinkTests.swift:1593 test_replyAfterPauseIsNotReadAloud 'Timed out waiting for the microphone opens again', then :1597 'Timed out waiting for a second desk run to start' and :1599 'Timed out waiting for the run to end' (26.7 s). Every other test passes, including test_presenceStopsOnPause. Decide whether the test's resume sequence is wrong (after Pause and resume the mic only reopens when presence reports a face again and the sound gate opens; check what the bench must feed) or whether resume really fails to reopen the mic in production code. If it is production code, fix it there. Keep the test's assertion that a reply finishing while paused is not read aloud.",
+      "goal": "Fix these review findings in macos/HeronMac. (R1) AppModel.swift replyFinished/read (~line 325-341): a reply finishing after screen lock, Pause or Agent Link off is still read aloud through audio.enqueue. Speak it only when the link controls allow answering (not locked; when paused only Talk-initiated runs; when the switch is off only Talk/readRepliesAloud as before Phase 2) per the \u00a75 controls table; drop spoken desk runs otherwise. Test: test_replyAfterLockIsNotReadAloud, test_replyAfterPauseIsNotReadAloud. (R2) PresenceObserver/CameraPresenceSource: no handling of AVCaptureSession runtime errors, interruptions or device disconnect and no sample-age watchdog, so the mic stays open forever when frames stop. Treat no sample for 3 s as nobody present (onFaces(nil) path that closes the mic after the existing grace), and observe AVCaptureSession runtimeError/wasInterrupted/interruptionEnded and AVCaptureDevice wasDisconnected to stop and later restart. Test: test_missingFramesCloseTheMic, test_cameraDisconnectStopsListening. (R5) DeskListener call detection misses Safari (web audio plays from com.apple.WebKit.GPU / com.apple.WebKit.* processes), Firefox (org.mozilla.plugincontainer) and FaceTime (avconferenced). Map com.apple.WebKit.* playback to Safari's windows, org.mozilla.plugincontainer to Firefox, and treat a running-output avconferenced process as a call. Test: test_safariWebKitAudioWithMeetPausesListener, test_faceTimeConferenceDaemonIsACall. (R6) namesGoogleMeet: the in-call tab title is usually 'Meet - abc-defg-hij'; also match a title beginning 'Meet - ' or 'Meet \u2013 ' followed by a meeting code, and read that browser's windows without .optionOnScreenOnly (still only that browser's PIDs, still never stored). Test: test_meetCodeTitlePausesListener. (R7) DeskListener.inCall is refreshed only on the 2 s tick: re-check calls.callInProgress() in listen() before opening the mic and in heard() before posting. Test: test_callStartedBetweenTicksBlocksPost. (R10) PreviewCoreClient.swift:516 and :521 use lock.lock()/defer unlock in async functions: switch to lock.withLock so the Swift 6 warnings go away. (R11) PresenceObserver close(): post faces 0 so the core does not see stale presence after Pause, lock or switch-off; drop queued posts after close. Test: test_closingCameraPostsNobodyPresent. (R13) Idle mode (no input for 10 minutes): spec \u00a75 says sample one frame every 5 s; today the session runs at full rate and discards frames, keeping the camera light on. Stop the capture session in idle and take one frame every 5 s (start, grab one sample, stop), back to continuous on input. Test: test_idleModeStopsContinuousCapture."
+    },
+    "max_retries": 4,
+    "rejected_count": 0,
+    "removed": false,
+    "result": {
+      "attempt_id": "2449c38d41914b3fbc627644df48c783",
+      "base_commit": "737427f44a2fd26c6359ade9f5e337799dd1977f",
+      "changed_files": [
+        "macos/HeronMac/DESIGN-CHOICES.md",
+        "macos/HeronMac/Sources/HeronCore/Observers/CameraPresenceSource.swift",
+        "macos/HeronMac/Sources/HeronCore/Observers/PresenceObserver.swift",
+        "macos/HeronMac/Sources/HeronCore/PreviewCoreClient.swift",
+        "macos/HeronMac/Sources/HeronUI/Stores/AgentLinkStore.swift",
+        "macos/HeronMac/Sources/HeronUI/Stores/AppModel.swift",
+        "macos/HeronMac/Sources/HeronUI/Voice/DeskListener.swift",
+        "macos/HeronMac/Tests/HeronUITests/AgentLinkTests.swift"
+      ],
+      "commit": "432e15ce190e59539a19e3c7bf0e4bb6e9a952e8",
+      "diff_stats": {
+        "macos/HeronMac/DESIGN-CHOICES.md": {
+          "added": 3,
+          "deleted": 2
+        },
+        "macos/HeronMac/Sources/HeronCore/Observers/CameraPresenceSource.swift": {
+          "added": 47,
+          "deleted": 6
+        },
+        "macos/HeronMac/Sources/HeronCore/Observers/PresenceObserver.swift": {
+          "added": 103,
+          "deleted": 20
+        },
+        "macos/HeronMac/Sources/HeronCore/PreviewCoreClient.swift": {
+          "added": 2,
+          "deleted": 4
+        },
+        "macos/HeronMac/Sources/HeronUI/Stores/AgentLinkStore.swift": {
+          "added": 3,
+          "deleted": 1
+        },
+        "macos/HeronMac/Sources/HeronUI/Stores/AppModel.swift": {
+          "added": 25,
+          "deleted": 3
+        },
+        "macos/HeronMac/Sources/HeronUI/Voice/DeskListener.swift": {
+          "added": 55,
+          "deleted": 11
+        },
+        "macos/HeronMac/Tests/HeronUITests/AgentLinkTests.swift": {
+          "added": 407,
+          "deleted": 8
+        }
+      }
+    },
+    "retry_at": null,
+    "retry_backoff_seconds": 60.0,
+    "shipped": {
+      "local-sync/agent-link-p2": {
+        "base_commit": "737427f44a2fd26c6359ade9f5e337799dd1977f",
+        "diverged": false,
+        "forced": false,
+        "merge_commit": "4d241c074fd614ad081819246656302da6f425ac",
+        "result_commit": "432e15ce190e59539a19e3c7bf0e4bb6e9a952e8",
+        "shipped_at": "2026-12-15T09:54:55.154658+00:00",
+        "target_branch": "local-sync/agent-link-p2"
+      }
+    },
+    "status": "done",
+    "title": "Phase 2 review fixes, Mac app",
+    "version": 201,
+    "worktree": {
+      "base_branch": "local-sync/agent-link-p2",
+      "base_commit": "737427f44a2fd26c6359ade9f5e337799dd1977f",
+      "branch": "skein/AL-P2-fixmac",
+      "path": "/Users/inan/Documents/PERSONAL/HERON-Project/.claude/worktrees/agent-link-p2/.skein/worktrees/AL-P2-fixmac"
+    }
+  },
+  "AL-P2-meet": {
+    "attempts": [
+      {
+        "attempt_id": "b191c8e063934391b73db40026bd9a23",
+        "ended_at": "2026-12-15T02:19:46.098402+00:00",
+        "error": "",
+        "holder": "agent-2",
+        "outcome": "done",
+        "started_at": "2026-12-15T02:08:46.710173+00:00"
+      }
+    ],
+    "attempts_used": 0,
+    "backend": "claude_build_swift",
+    "backend_config": {
+      "effort": "high",
+      "model": "sonnet"
+    },
+    "blast_radius": [
+      "macos/**"
+    ],
+    "change_policy": "warn",
+    "claim": {
+      "attempt_id": null,
+      "base_branch": null,
+      "claim_token": null,
+      "claimed_at": null,
+      "holder": null,
+      "last_heartbeat": null,
+      "node_version": null,
+      "ttl_seconds": null,
+      "worker_id": null
+    },
+    "depends_on": [],
+    "evidence": [
+      {
+        "command": "swift build --package-path macos/HeronMac && swift test --package-path macos/HeronMac && L=\"$(swift test list --package-path macos/HeronMac)\" && for t in test_meetTabInBrowserPausesListener test_browserAudioWithoutMeetDoesNotPause test_meetTitleInNonBrowserDoesNotCount test_meetRuleOffWithoutScreenRecording test_consentSheetListsScreenRecording test_windowTitlesNeverLeaveTheMac; do echo \"$L\" | grep -q \"AgentLinkTests/$t\" || exit 1; done",
+        "duration_ms": 106274,
+        "exit_code": 0,
+        "output_ref": "/Users/inan/Documents/PERSONAL/HERON-Project/.claude/worktrees/agent-link-p2/.skein/evidence/AL-P2-meet_20261215T021759076858_0.log"
+      },
+      {
+        "command": "<adapter:claude_build_swift>",
+        "exit_code": 0,
+        "output_ref": "/Users/inan/Documents/PERSONAL/HERON-Project/.claude/worktrees/agent-link-p2/.skein/evidence/AL-P2-meet_20261215T021945355380_adapter.log"
+      }
+    ],
+    "handoff_note": "Done. Verification passed. Last output: Next: run the completion check outside the sandbox and paste the first compile errors, if any.",
+    "id": "AL-P2-meet",
+    "integration_for": null,
+    "intent": {
+      "completion": "swift build --package-path macos/HeronMac && swift test --package-path macos/HeronMac && L=\"$(swift test list --package-path macos/HeronMac)\" && for t in test_meetTabInBrowserPausesListener test_browserAudioWithoutMeetDoesNotPause test_meetTitleInNonBrowserDoesNotCount test_meetRuleOffWithoutScreenRecording test_consentSheetListsScreenRecording test_windowTitlesNeverLeaveTheMac; do echo \"$L\" | grep -q \"AgentLinkTests/$t\" || exit 1; done",
+      "constraints": "Non-goals from the doc: voice or camera never approve anything (no route to /approve); no audio, image or video stored; presence is never persisted; no Slint desktop or iOS changes; Siri/AskHeronIntent stays on /api/ask unchanged (owner choice OQ1-B); desk sessions may read personal data (OQ3). Every spoken change or send asks at the desk (OQ4). Everything heard in Phase 2 is still outside content; the Owner verdict stays unreachable. Rust: cargo, clippy clean with -D warnings, no new crate dependencies. Swift: tests in a test class named AgentLinkTests under macos/HeronMac/Tests/HeronUITests, method names test_lowerCamel. Tests must never open the real camera or microphone or trigger a TCC permission prompt: inject fakes. Never write test data into the real ~/.heron; use temp dirs like existing tests. Do not run git; skein commits for you. Keep edits inside your blast radius. Match the surrounding code style and comment voice. Run cargo test with OPENROUTER_API_KEY unset. If bash eval/require-tests.sh is refused in your sandbox, confirm test names with cargo test --locked --lib -- --list | grep. Operation not permitted from cargo tests that bind ports or use Seatbelt is your sandbox, not a failure: the supervisor runs the check unsandboxed. Tests must never call the real CGRequestScreenCaptureAccess or read real window titles.",
+      "context": "Spec: docs/designs/agent-link.md \u00a76 (Hands-free listening, step 3 call detection) and \u00a75 controls. Code: macos/HeronMac/Sources/HeronUI/Voice/DeskListener.swift (CallDetection, AudioProcess) and the Agent Link consent sheet and Settings tab built by U8. The design doc text will be updated separately by the lead; do not edit docs/.",
+      "goal": "Build the Google Meet rule of docs/designs/agent-link.md \u00a76 step 3, which U8 left out: while a known browser process (Safari, Chrome, Arc, Edge, Brave, Firefox; match bundle ids like CallDetection.callApps does) has runningOutput set, and one of that browser's on-screen windows has a title naming Google Meet (contains 'Meet' with 'Google Meet' or 'meet.google.com', case-insensitive), CallDetection.inCall returns true and hands-free listening pauses. Window titles come from CGWindowListCopyWindowInfo kCGWindowName filtered by kCGWindowOwnerPID, behind an injected WindowTitleSource protocol so tests use a fake. Reading other apps' window titles needs Screen Recording permission. OWNER DECISION (2026-12-15): Agent Link asks for it. Add Screen Recording to the Agent Link consent sheet and the permission prompts next to camera and microphone (CGPreflightScreenCaptureAccess / CGRequestScreenCaptureAccess, behind an injected permission provider), with a plain line saying it is used only to read browser window titles to notice a Google Meet call, never to capture the screen. If Screen Recording is denied, Agent Link still works; only the Meet rule is off, and Settings > Agent Link says so in one line. Turning Agent Link off does not need to revoke it (macOS has no API) but stops all title reads. Titles are never stored, logged or sent to the core. Update macos/HeronMac/DESIGN-CHOICES.md: remove the 'Google Meet not built' gap. Required tests in AgentLinkTests: test_meetTabInBrowserPausesListener, test_browserAudioWithoutMeetDoesNotPause, test_meetTitleInNonBrowserDoesNotCount, test_meetRuleOffWithoutScreenRecording, test_consentSheetListsScreenRecording, test_windowTitlesNeverLeaveTheMac. Re-record only the snapshots your consent-sheet or Settings change affects and list them; a pure 16 px scroll-bar shift is a known flake."
+    },
+    "max_retries": 4,
+    "rejected_count": 0,
+    "removed": false,
+    "result": {
+      "attempt_id": "b191c8e063934391b73db40026bd9a23",
+      "base_commit": "2f2ed3a04de795be23d39a94911f12ef686fe148",
+      "changed_files": [
+        "macos/HeronMac/DESIGN-CHOICES.md",
+        "macos/HeronMac/Sources/HeronUI/Stores/AgentLinkStore.swift",
+        "macos/HeronMac/Sources/HeronUI/Views/AgentLinkSettingsView.swift",
+        "macos/HeronMac/Sources/HeronUI/Voice/DeskListener.swift",
+        "macos/HeronMac/Tests/HeronUITests/AgentLinkTests.swift"
+      ],
+      "commit": "48305082f8a229fdd88040eef8293d787d52547e",
+      "diff_stats": {
+        "macos/HeronMac/DESIGN-CHOICES.md": {
+          "added": 3,
+          "deleted": 3
+        },
+        "macos/HeronMac/Sources/HeronUI/Stores/AgentLinkStore.swift": {
+          "added": 40,
+          "deleted": 8
+        },
+        "macos/HeronMac/Sources/HeronUI/Views/AgentLinkSettingsView.swift": {
+          "added": 18,
+          "deleted": 1
+        },
+        "macos/HeronMac/Sources/HeronUI/Voice/DeskListener.swift": {
+          "added": 98,
+          "deleted": 16
+        },
+        "macos/HeronMac/Tests/HeronUITests/AgentLinkTests.swift": {
+          "added": 293,
+          "deleted": 3
+        }
+      }
+    },
+    "retry_at": null,
+    "retry_backoff_seconds": 60.0,
+    "shipped": {
+      "local-sync/agent-link-p2": {
+        "base_commit": "2f2ed3a04de795be23d39a94911f12ef686fe148",
+        "diverged": true,
+        "forced": true,
+        "merge_commit": "385c2b6df26ae9f4a5140668dad578a874d19d72",
+        "result_commit": "48305082f8a229fdd88040eef8293d787d52547e",
+        "shipped_at": "2026-12-15T02:58:03.125838+00:00",
+        "target_branch": "local-sync/agent-link-p2"
+      }
+    },
+    "status": "done",
+    "title": "Google Meet call rule with Screen Recording",
+    "version": 26,
+    "worktree": {
+      "base_branch": "local-sync/agent-link-p2",
+      "base_commit": "2f2ed3a04de795be23d39a94911f12ef686fe148",
+      "branch": "skein/AL-P2-meet",
+      "path": "/Users/inan/Documents/PERSONAL/HERON-Project/.claude/worktrees/agent-link-p2/.skein/worktrees/AL-P2-meet"
+    }
+  },
+  "AL-P2-mut": {
+    "attempts": [
+      {
+        "attempt_id": "757ef3f4c3a645c8b33fdb8f7d9b6276",
+        "ended_at": "2026-12-15T03:40:42.361474+00:00",
+        "error": "completion command failed (adapter exit=0); see evidence",
+        "holder": "agent-1",
+        "outcome": "failed",
+        "started_at": "2026-12-15T02:06:02.062001+00:00"
+      },
+      {
+        "attempt_id": "6eb156f7620e4c4b8f5c86c5665e428e",
+        "ended_at": "2026-12-15T07:11:13.832409+00:00",
+        "error": "completion command failed (adapter exit=0); see evidence",
+        "holder": "agent-1",
+        "outcome": "failed",
+        "started_at": "2026-12-15T04:10:15.152046+00:00"
+      },
+      {
+        "attempt_id": "9a297993342d4dedbe70a5ae946e2fa3",
+        "ended_at": "2026-12-15T12:06:27.021351+00:00",
+        "error": "",
+        "holder": "agent-1",
+        "outcome": "done",
+        "started_at": "2026-12-15T09:15:27.521536+00:00"
+      }
+    ],
+    "attempts_used": 1,
+    "backend": "claude_build_rust",
+    "backend_config": {
+      "effort": "high",
+      "model": "sonnet"
+    },
+    "blast_radius": [
+      "src/**"
+    ],
+    "change_policy": "warn",
+    "claim": {
+      "attempt_id": null,
+      "base_branch": null,
+      "claim_token": null,
+      "claimed_at": null,
+      "holder": null,
+      "last_heartbeat": null,
+      "node_version": null,
+      "ttl_seconds": null,
+      "worker_id": null
+    },
+    "depends_on": [],
+    "evidence": [
+      {
+        "command": "env -u OPENROUTER_API_KEY cargo test --locked && cargo clippy --locked --all-targets -- -D warnings && env -u OPENROUTER_API_KEY testteeth run --workers 8 --base 5b323a7c --fail-under 95 -q",
+        "duration_ms": 10227314,
+        "exit_code": 0,
+        "output_ref": "/Users/inan/Documents/PERSONAL/HERON-Project/.claude/worktrees/agent-link-p2/.skein/evidence/AL-P2-mut_20261215T091559538076_0.log"
+      },
+      {
+        "command": "<adapter:claude_build_rust>",
+        "exit_code": 0,
+        "output_ref": "/Users/inan/Documents/PERSONAL/HERON-Project/.claude/worktrees/agent-link-p2/.skein/evidence/AL-P2-mut_20261215T120626877690_adapter.log"
+      }
+    ],
+    "handoff_note": "Done. Verification passed. Last output: Next: run the supervisor's completion check unsandboxed and give it a timeout longer than the mutation run.",
+    "id": "AL-P2-mut",
+    "integration_for": null,
+    "intent": {
+      "completion": "env -u OPENROUTER_API_KEY cargo test --locked && cargo clippy --locked --all-targets -- -D warnings && env -u OPENROUTER_API_KEY testteeth run --workers 8 --base 5b323a7c --fail-under 95 -q",
+      "constraints": "Non-goals from the doc: voice or camera never approve anything (no route to /approve); no audio, image or video stored; presence is never persisted; no Slint desktop or iOS changes; Siri/AskHeronIntent stays on /api/ask unchanged (owner choice OQ1-B); desk sessions may read personal data (OQ3). Every spoken change or send asks at the desk (OQ4). Everything heard in Phase 2 is still outside content; the Owner verdict stays unreachable. Rust: cargo, clippy clean with -D warnings, no new crate dependencies. Swift: tests in a test class named AgentLinkTests under macos/HeronMac/Tests/HeronUITests, method names test_lowerCamel. Tests must never open the real camera or microphone or trigger a TCC permission prompt: inject fakes. Never write test data into the real ~/.heron; use temp dirs like existing tests. Do not run git; skein commits for you. Keep edits inside your blast radius. Match the surrounding code style and comment voice. Run cargo test with OPENROUTER_API_KEY unset. If bash eval/require-tests.sh is refused in your sandbox, confirm test names with cargo test --locked --lib -- --list | grep. Operation not permitted from cargo tests that bind ports or use Seatbelt is your sandbox, not a failure: the supervisor runs the check unsandboxed.",
+      "context": "Spec: docs/designs/agent-link.md \u00a76, \u00a711, Verification Plan. Phase 2 code is already on this branch. Run tests with cargo test --locked --lib <filter>; tests that bind ports fail in your sandbox and that is not your bug.\n\nRESUME NOTE (lead, 2026-12-15 17:20): your tests from the earlier attempts are still in this worktree (src/app.rs, src/brief.rs, src/mail.rs). The supervisor's check failed only because the mutation run (about 400 mutants) outlived the time limit, not because of a test or a survivor. Do not rewrite or remove anything. Read the diff, change nothing unless you find a real defect, and finish quickly.",
+      "goal": "Kill the surviving cargo-mutants mutants from the Phase 2 gate (testteeth run --base 5b323a7c). Survivors, grouped by file (file line, then mutant lines): src/alerts.rs;src/app.rs; L2603 boolean `||` -> `&&` [survived]; L2603 boolean `||` -> `&&` [survived]; L2646 return-value `!self.app.blocks_unattended...` -> `true` [survived]; L2646 boolean `&&` -> `||` [survived];src/brief.rs; L145 arithmetic `*` -> `+` [survived]; L151 return-value `format!(\"link:brief_spoken:...` -> `String::new()` [survived]; L151 return-value `format!(\"link:brief_spoken:...` -> `\"xyzzy\".into()` [survived];src/link/mod.rs;src/mail.rs; L187 boolean `&&` -> `||` [survived]; L208 comparison `<` -> `==` [survived]; L208 comparison `<` -> `<=` [survived]; L217 boolean `||` -> `&&` [survived]; L242 condition `quoted || depth > 0` -> `true` [survived]; L243 condition `depth == 0` -> `true` [survived]; L246 condition `depth > 0` -> `true` [survived]; L242 comparison `>` -> `==` [survived]; L242 comparison `>` -> `<` [survived]; L242 comparison `>` -> `>=` [survived]; L246 comparison `>` -> `>=` [survived];src/oauth.rs;src/server.rs;src/sources.rs;src/store.rs; Most important: src/mail.rs L187-246 is the sender/DMARC header parsing (Authentication-Results quoting and comment depth): a forged From must never read as a known sender, so write behaviour tests with real header strings (quoted strings, nested comments, dmarc=pass inside a comment must not count). Then src/app.rs L2603/L2646 (speak-first gating) and src/brief.rs L145/L151 (the brief_spoken key per day). Write tests that assert observable behaviour from docs/designs/agent-link.md \u00a711 and \u00a76, not the implementation. Only add tests and, if a test exposes a real bug, the smallest fix. If a mutant is equivalent, say so in your final message with the evidence line. Do not change behaviour otherwise."
+    },
+    "max_retries": 3,
+    "rejected_count": 0,
+    "removed": false,
+    "result": {
+      "attempt_id": "9a297993342d4dedbe70a5ae946e2fa3",
+      "base_commit": "e118d0dfd7cdd919194dbfb97ec9e9676ee1d17f",
+      "changed_files": [
+        "src/app.rs",
+        "src/brief.rs",
+        "src/mail.rs"
+      ],
+      "commit": "f05cc5af870dd33d2a62cbd592bb866510681b32",
+      "diff_stats": {
+        "src/app.rs": {
+          "added": 74,
+          "deleted": 0
+        },
+        "src/brief.rs": {
+          "added": 31,
+          "deleted": 0
+        },
+        "src/mail.rs": {
+          "added": 56,
+          "deleted": 0
+        }
+      }
+    },
+    "retry_at": null,
+    "retry_backoff_seconds": 60.0,
+    "shipped": {},
+    "status": "done",
+    "title": "Kill Phase 2 surviving mutants",
+    "version": 891,
+    "worktree": {
+      "base_branch": "local-sync/agent-link-p2",
+      "base_commit": "e118d0dfd7cdd919194dbfb97ec9e9676ee1d17f",
+      "branch": "skein/AL-P2-mut",
+      "path": "/Users/inan/Documents/PERSONAL/HERON-Project/.claude/worktrees/agent-link-p2/.skein/worktrees/AL-P2-mut"
+    }
+  },
+  "AL-U7": {
+    "attempts": [
+      {
+        "attempt_id": "6377b9951c93450b8d72705e46440c74",
+        "ended_at": "2026-12-14T19:29:47.803599+00:00",
+        "error": "released by agent-1",
+        "holder": "agent-1",
+        "outcome": "released",
+        "started_at": "2026-12-14T19:29:35.556413+00:00"
+      },
+      {
+        "attempt_id": "351cf136281242909d828d4c0f5b7353",
+        "ended_at": "2026-12-14T19:57:14.902634+00:00",
+        "error": "",
+        "holder": "agent-1",
+        "outcome": "done",
+        "started_at": "2026-12-14T19:29:51.417771+00:00"
+      }
+    ],
+    "attempts_used": 0,
+    "backend": "claude_build_rust",
+    "backend_config": {
+      "effort": "high",
+      "model": "opus"
+    },
+    "blast_radius": [
+      "src/**",
+      "tests/fixtures/**"
+    ],
+    "change_policy": "warn",
+    "claim": {
+      "attempt_id": null,
+      "base_branch": null,
+      "claim_token": null,
+      "claimed_at": null,
+      "holder": null,
+      "last_heartbeat": null,
+      "node_version": null,
+      "ttl_seconds": null,
+      "worker_id": null
+    },
+    "depends_on": [],
+    "evidence": [
+      {
+        "command": "env -u OPENROUTER_API_KEY cargo test --locked --lib && cargo clippy --locked --lib --bins -- -D warnings && env -u OPENROUTER_API_KEY cargo test --locked --test integration && bash eval/require-tests.sh --lib -- presence_is_never_persisted stale_presence_is_absent speak_first_cap_and_quiet_hours not_now_mutes_for_an_hour pause_stops_speak_first details_withheld_unless_owner_alone triage_has_no_tools triage_output_is_only_a_label triage_runs_once_per_mail triage_falls_back_without_model unknown_unauthenticated_sender_never_spoken forged_known_sender_is_not_known urgent_sender_skips_model dmarc_pass_parsed_from_headers meeting_speaks_five_minutes_before brief_spoken_on_first_sighting_before_noon trigger_respects_existing_switch dedupe_drops_repeat_alert notification_carries_kind_and_priority speak_event_published_for_speak_delivery",
+        "duration_ms": 50022,
+        "exit_code": 0,
+        "output_ref": "/Users/inan/Documents/PERSONAL/HERON-Project/.claude/worktrees/agent-link-p2/.skein/evidence/AL-U7_20261214T195624592045_0.log"
+      },
+      {
+        "command": "<adapter:claude_build_rust>",
+        "exit_code": 0,
+        "output_ref": "/Users/inan/Documents/PERSONAL/HERON-Project/.claude/worktrees/agent-link-p2/.skein/evidence/AL-U7_20261214T195714616140_adapter.log"
+      }
+    ],
+    "handoff_note": "Done. Verification passed. Last output: Language server \"plugin:rust-analyzer-lsp:rust-analyzer\" couldn't start. Start claude --debug in a terminal and have Claude work on a file that server handles. The debug log may have the reason.",
+    "id": "AL-U7",
+    "integration_for": null,
+    "intent": {
+      "completion": "env -u OPENROUTER_API_KEY cargo test --locked --lib && cargo clippy --locked --lib --bins -- -D warnings && env -u OPENROUTER_API_KEY cargo test --locked --test integration && bash eval/require-tests.sh --lib -- presence_is_never_persisted stale_presence_is_absent speak_first_cap_and_quiet_hours not_now_mutes_for_an_hour pause_stops_speak_first details_withheld_unless_owner_alone triage_has_no_tools triage_output_is_only_a_label triage_runs_once_per_mail triage_falls_back_without_model unknown_unauthenticated_sender_never_spoken forged_known_sender_is_not_known urgent_sender_skips_model dmarc_pass_parsed_from_headers meeting_speaks_five_minutes_before brief_spoken_on_first_sighting_before_noon trigger_respects_existing_switch dedupe_drops_repeat_alert notification_carries_kind_and_priority speak_event_published_for_speak_delivery",
+      "constraints": "Non-goals from the doc: voice or camera never approve anything (no route to /approve); no audio, image or video stored; presence is never persisted; no Slint desktop or iOS changes; Siri/AskHeronIntent stays on /api/ask unchanged (owner choice OQ1-B); desk sessions may read personal data (OQ3). Every spoken change or send asks at the desk (OQ4). Everything heard in Phase 2 is still outside content; the Owner verdict stays unreachable. Rust: cargo, clippy clean with -D warnings, no new crate dependencies. Swift: tests in a test class named AgentLinkTests under macos/HeronMac/Tests/HeronUITests, method names test_lowerCamel. Tests must never open the real camera or microphone or trigger a TCC permission prompt: inject fakes. Never write test data into the real ~/.heron; use temp dirs like existing tests. Do not run git; skein commits for you. Keep edits inside your blast radius. Match the surrounding code style and comment voice. Run cargo test with OPENROUTER_API_KEY unset. If bash eval/require-tests.sh is refused in your sandbox, confirm test names with cargo test --locked --lib -- --list | grep. Operation not permitted from cargo tests that bind ports or use Seatbelt is your sandbox, not a failure: the supervisor runs the check unsandboxed.",
+      "context": "Spec: docs/designs/agent-link.md (approved 2026-12-10; Phase 1 U0-U6 is already merged on this branch's base). Read the whole doc first, then the sections and Detailed Implementation Plan items named for your unit, and the Work units row for your id (without the AL- prefix). The required test names in your check are exact; write those tests with those names. LESSON FROM PHASE 1: tests/integration.rs api_fixtures_match_the_live_core compares tests/fixtures/api/*.json with the live core, so any new settings, session or notification key means re-recording those fixtures in the same unit. Sections: \u00a75 (core), \u00a711. Items 4, 4c, 9 (mail), 10 (U7), 11 (U7), 15, 16, 17 (U7).",
+      "goal": "Build work unit U7: link::presence (memory only, receive-time staleness), POST /presence, /link/mute, /link/pause, SSE presence and speak events, speak_first.rs, the three triggers behind their existing switches, smart triage (link::triage, urgent_senders), sender and DMARC on mail rows, notification kind/priority."
+    },
+    "max_retries": 5,
+    "rejected_count": 0,
+    "removed": false,
+    "result": {
+      "attempt_id": "351cf136281242909d828d4c0f5b7353",
+      "base_commit": "ce656649141edfe1950b266b3372c2393e755ed1",
+      "changed_files": [
+        "src/alerts.rs",
+        "src/app.rs",
+        "src/brief.rs",
+        "src/config.rs",
+        "src/link/mod.rs",
+        "src/mail.rs",
+        "src/oauth.rs",
+        "src/server.rs",
+        "src/sources.rs",
+        "src/store.rs",
+        "tests/fixtures/api/settings.json",
+        "src/link/presence.rs",
+        "src/link/speak_first.rs",
+        "src/link/triage.rs"
+      ],
+      "commit": "19081c082d2cf6f153a31a6759431cbfa7fac246",
+      "diff_stats": {
+        "src/alerts.rs": {
+          "added": 13,
+          "deleted": 0
+        },
+        "src/app.rs": {
+          "added": 322,
+          "deleted": 13
+        },
+        "src/brief.rs": {
+          "added": 233,
+          "deleted": 1
+        },
+        "src/config.rs": {
+          "added": 9,
+          "deleted": 1
+        },
+        "src/link/mod.rs": {
+          "added": 41,
+          "deleted": 12
+        },
+        "src/link/presence.rs": {
+          "added": 233,
+          "deleted": 0
+        },
+        "src/link/speak_first.rs": {
+          "added": 262,
+          "deleted": 0
+        },
+        "src/link/triage.rs": {
+          "added": 379,
+          "deleted": 0
+        },
+        "src/mail.rs": {
+          "added": 178,
+          "deleted": 1
+        },
+        "src/oauth.rs": {
+          "added": 6,
+          "deleted": 0
+        },
+        "src/server.rs": {
+          "added": 153,
+          "deleted": 2
+        },
+        "src/sources.rs": {
+          "added": 5,
+          "deleted": 0
+        },
+        "src/store.rs": {
+          "added": 39,
+          "deleted": 2
+        },
+        "tests/fixtures/api/settings.json": {
+          "added": 1,
+          "deleted": 0
+        }
+      }
+    },
+    "retry_at": null,
+    "retry_backoff_seconds": 60.0,
+    "shipped": {
+      "local-sync/agent-link-p2": {
+        "base_commit": "ce656649141edfe1950b266b3372c2393e755ed1",
+        "diverged": false,
+        "forced": false,
+        "merge_commit": "ff131269908bba987170c0c28a30f36166682d23",
+        "result_commit": "19081c082d2cf6f153a31a6759431cbfa7fac246",
+        "shipped_at": "2026-12-15T02:05:28.812989+00:00",
+        "target_branch": "local-sync/agent-link-p2"
+      }
+    },
+    "status": "done",
+    "title": "Presence, mute, pause and speak-first in the core",
+    "version": 62,
+    "worktree": {
+      "base_branch": "local-sync/agent-link-p2",
+      "base_commit": "ce656649141edfe1950b266b3372c2393e755ed1",
+      "branch": "skein/AL-U7",
+      "path": "/Users/inan/Documents/PERSONAL/HERON-Project/.claude/worktrees/agent-link-p2/.skein/worktrees/AL-U7"
+    }
+  },
+  "AL-U8": {
+    "attempts": [
+      {
+        "attempt_id": "f5442588e9244a4395231890eb748507",
+        "ended_at": "2026-12-14T20:36:22.301836+00:00",
+        "error": "",
+        "holder": "agent-1",
+        "outcome": "done",
+        "started_at": "2026-12-14T20:06:56.605411+00:00"
+      }
+    ],
+    "attempts_used": 0,
+    "backend": "claude_build_swift",
+    "backend_config": {
+      "effort": "high",
+      "model": "sonnet"
+    },
+    "blast_radius": [
+      "macos/**"
+    ],
+    "change_policy": "warn",
+    "claim": {
+      "attempt_id": null,
+      "base_branch": null,
+      "claim_token": null,
+      "claimed_at": null,
+      "holder": null,
+      "last_heartbeat": null,
+      "node_version": null,
+      "ttl_seconds": null,
+      "worker_id": null
+    },
+    "depends_on": [
+      "AL-U8w"
+    ],
+    "evidence": [
+      {
+        "command": "swift build --package-path macos/HeronMac && swift test --package-path macos/HeronMac && L=\"$(swift test list --package-path macos/HeronMac)\" && for t in test_presenceStopsOnLock test_presenceStopsOnPause test_presencePostsChangesAndHeartbeat test_presenceKeepsNoFrame test_listenerIdleWhenNobodyPresent test_listenerPausesDuringCall test_listenerPostsFinalTranscripts test_menuShowsWatchingListeningSpeaking test_menuNotNowMutesOneHour test_switchOffStopsCameraAndMic test_speakEventIsSpoken test_presenceEventDecoded test_speakEventDecoded; do echo \"$L\" | grep -q \"AgentLinkTests/$t\" || exit 1; done",
+        "duration_ms": 54274,
+        "exit_code": 0,
+        "output_ref": "/Users/inan/Documents/PERSONAL/HERON-Project/.claude/worktrees/agent-link-p2/.skein/evidence/AL-U8_20261214T203527864909_0.log"
+      },
+      {
+        "command": "<adapter:claude_build_swift>",
+        "exit_code": 0,
+        "output_ref": "/Users/inan/Documents/PERSONAL/HERON-Project/.claude/worktrees/agent-link-p2/.skein/evidence/AL-U8_20261214T203622142390_adapter.log"
+      }
+    ],
+    "handoff_note": "Done. Verification passed. Last output: The advisor call timed out before I finished, so the final review was mine alone.",
+    "id": "AL-U8",
+    "integration_for": null,
+    "intent": {
+      "completion": "swift build --package-path macos/HeronMac && swift test --package-path macos/HeronMac && L=\"$(swift test list --package-path macos/HeronMac)\" && for t in test_presenceStopsOnLock test_presenceStopsOnPause test_presencePostsChangesAndHeartbeat test_presenceKeepsNoFrame test_listenerIdleWhenNobodyPresent test_listenerPausesDuringCall test_listenerPostsFinalTranscripts test_menuShowsWatchingListeningSpeaking test_menuNotNowMutesOneHour test_switchOffStopsCameraAndMic test_speakEventIsSpoken test_presenceEventDecoded test_speakEventDecoded; do echo \"$L\" | grep -q \"AgentLinkTests/$t\" || exit 1; done",
+      "constraints": "Non-goals from the doc: voice or camera never approve anything (no route to /approve); no audio, image or video stored; presence is never persisted; no Slint desktop or iOS changes; Siri/AskHeronIntent stays on /api/ask unchanged (owner choice OQ1-B); desk sessions may read personal data (OQ3). Every spoken change or send asks at the desk (OQ4). Everything heard in Phase 2 is still outside content; the Owner verdict stays unreachable. Rust: cargo, clippy clean with -D warnings, no new crate dependencies. Swift: tests in a test class named AgentLinkTests under macos/HeronMac/Tests/HeronUITests, method names test_lowerCamel. Tests must never open the real camera or microphone or trigger a TCC permission prompt: inject fakes. Never write test data into the real ~/.heron; use temp dirs like existing tests. Do not run git; skein commits for you. Keep edits inside your blast radius. Match the surrounding code style and comment voice. Run cargo test with OPENROUTER_API_KEY unset. If bash eval/require-tests.sh is refused in your sandbox, confirm test names with cargo test --locked --lib -- --list | grep. Operation not permitted from cargo tests that bind ports or use Seatbelt is your sandbox, not a failure: the supervisor runs the check unsandboxed.",
+      "context": "Spec: docs/designs/agent-link.md (approved 2026-12-10; Phase 1 U0-U6 is already merged on this branch's base). Read the whole doc first, then the sections and Detailed Implementation Plan items named for your unit, and the Work units row for your id (without the AL- prefix). The required test names in your check are exact; write those tests with those names. LESSON FROM PHASE 1: tests/integration.rs api_fixtures_match_the_live_core compares tests/fixtures/api/*.json with the live core, so any new settings, session or notification key means re-recording those fixtures in the same unit. Sections: \u00a75, \u00a76. Items 24 (U8), 26, 29, 33 (U8), 34 (tab), 35, 36 (tab), 37 (U8), 38 (U8).",
+      "goal": "Build work unit U8: PresenceObserver, DeskListener (sound gate, on-device recognition, call detection), the Agent Link switch in Settings with the consent sheet and permission prompts, urgent senders, menu-bar state, Pause, Not now, spoken alerts from SSE speak, stop on lock. Re-record only the Settings, sidebar and menu-bar snapshots your UI change affects and list them in your final message; a pure 16 px scroll-bar shift is a known flake, not a regression, so do not re-record for it."
+    },
+    "max_retries": 5,
+    "rejected_count": 0,
+    "removed": false,
+    "result": {
+      "attempt_id": "f5442588e9244a4395231890eb748507",
+      "base_commit": "13d9dceae26b9d56cc37cf1e72c62deb99438de2",
+      "changed_files": [
+        "macos/HeronMac/DESIGN-CHOICES.md",
+        "macos/HeronMac/Sources/Heron/HeronApp.swift",
+        "macos/HeronMac/Sources/HeronCore/CoreClient.swift",
+        "macos/HeronMac/Sources/HeronCore/CoreClientProtocol.swift",
+        "macos/HeronMac/Sources/HeronCore/CoreEvent.swift",
+        "macos/HeronMac/Sources/HeronCore/ManagedCoreClient.swift",
+        "macos/HeronMac/Sources/HeronCore/Models.swift",
+        "macos/HeronMac/Sources/HeronCore/PreviewCoreClient.swift",
+        "macos/HeronMac/Sources/HeronCore/PreviewData.swift",
+        "macos/HeronMac/Sources/HeronCore/Wire.swift",
+        "macos/HeronMac/Sources/HeronUI/Avatar/AvatarStateMachine.swift",
+        "macos/HeronMac/Sources/HeronUI/Stores/AppModel.swift",
+        "macos/HeronMac/Sources/HeronUI/Stores/ChatAndApprovalsStores.swift",
+        "macos/HeronMac/Sources/HeronUI/Stores/ContentStores.swift",
+        "macos/HeronMac/Sources/HeronUI/Stores/SettingsAndFirstRunStores.swift",
+        "macos/HeronMac/Sources/HeronUI/Views/MenuBarViews.swift",
+        "macos/HeronMac/Sources/HeronUI/Views/SettingsView.swift",
+        "macos/HeronMac/Sources/HeronUI/Voice/TalkCapture.swift",
+        "macos/HeronMac/Tests/HeronCoreTests/ModelDecodingTests.swift",
+        "macos/HeronMac/Tests/HeronUITests/AgentLinkTests.swift",
+        "macos/HeronMac/Sources/HeronCore/Observers/CameraPresenceSource.swift",
+        "macos/HeronMac/Sources/HeronCore/Observers/PresenceObserver.swift",
+        "macos/HeronMac/Sources/HeronUI/Stores/AgentLinkStore.swift",
+        "macos/HeronMac/Sources/HeronUI/Views/AgentLinkSettingsView.swift",
+        "macos/HeronMac/Sources/HeronUI/Voice/DeskListener.swift"
+      ],
+      "commit": "1830656c946e5fba9c9c7919b88e160f3e4dd4d5",
+      "diff_stats": {
+        "macos/HeronMac/DESIGN-CHOICES.md": {
+          "added": 17,
+          "deleted": 0
+        },
+        "macos/HeronMac/Sources/Heron/HeronApp.swift": {
+          "added": 1,
+          "deleted": 1
+        },
+        "macos/HeronMac/Sources/HeronCore/CoreClient.swift": {
+          "added": 16,
+          "deleted": 0
+        },
+        "macos/HeronMac/Sources/HeronCore/CoreClientProtocol.swift": {
+          "added": 16,
+          "deleted": 0
+        },
+        "macos/HeronMac/Sources/HeronCore/CoreEvent.swift": {
+          "added": 9,
+          "deleted": 1
+        },
+        "macos/HeronMac/Sources/HeronCore/ManagedCoreClient.swift": {
+          "added": 8,
+          "deleted": 0
+        },
+        "macos/HeronMac/Sources/HeronCore/Models.swift": {
+          "added": 11,
+          "deleted": 3
+        },
+        "macos/HeronMac/Sources/HeronCore/Observers/CameraPresenceSource.swift": {
+          "added": 91,
+          "deleted": 0
+        },
+        "macos/HeronMac/Sources/HeronCore/Observers/PresenceObserver.swift": {
+          "added": 175,
+          "deleted": 0
+        },
+        "macos/HeronMac/Sources/HeronCore/PreviewCoreClient.swift": {
+          "added": 80,
+          "deleted": 2
+        },
+        "macos/HeronMac/Sources/HeronCore/PreviewData.swift": {
+          "added": 8,
+          "deleted": 0
+        },
+        "macos/HeronMac/Sources/HeronCore/Wire.swift": {
+          "added": 29,
+          "deleted": 3
+        },
+        "macos/HeronMac/Sources/HeronUI/Avatar/AvatarStateMachine.swift": {
+          "added": 1,
+          "deleted": 1
+        },
+        "macos/HeronMac/Sources/HeronUI/Stores/AgentLinkStore.swift": {
+          "added": 454,
+          "deleted": 0
+        },
+        "macos/HeronMac/Sources/HeronUI/Stores/AppModel.swift": {
+          "added": 24,
+          "deleted": 2
+        },
+        "macos/HeronMac/Sources/HeronUI/Stores/ChatAndApprovalsStores.swift": {
+          "added": 1,
+          "deleted": 1
+        },
+        "macos/HeronMac/Sources/HeronUI/Stores/ContentStores.swift": {
+          "added": 1,
+          "deleted": 1
+        },
+        "macos/HeronMac/Sources/HeronUI/Stores/SettingsAndFirstRunStores.swift": {
+          "added": 3,
+          "deleted": 2
+        },
+        "macos/HeronMac/Sources/HeronUI/Views/AgentLinkSettingsView.swift": {
+          "added": 169,
+          "deleted": 0
+        },
+        "macos/HeronMac/Sources/HeronUI/Views/MenuBarViews.swift": {
+          "added": 45,
+          "deleted": 3
+        },
+        "macos/HeronMac/Sources/HeronUI/Views/SettingsView.swift": {
+          "added": 2,
+          "deleted": 1
+        },
+        "macos/HeronMac/Sources/HeronUI/Voice/DeskListener.swift": {
+          "added": 569,
+          "deleted": 0
+        },
+        "macos/HeronMac/Sources/HeronUI/Voice/TalkCapture.swift": {
+          "added": 9,
+          "deleted": 1
+        },
+        "macos/HeronMac/Tests/HeronCoreTests/ModelDecodingTests.swift": {
+          "added": 38,
+          "deleted": 0
+        },
+        "macos/HeronMac/Tests/HeronUITests/AgentLinkTests.swift": {
+          "added": 794,
+          "deleted": 1
+        }
+      }
+    },
+    "retry_at": null,
+    "retry_backoff_seconds": 60.0,
+    "shipped": {
+      "local-sync/agent-link-p2": {
+        "base_commit": "13d9dceae26b9d56cc37cf1e72c62deb99438de2",
+        "diverged": false,
+        "forced": false,
+        "merge_commit": "a660252328c60b308c4b3f6f86b6084322607194",
+        "result_commit": "1830656c946e5fba9c9c7919b88e160f3e4dd4d5",
+        "shipped_at": "2026-12-15T02:05:29.289602+00:00",
+        "target_branch": "local-sync/agent-link-p2"
+      }
+    },
+    "status": "done",
+    "title": "Mac presence and hands-free",
+    "version": 63,
+    "worktree": {
+      "base_branch": "13d9dceae26b9d56cc37cf1e72c62deb99438de2",
+      "base_commit": "13d9dceae26b9d56cc37cf1e72c62deb99438de2",
+      "branch": "skein/AL-U8",
+      "path": "/Users/inan/Documents/PERSONAL/HERON-Project/.claude/worktrees/agent-link-p2/.skein/worktrees/AL-U8"
+    }
+  },
+  "AL-U8d": {
+    "attempts": [
+      {
+        "attempt_id": "e53407e7179d44a7beac603df3e6aaf4",
+        "ended_at": "2026-12-14T20:46:15.568829+00:00",
+        "error": "",
+        "holder": "agent-1",
+        "outcome": "done",
+        "started_at": "2026-12-14T20:36:22.715201+00:00"
+      }
+    ],
+    "attempts_used": 0,
+    "backend": "claude_build_rust",
+    "backend_config": {
+      "effort": "high",
+      "model": "opus"
+    },
+    "blast_radius": [
+      "docs/**"
+    ],
+    "change_policy": "warn",
+    "claim": {
+      "attempt_id": null,
+      "base_branch": null,
+      "claim_token": null,
+      "claimed_at": null,
+      "holder": null,
+      "last_heartbeat": null,
+      "node_version": null,
+      "ttl_seconds": null,
+      "worker_id": null
+    },
+    "depends_on": [
+      "AL-U8"
+    ],
+    "evidence": [
+      {
+        "command": "grep -qx '## Agent Link' docs/engineering/SECURITY_THREAT_MODEL.md && grep -q '^| T11 | Stale presence' docs/engineering/SECURITY_THREAT_MODEL.md && test -s docs/features/agent-link.md",
+        "duration_ms": 253,
+        "exit_code": 0,
+        "output_ref": "/Users/inan/Documents/PERSONAL/HERON-Project/.claude/worktrees/agent-link-p2/.skein/evidence/AL-U8d_20261214T204615178127_0.log"
+      },
+      {
+        "command": "<adapter:claude_build_rust>",
+        "exit_code": 0,
+        "output_ref": "/Users/inan/Documents/PERSONAL/HERON-Project/.claude/worktrees/agent-link-p2/.skein/evidence/AL-U8d_20261214T204615432332_adapter.log"
+      }
+    ],
+    "handoff_note": "Done. Verification passed. Last output: Next: decide whether design \u00a76 should drop the Google Meet rule or the code should add it.",
+    "id": "AL-U8d",
+    "integration_for": null,
+    "intent": {
+      "completion": "grep -qx '## Agent Link' docs/engineering/SECURITY_THREAT_MODEL.md && grep -q '^| T11 | Stale presence' docs/engineering/SECURITY_THREAT_MODEL.md && test -s docs/features/agent-link.md",
+      "constraints": "Non-goals from the doc: voice or camera never approve anything (no route to /approve); no audio, image or video stored; presence is never persisted; no Slint desktop or iOS changes; Siri/AskHeronIntent stays on /api/ask unchanged (owner choice OQ1-B); desk sessions may read personal data (OQ3). Every spoken change or send asks at the desk (OQ4). Everything heard in Phase 2 is still outside content; the Owner verdict stays unreachable. Rust: cargo, clippy clean with -D warnings, no new crate dependencies. Swift: tests in a test class named AgentLinkTests under macos/HeronMac/Tests/HeronUITests, method names test_lowerCamel. Tests must never open the real camera or microphone or trigger a TCC permission prompt: inject fakes. Never write test data into the real ~/.heron; use temp dirs like existing tests. Do not run git; skein commits for you. Keep edits inside your blast radius. Match the surrounding code style and comment voice. Run cargo test with OPENROUTER_API_KEY unset. If bash eval/require-tests.sh is refused in your sandbox, confirm test names with cargo test --locked --lib -- --list | grep. Operation not permitted from cargo tests that bind ports or use Seatbelt is your sandbox, not a failure: the supervisor runs the check unsandboxed. Docs: short declarative sentences, no em dashes.",
+      "context": "Spec: docs/designs/agent-link.md (approved 2026-12-10; Phase 1 U0-U6 is already merged on this branch's base). Read the whole doc first, then the sections and Detailed Implementation Plan items named for your unit, and the Work units row for your id (without the AL- prefix). The required test names in your check are exact; write those tests with those names. LESSON FROM PHASE 1: tests/integration.rs api_fixtures_match_the_live_core compares tests/fixtures/api/*.json with the live core, so any new settings, session or notification key means re-recording those fixtures in the same unit. Item 42 (U8d). The U0 spike is at docs/spikes/agent-link-identity.md.",
+      "goal": "Build work unit U8d: the Agent Link section of docs/engineering/SECURITY_THREAT_MODEL.md with T1-T5 and T7-T11 (T10 and the T7 parts listed under Owner choices as accepted risks), and docs/features/agent-link.md with the controls and retention tables. Describe what Phases 1 and 2 actually shipped: read the code under src/link, src/server.rs and macos/HeronMac to confirm every claim."
+    },
+    "max_retries": 3,
+    "rejected_count": 0,
+    "removed": false,
+    "result": {
+      "attempt_id": "e53407e7179d44a7beac603df3e6aaf4",
+      "base_commit": "1830656c946e5fba9c9c7919b88e160f3e4dd4d5",
+      "changed_files": [
+        "docs/engineering/SECURITY_THREAT_MODEL.md",
+        "docs/features/agent-link.md"
+      ],
+      "commit": "281e39399f75a4657ed8a0b30e9900dcd5c0650c",
+      "diff_stats": {
+        "docs/engineering/SECURITY_THREAT_MODEL.md": {
+          "added": 92,
+          "deleted": 0
+        },
+        "docs/features/agent-link.md": {
+          "added": 225,
+          "deleted": 0
+        }
+      }
+    },
+    "retry_at": null,
+    "retry_backoff_seconds": 60.0,
+    "shipped": {
+      "local-sync/agent-link-p2": {
+        "base_commit": "1830656c946e5fba9c9c7919b88e160f3e4dd4d5",
+        "diverged": false,
+        "forced": false,
+        "merge_commit": "63063e35c3d31c4ec1bf64a576fed64deb5071ff",
+        "result_commit": "281e39399f75a4657ed8a0b30e9900dcd5c0650c",
+        "shipped_at": "2026-12-15T02:05:29.518068+00:00",
+        "target_branch": "local-sync/agent-link-p2"
+      }
+    },
+    "status": "done",
+    "title": "Phase 1-2 docs",
+    "version": 24,
+    "worktree": {
+      "base_branch": "1830656c946e5fba9c9c7919b88e160f3e4dd4d5",
+      "base_commit": "1830656c946e5fba9c9c7919b88e160f3e4dd4d5",
+      "branch": "skein/AL-U8d",
+      "path": "/Users/inan/Documents/PERSONAL/HERON-Project/.claude/worktrees/agent-link-p2/.skein/worktrees/AL-U8d"
+    }
+  },
+  "AL-U8w": {
+    "attempts": [
+      {
+        "attempt_id": "5bbaabfaf4404c2f975aa92054b925c5",
+        "ended_at": "2026-12-14T20:06:56.226123+00:00",
+        "error": "",
+        "holder": "agent-1",
+        "outcome": "done",
+        "started_at": "2026-12-14T19:57:15.300606+00:00"
+      }
+    ],
+    "attempts_used": 0,
+    "backend": "claude_build_rust",
+    "backend_config": {
+      "effort": "high",
+      "model": "sonnet"
+    },
+    "blast_radius": [
+      "src/**",
+      "tests/fixtures/**"
+    ],
+    "change_policy": "warn",
+    "claim": {
+      "attempt_id": null,
+      "base_branch": null,
+      "claim_token": null,
+      "claimed_at": null,
+      "holder": null,
+      "last_heartbeat": null,
+      "node_version": null,
+      "ttl_seconds": null,
+      "worker_id": null
+    },
+    "depends_on": [
+      "AL-U7"
+    ],
+    "evidence": [
+      {
+        "command": "env -u OPENROUTER_API_KEY cargo test --locked --lib && cargo clippy --locked --lib --bins -- -D warnings && env -u OPENROUTER_API_KEY cargo test --locked --test integration && bash eval/require-tests.sh --lib -- stop_command_matches_during_playback stop_command_returns_stop_response wake_prefix_returns_remainder wake_prefix_strips_punctuation wake_phrase_alone_opens wake_prefix_cannot_approve unaddressed_desk_transcript_is_dropped follow_up_window_is_eight_seconds echo_of_last_sentence_is_dropped speech_during_playback_is_outside",
+        "duration_ms": 34396,
+        "exit_code": 0,
+        "output_ref": "/Users/inan/Documents/PERSONAL/HERON-Project/.claude/worktrees/agent-link-p2/.skein/evidence/AL-U8w_20261214T200621612597_0.log"
+      },
+      {
+        "command": "<adapter:claude_build_rust>",
+        "exit_code": 0,
+        "output_ref": "/Users/inan/Documents/PERSONAL/HERON-Project/.claude/worktrees/agent-link-p2/.skein/evidence/AL-U8w_20261214T200656010575_adapter.log"
+      }
+    ],
+    "handoff_note": "Done. Verification passed. Last output: Language server \"plugin:rust-analyzer-lsp:rust-analyzer\" couldn't start. Start claude --debug in a terminal and have Claude work on a file that server handles. The debug log may have the reason.",
+    "id": "AL-U8w",
+    "integration_for": null,
+    "intent": {
+      "completion": "env -u OPENROUTER_API_KEY cargo test --locked --lib && cargo clippy --locked --lib --bins -- -D warnings && env -u OPENROUTER_API_KEY cargo test --locked --test integration && bash eval/require-tests.sh --lib -- stop_command_matches_during_playback stop_command_returns_stop_response wake_prefix_returns_remainder wake_prefix_strips_punctuation wake_phrase_alone_opens wake_prefix_cannot_approve unaddressed_desk_transcript_is_dropped follow_up_window_is_eight_seconds echo_of_last_sentence_is_dropped speech_during_playback_is_outside",
+      "constraints": "Non-goals from the doc: voice or camera never approve anything (no route to /approve); no audio, image or video stored; presence is never persisted; no Slint desktop or iOS changes; Siri/AskHeronIntent stays on /api/ask unchanged (owner choice OQ1-B); desk sessions may read personal data (OQ3). Every spoken change or send asks at the desk (OQ4). Everything heard in Phase 2 is still outside content; the Owner verdict stays unreachable. Rust: cargo, clippy clean with -D warnings, no new crate dependencies. Swift: tests in a test class named AgentLinkTests under macos/HeronMac/Tests/HeronUITests, method names test_lowerCamel. Tests must never open the real camera or microphone or trigger a TCC permission prompt: inject fakes. Never write test data into the real ~/.heron; use temp dirs like existing tests. Do not run git; skein commits for you. Keep edits inside your blast radius. Match the surrounding code style and comment voice. Run cargo test with OPENROUTER_API_KEY unset. If bash eval/require-tests.sh is refused in your sandbox, confirm test names with cargo test --locked --lib -- --list | grep. Operation not permitted from cargo tests that bind ports or use Seatbelt is your sandbox, not a failure: the supervisor runs the check unsandboxed.",
+      "context": "Spec: docs/designs/agent-link.md (approved 2026-12-10; Phase 1 U0-U6 is already merged on this branch's base). Read the whole doc first, then the sections and Detailed Implementation Plan items named for your unit, and the Work units row for your id (without the AL- prefix). The required test names in your check are exact; write those tests with those names. LESSON FROM PHASE 1: tests/integration.rs api_fixtures_match_the_live_core compares tests/fixtures/api/*.json with the live core, so any new settings, session or notification key means re-recording those fixtures in the same unit. Sections: \u00a76 step 4, T1. Items 5 (rules), 21.",
+      "goal": "Build work unit U8w: stop commands, prefix wake match, 8 s follow-up window, unaddressed desk transcripts dropped, echo drop."
+    },
+    "max_retries": 3,
+    "rejected_count": 0,
+    "removed": false,
+    "result": {
+      "attempt_id": "5bbaabfaf4404c2f975aa92054b925c5",
+      "base_commit": "19081c082d2cf6f153a31a6759431cbfa7fac246",
+      "changed_files": [
+        "src/link/addressing.rs",
+        "src/link/mod.rs",
+        "src/server.rs",
+        "src/wake.rs"
+      ],
+      "commit": "13d9dceae26b9d56cc37cf1e72c62deb99438de2",
+      "diff_stats": {
+        "src/link/addressing.rs": {
+          "added": 291,
+          "deleted": 0
+        },
+        "src/link/mod.rs": {
+          "added": 94,
+          "deleted": 0
+        },
+        "src/server.rs": {
+          "added": 96,
+          "deleted": 10
+        },
+        "src/wake.rs": {
+          "added": 174,
+          "deleted": 15
+        }
+      }
+    },
+    "retry_at": null,
+    "retry_backoff_seconds": 60.0,
+    "shipped": {
+      "local-sync/agent-link-p2": {
+        "base_commit": "19081c082d2cf6f153a31a6759431cbfa7fac246",
+        "diverged": false,
+        "forced": false,
+        "merge_commit": "40bd7bd7bb6d9fa2865b20dd510c957569a9b79f",
+        "result_commit": "13d9dceae26b9d56cc37cf1e72c62deb99438de2",
+        "shipped_at": "2026-12-15T02:05:29.051016+00:00",
+        "target_branch": "local-sync/agent-link-p2"
+      }
+    },
+    "status": "done",
+    "title": "Addressing and echo in the core",
+    "version": 24,
+    "worktree": {
+      "base_branch": "19081c082d2cf6f153a31a6759431cbfa7fac246",
+      "base_commit": "19081c082d2cf6f153a31a6759431cbfa7fac246",
+      "branch": "skein/AL-U8w",
+      "path": "/Users/inan/Documents/PERSONAL/HERON-Project/.claude/worktrees/agent-link-p2/.skein/worktrees/AL-U8w"
+    }
+  },
+  "AL-verify-p2": {
+    "attempts": [
+      {
+        "attempt_id": "514453be9ba54020951e38b14c4aa318",
+        "ended_at": "2026-12-14T22:10:44.004751+00:00",
+        "error": "",
+        "holder": "agent-1",
+        "outcome": "done",
+        "started_at": "2026-12-14T20:46:15.995582+00:00"
+      }
+    ],
+    "attempts_used": 0,
+    "backend": "claude_build_swift",
+    "backend_config": {
+      "effort": "high",
+      "model": "sonnet"
+    },
+    "blast_radius": [
+      "src/**",
+      "tests/**",
+      "macos/**"
+    ],
+    "change_policy": "warn",
+    "claim": {
+      "attempt_id": null,
+      "base_branch": null,
+      "claim_token": null,
+      "claimed_at": null,
+      "holder": null,
+      "last_heartbeat": null,
+      "node_version": null,
+      "ttl_seconds": null,
+      "worker_id": null
+    },
+    "depends_on": [
+      "AL-U8d"
+    ],
+    "evidence": [
+      {
+        "command": "env -u OPENROUTER_API_KEY cargo test --locked && cargo clippy --locked --all-targets -- -D warnings && swift test --package-path macos/HeronMac && env -u OPENROUTER_API_KEY testteeth run --base 5b323a7c --fail-under 70 -q",
+        "duration_ms": 4848376,
+        "exit_code": 0,
+        "output_ref": "/Users/inan/Documents/PERSONAL/HERON-Project/.claude/worktrees/agent-link-p2/.skein/evidence/AL-verify-p2_20261214T204955534178_0.log"
+      },
+      {
+        "command": "<adapter:claude_build_swift>",
+        "exit_code": 0,
+        "output_ref": "/Users/inan/Documents/PERSONAL/HERON-Project/.claude/worktrees/agent-link-p2/.skein/evidence/AL-verify-p2_20261214T221043929663_adapter.log"
+      }
+    ],
+    "handoff_note": "Done. Verification passed. Last output: Next: run the check unsandboxed from the supervisor. If testteeth reports survivors, send me the list from `testteeth run --base 5b323a7c`. I'll write behaviour tests for them or report the mutants as equivalent with evidence.",
+    "id": "AL-verify-p2",
+    "integration_for": null,
+    "intent": {
+      "completion": "env -u OPENROUTER_API_KEY cargo test --locked && cargo clippy --locked --all-targets -- -D warnings && swift test --package-path macos/HeronMac && env -u OPENROUTER_API_KEY testteeth run --base 5b323a7c --fail-under 70 -q",
+      "constraints": "Non-goals from the doc: voice or camera never approve anything (no route to /approve); no audio, image or video stored; presence is never persisted; no Slint desktop or iOS changes; Siri/AskHeronIntent stays on /api/ask unchanged (owner choice OQ1-B); desk sessions may read personal data (OQ3). Every spoken change or send asks at the desk (OQ4). Everything heard in Phase 2 is still outside content; the Owner verdict stays unreachable. Rust: cargo, clippy clean with -D warnings, no new crate dependencies. Swift: tests in a test class named AgentLinkTests under macos/HeronMac/Tests/HeronUITests, method names test_lowerCamel. Tests must never open the real camera or microphone or trigger a TCC permission prompt: inject fakes. Never write test data into the real ~/.heron; use temp dirs like existing tests. Do not run git; skein commits for you. Keep edits inside your blast radius. Match the surrounding code style and comment voice. Run cargo test with OPENROUTER_API_KEY unset. If bash eval/require-tests.sh is refused in your sandbox, confirm test names with cargo test --locked --lib -- --list | grep. Operation not permitted from cargo tests that bind ports or use Seatbelt is your sandbox, not a failure: the supervisor runs the check unsandboxed.",
+      "context": "Spec: docs/designs/agent-link.md (approved 2026-12-10; Phase 1 U0-U6 is already merged on this branch's base). Read the whole doc first, then the sections and Detailed Implementation Plan items named for your unit, and the Work units row for your id (without the AL- prefix). The required test names in your check are exact; write those tests with those names. LESSON FROM PHASE 1: tests/integration.rs api_fixtures_match_the_live_core compares tests/fixtures/api/*.json with the live core, so any new settings, session or notification key means re-recording those fixtures in the same unit. Verification Plan. Mutation base is 5b323a7c (the Phase 2 fork point on main), so only Phase 2 code is graded.",
+      "goal": "Gate only: make the full Phase 1-2 suite green and the mutation score at least 70. Fix only what the gate reveals, in the smallest way: re-record fixtures, kill surviving mutants with behaviour tests, report equivalent mutants with evidence. Do not add features."
+    },
+    "max_retries": 3,
+    "rejected_count": 0,
+    "removed": false,
+    "result": {
+      "attempt_id": "514453be9ba54020951e38b14c4aa318",
+      "base_commit": "281e39399f75a4657ed8a0b30e9900dcd5c0650c",
+      "changed_files": [],
+      "commit": "281e39399f75a4657ed8a0b30e9900dcd5c0650c",
+      "diff_stats": {}
+    },
+    "retry_at": null,
+    "retry_backoff_seconds": 60.0,
+    "shipped": {},
+    "status": "done",
+    "title": "Gate for Phases 1-2",
+    "version": 171,
+    "worktree": {
+      "base_branch": "281e39399f75a4657ed8a0b30e9900dcd5c0650c",
+      "base_commit": "281e39399f75a4657ed8a0b30e9900dcd5c0650c",
+      "branch": "skein/AL-verify-p2",
+      "path": "/Users/inan/Documents/PERSONAL/HERON-Project/.claude/worktrees/agent-link-p2/.skein/worktrees/AL-verify-p2"
+    }
+  },
   "HS-W1": {
     "attempts": [
       {
