@@ -4,9 +4,9 @@
 # is "Error registering app with AppIntents framework").
 #
 # Usage: extract-appintents.sh <Heron.app> <objects-dir> <deployment-target>
-#   <objects-dir> holds the Heron target's *.swiftconstvalues for one architecture, e.g.
-#   macos/HeronMac/.build/out/Intermediates.noindex/.../Release/Heron-p.build/Objects-normal/arm64
-#   macos/HeronMac/.build/apple/Intermediates.noindex/.../Release/Heron-p.build/Objects-normal/arm64
+#   <objects-dir> holds the Heron target's *.swiftconstvalues for one architecture. SwiftPM names the
+#   parent Heron-p.build, Heron.build, or Heron-*.build, under .build/out or .build/apple, for example
+#   macos/HeronMac/.build/apple/Intermediates.noindex/HeronMac.build/Release/Heron.build/Objects-normal/arm64
 set -euo pipefail
 APP=${1:?app bundle}
 OBJECTS=${2:?directory with the Heron .swiftconstvalues files}

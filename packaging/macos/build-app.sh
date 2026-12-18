@@ -208,20 +208,43 @@ if grep -q '__[A-Z_]*__' "$APP/Contents/Info.plist"; then
 fi
 plutil -lint "$APP/Contents/Info.plist"
 cp packaging/icons/icon.icns "$APP/Contents/Resources/icon.icns"
-# App Intents metadata ("Ask Heron" in Siri and Shortcuts). Xcode extracts it; SwiftPM does not, so run the
-# extractor on the constant values the compiler left for the app target. The objects directory is
-# .build/out/Intermediates.noindex or .build/apple/Intermediates.noindex, depending on the Xcode that built it.
-INTENT_OBJECTS=""
-for root in macos/HeronMac/.build/out/Intermediates.noindex macos/HeronMac/.build/apple/Intermediates.noindex macos/HeronMac/.build; do
-  [ -d "$root" ] || continue
-  while IFS= read -r dir; do
-    if find "$dir" -maxdepth 1 -name '*.swiftconstvalues' -print -quit 2>/dev/null | grep -q .; then
-      INTENT_OBJECTS=$dir
-      break 2
-    fi
-  done < <(find "$root" -type d -path '*Release/Heron-p.build/Objects-normal/arm64' 2>/dev/null || true)
-done
-[ -n "$INTENT_OBJECTS" ] || { echo "No compiled App Intents constants under macos/HeronMac/.build (Release/Heron-p.build/Objects-normal/arm64)" >&2; exit 1; }
+# App Intents metadata ("Ask Heron" in Siri and Shortcuts). Xcode's own extract step does not see
+# AskHeronIntent: swiftbuild runs it on HeronCore and HeronUI, which have no intents, and writes nothing.
+# The compiler still leaves AskHeronIntent.swiftconstvalues under .build. The folder name is not stable:
+# older SwiftPM uses Heron-p.build, Xcode 26's swiftbuild uses Heron.build or Heron-*.build, under
+# .build/out or .build/apple. Find the file, then take its Objects-normal/<arch> directory.
+intent_objects_dir() {
+  local build=macos/HeronMac/.build arch file dir
+  [ -d "$build" ] || return 1
+  for arch in arm64 x86_64; do
+    file=$(find "$build" -type f -path "*/Objects-normal/${arch}/AskHeronIntent.swiftconstvalues" -print -quit 2>/dev/null || true)
+    if [ -n "$file" ]; then dirname "$file"; return 0; fi
+  done
+  for arch in arm64 x86_64; do
+    file=$(find "$build" -type f -path "*/Objects-normal/${arch}/*.swiftconstvalues" 2>/dev/null | grep -E '/Heron(-[^/]*)?\.build/' | head -n 1 || true)
+    if [ -n "$file" ]; then dirname "$file"; return 0; fi
+  done
+  # A layout that still names the intent file, even if Objects-normal moved.
+  file=$(find "$build" -type f -name 'AskHeronIntent.swiftconstvalues' -print -quit 2>/dev/null || true)
+  if [ -n "$file" ]; then
+    dir=$(dirname "$file")
+    case $(basename "$dir") in
+      arm64|x86_64) printf '%s\n' "$dir"; return 0 ;;
+    esac
+  fi
+  return 1
+}
+intent_search_dump() {
+  echo "App Intents search under macos/HeronMac/.build found:" >&2
+  find macos/HeronMac/.build \( -name '*.swiftconstvalues' -o -name '*.stringsdata' -o -name 'Heron.build' -o -name 'Heron-*.build' \) -print 2>/dev/null | head -n 80 >&2 || true
+}
+INTENT_OBJECTS=$(intent_objects_dir || true)
+if [ -z "$INTENT_OBJECTS" ]; then
+  echo "No compiled App Intents constants under macos/HeronMac/.build (looked for AskHeronIntent.swiftconstvalues and Heron*.build constvalues in Objects-normal/arm64 and Objects-normal/x86_64)." >&2
+  intent_search_dump
+  exit 1
+fi
+echo "App Intents constants: $INTENT_OBJECTS"
 packaging/macos/extract-appintents.sh "$APP" "$INTENT_OBJECTS" 14.0
 # Kokoro's files, already checked against the pins. CoreProcess.swift passes this folder to the core as HERON_KOKORO_DIR.
 mkdir -p "$APP/Contents/Resources/kokoro"
