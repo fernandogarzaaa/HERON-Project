@@ -55,9 +55,13 @@ fn prop_a_providers_key_variable_never_follows_the_endpoint_to_another_host() {
         cfg.align_key_env();
         cases += 1;
         let host = url::Url::parse(&url).ok().and_then(|u| u.host_str().map(str::to_ascii_lowercase));
-        let is_provider_var = PROVIDERS.iter().any(|(_, v)| *v == var);
-        if !is_provider_var {
+        // Heron-managed names (the providers' variables and HERON_API_KEY) follow the endpoint (U23);
+        // any other name is the owner's own choice and is never rewritten.
+        let is_managed = PROVIDERS.iter().any(|(_, v)| *v == var) || var == "HERON_API_KEY";
+        if !is_managed {
             assert_eq!(cfg.api_key_env, var, "seed {seed}: owner variable rewritten at {url}");
+        } else if let Some((_, own)) = host.as_deref().and_then(|h| PROVIDERS.iter().find(|(p, _)| *p == h)) {
+            assert_eq!(cfg.api_key_env, *own, "seed {seed}: a known provider host must get its own variable ({url}, {var})");
         }
         if let (true, Some(host)) = (PROVIDERS.iter().any(|(_, v)| *v == cfg.api_key_env), host.as_deref()) {
             let owner = PROVIDERS.iter().find(|(_, v)| *v == cfg.api_key_env).unwrap().0;
