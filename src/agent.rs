@@ -2692,6 +2692,7 @@ pub(crate) mod tests {
             mode_ceiling: ceiling.into(),
             rules,
             voice: Default::default(),
+            model: None,
         };
         crate::agents::save(store, &agent).unwrap();
         store.kv_set(&format!("session_agent:{}", session.id), "mango").unwrap();
@@ -2765,6 +2766,92 @@ pub(crate) mod tests {
         agent.run_turn(&mut s, "go", &null_sink()).await.unwrap();
         assert!(agent.store.list_schedules().unwrap().is_empty(), "the owner was asked, and said no");
         assert_eq!(agent.store.audit_log(1).unwrap()[0].decision, "denied-by-user");
+    }
+
+    fn give_agent_a_model(store: &Store, model: &str) {
+        let mut saved = crate::agents::list(store).unwrap().remove(0);
+        saved.model = Some(model.into());
+        crate::agents::save(store, &saved).unwrap();
+    }
+
+    fn models_asked(llm: &ScriptedLlm) -> Vec<Option<String>> {
+        llm.requests.lock().unwrap().iter().map(|r| r.model.clone()).collect()
+    }
+
+    #[tokio::test]
+    async fn a_named_agents_model_is_the_one_its_turn_and_its_delegates_ask_for() {
+        let ws = tempfile::tempdir().unwrap();
+        let llm = ScriptedLlm::new(vec![
+            ScriptedLlm::tool_call("delegate", json!({"task": "look it up"})),
+            Message::assistant("child done"),
+            Message::assistant("parent done"),
+        ]);
+        let (agent, llm) = agent_with(llm, Mode::Auto, Arc::new(DenyAll), ws.path());
+        let mut s = Session::create(&agent.store, "").unwrap();
+        bind_agent(&agent.store, &s, "auto", vec![]);
+        give_agent_a_model(&agent.store, "claude-haiku");
+        agent.run_turn(&mut s, "go", &null_sink()).await.unwrap();
+        let asked = models_asked(&llm);
+        assert_eq!(asked.len(), 3);
+        assert!(asked.iter().all(|m| m.as_deref() == Some("claude-haiku")), "{asked:?}");
+    }
+
+    #[tokio::test]
+    async fn an_agent_without_a_model_and_heron_itself_ask_for_no_pin() {
+        let ws = tempfile::tempdir().unwrap();
+        let llm = ScriptedLlm::new(vec![Message::assistant("one"), Message::assistant("two")]);
+        let (agent, llm) = agent_with(llm, Mode::Auto, Arc::new(DenyAll), ws.path());
+        let mut s = Session::create(&agent.store, "").unwrap();
+        agent.run_turn(&mut s, "heron turn", &null_sink()).await.unwrap();
+        bind_agent(&agent.store, &s, "auto", vec![]);
+        agent.run_turn(&mut s, "agent turn", &null_sink()).await.unwrap();
+        assert_eq!(models_asked(&llm), vec![None, None]);
+    }
+
+    #[tokio::test]
+    async fn a_delegate_to_a_generic_sub_agent_keeps_the_parents_model() {
+        let ws = tempfile::tempdir().unwrap();
+        let llm = ScriptedLlm::new(vec![ScriptedLlm::tool_call("delegate", json!({"task": "look it up"})), Message::assistant("child done"), Message::assistant("parent done")]);
+        let (mut agent, llm) = agent_with(llm, Mode::Auto, Arc::new(DenyAll), ws.path());
+        agent.model_pin = Some("job-pin".into());
+        let mut s = Session::create(&agent.store, "").unwrap();
+        agent.run_turn(&mut s, "go", &null_sink()).await.unwrap();
+        assert!(models_asked(&llm).iter().all(|m| m.as_deref() == Some("job-pin")));
+    }
+
+    #[tokio::test]
+    async fn a_model_pin_never_widens_what_a_named_agent_may_do() {
+        let ws = tempfile::tempdir().unwrap();
+        let (_, write) = write_call("own.txt");
+        let llm = ScriptedLlm::new(vec![write, Message::assistant("done")]);
+        let (agent, llm) = agent_with(llm, Mode::Yolo, Arc::new(DenyAll), ws.path());
+        let mut s = Session::create(&agent.store, "").unwrap();
+        bind_agent(&agent.store, &s, "ask", vec![]);
+        give_agent_a_model(&agent.store, "claude-opus");
+        agent.run_turn(&mut s, "go", &null_sink()).await.unwrap();
+        assert!(!ws.path().join("own.txt").exists(), "the ask ceiling still asks with a pinned model");
+        assert_eq!(models_asked(&llm)[0].as_deref(), Some("claude-opus"));
+    }
+
+    #[tokio::test]
+    async fn a_turn_on_an_agents_model_says_so_in_the_event_stream() {
+        let ws = tempfile::tempdir().unwrap();
+        let (agent, _) = agent_with(ScriptedLlm::new(vec![Message::assistant("hi")]), Mode::Auto, Arc::new(DenyAll), ws.path());
+        let mut s = Session::create(&agent.store, "").unwrap();
+        bind_agent(&agent.store, &s, "auto", vec![]);
+        give_agent_a_model(&agent.store, "claude-haiku");
+        let seen: Arc<Mutex<Vec<(String, String)>>> = Default::default();
+        let log = seen.clone();
+        let sink: EventSink = Arc::new(move |e| {
+            if let Event::Model { name, why } = e {
+                log.lock().unwrap().push((name, why));
+            }
+        });
+        agent.run_turn(&mut s, "go", &sink).await.unwrap();
+        let seen = seen.lock().unwrap().clone();
+        assert_eq!(seen.len(), 1);
+        assert_eq!(seen[0].0, "claude-haiku");
+        assert!(seen[0].1.contains("Mango"), "{seen:?}");
     }
 
     #[tokio::test]

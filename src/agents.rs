@@ -27,6 +27,9 @@ pub struct NamedAgent {
     /// Kokoro unless the owner picks another installed voice.
     #[serde(default)]
     pub voice: crate::voices::AgentVoice,
+    /// A model name on the configured provider. None runs on Heron's own model.
+    #[serde(default)]
+    pub model: Option<String>,
 }
 
 pub fn validate(agent: &NamedAgent) -> Result<()> {
@@ -112,7 +115,7 @@ pub fn create(store: &Store, name: &str, instructions: &str, mode_ceiling: &str,
     if load(store)?.iter().any(|a| a.id == id) {
         bail!("name_taken");
     }
-    let agent = NamedAgent { id, name: name.trim().to_string(), call_names, instructions: instructions.to_string(), mode_ceiling: mode_ceiling.to_string(), rules: vec![], voice: crate::voices::AgentVoice::default() };
+    let agent = NamedAgent { id, name: name.trim().to_string(), call_names, instructions: instructions.to_string(), mode_ceiling: mode_ceiling.to_string(), rules: vec![], voice: crate::voices::AgentVoice::default(), model: None };
     save(store, &agent)?;
     Ok(agent)
 }
@@ -125,7 +128,7 @@ pub fn update(store: &Store, id: &str, name: &str, instructions: &str, mode_ceil
     let existing = load(store)?.into_iter().find(|agent| agent.id == id).ok_or_else(|| anyhow::anyhow!("unknown_agent"))?;
     let name = if name.trim().is_empty() { existing.name } else { name.trim().to_string() };
     let call_names = if call_names.is_empty() { existing.call_names } else { call_names };
-    let agent = NamedAgent { id: id.to_string(), name, call_names, instructions: instructions.to_string(), mode_ceiling: mode_ceiling.to_string(), rules: existing.rules, voice: existing.voice };
+    let agent = NamedAgent { id: id.to_string(), name, call_names, instructions: instructions.to_string(), mode_ceiling: mode_ceiling.to_string(), rules: existing.rules, voice: existing.voice, model: existing.model };
     save(store, &agent)?;
     Ok(agent)
 }
@@ -412,6 +415,7 @@ mod tests {
             mode_ceiling: "ask".into(),
             rules: vec![AgentRule { pattern: "shell:*git push*".into(), verdict: "ask".into() }],
             voice: crate::voices::AgentVoice::default(),
+            model: None,
         }
     }
 
@@ -423,6 +427,29 @@ mod tests {
         let store = Store::in_memory().unwrap();
         assert!(remove(&store, "heron").unwrap_err().to_string().contains("default agent"));
         assert!(!remove(&store, "mango").unwrap());
+    }
+
+    #[test]
+    fn an_agent_file_from_before_models_still_loads_without_one() {
+        let store = Store::in_memory().unwrap();
+        let old = r#"[{"id":"mango","name":"Mango","call_names":["Mango"],"instructions":"","mode_ceiling":"ask","rules":[]}]"#;
+        store.kv_set(KEY, old).unwrap();
+        let loaded = list(&store).unwrap();
+        assert_eq!(loaded[0].model, None);
+        assert_eq!(loaded[0].voice, crate::voices::AgentVoice::default());
+    }
+
+    #[test]
+    fn an_agents_model_is_checked_like_a_jobs_model_pin() {
+        let mut agent = mango();
+        for good in ["claude-haiku", "gpt-5-mini", "anthropic/claude-sonnet-5"] {
+            agent.model = Some(good.into());
+            assert!(validate(&agent).is_ok(), "{good}");
+        }
+        for bad in ["-rf", "has space", "bad\nname", "", &"x".repeat(81)] {
+            agent.model = Some(bad.into());
+            assert!(validate(&agent).is_err(), "{bad:?}");
+        }
     }
 
     #[test]

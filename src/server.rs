@@ -3951,6 +3951,27 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn an_agents_model_is_saved_listed_cleared_and_checked() {
+        let h = harness(scripted(vec![]), true, |_| {}).await;
+        let made = h.json("POST", "/agents", json!({"name": "Mango", "model": "claude-haiku"})).await;
+        assert_eq!(made["model"], "claude-haiku");
+        let listed = h.json("GET", "/agents", Value::Null).await;
+        assert_eq!(listed[0]["model"], Value::Null, "Heron itself has no pin");
+        assert_eq!(listed[1]["model"], "claude-haiku");
+        assert_eq!(h.send("POST", "/agents", json!({"name": "Lux", "model": "has space"})).await.status, 400);
+        assert_eq!(h.json("GET", "/agents", Value::Null).await.as_array().unwrap().len(), 2, "a refused create saves nothing");
+        let kept = h.json("POST", "/agents/mango", json!({"instructions": "Keep notes."})).await;
+        assert_eq!(kept["model"], "claude-haiku", "an edit that does not mention the model keeps it");
+        assert_eq!(h.send("POST", "/agents/mango", json!({"model": "-rf"})).await.status, 400);
+        assert_eq!(h.json("GET", "/agents", Value::Null).await[1]["model"], "claude-haiku", "a refused edit changes nothing");
+        let changed = h.json("POST", "/agents/mango", json!({"model": " claude-opus "})).await;
+        assert_eq!(changed["model"], "claude-opus");
+        let cleared = h.json("POST", "/agents/mango", json!({"model": ""})).await;
+        assert_eq!(cleared["model"], Value::Null);
+        assert_eq!(h.json("GET", "/agents", Value::Null).await[1]["model"], Value::Null);
+    }
+
+    #[tokio::test]
     async fn agents_screen_lists_adds_and_archives() {
         let h = harness(scripted(vec![]), true, |_| {}).await;
         let listed = h.json("GET", "/agents", Value::Null).await;
