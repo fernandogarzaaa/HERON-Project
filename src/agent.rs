@@ -609,14 +609,17 @@ impl Agent {
         } else {
             base.push_str("You are a sub-agent. Complete the task you are given using your tools, then reply with a concise, complete report of what you found or did (including any failures). Your reply is the only thing the delegating agent will see.\n\n");
         }
+        // A bot channel room is shared with other people: none of the owner's private context, and
+        // not where the owner keeps files, how Heron is set to ask, or what skills the owner wrote.
+        let shared_room = self.store.session_origin(&session.id).as_deref() == Some(Origin::Channel.as_str());
+        let workspace_line = if shared_room { String::new() } else { format!("- Workspace (default directory for files and commands): {}\n", self.workspace.display()) };
+        let mode_line = if shared_room { String::new() } else { format!("- Permission mode: {}\n", self.policy.mode_narrowed(crate::agents::narrowing_for_session(&self.store, &session.id).as_ref()).name()) };
         base.push_str(&format!(
-            "# Environment\n- Now: {} ({})\n- OS: {} (the shell tool runs {})\n- Workspace (default directory for files and commands): {}\n- Permission mode: {}\n\n",
+            "# Environment\n- Now: {} ({})\n- OS: {} (the shell tool runs {})\n{workspace_line}{mode_line}\n",
             now.format("%A, %Y-%m-%d %H:%M"),
             now.format("UTC%:z"),
             std::env::consts::OS,
             if cfg!(windows) { "PowerShell" } else { "bash" },
-            self.workspace.display(),
-            self.policy.mode_narrowed(crate::agents::narrowing_for_session(&self.store, &session.id).as_ref()).name()
         ));
         base.push_str(
             "# How to work\n\
@@ -675,8 +678,6 @@ impl Agent {
             // Memory gets a fixed share of the prompt however large it grows: who the user is first, then
             // what is relevant to this message, each band stopping when its budget is spent. Only
             // confirmed memories are rendered: unconfirmed ones were taken from outside content.
-            // A bot channel room is shared with other people: none of the owner's private context.
-            let shared_room = self.store.session_origin(&session.id).as_deref() == Some(Origin::Channel.as_str());
             let core = if shared_room { vec![] } else { self.memory.core(40).unwrap_or_default() };
             // Confirmed memories only, chosen in the query: unconfirmed ones are not rendered, and must not
             // use up the twelve places either.
@@ -735,7 +736,7 @@ impl Agent {
             if self.cfg.agent.ambient_context {
                 blocks.push(PromptBlock { source: PromptSource::BaseInstructions, text: "\nFor what the user has been working on lately in the working folder (recently changed files, focus areas, branch), call `recent_activity`.\n".into() });
             }
-            let skills = crate::skills::load_all(&self.cfg.skills_dir());
+            let skills = if shared_room { vec![] } else { crate::skills::load_all(&self.cfg.skills_dir()) };
             if !skills.is_empty() {
                 let mut text = String::from("\n# Available skills\nLoad one with `use_skill` before doing a task it covers.\n");
                 for s in skills {

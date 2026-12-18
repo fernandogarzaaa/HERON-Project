@@ -118,6 +118,31 @@ fn heard_from(d: &Value, bot_id: &str) -> Option<Heard> {
     })
 }
 
+/// The channel a thread hangs from, or empty when `channel` is not a thread (Get Channel's `type`
+/// 10, 11 and 12). A text channel's `parent_id` is only its category, which must not widen an allow.
+fn thread_parent(channel: &Value) -> String {
+    match (channel["type"].as_u64(), channel["parent_id"].as_str()) {
+        (Some(10..=12), Some(parent)) => parent.to_string(),
+        _ => String::new(),
+    }
+}
+
+/// A message in a server channel does not say whether the channel is a thread, so ask once and keep
+/// the answer where `bot_channel` reads it: an allowed channel covers its threads. Best effort: when
+/// Discord cannot say, the thread is simply not covered.
+async fn learn_parent(discord: &Discord, store: &crate::store::Store, heard: &Heard) {
+    if heard.direct || !heard.mentioned || heard.from_bot {
+        return;
+    }
+    let key = Surface::Discord.parent_key(&heard.chat_id);
+    if store.kv_get(&key).is_some() {
+        return;
+    }
+    if let Ok(channel) = discord.get(&format!("/channels/{}", heard.chat_id)).await {
+        let _ = store.kv_set(&key, &thread_parent(&channel));
+    }
+}
+
 /// What a Resume needs (Discord, "Preparing to Resume").
 #[derive(Default, Clone)]
 struct Resume {
@@ -150,7 +175,7 @@ fn jitter_ms(interval: u64) -> u64 {
     nanos % interval.max(1)
 }
 
-async fn read_socket(gateway: &Arc<Gateway>, socket: &mut bot_channel::Socket, token: &str, resume: &mut Resume, bot_id: &mut String) -> Result<Ended> {
+async fn read_socket(gateway: &Arc<Gateway>, discord: &Discord, socket: &mut bot_channel::Socket, token: &str, resume: &mut Resume, bot_id: &mut String) -> Result<Ended> {
     // Hello first, with the heartbeat interval.
     let hello = loop {
         match tokio::time::timeout(Duration::from_secs(20), socket.next()).await {
@@ -224,6 +249,7 @@ async fn read_socket(gateway: &Arc<Gateway>, socket: &mut bot_channel::Socket, t
                             }
                             Some("MESSAGE_CREATE") => {
                                 if let Some(heard) = heard_from(&v["d"], bot_id) {
+                                    learn_parent(discord, &gateway.app.store, &heard).await;
                                     gateway.hear(heard).await;
                                 }
                             }
@@ -258,7 +284,7 @@ async fn run(app: Arc<App>, base: String, token: String) -> Result<()> {
     let me = discord.get("/users/@me").await?;
     let mut bot_id = me["id"].as_str().ok_or_else(|| anyhow!("Discord did not name the bot"))?.to_string();
     let gateway_url = discord.get("/gateway/bot").await?["url"].as_str().ok_or_else(|| anyhow!("Discord gave no gateway address"))?.to_string();
-    let gateway = Gateway::new(app, Surface::Discord, &bot_id, Arc::new(discord))?;
+    let gateway = Gateway::new(app, Surface::Discord, &bot_id, Arc::new(discord.clone()))?;
     let _outbox = gateway.start_outbox();
     let mut resume = Resume::default();
     let mut fresh_in_a_row = 0u32;
@@ -268,7 +294,7 @@ async fn run(app: Arc<App>, base: String, token: String) -> Result<()> {
         }
         let url = if resume.seq.is_some() && !resume.url.is_empty() { socket_address(&resume.url) } else { socket_address(&gateway_url) };
         let mut socket = bot_channel::open_socket(&url).await?;
-        match read_socket(&gateway, &mut socket, &token, &mut resume, &mut bot_id).await? {
+        match read_socket(&gateway, &discord, &mut socket, &token, &mut resume, &mut bot_id).await? {
             Ended::Stop => return Ok(()),
             Ended::Resume => fresh_in_a_row = 0,
             Ended::Fresh => {
@@ -366,6 +392,15 @@ mod tests {
         let mut bot = message("b", "OTHERBOT", "C", "<@BOT> hi", true)["d"].clone();
         bot["author"]["bot"] = json!(true);
         assert!(heard_from(&bot, "BOT").unwrap().from_bot);
+    }
+
+    #[test]
+    fn a_thread_names_the_channel_it_hangs_from_and_a_plain_channel_names_none() {
+        // Get Channel: 10 announcement thread, 11 public thread, 12 private thread; 0 is a text channel.
+        assert_eq!(thread_parent(&json!({"id": "T", "type": 11, "parent_id": "PARENT"})), "PARENT");
+        assert_eq!(thread_parent(&json!({"id": "T", "type": 12, "parent_id": "PARENT"})), "PARENT");
+        assert_eq!(thread_parent(&json!({"id": "C", "type": 0, "parent_id": "CATEGORY"})), "", "a text channel's parent is only its category");
+        assert_eq!(thread_parent(&json!({"id": "T", "type": 11})), "");
     }
 
     #[test]

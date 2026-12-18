@@ -156,19 +156,44 @@ enum Ended {
     Stop,
 }
 
-async fn read_socket(gateway: &Arc<Gateway>, socket: &mut bot_channel::Socket, team: &str, bot_user: &str) -> Result<Ended> {
+/// How the reader tells a quiet socket from a dead one. After a laptop sleeps, or a route drops, a
+/// TCP connection can look open forever and Slack's own pings never arrive, so Heron pings too and
+/// counts any frame as proof of life.
+struct Liveness {
+    /// How often the reader looks up from the socket to check the clock and whether it should stop.
+    tick: Duration,
+    ping_every: Duration,
+    /// No frame at all for this long: the socket is dead, so open a new one.
+    dead_after: Duration,
+}
+
+const LIVENESS: Liveness = Liveness { tick: Duration::from_secs(1), ping_every: Duration::from_secs(30), dead_after: Duration::from_secs(90) };
+
+async fn read_socket(gateway: &Arc<Gateway>, socket: &mut bot_channel::Socket, team: &str, bot_user: &str, live: &Liveness) -> Result<Ended> {
+    let mut heard_at = tokio::time::Instant::now();
+    let mut pinged_at = heard_at;
     loop {
-        let frame = match tokio::time::timeout(Duration::from_secs(1), socket.next()).await {
+        let frame = match tokio::time::timeout(live.tick, socket.next()).await {
             Err(_) => {
                 if gateway.superseded() {
                     let _ = socket.close(None).await;
                     return Ok(Ended::Stop);
+                }
+                if heard_at.elapsed() >= live.dead_after {
+                    return Ok(Ended::Reconnect);
+                }
+                if pinged_at.elapsed() >= live.ping_every {
+                    pinged_at = tokio::time::Instant::now();
+                    if !matches!(tokio::time::timeout(live.dead_after, socket.send(Frame::Ping(Default::default()))).await, Ok(Ok(()))) {
+                        return Ok(Ended::Reconnect);
+                    }
                 }
                 continue;
             }
             Ok(None) | Ok(Some(Err(_))) => return Ok(Ended::Reconnect),
             Ok(Some(Ok(frame))) => frame,
         };
+        heard_at = tokio::time::Instant::now();
         let text = match frame {
             Frame::Text(text) => text.to_string(),
             Frame::Close(_) => return Ok(Ended::Reconnect),
@@ -207,7 +232,7 @@ async fn run(app: Arc<App>, base: String, bot_token: String, app_token: String) 
         }
         let url = slack.socket_url(&app_token).await?;
         let mut socket = bot_channel::open_socket(&url).await?;
-        match read_socket(&gateway, &mut socket, &team, &bot_user).await? {
+        match read_socket(&gateway, &mut socket, &team, &bot_user, &LIVENESS).await? {
             Ended::Reconnect => tokio::time::sleep(Duration::from_millis(200)).await,
             Ended::Stop => return Ok(()),
         }
@@ -304,6 +329,58 @@ mod tests {
     #[test]
     fn replies_cannot_ping_a_channel() {
         assert_eq!(escape("<!channel> & <@U1>"), "&lt;!channel&gt; &amp; &lt;@U1&gt;");
+    }
+
+    /// A WebSocket pair over memory: no port, and the "server" end is whatever the test makes of it.
+    async fn memory_sockets() -> (bot_channel::Socket, tokio_tungstenite::WebSocketStream<tokio::io::DuplexStream>) {
+        use tokio_tungstenite::tungstenite::protocol::Role;
+        let (client, server) = tokio::io::duplex(1 << 16);
+        let client = tokio_tungstenite::WebSocketStream::from_raw_socket(Box::new(client) as Box<dyn bot_channel::Io>, Role::Client, None).await;
+        (client, tokio_tungstenite::WebSocketStream::from_raw_socket(server, Role::Server, None).await)
+    }
+
+    async fn slack_gateway() -> (tempfile::TempDir, Arc<Gateway>, Arc<App>) {
+        let (dir, app, _llm) = app_with(vec![]).await;
+        turn_on(&app.store, Some(Surface::Slack)).unwrap();
+        let gateway = Gateway::new(app.clone(), Surface::Slack, "T1", Arc::new(crate::bot_channel::tests::Recorder::default())).unwrap();
+        (dir, gateway, app)
+    }
+
+    #[tokio::test]
+    async fn a_socket_that_stops_answering_is_replaced() {
+        let (_dir, gateway, _app) = slack_gateway().await;
+        let (mut client, mut server) = memory_sockets().await;
+        server.send(Frame::Text(json!({"type": "hello"}).to_string().into())).await.unwrap();
+        // The server end never reads or writes again: a laptop that slept, a route that dropped.
+        let live = Liveness { tick: Duration::from_millis(10), ping_every: Duration::from_millis(30), dead_after: Duration::from_millis(150) };
+        let ended = tokio::time::timeout(Duration::from_secs(5), read_socket(&gateway, &mut client, "T1", "UHERON", &live)).await.expect("a silent socket must not hold the reader forever").unwrap();
+        assert!(matches!(ended, Ended::Reconnect));
+    }
+
+    #[tokio::test]
+    async fn a_socket_that_answers_is_pinged_and_kept() {
+        let (_dir, gateway, app) = slack_gateway().await;
+        let (mut client, mut server) = memory_sockets().await;
+        let pings = Arc::new(std::sync::atomic::AtomicU32::new(0));
+        let counted = pings.clone();
+        tokio::spawn(async move {
+            // Reading is what makes the server end answer each ping with a pong.
+            while let Some(Ok(frame)) = server.next().await {
+                if matches!(frame, Frame::Ping(_)) {
+                    counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                }
+            }
+        });
+        let live = Liveness { tick: Duration::from_millis(10), ping_every: Duration::from_millis(30), dead_after: Duration::from_millis(150) };
+        let stop = app.clone();
+        tokio::spawn(async move {
+            // Longer than `dead_after`: only the pongs keep the socket from being called dead.
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            crate::bot_channel::turn_off(&stop.store, Some(Surface::Slack)).unwrap();
+        });
+        let ended = tokio::time::timeout(Duration::from_secs(5), read_socket(&gateway, &mut client, "T1", "UHERON", &live)).await.unwrap().unwrap();
+        assert!(matches!(ended, Ended::Stop), "a live socket stays until Slack is turned off");
+        assert!(pings.load(std::sync::atomic::Ordering::SeqCst) >= 3, "Heron pings on its own, since Slack's pings may not arrive after a sleep");
     }
 
     #[tokio::test]
