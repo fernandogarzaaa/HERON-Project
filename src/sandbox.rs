@@ -500,6 +500,26 @@ fn symlink_alias(path: &Path) -> Option<PathBuf> {
     Some(PathBuf::from(mapped))
 }
 
+/// Read and write rules for the database a server keeps in its working folder: `heron.db` (and its
+/// WAL sidecars) and `db.key`, at any depth under the folder, in both `/var` spellings.
+fn own_database(workdir: &Path) -> String {
+    let mut roots = vec![workdir.to_path_buf()];
+    if let Some(alias) = symlink_alias(workdir) {
+        if !roots.contains(&alias) {
+            roots.push(alias);
+        }
+    }
+    let mut rule = String::from("(allow file-read* file-write*");
+    for root in roots {
+        let escaped = seatbelt_regex(&crate::protect::regex_escape(&root.to_string_lossy()));
+        rule.push_str(&format!(
+            r#" (regex #"^{escaped}(/.*)?/heron\.db(-wal|-shm)?$") (regex #"^{escaped}(/.*)?/db\.key$")"#
+        ));
+    }
+    rule.push_str(")\n");
+    rule
+}
+
 fn push_alias(out: &mut Vec<PathBuf>, path: PathBuf) {
     if !out.contains(&path) {
         out.push(path.clone());
@@ -604,6 +624,13 @@ pub fn seatbelt_mcp_profile(
         regexes(SEATBELT_SECRET_PATTERNS),
         regexes(SEATBELT_SECRET_FOLDERS)
     ));
+    // Those secret rules close every `heron.db` and `*.key`. A server whose home is its working
+    // folder (another Heron, in particular) still has to create its own database there. Reopen only
+    // that folder's database files. Heron's homes are denied again below, so this does not reopen
+    // the copy that lives in `~/.heron`.
+    if mcp_grant_open(cfg, workdir) {
+        p.push_str(&own_database(workdir));
+    }
     p.push_str(&ca_bundles());
     let mut homes = Vec::new();
     for path in crate::permissions::heron_homes(cfg) {
