@@ -1464,7 +1464,8 @@ pub fn classify_path(path: &Path, workspace: &Path, cfg: &Config, write: bool) -
         let inside = [Some(p), p_alias.as_deref()].into_iter().flatten().any(|p| is_inside(p, workspace) || workspace_alias.as_deref().is_some_and(|w| is_inside(p, w)));
         match (write, secret, inside) {
             (true, false, true) => Effect::WorkspaceWrite,
-            (true, _, _) => Effect::Privileged,
+            (true, true, _) => Effect::SensitiveWrite,
+            (true, false, false) => Effect::Privileged,
             (false, true, _) => Effect::SensitiveRead,
             (false, false, true) => Effect::LocalRead,
             (false, false, false) if roots.in_user_root(p) => Effect::OutsideRead,
