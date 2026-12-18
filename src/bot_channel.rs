@@ -697,7 +697,12 @@ struct Shared {
     rate: Mutex<RateBook>,
     /// Rooms told they hit a limit, and the hour they were told.
     told_limited: Mutex<HashMap<String, i64>>,
+    /// Messages answered with a limit or "still working" notice, not accepted as a turn: a resend of
+    /// one is not answered or charged again. Bounded; the oldest are forgotten first.
+    refused: Mutex<(std::collections::HashSet<String>, std::collections::VecDeque<String>)>,
 }
+
+const REFUSED_KEPT: usize = 512;
 
 /// One account's turns and limits, for as long as this process runs. A reconnect builds a new
 /// [`Gateway`] but not a new `Shared`: the turns still running keep their stop, their reply and the
@@ -772,7 +777,7 @@ impl Gateway {
     pub async fn hear(self: &Arc<Self>, heard: Heard) {
         // A message the platform sends again (Slack retries, a Discord resume) was already answered or
         // refused once: it is neither charged against a limit nor told "at my limit".
-        if self.spool.has_inbound(self.surface.kind(), &heard.account_id, &heard.message_id).unwrap_or(false) {
+        if self.spool.has_inbound(self.surface.kind(), &heard.account_id, &heard.message_id).unwrap_or(false) || self.was_refused(&heard) {
             return;
         }
         let now = crate::util::now_ts();
@@ -785,6 +790,7 @@ impl Gateway {
             Admit::Pair => self.pair(&heard).await,
             Admit::Command(command) => self.command(&heard, command).await,
             Admit::Limited => {
+                self.remember_refused(&heard);
                 let hour = now / 3600;
                 let first = self.shared.told_limited.lock().unwrap_or_else(|e| e.into_inner()).insert(heard.chat_id.clone(), hour) != Some(hour);
                 if first {
@@ -792,6 +798,27 @@ impl Gateway {
                 }
             }
             Admit::Turn { owner } => self.turn(heard, owner),
+        }
+    }
+
+    fn refused_key(heard: &Heard) -> String {
+        format!("{}/{}", heard.account_id, heard.message_id)
+    }
+
+    fn was_refused(&self, heard: &Heard) -> bool {
+        self.shared.refused.lock().unwrap_or_else(|e| e.into_inner()).0.contains(&Self::refused_key(heard))
+    }
+
+    fn remember_refused(&self, heard: &Heard) {
+        let mut refused = self.shared.refused.lock().unwrap_or_else(|e| e.into_inner());
+        let key = Self::refused_key(heard);
+        if refused.0.insert(key.clone()) {
+            refused.1.push_back(key);
+            while refused.1.len() > REFUSED_KEPT {
+                if let Some(old) = refused.1.pop_front() {
+                    refused.0.remove(&old);
+                }
+            }
         }
     }
 
@@ -852,6 +879,7 @@ impl Gateway {
             let awake = |r: &&Running| r.parked.load(Ordering::Relaxed) == 0;
             if running.values().filter(awake).any(|r| r.room == key) || running.values().filter(awake).count() >= limits.concurrent {
                 drop(running);
+                self.remember_refused(&heard);
                 let _ = self.queue(&heard, "Still working on the last request here.", None);
                 return;
             }
@@ -1602,7 +1630,7 @@ pub(crate) mod tests {
         turn_on(&app.store, Some(Surface::Slack)).unwrap();
         pair_owner(&app.store, Surface::Slack, "UOWNER");
         allow(&app.store, Surface::Slack, Who::Person, "UP").unwrap();
-        set_limits(&app.store, Surface::Slack, &Limits { sender_gap_secs: 1, ..Default::default() }).unwrap();
+        set_limits(&app.store, Surface::Slack, &Limits { sender_gap_secs: 2, ..Default::default() }).unwrap();
         let rec = Arc::new(Recorder::default());
         let gateway = Gateway::new(app.clone(), Surface::Slack, "T1", rec.clone()).unwrap();
         let _outbox = gateway.start_outbox();
@@ -1610,7 +1638,7 @@ pub(crate) mod tests {
         until("the first is answered", || !rec.posts.lock().unwrap().is_empty()).await;
         let second = heard(Surface::Slack, "UP", "C1", "second");
         gateway.hear(second.clone()).await;
-        tokio::time::sleep(Duration::from_millis(1300)).await;
+        tokio::time::sleep(Duration::from_millis(2400)).await;
         gateway.hear(second).await;
         tokio::time::sleep(Duration::from_millis(600)).await;
         assert_eq!(llm.requests.lock().unwrap().len(), 1, "the resent message was refused once and is not run now");
