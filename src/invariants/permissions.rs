@@ -422,6 +422,30 @@ async fn inv24_a_secret_source_asks_in_unrestricted_mode() {
     assert_ne!(verdict, Verdict::Allow, "unrestricted: {effect:?} -> {verdict:?}, and {} was written from .env", outside.display());
 }
 
+/// INV-24b: writing a secret-named path asks in every mode but read-only, which refuses it. The
+/// path is `.env` in the working folder and a secret outside it.
+#[test]
+fn inv24b_writing_a_secret_named_path_asks_in_yolo() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = office_ctx(dir.path());
+    let write_file = crate::tools::ToolRegistry::builtin().get("write_file").unwrap();
+    let outside = dunce::canonicalize(dir.path()).unwrap().join("elsewhere").join(".env");
+    for path in [".env".to_string(), outside.to_string_lossy().to_string()] {
+        let args = serde_json::json!({"path": path, "content": "TOKEN=x"});
+        let effect = write_file.risk(&args, &ctx);
+        assert_eq!(effect, Effect::SensitiveWrite, "{path}");
+        let summary = write_file.summary(&args);
+        for (mode, want_ask) in [(Mode::Ask, true), (Mode::Auto, true), (Mode::Yolo, true)] {
+            for allow in [vec![], vec!["*".to_string()], vec!["write_file:*".to_string()]] {
+                let v = Policy::new(mode, &allow, &[]).decide(&Call { tool: "write_file", summary: &summary, effect, read_target: None }, &ctx);
+                assert_eq!(v == Verdict::Ask, want_ask, "{mode:?} {allow:?} {path}: {v:?}");
+            }
+        }
+        let v = Policy::new(Mode::ReadOnly, &[], &[]).decide(&Call { tool: "write_file", summary: &summary, effect, read_target: None }, &ctx);
+        assert!(matches!(v, Verdict::Deny(_)), "{path}: {v:?}");
+    }
+}
+
 /// INV-25: the D2 exception is exactly `task_add` and `remember` as `LocalStateWrite`.
 /// Exhaustive over the 11 calls x 13 effects.
 #[test]

@@ -2081,7 +2081,8 @@ mod tests {
         assert_eq!(classify_path(std::path::Path::new(r"C:\Users\me\.ssh\id_rsa"), &w, &cfg, false), Effect::SensitiveRead);
         assert_eq!(classify_path(std::path::Path::new(r"C:\Users\me\project\.env"), &w, &cfg, false), Effect::SensitiveRead);
         assert_eq!(classify_path(&resolve_path(&w, ".env"), &w, &cfg, false), Effect::SensitiveRead);
-        assert_eq!(classify_path(&resolve_path(&w, ".env"), &w, &cfg, true), Effect::Privileged);
+        assert_eq!(classify_path(&resolve_path(&w, ".env"), &w, &cfg, true), Effect::SensitiveWrite);
+        assert_eq!(classify_path(&resolve_path(&w, "../.env"), &w, &cfg, true), Effect::SensitiveWrite);
         assert_eq!(classify_path(&resolve_path(&w, "~/.ssh/id_rsa"), &w, &cfg, false), Effect::SensitiveRead);
         assert_eq!(classify_path(&resolve_path(&w, "src/environment.rs"), &w, &cfg, false), Effect::LocalRead);
         // Heron's own home is Refused, whatever the file.
