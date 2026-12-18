@@ -1888,8 +1888,8 @@ fn voice_error(msg: &str) -> ApiError {
 
 async fn edit_named_agent(State(st): S, Path(id): Path<String>, Json(b): Json<Value>) -> ApiResult {
     let name = b.get("name").and_then(|v| v.as_str()).unwrap_or("");
-    let instructions = b.get("instructions").and_then(|v| v.as_str()).unwrap_or("");
-    let ceiling = b.get("mode_ceiling").and_then(|v| v.as_str()).filter(|s| !s.is_empty()).unwrap_or("ask");
+    let instructions = b.get("instructions").and_then(|v| v.as_str());
+    let ceiling = b.get("mode_ceiling").and_then(|v| v.as_str()).filter(|s| !s.is_empty());
     let call_names = b.get("call_names").and_then(|v| v.as_array()).map(|names| names.iter().filter_map(|v| v.as_str().map(str::to_string)).collect()).unwrap_or_default();
     if let (Some(engine), Some(voice_id)) = (b.get("voice_engine").and_then(|v| v.as_str()), b.get("voice_id").and_then(|v| v.as_str())) {
         let voice = crate::voices::AgentVoice { engine: engine.to_string(), voice_id: voice_id.to_string() };
@@ -3948,6 +3948,16 @@ mod tests {
         std::fs::write(h.app.cfg().home.join("secrets.json"), r#"{"api_key":"   "}"#).unwrap();
         let state = h.json("GET", "/state", Value::Null).await;
         assert_eq!((&state["has_key"], &state["model_ready"]), (&json!(false), &json!(false)), "{state}");
+    }
+
+    #[tokio::test]
+    async fn editing_an_agent_without_a_field_leaves_that_field_unchanged() {
+        let h = harness(scripted(vec![]), true, |_| {}).await;
+        h.json("POST", "/agents", json!({"name": "Mango", "instructions": "Garden notes.", "mode_ceiling": "readonly"})).await;
+        let renamed = h.json("POST", "/agents/mango", json!({"name": "Mango Two"})).await;
+        assert_eq!((renamed["instructions"].as_str(), renamed["mode_ceiling"].as_str()), (Some("Garden notes."), Some("readonly")));
+        let cleared = h.json("POST", "/agents/mango", json!({"instructions": ""})).await;
+        assert_eq!((cleared["instructions"].as_str(), cleared["mode_ceiling"].as_str()), (Some(""), Some("readonly")));
     }
 
     #[tokio::test]

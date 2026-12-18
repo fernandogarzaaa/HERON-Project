@@ -921,11 +921,18 @@ impl Config {
             return Ok(cached.clone());
         }
         match vault::get_checked(home, "heron_db_key") {
-            Ok(Some(existing)) if database_key_ok(&existing) => {
-                cache.insert(home.to_path_buf(), existing.clone());
-                return Ok(existing);
+            Ok(Some(existing)) => {
+                let existing = existing.trim().to_string();
+                if database_key_ok(&existing) {
+                    cache.insert(home.to_path_buf(), existing.clone());
+                    return Ok(existing);
+                }
+                // Something is stored that may be the real key in a shape we do not read; minting over it would orphan the database.
+                if !existing.is_empty() {
+                    anyhow::bail!("the database key stored in {} is not a 64-digit hex key; refusing to replace it", vault::NAME);
+                }
             }
-            Ok(_) => {}
+            Ok(None) => {}
             // A key may already be stored; minting now would overwrite it and orphan the database.
             Err(e) if vault_usable(home) => {
                 anyhow::bail!("could not read the database key from {}: {e}", vault::NAME);

@@ -1348,6 +1348,14 @@ impl Store {
         // The activity log stays: it is append-only.
         tx.execute("DELETE FROM kv WHERE k=?", [format!("session_agent:{id}")])?;
         tx.execute("DELETE FROM kv WHERE k=?", [format!("tainted:{id}")])?;
+        // Its folder grants and marks, and what it parked or saved, go with it. The egress ledger
+        // stays beside the activity log: the database refuses changes to it.
+        for key in ["grants", "egress-gate:secret-read", "session_from", "script_only"] {
+            tx.execute("DELETE FROM kv WHERE k=?", [format!("{key}:{id}")])?;
+        }
+        for table in ["approvals", "checkpoints", "suggestions"] {
+            tx.execute(&format!("DELETE FROM {table} WHERE session_id=?"), [id])?;
+        }
         Ok(())
     }
 
@@ -1504,6 +1512,9 @@ impl Store {
     pub fn memory_history(&self, id: i64) -> Result<Vec<String>> {
         let db = self.db();
         let mut out = vec![];
+        if db.query_row("SELECT COUNT(*) FROM memories WHERE id=?", [id], |r| r.get::<_, i64>(0))? == 0 {
+            return Ok(out);
+        }
         let mut cur = id;
         for _ in 0..20 {
             let prev: Option<(i64, String)> = db.query_row("SELECT id, content FROM memories WHERE superseded_by=? ORDER BY id DESC LIMIT 1", [cur], |r| Ok((r.get(0)?, r.get(1)?))).optional()?;
@@ -1527,8 +1538,17 @@ impl Store {
         Ok(changed)
     }
 
+    /// Forgets a fact and every earlier version of it, so no text of it stays in the database.
     pub fn delete_memory(&self, id: i64) -> Result<bool> {
-        let changed = self.db().execute("DELETE FROM memories WHERE id=?", [id])? > 0;
+        let mut db = self.db();
+        let tx = db.transaction()?;
+        let changed = tx.execute(
+            "WITH RECURSIVE chain(id) AS (SELECT id FROM memories WHERE id=?1 UNION SELECT m.id FROM memories m JOIN chain c ON m.superseded_by=c.id)
+             DELETE FROM memories WHERE id IN (SELECT id FROM chain)",
+            [id],
+        )? > 0;
+        tx.commit()?;
+        drop(db);
         if changed {
             self.invalidate_embed_cache();
         }
@@ -1635,7 +1655,7 @@ impl Store {
     }
 
     /// Deletes a task and its finished work plans. `None` when there is no such task, otherwise how many
-    /// plans went with it. Refused (`TaskBusy`) while a plan is live or a trigger still holds a receipt for one.
+    /// plans went with it. Refused (`TaskBusy`) while a plan is live or a trigger is bound to the task.
     pub fn delete_task(&self, id: i64) -> Result<Option<usize>> {
         let mut db = self.db();
         let tx = db.transaction()?;
@@ -1645,6 +1665,10 @@ impl Store {
         let live: i64 = tx.query_row("SELECT COUNT(*) FROM executions WHERE task_id=? AND phase IN ('ready','running','waiting_approval','interrupted','verifying')", [id], |r| r.get(0))?;
         if live > 0 {
             bail!(TaskBusy(format!("{live} work plan(s) of this task are still active. Cancel them first.")));
+        }
+        let workflows = tx.prepare("SELECT workflow FROM schedules WHERE workflow<>''")?.query_map([], |r| r.get::<_, String>(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
+        if workflows.iter().any(|w| serde_json::from_str::<serde_json::Value>(w).ok().and_then(|v| v.get("execution_task")?.as_i64()) == Some(id)) {
+            bail!(TaskBusy("a trigger is bound to this task. Remove the trigger first.".into()));
         }
         let plans = "SELECT id FROM executions WHERE task_id=?";
         let receipts: i64 = tx.query_row(&format!("SELECT COUNT(*) FROM trigger_receipts WHERE execution_id IN ({plans})"), [id], |r| r.get(0))?;

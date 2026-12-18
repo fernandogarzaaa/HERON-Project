@@ -56,7 +56,6 @@ fn inv48_migrate_is_idempotent() {
 /// already upgraded. Nothing reachable relies on this, because `migrate` runs only the steps above
 /// `user_version`, inside one IMMEDIATE transaction; see invariants.md#INV-49 for which steps fail.
 #[test]
-#[ignore = "counterexample: see orchestrate/heron-fixall/invariants.md#INV-49"]
 fn inv49_each_step_can_run_twice() {
     let mut failing = vec![];
     for (i, step) in STEPS.iter().enumerate() {
@@ -130,9 +129,9 @@ fn inv36_delete_task_is_all_or_nothing_for_every_phase() {
 /// `delete_session`) leaves nothing of it behind except the append-only activity log. Left today:
 /// four `kv` keys (its folder grants, which `session_grants` still lists in Settings, its
 /// credential-read mark, `session_from`, `script_only`) and its rows in `approvals`, `checkpoints`
-/// (earlier file contents), `suggestions` and `egress_log`.
+/// (earlier file contents), `suggestions` and `egress_log`. The egress ledger is append-only in the
+/// database (a trigger refuses deletes), so it stays with the activity log and is not counted.
 #[test]
-#[ignore = "counterexample: see orchestrate/heron-fixall/invariants.md#INV-37"]
 fn inv37_deleting_a_conversation_leaves_nothing_behind() {
     let store = Store::in_memory().unwrap();
     let id = store.create_session("t", "user").unwrap();
@@ -147,7 +146,7 @@ fn inv37_deleting_a_conversation_leaves_nothing_behind() {
     store.db().execute("INSERT INTO egress_log(ts,host,surface,session_id,decision) VALUES (0,'example.com','web',?,'allow')", [&id]).unwrap();
     store.delete_session(&id).unwrap();
     let mut left: Vec<String> = store.db().prepare("SELECT k FROM kv WHERE k LIKE ?").unwrap().query_map([format!("%{id}%")], |r| r.get(0)).unwrap().collect::<rusqlite::Result<_>>().unwrap();
-    for table in ["messages", "approvals", "checkpoints", "suggestions", "egress_log", "session_projects"] {
+    for table in ["messages", "approvals", "checkpoints", "suggestions", "session_projects"] {
         let n: i64 = store.db().query_row(&format!("SELECT COUNT(*) FROM {table} WHERE session_id=?"), [&id], |r| r.get(0)).unwrap();
         if n > 0 {
             left.push(format!("{table}: {n} row(s)"));
@@ -164,7 +163,6 @@ fn inv37_deleting_a_conversation_leaves_nothing_behind() {
 /// delete; `tasks.id` is a rowid without AUTOINCREMENT, so the next task takes the same id and the
 /// trigger now runs for it.
 #[test]
-#[ignore = "counterexample: see orchestrate/heron-fixall/invariants.md#INV-38"]
 fn inv38_a_trigger_never_moves_to_another_task() {
     let store = Store::in_memory().unwrap();
     let task = store.add_task("Pay the rent", "", 1, None).unwrap();
@@ -341,7 +339,6 @@ async fn inv52_outside_sources_never_confirm_by_themselves() {
 /// rowid without AUTOINCREMENT, so the next memory saved takes the id and `memory_history` (served
 /// at `/memories/{id}/history`) shows the forgotten fact's earlier versions as its own.
 #[test]
-#[ignore = "counterexample: see orchestrate/heron-fixall/invariants.md#INV-53"]
 fn inv53_a_forgotten_memorys_history_never_resurfaces() {
     let store = Store::in_memory().unwrap();
     let old = store.insert_memory("fact", "The user's therapist is Dr. Lee", "", 0.5, "user", None, true, "hash-v1").unwrap();

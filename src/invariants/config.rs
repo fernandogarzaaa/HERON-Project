@@ -93,7 +93,6 @@ fn inv58_the_database_key_is_never_minted_over_a_possible_key() {
 /// newline; the `db.key` path trims, the vault path does not) is treated as absent, a new key is
 /// minted and written over it, and a database encrypted under the old key cannot be opened.
 #[test]
-#[ignore = "counterexample: see orchestrate/heron-fixall/invariants.md#INV-59"]
 fn inv59_a_present_vault_value_is_never_overwritten() {
     let dir = tempfile::tempdir().unwrap();
     let home = home_in(dir.path(), Vault::Malformed, File::Missing);
