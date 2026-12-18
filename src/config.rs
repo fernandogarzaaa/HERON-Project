@@ -392,11 +392,13 @@ impl LlmConfig {
     /// Keep the key variable from belonging to a different host than the endpoint. An environment key
     /// wins over the saved one, so a known provider's variable left behind after the endpoint changed
     /// would send that provider's key to the new host: a 401 at another known provider, a leaked key at
-    /// a custom one. A known endpoint gets its own provider's variable; any other host gets the neutral
-    /// `HERON_API_KEY`. A variable the user picked themselves is never touched.
+    /// a custom one, and `HERON_API_KEY` left behind by a custom host would be used for a known provider.
+    /// A known endpoint gets its own provider's variable; any other host gets the neutral `HERON_API_KEY`.
+    /// Both directions apply only to the names Heron manages (the provider variables and `HERON_API_KEY`);
+    /// a variable the user picked themselves is never touched.
     pub fn align_key_env(&mut self) {
         let Some(host) = url::Url::parse(&self.base_url).ok().and_then(|u| u.host_str().map(str::to_ascii_lowercase)) else { return };
-        if !PROVIDER_KEY_VARS.iter().any(|(_, var)| *var == self.api_key_env) {
+        if self.api_key_env != "HERON_API_KEY" && !PROVIDER_KEY_VARS.iter().any(|(_, var)| *var == self.api_key_env) {
             return;
         }
         self.api_key_env = PROVIDER_KEY_VARS.iter().find(|(h, _)| *h == host).map_or("HERON_API_KEY", |(_, var)| var).to_string();
@@ -1959,6 +1961,28 @@ mod tests {
         }
         let own = "[llm]\nbase_url = \"http://localhost:11434/v1\"\napi_key_env = \"MY_OWN_KEY\"\n";
         assert_eq!(key_var_after_loading(own), "MY_OWN_KEY", "a variable the owner chose is kept");
+    }
+
+    #[test]
+    fn key_variable_follows_the_endpoint_in_every_direction() {
+        let endpoints = [
+            ("https://openrouter.ai/api/v1", "OPENROUTER_API_KEY"),
+            ("https://api.anthropic.com/v1", "ANTHROPIC_API_KEY"),
+            ("https://api.openai.com/v1", "OPENAI_API_KEY"),
+            ("http://localhost:11434/v1", "HERON_API_KEY"),
+            ("https://llm.example.com/v1", "HERON_API_KEY"),
+        ];
+        let managed = ["OPENROUTER_API_KEY", "ANTHROPIC_API_KEY", "OPENAI_API_KEY", "HERON_API_KEY"];
+        for (url, expected) in endpoints {
+            for start in managed {
+                let mut llm = LlmConfig { base_url: url.into(), api_key_env: start.into(), ..Default::default() };
+                llm.align_key_env();
+                assert_eq!(llm.api_key_env, expected, "{start} at {url}");
+            }
+            let mut own = LlmConfig { base_url: url.into(), api_key_env: "MY_OWN_KEY".into(), ..Default::default() };
+            own.align_key_env();
+            assert_eq!(own.api_key_env, "MY_OWN_KEY", "an owner's variable at {url}");
+        }
     }
 
     #[test]
