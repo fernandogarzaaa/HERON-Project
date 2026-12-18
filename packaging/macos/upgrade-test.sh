@@ -81,8 +81,8 @@ if grep -q "WARNING" "$AUDIT_OUT"; then cat "$AUDIT_OUT" >&2; fail "the audit ch
 
 # 4. The format moved forward, nothing was lost, the snapshot exists.
 AFTER_VERSION=$(q "PRAGMA user_version;")
-# Current format is src/store.rs SCHEMA_VERSION (STEPS ends at to_v13). The fixture starts at 2.
-[ "$AFTER_VERSION" = 13 ] || fail "PRAGMA user_version is $AFTER_VERSION after the upgrade, expected 13"
+# Current format is src/store.rs SCHEMA_VERSION (STEPS ends at to_v14, the evolution tables). The fixture starts at 2.
+[ "$AFTER_VERSION" = 14 ] || fail "PRAGMA user_version is $AFTER_VERSION after the upgrade, expected 14"
 AFTER_COUNTS=$(counts)
 [ "$AFTER_COUNTS" = "$BEFORE_COUNTS" ] || fail "row counts changed:"$'\n'"before:"$'\n'"$BEFORE_COUNTS"$'\n'"after:"$'\n'"$AFTER_COUNTS"
 [ "$(rules_kv)" = "$BEFORE_KV" ] || fail "the allow_rules kv entry changed: $BEFORE_KV -> $(rules_kv)"
