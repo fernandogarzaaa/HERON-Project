@@ -482,6 +482,9 @@ final class ModelDecodingTests: XCTestCase {
         XCTAssertFalse(s.phoneConnected)
         XCTAssertEqual(s.cliModel, "", "the fixture's cli_model")
         XCTAssertEqual([s.provider, s.baseURL, s.model, s.keySource], ["http", "demo", "anthropic/claude-sonnet-5.5", "none"])
+        XCTAssertEqual(s.modelContextLimit, 0)
+        XCTAssertEqual(s.handoffThreshold, 0.82, accuracy: 0.001)
+        XCTAssertEqual(s.organismMaxIterations, 8)
     }
 
     func testSettingsReadTheAPIKeyEndpointButNeverAKey() throws {
