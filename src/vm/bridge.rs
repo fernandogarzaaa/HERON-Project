@@ -271,14 +271,17 @@ impl VmBridge {
 }
 
 pub fn vet(request: &VmRequest, ctx: &ShareContext<'_>) -> Result<(), VmFail> {
-    if request.kind == "macos_desktop" && !matches!(request.op.as_str(), "list" | "status") {
-        return Err(VmFail::Rejected(
-            "macOS desktop VMs (VZMacOSVirtualMachine) are Phase 2 and are not built".into(),
-        ));
-    }
     if request.kind != "linux" && request.kind != "macos_desktop" {
         return Err(VmFail::Rejected("unknown vm kind".into()));
     }
+    super::policy::guard_vm_isolation(
+        &request.kind,
+        &request.op,
+        request.tainted,
+        request.shares.len(),
+        request.gui.as_ref().map(|action| action.action.as_str()),
+    )
+    .map_err(|err| VmFail::Rejected(err.to_string()))?;
     if matches!(
         request.op.as_str(),
         "spawn_ephemeral" | "teardown_ephemeral"
@@ -379,14 +382,46 @@ mod tests {
             "{refused}"
         );
 
-        let mut macos = VmRequest::named("boot", "desktop");
+        let mut macos = VmRequest::named("create", "desk");
         macos.kind = "macos_desktop".into();
+        assert!(bridge.dispatch(macos).await.unwrap().ok);
+        let mut boot = VmRequest::named("boot", "desk");
+        boot.kind = "macos_desktop".into();
+        assert_eq!(
+            bridge.dispatch(boot).await.unwrap().status.unwrap().power,
+            "running"
+        );
+        let mut click = VmRequest::named("gui", "desk");
+        click.kind = "macos_desktop".into();
+        click.gui = Some(GuiAction {
+            action: "click".into(),
+            x: 3,
+            y: 4,
+            ..GuiAction::default()
+        });
+        assert!(bridge.dispatch(click).await.unwrap().ok);
+        let mut shell = VmRequest::named("exec", "desk");
+        shell.kind = "macos_desktop".into();
+        shell.command = "true".into();
         assert!(bridge
-            .dispatch(macos)
+            .dispatch(shell)
             .await
             .unwrap_err()
             .to_string()
-            .contains("VZMacOSVirtualMachine"));
+            .contains("no shell"));
+        let mut tainted = VmRequest::named("shares", "desk");
+        tainted.kind = "macos_desktop".into();
+        tainted.tainted = true;
+        tainted.shares.push(crate::vm::ShareGrant {
+            host_path: workspace.display().to_string(),
+            read_only: true,
+        });
+        assert!(bridge
+            .dispatch(tainted)
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("tainted"));
 
         let mut spawn = VmRequest::named("spawn_ephemeral", "linux");
         spawn.task_id = "../x".into();

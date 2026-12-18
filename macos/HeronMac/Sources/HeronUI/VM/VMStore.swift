@@ -14,6 +14,8 @@ public final class VMStore {
     public var sharePath = ""
     public var taskId = ""
     public var selectedId = "linux"
+    public private(set) var installPhase = ""
+    public private(set) var installFraction: Double?
     public let workspace: String
     private let backend: any HeronVMBackend
     private let heronHome: String
@@ -22,14 +24,23 @@ public final class VMStore {
         self.backend = backend
         self.workspace = workspace
         self.heronHome = heronHome
+        selectedId = backend.kind == .macOSDesktop ? "desktop" : "linux"
+        if let mac = backend as? MacOSDesktopVMBackend {
+            mac.onProgress = { [weak self] event in
+                self?.installPhase = event.phase
+                self?.installFraction = event.fraction
+            }
+        }
     }
+
+    private var persistentId: String { backend.kind == .macOSDesktop ? "desktop" : "linux" }
 
     public var selected: VMInstance? { instances.first { $0.id == selectedId } }
 
     public func refresh() async {
         do {
             instances = try await backend.list()
-            if selected == nil { selectedId = instances.first?.id ?? "linux" }
+            if selected == nil { selectedId = instances.first?.id ?? persistentId }
             error = nil
         } catch {
             self.error = error.localizedDescription
@@ -39,7 +50,7 @@ public final class VMStore {
     public func create() async {
         await run {
             let resources = VMResources(cpu: cpu, memoryMib: memoryGiB * 1024, diskGib: diskGiB)
-            let instance = try await backend.create(VMCreateSpec(id: "linux", resources: resources))
+            let instance = try await backend.create(VMCreateSpec(id: persistentId, resources: resources))
             selectedId = instance.id
         }
     }
@@ -72,7 +83,11 @@ public final class VMStore {
         await act { try await backend.setShares(id: selectedId, grants: grants) }
     }
 
-    public func saveGolden() async { await act { try await backend.promoteGolden(id: "linux") } }
+    public func saveGolden() async { await act { try await backend.promoteGolden(id: persistentId) } }
+
+    public func attachConsole(_ view: VZVirtualMachineView) {
+        (backend as? MacOSDesktopVMBackend)?.attachConsole(view)
+    }
 
     public func spawnTask() async {
         await run {
@@ -96,8 +111,10 @@ public final class VMStore {
         do {
             try await body()
             error = nil
+            installFraction = nil
             await refresh()
         } catch {
+            installFraction = nil
             self.error = error.localizedDescription
         }
     }

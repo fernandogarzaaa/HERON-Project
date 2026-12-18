@@ -40,6 +40,19 @@ public enum VMPathPolicy {
         home.appendingPathComponent("vms/linux/images/ubuntu-24.04-server-cloudimg-arm64.img")
     }
 
+    public static func macosMachineDirectory(home: URL, id: String) throws -> URL {
+        try requireVMIdentifier(id)
+        return home.appendingPathComponent("vms/macos/\(id)", isDirectory: true)
+    }
+
+    public static func macosGoldenDirectory(home: URL) -> URL {
+        home.appendingPathComponent("vms/macos/golden", isDirectory: true)
+    }
+
+    public static func macosImageDirectory(home: URL) -> URL {
+        home.appendingPathComponent("vms/macos/images", isDirectory: true)
+    }
+
     /// A shared folder must already exist inside the working folder, and must not be or cover
     /// Heron's home, a personal store, or a secret-named path.
     public static func checkShare(path: URL, workspace: URL, heronHome: URL, userHome: URL?) throws {

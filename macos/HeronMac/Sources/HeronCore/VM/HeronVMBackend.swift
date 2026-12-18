@@ -19,8 +19,9 @@ public struct VMGuiResult: Sendable, Equatable {
     public var pngBase64: String
 }
 
-/// The seam both backends implement. Linux ships now. The macOS desktop backend
-/// refuses every call until Phase 2 fills in `VZMacOSVirtualMachine`.
+/// The seam both backends implement. Linux uses a generic `VZVirtualMachine`.
+/// The macOS desktop backend is the `VZMacOSVirtualMachine` guest: a `VZVirtualMachine`
+/// with a Mac platform, boot loader, and installer.
 @MainActor
 public protocol HeronVMBackend: AnyObject {
     var kind: VMBackendKind { get }
@@ -45,9 +46,10 @@ public protocol HeronVMBackend: AnyObject {
 
 public extension HeronVMBackend {
     func perform(_ request: VMHostRequest) async -> VMHostResult {
-        if request.kind == VMBackendKind.macOSDesktop.rawValue {
-            return VMHostResult(id: request.id, ok: false, error: MacOSDesktopVMBackend.phase2Message)
-        }
+        await dispatchVM(request)
+    }
+
+    func dispatchVM(_ request: VMHostRequest) async -> VMHostResult {
         do {
             var status: VMInstance? = nil
             var stdout = ""

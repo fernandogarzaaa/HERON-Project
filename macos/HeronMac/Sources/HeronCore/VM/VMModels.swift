@@ -11,9 +11,14 @@ public enum VMBackendKind: String, Codable, Sendable, CaseIterable {
         }
     }
 
-    /// Symbols the Phase 2 backend will use. They are named now so the seam does not move.
+    /// Virtualization types the macOS desktop guest is built from. `VZMacOSVirtualMachine` is the
+    /// seam's name for a `VZVirtualMachine` configured with `VZMacPlatformConfiguration`.
     public var phase2Symbols: [String] {
-        ["VZMacOSVirtualMachine", "VZMacPlatformConfiguration", "VZMacOSBootLoader"]
+        [
+            "VZMacOSVirtualMachine", "VZMacPlatformConfiguration", "VZMacOSBootLoader",
+            "VZMacOSConfigurationRequirements", "VZMacHardwareModel", "VZMacMachineIdentifier",
+            "VZMacAuxiliaryStorage", "VZMacOSRestoreImage", "VZMacOSInstaller", "VZMacGraphicsDeviceConfiguration",
+        ]
     }
 }
 
@@ -154,7 +159,9 @@ public struct VMHostRequest: Codable, Sendable {
     public var home: String
     public var workspace: String
 
-    public init(id: String = "", op: String, vmId: String = "linux", kind: String = "linux", taskId: String = "", resources: VMResources = .persistentDefault, image: String = "", shares: [VMShareGrant] = [], command: String = "", timeoutSecs: Int = 30, gui: GuiAction? = nil, home: String = "", workspace: String = "") {
+    public var tainted: Bool
+
+    public init(id: String = "", op: String, vmId: String = "linux", kind: String = "linux", taskId: String = "", resources: VMResources = .persistentDefault, image: String = "", shares: [VMShareGrant] = [], command: String = "", timeoutSecs: Int = 30, gui: GuiAction? = nil, home: String = "", workspace: String = "", tainted: Bool = false) {
         self.id = id
         self.op = op
         self.vmId = vmId
@@ -168,6 +175,7 @@ public struct VMHostRequest: Codable, Sendable {
         self.gui = gui
         self.home = home
         self.workspace = workspace
+        self.tainted = tainted
     }
 }
 

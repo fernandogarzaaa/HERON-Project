@@ -296,7 +296,8 @@ public final class LinuxVMBackend: HeronVMBackend {
             for dir in names where dir.lastPathComponent != "images" && dir.lastPathComponent != "golden" {
                 let config = dir.appendingPathComponent("config.json")
                 guard let data = try? Data(contentsOf: config),
-                      let instance = try? JSONDecoder.heron.decode(VMInstance.self, from: data) else { continue }
+                      let instance = try? JSONDecoder.heron.decode(VMInstance.self, from: data),
+                      instance.kind == .linux else { continue }
                 if slots[instance.id] == nil { slots[instance.id] = Slot(instance: instance) }
             }
         }

@@ -176,6 +176,30 @@ fn secret_roots(ctx: &ShareContext<'_>) -> Vec<PathBuf> {
     roots
 }
 
+/// A macOS desktop VM has no host shell. A tainted run cannot mount a host folder.
+/// Ephemeral clones never receive a share. `gui_action` is the action name when `op` is `gui`.
+pub fn guard_vm_isolation(
+    kind: &str,
+    op: &str,
+    tainted: bool,
+    share_count: usize,
+    gui_action: Option<&str>,
+) -> Result<()> {
+    if kind == "macos_desktop" && op == "exec" {
+        bail!("the macOS desktop VM has no shell, so Heron will not run this on the host");
+    }
+    if kind == "macos_desktop" && gui_action == Some("launch_browser") {
+        bail!("the macOS desktop VM has no browser launcher, so Heron will not touch the host");
+    }
+    if op == "spawn_ephemeral" && share_count > 0 {
+        bail!("an ephemeral VM cannot mount a host folder");
+    }
+    if tainted && share_count > 0 && matches!(op, "create" | "shares" | "spawn_ephemeral") {
+        bail!("a tainted run cannot mount a host folder into the VM");
+    }
+    Ok(())
+}
+
 pub fn secret_component(name: &str) -> bool {
     let n = name.to_ascii_lowercase();
     const EXACT: &[&str] = &[
@@ -296,6 +320,23 @@ mod tests {
         );
         assert!(validate_vm_id("linux").is_ok());
         assert!(validate_vm_id("images").is_err());
+    }
+
+    #[test]
+    fn tainted_runs_cannot_mount_host_folders_or_leave_the_guest() {
+        assert!(guard_vm_isolation("macos_desktop", "shares", true, 1, None).is_err());
+        assert!(guard_vm_isolation("linux", "create", true, 1, None).is_err());
+        assert!(guard_vm_isolation("macos_desktop", "shares", false, 1, None).is_ok());
+        assert!(guard_vm_isolation("macos_desktop", "spawn_ephemeral", false, 1, None).is_err());
+        assert!(guard_vm_isolation("linux", "spawn_ephemeral", false, 0, None).is_ok());
+        let shell = guard_vm_isolation("macos_desktop", "exec", false, 0, None).unwrap_err();
+        assert!(shell.to_string().contains("no shell"));
+        assert!(shell.to_string().contains("will not run this on the host"));
+        let browser = guard_vm_isolation("macos_desktop", "gui", false, 0, Some("launch_browser"))
+            .unwrap_err();
+        assert!(browser.to_string().contains("will not touch the host"));
+        assert!(guard_vm_isolation("macos_desktop", "gui", true, 0, Some("click")).is_ok());
+        assert!(guard_vm_isolation("linux", "exec", true, 0, None).is_ok());
     }
 
     #[test]
