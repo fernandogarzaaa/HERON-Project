@@ -102,17 +102,63 @@ public final class IntelligenceStore {
     public func executionAction(_ request: IntelligenceRequest) async {
         await perform { detail = try await fetch(request) }
     }
+    public struct Drafting: Equatable, Sendable {
+        public let task: Int
+        public let message: String
+        fileprivate let known: Set<String>
+    }
+    /// Set while a slow model proposal is still being written by the core. The draft is stored on the core's
+    /// side, so it appears in the task's executions whether or not this sheet stays open.
+    public private(set) var drafting: Drafting?
+    private var draftingToken = 0
+
     public func propose(task: Int, instruction: String) async {
-        await createExecution(.proposePlan(task, project: selectedProject, instruction: instruction))
+        await perform {
+            stopDrafting()
+            let before = try await fetch(.taskExecutions(task), as: Executions.self).executions.map(\.id)
+            let answer = try await client.intelligence(.proposePlan(task, project: selectedProject, instruction: instruction))
+            switch try PlanProposalOutcome.decode(answer) {
+            case .draft(let execution):
+                try await show(execution.id)
+            case let .drafting(task, message):
+                let text = message.isEmpty || message.hasPrefix("The plan is still") ? "Heron is still drafting the plan\u{2026}" : message
+                drafting = Drafting(task: task, message: text, known: Set(before))
+            }
+        }
+    }
+    private func show(_ id: String) async throws {
+        detail = try await fetch(.execution(id))
+        executions = try await fetch(.executions(selectedProject), as: Executions.self).executions
+    }
+    /// Polls the core for the draft of a slow proposal until it appears, `attempts` runs out, or the sheet
+    /// calls `stopDrafting`. A poll that was in flight when that happened is dropped.
+    public func pollDrafting(every interval: Duration = .seconds(3), attempts: Int = 100) async {
+        guard let started = drafting else { return }
+        let token = draftingToken
+        for _ in 0..<attempts {
+            try? await Task.sleep(for: interval)
+            guard !Task.isCancelled, token == draftingToken else { return }
+            let found = try? await fetch(.taskExecutions(started.task), as: Executions.self).executions
+                .first { !started.known.contains($0.id) }
+            guard token == draftingToken else { return }
+            if let found {
+                do { try await show(found.id); error = nil } catch { self.error = error.localizedDescription }
+                drafting = nil
+                return
+            }
+        }
+        guard token == draftingToken else { return }
+        drafting = nil
+        error = "The plan is taking longer than expected. It will appear in this task's plans when it is ready."
+    }
+    public func stopDrafting() {
+        draftingToken += 1
+        drafting = nil
     }
     public func createDraft(task: Int, body: IntelligenceJSON) async {
-        await createExecution(.createPlan(task, body))
-    }
-    private func createExecution(_ request: IntelligenceRequest) async {
         await perform {
-            let execution = try await fetch(request, as: IntelligenceExecution.self)
-            detail = try await fetch(.execution(execution.id))
-            executions = try await fetch(.executions(selectedProject), as: Executions.self).executions
+            let execution = try await fetch(.createPlan(task, body), as: IntelligenceExecution.self)
+            try await show(execution.id)
         }
     }
     public func editDraft(id: String, body: IntelligenceJSON) async {

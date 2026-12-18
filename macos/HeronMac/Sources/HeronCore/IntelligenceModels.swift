@@ -138,3 +138,19 @@ public extension IntelligenceJSON {
         return String(decoding: data, as: UTF8.self)
     }
 }
+
+/// What `POST /api/tasks/{id}/plan` answers to a model proposal: the draft itself, or 202 when the model
+/// outlasted the core's wait and the draft will show up in the task's executions later.
+public enum PlanProposalOutcome: Equatable, Sendable {
+    case draft(IntelligenceExecution)
+    case drafting(task: Int, message: String)
+
+    private struct Pending: Decodable { let status: String; let task_id: Int; let message: String? }
+
+    public static func decode(_ data: Data) throws -> PlanProposalOutcome {
+        if let pending = try? JSONDecoder().decode(Pending.self, from: data), pending.status == "proposing" {
+            return .drafting(task: pending.task_id, message: pending.message ?? "")
+        }
+        return .draft(try JSONDecoder().decode(IntelligenceExecution.self, from: data))
+    }
+}

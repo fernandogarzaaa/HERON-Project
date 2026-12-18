@@ -35,7 +35,7 @@ actor PreviewIntelligence {
             bindings[session] = project
             return try encoded(["project_id": project])
         case .sessionProject(let session): return try encoded(["project_id": bindings[session]])
-        case .executions: return try encoded(["executions": [IntelligenceExecution]()])
+        case .executions, .taskExecutions: return try encoded(["executions": [IntelligenceExecution]()])
         case .triggers: return try encoded(["triggers": [IntelligenceJSON]()])
         default: throw CoreError.failed("This preview operation has not been implemented. No work was started.")
         }
