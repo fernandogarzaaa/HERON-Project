@@ -1376,6 +1376,39 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
+    async fn chatter_in_the_dm_does_not_lock_the_owner_out_of_pairing_but_real_guesses_do() {
+        const CHATTER: [&str; 6] = ["hey there", "hello you", "thank you", "are you up", "see you ok", "ok thanks"];
+        assert!(CHATTER.iter().all(|t| t.chars().filter(char::is_ascii_alphanumeric).count() == 8));
+        let (_dir, app, _llm) = app_with(vec![]).await;
+        turn_on(&app.store, Some(Surface::Slack)).unwrap();
+        let code = pairing_code(&app.store, Surface::Slack).unwrap();
+        let rec = Arc::new(Recorder::default());
+        let gateway = Gateway::new(app.clone(), Surface::Slack, "T1", rec.clone()).unwrap();
+        let dm = |text: &str| {
+            let mut h = heard(Surface::Slack, "UOWNER", "D1", text);
+            h.direct = true;
+            h
+        };
+        for chatter in CHATTER {
+            gateway.hear(dm(chatter)).await;
+        }
+        for guess in ["deadbeef", "12345678", "ABCDEF01", "00000000", "ffffffff"] {
+            assert_ne!(guess, code);
+            gateway.hear(dm(guess)).await;
+        }
+        gateway.hear(dm(&code)).await;
+        assert!(rec.posts.lock().unwrap().is_empty(), "five wrong eight-digit guesses lock the code, even the right one");
+        assert!(owner(&app.store, Surface::Slack).is_none());
+
+        let code = pairing_code(&app.store, Surface::Slack).unwrap();
+        for chatter in CHATTER {
+            gateway.hear(dm(chatter)).await;
+        }
+        gateway.hear(dm(&code.to_ascii_lowercase())).await;
+        assert!(rec.posts.lock().unwrap()[0].2.starts_with("Paired."), "the code still works after chatter, in any case");
+    }
+
+    #[tokio::test]
     async fn a_person_taken_off_the_list_mid_turn_does_not_get_the_reply() {
         let (_dir, app, _llm) = app_with(vec![]).await;
         turn_on(&app.store, Some(Surface::Slack)).unwrap();
