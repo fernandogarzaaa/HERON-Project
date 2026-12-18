@@ -90,7 +90,8 @@ public protocol CoreClientProtocol: Sendable {
     func addAgent(name: String) async throws -> NamedAgent                   // POST /api/agents
     /// `POST /api/agents/{id}`. The ceiling is the one the screen already clamped to the desktop mode.
     /// `voice` is sent only when the screen chose one. Nil leaves the agent's voice as it is.
-    func editAgent(id: String, instructions: String, ceiling: PermissionMode, voice: AgentVoice?) async throws -> NamedAgent
+    /// `model`: nil leaves the agent's model as it is, an empty string clears it (Same as Heron).
+    func editAgent(id: String, instructions: String, ceiling: PermissionMode, voice: AgentVoice?, model: String?) async throws -> NamedAgent
     func archiveAgent(id: String) async throws                               // DELETE /api/agents/{id}
 
     // Persona and first run
@@ -205,8 +206,8 @@ public extension CoreClientProtocol {
         try await sendMessage(sessionID: sessionID, message: message, title: title, agent: nil)
     }
 
-    /// Edit instructions and the ceiling and leave the voice as it is.
+    /// Edit instructions and the ceiling and leave the voice and the model as they are.
     func editAgent(id: String, instructions: String, ceiling: PermissionMode) async throws -> NamedAgent {
-        try await editAgent(id: id, instructions: instructions, ceiling: ceiling, voice: nil)
+        try await editAgent(id: id, instructions: instructions, ceiling: ceiling, voice: nil, model: nil)
     }
 }

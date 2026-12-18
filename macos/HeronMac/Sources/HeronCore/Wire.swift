@@ -373,12 +373,13 @@ public enum CoreWire {
         var instructions: String?
         var modeCeiling: String
         var voice: AgentVoiceDTO?
+        var model: String?
 
         func agent() throws -> NamedAgent {
             let voice = AgentVoice(engine: filled(voice?.engine) ?? AgentVoice.kokoro,
                                    voiceID: filled(voice?.voiceId) ?? AgentVoice.defaultVoiceID)
             return NamedAgent(id: id, name: name, callNames: callNames ?? [], instructions: instructions ?? "",
-                              modeCeiling: try CoreWire.mode(modeCeiling), voice: voice)
+                              modeCeiling: try CoreWire.mode(modeCeiling), voice: voice, model: filled(model))
         }
     }
 

@@ -154,16 +154,19 @@ public struct NamedAgent: Sendable, Equatable, Identifiable, Hashable {
     public var instructions: String
     public var modeCeiling: PermissionMode
     public var voice: AgentVoice
+    /// A model name on the configured provider. nil runs on Heron's own model.
+    public var model: String?
 
     public var isDefault: Bool { id == Self.defaultID }
 
-    public init(id: String, name: String, callNames: [String], instructions: String, modeCeiling: PermissionMode, voice: AgentVoice = .kokoroDefault) {
+    public init(id: String, name: String, callNames: [String], instructions: String, modeCeiling: PermissionMode, voice: AgentVoice = .kokoroDefault, model: String? = nil) {
         self.id = id
         self.name = name
         self.callNames = callNames
         self.instructions = instructions
         self.modeCeiling = modeCeiling
         self.voice = voice
+        self.model = model
     }
 
     /// The same id the core makes from a display name: lowercase letters, digits and single hyphens.
@@ -178,6 +181,13 @@ public struct NamedAgent: Sendable, Equatable, Identifiable, Hashable {
         }
         while id.hasSuffix("-") { id.removeLast() }
         return String(id.prefix(40))
+    }
+
+    /// The core's check on a model name: short, no spaces or control characters, no leading dash.
+    public static func isValidModelName(_ name: String) -> Bool {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        return !trimmed.isEmpty && trimmed.count <= 80 && !trimmed.hasPrefix("-")
+            && !trimmed.unicodeScalars.contains { $0.properties.isWhitespace || $0.properties.generalCategory == .control }
     }
 
     /// Names the core refuses for an agent or a call name.

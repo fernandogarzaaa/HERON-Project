@@ -727,7 +727,7 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
         }
     }
 
-    public func editAgent(id: String, instructions: String, ceiling: PermissionMode, voice: AgentVoice?) async throws -> NamedAgent {
+    public func editAgent(id: String, instructions: String, ceiling: PermissionMode, voice: AgentVoice?, model: String?) async throws -> NamedAgent {
         try with { d in
             if id == NamedAgent.defaultID { throw CoreError.failed("Heron is edited in Settings.") }
             guard let index = d.namedAgents.firstIndex(where: { $0.id == id }) else { throw CoreError.notFound }
@@ -736,6 +736,13 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
                     throw CoreError.failed(voice.voiceID == "owner" ? "Record your own voice before an agent can use it." : "Unknown voice.")
                 }
                 d.namedAgents[index].voice = voice
+            }
+            if let model {
+                let trimmed = model.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard NamedAgent.isValidModelName(trimmed) || trimmed.isEmpty else {
+                    throw CoreError.failed("That is not a model name: no spaces, no leading dash, at most 80 characters.")
+                }
+                d.namedAgents[index].model = trimmed.isEmpty ? nil : trimmed
             }
             d.namedAgents[index].instructions = instructions
             // The screen clamps first. The stub clamps again, so a direct call cannot raise the ceiling either.
