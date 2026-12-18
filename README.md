@@ -78,7 +78,7 @@ irm https://raw.githubusercontent.com/fernandogarzaaa/HERON-Project/v0.4.1/scrip
 
 Or download [Heron-Setup-windows-x64.exe](https://github.com/fernandogarzaaa/HERON-Project/releases/download/v0.4.1/Heron-Setup-windows-x64.exe) and run it (no administrator rights needed), or unzip [Heron-windows-x64.zip](https://github.com/fernandogarzaaa/HERON-Project/releases/download/v0.4.1/Heron-windows-x64.zip) anywhere and open `Heron.exe`.
 
-**Linux** (x86_64, requires fontconfig and OpenGL runtime libraries; unqualified)
+**Linux** (x86_64; unqualified)
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/fernandogarzaaa/HERON-Project/v0.4.1/scripts/install.sh | sh
@@ -88,13 +88,13 @@ Then connect a model. The main path is a CLI you already use: install Claude Cod
 
 Notes for the preview:
 - On Windows and Linux, Heron keeps its earlier behaviour and shows no risk notice. Windows binaries are unsigned and SmartScreen may require More info → Run anyway; Windows also has no command sandbox.
-- The native Slint desktop does not require the WebView2 runtime.
+- The window is the Mac app. Windows and Linux packages are the command-line tool.
 - Your data lives in the `.heron` folder in your home folder. Uninstalling Heron leaves it in place.
 - To remove Heron: drag it out of Applications (macOS), use "Add or remove programs" or delete `%LOCALAPPDATA%\Programs\Heron` (Windows), or run `~/.local/share/heron/install.sh --uninstall` (Linux).
 
 ### Build from source
 
-Needs [Rust](https://rustup.rs). On Linux install the fontconfig, X11/XCB, xkbcommon, OpenGL development and SSL libraries listed in [Slint packaging notes](packaging/slint-packaging-notes.md); WebKitGTK is not required.
+Needs [Rust](https://rustup.rs). On Linux install `pkg-config` and `libssl-dev`.
 
 ```bash
 ./packaging/macos/build-app.sh
@@ -281,8 +281,7 @@ src/
   ambient.rs      background observer: activity journal and derived awareness
   app.rs          wiring, settings, scheduler, observer and reflection loops
   main.rs         command-line application
-  bin/desktop/    native Slint window, chat, sidebar, setup and views
-assets/index.html legacy web interface (not embedded in native desktop)
+assets/index.html legacy web interface served by `heron serve`
 ```
 
 ## Development
@@ -296,10 +295,10 @@ cargo run --example mock_llm -- 8089
 ```
 
 ```bash
-HERON_BASE_URL=http://127.0.0.1:8089/v1 HERON_API_KEY=x HERON_HOME=/tmp/heron-dev cargo run --features desktop --bin heron-desktop
+HERON_BASE_URL=http://127.0.0.1:8089/v1 HERON_API_KEY=x HERON_HOME=/tmp/heron-dev cargo run -- run "hello"
 ```
 
-The mock server is a tiny OpenAI-compatible endpoint that drives real tool calls, for working on the app without a model account. Linux desktop builds need the Slint libraries documented in [packaging/slint-packaging-notes.md](packaging/slint-packaging-notes.md).
+The mock server is a tiny OpenAI-compatible endpoint that drives real tool calls, for working on the agent without a model account.
 
 ## Measured, not claimed
 
@@ -318,7 +317,7 @@ runs a built-in, deterministic test of the memory retrieval layer: 30 facts, 34 
 
 The built-in column is the same on every system. The neural column was also the same (31 and 33 of 34) on the Linux, macOS and Windows build machines in the latest run; the model's arithmetic is not guaranteed to be bit-identical on every processor, so a question either way is possible elsewhere.
 
-The built-in method needs nothing and tolerates misspellings, but misses questions that share no words with the answer ("what is her job" → "landscape architect"). The neural model (all-MiniLM-L6-v2, run locally; the approach comes from the ADAM project) fixes those but is not typo-tolerant on its own, so Heron fuses both with keyword search. It is an optional build feature (`cargo build --features desktop,neural`; on Linux this needs glibc 2.38 or newer, for example Ubuntu 24.04) and a switch in Settings; the model (about 23 MB) is downloaded once, on first use. The test suite fails if the default numbers regress. This measures retrieval only — not a model's reasoning, and not Heron against other agents.
+The built-in method needs nothing and tolerates misspellings, but misses questions that share no words with the answer ("what is her job" → "landscape architect"). The neural model (all-MiniLM-L6-v2, run locally; the approach comes from the ADAM project) fixes those but is not typo-tolerant on its own, so Heron fuses both with keyword search. It is an optional build feature (`cargo build --features neural`; on Linux this needs glibc 2.38 or newer, for example Ubuntu 24.04) and a switch in Settings; the model (about 23 MB) is downloaded once, on first use. The test suite fails if the default numbers regress. This measures retrieval only — not a model's reasoning, and not Heron against other agents.
 
 Platform verification: every push runs the test suite and builds the desktop app on Linux, macOS and Windows machines (see the CI badge). Before that, the suite was run natively on Linux and as Windows executables under Wine. Only macOS is qualified for the research preview; Windows and Linux are built and tested but unqualified.
 

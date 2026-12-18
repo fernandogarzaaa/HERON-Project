@@ -27,9 +27,9 @@ jobs:
       - name: Select Xcode 26.3
         if: runner.os == 'macOS'
         run: sudo xcode-select --switch /Applications/Xcode_26.3.app/Contents/Developer
-      - name: Linux libraries for the Slint window
+      - name: Linux libraries
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y libfontconfig-dev libxkbcommon-dev libxkbcommon-x11-dev libxcb-shape0-dev libxcb-xfixes0-dev libx11-dev libx11-xcb-dev libxcursor-dev libxi-dev libasound2-dev libssl-dev pkg-config
+        run: sudo apt-get update && sudo apt-get install -y libssl-dev pkg-config
       - name: Tests
         run: cargo test --locked
         env:
@@ -44,23 +44,6 @@ jobs:
         # Exercise the real OS backend with disposable, profile-isolated keys.
         # Keep this required: a locked/unavailable backend is not a passing gate.
         run: cargo test --locked --lib -- --ignored --exact config::tests::connector_vault_live_round_trip oauth::tests::reconnecting_the_same_account_keeps_its_data_vault_live
-      - name: Build the desktop app
-        run: cargo build --locked --features desktop --bins
-      - name: Desktop bridge and SSE tests
-        run: cargo test --locked --features desktop --bin heron-desktop
-      - name: Capture Slint headless UI snapshots
-        if: runner.os == 'Linux'
-        run: cargo test --locked --features desktop --bin heron-desktop window_layout_tests::main_window_lays_out_and_renders_without_a_binding_loop -- --exact --nocapture
-        env:
-          HERON_UI_SNAPSHOTS_DIR: target/ui-snapshots
-      - name: Upload UI snapshot evidence
-        if: runner.os == 'Linux'
-        uses: actions/upload-artifact@v4
-        with:
-          name: slint-ui-snapshots-${{ github.sha }}
-          path: target/ui-snapshots/*.bmp
-          if-no-files-found: error
-          retention-days: 14
       - name: Linux installer smoke test
         if: runner.os == 'Linux'
         run: bash tests/linux-install-smoke.sh

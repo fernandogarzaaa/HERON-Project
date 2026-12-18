@@ -765,32 +765,23 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_search_result_says_which_rankings_found_it_and_the_window_labels_it() {
+    async fn a_search_result_says_which_rankings_found_it() {
         let m = mem();
         m.save("Project Falcon ships its beta in March", "project", "work", 0.7, "").await.unwrap();
-        // Read a result the way the desktop window does: from the JSON the core serves.
-        let label = |item: &MemoryItem| {
-            let shown: crate::ui::views::MemoryItem = serde_json::from_value(serde_json::to_value(item).unwrap()).unwrap();
-            crate::ui::views::memory_meta(&shown, now_ts())
-        };
 
         // The same words in much the same sentence: two rankings agree.
         let close = m.search("when does Project Falcon ship its beta", 3).await.unwrap();
         assert_eq!(close[0].matched, ["words", "likeness"]);
         assert!(close[0].score.unwrap() < 0.1, "a score is a small number, not a closeness from 0 to 1");
-        assert!(label(&close[0]).ends_with(" Recalled because it was close to your search"), "{}", label(&close[0]));
-        assert!(!label(&close[0]).contains(".."), "{}", label(&close[0]));
 
         // Misspelt: no word in common, so only the likeness ranking finds it.
         let loose = m.search("projct falcn", 3).await.unwrap();
         assert_eq!(loose[0].matched, ["likeness"]);
-        assert!(label(&loose[0]).ends_with(" Recalled as a loose match for your search"), "{}", label(&loose[0]));
 
-        // The list of all memories has no rankings, so it says nothing about a search.
+        // The list of all memories has no rankings, so the served JSON omits them.
         let listed = m.store.list_memories(None, 10).unwrap();
         assert!(listed[0].matched.is_empty());
         assert!(!serde_json::to_string(&listed[0]).unwrap().contains("matched"));
-        assert!(!label(&listed[0]).contains("Recalled"));
     }
 
     #[tokio::test]
