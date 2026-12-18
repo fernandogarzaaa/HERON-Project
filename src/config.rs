@@ -280,6 +280,9 @@ pub struct AgentConfig {
     /// Shell used for commands: "powershell", "pwsh", "cmd", "bash", "zsh", ... Empty = the system default
     /// (PowerShell on Windows, bash elsewhere). The HERON_SHELL environment variable overrides it.
     pub shell: String,
+    /// Where `shell` runs. `host` (the default) uses this computer. `vm` uses the Linux VM and
+    /// refuses the command when that VM is not running, instead of running it here.
+    pub shell_backend: String,
     /// Extra environment variables commands may see, by name. Commands get a short fixed list (PATH,
     /// HOME, language and time zone, temporary folders, toolchain locations) and nothing else, so
     /// tokens and cloud keys in your environment are not handed to whatever is run. Add a name here
@@ -539,6 +542,7 @@ impl Default for AgentConfig {
             max_tool_output_chars: 30_000,
             notify_command: String::new(),
             shell: String::new(),
+            shell_backend: "host".into(),
             shell_env: vec![],
             sandbox: "auto".into(),
             browser: String::new(),
@@ -603,6 +607,9 @@ impl AgentConfig {
         if self.deny_local_ports.contains(&0) {
             bail!("Port 0 can't be denied.");
         }
+        if !matches!(self.shell_backend.as_str(), "" | "host" | "vm") {
+            bail!("shell_backend must be \"host\" or \"vm\".");
+        }
         if !self.handoff_threshold.is_finite() || self.handoff_threshold <= 0.0 || self.handoff_threshold > 1.0 {
             bail!("handoff_threshold must be greater than 0 and at most 1.");
         }
@@ -610,6 +617,16 @@ impl AgentConfig {
             bail!("organism_max_iterations must be at least 1.");
         }
         Ok(())
+    }
+
+    /// `host` or `vm`. An empty value, from a config written before this setting existed, is `host`.
+    /// Anything else is `invalid`, and the shell then refuses to run rather than guessing.
+    pub fn shell_target(&self) -> &'static str {
+        match self.shell_backend.as_str() {
+            "" | "host" => "host",
+            "vm" => "vm",
+            _ => "invalid",
+        }
     }
 }
 
@@ -1864,6 +1881,7 @@ context_tokens = 100000
 auto_memory = true
 notify_command = ""                  # e.g. 'notify-send Heron "$HERON_MESSAGE"'; without it, only the Mac app shows banners
 shell_env = []                       # extra variables commands may see, e.g. ["GITHUB_TOKEN"]; others are withheld
+shell_backend = "host"               # "host" runs commands here; "vm" runs them in the Linux VM and refuses if it is down
 daily_token_limit = 0                # your own cap per day; 0 = none. Heron economises as it runs down
 monthly_token_limit = 0              # the same, per calendar month
 routing = "auto"                     # send short, simple requests to fast_model when one is set; "off" = never
@@ -2101,6 +2119,9 @@ mod tests {
         assert!(with(|a| a.deny_local_ports = vec![1, 8080, 65535]).is_ok());
         assert_eq!(with(|a| a.deny_local_ports = vec![8080, 0]).unwrap_err(), "Port 0 can't be denied.");
         assert!(with(|a| a.egress_allow = vec![]).is_ok());
+        assert!(with(|a| a.shell_backend = "vm".into()).is_ok());
+        assert!(with(|a| a.shell_backend = String::new()).is_ok());
+        assert_eq!(with(|a| a.shell_backend = "docker".into()).unwrap_err(), "shell_backend must be \"host\" or \"vm\".");
 
         for good in ["example.com", "Index.Crates.io", "a-b.example.co.uk", "*.crates.io", "*.a.b", "localhost", "xn--bcher-kva.example"] {
             validate_egress_host(good).unwrap_or_else(|e| panic!("{good}: {e}"));

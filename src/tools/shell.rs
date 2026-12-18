@@ -26,6 +26,11 @@ fn sandbox_grants(ctx: &ToolCtx) -> Vec<crate::sandbox::ReadGrant> {
 async fn run(args: &Value, ctx: &ToolCtx) -> Result<String> {
     let command = arg_str(args, "command")?;
     let timeout = opt_i64(args, "timeout_secs").unwrap_or(ctx.cfg.agent.tool_timeout_secs as i64).clamp(1, 1800) as u64;
+    match ctx.cfg.agent.shell_target() {
+        "vm" => return crate::vm::exec_in_vm(command, timeout, ctx).await,
+        "host" => {}
+        _ => anyhow::bail!("shell_backend must be \"host\" or \"vm\", so Heron will not run this on the host"),
+    }
     // Windows: PowerShell, falling back to cmd.exe on systems without it. Elsewhere: bash, falling back to sh.
     #[cfg(windows)]
     let candidates: [(&str, &[&str]); 2] = [("powershell.exe", &["-NoProfile", "-NonInteractive", "-Command"]), ("cmd.exe", &["/C"])];
@@ -1693,5 +1698,68 @@ pub(crate) mod tests {
             let out = sh(&ctx, &format!("cat {}", q(other))).await;
             assert!(!out.contains("NOT-GRANTED") && out.contains("[exit code"), "{}: {out}", other.display());
         }
+    }
+}
+
+#[cfg(test)]
+mod vm_target {
+    use super::*;
+    use crate::memory::Memory;
+    use crate::store::Store;
+    use crate::vm::MockRuntime;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
+
+    fn vm_ctx(home: &std::path::Path, workspace: &std::path::Path, backend: &str, tainted: bool) -> ToolCtx {
+        let agent = crate::config::AgentConfig { shell_backend: backend.into(), sandbox: "off".into(), ..crate::config::AgentConfig::default() };
+        let cfg = crate::config::Config { home: home.to_path_buf(), agent, ..crate::config::Config::default() };
+        let store = Store::in_memory().unwrap();
+        ToolCtx {
+            workspace: workspace.to_path_buf(),
+            memory: Memory::new(store.clone(), None),
+            store,
+            session_id: "vm".into(),
+            cfg: Arc::new(cfg),
+            tainted: Arc::new(AtomicBool::new(tainted)),
+            seen_urls: Default::default(),
+        }
+    }
+
+    #[tokio::test]
+    async fn a_vm_shell_does_not_fall_back_to_the_host() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("home");
+        let workspace = dir.path().join("ws");
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::create_dir_all(&workspace).unwrap();
+        let ctx = vm_ctx(&home, &workspace, "vm", true);
+        let err = run(&json!({"command": "touch ran-on-host"}), &ctx).await.unwrap_err();
+        assert!(err.to_string().contains("will not run this on the host"), "{err}");
+        assert!(!workspace.join("ran-on-host").exists());
+        assert!(ctx.tainted.load(Ordering::SeqCst));
+        let invalid = vm_ctx(&home, &workspace, "docker", false);
+        let err = run(&json!({"command": "touch ran-on-host"}), &invalid).await.unwrap_err();
+        assert!(err.to_string().contains("will not run this on the host"), "{err}");
+        assert!(!workspace.join("ran-on-host").exists());
+    }
+
+    #[tokio::test]
+    async fn a_vm_shell_uses_the_runtime_and_does_not_touch_the_host() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("home");
+        let workspace = dir.path().join("ws");
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::create_dir_all(&workspace).unwrap();
+        let bridge = crate::vm::attach(&home, &workspace, crate::events::EventBus::new());
+        let mock = Arc::new(MockRuntime::new(home.clone()));
+        bridge.install_mock(mock.clone());
+        bridge.dispatch(crate::vm::VmRequest::named("create", "linux")).await.unwrap();
+        bridge.dispatch(crate::vm::VmRequest::named("boot", "linux")).await.unwrap();
+        let ctx = vm_ctx(&dunce::canonicalize(&home).unwrap(), &workspace, "vm", true);
+        let out = run(&json!({"command": "touch ran-on-host"}), &ctx).await.unwrap();
+        assert!(out.contains("vm-ok"), "{out}");
+        assert!(!workspace.join("ran-on-host").exists());
+        assert_eq!(mock.commands(), vec!["touch ran-on-host".to_string()]);
+        assert!(ctx.tainted.load(Ordering::SeqCst));
     }
 }
