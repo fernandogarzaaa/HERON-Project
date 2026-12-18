@@ -924,6 +924,11 @@ mod tests {
         assert!(crate::grant_usage::last_used(&rows, "count_item:*", None).is_some());
         assert!(crate::grant_usage::last_used(&rows, "count_item:*", Some(&s.id)).is_none(), "an allowed call is not a conversation grant");
         assert!(crate::grant_usage::last_used(&rows, "shell:*", None).is_none());
+        for e in &rows { eprintln!("DBG row tool={} decision={} args={:?}", e.tool, e.decision, e.args); }
+        {
+            let rule = format!("read:{}/**", notes.display());
+            eprintln!("DBG rule={rule:?} folder={:?} too_broad={} covers_file={}", crate::permissions::read_rule_folder(&rule), crate::permissions::too_broad(&crate::permissions::read_rule_folder(&rule).unwrap()), crate::permissions::read_rule_covers(&rule, &file));
+        }
         assert!(crate::grant_usage::last_used(&rows, &format!("read:{}/**", notes.display()), None).is_some());
         assert!(crate::grant_usage::last_used(&rows, &format!("read=:{}", file.display()), None).is_some());
     }

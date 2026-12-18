@@ -1,0 +1,10 @@
+name: win-debug
+on:
+  push:
+    branches: [fix/windows-ci]
+jobs:
+  t:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: cargo test --locked --lib a_grant_used_by_a_call_inside_a_program -- --nocapture

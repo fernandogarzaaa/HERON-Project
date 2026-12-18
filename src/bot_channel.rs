@@ -1752,7 +1752,7 @@ pub(crate) mod tests {
         turn_on(&app.store, Some(Surface::Slack)).unwrap();
         pair_owner(&app.store, Surface::Slack, "UOWNER");
         allow(&app.store, Surface::Slack, Who::Person, "UP").unwrap();
-        set_limits(&app.store, Surface::Slack, &Limits { sender_gap_secs: 2, ..Default::default() }).unwrap();
+        set_limits(&app.store, Surface::Slack, &Limits { sender_gap_secs: 3600, ..Default::default() }).unwrap();
         let rec = Arc::new(Recorder::default());
         let gateway = Gateway::new(app.clone(), Surface::Slack, "T1", rec.clone()).unwrap();
         let _outbox = gateway.start_outbox();
@@ -1760,7 +1760,8 @@ pub(crate) mod tests {
         until("the first is answered", || !rec.posts.lock().unwrap().is_empty()).await;
         let second = heard(Surface::Slack, "UP", "C1", "second");
         gateway.hear(second.clone()).await;
-        tokio::time::sleep(Duration::from_millis(2400)).await;
+        until("the limit notice is posted", || rec.posts.lock().unwrap().len() == 2).await;
+        set_limits(&app.store, Surface::Slack, &Limits { sender_gap_secs: 0, ..Default::default() }).unwrap();
         gateway.hear(second).await;
         tokio::time::sleep(Duration::from_millis(600)).await;
         assert_eq!(llm.requests.lock().unwrap().len(), 1, "the resent message was refused once and is not run now");
