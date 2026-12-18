@@ -837,19 +837,24 @@ async fn set_mode(State(st): S, Json(b): Json<ModeBody>) -> ApiResult {
 #[derive(Deserialize)]
 struct SessionsQuery {
     archived: Option<bool>,
+    /// `true` or `1`: also list the conversations that schedules and automations made.
+    include_scheduled: Option<String>,
 }
 
 /// The sidebar's conversations, pinned ones first, then the most recent. A session with no saved
 /// message is left out: there is nothing in it to open. `?archived=true` lists the archived ones instead.
+/// Conversations that a schedule or an automation made are left out unless `?include_scheduled=true`;
+/// they are reached from the schedule's history.
 async fn list_sessions(State(st): S, Query(q): Query<SessionsQuery>) -> ApiResult {
     use crate::store::SessionFlag;
     let want_archived = q.archived.unwrap_or(false);
+    let include_runs = matches!(q.include_scheduled.as_deref(), Some("true" | "1"));
     let pinned = st.app.store.sessions_with_flag(SessionFlag::Pinned)?;
     let archived = st.app.store.sessions_with_flag(SessionFlag::Archived)?;
     let mut out: Vec<Value> = st
         .app
         .store
-        .list_sessions(500)?
+        .list_sessions(500, include_runs)?
         .into_iter()
         .filter(|s| s.messages > 0 && archived.contains(&s.id) == want_archived)
         .take(100)
@@ -2077,9 +2082,31 @@ async fn run_schedule(State(st): S, Path(id): Path<i64>) -> ApiResult {
     Ok(Json(json!({"started": true})))
 }
 
-async fn schedule_runs(State(st): S, Path(id): Path<i64>) -> ApiResult {
-    let runs: Vec<Value> = st.app.store.list_runs(id, 10)?.into_iter().map(|(ts, status, tokens, record)| json!({"ts": ts, "status": status, "tokens": tokens, "record": serde_json::from_str::<Value>(&record).unwrap_or(Value::Null)})).collect();
-    Ok(Json(json!(runs)))
+#[derive(Deserialize)]
+struct ScheduleRunsQuery {
+    limit: Option<usize>,
+}
+
+/// A schedule's recent runs, newest first, from both records: `job_runs` (a plain job's runs) and
+/// `runs` (an automation's step record). `session_id` is the conversation the run wrote to, null when
+/// the run is older than the link or the conversation was deleted.
+async fn schedule_runs(State(st): S, Path(id): Path<i64>, Query(q): Query<ScheduleRunsQuery>) -> ApiResult {
+    let limit = q.limit.unwrap_or(10).clamp(1, 50);
+    let mut rows: Vec<Value> = st
+        .app
+        .store
+        .schedule_job_runs(id, limit)?
+        .into_iter()
+        .map(|(ts, finished_at, status, note, session_id)| json!({"source": "job", "ts": ts, "finished_at": finished_at, "status": status, "note": note, "tokens": 0, "record": {}, "session_id": session_id}))
+        .collect();
+    for (ts, status, tokens, record) in st.app.store.list_runs(id, limit)? {
+        let record = serde_json::from_str::<Value>(&record).unwrap_or(Value::Null);
+        let session_id = record["session_id"].as_str().filter(|sid| st.app.store.session_exists(sid)).map(String::from);
+        rows.push(json!({"source": "automation", "ts": ts, "finished_at": ts, "status": status, "note": "", "tokens": tokens, "record": record, "session_id": session_id}));
+    }
+    rows.sort_by_key(|row| std::cmp::Reverse(row["ts"].as_i64().unwrap_or(0)));
+    rows.truncate(limit);
+    Ok(Json(json!(rows)))
 }
 
 async fn delete_schedule(State(st): S, Path(id): Path<i64>) -> ApiResult {
@@ -3962,7 +3989,7 @@ mod tests {
     }
 
     fn session_count(h: &Harness) -> usize {
-        h.app.store.list_sessions(10_000).unwrap().len()
+        h.app.store.list_sessions(10_000, true).unwrap().len()
     }
 
     #[tokio::test]
@@ -4846,7 +4873,7 @@ mod tests {
             let refused = h.send("POST", "/chat", json!({"message": "hi"})).await;
             assert_eq!(refused.status, 428);
             assert_eq!(refused.json().await, json!({"error": "risk_notice_not_accepted"}));
-            assert!(h.app.store.list_sessions(10).unwrap().is_empty(), "no session row was created");
+            assert!(h.app.store.list_sessions(10, true).unwrap().is_empty(), "no session row was created");
             assert_eq!(h.json("GET", "/state", Value::Null).await["risk_notice_accepted"], false);
             // The notice is accepted through the API, and only in its current version.
             let notice = h.json("GET", "/risk-notice", Value::Null).await;
@@ -4863,7 +4890,7 @@ mod tests {
         let events = h.chat(json!({"message": "hi"})).await.all().await;
         assert_eq!(events[0]["type"], "session");
         assert_eq!(find(&events, "done")["text"], "Hello.");
-        assert_eq!(h.app.store.list_sessions(10).unwrap().len(), 1);
+        assert_eq!(h.app.store.list_sessions(10, true).unwrap().len(), 1);
     }
 
     #[tokio::test]
@@ -5355,7 +5382,7 @@ mod tests {
         let d = reply_card(&h, "d@example.com", "x", now - 1);
         assert_eq!(h.send("POST", &format!("/suggestions/{d}"), json!({"action": "approve"})).await.status, 410);
         assert_eq!(h.app.store.get_card(d).unwrap().status, "expired");
-        assert!(h.app.store.list_sessions(10).unwrap().is_empty(), "nothing started");
+        assert!(h.app.store.list_sessions(10, true).unwrap().is_empty(), "nothing started");
         // Only approved, not useful and never count toward the bar.
         assert_eq!(h.app.store.card_answers(10).unwrap(), vec![("draft_reply".to_string(), false)]);
     }
@@ -7687,7 +7714,7 @@ mod tests {
         h.app.store.create_session("", "user").unwrap();
         let kept = saved_session(&h, "Prep my day");
         assert_eq!(listed(&h.json("GET", "/sessions", Value::Null).await), vec![(kept, false, false)]);
-        assert_eq!(h.app.store.list_sessions(100).unwrap().len(), 3, "the empty ones are hidden, not deleted");
+        assert_eq!(h.app.store.list_sessions(100, true).unwrap().len(), 3, "the empty ones are hidden, not deleted");
     }
 
     fn run_session(h: &Harness, origin: &str, text: &str) -> String {

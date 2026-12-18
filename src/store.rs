@@ -1286,14 +1286,17 @@ impl Store {
         Ok(())
     }
 
-    pub fn list_sessions(&self, limit: usize) -> Result<Vec<SessionInfo>> {
+    /// The most recently changed conversations. Without `include_runs`, the filter is in the query,
+    /// so the window holds only conversations the owner or a card started: sessions that a schedule
+    /// or an automation made cannot push them out.
+    pub fn list_sessions(&self, limit: usize, include_runs: bool) -> Result<Vec<SessionInfo>> {
         let db = self.db();
         let mut st = db.prepare(
             "SELECT s.id, s.title, s.created_at, s.updated_at, (SELECT COUNT(*) FROM messages m WHERE m.session_id=s.id), s.origin
-             FROM sessions s ORDER BY s.updated_at DESC LIMIT ?",
+             FROM sessions s WHERE (?2 = 1 OR s.origin NOT IN ('schedule', 'automation')) ORDER BY s.updated_at DESC LIMIT ?1",
         )?;
         let v = st
-            .query_map([limit as i64], |r| Ok(SessionInfo { id: r.get(0)?, title: r.get(1)?, created_at: r.get(2)?, updated_at: r.get(3)?, messages: r.get(4)?, origin: r.get(5)? }))?
+            .query_map(params![limit as i64, include_runs as i64], |r| Ok(SessionInfo { id: r.get(0)?, title: r.get(1)?, created_at: r.get(2)?, updated_at: r.get(3)?, messages: r.get(4)?, origin: r.get(5)? }))?
             .collect::<rusqlite::Result<_>>()?;
         Ok(v)
     }
@@ -1912,12 +1915,46 @@ impl Store {
         if taken != 1 {
             return Ok(None);
         }
-        tx.execute("INSERT INTO job_runs(schedule_id, name, due_at, started_at, status) VALUES (?,?,?,?,'running')", params![job.id, job.name, job.next_run.unwrap_or(0), now_ts()])?;
+        let id = Self::insert_job_run(&tx, job.id, &job.name, job.next_run.unwrap_or(0))?;
+        tx.commit()?;
+        Ok(Some(id))
+    }
+
+    fn insert_job_run(tx: &rusqlite::Transaction, schedule_id: i64, name: &str, due_at: i64) -> Result<i64> {
+        tx.execute("INSERT INTO job_runs(schedule_id, name, due_at, started_at, status) VALUES (?,?,?,?,'running')", params![schedule_id, name, due_at, now_ts()])?;
         let id = tx.last_insert_rowid();
         // Keep the last 500 finished runs. A run still in progress is never removed, however old.
         tx.execute("DELETE FROM job_runs WHERE status != 'running' AND id NOT IN (SELECT id FROM job_runs WHERE status != 'running' ORDER BY id DESC LIMIT 500)", [])?;
+        Ok(id)
+    }
+
+    /// A "running" record for a run nobody claimed ("Run now", a trigger, a hook), so that every
+    /// scheduled run has a row to link its conversation to. Errors when the schedule is gone.
+    pub fn start_job_run(&self, schedule_id: i64) -> Result<i64> {
+        let mut db = self.db();
+        let tx = db.transaction()?;
+        let name: String = tx.query_row("SELECT name FROM schedules WHERE id=?", [schedule_id], |r| r.get(0))?;
+        let id = Self::insert_job_run(&tx, schedule_id, &name, now_ts())?;
         tx.commit()?;
-        Ok(Some(id))
+        Ok(id)
+    }
+
+    /// Records the conversation a run wrote to.
+    pub fn link_job_run(&self, run_id: i64, session_id: &str) -> Result<()> {
+        self.db().execute("UPDATE job_runs SET session_id=? WHERE id=?", params![session_id, run_id])?;
+        Ok(())
+    }
+
+    /// One schedule's recent runs from `job_runs`, newest first: (started, finished, status, note, conversation).
+    #[allow(clippy::type_complexity)]
+    pub fn schedule_job_runs(&self, schedule_id: i64, limit: usize) -> Result<Vec<(i64, Option<i64>, String, String, Option<String>)>> {
+        let db = self.db();
+        let mut st = db.prepare(
+            "SELECT j.started_at, j.finished_at, j.status, j.note, CASE WHEN s.id IS NULL THEN NULL ELSE j.session_id END
+             FROM job_runs j LEFT JOIN sessions s ON s.id = j.session_id WHERE j.schedule_id=? ORDER BY j.id DESC LIMIT ?",
+        )?;
+        let v = st.query_map(params![schedule_id, limit as i64], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)))?.collect::<rusqlite::Result<_>>()?;
+        Ok(v)
     }
 
     /// Jobs still marked running that started before `started_before` (unix seconds).
@@ -3001,7 +3038,7 @@ mod tests {
         assert_eq!(s.resolve_session(&id[..4]).unwrap(), id);
         s.replace_messages(&id, &[Message::user("only")]).unwrap();
         assert_eq!(s.load_messages(&id).unwrap()[0].text(), "only");
-        assert_eq!(s.list_sessions(10).unwrap()[0].messages, 1);
+        assert_eq!(s.list_sessions(10, true).unwrap()[0].messages, 1);
         s.delete_session(&id).unwrap();
         assert!(s.load_messages(&id).unwrap().is_empty());
     }
@@ -3506,7 +3543,7 @@ mod upgrade_tests {
         }
         // The old rows are kept, read back with the defaults, and their chain still verifies.
         assert_eq!(s.session_origin("abc123").as_deref(), Some("user"));
-        assert_eq!(s.list_sessions(10).unwrap()[0].title, "Planning the trip");
+        assert_eq!(s.list_sessions(10, true).unwrap()[0].title, "Planning the trip");
         let log = s.audit_log(10).unwrap();
         assert_eq!(log.len(), 2);
         assert!(log.iter().all(|e| e.provider.is_empty() && e.cli_version.is_empty()));
@@ -3569,7 +3606,7 @@ mod upgrade_tests {
         }
         let s = Store::open(&db).unwrap();
         assert_eq!(s.schema_version().unwrap(), SCHEMA_VERSION);
-        assert_eq!(s.list_sessions(10).unwrap()[0].title, "Planning the trip");
+        assert_eq!(s.list_sessions(10, true).unwrap()[0].title, "Planning the trip");
         assert_eq!(s.pending_approvals().unwrap()[0].summary, "ls");
 
         let columns = "id started_at finished_at proc session_id run_id origin workspace kind name label args args_hash summary risk tainted child_pgid state outcome approval_id";

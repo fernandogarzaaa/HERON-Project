@@ -622,7 +622,7 @@ mod tests {
         store.bind_session_project(&session, Some(project.id)).unwrap();
         store.delete_session(&session).unwrap();
         assert_eq!(count(&store, "SELECT COUNT(*) FROM session_projects"), 0);
-        assert!(!store.list_sessions(100).unwrap().iter().any(|s| s.id == session));
+        assert!(!store.list_sessions(100, true).unwrap().iter().any(|s| s.id == session));
     }
 
     #[test]
@@ -711,7 +711,7 @@ mod tests {
         let kept = store.create_execution(task, Some(project.id), wf(), serde_json::json!({}), vec![]).unwrap();
         store.set_session_flag(&kept.session_id, SessionFlag::Pinned, true).unwrap();
         assert_eq!(store.delete_task(task).unwrap(), Some(2));
-        let sessions = store.list_sessions(100).unwrap();
+        let sessions = store.list_sessions(100, true).unwrap();
         assert!(!sessions.iter().any(|s| s.id == gone.session_id));
         assert!(sessions.iter().any(|s| s.id == kept.session_id));
         assert_eq!(count(&store, "SELECT COUNT(*) FROM session_projects"), 1);
