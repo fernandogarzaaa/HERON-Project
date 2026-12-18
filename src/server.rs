@@ -7824,6 +7824,24 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn settings_accepts_expiry_days() {
+        let h = harness(scripted(vec![]), true, |_| {}).await;
+        assert_eq!(h.json("GET", "/settings", Value::Null).await["conversations_expire_after_days"], json!(0), "off by default");
+        for days in [30, 7, 90, 0] {
+            let saved = h.json("POST", "/settings", json!({"conversations_expire_after_days": days})).await;
+            assert_eq!(saved["conversations_expire_after_days"], json!(days));
+            assert_eq!(h.app.cfg().conversations.expire_after_days, days as u32);
+        }
+        h.json("POST", "/settings", json!({"conversations_expire_after_days": 30})).await;
+        for bad in [json!(1), json!(-7), json!("30"), json!(365)] {
+            let reply = h.send("POST", "/settings", json!({"conversations_expire_after_days": bad, "name": "Changed"})).await;
+            assert_eq!(reply.status, 400, "{bad}");
+        }
+        let after = h.json("GET", "/settings", Value::Null).await;
+        assert_eq!((after["conversations_expire_after_days"].clone(), after["name"].clone()), (json!(30), json!("Heron")), "a refused value changes nothing");
+    }
+
+    #[tokio::test]
     async fn sessions_can_be_renamed_pinned_and_archived() {
         let h = harness(scripted(vec![]), true, |_| {}).await;
         let a = saved_session(&h, "look at my downloads folder");

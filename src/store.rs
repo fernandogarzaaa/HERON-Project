@@ -3769,6 +3769,36 @@ mod upgrade_tests {
     }
 
     #[test]
+    fn delete_session_clears_job_run_link() {
+        let s = Store::in_memory().unwrap();
+        let id = s.create_session("⏰ digest", "schedule").unwrap();
+        let other = s.create_session("⏰ other", "schedule").unwrap();
+        s.db().execute("INSERT INTO schedules(name, cron, prompt, created_at) VALUES ('digest', '', 'p', 1)", []).unwrap();
+        let job: i64 = s.db().query_row("SELECT id FROM schedules", [], |r| r.get(0)).unwrap();
+        let run = s.start_job_run(job).unwrap();
+        let run2 = s.start_job_run(job).unwrap();
+        s.link_job_run(run, &id).unwrap();
+        s.link_job_run(run2, &other).unwrap();
+        s.delete_session(&id).unwrap();
+        let linked = |r: i64| -> Option<String> { s.db().query_row("SELECT session_id FROM job_runs WHERE id=?", [r], |row| row.get(0)).unwrap() };
+        assert_eq!(linked(run), None, "the run stays and says its conversation is gone");
+        assert_eq!(linked(run2).as_deref(), Some(other.as_str()), "other runs keep theirs");
+    }
+
+    #[test]
+    fn expire_sessions_deletes_only_old_ones_outside_the_keep_set() {
+        let s = Store::in_memory().unwrap();
+        let old = s.create_session("old", "user").unwrap();
+        let kept = s.create_session("kept", "user").unwrap();
+        let fresh = s.create_session("fresh", "user").unwrap();
+        s.db().execute("UPDATE sessions SET updated_at=100 WHERE id IN (?, ?)", [&old, &kept]).unwrap();
+        s.db().execute("UPDATE sessions SET updated_at=500 WHERE id=?", [&fresh]).unwrap();
+        let keep: std::collections::HashSet<String> = [kept.clone()].into();
+        assert_eq!(s.expire_sessions(500, &keep).unwrap(), 1, "updated_at below the cutoff is old; equal to it is not");
+        assert!(!s.session_exists(&old) && s.session_exists(&kept) && s.session_exists(&fresh));
+    }
+
+    #[test]
     fn a_new_database_starts_at_the_current_format_with_the_mail_sender_columns() {
         let s = Store::in_memory().unwrap();
         assert_eq!(s.schema_version().unwrap(), SCHEMA_VERSION);
