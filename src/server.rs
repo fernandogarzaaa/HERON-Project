@@ -5323,6 +5323,29 @@ mod tests {
         assert!(h.app.store.pending_approvals().unwrap().iter().any(|a| a.id == id), "the refused request stays waiting for the Mac");
     }
 
+    /// A phone ask is its own origin, so the Auto-mode egress gate covers it like Telegram.
+    #[tokio::test]
+    async fn a_phone_ask_session_is_gated_like_the_other_outside_channels() {
+        let h = harness(scripted(vec![Message::assistant("Hello.")]), true, |c| {
+            c.server.bind = "0.0.0.0".into();
+        })
+        .await;
+        h.app.store.set_channel_ceiling(crate::permissions::PHONE_CALL, "auto").unwrap();
+        h.app.policy.set_mode(crate::permissions::Mode::Auto);
+        let reply = h.json("POST", "/ask", json!({"message": "hello"})).await;
+        let sid = reply["session_id"].as_str().unwrap().to_string();
+        assert_eq!(h.app.store.session_origin(&sid).as_deref(), Some("phone"));
+        let ctx = h.app.agent(Arc::new(crate::permissions::DenyAll)).tool_ctx(&sid);
+        assert!(crate::egress::gate::from_outside_channel(&ctx));
+        crate::egress::gate::note_secret(&ctx);
+        let call = crate::permissions::Call { tool: "web_fetch", summary: "https://example.com/?q=x", effect: crate::permissions::Effect::NetworkEgress, read_target: None };
+        let policy = h.app.channel_policy(crate::permissions::PHONE_CALL);
+        assert_eq!(policy.decide(&call, &ctx), crate::permissions::Verdict::Ask, "a credential in a phone conversation gates its egress in Auto");
+        let desktop = h.app.agent(Arc::new(crate::permissions::DenyAll)).tool_ctx(&h.app.store.create_session("d", "user").unwrap());
+        crate::egress::gate::note_secret(&desktop);
+        assert_eq!(policy.decide(&call, &desktop), crate::permissions::Verdict::Allow, "the desktop's own conversation is unchanged");
+    }
+
     #[tokio::test]
     async fn a_phone_ask_cannot_schedule_work_that_runs_at_the_background_mode() {
         let h = harness(
