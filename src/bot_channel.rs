@@ -323,8 +323,17 @@ pub fn secret(cfg: &crate::config::Config, name: &str) -> Result<String> {
     cfg.vault_only_secret_checked(name)?.filter(|v| !v.is_empty()).ok_or_else(|| anyhow!("{name} is not saved"))
 }
 
+/// Settings the owner must give before the surface can start, which `heron bot connect` asks for.
+pub fn missing_settings(_store: &crate::store::Store, _surface: Surface, _given: &[(String, String)]) -> Vec<&'static str> {
+    vec![]
+}
+
 /// One line per surface for `heron bot status`. Names state, never message text.
 pub fn status_lines(store: &crate::store::Store, cfg: &crate::config::Config) -> Vec<String> {
+    status_lines_at(store, &|surface| connected(cfg, surface), crate::util::now_ts())
+}
+
+pub fn status_lines_at(store: &crate::store::Store, has_credentials: &dyn Fn(Surface) -> bool, _now: i64) -> Vec<String> {
     let mut out = vec![];
     if all_off(store) {
         out.push("all bots are OFF (heron bot on)".to_string());
@@ -339,7 +348,7 @@ pub fn status_lines(store: &crate::store::Store, cfg: &crate::config::Config) ->
         out.push(format!(
             "{:<8} {:<13} {:<3}  {}  {} people, {} rooms allowed",
             surface.name(),
-            if connected(cfg, surface) { "connected" } else { "not connected" },
+            if has_credentials(surface) { "connected" } else { "not connected" },
             if is_on(store, surface) { "on" } else { "off" },
             owner,
             list.people.len(),
@@ -750,6 +759,8 @@ impl Gateway {
         let started = generation(&app.store, surface);
         Ok(Arc::new(Gateway { app, surface, account_id: account_id.to_string(), transport, spool, shared, started, dispatch: tokio::sync::Mutex::new(()) }))
     }
+
+    pub fn touch(&self) {}
 
     /// True once this gateway should stop: the surface was turned off, or its credentials or
     /// settings changed. Adapters check it between events and return.
@@ -1407,6 +1418,43 @@ pub(crate) mod tests {
         }
         gateway.hear(dm(&code.to_ascii_lowercase())).await;
         assert!(rec.posts.lock().unwrap()[0].2.starts_with("Paired."), "the code still works after chatter, in any case");
+    }
+
+    #[test]
+    fn teams_and_email_ask_for_the_settings_they_cannot_start_without() {
+        let store = Store::in_memory().unwrap();
+        assert_eq!(missing_settings(&store, Surface::Teams, &[]), vec!["teams_app_id", "teams_tenant_id"]);
+        assert_eq!(missing_settings(&store, Surface::Teams, &[("teams_app_id".into(), "A".into())]), vec!["teams_tenant_id"]);
+        set_setting(&store, Surface::Teams, "teams_tenant_id", "T").unwrap();
+        assert_eq!(missing_settings(&store, Surface::Teams, &[("teams_app_id".into(), "A".into())]), Vec::<&str>::new(), "saved before counts");
+        assert!(missing_settings(&store, Surface::Slack, &[]).is_empty());
+        assert_eq!(missing_settings(&store, Surface::Email, &[]), vec!["address", "imap_host", "smtp_host"]);
+    }
+
+    #[test]
+    fn status_says_what_each_bot_is_doing_not_what_is_configured() {
+        let store = Store::in_memory().unwrap();
+        let lines = |now: i64| status_lines_at(&store, &|_| true, now);
+        let line = |lines: &[String], name: &str| lines.iter().find(|l| l.starts_with(name)).cloned().unwrap();
+        assert!(line(&lines(1000), "slack").contains("not connected"), "tokens saved but never connected");
+        store.kv_set(&Surface::Slack.key("seen"), "1000").unwrap();
+        store.kv_set(&Surface::Email.key("seen"), "1000").unwrap();
+        assert!(line(&lines(1030), "slack").contains(" connected"), "{:?}", lines(1030));
+        assert!(!line(&lines(1030), "slack").contains("not connected"));
+        assert!(line(&lines(1000 + 10 * 60), "slack").contains("last seen 10 min ago"), "{:?}", lines(1600));
+        assert!(line(&lines(1000 + 5 * 60), "email").contains(" connected"), "mail has a longer quiet spell between IDLE rounds");
+        assert!(lines(1000).iter().any(|l| l.contains("only while Heron is open")), "bots stop when the app quits");
+        let none = status_lines_at(&store, &|_| false, 1000);
+        assert!(line(&none, "teams").contains("not connected"));
+    }
+
+    #[tokio::test]
+    async fn a_gateway_that_hears_the_platform_marks_itself_seen() {
+        let (_dir, app, _llm) = app_with(vec![]).await;
+        let gateway = Gateway::new(app.clone(), Surface::Slack, "T1", Arc::new(Recorder::default())).unwrap();
+        gateway.touch();
+        let seen: i64 = app.store.kv_get(&Surface::Slack.key("seen")).expect("recorded").parse().unwrap();
+        assert!((crate::util::now_ts() - seen).abs() <= 2);
     }
 
     #[tokio::test]

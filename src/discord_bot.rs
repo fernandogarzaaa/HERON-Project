@@ -511,6 +511,23 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_connected_discord_bot_shows_as_connected_in_status() {
+        let (_dir, app, _llm) = app_with(vec![]).await;
+        turn_on(&app.store, Some(Surface::Discord)).unwrap();
+        let fake = Arc::new(Fake::default());
+        let base = fake_discord(fake.clone()).await;
+        let task = tokio::spawn(run(app.clone(), base, "BOT-SECRET-TOKEN".into()));
+        until("the client resumes", || fake.sent.lock().unwrap().iter().any(|v| v["op"] == 6)).await;
+        let now = crate::util::now_ts();
+        let lines = bot_channel::status_lines_at(&app.store, &|_| true, now);
+        let line = lines.iter().find(|l| l.starts_with("discord")).unwrap();
+        assert!(line.contains(" connected") && !line.contains("not connected"), "{line}");
+        let later = bot_channel::status_lines_at(&app.store, &|_| true, now + 20 * 60);
+        assert!(later.iter().find(|l| l.starts_with("discord")).unwrap().contains("last seen 20 min ago"));
+        task.abort();
+    }
+
+    #[tokio::test]
     async fn a_refused_token_is_reported_without_the_token() {
         let router = Router::new().route("/users/@me", get(|| async { (axum::http::StatusCode::UNAUTHORIZED, Json(json!({"message": "401: Unauthorized"}))) }));
         let api = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
