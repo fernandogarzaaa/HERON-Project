@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- The legacy Slint desktop window (`heron-desktop`) is removed. The command-line tool, the daemon, the Mac app, and the phone package are unchanged. Windows and Linux packages ship that command-line tool.
+
 ## 0.4.1 — 2026-12-18
 
 - The Mac app's Sparkle auto-updater is now on. This release is the first signed with the project's EdDSA update key (#246), and `appcast.xml` on the `appcast` branch lists it, so installed copies find later releases by themselves (daily check, or Heron › Check for Updates…).

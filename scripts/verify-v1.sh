@@ -57,7 +57,6 @@ echo "verify-v1: BASE=$BASE"
 # ----------------------------------------------------------------------------- 1. tests
 begin 1 "cargo test"
 cargo test --locked
-cargo test --locked --features desktop --bin heron-desktop
 
 # ----------------------------------------------------------------------------- 2. clippy
 begin 2 "cargo clippy"
@@ -68,7 +67,7 @@ begin 3 "swift test"
 swift test --package-path macos/HeronMac
 
 # ----------------------------------------------------------------------------- 4. mutation grade
-# Rust (cargo-mutants, default features, so the desktop bin isn't mutated) and the Python under eval/.
+# Rust (cargo-mutants, default features) and the Python under eval/.
 begin 4 "testteeth run --base \$BASE --fail-under 70"
 testteeth run --base "$BASE" --fail-under 70 -q
 

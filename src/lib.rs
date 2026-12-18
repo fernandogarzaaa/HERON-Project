@@ -74,12 +74,6 @@ pub mod telegram;
 pub mod test_isolation;
 pub mod toolchain;
 pub mod tools;
-/// Slint view logic: the Chat and Views lane state machines.
-/// These are pure Rust (no Slint dependency) so `cargo test --lib`
-/// covers them. The desktop binary's `views_slint.rs` glue drives
-/// them through the generated MainWindow.
-pub mod ui;
-pub mod ui_prefs;
 pub mod usage;
 pub mod util;
 pub mod voices;

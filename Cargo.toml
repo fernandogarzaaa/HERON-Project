@@ -14,11 +14,6 @@ path = "src/lib.rs"
 name = "heron"
 path = "src/main.rs"
 
-[[bin]]
-name = "heron-desktop"
-path = "src/bin/desktop/main.rs"
-required-features = ["desktop"]
-
 [dependencies]
 anyhow = "1"
 async-trait = "0.1"
@@ -51,12 +46,8 @@ aes-gcm = "0.10"
 rustyline = "15"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-slint = { version = "=1.18.1", features = ["compat-1-18"], optional = true }
-arboard = { version = "3", optional = true }
-cpal = { version = "0.15", optional = true }
 ort = { version = "=2.0.0-rc.15", optional = true }
 sherpa-onnx = { version = "=2.0.3", optional = true }
-rfd = { version = "0.18", optional = true }
 tokio = { version = "1", features = ["full"] }
 tokio-stream = "0.1"
 toml = "0.8"
@@ -84,12 +75,8 @@ lto = "thin"
 strip = true
 
 [features]
-# Native desktop window, now built with Slint (was a WebView via wry/tao/muda, removed
-# in the native rebuild). Every existing invocation keeps working: `cargo build --features
-# desktop --bins` and the packaging scripts all build the Slint window through this flag.
-desktop = ["dep:slint", "dep:slint-build", "dep:arboard", "dep:rfd", "dep:cpal"]
-# Local Kokoro speech. Off in the default test and desktop builds: the ONNX runtime needs glibc 2.38 or newer.
-# `cargo build --features desktop,kokoro` is the build that speaks.
+# Local Kokoro speech. Off in the default test builds: the ONNX runtime needs glibc 2.38 or newer.
+# `cargo build --features kokoro` is the build that speaks. The Mac app enables it for Apple Silicon.
 kokoro = ["dep:ort"]
 # Optional Pocket TTS. Off unless the owner builds it in. Needs the same newer glibc as Kokoro.
 pocket = ["dep:sherpa-onnx"]
@@ -99,7 +86,6 @@ pocket = ["dep:sherpa-onnx"]
 neural = ["dep:fastembed"]
 
 [build-dependencies]
-slint-build = { version = "=1.18.1", optional = true }
 winresource = "0.1.34"
 
 [target.'cfg(target_os = "macos")'.dependencies]
