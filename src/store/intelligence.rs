@@ -106,9 +106,28 @@ impl Store {
         Ok(execution)
     }
 
-    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn execution_cancelled(&self, id: &str) -> Result<bool> {
         Ok(self.db().query_row("SELECT cancel_requested FROM executions WHERE id=?", [id], |r| r.get(0))?)
+    }
+
+    /// A cancelled run stopped a step that had started and recorded no answer: its effect is unknown.
+    pub(crate) fn abandon_cancelled_steps(&self, id: &str) -> Result<()> {
+        let mut db = self.db();
+        let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let rows = {
+            let mut st = tx.prepare("SELECT address,payload FROM execution_steps WHERE execution_id=?")?;
+            let rows = st.query_map([id], |r| Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?)))?.collect::<rusqlite::Result<Vec<_>>>()?;
+            rows
+        };
+        for (address, raw) in rows {
+            let mut step: Checkpoint = self.open_intelligence(&raw)?;
+            if step.phase == crate::intelligence::StepPhase::Running {
+                step.phase = crate::intelligence::StepPhase::Uncertain;
+                tx.execute("UPDATE execution_steps SET payload=? WHERE execution_id=? AND address=?", params![self.seal_intelligence(&step)?,id,address])?;
+            }
+        }
+        tx.commit()?;
+        Ok(())
     }
 
     pub fn cancel_execution(&self, id: &str) -> Result<()> {
