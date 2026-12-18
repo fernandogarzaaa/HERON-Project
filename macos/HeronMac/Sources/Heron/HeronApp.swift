@@ -70,7 +70,8 @@ struct HeronApp: App {
 
     init() {
         let runtime = Runtime()
-        let model = AppModel(client: runtime.client, notifier: UserNotificationPoster())
+        let model = AppModel(client: runtime.client, notifier: UserNotificationPoster(),
+                             urlOpener: URLOpener { NSWorkspace.shared.open($0) })
         runtime.start(model: model)
         TalkHotKeyInstaller.install { Task { await model.voice.toggle() } }
         _model = State(initialValue: model)

@@ -49,6 +49,7 @@ public final class SystemTalkCapture: TalkCapture, @unchecked Sendable {
         if let shared {
             try shared.startCapture(append)
         } else {
+            try SystemSideEffects.refuse("the microphone")
             let own = AVAudioEngine()
             let input = own.inputNode
             let format = input.outputFormat(forBus: 0)

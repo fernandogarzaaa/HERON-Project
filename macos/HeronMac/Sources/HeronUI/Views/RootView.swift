@@ -28,6 +28,7 @@ public struct RootView: View {
         HeronThemed(preferences: model.preferences) {
             RootContent(model: model)
         }
+        .environment(\.heronURLOpener, model.urlOpener)
     }
 }
 
@@ -74,6 +75,7 @@ struct StartingView: View {
 struct MainView: View {
     @Bindable var model: AppModel
     @Environment(\.heronTheme) private var theme
+    @Environment(\.heronURLOpener) private var opener
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var showsLearnMore = false
 
@@ -124,7 +126,7 @@ struct MainView: View {
             }
             if let block = model.voice.block {
                 BannerView(kind: .warning, text: block.message, actionTitle: block.actionTitle, action: {
-                    if let url = block.settingsURL { NSWorkspace.shared.open(url) }
+                    if let url = block.settingsURL { opener.open(url) }
                 }, onDismiss: { model.voice.dismissBlock() })
             }
             if model.paused {

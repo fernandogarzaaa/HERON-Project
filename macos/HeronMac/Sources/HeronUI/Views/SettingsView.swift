@@ -20,6 +20,7 @@ public struct SettingsView: View {
             .frame(width: 720, height: 560)
             .task { await model.settings.load(); await model.persona.load() }
         }
+        .environment(\.heronURLOpener, model.urlOpener)
     }
 }
 
@@ -231,7 +232,6 @@ private struct ModelTab: View {
                     .font(HeronFont.callout).foregroundStyle(theme.ink2)
             }
         }
-        .onAppear { store.installer.openURL = { NSWorkspace.shared.open($0) } }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             Task { await store.installer.appBecameActive() }
         }

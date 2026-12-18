@@ -8,6 +8,7 @@ struct AgentLinkTab: View {
     @Bindable var model: AppModel
     @State private var newSender = ""
     @Environment(\.heronTheme) private var theme
+    @Environment(\.heronURLOpener) private var opener
 
     private var link: AgentLinkStore { model.link }
 
@@ -82,7 +83,7 @@ struct AgentLinkTab: View {
                         .font(HeronFont.callout).foregroundStyle(theme.danger).fixedSize(horizontal: false, vertical: true)
                     Spacer(minLength: Spacing.s2)
                     if let url = permission.settingsURL {
-                        Button("Open System Settings") { NSWorkspace.shared.open(url) }.buttonStyle(HButtonStyle(.secondary))
+                        Button("Open System Settings") { opener.open(url) }.buttonStyle(HButtonStyle(.secondary))
                     }
                 }
             }
@@ -96,7 +97,7 @@ struct AgentLinkTab: View {
                 .font(HeronFont.callout).foregroundStyle(theme.ink2).fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: Spacing.s2)
             if let url = LinkPermission.screenRecording.settingsURL {
-                Button("Open System Settings") { NSWorkspace.shared.open(url) }.buttonStyle(HButtonStyle(.secondary))
+                Button("Open System Settings") { opener.open(url) }.buttonStyle(HButtonStyle(.secondary))
             }
         }
     }

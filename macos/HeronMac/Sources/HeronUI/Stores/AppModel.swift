@@ -40,6 +40,8 @@ public enum CoreStatus: Equatable, Sendable {
 @Observable
 public final class AppModel {
     public let client: any CoreClientProtocol
+    /// Opens pages and System Settings panes. The default only records; the app target gives it `NSWorkspace`.
+    public let urlOpener: URLOpener
     public let preferences: DisplayPreferences
     public let avatar: AvatarModel
     /// Feeds the project picker. Sheets take their own from `makeIntelligenceStore()`.
@@ -113,6 +115,7 @@ public final class AppModel {
     public init(client: any CoreClientProtocol, preferences: DisplayPreferences? = nil,
                 userFirstName: String? = nil, notifier: (any NotificationPosting)? = nil,
                 audio: AudioOut? = nil, capture: (any TalkCapture)? = nil, link: AgentLinkStore? = nil,
+                urlOpener: URLOpener = URLOpener(),
                 now: @escaping () -> Date = Date.init) {
         self.client = client
         self.notifier = notifier
@@ -139,7 +142,9 @@ public final class AppModel {
         self.audio = voiceOut
         self.link = link ?? AgentLinkStore.system(client: client, audio: voiceOut, shared: shared)
         voice = VoiceStore(capture: capture ?? SystemTalkCapture(shared: shared))
+        self.urlOpener = urlOpener
         settings = SettingsStore(client: client)
+        settings.installer.openURL = { [urlOpener] in urlOpener.open($0) }
         persona = PersonaStore(client: client)
         firstRun = FirstRunStore(client: client)
         chat.onOtherApproval = { [weak self] event in self?.addToFeed(event) }

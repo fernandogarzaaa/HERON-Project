@@ -112,6 +112,7 @@ public final class SharedAudioEngine: @unchecked Sendable {
     // MARK: Engine (call with `lifecycle` held)
 
     private func ensureRunningLocked() throws {
+        try SystemSideEffects.refuse("the shared audio engine")
         if engine == nil { buildLocked() }
         guard let engine, let player else { return }
         if !engine.isRunning {
@@ -190,6 +191,7 @@ public final class SystemVoiceRenderer: SystemVoiceRendering, @unchecked Sendabl
     public init() {}
 
     public func render(_ text: String) async throws -> [Float] {
+        try SystemSideEffects.refuse("the Mac's voice")
         let collector = SpeechCollector()
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<[Float], Error>) in

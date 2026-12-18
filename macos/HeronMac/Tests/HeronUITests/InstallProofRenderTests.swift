@@ -70,6 +70,7 @@ final class InstallProofRenderTests: XCTestCase {
         installer.close()
 
         installer.begin(cursor)
+        XCTAssertEqual(model.urlOpener.recorded, [URL(string: "https://cursor.com/cli")!], "the vendor page was recorded, not opened")
         try write(SettingsTabContent(model: model, tab: .model), "6-model-tab-page-install-check-again", size: CGSize(width: 720, height: 640), to: dir)
     }
 }
