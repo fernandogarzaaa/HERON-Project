@@ -350,8 +350,17 @@ struct InboxView: View {
             Text(s.why).foregroundStyle(theme.ink2)
             HStack {
                 Button("Not now") { Task { await inbox.answer(s, .dismiss) } }.buttonStyle(HButtonStyle(.secondary))
-                Button("Do it") {
+                Button(s.cardClass == "direct" ? "Got it" : "Do it") {
                     Task {
+                        // A card's work starts in the conversation the core opens on approval: it already holds the
+                        // card's brief, so nothing is sent from here. A `direct` card only records the answer.
+                        if let cardClass = s.cardClass {
+                            let session = await inbox.answer(s, cardClass == "run" ? .approve : .accept)
+                            guard cardClass == "run", let session else { return }
+                            await model.chat.open(id: session)
+                            model.selection = .chat
+                            return
+                        }
                         // The suggestion runs in the conversation the core opened for it, which is tainted:
                         // its prompt came from what Heron noticed, not from the owner.
                         guard let session = await inbox.answer(s, .accept) else { return }

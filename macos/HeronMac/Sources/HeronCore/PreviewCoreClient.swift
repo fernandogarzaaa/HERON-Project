@@ -486,9 +486,9 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
     public func answerSuggestion(id: Int, answer: SuggestionAnswer) async throws -> String? {
         try with { d in
             guard let i = d.suggestions.firstIndex(where: { $0.id == id }) else { throw CoreError.notFound }
-            d.suggestions[i].status = answer == .accept ? "accepted" : "dismissed"
+            d.suggestions[i].status = answer == .dismiss ? "dismissed" : answer == .approve ? "approved" : "accepted"
         }
-        return answer == .accept ? "s-suggestion-\(id)" : nil
+        return answer == .dismiss ? nil : "s-suggestion-\(id)"
     }
 
     // MARK: Memory, tasks, schedules, audit

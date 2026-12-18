@@ -534,18 +534,22 @@ public struct Suggestion: Sendable, Equatable, Identifiable {
     public var prompt: String
     /// new | prepared | done | failed | accepted | dismissed
     public var status: String
+    /// A suggestion card's class: `run` (approving starts its fixed brief in a conversation the core opens)
+    /// or `direct` (status only). nil for an older suggestion, which carries its own `prompt`.
+    public var cardClass: String?
 
-    public init(id: Int, timestamp: Date, title: String, why: String, prompt: String, status: String) {
+    public init(id: Int, timestamp: Date, title: String, why: String, prompt: String, status: String, cardClass: String? = nil) {
         self.id = id
         self.timestamp = timestamp
         self.title = title
         self.why = why
         self.prompt = prompt
         self.status = status
+        self.cardClass = cardClass
     }
 }
 
-public enum SuggestionAnswer: String, Sendable, Equatable { case accept, dismiss }
+public enum SuggestionAnswer: String, Sendable, Equatable { case accept, dismiss, approve }
 
 public struct Memory: Sendable, Equatable, Identifiable {
     public var id: Int

@@ -684,6 +684,13 @@ final class ModelDecodingTests: XCTestCase {
         let suggestions = try CoreWire.suggestions(Data(#"[{"id":2,"ts":1795000000,"title":"Tidy","why":"Downloads is full","prompt":"Tidy Downloads","status":"new","result":null,"session_id":null}]"#.utf8))
         XCTAssertEqual(suggestions.first?.prompt, "Tidy Downloads")
         XCTAssertEqual(suggestions.first?.status, "new")
+        XCTAssertNil(suggestions.first?.cardClass)
+    }
+
+    func testSuggestionCardDecodesWithoutAPrompt() throws {
+        let cards = try CoreWire.suggestions(Data(#"[{"id":9,"ts":1795000100,"kind":"prep_meeting","class":"direct","title":"Prepare","why":"Starts soon","status":"new","evidence":[],"params":{},"expires_at":1795003600,"answered_at":null,"reason":null,"session_id":null}]"#.utf8))
+        XCTAssertEqual(cards.first?.cardClass, "direct")
+        XCTAssertEqual(cards.first?.prompt, "")
     }
 
     func testSchedules() throws {

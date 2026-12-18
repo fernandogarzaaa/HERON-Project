@@ -273,7 +273,20 @@ public final class CoreClient: CoreClientProtocol, Sendable {
     public func today() async throws -> TodaySummary { try CoreWire.today(try await send("GET", "/today")) }
     public func inbox() async throws -> [InboxItem] { try CoreWire.inbox(try await send("GET", "/inbox")) }
     public func markInboxRead() async throws { try await send("POST", "/inbox/read", body: [:]) }
-    public func suggestions() async throws -> [Suggestion] { try CoreWire.suggestions(try await send("GET", "/suggestions")) }
+    /// The older list and the suggestion cards, which the core lists only for `catalog=1`. A core that predates
+    /// cards answers both with the older list, so ids are not repeated.
+    /// Each list loads on its own: one that fails does not hide the other, and only both failing throws.
+    public func suggestions() async throws -> [Suggestion] {
+        var olderError: Error?
+        var older: [Suggestion] = []
+        var cards: [Suggestion] = []
+        do { older = try CoreWire.suggestions(try await send("GET", "/suggestions")) } catch { olderError = error }
+        do { cards = try CoreWire.suggestions(try await send("GET", "/suggestions", query: [URLQueryItem(name: "catalog", value: "1")])) } catch {
+            if let olderError { throw olderError }
+        }
+        let known = Set(cards.map(\.id))
+        return (cards + older.filter { !known.contains($0.id) }).sorted { $0.timestamp > $1.timestamp }
+    }
 
     @discardableResult
     public func answerSuggestion(id: Int, answer: SuggestionAnswer) async throws -> String? {

@@ -93,6 +93,22 @@ final class CoreClientTests: XCTestCase {
         try XCTUnwrap(JSONSerialization.jsonObject(with: Data(try XCTUnwrap(seen.body).utf8)) as? [String: Any])
     }
 
+    func testSuggestionsShowTheListThatLoadedWhenTheOtherFails() async throws {
+        let card = #"[{"id":9,"ts":1795000100,"kind":"prep_meeting","class":"direct","title":"Prepare","why":"Soon","status":"new","evidence":[],"params":{},"expires_at":null,"answered_at":null,"reason":null,"session_id":null}]"#
+        let legacy = #"[{"id":2,"ts":1795000000,"title":"Tidy","why":"Full","prompt":"Tidy","status":"new","result":null,"session_id":null}]"#
+        var client = makeClient { $0.query?.contains("catalog") == true ? .init(500, json: "{}") : .init(200, json: legacy) }
+        var ids = try await client.suggestions().map(\.id)
+        XCTAssertEqual(ids, [2], "the card request failed, the older list still shows")
+        client = makeClient { $0.query?.contains("catalog") == true ? .init(200, json: card) : .init(500, json: "{}") }
+        ids = try await client.suggestions().map(\.id)
+        XCTAssertEqual(ids, [9], "the older request failed, the cards still show")
+        client = makeClient { _ in .init(500, json: "{}") }
+        do {
+            _ = try await client.suggestions()
+            XCTFail("both lists failing must throw")
+        } catch {}
+    }
+
     func testEveryRequestCarriesTheToken() async throws {
         let state = try Fixtures.text("state.json")
         let client = makeClient { _ in .init(200, json: state) }
@@ -525,6 +541,37 @@ final class CoreClientTests: XCTestCase {
         XCTAssertEqual(try body(seen[2])["action"] as? String, "dismiss")
         XCTAssertEqual(try body(seen[3])["action"] as? String, "accept")
         XCTAssertEqual(try body(seen[4])["due"] as? String, "2026-11-30")
+    }
+
+    /// B8: the core lists cards only on `?catalog=1`, and a card has no `prompt`.
+    func testSuggestionCardsAreListedFromTheCatalogBesideTheOldList() async throws {
+        let card = #"{"id":9,"ts":1795000100,"kind":"draft_reply","class":"run","title":"Draft a reply to Ana","why":"She asked for the numbers.","status":"new","evidence":[],"params":{}}"#
+        let legacy = #"{"id":2,"ts":1795000000,"title":"Tidy","why":"Downloads is full","prompt":"Tidy Downloads","status":"new","result":null,"session_id":null}"#
+        let client = makeClient { $0.query == "catalog=1" ? .init(200, json: "[\(card)]") : .init(200, json: "[\(legacy)]") }
+        let listed = try await client.suggestions()
+        XCTAssertEqual(StubProtocol.seen.map(\.path), ["/api/suggestions", "/api/suggestions"])
+        XCTAssertTrue(StubProtocol.seen.contains { $0.query == "catalog=1" })
+        XCTAssertEqual(listed.map(\.id), [9, 2], "newest first")
+        XCTAssertEqual(listed[0].cardClass, "run")
+        XCTAssertEqual(listed[0].prompt, "", "the core never sends a card's brief")
+        XCTAssertNil(listed[1].cardClass)
+    }
+
+    /// A core that does not know `catalog` answers both requests with the old list.
+    func testSuggestionsAreNotListedTwiceByACoreWithoutCards() async throws {
+        let legacy = #"[{"id":2,"ts":1795000000,"title":"Tidy","why":"Downloads is full","prompt":"Tidy Downloads","status":"new"}]"#
+        let client = makeClient { _ in .init(200, json: legacy) }
+        let listed = try await client.suggestions()
+        XCTAssertEqual(listed.map(\.id), [2])
+    }
+
+    /// B8: approving is the only answer that starts a card's work; the core answers with its conversation.
+    func testSuggestionApproveIsSentAndReturnsTheConversation() async throws {
+        let client = makeClient { _ in .init(200, json: #"{"status":"approved","session_id":"s-9","run_id":"r-1"}"#) }
+        let session = try await client.answerSuggestion(id: 9, answer: .approve)
+        XCTAssertEqual(session, "s-9")
+        XCTAssertEqual(StubProtocol.seen.map(\.path), ["/api/suggestions/9"])
+        XCTAssertEqual(try body(StubProtocol.seen[0])["action"] as? String, "approve")
     }
 
     func testCLIModelIsSavedAsCliModel() async throws {
