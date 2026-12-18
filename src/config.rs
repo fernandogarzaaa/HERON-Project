@@ -386,6 +386,12 @@ pub struct McpServerConfig {
     pub env: BTreeMap<String, String>,
     /// Trusted servers' tools run without asking (still subject to deny rules).
     pub trust: bool,
+    /// Working directory. Empty means the agent's workspace.
+    pub cwd: String,
+    /// Extra folders this server may read. Heron's home, Refused paths and secrets stay closed.
+    pub read: Vec<String>,
+    /// Extra folders this server may change. The same paths stay closed.
+    pub write: Vec<String>,
 }
 
 impl Default for Config {
@@ -958,8 +964,15 @@ impl Config {
         if let Some(cached) = cache.get(home) {
             return Ok(cached.clone());
         }
-        match vault::get_checked(home, "heron_db_key") {
-            Ok(Some(existing)) => {
+        // A sandboxed process can leave the Security framework waiting on a prompt nobody can
+        // answer. Give the store a moment, then a fresh home keeps the key in a file.
+        let read = vault_answer({
+            let home = home.to_path_buf();
+            move || vault::get_checked(&home, "heron_db_key")
+        });
+        let fresh = !home.join("heron.db").exists() && !home.join("db.key").is_file();
+        match read {
+            Some(Ok(Some(existing))) => {
                 let existing = existing.trim().to_string();
                 if database_key_ok(&existing) {
                     cache.insert(home.to_path_buf(), existing.clone());
@@ -970,12 +983,21 @@ impl Config {
                     anyhow::bail!("the database key stored in {} is not a 64-digit hex key; refusing to replace it", vault::NAME);
                 }
             }
-            Ok(None) => {}
+            Some(Ok(None)) => {}
             // A key may already be stored; minting now would overwrite it and orphan the database.
-            Err(e) if vault_usable(home) => {
-                anyhow::bail!("could not read the database key from {}: {e}", vault::NAME);
+            // A fresh home is the exception: nothing exists to orphan, and the read can fail because
+            // this process is sandboxed away from the Keychain. The file key below is then the copy.
+            Some(Err(e)) if vault_usable(home) => {
+                let lower = e.to_ascii_lowercase();
+                let blocked = ["operation not permitted", "not allowed", "notallowed", "sandbox", "osstatus", "interaction", "errsec", "did not answer"].iter().any(|m| lower.contains(m));
+                if !(blocked && fresh) {
+                    anyhow::bail!("could not read the database key from {}: {e}", vault::NAME);
+                }
             }
-            Err(_) => {}
+            None if vault_usable(home) && !fresh => {
+                anyhow::bail!("could not read the database key from {}: the credential store did not answer", vault::NAME);
+            }
+            Some(Err(_)) | None => {}
         }
         let file = home.join("db.key");
         match std::fs::read_to_string(&file) {
@@ -997,7 +1019,13 @@ impl Config {
             Err(_) => {}
         }
         let key = new_database_key();
-        if vault::set(home, "heron_db_key", &key) {
+        let stored = vault_answer({
+            let home = home.to_path_buf();
+            let key = key.clone();
+            move || vault::set(&home, "heron_db_key", &key)
+        })
+        .unwrap_or(false);
+        if stored {
             let _ = std::fs::remove_file(&file);
             cache.insert(home.to_path_buf(), key.clone());
             return Ok(key);
@@ -1573,6 +1601,16 @@ fn vault_usable(home: &Path) -> bool {
     cfg!(any(target_os = "macos", windows))
 }
 
+/// Run one credential-store call and give up if it has not answered. The Security framework waits
+/// when a sandboxed process is not allowed to show the Keychain prompt.
+fn vault_answer<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> Option<T> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::Builder::new().name("heron-vault".into()).spawn(move || {
+        let _ = tx.send(work());
+    }).ok()?;
+    rx.recv_timeout(std::time::Duration::from_secs(2)).ok()
+}
+
 fn database_key_ok(text: &str) -> bool {
     text.len() == 64 && text.bytes().all(|b| b.is_ascii_hexdigit())
 }
@@ -1802,10 +1840,15 @@ port = 7878
 # [conversations]
 # expire_after_days = 0
 
-# Connect any MCP server; its tools become available to the agent.
+# Connect any MCP server; its tools become available to the agent. The process runs inside the
+# operating-system sandbox (Seatbelt on macOS, bubblewrap on Linux): it can read its own program,
+# its working folder and the folders named below, and it cannot read Heron's data or key folders.
 # [mcp.servers.filesystem]
 # command = "npx"
 # args = ["-y", "@modelcontextprotocol/server-filesystem", "/home/me/Documents"]
+# cwd = ""                           # empty = the working folder
+# read = ["/home/me/Documents"]      # extra folders the server may read
+# write = ["/home/me/Documents"]     # extra folders the server may change
 # trust = false
 # trusted = []                       # pinned callers, e.g. ["mcp-serve"]. Empty taints every caller.
 "#;
@@ -2205,11 +2248,15 @@ mod tests {
 
     #[test]
     fn mcp_servers_parse() {
-        let c: Config = toml::from_str("[mcp.servers.fs]\ncommand='x'\nargs=['a']\ntrust=true\n[mcp]\ntrusted=['mcp-serve']\n").unwrap();
+        let c: Config = toml::from_str("[mcp.servers.fs]\ncommand='x'\nargs=['a']\ntrust=true\ncwd='/srv/ws'\nread=['/srv/docs']\nwrite=['/srv/docs']\n[mcp]\ntrusted=['mcp-serve']\n").unwrap();
         assert!(c.mcp.servers["fs"].trust);
+        assert_eq!(c.mcp.servers["fs"].cwd, "/srv/ws");
+        assert_eq!(c.mcp.servers["fs"].read, vec!["/srv/docs".to_string()]);
+        assert_eq!(c.mcp.servers["fs"].write, vec!["/srv/docs".to_string()]);
         assert_eq!(c.mcp.trusted, vec!["mcp-serve".to_string()]);
         let bare: Config = toml::from_str("[mcp.servers.fs]\ncommand='x'\n").unwrap();
         assert!(bare.mcp.trusted.is_empty(), "the allowlist defaults to empty");
+        assert!(bare.mcp.servers["fs"].cwd.is_empty() && bare.mcp.servers["fs"].read.is_empty() && bare.mcp.servers["fs"].write.is_empty());
     }
 
     #[test]
