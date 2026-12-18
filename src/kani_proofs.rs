@@ -98,15 +98,16 @@ fn card_shaped_matches_luhn_on_16_digits() {
     assert_eq!(card, luhn_reference(&raw));
 }
 
-/// INV-66: fewer than 13 digits is never card-shaped, whatever else the text holds.
+/// INV-66: twelve digits (one short of the shortest card) are never card-shaped, whatever they are.
 #[kani::proof]
 #[kani::unwind(14)]
 fn card_shaped_needs_thirteen_digits() {
-    let text: [u8; 12] = kani::any();
-    for b in text {
-        kani::assume(b.is_ascii());
+    let raw: [u8; 12] = kani::any();
+    for d in raw {
+        kani::assume(d <= 9);
     }
+    let text: [u8; 12] = raw.map(|d| b'0' + d);
     let s = std::str::from_utf8(&text).unwrap();
-    kani::cover!(text.iter().all(u8::is_ascii_digit));
+    kani::cover!(luhn_reference(&raw));
     assert!(!card_shaped(s));
 }

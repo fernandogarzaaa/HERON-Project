@@ -59,9 +59,9 @@ fn inv48_migrate_is_idempotent() {
 #[ignore = "counterexample: see orchestrate/heron-fixall/invariants.md#INV-49"]
 fn inv49_each_step_can_run_twice() {
     let mut failing = vec![];
-    for i in 0..STEPS.len() {
+    for (i, step) in STEPS.iter().enumerate() {
         let conn = fresh(i + 1);
-        if let Err(e) = STEPS[i](&conn) {
+        if let Err(e) = step(&conn) {
             failing.push(format!("step to format {}: {e}", i + 1));
         }
     }
