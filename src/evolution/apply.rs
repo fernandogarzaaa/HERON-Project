@@ -143,11 +143,15 @@ pub fn driver_from_config(driver: &str, signing: &str) -> Box<dyn UpgradeDriver>
     }
 }
 
-pub fn accept(store: &Store, paths: &EvolutionPaths, request: &AcceptRequest, now: i64, runner: &dyn CommandRunner, driver: &dyn UpgradeDriver) -> Result<EvolutionCandidate, GateFailure> {
+pub(crate) fn accept(permit: &crate::capability_gate::Permit, store: &Store, paths: &EvolutionPaths, request: &AcceptRequest, now: i64, runner: &dyn CommandRunner, driver: &dyn UpgradeDriver) -> Result<EvolutionCandidate, GateFailure> {
+    permit.ensure(crate::capability_gate::ActionKind::SelfEvolution).map_err(|err| GateFailure { status: 403, message: err.to_string() })?;
     let Some(candidate) = persist::get_candidate(store, &request.approval_id).map_err(|e| GateFailure { status: 400, message: format!("{e:#}") })? else {
         return Err(GateFailure { status: 404, message: "That evolution does not exist.".into() });
     };
     gate(&candidate, request, now)?;
+    if !crate::capability_gate::claim_evolution_nonce(&request.nonce, candidate.approval_expires_at, now) {
+        return Err(GateFailure { status: 403, message: "this approval was already used".into() });
+    }
     persist::set_status(store, &candidate.id, CandidateStatus::Accepted, "", None).map_err(internal)?;
     persist::add_event(store, &ProgressEvent { candidate_id: candidate.id.clone(), ts: now, kind: "accepted".into(), message: "the owner accepted on this Mac".into() }).ok();
 
@@ -398,7 +402,9 @@ mod tests {
             approval_tainted: false,
             peer_loopback: true,
         };
-        let applied = accept(&store, &paths, &request, now, &crate::evolution::worktree::ScriptedRunner { passed: true }, &RecordingDriver).unwrap();
+        let token = crate::capability_gate::issue_evolution(&request.diff_hash, &request.approval_id, &request.nonce, now + 900).unwrap();
+        let permit = crate::capability_gate::take_evolution(&token, &request.diff_hash).unwrap();
+        let applied = accept(&permit, &store, &paths, &request, now, &crate::evolution::worktree::ScriptedRunner { passed: true }, &RecordingDriver).unwrap();
         assert_eq!(applied.status, CandidateStatus::Verifying);
         assert_eq!(std::fs::read(paths.known_good().join("Contents/marker")).unwrap(), b"old");
         assert_eq!(std::fs::read(paths.bundle.join("Contents/MacOS/Heron")).unwrap(), b"recorded-heron");

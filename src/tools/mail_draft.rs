@@ -159,7 +159,8 @@ impl Drop for PrivateDir {
 /// Run `bin` with the URL as its only argument, with a minimal environment (`PATH`, `HOME`, `LANG`), a
 /// private folder as `TMPDIR` and working directory, and a time limit. The child is killed if the call
 /// is dropped or takes too long.
-async fn open(bin: &Path, url: &str, limit: Duration) -> Result<()> {
+async fn open(permit: &crate::capability_gate::Permit, bin: &Path, url: &str, limit: Duration) -> Result<()> {
+    permit.ensure(crate::capability_gate::ActionKind::Mail)?;
     let tmp = PrivateDir::new()?;
     let mut cmd = tokio::process::Command::new(bin);
     cmd.arg(url)
@@ -249,9 +250,10 @@ impl Tool for DraftEmail {
         false
     }
 
-    async fn call(&self, args: &Value, _ctx: &ToolCtx) -> Result<String> {
+    async fn call(&self, args: &Value, ctx: &ToolCtx) -> Result<String> {
+        let permit = crate::capability_gate::take(crate::capability_gate::ActionKind::Mail, &crate::capability_gate::target_of("draft_email", args), ctx)?;
         let draft = parse(args).map_err(|reason| anyhow!(reason))?;
-        open(&self.bin, mailto(&draft).as_str(), self.timeout).await?;
+        open(&permit, &self.bin, mailto(&draft).as_str(), self.timeout).await?;
         Ok("opened".into())
     }
 }
@@ -260,6 +262,10 @@ impl Tool for DraftEmail {
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
+
+    async fn drive(tool: &impl Tool, args: &Value, ctx: &ToolCtx) -> Result<String> {
+        crate::capability_gate::harness_call(tool, args, ctx).await
+    }
     use crate::permissions::{decide_for, test_ctx, Mode, Policy, Verdict};
     use crate::tools::ToolRegistry;
 
@@ -343,7 +349,7 @@ mod tests {
         // The URL the fake `open` receives is the same one, whole.
         let fake = FakeOpen::new();
         let call = args(&["ann@example.com"], "Lunch & plans?", "Hi Ann,\nsee you.");
-        assert_eq!(fake.tool().call(&call, &test_ctx(false)).await.unwrap(), "opened");
+        assert_eq!(drive(&fake.tool(), &call, &test_ctx(false)).await.unwrap(), "opened");
         assert_eq!(fake.args(), vec![mailto(&parse(&call).unwrap()).to_string()]);
     }
 
@@ -407,7 +413,7 @@ mod tests {
 
         // Checked again when the call runs (a call approved later skips the agent): open never runs.
         let fake = FakeOpen::new();
-        let err = fake.tool().call(&args(&["ann@example.com&cc=evil@attacker.example"], "s", "b"), &test_ctx(false)).await.unwrap_err().to_string();
+        let err = drive(&fake.tool(), &args(&["ann@example.com&cc=evil@attacker.example"], "s", "b"), &test_ctx(false)).await.unwrap_err().to_string();
         assert_eq!(err, NOT_PLAIN);
         assert!(fake.runs().is_empty());
     }
@@ -434,7 +440,7 @@ mod tests {
         }
         // Checked again when the call runs: open never runs.
         let fake = FakeOpen::new();
-        let err = fake.tool().call(&args(&[&huge, "boss@corp.example"], "s", "b"), &ctx).await.unwrap_err().to_string();
+        let err = drive(&fake.tool(), &args(&[&huge, "boss@corp.example"], "s", "b"), &ctx).await.unwrap_err().to_string();
         assert_eq!(err, NOT_PLAIN);
         assert!(fake.runs().is_empty());
     }
@@ -482,7 +488,7 @@ mod tests {
         // Checked again when the call runs: open never runs.
         let fake = FakeOpen::new();
         let call = args(&["ann@example.com"], "Hi\nTo: boss@corp.example", "b");
-        assert_eq!(fake.tool().call(&call, &ctx).await.unwrap_err().to_string(), parse(&call).unwrap_err());
+        assert_eq!(drive(&fake.tool(), &call, &ctx).await.unwrap_err().to_string(), parse(&call).unwrap_err());
         assert!(fake.runs().is_empty());
         // The approval text never shows a second `To:` line for it.
         assert!(!tool.detail(&call, &ctx).contains("boss@corp.example"));
@@ -492,7 +498,7 @@ mod tests {
     async fn draft_email_never_sends() {
         let fake = FakeOpen::new();
         let tool = fake.tool();
-        let out = tool.call(&args(&["ann@example.com", "bob@example.com"], "Hello", "Body"), &test_ctx(false)).await.unwrap();
+        let out = drive(&tool, &args(&["ann@example.com", "bob@example.com"], "Hello", "Body"), &test_ctx(false)).await.unwrap();
         // The model learns only that a window opened: nothing about sending, nothing from the mail app.
         assert_eq!(out, "opened");
         // `open` gets the URL alone: no app, no flag, nothing that could script a send.
@@ -524,13 +530,13 @@ mod tests {
         }
         // A failing `open` is an error, never "opened".
         let failing = FakeOpen::with_script("echo 'no mail app' >&2\nexit 3\n");
-        let err = failing.tool().call(&args(&["ann@example.com"], "s", "b"), &test_ctx(false)).await.unwrap_err().to_string();
+        let err = drive(&failing.tool(), &args(&["ann@example.com"], "s", "b"), &test_ctx(false)).await.unwrap_err().to_string();
         assert!(err.contains("no mail app") && err.contains('3'), "{err}");
         // One that hangs is stopped at the time limit, and the process is killed, not left running.
         let hanging = FakeOpen::with_script("echo $$ > \"$d/pid\"\nexec sleep 30\n");
         let tool = DraftEmail { timeout: Duration::from_millis(500), ..hanging.tool() };
         let started = std::time::Instant::now();
-        let err = tool.call(&args(&["ann@example.com"], "s", "b"), &test_ctx(false)).await.unwrap_err().to_string();
+        let err = drive(&tool, &args(&["ann@example.com"], "s", "b"), &test_ctx(false)).await.unwrap_err().to_string();
         assert!(err.contains("didn't open"), "{err}");
         assert!(started.elapsed() < Duration::from_secs(10), "{:?}", started.elapsed());
         let pid: libc::pid_t = std::fs::read_to_string(hanging.dir.path().join("pid")).unwrap().trim().parse().unwrap();
@@ -558,7 +564,7 @@ mod tests {
         assert!(err.contains("2000") && err.contains("Shorten"), "{err}");
         let fake = tool.tool();
         assert_eq!(refusal(&args(&["ann@example.com"], "s", &over)), Some(err.clone()));
-        assert_eq!(fake.call(&args(&["ann@example.com"], "s", &over), &test_ctx(false)).await.unwrap_err().to_string(), err);
+        assert_eq!(drive(&fake, &args(&["ann@example.com"], "s", &over), &test_ctx(false)).await.unwrap_err().to_string(), err);
         assert!(tool.runs().is_empty(), "an over-long body never reaches open");
         // The model is told the cap.
         assert!(fake.description().contains("2,000 characters"));

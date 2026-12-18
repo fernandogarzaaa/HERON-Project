@@ -8,7 +8,7 @@ mod anthropic;
 mod openai;
 mod retry;
 
-pub use anthropic::AnthropicLlm;
+pub use anthropic::{request_json, AnthropicLlm};
 pub use openai::{HttpLlm, StreamAccumulator};
 
 use crate::config::Config;

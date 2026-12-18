@@ -1247,3 +1247,103 @@ async fn si_offload_and_compaction_never_weaken_session_taint() {
     assert!(heron::context_arch::read_body(&home, &session.id, &tainted.handle).is_err());
     assert!(heron::context_arch::read_body(&home, &session.id, &clean.handle).is_err());
 }
+
+fn gate_ctx(tainted: bool) -> (tempfile::TempDir, heron::tools::ToolCtx) {
+    let dir = tempfile::tempdir().unwrap();
+    let mut ctx = context(tainted).1;
+    let workspace = dir.path().join("ws");
+    std::fs::create_dir_all(&workspace).unwrap();
+    ctx.workspace = workspace;
+    (dir, ctx)
+}
+
+fn bind_write(ctx: &heron::tools::ToolCtx, args: &serde_json::Value, target: &str) -> heron::capability_gate::ApprovalProof {
+    use heron::capability_gate::{bound_hash, session_surface, ActionKind, CapabilityGate};
+    let surface = session_surface(ctx);
+    let tainted = ctx.tainted.load(Ordering::SeqCst);
+    let hash = bound_hash(ActionKind::FsWrite, target, "write_file", &heron::journal::args_hash(args), &surface, tainted);
+    CapabilityGate::bind(&uuid::Uuid::new_v4().simple().to_string(), &hash, &surface, &uuid::Uuid::new_v4().simple().to_string(), heron::util::now_ts() + 900, tainted, true).unwrap()
+}
+
+#[tokio::test]
+async fn unapproved_and_mismatched_tokens_cannot_run_side_effects() {
+    use heron::capability_gate::{scope, session_surface, target_of, ActionKind, CapabilityGate, Grant};
+    use heron::permissions::{Call, Effect, Mode, Policy};
+    let (dir, ctx) = gate_ctx(false);
+    let tools = heron::tools::ToolRegistry::builtin();
+    let write = tools.get("write_file").unwrap();
+    let args = serde_json::json!({"path": "a.txt", "content": "hello"});
+    let missing = write.call(&args, &ctx).await.unwrap_err();
+    assert!(missing.to_string().contains("no approved capability"), "{missing}");
+    assert!(!dir.path().join("ws/a.txt").exists());
+
+    let policy = Policy::new(Mode::Ask, &[], &[]);
+    let summary = write.summary(&args);
+    let effect = write.risk(&args, &ctx);
+    let call = Call { tool: "write_file", summary: &summary, effect, read_target: None };
+    let target = target_of("write_file", &args);
+    let auto = CapabilityGate::mint(&policy, &call, &args, &ctx, ActionKind::FsWrite, &target, Grant::Auto, None);
+    assert!(auto.is_err(), "ask mode does not auto-approve a write: {auto:?}");
+
+    let proof = bind_write(&ctx, &args, &target);
+    let token = CapabilityGate::mint(&policy, &call, &args, &ctx, ActionKind::FsWrite, &target, Grant::Approved(&proof), None).unwrap();
+    let other = serde_json::json!({"path": "b.txt", "content": "nope"});
+    let mismatched = scope(token, write.call(&other, &ctx)).await.unwrap_err();
+    assert!(mismatched.to_string().contains("different target"), "{mismatched}");
+    assert!(!dir.path().join("ws/b.txt").exists());
+
+    let proof = bind_write(&ctx, &args, &target);
+    let token = CapabilityGate::mint(&policy, &call, &args, &ctx, ActionKind::FsWrite, &target, Grant::Approved(&proof), None).unwrap();
+    let wrote = scope(token, async {
+        write.call(&args, &ctx).await.unwrap();
+        write.call(&args, &ctx).await
+    })
+    .await;
+    assert!(wrote.is_err(), "a token is spent by the first write: {wrote:?}");
+    assert_eq!(std::fs::read_to_string(dir.path().join("ws/a.txt")).unwrap(), "hello");
+
+    let shell = tools.get("shell").unwrap();
+    let command = serde_json::json!({"command": "touch should-not-run"});
+    let shell_effect = shell.risk(&command, &ctx);
+    assert_eq!(shell_effect, Effect::ProcessExec);
+    let shell_call = Call { tool: "shell", summary: &shell.summary(&command), effect: shell_effect, read_target: None };
+    let shell_target = target_of("shell", &command);
+    let file_proof = bind_write(&ctx, &args, &target);
+    let file_token = CapabilityGate::mint(&policy, &call, &args, &ctx, ActionKind::FsWrite, &target, Grant::Approved(&file_proof), None).unwrap();
+    let wrong_kind = scope(file_token, shell.call(&command, &ctx)).await.unwrap_err();
+    assert!(wrong_kind.to_string().contains("different kind") || wrong_kind.to_string().contains("different target"), "{wrong_kind}");
+    assert!(!dir.path().join("ws/should-not-run").exists());
+    let _ = (shell_call, shell_target, session_surface(&ctx));
+}
+
+#[test]
+fn tainted_sessions_cannot_mint_auto_approval_for_restricted_effects() {
+    use heron::capability_gate::{target_of, ActionKind, CapabilityGate, Grant};
+    use heron::permissions::{Call, Effect, Mode, Policy};
+    let (_dir, ctx) = gate_ctx(true);
+    let restricted = [
+        ("write_file", Effect::WorkspaceWrite, ActionKind::FsWrite, serde_json::json!({"path": "a.txt", "content": "x"})),
+        ("shell", Effect::ProcessExec, ActionKind::Shell, serde_json::json!({"command": "true"})),
+        ("web_search", Effect::NetworkEgress, ActionKind::WebFetch, serde_json::json!({"query": "x"})),
+        ("shell", Effect::Privileged, ActionKind::Shell, serde_json::json!({"command": "sudo true"})),
+    ];
+    for mode in MODES {
+        for (tool, effect, kind, args) in &restricted {
+            let policy = Policy::new(mode, &[], &[]);
+            let call = Call { tool, summary: "summary", effect: *effect, read_target: None };
+            let target = target_of(tool, args);
+            let minted = CapabilityGate::mint(&policy, &call, args, &ctx, *kind, &target, Grant::Auto, None);
+            assert!(minted.is_err(), "{mode:?} {tool} {effect:?} auto-minted while tainted: {minted:?}");
+        }
+    }
+    let policy = Policy::new(Mode::Yolo, &[], &[]);
+    let mut remote = ctx.clone();
+    let session = heron::agent::Session::create_with_origin(&remote.store, "phone", heron::agent::Origin::Telegram).unwrap();
+    remote.session_id = session.id;
+    remote.tainted.store(false, Ordering::SeqCst);
+    let args = serde_json::json!({"command": "sudo true"});
+    let call = Call { tool: "shell", summary: "sudo true", effect: Effect::Privileged, read_target: None };
+    let target = target_of("shell", &args);
+    let remote_auto = CapabilityGate::mint(&policy, &call, &args, &remote, ActionKind::Shell, &target, Grant::Auto, None);
+    assert!(remote_auto.is_err(), "high-risk auto approval is desktop-only: {remote_auto:?}");
+}

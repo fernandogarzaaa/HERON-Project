@@ -411,6 +411,8 @@ impl Tool for McpTool {
         !self.owner_trusted
     }
     async fn call(&self, args: &Value, ctx: &ToolCtx) -> Result<String> {
+        let permit = crate::capability_gate::take(crate::capability_gate::ActionKind::McpTool, &crate::capability_gate::target_of(&self.full_name, args), ctx)?;
+        permit.ensure(crate::capability_gate::ActionKind::McpTool)?;
         self.client.call_tool(&self.tool_name, args, ctx.cfg.agent.tool_timeout_secs).await
     }
 }
@@ -543,14 +545,18 @@ async fn serve_with<R: AsyncBufRead + Unpin, W: AsyncWrite + Unpin>(reader: R, m
                         let audit_args = crate::util::redact_secrets(&crate::util::preview(&args.to_string(), 600));
                         let decision = if verdict == crate::permissions::Verdict::Allow { "allowed-mcp" } else { "refused-mcp" };
                         ctx.store.audit_row(&crate::store::AuditRow { session_id: &ctx.session_id, tool: name, args: &audit_args, decision, result: "", provider: "mcp", cli_version: "", tainted: ctx.tainted.load(std::sync::atomic::Ordering::SeqCst) });
-                        Ok(match verdict {
-                            crate::permissions::Verdict::Allow => match tool.call(&args, ctx).await {
-                                Ok(text) => json!({"content": [{"type": "text", "text": text}], "isError": false}),
-                                Err(e) => json!({"content": [{"type": "text", "text": format!("{e:#}")}], "isError": true}),
+                        let payload = match verdict {
+                            crate::permissions::Verdict::Allow => match crate::capability_gate::token_for_execution(policy, None, &crate::permissions::Call { tool: name, summary: &summary, effect, read_target: target.as_deref() }, &args, ctx, "allowed", None) {
+                                Err(err) => json!({"content": [{"type": "text", "text": format!("Not allowed: {err}")}], "isError": true}),
+                                Ok(token) => match crate::capability_gate::invoke(token, tool.call(&args, ctx)).await {
+                                    Ok(text) => json!({"content": [{"type": "text", "text": text}], "isError": false}),
+                                    Err(e) => json!({"content": [{"type": "text", "text": format!("{e:#}")}], "isError": true}),
+                                },
                             },
                             crate::permissions::Verdict::Deny(why) => json!({"content": [{"type": "text", "text": format!("Not allowed: {why}")}], "isError": true}),
                             crate::permissions::Verdict::Ask => json!({"content": [{"type": "text", "text": "Not allowed: this needs the user's approval, which cannot be given over this connection. Ask them to do it in Heron."}], "isError": true}),
-                        })
+                        };
+                        Ok(payload)
                     }
                 }
             }

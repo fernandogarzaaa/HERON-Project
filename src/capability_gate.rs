@@ -1,0 +1,636 @@
+//! Sealed capability gate. A side-effecting tool runs only with an [`ApprovedToken`]
+//! this module minted after policy, taint, and approval checks. The token is not
+//! `Clone` or `Copy`, and [`ApprovedToken::issue`] spends it, so a second effect
+//! needs a new approval. Other modules cannot construct the token: every field
+//! sits behind a private seal.
+
+use crate::egress::surface_of;
+use crate::permissions::{own_state_write, Call, Effect, Narrowing, Policy, Verdict};
+use crate::tools::ToolCtx;
+use crate::util::now_ts;
+use serde_json::Value;
+use std::collections::HashMap;
+use std::fmt;
+use std::future::Future;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Mutex;
+
+/// How long a bound approval may still mint a token. Execution is immediate;
+/// the bound stops a saved approval from being replayed later as a different call.
+const APPROVAL_TTL_SECS: i64 = 900;
+
+/// Computer-use tools that stay on this Mac even when their effect looks ordinary.
+const DESKTOP_TOOLS: &[&str] = &["computer_act", "computer_open_app", "computer_start", "computer_stop"];
+
+/// Private seal. Only this module can build one, so only this module can build a token.
+struct Seal;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum ActionKind {
+    Shell,
+    FsWrite,
+    FsDelete,
+    WebFetch,
+    Browser,
+    Mail,
+    ComputerUse,
+    McpTool,
+    VmExec,
+    SelfEvolution,
+}
+
+impl ActionKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            ActionKind::Shell => "shell",
+            ActionKind::FsWrite => "fs-write",
+            ActionKind::FsDelete => "fs-delete",
+            ActionKind::WebFetch => "web",
+            ActionKind::Browser => "browser",
+            ActionKind::Mail => "mail",
+            ActionKind::ComputerUse => "computer",
+            ActionKind::McpTool => "mcp",
+            ActionKind::VmExec => "vm",
+            ActionKind::SelfEvolution => "evolution",
+        }
+    }
+
+    /// The executor a tool must pass through, when it has a side effect this gate covers.
+    pub fn for_tool(name: &str) -> Option<ActionKind> {
+        match name {
+            "shell" => Some(ActionKind::Shell),
+            "write_file" | "edit_file" | "create_document" | "create_slides" => Some(ActionKind::FsWrite),
+            "web_fetch" | "web_search" => Some(ActionKind::WebFetch),
+            "browser_open" | "browser_click" | "browser_type" | "browser_fill_login" | "browser_handoff" => Some(ActionKind::Browser),
+            "draft_email" => Some(ActionKind::Mail),
+            "computer_start" | "computer_act" | "computer_open_app" | "computer_stop" => Some(ActionKind::ComputerUse),
+            "vm_exec" | "vm_gui" | "vm_task" => Some(ActionKind::VmExec),
+            "request_evolution" => Some(ActionKind::SelfEvolution),
+            other if other.starts_with("mcp__") => Some(ActionKind::McpTool),
+            _ => None,
+        }
+    }
+}
+
+/// What the token is allowed to do, once.
+#[derive(Clone, Debug)]
+struct Scope {
+    kind: ActionKind,
+    target: String,
+    tainted: bool,
+    surface: String,
+}
+
+/// Proof that a person approved one exact action. Built only by [`CapabilityGate::bind`].
+pub struct ApprovalProof {
+    approval_id: String,
+    action_hash: String,
+    surface: String,
+    nonce: String,
+    expires_at: i64,
+    tainted: bool,
+    /// High-risk work from a phone session is approved at the Mac, not on the phone.
+    approved_on_desktop: bool,
+}
+
+pub enum Grant<'a> {
+    /// Policy already allowed the call. Refused for a tainted restricted effect.
+    Auto,
+    Approved(&'a ApprovalProof),
+}
+
+#[derive(Debug)]
+pub enum GateError {
+    Denied(String),
+    NeedsApproval,
+    TaintedAuto,
+    DesktopOnly,
+    Unbound,
+    Expired,
+    Replay,
+    Mismatch,
+    Spent,
+    Missing,
+    Kind,
+    Target,
+    Taint,
+    Surface,
+    Harness,
+}
+
+impl fmt::Display for GateError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            GateError::Denied(reason) => write!(f, "{reason}"),
+            GateError::NeedsApproval => write!(f, "this action needs the user's approval"),
+            GateError::TaintedAuto => write!(f, "a tainted session cannot approve this by itself"),
+            GateError::DesktopOnly => write!(f, "this action is approved only at this computer"),
+            GateError::Unbound => write!(f, "the approval is missing its id, action, surface, or nonce"),
+            GateError::Expired => write!(f, "this approval has expired"),
+            GateError::Replay => write!(f, "this approval was already used"),
+            GateError::Mismatch => write!(f, "the approval does not match this action"),
+            GateError::Spent => write!(f, "this approval was already used for an action"),
+            GateError::Missing => write!(f, "this action has no approved capability, so it was not done"),
+            GateError::Kind => write!(f, "this capability is for a different kind of action"),
+            GateError::Target => write!(f, "this capability is for a different target"),
+            GateError::Taint => write!(f, "taint changed since this action was approved"),
+            GateError::Surface => write!(f, "this capability is for a different surface"),
+            GateError::Harness => write!(f, "the test harness cannot mint a capability here"),
+        }
+    }
+}
+
+impl std::error::Error for GateError {}
+
+/// Unforgeable, single-use permission to perform one scoped action.
+///
+/// Not `Clone` and not `Copy`. The only constructor is [`CapabilityGate::mint`]
+/// (and the evolution acceptor, which re-checks the desktop evolution gate).
+pub struct ApprovedToken {
+    scope: Scope,
+    spent: AtomicBool,
+    _seal: Seal,
+}
+
+impl fmt::Debug for ApprovedToken {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ApprovedToken").field("kind", &self.scope.kind).field("target", &self.scope.target).field("tainted", &self.scope.tainted).field("surface", &self.scope.surface).finish()
+    }
+}
+
+/// Handed to an executor after the token is spent. The executor cannot build one.
+pub(crate) struct Permit {
+    kind: ActionKind,
+    _seal: Seal,
+}
+
+impl Permit {
+    pub(crate) fn ensure(&self, need: ActionKind) -> Result<(), GateError> {
+        if kind_ok(self.kind, need) {
+            Ok(())
+        } else {
+            Err(GateError::Kind)
+        }
+    }
+}
+
+fn kind_ok(have: ActionKind, need: ActionKind) -> bool {
+    // A shell command the owner sent to the VM is still that shell approval.
+    have == need || matches!((have, need), (ActionKind::Shell, ActionKind::VmExec))
+}
+
+tokio::task_local! {
+    static ARMED: ApprovedToken;
+}
+
+/// Run `fut` with `token` armed for the executors it calls.
+pub async fn scope<F: Future>(token: ApprovedToken, fut: F) -> F::Output {
+    ARMED.scope(token, fut).await
+}
+
+/// Arm `token` when the caller has one. Tools that are not gated run as themselves.
+pub async fn invoke<F: Future>(token: Option<ApprovedToken>, call: F) -> F::Output {
+    match token {
+        Some(token) => scope(token, call).await,
+        None => call.await,
+    }
+}
+
+/// Spend the armed token for `kind` and `target`, or refuse.
+pub(crate) fn take(kind: ActionKind, target: &str, ctx: &ToolCtx) -> Result<Permit, GateError> {
+    ARMED.try_with(|token| token.issue(kind, target, ctx)).unwrap_or(Err(GateError::Missing))
+}
+
+impl ApprovedToken {
+    fn issue(&self, kind: ActionKind, target: &str, ctx: &ToolCtx) -> Result<Permit, GateError> {
+        self.authorize(&Scope { kind, target: target.to_string(), tainted: ctx.tainted.load(Ordering::SeqCst), surface: session_surface(ctx) })?;
+        Ok(Permit { kind: self.scope.kind, _seal: Seal })
+    }
+
+    fn authorize(&self, expected: &Scope) -> Result<(), GateError> {
+        if !kind_ok(self.scope.kind, expected.kind) {
+            return Err(GateError::Kind);
+        }
+        if self.scope.target != expected.target {
+            return Err(GateError::Target);
+        }
+        // Taint is not cleared and not ignored. A clean approval cannot run after
+        // outside content arrives, and a tainted approval cannot be laundered as clean.
+        if self.scope.tainted != expected.tainted {
+            return Err(GateError::Taint);
+        }
+        if self.scope.surface != expected.surface {
+            return Err(GateError::Surface);
+        }
+        if self.spent.swap(true, Ordering::SeqCst) {
+            return Err(GateError::Spent);
+        }
+        Ok(())
+    }
+}
+
+/// The string the mint and the executor both hash. File tools share the path so a
+/// write and an edit of that path are the same capability. Shell and `vm_exec`
+/// share the command because the shell tool may run it in the VM.
+pub fn target_of(name: &str, args: &Value) -> String {
+    match name {
+        "shell" | "vm_exec" => text(args, "command"),
+        "write_file" | "edit_file" | "create_document" | "create_slides" => text(args, "path"),
+        "web_fetch" | "browser_open" => text(args, "url"),
+        "web_search" => text(args, "query"),
+        "request_evolution" => text(args, "capability"),
+        _ => format!("{name}\n{}", crate::journal::args_hash(args)),
+    }
+}
+
+fn text(args: &Value, key: &str) -> String {
+    args.get(key).and_then(Value::as_str).unwrap_or("").to_string()
+}
+
+pub fn session_surface(ctx: &ToolCtx) -> String {
+    let origin = ctx.store.session_origin(&ctx.session_id).unwrap_or_default();
+    surface_of(&origin, &ctx.session_id)
+}
+
+/// A restricted effect is one a tainted session must not auto-approve.
+pub fn restricted(tool: &str, effect: Effect) -> bool {
+    if own_state_write(tool, effect) {
+        return false;
+    }
+    effect.mutates() || effect.sends_out() || effect.high() || desktop_only_tool(tool)
+}
+
+pub fn desktop_only(tool: &str, effect: Effect) -> bool {
+    effect.high() || desktop_only_tool(tool)
+}
+
+fn desktop_only_tool(tool: &str) -> bool {
+    DESKTOP_TOOLS.contains(&tool)
+}
+
+/// Same rule as `telegram::remote_approvable`: a phone may allow a local note or a
+/// workspace file, once, from a clean turn. Anything else waits at the Mac.
+pub fn remote_may_approve(effect: Effect, tainted: bool, args: &Value) -> bool {
+    if tainted || effect.high() {
+        return false;
+    }
+    match effect {
+        Effect::LocalStateWrite => true,
+        Effect::WorkspaceWrite => args.get("path").and_then(Value::as_str).is_none_or(|path| !path.split(['/', '\\']).any(|part| part == "..")),
+        Effect::LocalRead | Effect::SensitiveRead | Effect::SensitiveWrite | Effect::ProcessExec | Effect::NetworkRead | Effect::NetworkEgress | Effect::ExternalWrite | Effect::Privileged | Effect::OutsideRead | Effect::Refused | Effect::Forbidden => false,
+    }
+}
+
+fn nonces() -> std::sync::MutexGuard<'static, HashMap<String, i64>> {
+    static USED: std::sync::OnceLock<Mutex<HashMap<String, i64>>> = std::sync::OnceLock::new();
+    USED.get_or_init(|| Mutex::new(HashMap::new())).lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// The owner asked to undo a file Heron created. The delete executor still
+/// requires a permit, and a refused path does not mint one.
+pub(crate) fn admit_owner_undo(store: &crate::store::Store, session_id: &str, path: &str) -> anyhow::Result<Permit> {
+    let ctx = ToolCtx {
+        workspace: std::path::PathBuf::new(),
+        memory: crate::memory::Memory::new(store.clone(), None),
+        store: store.clone(),
+        session_id: session_id.to_string(),
+        cfg: std::sync::Arc::new(crate::config::Config::default()),
+        tainted: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(store.kv_get(&format!("tainted:{session_id}")).is_some())),
+        seen_urls: Default::default(),
+    };
+    let args = serde_json::json!({ "path": path });
+    let policy = Policy::new(crate::permissions::Mode::Yolo, &[], &[]);
+    let summary = path.to_string();
+    let call = Call { tool: "write_file", summary: &summary, effect: Effect::WorkspaceWrite, read_target: None };
+    let surface = session_surface(&ctx);
+    let tainted = ctx.tainted.load(Ordering::SeqCst);
+    let hash = bound_hash(ActionKind::FsDelete, path, "write_file", &crate::journal::args_hash(&args), &surface, tainted);
+    let proof = CapabilityGate::bind(&fresh_id(), &hash, &surface, &fresh_id(), now_ts() + APPROVAL_TTL_SECS, tainted, true).map_err(|err| anyhow::anyhow!("{err}"))?;
+    let token = CapabilityGate::mint(&policy, &call, &args, &ctx, ActionKind::FsDelete, path, Grant::Approved(&proof), None).map_err(|err| anyhow::anyhow!("{err}"))?;
+    token.issue(ActionKind::FsDelete, path, &ctx).map_err(|err| anyhow::anyhow!("{err}"))
+}
+
+pub(crate) fn claim_evolution_nonce(nonce: &str, expires_at: i64, now: i64) -> bool {
+    claim_nonce(nonce, expires_at, now)
+}
+
+fn claim_nonce(nonce: &str, expires_at: i64, now: i64) -> bool {
+    let mut used = nonces();
+    used.retain(|_, exp| *exp > now);
+    if used.contains_key(nonce) {
+        return false;
+    }
+    used.insert(nonce.to_string(), expires_at);
+    true
+}
+
+pub struct CapabilityGate;
+
+impl CapabilityGate {
+    /// Record the binding on an approval that has already been given. Does not
+    /// spend the nonce; [`CapabilityGate::mint`] does, so a proof mints once.
+    pub fn bind(approval_id: &str, action_hash: &str, surface: &str, nonce: &str, expires_at: i64, tainted: bool, approved_on_desktop: bool) -> Result<ApprovalProof, GateError> {
+        if approval_id.is_empty() || action_hash.is_empty() || surface.is_empty() || nonce.is_empty() {
+            return Err(GateError::Unbound);
+        }
+        if expires_at <= now_ts() {
+            return Err(GateError::Expired);
+        }
+        Ok(ApprovalProof { approval_id: approval_id.to_string(), action_hash: action_hash.to_string(), surface: surface.to_string(), nonce: nonce.to_string(), expires_at, tainted, approved_on_desktop })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn mint(policy: &Policy, call: &Call<'_>, args: &Value, ctx: &ToolCtx, kind: ActionKind, target: &str, grant: Grant<'_>, narrowing: Option<&Narrowing>) -> Result<ApprovedToken, GateError> {
+        let tainted = ctx.tainted.load(Ordering::SeqCst);
+        let surface = session_surface(ctx);
+        let verdict = policy.decide_narrowed(call, ctx, narrowing);
+        if let Verdict::Deny(reason) = verdict {
+            return Err(GateError::Denied(reason));
+        }
+        if tainted && restricted(call.tool, call.effect) && matches!(grant, Grant::Auto) {
+            return Err(GateError::TaintedAuto);
+        }
+        if desktop_only(call.tool, call.effect) && surface != "desktop" {
+            match grant {
+                Grant::Auto => return Err(GateError::DesktopOnly),
+                Grant::Approved(proof) if !proof.approved_on_desktop => return Err(GateError::DesktopOnly),
+                Grant::Approved(_) => {}
+            }
+        }
+        match grant {
+            Grant::Auto => {
+                if !matches!(verdict, Verdict::Allow) {
+                    return Err(GateError::NeedsApproval);
+                }
+            }
+            Grant::Approved(proof) => {
+                let now = now_ts();
+                if proof.expires_at <= now {
+                    return Err(GateError::Expired);
+                }
+                if proof.action_hash.is_empty() || proof.approval_id.is_empty() || proof.nonce.is_empty() || proof.surface.is_empty() {
+                    return Err(GateError::Unbound);
+                }
+                let hash = bound_hash(kind, target, call.tool, &crate::journal::args_hash(args), &surface, tainted);
+                if proof.action_hash != hash || proof.surface != surface || proof.tainted != tainted {
+                    return Err(GateError::Mismatch);
+                }
+                if !claim_nonce(&proof.nonce, proof.expires_at, now) {
+                    return Err(GateError::Replay);
+                }
+            }
+        }
+        Ok(ApprovedToken { scope: Scope { kind, target: target.to_string(), tainted, surface }, spent: AtomicBool::new(false), _seal: Seal })
+    }
+}
+
+/// Hash the approval was bound to. `args_hash` is the canonical argument hash,
+/// not the whole approval hash, so a different target cannot reuse the proof.
+pub fn bound_hash(kind: ActionKind, target: &str, tool: &str, args_hash: &str, surface: &str, tainted: bool) -> String {
+    let mut material = String::new();
+    material.push_str(kind.as_str());
+    material.push('\0');
+    material.push_str(target);
+    material.push('\0');
+    material.push_str(tool);
+    material.push('\0');
+    material.push_str(args_hash);
+    material.push('\0');
+    material.push_str(surface);
+    material.push('\0');
+    material.push_str(if tainted { "tainted" } else { "clean" });
+    crate::util::sha256_hex(material.as_bytes())
+}
+
+/// Mint the token for a call the agent has already decided to run.
+/// `decision == "allowed"` is an auto grant. Any other executing decision is an approval.
+pub(crate) fn token_for_execution(policy: &Policy, narrowing: Option<&Narrowing>, call: &Call<'_>, args: &Value, ctx: &ToolCtx, decision: &str, approval_id: Option<&str>) -> Result<Option<ApprovedToken>, GateError> {
+    let Some(kind) = ActionKind::for_tool(call.tool) else {
+        return Ok(None);
+    };
+    let target = target_of(call.tool, args);
+    let surface = session_surface(ctx);
+    let tainted = ctx.tainted.load(Ordering::SeqCst);
+    if decision == "allowed" {
+        return CapabilityGate::mint(policy, call, args, ctx, kind, &target, Grant::Auto, narrowing).map(Some);
+    }
+    let id = approval_id.filter(|id| !id.is_empty()).map(str::to_string).unwrap_or_else(fresh_id);
+    let nonce = fresh_id();
+    let hash = bound_hash(kind, &target, call.tool, &crate::journal::args_hash(args), &surface, tainted);
+    let on_desktop = surface == "desktop" || !remote_may_approve(call.effect, tainted, args);
+    let proof = CapabilityGate::bind(&id, &hash, &surface, &nonce, now_ts() + APPROVAL_TTL_SECS, tainted, on_desktop)?;
+    CapabilityGate::mint(policy, call, args, ctx, kind, &target, Grant::Approved(&proof), narrowing).map(Some)
+}
+
+fn fresh_id() -> String {
+    uuid::Uuid::new_v4().simple().to_string()
+}
+
+/// A token for a unit test that drives an executor directly. It still goes through
+/// [`CapabilityGate::mint`]: a denied effect does not mint. Ask effects are bound
+/// as an approval of this exact call, which is the test standing in for the owner.
+/// A scoped token for a unit test of an executor's own checks. It does not ask
+/// `Policy`, so a test can reach the executor's refusal. Production builds refuse it.
+#[cfg(test)]
+pub(crate) fn arm_for_test(ctx: &ToolCtx, tool: &str, args: &Value) -> Result<ApprovedToken, GateError> {
+    let kind = ActionKind::for_tool(tool).ok_or(GateError::Harness)?;
+    Ok(ApprovedToken {
+        scope: Scope { kind, target: target_of(tool, args), tainted: ctx.tainted.load(Ordering::SeqCst), surface: session_surface(ctx) },
+        spent: AtomicBool::new(false),
+        _seal: Seal,
+    })
+}
+
+#[cfg(test)]
+pub(crate) fn harness_token(ctx: &ToolCtx, tool: &str, args: &Value, effect: Effect) -> Result<ApprovedToken, GateError> {
+    let Some(kind) = ActionKind::for_tool(tool) else {
+        return Err(GateError::Harness);
+    };
+    let policy = Policy::new(crate::permissions::Mode::Yolo, &[], &[]);
+    let target = target_of(tool, args);
+    let summary = target.clone();
+    let call = Call { tool, summary: &summary, effect, read_target: None };
+    let surface = session_surface(ctx);
+    let tainted = ctx.tainted.load(Ordering::SeqCst);
+    let args_hash = crate::journal::args_hash(args);
+    let hash = bound_hash(kind, &target, tool, &args_hash, &surface, tainted);
+    let proof = CapabilityGate::bind(&fresh_id(), &hash, &surface, &fresh_id(), now_ts() + APPROVAL_TTL_SECS, tainted, true)?;
+    CapabilityGate::mint(&policy, &call, args, ctx, kind, &target, Grant::Approved(&proof), None)
+}
+
+#[cfg(test)]
+pub(crate) async fn harness_call(tool: &dyn crate::tools::Tool, args: &Value, ctx: &ToolCtx) -> anyhow::Result<String> {
+    match ActionKind::for_tool(tool.name()) {
+        None => tool.call(args, ctx).await,
+        Some(_) => {
+            let effect = tool.risk(args, ctx);
+            let token = harness_token(ctx, tool.name(), args, effect).map_err(|e| anyhow::anyhow!("{e}"))?;
+            scope(token, tool.call(args, ctx)).await
+        }
+    }
+}
+
+/// Evolution Accept mints only after the desktop evolution checks have passed.
+pub(crate) fn issue_evolution(diff_hash: &str, approval_id: &str, nonce: &str, expires_at: i64) -> Result<ApprovedToken, GateError> {
+    if diff_hash.is_empty() || approval_id.is_empty() || nonce.is_empty() {
+        return Err(GateError::Unbound);
+    }
+    let now = now_ts();
+    if expires_at <= now {
+        return Err(GateError::Expired);
+    }
+    // The nonce is claimed in `accept` after the evolution gate passes, so a refused
+    // Accept does not burn the candidate's only nonce.
+    Ok(ApprovedToken {
+        scope: Scope { kind: ActionKind::SelfEvolution, target: diff_hash.to_string(), tainted: false, surface: "desktop".to_string() },
+        spent: AtomicBool::new(false),
+        _seal: Seal,
+    })
+}
+
+/// Spend an evolution token for this diff. The executor holds the resulting permit.
+pub(crate) fn take_evolution(token: &ApprovedToken, diff_hash: &str) -> Result<Permit, GateError> {
+    token.authorize(&Scope { kind: ActionKind::SelfEvolution, target: diff_hash.to_string(), tainted: false, surface: "desktop".to_string() })?;
+    Ok(Permit { kind: ActionKind::SelfEvolution, _seal: Seal })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::permissions::{test_ctx, Mode};
+    use std::sync::atomic::AtomicBool;
+    use std::sync::Arc;
+
+    fn policy(mode: Mode) -> Policy {
+        Policy::new(mode, &[], &[])
+    }
+
+    fn call<'a>(tool: &'a str, summary: &'a str, effect: Effect) -> Call<'a> {
+        Call { tool, summary, effect, read_target: None }
+    }
+
+    fn minted(ctx: &ToolCtx, mode: Mode, tool: &str, effect: Effect, kind: ActionKind, target: &str, grant_auto: bool) -> Result<ApprovedToken, GateError> {
+        let policy = policy(mode);
+        let call = call(tool, target, effect);
+        let args = serde_json::json!({ "target": target });
+        if grant_auto {
+            CapabilityGate::mint(&policy, &call, &args, ctx, kind, target, Grant::Auto, None)
+        } else {
+            let surface = session_surface(ctx);
+            let tainted = ctx.tainted.load(Ordering::SeqCst);
+            let hash = bound_hash(kind, target, tool, &crate::journal::args_hash(&args), &surface, tainted);
+            let proof = CapabilityGate::bind("ap-1", &hash, &surface, &fresh_id(), now_ts() + 600, tainted, true)?;
+            CapabilityGate::mint(&policy, &call, &args, ctx, kind, target, Grant::Approved(&proof), None)
+        }
+    }
+
+    #[test]
+    fn tainted_sessions_cannot_auto_approve_restricted_effects() {
+        let ctx = test_ctx(true);
+        for mode in [Mode::ReadOnly, Mode::Ask, Mode::Auto, Mode::Yolo] {
+            for effect in Effect::ALL {
+                if !restricted("tool", effect) {
+                    continue;
+                }
+                let err = minted(&ctx, mode, "tool", effect, ActionKind::Shell, "x", true);
+                assert!(err.is_err(), "{mode:?} {effect:?} minted an auto token: {err:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_clean_auto_workspace_write_mints_and_a_tainted_one_does_not() {
+        let clean = test_ctx(false);
+        assert!(minted(&clean, Mode::Auto, "write_file", Effect::WorkspaceWrite, ActionKind::FsWrite, "a.txt", true).is_ok());
+        let tainted = test_ctx(true);
+        assert!(matches!(minted(&tainted, Mode::Auto, "write_file", Effect::WorkspaceWrite, ActionKind::FsWrite, "a.txt", true), Err(GateError::TaintedAuto) | Err(GateError::NeedsApproval)));
+    }
+
+    #[test]
+    fn high_risk_auto_approval_is_desktop_only() {
+        let mut ctx = test_ctx(false);
+        let store = ctx.store.clone();
+        let session = crate::agent::Session::create_with_origin(&store, "phone", crate::agent::Origin::Telegram).unwrap();
+        ctx.session_id = session.id;
+        let err = minted(&ctx, Mode::Yolo, "shell", Effect::Privileged, ActionKind::Shell, "sudo reboot", true);
+        assert!(matches!(err, Err(GateError::DesktopOnly)), "{err:?}");
+        let desktop = test_ctx(false);
+        assert!(minted(&desktop, Mode::Yolo, "shell", Effect::Privileged, ActionKind::Shell, "sudo reboot", true).is_ok());
+    }
+
+    #[test]
+    fn a_mismatched_or_replayed_approval_does_not_mint() {
+        let ctx = test_ctx(false);
+        let policy = policy(Mode::Ask);
+        let call = call("write_file", "a.txt", Effect::WorkspaceWrite);
+        let surface = session_surface(&ctx);
+        let args = serde_json::json!({"path": "a.txt"});
+        let args_hash = crate::journal::args_hash(&args);
+        let hash = bound_hash(ActionKind::FsWrite, "a.txt", "write_file", &args_hash, &surface, false);
+        let other = bound_hash(ActionKind::FsWrite, "b.txt", "write_file", &args_hash, &surface, false);
+        let wrong = CapabilityGate::bind("id", &other, &surface, &fresh_id(), now_ts() + 600, false, true).unwrap();
+        let mismatched = CapabilityGate::mint(&policy, &call, &args, &ctx, ActionKind::FsWrite, "a.txt", Grant::Approved(&wrong), None);
+        assert!(matches!(mismatched, Err(GateError::Mismatch)), "{mismatched:?}");
+        let proof = CapabilityGate::bind("id", &hash, &surface, &fresh_id(), now_ts() + 600, false, true).unwrap();
+        let first = CapabilityGate::mint(&policy, &call, &args, &ctx, ActionKind::FsWrite, "a.txt", Grant::Approved(&proof), None).unwrap();
+        let again = CapabilityGate::mint(&policy, &call, &args, &ctx, ActionKind::FsWrite, "a.txt", Grant::Approved(&proof), None);
+        assert!(matches!(again, Err(GateError::Replay)), "{again:?}");
+        assert!(matches!(first.issue(ActionKind::FsWrite, "b.txt", &ctx), Err(GateError::Target)));
+        assert!(first.issue(ActionKind::FsWrite, "a.txt", &ctx).is_ok());
+        assert!(matches!(first.issue(ActionKind::FsWrite, "a.txt", &ctx), Err(GateError::Spent)));
+    }
+
+    #[test]
+    fn an_expired_or_unbound_proof_is_refused() {
+        let ctx = test_ctx(false);
+        let err = CapabilityGate::bind("", "hash", "desktop", "nonce", now_ts() + 60, false, true);
+        assert!(matches!(err, Err(GateError::Unbound)));
+        let err = CapabilityGate::bind("id", "hash", "desktop", "nonce", now_ts() - 1, false, true);
+        assert!(matches!(err, Err(GateError::Expired)));
+        let _ = ctx;
+    }
+
+    #[test]
+    fn remote_approval_rule_matches_the_phone() {
+        let samples = [
+            (Effect::LocalStateWrite, false, serde_json::json!({})),
+            (Effect::WorkspaceWrite, false, serde_json::json!({"path": "notes.md"})),
+            (Effect::WorkspaceWrite, false, serde_json::json!({"path": "../etc/passwd"})),
+            (Effect::WorkspaceWrite, true, serde_json::json!({"path": "notes.md"})),
+            (Effect::Privileged, false, serde_json::json!({})),
+            (Effect::ProcessExec, false, serde_json::json!({})),
+            (Effect::SensitiveRead, false, serde_json::json!({})),
+        ];
+        for (effect, tainted, args) in samples {
+            assert_eq!(remote_may_approve(effect, tainted, &args), crate::telegram::remote_approvable(effect, tainted, &args), "{effect:?} tainted {tainted}");
+        }
+    }
+
+    #[test]
+    fn a_token_does_not_clear_taint() {
+        let ctx = test_ctx(true);
+        let token = minted(&ctx, Mode::Yolo, "write_file", Effect::WorkspaceWrite, ActionKind::FsWrite, "a.txt", false).unwrap();
+        assert!(token.scope.tainted);
+        let clean = test_ctx(false);
+        assert!(matches!(token.issue(ActionKind::FsWrite, "a.txt", &clean), Err(GateError::Taint)));
+        assert!(ctx.tainted.load(Ordering::SeqCst));
+        let _ = Arc::new(AtomicBool::new(true));
+    }
+
+    #[tokio::test]
+    async fn an_unarmed_executor_and_a_mismatched_token_do_not_write() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut ctx = test_ctx(false);
+        ctx.workspace = dir.path().to_path_buf();
+        let args = serde_json::json!({"path": "a.txt", "content": "hi"});
+        let err = crate::tools::fs::execute_write_for_test(&args, &ctx).await.unwrap_err();
+        assert!(err.to_string().contains("no approved capability"), "{err}");
+        assert!(!dir.path().join("a.txt").exists());
+
+        let token = harness_token(&ctx, "write_file", &args, Effect::WorkspaceWrite).unwrap();
+        let other = serde_json::json!({"path": "b.txt", "content": "no"});
+        let err = scope(token, crate::tools::fs::execute_write_for_test(&other, &ctx)).await.unwrap_err();
+        assert!(err.to_string().contains("different target"), "{err}");
+        assert!(!dir.path().join("b.txt").exists());
+    }
+}
