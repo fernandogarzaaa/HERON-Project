@@ -60,6 +60,7 @@ pub enum Refusal {
     AppDenied,
     AppNotInPermit,
     SecureField,
+    UnknownTarget,
     CardNumber,
     TypingNotAllowed,
 }
@@ -71,6 +72,7 @@ impl Refusal {
             Self::AppDenied => "Heron never operates that app.",
             Self::AppNotInPermit => "That app isn't in the permit.",
             Self::SecureField => "That is a password or payment field. Heron never types there.",
+            Self::UnknownTarget => "Heron types only into an element it has seen: observe the window and give the field's number.",
             Self::CardNumber => "That text looks like a card number. Heron won't type it.",
             Self::TypingNotAllowed => "This permit doesn't allow typing.",
         }
@@ -382,8 +384,10 @@ pub fn screen(
         if !permit.allow_typing {
             return Err(Refusal::TypingNotAllowed);
         }
-        if element.is_some_and(is_secure_field) {
-            return Err(Refusal::SecureField);
+        match element {
+            Some(e) if is_secure_field(e) => return Err(Refusal::SecureField),
+            Some(_) => {}
+            None => return Err(Refusal::UnknownTarget),
         }
         if contains_card_number(text) {
             return Err(Refusal::CardNumber);

@@ -46,12 +46,11 @@ fn inv27_a_known_secure_field_is_never_typed_into() {
     }
 }
 
-/// INV-28 (counterexample): the core gate refuses typing into a secure field however the target is
+/// INV-28: the core gate refuses typing into a secure field however the target is
 /// named. A `type` whose element is not in the last observation (or that gives only x/y, which the
 /// core never parses into an element) reaches the app with no secure-field check in the core. The
 /// Mac driver checks the focused element and secure input itself (DriverBridge.swift:336-339,450).
 #[test]
-#[ignore = "counterexample: see orchestrate/heron-fixall/invariants.md#INV-28"]
 fn inv28_the_core_refuses_typing_without_a_known_target() {
     let unknown = Action::Type { element: -1, text: "hunter2".into() };
     assert!(screen(Some(&permit(true)), NOTES, &unknown, None).is_err(), "type with no known element");
