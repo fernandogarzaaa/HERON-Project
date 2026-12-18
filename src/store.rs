@@ -1576,10 +1576,17 @@ impl Store {
     }
 
     pub fn delete_session(&self, id: &str) -> Result<()> {
-        let mut db = self.db();
-        let tx = db.transaction()?;
-        Self::delete_session_in(&tx, id)?;
-        tx.commit()?;
+        let home = self.directory().map(std::path::Path::to_path_buf);
+        {
+            let mut db = self.db();
+            let tx = db.transaction()?;
+            Self::delete_session_in(&tx, id)?;
+            tx.commit()?;
+        }
+        // Tool-output files live beside the database and end with the conversation.
+        if let Some(home) = home {
+            crate::context_arch::remove_session_outputs(&home, id);
+        }
         Ok(())
     }
 
