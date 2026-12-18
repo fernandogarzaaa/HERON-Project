@@ -187,4 +187,54 @@ import HeronCore
         XCTAssertNil(model.intelligence.error)
         XCTAssertFalse(projects === plans)
     }
+
+    func test_slowProposalShowsTheDraftingStateInsteadOfADecodeError() async {
+        let client = client()
+        client.setSlowProposal(true)
+        let store = IntelligenceStore(client: client)
+        await store.propose(task: 4, instruction: "Tidy the inbox")
+        XCTAssertNil(store.error)
+        XCTAssertEqual(store.drafting?.task, 4)
+        XCTAssertEqual(store.drafting?.message, "Heron is still drafting the plan\u{2026}")
+        XCTAssertNil(store.detail)
+    }
+    func test_draftAppearsAfterPollingAndTheDraftingStateClears() async throws {
+        let client = client()
+        client.setSlowProposal(true)
+        let store = IntelligenceStore(client: client)
+        await store.propose(task: 4, instruction: "Tidy the inbox")
+        let polling = Task { await store.pollDrafting(every: .milliseconds(5), attempts: 400) }
+        try await Task.sleep(for: .milliseconds(50))
+        XCTAssertNotNil(store.drafting)
+        client.finishSlowProposal()
+        await polling.value
+        XCTAssertNil(store.drafting)
+        XCTAssertNil(store.error)
+        XCTAssertEqual(store.detail?.execution.task_id, 4)
+        XCTAssertEqual(store.detail?.execution.phase, .draft)
+    }
+    func test_pollingStopsWhenTheSheetClosesAndALatePollCannotRevive() async throws {
+        let client = client()
+        client.setSlowProposal(true)
+        let store = IntelligenceStore(client: client)
+        await store.propose(task: 4, instruction: "Tidy the inbox")
+        let polling = Task { await store.pollDrafting(every: .milliseconds(5), attempts: 400) }
+        try await Task.sleep(for: .milliseconds(30))
+        store.stopDrafting()
+        await polling.value
+        client.finishSlowProposal()
+        await store.pollDrafting(every: .milliseconds(5), attempts: 3)
+        XCTAssertNil(store.drafting)
+        XCTAssertNil(store.detail)
+    }
+    func test_pollingGivesUpAfterTheBoundWithAMessage() async {
+        let client = client()
+        client.setSlowProposal(true)
+        let store = IntelligenceStore(client: client)
+        await store.propose(task: 4, instruction: "Tidy the inbox")
+        await store.pollDrafting(every: .milliseconds(1), attempts: 3)
+        XCTAssertNil(store.drafting)
+        XCTAssertNotNil(store.error)
+        XCTAssertNil(store.detail)
+    }
 }

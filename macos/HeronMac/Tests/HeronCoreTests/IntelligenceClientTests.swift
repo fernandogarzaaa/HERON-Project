@@ -19,4 +19,21 @@ final class IntelligenceClientTests: XCTestCase {
         XCTAssertTrue(StubProtocol.seen.last?.body?.contains("acknowledge_duplicate_risk") == true)
         XCTAssertFalse(StubProtocol.seen.last?.body?.contains("verified") == true)
     }
+    func test_proposalAnswerDecodesTheSlowBodyAndTheFastDraft() throws {
+        let slow = Data(#"{"status":"proposing","task_id":7,"message":"The plan is still being written."}"#.utf8)
+        XCTAssertEqual(try PlanProposalOutcome.decode(slow), .drafting(task: 7, message: "The plan is still being written."))
+        let draft = Data("""
+        {"id":"e1","task_id":7,"project_id":null,"schedule_id":null,"session_id":"s","phase":"draft",
+        "workflow":null,"inputs":null,"criteria":[],"definition_hash":"h","created_at":1,"updated_at":1}
+        """.utf8)
+        guard case .draft(let execution) = try PlanProposalOutcome.decode(draft) else { return XCTFail("fast path is a draft") }
+        XCTAssertEqual(execution.id, "e1")
+    }
+    func test_taskExecutionsAsksForOneTasksPlans() async throws {
+        StubProtocol.reset { _ in .init(json: "{\"executions\":[]}") }
+        let client = CoreClient(endpoint: CoreEndpoint(port: 1, token: "t", backgroundOwner: true, version: "test"), session: StubProtocol.session())
+        _ = try await client.intelligence(.taskExecutions(7))
+        XCTAssertEqual(StubProtocol.seen.last?.path, "/api/executions")
+        XCTAssertEqual(StubProtocol.seen.last?.query, "task_id=7")
+    }
 }
