@@ -318,6 +318,34 @@ public final class SchedulesStore {
         do { schedules = try await client.schedules(); loadState = .loaded } catch { loadState = .failed(describe(error)) }
     }
 
+    /// Recent runs per schedule, newest first, for Schedules › History.
+    private var runs: [Int: [ScheduleRun]] = [:]
+    public private(set) var historyError: String?
+    public private(set) var historyLoading: Int?
+    /// The schedule whose History is open.
+    public var historyOpenID: Int?
+    public static let historyLimit = 10
+
+    public func history(for scheduleID: Int) -> [ScheduleRun] { runs[scheduleID] ?? [] }
+
+    public func loadHistory(scheduleID: Int) async {
+        historyLoading = scheduleID
+        defer { historyLoading = nil }
+        do {
+            runs[scheduleID] = try await client.scheduleRuns(id: scheduleID, limit: Self.historyLimit)
+            historyError = nil
+        } catch {
+            runs[scheduleID] = []
+            historyError = describe(error)
+        }
+    }
+
+    public func toggleHistory(_ s: ScheduleItem) async {
+        if historyOpenID == s.id { historyOpenID = nil; return }
+        historyOpenID = s.id
+        await loadHistory(scheduleID: s.id)
+    }
+
     public func runNow(_ s: ScheduleItem) async { try? await client.runSchedule(id: s.id); await load() }
     public func setEnabled(_ s: ScheduleItem, _ enabled: Bool) async { try? await client.setScheduleEnabled(id: s.id, enabled: enabled); await load() }
 }

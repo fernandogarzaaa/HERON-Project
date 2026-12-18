@@ -91,6 +91,36 @@ public struct ChatErrorCard: Equatable, Sendable {
     }
 }
 
+/// What Delete N asks before it deletes. A pinned conversation in the selection is kept unless the owner says otherwise.
+public struct BulkDeletePlan: Equatable, Sendable {
+    public var ids: [String]
+    public var pinnedIDs: [String]
+    public var pinnedCount: Int { pinnedIDs.count }
+    /// The ones the safe default deletes.
+    public var unpinnedCount: Int { ids.count - pinnedIDs.count }
+
+    static func noun(_ n: Int) -> String { n == 1 ? "1 conversation" : "\(n) conversations" }
+    public var title: String { "Delete \(Self.noun(unpinnedCount))?" }
+    public var buttonTitle: String { "Delete \(Self.noun(unpinnedCount))" }
+    public var includingPinnedTitle: String { "Delete \(Self.noun(ids.count)), including \(pinnedCount) pinned" }
+    public var message: String {
+        var text = "This deletes \(unpinnedCount == 1 ? "it" : "them") and everything in \(unpinnedCount == 1 ? "it" : "them"). It can't be undone."
+        if pinnedCount > 0 { text += " \(pinnedCount) pinned \(pinnedCount == 1 ? "conversation is" : "conversations are") left out unless you choose to include them." }
+        return text
+    }
+}
+
+/// What a bulk delete did, one list per outcome.
+public struct BulkDeleteResult: Equatable, Sendable {
+    public var deleted: [String] = []
+    /// A 409: the reply is still running. Reported, not retried.
+    public var keptRunning: [String] = []
+    public var skippedPinned: [String] = []
+    public var failed: [String: String] = [:]
+}
+
+public enum SelectionExtent: Sendable { case toggle, range, only }
+
 public struct ChatMessage: Identifiable, Equatable, Sendable {
     public enum Role: Equatable, Sendable { case user, assistant }
     public var id: String
@@ -111,6 +141,14 @@ public final class ChatStore {
     /// Shown under "Archived" in the sidebar once opened.
     public private(set) var archivedSessions: [SessionSummary] = []
     public private(set) var showsArchived = false
+    /// "Show scheduled runs": lists the conversations that schedules and automations made, which the core leaves out by default.
+    public private(set) var showsScheduled = false
+    /// Select mode in the sidebar: rows toggle in and out of `selectedIDs` instead of opening.
+    public private(set) var isSelecting = false
+    public private(set) var selectedIDs: Set<String> = []
+    @ObservationIgnored private var selectionAnchor: String?
+    /// One line about the last bulk delete, shown under the list.
+    public private(set) var bulkDeleteSummary: String?
     /// The last sidebar action that failed (rename, pin, archive, delete), shown under the list.
     public private(set) var sessionActionError: String?
     public private(set) var currentSessionID: String?
@@ -194,7 +232,7 @@ public final class ChatStore {
     }
 
     public func loadSessions() async {
-        do { sessions = try await client.sessions() } catch { loadState = .failed(describe(error)) }
+        do { sessions = try await client.sessions(includeScheduled: showsScheduled) } catch { loadState = .failed(describe(error)) }
     }
 
     // MARK: Sidebar actions
@@ -202,6 +240,95 @@ public final class ChatStore {
     public func toggleArchived() async {
         showsArchived.toggle()
         if showsArchived { await loadArchived() }
+    }
+
+    public func toggleScheduled() async {
+        showsScheduled.toggle()
+        await loadSessions()
+    }
+
+    // MARK: Select mode and bulk delete
+
+    /// The sidebar's rows in order. Select mode lists every conversation, not just the first eight.
+    public var sidebarConversations: [SessionSummary] { isSelecting ? conversations : Array(conversations.prefix(8)) }
+    /// What a click can select, in the order the sidebar draws it.
+    public var selectableIDs: [String] { sidebarConversations.map(\.id) + (showsArchived ? archivedSessions.map(\.id) : []) }
+
+    public func beginSelecting() { isSelecting = true }
+
+    public func endSelecting() {
+        isSelecting = false
+        selectedIDs = []
+        selectionAnchor = nil
+    }
+
+    /// ⌘-click toggles one row, Shift-click takes the rows between the last click and this one. Either starts Select mode.
+    public func select(_ id: String, extend: SelectionExtent) {
+        isSelecting = true
+        let order = selectableIDs
+        switch extend {
+        case .toggle:
+            if selectedIDs.contains(id) { selectedIDs.remove(id) } else { selectedIDs.insert(id) }
+            selectionAnchor = id
+        case .only:
+            selectedIDs = [id]
+            selectionAnchor = id
+        case .range:
+            guard let anchor = selectionAnchor, let a = order.firstIndex(of: anchor), let b = order.firstIndex(of: id) else {
+                selectedIDs.insert(id)
+                selectionAnchor = id
+                return
+            }
+            selectedIDs.formUnion(order[min(a, b)...max(a, b)])
+        }
+    }
+
+    public func selectAllVisible() { isSelecting = true; selectedIDs = Set(selectableIDs) }
+
+    private func isPinned(_ id: String) -> Bool {
+        (sessions + archivedSessions).first { $0.id == id }?.pinned ?? false
+    }
+
+    /// What Delete N shows. Nil when nothing is selected, or only pinned ones are and the safe default would delete none.
+    public var bulkDeletePlan: BulkDeletePlan? {
+        let order = selectableIDs.filter { selectedIDs.contains($0) }
+        guard !order.isEmpty else { return nil }
+        return BulkDeletePlan(ids: order, pinnedIDs: order.filter(isPinned))
+    }
+
+    /// Deletes each id in turn through `DELETE /api/sessions/{id}`. Pinned ones are skipped unless `includingPinned`.
+    /// A conversation still replying answers 409: it is kept, named in the result, and not retried.
+    @discardableResult
+    public func bulkDelete(ids: [String], includingPinned: Bool = false) async -> BulkDeleteResult {
+        var result = BulkDeleteResult()
+        for id in ids {
+            if !includingPinned && isPinned(id) { result.skippedPinned.append(id); continue }
+            do {
+                try await client.deleteSession(id: id)
+                result.deleted.append(id)
+            } catch CoreError.sessionBusy {
+                result.keptRunning.append(id)
+            } catch {
+                result.failed[id] = describe(error)
+            }
+        }
+        selectedIDs.subtract(result.deleted)
+        if selectedIDs.isEmpty { endSelecting() }
+        bulkDeleteSummary = Self.summary(of: result)
+        await loadSessions()
+        if showsArchived { await loadArchived() }
+        if let open = currentSessionID, result.deleted.contains(open) { startNewConversation() }
+        return result
+    }
+
+    private static func summary(of r: BulkDeleteResult) -> String {
+        var parts = ["Deleted \(BulkDeletePlan.noun(r.deleted.count))."]
+        if !r.keptRunning.isEmpty {
+            parts.append("\(r.keptRunning.count) \(r.keptRunning.count == 1 ? "is" : "are") still replying and \(r.keptRunning.count == 1 ? "was" : "were") kept: stop \(r.keptRunning.count == 1 ? "it" : "them") first.")
+        }
+        if !r.skippedPinned.isEmpty { parts.append("\(r.skippedPinned.count) pinned \(r.skippedPinned.count == 1 ? "was" : "were") kept.") }
+        if !r.failed.isEmpty { parts.append("\(r.failed.count) could not be deleted: \(r.failed.values.sorted().first ?? "").") }
+        return parts.joined(separator: " ")
     }
 
     public func loadArchived() async {
@@ -226,7 +353,11 @@ public final class ChatStore {
 
     /// Deletes the conversation for good (the sidebar asks first). The open conversation gives way to a new one.
     public func delete(_ id: String) async {
-        await updateSession { try await $0.deleteSession(id: id) }
+        await updateSession {
+            do { try await $0.deleteSession(id: id) } catch CoreError.sessionBusy {
+                throw CoreError.failed("Stop the running reply before deleting this conversation.")
+            }
+        }
         if id == currentSessionID, !sessions.contains(where: { $0.id == id }), sessionActionError == nil { startNewConversation() }
     }
 

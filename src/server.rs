@@ -520,6 +520,7 @@ async fn get_settings(State(st): S) -> ApiResult {
     settings["espeak_path"] = json!(cfg.agent.espeak_path);
     settings["read_replies_aloud"] = json!(cfg.agent.read_replies_aloud);
     settings["urgent_senders"] = json!(cfg.agent.urgent_senders);
+    settings["conversations_expire_after_days"] = json!(cfg.conversations.expire_after_days);
     Ok(Json(settings))
 }
 
@@ -756,6 +757,12 @@ fn apply_settings(body: &Value, cfg: &mut Config) -> std::result::Result<(), Api
     if let Some(v) = body.get("run_snapshots").and_then(|v| v.as_bool()) {
         cfg.agent.run_snapshots = v;
     }
+    if let Some(v) = body.get("conversations_expire_after_days") {
+        match v.as_u64() {
+            Some(days @ (0 | 7 | 30 | 90)) => cfg.conversations.expire_after_days = days as u32,
+            _ => return Err(bad("conversations_expire_after_days must be 0 (never), 7, 30 or 90.")),
+        }
+    }
     if let Some(v) = body.get("agent_link").and_then(|v| v.as_bool()) {
         cfg.agent.agent_link = v;
     }
@@ -838,19 +845,24 @@ async fn set_mode(State(st): S, Json(b): Json<ModeBody>) -> ApiResult {
 #[derive(Deserialize)]
 struct SessionsQuery {
     archived: Option<bool>,
+    /// `true` or `1`: also list the conversations that schedules and automations made.
+    include_scheduled: Option<String>,
 }
 
 /// The sidebar's conversations, pinned ones first, then the most recent. A session with no saved
 /// message is left out: there is nothing in it to open. `?archived=true` lists the archived ones instead.
+/// Conversations that a schedule or an automation made are left out unless `?include_scheduled=true`;
+/// they are reached from the schedule's history.
 async fn list_sessions(State(st): S, Query(q): Query<SessionsQuery>) -> ApiResult {
     use crate::store::SessionFlag;
     let want_archived = q.archived.unwrap_or(false);
+    let include_runs = matches!(q.include_scheduled.as_deref(), Some("true" | "1"));
     let pinned = st.app.store.sessions_with_flag(SessionFlag::Pinned)?;
     let archived = st.app.store.sessions_with_flag(SessionFlag::Archived)?;
     let mut out: Vec<Value> = st
         .app
         .store
-        .list_sessions(500)?
+        .list_sessions(500, include_runs)?
         .into_iter()
         .filter(|s| s.messages > 0 && archived.contains(&s.id) == want_archived)
         .take(100)
@@ -2078,9 +2090,31 @@ async fn run_schedule(State(st): S, Path(id): Path<i64>) -> ApiResult {
     Ok(Json(json!({"started": true})))
 }
 
-async fn schedule_runs(State(st): S, Path(id): Path<i64>) -> ApiResult {
-    let runs: Vec<Value> = st.app.store.list_runs(id, 10)?.into_iter().map(|(ts, status, tokens, record)| json!({"ts": ts, "status": status, "tokens": tokens, "record": serde_json::from_str::<Value>(&record).unwrap_or(Value::Null)})).collect();
-    Ok(Json(json!(runs)))
+#[derive(Deserialize)]
+struct ScheduleRunsQuery {
+    limit: Option<usize>,
+}
+
+/// A schedule's recent runs, newest first, from both records: `job_runs` (a plain job's runs) and
+/// `runs` (an automation's step record). `session_id` is the conversation the run wrote to, null when
+/// the run is older than the link or the conversation was deleted.
+async fn schedule_runs(State(st): S, Path(id): Path<i64>, Query(q): Query<ScheduleRunsQuery>) -> ApiResult {
+    let limit = q.limit.unwrap_or(10).clamp(1, 50);
+    let mut rows: Vec<Value> = st
+        .app
+        .store
+        .schedule_job_runs(id, limit)?
+        .into_iter()
+        .map(|(ts, finished_at, status, note, session_id)| json!({"source": "job", "ts": ts, "finished_at": finished_at, "status": status, "note": note, "tokens": 0, "record": {}, "session_id": session_id}))
+        .collect();
+    for (ts, status, tokens, record) in st.app.store.list_runs(id, limit)? {
+        let record = serde_json::from_str::<Value>(&record).unwrap_or(Value::Null);
+        let session_id = record["session_id"].as_str().filter(|sid| st.app.store.session_exists(sid)).map(String::from);
+        rows.push(json!({"source": "automation", "ts": ts, "finished_at": ts, "status": status, "note": "", "tokens": tokens, "record": record, "session_id": session_id}));
+    }
+    rows.sort_by_key(|row| std::cmp::Reverse(row["ts"].as_i64().unwrap_or(0)));
+    rows.truncate(limit);
+    Ok(Json(json!(rows)))
 }
 
 async fn delete_schedule(State(st): S, Path(id): Path<i64>) -> ApiResult {
@@ -4043,7 +4077,7 @@ mod tests {
     }
 
     fn session_count(h: &Harness) -> usize {
-        h.app.store.list_sessions(10_000).unwrap().len()
+        h.app.store.list_sessions(10_000, true).unwrap().len()
     }
 
     #[tokio::test]
@@ -4927,7 +4961,7 @@ mod tests {
             let refused = h.send("POST", "/chat", json!({"message": "hi"})).await;
             assert_eq!(refused.status, 428);
             assert_eq!(refused.json().await, json!({"error": "risk_notice_not_accepted"}));
-            assert!(h.app.store.list_sessions(10).unwrap().is_empty(), "no session row was created");
+            assert!(h.app.store.list_sessions(10, true).unwrap().is_empty(), "no session row was created");
             assert_eq!(h.json("GET", "/state", Value::Null).await["risk_notice_accepted"], false);
             // The notice is accepted through the API, and only in its current version.
             let notice = h.json("GET", "/risk-notice", Value::Null).await;
@@ -4944,7 +4978,7 @@ mod tests {
         let events = h.chat(json!({"message": "hi"})).await.all().await;
         assert_eq!(events[0]["type"], "session");
         assert_eq!(find(&events, "done")["text"], "Hello.");
-        assert_eq!(h.app.store.list_sessions(10).unwrap().len(), 1);
+        assert_eq!(h.app.store.list_sessions(10, true).unwrap().len(), 1);
     }
 
     #[tokio::test]
@@ -5496,7 +5530,7 @@ mod tests {
         let d = reply_card(&h, "d@example.com", "x", now - 1);
         assert_eq!(h.send("POST", &format!("/suggestions/{d}"), json!({"action": "approve"})).await.status, 410);
         assert_eq!(h.app.store.get_card(d).unwrap().status, "expired");
-        assert!(h.app.store.list_sessions(10).unwrap().is_empty(), "nothing started");
+        assert!(h.app.store.list_sessions(10, true).unwrap().is_empty(), "nothing started");
         // Only approved, not useful and never count toward the bar.
         assert_eq!(h.app.store.card_answers(10).unwrap(), vec![("draft_reply".to_string(), false)]);
     }
@@ -7846,7 +7880,131 @@ mod tests {
         h.app.store.create_session("", "user").unwrap();
         let kept = saved_session(&h, "Prep my day");
         assert_eq!(listed(&h.json("GET", "/sessions", Value::Null).await), vec![(kept, false, false)]);
-        assert_eq!(h.app.store.list_sessions(100).unwrap().len(), 3, "the empty ones are hidden, not deleted");
+        assert_eq!(h.app.store.list_sessions(100, true).unwrap().len(), 3, "the empty ones are hidden, not deleted");
+    }
+
+    fn run_session(h: &Harness, origin: &str, text: &str) -> String {
+        let id = h.app.store.create_session(text, origin).unwrap();
+        h.app.store.append_message(&id, &Message::user(text)).unwrap();
+        id
+    }
+
+    fn ids(v: &Value) -> Vec<String> {
+        v.as_array().unwrap().iter().map(|s| s["id"].as_str().unwrap().to_string()).collect()
+    }
+
+    #[tokio::test]
+    async fn sidebar_hides_scheduled_sessions() {
+        let h = harness(scripted(vec![]), true, |_| {}).await;
+        let chat = saved_session(&h, "Prep my day");
+        let card = run_session(&h, "proactive", "Do it from a card");
+        run_session(&h, "schedule", "⏰ Morning digest");
+        run_session(&h, "automation", "⚙ Inbox sweep");
+        let listed = ids(&h.json("GET", "/sessions", Value::Null).await);
+        assert_eq!(listed.len(), 2, "{listed:?}");
+        assert!(listed.contains(&chat) && listed.contains(&card), "the owner's chats and cards they started stay: {listed:?}");
+    }
+
+    #[tokio::test]
+    async fn sidebar_keeps_owner_chats_beyond_500_runs() {
+        let h = harness(scripted(vec![]), true, |_| {}).await;
+        let chat = saved_session(&h, "Prep my day");
+        h.app.store.with_conn(|c| Ok(c.execute("UPDATE sessions SET updated_at = updated_at - 1000 WHERE id=?", [&chat])?)).unwrap();
+        for n in 0..600 {
+            h.app.store.create_session(&format!("⏰ run {n}"), "schedule").unwrap();
+        }
+        assert_eq!(ids(&h.json("GET", "/sessions", Value::Null).await), vec![chat]);
+    }
+
+    #[tokio::test]
+    async fn include_scheduled_lists_them() {
+        let h = harness(scripted(vec![]), true, |_| {}).await;
+        let chat = saved_session(&h, "Prep my day");
+        let scheduled = run_session(&h, "schedule", "⏰ Morning digest");
+        let automation = run_session(&h, "automation", "⚙ Inbox sweep");
+        for query in ["include_scheduled=true", "include_scheduled=1"] {
+            let all = ids(&h.json("GET", &format!("/sessions?{query}"), Value::Null).await);
+            assert_eq!(all.len(), 3, "{query}: {all:?}");
+            for id in [&chat, &scheduled, &automation] {
+                assert!(all.contains(id), "{query}: {all:?}");
+            }
+        }
+        let off = ids(&h.json("GET", "/sessions?include_scheduled=false", Value::Null).await);
+        assert_eq!(off, vec![chat]);
+    }
+
+    fn seed_runs(h: &Harness) -> (i64, String, String) {
+        let schedule = h.app.store.add_schedule("Morning digest", "0 9 * * *", "digest", i64::MAX - 1, "").unwrap();
+        let job_session = run_session(h, "schedule", "⏰ Morning digest");
+        let auto_session = run_session(h, "automation", "⚙ Morning digest");
+        h.app
+            .store
+            .with_conn(|c| {
+                c.execute("INSERT INTO job_runs(schedule_id, name, due_at, started_at, finished_at, status, note, session_id) VALUES (?, 'Morning digest', 100, 1000, 1005, 'ok', 'Delivered', ?)", rusqlite::params![schedule, job_session])?;
+                c.execute("INSERT INTO job_runs(schedule_id, name, due_at, started_at, finished_at, status, note, session_id) VALUES (?, 'Morning digest', 100, 3000, 3002, 'failed', 'Model down', NULL)", rusqlite::params![schedule])?;
+                let record = json!({"status": "ok", "steps": [], "notices": [], "error": null, "session_id": auto_session}).to_string();
+                c.execute("INSERT INTO runs(schedule_id, ts, status, tokens, record) VALUES (?, 2000, 'ok', 42, ?)", rusqlite::params![schedule, record])?;
+                Ok(())
+            })
+            .unwrap();
+        (schedule, job_session, auto_session)
+    }
+
+    #[tokio::test]
+    async fn schedule_runs_route_merges_job_and_automation_rows() {
+        let h = harness(scripted(vec![]), true, |_| {}).await;
+        let (schedule, job_session, auto_session) = seed_runs(&h);
+        let body = h.json("GET", &format!("/schedules/{schedule}/runs"), Value::Null).await;
+        let rows = body.as_array().unwrap();
+        assert_eq!(rows.iter().map(|r| r["ts"].as_i64().unwrap()).collect::<Vec<_>>(), vec![3000, 2000, 1000], "newest first: {body}");
+        assert_eq!(rows.iter().map(|r| r["source"].as_str().unwrap()).collect::<Vec<_>>(), vec!["job", "automation", "job"]);
+        assert_eq!(rows[0]["session_id"], Value::Null, "a run with no conversation says so");
+        assert_eq!((rows[0]["status"].as_str(), rows[0]["note"].as_str(), rows[0]["finished_at"].as_i64()), (Some("failed"), Some("Model down"), Some(3002)));
+        assert_eq!(rows[1]["session_id"], json!(auto_session));
+        assert_eq!(rows[2]["session_id"], json!(job_session));
+
+        h.app.store.delete_session(&auto_session).unwrap();
+        h.app.store.delete_session(&job_session).unwrap();
+        let after = h.json("GET", &format!("/schedules/{schedule}/runs"), Value::Null).await;
+        assert!(after.as_array().unwrap().iter().all(|r| r["session_id"].is_null()), "a deleted transcript is reported as gone: {after}");
+        assert_eq!(after.as_array().unwrap().len(), 3, "the runs themselves stay");
+    }
+
+    #[tokio::test]
+    async fn schedule_runs_route_keeps_old_fields() {
+        let h = harness(scripted(vec![]), true, |_| {}).await;
+        let (schedule, _, _) = seed_runs(&h);
+        let body = h.json("GET", &format!("/schedules/{schedule}/runs"), Value::Null).await;
+        let automation = body.as_array().unwrap().iter().find(|r| r["source"] == "automation").unwrap();
+        assert_eq!((automation["ts"].as_i64(), automation["status"].as_str(), automation["tokens"].as_i64()), (Some(2000), Some("ok"), Some(42)));
+        assert_eq!(automation["record"]["status"], "ok");
+        let job = &body[0];
+        assert!(job["tokens"].is_i64() && job["record"].is_object(), "a job row still has numeric tokens and an object record, as the desktop expects: {job}");
+
+        let limited = h.json("GET", &format!("/schedules/{schedule}/runs?limit=2"), Value::Null).await;
+        assert_eq!(limited.as_array().unwrap().len(), 2);
+        let clamped = h.json("GET", &format!("/schedules/{schedule}/runs?limit=9999"), Value::Null).await;
+        assert_eq!(clamped.as_array().unwrap().len(), 3, "an oversized limit is capped, not rejected");
+        let none = h.json("GET", "/schedules/999/runs", Value::Null).await;
+        assert!(none.as_array().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn settings_accepts_expiry_days() {
+        let h = harness(scripted(vec![]), true, |_| {}).await;
+        assert_eq!(h.json("GET", "/settings", Value::Null).await["conversations_expire_after_days"], json!(0), "off by default");
+        for days in [30, 7, 90, 0] {
+            let saved = h.json("POST", "/settings", json!({"conversations_expire_after_days": days})).await;
+            assert_eq!(saved["conversations_expire_after_days"], json!(days));
+            assert_eq!(h.app.cfg().conversations.expire_after_days, days as u32);
+        }
+        h.json("POST", "/settings", json!({"conversations_expire_after_days": 30})).await;
+        for bad in [json!(1), json!(-7), json!("30"), json!(365)] {
+            let reply = h.send("POST", "/settings", json!({"conversations_expire_after_days": bad, "name": "Changed"})).await;
+            assert_eq!(reply.status, 400, "{bad}");
+        }
+        let after = h.json("GET", "/settings", Value::Null).await;
+        assert_eq!((after["conversations_expire_after_days"].clone(), after["name"].clone()), (json!(30), json!("Heron")), "a refused value changes nothing");
     }
 
     #[tokio::test]

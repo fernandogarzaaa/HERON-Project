@@ -1617,6 +1617,9 @@ impl App {
         if self.paused() {
             return 0;
         }
+        if let Err(e) = expire_conversations(&self.store, &self.cfg().conversations, crate::util::now_ts(), &self.runs) {
+            eprintln!("heron: old conversations could not be deleted: {e:#}");
+        }
         let due = self.store.due_schedules(crate::util::now_ts()).unwrap_or_default();
         let mut ran = 0;
         for job in &due {
@@ -1720,12 +1723,19 @@ impl App {
             Some(id) => format!("job:{id}"),
             None => format!("job:{}:{}", job.id, crate::events::new_run_id()),
         };
+        // A run nobody claimed gets its own row, so its conversation has something to link to. Before
+        // the risk notice is accepted nothing is written.
+        let own_row = if run.is_none() && !crate::risk_notice::blocks(&self.store) { self.store.start_job_run(job.id).ok() } else { None };
         let frame = crate::agent::RunFrame::new(run_id.clone(), self.workspace.clone(), self.store.clone(), crate::agent::null_sink());
         self.snapshot_run(&run_id);
-        crate::agent::in_run(frame, self.job_work(job, event, attended)).await
+        let status = crate::agent::in_run(frame, self.job_work(job, run.or(own_row), event, attended)).await;
+        if let Some(id) = own_row {
+            let _ = self.store.finish_job_run(id, status.as_str(), "");
+        }
+        status
     }
 
-    async fn job_work(&self, job: &crate::store::Schedule, event: Option<String>, attended: bool) -> RunStatus {
+    async fn job_work(&self, job: &crate::store::Schedule, run: Option<i64>, event: Option<String>, attended: bool) -> RunStatus {
         // Checked before anything is written: no session row, no run record.
         if self.refuse_before_notice(job) {
             return RunStatus::RiskNoticeNotAccepted;
@@ -1763,7 +1773,7 @@ impl App {
             }
         }
         if crate::job_opts::runs_as_automation(&job.workflow) {
-            return self.run_automation(job, agent, event, attended).await;
+            return self.run_automation(job, run, agent, event, attended).await;
         }
         if self.blocks_unattended_model(attended) {
             let msg = self.note_held(job);
@@ -1775,6 +1785,10 @@ impl App {
         let outcome = async {
             let mut session = Session::create_with_origin(&self.store, &format!("⏰ {}", job.name), crate::agent::Origin::Schedule)?;
             sid = session.id.clone();
+            let _held = self.runs.hold(&sid);
+            if let Some(run) = run {
+                let _ = self.store.link_job_run(run, &sid);
+            }
             self.publish_run_start(&sid, &run_id);
             let mut prompt = format!(
                 "[Scheduled job \"{}\" is now due. The user is not present; nobody can answer questions. If a step needs \
@@ -1827,17 +1841,23 @@ impl App {
     /// checks as the agent; the model is called only by steps that ask for it. A step that needs the
     /// model while it is held stops the run there: earlier steps' effects stay, and "Run now" runs the
     /// whole automation again.
-    async fn run_automation(&self, job: &crate::store::Schedule, agent: Agent, event: Option<String>, attended: bool) -> RunStatus {
+    async fn run_automation(&self, job: &crate::store::Schedule, run: Option<i64>, agent: Agent, event: Option<String>, attended: bool) -> RunStatus {
         let cfg = self.cfg();
         let spent = agent.usage.clone();
         let held = std::sync::atomic::AtomicBool::new(false);
         let refused = std::sync::atomic::AtomicBool::new(false);
+        let session_id = std::sync::Mutex::new(String::new());
         let outcome: Result<crate::workflow::RunRecord> = async {
             let raw: serde_json::Value = serde_json::from_str(&job.workflow)?;
             let opts = crate::job_opts::JobOpts::from_value(&raw);
             let workflow = crate::workflow::Workflow::parse(&raw)?;
             opts.ensure_script_only(&workflow)?;
             let session = Session::create_with_origin(&self.store, &format!("⚙ {}", job.name), crate::agent::Origin::Automation)?;
+            *session_id.lock().unwrap() = session.id.clone();
+            let _held = self.runs.hold(&session.id);
+            if let Some(run) = run {
+                let _ = self.store.link_job_run(run, &session.id);
+            }
             if opts.script_only {
                 let _ = self.store.kv_set(&format!("script_only:{}", session.id), "1");
             }
@@ -1877,11 +1897,11 @@ impl App {
         }
         if refused.load(std::sync::atomic::Ordering::SeqCst) {
             record.status = RunStatus::RiskNoticeNotAccepted.as_str().into();
-            let _ = self.store.add_run(job.id, &record.status, tokens, &serde_json::to_string(&record).unwrap_or_default());
+            let _ = self.store.add_run(job.id, &record.status, tokens, &record_json(&record, &session_id));
             let _ = self.store.record_schedule_run(job.id, RISK_NOTICE_WAITING, tokens);
             return RunStatus::RiskNoticeNotAccepted;
         }
-        let _ = self.store.add_run(job.id, &record.status, tokens, &serde_json::to_string(&record).unwrap_or_default());
+        let _ = self.store.add_run(job.id, &record.status, tokens, &record_json(&record, &session_id));
         for (title, text) in &record.notices {
             let title = title.clone().unwrap_or_else(|| job.name.clone());
             let _ = self.store.add_inbox(&title, text);
@@ -2803,6 +2823,42 @@ fn note_owner_urls(seen: &crate::tools::SeenUrls, workflow: &str, imported: bool
     }
 }
 
+/// Deletes conversations that have not changed for `cfg.expire_after_days`, at most once in 24 hours
+/// (the last pass is kept in `conversations_expired_at`). Pinned conversations, ones with a run in
+/// progress and ones with a request waiting for an answer are kept; so are archived ones that are
+/// not old enough. Off (0 days) does nothing at all. The number deleted is written to the activity log.
+pub fn expire_conversations(store: &Store, cfg: &crate::config::ConversationsConfig, now: i64, running: &crate::link::RunsInProgress) -> Result<usize> {
+    const DAY: i64 = 86_400;
+    if cfg.expire_after_days == 0 {
+        return Ok(0);
+    }
+    let last = store.kv_get("conversations_expired_at").and_then(|v| v.parse::<i64>().ok());
+    if last.is_some_and(|at| now.saturating_sub(at) < DAY && at <= now) {
+        return Ok(0);
+    }
+    // Stamped before the work, so a failing pass is retried tomorrow, not on every tick.
+    store.kv_set("conversations_expired_at", &now.to_string())?;
+    let cutoff = now - i64::from(cfg.expire_after_days) * DAY;
+    let mut keep = store.sessions_with_flag(crate::store::SessionFlag::Pinned)?;
+    keep.extend(store.sessions_with_open_approvals()?);
+    keep.extend(store.sessions_older_than(cutoff)?.into_iter().filter(|id| running.contains(id)));
+    let deleted = store.expire_sessions(cutoff, &keep)?;
+    if deleted > 0 {
+        store.audit("", "expire_conversations", &cfg.expire_after_days.to_string(), "allow", &format!("deleted {deleted}"));
+    }
+    Ok(deleted)
+}
+
+/// The run record as stored, with the conversation the run wrote to (empty when it made none).
+fn record_json(record: &crate::workflow::RunRecord, session_id: &std::sync::Mutex<String>) -> String {
+    let mut value = serde_json::to_value(record).unwrap_or_default();
+    let sid = session_id.lock().unwrap().clone();
+    if let (Some(map), false) = (value.as_object_mut(), sid.is_empty()) {
+        map.insert("session_id".into(), serde_json::Value::String(sid));
+    }
+    value.to_string()
+}
+
 fn is_risk_notice_refusal(e: &anyhow::Error) -> bool {
     e.chain().any(|c| c.downcast_ref::<crate::risk_notice::RiskNoticeNotAccepted>().is_some())
 }
@@ -3564,7 +3620,7 @@ mod tests {
             assert!(err.downcast_ref::<crate::risk_notice::RiskNoticeNotAccepted>().is_some(), "{err:#}");
             // Nothing was used up or written: no claim, no conversation, no delivery, no model call.
             assert!(app.store.job_runs(10).unwrap().is_empty());
-            assert!(app.store.list_sessions(10).unwrap().is_empty());
+            assert!(app.store.list_sessions(10, true).unwrap().is_empty());
             assert!(app.store.inbox(true, 10).unwrap().is_empty());
             assert!(llm.requests.lock().unwrap().is_empty());
             let job = app.store.get_schedule(id).unwrap();
@@ -3719,7 +3775,7 @@ mod tests {
         restore_keeping_nevers(&cfg, &old).unwrap();
         assert_eq!(nevers(), vec!["web_fetch:*", "shell:*sudo*"]);
         let store = Store::open(&cfg.db_path()).unwrap();
-        assert!(store.list_sessions(10).unwrap().iter().any(|s| s.title == "old"), "the copy's data came back");
+        assert!(store.list_sessions(10, true).unwrap().iter().any(|s| s.title == "old"), "the copy's data came back");
         let app = App::assemble(cfg.clone(), dir.path().join("ws"), store, Arc::new(ScriptedLlm::new(vec![]))).await.unwrap();
         assert_eq!(app.policy.tool_setting("web_fetch"), "never", "{:?}", app.policy.deny_rules());
         drop(app);
@@ -3768,7 +3824,7 @@ mod tests {
         let said = format!("{:#}", restore_keeping_nevers(&cfg, &copy).expect_err("refused"));
         assert!(said.contains("nothing was restored") && said.contains("deny_rules"), "{said}");
         let store = Store::open(&cfg.db_path()).unwrap();
-        assert!(store.list_sessions(10).unwrap().iter().any(|s| s.title == "now"), "the current database is still there");
+        assert!(store.list_sessions(10, true).unwrap().iter().any(|s| s.title == "now"), "the current database is still there");
         assert_eq!(store.kv_get(DENY_KEY).as_deref(), Some("{damaged"));
 
         // With a good copy of them kept, that is what is kept.
@@ -3808,7 +3864,7 @@ mod tests {
         RESTORE_HOOKS.with(|h| h.borrow_mut().fail_write = true);
         assert!(restore_keeping_nevers(&cfg, &copy_with(dir.path(), "full", &[])).is_err());
         let store = Store::open(&cfg.db_path()).unwrap();
-        assert!(store.list_sessions(10).unwrap().iter().any(|s| s.title == "now"));
+        assert!(store.list_sessions(10, true).unwrap().iter().any(|s| s.title == "now"));
         assert_eq!(store.kv_get(DENY_KEY), Some(current.clone()));
         drop(store);
 
@@ -3818,7 +3874,7 @@ mod tests {
         RESTORE_HOOKS.with(|h| h.borrow_mut().fail_after_swap = true);
         assert!(restore_keeping_nevers(&cfg, &after).is_err());
         let store = Store::open(&cfg.db_path()).unwrap();
-        assert!(store.list_sessions(10).unwrap().iter().any(|s| s.title == "after"), "the failure came after the swap");
+        assert!(store.list_sessions(10, true).unwrap().iter().any(|s| s.title == "after"), "the failure came after the swap");
         let restored = vec!["web_fetch:*".to_string(), "shell:*sudo*".into(), "write_file:*".into()];
         assert_eq!(parse_nevers(store.kv_get(DENY_KEY).as_deref()), Some(restored.clone()));
         assert_eq!(parse_last_good(store.kv_get(DENY_LAST_GOOD_KEY)), Some(restored));
@@ -3829,7 +3885,7 @@ mod tests {
         restore_keeping_nevers(&cfg, &good).unwrap();
         let store = Store::open(&cfg.db_path()).unwrap();
         assert_eq!(parse_nevers(store.kv_get(DENY_KEY).as_deref()), Some(vec!["web_fetch:*".to_string(), "shell:*sudo*".into(), "write_file:*".into()]));
-        assert!(store.list_sessions(10).unwrap().iter().any(|s| s.title == "good"));
+        assert!(store.list_sessions(10, true).unwrap().iter().any(|s| s.title == "good"));
         assert!(!std::fs::read_dir(&cfg.home).unwrap().any(|e| e.unwrap().file_name().to_string_lossy().starts_with(".restoring")), "the working copy is gone");
     }
 
@@ -3845,7 +3901,7 @@ mod tests {
 
         restore_keeping_nevers(&cfg, &copy).unwrap();
         let store = Store::open(&cfg.db_path()).unwrap();
-        assert!(store.list_sessions(10).unwrap().iter().any(|s| s.title == "old"), "the copy's data came back");
+        assert!(store.list_sessions(10, true).unwrap().iter().any(|s| s.title == "old"), "the copy's data came back");
         assert_eq!(parse_rules(store.kv_get(RULES_KEY).as_deref()), vec!["shell:make *"]);
         let app = App::assemble(cfg.clone(), dir.path().join("ws"), store, Arc::new(ScriptedLlm::new(vec![]))).await.unwrap();
         let allowed = app.policy.allow_rules();
@@ -3874,7 +3930,7 @@ mod tests {
         let said = format!("{:#}", restore_keeping_nevers(&cfg, &crafted).expect_err("refused"));
         assert!(said.contains("trigger reset"), "{said}");
         let store = Store::open(&cfg.db_path()).unwrap();
-        assert!(store.list_sessions(10).unwrap().iter().any(|s| s.title == "now"), "nothing was restored");
+        assert!(store.list_sessions(10, true).unwrap().iter().any(|s| s.title == "now"), "nothing was restored");
         assert_eq!(store.kv_get(DENY_KEY), Some(current.clone()));
         drop(store);
 
@@ -3906,14 +3962,14 @@ mod tests {
         });
         assert!(format!("{:#}", restore_keeping_nevers(&cfg, &plain).unwrap_err()).contains("did not read back"));
         let store = Store::open(&cfg.db_path()).unwrap();
-        assert!(store.list_sessions(10).unwrap().iter().any(|s| s.title == "now"), "nothing was restored");
+        assert!(store.list_sessions(10, true).unwrap().iter().any(|s| s.title == "now"), "nothing was restored");
         assert_eq!(store.kv_get(DENY_KEY), Some(current));
         assert_eq!(store.kv_get(RULES_KEY), None);
         drop(store);
 
         // A copy Heron made is restored.
         restore_keeping_nevers(&cfg, &plain).unwrap();
-        assert!(Store::open(&cfg.db_path()).unwrap().list_sessions(10).unwrap().iter().any(|s| s.title == "plain"));
+        assert!(Store::open(&cfg.db_path()).unwrap().list_sessions(10, true).unwrap().iter().any(|s| s.title == "plain"));
     }
 
     /// The review's probe: SQLite loads a `sqlite_master` row whose type is spelled `TRIGGER` or `VIEW`
@@ -3957,7 +4013,7 @@ mod tests {
         let said = format!("{:#}", restore_keeping_nevers(&cfg, &crafted).expect_err("refused"));
         assert!(said.contains("TRIGGER reset") && said.contains("VIEW grants_view"), "{said}");
         let store = Store::open(&cfg.db_path()).unwrap();
-        assert!(store.list_sessions(10).unwrap().iter().any(|s| s.title == "now"), "nothing was restored");
+        assert!(store.list_sessions(10, true).unwrap().iter().any(|s| s.title == "now"), "nothing was restored");
         assert_eq!(store.kv_get(DENY_KEY), Some(current));
         assert_eq!(store.kv_get(RULES_KEY), None);
         drop(store);
@@ -3980,7 +4036,7 @@ mod tests {
         current_with(&cfg, &[("paused", "1"), ("telegram_chat", "42"), ("telegram_locked", "1"), ("deny_rules_damaged", "[\"shell:*\"]")]);
         restore_keeping_nevers(&cfg, &copy).unwrap();
         let store = Store::open(&cfg.db_path()).unwrap();
-        assert!(store.list_sessions(10).unwrap().iter().any(|s| s.title == "old"), "the copy's data came back");
+        assert!(store.list_sessions(10, true).unwrap().iter().any(|s| s.title == "old"), "the copy's data came back");
         assert_eq!(store.kv_get("paused").as_deref(), Some("1"));
         assert_eq!(store.kv_get("telegram_chat").as_deref(), Some("42"));
         assert_eq!(store.kv_get("telegram_locked").as_deref(), Some("1"));
@@ -4160,7 +4216,7 @@ mod tests {
 
         restore_keeping_nevers(&cfg, &copy).unwrap();
         let store = Store::open(&cfg.db_path()).unwrap();
-        assert!(store.list_sessions(10).unwrap().iter().any(|s| s.title == "old"), "the copy's data came back");
+        assert!(store.list_sessions(10, true).unwrap().iter().any(|s| s.title == "old"), "the copy's data came back");
         let enabled = |name: &str| store.list_schedules().unwrap().into_iter().find(|s| s.name == name).unwrap_or_else(|| panic!("{name} came back")).enabled;
         assert!(enabled("kept"), "a job just like one enabled now runs as before");
         assert!(!enabled("deleted"), "a job deleted since comes back paused");
@@ -4246,7 +4302,7 @@ mod tests {
         std::fs::rename(cfg.db_path(), cfg.home.join("heron.db.damaged")).unwrap();
         restore_keeping_nevers(&cfg, &copy).unwrap();
         let store = Store::open(&cfg.db_path()).unwrap();
-        assert!(store.list_sessions(10).unwrap().iter().any(|s| s.title == "old"));
+        assert!(store.list_sessions(10, true).unwrap().iter().any(|s| s.title == "old"));
         assert!(store.integrity().unwrap().is_empty());
     }
 
@@ -4365,14 +4421,14 @@ mod tests {
 
         // A scheduled job and an automation are not run and not claimed: no run record, no
         // conversation, and both stay due, saying what they wait for (35b).
-        let sessions_before = app.store.list_sessions(100).unwrap().len();
+        let sessions_before = app.store.list_sessions(100, true).unwrap().len();
         let stretch = app.store.add_schedule("stretch", "", "remind me to stretch", 1, "").unwrap();
         let digest = app.store.add_schedule("digest", "", "automation", 1, "").unwrap();
         app.store.set_schedule_workflow(digest, &json!([{"id": "sum", "do": "ask", "prompt": "Summarize"}, {"id": "tell", "do": "notify", "text": "{{ steps.sum.out }}"}]).to_string()).unwrap();
         assert_eq!(app.run_due_schedules().await, 0);
         assert!(app.store.job_runs(10).unwrap().is_empty(), "nothing was claimed");
         assert!(app.store.list_runs(digest, 5).unwrap().is_empty());
-        assert_eq!(app.store.list_sessions(100).unwrap().len(), sessions_before, "no conversation was started");
+        assert_eq!(app.store.list_sessions(100, true).unwrap().len(), sessions_before, "no conversation was started");
         for id in [stretch, digest] {
             let job = app.store.get_schedule(id).unwrap();
             assert_eq!((job.enabled, job.next_run, job.last_run), (true, Some(1), None), "{} is still due", job.name);
@@ -4596,6 +4652,255 @@ mod tests {
         app.run_now(digest).await.unwrap();
         assert_eq!(llm.requests.lock().unwrap().len(), 2, "an automation's model step runs too");
         assert_eq!(app.store.list_runs(digest, 5).unwrap()[0].1, "ok");
+    }
+
+    fn job_run_session(app: &App, run: i64) -> Option<String> {
+        app.store.with_conn(|c| Ok(c.query_row("SELECT session_id FROM job_runs WHERE id=?", [run], |r| r.get::<_, Option<String>>(0))?)).unwrap()
+    }
+
+    #[tokio::test]
+    async fn job_run_links_session() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = plain_app(dir.path(), vec![Message::assistant("Stretch now.")]).await;
+        app.store.add_schedule("stretch", "", "remind me to stretch", 1, "").unwrap();
+        assert_eq!(app.run_due_schedules().await, 1);
+        let (run, status): (i64, String) = app.store.with_conn(|c| Ok(c.query_row("SELECT id, status FROM job_runs", [], |r| Ok((r.get(0)?, r.get(1)?)))?)).unwrap();
+        assert_eq!(status, "ok");
+        let sid = job_run_session(&app, run).expect("the run names the conversation it wrote to");
+        assert_eq!(app.store.session_origin(&sid).as_deref(), Some("schedule"));
+        assert_eq!(app.store.session_title(&sid), "⏰ stretch");
+    }
+
+    #[tokio::test]
+    async fn run_now_gets_job_run_row() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = plain_app(dir.path(), vec![Message::assistant("Stretch now.")]).await;
+        let job = app.store.add_schedule("stretch", "0 9 * * *", "remind me to stretch", i64::MAX - 1, "").unwrap();
+        assert!(app.store.job_runs(10).unwrap().is_empty());
+        app.run_now(job).await.unwrap();
+        let runs = app.store.job_runs(10).unwrap();
+        assert_eq!(runs.len(), 1, "{runs:?}");
+        assert_eq!((runs[0].0.as_str(), runs[0].4.as_str()), ("stretch", "ok"));
+        assert!(runs[0].3.is_some(), "the run is finished, not left running");
+        let run: i64 = app.store.with_conn(|c| Ok(c.query_row("SELECT id FROM job_runs", [], |r| r.get(0))?)).unwrap();
+        assert!(job_run_session(&app, run).is_some());
+    }
+
+    #[tokio::test]
+    async fn run_now_before_the_notice_is_accepted_writes_no_run_row() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut cfg = Config { home: dir.path().join("home"), ..Default::default() };
+        cfg.agent.auto_memory = false;
+        let app = App::assemble(cfg, dir.path().join("ws"), Store::in_memory().unwrap(), Arc::new(ScriptedLlm::new(vec![Message::assistant("never")]))).await.unwrap();
+        let job = app.store.add_schedule("stretch", "0 9 * * *", "remind me to stretch", i64::MAX - 1, "").unwrap();
+        let refused = app.run_now(job).await.is_err();
+        assert_eq!(refused, crate::risk_notice::required(), "only a platform that requires the notice refuses before it is accepted");
+        if refused {
+            assert!(app.store.job_runs(10).unwrap().is_empty(), "nothing is written before the notice is accepted");
+        } else {
+            assert_eq!(app.store.job_runs(10).unwrap().len(), 1, "where no notice is required the run goes ahead and is recorded");
+        }
+    }
+
+    #[tokio::test]
+    async fn automation_record_has_session() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = plain_app(dir.path(), vec![]).await;
+        let id = app.store.add_schedule("digest", "", "automation", 1, "").unwrap();
+        app.store.set_schedule_workflow(id, &json!([{"id": "todo", "do": "tool", "tool": "task_add", "args": {"title": "Read the digest"}}]).to_string()).unwrap();
+        assert_eq!(app.run_due_schedules().await, 1);
+        let record: serde_json::Value = serde_json::from_str(&app.store.list_runs(id, 5).unwrap()[0].3).unwrap();
+        let sid = record["session_id"].as_str().expect("the record names its conversation");
+        assert_eq!(app.store.session_origin(sid).as_deref(), Some("automation"));
+        assert_eq!(record["status"], "ok", "the old fields stay: {record}");
+        let run: i64 = app.store.with_conn(|c| Ok(c.query_row("SELECT id FROM job_runs", [], |r| r.get(0))?)).unwrap();
+        assert_eq!(job_run_session(&app, run).as_deref(), Some(sid), "the job run row links the same conversation");
+    }
+
+    const DAY: i64 = 86_400;
+
+    fn expiring(days: u32) -> crate::config::ConversationsConfig {
+        crate::config::ConversationsConfig { expire_after_days: days }
+    }
+
+    /// A saved conversation last changed `age_days` before `now`.
+    fn aged_session(app: &App, now: i64, age_days: i64) -> String {
+        let id = app.store.create_session("old", "user").unwrap();
+        app.store.append_message(&id, &Message::user("hello")).unwrap();
+        app.store.with_conn(|c| Ok(c.execute("UPDATE sessions SET updated_at=? WHERE id=?", rusqlite::params![now - age_days * DAY, id])?)).unwrap();
+        id
+    }
+
+    #[tokio::test]
+    async fn expiry_off_by_default() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = plain_app(dir.path(), vec![]).await;
+        assert_eq!(Config::default().conversations.expire_after_days, 0);
+        let now = crate::util::now_ts();
+        let ancient = aged_session(&app, now, 4000);
+        assert_eq!(expire_conversations(&app.store, &app.cfg().conversations, now, &app.runs).unwrap(), 0);
+        assert!(app.store.session_exists(&ancient));
+        assert!(app.store.kv_get("conversations_expired_at").is_none(), "off means it never ran");
+    }
+
+    #[tokio::test]
+    async fn expiry_deletes_old_unpinned_idle() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = plain_app(dir.path(), vec![]).await;
+        let now = crate::util::now_ts();
+        let old = aged_session(&app, now, 40);
+        let archived = aged_session(&app, now, 90);
+        app.store.set_session_flag(&archived, crate::store::SessionFlag::Archived, true).unwrap();
+        let fresh = aged_session(&app, now, 29);
+        assert_eq!(expire_conversations(&app.store, &expiring(30), now, &app.runs).unwrap(), 2);
+        assert!(!app.store.session_exists(&old));
+        assert!(!app.store.session_exists(&archived), "archived conversations are not exempt");
+        assert!(app.store.session_exists(&fresh));
+        assert!(app.store.load_messages(&old).unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn expiry_keeps_pinned() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = plain_app(dir.path(), vec![]).await;
+        let now = crate::util::now_ts();
+        let pinned = aged_session(&app, now, 400);
+        app.store.set_session_flag(&pinned, crate::store::SessionFlag::Pinned, true).unwrap();
+        let plain = aged_session(&app, now, 400);
+        assert_eq!(expire_conversations(&app.store, &expiring(7), now, &app.runs).unwrap(), 1);
+        assert!(app.store.session_exists(&pinned));
+        assert!(!app.store.session_exists(&plain));
+    }
+
+    #[tokio::test]
+    async fn expiry_keeps_running() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = plain_app(dir.path(), vec![]).await;
+        let now = crate::util::now_ts();
+        let busy = aged_session(&app, now, 400);
+        let hold = app.runs.hold(&busy);
+        assert_eq!(expire_conversations(&app.store, &expiring(7), now, &app.runs).unwrap(), 0);
+        assert!(app.store.session_exists(&busy), "a conversation with a run in progress stays");
+        drop(hold);
+        assert_eq!(expire_conversations(&app.store, &expiring(7), now + DAY + 1, &app.runs).unwrap(), 1);
+        assert!(!app.store.session_exists(&busy));
+    }
+
+    #[tokio::test]
+    async fn expiry_keeps_waiting_approval() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = plain_app(dir.path(), vec![]).await;
+        let now = crate::util::now_ts();
+        let waiting = aged_session(&app, now, 400);
+        let executing = aged_session(&app, now, 400);
+        let answered = aged_session(&app, now, 400);
+        let ask = app.store.park_approval(&waiting, "shell", "{}", "run a thing", "", "exec", false, "chat").unwrap();
+        let carrying_out = app.store.park_approval(&executing, "shell", "{\"n\":2}", "run another", "", "exec", false, "chat").unwrap();
+        assert!(app.store.claim_approval(carrying_out).unwrap());
+        let done = app.store.park_approval(&answered, "shell", "{\"n\":3}", "run a third", "", "exec", false, "chat").unwrap();
+        assert!(app.store.dismiss_approval(done).unwrap());
+        assert_eq!(expire_conversations(&app.store, &expiring(7), now, &app.runs).unwrap(), 1);
+        assert!(app.store.session_exists(&waiting), "a conversation with a waiting ask stays");
+        assert!(app.store.session_exists(&executing), "so does one whose approved action is being carried out");
+        assert!(!app.store.session_exists(&answered));
+        assert!(app.store.dismiss_approval(ask).unwrap());
+        assert_eq!(expire_conversations(&app.store, &expiring(7), now + DAY + 1, &app.runs).unwrap(), 1, "once the ask is answered the conversation can expire");
+        assert!(!app.store.session_exists(&waiting));
+        assert!(app.store.session_exists(&executing));
+    }
+
+    #[tokio::test]
+    async fn expiry_runs_once_a_day() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = plain_app(dir.path(), vec![]).await;
+        let now = crate::util::now_ts();
+        aged_session(&app, now, 40);
+        assert_eq!(expire_conversations(&app.store, &expiring(30), now, &app.runs).unwrap(), 1);
+        let later = aged_session(&app, now, 40);
+        assert_eq!(expire_conversations(&app.store, &expiring(30), now + 3600, &app.runs).unwrap(), 0);
+        assert!(app.store.session_exists(&later), "an hour later it does not look again");
+        assert_eq!(expire_conversations(&app.store, &expiring(30), now + DAY + 1, &app.runs).unwrap(), 1);
+        assert!(!app.store.session_exists(&later));
+    }
+
+    #[tokio::test]
+    async fn expiry_logs_count() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = plain_app(dir.path(), vec![]).await;
+        let now = crate::util::now_ts();
+        aged_session(&app, now, 40);
+        aged_session(&app, now, 50);
+        aged_session(&app, now, 1);
+        assert_eq!(expire_conversations(&app.store, &expiring(30), now, &app.runs).unwrap(), 2);
+        let entry = app.store.audit_log(5).unwrap().into_iter().find(|e| e.tool == "expire_conversations").expect("an audit row");
+        assert_eq!((entry.args.as_str(), entry.decision.as_str(), entry.result.as_str()), ("30", "allow", "deleted 2"));
+        assert_eq!(app.store.verify_audit().unwrap().1, None, "the log's chain is intact");
+    }
+
+    #[tokio::test]
+    async fn expiry_runs_from_the_scheduler_and_not_while_paused() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = plain_app(dir.path(), vec![]).await;
+        let now = crate::util::now_ts();
+        let old = aged_session(&app, now, 400);
+        assert_eq!(app.run_due_schedules().await, 0);
+        assert!(app.store.session_exists(&old), "off by default");
+        let mut cfg = (*app.cfg()).clone();
+        cfg.conversations.expire_after_days = 30;
+        *app.cfg.write().unwrap() = Arc::new(cfg);
+        app.set_paused(true);
+        app.run_due_schedules().await;
+        assert!(app.store.session_exists(&old), "paused means no background deletion");
+        app.set_paused(false);
+        app.run_due_schedules().await;
+        assert!(!app.store.session_exists(&old));
+    }
+
+    struct ProbeLlm {
+        inner: ScriptedLlm,
+        store: Store,
+        runs: Arc<std::sync::OnceLock<crate::link::RunsInProgress>>,
+        held: std::sync::Mutex<Vec<(String, bool)>>,
+    }
+
+    #[async_trait::async_trait]
+    impl crate::llm::Llm for ProbeLlm {
+        async fn chat(&self, req: crate::llm::ChatRequest, on_delta: crate::llm::DeltaFn<'_>) -> Result<crate::llm::ChatResponse> {
+            let runs = self.runs.get().unwrap();
+            let newest = ["schedule", "automation"].iter().filter_map(|origin| self.store.sessions_by_origin(origin).unwrap().into_iter().next()).max_by_key(|(_, updated)| *updated);
+            let origin = newest.as_ref().map(|(id, _)| self.store.session_origin(id).unwrap_or_default()).unwrap_or_default();
+            self.held.lock().unwrap().push((origin, newest.is_some_and(|(id, _)| runs.contains(&id))));
+            self.inner.chat(req, on_delta).await
+        }
+
+        fn audit_identity(&self) -> (String, String) {
+            self.inner.audit_identity()
+        }
+    }
+
+    #[tokio::test]
+    async fn scheduled_runs_hold_their_conversation_while_they_run() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut cfg = Config { home: dir.path().join("home"), ..Default::default() };
+        cfg.agent.auto_memory = false;
+        let store = Store::in_memory().unwrap();
+        let runs = Arc::new(std::sync::OnceLock::new());
+        let llm = Arc::new(ProbeLlm { inner: ScriptedLlm::new(vec![Message::assistant("Stretch now."), Message::assistant("A summary.")]), store: store.clone(), runs: runs.clone(), held: Default::default() });
+        let app = App::assemble(cfg, dir.path().join("ws"), store, llm.clone()).await.unwrap();
+        runs.set(app.runs.clone()).ok();
+        crate::risk_notice::accept_current(&app.store).unwrap();
+        app.store.add_schedule("stretch", "", "remind me to stretch", 1, "").unwrap();
+        let digest = app.store.add_schedule("digest", "", "automation", 1, "").unwrap();
+        app.store.set_schedule_workflow(digest, &json!([{"id": "sum", "do": "ask", "prompt": "Summarize"}]).to_string()).unwrap();
+        assert_eq!(app.run_due_schedules().await, 2);
+        let seen = llm.held.lock().unwrap().clone();
+        assert!(seen.iter().any(|(origin, _)| origin == "schedule") && seen.iter().any(|(origin, _)| origin == "automation"), "{seen:?}");
+        assert!(seen.iter().all(|(_, held)| *held), "every model call ran with its conversation held: {seen:?}");
+        for origin in ["schedule", "automation"] {
+            for (id, _) in app.store.sessions_by_origin(origin).unwrap() {
+                assert!(!app.runs.contains(&id), "released once the run ended");
+            }
+        }
     }
 
     /// Between `fork` and `exec`, a child that another thread starts holds a copy of every open file,

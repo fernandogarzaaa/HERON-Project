@@ -658,6 +658,9 @@ struct SchedulesView: View {
                     ForEach(Array(items.enumerated()), id: \.element.id) { i, s in
                         if i > 0 { RowDivider() }
                         row(s)
+                        if schedules.historyOpenID == s.id {
+                            ScheduleHistoryView(model: model, schedule: s).padding(.horizontal, Spacing.s4).padding(.bottom, Spacing.s3)
+                        }
                     }
                 }
             }
@@ -677,6 +680,8 @@ struct SchedulesView: View {
                 }.font(HeronFont.sub).foregroundStyle(theme.ink3)
             }
             Spacer()
+            Button(schedules.historyOpenID == s.id ? "Hide history" : "History") { Task { await schedules.toggleHistory(s) } }
+                .buttonStyle(HButtonStyle(.secondary))
             if s.enabled {
                 Button("Run now") { Task { await schedules.runNow(s) } }.buttonStyle(HButtonStyle(.secondary))
                 Button("Pause") { Task { await schedules.setEnabled(s, false) } }.buttonStyle(HButtonStyle(.secondary))
@@ -686,6 +691,53 @@ struct SchedulesView: View {
         }
         .padding(.horizontal, Spacing.s4).padding(.vertical, 10)
         .accessibilityElement(children: .contain)
+    }
+}
+
+/// Schedules › History: the recent runs of one schedule, each with the conversation it wrote to.
+struct ScheduleHistoryView: View {
+    @Bindable var model: AppModel
+    let schedule: ScheduleItem
+    @Environment(\.heronTheme) private var theme
+
+    private var schedules: SchedulesStore { model.schedules }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: Spacing.s2) {
+            SectionLabel("History · \(schedule.name)")
+            if schedules.historyLoading == schedule.id {
+                Text("Loading runs…").font(HeronFont.callout).foregroundStyle(theme.ink3)
+            } else if let error = schedules.historyError {
+                Text(error).font(HeronFont.callout).foregroundStyle(theme.danger)
+            } else if schedules.history(for: schedule.id).isEmpty {
+                Text("No runs yet.").font(HeronFont.callout).foregroundStyle(theme.ink3)
+            } else {
+                RowGroup {
+                    ForEach(Array(schedules.history(for: schedule.id).enumerated()), id: \.element.id) { i, run in
+                        if i > 0 { RowDivider() }
+                        row(run)
+                    }
+                }
+            }
+        }
+    }
+
+    private func row(_ run: ScheduleRun) -> some View {
+        HStack(alignment: .top, spacing: Spacing.s3) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text("\(Fmt.format("EEE d MMM HH:mm", run.startedAt)) · \(run.status.capitalized)").font(HeronFont.body).foregroundStyle(theme.ink)
+                if !run.note.isEmpty { Text(run.note).font(HeronFont.callout).foregroundStyle(theme.ink2).fixedSize(horizontal: false, vertical: true) }
+                if run.tokens > 0 { Text("\(Fmt.tokens(run.tokens)) tokens").font(HeronFont.sub).foregroundStyle(theme.ink3).monospacedDigit() }
+            }
+            Spacer()
+            if run.canOpenTranscript {
+                Button(run.transcriptLabel) { Task { await model.openTranscript(of: run) } }.buttonStyle(HButtonStyle(.secondary))
+            } else {
+                Text(run.transcriptLabel).font(HeronFont.callout).foregroundStyle(theme.ink3)
+            }
+        }
+        .padding(.horizontal, Spacing.s4).padding(.vertical, 10)
+        .accessibilityElement(children: .combine)
     }
 }
 

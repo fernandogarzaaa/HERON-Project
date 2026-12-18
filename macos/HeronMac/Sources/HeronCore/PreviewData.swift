@@ -179,6 +179,9 @@ struct PreviewData {
     var memoryHistories: [Int: [String]] = [:]
     var tasks: [TaskItem] = []
     var schedules: [ScheduleItem] = []
+    /// `GET /api/schedules/{id}/runs`, by schedule id.
+    var scheduleRuns: [Int: [ScheduleRun]] = [:]
+    var conversationsExpireAfterDays = 0
     var audit: [AuditEntry] = []
     var egressLog: [EgressEntry] = []
     /// Named agents other than Heron, who is always listed and is not stored here.
@@ -383,6 +386,15 @@ struct PreviewData {
         s.append(role: "user", content: "Summarise the week for the team.", now: h(-5))
         s.append(role: "assistant", content: "Three things shipped and one is blocked on review.", now: h(-5))
         d.sessions[s.summary.id] = s
+        var briefing = PreviewSession(id: "s-briefing-run", title: "Morning briefing", now: h(-6))
+        briefing.append(role: "user", content: "Brief me on my day.", now: h(-6))
+        briefing.append(role: "assistant", content: "Two meetings today, and the Northwind reply is still a draft.", now: h(-6))
+        briefing.summary.origin = "schedule"
+        d.sessions[briefing.summary.id] = briefing
+        d.scheduleRuns[1] = [
+            ScheduleRun(source: .job, startedAt: h(-6), finishedAt: h(-6).addingTimeInterval(41), status: "ok", note: "Sent to your Inbox.", tokens: 0, sessionID: "s-briefing-run"),
+            ScheduleRun(source: .job, startedAt: h(-30), finishedAt: h(-30).addingTimeInterval(38), status: "ok", note: "Sent to your Inbox.", tokens: 0, sessionID: nil),
+        ]
         return d
     }
 }

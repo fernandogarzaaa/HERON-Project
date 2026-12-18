@@ -116,7 +116,7 @@ public final class ManagedCoreClient: CoreClientProtocol, @unchecked Sendable {
     public func intelligence(_ request: IntelligenceRequest) async throws -> Data { try await current().intelligence(request) }
 
     public func state() async throws -> CoreState { try await current().state() }
-    public func sessions() async throws -> [SessionSummary] { try await current().sessions() }
+    public func sessions(includeScheduled: Bool) async throws -> [SessionSummary] { try await current().sessions(includeScheduled: includeScheduled) }
     public func session(id: String) async throws -> SessionDetail { try await current().session(id: id) }
     public func deleteSession(id: String) async throws { try await current().deleteSession(id: id) }
     public func archivedSessions() async throws -> [SessionSummary] { try await current().archivedSessions() }
@@ -226,6 +226,8 @@ public final class ManagedCoreClient: CoreClientProtocol, @unchecked Sendable {
         try await current().reportPlayed(text: text, startMs: startMs, endMs: endMs)
     }
     public func setVoice(_ voice: AgentVoice) async throws { try await current().setVoice(voice) }
+    public func scheduleRuns(id: Int, limit: Int) async throws -> [ScheduleRun] { try await current().scheduleRuns(id: id, limit: limit) }
+    public func setConversationsExpireAfterDays(_ days: Int) async throws { try await current().setConversationsExpireAfterDays(days) }
     public func setReadRepliesAloud(_ on: Bool) async throws { try await current().setReadRepliesAloud(on) }
     public func setEspeakPath(_ path: String) async throws { try await current().setEspeakPath(path) }
     public func setAgentLink(_ on: Bool) async throws { try await current().setAgentLink(on) }

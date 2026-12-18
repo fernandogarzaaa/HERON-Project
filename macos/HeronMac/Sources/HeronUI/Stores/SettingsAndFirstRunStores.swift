@@ -188,6 +188,24 @@ public final class SettingsStore {
         self.sleep = sleep
     }
 
+    // MARK: Conversation expiry
+
+    /// What Settings › General offers for `conversations_expire_after_days`. The core accepts exactly these.
+    public static let expiryChoices: [(days: Int, label: String)] = [(0, "Never"), (7, "After 7 days"), (30, "After 30 days"), (90, "After 90 days")]
+    public var conversationExpiryDays: Int { settings?.conversationsExpireAfterDays ?? 0 }
+    public private(set) var expiryError: String?
+
+    /// Posts the choice, then reads the setting back so the picker shows what the core kept.
+    public func setConversationExpiry(days: Int) async {
+        do {
+            try await client.setConversationsExpireAfterDays(days)
+            expiryError = nil
+        } catch {
+            expiryError = describe(error)
+        }
+        if let fresh = try? await client.settings() { settings = fresh }
+    }
+
     public func refreshLaunchAtLogin() async {
         if let on = try? await client.backgroundService() { launchAtLogin = on }
     }

@@ -303,6 +303,16 @@ public enum CoreWire {
         }
     }
 
+    /// `GET /api/schedules/{id}/runs`. `finished_at` and `session_id` are null (or missing) for a run still going and for a
+    /// transcript that was deleted.
+    public static func scheduleRuns(_ data: Data) throws -> [ScheduleRun] {
+        struct DTO: Decodable { var source: String; var ts: Int; var finishedAt: Int?; var status: String; var note: String?; var tokens: Int?; var sessionId: String? }
+        return try decode([DTO].self, data).map {
+            ScheduleRun(source: ScheduleRun.Source(rawValue: $0.source) ?? .job, startedAt: date($0.ts), finishedAt: $0.finishedAt.map(date),
+                        status: $0.status, note: $0.note ?? "", tokens: $0.tokens ?? 0, sessionID: filled($0.sessionId))
+        }
+    }
+
     /// `describe_trigger` text for `@…` triggers; otherwise the cron expression; a one-shot job has neither.
     static func triggerText(trigger: String?, cron: String, nextRun: Int?) -> String {
         if let trigger, !trigger.isEmpty { return trigger }
@@ -464,6 +474,7 @@ public enum CoreWire {
             var voiceEngine: String?; var voiceId: String?; var espeakPath: String?; var readRepliesAloud: Bool?
             var agentLink: Bool?; var urgentSenders: [String]?
             var provider: String?; var baseUrl: String?; var model: String?; var keySource: String?
+            var conversationsExpireAfterDays: Int?
         }
         let d = try decode(DTO.self, data)
         struct Awareness: Decodable { var enabled: Bool }
@@ -479,7 +490,8 @@ public enum CoreWire {
                             voiceEngine: filled(d.voiceEngine) ?? AgentVoice.kokoro, voiceID: filled(d.voiceId) ?? AgentVoice.defaultVoiceID,
                             espeakPath: d.espeakPath ?? "", readRepliesAloud: d.readRepliesAloud ?? false,
                             agentLink: d.agentLink ?? false, urgentSenders: d.urgentSenders ?? [],
-                            provider: d.provider ?? "", baseURL: d.baseUrl ?? "", model: d.model ?? "", keySource: filled(d.keySource) ?? "none")
+                            provider: d.provider ?? "", baseURL: d.baseUrl ?? "", model: d.model ?? "", keySource: filled(d.keySource) ?? "none",
+                            conversationsExpireAfterDays: d.conversationsExpireAfterDays ?? 0)
     }
 
     // MARK: Agent Link

@@ -337,7 +337,9 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
     }
 
     /// As the core lists them: no empty sessions, pinned first, then the most recent.
-    public func sessions() async throws -> [SessionSummary] { listed(archived: false) }
+    public func sessions(includeScheduled: Bool) async throws -> [SessionSummary] {
+        listed(archived: false).filter { includeScheduled || !$0.isScheduledRun }
+    }
 
     public func archivedSessions() async throws -> [SessionSummary] { listed(archived: true) }
 
@@ -378,7 +380,7 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
     }
 
     public func deleteSession(id: String) async throws {
-        if lock.withLock({ activeRuns.contains(id) }) { throw CoreError.failed("Stop the running reply before deleting this conversation.") }
+        if lock.withLock({ activeRuns.contains(id) }) { throw CoreError.sessionBusy }
         lock.withLock {
             data.sessions.removeValue(forKey: id)
             pinned.remove(id)
@@ -718,6 +720,24 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
         }
     }
 
+    public func scheduleRuns(id: Int, limit: Int) async throws -> [ScheduleRun] {
+        try with { d in
+            guard d.schedules.contains(where: { $0.id == id }) else { throw CoreError.notFound }
+            let runs = (d.scheduleRuns[id] ?? []).map { run -> ScheduleRun in
+                var run = run
+                if let sid = run.sessionID, d.sessions[sid] == nil { run.sessionID = nil }
+                return run
+            }
+            return Array(runs.sorted { $0.startedAt > $1.startedAt }.prefix(max(1, min(limit, 50))))
+        }
+    }
+
+    /// The runs `GET /api/schedules/{id}/runs` serves for one schedule (a test hook).
+    public func seedScheduleRuns(scheduleID: Int, _ runs: [ScheduleRun]) { with { $0.scheduleRuns[scheduleID] = runs } }
+
+    /// What the last `setConversationsExpireAfterDays` saved (a test hook).
+    public var conversationsExpireAfterDays: Int { lock.withLock { data.conversationsExpireAfterDays } }
+
     public func runSchedule(id: Int) async throws {
         try with { d in
             guard let i = d.schedules.firstIndex(where: { $0.id == id }) else { throw CoreError.notFound }
@@ -841,7 +861,8 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
                          voiceEngine: d.voiceEngine, voiceID: d.voiceID, espeakPath: d.espeakPath, readRepliesAloud: d.readRepliesAloud,
                          agentLink: d.agentLink, urgentSenders: d.urgentSenders,
                          provider: d.providers.first(where: \.isActive)?.id ?? "http", baseURL: d.baseURL, model: d.httpModel,
-                         keySource: d.apiKeySaved ? "saved" : "none")
+                         keySource: d.apiKeySaved ? "saved" : "none",
+                         conversationsExpireAfterDays: d.conversationsExpireAfterDays)
         }
     }
 
@@ -1172,6 +1193,14 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
     /// Publishes a `presence` or `speak` event, as the core does (a test hook).
     public func publishSpeak(kind: String, key: String, text: String) { publish("", "", .speak(kind: kind, key: key, text: text)) }
     public func publishPresence(faces: Int, owner: Bool) { publish("", "", .presence(faces: faces, owner: owner)) }
+
+    /// As the core does: 0, 7, 30 or 90, and anything else is refused with nothing changed.
+    public func setConversationsExpireAfterDays(_ days: Int) async throws {
+        try with { d in
+            guard [0, 7, 30, 90].contains(days) else { throw CoreError.failed("conversations_expire_after_days must be 0 (never), 7, 30 or 90.") }
+            d.conversationsExpireAfterDays = days
+        }
+    }
 
     /// As the core does: the switch is kept as set. (The core also deletes the face and voice templates when it goes off.)
     public func setAgentLink(_ on: Bool) async throws { with { $0.agentLink = on } }

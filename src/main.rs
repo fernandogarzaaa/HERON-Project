@@ -542,7 +542,7 @@ async fn repl(app: Arc<App>, mut session: Session) -> Result<()> {
 }
 
 fn list_sessions(app: &App) -> Result<()> {
-    for s in app.store.list_sessions(20)?.iter().filter(|s| s.messages > 0) {
+    for s in app.store.list_sessions(20, true)?.iter().filter(|s| s.messages > 0) {
         println!("{}  {}  {:>3} msgs  {}", s.id, fmt_ts(s.updated_at), s.messages, s.title);
     }
     Ok(())
@@ -1312,7 +1312,7 @@ mod tests {
 
         restore(&cfg, &copy).unwrap();
         let store = Store::open(&cfg.db_path()).unwrap();
-        assert!(store.list_sessions(10).unwrap().iter().any(|s| s.title == "old"), "the copy's data came back");
+        assert!(store.list_sessions(10, true).unwrap().iter().any(|s| s.title == "old"), "the copy's data came back");
         assert_eq!(store.kv_get("deny_rules").as_deref(), Some(r#"["web_fetch:*"]"#));
         assert_eq!(store.kv_get("allow_rules").as_deref(), Some("[]"));
         drop(store);
@@ -1447,7 +1447,7 @@ mod tests {
         }
         run_standalone(&cfg, &Cmd::Restore { file: copy }).await.unwrap().unwrap();
         let store = Store::open(&cfg.db_path()).unwrap();
-        assert!(store.list_sessions(10).unwrap().iter().any(|s| s.title == "old"), "the copy's data came back");
+        assert!(store.list_sessions(10, true).unwrap().iter().any(|s| s.title == "old"), "the copy's data came back");
         assert_eq!(store.kv_get("deny_rules").as_deref(), Some(r#"["web_fetch:*"]"#));
         assert_eq!(store.kv_get("allow_rules").as_deref(), Some("[]"));
     }

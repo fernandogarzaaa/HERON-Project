@@ -351,7 +351,7 @@ pub const SCHEMA_VERSION: i64 = STEPS.len() as i64;
 type Step = fn(&Connection) -> Result<()>;
 
 /// One entry per data format, in order. Step N takes a database from format N-1 to format N.
-const STEPS: &[Step] = &[to_v1, to_v2, to_v3, to_v4, to_v5, to_v6, to_v7, to_v8, to_v9, to_v10, intelligence::migrate, to_v12];
+const STEPS: &[Step] = &[to_v1, to_v2, to_v3, to_v4, to_v5, to_v6, to_v7, to_v8, to_v9, to_v10, intelligence::migrate, to_v12, to_v13];
 
 /// Format 1: what Heron 0.1.0 shipped.
 const SCHEMA_V1: &str = r#"
@@ -932,6 +932,18 @@ fn to_v12(conn: &Connection) -> Result<()> {
     Ok(())
 }
 
+/// To format 13: the conversation a scheduled run wrote to (`job_runs.session_id`, NULL for runs made
+/// before and after the conversation is deleted) and why an approval asked (`approvals.ask_reason`).
+fn to_v13(conn: &Connection) -> Result<()> {
+    if !has_column(conn, "job_runs", "session_id") {
+        conn.execute_batch("ALTER TABLE job_runs ADD COLUMN session_id TEXT;")?;
+    }
+    if !has_column(conn, "approvals", "ask_reason") {
+        conn.execute_batch("ALTER TABLE approvals ADD COLUMN ask_reason TEXT NOT NULL DEFAULT '';")?;
+    }
+    Ok(())
+}
+
 fn seal_column(conn: &Connection, key: &str, table: &str, id_col: &str, column: &str) -> Result<()> {
     let sql = format!("SELECT {id_col}, {column} FROM {table} WHERE {column} IS NOT NULL AND {column} NOT LIKE 'enc1:%'");
     let rows: Vec<(i64, String)> = {
@@ -1314,14 +1326,17 @@ impl Store {
         Ok(())
     }
 
-    pub fn list_sessions(&self, limit: usize) -> Result<Vec<SessionInfo>> {
+    /// The most recently changed conversations. Without `include_runs`, the filter is in the query,
+    /// so the window holds only conversations the owner or a card started: sessions that a schedule
+    /// or an automation made cannot push them out.
+    pub fn list_sessions(&self, limit: usize, include_runs: bool) -> Result<Vec<SessionInfo>> {
         let db = self.db();
         let mut st = db.prepare(
             "SELECT s.id, s.title, s.created_at, s.updated_at, (SELECT COUNT(*) FROM messages m WHERE m.session_id=s.id), s.origin
-             FROM sessions s ORDER BY s.updated_at DESC LIMIT ?",
+             FROM sessions s WHERE (?2 = 1 OR s.origin NOT IN ('schedule', 'automation')) ORDER BY s.updated_at DESC LIMIT ?1",
         )?;
         let v = st
-            .query_map([limit as i64], |r| Ok(SessionInfo { id: r.get(0)?, title: r.get(1)?, created_at: r.get(2)?, updated_at: r.get(3)?, messages: r.get(4)?, origin: r.get(5)? }))?
+            .query_map(params![limit as i64, include_runs as i64], |r| Ok(SessionInfo { id: r.get(0)?, title: r.get(1)?, created_at: r.get(2)?, updated_at: r.get(3)?, messages: r.get(4)?, origin: r.get(5)? }))?
             .collect::<rusqlite::Result<_>>()?;
         Ok(v)
     }
@@ -1376,7 +1391,37 @@ impl Store {
         Ok(())
     }
 
+    /// Deletes conversations that last changed before `cutoff_unix` (seconds), except those in
+    /// `keep`. Each goes through [`Store::delete_session`], so a deletion cleans up exactly as the
+    /// user's own does. Archived ones are not exempt. The number deleted.
+    pub fn expire_sessions(&self, cutoff_unix: i64, keep: &std::collections::HashSet<String>) -> Result<usize> {
+        let old = self.sessions_older_than(cutoff_unix)?;
+        let mut deleted = 0;
+        for id in old.iter().filter(|id| !keep.contains(*id)) {
+            self.delete_session(id)?;
+            deleted += 1;
+        }
+        Ok(deleted)
+    }
+
+    /// Ids of conversations that last changed before `cutoff_unix` (seconds).
+    pub fn sessions_older_than(&self, cutoff_unix: i64) -> Result<Vec<String>> {
+        let db = self.db();
+        let mut st = db.prepare("SELECT id FROM sessions WHERE updated_at < ?")?;
+        let ids = st.query_map([cutoff_unix], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
+        Ok(ids)
+    }
+
+    /// Conversations with a request waiting for an answer, or approved and being carried out.
+    pub fn sessions_with_open_approvals(&self) -> Result<std::collections::HashSet<String>> {
+        let db = self.db();
+        let mut st = db.prepare("SELECT DISTINCT session_id FROM approvals WHERE status IN ('new', 'running')")?;
+        let ids = st.query_map([], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
+        Ok(ids)
+    }
+
     fn delete_session_in(tx: &rusqlite::Transaction, id: &str) -> Result<()> {
+        tx.execute("UPDATE job_runs SET session_id=NULL WHERE session_id=?", [id])?;
         tx.execute("DELETE FROM session_projects WHERE session_id=?", [id])?;
         tx.execute("DELETE FROM sessions WHERE id=?", [id])?;
         for flag in [SessionFlag::Pinned, SessionFlag::Archived] {
@@ -1964,12 +2009,46 @@ impl Store {
         if taken != 1 {
             return Ok(None);
         }
-        tx.execute("INSERT INTO job_runs(schedule_id, name, due_at, started_at, status) VALUES (?,?,?,?,'running')", params![job.id, job.name, job.next_run.unwrap_or(0), now_ts()])?;
+        let id = Self::insert_job_run(&tx, job.id, &job.name, job.next_run.unwrap_or(0))?;
+        tx.commit()?;
+        Ok(Some(id))
+    }
+
+    fn insert_job_run(tx: &rusqlite::Transaction, schedule_id: i64, name: &str, due_at: i64) -> Result<i64> {
+        tx.execute("INSERT INTO job_runs(schedule_id, name, due_at, started_at, status) VALUES (?,?,?,?,'running')", params![schedule_id, name, due_at, now_ts()])?;
         let id = tx.last_insert_rowid();
         // Keep the last 500 finished runs. A run still in progress is never removed, however old.
         tx.execute("DELETE FROM job_runs WHERE status != 'running' AND id NOT IN (SELECT id FROM job_runs WHERE status != 'running' ORDER BY id DESC LIMIT 500)", [])?;
+        Ok(id)
+    }
+
+    /// A "running" record for a run nobody claimed ("Run now", a trigger, a hook), so that every
+    /// scheduled run has a row to link its conversation to. Errors when the schedule is gone.
+    pub fn start_job_run(&self, schedule_id: i64) -> Result<i64> {
+        let mut db = self.db();
+        let tx = db.transaction()?;
+        let name: String = tx.query_row("SELECT name FROM schedules WHERE id=?", [schedule_id], |r| r.get(0))?;
+        let id = Self::insert_job_run(&tx, schedule_id, &name, now_ts())?;
         tx.commit()?;
-        Ok(Some(id))
+        Ok(id)
+    }
+
+    /// Records the conversation a run wrote to.
+    pub fn link_job_run(&self, run_id: i64, session_id: &str) -> Result<()> {
+        self.db().execute("UPDATE job_runs SET session_id=? WHERE id=?", params![session_id, run_id])?;
+        Ok(())
+    }
+
+    /// One schedule's recent runs from `job_runs`, newest first: (started, finished, status, note, conversation).
+    #[allow(clippy::type_complexity)]
+    pub fn schedule_job_runs(&self, schedule_id: i64, limit: usize) -> Result<Vec<(i64, Option<i64>, String, String, Option<String>)>> {
+        let db = self.db();
+        let mut st = db.prepare(
+            "SELECT j.started_at, j.finished_at, j.status, j.note, CASE WHEN s.id IS NULL THEN NULL ELSE j.session_id END
+             FROM job_runs j LEFT JOIN sessions s ON s.id = j.session_id WHERE j.schedule_id=? ORDER BY j.id DESC LIMIT ?",
+        )?;
+        let v = st.query_map(params![schedule_id, limit as i64], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)))?.collect::<rusqlite::Result<_>>()?;
+        Ok(v)
     }
 
     /// Jobs still marked running that started before `started_before` (unix seconds).
@@ -3053,7 +3132,7 @@ mod tests {
         assert_eq!(s.resolve_session(&id[..4]).unwrap(), id);
         s.replace_messages(&id, &[Message::user("only")]).unwrap();
         assert_eq!(s.load_messages(&id).unwrap()[0].text(), "only");
-        assert_eq!(s.list_sessions(10).unwrap()[0].messages, 1);
+        assert_eq!(s.list_sessions(10, true).unwrap()[0].messages, 1);
         s.delete_session(&id).unwrap();
         assert!(s.load_messages(&id).unwrap().is_empty());
     }
@@ -3558,7 +3637,7 @@ mod upgrade_tests {
         }
         // The old rows are kept, read back with the defaults, and their chain still verifies.
         assert_eq!(s.session_origin("abc123").as_deref(), Some("user"));
-        assert_eq!(s.list_sessions(10).unwrap()[0].title, "Planning the trip");
+        assert_eq!(s.list_sessions(10, true).unwrap()[0].title, "Planning the trip");
         let log = s.audit_log(10).unwrap();
         assert_eq!(log.len(), 2);
         assert!(log.iter().all(|e| e.provider.is_empty() && e.cli_version.is_empty()));
@@ -3621,7 +3700,7 @@ mod upgrade_tests {
         }
         let s = Store::open(&db).unwrap();
         assert_eq!(s.schema_version().unwrap(), SCHEMA_VERSION);
-        assert_eq!(s.list_sessions(10).unwrap()[0].title, "Planning the trip");
+        assert_eq!(s.list_sessions(10, true).unwrap()[0].title, "Planning the trip");
         assert_eq!(s.pending_approvals().unwrap()[0].summary, "ls");
 
         let columns = "id started_at finished_at proc session_id run_id origin workspace kind name label args args_hash summary risk tainted child_pgid state outcome approval_id";
@@ -3795,7 +3874,7 @@ mod upgrade_tests {
             conn.execute("INSERT INTO knowledge(source, ref, title, body, ts) VALUES ('mail', '<a@b>', 'Rent', 'due', 5)", []).unwrap();
         }
         let s = Store::open(&db).unwrap();
-        assert_eq!(s.schema_version().unwrap(), 12);
+        assert_eq!(s.schema_version().unwrap(), SCHEMA_VERSION);
         let row: (String, Option<String>, Option<bool>) =
             s.db().query_row("SELECT title, sender, dmarc_pass FROM knowledge WHERE ref='<a@b>'", [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).unwrap();
         assert_eq!(row, ("Rent".to_string(), None, None));
@@ -3808,9 +3887,61 @@ mod upgrade_tests {
     }
 
     #[test]
-    fn a_new_database_starts_at_format_12_with_the_mail_sender_columns() {
+    fn job_run_session_and_ask_reason_columns_upgrade() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("heron.db");
+        {
+            let mut conn = crate::test_isolation::open_connection(&db).unwrap();
+            migrate(&mut conn, &STEPS[..12]).unwrap();
+            assert_eq!(user_version(&conn).unwrap(), 12);
+            assert!(!has_column(&conn, "job_runs", "session_id"));
+            assert!(!has_column(&conn, "approvals", "ask_reason"));
+            conn.execute("INSERT INTO job_runs(schedule_id, name, due_at, started_at, status) VALUES (7, 'digest', 1, 2, 'ok')", []).unwrap();
+            conn.execute("INSERT INTO approvals(ts, session_id, tool, args, summary, detail, risk) VALUES (5, 's', 'shell', '{}', 'run it', '', 'exec')", []).unwrap();
+        }
+        let s = Store::open(&db).unwrap();
+        assert_eq!(s.schema_version().unwrap(), 13);
+        let run: (String, Option<String>) = s.db().query_row("SELECT name, session_id FROM job_runs WHERE schedule_id=7", [], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
+        assert_eq!(run, ("digest".to_string(), None), "the old run keeps its row and links to no conversation");
+        let approval: (String, String) = s.db().query_row("SELECT summary, ask_reason FROM approvals", [], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
+        assert_eq!(approval, ("run it".to_string(), String::new()), "the old approval keeps its row and has an empty reason");
+        to_v13(&s.db()).unwrap();
+    }
+
+    #[test]
+    fn delete_session_clears_job_run_link() {
         let s = Store::in_memory().unwrap();
-        assert_eq!(s.schema_version().unwrap(), 12);
+        let id = s.create_session("⏰ digest", "schedule").unwrap();
+        let other = s.create_session("⏰ other", "schedule").unwrap();
+        s.db().execute("INSERT INTO schedules(name, cron, prompt, created_at) VALUES ('digest', '', 'p', 1)", []).unwrap();
+        let job: i64 = s.db().query_row("SELECT id FROM schedules", [], |r| r.get(0)).unwrap();
+        let run = s.start_job_run(job).unwrap();
+        let run2 = s.start_job_run(job).unwrap();
+        s.link_job_run(run, &id).unwrap();
+        s.link_job_run(run2, &other).unwrap();
+        s.delete_session(&id).unwrap();
+        let linked = |r: i64| -> Option<String> { s.db().query_row("SELECT session_id FROM job_runs WHERE id=?", [r], |row| row.get(0)).unwrap() };
+        assert_eq!(linked(run), None, "the run stays and says its conversation is gone");
+        assert_eq!(linked(run2).as_deref(), Some(other.as_str()), "other runs keep theirs");
+    }
+
+    #[test]
+    fn expire_sessions_deletes_only_old_ones_outside_the_keep_set() {
+        let s = Store::in_memory().unwrap();
+        let old = s.create_session("old", "user").unwrap();
+        let kept = s.create_session("kept", "user").unwrap();
+        let fresh = s.create_session("fresh", "user").unwrap();
+        s.db().execute("UPDATE sessions SET updated_at=100 WHERE id IN (?, ?)", [&old, &kept]).unwrap();
+        s.db().execute("UPDATE sessions SET updated_at=500 WHERE id=?", [&fresh]).unwrap();
+        let keep: std::collections::HashSet<String> = [kept.clone()].into();
+        assert_eq!(s.expire_sessions(500, &keep).unwrap(), 1, "updated_at below the cutoff is old; equal to it is not");
+        assert!(!s.session_exists(&old) && s.session_exists(&kept) && s.session_exists(&fresh));
+    }
+
+    #[test]
+    fn a_new_database_starts_at_the_current_format_with_the_mail_sender_columns() {
+        let s = Store::in_memory().unwrap();
+        assert_eq!(s.schema_version().unwrap(), SCHEMA_VERSION);
         assert!(has_column(&s.db(), "knowledge", "sender"));
         assert!(has_column(&s.db(), "knowledge", "dmarc_pass"));
         assert!(has_column(&s.db(), "suggestions", "kind"));
@@ -3822,7 +3953,7 @@ mod upgrade_tests {
         let s = Store::in_memory().unwrap();
         let text = shape(&s.db()).join("\n");
         let fingerprint: String = Sha256::digest(text.as_bytes()).iter().take(8).map(|b| format!("{b:02x}")).collect();
-        assert_eq!((SCHEMA_VERSION, fingerprint.as_str()), (12, "a4677e8a973adb11"), "the schema is now:\n{text}");
+        assert_eq!((SCHEMA_VERSION, fingerprint.as_str()), (13, "027900062e90e5ce"), "the schema is now:\n{text}");
     }
 
     fn parked(s: &Store, n: usize) -> i64 {
