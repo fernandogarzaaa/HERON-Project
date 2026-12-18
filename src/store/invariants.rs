@@ -56,7 +56,6 @@ fn inv48_migrate_is_idempotent() {
 /// already upgraded. Nothing reachable relies on this, because `migrate` runs only the steps above
 /// `user_version`, inside one IMMEDIATE transaction; see invariants.md#INV-49 for which steps fail.
 #[test]
-#[ignore = "counterexample: see orchestrate/heron-fixall/invariants.md#INV-49"]
 fn inv49_each_step_can_run_twice() {
     let mut failing = vec![];
     for (i, step) in STEPS.iter().enumerate() {

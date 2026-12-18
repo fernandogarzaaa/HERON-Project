@@ -3,15 +3,15 @@ use crate::intelligence::{ContextEntry, ContextKind, Project, Provenance, Execut
 use serde::{de::DeserializeOwned, Serialize};
 
 pub(super) fn migrate(db: &Connection) -> Result<()> {
-    db.execute_batch("CREATE TABLE projects(id INTEGER PRIMARY KEY, payload TEXT NOT NULL);
-CREATE TABLE project_context(id INTEGER PRIMARY KEY, project_id INTEGER NOT NULL REFERENCES projects(id), payload TEXT NOT NULL);
-CREATE INDEX project_context_project ON project_context(project_id,id);
-CREATE TABLE session_projects(session_id TEXT PRIMARY KEY REFERENCES sessions(id), project_id INTEGER NOT NULL REFERENCES projects(id));
-CREATE TABLE executions(id TEXT PRIMARY KEY, task_id INTEGER NOT NULL REFERENCES tasks(id), project_id INTEGER REFERENCES projects(id), phase TEXT NOT NULL, owner_proc TEXT, payload TEXT NOT NULL, checkpoint TEXT, cancel_requested INTEGER NOT NULL DEFAULT 0);
-CREATE INDEX executions_task ON executions(task_id,id);
-CREATE TABLE execution_steps(execution_id TEXT NOT NULL REFERENCES executions(id), address TEXT NOT NULL, payload TEXT NOT NULL, PRIMARY KEY(execution_id,address));
-CREATE TABLE execution_checks(execution_id TEXT NOT NULL REFERENCES executions(id), criterion_id TEXT NOT NULL, payload TEXT NOT NULL, PRIMARY KEY(execution_id,criterion_id));
-CREATE TABLE trigger_receipts(trigger_id INTEGER NOT NULL REFERENCES schedules(id), event_key TEXT NOT NULL, execution_id TEXT NOT NULL REFERENCES executions(id), PRIMARY KEY(trigger_id,event_key));")?;
+    db.execute_batch("CREATE TABLE IF NOT EXISTS projects(id INTEGER PRIMARY KEY, payload TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS project_context(id INTEGER PRIMARY KEY, project_id INTEGER NOT NULL REFERENCES projects(id), payload TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS project_context_project ON project_context(project_id,id);
+CREATE TABLE IF NOT EXISTS session_projects(session_id TEXT PRIMARY KEY REFERENCES sessions(id), project_id INTEGER NOT NULL REFERENCES projects(id));
+CREATE TABLE IF NOT EXISTS executions(id TEXT PRIMARY KEY, task_id INTEGER NOT NULL REFERENCES tasks(id), project_id INTEGER REFERENCES projects(id), phase TEXT NOT NULL, owner_proc TEXT, payload TEXT NOT NULL, checkpoint TEXT, cancel_requested INTEGER NOT NULL DEFAULT 0);
+CREATE INDEX IF NOT EXISTS executions_task ON executions(task_id,id);
+CREATE TABLE IF NOT EXISTS execution_steps(execution_id TEXT NOT NULL REFERENCES executions(id), address TEXT NOT NULL, payload TEXT NOT NULL, PRIMARY KEY(execution_id,address));
+CREATE TABLE IF NOT EXISTS execution_checks(execution_id TEXT NOT NULL REFERENCES executions(id), criterion_id TEXT NOT NULL, payload TEXT NOT NULL, PRIMARY KEY(execution_id,criterion_id));
+CREATE TABLE IF NOT EXISTS trigger_receipts(trigger_id INTEGER NOT NULL REFERENCES schedules(id), event_key TEXT NOT NULL, execution_id TEXT NOT NULL REFERENCES executions(id), PRIMARY KEY(trigger_id,event_key));")?;
     Ok(())
 }
 
