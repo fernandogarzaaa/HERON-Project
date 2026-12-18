@@ -368,6 +368,7 @@ async fn serve_socket(gateway: &Arc<Gateway>, opened: &mut Opened, app_id: &str,
                     Some(Ok(Frame::Close(_))) => return Ok(Ended::Reconnect),
                     Some(Ok(_)) => continue,
                 };
+                gateway.touch();
                 for part in text.split(RS).filter(|p| !p.trim().is_empty()) {
                     let Ok(v) = serde_json::from_str::<Value>(part) else { continue };
                     match (v["type"].as_u64(), v["target"].as_str()) {

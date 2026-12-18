@@ -194,6 +194,7 @@ async fn read_socket(gateway: &Arc<Gateway>, socket: &mut bot_channel::Socket, t
             Ok(Some(Ok(frame))) => frame,
         };
         heard_at = tokio::time::Instant::now();
+        gateway.touch();
         let text = match frame {
             Frame::Text(text) => text.to_string(),
             Frame::Close(_) => return Ok(Ended::Reconnect),

@@ -240,6 +240,7 @@ async fn read_socket(gateway: &Arc<Gateway>, discord: &Discord, socket: &mut bot
                     None | Some(Err(_)) => return Ok(Ended::Resume),
                     Some(Ok(frame)) => frame,
                 };
+                gateway.touch();
                 let text = match frame {
                     Frame::Text(text) => text.to_string(),
                     Frame::Close(close) => {

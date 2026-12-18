@@ -261,6 +261,7 @@ async fn idle_for<S: AsyncRead + AsyncWrite + Unpin>(c: &mut Conn<S>, gateway: &
             Err(_) => continue,
             Ok(Ok(0)) | Ok(Err(_)) => bail!("the mail server closed the connection"),
             Ok(Ok(_)) => {
+                gateway.touch();
                 let line = String::from_utf8_lossy(&buf).to_ascii_uppercase();
                 if line.contains(" EXISTS") {
                     break Woke::NewMail;
@@ -336,6 +337,7 @@ async fn imap_session(gateway: &Arc<Gateway>, mailbox: &Mailbox, password: &str)
     let can_idle = caps.iter().any(|u| u.text.to_ascii_uppercase().split_whitespace().any(|w| w == "IDLE"));
     loop {
         within(FETCH_WAIT, read_new(&mut c, gateway, &mailbox.address)).await?;
+        gateway.touch();
         if can_idle {
             match idle(&mut c, gateway).await? {
                 Woke::Stop => break,

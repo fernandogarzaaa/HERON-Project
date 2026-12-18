@@ -106,6 +106,15 @@ impl Surface {
         }
     }
 
+    /// Settings without which the surface cannot start; `heron bot connect` asks for them.
+    pub fn required_settings(self) -> &'static [&'static str] {
+        match self {
+            Self::Slack | Self::Discord => &[],
+            Self::Teams => &["teams_app_id", "teams_tenant_id"],
+            Self::Email => &["address", "imap_host", "smtp_host"],
+        }
+    }
+
     pub(crate) fn key(self, what: &str) -> String {
         format!("bot:{}:{what}", self.name())
     }
@@ -324,8 +333,29 @@ pub fn secret(cfg: &crate::config::Config, name: &str) -> Result<String> {
 }
 
 /// Settings the owner must give before the surface can start, which `heron bot connect` asks for.
-pub fn missing_settings(_store: &crate::store::Store, _surface: Surface, _given: &[(String, String)]) -> Vec<&'static str> {
-    vec![]
+pub fn missing_settings(store: &crate::store::Store, surface: Surface, given: &[(String, String)]) -> Vec<&'static str> {
+    surface.required_settings().iter().copied().filter(|key| !given.iter().any(|(k, v)| k == key && !v.trim().is_empty()) && setting(store, surface, key).is_none()).collect()
+}
+
+/// How long a surface may be quiet and still count as connected. Mail only hears the server again
+/// at the end of an IDLE round.
+fn quiet_limit_secs(surface: Surface) -> i64 {
+    match surface {
+        Surface::Email => 7 * 60,
+        _ => 2 * 60,
+    }
+}
+
+fn health(seen: Option<i64>, now: i64, surface: Surface) -> String {
+    let Some(seen) = seen else { return "not connected".into() };
+    let age = (now - seen).max(0);
+    if age <= quiet_limit_secs(surface) {
+        "connected".into()
+    } else if age < 2 * 3600 {
+        format!("last seen {} min ago", (age / 60).max(1))
+    } else {
+        format!("last seen {} h ago", age / 3600)
+    }
 }
 
 /// One line per surface for `heron bot status`. Names state, never message text.
@@ -333,7 +363,7 @@ pub fn status_lines(store: &crate::store::Store, cfg: &crate::config::Config) ->
     status_lines_at(store, &|surface| connected(cfg, surface), crate::util::now_ts())
 }
 
-pub fn status_lines_at(store: &crate::store::Store, has_credentials: &dyn Fn(Surface) -> bool, _now: i64) -> Vec<String> {
+pub fn status_lines_at(store: &crate::store::Store, has_credentials: &dyn Fn(Surface) -> bool, now: i64) -> Vec<String> {
     let mut out = vec![];
     if all_off(store) {
         out.push("all bots are OFF (heron bot on)".to_string());
@@ -346,15 +376,16 @@ pub fn status_lines_at(store: &crate::store::Store, has_credentials: &dyn Fn(Sur
             (Some(_), None) => "owner not paired".to_string(),
         };
         out.push(format!(
-            "{:<8} {:<13} {:<3}  {}  {} people, {} rooms allowed",
+            "{:<8} {:<22} {:<3}  {}  {} people, {} rooms allowed",
             surface.name(),
-            if has_credentials(surface) { "connected" } else { "not connected" },
+            if has_credentials(surface) { health(store.kv_get(&surface.key("seen")).and_then(|v| v.parse().ok()), now, surface) } else { "not connected".to_string() },
             if is_on(store, surface) { "on" } else { "off" },
             owner,
             list.people.len(),
             list.rooms.len()
         ));
     }
+    out.push("Bots answer only while Heron is open: quitting the app stops them, and the background scheduler does not run them.".to_string());
     out
 }
 
@@ -741,6 +772,7 @@ pub struct Gateway {
     shared: Arc<Shared>,
     started: String,
     dispatch: tokio::sync::Mutex<()>,
+    touched: AtomicI64,
 }
 
 impl Gateway {
@@ -757,10 +789,19 @@ impl Gateway {
             }
         }
         let started = generation(&app.store, surface);
-        Ok(Arc::new(Gateway { app, surface, account_id: account_id.to_string(), transport, spool, shared, started, dispatch: tokio::sync::Mutex::new(()) }))
+        let gateway = Arc::new(Gateway { app, surface, account_id: account_id.to_string(), transport, spool, shared, started, dispatch: tokio::sync::Mutex::new(()), touched: AtomicI64::new(0) });
+        gateway.touch();
+        Ok(gateway)
     }
 
-    pub fn touch(&self) {}
+    /// The adapter heard from the platform just now: what `heron bot status` calls connected. Written
+    /// at most every ten seconds.
+    pub fn touch(&self) {
+        let now = crate::util::now_ts();
+        if self.touched.swap(now, Ordering::Relaxed) + 10 <= now {
+            let _ = self.app.store.kv_set(&self.surface.key("seen"), &now.to_string());
+        }
+    }
 
     /// True once this gateway should stop: the surface was turned off, or its credentials or
     /// settings changed. Adapters check it between events and return.

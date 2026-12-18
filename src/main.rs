@@ -178,7 +178,8 @@ enum ChannelCmd {
 enum BotCmd {
     /// Each platform: connected, on or off, owner, and how many people and rooms are allowed
     Status,
-    /// Save a platform's tokens (read from standard input) and settings (--set key=value)
+    /// Save a platform's tokens (read from standard input) and settings. Asks for any setting the
+    /// platform cannot start without (Teams: app id and tenant id) unless you give it with --set key=value
     Connect {
         /// slack, discord, teams or email
         surface: String,
@@ -970,6 +971,16 @@ fn bot_cmd(app: &App, action: BotCmd) -> Result<()> {
                 let Some((key, value)) = pair.split_once('=') else { bail!("--set takes key=value") };
                 settings.push((key.trim().to_string(), value.trim().to_string()));
             }
+            for key in bot::missing_settings(store, surface, &settings) {
+                eprint!("{key}: ");
+                let mut line = String::new();
+                std::io::stdin().read_line(&mut line)?;
+                let value = line.trim().to_string();
+                if value.is_empty() {
+                    bail!("{key} is empty");
+                }
+                settings.push((key.to_string(), value));
+            }
             let mut secrets = vec![];
             for name in surface.secrets() {
                 eprint!("{name}: ");
@@ -979,6 +990,9 @@ fn bot_cmd(app: &App, action: BotCmd) -> Result<()> {
             }
             bot::connect(store, &cfg, surface, &secrets, &settings)?;
             println!("{} is connected and still off. Next: heron bot pair {0} (or allow), then heron bot on {0}", surface.name());
+            if surface == heron::bot_channel::Surface::Teams && bot::setting(store, surface, "teams_socket_mode_preview").is_none() {
+                println!("Teams socket mode is a Microsoft preview and is off: heron bot set teams teams_socket_mode_preview on");
+            }
         }
         BotCmd::Set { surface, key, value } => {
             let surface = bot_surface(&surface)?;
