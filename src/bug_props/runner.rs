@@ -36,7 +36,7 @@ async fn prop_a_trigger_receives_every_new_matching_event_of_its_family_once() {
         let job = app.store.get_schedule(id).unwrap();
         for _ in 0..r.below(3) {
             counter += 1;
-            app.store.upsert_knowledge(r.pick(&family), &format!("before{counter}"), "invoice earlier", "", crate::util::now_ts()).unwrap();
+            app.store.upsert_knowledge(r.pick(family), &format!("before{counter}"), "invoice earlier", "", crate::util::now_ts()).unwrap();
         }
         assert_eq!(run_trigger(&app, &job).await, 0, "seed {seed}: first sight starts from now");
         let mut expected = 0;
@@ -46,7 +46,7 @@ async fn prop_a_trigger_receives_every_new_matching_event_of_its_family_once() {
             let source = *r.pick(pool);
             for _ in 0..burst {
                 counter += 1;
-                let source = if r.chance(3) { *r.pick(&family) } else { source };
+                let source = if r.chance(3) { *r.pick(family) } else { source };
                 let title = if r.chance(2) { "invoice due" } else { "lunch" };
                 app.store.upsert_knowledge(source, &format!("e{counter}"), title, "", crate::util::now_ts()).unwrap();
                 if family.contains(&source) && (pattern.is_empty() || title.contains(pattern)) {

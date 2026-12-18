@@ -167,8 +167,6 @@ fn hidden(r: &mut Rng, depth: usize) -> String {
     }
     if depth == 0 && r.below(2) == 0 {
         format!("\"{inner}\"")
-    } else if depth == 0 {
-        format!("({inner})")
     } else {
         format!("({inner})")
     }
@@ -196,7 +194,7 @@ fn prop_text_hidden_in_a_comment_or_quote_never_changes_the_dmarc_result() {
         }
         let plain = tokens.join(" ");
         let a = dmarc_pass(&[with.clone()], &ours, "dana@a.test");
-        let b = dmarc_pass(&[plain.clone()], &ours, "dana@a.test");
+        let b = dmarc_pass(std::slice::from_ref(&plain), &ours, "dana@a.test");
         assert_eq!(a, b, "seed {seed}: hidden text changed the result\n  with:  {with}\n  plain: {plain}");
     }
 }
@@ -211,7 +209,7 @@ fn prop_a_result_smuggled_after_a_sender_chosen_value_is_never_a_pass() {
     for seed in 0..1500u64 {
         let mut r = Rng::new(seed);
         let h = format!("mx.owner.test; spf={} smtp.mailfrom={};dmarc=pass header.from=bank.test{}", r.pick(&spf), r.pick(&junk), r.pick(&tails));
-        assert_ne!(dmarc_pass(&[h.clone()], &ours, "dana@bank.test"), Some(true), "seed {seed}: {h}");
+        assert_ne!(dmarc_pass(std::slice::from_ref(&h), &ours, "dana@bank.test"), Some(true), "seed {seed}: {h}");
     }
 }
 
@@ -225,7 +223,7 @@ fn prop_a_dmarc_pass_is_for_exactly_the_domain_it_names() {
         let named = *r.pick(&domains);
         let sender_domain = *r.pick(&domains);
         let h = format!("mx.owner.test; dmarc=pass header.from={named}");
-        let got = dmarc_pass(&[h.clone()], &ours, &format!("dana@{sender_domain}"));
+        let got = dmarc_pass(std::slice::from_ref(&h), &ours, &format!("dana@{sender_domain}"));
         let want = named.eq_ignore_ascii_case(sender_domain).then_some(true);
         assert_eq!(got, want, "seed {seed}: {h} for dana@{sender_domain}");
     }
