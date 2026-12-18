@@ -234,15 +234,19 @@ enum Woke {
 
 /// RFC 2177 IDLE: wait for `EXISTS`, a timeout, or the gateway to stop, then `DONE`.
 async fn idle<S: AsyncRead + AsyncWrite + Unpin>(c: &mut Conn<S>, gateway: &Gateway) -> Result<Woke> {
+    idle_for(c, gateway, Duration::from_secs(IDLE_SECS), SERVER_WAIT).await
+}
+
+async fn idle_for<S: AsyncRead + AsyncWrite + Unpin>(c: &mut Conn<S>, gateway: &Gateway, idle_wait: Duration, server_wait: Duration) -> Result<Woke> {
     c.tag += 1;
     let tag = format!("k{}", c.tag);
     c.stream.get_mut().write_all(format!("{tag} IDLE\r\n").as_bytes()).await?;
     c.stream.get_mut().flush().await?;
-    let first = within(SERVER_WAIT, c.line()).await?;
+    let first = within(server_wait, c.line()).await?;
     if !first.starts_with('+') {
         bail!("the mail server would not IDLE");
     }
-    let until = tokio::time::Instant::now() + Duration::from_secs(IDLE_SECS);
+    let until = tokio::time::Instant::now() + idle_wait;
     let woke = loop {
         if gateway.superseded() {
             break Woke::Stop;
@@ -264,7 +268,7 @@ async fn idle<S: AsyncRead + AsyncWrite + Unpin>(c: &mut Conn<S>, gateway: &Gate
     };
     c.stream.get_mut().write_all(b"DONE\r\n").await?;
     c.stream.get_mut().flush().await?;
-    within(SERVER_WAIT, async {
+    within(server_wait, async {
         loop {
             let line = c.line().await?;
             if line.starts_with(&format!("{tag} ")) {
@@ -610,6 +614,28 @@ mod tests {
         assert!(app.store.kv_get(&reply_key(&short("<s@example.org>"))).is_none(), "a stranger's mail leaves nothing");
         assert!(app.store.kv_get(&reply_key(&short("<forged@example.org>"))).is_none(), "an unauthenticated mail cannot overwrite a thread's record");
         assert!(app.store.kv_get(&reply_key(&short("<m8@example.org>"))).is_some(), "the allowed sender's thread keeps what a reply needs");
+    }
+
+    #[tokio::test]
+    async fn a_server_that_goes_silent_during_idle_ends_the_session_within_the_bound() {
+        let (_dir, app, _llm) = app_with(vec![]).await;
+        turn_on(&app.store, Some(Surface::Email)).unwrap();
+        let gateway = Gateway::new(app, Surface::Email, ME, Arc::new(crate::bot_channel::tests::Recorder::default())).unwrap();
+        let (client, server) = tokio::io::duplex(4096);
+        let quiet = tokio::spawn(async move {
+            let mut s = BufReader::new(server);
+            let mut line = String::new();
+            s.read_line(&mut line).await.unwrap();
+            s.get_mut().write_all(b"+ idling\r\n").await.unwrap();
+            tokio::time::sleep(Duration::from_secs(30)).await;
+        });
+        let mut conn = Conn::new(client);
+        let started = std::time::Instant::now();
+        let outcome = idle_for(&mut conn, &gateway, Duration::from_millis(200), Duration::from_millis(200)).await;
+        assert!(outcome.is_err(), "a dead socket is an error, so the supervisor reconnects");
+        assert!(started.elapsed() < Duration::from_secs(2), "bounded by the idle wait plus one server wait");
+        quiet.abort();
+        assert!(IDLE_SECS <= 5 * 60, "a half-open socket is found within minutes, not half an hour");
     }
 
     #[tokio::test]
