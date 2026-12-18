@@ -72,4 +72,31 @@ import HeronCore
         }
         XCTAssertGreaterThan(warned, 20)
     }
+
+    /// A memory's earlier wordings show as the words themselves, never as quoted or escaped JSON,
+    /// whether the core sends a plain string or an object holding the wording.
+    func test_anEarlierWordingIsShownAsItsOwnText() {
+        let pieces = ["Lisbon", " ", "\"", "\\", "\n", "é", "{", "}", "[x]", "Dr Lee", "日本", "'"]
+        for seed in 0..<400 as Range<UInt64> {
+            var r = Seeded(seed: seed)
+            let text = (0..<(1 + r.below(8))).map { _ in r.pick(pieces) }.joined()
+            XCTAssertEqual(MemoryExplanationView.historyText(.string(text)), text, "seed \(seed)")
+            XCTAssertEqual(MemoryExplanationView.historyText(.object(["content": .string(text)])), text, "seed \(seed)")
+        }
+    }
+
+    /// The trigger sheet's Create button needs a name and a prompt, and nothing about the pattern:
+    /// an empty pattern is valid. Every combination of the four conditions.
+    func test_createNeedsOnlyANameAndAPromptAndNothingRunning() {
+        for name in ["", "Mail"] {
+            for prompt in ["", "Summarise"] {
+                for busy in [true, false] {
+                    for created in [true, false] {
+                        let expected = !name.isEmpty && !prompt.isEmpty && !busy && !created
+                        XCTAssertEqual(IntelligenceTriggerView.canCreate(name: name, prompt: prompt, busy: busy, created: created), expected, "name \(name.debugDescription) prompt \(prompt.debugDescription) busy \(busy) created \(created)")
+                    }
+                }
+            }
+        }
+    }
 }
