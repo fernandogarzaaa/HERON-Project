@@ -32,6 +32,8 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y libssl-dev pkg-config
       - name: Tests
         run: cargo test --locked
+      - name: Swift DTO parity
+        run: cargo test --locked --test swift_dto_parity
         env:
           # Also drive the machine's real browser (Chrome or Edge) against a local test site.
           HERON_TEST_BROWSER: "1"

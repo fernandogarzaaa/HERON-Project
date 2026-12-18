@@ -1,0 +1,70 @@
+//! The inbox.
+
+use super::*;
+
+#[derive(Debug, Clone, Serialize)]
+pub struct InboxItem {
+    pub id: i64,
+    pub ts: i64,
+    pub title: String,
+    pub body: String,
+    pub read: bool,
+}
+
+
+impl Store {
+
+    // ---------- inbox ----------
+
+    pub fn add_inbox(&self, title: &str, body: &str) -> Result<()> {
+        self.db().execute("INSERT INTO inbox(ts, title, body) VALUES (?,?,?)", params![now_ts(), title, body])?;
+        Ok(())
+    }
+
+
+    pub fn inbox(&self, unread_only: bool, limit: usize) -> Result<Vec<InboxItem>> {
+        let db = self.read();
+        let mut st = db.prepare("SELECT id, ts, title, body, read FROM inbox WHERE (?1=0 OR read=0) ORDER BY id DESC LIMIT ?2")?;
+        let v = st
+            .query_map(params![unread_only as i64, limit as i64], |r| Ok(InboxItem { id: r.get(0)?, ts: r.get(1)?, title: r.get(2)?, body: r.get(3)?, read: r.get::<_, i64>(4)? != 0 }))?
+            .collect::<rusqlite::Result<_>>()?;
+        Ok(v)
+    }
+
+
+    /// The inbox rows for these ids, oldest first. At most 50. Unknown ids are left out.
+    pub fn inbox_by_ids(&self, ids: &[i64]) -> Result<Vec<InboxItem>> {
+        if ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let ids = if ids.len() > 50 { &ids[..50] } else { ids };
+        let marks = (1..=ids.len()).map(|i| format!("?{i}")).collect::<Vec<_>>().join(",");
+        let sql = format!("SELECT id, ts, title, body, read FROM inbox WHERE id IN ({marks}) ORDER BY id");
+        let db = self.read();
+        let mut st = db.prepare(&sql)?;
+        let args: Vec<&dyn rusqlite::ToSql> = ids.iter().map(|id| id as &dyn rusqlite::ToSql).collect();
+        let v = st.query_map(args.as_slice(), |r| Ok(InboxItem { id: r.get(0)?, ts: r.get(1)?, title: r.get(2)?, body: r.get(3)?, read: r.get::<_, i64>(4)? != 0 }))?.collect::<rusqlite::Result<_>>()?;
+        Ok(v)
+    }
+
+
+    /// Return the oldest inbox items after a durable consumer cursor.
+    ///
+    /// Unlike the user-facing inbox view (newest-first), background consumers
+    /// must page forward in ascending ID order so a backlog larger than one
+    /// batch cannot cause older notifications to be skipped.
+    pub fn inbox_after(&self, after_id: i64, limit: usize) -> Result<Vec<InboxItem>> {
+        let db = self.read();
+        let mut st = db.prepare("SELECT id, ts, title, body, read FROM inbox WHERE id>?1 ORDER BY id ASC LIMIT ?2")?;
+        let v = st
+            .query_map(params![after_id, limit as i64], |r| Ok(InboxItem { id: r.get(0)?, ts: r.get(1)?, title: r.get(2)?, body: r.get(3)?, read: r.get::<_, i64>(4)? != 0 }))?
+            .collect::<rusqlite::Result<_>>()?;
+        Ok(v)
+    }
+
+
+    pub fn mark_inbox_read(&self) -> Result<()> {
+        self.db().execute("UPDATE inbox SET read=1 WHERE read=0", [])?;
+        Ok(())
+    }
+}

@@ -1,0 +1,536 @@
+//! Conversations, the streaming chat turn, ask, cancel, undo, and run history.
+
+use super::*;
+
+// ---------- sessions ----------
+
+#[derive(Deserialize)]
+pub(super) struct SessionsQuery {
+    archived: Option<bool>,
+    /// `true` or `1`: also list the conversations that schedules and automations made.
+    include_scheduled: Option<String>,
+}
+
+/// The sidebar's conversations, pinned ones first, then the most recent. A session with no saved
+/// message is left out: there is nothing in it to open. `?archived=true` lists the archived ones instead.
+/// Conversations that a schedule or an automation made are left out unless `?include_scheduled=true`;
+/// they are reached from the schedule's history.
+pub(super) async fn list_sessions(State(st): super::S, Query(q): Query<SessionsQuery>) -> super::ApiResult {
+    use crate::store::SessionFlag;
+    let want_archived = q.archived.unwrap_or(false);
+    let include_runs = matches!(q.include_scheduled.as_deref(), Some("true" | "1"));
+    let pinned = st.app.store.sessions_with_flag(SessionFlag::Pinned)?;
+    let archived = st.app.store.sessions_with_flag(SessionFlag::Archived)?;
+    let mut out: Vec<Value> = st
+        .app
+        .store
+        .list_sessions(500, include_runs)?
+        .into_iter()
+        .filter(|s| s.messages > 0 && archived.contains(&s.id) == want_archived)
+        .take(100)
+        .map(|s| {
+            let mut v = json!(s);
+            v["pinned"] = json!(pinned.contains(&s.id));
+            v["archived"] = json!(want_archived);
+            v
+        })
+        .collect();
+    // Stable, so the most recent stay first within each group.
+    out.sort_by_key(|v| v["pinned"] != true);
+    Ok(Json(json!(out)))
+}
+
+#[derive(Deserialize)]
+pub(super) struct SessionUpdate {
+    title: Option<String>,
+    pinned: Option<bool>,
+    archived: Option<bool>,
+}
+
+pub(super) const MAX_SESSION_TITLE_CHARS: usize = 120;
+
+/// Rename, pin or archive one conversation. The id must match exactly. The whole request is checked
+/// before anything is written.
+pub(super) async fn update_session(State(st): super::S, Path(id): Path<String>, Json(b): Json<SessionUpdate>) -> super::ApiResult {
+    use crate::store::SessionFlag;
+    if st.app.store.resolve_session(&id).ok().as_deref() != Some(id.as_str()) {
+        return Err(super::ApiError(StatusCode::NOT_FOUND, "That conversation no longer exists.".into()));
+    }
+    let title = b.title.as_deref().map(str::trim);
+    if let Some(t) = title {
+        if t.is_empty() {
+            return Err(super::bad("A conversation needs a name."));
+        }
+        if t.chars().count() > MAX_SESSION_TITLE_CHARS {
+            return Err(super::bad(&format!("Keep the name to {MAX_SESSION_TITLE_CHARS} characters.")));
+        }
+    }
+    let store = &st.app.store;
+    if let Some(t) = title {
+        store.set_session_title(&id, t)?;
+    }
+    if let Some(on) = b.pinned {
+        store.set_session_flag(&id, SessionFlag::Pinned, on)?;
+    }
+    if let Some(on) = b.archived {
+        store.set_session_flag(&id, SessionFlag::Archived, on)?;
+    }
+    Ok(Json(json!({
+        "id": id,
+        "title": store.session_title(&id),
+        "pinned": store.sessions_with_flag(SessionFlag::Pinned)?.contains(&id),
+        "archived": store.sessions_with_flag(SessionFlag::Archived)?.contains(&id),
+    })))
+}
+
+pub(super) async fn new_session(State(st): super::S) -> super::ApiResult {
+    Ok(Json(json!({"id": st.app.store.create_session("", "user")?})))
+}
+
+pub(super) async fn get_session(State(st): super::S, Path(id): Path<String>) -> super::ApiResult {
+    let id = st.app.store.resolve_session(&id).map_err(|e| super::ApiError(StatusCode::NOT_FOUND, e.to_string()))?;
+    let busy = st.running.lock().unwrap().contains_key(&id);
+    let messages = st.app.store.load_messages(&id)?;
+    // Every step is saved as it happens, so a reply cut short (a crash, a closed window) can be picked up again.
+    let interrupted = !busy && messages.last().map(|m| m.role == "tool" || m.role == "user" || !m.tool_calls.is_empty()).unwrap_or(false);
+    let origin = st.app.store.session_origin(&id).unwrap_or_else(|| "user".into());
+    // Reasoning stays in the sealed transcript for the next model call. Clients see the answer only.
+    let messages: Vec<Value> = messages.iter().map(crate::llm::Message::client_json).collect();
+    Ok(Json(json!({"id": id, "title": st.app.store.session_title(&id), "messages": messages, "busy": busy, "interrupted": interrupted, "origin": origin})))
+}
+
+pub(super) async fn delete_session(State(st): super::S, Path(id): Path<String>) -> super::ApiResult {
+    if st.running.lock().unwrap().contains_key(&id) {
+        return Err(super::ApiError(StatusCode::CONFLICT, "Stop the running reply before deleting this conversation.".into()));
+    }
+    st.app.store.delete_session(&id)?;
+    Ok(Json(json!({"ok": true})))
+}
+
+// ---------- chat ----------
+
+pub(super) struct WebApprover {
+    state: Arc<super::ServerState>,
+    session_id: String,
+    run_id: String,
+}
+
+#[async_trait]
+impl Approver for WebApprover {
+    fn live(&self) -> bool {
+        true
+    }
+    async fn approve(&self, req: &ApprovalRequest) -> Approval {
+        let app = &self.state.app;
+        let id = uuid::Uuid::new_v4().simple().to_string();
+        let (tx, mut rx) = oneshot::channel();
+        let event = json!({"type": "approval", "id": id, "tool": req.tool, "summary": req.summary, "risk": req.risk.label(), "detail": req.detail,
+            "always_rule": req.always_rule, "can_always": req.can_always(), "can_session": req.can_session(), "tainted": req.tainted});
+        self.state.approvals.lock().unwrap().insert(id.clone(), super::PendingApproval { session_id: self.session_id.clone(), run_id: self.run_id.clone(), event: event.clone(), tx });
+        // The approval waits on the bus, not on one connection: any client can answer it.
+        app.events.publish(&self.session_id, &self.run_id, event);
+        let wait = Duration::from_secs(app.cfg().server.approval_timeout_secs);
+        match tokio::time::timeout(wait, &mut rx).await {
+            Ok(Ok(answer)) => return answer,
+            // Cancelled: `cancel` cleared it and published `approval_resolved`.
+            Ok(Err(_)) => return Approval::Deny(Some("the reply was stopped".into())),
+            Err(_) => {}
+        }
+        // Nobody answered in time. If an answer or a cancel took the entry at this very moment, it wins.
+        if self.state.approvals.lock().unwrap().remove(&id).is_none() {
+            return rx.await.unwrap_or(Approval::Deny(Some("the reply was stopped".into())));
+        }
+        // Park it with today's deny-and-carry-on: the user can still approve it later, from the list
+        // of waiting approvals. The UUID is never reused.
+        let origin = app.store.session_origin(&self.session_id).unwrap_or_else(|| "user".into());
+        match app.store.park_approval(&self.session_id, &req.tool, &req.args.to_string(), &req.summary, &req.detail, req.risk.label(), req.tainted, &origin) {
+            Ok(parked_id) => {
+                app.events.publish(&self.session_id, &self.run_id, json!({"type": "approval_parked", "id": id, "parked_id": parked_id}));
+                Approval::Deny(Some(crate::permissions::PARKED_FOR_LATER.into()))
+            }
+            Err(_) => {
+                app.events.publish(&self.session_id, &self.run_id, json!({"type": "approval_resolved", "id": id, "decision": "deny"}));
+                Approval::Deny(Some("no answer to the approval request".into()))
+            }
+        }
+    }
+}
+
+#[derive(Deserialize)]
+pub(super) struct ChatBody {
+    session_id: Option<String>,
+    message: String,
+    /// The composer picker. It beats an `@Name` at the start of the message.
+    #[serde(default)]
+    agent: Option<String>,
+}
+
+pub(super) fn session_busy() -> Response {
+    (StatusCode::CONFLICT, Json(json!({"error": "session_busy", "message": "Heron is still replying in this conversation. Stop it first, or wait."}))).into_response()
+}
+
+pub(super) async fn chat(State(st): super::S, Json(body): Json<ChatBody>) -> std::result::Result<Response, super::ApiError> {
+    let message = body.message.trim().to_string();
+    if message.is_empty() {
+        return Err(super::bad("Type a message first."));
+    }
+    // Checked before anything starts: once the SSE response begins, its status can no longer change.
+    if crate::risk_notice::blocks(&st.app.store) {
+        return Err(super::ApiError(StatusCode::PRECONDITION_REQUIRED, "risk_notice_not_accepted".into()));
+    }
+    let route = crate::agents::route_chat(&st.app.store, body.session_id.as_deref(), &message, body.agent.as_deref()).map_err(|e| {
+        let msg = e.to_string();
+        if msg == "empty" {
+            super::bad("Type a message first.")
+        } else if msg == "unknown_agent" {
+            super::ApiError(StatusCode::NOT_FOUND, "That agent is not on this computer.".into())
+        } else {
+            super::ApiError(StatusCode::BAD_REQUEST, msg)
+        }
+    })?;
+    if st.running.lock().unwrap().contains_key(&route.session_id) {
+        return Ok(session_busy());
+    }
+    let session = Session::load(&st.app.store, &route.session_id).map_err(|e| super::ApiError(StatusCode::NOT_FOUND, e.to_string()))?;
+    Ok(launch_run(&st, session, route.text, false, None))
+}
+
+/// Start one conversation run and stream its events, as `/chat` does. `first` is published on the
+/// run before anything else (the utterance route's verdict). Busy conversations get 409.
+pub(super) fn launch_run(st: &Arc<super::ServerState>, session: Session, message: String, spoken: bool, first: Option<Value>) -> Response {
+    let sid = session.id.clone();
+    let run_id = crate::events::new_run_id();
+    // Subscribed before the run's first event, so this response sees all of them.
+    let events = st.app.events.subscribe(None);
+    {
+        let mut running = st.running.lock().unwrap();
+        if running.contains_key(&sid) {
+            return session_busy();
+        }
+        if let Some(first) = first {
+            st.app.events.publish(&sid, &run_id, first);
+        }
+        st.app.publish_run_start(&sid, &run_id);
+        let handle = tokio::spawn(run_chat(st.clone(), session, message, run_id.clone(), spoken));
+        running.insert(sid, (run_id.clone(), handle));
+    }
+    // Dropping this response, or its falling behind, ends only the response: the run goes on, and a
+    // client picks it up again from `/api/events`.
+    let stream = run_view(events, run_id).map(|item| Ok::<_, std::convert::Infallible>(sse(&item)));
+    Sse::new(stream).keep_alive(KeepAlive::new().interval(Duration::from_secs(15))).into_response()
+}
+
+/// One run's events from a subscription, ending right after its `run_end` (or a `resync`), without
+/// waiting for whatever the bus publishes next.
+pub(super) fn run_view(events: crate::events::Subscription, run_id: String) -> impl futures_util::Stream<Item = Item> + Send {
+    futures_util::stream::unfold((events, run_id, false), |(mut sub, run_id, ended)| async move {
+        if ended {
+            return None;
+        }
+        loop {
+            let item = sub.next().await?;
+            let last = match &item {
+                Item::Event(e) if e.run_id != run_id => continue,
+                Item::Event(e) => e.kind() == "run_end",
+                Item::Resync { .. } => true,
+            };
+            return Some((item, (sub, run_id, last)));
+        }
+    })
+}
+
+pub(super) fn sse(item: &Item) -> SseEvent {
+    match item {
+        Item::Event(e) => SseEvent::default().id(e.seq.to_string()).data(e.envelope().to_string()),
+        Item::Resync { .. } => SseEvent::default().data(item.json().to_string()),
+    }
+}
+
+/// One chat run, as its own task. Whoever ends the run publishes its last events: this task when the
+/// turn ends, or `cancel` when it stops the run first.
+/// How far a run got, so a panic anywhere still leaves it freed and ended exactly once.
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum RunStage {
+    Running,
+    Freed,
+    Ended,
+}
+
+pub(super) async fn run_chat(st: Arc<super::ServerState>, session: Session, message: String, run_id: String, spoken: bool) {
+    use futures_util::FutureExt;
+    let sid = session.id.clone();
+    // Dropped when this task ends, aborted by a stop or not, so the idle archiver can close it again.
+    let _running = st.app.runs.hold(&sid);
+    // Computer use: a typed turn from a client may drive while the Mac app is connected. Dropping the
+    // guard (the turn ended or was aborted) ends the session's permit.
+    let offer = if spoken { None } else { crate::computer::bridge::for_home(&st.app.cfg().home).and_then(|b| b.offer(&sid, &run_id)) };
+    let stage = Arc::new(Mutex::new(RunStage::Running));
+    // A panic in the turn must still free the conversation and end its stream, or every new
+    // message to it is refused as busy until Heron restarts.
+    let finished = std::panic::AssertUnwindSafe(run_chat_turn(st.clone(), session, message, run_id.clone(), stage.clone(), spoken)).catch_unwind().await;
+    if finished.is_ok() {
+        if let Some(offer) = offer {
+            offer.finish();
+        }
+        return;
+    }
+    let at = *stage.lock().unwrap_or_else(|e| e.into_inner());
+    if at == RunStage::Running {
+        // A run `cancel` already took ends there; only one still registered ends here.
+        if !st.finish(&sid, &run_id) {
+            return;
+        }
+        let left: Vec<(String, super::PendingApproval)> = {
+            let mut approvals = st.approvals.lock().unwrap_or_else(|e| e.into_inner());
+            let ids: Vec<String> = approvals.iter().filter(|(_, p)| p.run_id == run_id).map(|(id, _)| id.clone()).collect();
+            ids.into_iter().filter_map(|id| approvals.remove(&id).map(|p| (id, p))).collect()
+        };
+        for (id, p) in left {
+            st.app.events.publish(&p.session_id, &p.run_id, json!({"type": "approval_resolved", "id": id, "decision": "cancelled"}));
+        }
+        let err = anyhow::anyhow!("Heron hit an internal error while replying. Try again, or start a new conversation.");
+        st.app.publish_outcome(&sid, &run_id, Err(&err));
+    }
+    if at != RunStage::Ended {
+        st.app.publish_run_end(&sid, &run_id);
+    }
+}
+
+/// `spoken` runs the turn under the `room` policy, built here after the rules are reloaded.
+pub(super) async fn run_chat_turn(st: Arc<super::ServerState>, mut session: Session, message: String, run_id: String, stage: Arc<Mutex<RunStage>>, spoken: bool) {
+    let sid = session.id.clone();
+    // Rules another Heron on this home revoked or added since this one last looked apply from here.
+    st.app.reload_rules();
+    let mut agent = st.app.agent(Arc::new(WebApprover { state: st.clone(), session_id: sid.clone(), run_id: run_id.clone() }));
+    if spoken {
+        agent.policy = st.app.channel_policy(crate::link::ROOM);
+    }
+    // The frame ends before the outcome is published, so a protected-file notice reaches the stream.
+    let sink = st.app.sink_for(&sid, &run_id);
+    let frame = crate::agent::RunFrame::new(crate::agent::turn_run_id(&run_id), st.app.workspace.clone(), st.app.store.clone(), sink.clone());
+    st.app.snapshot_run(&run_id);
+    let outcome = crate::agent::in_run(frame, agent.run_turn(&mut session, &message, &sink)).await;
+    // Free the conversation before the (slower) background learning step.
+    if !st.finish(&sid, &run_id) {
+        return;
+    }
+    *stage.lock().unwrap_or_else(|e| e.into_inner()) = RunStage::Freed;
+    if outcome.is_ok() {
+        st.app.persist_rules();
+    }
+    st.app.publish_outcome(&sid, &run_id, outcome.as_deref());
+    // Nothing is learned from a spoken turn: its words are not the owner's typing, whatever the verdict.
+    if let (Ok(text), false) = (&outcome, spoken) {
+        let learned = agent.learn(&session, &message, text).await;
+        if !learned.is_empty() {
+            st.app.events.publish(&sid, &run_id, json!({"type": "learned", "items": learned}));
+        }
+    }
+    *stage.lock().unwrap_or_else(|e| e.into_inner()) = RunStage::Ended;
+    st.app.publish_run_end(&sid, &run_id);
+}
+
+#[derive(Deserialize)]
+pub(super) struct AskBody {
+    message: String,
+}
+
+/// One request from Siri or Shortcuts. The reply comes back as JSON, not a stream. Anything that
+/// needs approval is parked for the Mac, and the reply says so. The same rules as a chat apply.
+pub(super) async fn ask(State(st): super::S, peer: Option<axum::Extension<ConnectInfo<std::net::SocketAddr>>>, Json(b): Json<AskBody>) -> super::ApiResult {
+    let remote = super::auth::from_another_device(&st, peer.map(|p| p.0).as_ref());
+    let message = b.message.trim().to_string();
+    if message.is_empty() {
+        return Err(super::bad("Say what you want Heron to do."));
+    }
+    if crate::risk_notice::blocks(&st.app.store) {
+        return Err(super::ApiError(StatusCode::PRECONDITION_REQUIRED, "risk_notice_not_accepted".into()));
+    }
+    st.app.reload_rules();
+    let title = crate::util::preview(&message, 60);
+    let mut session = crate::agent::Session::create_with_origin(&st.app.store, &title, if remote { crate::agent::Origin::Phone } else { crate::agent::Origin::User })?;
+    let sid = session.id.clone();
+    let run_id = crate::events::new_run_id();
+    st.app.publish_run_start(&sid, &run_id);
+    let origin = if remote { "Phone" } else { "Shortcuts" };
+    let mut agent = st.app.agent(Arc::new(crate::permissions::ParkingApprover { store: st.app.store.clone(), origin: origin.into() }));
+    // A turn asked from another device runs under that channel's ceiling (ask by default), as a
+    // Telegram turn does, not at the desktop mode.
+    if remote {
+        agent.policy = st.app.channel_policy(crate::permissions::PHONE_CALL);
+    }
+    let sink = st.app.sink_for(&sid, &run_id);
+    let frame = crate::agent::RunFrame::new(crate::agent::turn_run_id(&run_id), st.app.workspace.clone(), st.app.store.clone(), sink.clone());
+    st.app.snapshot_run(&run_id);
+    let outcome = crate::agent::in_run(frame, agent.run_turn(&mut session, &message, &sink)).await;
+    st.app.publish_outcome(&sid, &run_id, outcome.as_deref());
+    st.app.publish_run_end(&sid, &run_id);
+    let reply = outcome.map_err(|e| super::ApiError(StatusCode::BAD_REQUEST, format!("{e:#}")))?;
+    Ok(Json(json!({"reply": reply, "session_id": sid})))
+}
+
+#[derive(Deserialize)]
+pub(super) struct ApproveBody {
+    id: String,
+    decision: String,
+}
+
+pub(super) async fn approve(State(st): super::S, Json(b): Json<ApproveBody>) -> super::ApiResult {
+    let Some(pending) = st.approvals.lock().unwrap().remove(&b.id) else {
+        return Err(super::ApiError(StatusCode::NOT_FOUND, "That request is no longer waiting for an answer.".into()));
+    };
+    let (answer, decision) = match b.decision.as_str() {
+        "once" => (Approval::Once, "once"),
+        "always" => (Approval::Always, "always"),
+        "session" => (Approval::Session, "session"),
+        _ => (Approval::Deny(None), "deny"),
+    };
+    st.app.events.publish(&pending.session_id, &pending.run_id, json!({"type": "approval_resolved", "id": b.id, "decision": decision}));
+    let _ = pending.tx.send(answer);
+    Ok(Json(json!({"ok": true})))
+}
+
+#[derive(Deserialize)]
+pub(super) struct SessionBody {
+    session_id: String,
+}
+
+pub(super) async fn cancel(State(st): super::S, Json(b): Json<SessionBody>) -> super::ApiResult {
+    let (entry, cleared) = {
+        let mut running = st.running.lock().unwrap();
+        let entry = running.remove(&b.session_id);
+        // Stopped before its approvals are dropped, so a refused approval cannot wake the run for one
+        // more step.
+        if let Some((run_id, handle)) = &entry {
+            crate::journal::request_cancel(&crate::agent::turn_run_id(run_id));
+            handle.abort();
+        }
+        // A new chat must not register its approval between removing the
+        // previous run and clearing that previous run's approvals.
+        let mut approvals = st.approvals.lock().unwrap();
+        let ids: Vec<String> = approvals.iter().filter(|(_, p)| p.session_id == b.session_id).map(|(id, _)| id.clone()).collect();
+        let cleared: Vec<(String, super::PendingApproval)> = ids.into_iter().filter_map(|id| approvals.remove(&id).map(|p| (id, p))).collect();
+        (entry, cleared)
+    };
+    for (id, p) in cleared {
+        st.app.events.publish(&p.session_id, &p.run_id, json!({"type": "approval_resolved", "id": id, "decision": "cancelled"}));
+    }
+    let Some((run_id, handle)) = entry else {
+        return Ok(Json(json!({"ok": true, "cancelled": false})));
+    };
+    // The task may be in the middle of a step on another thread. Once it has stopped it publishes
+    // nothing more, so waiting for that keeps `run_end` the run's last event. The run has left
+    // `running`, so its end is published by a task of its own: a client that drops this request
+    // while it waits cannot leave the run without `run_end`.
+    let ended = tokio::spawn(async move {
+        let _ = handle.await;
+        // An approval that step registered after the ones above were cleared goes too.
+        let late: Vec<(String, super::PendingApproval)> = {
+            let mut approvals = st.approvals.lock().unwrap();
+            let ids: Vec<String> = approvals.iter().filter(|(_, p)| p.run_id == run_id).map(|(id, _)| id.clone()).collect();
+            ids.into_iter().filter_map(|id| approvals.remove(&id).map(|p| (id, p))).collect()
+        };
+        for (id, p) in late {
+            st.app.events.publish(&p.session_id, &p.run_id, json!({"type": "approval_resolved", "id": id, "decision": "cancelled"}));
+        }
+        st.app.events.publish(&b.session_id, &run_id, json!({"type": "cancelled"}));
+        st.app.publish_run_end(&b.session_id, &run_id);
+    });
+    let _ = ended.await;
+    Ok(Json(json!({"ok": true, "cancelled": true})))
+}
+
+// ---------- the event bus, the risk notice, providers and grants ----------
+
+#[derive(Deserialize)]
+pub(super) struct EventsQuery {
+    since: Option<String>,
+    /// The Mac app's driver id (computer use): the subscription that carries it marks the app connected.
+    driver: Option<String>,
+}
+
+/// Every event on the bus as SSE: after `since` when given, otherwise new events only.
+pub(super) async fn get_events(State(st): super::S, Query(q): Query<EventsQuery>) -> std::result::Result<Response, super::ApiError> {
+    let since = match q.since.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        Some(s) => Some(s.parse::<u64>().map_err(|_| super::bad("since must be a sequence number"))?),
+        None => None,
+    };
+    // Held by the stream, so the driver counts as gone when this response is dropped.
+    let driver = q.driver.as_deref().filter(|d| !d.is_empty() && d.len() <= 128).and_then(|d| crate::computer::bridge::for_home(&st.app.cfg().home).map(|b| b.stream_opened(d)));
+    let stream = st.app.events.subscribe(since).into_stream().map(move |item| {
+        let _held = &driver;
+        Ok::<_, std::convert::Infallible>(sse(&item))
+    });
+    Ok(Sse::new(stream).keep_alive(KeepAlive::new().interval(Duration::from_secs(15))).into_response())
+}
+
+#[derive(Deserialize)]
+pub(super) struct UndoBody {
+    session_id: String,
+    /// Restore even though the file has changed since (the current version is kept beside it).
+    #[serde(default)]
+    force: bool,
+    /// With `force`: the change the person was asked about, as named in the refusal. Restoring
+    /// anyway applies to that one only.
+    #[serde(default)]
+    checkpoint: Option<String>,
+}
+
+pub(super) async fn undo(State(st): super::S, Json(b): Json<UndoBody>) -> super::ApiResult {
+    use crate::tools::fs::Undo;
+    let agent = st.app.agent(Arc::new(crate::permissions::DenyAll));
+    let restore_anyway = match (b.force, b.checkpoint.as_deref()) {
+        (false, _) => None,
+        (true, Some(id)) => Some(id),
+        (true, None) => return Err(super::ApiError(StatusCode::BAD_REQUEST, "restoring anyway needs the checkpoint that was asked about".into())),
+    };
+    Ok(Json(match crate::tools::fs::undo(&agent.tool_ctx(&b.session_id), restore_anyway)? {
+        Undo::Nothing => json!({"undone": null}),
+        Undo::Done(said) => json!({"undone": said}),
+        Undo::Conflict { id, why } => json!({"undone": null, "conflict": why, "checkpoint": id}),
+        Undo::Stale(why) => json!({"undone": null, "stale": why}),
+    }))
+}
+
+#[derive(Deserialize)]
+pub(super) struct UndoRunBody {
+    /// The confirmation a previous conflict returned, to restore that one file anyway.
+    #[serde(default)]
+    restore_anyway: Option<String>,
+}
+
+/// The newest runs, each with the file edits, memories, schedules and shell commands it made.
+pub(super) async fn list_runs(State(st): super::S) -> super::ApiResult {
+    let runs: Vec<Value> = crate::runs::list(&st.app.store, 100)?.iter().map(|r| r.json()).collect();
+    Ok(Json(json!({"runs": runs})))
+}
+
+/// Put back the files one run wrote. A run still going is left alone. An unknown run is a 404.
+pub(super) async fn undo_run_files(State(st): super::S, Path(run_id): Path<String>, Json(b): Json<UndoRunBody>) -> std::result::Result<Json<Value>, super::ApiError> {
+    match crate::run_undo::undo_run(&st.app.store, &run_id, b.restore_anyway.as_deref())? {
+        crate::run_undo::UndoRun::Unknown => Err(super::ApiError(StatusCode::NOT_FOUND, "unknown_run".into())),
+        crate::run_undo::UndoRun::Active => Err(super::ApiError(StatusCode::CONFLICT, "run_active".into())),
+        crate::run_undo::UndoRun::Done(report) => Ok(Json(report.json())),
+    }
+}
+
+/// What one run did to each file, as a line diff (read only). An unknown run is a 404.
+pub(super) async fn run_files_diff(State(st): super::S, Path(run_id): Path<String>) -> super::ApiResult {
+    let files = crate::run_diff::run_diff(&st.app.store, &run_id)?.ok_or_else(|| super::ApiError(StatusCode::NOT_FOUND, "unknown_run".into()))?;
+    Ok(Json(json!({"run_id": run_id, "files": files.iter().map(|f| f.json()).collect::<Vec<_>>()})))
+}
+
+pub(super) fn routes() -> Router<Arc<super::ServerState>> {
+    Router::new()
+        .route("/sessions", get(list_sessions).post(new_session))
+        .route("/sessions/{id}", get(get_session).post(update_session).delete(delete_session))
+        .route("/chat", post(chat))
+        .route("/ask", post(ask))
+        .route("/approve", post(approve))
+        .route("/cancel", post(cancel))
+        .route("/undo", post(undo))
+        .route("/runs", get(list_runs))
+        .route("/runs/{run_id}/undo-files", post(undo_run_files))
+        .route("/runs/{run_id}/diff", get(run_files_diff))
+        .route("/events", get(get_events))
+}

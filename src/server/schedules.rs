@@ -1,0 +1,217 @@
+//! Tasks, schedules, hooks, recipes, and the inbox.
+
+use super::*;
+
+pub(super) async fn list_tasks(State(st): super::S) -> super::ApiResult {
+    Ok(Json(json!(st.app.store.list_tasks(None)?)))
+}
+
+pub(super) async fn add_task(State(st): super::S, Json(b): Json<Value>) -> super::ApiResult {
+    let title = b.get("title").and_then(|c| c.as_str()).map(str::trim).filter(|c| !c.is_empty()).ok_or_else(|| super::bad("Give the task a title."))?;
+    let id = st.app.store.add_task(title, "", 2, b.get("due").and_then(|d| d.as_str()).filter(|d| !d.is_empty()))?;
+    if b.get("owner").and_then(|o| o.as_str()) == Some("heron") {
+        st.app.store.set_task_owner(id, "heron")?;
+    }
+    Ok(Json(json!({"id": id})))
+}
+
+pub(super) async fn update_task(State(st): super::S, Path(id): Path<i64>, Json(b): Json<Value>) -> super::ApiResult {
+    let s = |k: &str| b.get(k).and_then(|v| v.as_str());
+    let title = b.get("title").and_then(|v| v.as_str()).map(str::trim);
+    if b.get("title").is_some() && title.unwrap_or("").is_empty() {
+        return Err(super::bad("Give the task a title."));
+    }
+    if let Some(owner) = s("owner") {
+        st.app.store.set_task_owner(id, owner)?;
+    }
+    let updated = st.app.store.update_task(id, title, s("notes"), s("status"), b.get("priority").and_then(|p| p.as_i64()), s("due"))?;
+    if !updated {
+        return Err(super::ApiError(StatusCode::NOT_FOUND, "That task is no longer on the list.".into()));
+    }
+    Ok(Json(json!({"updated": true})))
+}
+
+pub(super) async fn delete_task(State(st): super::S, Path(id): Path<i64>) -> super::ApiResult {
+    match st.app.store.delete_task(id) {
+        Ok(removed) => Ok(Json(json!({"deleted": removed.is_some(), "plans_removed": removed.unwrap_or(0)}))),
+        Err(e) if e.downcast_ref::<crate::store::TaskBusy>().is_some() => Err(super::ApiError(StatusCode::CONFLICT, format!("{e:#}"))),
+        Err(e) => Err(e.into()),
+    }
+}
+
+pub(super) async fn list_schedules(State(st): super::S) -> super::ApiResult {
+    let items: Vec<Value> = st
+        .app
+        .store
+        .list_schedules()?
+        .into_iter()
+        .map(|s| {
+            let trigger = if s.cron.starts_with('@') { Some(crate::schedule::describe_trigger(&s.cron)) } else { None };
+            let workflow = if s.workflow.is_empty() { None } else { serde_json::from_str::<Value>(&s.workflow).ok().and_then(|w| crate::workflow::Workflow::parse(&w).ok()) };
+            let mut v = json!(s);
+            v["trigger"] = json!(trigger);
+            v["outline"] = json!(workflow.as_ref().map(|w| w.describe()));
+            v["uses_model"] = json!(workflow.as_ref().map(|w| w.uses_model()));
+            v.as_object_mut().map(|o| o.remove("workflow"));
+            v
+        })
+        .collect();
+    Ok(Json(json!(items)))
+}
+
+pub(super) async fn add_schedule(State(st): super::S, Json(b): Json<Value>) -> super::ApiResult {
+    let s = |k: &str| b.get(k).and_then(|v| v.as_str()).map(str::trim).filter(|v| !v.is_empty());
+    let prompt = s("prompt").ok_or_else(|| super::bad("Describe what Heron should do."))?;
+    let when_text = s("when").ok_or_else(|| super::bad("Say when it should run, e.g. \"tomorrow 9:00\", \"daily 08:00\" or \"when an email arrives from Maria\"."))?;
+    let name = s("name").map(|n| n.to_string()).unwrap_or_else(|| crate::util::preview(prompt, 40));
+    let quiet = b.get("quiet").and_then(|q| q.as_bool()).unwrap_or(false);
+    // What this job may do while nobody is watching. Granted here by the user, never by the agent.
+    let allow = grants_for(s("may").unwrap_or("read")).ok_or_else(|| super::bad("Unknown permission level for this reminder."))?;
+    let id = match crate::schedule::parse_trigger(when_text) {
+        Some(trigger) => {
+            if trigger.starts_with("@email") && st.app.cfg().sources.email.is_none() {
+                return Err(super::bad("Connect your email first (under Getting to know you), then Heron can react to new messages."));
+            }
+            st.app.store.add_trigger(&name, &trigger, prompt, allow)?
+        }
+        None => {
+            let when = crate::schedule::parse_when(when_text, chrono::Local::now())?;
+            st.app.store.add_schedule(&name, &when.cron, prompt, when.next_run, allow)?
+        }
+    };
+    st.app.store.set_schedule_quiet(id, quiet)?;
+    Ok(Json(json!({"id": id})))
+}
+
+pub(super) fn grants_for(may: &str) -> Option<&'static str> {
+    match may {
+        "read" => Some(""),
+        "write" => Some("write_file:*\nedit_file:*"),
+        "commands" => Some("write_file:*\nedit_file:*\nshell:*"),
+        _ => None,
+    }
+}
+
+/// Change what a job may do while unattended. Only the user can do this, here.
+pub(super) async fn update_schedule(State(st): super::S, Path(id): Path<i64>, Json(b): Json<Value>) -> super::ApiResult {
+    if let Some(enabled) = b.get("enabled").and_then(|v| v.as_bool()) {
+        if !st.app.store.set_schedule_enabled(id, enabled)? {
+            return Err(super::ApiError(StatusCode::NOT_FOUND, "That job no longer exists.".into()));
+        }
+        return Ok(Json(json!({"ok": true, "enabled": enabled})));
+    }
+    let may = b.get("may").and_then(|m| m.as_str()).and_then(grants_for).ok_or_else(|| super::bad("Unknown permission level."))?;
+    if !st.app.store.set_schedule_allow(id, may)? {
+        return Err(super::ApiError(StatusCode::NOT_FOUND, "That job no longer exists.".into()));
+    }
+    Ok(Json(json!({"ok": true})))
+}
+
+pub(super) async fn create_hook(State(st): super::S, Json(b): Json<Value>) -> super::ApiResult {
+    let name = b.get("name").and_then(|v| v.as_str()).unwrap_or("");
+    if !crate::webhook::check_name(name) {
+        return Err(super::bad("The hook name uses lowercase letters, digits, and dashes."));
+    }
+    let job = b.get("job").and_then(|v| v.as_i64()).ok_or_else(|| super::bad("Name the job this hook starts."))?;
+    if st.app.store.get_schedule(job).is_none() {
+        return Err(super::ApiError(StatusCode::NOT_FOUND, "That job no longer exists.".into()));
+    }
+    let token = uuid::Uuid::new_v4().simple().to_string();
+    let secret = uuid::Uuid::new_v4().simple().to_string();
+    st.app.store.kv_set(&format!("hook:{name}:token"), &token)?;
+    st.app.store.kv_set(&format!("hook:{name}:secret"), &secret)?;
+    st.app.store.kv_set(&format!("hook:{name}:job"), &job.to_string())?;
+    st.app.store.audit("", "hook_create", name, "allowed", "token stored");
+    Ok(Json(json!({"name": name, "job": job, "token": token, "secret": secret})))
+}
+
+/// A loopback caller with the hook token and HMAC. The body is outside content and is not repeated.
+pub(super) async fn trigger_hook(State(st): super::S, Path(name): Path<String>, headers: HeaderMap, body: axum::body::Bytes) -> super::ApiResult {
+    if st.loopback_only && !super::auth::request_is_local(&headers) {
+        return Err(super::ApiError(StatusCode::FORBIDDEN, "Hooks answer only on this computer.".into()));
+    }
+    if !crate::webhook::check_name(&name) {
+        return Err(super::ApiError(StatusCode::NOT_FOUND, "No such hook.".into()));
+    }
+    let token = st.app.store.kv_get(&format!("hook:{name}:token")).unwrap_or_default();
+    let secret = st.app.store.kv_get(&format!("hook:{name}:secret")).unwrap_or_default();
+    let job = st.app.store.kv_get(&format!("hook:{name}:job")).and_then(|v| v.parse().ok()).unwrap_or(0);
+    let presented = headers.get("x-heron-hook-token").and_then(|v| v.to_str().ok()).unwrap_or("");
+    let signature = headers.get("x-heron-signature").and_then(|v| v.to_str().ok()).unwrap_or("");
+    let untrusted = crate::webhook::accept(&token, presented, &secret, signature, &body).map_err(|e| super::ApiError(StatusCode::UNAUTHORIZED, e.into()))?;
+    let text = String::from_utf8_lossy(&untrusted.0).chars().take(8_000).collect::<String>();
+    let app = st.app.clone();
+    tokio::spawn(async move {
+        let _ = app.run_hook(job, text).await;
+    });
+    Ok(Json(json!({"started": true})))
+}
+
+pub(super) async fn run_schedule(State(st): super::S, Path(id): Path<i64>) -> super::ApiResult {
+    if st.app.store.get_schedule(id).is_none() {
+        return Err(super::ApiError(StatusCode::NOT_FOUND, "That job no longer exists.".into()));
+    }
+    let app = st.app.clone();
+    tokio::spawn(async move {
+        let _ = app.run_now(id).await;
+    });
+    Ok(Json(json!({"started": true})))
+}
+
+#[derive(Deserialize)]
+pub(super) struct ScheduleRunsQuery {
+    limit: Option<usize>,
+}
+
+/// A schedule's recent runs, newest first, from both records: `job_runs` (a plain job's runs) and
+/// `runs` (an automation's step record). `session_id` is the conversation the run wrote to, null when
+/// the run is older than the link or the conversation was deleted.
+pub(super) async fn schedule_runs(State(st): super::S, Path(id): Path<i64>, Query(q): Query<ScheduleRunsQuery>) -> super::ApiResult {
+    let limit = q.limit.unwrap_or(10).clamp(1, 50);
+    let mut rows: Vec<Value> = st
+        .app
+        .store
+        .schedule_job_runs(id, limit)?
+        .into_iter()
+        .map(|(ts, finished_at, status, note, session_id)| json!({"source": "job", "ts": ts, "finished_at": finished_at, "status": status, "note": note, "tokens": 0, "record": {}, "session_id": session_id}))
+        .collect();
+    for (ts, status, tokens, record) in st.app.store.list_runs(id, limit)? {
+        let record = serde_json::from_str::<Value>(&record).unwrap_or(Value::Null);
+        let session_id = record["session_id"].as_str().filter(|sid| st.app.store.session_exists(sid)).map(String::from);
+        rows.push(json!({"source": "automation", "ts": ts, "finished_at": ts, "status": status, "note": "", "tokens": tokens, "record": record, "session_id": session_id}));
+    }
+    rows.sort_by_key(|row| std::cmp::Reverse(row["ts"].as_i64().unwrap_or(0)));
+    rows.truncate(limit);
+    Ok(Json(json!(rows)))
+}
+
+pub(super) async fn delete_schedule(State(st): super::S, Path(id): Path<i64>) -> super::ApiResult {
+    Ok(Json(json!({"deleted": st.app.store.remove_schedule(id)?})))
+}
+
+pub(super) async fn get_inbox(State(st): super::S) -> super::ApiResult {
+    Ok(Json(json!(st.app.store.inbox(false, 100)?)))
+}
+
+pub(super) async fn read_inbox(State(st): super::S) -> super::ApiResult {
+    st.app.store.mark_inbox_read()?;
+    Ok(Json(json!({"ok": true})))
+}
+
+pub(super) fn routes() -> Router<Arc<super::ServerState>> {
+    Router::new()
+        .route("/tasks", get(list_tasks).post(add_task))
+        .route("/tasks/{id}", post(update_task).delete(delete_task))
+        .route("/schedules", get(list_schedules).post(add_schedule))
+        .route("/schedules/{id}", post(update_schedule).delete(delete_schedule))
+        .route("/schedules/{id}/run", post(run_schedule))
+        .route("/schedules/{id}/runs", get(schedule_runs))
+        .route("/recipes", get(super::recipes_api::list_recipes))
+        .route("/recipes/preview", post(super::recipes_api::preview_recipe))
+        .route("/recipes/dry-run", post(super::recipes_api::dry_run_recipe))
+        .route("/recipes/import", post(super::recipes_api::import_recipe))
+        .route("/recipes/export/{id}", get(super::recipes_api::export_recipe))
+        .route("/hooks", post(create_hook))
+        .route("/inbox", get(get_inbox))
+        .route("/inbox/read", post(read_inbox))
+}

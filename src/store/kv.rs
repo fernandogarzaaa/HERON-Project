@@ -1,0 +1,154 @@
+//! Key-value settings, channel ceilings, usage, and conversation grants.
+
+use super::*;
+
+
+impl Store {
+
+    // ---------- token usage ----------
+
+    /// Add one model call to the record for that day and model.
+    pub fn record_usage(&self, day: &str, model: &str, prompt: u64, completion: u64) -> Result<()> {
+        self.db().execute(
+            "INSERT INTO usage(day, model, prompt, completion, calls) VALUES (?1,?2,?3,?4,1)
+             ON CONFLICT(day, model) DO UPDATE SET prompt=prompt+?3, completion=completion+?4, calls=calls+1",
+            params![day, model, prompt as i64, completion as i64],
+        )?;
+        Ok(())
+    }
+
+
+    /// Total tokens per day from `since` (YYYY-MM-DD) on, oldest first.
+    pub fn usage_per_day(&self, since: &str) -> Result<Vec<(String, u64)>> {
+        let db = self.read();
+        let mut st = db.prepare("SELECT day, SUM(prompt + completion) FROM usage WHERE day>=? GROUP BY day ORDER BY day")?;
+        let v = st.query_map([since], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)? as u64)))?.collect::<rusqlite::Result<_>>()?;
+        Ok(v)
+    }
+
+
+    /// Per model from `since` on: (model, tokens in, tokens out, calls), heaviest first.
+    pub fn usage_per_model(&self, since: &str) -> Result<Vec<(String, u64, u64, u64)>> {
+        let db = self.read();
+        let mut st = db.prepare("SELECT model, SUM(prompt), SUM(completion), SUM(calls) FROM usage WHERE day>=? GROUP BY model ORDER BY SUM(prompt + completion) DESC")?;
+        let v = st.query_map([since], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)? as u64, r.get::<_, i64>(2)? as u64, r.get::<_, i64>(3)? as u64)))?.collect::<rusqlite::Result<_>>()?;
+        Ok(v)
+    }
+
+
+    // ---------- kv ----------
+
+    pub fn kv_get(&self, k: &str) -> Option<String> {
+        self.read().query_row("SELECT v FROM kv WHERE k=?", [k], |r| r.get(0)).ok()
+    }
+
+
+    /// [`Store::kv_get`], where a database that cannot be read is an error, not "no value".
+    pub fn kv_read(&self, k: &str) -> Result<Option<String>> {
+        Ok(self.read().query_row("SELECT v FROM kv WHERE k=?", [k], |r| r.get(0)).optional()?)
+    }
+
+
+    pub fn kv_set(&self, k: &str, v: &str) -> Result<()> {
+        self.db().execute("INSERT INTO kv(k,v) VALUES (?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v", params![k, v])?;
+        Ok(())
+    }
+
+
+    /// The stored ceiling for `channel`, if one was saved. Missing means the caller uses ask.
+    pub fn channel_ceiling(&self, channel: &str) -> Result<Option<String>> {
+        Ok(self.read().query_row("SELECT ceiling FROM channel_settings WHERE channel=?", [channel], |r| r.get(0)).optional()?)
+    }
+
+
+    pub fn set_channel_ceiling(&self, channel: &str, ceiling: &str) -> Result<()> {
+        self.db().execute(
+            "INSERT INTO channel_settings(channel, ceiling) VALUES (?,?) ON CONFLICT(channel) DO UPDATE SET ceiling=excluded.ceiling",
+            params![channel, ceiling],
+        )?;
+        Ok(())
+    }
+
+
+    /// Remove `k`, so it reads as no value at all.
+    pub fn kv_delete(&self, k: &str) -> Result<()> {
+        self.db().execute("DELETE FROM kv WHERE k=?", [k])?;
+        Ok(())
+    }
+
+
+    /// Conversation grants, as `(session id, rule)`. A damaged entry is skipped so the rest still show.
+    pub fn session_grants(&self) -> Result<Vec<(String, String)>> {
+        let db = self.read();
+        let mut st = db.prepare("SELECT k, v FROM kv WHERE substr(k, 1, 7) = 'grants:' ORDER BY k")?;
+        let rows = st
+            .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        let mut out = Vec::new();
+        for (key, value) in rows {
+            let Some(session_id) = key.strip_prefix("grants:") else { continue };
+            if !session_grant_id_ok(session_id) {
+                continue;
+            }
+            let Ok(rules) = serde_json::from_str::<Vec<String>>(&value) else { continue };
+            for rule in rules {
+                if grant_rule_ok(&rule) {
+                    out.push((session_id.to_string(), rule));
+                }
+            }
+        }
+        Ok(out)
+    }
+
+
+    /// Drop one conversation grant. False when that conversation does not have it.
+    pub fn revoke_session_grant(&self, session_id: &str, rule: &str) -> Result<bool> {
+        if !session_grant_id_ok(session_id) || !grant_rule_ok(rule) {
+            anyhow::bail!("That conversation permission could not be read.");
+        }
+        let key = format!("grants:{session_id}");
+        let Some(raw) = self.kv_read(&key)? else { return Ok(false) };
+        let Ok(mut rules) = serde_json::from_str::<Vec<String>>(&raw) else { return Ok(false) };
+        let before = rules.len();
+        rules.retain(|existing| existing != rule);
+        if rules.len() == before {
+            return Ok(false);
+        }
+        if rules.is_empty() {
+            self.kv_delete(&key)?;
+        } else {
+            self.kv_set(&key, &serde_json::to_string(&rules)?)?;
+        }
+        Ok(true)
+    }
+
+
+    /// Read a value and write what `change` makes of it, holding the database's write lock from the
+    /// read to the write, so another program on the same database cannot write in between. Returns
+    /// what was written.
+    pub fn kv_update(&self, k: &str, change: impl FnOnce(Option<String>) -> String) -> Result<String> {
+        let mut db = self.db();
+        let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let old: Option<String> = tx.query_row("SELECT v FROM kv WHERE k=?", [k], |r| r.get(0)).optional()?;
+        let new = change(old);
+        tx.execute("INSERT INTO kv(k,v) VALUES (?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v", params![k, new])?;
+        tx.commit()?;
+        Ok(new)
+    }
+
+
+    /// Apply related state changes atomically so recovery cannot observe a
+    /// partially updated ownership or revocation state.
+    pub fn kv_set_many(&self, values: &[(&str, &str)]) -> Result<()> {
+        let mut db = self.db();
+        let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        for (key, value) in values {
+            tx.execute(
+                "INSERT INTO kv(k,v) VALUES (?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v",
+                params![key, value],
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+}
