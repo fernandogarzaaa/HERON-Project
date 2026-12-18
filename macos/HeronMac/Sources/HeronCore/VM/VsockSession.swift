@@ -27,15 +27,19 @@ final class VsockSession: NSObject, VZVirtioSocketListenerDelegate, @unchecked S
     }
 
     func roundTrip(_ request: Data, timeout: TimeInterval) async throws -> String {
-        lock.lock()
-        let fd = self.fd
-        lock.unlock()
+        let fd = currentFileDescriptor()
         guard fd >= 0 else {
             throw VMError.unavailable("the guest agent is not connected, so Heron will not run this on the host")
         }
         return try await Task.detached { [request] in
             try Self.exchange(fd: fd, request: request, timeout: timeout)
         }.value
+    }
+
+    private func currentFileDescriptor() -> Int32 {
+        lock.lock()
+        defer { lock.unlock() }
+        return fd
     }
 
     private static func exchange(fd: Int32, request: Data, timeout: TimeInterval) throws -> String {

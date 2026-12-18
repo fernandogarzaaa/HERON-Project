@@ -204,7 +204,15 @@ public final class LinuxVMBackend: HeronVMBackend {
             switch target {
             case .paused: machine.pause(completionHandler: finish)
             case .running: machine.resume(completionHandler: finish)
-            case .stopped: machine.stop(completionHandler: finish)
+            case .stopped:
+                // `stop` reports an optional error. pause and resume report a Result.
+                machine.stop { error in
+                    if let error {
+                        continuation.resume(throwing: VMError.unavailable(error.localizedDescription))
+                    } else {
+                        continuation.resume()
+                    }
+                }
             default: continuation.resume(throwing: VMError.rejected("cannot move the VM to \(target.rawValue)"))
             }
         }
