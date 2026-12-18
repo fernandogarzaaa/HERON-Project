@@ -13,9 +13,11 @@ fn safe(_: &Value, _: &ToolCtx) -> Effect {
     Effect::LocalRead
 }
 
-/// Changes what Heron keeps: a memory, a task, a reminder. Free in normal use, refused in read-only
-/// mode, and asked about once outside content is in the conversation (a job scheduled now runs later
-/// with nothing to show that a web page asked for it).
+/// Changes what Heron keeps: a memory, a task, a reminder. Free in normal use and refused in
+/// read-only mode. Once outside content is in the conversation it asks, except for `task_add` and
+/// `remember` in Auto and unrestricted mode or an unattended run (owner decision D2, see
+/// `permissions::own_state_write`). Deleting or rewriting what the owner kept (`forget`,
+/// `task_update`, `schedule_remove`) and making a schedule always ask then.
 fn state(_: &Value, _: &ToolCtx) -> Effect {
     Effect::LocalStateWrite
 }
@@ -629,6 +631,28 @@ mod tests {
     use crate::memory::Memory;
     use crate::store::Store;
     use std::sync::Arc;
+
+    /// Audit B6 (#210): the owner approves every change to the persona, unrestricted mode and a
+    /// tool-wide allow rule included.
+    #[test]
+    fn update_persona_asks_the_owner_in_every_mode() {
+        use crate::permissions::{test_ctx, Call, Mode, Policy, Verdict};
+        use crate::tools::Tool as _;
+        let tool = tools().into_iter().find(|t| t.name == "update_persona").unwrap();
+        let args = json!({"what_changed": "shorter answers", "tone": {"length": "terse"}});
+        let summary = tool.summary(&args);
+        for tainted in [false, true] {
+            let ctx = test_ctx(tainted);
+            let effect = tool.risk(&args, &ctx);
+            for mode in [Mode::Ask, Mode::Auto, Mode::Yolo] {
+                for allow in [vec![], vec!["*".to_string()], vec!["update_persona:*".to_string()]] {
+                    let p = Policy::new(mode, &allow, &[]);
+                    let got = p.decide(&Call { tool: "update_persona", summary: &summary, effect, read_target: None }, &ctx);
+                    assert_eq!(got, Verdict::Ask, "{mode:?} tainted={tainted} allow={allow:?}");
+                }
+            }
+        }
+    }
 
     #[test]
     fn the_approval_card_shows_what_a_task_or_memory_change_would_write() {

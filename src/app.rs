@@ -4412,6 +4412,44 @@ mod tests {
         let _ = reminder;
     }
 
+    /// Audit C22, end to end: an automation run that has taken in outside content (here a trigger's
+    /// event) adds its task with default settings, and nothing is parked. A schedule it asks for waits.
+    #[tokio::test]
+    async fn a_tainted_automation_adds_its_task_and_parks_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = plain_app(dir.path(), vec![]).await;
+        let steps = json!([
+            {"id": "todo", "do": "tool", "tool": "task_add", "args": {"title": "Read this week's digest"}},
+            {"id": "later", "do": "tool", "tool": "schedule_add", "args": {"when": "daily 09:00", "prompt": "send the notes"}}
+        ]);
+        let id = app.store.add_schedule("digest", "", "automation", 1, "").unwrap();
+        app.store.set_schedule_workflow(id, &steps.to_string()).unwrap();
+        let job = app.store.get_schedule(id).unwrap();
+        app.run_job(&job, None, Some("a new file arrived".into()), false).await;
+        let tasks = app.store.list_tasks(None).unwrap();
+        assert_eq!(tasks.iter().map(|t| t.title.as_str()).collect::<Vec<_>>(), vec!["Read this week's digest"]);
+        let parked: Vec<String> = app.store.pending_approvals().unwrap().into_iter().map(|p| p.tool).collect();
+        assert_eq!(parked, vec!["schedule_add".to_string()]);
+        assert_eq!(app.store.list_schedules().unwrap().len(), 1, "only the automation itself");
+    }
+
+    /// Audit C22 narrowed: a tainted automation run may only add. Each of these deletes or changes
+    /// what the owner kept, so each is parked.
+    #[tokio::test]
+    async fn a_tainted_automation_parks_forget_task_update_and_schedule_remove() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = plain_app(dir.path(), vec![]).await;
+        for (tool, args) in [("forget", json!({"id": 1})), ("task_update", json!({"id": 1, "status": "done"})), ("schedule_remove", json!({"id": 1}))] {
+            let steps = json!([{"id": "s", "do": "tool", "tool": tool, "args": args}]);
+            let id = app.store.add_schedule(tool, "", "automation", 1, "").unwrap();
+            app.store.set_schedule_workflow(id, &steps.to_string()).unwrap();
+            let job = app.store.get_schedule(id).unwrap();
+            app.run_job(&job, None, Some("a new file arrived".into()), false).await;
+            let parked: Vec<String> = app.store.pending_approvals().unwrap().into_iter().map(|p| p.tool).collect();
+            assert!(parked.iter().any(|t| t == tool), "{tool} was not parked: {parked:?}");
+        }
+    }
+
     #[tokio::test]
     async fn delegate_tool_step_is_held_too() {
         // `delegate` reaches the model through a sub-agent, so a `tool` step naming it is a model step.

@@ -308,7 +308,12 @@ async fn serve_with<R: AsyncBufRead + Unpin, W: AsyncWrite + Unpin>(reader: R, m
                     Some(tool) => {
                         before_call();
                         let (effect, summary, target) = (tool.risk(&args, ctx), tool.summary(&args), tool.read_target(&args, ctx));
-                        let verdict = policy.decide(&crate::permissions::Call { tool: name, summary: &summary, effect, read_target: target.as_deref() }, ctx);
+                        let mut verdict = policy.decide(&crate::permissions::Call { tool: name, summary: &summary, effect, read_target: target.as_deref() }, ctx);
+                        // D2 lets Heron keep its own notes after reading outside content. An unpinned
+                        // caller is the outside party itself, so what it asks Heron to keep still waits (M-2).
+                        if verdict == crate::permissions::Verdict::Allow && !caller_is_pinned(&ctx.cfg, MCP_SERVE_NAME) && crate::permissions::own_state_write(name, effect) {
+                            verdict = crate::permissions::Verdict::Ask;
+                        }
                         let audit_args = crate::util::redact_secrets(&crate::util::preview(&args.to_string(), 600));
                         let decision = if verdict == crate::permissions::Verdict::Allow { "allowed-mcp" } else { "refused-mcp" };
                         ctx.store.audit_row(&crate::store::AuditRow { session_id: &ctx.session_id, tool: name, args: &audit_args, decision, result: "", provider: "mcp", cli_version: "", tainted: ctx.tainted.load(std::sync::atomic::Ordering::SeqCst) });

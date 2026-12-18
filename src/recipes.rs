@@ -390,7 +390,8 @@ pub fn needs(app: &App, workflow: &Workflow) -> Vec<Need> {
         .into_iter()
         .map(|(step, tool, args)| {
             let effect = app.tools.get(tool).map(|t| t.risk(args, &ctx)).unwrap_or(Effect::ExternalWrite);
-            let waits = effect.mutates() || effect.sends_out() || effect.high() || matches!(effect, Effect::SensitiveRead | Effect::OutsideRead | Effect::Refused | Effect::Forbidden);
+            let changes = (effect.mutates() || effect.sends_out()) && !crate::permissions::own_state_write(tool, effect);
+            let waits = changes || effect.high() || matches!(effect, Effect::SensitiveRead | Effect::OutsideRead | Effect::Refused | Effect::Forbidden);
             Need { step: step.to_string(), tool: tool.to_string(), effect: effect.label().to_string(), sentence: sentence(effect).to_string(), waits }
         })
         .collect()
@@ -605,6 +606,28 @@ args = { url = "[[url]]" }
         let other = r.fill(&values(&[("url", "https://example.com/other"), ("phrase", "sold out")]), &tools()).unwrap();
         assert_ne!(other.check(), check, "other values are another recipe");
         assert_eq!(filled.check(), check);
+    }
+
+    /// Audit C22: the bundled weekly digest searches the web, which taints the run, then adds a task.
+    /// With the default settings, the task is added without waiting, and the preview says so.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_weekly_digest_adds_its_task_after_searching() {
+        use crate::permissions::{Call, Mode, Policy, Verdict};
+        let dir = tempfile::tempdir().unwrap();
+        let app = app_in(dir.path()).await;
+        let r = Recipe::parse(bundled("topic-digest").unwrap()).unwrap();
+        let filled = r.fill(&values(&[("topic", "Rust async runtimes")]), &app.tools.names()).unwrap();
+        let todo = needs(&app, &filled.workflow).into_iter().find(|n| n.step == "todo").unwrap();
+        assert!(!todo.waits, "{todo:?}");
+        // The policy an imported recipe's run gets (`App::job_work`, no grants), after `web_search`.
+        let cfg = app.cfg();
+        let policy = Policy::new(Mode::parse(&cfg.permissions.daemon_mode).unwrap(), &cfg.permissions.allow, &[]);
+        let mut ctx = crate::tools::ToolCtx { workspace: app.workspace.clone(), store: app.store.clone(), memory: app.memory.clone(), session_id: String::new(), cfg: cfg.clone(), tainted: std::sync::Arc::new(true.into()), seen_urls: Default::default() };
+        ctx.session_id = app.store.create_session("⚙ digest", crate::agent::Origin::Automation.as_str()).unwrap();
+        let StepKind::Tool { tool, args } = &filled.workflow.steps.iter().find(|s| s.id == "todo").unwrap().kind else { panic!() };
+        let t = app.tools.get(tool).unwrap();
+        let call = Call { tool, summary: &t.summary(args), effect: t.risk(args, &ctx), read_target: None };
+        assert_eq!(policy.decide(&call, &ctx), Verdict::Allow);
     }
 
     #[tokio::test(flavor = "multi_thread")]
