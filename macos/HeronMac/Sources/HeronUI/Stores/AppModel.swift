@@ -448,6 +448,12 @@ public final class AppModel {
         await chat.open(id: id)
     }
 
+    /// Schedules › History › Open transcript. A run whose conversation was deleted has nothing to open.
+    public func openTranscript(of run: ScheduleRun) async {
+        guard let id = run.sessionID else { return }
+        await openConversation(id)
+    }
+
     /// "Prep my day": a new conversation titled "Prep · Tue 18 Nov" that sends the D6 prompt.
     public func prepMyDay() async {
         chat.startNewConversation()

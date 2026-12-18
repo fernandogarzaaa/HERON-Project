@@ -75,6 +75,16 @@ private struct GeneralTab: View {
                 Toggle("Show Heron in the menu bar", isOn: Bindable(model.preferences).showMenuBarExtra)
                 Text("The menu bar item keeps Heron, and its schedules, running when you close the window.").font(HeronFont.callout).foregroundStyle(theme.ink2)
             }
+            group("Conversations") {
+                Picker("Delete old conversations", selection: Binding(get: { model.settings.conversationExpiryDays },
+                                                                     set: { days in Task { await model.settings.setConversationExpiry(days: days) } })) {
+                    ForEach(SettingsStore.expiryChoices, id: \.days) { Text($0.label).tag($0.days) }
+                }
+                .frame(maxWidth: 320)
+                Text("Heron deletes conversations you have not touched for that long, once a day. Pinned conversations and ones still replying are kept.")
+                    .font(HeronFont.callout).foregroundStyle(theme.ink2)
+                if let error = model.settings.expiryError { Text(error).font(HeronFont.callout).foregroundStyle(theme.danger) }
+            }
             group("Setup") {
                 Button("Run setup again…") {
                     Task { await model.runSetupAgain() }

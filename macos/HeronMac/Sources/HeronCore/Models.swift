@@ -263,6 +263,38 @@ public struct SessionSummary: Sendable, Equatable, Identifiable {
 
     /// Heard at the desk: a Talk or hands-free session. It is outside content, so it sits apart from the owner's own conversations.
     public var isHeardAtTheDesk: Bool { origin == "talk" || origin == "desk" }
+
+    /// A conversation a schedule or an automation wrote. The core leaves these out of the list unless asked.
+    public var isScheduledRun: Bool { origin == "schedule" || origin == "automation" }
+}
+
+/// One run of a schedule, from `GET /api/schedules/{id}/runs`: a plain job's `job_runs` row or an automation's `runs` row.
+public struct ScheduleRun: Sendable, Equatable, Identifiable {
+    public enum Source: String, Sendable, Equatable { case job, automation }
+    public var source: Source
+    public var startedAt: Date
+    /// Nil while the run is still going.
+    public var finishedAt: Date?
+    public var status: String
+    public var note: String
+    public var tokens: Int
+    /// The conversation the run wrote to. Nil for a run from before the link and after the conversation was deleted.
+    public var sessionID: String?
+
+    public var id: String { "\(source.rawValue)-\(Int(startedAt.timeIntervalSince1970))" }
+    public var canOpenTranscript: Bool { sessionID != nil }
+    /// The text of the transcript button, or of the line that stands in for it.
+    public var transcriptLabel: String { canOpenTranscript ? "Open transcript" : "Transcript deleted" }
+
+    public init(source: Source, startedAt: Date, finishedAt: Date?, status: String, note: String, tokens: Int, sessionID: String?) {
+        self.source = source
+        self.startedAt = startedAt
+        self.finishedAt = finishedAt
+        self.status = status
+        self.note = note
+        self.tokens = tokens
+        self.sessionID = sessionID
+    }
 }
 
 /// Where a spoken turn was heard. Siri is not one of these: it stays on `/api/ask`.
@@ -1152,18 +1184,22 @@ public struct CoreSettings: Sendable, Equatable {
     public var model: String
     /// Where the API key comes from: `saved` (Heron's secret store), `environment`, or `none`. The key itself is never sent.
     public var keySource: String
+    /// `conversations_expire_after_days`: 0 keeps every conversation, 7, 30 or 90 deletes the idle ones older than that.
+    public var conversationsExpireAfterDays: Int
 
     public init(workspace: String, mode: PermissionMode, ruleNotices: [RuleNotice], allowSubscriptionUnattended: Bool, connections: [ConnectionInfo], awareness: Bool, phoneConnected: Bool,
                 cliModel: String = "", egress: String = "allowlist", egressAllow: [String] = [], denyLocalPorts: [Int] = [], maxRepeats: Int = 4,
                 voiceEngine: String = AgentVoice.kokoro, voiceID: String = AgentVoice.defaultVoiceID, espeakPath: String = "", readRepliesAloud: Bool = false,
                 agentLink: Bool = false, urgentSenders: [String] = [],
-                provider: String = "", baseURL: String = "", model: String = "", keySource: String = "none") {
+                provider: String = "", baseURL: String = "", model: String = "", keySource: String = "none",
+                conversationsExpireAfterDays: Int = 0) {
         self.agentLink = agentLink
         self.urgentSenders = urgentSenders
         self.provider = provider
         self.baseURL = baseURL
         self.model = model
         self.keySource = keySource
+        self.conversationsExpireAfterDays = conversationsExpireAfterDays
         self.voiceEngine = voiceEngine
         self.voiceID = voiceID
         self.espeakPath = espeakPath

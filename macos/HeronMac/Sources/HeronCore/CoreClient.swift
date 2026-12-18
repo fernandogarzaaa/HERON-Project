@@ -128,9 +128,13 @@ public final class CoreClient: CoreClientProtocol, Sendable {
     // MARK: State and conversations
 
     public func state() async throws -> CoreState { try CoreWire.state(try await send("GET", "/state")) }
-    public func sessions() async throws -> [SessionSummary] { try CoreWire.sessions(try await send("GET", "/sessions")) }
+    public func sessions(includeScheduled: Bool) async throws -> [SessionSummary] {
+        let query = includeScheduled ? [URLQueryItem(name: "include_scheduled", value: "true")] : []
+        return try CoreWire.sessions(try await send("GET", "/sessions", query: query))
+    }
     public func session(id: String) async throws -> SessionDetail { try CoreWire.session(try await send("GET", "/sessions/\(segment(id))")) }
-    public func deleteSession(id: String) async throws { try await send("DELETE", "/sessions/\(segment(id))") }
+    /// A 409 is a reply still running.
+    public func deleteSession(id: String) async throws { try await send("DELETE", "/sessions/\(segment(id))", conflict: .sessionBusy) }
 
     public func archivedSessions() async throws -> [SessionSummary] {
         try CoreWire.sessions(try await send("GET", "/sessions", query: [URLQueryItem(name: "archived", value: "true")]))
@@ -350,6 +354,9 @@ public final class CoreClient: CoreClientProtocol, Sendable {
     public func deleteTask(id: Int) async throws { try await send("DELETE", "/tasks/\(id)") }
 
     public func schedules() async throws -> [ScheduleItem] { try CoreWire.schedules(try await send("GET", "/schedules")) }
+    public func scheduleRuns(id: Int, limit: Int) async throws -> [ScheduleRun] {
+        try CoreWire.scheduleRuns(try await send("GET", "/schedules/\(id)/runs", query: [URLQueryItem(name: "limit", value: String(limit))]))
+    }
     public func runSchedule(id: Int) async throws { try await send("POST", "/schedules/\(id)/run", body: [:]) }
 
     /// The core has no route to pause or resume one schedule: `POST /api/schedules/{id}` accepts only `may`
@@ -588,6 +595,9 @@ public final class CoreClient: CoreClientProtocol, Sendable {
         try await send("POST", "/settings", body: ["voice_engine": voice.engine, "voice_id": voice.voiceID])
     }
 
+    public func setConversationsExpireAfterDays(_ days: Int) async throws {
+        try await send("POST", "/settings", body: ["conversations_expire_after_days": days])
+    }
     public func setReadRepliesAloud(_ on: Bool) async throws { try await send("POST", "/settings", body: ["read_replies_aloud": on]) }
     public func setEspeakPath(_ path: String) async throws { try await send("POST", "/settings", body: ["espeak_path": path]) }
 

@@ -10,7 +10,8 @@ public protocol CoreClientProtocol: Sendable {
 
     // State and conversations
     func state() async throws -> CoreState                                   // GET /api/state
-    func sessions() async throws -> [SessionSummary]                         // GET /api/sessions
+    /// `GET /api/sessions`. Conversations that a schedule or an automation made are listed only with `includeScheduled`.
+    func sessions(includeScheduled: Bool) async throws -> [SessionSummary]
     func session(id: String) async throws -> SessionDetail                   // GET /api/sessions/{id}
     func deleteSession(id: String) async throws                              // DELETE /api/sessions/{id}
     func archivedSessions() async throws -> [SessionSummary]                 // GET /api/sessions?archived=true
@@ -66,6 +67,8 @@ public protocol CoreClientProtocol: Sendable {
     func deleteTask(id: Int) async throws                                    // DELETE /api/tasks/{id}
     func schedules() async throws -> [ScheduleItem]                          // GET /api/schedules
     func runSchedule(id: Int) async throws                                   // POST /api/schedules/{id}/run
+    /// `GET /api/schedules/{id}/runs?limit=`: the newest runs first, each with the conversation it wrote to (nil once deleted).
+    func scheduleRuns(id: Int, limit: Int) async throws -> [ScheduleRun]
     func setScheduleEnabled(id: Int, enabled: Bool) async throws             // POST /api/schedules/{id}
     // Recipes: shareable automation templates. Import needs a dry run's `check` and saves the automation off,
     // with no permissions.
@@ -107,6 +110,8 @@ public protocol CoreClientProtocol: Sendable {
     // Settings
     func settings() async throws -> CoreSettings                             // GET /api/settings
     func setUnattendedSubscription(_ allowed: Bool) async throws             // POST /api/settings
+    /// `conversations_expire_after_days`: 0, 7, 30 or 90. The core refuses any other value.
+    func setConversationsExpireAfterDays(_ days: Int) async throws           // POST /api/settings
     func setCLIModel(_ model: String) async throws                           // POST /api/settings
     /// Saves an API-key endpoint: `base_url`, `model`, and `api_key` when one is given (write-only; the core keeps it in
     /// its secret store). `use` also makes it the provider (`"provider": "http"`). `resetEndpointModels` clears
@@ -197,6 +202,9 @@ public struct ChatStart: Sendable, Equatable {
 }
 
 public extension CoreClientProtocol {
+    /// The owner's conversations, without the ones a schedule made.
+    func sessions() async throws -> [SessionSummary] { try await sessions(includeScheduled: false) }
+
     /// A memory the owner writes themselves.
     func addMemory(content: String, kind: String) async throws -> Int { try await addMemory(content: content, kind: kind, source: "user", confirmed: true) }
 
