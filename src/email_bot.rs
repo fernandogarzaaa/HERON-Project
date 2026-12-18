@@ -804,3 +804,7 @@ mod tests {
         tokio::time::timeout(Duration::from_secs(5), task).await.expect("the gateway stops once email is off").unwrap().unwrap();
     }
 }
+
+#[cfg(test)]
+#[path = "bug_props/email_bot.rs"]
+mod bug_properties;

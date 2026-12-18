@@ -37,3 +37,16 @@ async fn prop_rewording_a_waiting_memory_never_duplicates_or_loses_one() {
         }
     }
 }
+
+/// Whether a memory came from outside follows its source's base, whatever account follows it.
+#[test]
+fn prop_an_account_suffix_never_changes_whether_a_source_is_outside() {
+    let bases = ["email", "calendar", "documents", "observed", "computer", "outside", "google_email", "microsoft_calendar", "mail_local", "auto", "user", "agent", "telegram", "", "unknown"];
+    let accounts = ["", "abc", "a:b", "x y", "work@example.com"];
+    for base in bases {
+        for account in accounts {
+            let full = if account.is_empty() { base.to_string() } else { format!("{base}:{account}") };
+            assert_eq!(is_outside(&full), is_outside(base), "{full} is judged differently from {base}");
+        }
+    }
+}
