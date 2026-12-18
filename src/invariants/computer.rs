@@ -46,12 +46,11 @@ fn inv27_a_known_secure_field_is_never_typed_into() {
     }
 }
 
-/// INV-28 (counterexample): the core gate refuses typing into a secure field however the target is
+/// INV-28: the core gate refuses typing into a secure field however the target is
 /// named. A `type` whose element is not in the last observation (or that gives only x/y, which the
 /// core never parses into an element) reaches the app with no secure-field check in the core. The
 /// Mac driver checks the focused element and secure input itself (DriverBridge.swift:336-339,450).
 #[test]
-#[ignore = "counterexample: see orchestrate/heron-fixall/invariants.md#INV-28"]
 fn inv28_the_core_refuses_typing_without_a_known_target() {
     let unknown = Action::Type { element: -1, text: "hunter2".into() };
     assert!(screen(Some(&permit(true)), NOTES, &unknown, None).is_err(), "type with no known element");
@@ -90,11 +89,10 @@ fn observation_with(value: &str, label: &str, window: &str) -> Observation {
     }
 }
 
-/// INV-29 (counterexample): the gate refuses typing a card number. It only checks whether the
+/// INV-29: the gate refuses typing a card number. It only checks whether the
 /// whole text is card-shaped, so a card number followed by its expiry (20+ digits in all) passes
 /// `screen`, while the approval card masks the same text as a card number.
 #[test]
-#[ignore = "counterexample: see orchestrate/heron-fixall/invariants.md#INV-29"]
 fn inv29_the_gate_refuses_typing_a_card_number_with_its_expiry() {
     let text = "4111 1111 1111 1111 12/27";
     let action = Action::Type { element: 1, text: text.into() };
@@ -125,11 +123,10 @@ fn inv30_masking_hides_spaced_or_dashed_card_numbers() {
     }
 }
 
-/// INV-31 (counterexample): masking hides a card number whatever common separator it is written
+/// INV-31: masking hides a card number whatever common separator it is written
 /// with. In text that has a letter, groups joined by dots, slashes or two spaces are never joined
 /// into one candidate, so the number is shown.
 #[test]
-#[ignore = "counterexample: see orchestrate/heron-fixall/invariants.md#INV-31"]
 fn inv31_masking_hides_dotted_card_numbers() {
     for text in ["Card 4111.1111.1111.1111", "Card 4111/1111/1111/1111", "Card 4111  1111  1111  1111"] {
         let out = render_observation(&observation_with(text, "Note", "w"));
@@ -269,11 +266,10 @@ fn inv35_a_permit_never_outlives_its_turn() {
     }
 }
 
-/// INV-40 (counterexample): the core accepts only a permit no wider than the one it asked for,
+/// INV-40: the core accepts only a permit no wider than the one it asked for,
 /// time included. `start` compares apps, typing and steps with the request, never `expires_at`,
 /// so a one-minute request answered with a permit that never expires starts driving.
 #[tokio::test]
-#[ignore = "counterexample: see orchestrate/heron-fixall/invariants.md#INV-40"]
 async fn inv40_a_permit_longer_than_asked_is_refused() {
     use crate::agent::{null_sink, turn_run_id, RunFrame, RUN};
     let home = tempfile::tempdir().unwrap();

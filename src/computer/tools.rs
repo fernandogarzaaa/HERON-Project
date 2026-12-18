@@ -15,6 +15,9 @@ use anyhow::{anyhow, Result};
 use serde_json::{json, Value};
 use std::sync::Arc;
 
+/// How far past the requested minutes a permit's expiry may sit before the core refuses it.
+const PERMIT_CLOCK_SLACK_SECS: u64 = 30;
+
 pub const UNAVAILABLE: &str = "Computer use isn't available in this conversation.";
 
 fn schema(props: Value, required: &[&str]) -> Value {
@@ -111,56 +114,21 @@ fn open_risk(_: &Value, _: &ToolCtx) -> Effect {
     Effect::ExternalWrite
 }
 
-/// `text` with every card number in it hidden. A candidate is a run of digit groups joined by
-/// single spaces or dashes; any span of whole groups that is card-shaped hides the run, so a card
-/// number followed by an expiry or preceded by an order number is still caught.
+/// `text` with every card number in it hidden (see `computer::card_spans`).
 fn mask_cards(text: &str) -> String {
-    // A bare number with any separators (dots, double spaces) is hidden whole, as before.
+    // A bare number with any other separators is hidden whole.
     if !text.chars().any(char::is_alphabetic) && super::card_shaped(text) {
         return "[card number hidden]".into();
     }
     let chars: Vec<char> = text.chars().collect();
     let mut out = String::with_capacity(text.len());
-    let mut i = 0;
-    while i < chars.len() {
-        if !chars[i].is_ascii_digit() {
-            out.push(chars[i]);
-            i += 1;
-            continue;
-        }
-        let start = i;
-        let mut groups = Vec::new();
-        loop {
-            let g = i;
-            while i < chars.len() && chars[i].is_ascii_digit() {
-                i += 1;
-            }
-            groups.push((g, i));
-            if i + 1 < chars.len() && matches!(chars[i], ' ' | '-') && chars[i + 1].is_ascii_digit() {
-                i += 1;
-            } else {
-                break;
-            }
-        }
-        let card = (0..groups.len()).any(|a| {
-            let mut digits = 0;
-            for &(g, end) in &groups[a..] {
-                digits += end - g;
-                if digits > 19 {
-                    return false;
-                }
-                if digits >= 13 && super::card_shaped(&chars[groups[a].0..end].iter().collect::<String>()) {
-                    return true;
-                }
-            }
-            false
-        });
-        if card {
-            out.push_str("[card number hidden]");
-        } else {
-            out.extend(&chars[start..i]);
-        }
+    let mut at = 0;
+    for (start, end) in super::card_spans(text) {
+        out.extend(&chars[at..start]);
+        out.push_str("[card number hidden]");
+        at = end;
     }
+    out.extend(&chars[at..]);
     out
 }
 
@@ -290,7 +258,12 @@ async fn start(args: &Value, ctx: &ToolCtx) -> Result<String> {
         }
     };
     bridge.sheet_closed(&ctx.session_id, &run, false);
-    // The app may narrow a permit, never widen it.
+    // The app may narrow a permit, never widen it, time included. The slack covers the two clocks
+    // and the wait on the owner's sheet.
+    let latest = bridge::now_secs().saturating_add(u64::from(minutes) * 60 + PERMIT_CLOCK_SLACK_SECS);
+    if permit.expires_at > latest {
+        return Err(anyhow!("The app answered with a permit that lasts longer than the one asked for, so driving did not start."));
+    }
     if permit.apps.is_empty() || permit.apps.iter().any(|a| !apps.contains(a) || super::app_denied(a)) || (permit.allow_typing && !typing) || permit.max_steps > steps {
         return Err(anyhow!("The app answered with a permit wider than the one asked for, so driving did not start."));
     }
@@ -589,7 +562,7 @@ mod tests {
         assert_eq!(req["action"]["kind"], "start");
         assert_eq!(req["action"]["apps"], json!(["com.apple.reminders"]), "hard-denied apps never reach the sheet");
         assert_eq!(req["action"]["max_steps"], 200, "clamped to the cap");
-        b.complete(ActResult { id: req["id"].as_str().unwrap().into(), ok: true, permit: Some(Permit { id: "p1".into(), goal: "tidy".into(), apps: vec!["com.apple.reminders".into()], allow_typing: true, max_steps: 60, expires_at: u64::MAX }), observation: None, error: None });
+        b.complete(ActResult { id: req["id"].as_str().unwrap().into(), ok: true, permit: Some(Permit { id: "p1".into(), goal: "tidy".into(), apps: vec!["com.apple.reminders".into()], allow_typing: true, max_steps: 60, expires_at: bridge::now_secs() + 60 }), observation: None, error: None });
         assert!(started.await.unwrap().unwrap().starts_with("Driving permitted"));
         assert!(b.permit(&c.session_id).is_some());
 
