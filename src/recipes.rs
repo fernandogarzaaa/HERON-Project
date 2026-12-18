@@ -843,6 +843,47 @@ args = { url = "[[url]]" }
         assert_eq!(filled.check(), check);
     }
 
+    /// Audit C30: the page watcher tells the owner when the phrase appears and once when it goes,
+    /// not at every check while it is absent. The host serves a fake page sequence and keeps the
+    /// watcher's state in a real store.
+    #[tokio::test]
+    async fn the_page_watcher_notifies_on_a_change_not_on_every_check() {
+        struct Pages {
+            store: Store,
+            page: std::sync::Mutex<String>,
+        }
+        #[async_trait::async_trait]
+        impl Host for Pages {
+            async fn tool(&self, name: &str, args: &Value) -> std::result::Result<String, crate::workflow::ToolError> {
+                match name {
+                    "web_fetch" => Ok(self.page.lock().unwrap().clone()),
+                    "page_watch" => crate::tools::personal::watch_page(&self.store, args).map_err(|e| crate::workflow::ToolError::Failed(format!("{e:#}"))),
+                    other => Err(crate::workflow::ToolError::Failed(format!("unexpected tool {other}"))),
+                }
+            }
+            async fn ask(&self, _: &str) -> Result<String> {
+                unreachable!()
+            }
+            async fn agent(&self, _: &str) -> Result<String> {
+                unreachable!()
+            }
+        }
+        let host = Pages { store: Store::in_memory().unwrap(), page: Default::default() };
+        let r = Recipe::parse(bundled("ticket-watch").unwrap()).unwrap();
+        let filled = r.fill(&values(&[("url", "https://example.com/tickets"), ("phrase", "sold out")]), &tools()).unwrap();
+        let mut told = vec![];
+        for page in ["Tickets: sold out", "Tickets: sold out", "Tickets on sale now", "Tickets on sale now", "Tickets: sold out", "Tickets: sold out"] {
+            *host.page.lock().unwrap() = page.to_string();
+            let record = crate::workflow::run(&host, &filled.workflow, None).await;
+            assert!(record.status == "ok" || record.status == "stopped", "{record:?}");
+            told.push(record.notices.iter().map(|(_, t)| t.clone()).collect::<Vec<_>>());
+        }
+        let counts: Vec<usize> = told.iter().map(Vec::len).collect();
+        assert_eq!(counts, vec![0, 0, 1, 0, 1, 0], "{told:?}");
+        assert!(told[2][0].contains("is now on"), "{told:?}");
+        assert!(told[4][0].contains("no longer on"), "{told:?}");
+    }
+
     /// Audit C22: the bundled weekly digest searches the web, which taints the run, then adds a task.
     /// With the default settings, the task is added without waiting, and the preview says so.
     #[tokio::test(flavor = "multi_thread")]

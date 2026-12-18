@@ -137,6 +137,25 @@ async fn forget(args: &Value, ctx: &ToolCtx) -> Result<String> {
     Ok(if ctx.store.delete_memory(id)? { format!("forgot memory #{id}") } else { format!("no memory with id {id}") })
 }
 
+/// What a page check means against the last one: `appeared` or `gone` when the phrase changed
+/// state, `unchanged` otherwise. The first check only records where the page stands (`unchanged`).
+/// The state is one flag per (page, phrase) in the kv table.
+pub(crate) fn watch_page(store: &crate::store::Store, args: &Value) -> Result<String> {
+    let key = arg_str(args, "key")?;
+    let phrase = arg_str(args, "phrase")?;
+    let page = opt_str(args, "page").unwrap_or("");
+    let present = !phrase.is_empty() && page.contains(phrase);
+    let slot = format!("watch:{}", &crate::util::sha256_hex(format!("{key}\n{phrase}").as_bytes())[..32]);
+    let before = store.kv_read(&slot)?;
+    store.kv_set(&slot, if present { "1" } else { "0" })?;
+    Ok(match (before.as_deref(), present) {
+        (Some("0"), true) => "appeared",
+        (Some("1"), false) => "gone",
+        _ => "unchanged",
+    }
+    .into())
+}
+
 async fn task_add(args: &Value, ctx: &ToolCtx) -> Result<String> {
     let title = arg_str(args, "title")?;
     let id = ctx.store.add_task(title, opt_str(args, "notes").unwrap_or(""), opt_i64(args, "priority").unwrap_or(2).clamp(1, 3), opt_str(args, "due"))?;
