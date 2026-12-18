@@ -2380,7 +2380,16 @@ async fn answer_approval(State(st): S, peer: Option<axum::Extension<ConnectInfo<
                 let allowed = st.app.store.get_approval(id).is_some_and(|p| {
                     let risk = crate::permissions::Effect::ALL.into_iter().find(|e| e.label() == p.risk);
                     let args = serde_json::from_str(&p.args).unwrap_or(Value::Null);
-                    risk.is_some_and(|risk| crate::telegram::remote_approvable(risk, p.tainted, &args))
+                    risk.is_some_and(|risk| {
+                        crate::telegram::remote_approvable(risk, p.tainted, &args) && {
+                            // The call is decided again under the phone ceiling: a parked call the ceiling
+                            // would refuse (read-only, say) cannot be let through by a tap on the phone.
+                            let ctx = st.app.agent(Arc::new(crate::permissions::DenyAll)).tool_ctx(&p.session_id);
+                            ctx.tainted.store(p.tainted, std::sync::atomic::Ordering::SeqCst);
+                            let call = crate::permissions::Call { tool: &p.tool, summary: &p.summary, effect: risk, read_target: None };
+                            !matches!(st.app.channel_policy(crate::permissions::PHONE_CALL).decide(&call, &ctx), crate::permissions::Verdict::Deny(_))
+                        }
+                    })
                 });
                 if !allowed {
                     return Err(approve_at_the_mac());
