@@ -475,14 +475,41 @@ pub fn apply(cfg: &Config, store: &Store, change: &Change, cause: Cause, req: Re
     if text == current.persona_md && traits == current.traits {
         return Ok(current);
     }
-    if text != current.persona_md {
-        if text == DEFAULT.trim() {
-            reset(cfg)?;
-        } else {
-            save(cfg, &text)?;
+    // Stage the file, record the version, then swap the file in. A failure at any point leaves the
+    // old file, and no version for a file that was never installed.
+    let file_changes = text != current.persona_md;
+    let staged = if file_changes && text != DEFAULT.trim() { Some(stage(cfg, &text)?) } else { None };
+    let recorded = match insert(store, Some(current.id), &traits, &text, cause, change.note.trim(), req) {
+        Ok(v) => v,
+        Err(e) => {
+            if let Some(t) = &staged {
+                let _ = std::fs::remove_file(t);
+            }
+            return Err(e);
         }
+    };
+    let installed = match &staged {
+        Some(t) => std::fs::rename(t, path(cfg)).map_err(anyhow::Error::from),
+        None if file_changes => reset(cfg),
+        None => Ok(()),
+    };
+    if let Err(e) = installed {
+        if let Some(t) = &staged {
+            let _ = std::fs::remove_file(t);
+        }
+        let _ = store.with_conn(|c| Ok(c.execute("DELETE FROM persona_versions WHERE id=?", [recorded.id])?));
+        return Err(e);
     }
-    insert(store, Some(current.id), &traits, &text, cause, change.note.trim(), req)
+    Ok(recorded)
+}
+
+/// Write `text` beside the character file, ready to be renamed over it.
+fn stage(cfg: &Config, text: &str) -> Result<std::path::PathBuf> {
+    let text = validate(text)?;
+    cfg.ensure_home()?;
+    let tmp = cfg.home.join("persona.md.tmp");
+    std::fs::write(&tmp, text)?;
+    Ok(tmp)
 }
 
 /// Back to the default character and tone. A version like any other, so it can be undone.
