@@ -733,7 +733,7 @@ impl Agent {
                 }
                 blocks.push(PromptBlock { source: PromptSource::ConnectedSources, text });
             }
-            if self.cfg.agent.ambient_context {
+            if self.cfg.agent.ambient_context && !shared_room {
                 blocks.push(PromptBlock { source: PromptSource::BaseInstructions, text: "\nFor what the user has been working on lately in the working folder (recently changed files, focus areas, branch), call `recent_activity`.\n".into() });
             }
             let skills = if shared_room { vec![] } else { crate::skills::load_all(&self.cfg.skills_dir()) };
