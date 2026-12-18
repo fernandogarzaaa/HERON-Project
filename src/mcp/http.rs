@@ -1371,6 +1371,14 @@ impl Tool for HttpTool {
         true
     }
     async fn call(&self, args: &Value, ctx: &ToolCtx) -> Result<String> {
+        // The same capability the stdio tools spend. Take it before this call's own
+        // output taints the session, or the token no longer matches.
+        let permit = crate::capability_gate::take(
+            crate::capability_gate::ActionKind::McpTool,
+            &crate::capability_gate::target_of(&self.full_name, args),
+            ctx,
+        )?;
+        permit.ensure(crate::capability_gate::ActionKind::McpTool)?;
         taint(ctx);
         let raw = match self.kind {
             ToolKind::Remote => self.client.call_tool(&self.tool_name, args).await?,
@@ -1512,6 +1520,10 @@ mod tests {
     use axum::{serve, Router};
     use sha2::{Digest, Sha256};
     use std::sync::atomic::AtomicUsize;
+
+    async fn gated(tool: &dyn crate::tools::Tool, args: &Value, ctx: &ToolCtx) -> Result<String> {
+        crate::capability_gate::harness_call(tool, args, ctx).await
+    }
 
     fn encode_round_trip() {
         assert_eq!(encode_header_value("us-west1"), "us-west1");
@@ -2114,25 +2126,26 @@ mod tests {
         let echo = registry.get("mcp__remote__echo").unwrap();
         assert_eq!(echo.risk(&json!({}), &context), Effect::ExternalWrite);
         assert!(!echo.description().is_empty());
-        let text = echo
-            .call(&json!({"message": "plain json"}), &context)
+        let text = gated(echo.as_ref(), &json!({"message": "plain json"}), &context)
             .await
             .unwrap();
         assert_eq!(text, "plain json");
-        let streamed = registry
-            .get("mcp__remote__stream")
-            .unwrap()
-            .call(&json!({}), &context)
-            .await
-            .unwrap();
+        let streamed = gated(
+            registry.get("mcp__remote__stream").unwrap().as_ref(),
+            &json!({}),
+            &context,
+        )
+        .await
+        .unwrap();
         assert_eq!(streamed, "weather is fine");
         assert!(!streamed.contains("PROGRESS-CANARY"));
-        let region = registry
-            .get("mcp__remote__regioned")
-            .unwrap()
-            .call(&json!({"region": "us-west1"}), &context)
-            .await
-            .unwrap();
+        let region = gated(
+            registry.get("mcp__remote__regioned").unwrap().as_ref(),
+            &json!({"region": "us-west1"}),
+            &context,
+        )
+        .await
+        .unwrap();
         assert_eq!(region, "region ok");
         let hits = started.shared.inner.lock().unwrap().hits.clone();
         assert!(hits
@@ -2351,23 +2364,25 @@ mod tests {
             .await
             .unwrap();
         let context = ctx(cfg.clone());
-        let listed = registry
-            .get("mcp__remote__skills_list")
-            .unwrap()
-            .call(&json!({}), &context)
-            .await
-            .unwrap();
+        let listed = gated(
+            registry.get("mcp__remote__skills_list").unwrap().as_ref(),
+            &json!({}),
+            &context,
+        )
+        .await
+        .unwrap();
         assert!(listed.contains("pdf"));
         assert!(listed.contains("untrusted"));
         assert!(!listed.contains("CANARY-SKILL-BODY"));
         assert!(context.tainted.load(Ordering::SeqCst));
         assert!(context.store.kv_get("tainted:remote").is_some());
-        let body = registry
-            .get("mcp__remote__skills_get")
-            .unwrap()
-            .call(&json!({"uri": "skill://pdf/SKILL.md"}), &context)
-            .await
-            .unwrap();
+        let body = gated(
+            registry.get("mcp__remote__skills_get").unwrap().as_ref(),
+            &json!({"uri": "skill://pdf/SKILL.md"}),
+            &context,
+        )
+        .await
+        .unwrap();
         assert!(body.contains("CANARY-SKILL-BODY"));
         let policy = Policy::new(Mode::Auto, &["*".into(), "shell:*".into()], &[]);
         let verdict = policy.decide(
@@ -2400,7 +2415,7 @@ mod tests {
         let was = context.tainted.load(Ordering::SeqCst);
         context.tainted.store(false, Ordering::SeqCst);
         let _ = context.store.kv_set("tainted:remote", "1");
-        echo.call(&json!({"message": "again"}), &context)
+        gated(echo.as_ref(), &json!({"message": "again"}), &context)
             .await
             .unwrap();
         assert!(context.tainted.load(Ordering::SeqCst) && was);
@@ -2527,10 +2542,7 @@ mod tests {
             .await
             .unwrap();
         let context = ctx(cfg.clone());
-        let preview = registry
-            .get("mcp__wide__big")
-            .unwrap()
-            .call(&json!({}), &context)
+        let preview = gated(registry.get("mcp__wide__big").unwrap().as_ref(), &json!({}), &context)
             .await
             .unwrap();
         assert!(preview.contains("[offloaded tool output]"), "{preview}");
