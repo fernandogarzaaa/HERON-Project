@@ -74,6 +74,9 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
     private var cancelFailure: CoreError?
     private var projectLookupFailure: CoreError?
     private var intelligenceHook: (@Sendable (IntelligenceRequest) async throws -> Data?)?
+    private var slowProposal = false
+    private var slowDrafts: [Int: IntelligenceExecution] = [:]
+    private var slowPending: Set<Int> = []
     private var pinned: Set<String> = []
     private var archived: Set<String> = []
     /// Every `sendMessage` text, and every utterance with the conversation it named, in order (test hooks).
@@ -267,8 +270,40 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
         lock.withLock { intelligenceHook = hook }
     }
 
+    /// Tests and proofs: a model proposal answers 202 like a core whose model is slow, and the draft only
+    /// appears in the task's executions after `finishSlowProposal()`.
+    public func setSlowProposal(_ on: Bool) { lock.withLock { slowProposal = on } }
+    public func finishSlowProposal() {
+        lock.withLock {
+            for task in slowPending {
+                slowDrafts[task] = IntelligenceExecution(id: "draft-\(task)", task_id: task, project_id: nil, schedule_id: nil, session_id: "s",
+                    phase: .draft, workflow: .null, inputs: .null, criteria: [], definition_hash: "preview",
+                    created_at: Int64(now.timeIntervalSince1970), updated_at: Int64(now.timeIntervalSince1970))
+            }
+            slowPending.removeAll()
+        }
+    }
+
+    private func slowAnswer(_ request: IntelligenceRequest) throws -> Data? {
+        let (isSlow, drafts) = lock.withLock { (slowProposal, slowDrafts) }
+        guard isSlow else { return nil }
+        let encoder = JSONEncoder()
+        switch request {
+        case .proposePlan(let task, _, _):
+            lock.withLock { _ = slowPending.insert(task) }
+            return Data(#"{"status":"proposing","task_id":\#(task),"message":"Heron is still drafting the plan\u2026"}"#.utf8)
+        case .taskExecutions(let task):
+            return try encoder.encode(["executions": drafts[task].map { [$0] } ?? []])
+        case .execution(let id):
+            guard let draft = drafts.values.first(where: { $0.id == id }) else { return nil }
+            return try encoder.encode(IntelligenceExecutionDetail(execution: draft, steps: [], checks: []))
+        default: return nil
+        }
+    }
+
     public func intelligence(_ request: IntelligenceRequest) async throws -> Data {
         if let hook = lock.withLock({ intelligenceHook }), let data = try await hook(request) { return data }
+        if let data = try slowAnswer(request) { return data }
         if case .newSession = request {
             let id = UUID().uuidString
             seedSession(id: id, title: "New conversation", origin: "user", messages: 0)
