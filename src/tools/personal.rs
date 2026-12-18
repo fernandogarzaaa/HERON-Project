@@ -14,10 +14,11 @@ fn safe(_: &Value, _: &ToolCtx) -> Effect {
 }
 
 /// Changes what Heron keeps: a memory, a task, a reminder. Free in normal use and refused in
-/// read-only mode. Once outside content is in the conversation it asks, except for `task_add` and
-/// `remember` in Auto and unrestricted mode or an unattended run (owner decision D2, see
-/// `permissions::own_state_write`). Deleting or rewriting what the owner kept (`forget`,
-/// `task_update`, `schedule_remove`) and making a schedule always ask then.
+/// read-only mode. Once outside content is in the conversation it asks, except for `task_add` in
+/// Auto and unrestricted mode or an unattended run (owner decision D2, see
+/// `permissions::own_state_write`). `remember` asks too: a save outlives the tainted turn.
+/// Deleting or rewriting what the owner kept (`forget`, `task_update`, `schedule_remove`) and
+/// making a schedule always ask then.
 fn state(_: &Value, _: &ToolCtx) -> Effect {
     Effect::LocalStateWrite
 }

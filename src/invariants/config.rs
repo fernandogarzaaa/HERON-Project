@@ -50,8 +50,9 @@ fn stored(home: &Path) -> Option<String> {
 /// INV-58: the database key is never minted over a key that may exist. Exhaustive over the vault
 /// entry (missing, valid, unreadable) x the `db.key` file (missing, valid, malformed), with the
 /// vault usable (enrolled test vault): an unreadable vault is an error that writes nothing; a valid
-/// stored key is returned unchanged; a mint happens only on a clean miss, and the key is then read
-/// once per home (later calls hit the cache).
+/// stored key is returned unchanged; a non-empty malformed `db.key` is an error that writes nothing;
+/// a mint happens only on a clean miss (no vault entry and no non-empty file), and the key is then
+/// read once per home (later calls hit the cache).
 #[test]
 fn inv58_the_database_key_is_never_minted_over_a_possible_key() {
     for vault in [Vault::Missing, Vault::Valid, Vault::Unreadable] {
@@ -60,6 +61,7 @@ fn inv58_the_database_key_is_never_minted_over_a_possible_key() {
             let home = home_in(dir.path(), vault, file);
             let label = format!("{vault:?} {file:?}");
             let got = Config::database_key(&home);
+            let ok = got.is_ok();
             match vault {
                 Vault::Unreadable => {
                     assert!(got.is_err(), "{label}");
@@ -69,6 +71,11 @@ fn inv58_the_database_key_is_never_minted_over_a_possible_key() {
                 }
                 Vault::Valid => assert_eq!(got.unwrap(), VAULT_KEY, "{label}"),
                 Vault::Missing if file == File::Valid => assert_eq!(got.unwrap(), FILE_KEY, "{label}"),
+                Vault::Missing if file == File::Malformed => {
+                    assert!(got.is_err(), "{label}: {got:?}");
+                    assert!(stored(&home).is_none(), "{label}: minted over a malformed db.key");
+                    assert_eq!(std::fs::read_to_string(home.join("db.key")).unwrap(), "not a key", "{label}");
+                }
                 Vault::Missing => {
                     let key = got.unwrap();
                     assert_eq!(stored(&home).as_deref(), Some(key.as_str()), "{label}: minted into the vault");
@@ -76,7 +83,7 @@ fn inv58_the_database_key_is_never_minted_over_a_possible_key() {
                 }
                 Vault::Malformed => unreachable!(),
             }
-            if vault != Vault::Unreadable {
+            if ok {
                 let reads = test_vault::read_count(&home, NAME);
                 let first = Config::database_key(&home).unwrap();
                 for _ in 0..3 {
