@@ -29,8 +29,10 @@ use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader
 const BODY_BYTES: usize = 8000;
 /// A reply body Heron will send.
 const MAX_CHARS: usize = 20_000;
-/// RFC 2177: re-issue IDLE at least every 29 minutes.
-const IDLE_SECS: u64 = 25 * 60;
+/// RFC 2177 asks for a new IDLE every 29 minutes at most; a half-open socket (sleep, a dropped
+/// route) shows nothing until Heron sends DONE and waits, so a short round finds it within about
+/// this plus `SERVER_WAIT`.
+const IDLE_SECS: u64 = 5 * 60;
 /// How long one mail server answer, or one connection, may take. A half-open connection (after
 /// sleep, or a route that dropped) never errors by itself, so without these the bot waits forever.
 const SERVER_WAIT: Duration = Duration::from_secs(60);
