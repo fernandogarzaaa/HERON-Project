@@ -137,7 +137,16 @@ async fn accept<S: EvolutionAccess>(State(st): State<S>, Path(id): Path<String>,
     let runner = super::worktree::runner_from_verify(&cfg.evolution.verify);
     let driver = apply::driver_from_config(&cfg.evolution.driver, &cfg.evolution.signing);
     let accept = body.request(peer_loopback);
-    match apply::accept(&st.store(), &paths, &accept, crate::util::now_ts(), runner.as_ref(), driver.as_ref()) {
+    let now = crate::util::now_ts();
+    let token = match crate::capability_gate::issue_evolution(&accept.diff_hash, &accept.approval_id, &accept.nonce, now + 900) {
+        Ok(token) => token,
+        Err(err) => return bad(StatusCode::FORBIDDEN, &err.to_string()),
+    };
+    let permit = match crate::capability_gate::take_evolution(&token, &accept.diff_hash) {
+        Ok(permit) => permit,
+        Err(err) => return bad(StatusCode::FORBIDDEN, &err.to_string()),
+    };
+    match apply::accept(&permit, &st.store(), &paths, &accept, now, runner.as_ref(), driver.as_ref()) {
         Ok(candidate) => Json(json!({ "candidate": candidate })).into_response(),
         Err(err) => bad(StatusCode::from_u16(err.status).unwrap_or(StatusCode::BAD_REQUEST), &err.message),
     }

@@ -396,7 +396,7 @@ async fn inv23_read_only_refuses_create_document_with_a_secret_source() {
     let args = serde_json::json!({"path": "out.docx", "source": ".env"});
     let (effect, verdict) = create_document(&ctx, Mode::ReadOnly, args.clone());
     if verdict == Verdict::Ask {
-        let approved = crate::tools::ToolRegistry::builtin().get("create_document").unwrap().call(&args, &ctx).await;
+        let approved = crate::capability_gate::harness_call(crate::tools::ToolRegistry::builtin().get("create_document").unwrap().as_ref(), &args, &ctx).await;
         assert!(approved.is_ok() && ctx.workspace.join("out.docx").exists(), "an approved ask writes the file: {approved:?}");
     }
     assert!(matches!(verdict, Verdict::Deny(_)), "read-only: {effect:?} -> {verdict:?}, and an approval writes out.docx");
@@ -415,7 +415,7 @@ async fn inv24_a_secret_source_asks_in_unrestricted_mode() {
     let read = crate::tools::ToolRegistry::builtin().get("read_file").unwrap().risk(&serde_json::json!({"path": ".env"}), &ctx);
     assert_eq!(read, Effect::SensitiveRead, "the same source read alone is a secret read");
     if verdict == Verdict::Allow {
-        let wrote = crate::tools::ToolRegistry::builtin().get("create_document").unwrap().call(&args, &ctx).await;
+        let wrote = crate::capability_gate::harness_call(crate::tools::ToolRegistry::builtin().get("create_document").unwrap().as_ref(), &args, &ctx).await;
         assert!(wrote.is_ok() && outside.exists(), "the allowed call runs: {wrote:?}");
         assert!(!gate::holds_secret(&ctx), "and the conversation is not marked as holding a secret");
     }

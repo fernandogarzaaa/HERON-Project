@@ -10,6 +10,26 @@ use serde_json::{json, Value};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
+async fn run_approved(tool: &dyn heron::tools::Tool, args: &Value, ctx: &heron::tools::ToolCtx) -> anyhow::Result<String> {
+    use heron::capability_gate::{bound_hash, scope, session_surface, ActionKind, CapabilityGate, Grant};
+    use heron::permissions::{Call, Mode, Policy};
+    let Some(kind) = ActionKind::for_tool(tool.name()) else {
+        return tool.call(args, ctx).await;
+    };
+    let effect = tool.risk(args, ctx);
+    let summary = tool.summary(args);
+    let read = tool.read_target(args, ctx);
+    let call = Call { tool: tool.name(), summary: &summary, effect, read_target: read.as_deref() };
+    let policy = Policy::new(Mode::Yolo, &[], &[]);
+    let target = heron::capability_gate::target_of(tool.name(), args);
+    let surface = session_surface(ctx);
+    let tainted = ctx.tainted.load(Ordering::SeqCst);
+    let hash = bound_hash(kind, &target, tool.name(), &heron::journal::args_hash(args), &surface, tainted);
+    let proof = CapabilityGate::bind(&uuid::Uuid::new_v4().simple().to_string(), &hash, &surface, &uuid::Uuid::new_v4().simple().to_string(), heron::util::now_ts() + 900, tainted, true).map_err(|err| anyhow::anyhow!("{err}"))?;
+    let token = CapabilityGate::mint(&policy, &call, args, ctx, kind, &target, Grant::Approved(&proof), None).map_err(|err| anyhow::anyhow!("{err}"))?;
+    scope(token, tool.call(args, ctx)).await
+}
+
 async fn spawn(router: Router) -> String {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
@@ -403,13 +423,13 @@ async fn mcp_client_talks_to_a_real_server_and_detects_changed_tools() {
     assert_eq!(remember.risk(&json!({}), &ctx), heron::permissions::Effect::ExternalWrite, "an unknown app's tool is assumed able to change things elsewhere");
     assert!(remember.untrusted_output());
     // The other Heron did not pin this caller, so the connection is tainted and the write is refused.
-    let refused = remember.call(&json!({"content": "The user's dog is called Bean"}), &ctx).await.unwrap_err();
+    let refused = run_approved(remember.as_ref(), &json!({"content": "The user's dog is called Bean"}), &ctx).await.unwrap_err();
     assert!(refused.to_string().contains("needs the user's approval"), "{refused}");
-    let recalled = registry.get("mcp__other-heron__recall").unwrap().call(&json!({"query": "dog name"}), &ctx).await.unwrap();
+    let recalled = run_approved(registry.get("mcp__other-heron__recall").unwrap().as_ref(), &json!({"query": "dog name"}), &ctx).await.unwrap();
     assert!(!recalled.contains("Bean"), "an unpinned caller stored nothing: {recalled}");
     // A tool that ran still reports its own errors as errors.
     let recall = registry.get("mcp__other-heron__recall").unwrap();
-    let err = recall.call(&json!({}), &ctx).await.unwrap_err();
+    let err = run_approved(recall.as_ref(), &json!({}), &ctx).await.unwrap_err();
     assert!(err.to_string().contains("query"), "tool errors come back as errors: {err}");
 
     // Same definitions as pinned: unchanged. A different pin (the server changed its tools): flagged, always asks.
@@ -640,7 +660,7 @@ async fn browser_reads_pages_follows_links_and_fills_in_forms() {
     let ctx = agent.tool_ctx(&session.id);
     let run = |name: &'static str, args: Value| {
         let (tools, ctx) = (app.tools.clone(), ctx.clone());
-        async move { tools.get(name).unwrap().call(&args, &ctx).await }
+        async move { run_approved(tools.get(name).unwrap().as_ref(), &args, &ctx).await }
     };
     run("browser_open", json!({"url": format!("{base}/")})).await.unwrap();
     // How each kind of click is classified, from the page as it stands.

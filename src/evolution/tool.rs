@@ -41,6 +41,8 @@ fn run<'a>(args: &'a Value, ctx: &'a ToolCtx) -> BoxFuture<'a, Result<String>> {
     let args = args.clone();
     let ctx = ctx.clone();
     Box::pin(async move {
+        let permit = crate::capability_gate::take(crate::capability_gate::ActionKind::SelfEvolution, &crate::capability_gate::target_of("request_evolution", &args), &ctx)?;
+        permit.ensure(crate::capability_gate::ActionKind::SelfEvolution)?;
         let capability = arg_str(&args, "capability")?.trim().to_string();
         let why = arg_str(&args, "why")?.trim().to_string();
         if capability.is_empty() || why.is_empty() {

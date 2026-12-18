@@ -2089,6 +2089,10 @@ impl App {
             let reason = if risk == crate::permissions::Effect::Refused { crate::permissions::refused_text(&parked.tool, &args, &ctx, reason) } else { reason };
             return block(reason);
         }
+        let capability = match crate::capability_gate::token_for_execution(self.policy.as_ref(), narrowing.as_ref(), &call, &args, &ctx, "approved", Some(&id.to_string())) {
+            Ok(token) => token,
+            Err(err) => return block(err.to_string()),
+        };
         let limit = std::time::Duration::from_secs(self.cfg().agent.tool_timeout_secs.max(120));
         let outcome = if risk.mutates() {
             if let Some(frame) = crate::agent::current_run() {
@@ -2108,7 +2112,7 @@ impl App {
                 workspace: self.workspace.clone(),
                 label: None,
             };
-            match crate::journal::guarded(&self.store, &self.cfg().home, intent, limit, crate::egress::with_approval(id, tool.call(&args, &ctx))).await {
+            match crate::journal::guarded(&self.store, &self.cfg().home, intent, limit, crate::egress::with_approval(id, crate::capability_gate::invoke(capability, tool.call(&args, &ctx)))).await {
                 crate::journal::Guarded::Ran(r) => r,
                 crate::journal::Guarded::NotRun(text) => {
                     self.store.resolve_approval(id, "failed", Some(&text))?;
@@ -2116,7 +2120,7 @@ impl App {
                 }
             }
         } else {
-            tokio::time::timeout(limit, crate::egress::with_approval(id, tool.call(&args, &ctx))).await.unwrap_or_else(|_| Err(anyhow::anyhow!("it took too long and was stopped")))
+            tokio::time::timeout(limit, crate::egress::with_approval(id, crate::capability_gate::invoke(capability, tool.call(&args, &ctx)))).await.unwrap_or_else(|_| Err(anyhow::anyhow!("it took too long and was stopped")))
         };
         let (status, text) = match outcome {
             Ok(t) => ("approved", crate::util::truncate_middle(&t, 4000)),

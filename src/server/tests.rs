@@ -4434,7 +4434,7 @@ use super::voice::MAX_SPEAK_CHARS;
         std::fs::write(&secret, "GRANTED-CONTENT").unwrap();
         let search = json!({"pattern": "GRANTED-CONTENT"});
         let cat = json!({"command": format!("cat {}", q(&secret))});
-        let call = |app: Arc<App>, ctx: crate::tools::ToolCtx, tool: &'static str, args: Value| async move { app.tools.get(tool).unwrap().call(&args, &ctx).await.unwrap() };
+        let call = |app: Arc<App>, ctx: crate::tools::ToolCtx, tool: &'static str, args: Value| async move { crate::capability_gate::harness_call(app.tools.get(tool).unwrap().as_ref(), &args, &ctx).await.unwrap() };
         // With no grant, neither a walk through a link nor a command reads it.
         std::os::unix::fs::symlink(&secret, bare.app.workspace.join("granted-link.txt")).unwrap();
         let bare_ctx = bare.app.agent(Arc::new(crate::permissions::DenyAll)).tool_ctx("no-grant");
@@ -5087,7 +5087,7 @@ use super::voice::MAX_SPEAK_CHARS;
         };
         let frame = crate::agent::RunFrame::new("run-api".into(), ws.clone(), h.app.store.clone(), crate::agent::null_sink());
         crate::agent::in_run(frame, async {
-            crate::tools::ToolRegistry::builtin().get("write_file").unwrap().call(&json!({"path": "a.md", "content": "new"}), &ctx).await.unwrap();
+            crate::capability_gate::harness_call(crate::tools::ToolRegistry::builtin().get("write_file").unwrap().as_ref(), &json!({"path": "a.md", "content": "new"}), &ctx).await.unwrap();
         })
         .await;
         let missing = h.send("POST", "/runs/missing/undo-files", json!({})).await;
@@ -5118,7 +5118,7 @@ use super::voice::MAX_SPEAK_CHARS;
         };
         let frame = crate::agent::RunFrame::new("run-diff-api".into(), ws.clone(), h.app.store.clone(), crate::agent::null_sink());
         crate::agent::in_run(frame, async {
-            crate::tools::ToolRegistry::builtin().get("write_file").unwrap().call(&json!({"path": "a.md", "content": "new\n"}), &ctx).await.unwrap();
+            crate::capability_gate::harness_call(crate::tools::ToolRegistry::builtin().get("write_file").unwrap().as_ref(), &json!({"path": "a.md", "content": "new\n"}), &ctx).await.unwrap();
         })
         .await;
         let audit_rows = h.app.store.audit_log(50).unwrap().len();

@@ -229,6 +229,8 @@ fn answered(bridge: &ComputerBridge, session: &str, answer: Answer) -> Result<St
 }
 
 async fn start(args: &Value, ctx: &ToolCtx) -> Result<String> {
+    let permit = crate::capability_gate::take(crate::capability_gate::ActionKind::ComputerUse, &crate::capability_gate::target_of("computer_start", args), ctx)?;
+    permit.ensure(crate::capability_gate::ActionKind::ComputerUse)?;
     let (bridge, run) = offered(ctx)?;
     let goal = opt_str(args, "goal").ok_or_else(|| anyhow!("missing required string argument 'goal'"))?.to_string();
     let apps: Vec<String> = args.get("apps").and_then(Value::as_array).map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_string)).collect()).unwrap_or_default();
@@ -293,6 +295,8 @@ async fn observe(args: &Value, ctx: &ToolCtx) -> Result<String> {
 }
 
 async fn act(args: &Value, ctx: &ToolCtx) -> Result<String> {
+    let permit = crate::capability_gate::take(crate::capability_gate::ActionKind::ComputerUse, &crate::capability_gate::target_of("computer_act", args), ctx)?;
+    permit.ensure(crate::capability_gate::ActionKind::ComputerUse)?;
     let (bridge, run) = offered(ctx)?;
     // Without a live permit this answers at once, so a replayed call never reaches the app.
     let permit = live(&bridge, ctx)?;
@@ -319,6 +323,8 @@ async fn act(args: &Value, ctx: &ToolCtx) -> Result<String> {
 }
 
 async fn open_app(args: &Value, ctx: &ToolCtx) -> Result<String> {
+    let permit = crate::capability_gate::take(crate::capability_gate::ActionKind::ComputerUse, &crate::capability_gate::target_of("computer_open_app", args), ctx)?;
+    permit.ensure(crate::capability_gate::ActionKind::ComputerUse)?;
     let (bridge, run) = offered(ctx)?;
     let permit = live(&bridge, ctx)?;
     let app = opt_str(args, "app").ok_or_else(|| anyhow!("missing required string argument 'app'"))?.to_string();
@@ -329,6 +335,8 @@ async fn open_app(args: &Value, ctx: &ToolCtx) -> Result<String> {
 }
 
 async fn stop(args: &Value, ctx: &ToolCtx) -> Result<String> {
+    let permit = crate::capability_gate::take(crate::capability_gate::ActionKind::ComputerUse, &crate::capability_gate::target_of("computer_stop", args), ctx)?;
+    permit.ensure(crate::capability_gate::ActionKind::ComputerUse)?;
     let (bridge, _run) = offered(ctx)?;
     // The core ends its copy first and publishes `permit_ended`; the app drops its own on that.
     if !bridge.end_permit(&ctx.session_id, "done") {
@@ -422,6 +430,16 @@ mod tests {
         ctx
     }
 
+    async fn drive(name: &str, args: &Value, ctx: &ToolCtx) -> Result<String> {
+            let run = tool(name).run;
+            if crate::capability_gate::ActionKind::for_tool(name).is_some() {
+                let token = crate::capability_gate::arm_for_test(ctx, name, args).expect("test capability");
+                crate::capability_gate::scope(token, run(args, ctx)).await
+            } else {
+                run(args, ctx).await
+            }
+    }
+
     fn tool(name: &str) -> FnTool {
         tools().into_iter().find(|t| t.name == name).unwrap()
     }
@@ -501,14 +519,14 @@ mod tests {
         let c = ctx(home.path());
         // No bridge at all (no server).
         for name in ["computer_start", "computer_observe", "computer_act", "computer_open_app", "computer_stop"] {
-            let err = (tool(name).run)(&json!({"goal": "g", "apps": ["com.apple.Notes"], "action": "click", "element": 1, "app": "com.apple.Notes"}), &c).await.unwrap_err();
+            let err = drive(name, &json!({"goal": "g", "apps": ["com.apple.Notes"], "action": "click", "element": 1, "app": "com.apple.Notes"}), &c).await.unwrap_err();
             assert_eq!(err.to_string(), UNAVAILABLE, "{name}");
         }
         // A bridge, but this turn wasn't offered the tools (Telegram, a schedule, a parked call).
         let b = bridge::attach(home.path(), EventBus::new());
         let _g = b.stream_opened("d");
         assert!(b.ready("d"));
-        let err = (tool("computer_act").run)(&json!({"action": "click", "element": 1}), &c).await.unwrap_err();
+        let err = drive("computer_act", &json!({"action": "click", "element": 1}), &c).await.unwrap_err();
         assert_eq!(err.to_string(), UNAVAILABLE);
     }
 
@@ -520,7 +538,7 @@ mod tests {
         let _g = b.stream_opened("d");
         b.ready("d");
         let _offer = b.offer(&c.session_id, "r").unwrap();
-        let err = in_turn(&c, "r", (tool("computer_act").run)(&json!({"action": "click", "element": 1}), &c)).await.unwrap_err();
+        let err = in_turn(&c, "r", drive("computer_act", &json!({"action": "click", "element": 1}), &c)).await.unwrap_err();
         assert_eq!(err.to_string(), ErrorCode::NoPermit.sentence());
         assert!(b.pending_requests().is_empty(), "nothing reached the app");
     }
@@ -535,14 +553,13 @@ mod tests {
         let _offer = b.offer(&c.session_id, "r").unwrap();
         b.set_permit(&c.session_id, Permit { id: "p".into(), goal: "g".into(), apps: vec!["com.apple.reminders".into()], allow_typing: true, max_steps: 60, expires_at: u64::MAX });
         b.set_observation(&c.session_id, reminders());
-        let act = tool("computer_act");
-        let err = in_turn(&c, "r", (act.run)(&json!({"action": "type", "element": 4, "text": "hunter2"}), &c)).await.unwrap_err();
+        let err = in_turn(&c, "r", drive("computer_act", &json!({"action": "type", "element": 4, "text": "hunter2"}), &c)).await.unwrap_err();
         assert_eq!(err.to_string(), super::super::Refusal::SecureField.sentence());
-        let err = in_turn(&c, "r", (act.run)(&json!({"action": "type", "element": 2, "text": "4111 1111 1111 1111"}), &c)).await.unwrap_err();
+        let err = in_turn(&c, "r", drive("computer_act", &json!({"action": "type", "element": 2, "text": "4111 1111 1111 1111"}), &c)).await.unwrap_err();
         assert_eq!(err.to_string(), super::super::Refusal::CardNumber.sentence());
-        let err = in_turn(&c, "r", (tool("computer_open_app").run)(&json!({"app": "com.apple.Terminal"}), &c)).await.unwrap_err();
+        let err = in_turn(&c, "r", drive("computer_open_app", &json!({"app": "com.apple.Terminal"}), &c)).await.unwrap_err();
         assert_eq!(err.to_string(), super::super::Refusal::AppDenied.sentence());
-        let err = in_turn(&c, "r", (tool("computer_observe").run)(&json!({"app": "com.apple.Notes"}), &c)).await.unwrap_err();
+        let err = in_turn(&c, "r", drive("computer_observe", &json!({"app": "com.apple.Notes"}), &c)).await.unwrap_err();
         assert_eq!(err.to_string(), ErrorCode::AppNotInPermit.sentence());
         assert!(b.pending_requests().is_empty(), "none of these reached the app");
     }
@@ -557,7 +574,7 @@ mod tests {
         let _offer = b.offer(&c.session_id, "r").unwrap();
         let mut sub = b_events(&b);
         let c2 = c.clone();
-        let started = tokio::spawn(async move { in_turn(&c2, "r", (tool("computer_start").run)(&json!({"goal": "tidy", "apps": ["com.apple.reminders", "com.apple.Terminal"], "max_steps": 999}), &c2)).await });
+        let started = tokio::spawn(async move { in_turn(&c2, "r", drive("computer_start", &json!({"goal": "tidy", "apps": ["com.apple.reminders", "com.apple.Terminal"], "max_steps": 999}), &c2)).await });
         let req = next_request(&mut sub).await;
         assert_eq!(req["action"]["kind"], "start");
         assert_eq!(req["action"]["apps"], json!(["com.apple.reminders"]), "hard-denied apps never reach the sheet");
@@ -568,7 +585,7 @@ mod tests {
 
         b.set_observation(&c.session_id, reminders());
         let c3 = c.clone();
-        let acted = tokio::spawn(async move { in_turn(&c3, "r", (tool("computer_act").run)(&json!({"action": "click", "element": 3}), &c3)).await });
+        let acted = tokio::spawn(async move { in_turn(&c3, "r", drive("computer_act", &json!({"action": "click", "element": 3}), &c3)).await });
         let req = next_request(&mut sub).await;
         assert_eq!(req["permit"], "p1");
         assert_eq!(req["action"]["act"], "click");
@@ -587,7 +604,7 @@ mod tests {
         let _offer = b.offer(&c.session_id, "r").unwrap();
         let mut sub = b_events(&b);
         let c2 = c.clone();
-        let started = tokio::spawn(async move { in_turn(&c2, "r", (tool("computer_start").run)(&json!({"goal": "g", "apps": ["com.apple.Notes"]}), &c2)).await });
+        let started = tokio::spawn(async move { in_turn(&c2, "r", drive("computer_start", &json!({"goal": "g", "apps": ["com.apple.Notes"]}), &c2)).await });
         let req = next_request(&mut sub).await;
         b.complete(ActResult { id: req["id"].as_str().unwrap().into(), ok: true, permit: Some(Permit { id: "p".into(), goal: "g".into(), apps: vec!["com.apple.Notes".into(), "com.apple.reminders".into()], allow_typing: true, max_steps: 60, expires_at: u64::MAX }), observation: None, error: None });
         assert!(started.await.unwrap().is_err());
@@ -602,9 +619,9 @@ mod tests {
         let _g = b.stream_opened("d");
         b.ready("d");
         let _offer = b.offer(&c.session_id, "r").unwrap();
-        assert!(in_turn(&c, "r", (tool("computer_stop").run)(&json!({}), &c)).await.is_err(), "nothing to stop");
+        assert!(in_turn(&c, "r", drive("computer_stop", &json!({}), &c)).await.is_err(), "nothing to stop");
         b.set_permit(&c.session_id, Permit { id: "p".into(), goal: "g".into(), apps: vec!["com.apple.Notes".into()], allow_typing: true, max_steps: 60, expires_at: u64::MAX });
-        assert!(in_turn(&c, "r", (tool("computer_stop").run)(&json!({"summary": "ok"}), &c)).await.unwrap().starts_with("Driving stopped"));
+        assert!(in_turn(&c, "r", drive("computer_stop", &json!({"summary": "ok"}), &c)).await.unwrap().starts_with("Driving stopped"));
         assert!(b.permit(&c.session_id).is_none());
     }
 
@@ -650,13 +667,13 @@ mod tests {
         b.set_permit(&c.session_id, live_permit(&["com.apple.reminders"]));
         b.set_observation(&c.session_id, reminders());
         let args = json!({"action": "click", "element": 3});
-        let parked = crate::agent::RUN.scope(frame(&c, crate::journal::parked_run_id(7)), (tool("computer_act").run)(&args, &c));
+        let parked = crate::agent::RUN.scope(frame(&c, crate::journal::parked_run_id(7)), drive("computer_act", &args, &c));
         let err = tokio::time::timeout(Duration::from_secs(2), parked).await.expect("refused at once, not sent").unwrap_err();
         assert_eq!(err.to_string(), UNAVAILABLE, "a parked approval never drives");
-        let stale = in_turn(&c, "r1", (tool("computer_act").run)(&args, &c));
+        let stale = in_turn(&c, "r1", drive("computer_act", &args, &c));
         let err = tokio::time::timeout(Duration::from_secs(2), stale).await.expect("refused at once, not sent").unwrap_err();
         assert_eq!(err.to_string(), UNAVAILABLE, "nor does an earlier turn's call");
-        let bare = (tool("computer_act").run)(&args, &c);
+        let bare = drive("computer_act", &args, &c);
         assert!(tokio::time::timeout(Duration::from_secs(2), bare).await.expect("refused at once").is_err(), "nor a call outside any run");
         assert!(b.pending_requests().is_empty(), "nothing reached the app");
     }
@@ -680,7 +697,7 @@ mod tests {
         assert_eq!(risk_in_turn(&c, "r", json!({"action": "right_click", "element": 6})), Effect::Privileged);
         assert_eq!(risk_in_turn(&c, "r", json!({"action": "click", "element": 3})), Effect::ExternalWrite, "plain stays as the core classed it");
         let args = json!({"action": "type", "element": 7, "text": "hello"});
-        let typed = in_turn(&c, "r", (tool("computer_act").run)(&args, &c));
+        let typed = in_turn(&c, "r", drive("computer_act", &args, &c));
         let err = tokio::time::timeout(Duration::from_secs(2), typed).await.expect("refused at once, not sent").unwrap_err();
         assert_eq!(err.to_string(), super::super::Refusal::SecureField.sentence());
         assert!(b.pending_requests().is_empty());

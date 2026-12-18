@@ -335,7 +335,7 @@ pub async fn hand_to_owner(cfg: &Config) -> Result<String> {
             if let Some(raw) = url.as_deref() {
                 if let Ok(parsed) = url::Url::parse(raw) {
                     if matches!(parsed.scheme(), "http" | "https") && (local_allowed() || !url_host_obviously_local(&parsed)) {
-                        let _ = goto(&mut started, &parsed).await;
+                        let _ = navigate(&mut started, &parsed).await;
                     }
                 }
             }
@@ -392,13 +392,18 @@ fn local_allowed() -> bool {
     crate::permissions::local_web_fetch_allowed()
 }
 
-async fn goto(b: &mut Live, url: &url::Url) -> Result<()> {
+async fn navigate(b: &mut Live, url: &url::Url) -> Result<()> {
     let r = b.conn.call("Page.navigate", json!({"url": url.as_str()})).await?;
     if let Some(problem) = r.get("errorText").and_then(|e| e.as_str()).filter(|e| !e.is_empty()) {
         bail!("the page could not be opened ({problem})");
     }
     b.opened = true;
     settle(b).await
+}
+
+async fn goto(permit: crate::capability_gate::Permit, b: &mut Live, url: &url::Url) -> Result<()> {
+    permit.ensure(crate::capability_gate::ActionKind::Browser)?;
+    navigate(b, url).await
 }
 
 /// Wait for the page to finish loading, then make sure it did not end up somewhere it must not be.
@@ -479,10 +484,11 @@ fn max_chars(args: &Value) -> usize {
 
 async fn open(args: &Value, ctx: &ToolCtx) -> Result<String> {
     let url = check_url(arg_str(args, "url")?).await?;
+    let permit = crate::capability_gate::take(crate::capability_gate::ActionKind::Browser, &crate::capability_gate::target_of("browser_open", args), ctx)?;
     let limit = max_chars(args);
     with_browser(ctx, |b| {
         Box::pin(async move {
-            goto(b, &url).await?;
+            goto(permit, b, &url).await?;
             look(b, limit).await
         })
     })
@@ -516,15 +522,17 @@ async fn click(args: &Value, ctx: &ToolCtx) -> Result<String> {
         Some(href) => Some(check_url(&href).await?),
         None => None,
     };
+    let permit = crate::capability_gate::take(crate::capability_gate::ActionKind::Browser, &crate::capability_gate::target_of("browser_click", args), ctx)?;
     with_browser(ctx, |b| {
         Box::pin(async move {
             if !b.opened {
                 bail!("no page is open yet. Open one with browser_open first");
             }
             if let Some(url) = link {
-                goto(b, &url).await?;
+                goto(permit, b, &url).await?;
                 return look(b, limit).await;
             }
+            permit.ensure(crate::capability_gate::ActionKind::Browser)?;
             let at = b.conn.eval(&find_script(id, "el.scrollIntoView({block: 'center', inline: 'center'}); const r = el.getBoundingClientRect(); return JSON.stringify({x: r.left + r.width / 2, y: r.top + r.height / 2});")).await?;
             let at = at.as_str().unwrap_or("gone");
             if at == "gone" {
@@ -551,14 +559,16 @@ async fn type_into(args: &Value, ctx: &ToolCtx) -> Result<String> {
     }
     let text = arg_str(args, "text")?.to_string();
     let submit = crate::tools::opt_bool(args, "submit");
-    type_text(id, &text, submit, ctx, max_chars(args)).await
+    let permit = crate::capability_gate::take(crate::capability_gate::ActionKind::Browser, &crate::capability_gate::target_of("browser_type", args), ctx)?;
+    type_text(permit, id, &text, submit, ctx, max_chars(args)).await
 }
 
 /// Type `text` into field `id`. The caller redacts `text` from whatever this returns.
-async fn type_text(id: i64, text: &str, submit: bool, ctx: &ToolCtx, limit: usize) -> Result<String> {
+async fn type_text(permit: crate::capability_gate::Permit, id: i64, text: &str, submit: bool, ctx: &ToolCtx, limit: usize) -> Result<String> {
     let text = text.to_string();
     with_browser(ctx, |b| {
         Box::pin(async move {
+            permit.ensure(crate::capability_gate::ActionKind::Browser)?;
             if !b.opened {
                 bail!("no page is open yet. Open one with browser_open first");
             }
@@ -706,7 +716,9 @@ pub fn tools() -> Vec<FnTool> {
     ]
 }
 
-async fn handoff_tool(_args: &Value, ctx: &ToolCtx) -> Result<String> {
+async fn handoff_tool(args: &Value, ctx: &ToolCtx) -> Result<String> {
+    let permit = crate::capability_gate::take(crate::capability_gate::ActionKind::Browser, &crate::capability_gate::target_of("browser_handoff", args), ctx)?;
+    permit.ensure(crate::capability_gate::ActionKind::Browser)?;
     let address = hand_to_owner(&ctx.cfg).await?;
     if ctx.store.kv_get("paused").as_deref() != Some("1") {
         ctx.store.kv_set("paused", "1")?;
@@ -731,7 +743,8 @@ async fn fill_login(args: &Value, ctx: &ToolCtx) -> Result<String> {
     .map_err(|e| anyhow!("the login lookup stopped: {e}"))?
     .map_err(|e| anyhow!(e))?;
     let secret = crate::login_fill::value_for(&login, field).map_err(|e| anyhow!(e))?.to_string();
-    let page = match type_text(id, &secret, false, ctx, max_chars(args)).await {
+    let permit = crate::capability_gate::take(crate::capability_gate::ActionKind::Browser, &crate::capability_gate::target_of("browser_fill_login", args), ctx)?;
+    let page = match type_text(permit, id, &secret, false, ctx, max_chars(args)).await {
         Ok(page) => page,
         Err(e) => bail!("{}", crate::login_fill::redact(&format!("{e:#}"), &secret)),
     };
