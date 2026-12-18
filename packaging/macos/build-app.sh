@@ -209,9 +209,15 @@ fi
 plutil -lint "$APP/Contents/Info.plist"
 cp packaging/icons/icon.icns "$APP/Contents/Resources/icon.icns"
 # App Intents metadata ("Ask Heron" in Siri and Shortcuts). Xcode extracts it; SwiftPM does not, so run the
-# extractor on the constant values the compiler left for the app target.
-INTENT_OBJECTS=$(find macos/HeronMac/.build/out/Intermediates.noindex -type d -path '*Release/Heron-p.build/Objects-normal/arm64' -print -quit 2>/dev/null || true)
-[ -n "$INTENT_OBJECTS" ] || { echo "No compiled App Intents constants under macos/HeronMac/.build/out (Release/Heron-p.build)" >&2; exit 1; }
+# extractor on the constant values the compiler left for the app target. SwiftPM has put those objects under
+# `.build/out` and, on newer toolchains, under `.build/apple`.
+INTENT_OBJECTS=
+for root in macos/HeronMac/.build/out/Intermediates.noindex macos/HeronMac/.build/apple/Intermediates.noindex; do
+  [ -d "$root" ] || continue
+  INTENT_OBJECTS=$(find "$root" -type d -path '*Release/Heron-p.build/Objects-normal/arm64' -print -quit 2>/dev/null || true)
+  [ -n "$INTENT_OBJECTS" ] && break
+done
+[ -n "$INTENT_OBJECTS" ] || { echo "No compiled App Intents constants under macos/HeronMac/.build (looked in out/Intermediates.noindex and apple/Intermediates.noindex for Release/Heron-p.build)" >&2; exit 1; }
 packaging/macos/extract-appintents.sh "$APP" "$INTENT_OBJECTS" 14.0
 # Kokoro's files, already checked against the pins. CoreProcess.swift passes this folder to the core as HERON_KOKORO_DIR.
 mkdir -p "$APP/Contents/Resources/kokoro"
