@@ -1396,6 +1396,53 @@ pub(crate) mod tests {
         phone_wait(&app, parked).send(false).unwrap();
     }
 
+    #[tokio::test]
+    async fn a_turn_parked_for_the_owner_does_not_block_another_sender_in_the_room() {
+        let (_dir, app, _llm) = app_with(vec![ScriptedLlm::tool_call("remember", json!({"content": "x"})), Message::assistant("hello friend"), Message::assistant("first done")]).await;
+        turn_on(&app.store, Some(Surface::Slack)).unwrap();
+        pair_owner(&app.store, Surface::Slack, "UOWNER");
+        allow(&app.store, Surface::Slack, Who::Person, "UFRIEND").unwrap();
+        let rec = Arc::new(Recorder::default());
+        let gateway = Gateway::new(app.clone(), Surface::Slack, "T1", rec.clone()).unwrap();
+        let _outbox = gateway.start_outbox();
+        gateway.hear(heard(Surface::Slack, "UOWNER", "C1", "remember x")).await;
+        until("the ask is parked", || app.store.pending_approvals().unwrap().len() == 1).await;
+        gateway.hear(heard(Surface::Slack, "UFRIEND", "C1", "hi there")).await;
+        until("the second sender is answered", || !rec.posts.lock().unwrap().is_empty()).await;
+        let posts = rec.posts.lock().unwrap().iter().map(|p| p.2.clone()).collect::<Vec<_>>();
+        assert_eq!(posts, vec!["hello friend".to_string()], "a real turn, not 'Still working'");
+        let id = app.store.pending_approvals().unwrap()[0].id;
+        phone_wait(&app, id).send(false).unwrap();
+    }
+
+    #[tokio::test]
+    async fn parked_turns_do_not_use_up_the_concurrent_limit() {
+        let (_dir, app, _llm) = app_with(vec![
+            ScriptedLlm::tool_call("remember", json!({"content": "a"})),
+            ScriptedLlm::tool_call("remember", json!({"content": "b"})),
+            Message::assistant("third answered"),
+            Message::assistant("a done"),
+            Message::assistant("b done"),
+        ])
+        .await;
+        turn_on(&app.store, Some(Surface::Slack)).unwrap();
+        pair_owner(&app.store, Surface::Slack, "UOWNER");
+        allow(&app.store, Surface::Slack, Who::Person, "UFRIEND").unwrap();
+        let rec = Arc::new(Recorder::default());
+        let gateway = Gateway::new(app.clone(), Surface::Slack, "T1", rec.clone()).unwrap();
+        let _outbox = gateway.start_outbox();
+        gateway.hear(heard(Surface::Slack, "UOWNER", "C1", "a")).await;
+        until("the first ask is parked", || app.store.pending_approvals().unwrap().len() == 1).await;
+        gateway.hear(heard(Surface::Slack, "UOWNER", "C2", "b")).await;
+        until("the second ask is parked", || app.store.pending_approvals().unwrap().len() == 2).await;
+        gateway.hear(heard(Surface::Slack, "UFRIEND", "C3", "hello")).await;
+        until("the third is answered", || !rec.posts.lock().unwrap().is_empty()).await;
+        assert_eq!(rec.posts.lock().unwrap()[0].2, "third answered");
+        for p in app.store.pending_approvals().unwrap() {
+            phone_wait(&app, p.id).send(false).unwrap();
+        }
+    }
+
     #[test]
     fn the_owner_may_follow_up_inside_the_sender_gap_but_others_may_not() {
         let store = Store::in_memory().unwrap();
