@@ -741,6 +741,11 @@ fn write_current_into(work: &std::path::Path, current: &CurrentState, allow: &st
     Ok(written)
 }
 
+/// The ceiling a channel's turns run under.
+pub(crate) fn channel_ceiling(_channel: &str, stored: Option<&str>) -> Mode {
+    crate::permissions::channel_ceiling_or_default(stored)
+}
+
 impl App {
     pub async fn build(cfg: Config, workspace: PathBuf) -> Result<App> {
         cfg.ensure_home()?;

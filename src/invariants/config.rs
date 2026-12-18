@@ -104,8 +104,9 @@ fn inv59_a_present_vault_value_is_never_overwritten() {
 
 /// INV-67 (counterexample): every turn that comes in from another device runs under the ceiling
 /// the owner set for it in Settings. Settings accepts `phone-call` (permissions::CHANNELS); the
-/// remote-device route asks for `channel_policy("phone")`, which has no row, so a `phone-call`
-/// ceiling of read-only never applies and those turns run at ask.
+/// remote-device route once asked for `channel_policy("phone")`, which has no row, so a `phone-call`
+/// ceiling of read-only never applied and those turns ran at ask. A channel name with no row now
+/// fails closed to read-only.
 #[tokio::test]
 async fn inv67_the_phone_ceiling_applies_to_phone_turns() {
     let dir = tempfile::tempdir().unwrap();
@@ -116,5 +117,19 @@ async fn inv67_the_phone_ceiling_applies_to_phone_turns() {
     app.policy.set_mode(crate::permissions::Mode::Auto);
     assert!(crate::permissions::CHANNELS.contains(&"phone-call"));
     app.store.set_channel_ceiling("phone-call", "readonly").unwrap();
-    assert_eq!(app.channel_policy("phone").mode(), crate::permissions::Mode::ReadOnly);
+    assert_eq!(app.channel_policy(crate::permissions::PHONE_CALL).mode(), crate::permissions::Mode::ReadOnly);
+}
+
+/// INV-67b: a channel name Settings has no ceiling row for runs read-only, whatever is stored under it.
+#[test]
+fn inv67b_an_unknown_channel_fails_closed() {
+    for stored in [None, Some("ask"), Some("auto"), Some("yolo"), Some("readonly")] {
+        for name in ["phone", "Phone", "", "phone_call", "telegramm"] {
+            assert_eq!(crate::app::channel_ceiling(name, stored), crate::permissions::Mode::ReadOnly, "{name:?} {stored:?}");
+        }
+    }
+    for name in crate::permissions::CHANNELS {
+        assert_eq!(crate::app::channel_ceiling(name, None), crate::permissions::Mode::Ask, "{name}");
+        assert_ne!(crate::app::channel_ceiling(name, Some("yolo")), crate::permissions::Mode::Yolo, "{name}");
+    }
 }
