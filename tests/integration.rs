@@ -384,12 +384,13 @@ async fn mcp_client_talks_to_a_real_server_and_detects_changed_tools() {
     use heron::config::McpServerConfig;
     use heron::tools::{ToolCtx, ToolRegistry};
     let dir = tempfile::tempdir().unwrap();
+    let root = dunce::canonicalize(dir.path()).unwrap();
     let mut server = McpServerConfig { command: env!("CARGO_BIN_EXE_heron").to_string(), args: vec!["mcp-serve".into()], ..Default::default() };
-    server.env.insert("HERON_HOME".into(), dir.path().join("server-home").to_string_lossy().to_string());
+    server.env.insert("HERON_HOME".into(), root.join("server-home").to_string_lossy().to_string());
     server.env.insert("HERON_TEST_ISOLATION".into(), "1".into());
     server.env.insert("HERON_BASE_URL".into(), "demo".into());
-    let cfg = Config { home: dir.path().join("client-home"), ..Default::default() };
-    let launch = heron::mcp::McpLaunch { cfg: &cfg, workspace: dir.path() };
+    let cfg = Config { home: root.join("client-home"), ..Default::default() };
+    let launch = heron::mcp::McpLaunch { cfg: &cfg, workspace: &root };
 
     // First connection: tools are discovered and usable.
     let mut registry = ToolRegistry::new();

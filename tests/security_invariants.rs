@@ -753,6 +753,17 @@ fn mcp_stdio_children_are_jailed_and_fail_closed() {
         workspace: &workspace,
     };
     let plan = stdio_command("notes", &server, &launch).expect("a jailed spawn");
+    // Seatbelt quotes backslashes, so a Windows path is stored doubled. Compare the path itself.
+    let mentions = |text: &str, path: &std::path::Path| {
+        let flat = |s: &str| {
+            let mut s = s.replace('\\', "/");
+            while s.contains("//") {
+                s = s.replace("//", "/");
+            }
+            s
+        };
+        flat(text).contains(&flat(&path.to_string_lossy()))
+    };
     let user_home = if cfg!(windows) {
         std::path::PathBuf::from("C:/Users/someone")
     } else {
@@ -775,26 +786,11 @@ fn mcp_stdio_children_are_jailed_and_fail_closed() {
         .lines()
         .find(|line| line.starts_with("(allow file-write*"))
         .unwrap_or_else(|| panic!("no write grant:\n{profile}"));
-    assert!(
-        grant.contains(&workspace.display().to_string()),
-        "the working folder is not readable:\n{grant}"
-    );
-    assert!(
-        grant.contains(&notes.display().to_string()),
-        "a declared folder is not readable:\n{grant}"
-    );
-    assert!(
-        !grant.contains(&home.display().to_string()),
-        "Heron's home was granted for reading:\n{grant}"
-    );
-    assert!(
-        write.contains(&notes.display().to_string()),
-        "a declared folder is not writable:\n{write}"
-    );
-    assert!(
-        !write.contains(&home.display().to_string()),
-        "Heron's home was granted for writing:\n{write}"
-    );
+    assert!(mentions(grant, &workspace), "the working folder is not readable:\n{grant}");
+    assert!(mentions(grant, &notes), "a declared folder is not readable:\n{grant}");
+    assert!(!mentions(grant, &home), "Heron's home was granted for reading:\n{grant}");
+    assert!(mentions(write, &notes), "a declared folder is not writable:\n{write}");
+    assert!(!mentions(write, &home), "Heron's home was granted for writing:\n{write}");
     assert!(
         profile.contains("(deny file-read* (regex #\""),
         "secret paths are not denied:\n{profile}"
@@ -802,11 +798,7 @@ fn mcp_stdio_children_are_jailed_and_fail_closed() {
     let again = profile
         .rfind("(deny file-read* file-write*")
         .expect("Heron's home is not denied after the grants");
-    assert!(
-        profile[again..].contains(&home.display().to_string()),
-        "the last deny does not name Heron's home:\n{}",
-        &profile[again..]
-    );
+    assert!(mentions(&profile[again..], &home), "the last deny does not name Heron's home:\n{}", &profile[again..]);
     assert!(
         profile.ends_with(&format!(
             "{}\n{}\n",
@@ -836,10 +828,7 @@ fn mcp_stdio_children_are_jailed_and_fail_closed() {
                 .lines()
                 .find(|line| line.starts_with("(allow file-read* (subpath"))
                 .unwrap();
-            assert!(
-                !spawned_grant.contains(&home.display().to_string()),
-                "the spawned profile grants Heron's home:\n{spawned_grant}"
-            );
+            assert!(!mentions(spawned_grant, &home), "the spawned profile grants Heron's home:\n{spawned_grant}");
             assert!(
                 plan.args.iter().any(|arg| arg == "heron-mcp-test"),
                 "the server command is not inside the sandbox command"

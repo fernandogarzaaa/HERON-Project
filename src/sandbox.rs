@@ -485,6 +485,32 @@ pub(crate) fn mcp_grant_open(cfg: &Config, path: &Path) -> bool {
 /// Paths bubblewrap hides from an MCP server: the shell's secret set, every Heron home that exists,
 /// and every Refused path that exists. Heron's home is hidden even when the working folder sits
 /// inside it (`hidden` would otherwise keep that folder visible).
+/// `/var` and `/private/var` are the same folder on macOS, and so are `/tmp` and `/private/tmp`.
+/// A rule that names only the canonical spelling misses the path a process still has.
+fn symlink_alias(path: &Path) -> Option<PathBuf> {
+    let text = path.to_string_lossy();
+    let swap = |from: &str, to: &str| -> Option<String> {
+        if text == from {
+            Some(to.to_string())
+        } else {
+            text.strip_prefix(&format!("{from}/")).map(|rest| format!("{to}/{rest}"))
+        }
+    };
+    let mapped = swap("/private/var", "/var").or_else(|| swap("/var", "/private/var")).or_else(|| swap("/private/tmp", "/tmp")).or_else(|| swap("/tmp", "/private/tmp"))?;
+    Some(PathBuf::from(mapped))
+}
+
+fn push_alias(out: &mut Vec<PathBuf>, path: PathBuf) {
+    if !out.contains(&path) {
+        out.push(path.clone());
+    }
+    if let Some(alias) = symlink_alias(&path) {
+        if !out.contains(&alias) {
+            out.push(alias);
+        }
+    }
+}
+
 fn mcp_concealed(cfg: &Config, home: &Path, workdir: &Path) -> Vec<PathBuf> {
     let mut v = hidden(cfg, home, workdir);
     let push = |v: &mut Vec<PathBuf>, path: &Path| {
@@ -521,42 +547,38 @@ pub fn seatbelt_mcp_profile(
     egress: Option<&EgressRules>,
 ) -> String {
     let roots = crate::permissions::ReadRoots::of(cfg);
-    let mut deny_roots = vec![
-        home.to_path_buf(),
-        PathBuf::from("/Users"),
-        PathBuf::from("/Volumes"),
-    ];
-    deny_roots.extend(crate::permissions::heron_homes(cfg));
+    let mut deny_roots = Vec::new();
+    for path in [home.to_path_buf(), PathBuf::from("/Users"), PathBuf::from("/Volumes")].into_iter().chain(crate::permissions::heron_homes(cfg)) {
+        push_alias(&mut deny_roots, path);
+    }
     let mut p = String::from("(version 1)\n(allow default)\n");
     p.push_str(&format!("(deny file-read*{})\n", subpaths(&deny_roots)));
     p.push_str("(allow file-read-metadata)\n");
     let mut readable = Vec::new();
     for path in [workdir, command_dir] {
-        if mcp_grant_open(cfg, path) && !readable.iter().any(|got| got == path) {
-            readable.push(path.to_path_buf());
+        if mcp_grant_open(cfg, path) {
+            push_alias(&mut readable, path.to_path_buf());
         }
     }
     for path in read {
-        if mcp_grant_open(cfg, path) && !readable.contains(path) {
-            readable.push(path.clone());
+        if mcp_grant_open(cfg, path) {
+            push_alias(&mut readable, path.clone());
         }
     }
     if !readable.is_empty() {
         p.push_str(&format!("(allow file-read*{})\n", subpaths(&readable)));
     }
     p.push_str("(deny file-write*)\n");
-    let mut writable = vec![
-        PathBuf::from("/private/tmp"),
-        PathBuf::from("/private/var/folders"),
-        PathBuf::from("/dev"),
-        shell_tmpdir(),
-    ];
+    let mut writable = Vec::new();
+    for path in [PathBuf::from("/private/tmp"), PathBuf::from("/private/var/folders"), PathBuf::from("/dev"), shell_tmpdir()] {
+        push_alias(&mut writable, path);
+    }
     if mcp_grant_open(cfg, workdir) {
-        writable.push(workdir.to_path_buf());
+        push_alias(&mut writable, workdir.to_path_buf());
     }
     for path in write {
-        if mcp_grant_open(cfg, path) && !writable.contains(path) {
-            writable.push(path.clone());
+        if mcp_grant_open(cfg, path) {
+            push_alias(&mut writable, path.clone());
         }
     }
     p.push_str(&format!("(allow file-write*{})\n", subpaths(&writable)));
@@ -583,15 +605,17 @@ pub fn seatbelt_mcp_profile(
         regexes(SEATBELT_SECRET_FOLDERS)
     ));
     p.push_str(&ca_bundles());
-    let homes = crate::permissions::heron_homes(cfg);
+    let mut homes = Vec::new();
+    for path in crate::permissions::heron_homes(cfg) {
+        push_alias(&mut homes, path);
+    }
     p.push_str(&format!(
         "(deny file-read* file-write*{})\n",
         subpaths(&homes)
     ));
-    let names: Vec<String> = KEYCHAIN_SERVICES
-        .iter()
-        .map(|n| format!(" (global-name \"{n}\")"))
-        .collect();
+    // A server must not ask securityd for a Keychain item. Heron itself, on a fresh home, keeps the
+    // database key in a file when that read is refused.
+    let names: Vec<String> = KEYCHAIN_SERVICES.iter().map(|n| format!(" (global-name \"{n}\")")).collect();
     p.push_str(&format!("(deny mach-lookup{})\n", names.concat()));
     p.push_str(&local_sockets(workdir));
     if let Some(egress) = egress {

@@ -961,8 +961,17 @@ impl Config {
             }
             Ok(None) => {}
             // A key may already be stored; minting now would overwrite it and orphan the database.
+            // A fresh home is the exception: nothing exists to orphan, and the read can fail because
+            // this process is sandboxed away from the Keychain. The file key below is then the copy.
             Err(e) if vault_usable(home) => {
-                anyhow::bail!("could not read the database key from {}: {e}", vault::NAME);
+                // A fresh home has nothing to orphan. A sandboxed process is refused the Keychain
+                // outright, which is not a locked store that might already hold the key.
+                let lower = e.to_ascii_lowercase();
+                let blocked = ["operation not permitted", "not allowed", "notallowed", "sandbox", "osstatus", "interaction", "errsec"].iter().any(|m| lower.contains(m));
+                let fresh = !home.join("heron.db").exists() && !home.join("db.key").is_file();
+                if !(blocked && fresh) {
+                    anyhow::bail!("could not read the database key from {}: {e}", vault::NAME);
+                }
             }
             Err(_) => {}
         }

@@ -14,7 +14,7 @@ use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
-use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWrite, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::sync::oneshot;
 
 const PROTOCOL_VERSION: &str = "2024-11-05";
@@ -29,6 +29,7 @@ pub struct McpClient {
     /// Set when the child's stdout closes, so a server that exits before its first reply fails at
     /// once instead of waiting out the request timeout.
     exited: Arc<AtomicBool>,
+    stderr_log: Arc<Mutex<String>>,
     _child: Mutex<tokio::process::Child>,
 }
 
@@ -207,7 +208,7 @@ impl McpClient {
             .current_dir(&plan.workdir)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::null())
+            .stderr(Stdio::piped())
             .kill_on_drop(true)
             .env_clear()
             .envs(plan.env.iter().cloned());
@@ -220,6 +221,25 @@ impl McpClient {
         let stdout = child.stdout.take().ok_or_else(|| anyhow!("no stdout"))?;
         let pending: Pending = Default::default();
         let exited = Arc::new(AtomicBool::new(false));
+        let stderr_log = Arc::new(Mutex::new(String::new()));
+        let stderr = child.stderr.take();
+        let log = stderr_log.clone();
+        tokio::spawn(async move {
+            let Some(mut stderr) = stderr else { return };
+            let mut buf = [0u8; 1024];
+            loop {
+                match stderr.read(&mut buf).await {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => {
+                        let mut kept = log.lock().unwrap();
+                        if kept.len() < 2000 {
+                            let room = 2000 - kept.len();
+                            kept.push_str(&String::from_utf8_lossy(&buf[..n.min(room)]));
+                        }
+                    }
+                }
+            }
+        });
 
         let p = pending.clone();
         let gone = exited.clone();
@@ -247,6 +267,7 @@ impl McpClient {
             pending,
             next_id: AtomicU64::new(1),
             exited,
+            stderr_log,
             _child: Mutex::new(child),
         });
         client
@@ -255,6 +276,13 @@ impl McpClient {
             .with_context(|| format!("MCP server '{name}' did not complete initialization"))?;
         client.notify("notifications/initialized", json!({})).await?;
         Ok(client)
+    }
+
+    async fn exited_message(&self) -> String {
+        // The stderr task may still be copying the last bytes.
+        tokio::task::yield_now().await;
+        let note = self.stderr_log.lock().unwrap().trim().to_string();
+        if note.is_empty() { format!("MCP server '{}' exited", self.name) } else { format!("MCP server '{}' exited: {note}", self.name) }
     }
 
     async fn send(&self, msg: &Value) -> Result<()> {
@@ -274,12 +302,12 @@ impl McpClient {
         self.pending.lock().unwrap().insert(id, tx);
         if self.exited.load(Ordering::SeqCst) {
             self.pending.lock().unwrap().remove(&id);
-            bail!("MCP server '{}' exited", self.name);
+            bail!("{}", self.exited_message().await);
         }
         self.send(&json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params})).await?;
         let resp = match tokio::time::timeout(Duration::from_secs(timeout_secs), rx).await {
             Ok(Ok(v)) => v,
-            Ok(Err(_)) => bail!("MCP server '{}' exited", self.name),
+            Ok(Err(_)) => bail!("{}", self.exited_message().await),
             Err(_) => {
                 self.pending.lock().unwrap().remove(&id);
                 bail!("MCP server '{}' timed out on {method}", self.name)
