@@ -5,7 +5,8 @@
 #
 # Usage: extract-appintents.sh <Heron.app> <objects-dir> <deployment-target>
 #   <objects-dir> holds the Heron target's *.swiftconstvalues for one architecture, e.g.
-#   macos/HeronMac/.build/out/Intermediates.noindex/HeronMac.build/Release/Heron-p.build/Objects-normal/arm64
+#   macos/HeronMac/.build/out/Intermediates.noindex/.../Release/Heron-p.build/Objects-normal/arm64
+#   macos/HeronMac/.build/apple/Intermediates.noindex/.../Release/Heron-p.build/Objects-normal/arm64
 set -euo pipefail
 APP=${1:?app bundle}
 OBJECTS=${2:?directory with the Heron .swiftconstvalues files}
