@@ -90,7 +90,7 @@ fn observation_with(value: &str, label: &str, window: &str) -> Observation {
     }
 }
 
-/// INV-29 (counterexample): the gate refuses typing a card number. It only checks whether the
+/// INV-29: the gate refuses typing a card number. It only checks whether the
 /// whole text is card-shaped, so a card number followed by its expiry (20+ digits in all) passes
 /// `screen`, while the approval card masks the same text as a card number.
 #[test]
@@ -125,11 +125,10 @@ fn inv30_masking_hides_spaced_or_dashed_card_numbers() {
     }
 }
 
-/// INV-31 (counterexample): masking hides a card number whatever common separator it is written
+/// INV-31: masking hides a card number whatever common separator it is written
 /// with. In text that has a letter, groups joined by dots, slashes or two spaces are never joined
 /// into one candidate, so the number is shown.
 #[test]
-#[ignore = "counterexample: see orchestrate/heron-fixall/invariants.md#INV-31"]
 fn inv31_masking_hides_dotted_card_numbers() {
     for text in ["Card 4111.1111.1111.1111", "Card 4111/1111/1111/1111", "Card 4111  1111  1111  1111"] {
         let out = render_observation(&observation_with(text, "Note", "w"));

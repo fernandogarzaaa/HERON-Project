@@ -111,56 +111,21 @@ fn open_risk(_: &Value, _: &ToolCtx) -> Effect {
     Effect::ExternalWrite
 }
 
-/// `text` with every card number in it hidden. A candidate is a run of digit groups joined by
-/// single spaces or dashes; any span of whole groups that is card-shaped hides the run, so a card
-/// number followed by an expiry or preceded by an order number is still caught.
+/// `text` with every card number in it hidden (see `computer::card_spans`).
 fn mask_cards(text: &str) -> String {
-    // A bare number with any separators (dots, double spaces) is hidden whole, as before.
+    // A bare number with any other separators is hidden whole.
     if !text.chars().any(char::is_alphabetic) && super::card_shaped(text) {
         return "[card number hidden]".into();
     }
     let chars: Vec<char> = text.chars().collect();
     let mut out = String::with_capacity(text.len());
-    let mut i = 0;
-    while i < chars.len() {
-        if !chars[i].is_ascii_digit() {
-            out.push(chars[i]);
-            i += 1;
-            continue;
-        }
-        let start = i;
-        let mut groups = Vec::new();
-        loop {
-            let g = i;
-            while i < chars.len() && chars[i].is_ascii_digit() {
-                i += 1;
-            }
-            groups.push((g, i));
-            if i + 1 < chars.len() && matches!(chars[i], ' ' | '-') && chars[i + 1].is_ascii_digit() {
-                i += 1;
-            } else {
-                break;
-            }
-        }
-        let card = (0..groups.len()).any(|a| {
-            let mut digits = 0;
-            for &(g, end) in &groups[a..] {
-                digits += end - g;
-                if digits > 19 {
-                    return false;
-                }
-                if digits >= 13 && super::card_shaped(&chars[groups[a].0..end].iter().collect::<String>()) {
-                    return true;
-                }
-            }
-            false
-        });
-        if card {
-            out.push_str("[card number hidden]");
-        } else {
-            out.extend(&chars[start..i]);
-        }
+    let mut at = 0;
+    for (start, end) in super::card_spans(text) {
+        out.extend(&chars[at..start]);
+        out.push_str("[card number hidden]");
+        at = end;
     }
+    out.extend(&chars[at..]);
     out
 }
 

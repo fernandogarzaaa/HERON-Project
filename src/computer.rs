@@ -297,6 +297,66 @@ pub fn card_shaped(text: &str) -> bool {
     sum % 10 == 0
 }
 
+fn is_card_separator(c: char) -> bool {
+    matches!(c, ' ' | '-' | '.' | '/' | '\u{a0}')
+}
+
+/// The character ranges of `text` that hold a card number: runs of digit groups joined by any run of
+/// spaces, dashes, dots or slashes, where some span of whole groups is card-shaped. The whole run
+/// is returned, so a card number followed by its expiry or preceded by an order number is hidden
+/// with it.
+pub fn card_spans(text: &str) -> Vec<(usize, usize)> {
+    let chars: Vec<char> = text.chars().collect();
+    let mut spans = Vec::new();
+    let mut i = 0;
+    while i < chars.len() {
+        if !chars[i].is_ascii_digit() {
+            i += 1;
+            continue;
+        }
+        let start = i;
+        let mut groups = Vec::new();
+        loop {
+            let g = i;
+            while i < chars.len() && chars[i].is_ascii_digit() {
+                i += 1;
+            }
+            groups.push((g, i));
+            let mut j = i;
+            while j < chars.len() && is_card_separator(chars[j]) {
+                j += 1;
+            }
+            if j > i && j < chars.len() && chars[j].is_ascii_digit() {
+                i = j;
+            } else {
+                break;
+            }
+        }
+        let card = (0..groups.len()).any(|a| {
+            let mut digits = 0;
+            for &(g, end) in &groups[a..] {
+                digits += end - g;
+                if digits > 19 {
+                    return false;
+                }
+                if digits >= 13 && card_shaped(&chars[groups[a].0..end].iter().collect::<String>()) {
+                    return true;
+                }
+            }
+            false
+        });
+        if card {
+            spans.push((start, i));
+        }
+    }
+    spans
+}
+
+/// Whether the text holds a card number anywhere in it.
+pub fn contains_card_number(text: &str) -> bool {
+    card_shaped(text) || !card_spans(text).is_empty()
+}
+
 /// Refuse an action the permit, the app or the field does not allow. `Ok` means the policy
 /// may still ask; it does not mean the action has been approved.
 pub fn screen(
@@ -336,6 +396,17 @@ pub fn screen(
 mod tests {
     use super::*;
     use crate::permissions::{Call, Mode, Policy, Verdict};
+
+    #[test]
+    fn card_spans_take_any_separator_and_leave_other_numbers_alone() {
+        for t in ["Card 4111.1111.1111.1111", "Card 4111/1111/1111/1111", "Card 4111  1111 - 1111 1111", "Order 77 4111 1111 1111 1111 12/27 ok"] {
+            assert_eq!(card_spans(t).len(), 1, "{t}");
+            assert!(contains_card_number(t), "{t}");
+        }
+        for t in ["Total 19.99", "Version 1.2.3.4567", "Call 555 123 4567", "4111 1111 1111 1112", "1111-2222-3333", "2024/12/18 10:30"] {
+            assert!(card_spans(t).is_empty(), "{t}");
+        }
+    }
 
     fn notes() -> Permit {
         Permit {
