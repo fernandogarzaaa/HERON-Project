@@ -191,7 +191,10 @@ impl Mode {
 
 /// Channels that can carry a turn from somewhere other than the desktop.
 /// A ceiling for one of these is stored in `channel_settings`.
-pub const CHANNELS: [&str; 3] = ["telegram", "phone-call", "room"];
+pub const CHANNELS: [&str; 3] = ["telegram", PHONE_CALL, "room"];
+
+/// The channel name for turns asked from another device. The name Settings stores the ceiling under.
+pub const PHONE_CALL: &str = "phone-call";
 
 /// The stricter of two modes. Read-only is stricter than ask, then auto, then yolo.
 pub fn cap_mode(mode: Mode, ceiling: Mode) -> Mode {

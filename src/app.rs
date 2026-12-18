@@ -1280,6 +1280,7 @@ impl App {
     /// `room` carries spoken turns. It is held at ask whatever ceiling is stored, so an old row
     /// cannot loosen it, and it is a spoken policy: every change or send asks, once only.
     pub fn channel_policy(&self, channel: &str) -> Arc<Policy> {
+        let channel = if channel == "phone" { crate::permissions::PHONE_CALL } else { channel };
         let stored = self.store.channel_ceiling(channel).ok().flatten();
         let mut ceiling = crate::permissions::channel_ceiling_or_default(stored.as_deref());
         let spoken = channel == crate::link::ROOM;

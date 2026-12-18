@@ -1421,7 +1421,7 @@ async fn ask(State(st): S, peer: Option<axum::Extension<ConnectInfo<std::net::So
     // A turn asked from another device runs under that channel's ceiling (ask by default), as a
     // Telegram turn does, not at the desktop mode.
     if remote {
-        agent.policy = st.app.channel_policy("phone");
+        agent.policy = st.app.channel_policy(crate::permissions::PHONE_CALL);
     }
     let sink = st.app.sink_for(&sid, &run_id);
     let frame = crate::agent::RunFrame::new(crate::agent::turn_run_id(&run_id), st.app.workspace.clone(), st.app.store.clone(), sink.clone());
@@ -5275,6 +5275,20 @@ mod tests {
         let waiting: Vec<i64> = h.app.store.pending_approvals().unwrap().iter().map(|a| a.id).collect();
         assert!(waiting.contains(&risky) && waiting.contains(&tainted), "refused requests stay waiting for the Mac");
         assert_eq!(h.json("POST", &format!("/approvals/{risky}"), json!({"action": "dismiss"})).await, json!({"dismissed": true}));
+    }
+
+    /// The ceiling Settings stores for `phone-call` is the one an ask from another device runs under.
+    #[tokio::test]
+    async fn a_read_only_phone_call_ceiling_stops_a_phone_ask_writing() {
+        let h = harness(scripted(vec![write("phone.txt", "ok"), Message::assistant("No.")]), true, |c| {
+            c.server.bind = "0.0.0.0".into();
+            c.permissions.mode = "yolo".into();
+        })
+        .await;
+        h.app.store.set_channel_ceiling("phone-call", "readonly").unwrap();
+        h.json("POST", "/ask", json!({"message": "write it"})).await;
+        assert!(!h.app.workspace.join("phone.txt").exists(), "a read-only phone ceiling let the phone write");
+        assert!(h.app.store.pending_approvals().unwrap().iter().all(|a| a.tool != "write_file"), "a read-only phone turn asked instead of refusing");
     }
 
     #[tokio::test]

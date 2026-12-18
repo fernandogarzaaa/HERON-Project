@@ -433,7 +433,6 @@ fn inv25_own_state_write_is_exactly_task_add_and_remember() {
 /// mode like `talk` and `desk`. `channel` (a bot room) is tainted from creation but is not in
 /// `OUTSIDE_CHANNELS`, so in Auto mode a fetch of an address from the room is not asked about.
 #[test]
-#[ignore = "counterexample: see orchestrate/heron-fixall/invariants.md#INV-26"]
 fn inv26_every_tainted_from_creation_origin_is_gated_in_auto() {
     let p = Policy::new(Mode::Auto, &[], &[]);
     for origin in [Origin::Talk, Origin::Desk, Origin::Channel] {
