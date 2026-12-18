@@ -424,7 +424,10 @@ fn encode_subject(subject: &str) -> String {
 fn compose(from: &str, to: &str, reply: &ReplyTo, text: &str) -> String {
     let subject = header_safe(&reply.subject);
     let subject = if subject.to_ascii_lowercase().starts_with("re:") { subject } else { format!("Re: {subject}") };
-    let id = format!("<{}@{}>", uuid::Uuid::new_v4().simple(), domain(from));
+    // Fixed by what is sent: a retry after a timeout that followed DATA is the same mail to the
+    // receiving server, which drops the copy, so the reply neither goes missing nor arrives twice.
+    let digest = Sha256::digest(format!("{to}\n{}\n{text}", reply.message_id).as_bytes());
+    let id = format!("<{}@{}>", digest.iter().take(16).map(|b| format!("{b:02x}")).collect::<String>(), domain(from));
     let body = base64::engine::general_purpose::STANDARD.encode(text.as_bytes());
     let wrapped: Vec<String> = body.as_bytes().chunks(76).map(|c| String::from_utf8_lossy(c).to_string()).collect();
     let mut message = String::new();
