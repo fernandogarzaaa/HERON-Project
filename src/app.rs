@@ -4682,8 +4682,13 @@ mod tests {
         cfg.agent.auto_memory = false;
         let app = App::assemble(cfg, dir.path().join("ws"), Store::in_memory().unwrap(), Arc::new(ScriptedLlm::new(vec![Message::assistant("never")]))).await.unwrap();
         let job = app.store.add_schedule("stretch", "0 9 * * *", "remind me to stretch", i64::MAX - 1, "").unwrap();
-        assert!(app.run_now(job).await.is_err());
-        assert!(app.store.job_runs(10).unwrap().is_empty(), "nothing is written before the notice is accepted");
+        let refused = app.run_now(job).await.is_err();
+        assert_eq!(refused, crate::risk_notice::required(), "only a platform that requires the notice refuses before it is accepted");
+        if refused {
+            assert!(app.store.job_runs(10).unwrap().is_empty(), "nothing is written before the notice is accepted");
+        } else {
+            assert_eq!(app.store.job_runs(10).unwrap().len(), 1, "where no notice is required the run goes ahead and is recorded");
+        }
     }
 
     #[tokio::test]
