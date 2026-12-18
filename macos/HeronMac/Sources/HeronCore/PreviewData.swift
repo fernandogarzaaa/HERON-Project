@@ -353,7 +353,12 @@ struct PreviewData {
                            loginCommand: "gemini", authKind: "API key", isActive: false),
             ProviderStatus(id: "qwen-cli", displayName: "Qwen Code", installed: false, version: nil, testedRange: nil,
                            inRange: false, loggedIn: false, experimental: true, versionAccepted: false,
-                           loginCommand: "qwen", authKind: "subscription login", isActive: false),
+                           loginCommand: "qwen", authKind: "subscription login", isActive: false,
+                           install: .command("npm install -g @qwen-code/qwen-code@0.30.6", viaHomebrew: false)),
+            ProviderStatus(id: "cursor-cli", displayName: "Cursor", installed: false, version: nil, testedRange: nil,
+                           inRange: false, loggedIn: false, experimental: true, versionAccepted: false,
+                           loginCommand: "agent login", authKind: "Cursor subscription", isActive: false,
+                           install: .page(URL(string: "https://cursor.com/cli")!)),
         ]
         d.grants = [
             Grant(rule: "read:/Users/sam/Notes/**", kind: "read"),

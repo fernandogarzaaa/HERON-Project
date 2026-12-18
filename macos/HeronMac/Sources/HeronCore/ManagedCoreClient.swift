@@ -178,6 +178,9 @@ public final class ManagedCoreClient: CoreClientProtocol, @unchecked Sendable {
     public func acceptRiskNotice(version: Int) async throws { try await current().acceptRiskNotice(version: version) }
     public func providers() async throws -> [ProviderStatus] { try await current().providers() }
     public func acceptProviderVersion(id: String, version: String) async throws { try await current().acceptProviderVersion(id: id, version: version) }
+    public func startInstall(providerID: String) async throws { try await current().startInstall(providerID: providerID) }
+    public func installStatus(providerID: String, from: Int) async throws -> InstallJobStatus { try await current().installStatus(providerID: providerID, from: from) }
+    public func cancelInstall(providerID: String) async throws { try await current().cancelInstall(providerID: providerID) }
     public func selectProvider(id: String) async throws { try await current().selectProvider(id: id) }
     public func setOnboarded() async throws { try await current().setOnboarded() }
     public func settings() async throws -> CoreSettings { try await current().settings() }

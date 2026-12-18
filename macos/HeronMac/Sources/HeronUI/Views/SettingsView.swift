@@ -201,7 +201,8 @@ private struct ModelTab: View {
                             Text(rowLine(p)).font(HeronFont.callout).foregroundStyle(theme.ink2).fixedSize(horizontal: false, vertical: true)
                         }
                         Spacer()
-                        if p.rowState == .untested { Button("Use anyway…") { Task { await store.acceptVersion(p) } }.buttonStyle(HButtonStyle(.secondary)) }
+                        if p.rowState == .notInstalled { installControls(p, store: store) }
+                        else if p.rowState == .untested { Button("Use anyway…") { Task { await store.acceptVersion(p) } }.buttonStyle(HButtonStyle(.secondary)) }
                         else if p.isSelectable && !p.isActive { Button("Use") { Task { await store.select(provider: p) } }.buttonStyle(HButtonStyle(.secondary)) }
                     }
                     .padding(.horizontal, Spacing.s4).padding(.vertical, 10)
@@ -220,6 +221,13 @@ private struct ModelTab: View {
                     .font(HeronFont.callout).foregroundStyle(theme.ink2)
             }
         }
+        .onAppear { store.installer.openURL = { NSWorkspace.shared.open($0) } }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            Task { await store.installer.appBecameActive() }
+        }
+        .sheet(isPresented: Binding(get: { store.installer.phase != .idle }, set: { if !$0 { store.installer.close() } })) {
+            InstallSheetView(store: store.installer)
+        }
     }
 
     private func rowLine(_ p: ProviderStatus) -> String {
@@ -227,6 +235,27 @@ private struct ModelTab: View {
         case .signedIn:
             p.signedInLine
         default: p.detailText
+        }
+    }
+
+    @ViewBuilder private func installControls(_ p: ProviderStatus, store: SettingsStore) -> some View {
+        let installer = store.installer!
+        switch p.install {
+        case .command:
+            Button("Install") { installer.begin(p) }.buttonStyle(HButtonStyle(.secondary))
+                .disabled(installer.isRunning)
+                .accessibilityLabel("Install \(p.displayName)")
+        case .page:
+            HStack(spacing: Spacing.s2) {
+                if installer.waitingForPage == p.id {
+                    Button("Check again") { Task { await installer.checkAgain() } }.buttonStyle(HButtonStyle(.secondary))
+                }
+                Button(installer.waitingForPage == p.id ? "Open page again" : "Install") { installer.begin(p) }
+                    .buttonStyle(HButtonStyle(installer.waitingForPage == p.id ? .link : .secondary))
+                    .accessibilityLabel("Open the install page for \(p.displayName)")
+            }
+        case .none:
+            EmptyView()
         }
     }
 }

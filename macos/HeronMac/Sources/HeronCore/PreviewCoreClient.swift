@@ -71,6 +71,12 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
     private var beforeSendReturns: (@Sendable (String) async -> Void)?
     private var beforeStateReturns: (@Sendable () async -> Void)?
     private var sendFailure: CoreError?
+    /// The install the preview is "running" (test hook state): its lines, and whether it waits for Cancel.
+    private var installJob: (providerID: String, holds: Bool, cancelled: Bool)?
+    private var installOutput: [String] = ["added 1 package in 2s"]
+    private var installHolds = false
+    /// Every install request in order, as `start:id`, `status:id:from` and `cancel:id` (test hook).
+    private var installCalls: [String] = []
     private var cancelFailure: CoreError?
     private var projectLookupFailure: CoreError?
     private var intelligenceHook: (@Sendable (IntelligenceRequest) async throws -> Data?)?
@@ -104,6 +110,14 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
 
     /// Runs `body` once, before the next `state()` answers. A real core's scheduler can publish while the app is still loading. Later `state()` calls do not run it again.
     public func runBeforeStateReturns(_ body: (@Sendable () async -> Void)?) { lock.withLock { beforeStateReturns = body } }
+
+    /// What the next install prints, and whether it keeps running until `cancelInstall` (test hooks).
+    public func scriptInstall(lines: [String], holds: Bool = false) { lock.withLock { installOutput = lines; installHolds = holds } }
+    /// A CLI the owner installed outside Heron, so the next `providers()` finds it (test hook).
+    public func markProviderInstalled(_ id: String) {
+        lock.withLock { if let i = data.providers.firstIndex(where: { $0.id == id }) { data.providers[i].installed = true; data.providers[i].version = "1.0.0" } }
+    }
+    public var recordedInstallCalls: [String] { lock.withLock { installCalls } }
 
     /// Publishes a `notification` event, as the core does for a finished job.
     public func publishNotification(title: String, body: String) {
@@ -779,6 +793,41 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
         try with { d in
             guard let i = d.providers.firstIndex(where: { $0.id == id }) else { throw CoreError.notFound }
             d.providers[i].versionAccepted = true
+        }
+    }
+
+    public func startInstall(providerID: String) async throws {
+        try with { d in
+            installCalls.append("start:\(providerID)")
+            guard let p = d.providers.first(where: { $0.id == providerID }) else { throw CoreError.notFound }
+            guard case .command = p.install else { throw CoreError.failed("There is nothing for Heron to install for \(p.displayName).") }
+            if let job = installJob, job.holds, !job.cancelled { throw CoreError.failed("Another install is running. Wait for it or cancel it.") }
+            installJob = (providerID, installHolds, false)
+            if !installHolds, let i = d.providers.firstIndex(where: { $0.id == providerID }) {
+                d.providers[i].installed = true
+                d.providers[i].version = "1.0.0"
+            }
+        }
+    }
+
+    public func installStatus(providerID: String, from: Int) async throws -> InstallJobStatus {
+        try with { d in
+            installCalls.append("status:\(providerID):\(from)")
+            guard let job = installJob, job.providerID == providerID else { throw CoreError.notFound }
+            let lines = installOutput
+            let done = !job.holds || job.cancelled
+            return InstallJobStatus(lines: Array(lines.dropFirst(min(from, lines.count))), next: lines.count, done: done,
+                                    exitCode: done ? (job.cancelled ? nil : 0) : nil, error: job.cancelled ? "Cancelled." : nil,
+                                    installed: done && !job.cancelled ? true : nil)
+        }
+    }
+
+    public func cancelInstall(providerID: String) async throws {
+        try with { d in
+            installCalls.append("cancel:\(providerID)")
+            guard var job = installJob, job.providerID == providerID, job.holds, !job.cancelled else { throw CoreError.notFound }
+            job.cancelled = true
+            installJob = job
         }
     }
 

@@ -818,6 +818,34 @@ public struct RiskNotice: Sendable, Equatable {
 }
 
 /// `GET /api/providers`, one row per registry entry.
+/// How the core can install a missing CLI, from its own table (`install` in `GET /api/providers`).
+public enum InstallOffer: Sendable, Equatable {
+    /// `npm install -g pkg@version` or `brew install formula`: the exact command the sheet shows and Install runs.
+    case command(String, viaHomebrew: Bool)
+    /// Nothing Heron may run: the vendor's own page.
+    case page(URL)
+    case none
+}
+
+/// One poll of an install (`GET /api/providers/{id}/install?from=N`).
+public struct InstallJobStatus: Sendable, Equatable {
+    public var lines: [String]
+    /// Pass this as `from` on the next poll.
+    public var next: Int
+    /// Lines before the core's 500-line buffer were asked for.
+    public var dropped: Bool
+    public var done: Bool
+    public var exitCode: Int?
+    public var error: String?
+    /// After a clean exit: whether the binary was found again.
+    public var installed: Bool?
+
+    public init(lines: [String], next: Int, dropped: Bool = false, done: Bool, exitCode: Int? = nil, error: String? = nil, installed: Bool? = nil) {
+        self.lines = lines; self.next = next; self.dropped = dropped; self.done = done
+        self.exitCode = exitCode; self.error = error; self.installed = installed
+    }
+}
+
 public struct ProviderStatus: Sendable, Equatable, Identifiable {
     public var id: String
     public var displayName: String
@@ -832,8 +860,10 @@ public struct ProviderStatus: Sendable, Equatable, Identifiable {
     public var loginCommand: String
     public var authKind: String
     public var isActive: Bool
+    public var install: InstallOffer
 
-    public init(id: String, displayName: String, installed: Bool, version: String?, testedRange: String?, inRange: Bool, loggedIn: Bool, experimental: Bool, versionAccepted: Bool, loginCommand: String, authKind: String, isActive: Bool) {
+    public init(id: String, displayName: String, installed: Bool, version: String?, testedRange: String?, inRange: Bool, loggedIn: Bool, experimental: Bool, versionAccepted: Bool, loginCommand: String, authKind: String, isActive: Bool, install: InstallOffer = .none) {
+        self.install = install
         self.id = id
         self.displayName = displayName
         self.installed = installed

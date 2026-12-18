@@ -631,6 +631,35 @@ final class CoreClientTests: XCTestCase {
         XCTAssertEqual(list.first { $0.id == "claude-cli" }?.loginCommand, "claude auth login")
     }
 
+    func testProvidersCarryTheCoresInstallOffer() async throws {
+        let providers = try Fixtures.text("providers.json")
+        let settings = try Fixtures.text("settings.json")
+        let client = makeClient { seen in seen.path == "/api/providers" ? .init(200, json: providers) : .init(200, json: settings) }
+        let list = try await client.providers()
+        XCTAssertEqual(list.first { $0.id == "claude-cli" }?.install, .command("npm install -g @anthropic-ai/claude-code@2.1.352", viaHomebrew: false))
+        XCTAssertEqual(list.first { $0.id == "cursor-cli" }?.install, .page(URL(string: "https://cursor.com/cli")!))
+        XCTAssertEqual(list.first { $0.id == "custom-cli" }?.install, InstallOffer.none)
+    }
+
+    func testPageOffersMustBeHTTPS() {
+        XCTAssertEqual(CoreWire.installOffer(("page", nil, "http://example.com")), .none)
+        XCTAssertEqual(CoreWire.installOffer(("page", nil, "file:///etc/passwd")), .none)
+        XCTAssertEqual(CoreWire.installOffer(("npm", nil, nil)), .none)
+    }
+
+    func testInstallRoutes() async throws {
+        let client = makeClient { seen in
+            if seen.method == "GET" { return .init(200, json: #"{"job":1,"lines":["a"],"next":1,"dropped":false,"done":true,"exit_code":0,"error":null,"installed":true}"#) }
+            return seen.method == "POST" ? .init(202, json: #"{"job":1}"#) : .init(204, json: "")
+        }
+        try await client.startInstall(providerID: "codex-cli")
+        let status = try await client.installStatus(providerID: "codex-cli", from: 7)
+        try await client.cancelInstall(providerID: "codex-cli")
+        let seen = StubProtocol.seen
+        XCTAssertEqual(seen.map { "\($0.method) \($0.path)" }, ["POST /api/providers/codex-cli/install", "GET /api/providers/codex-cli/install", "DELETE /api/providers/codex-cli/install"])
+        XCTAssertEqual(status, InstallJobStatus(lines: ["a"], next: 1, done: true, exitCode: 0, installed: true))
+    }
+
     func testSettingsStillLoadWhenTheConnectionRoutesFail() async throws {
         let settings = try Fixtures.text("settings.json")
         let client = makeClient { seen in seen.path == "/api/settings" ? .init(200, json: settings) : .init(500, json: #"{"error":"boom"}"#) }

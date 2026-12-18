@@ -413,7 +413,9 @@ public enum CoreWire {
         struct DTO: Decodable {
             var id: String; var displayName: String; var installed: Bool; var version: String?; var supported: String?
             var inRange: Bool?; var loggedIn: Bool?; var experimental: Bool; var versionAccepted: Bool
+            var install: InstallDTO?
         }
+        struct InstallDTO: Decodable { var kind: String; var command: String?; var url: String? }
         struct Info: Decodable { var id: String; var auth: String; var login: String }
         struct Settings: Decodable { var provider: String; var providers: [Info] }
         let rows = try decode([DTO].self, data)
@@ -425,8 +427,32 @@ public enum CoreWire {
             return ProviderStatus(id: r.id, displayName: r.displayName, installed: r.installed, version: r.version,
                                   testedRange: r.supported.flatMap(testedRange), inRange: r.inRange ?? false, loggedIn: r.loggedIn ?? true,
                                   experimental: r.experimental, versionAccepted: r.versionAccepted, loginCommand: info?.login ?? "",
-                                  authKind: info?.auth ?? "", isActive: s?.provider == r.id)
+                                  authKind: info?.auth ?? "", isActive: s?.provider == r.id, install: installOffer(r.install.map { ($0.kind, $0.command, $0.url) }))
         }
+    }
+
+    /// The core's `install` object. A page must be an https URL: anything else is not offered.
+    static func installOffer(_ raw: (kind: String, command: String?, url: String?)?) -> InstallOffer {
+        guard let raw else { return .none }
+        switch raw.kind {
+        case "npm", "brew":
+            guard let command = raw.command, !command.isEmpty else { return .none }
+            return .command(command, viaHomebrew: raw.kind == "brew")
+        case "page":
+            guard let text = raw.url, let url = URL(string: text), url.scheme == "https" else { return .none }
+            return .page(url)
+        default:
+            return .none
+        }
+    }
+
+    public static func installStatus(_ data: Data) throws -> InstallJobStatus {
+        struct DTO: Decodable {
+            var lines: [String]; var next: Int; var dropped: Bool; var done: Bool
+            var exitCode: Int?; var error: String?; var installed: Bool?
+        }
+        let r = try decode(DTO.self, data)
+        return InstallJobStatus(lines: r.lines, next: r.next, dropped: r.dropped, done: r.done, exitCode: r.exitCode, error: r.error, installed: r.installed)
     }
 
     /// ">=2.0.0 <3.0.0" → "2.0.0 to below 3.0.0".

@@ -179,6 +179,9 @@ public final class SettingsStore {
     @ObservationIgnored public var espeakLocations = ["/opt/homebrew/bin/espeak-ng", "/usr/local/bin/espeak-ng", "/opt/local/bin/espeak-ng"]
     @ObservationIgnored public var isExecutableFile: @Sendable (String) -> Bool = { FileManager.default.isExecutableFile(atPath: $0) }
 
+    /// Settings › Model: installing a CLI that is not on this Mac.
+    @ObservationIgnored public private(set) var installer: InstallStore!
+
     public init(client: any CoreClientProtocol, localCalendar: any LocalCalendarAccess = SystemCalendarAccess(),
                 localMail: any LocalMailAccess = SystemMailAccess(),
                 sleep: (@Sendable (Duration) async throws -> Void)? = nil) {
@@ -186,6 +189,7 @@ public final class SettingsStore {
         self.localCalendar = localCalendar
         self.localMail = localMail
         self.sleep = sleep
+        self.installer = InstallStore(client: client, sleep: sleep, onChange: { [weak self] in await self?.reloadProviders() })
     }
 
     public func refreshLaunchAtLogin() async {
@@ -637,6 +641,14 @@ public final class SettingsStore {
         do { try await client.setMode(mode); settings?.mode = mode; state?.mode = mode } catch { self.error = describe(error) }
     }
 
+    /// Reads `/api/providers` again, so a CLI installed outside Heron (or by the Install sheet) shows as installed.
+    public func reloadProviders() async {
+        if let fresh = try? await client.providers() {
+            providers = fresh
+            installer.noteProviders(fresh)
+        }
+    }
+
     public func select(provider: ProviderStatus) async {
         do { try await client.selectProvider(id: provider.id); await load() } catch { self.error = describe(error) }
     }
@@ -812,5 +824,152 @@ public final class FirstRunStore {
         _ = await persona.save()
         try? await client.setOnboarded()
         isFinished = true
+    }
+}
+
+
+// MARK: Install a missing CLI (Settings › Model)
+
+/// The Install sheet: shows the exact command, runs it through the core, streams the output, and re-detects.
+/// A page-only provider opens the vendor's page instead and waits for "Check again".
+@MainActor
+@Observable
+public final class InstallStore {
+    public enum Phase: Equatable, Sendable {
+        case idle
+        /// The sheet is open, showing the command, and nothing has run.
+        case confirming
+        case running
+        case finished(installed: Bool)
+        case failed(String)
+    }
+
+    /// The warning the sheet shows before Install runs.
+    public static let warning = "This runs third-party code from the package registry with access to your home folder. Heron runs only the command shown, and only when you press Install."
+    public static let homebrewNote = "Homebrew installs its current version of this formula; the version is not pinned."
+
+    let client: any CoreClientProtocol
+    public private(set) var provider: ProviderStatus?
+    public private(set) var phase: Phase = .idle
+    public private(set) var lines: [String] = []
+    /// Lines the core's buffer dropped before the app read them.
+    public private(set) var droppedLines = false
+    /// A page provider whose page was opened and is waiting for "Check again".
+    public private(set) var waitingForPage: String?
+    public var pollInterval: Duration = .milliseconds(500)
+    /// Opens a URL; the app sets `NSWorkspace.shared.open`.
+    @ObservationIgnored public var openURL: (URL) -> Void = { _ in }
+    @ObservationIgnored private let sleep: (@Sendable (Duration) async throws -> Void)?
+    @ObservationIgnored private let onChange: () async -> Void
+    @ObservationIgnored private var task: Task<Void, Never>?
+
+    init(client: any CoreClientProtocol, sleep: (@Sendable (Duration) async throws -> Void)?, onChange: @escaping () async -> Void) {
+        self.client = client
+        self.sleep = sleep
+        self.onChange = onChange
+    }
+
+    /// The command the sheet shows, or nil for a page provider.
+    public var command: String? {
+        if case .command(let text, _)? = provider?.install { return text }
+        return nil
+    }
+
+    public var showsHomebrewNote: Bool {
+        if case .command(_, true)? = provider?.install { return true }
+        return false
+    }
+
+    /// The sign-in command the sheet offers after a good install.
+    public var signInCommand: String? {
+        guard case .finished(installed: true) = phase, let text = provider?.loginCommand, !text.isEmpty else { return nil }
+        return text
+    }
+
+    public var isRunning: Bool { phase == .running }
+
+    /// Install pressed on a row. A command opens the sheet; a page opens the vendor's page.
+    public func begin(_ provider: ProviderStatus) {
+        guard !isRunning else { return }
+        switch provider.install {
+        case .command:
+            self.provider = provider
+            lines = []
+            droppedLines = false
+            phase = .confirming
+        case .page(let url):
+            waitingForPage = provider.id
+            openURL(url)
+        case .none:
+            break
+        }
+    }
+
+    /// Install pressed in the sheet: the one click that starts the install.
+    public func confirm() async {
+        guard phase == .confirming, let provider else { return }
+        phase = .running
+        do { try await client.startInstall(providerID: provider.id) } catch {
+            phase = .failed(describe(error))
+            return
+        }
+        task = Task { await self.poll(providerID: provider.id) }
+        await task?.value
+    }
+
+    private func poll(providerID: String) async {
+        var from = 0
+        while !Task.isCancelled {
+            do {
+                let status = try await client.installStatus(providerID: providerID, from: from)
+                lines += status.lines
+                if status.dropped { droppedLines = true }
+                from = status.next
+                if status.done {
+                    if let error = status.error {
+                        phase = .failed(error)
+                    } else {
+                        phase = .finished(installed: status.installed ?? false)
+                    }
+                    await onChange()
+                    return
+                }
+            } catch {
+                phase = .failed(describe(error))
+                return
+            }
+            do { if let sleep { try await sleep(pollInterval) } else { try await Task.sleep(for: pollInterval) } } catch { return }
+        }
+    }
+
+    /// Cancel in the sheet while running: the core stops the whole process group.
+    public func cancel() async {
+        guard let provider, phase == .running else { return }
+        do { try await client.cancelInstall(providerID: provider.id) } catch {
+            if case CoreError.notFound = error { return }
+            phase = .failed(describe(error))
+        }
+    }
+
+    /// Closes the sheet. A running install keeps running until Cancel; closing is refused then.
+    public func close() {
+        guard !isRunning else { return }
+        phase = .idle
+        provider = nil
+        lines = []
+    }
+
+    /// "Check again" after the vendor's page, and when the app becomes active again.
+    public func checkAgain() async { await onChange() }
+
+    /// The page wait ends once the provider shows as installed.
+    func noteProviders(_ providers: [ProviderStatus]) {
+        if let id = waitingForPage, providers.first(where: { $0.id == id })?.installed == true { waitingForPage = nil }
+    }
+
+    /// Re-detects when the app returns to the front, but only while a page install is waiting.
+    public func appBecameActive() async {
+        guard waitingForPage != nil else { return }
+        await onChange()
     }
 }
