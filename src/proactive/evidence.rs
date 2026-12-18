@@ -264,3 +264,7 @@ pub(crate) mod tests {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "../bug_props/proactive_evidence.rs"]
+mod bug_properties;

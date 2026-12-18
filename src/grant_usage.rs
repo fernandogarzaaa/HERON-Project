@@ -165,3 +165,7 @@ mod tests {
         assert_eq!(last_used(std::slice::from_ref(&cut), "shell:*", None).as_deref(), Some("1970-01-01T00:00:10Z"));
     }
 }
+
+#[cfg(test)]
+#[path = "bug_props/grant_usage.rs"]
+mod bug_properties;

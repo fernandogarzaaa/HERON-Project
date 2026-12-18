@@ -738,3 +738,7 @@ mod tests {
         assert!(text.contains("invalid_client") && !text.contains("CLIENT-SECRET"), "{text}");
     }
 }
+
+#[cfg(test)]
+#[path = "bug_props/teams_bot.rs"]
+mod bug_properties;
