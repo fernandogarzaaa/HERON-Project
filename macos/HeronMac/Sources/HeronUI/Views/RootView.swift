@@ -132,6 +132,11 @@ struct MainView: View {
                            text: "Heron is paused. It starts nothing on its own until you resume it. You can still ask it for things.",
                            actionTitle: "Resume", action: { Task { await model.setPaused(false) } })
             }
+            if model.coreStatus == .upgrading {
+                BannerView(kind: .info, text: "Starting Heron… (this can take a while after an update)",
+                           actionTitle: "Restart", action: { model.restartCore?() },
+                           secondaryTitle: "Quit", secondaryAction: { NSApp.terminate(nil) })
+            }
             if model.coreStatus == .restarted && !model.dismissedRestartBanner {
                 BannerView(kind: .info, text: "Heron restarted its core. If a reply was cut off, send it again.",
                            onDismiss: { model.dismissedRestartBanner = true })

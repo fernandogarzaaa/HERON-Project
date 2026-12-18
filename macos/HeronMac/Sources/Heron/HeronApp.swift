@@ -32,6 +32,7 @@ final class Runtime {
             for await status in statuses {
                 switch status {
                 case .starting: model.coreStatus = .starting
+                case .upgrading: model.coreStatus = .upgrading
                 case .running(let endpoint):
                     ShortcutBridge.remember(endpoint)
                     ComputerUseApp.coreChanged(endpoint)

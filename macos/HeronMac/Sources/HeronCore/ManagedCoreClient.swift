@@ -51,6 +51,9 @@ public final class ManagedCoreClient: CoreClientProtocol, @unchecked Sendable {
                 client = nil
                 down = nil
                 return ([], nil)
+            case .upgrading:
+                // Still the same start: calls already waiting keep waiting for the endpoint.
+                return ([], nil)
             case .running(let e), .restarted(let e):
                 let c = makeClient(e)
                 client = c
