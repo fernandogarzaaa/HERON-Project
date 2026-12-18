@@ -51,14 +51,20 @@ public struct RecipeNeed: Sendable, Equatable, Decodable, Identifiable {
     public var effect: String
     public var sentence: String
     public var waits: Bool
+    /// An agent step: each action is checked when it runs, so the preview cannot say it is quiet.
+    public var perCall: Bool
     public var id: String { step }
 
-    public init(step: String, tool: String, effect: String, sentence: String, waits: Bool) {
+    /// The tag the recipe sheet shows beside an agent step.
+    public static let perCallTag = "checked each time"
+
+    public init(step: String, tool: String, effect: String, sentence: String, waits: Bool, perCall: Bool = false) {
         self.step = step
         self.tool = tool
         self.effect = effect
         self.sentence = sentence
         self.waits = waits
+        self.perCall = perCall
     }
 }
 

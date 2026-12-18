@@ -865,6 +865,10 @@ public final class InstallStore {
     /// The warning the sheet shows before Install runs.
     public static let warning = "This runs third-party code from the package registry with access to your home folder. Heron runs only the command shown, and only when you press Install."
     public static let homebrewNote = "Homebrew installs its current version of this formula; the version is not pinned."
+    /// Shown when the command runs the package's lifecycle scripts. Those scripts execute during install.
+    public static let scriptsWarning = "This package's install scripts will run. They execute code during install and can read your home folder and Keychain. Heron runs them only because this package does not install a working command without them."
+    /// Shown when npm is invoked with `--ignore-scripts`.
+    public static let scriptsSkipped = "npm is run with --ignore-scripts, so this package's install scripts do not run."
 
     let client: any CoreClientProtocol
     public private(set) var provider: ProviderStatus?
@@ -889,14 +893,22 @@ public final class InstallStore {
 
     /// The command the sheet shows, or nil for a page provider.
     public var command: String? {
-        if case .command(let text, _)? = provider?.install { return text }
+        if case .command(let text, _, _)? = provider?.install { return text }
         return nil
     }
 
     public var showsHomebrewNote: Bool {
-        if case .command(_, true)? = provider?.install { return true }
+        if case .command(_, true, _)? = provider?.install { return true }
         return false
     }
+
+    /// The package's install scripts run. The sheet says so before Install.
+    public var showsScriptWarning: Bool {
+        if case .command(_, _, true)? = provider?.install { return true }
+        return false
+    }
+
+    public var showsScriptsSkipped: Bool { command?.contains("--ignore-scripts") == true }
 
     /// The sign-in command the sheet offers after a good install.
     public var signInCommand: String? {

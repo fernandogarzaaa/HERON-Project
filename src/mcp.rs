@@ -309,8 +309,8 @@ async fn serve_with<R: AsyncBufRead + Unpin, W: AsyncWrite + Unpin>(reader: R, m
                         before_call();
                         let (effect, summary, target) = (tool.risk(&args, ctx), tool.summary(&args), tool.read_target(&args, ctx));
                         let mut verdict = policy.decide(&crate::permissions::Call { tool: name, summary: &summary, effect, read_target: target.as_deref() }, ctx);
-                        // D2 lets Heron keep its own notes after reading outside content. An unpinned
-                        // caller is the outside party itself, so what it asks Heron to keep still waits (M-2).
+                        // D2 lets Heron add a task after reading outside content. An unpinned caller is the
+                        // outside party itself, so a task it asks Heron to keep still waits (M-2).
                         if verdict == crate::permissions::Verdict::Allow && !caller_is_pinned(&ctx.cfg, MCP_SERVE_NAME) && crate::permissions::own_state_write(name, effect) {
                             verdict = crate::permissions::Verdict::Ask;
                         }

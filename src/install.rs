@@ -43,10 +43,36 @@ const KEEP_LINES: usize = 500;
 const MAX_LINE: usize = 64 * 1024;
 const KEEP_FINISHED: Duration = Duration::from_secs(600);
 
-/// `["npm", "install", "-g", "pkg@version"]` or `["brew", "install", formula]`. None for a page.
+/// These pinned packages replace a placeholder binary in `postinstall` (checked on the registry
+/// 2026-12-18): `@anthropic-ai/claude-code@2.1.352` (`install.cjs`) and `@opencode/cli@2.6.3`
+/// (`postinstall.mjs`). Without that script the command npm puts on `PATH` is not the real CLI.
+/// The other npm rows ship a JavaScript launcher and have no `install` or `postinstall` script, or
+/// (cline) only cache a binary that launcher already finds, so they install with `--ignore-scripts`.
+pub fn npm_requires_lifecycle_scripts(package: &str) -> bool {
+    matches!(package, "@anthropic-ai/claude-code" | "@opencode/cli")
+}
+
+/// Whether this install runs the package's lifecycle scripts.
+pub fn install_runs_scripts(method: &InstallMethod) -> bool {
+    match method {
+        InstallMethod::Npm { package, .. } => npm_requires_lifecycle_scripts(package),
+        InstallMethod::Brew { .. } | InstallMethod::Page { .. } | InstallMethod::NoInstaller => false,
+    }
+}
+
+/// `["npm", "install", "-g", "--ignore-scripts", "pkg@version"]`, or without `--ignore-scripts`
+/// when the package cannot install a working command otherwise. `["brew", "install", formula]`.
+/// None for a page.
 pub fn install_command(method: &InstallMethod) -> Option<Vec<String>> {
     match method {
-        InstallMethod::Npm { package, version } => Some(vec!["npm".into(), "install".into(), "-g".into(), format!("{package}@{version}")]),
+        InstallMethod::Npm { package, version } => {
+            let mut cmd = vec!["npm".into(), "install".into(), "-g".into()];
+            if !npm_requires_lifecycle_scripts(package) {
+                cmd.push("--ignore-scripts".into());
+            }
+            cmd.push(format!("{package}@{version}"));
+            Some(cmd)
+        }
         InstallMethod::Brew { formula } => Some(vec!["brew".into(), "install".into(), (*formula).into()]),
         InstallMethod::Page { .. } | InstallMethod::NoInstaller => None,
     }
@@ -365,9 +391,23 @@ mod tests {
         for spec in providers() {
             let got = install_command_for(spec.id);
             match spec.install {
-                InstallMethod::Npm { package, version } => assert_eq!(got, Some(argv(&["npm", "install", "-g", &format!("{package}@{version}")])), "{}", spec.id),
-                InstallMethod::Brew { formula } => assert_eq!(got, Some(argv(&["brew", "install", formula])), "{}", spec.id),
-                InstallMethod::Page { .. } | InstallMethod::NoInstaller => assert_eq!(got, None, "{}", spec.id),
+                InstallMethod::Npm { package, version } => {
+                    let mut expect = argv(&["npm", "install", "-g"]);
+                    if !npm_requires_lifecycle_scripts(package) {
+                        expect.push("--ignore-scripts".into());
+                    }
+                    expect.push(format!("{package}@{version}"));
+                    assert_eq!(got, Some(expect), "{}", spec.id);
+                    assert_eq!(install_runs_scripts(&spec.install), npm_requires_lifecycle_scripts(package), "{}", spec.id);
+                }
+                InstallMethod::Brew { formula } => {
+                    assert_eq!(got, Some(argv(&["brew", "install", formula])), "{}", spec.id);
+                    assert!(!install_runs_scripts(&spec.install), "{}", spec.id);
+                }
+                InstallMethod::Page { .. } | InstallMethod::NoInstaller => {
+                    assert_eq!(got, None, "{}", spec.id);
+                    assert!(!install_runs_scripts(&spec.install), "{}", spec.id);
+                }
             }
         }
         for not_in_table in ["", "nope", "claude-cli; rm -rf ~", "@evil/pkg", "../claude-cli", "CLAUDE-CLI"] {
@@ -385,7 +425,10 @@ mod tests {
             }
             seen += 1;
             assert_eq!(&cmd[1..3], &argv(&["install", "-g"])[..], "{}", spec.id);
-            let (name, version) = cmd[3].rsplit_once('@').unwrap_or_else(|| panic!("{}: {}", spec.id, cmd[3]));
+            let package = cmd.last().unwrap();
+            let needs_scripts = npm_requires_lifecycle_scripts(package.rsplit_once('@').unwrap().0);
+            assert_eq!(cmd.iter().any(|a| a == "--ignore-scripts"), !needs_scripts, "{}", spec.id);
+            let (name, version) = package.rsplit_once('@').unwrap_or_else(|| panic!("{}: {}", spec.id, package));
             assert!(!name.is_empty(), "{}", spec.id);
             let parts: Vec<&str> = version.split('.').collect();
             assert!(parts.len() == 3 && parts.iter().all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit())), "{}: not an exact version: {version}", spec.id);

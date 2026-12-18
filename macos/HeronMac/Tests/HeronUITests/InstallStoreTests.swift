@@ -29,10 +29,26 @@ final class InstallStoreTests: XCTestCase {
         XCTAssertEqual(qwen.rowState, .notInstalled)
         settings.installer.begin(qwen)
         XCTAssertEqual(settings.installer.phase, .confirming)
-        XCTAssertEqual(settings.installer.command, "npm install -g @qwen-code/qwen-code@0.30.6")
+        XCTAssertEqual(settings.installer.command, "npm install -g --ignore-scripts @qwen-code/qwen-code@0.30.6")
         XCTAssertTrue(InstallStore.warning.contains("third-party code"))
         XCTAssertTrue(InstallStore.warning.contains("home folder"))
+        XCTAssertTrue(settings.installer.showsScriptsSkipped)
+        XCTAssertFalse(settings.installer.showsScriptWarning)
+        XCTAssertTrue(InstallStore.scriptsSkipped.contains("--ignore-scripts"))
         XCTAssertEqual(client.recordedInstallCalls, [], "opening the sheet runs nothing")
+    }
+
+    func test_installSheetWarnsWhenThePackageRunsScripts() async throws {
+        let (_, settings) = await makeStore()
+        let claude = ProviderStatus(id: "claude-cli", displayName: "Claude Code", installed: false, version: nil, testedRange: nil,
+                                    inRange: false, loggedIn: false, experimental: false, versionAccepted: false,
+                                    loginCommand: "claude auth login", authKind: "subscription", isActive: false,
+                                    install: .command("npm install -g @anthropic-ai/claude-code@2.1.352", viaHomebrew: false, runsInstallScripts: true))
+        settings.installer.begin(claude)
+        XCTAssertTrue(settings.installer.showsScriptWarning)
+        XCTAssertFalse(settings.installer.showsScriptsSkipped)
+        XCTAssertTrue(InstallStore.scriptsWarning.contains("install scripts"))
+        XCTAssertTrue(InstallStore.scriptsWarning.contains("Keychain"))
     }
 
     func test_installStreamsOutput() async throws {

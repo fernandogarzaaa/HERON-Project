@@ -174,6 +174,7 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
             var s = PreviewSession(id: id, title: title, now: now)
             for n in 0..<messages { s.append(role: n.isMultiple(of: 2) ? "user" : "assistant", content: "…", now: now) }
             s.summary.origin = origin
+            s.detail.origin = origin
             s.detail.tainted = origin != SessionSummary.typedOrigin
             d.sessions[id] = s
         }

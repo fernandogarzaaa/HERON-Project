@@ -1,5 +1,8 @@
 target/
 dist/
-# skein: agent worktrees and evidence logs are local scratch
+# skein: agent worktrees, evidence logs and graph bookkeeping are local scratch
 .skein/worktrees/
 .skein/evidence/
+.skein/graph.json
+.skein/graph.meta.json
+.skein/log.ndjson
