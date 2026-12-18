@@ -104,6 +104,9 @@ public protocol CoreClientProtocol: Sendable {
     func acceptRiskNotice(version: Int) async throws
     func providers() async throws -> [ProviderStatus]                        // GET /api/providers
     func acceptProviderVersion(id: String, version: String) async throws     // POST /api/providers/{id}/accept-version
+    func startInstall(providerID: String) async throws                       // POST /api/providers/{id}/install (owner only)
+    func installStatus(providerID: String, from: Int) async throws -> InstallJobStatus   // GET /api/providers/{id}/install?from=N
+    func cancelInstall(providerID: String) async throws                      // DELETE /api/providers/{id}/install
     func selectProvider(id: String) async throws                             // POST /api/settings
     func setOnboarded() async throws                                         // POST /api/onboarded
 

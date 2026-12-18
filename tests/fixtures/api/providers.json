@@ -4,6 +4,11 @@
     "experimental": false,
     "id": "claude-cli",
     "in_range": null,
+    "install": {
+      "command": "npm install -g @anthropic-ai/claude-code@2.1.352",
+      "kind": "npm",
+      "url": null
+    },
     "installed": true,
     "logged_in": false,
     "supported": null,
@@ -15,6 +20,11 @@
     "experimental": false,
     "id": "codex-cli",
     "in_range": null,
+    "install": {
+      "command": "npm install -g @openai/codex@0.179.0",
+      "kind": "npm",
+      "url": null
+    },
     "installed": true,
     "logged_in": false,
     "supported": null,
@@ -26,6 +36,11 @@
     "experimental": false,
     "id": "cursor-cli",
     "in_range": null,
+    "install": {
+      "command": null,
+      "kind": "page",
+      "url": "https://cursor.com/cli"
+    },
     "installed": false,
     "logged_in": null,
     "supported": null,
@@ -37,6 +52,11 @@
     "experimental": true,
     "id": "grok-cli",
     "in_range": null,
+    "install": {
+      "command": null,
+      "kind": "none",
+      "url": null
+    },
     "installed": false,
     "logged_in": null,
     "supported": null,
@@ -48,6 +68,11 @@
     "experimental": false,
     "id": "opencode-cli",
     "in_range": null,
+    "install": {
+      "command": null,
+      "kind": "none",
+      "url": null
+    },
     "installed": true,
     "logged_in": null,
     "supported": null,
@@ -59,6 +84,11 @@
     "experimental": false,
     "id": "antigravity-cli",
     "in_range": null,
+    "install": {
+      "command": null,
+      "kind": "none",
+      "url": null
+    },
     "installed": false,
     "logged_in": null,
     "supported": null,
@@ -70,6 +100,11 @@
     "experimental": true,
     "id": "cline-cli",
     "in_range": null,
+    "install": {
+      "command": null,
+      "kind": "none",
+      "url": null
+    },
     "installed": false,
     "logged_in": null,
     "supported": null,
@@ -81,6 +116,11 @@
     "experimental": false,
     "id": "copilot-cli",
     "in_range": null,
+    "install": {
+      "command": null,
+      "kind": "none",
+      "url": null
+    },
     "installed": false,
     "logged_in": null,
     "supported": null,
@@ -92,6 +132,11 @@
     "experimental": false,
     "id": "qwen-cli",
     "in_range": null,
+    "install": {
+      "command": null,
+      "kind": "none",
+      "url": null
+    },
     "installed": false,
     "logged_in": null,
     "supported": null,
@@ -103,6 +148,11 @@
     "experimental": false,
     "id": "gemini-cli",
     "in_range": null,
+    "install": {
+      "command": null,
+      "kind": "none",
+      "url": null
+    },
     "installed": true,
     "logged_in": null,
     "supported": null,
@@ -114,6 +164,11 @@
     "experimental": true,
     "id": "pi-cli",
     "in_range": null,
+    "install": {
+      "command": null,
+      "kind": "none",
+      "url": null
+    },
     "installed": false,
     "logged_in": null,
     "supported": null,
@@ -125,6 +180,11 @@
     "experimental": true,
     "id": "fx-cli",
     "in_range": null,
+    "install": {
+      "command": null,
+      "kind": "none",
+      "url": null
+    },
     "installed": false,
     "logged_in": null,
     "supported": null,
@@ -136,6 +196,11 @@
     "experimental": true,
     "id": "kiro-cli",
     "in_range": null,
+    "install": {
+      "command": null,
+      "kind": "none",
+      "url": null
+    },
     "installed": false,
     "logged_in": null,
     "supported": null,
@@ -147,6 +212,11 @@
     "experimental": true,
     "id": "muse-cli",
     "in_range": null,
+    "install": {
+      "command": null,
+      "kind": "none",
+      "url": null
+    },
     "installed": true,
     "logged_in": null,
     "supported": null,
@@ -158,6 +228,11 @@
     "experimental": true,
     "id": "goose-cli",
     "in_range": null,
+    "install": {
+      "command": null,
+      "kind": "none",
+      "url": null
+    },
     "installed": false,
     "logged_in": null,
     "supported": null,
@@ -169,6 +244,11 @@
     "experimental": true,
     "id": "custom-cli",
     "in_range": null,
+    "install": {
+      "command": null,
+      "kind": "none",
+      "url": null
+    },
     "installed": false,
     "logged_in": null,
     "supported": null,

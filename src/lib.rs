@@ -12,6 +12,7 @@ pub mod browser;
 pub mod channel;
 pub mod channel_pair;
 pub mod cli_llm;
+pub mod install;
 pub mod code_mode;
 pub mod computer;
 pub mod config;

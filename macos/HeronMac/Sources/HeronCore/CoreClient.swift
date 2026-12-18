@@ -424,6 +424,14 @@ public final class CoreClient: CoreClientProtocol, Sendable {
         try await send("POST", "/providers/\(segment(id))/accept-version", body: ["version": version])
     }
 
+    public func startInstall(providerID: String) async throws { try await send("POST", "/providers/\(segment(providerID))/install") }
+
+    public func installStatus(providerID: String, from: Int) async throws -> InstallJobStatus {
+        try CoreWire.installStatus(try await send("GET", "/providers/\(segment(providerID))/install", query: [URLQueryItem(name: "from", value: String(from))]))
+    }
+
+    public func cancelInstall(providerID: String) async throws { try await send("DELETE", "/providers/\(segment(providerID))/install") }
+
     public func selectProvider(id: String) async throws { try await send("POST", "/settings", body: ["provider": id]) }
     public func setOnboarded() async throws { try await send("POST", "/onboarded", body: [:]) }
 

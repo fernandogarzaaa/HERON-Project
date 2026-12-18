@@ -123,11 +123,13 @@ pub struct ServerState {
     /// Runs in progress, by conversation, with their run id: a run that is finishing can never
     /// clear the entry of the one that followed it. Only `POST /api/cancel` aborts a run.
     running: Mutex<HashMap<String, (String, tokio::task::JoinHandle<()>)>>,
+    /// The one CLI install job (owner routes only).
+    installs: crate::install::Installs,
 }
 
 impl ServerState {
     fn new(app: Arc<App>, token: String, loopback_only: bool, oauth_http: crate::oauth::ProviderHttp) -> Arc<ServerState> {
-        Arc::new(ServerState { app, token, loopback_only, approvals: Default::default(), oauth_pending: Default::default(), oauth_transition: Default::default(), oauth_http, running: Default::default() })
+        Arc::new(ServerState { app, token, loopback_only, approvals: Default::default(), oauth_pending: Default::default(), oauth_transition: Default::default(), oauth_http, running: Default::default(), installs: crate::install::Installs::real() })
     }
 
     /// The run is over: clear its entry. False when a cancel got there first, in which case the
@@ -240,9 +242,14 @@ pub(crate) fn router_with_http(app: Arc<App>, token: String, loopback_only: bool
 }
 
 fn build_router(app: Arc<App>, token: String, loopback_only: bool, http: crate::oauth::ProviderHttp) -> Router {
+    build_router_with_installs(app, token, loopback_only, http, crate::install::Installs::real())
+}
+
+fn build_router_with_installs(app: Arc<App>, token: String, loopback_only: bool, http: crate::oauth::ProviderHttp, installs: crate::install::Installs) -> Router {
     // The Mac app's driver reaches the computer tools through this home's bridge (computer/bridge.rs).
     crate::computer::bridge::attach(&app.cfg().home, app.events.clone());
-    let state = ServerState::new(app, token, loopback_only, http);
+    let mut state = ServerState::new(app, token, loopback_only, http);
+    Arc::get_mut(&mut state).expect("the state is not shared yet").installs = installs;
     let api = Router::new()
         .route("/state", get(get_state))
         .route("/sessions", get(list_sessions).post(new_session))
@@ -339,6 +346,7 @@ fn build_router(app: Arc<App>, token: String, loopback_only: bool, http: crate::
         .route("/risk-notice", get(get_risk_notice).post(accept_risk_notice))
         .route("/providers", get(list_providers))
         .route("/providers/{id}/accept-version", post(accept_provider_version))
+        .route("/providers/{id}/install", post(start_install).get(get_install).delete(cancel_install))
         .route("/grants", get(list_grants).delete(revoke_grant))
         .route("/session-grants", get(list_session_grants).delete(revoke_session_grant))
         .route("/skills", get(list_skills))
@@ -1582,10 +1590,71 @@ async fn list_providers(State(st): S) -> ApiResult {
                 "supported": spec.supported.map(|r| format!(">={}.{}.{} <{}.{}.{}", r.min.0, r.min.1, r.min.2, r.below.0, r.below.1, r.below.2)),
                 "in_range": in_range, "logged_in": status.logged_in, "experimental": spec.experimental,
                 "version_accepted": version.is_some() && accepted.is_some() && accepted == version,
+                "install": install_json(spec),
             })
         })
         .collect();
     Ok(Json(json!(items)))
+}
+
+/// What the Settings screen shows for a missing CLI: the exact command (npm or Homebrew), or the
+/// vendor's page. Built from the table only.
+fn install_json(spec: &crate::cli_llm::CliSpec) -> Value {
+    use crate::install::InstallMethod;
+    let command = crate::install::install_command(&spec.install).map(|c| c.join(" "));
+    match spec.install {
+        InstallMethod::Npm { .. } => json!({"kind": "npm", "command": command, "url": null}),
+        InstallMethod::Brew { .. } => json!({"kind": "brew", "command": command, "url": null}),
+        InstallMethod::Page { url } => json!({"kind": "page", "command": null, "url": url}),
+        InstallMethod::NoInstaller => json!({"kind": "none", "command": null, "url": null}),
+    }
+}
+
+/// Owner only. Installs the provider's CLI with the command in Heron's own table. No tool calls
+/// this route, so a model never starts an install.
+async fn start_install(State(st): S, Path(id): Path<String>, headers: HeaderMap) -> std::result::Result<(StatusCode, Json<Value>), ApiError> {
+    use crate::install::StartError;
+    local_connector_admin(&st, &headers)?;
+    let Some(spec) = crate::cli_llm::spec_for(&id) else { return Err(ApiError(StatusCode::NOT_FOUND, "Unknown provider.".into())) };
+    match st.installs.start(&spec) {
+        Ok(job) => {
+            st.app.store.audit("providers", "provider.install", &id, "user-local", &crate::install::install_command(&spec.install).map(|c| c.join(" ")).unwrap_or_default());
+            Ok((StatusCode::ACCEPTED, Json(json!({"job": job}))))
+        }
+        Err(StartError::PageOnly(Some(url))) => Err(bad(&format!("Heron does not run an installer for {}. Install it from {url}.", spec.display_name))),
+        Err(StartError::PageOnly(None)) => Err(bad(&format!("There is nothing for Heron to install for {}.", spec.display_name))),
+        Err(StartError::Busy) => Err(ApiError(StatusCode::CONFLICT, "Another install is running. Wait for it or cancel it.".into())),
+        Err(StartError::Needs { need: "node", url }) => Err(ApiError(StatusCode::CONFLICT, format!("Installing needs Node.js and npm, which Heron could not find. Install Node.js from {url}, then try again."))),
+        Err(StartError::Needs { url, .. }) => Err(ApiError(StatusCode::CONFLICT, format!("Installing needs Homebrew, which Heron could not find. Install it from {url}, then try again."))),
+        Err(StartError::Spawn(e)) => Err(ApiError(StatusCode::INTERNAL_SERVER_ERROR, format!("The install could not start: {e}"))),
+    }
+}
+
+#[derive(Deserialize)]
+struct InstallPoll {
+    #[serde(default)]
+    from: usize,
+}
+
+async fn get_install(State(st): S, Path(id): Path<String>, headers: HeaderMap, axum::extract::Query(q): axum::extract::Query<InstallPoll>) -> ApiResult {
+    local_connector_admin(&st, &headers)?;
+    if crate::cli_llm::spec_for(&id).is_none() {
+        return Err(ApiError(StatusCode::NOT_FOUND, "Unknown provider.".into()));
+    }
+    st.installs.status(&id, q.from).map(Json).ok_or_else(|| ApiError(StatusCode::NOT_FOUND, "No install for this provider.".into()))
+}
+
+async fn cancel_install(State(st): S, Path(id): Path<String>, headers: HeaderMap) -> std::result::Result<StatusCode, ApiError> {
+    local_connector_admin(&st, &headers)?;
+    if crate::cli_llm::spec_for(&id).is_none() {
+        return Err(ApiError(StatusCode::NOT_FOUND, "Unknown provider.".into()));
+    }
+    if st.installs.cancel(&id) {
+        st.app.store.audit("providers", "provider.install_cancel", &id, "user-local", "");
+        Ok(StatusCode::NO_CONTENT)
+    } else {
+        Err(ApiError(StatusCode::NOT_FOUND, "No install is running for this provider.".into()))
+    }
 }
 
 #[derive(Deserialize)]
@@ -3370,6 +3439,115 @@ mod tests {
         let served = router_with_http(app.clone(), "test-token".into(), loopback_only, http);
         tokio::spawn(async move { axum::serve(Pipes(incoming), served).await });
         Harness { dir, app, connect }
+    }
+
+    /// The server over `router` with a fake install runner.
+    fn serve_app_with_installs(dir: tempfile::TempDir, app: Arc<App>, installs: crate::install::Installs) -> Harness {
+        let (connect, incoming) = tokio::sync::mpsc::unbounded_channel();
+        let bind = app.cfg().server.bind.clone();
+        let loopback_only = matches!(bind.as_str(), "127.0.0.1" | "localhost" | "::1");
+        let served = build_router_with_installs(app.clone(), "test-token".into(), loopback_only, crate::oauth::ProviderHttp::Live, installs);
+        tokio::spawn(async move { axum::serve(Pipes(incoming), served).await });
+        Harness { dir, app, connect }
+    }
+
+    async fn install_harness(installs: crate::install::Installs, tweak: impl FnOnce(&mut Config)) -> Harness {
+        let h = harness(scripted(vec![]), true, tweak).await;
+        let Harness { dir, app, .. } = h;
+        serve_app_with_installs(dir, app, installs)
+    }
+
+    struct SleepRunner {
+        tools: bool,
+    }
+
+    impl crate::install::InstallRunner for SleepRunner {
+        fn resolve(&self, tool: &str) -> Option<std::path::PathBuf> {
+            self.tools.then(|| std::path::PathBuf::from(format!("/fake/bin/{tool}")))
+        }
+        fn spawn(&self, _p: &std::path::Path, _a: &[String], _e: &[(String, String)]) -> std::io::Result<tokio::process::Child> {
+            let mut cmd = tokio::process::Command::new("/bin/sh");
+            cmd.arg("-c").arg("echo started; sleep 30").stdin(std::process::Stdio::null()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped());
+            #[cfg(unix)]
+            cmd.process_group(0);
+            cmd.spawn()
+        }
+        fn detect(&self, _b: &str) -> Option<std::path::PathBuf> {
+            None
+        }
+        fn parent_env(&self, _k: &str) -> Option<String> {
+            None
+        }
+    }
+
+    fn sleeping(tools: bool) -> crate::install::Installs {
+        crate::install::Installs::new(Arc::new(SleepRunner { tools }))
+    }
+
+    #[tokio::test]
+    async fn install_route_refused_from_another_device() {
+        let h = install_harness(sleeping(true), |c| c.server.bind = "0.0.0.0".into()).await;
+        for method in ["POST", "GET", "DELETE"] {
+            assert_eq!(h.send(method, "/providers/claude-cli/install", Value::Null).await.status, 403, "{method}");
+        }
+        assert!(!another_device_may_call(&axum::http::Method::POST, "/api/providers/claude-cli/install"));
+        assert!(!another_device_may_call(&axum::http::Method::DELETE, "/api/providers/claude-cli/install"));
+    }
+
+    #[tokio::test]
+    async fn install_route_404_unknown() {
+        let h = install_harness(sleeping(true), |_| {}).await;
+        for method in ["POST", "GET", "DELETE"] {
+            assert_eq!(h.send(method, "/providers/not-a-provider/install", Value::Null).await.status, 404, "{method}");
+        }
+        assert_eq!(h.send("GET", "/providers/claude-cli/install", Value::Null).await.status, 404, "no job yet");
+        assert_eq!(h.send("DELETE", "/providers/claude-cli/install", Value::Null).await.status, 404, "nothing to cancel");
+    }
+
+    #[tokio::test]
+    async fn install_route_400_for_a_page_method() {
+        let h = install_harness(sleeping(true), |_| {}).await;
+        for id in ["cursor-cli", "custom-cli"] {
+            let r = h.send("POST", &format!("/providers/{id}/install"), Value::Null).await;
+            assert_eq!(r.status, 400, "{id}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn install_route_409_when_busy() {
+        let h = install_harness(sleeping(true), |_| {}).await;
+        let first = h.send("POST", "/providers/claude-cli/install", Value::Null).await;
+        assert_eq!(first.status, 202);
+        let second = h.send("POST", "/providers/codex-cli/install", Value::Null).await;
+        assert_eq!(second.status, 409);
+        let polled = h.json("GET", "/providers/claude-cli/install?from=0", Value::Null).await;
+        assert_eq!(polled["done"], false);
+        let cancelled = h.send("DELETE", "/providers/claude-cli/install", Value::Null).await;
+        assert_eq!(cancelled.status, 204);
+    }
+
+    #[tokio::test]
+    async fn install_route_409_without_npm() {
+        let h = install_harness(sleeping(false), |_| {}).await;
+        let r = h.send("POST", "/providers/claude-cli/install", Value::Null).await;
+        assert_eq!(r.status, 409);
+        let brew = h.send("POST", "/providers/goose-cli/install", Value::Null).await;
+        assert_eq!(brew.status, 409);
+    }
+
+    #[tokio::test]
+    async fn provider_list_names_each_install_method() {
+        let h = install_harness(sleeping(true), |_| {}).await;
+        let list = h.json("GET", "/providers", Value::Null).await;
+        let find = |id: &str| list.as_array().unwrap().iter().find(|p| p["id"] == id).unwrap_or_else(|| panic!("{id}")).clone();
+        assert_eq!(find("claude-cli")["install"]["kind"], "npm");
+        assert_eq!(find("claude-cli")["install"]["command"], "npm install -g @anthropic-ai/claude-code@2.1.352");
+        assert_eq!(find("goose-cli")["install"]["kind"], "brew");
+        assert_eq!(find("cursor-cli")["install"]["kind"], "page");
+        assert_eq!(find("cursor-cli")["install"]["url"], "https://cursor.com/cli");
+        assert_eq!(find("cursor-cli")["install"]["command"], Value::Null);
+        assert_eq!(find("custom-cli")["install"]["kind"], "none");
     }
 
     #[tokio::test]
