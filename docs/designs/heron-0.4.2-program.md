@@ -19,7 +19,7 @@
 
 | Doc | Status | Work units | What it covers |
 |---|---|---|---|
-| [heron-0.4.2-small-features.md](heron-0.4.2-small-features.md) | Partly built (F00-F03, F05 CLI half, F08 single-provider slice on pushed branches, not merged); rest draft | 21 | Bulk delete, expiry, scheduled runs out of the sidebar, Don't-ask UI, install buttons, client IDs in CI and MCP presets, Google secret at runtime, capabilities block |
+| [heron-0.4.2-small-features.md](heron-0.4.2-small-features.md) | Partly built (F00-F03; F05 except the preset research F05v-presets; F08 single-provider slice), merged into `integration/0.4.2`, not `main`; rest draft | 21 | Bulk delete, expiry, scheduled runs out of the sidebar, Don't-ask UI, install buttons, client IDs in CI and MCP presets, Google secret at runtime, capabilities block |
 | [heron-providers.md](heron-providers.md) (C1) | Draft, refreshed | 17 | Provider keys, CLI detection, model refs and routing: the base of per-agent model |
 | [heron-model-hub.md](heron-model-hub.md) (umbrella) | Draft, refreshed | 9 | Shared glossary, gates, owner-only routes, build order for C1-C6 |
 | [heron-marketplaces-and-plugins.md](heron-marketplaces-and-plugins.md) (C5) | Draft, revision 2 | 14 | Plugins tab: MCP registry, private servers, data-only bundles |
@@ -34,8 +34,8 @@ Schema step numbers are assigned by the coordinator in this order: 12 Agent Link
 
 1. **Bug units first** (coordinator's list from `heron-0.4.1-audit.md` and `heron-audit-2026-12-18.md`): signing and Keychain (A1 stable identity, A2 key cache, B1 no key minting), the 401 config check, the open review items, then the rest. U03 (B2 foreign-key deletes) and U04 (permission side of Don't ask, including D2) are prerequisites below.
 2. **Agent Link Phase 2** (schema 12).
-3. **Small features, quick wins:** F06a and F06b (client IDs in release CI, owner sets the variables; the Microsoft variable is on hold), F07, F09. F00 is built on `feat/conversations-expiry`.
-4. **Small features, the rest:** F04 (after U04), F05v-presets, F06c-d. Built on pushed branches stacked on `integration/0.4.2` (owner cleared them 2026-12-17): F01, F02 and F03 on `feat/conversations-expiry`; F05v-cli and F05 on `feat/install-buttons`.
+3. **Small features, quick wins:** F06a and F06b (client IDs in release CI, owner sets the variables; the Microsoft variable is on hold), F07, F09 (both after F04a in the `src/**` chain). F00 is built on `feat/conversations-expiry`.
+4. **Small features, the rest:** F04 (after U04), F05v-presets, F06c-d. Built on pushed branches merged into `integration/0.4.2` (owner cleared them 2026-12-17): F01, F02 and F03 on `feat/conversations-expiry`; F05v-cli and F05 on `feat/install-buttons`.
 5. **Per-agent model:** a single-provider slice (small-features F08a, F08b) is built on `feat/per-agent-model`; the `NamedAgent.model` field it adds is an owner call recorded in the umbrella. Then C1 P0-P7, P12-P14 (schema 14), then C1 P8, P9, P11; then C3 B1-B7, B8-B10 (F5) and B11-B15 (F6) after C3 is refreshed.
 6. **Plugins tab:** C5 M1-M13 (7a, 7b). Needs umbrella U.R and C1.P3.
 7. **Self-evolution Graph 1** (schema 15): failure log, lessons, measures, pane.

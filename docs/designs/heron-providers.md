@@ -5,7 +5,7 @@
 * **Status:** Draft, revised after Goldfish review (`reviews/heron-model-hub/providers/goldfish_review_report.md`), refreshed 2026-12-18 (revision 2). Nothing here is built.
 * **Read at:** `main` = `d6ce86d0` (v0.4.1). Line numbers were refreshed to that commit where the cited line still exists; a few that could not be matched keep their `28fa551b` numbers.
 * **Revision 2 (2026-12-18):**
-  * **Per-agent model** (audit Item 1) is this doc's registry and model refs (P1-P7) plus C3's bot creator (F5, `heron-bots.md` B8-B10) and bot calls (F6, B11-B15). No separate design; [heron-0.4.2-small-features.md](heron-0.4.2-small-features.md) F08 only points here.
+  * **Per-agent model** (audit Item 1) is this doc's registry and model refs (P1-P7) plus C3's bot creator (F5, `heron-bots.md` B8-B10) and bot calls (F6, B11-B15). No separate design. [heron-0.4.2-small-features.md](heron-0.4.2-small-features.md) F08 built a single-provider slice ahead of this doc (`NamedAgent.model`, a bare model on the default provider, chosen by `Agent::turn_pin`; in `integration/0.4.2`, not `main`); P2, P5 and P7 keep it as a pin source until C3.B8 moves it into `BotProfile.model`.
   * **Schema number.** `to_vN` is taken on `main` (suggestion cards, #224); `STEPS` holds 11 steps. Agent Link Phase 2 takes step 12 and 0.4.2 F00 step 13, so P1's step is assigned by the coordinator (`to_vN`, gate line `STEPS: vN reserved for C1.P1`).
   * **Already on `main`:** #236 added API-key models for OpenAI and Anthropic in Settings › Model (Mac `APIKeyModelStore`, a `src/server.rs` route). It still stores the one legacy key; P3's migration must read what #236 saves. Audit D1 suspects OpenAI chats fail because the core always sends `max_tokens` (`src/llm.rs:146-155`); PT-1 (P0) checks it per row.
   * **Install buttons** for missing CLIs are 0.4.2 F05, built on `feat/install-buttons` (not merged): `CliSpec.install_hint` is replaced by `install: InstallMethod` (`src/install.rs`). P6 rebases onto it.
@@ -62,6 +62,7 @@ These are terms beyond the umbrella glossary.
 * **Run provider:** the provider a run's first chat step used. X4 keeps a tainted run on it.
 * **Job pin and session pin:**
   * The **job pin** is `Agent.model_pin` (`src/agent.rs:355`), a job's model string from `JobOpts.model` (`src/job_opts.rs:19-20`). It is always a bare model on the default provider.
+  * The **agent model** is `NamedAgent.model` (small-features F08a, until C3.B8 moves it), a bare model on the default provider. `Agent::turn_pin` picks the job pin first, then the agent model, then the default model; routing keeps that order.
   * The **session pin** is the auto-router's planned `sessions.model_pin`, a tier chosen by the owner (`heron-auto-router.md:259`).
 
 ## The Problem

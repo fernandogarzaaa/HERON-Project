@@ -112,3 +112,20 @@ Status: resolved
 * **F05v-presets** is needs-human, and F06c depends on it.
 * **F04a** waits for the branches to merge (it builds on F02 and must not conflict with F05a).
 * **The Microsoft half of F06** waits for the owner.
+
+## Final fresh reviewer (2026-12-18)
+
+One fresh Goldfish reviewer got only the four changed docs and the repository. It found that the built sections, test names, commits, routes and the install table all match their branches. It reported 5 blockers and 5 notes.
+
+| # | Finding | Action |
+|---|---|---|
+| B1 | F06a: `integration/0.4.2`'s `release.yml` has three macOS build steps (`--sign`, `--self-signed`, `--unsigned`), so `-eq 2` is wrong | Fixed: the F06 text and the check say three steps with `-eq 3`, with line cites |
+| B2 | The chains made F07a, F09 and F07b wait on the needs-human F05v-presets | Fixed: `src/**` is F04a → F07a → F09 → F06c, and `macos/**` is F04b → F07b → F06d; the program's step 3 matches |
+| B3 | F04a greps a `U04: merged` gate line that no doc defines and that cannot appear while merges are on hold | Fixed: the gate grep is dropped (U04 is in `integration/0.4.2`), and the Prerequisites paragraph says no check uses gate lines |
+| B4 | providers.md:8 said F08 "only points here", and C1's pin glossary lacked the agent model | Fixed: the slice is described, and "agent model" is added as a pin source with `turn_pin`'s order |
+| B5 | model-hub U.R and U.HUB checks never run their tests | Fixed: `cargo test` added in front of `require-tests` |
+| N1 | The `OWNER_ONLY_ROUTES` seed list lacks the F04a, F06c and F07a routes | Fixed in model-hub and in each section |
+| N2 | The branches are already merged into `integration/0.4.2` (`427ee331`) | Fixed: the text now says "not merged to `main`" |
+| N3 | "F05 CLI half" is unclear | Fixed in the program doc |
+| N4 | model-hub says "nothing is built"; X5's plan code; the "F05a without F04a" wording | Fixed |
+| N5 | Swift checks in model-hub and providers lack `--disable-sandbox` and (host); the F05v file is not on the docs branch | The F05v-presets row now says to run it on `integration/0.4.2`. The Swift flags are dismissed for this pass: model-hub U.VERIFY and providers P8 are unbuilt rows in docs outside this resolve's scope, left for their own review |
