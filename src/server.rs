@@ -3932,6 +3932,18 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn moving_back_from_a_custom_host_to_a_known_provider_restores_its_key_variable() {
+        let h = harness(scripted(vec![]), true, |_| {}).await;
+        for (back, var) in [("https://openrouter.ai/api/v1", "OPENROUTER_API_KEY"), ("https://api.anthropic.com/v1", "ANTHROPIC_API_KEY"), ("https://api.openai.com/v1", "OPENAI_API_KEY")] {
+            h.json("POST", "/settings", json!({"base_url": "http://localhost:11434/v1"})).await;
+            assert_eq!(h.app.cfg().llm.api_key_env, "HERON_API_KEY");
+            h.json("POST", "/settings", json!({"base_url": back})).await;
+            assert_eq!(h.app.cfg().llm.api_key_env, var, "back to {back}");
+            assert_eq!(Config::read_saved(&h.app.cfg().home).unwrap().llm.api_key_env, var, "and it is saved");
+        }
+    }
+
+    #[tokio::test]
     async fn saving_again_repairs_an_endpoint_and_key_variable_that_already_disagree() {
         let h = harness(scripted(vec![]), true, |_| {}).await;
         h.app.update_config(ConfigChange::edit(|c| c.llm.base_url = "https://api.anthropic.com/v1".into())).unwrap();

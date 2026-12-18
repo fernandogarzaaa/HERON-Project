@@ -1955,6 +1955,28 @@ mod tests {
     }
 
     #[test]
+    fn key_variable_follows_the_endpoint_in_every_direction() {
+        let endpoints = [
+            ("https://openrouter.ai/api/v1", "OPENROUTER_API_KEY"),
+            ("https://api.anthropic.com/v1", "ANTHROPIC_API_KEY"),
+            ("https://api.openai.com/v1", "OPENAI_API_KEY"),
+            ("http://localhost:11434/v1", "HERON_API_KEY"),
+            ("https://llm.example.com/v1", "HERON_API_KEY"),
+        ];
+        let managed = ["OPENROUTER_API_KEY", "ANTHROPIC_API_KEY", "OPENAI_API_KEY", "HERON_API_KEY"];
+        for (url, expected) in endpoints {
+            for start in managed {
+                let mut llm = LlmConfig { base_url: url.into(), api_key_env: start.into(), ..Default::default() };
+                llm.align_key_env();
+                assert_eq!(llm.api_key_env, expected, "{start} at {url}");
+            }
+            let mut own = LlmConfig { base_url: url.into(), api_key_env: "MY_OWN_KEY".into(), ..Default::default() };
+            own.align_key_env();
+            assert_eq!(own.api_key_env, "MY_OWN_KEY", "an owner's variable at {url}");
+        }
+    }
+
+    #[test]
     fn a_saved_list_takes_only_this_ones_changes() {
         let dir = tempfile::tempdir().unwrap();
         let mut first = Config { home: dir.path().join("home"), ..Default::default() };
