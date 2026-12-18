@@ -233,10 +233,11 @@ sign_sparkle() {
 }
 case "$MODE" in
   unsigned)
-    # Ad-hoc, so the app runs on Apple silicon.
+    # Ad-hoc, so the app runs on Apple silicon. The virtualization entitlement has to be on this
+    # signature too: a personal-use build has no paid Developer Program and is not notarized.
     sign_sparkle --force --sign -
     codesign --force --sign - "$APP/Contents/MacOS/heron-cli"
-    codesign --force --sign - "$APP"
+    codesign --force --sign - --entitlements packaging/macos/Heron.entitlements "$APP"
     ;;
   sign)
     # Outside the App Sandbox, spawning children, sandbox-exec and loopback networking need no entitlement.

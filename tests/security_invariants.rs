@@ -720,3 +720,49 @@ async fn a_loosened_verdict_turns_the_sweep_red() {
     let (policy_found, _) = spoken_violations(dir.path(), ignores_the_face_span).await;
     assert!(policy_found.is_empty(), "{}", policy_found.join("\n"));
 }
+
+#[tokio::test]
+async fn vm_tools_never_loosen_policy_and_never_clear_taint() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = app_in(dir.path(), &[]).await;
+    let (_clean_dir, clean) = context(false);
+    let (_tainted_dir, tainted_ctx) = context(true);
+    for mode in MODES {
+        app.policy.set_mode(mode);
+        for effect in Effect::ALL {
+            for (ctx, label) in [(&clean, "clean"), (&tainted_ctx, "tainted")] {
+                let shell = app.policy.decide(&Call { tool: "shell", summary: "ls", effect, read_target: None }, ctx);
+                for tool in ["vm_exec", "vm_gui", "vm_task"] {
+                    let got = app.policy.decide(&Call { tool, summary: "ls", effect, read_target: None }, ctx);
+                    assert!(verdict_rank(&got) <= verdict_rank(&shell), "{tool} {mode:?} {effect:?} {label} {got:?} looser than {shell:?}");
+                }
+            }
+        }
+    }
+    app.policy.set_mode(Mode::Yolo);
+    let launch = heron::vm::GuiAction { action: "launch_browser".into(), url: "https://example.com".into(), ..heron::vm::GuiAction::default() };
+    assert_eq!(launch.effect(), Effect::NetworkEgress);
+    let verdict = app.policy.decide(&Call { tool: "vm_gui", summary: "https://example.com", effect: launch.effect(), read_target: None }, &tainted_ctx);
+    assert_eq!(verdict, Verdict::Ask, "a tainted browser launch in the VM is not a free pass");
+    let key = heron::vm::GuiAction { action: "key_press".into(), key: "Return".into(), ..heron::vm::GuiAction::default() };
+    assert!(key.effect().high());
+    assert!(!heron::telegram::remote_approvable(key.effect(), false, &serde_json::json!({})));
+    assert!(heron::vm::GuiAction { action: "launch_browser".into(), url: "javascript:alert(1)".into(), ..heron::vm::GuiAction::default() }.validate().is_err());
+
+    let flag = AtomicBool::new(true);
+    heron::vm::note_vm_finished(&flag);
+    assert!(flag.load(Ordering::SeqCst), "a VM result cleared taint");
+    let clean_flag = AtomicBool::new(false);
+    heron::vm::note_vm_finished(&clean_flag);
+    assert!(!clean_flag.load(Ordering::SeqCst));
+
+    let workspace = dir.path().join("ws");
+    let heron_home = dir.path().join("heron-home");
+    std::fs::create_dir_all(&workspace).unwrap();
+    std::fs::create_dir_all(&heron_home).unwrap();
+    let share = heron::vm::ShareContext { workspace: &workspace, heron_home: &heron_home, user_home: None };
+    assert!(heron::vm::check_share(&workspace, &share).is_ok());
+    assert!(heron::vm::check_share(&heron_home, &share).is_err());
+    assert!(heron::vm::ephemeral_dir(&heron_home, "../linux").is_err());
+    assert!(heron::vm::ephemeral_dir(&heron_home, "task_1").unwrap().starts_with(heron_home.join("vms").join("ephemeral")));
+}

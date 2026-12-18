@@ -82,6 +82,7 @@ pub mod ui;
 pub mod ui_prefs;
 pub mod usage;
 pub mod util;
+pub mod vm;
 pub mod voices;
 pub mod wake;
 pub mod webhook;

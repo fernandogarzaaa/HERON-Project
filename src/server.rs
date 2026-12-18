@@ -156,6 +156,12 @@ type ApiResult = std::result::Result<Json<Value>, ApiError>;
 
 pub struct ApiError(StatusCode, String);
 
+impl ApiError {
+    pub(crate) fn new(status: StatusCode, message: impl Into<String>) -> Self {
+        ApiError(status, message.into())
+    }
+}
+
 impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
         (self.0, Json(json!({"error": self.1}))).into_response()
@@ -248,6 +254,7 @@ fn build_router(app: Arc<App>, token: String, loopback_only: bool, http: crate::
 fn build_router_with_installs(app: Arc<App>, token: String, loopback_only: bool, http: crate::oauth::ProviderHttp, installs: crate::install::Installs) -> Router {
     // The Mac app's driver reaches the computer tools through this home's bridge (computer/bridge.rs).
     crate::computer::bridge::attach(&app.cfg().home, app.events.clone());
+    crate::vm::attach(&app.cfg().home, &app.workspace, app.events.clone());
     let mut state = ServerState::new(app, token, loopback_only, http);
     Arc::get_mut(&mut state).expect("the state is not shared yet").installs = installs;
     let api = Router::new()
@@ -360,6 +367,7 @@ fn build_router_with_installs(app: Arc<App>, token: String, loopback_only: bool,
         .route("/computer/result", post(crate::computer::routes::result))
         .route("/computer/end", post(crate::computer::routes::end))
         .route("/computer/pending", get(crate::computer::routes::pending))
+        .merge(crate::vm::api())
         .merge(intelligence_api::routes())
         .layer(middleware::from_fn_with_state(state.clone(), auth));
     Router::new()
