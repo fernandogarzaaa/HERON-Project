@@ -836,7 +836,7 @@ args = { url = "[[url]]" }
         let r = Recipe::parse(bundled("ticket-watch").unwrap()).unwrap();
         let filled = r.fill(&values(&[("url", "https://example.com/t"), ("phrase", "sold out")]), &tools()).unwrap();
         let (record, check) = dry_run(&filled).await.unwrap();
-        assert_eq!(record.status, "ok", "{:?}", record.error);
+        assert_eq!(record.status, "stopped", "a dry run changes nothing, so the watcher sees no change: {:?}", record.error);
         assert!(record.steps[0].output.starts_with("(dry run: would call web_fetch"), "{:?}", record.steps[0]);
         let other = r.fill(&values(&[("url", "https://example.com/other"), ("phrase", "sold out")]), &tools()).unwrap();
         assert_ne!(other.check(), check, "other values are another recipe");
