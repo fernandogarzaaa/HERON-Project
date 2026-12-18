@@ -143,16 +143,27 @@ pub(crate) mod tests {
         path
     }
 
-    /// Sweeps until `want` leases are gone. A process being spawned on another thread briefly holds
-    /// a copy of every open descriptor, and so of every lock, so one sweep can miss a lease that was
-    /// just released. The miss is safe (a lease is never removed while locked) and the next sweep gets it.
-    fn sweep_until(heron_home: &Path, except: &[String], want: usize) -> usize {
+    /// Runs `step` until it says it is done, for up to five seconds. A process being spawned on another
+    /// thread briefly holds a copy of every open descriptor, and so of every lock, including the one a
+    /// lock probe just released. A sweep or an `is_dead` probe can therefore miss a lease that is
+    /// really free. The miss is safe (a lock is never taken from a live holder) and the next try gets it.
+    pub(crate) fn eventually(mut step: impl FnMut() -> bool) -> bool {
         let deadline = std::time::Instant::now() + Duration::from_secs(5);
-        let mut removed = sweep(heron_home, except);
-        while removed < want && std::time::Instant::now() < deadline {
-            std::thread::sleep(Duration::from_millis(2));
-            removed += sweep(heron_home, except);
+        while !step() {
+            if std::time::Instant::now() >= deadline {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(1));
         }
+        true
+    }
+
+    fn sweep_until(heron_home: &Path, except: &[String], want: usize) -> usize {
+        let mut removed = 0;
+        eventually(|| {
+            removed += sweep(heron_home, except);
+            removed >= want
+        });
         removed
     }
 
@@ -166,7 +177,7 @@ pub(crate) mod tests {
         let held = hold_lease(home.path(), "alive");
         assert!(!Lease::is_dead(home.path(), "alive"));
         drop(held);
-        assert!(Lease::is_dead(home.path(), "alive"));
+        assert!(eventually(|| Lease::is_dead(home.path(), "alive")));
     }
 
     #[test]
@@ -216,7 +227,9 @@ pub(crate) mod tests {
         Lease::release(home.path());
     }
 
+    /// Hammers the race the other tests tolerate. It slows every other test's probes, so it runs on request.
     #[test]
+    #[ignore = "spawns processes in a loop; run alone with --ignored"]
     fn a_released_lease_is_swept_while_other_threads_spawn_processes() {
         let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let spawners: Vec<_> = (0..8)
