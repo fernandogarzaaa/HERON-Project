@@ -440,10 +440,19 @@ public actor DriverBridge {
         return DriverAnswer(id: r.id, ok: true, observation: tree)
     }
 
-    /// Two processes can share a bundle ID. When both the hit and the app's pid are known they must agree.
+    /// Two processes can share a bundle ID. A posted click lands only when the hit's process is the
+    /// app's. One side known and the other missing is not that proof, so the click is refused. Both
+    /// unknown means this desktop does not report pids; the bundle-id check still applies.
     private func pidMatches(_ hit: DesktopHit, _ bundle: String) -> Bool {
-        guard let hitPid = hit.pid, let appPid = desktop.processID(bundleID: bundle) else { return true }
-        return hitPid == appPid
+        switch (hit.pid, desktop.processID(bundleID: bundle)) {
+        case let (hitPid?, appPid?):
+            return hitPid == appPid
+        case (nil, nil):
+            return true
+        default:
+            // Exactly one pid is known. That is not proof the click lands on the app we observed.
+            return false
+        }
     }
 
     /// 4. Typing rules, for typed text and for a paste. They hold before any card: no approval lifts them.

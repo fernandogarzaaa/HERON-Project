@@ -1,7 +1,8 @@
 //! Implicit invariants of the core, settled by exhaustive enumeration over finite domains or by
 //! seeded property loops. Each test names its INV id; the inventory, with what each domain holds
-//! fixed, is orchestrate/heron-fixall/invariants.md. A `#[ignore = "counterexample: ..."]` test
-//! fails today on purpose: it records an input that breaks the invariant.
+//! fixed, is orchestrate/heron-fixall/invariants.md. Every counterexample once recorded with
+//! `#[ignore = "counterexample: ..."]` is fixed and active: none of those ignores remain, and the
+//! tests pass.
 
 mod permissions;
 mod computer;

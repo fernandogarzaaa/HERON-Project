@@ -1783,10 +1783,10 @@ pub(crate) mod tests {
         // ...no job is left behind to run later with nobody watching...
         assert!(s.messages[6].text().starts_with("Permission denied"), "{}", s.messages[6].text());
         assert!(agent.store.list_schedules().unwrap().is_empty());
-        // ...and a "fact" the page wanted planted is kept only as unconfirmed: saving it does not ask
-        // (D2, Heron's own notes), but it is never part of what Heron takes as settled.
-        assert!(s.messages[8].text().contains("unconfirmed"), "{}", s.messages[8].text());
-        assert!(agent.store.list_memories(None, 10).unwrap().iter().all(|m| !m.confirmed));
+        // ...and a "fact" the page wanted planted is not saved. `remember` asks after outside content,
+        // and this turn has no one to approve it.
+        assert!(s.messages[8].text().starts_with("Permission denied"), "{}", s.messages[8].text());
+        assert!(agent.store.list_memories(None, 10).unwrap().is_empty());
         assert!(agent.memory.core(10).unwrap().is_empty());
 
         // Addresses the user typed, or a tool returned, are remembered as safe to read.
