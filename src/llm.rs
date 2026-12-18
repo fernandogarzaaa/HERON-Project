@@ -1015,3 +1015,7 @@ mod tests {
         assert!(report.line.contains("not used") && report.line.contains("Claude Code") && !report.line.contains("found"), "{:?}", report.line);
     }
 }
+
+#[cfg(test)]
+#[path = "bug_props/llm.rs"]
+mod bug_properties;

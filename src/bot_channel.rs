@@ -1891,3 +1891,7 @@ pub(crate) mod tests {
         assert!(rec.posts.lock().unwrap().first().is_some_and(|p| p.2.starts_with("Paired.")), "the owner can still pair");
     }
 }
+
+#[cfg(test)]
+#[path = "bug_props/bot_channel.rs"]
+mod bug_properties;

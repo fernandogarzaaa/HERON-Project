@@ -725,3 +725,7 @@ mod tests {
         assert!(store.projects().unwrap().is_empty());
     }
 }
+
+#[cfg(test)]
+#[path = "../bug_props/store_intelligence.rs"]
+mod bug_properties;

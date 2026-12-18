@@ -928,3 +928,7 @@ mod tests {
         assert!(crate::grant_usage::last_used(&rows, &format!("read=:{}", file.display()), None).is_some());
     }
 }
+
+#[cfg(test)]
+#[path = "bug_props/code_mode.rs"]
+mod bug_properties;

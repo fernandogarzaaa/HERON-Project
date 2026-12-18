@@ -834,3 +834,7 @@ mod tests {
         assert!(!ErrorCode::Declined.ends_permit(), "a skipped step keeps the permit");
     }
 }
+
+#[cfg(test)]
+#[path = "../bug_props/computer_bridge.rs"]
+mod bug_properties;

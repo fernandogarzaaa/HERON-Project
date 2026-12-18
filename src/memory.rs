@@ -1709,3 +1709,7 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "bug_props/memory.rs"]
+mod bug_properties;

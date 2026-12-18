@@ -2289,3 +2289,7 @@ mod legacy_secret_cleanup_tests {
         assert_eq!(remaining.get("other_secret").and_then(|v| v.as_str()), Some("keep-me"));
     }
 }
+
+#[cfg(test)]
+#[path = "bug_props/config.rs"]
+mod bug_properties;

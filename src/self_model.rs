@@ -352,3 +352,7 @@ mod tests {
         assert!(private.contains("includes outside content"), "{private}");
     }
 }
+
+#[cfg(test)]
+#[path = "bug_props/self_model.rs"]
+mod bug_properties;

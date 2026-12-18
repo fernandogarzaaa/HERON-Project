@@ -808,3 +808,7 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "../bug_props/computer_tools.rs"]
+mod bug_properties;

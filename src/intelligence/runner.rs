@@ -708,3 +708,7 @@ mod tests {
         assert!(capped.chars().count() <= 16000 && capped.ends_with("(context cut)\n"));
     }
 }
+
+#[cfg(test)]
+#[path = "../bug_props/runner.rs"]
+mod bug_properties;
