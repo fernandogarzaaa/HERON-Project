@@ -961,12 +961,23 @@ impl Config {
             Err(_) => {}
         }
         let file = home.join("db.key");
-        if let Ok(text) = std::fs::read_to_string(&file) {
-            let text = text.trim().to_string();
-            if database_key_ok(&text) {
-                cache.insert(home.to_path_buf(), text.clone());
-                return Ok(text);
+        match std::fs::read_to_string(&file) {
+            Ok(raw) => {
+                let text = raw.trim().to_string();
+                if database_key_ok(&text) {
+                    cache.insert(home.to_path_buf(), text.clone());
+                    return Ok(text);
+                }
+                // A non-empty value that is not a key may be the real key in a shape we do not read.
+                // Minting over it would orphan every row encrypted under it. An empty file is not a key.
+                if !text.is_empty() {
+                    anyhow::bail!("the database key stored in {} is not a 64-digit hex key; refusing to replace it", file.display());
+                }
             }
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound && file.exists() => {
+                anyhow::bail!("could not read the database key from {}: {e}", file.display());
+            }
+            Err(_) => {}
         }
         let key = new_database_key();
         if vault::set(home, "heron_db_key", &key) {
@@ -1853,6 +1864,35 @@ mod tests {
         assert!(!cfg.home.join("db.key").exists());
         test_vault::set_unreadable(&canonical, "heron_db_key", false);
         assert_eq!(Config::database_key(&cfg.home).unwrap(), original);
+    }
+
+    /// The file fallback matches the vault: a non-empty value that is not a 64-digit hex key is left
+    /// where it is. Replacing it would orphan `heron.db`. An empty file is not a stored key.
+    #[test]
+    fn database_key_refuses_a_nonempty_invalid_file_and_mints_over_an_empty_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("home");
+        std::fs::create_dir_all(&home).unwrap();
+        let canonical = dunce::canonicalize(&home).unwrap();
+        test_vault::enroll(&canonical);
+        let file = canonical.join("db.key");
+        std::fs::write(&file, "not-a-key\n").unwrap();
+        let err = Config::database_key(&home).unwrap_err().to_string();
+        assert!(err.contains("not a 64-digit hex key"), "{err}");
+        assert!(err.contains("refusing to replace"), "{err}");
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "not-a-key\n");
+        assert!(test_vault::entries(&canonical).is_empty(), "a bad file did not mint a vault key");
+
+        let empty = tempfile::tempdir().unwrap();
+        let empty_home = empty.path().join("home");
+        std::fs::create_dir_all(&empty_home).unwrap();
+        let empty_canonical = dunce::canonicalize(&empty_home).unwrap();
+        test_vault::enroll(&empty_canonical);
+        std::fs::write(empty_canonical.join("db.key"), "\n").unwrap();
+        let key = Config::database_key(&empty_home).unwrap();
+        assert!(database_key_ok(&key));
+        assert_eq!(test_vault::entries(&empty_canonical), vec![("heron_db_key".to_string(), key)]);
+        assert!(!empty_canonical.join("db.key").exists(), "an empty file is not kept beside the minted key");
     }
 
     #[test]

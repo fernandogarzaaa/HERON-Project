@@ -2,6 +2,7 @@
   "busy": false,
   "id": "d7b37882d0ad",
   "interrupted": false,
+  "origin": "user",
   "messages": [
     {
       "content": "Save a plan as plan.md",

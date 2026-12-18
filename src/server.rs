@@ -939,7 +939,8 @@ async fn get_session(State(st): S, Path(id): Path<String>) -> ApiResult {
     let messages = st.app.store.load_messages(&id)?;
     // Every step is saved as it happens, so a reply cut short (a crash, a closed window) can be picked up again.
     let interrupted = !busy && messages.last().map(|m| m.role == "tool" || m.role == "user" || !m.tool_calls.is_empty()).unwrap_or(false);
-    Ok(Json(json!({"id": id, "title": st.app.store.session_title(&id), "messages": messages, "busy": busy, "interrupted": interrupted})))
+    let origin = st.app.store.session_origin(&id).unwrap_or_else(|| "user".into());
+    Ok(Json(json!({"id": id, "title": st.app.store.session_title(&id), "messages": messages, "busy": busy, "interrupted": interrupted, "origin": origin})))
 }
 
 async fn delete_session(State(st): S, Path(id): Path<String>) -> ApiResult {
@@ -1602,11 +1603,12 @@ async fn list_providers(State(st): S) -> ApiResult {
 fn install_json(spec: &crate::cli_llm::CliSpec) -> Value {
     use crate::install::InstallMethod;
     let command = crate::install::install_command(&spec.install).map(|c| c.join(" "));
+    let scripts = crate::install::install_runs_scripts(&spec.install);
     match spec.install {
-        InstallMethod::Npm { .. } => json!({"kind": "npm", "command": command, "url": null}),
-        InstallMethod::Brew { .. } => json!({"kind": "brew", "command": command, "url": null}),
-        InstallMethod::Page { url } => json!({"kind": "page", "command": null, "url": url}),
-        InstallMethod::NoInstaller => json!({"kind": "none", "command": null, "url": null}),
+        InstallMethod::Npm { .. } => json!({"kind": "npm", "command": command, "url": null, "scripts": scripts}),
+        InstallMethod::Brew { .. } => json!({"kind": "brew", "command": command, "url": null, "scripts": false}),
+        InstallMethod::Page { url } => json!({"kind": "page", "command": null, "url": url, "scripts": false}),
+        InstallMethod::NoInstaller => json!({"kind": "none", "command": null, "url": null, "scripts": false}),
     }
 }
 
@@ -3568,7 +3570,12 @@ mod tests {
         let find = |id: &str| list.as_array().unwrap().iter().find(|p| p["id"] == id).unwrap_or_else(|| panic!("{id}")).clone();
         assert_eq!(find("claude-cli")["install"]["kind"], "npm");
         assert_eq!(find("claude-cli")["install"]["command"], "npm install -g @anthropic-ai/claude-code@2.1.352");
+        assert_eq!(find("claude-cli")["install"]["scripts"], true, "claude-code's postinstall replaces the placeholder binary");
+        assert_eq!(find("codex-cli")["install"]["command"], "npm install -g --ignore-scripts @openai/codex@0.179.0");
+        assert_eq!(find("codex-cli")["install"]["scripts"], false);
+        assert_eq!(find("opencode-cli")["install"]["scripts"], true);
         assert_eq!(find("goose-cli")["install"]["kind"], "brew");
+        assert_eq!(find("goose-cli")["install"]["scripts"], false);
         assert_eq!(find("cursor-cli")["install"]["kind"], "page");
         assert_eq!(find("cursor-cli")["install"]["url"], "https://cursor.com/cli");
         assert_eq!(find("cursor-cli")["install"]["command"], Value::Null);
