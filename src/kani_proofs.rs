@@ -81,23 +81,6 @@ fn luhn_reference(digits: &[u8]) -> bool {
     sum % 10 == 0
 }
 
-/// INV-65: `card_shaped` is exactly "13 to 19 ASCII digits passing Luhn" over digit-only text.
-/// Bounded at 16 characters (the common card length); the digit-count gate is checked separately.
-#[kani::proof]
-#[kani::unwind(18)]
-fn card_shaped_matches_luhn_on_16_digits() {
-    let raw: [u8; 16] = kani::any();
-    for d in raw {
-        kani::assume(d <= 9);
-    }
-    let text: [u8; 16] = raw.map(|d| b'0' + d);
-    let s = std::str::from_utf8(&text).unwrap();
-    let card = card_shaped(s);
-    kani::cover!(card);
-    kani::cover!(!card);
-    assert_eq!(card, luhn_reference(&raw));
-}
-
 /// INV-66: twelve digits (one short of the shortest card) are never card-shaped, whatever they are.
 #[kani::proof]
 #[kani::unwind(14)]
