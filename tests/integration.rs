@@ -1272,7 +1272,7 @@ async fn hear(api: &Api, body: Value) -> Vec<Value> {
 }
 
 fn session_count(app: &App) -> usize {
-    app.store.list_sessions(10_000).unwrap().len()
+    app.store.list_sessions(10_000, true).unwrap().len()
 }
 
 #[tokio::test]

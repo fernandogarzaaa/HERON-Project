@@ -678,7 +678,7 @@ async fn utterance_rejects_siri_source() {
     let dir = tempfile::tempdir().unwrap();
     let app = app_in(dir.path(), &[]).await;
     app.policy.set_mode(Mode::Yolo);
-    let sessions = || app.store.list_sessions(1_000).unwrap().len();
+    let sessions = || app.store.list_sessions(1_000, true).unwrap().len();
     let before = sessions();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
