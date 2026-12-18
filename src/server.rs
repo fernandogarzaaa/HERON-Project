@@ -1951,7 +1951,11 @@ async fn update_task(State(st): S, Path(id): Path<i64>, Json(b): Json<Value>) ->
 }
 
 async fn delete_task(State(st): S, Path(id): Path<i64>) -> ApiResult {
-    Ok(Json(json!({"deleted": st.app.store.delete_task(id)?})))
+    match st.app.store.delete_task(id) {
+        Ok(removed) => Ok(Json(json!({"deleted": removed.is_some(), "plans_removed": removed.unwrap_or(0)}))),
+        Err(e) if e.downcast_ref::<crate::store::TaskBusy>().is_some() => Err(ApiError(StatusCode::CONFLICT, format!("{e:#}"))),
+        Err(e) => Err(e.into()),
+    }
 }
 
 async fn list_schedules(State(st): S) -> ApiResult {

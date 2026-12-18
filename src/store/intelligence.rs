@@ -114,13 +114,18 @@ impl Store {
     pub fn cancel_execution(&self, id: &str) -> Result<()> {
         let mut db = self.db();
         let tx = db.transaction()?;
+        self.cancel_execution_in(&tx, id)?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub(super) fn cancel_execution_in(&self, tx: &rusqlite::Transaction, id: &str) -> Result<()> {
         let raw: String = tx.query_row("SELECT payload FROM executions WHERE id=?", [id], |r| r.get(0))?;
         let mut execution: Execution = self.open_intelligence(&raw)?;
         if matches!(execution.phase, ExecutionPhase::Verified | ExecutionPhase::Completed | ExecutionPhase::Cancelled) { bail!(Immutable); }
         execution.phase = ExecutionPhase::Cancelled;
         execution.updated_at = now_ts();
         tx.execute("UPDATE executions SET cancel_requested=1,phase='cancelled',payload=? WHERE id=?", params![self.seal_intelligence(&execution)?,id])?;
-        tx.commit()?;
         Ok(())
     }
 
@@ -439,6 +444,14 @@ impl std::fmt::Display for Immutable {
 }
 impl std::error::Error for Immutable {}
 
+/// A task cannot be deleted while work plans or triggers still depend on it (HTTP 409).
+#[derive(Debug)]
+pub struct TaskBusy(pub String);
+impl std::fmt::Display for TaskBusy {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { f.write_str(&self.0) }
+}
+impl std::error::Error for TaskBusy {}
+
 pub(crate) fn phase_name(phase: ExecutionPhase) -> String {
     serde_json::to_value(phase).ok().and_then(|v| v.as_str().map(String::from)).unwrap_or_default()
 }
@@ -576,6 +589,113 @@ mod tests {
         snapshot_to(&store.db(), &copied).unwrap();
         let copy = Store::open(&copied).unwrap();
         assert_eq!(copy.projects().unwrap()[0].name, "New context");
+    }
+
+    fn count(store: &Store, sql: &str) -> i64 {
+        store.db().query_row(sql, [], |r| r.get(0)).unwrap()
+    }
+
+    #[test]
+    fn deleting_a_conversation_started_in_a_project_leaves_no_binding() {
+        let store = Store::in_memory().unwrap();
+        let project = store.create_project("Proof", "").unwrap();
+        let session = store.create_session("In a project", "user").unwrap();
+        store.bind_session_project(&session, Some(project.id)).unwrap();
+        store.delete_session(&session).unwrap();
+        assert_eq!(count(&store, "SELECT COUNT(*) FROM session_projects"), 0);
+        assert!(!store.list_sessions(100).unwrap().iter().any(|s| s.id == session));
+    }
+
+    #[test]
+    fn deleting_a_task_that_had_a_plan_removes_the_plan_and_its_rows() {
+        let store = Store::in_memory().unwrap();
+        let execution = plan(&store);
+        let keep = plan(&store);
+        store.db().execute("INSERT INTO execution_steps(execution_id,address,payload) VALUES (?,'a','{}')", [&execution.id]).unwrap();
+        store.db().execute("INSERT INTO execution_checks(execution_id,criterion_id,payload) VALUES (?,'c','{}')", [&execution.id]).unwrap();
+        assert_eq!(store.delete_task(execution.task_id).unwrap(), Some(1));
+        assert!(store.execution(&execution.id).unwrap().is_none());
+        assert_eq!(count(&store, "SELECT COUNT(*) FROM execution_steps"), 0);
+        assert_eq!(count(&store, "SELECT COUNT(*) FROM execution_checks"), 0);
+        assert!(store.execution(&keep.id).unwrap().is_some());
+    }
+
+    #[test]
+    fn removing_a_trigger_that_fired_removes_its_receipts() {
+        let store = Store::in_memory().unwrap();
+        let task = store.add_task("Proof", "", 1, None).unwrap();
+        let trigger = store.add_schedule("watch", "@inbox", "automation", 0, "").unwrap();
+        let workflow = crate::workflow::Workflow { steps: vec![] };
+        store.admit_trigger_event(trigger, "event-1", "cursor", "1", task, &workflow, serde_json::json!({}), &[]).unwrap().unwrap();
+        assert_eq!(store.trigger_receipt_count(trigger).unwrap(), 1);
+        assert!(store.remove_schedule(trigger).unwrap());
+        assert_eq!(store.trigger_receipt_count(trigger).unwrap(), 0);
+    }
+
+    fn set_phase(store: &Store, id: &str, phase: &str) {
+        store.db().execute("UPDATE executions SET phase=? WHERE id=?", params![phase, id]).unwrap();
+    }
+
+    #[test]
+    fn a_task_with_a_running_plan_cannot_be_deleted() {
+        let store = Store::in_memory().unwrap();
+        let execution = plan(&store);
+        set_phase(&store, &execution.id, "running");
+        let err = store.delete_task(execution.task_id).unwrap_err();
+        assert!(err.chain().any(|c| c.downcast_ref::<TaskBusy>().is_some()), "{err:#}");
+        assert!(store.execution(&execution.id).unwrap().is_some());
+        assert_eq!(count(&store, "SELECT COUNT(*) FROM tasks"), 1);
+    }
+
+    #[test]
+    fn a_task_with_a_ready_plan_cannot_be_deleted() {
+        let store = Store::in_memory().unwrap();
+        let execution = plan(&store);
+        set_phase(&store, &execution.id, "ready");
+        assert!(store.delete_task(execution.task_id).is_err());
+        assert!(store.execution(&execution.id).unwrap().is_some());
+    }
+
+    #[test]
+    fn deleting_a_task_keeps_a_triggers_deduplication() {
+        let store = Store::in_memory().unwrap();
+        let task = store.add_task("Proof", "", 1, None).unwrap();
+        let trigger = store.add_schedule("watch", "@inbox", "automation", 0, "").unwrap();
+        let workflow = crate::workflow::Workflow { steps: vec![] };
+        let admitted = store.admit_trigger_event(trigger, "event-1", "cursor", "1", task, &workflow, serde_json::json!({}), &[]).unwrap().unwrap();
+        set_phase(&store, &admitted.id, "completed");
+        assert!(store.delete_task(task).is_err());
+        assert_eq!(store.trigger_receipt_count(trigger).unwrap(), 1);
+        assert!(store.admit_trigger_event(trigger, "event-1", "cursor", "1", task, &workflow, serde_json::json!({}), &[]).unwrap().is_none());
+    }
+
+    #[test]
+    fn removing_a_trigger_closes_its_ready_executions() {
+        let store = Store::in_memory().unwrap();
+        let task = store.add_task("Proof", "", 1, None).unwrap();
+        let trigger = store.add_schedule("watch", "@inbox", "automation", 0, "").unwrap();
+        let workflow = crate::workflow::Workflow { steps: vec![] };
+        let admitted = store.admit_trigger_event(trigger, "event-1", "cursor", "1", task, &workflow, serde_json::json!({}), &[]).unwrap().unwrap();
+        assert!(store.remove_schedule(trigger).unwrap());
+        assert_eq!(count(&store, "SELECT COUNT(*) FROM executions WHERE phase='ready'"), 0);
+        assert_eq!(store.execution(&admitted.id).unwrap().unwrap().phase, ExecutionPhase::Cancelled);
+        assert!(store.delete_task(task).is_ok());
+    }
+
+    #[test]
+    fn deleting_a_task_removes_its_work_plan_conversations_unless_pinned() {
+        let store = Store::in_memory().unwrap();
+        let project = store.create_project("Proof", "").unwrap();
+        let task = store.add_task("Proof", "", 1, None).unwrap();
+        let wf = || crate::workflow::Workflow { steps: vec![] };
+        let gone = store.create_execution(task, Some(project.id), wf(), serde_json::json!({}), vec![]).unwrap();
+        let kept = store.create_execution(task, Some(project.id), wf(), serde_json::json!({}), vec![]).unwrap();
+        store.set_session_flag(&kept.session_id, SessionFlag::Pinned, true).unwrap();
+        assert_eq!(store.delete_task(task).unwrap(), Some(2));
+        let sessions = store.list_sessions(100).unwrap();
+        assert!(!sessions.iter().any(|s| s.id == gone.session_id));
+        assert!(sessions.iter().any(|s| s.id == kept.session_id));
+        assert_eq!(count(&store, "SELECT COUNT(*) FROM session_projects"), 1);
     }
 
     #[test]

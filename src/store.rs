@@ -2,7 +2,7 @@
 //! schedules, inbox, audit log and file checkpoints. One file, fully local.
 
 mod intelligence;
-pub use intelligence::{all_satisfied, Immutable};
+pub use intelligence::{all_satisfied, Immutable, TaskBusy};
 
 use crate::llm::Message;
 use crate::util::now_ts;
@@ -1325,15 +1325,23 @@ impl Store {
     }
 
     pub fn delete_session(&self, id: &str) -> Result<()> {
-        let db = self.db();
-        db.execute("DELETE FROM sessions WHERE id=?", [id])?;
+        let mut db = self.db();
+        let tx = db.transaction()?;
+        Self::delete_session_in(&tx, id)?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    fn delete_session_in(tx: &rusqlite::Transaction, id: &str) -> Result<()> {
+        tx.execute("DELETE FROM session_projects WHERE session_id=?", [id])?;
+        tx.execute("DELETE FROM sessions WHERE id=?", [id])?;
         for flag in [SessionFlag::Pinned, SessionFlag::Archived] {
-            db.execute("DELETE FROM kv WHERE k=?", [flag.key(id)])?;
+            tx.execute("DELETE FROM kv WHERE k=?", [flag.key(id)])?;
         }
         // The agent and the outside-content mark belong to this conversation.
         // The activity log stays: it is append-only.
-        db.execute("DELETE FROM kv WHERE k=?", [format!("session_agent:{id}")])?;
-        db.execute("DELETE FROM kv WHERE k=?", [format!("tainted:{id}")])?;
+        tx.execute("DELETE FROM kv WHERE k=?", [format!("session_agent:{id}")])?;
+        tx.execute("DELETE FROM kv WHERE k=?", [format!("tainted:{id}")])?;
         Ok(())
     }
 
@@ -1598,8 +1606,35 @@ impl Store {
         Ok(n > 0)
     }
 
-    pub fn delete_task(&self, id: i64) -> Result<bool> {
-        Ok(self.db().execute("DELETE FROM tasks WHERE id=?", [id])? > 0)
+    /// Deletes a task and its finished work plans. `None` when there is no such task, otherwise how many
+    /// plans went with it. Refused (`TaskBusy`) while a plan is live or a trigger still holds a receipt for one.
+    pub fn delete_task(&self, id: i64) -> Result<Option<usize>> {
+        let mut db = self.db();
+        let tx = db.transaction()?;
+        if tx.query_row("SELECT COUNT(*) FROM tasks WHERE id=?", [id], |r| r.get::<_, i64>(0))? == 0 {
+            return Ok(None);
+        }
+        let live: i64 = tx.query_row("SELECT COUNT(*) FROM executions WHERE task_id=? AND phase IN ('ready','running','waiting_approval','interrupted','verifying')", [id], |r| r.get(0))?;
+        if live > 0 {
+            bail!(TaskBusy(format!("{live} work plan(s) of this task are still active. Cancel them first.")));
+        }
+        let plans = "SELECT id FROM executions WHERE task_id=?";
+        let receipts: i64 = tx.query_row(&format!("SELECT COUNT(*) FROM trigger_receipts WHERE execution_id IN ({plans})"), [id], |r| r.get(0))?;
+        if receipts > 0 {
+            bail!(TaskBusy("a trigger still runs this task. Remove the trigger first.".into()));
+        }
+        let rows = tx.prepare("SELECT payload FROM executions WHERE task_id=?")?.query_map([id], |r| r.get::<_, String>(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
+        let sessions = rows.iter().map(|raw| self.open_intelligence::<crate::intelligence::Execution>(raw).map(|e| e.session_id)).collect::<Result<Vec<_>>>()?;
+        tx.execute(&format!("DELETE FROM execution_steps WHERE execution_id IN ({plans})"), [id])?;
+        tx.execute(&format!("DELETE FROM execution_checks WHERE execution_id IN ({plans})"), [id])?;
+        let removed = tx.execute("DELETE FROM executions WHERE task_id=?", [id])?;
+        for session in sessions {
+            let pinned: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM kv WHERE k=?)", [SessionFlag::Pinned.key(&session)], |r| r.get(0))?;
+            if !pinned { Self::delete_session_in(&tx, &session)?; }
+        }
+        tx.execute("DELETE FROM tasks WHERE id=?", [id])?;
+        tx.commit()?;
+        Ok(Some(removed))
     }
 
     pub fn set_task_owner(&self, id: i64, owner: &str) -> Result<bool> {
@@ -1870,8 +1905,15 @@ impl Store {
     }
 
     pub fn remove_schedule(&self, id: i64) -> Result<bool> {
-        let _ = self.db().execute("DELETE FROM runs WHERE schedule_id=?", [id]);
-        Ok(self.db().execute("DELETE FROM schedules WHERE id=?", [id])? > 0)
+        let mut db = self.db();
+        let tx = db.transaction()?;
+        tx.execute("DELETE FROM runs WHERE schedule_id=?", [id])?;
+        let ready = tx.prepare("SELECT e.id FROM trigger_receipts r JOIN executions e ON e.id=r.execution_id WHERE r.trigger_id=? AND e.phase='ready'")?.query_map([id], |r| r.get::<_, String>(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
+        for execution in ready { self.cancel_execution_in(&tx, &execution)?; }
+        tx.execute("DELETE FROM trigger_receipts WHERE trigger_id=?", [id])?;
+        let removed = tx.execute("DELETE FROM schedules WHERE id=?", [id])? > 0;
+        tx.commit()?;
+        Ok(removed)
     }
 
     // ---------- inbox ----------
