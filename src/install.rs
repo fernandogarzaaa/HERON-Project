@@ -446,12 +446,14 @@ mod tests {
         assert_eq!(map_error(&lines, Some(0)), None, "a success has no error");
     }
 
+    type Spawned = (PathBuf, Vec<String>, Vec<(String, String)>);
+
     /// A runner whose child is `sh -c script`, whatever the argv says.
     struct FakeRunner {
         script: String,
         tools: bool,
         found: Mutex<Option<PathBuf>>,
-        spawned: Mutex<Vec<(PathBuf, Vec<String>, Vec<(String, String)>)>>,
+        spawned: Mutex<Vec<Spawned>>,
         parent: HashMap<String, String>,
     }
 
