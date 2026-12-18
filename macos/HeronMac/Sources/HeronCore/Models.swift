@@ -402,15 +402,21 @@ public struct SessionDetail: Sendable, Equatable {
     public var interrupted: Bool
     /// The conversation has read outside content (the taint flag).
     public var tainted: Bool
+    /// Who started it. A core that does not say is an older one; typed is the default.
+    public var origin: String
 
-    public init(id: String, title: String, messages: [SessionMessage], busy: Bool, interrupted: Bool, tainted: Bool) {
+    public init(id: String, title: String, messages: [SessionMessage], busy: Bool, interrupted: Bool, tainted: Bool, origin: String = SessionSummary.typedOrigin) {
         self.id = id
         self.title = title
         self.messages = messages
         self.busy = busy
         self.interrupted = interrupted
         self.tainted = tainted
+        self.origin = origin
     }
+
+    /// A conversation a schedule or an automation wrote. Opening one is read-only.
+    public var isScheduledRun: Bool { origin == "schedule" || origin == "automation" }
 }
 
 // MARK: Approvals
@@ -863,7 +869,8 @@ public struct RiskNotice: Sendable, Equatable {
 /// How the core can install a missing CLI, from its own table (`install` in `GET /api/providers`).
 public enum InstallOffer: Sendable, Equatable {
     /// `npm install -g pkg@version` or `brew install formula`: the exact command the sheet shows and Install runs.
-    case command(String, viaHomebrew: Bool)
+    /// `runsInstallScripts` is true when that command runs the package's lifecycle scripts.
+    case command(String, viaHomebrew: Bool, runsInstallScripts: Bool)
     /// Nothing Heron may run: the vendor's own page.
     case page(URL)
     case none

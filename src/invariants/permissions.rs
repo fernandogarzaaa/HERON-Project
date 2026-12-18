@@ -446,13 +446,13 @@ fn inv24b_writing_a_secret_named_path_asks_in_yolo() {
     }
 }
 
-/// INV-25: the D2 exception is exactly `task_add` and `remember` as `LocalStateWrite`.
-/// Exhaustive over the 11 calls x 13 effects.
+/// INV-25: the D2 exception is exactly `task_add` as `LocalStateWrite`. `remember` asks after
+/// outside content. Exhaustive over the 11 calls x 13 effects.
 #[test]
-fn inv25_own_state_write_is_exactly_task_add_and_remember() {
+fn inv25_own_state_write_is_exactly_task_add() {
     for (tool, _) in CALLS {
         for effect in Effect::ALL {
-            assert_eq!(own_state_write(tool, effect), effect == Effect::LocalStateWrite && matches!(tool, "task_add" | "remember"), "{tool} {effect:?}");
+            assert_eq!(own_state_write(tool, effect), effect == Effect::LocalStateWrite && tool == "task_add", "{tool} {effect:?}");
         }
     }
 }

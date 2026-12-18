@@ -37,7 +37,14 @@ struct ChatView: View {
             } else {
                 thread
             }
-            composer
+            if chat.readOnlyTranscript {
+                BannerView(kind: .info, text: ChatStore.scheduledTranscriptNote, actionTitle: "Continue in a new chat", action: { chat.continueInNewChat() })
+                    .frame(maxWidth: Spacing.chatColumn)
+                    .padding(.horizontal, Spacing.s4)
+                    .padding(.bottom, Spacing.s3)
+            } else {
+                composer
+            }
         }
         .task { await model.intelligence.load() }
         .sheet(isPresented: $showsProjects, onDismiss: { Task { await model.intelligence.load() } }) {

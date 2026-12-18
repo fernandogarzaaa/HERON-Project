@@ -468,9 +468,11 @@ public final class AppModel {
     }
 
     /// Schedules › History › Open transcript. A run whose conversation was deleted has nothing to open.
+    /// The transcript is read-only: a message typed here would mix into the job's history.
     public func openTranscript(of run: ScheduleRun) async {
         guard let id = run.sessionID else { return }
-        await openConversation(id)
+        selection = .chat
+        await chat.open(id: id, readOnly: true)
     }
 
     /// "Prep my day": a new conversation titled "Prep · Tue 18 Nov" that sends the D6 prompt.

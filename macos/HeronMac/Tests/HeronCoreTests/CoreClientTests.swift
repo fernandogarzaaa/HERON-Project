@@ -653,15 +653,18 @@ final class CoreClientTests: XCTestCase {
         let settings = try Fixtures.text("settings.json")
         let client = makeClient { seen in seen.path == "/api/providers" ? .init(200, json: providers) : .init(200, json: settings) }
         let list = try await client.providers()
-        XCTAssertEqual(list.first { $0.id == "claude-cli" }?.install, .command("npm install -g @anthropic-ai/claude-code@2.1.352", viaHomebrew: false))
+        XCTAssertEqual(list.first { $0.id == "claude-cli" }?.install, .command("npm install -g @anthropic-ai/claude-code@2.1.352", viaHomebrew: false, runsInstallScripts: true))
+        XCTAssertEqual(list.first { $0.id == "codex-cli" }?.install, .command("npm install -g --ignore-scripts @openai/codex@0.179.0", viaHomebrew: false, runsInstallScripts: false))
         XCTAssertEqual(list.first { $0.id == "cursor-cli" }?.install, .page(URL(string: "https://cursor.com/cli")!))
         XCTAssertEqual(list.first { $0.id == "custom-cli" }?.install, InstallOffer.none)
     }
 
     func testPageOffersMustBeHTTPS() {
-        XCTAssertEqual(CoreWire.installOffer(("page", nil, "http://example.com")), .none)
-        XCTAssertEqual(CoreWire.installOffer(("page", nil, "file:///etc/passwd")), .none)
-        XCTAssertEqual(CoreWire.installOffer(("npm", nil, nil)), .none)
+        XCTAssertEqual(CoreWire.installOffer(("page", nil, "http://example.com", nil)), .none)
+        XCTAssertEqual(CoreWire.installOffer(("page", nil, "file:///etc/passwd", nil)), .none)
+        XCTAssertEqual(CoreWire.installOffer(("npm", nil, nil, nil)), .none)
+        XCTAssertEqual(CoreWire.installOffer(("npm", "npm install -g --ignore-scripts pkg@1.0.0", nil, false)), .command("npm install -g --ignore-scripts pkg@1.0.0", viaHomebrew: false, runsInstallScripts: false))
+        XCTAssertEqual(CoreWire.installOffer(("npm", "npm install -g pkg@1.0.0", nil, true)), .command("npm install -g pkg@1.0.0", viaHomebrew: false, runsInstallScripts: true))
     }
 
     func testInstallRoutes() async throws {

@@ -101,7 +101,7 @@ public enum CoreWire {
     public static func session(_ data: Data) throws -> SessionDetail {
         struct Call: Decodable { struct Fn: Decodable { var name: String; var arguments: String? }; var id: String; var function: Fn }
         struct Raw: Decodable { var role: String; var content: String?; var toolCalls: [Call]?; var toolCallId: String? }
-        struct DTO: Decodable { var id: String; var title: String; var messages: [Raw]; var busy: Bool; var interrupted: Bool; var tainted: Bool? }
+        struct DTO: Decodable { var id: String; var title: String; var messages: [Raw]; var busy: Bool; var interrupted: Bool; var tainted: Bool?; var origin: String? }
         let d = try decode(DTO.self, data)
 
         var out: [SessionMessage] = []
@@ -137,7 +137,7 @@ public enum CoreWire {
                 break
             }
         }
-        return SessionDetail(id: d.id, title: d.title, messages: out, busy: d.busy, interrupted: d.interrupted, tainted: d.tainted ?? false)
+        return SessionDetail(id: d.id, title: d.title, messages: out, busy: d.busy, interrupted: d.interrupted, tainted: d.tainted ?? false, origin: d.origin ?? SessionSummary.typedOrigin)
     }
 
     /// "write file · plan.md": the tool's name in words and its first argument, since the transcript has no summary.
@@ -426,7 +426,7 @@ public enum CoreWire {
             var inRange: Bool?; var loggedIn: Bool?; var experimental: Bool; var versionAccepted: Bool
             var install: InstallDTO?
         }
-        struct InstallDTO: Decodable { var kind: String; var command: String?; var url: String? }
+        struct InstallDTO: Decodable { var kind: String; var command: String?; var url: String?; var scripts: Bool? }
         struct Info: Decodable { var id: String; var auth: String; var login: String }
         struct Settings: Decodable { var provider: String; var providers: [Info] }
         let rows = try decode([DTO].self, data)
@@ -438,17 +438,17 @@ public enum CoreWire {
             return ProviderStatus(id: r.id, displayName: r.displayName, installed: r.installed, version: r.version,
                                   testedRange: r.supported.flatMap(testedRange), inRange: r.inRange ?? false, loggedIn: r.loggedIn ?? true,
                                   experimental: r.experimental, versionAccepted: r.versionAccepted, loginCommand: info?.login ?? "",
-                                  authKind: info?.auth ?? "", isActive: s?.provider == r.id, install: installOffer(r.install.map { ($0.kind, $0.command, $0.url) }))
+                                  authKind: info?.auth ?? "", isActive: s?.provider == r.id, install: installOffer(r.install.map { ($0.kind, $0.command, $0.url, $0.scripts) }))
         }
     }
 
     /// The core's `install` object. A page must be an https URL: anything else is not offered.
-    static func installOffer(_ raw: (kind: String, command: String?, url: String?)?) -> InstallOffer {
+    static func installOffer(_ raw: (kind: String, command: String?, url: String?, scripts: Bool?)?) -> InstallOffer {
         guard let raw else { return .none }
         switch raw.kind {
         case "npm", "brew":
             guard let command = raw.command, !command.isEmpty else { return .none }
-            return .command(command, viaHomebrew: raw.kind == "brew")
+            return .command(command, viaHomebrew: raw.kind == "brew", runsInstallScripts: raw.scripts ?? false)
         case "page":
             guard let text = raw.url, let url = URL(string: text), url.scheme == "https" else { return .none }
             return .page(url)

@@ -25,6 +25,18 @@ final class ScheduleHistoryTests: XCTestCase {
         XCTAssertEqual(model.selection, .chat)
         XCTAssertEqual(model.chat.currentSessionID, "s-run")
         XCTAssertFalse(model.chat.messages.isEmpty)
+        XCTAssertTrue(model.chat.readOnlyTranscript)
+        XCTAssertTrue(ChatStore.scheduledTranscriptNote.contains("read-only"))
+        model.chat.composer = "add a note to the job"
+        await model.chat.send()
+        XCTAssertTrue(client.sentMessages.isEmpty, "a scheduled transcript does not take a message")
+        model.chat.continueInNewChat()
+        XCTAssertFalse(model.chat.readOnlyTranscript)
+        XCTAssertNil(model.chat.currentSessionID)
+        XCTAssertTrue(model.chat.messages.isEmpty)
+        client.seedSession(id: "s-mine", title: "Mine", origin: "user")
+        await model.openConversation("s-mine")
+        XCTAssertFalse(model.chat.readOnlyTranscript, "an ordinary chat stays writable")
     }
 
     func test_historyShowsDeletedTranscript() async throws {

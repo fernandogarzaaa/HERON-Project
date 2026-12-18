@@ -168,6 +168,10 @@ public final class ChatStore {
     /// What outside content the conversation has read, once known. Non-nil means the violet chip shows.
     public private(set) var outsideSource: String?
     public private(set) var isOutsideContent = false
+    /// A scheduled or automation transcript. The composer is hidden; sending is refused.
+    public private(set) var readOnlyTranscript = false
+    /// The banner above a scheduled transcript.
+    public static let scheduledTranscriptNote = "This is a scheduled run's transcript. It's read-only, so a message here doesn't mix into the job's history."
     /// "Answered from your phone", shown for 3 seconds after an approval was answered elsewhere.
     public private(set) var answeredElsewhere = false
     /// A composer-level error (busy, risk notice).
@@ -201,7 +205,7 @@ public final class ChatStore {
     public var conversations: [SessionSummary] { sessions.filter { !$0.isHeardAtTheDesk } }
     /// Talk and hands-free sessions. They are outside content and stay out of the owner's conversations.
     public var heardAtDesk: [SessionSummary] { sessions.filter(\.isHeardAtTheDesk) }
-    public var canSend: Bool { !composer.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !isRunning && liveApproval == nil }
+    public var canSend: Bool { !readOnlyTranscript && !composer.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !isRunning && liveApproval == nil }
 
     /// The composer chip. Sending names this agent, which beats an `@Name` at the start of the message.
     public func select(_ agent: NamedAgent) {
@@ -375,7 +379,7 @@ public final class ChatStore {
         return true
     }
 
-    public func open(id: String) async {
+    public func open(id: String, readOnly: Bool? = nil) async {
         loadState = .loading
         do {
             let detail = try await client.session(id: id)
@@ -388,6 +392,7 @@ public final class ChatStore {
             } catch { projectError = describe(error) }
             currentSessionID = id
             currentRunID = nil
+            readOnlyTranscript = detail.isScheduledRun || readOnly == true
             var loaded = detail.messages.map { m in
                 ChatMessage(id: "m\(m.id)", role: m.role == "user" ? .user : .assistant, text: m.content,
                             steps: m.toolCalls.map { ChatStep(id: $0.id, name: $0.name, sentence: $0.summary,
@@ -426,8 +431,14 @@ public final class ChatStore {
         liveApproval = nil
         isOutsideContent = false
         outsideSource = nil
+        readOnlyTranscript = false
         composerError = nil
         composer = ""
+    }
+
+    /// Leaves a scheduled transcript for a new conversation the owner can type in.
+    public func continueInNewChat() {
+        startNewConversation()
     }
 
     public func selectProject(_ id: Int?) async {
@@ -448,7 +459,7 @@ public final class ChatStore {
     /// Sends the composer text (or `text` when given, as "Prep my day" does).
     public func send(_ text: String? = nil, title: String? = nil) async {
         let body = (text ?? composer).trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !body.isEmpty else { return }
+        guard !body.isEmpty, !readOnlyTranscript else { return }
         composerError = nil
         awaitingStart = true
         do {

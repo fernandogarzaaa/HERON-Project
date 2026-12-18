@@ -359,7 +359,7 @@ struct PreviewData {
             ProviderStatus(id: "qwen-cli", displayName: "Qwen Code", installed: false, version: nil, testedRange: nil,
                            inRange: false, loggedIn: false, experimental: true, versionAccepted: false,
                            loginCommand: "qwen", authKind: "subscription login", isActive: false,
-                           install: .command("npm install -g @qwen-code/qwen-code@0.30.6", viaHomebrew: false)),
+                           install: .command("npm install -g --ignore-scripts @qwen-code/qwen-code@0.30.6", viaHomebrew: false, runsInstallScripts: false)),
         ]
         d.grants = [
             Grant(rule: "read:/Users/sam/Notes/**", kind: "read"),
