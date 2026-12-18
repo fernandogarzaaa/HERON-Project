@@ -8,9 +8,12 @@ use std::path::{Path, PathBuf};
 // Serialize read-modify-write operations on the legacy secrets file.
 static LEGACY_SECRETS_WRITE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
-/// When set, a secret read panics. Startup tests use it to prove the Keychain is not touched yet.
+// When set on a thread, a secret read on that thread panics. Startup tests use it to prove the
+// Keychain is not touched yet. It is per thread so a test holding it cannot trip a test running beside it.
 #[cfg(test)]
-pub(crate) static FORBID_SECRET_READS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+thread_local! {
+    pub(crate) static FORBID_SECRET_READS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
@@ -938,7 +941,7 @@ impl Config {
     /// Windows Credential Manager) where there is one; otherwise in an owner-only file in the Heron folder.
     pub fn secret(&self, name: &str) -> Option<String> {
         #[cfg(test)]
-        if FORBID_SECRET_READS.load(std::sync::atomic::Ordering::SeqCst) {
+        if FORBID_SECRET_READS.get() {
             panic!("a secret was read while startup must not touch the keychain");
         }
         vault::get(&self.home, name).or_else(|| self.file_secrets().get(name).and_then(|k| k.as_str()).filter(|k| !k.is_empty()).map(|k| k.to_string()))
@@ -1043,7 +1046,7 @@ impl Config {
     /// message: the OS's own text can name accounts, so it goes to the log only.
     pub fn vault_only_secret_checked(&self, name: &str) -> Result<Option<String>> {
         #[cfg(test)]
-        if FORBID_SECRET_READS.load(std::sync::atomic::Ordering::SeqCst) {
+        if FORBID_SECRET_READS.get() {
             panic!("a secret was read while startup must not touch the keychain");
         }
         if !self.vault_available() {

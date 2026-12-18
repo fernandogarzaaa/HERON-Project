@@ -979,9 +979,9 @@ mod tests {
         let cfg = Config { home: dir.path().join("home"), ..Default::default() };
         cfg.ensure_home().unwrap();
         cfg.store_api_key("sk-test").unwrap();
-        crate::config::FORBID_SECRET_READS.store(true, std::sync::atomic::Ordering::SeqCst);
+        crate::config::FORBID_SECRET_READS.set(true);
         let built = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| HttpLlm::from_config(&cfg)));
-        crate::config::FORBID_SECRET_READS.store(false, std::sync::atomic::Ordering::SeqCst);
+        crate::config::FORBID_SECRET_READS.set(false);
         let llm = built.expect("building the HTTP client read the API key").unwrap();
         assert_eq!(llm.key(), Some("sk-test"));
     }
