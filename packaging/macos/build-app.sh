@@ -3,11 +3,16 @@
 # dist/Heron-macos-universal.zip (the Sparkle update archive, docs/designs/sparkle-updater.md).
 # Run on macOS from the repository root:
 #
-#   ./packaging/macos/build-app.sh [--sign | --unsigned]
+#   ./packaging/macos/build-app.sh [--sign | --self-signed | --unsigned]
 #
 #   --unsigned  ad-hoc signature only (Apple silicon needs one to run). No identity, no notarization.
 #   --sign      Developer ID signature with the hardened runtime, then notarize and staple the app
 #               and the DMG. Needs CODESIGN_IDENTITY, ASC_KEY_PATH, ASC_KEY_ID and ASC_ISSUER_ID.
+#   --self-signed  signs the app, heron-cli and Sparkle's code with the one stable self-signed
+#               certificate (CODESIGN_IDENTITY, made by make-signing-cert.sh), hardened runtime and
+#               entitlements as in --sign, but no timestamp and no notarization. The designated
+#               requirement is the certificate, so Keychain and privacy grants survive updates.
+#               See docs/self-signed-signing.md.
 #   (neither)   today's behaviour: sign with ${CODESIGN_IDENTITY:--}, no notarization.
 #
 # Sparkle: the public EdDSA update key is $SPARKLE_PUBLIC_ED_KEY, else the key line of
@@ -22,10 +27,20 @@ MODE=default
 case "${1:-}" in
   "") ;;
   --sign) MODE=sign ;;
+  --self-signed) MODE=selfsigned ;;
   --unsigned) MODE=unsigned ;;
-  *) echo "usage: build-app.sh [--sign | --unsigned]" >&2; exit 2 ;;
+  *) echo "usage: build-app.sh [--sign | --self-signed | --unsigned]" >&2; exit 2 ;;
 esac
-[ "$#" -le 1 ] || { echo "usage: build-app.sh [--sign | --unsigned]" >&2; exit 2; }
+[ "$#" -le 1 ] || { echo "usage: build-app.sh [--sign | --self-signed | --unsigned]" >&2; exit 2; }
+
+if [ "$MODE" = selfsigned ]; then
+  [ -n "${CODESIGN_IDENTITY:-}" ] || { echo "--self-signed needs CODESIGN_IDENTITY (the certificate name or SHA-1)" >&2; exit 2; }
+  [ "$CODESIGN_IDENTITY" != "-" ] || { echo "--self-signed needs a real identity, not ad-hoc (-)" >&2; exit 2; }
+  # Fail before the long build if the identity is not in a searched keychain.
+  security find-certificate -c "$CODESIGN_IDENTITY" >/dev/null 2>&1 \
+    || security find-certificate -Z -a 2>/dev/null | grep -qi "SHA-1 hash: $CODESIGN_IDENTITY" \
+    || { echo "No certificate '$CODESIGN_IDENTITY' in the keychains on the search list" >&2; exit 2; }
+fi
 
 if [ "$MODE" = sign ]; then
   # Fail before the long build, not after it.
@@ -227,12 +242,26 @@ case "$MODE" in
     codesign --force --options runtime --timestamp --sign "$CODESIGN_IDENTITY" "$APP/Contents/MacOS/heron-cli"
     codesign --force --options runtime --timestamp --entitlements packaging/macos/Heron.entitlements --sign "$CODESIGN_IDENTITY" "$APP"
     ;;
+  selfsigned)
+    # Same as --sign minus --timestamp (a self-signed cert has no use for Apple's timestamp server, and
+    # CI must not depend on it). The identity is the certificate, so the designated requirement is stable.
+    sign_sparkle --force --options runtime --sign "$CODESIGN_IDENTITY"
+    codesign --force --options runtime --sign "$CODESIGN_IDENTITY" "$APP/Contents/MacOS/heron-cli"
+    codesign --force --options runtime --entitlements packaging/macos/Heron.entitlements --sign "$CODESIGN_IDENTITY" "$APP"
+    ;;
   *)
     codesign --force --deep --sign "${CODESIGN_IDENTITY:--}" "$APP"
     ;;
 esac
 # The nested code and the seal must verify, or Sparkle will reject the update this app becomes.
 codesign --verify --deep --strict "$APP"
+if [ "$MODE" = selfsigned ]; then
+  req=$(codesign -d -r- "$APP" 2>&1)
+  echo "$req"
+  # A cdhash-based requirement would mean every build is a new identity again.
+  grep -q 'certificate leaf' <<<"$req" \
+    || { echo "The designated requirement is not certificate-based; grants would not survive an update" >&2; exit 1; }
+fi
 
 notarize() {
   # $1: a file notarytool accepts (zip, dmg or pkg)
