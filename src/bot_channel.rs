@@ -721,7 +721,6 @@ pub trait Transport: Send + Sync {
 }
 
 struct Running {
-    n: u64,
     room: String,
     parked: Arc<AtomicI64>,
     session_id: String,
@@ -998,7 +997,7 @@ impl Gateway {
                 eprintln!("HERON {}: a reply could not be queued: {err}", gateway.surface.label());
             }
         });
-        running.insert(n, Running { n, room: key, parked, session_id: sid, run_id, handle: task.abort_handle(), done });
+        running.insert(n, Running { room: key, parked, session_id: sid, run_id, handle: task.abort_handle(), done });
     }
 
     /// The turn numbered `n` in this room is over. False when a stop got there first.
@@ -1779,7 +1778,7 @@ pub(crate) mod tests {
         let busy = heard(Surface::Slack, "UP", "C1", "busy");
         let task = tokio::spawn(std::future::pending::<()>());
         let (_stopped, done) = oneshot::channel::<()>();
-        gateway.shared.running.lock().unwrap().insert(99, Running { n: 99, room: busy.room_thread(), parked: Arc::new(AtomicI64::new(0)), session_id: "s".into(), run_id: "r".into(), handle: task.abort_handle(), done });
+        gateway.shared.running.lock().unwrap().insert(99, Running { room: busy.room_thread(), parked: Arc::new(AtomicI64::new(0)), session_id: "s".into(), run_id: "r".into(), handle: task.abort_handle(), done });
         let again = heard(Surface::Slack, "UP", "C1", "again");
         gateway.hear(again.clone()).await;
         until("told it is busy", || rec.posts.lock().unwrap().len() == 1).await;

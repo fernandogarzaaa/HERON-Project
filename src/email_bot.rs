@@ -536,6 +536,8 @@ mod tests {
     use crate::llm::Message;
     use std::sync::Mutex;
 
+    const _: () = assert!(IDLE_SECS <= 5 * 60, "a half-open socket is found within minutes, not half an hour");
+
     const ME: &str = "heron@example.com";
 
     fn headers(from: &str, to: &str, auth: &str, extra: &str) -> String {
@@ -655,7 +657,6 @@ mod tests {
         assert!(outcome.is_err(), "a dead socket is an error, so the supervisor reconnects");
         assert!(started.elapsed() < Duration::from_secs(2), "bounded by the idle wait plus one server wait");
         quiet.abort();
-        assert!(IDLE_SECS <= 5 * 60, "a half-open socket is found within minutes, not half an hour");
     }
 
     #[tokio::test]
