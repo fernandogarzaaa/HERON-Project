@@ -424,6 +424,43 @@ const PRAGMAS: &str = "PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON;";
 /// How many copies made before upgrades are kept. Copies made by hand or before a restore are never removed.
 const KEEP_UPGRADE_SNAPSHOTS: usize = 3;
 
+/// How long an upgrade waits for an older Heron that still holds this home. The Mac app asks its previous core
+/// to exit before it starts a new one, so this only covers a core the app did not start (a terminal `heron serve`,
+/// or an older app).
+const OLDER_HERON_WAIT: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// Never change the data format under a Heron that is still running on the old one: it would go on writing
+/// rows in the old shape into the new tables. The Heron that runs background work holds `background.lock` for as
+/// long as it lives (the operating system lets go of it when it dies), so a lock that cannot be taken means
+/// another one is still there. Wait for it to exit, then give up and leave the database untouched.
+fn wait_for_older_heron(db: &Path, wait: std::time::Duration) -> Result<()> {
+    let Some(home) = db.parent() else { return Ok(()) };
+    let lock = home.join("background.lock");
+    if !lock.exists() {
+        return Ok(());
+    }
+    let Ok(file) = std::fs::OpenOptions::new().write(true).open(&lock) else { return Ok(()) };
+    let deadline = std::time::Instant::now() + wait;
+    let mut said = false;
+    loop {
+        if file.try_lock().is_ok() {
+            let _ = file.unlock();
+            return Ok(());
+        }
+        if !said {
+            said = true;
+            eprintln!("heron: another Heron is still using this data. Waiting up to {} seconds for it to exit before upgrading.", wait.as_secs().max(1));
+        }
+        if std::time::Instant::now() >= deadline {
+            bail!(
+                "{} was not upgraded: an older Heron is still using it. Quit that Heron (the Heron app, or a terminal `heron serve` or `heron daemon`) and open this one again. Nothing was changed.",
+                db.display()
+            );
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+}
+
 fn user_version(conn: &Connection) -> Result<i64> {
     Ok(conn.query_row("PRAGMA user_version", [], |r| r.get(0))?)
 }
@@ -1000,7 +1037,7 @@ impl Store {
     /// the `backups` folder beside it. The upgrade runs as one transaction: it either finishes or leaves
     /// the file exactly as it was. A database written by a newer Heron is refused and not touched.
     pub fn open(path: &Path) -> Result<Store> {
-        Self::open_checked(path).map_err(|e| {
+        Self::open_checked_waiting(path, OLDER_HERON_WAIT).map_err(|e| {
             // SQLite saying the file itself is broken: say what can be done about it.
             let broken = e.chain().filter_map(|c| c.downcast_ref::<rusqlite::Error>()).any(|c| matches!(c.sqlite_error_code(), Some(rusqlite::ErrorCode::DatabaseCorrupt | rusqlite::ErrorCode::NotADatabase)));
             if broken {
@@ -1011,7 +1048,7 @@ impl Store {
         })
     }
 
-    fn open_checked(path: &Path) -> Result<Store> {
+    fn open_checked_waiting(path: &Path, wait: std::time::Duration) -> Result<Store> {
         crate::test_isolation::refuse_real_data_dir(path);
         if let Some(p) = path.parent() {
             std::fs::create_dir_all(p)?;
@@ -1029,6 +1066,7 @@ impl Store {
         conn.execute_batch(PRAGMAS)?;
         if found < SCHEMA_VERSION {
             if has_data(&conn)? {
+                wait_for_older_heron(path, wait)?;
                 let problems = damage(&conn).unwrap_or_else(|e| vec![e.to_string()]);
                 if !problems.is_empty() {
                     bail!("{} is damaged and was not upgraded ({}). {}.", path.display(), problems.join("; "), damaged_database_guidance(path));
