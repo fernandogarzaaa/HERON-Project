@@ -1,0 +1,258 @@
+//! Local HTTP server behind the desktop app and web UI.
+//! Loopback-only by default; every API call requires the per-launch token.
+
+mod auth;
+mod chat;
+mod memory;
+mod approvals;
+mod voice;
+mod settings;
+mod schedules;
+mod agents;
+mod oauth;
+mod connectors;
+mod channels;
+mod organism;
+mod evolution;
+mod providers;
+mod watchers;
+mod vm;
+
+use chat::run_chat;
+#[cfg(test)]
+pub(crate) use settings::save_settings;
+use crate::agent::Session;
+/// Suggestion-card routes (docs/designs/heron-proactive-onboarding.md).
+mod cards;
+use crate::app::{App, ConfigChange, Lift};
+use crate::config::Config;
+use crate::events::Item;
+use crate::permissions::{Approval, ApprovalRequest, Approver, Mode};
+use anyhow::Result;
+use async_trait::async_trait;
+use axum::extract::{ConnectInfo, Path, Query, Request, State};
+use axum::http::{header, HeaderMap, StatusCode};
+use axum::middleware::{self, Next};
+use axum::response::sse::{Event as SseEvent, KeepAlive, Sse};
+use axum::response::{Html, IntoResponse, Response};
+use axum::routing::{delete, get, post};
+use axum::{Json, Router};
+use futures_util::StreamExt;
+use serde::Deserialize;
+use serde_json::{json, Value};
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+use tokio::sync::oneshot;
+const INDEX_HTML: &str = include_str!("../../assets/index.html");
+/// A live approval waiting for `POST /api/approve`.
+struct PendingApproval {
+    session_id: String,
+    run_id: String,
+    /// The `approval` event as published, so a client that missed it can get it back (`GET /api/approvals/live`).
+    event: Value,
+    tx: oneshot::Sender<Approval>,
+}
+pub struct ServerState {
+    pub app: Arc<App>,
+    pub token: String,
+    /// True unless the user deliberately bound the server to a non-loopback address.
+    pub loopback_only: bool,
+    approvals: Mutex<HashMap<String, PendingApproval>>,
+    /// Sign-in records by their `attempt` handle: waiting, then the result. At most 16, each kept
+    /// ten minutes. Never persisted or exposed to the model. Polling takes only this mutex.
+    oauth_pending: Mutex<HashMap<String, oauth::SignIn>>,
+    /// Serialize sign-in start, callback token installation and account disconnect.
+    oauth_transition: tokio::sync::Mutex<()>,
+    /// How the provider is reached: the network, or a test's fake.
+    oauth_http: crate::oauth::ProviderHttp,
+    /// Runs in progress, by conversation, with their run id: a run that is finishing can never
+    /// clear the entry of the one that followed it. Only `POST /api/cancel` aborts a run.
+    running: Mutex<HashMap<String, (String, tokio::task::JoinHandle<()>)>>,
+    /// The one CLI install job (owner routes only).
+    installs: crate::install::Installs,
+}
+impl ServerState {
+    fn new(app: Arc<App>, token: String, loopback_only: bool, oauth_http: crate::oauth::ProviderHttp) -> Arc<ServerState> {
+        Arc::new(ServerState { app, token, loopback_only, approvals: Default::default(), oauth_pending: Default::default(), oauth_transition: Default::default(), oauth_http, running: Default::default(), installs: crate::install::Installs::real() })
+    }
+
+    /// The run is over: clear its entry. False when a cancel got there first, in which case the
+    /// cancel has published the run's last events.
+    fn finish(&self, sid: &str, run_id: &str) -> bool {
+        let mut running = self.running.lock().unwrap();
+        if running.get(sid).is_some_and(|(id, _)| id == run_id) {
+            running.remove(sid);
+            true
+        } else {
+            false
+        }
+    }
+}
+mod ask_rules_api;
+mod intelligence_api;
+mod memory_review_api;
+mod persona_api;
+mod recipes_api;
+type S = State<Arc<ServerState>>;
+type ApiResult = std::result::Result<Json<Value>, ApiError>;
+pub struct ApiError(StatusCode, String);
+impl ApiError {
+    pub(crate) fn new(status: StatusCode, message: impl Into<String>) -> Self {
+        ApiError(status, message.into())
+    }
+}
+impl IntoResponse for ApiError {
+    fn into_response(self) -> Response {
+        (self.0, Json(json!({"error": self.1}))).into_response()
+    }
+}
+
+impl<E: Into<anyhow::Error>> From<E> for ApiError {
+    fn from(e: E) -> Self {
+        ApiError(StatusCode::BAD_REQUEST, format!("{:#}", e.into()))
+    }
+}
+
+fn bad(msg: &str) -> ApiError {
+    ApiError(StatusCode::BAD_REQUEST, msg.to_string())
+}
+pub fn new_token() -> String {
+    format!("{}{}", uuid::Uuid::new_v4().simple(), uuid::Uuid::new_v4().simple())
+}
+/// The router, loopback-only unless `[server] bind` names another address.
+pub fn router(app: Arc<App>, token: String) -> Router {
+    let bind = app.cfg().server.bind.clone();
+    let loopback_only = matches!(bind.as_str(), "127.0.0.1" | "localhost" | "::1");
+    router_with(app, token, loopback_only)
+}
+/// The router, with loopback-only checking as given (from the address actually bound).
+pub fn router_with(app: Arc<App>, token: String, loopback_only: bool) -> Router {
+    build_router(app, token, loopback_only, crate::oauth::ProviderHttp::Live)
+}
+/// Tests only: the router with a scripted OAuth provider.
+#[cfg(test)]
+pub(crate) fn router_with_http(app: Arc<App>, token: String, loopback_only: bool, http: crate::oauth::ProviderHttp) -> Router {
+    build_router(app, token, loopback_only, http)
+}
+fn build_router(app: Arc<App>, token: String, loopback_only: bool, http: crate::oauth::ProviderHttp) -> Router {
+    build_router_with_installs(app, token, loopback_only, http, crate::install::Installs::real())
+}
+fn build_router_with_installs(app: Arc<App>, token: String, loopback_only: bool, http: crate::oauth::ProviderHttp, installs: crate::install::Installs) -> Router {
+    // The Mac app's driver reaches the computer tools through this home's bridge (computer/bridge.rs).
+    crate::computer::bridge::attach(&app.cfg().home, app.events.clone());
+    crate::vm::attach(&app.cfg().home, &app.workspace, app.events.clone());
+    let mut state = ServerState::new(app, token, loopback_only, http);
+    Arc::get_mut(&mut state).expect("the state is not shared yet").installs = installs;
+    let api = Router::new()
+        // Connector directory is metadata only. Creating registrations or
+        // storing API keys never activates a remote tool or exposes a key.
+        .merge(settings::routes())
+        .merge(chat::routes())
+        .merge(memory::routes())
+        .merge(agents::routes())
+        .merge(schedules::routes())
+        .merge(watchers::routes())
+        .merge(connectors::routes())
+        .merge(voice::routes())
+        .merge(approvals::routes())
+        .merge(channels::routes())
+        .merge(oauth::routes())
+        .merge(providers::routes())
+        .merge(vm::routes())
+        .merge(organism::routes())
+        .merge(evolution::routes())
+        .route("/self", get(persona_api::get_self))
+        .merge(intelligence_api::routes())
+        .layer(middleware::from_fn_with_state(state.clone(), auth::auth));
+    Router::new()
+        .route("/", get(|| async { ([(header::CACHE_CONTROL, "no-store"), (header::HeaderName::from_static("content-security-policy"), "default-src 'self'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'")], Html(INDEX_HTML)) }))
+        // OAuth provider redirects cannot carry Heron\'s API bearer token; the callback is
+        // authenticated by an unguessable, single-use state and a loopback Host check.
+        .route("/oauth/callback/{provider}", get(oauth::oauth_callback))
+        .route("/hooks/{name}", post(schedules::trigger_hook))
+        .nest("/api", api)
+        .with_state(state)
+}
+pub async fn serve(app: Arc<App>, listener: tokio::net::TcpListener, token: String) -> Result<()> {
+    // Before anything can be started from the app: if this Heron is to own background work, it takes
+    // ownership (and reports what the previous one left unfinished) now, never in the middle of its own work.
+    app.own_background_work();
+    crate::organism::Organism::recover(&app.store)?;
+    run_server(app.clone(), listener, router(app, token)).await
+}
+async fn run_server(app: Arc<App>, listener: tokio::net::TcpListener, router: Router) -> Result<()> {
+    // After the endpoint line. A Keychain prompt here does not block `heron serve --print-endpoint`.
+    let migrating = app.clone();
+    let _ = tokio::task::spawn_blocking(move || crate::oauth::migrate_legacy_accounts(&migrating)).await;
+    tokio::spawn(app.clone().scheduler_loop());
+    tokio::spawn(app.clone().observer_loop());
+    crate::telegram::spawn_if_configured(&app);
+    crate::teams_bot::spawn_if_configured(&app);
+    crate::discord_bot::spawn_if_configured(&app);
+    crate::slack_bot::spawn_if_configured(&app);
+    crate::email_bot::spawn_if_configured(&app);
+    axum::serve(listener, router.into_make_service_with_connect_info::<std::net::SocketAddr>()).await?;
+    Ok(())
+}
+/// A server that is running: where it is, its token, and whether this core runs background work.
+pub struct Started {
+    /// The launch URL, with the token.
+    pub url: String,
+    pub port: u16,
+    pub token: String,
+    /// False when another Heron on this home already holds `background.lock`.
+    pub background_owner: bool,
+    pub task: tokio::task::JoinHandle<Result<()>>,
+}
+/// Bind and start serving in the background. Returns the launch URL (with token) and the server task.
+pub async fn start(app: Arc<App>, bind: &str, port: u16) -> Result<(String, tokio::task::JoinHandle<Result<()>>)> {
+    let started = start_endpoint(app, bind, port).await?;
+    Ok((started.url, started.task))
+}
+/// The Mac app's core (`heron serve --print-endpoint`): loopback, a free port, and the app attached
+/// before the scheduler starts, so the owner's notifications go to the app from the first job on.
+pub async fn start_native_endpoint(app: Arc<App>) -> Result<Started> {
+    app.attach_native_app();
+    start_endpoint(app, "127.0.0.1", 0).await
+}
+/// Every port a server in this process has bound. Sandboxed commands may not reach them.
+static BOUND_PORTS: Mutex<Vec<u16>> = Mutex::new(Vec::new());
+pub fn bound_ports() -> Vec<u16> {
+    BOUND_PORTS.lock().unwrap_or_else(|e| e.into_inner()).clone()
+}
+fn note_bound_port(port: u16) {
+    let mut ports = BOUND_PORTS.lock().unwrap_or_else(|e| e.into_inner());
+    if !ports.contains(&port) {
+        ports.push(port);
+    }
+}
+/// Bind and start serving in the background. Loopback-only checking follows the address bound.
+pub async fn start_endpoint(app: Arc<App>, bind: &str, port: u16) -> Result<Started> {
+    let listener = match tokio::net::TcpListener::bind((bind, port)).await {
+        Ok(l) => l,
+        // The preferred port is taken (perhaps another Heron window): fall back to any free port.
+        Err(_) => tokio::net::TcpListener::bind((bind, 0)).await?,
+    };
+    let addr = listener.local_addr()?;
+    note_bound_port(addr.port());
+    let token = new_token();
+    let host = if addr.ip().is_unspecified() || addr.ip().is_loopback() { "127.0.0.1".to_string() } else { addr.ip().to_string() };
+    let url = format!("http://{host}:{}/?token={token}", addr.port());
+    // Before anything can be started from the app: if this Heron is to own background work, it takes
+    // ownership (and reports what the previous one left unfinished) now, never in the middle of its own work.
+    let background_owner = app.own_background_work();
+    if let Err(err) = crate::evolution::health::reconcile_on_boot(&app.store, app.cfg().as_ref()) {
+        eprintln!("heron: upgrade health check could not finish: {err:#}");
+    }
+    let router = router_with(app.clone(), token.clone(), addr.ip().is_loopback());
+    let task = tokio::spawn(run_server(app, listener, router));
+    Ok(Started { url, port: addr.port(), token, background_owner, task })
+}
+/// The one line `heron serve --print-endpoint` prints for the Mac app.
+pub fn endpoint_line(started: &Started) -> String {
+    json!({"port": started.port, "token": started.token, "background_owner": started.background_owner, "version": env!("CARGO_PKG_VERSION")}).to_string()
+}
+
+#[cfg(test)]
+mod tests;

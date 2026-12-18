@@ -1,0 +1,110 @@
+//! Named agents.
+
+use super::*;
+
+pub(super) fn agent_json(agent: &crate::agents::NamedAgent) -> Value {
+    json!({"id": agent.id, "name": agent.name, "call_names": agent.call_names, "instructions": agent.instructions, "mode_ceiling": agent.mode_ceiling, "voice": {"engine": agent.voice.engine, "voice_id": agent.voice.voice_id}, "model": agent.model})
+}
+
+/// The `model` a request sets, checked before anything is saved. None: not mentioned. Some(""): clear it.
+pub(super) fn agent_model_field(b: &Value) -> std::result::Result<Option<String>, super::ApiError> {
+    let Some(model) = b.get("model") else { return Ok(None) };
+    let Some(model) = model.as_str().or(if model.is_null() { Some("") } else { None }) else { return Err(super::bad("The model is a name, such as claude-haiku.")) };
+    let model = model.trim();
+    if !model.is_empty() {
+        crate::job_opts::check_model_pin(model).map_err(|_| super::bad("That is not a model name: no spaces, no leading dash, at most 80 characters."))?;
+    }
+    Ok(Some(model.to_string()))
+}
+
+pub(super) async fn list_named_agents(State(st): super::S) -> super::ApiResult {
+    let mut rows = vec![json!({"id": "heron", "name": "Heron", "call_names": ["heron"], "instructions": "", "mode_ceiling": st.app.policy.mode().name(), "model": null})];
+    for agent in crate::agents::list(&st.app.store)? {
+        rows.push(agent_json(&agent));
+    }
+    Ok(Json(json!(rows)))
+}
+
+pub(super) async fn add_named_agent(State(st): super::S, Json(b): Json<Value>) -> super::ApiResult {
+    let model = agent_model_field(&b)?;
+    let name = b.get("name").and_then(|v| v.as_str()).unwrap_or("");
+    let instructions = b.get("instructions").and_then(|v| v.as_str()).unwrap_or("");
+    let ceiling = b.get("mode_ceiling").and_then(|v| v.as_str()).filter(|s| !s.is_empty()).unwrap_or("ask");
+    let call_names = b.get("call_names").and_then(|v| v.as_array()).map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_string)).collect()).unwrap_or_else(|| vec![name.trim().to_string()]);
+    match crate::agents::create(&st.app.store, name, instructions, ceiling, call_names) {
+        Ok(agent) => match model.filter(|m| !m.is_empty()) {
+            Some(model) => match crate::agents::set_model(&st.app.store, &agent.id, &model) {
+                Ok(agent) => Ok(Json(agent_json(&agent))),
+                Err(_) => Err(super::bad("That agent could not be saved.")),
+            },
+            None => Ok(Json(agent_json(&agent))),
+        },
+        Err(e) => {
+            let msg = e.to_string();
+            if msg.contains("name_taken") {
+                Err(super::ApiError(StatusCode::CONFLICT, "An agent already uses that name.".into()))
+            } else {
+                Err(super::bad("Give the agent a name that is not reserved."))
+            }
+        }
+    }
+}
+
+pub(super) fn voice_error(msg: &str) -> super::ApiError {
+    if msg.contains("default_agent") {
+        super::ApiError(StatusCode::CONFLICT, "Heron is edited in Settings.".into())
+    } else if msg.contains("unknown_agent") {
+        super::ApiError(StatusCode::NOT_FOUND, "That agent is not on this computer.".into())
+    } else {
+        super::bad(msg)
+    }
+}
+
+pub(super) async fn edit_named_agent(State(st): super::S, Path(id): Path<String>, Json(b): Json<Value>) -> super::ApiResult {
+    let model = agent_model_field(&b)?;
+    let name = b.get("name").and_then(|v| v.as_str()).unwrap_or("");
+    let instructions = b.get("instructions").and_then(|v| v.as_str());
+    let ceiling = b.get("mode_ceiling").and_then(|v| v.as_str()).filter(|s| !s.is_empty());
+    let call_names = b.get("call_names").and_then(|v| v.as_array()).map(|names| names.iter().filter_map(|v| v.as_str().map(str::to_string)).collect()).unwrap_or_default();
+    if let (Some(engine), Some(voice_id)) = (b.get("voice_engine").and_then(|v| v.as_str()), b.get("voice_id").and_then(|v| v.as_str())) {
+        let voice = crate::voices::AgentVoice { engine: engine.to_string(), voice_id: voice_id.to_string() };
+        // Saved under the config lock, against Agent Link as it is now: a settings change turning
+        // Agent Link on cannot pass its check between this one's check and its save.
+        st.app.with_settings_locked(|cfg| crate::agents::set_voice(&st.app.store, &id, voice, cfg.agent.agent_link)).map_err(|e| voice_error(&e.to_string()))?;
+    }
+    match crate::agents::update(&st.app.store, &id, name, instructions, ceiling, call_names) {
+        Ok(agent) => match model {
+            Some(model) => match crate::agents::set_model(&st.app.store, &agent.id, &model) {
+                Ok(agent) => Ok(Json(agent_json(&agent))),
+                Err(_) => Err(super::bad("That agent could not be saved.")),
+            },
+            None => Ok(Json(agent_json(&agent))),
+        },
+        Err(e) => {
+            let msg = e.to_string();
+            if msg.contains("unknown_agent") {
+                Err(super::ApiError(StatusCode::NOT_FOUND, "That agent is not on this computer.".into()))
+            } else if msg.contains("default_agent") {
+                Err(super::ApiError(StatusCode::CONFLICT, "Heron is edited in Settings.".into()))
+            } else if msg.contains("name_taken") {
+                Err(super::ApiError(StatusCode::CONFLICT, "An agent already uses that name.".into()))
+            } else {
+                Err(super::bad("That agent could not be saved."))
+            }
+        }
+    }
+}
+
+pub(super) async fn archive_named_agent(State(st): super::S, Path(id): Path<String>) -> super::ApiResult {
+    match crate::agents::remove(&st.app.store, &id) {
+        Ok(true) => Ok(Json(json!({"deleted": true}))),
+        Ok(false) => Err(super::ApiError(StatusCode::NOT_FOUND, "That agent is not on this computer.".into())),
+        Err(_) => Err(super::ApiError(StatusCode::CONFLICT, "Heron is the default agent and stays.".into())),
+    }
+}
+
+pub(super) fn routes() -> Router<Arc<super::ServerState>> {
+    Router::new()
+        .route("/agents", get(list_named_agents).post(add_named_agent))
+        .route("/agents/{id}", post(edit_named_agent).delete(archive_named_agent))
+}

@@ -82,6 +82,7 @@ pub mod util;
 pub mod vm;
 pub mod voices;
 pub mod wake;
+pub mod wire_schema;
 pub mod webhook;
 pub mod voice;
 pub mod workflow;

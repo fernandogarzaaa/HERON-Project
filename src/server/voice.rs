@@ -1,0 +1,255 @@
+//! Speech, Agent Link presence, and spoken turns.
+
+use super::*;
+
+/// What `POST /api/settings` may not do to voices, checked against the settings as they would be:
+/// Heron's own voice must be a real, allowed choice, and Agent Link cannot meet the owner's cloned
+/// voice, whether the voice is picked after the switch or the switch after the voice.
+pub(super) fn check_voice_settings(app: &App, body: &Value, would_be: &crate::config::AgentConfig) -> std::result::Result<(), super::ApiError> {
+    let sets = |k: &str| body.get(k).is_some();
+    let voice = crate::voices::AgentVoice { engine: would_be.voice_engine.clone(), voice_id: would_be.voice_id.clone() };
+    if sets("voice_engine") || sets("voice_id") {
+        crate::voices::validate_voice_for(&voice, crate::agents::owner_voice_recorded(&app.store), would_be.agent_link).map_err(|e| super::bad(&e.to_string()))?;
+    }
+    if would_be.agent_link && body.get("agent_link").and_then(|v| v.as_bool()) == Some(true) {
+        let mut users = crate::agents::owner_voice_users(&app.store);
+        if crate::voices::is_owner_clone(&voice) {
+            users.insert(0, would_be.name.clone());
+        }
+        if !users.is_empty() {
+            return Err(super::bad(&format!("Agent Link can't turn on while {} speaks with your own cloned voice. {}", users.join(" and "), crate::voices::OWNER_LINK_MESSAGE)));
+        }
+    }
+    Ok(())
+}
+
+/// The most text `GET /api/voice/speak` takes in one request.
+pub(super) const MAX_SPEAK_CHARS: usize = 2_000;
+
+#[derive(Deserialize)]
+pub(super) struct SpeakQuery {
+    text: Option<String>,
+    agent_id: Option<String>,
+}
+
+/// The voice a request speaks with: the saved agent's, or Heron's own from settings.
+pub(super) fn voice_for(app: &App, cfg: &Config, agent_id: Option<&str>) -> std::result::Result<crate::voices::AgentVoice, super::ApiError> {
+    match agent_id.map(str::trim).filter(|id| !id.is_empty() && *id != "heron") {
+        None => Ok(crate::voices::AgentVoice { engine: cfg.agent.voice_engine.clone(), voice_id: cfg.agent.voice_id.clone() }),
+        Some(id) => crate::agents::list(&app.store)?
+            .into_iter()
+            .find(|agent| agent.id == id)
+            .map(|agent| agent.voice)
+            .ok_or_else(|| super::ApiError(StatusCode::NOT_FOUND, "That agent is not on this computer.".into())),
+    }
+}
+
+/// The answer that sends the app to the Mac's own voice, and says why.
+pub(super) fn voice_unavailable(reason: impl Into<String>) -> Response {
+    (StatusCode::SERVICE_UNAVAILABLE, Json(json!({"reason": reason.into()}))).into_response()
+}
+
+/// Heron speaks. Renders `text` in the agent's voice and streams it as 16-bit mono PCM at 24 kHz,
+/// one sentence per chunk, so the first sentence plays while the next is still being made. Samples
+/// are signed little-endian, as the Mac plays them (`x-heron-pcm: s16le`), whatever the `L16`
+/// label's network order says. The work stops when the client closes the connection. When the
+/// engine cannot speak (Intel Mac, no model, a failed check) the answer is `503 {"reason"}` and the
+/// app uses the system voice.
+pub(super) async fn voice_speak(State(st): super::S, Query(q): Query<SpeakQuery>) -> std::result::Result<Response, super::ApiError> {
+    let text = q.text.unwrap_or_default().trim().to_string();
+    if text.is_empty() {
+        return Err(super::bad("text is empty"));
+    }
+    if text.chars().count() > MAX_SPEAK_CHARS {
+        return Err(super::bad(&format!("text is over {MAX_SPEAK_CHARS} characters")));
+    }
+    let cfg = st.app.cfg();
+    let voice = voice_for(&st.app, &cfg, q.agent_id.as_deref())?;
+    // A cloned voice would sound like the owner to Heron's own microphone (T1).
+    if cfg.agent.agent_link && crate::voices::is_owner_clone(&voice) {
+        return Ok(voice_unavailable(crate::voices::OWNER_LINK_MESSAGE));
+    }
+    let (home, espeak) = (cfg.home.clone(), cfg.agent.espeak_path.clone());
+    let owner_ready = crate::agents::owner_voice_recorded(&st.app.store);
+    // Checking a model hashes it, and espeak-ng and the model run for a while: none of it on the runtime.
+    let prepared = tokio::task::spawn_blocking(move || {
+        let (plan, why) = crate::speech::prepare(&home, &voice, owner_ready)?;
+        let speaker = crate::speech::Speaker::open(&home, &plan, &espeak)?;
+        anyhow::Ok(speaker.ok_or(why))
+    })
+    .await
+    .map_err(|e| anyhow::anyhow!("speech stopped: {e}"))?;
+    let speaker = match prepared {
+        Err(e) => return Ok(voice_unavailable(format!("{e:#}"))),
+        Ok(Err(why)) => return Ok(voice_unavailable(why.unwrap_or_else(|| "This voice is the Mac's own.".into()))),
+        Ok(Ok(speaker)) => Arc::new(speaker),
+    };
+    let sentences = {
+        let speaker = speaker.clone();
+        tokio::task::spawn_blocking(move || speaker.sentences(&text)).await.map_err(|e| anyhow::anyhow!("speech stopped: {e}"))?
+    };
+    let mut sentences = sentences.into_iter();
+    let Some(first) = sentences.next() else {
+        return Err(super::bad("There is nothing in that text to say."));
+    };
+    // The first sentence is made before answering, so a model that cannot run is a 503, not a cut-off stream.
+    let first_pcm = {
+        let speaker = speaker.clone();
+        tokio::task::spawn_blocking(move || speaker.render(&first)).await.map_err(|e| anyhow::anyhow!("speech stopped: {e}"))?
+    };
+    let first_pcm = match first_pcm {
+        Ok(pcm) => pcm,
+        Err(e) => return Ok(voice_unavailable(format!("{e:#}"))),
+    };
+    let (tx, rx) = tokio::sync::mpsc::channel::<std::io::Result<Vec<u8>>>(1);
+    let _ = tx.send(Ok(pcm_s16le(&first_pcm))).await;
+    tokio::task::spawn_blocking(move || {
+        for sentence in sentences {
+            // The client closed the connection: stop making sound nobody will hear.
+            if tx.is_closed() {
+                return;
+            }
+            match speaker.render(&sentence) {
+                Ok(pcm) => {
+                    if tx.blocking_send(Ok(pcm_s16le(&pcm))).is_err() {
+                        return;
+                    }
+                }
+                Err(e) => {
+                    // Ends the response early and uncleanly, so the app can tell it was cut short.
+                    let _ = tx.blocking_send(Err(std::io::Error::other(format!("{e:#}"))));
+                    return;
+                }
+            }
+        }
+    });
+    let body = axum::body::Body::from_stream(tokio_stream::wrappers::ReceiverStream::new(rx));
+    Ok((
+        [
+            (header::CONTENT_TYPE, "audio/L16; rate=24000; channels=1"),
+            (header::CACHE_CONTROL, "no-store"),
+            (header::HeaderName::from_static("x-heron-pcm"), "s16le"),
+        ],
+        body,
+    )
+        .into_response())
+}
+
+/// Samples in `[-1, 1]` as signed 16-bit little-endian bytes.
+pub(super) fn pcm_s16le(samples: &[f32]) -> Vec<u8> {
+    crate::voice::LiveVoice::samples_from_f32(samples).iter().flat_map(|s| s.to_le_bytes()).collect()
+}
+
+/// The voices this Mac can pick from, and which engines can speak right now and why not.
+pub(super) async fn list_voices(State(st): super::S) -> super::ApiResult {
+    let cfg = st.app.cfg();
+    let home = cfg.home.clone();
+    let statuses = tokio::task::spawn_blocking(move || crate::speech::engine_statuses(&home)).await.map_err(|e| anyhow::anyhow!("speech stopped: {e}"))?;
+    let engines: Vec<Value> = statuses.iter().map(|s| json!({"id": s.id, "available": s.available, "reason": s.reason})).collect();
+    let voice = |engine: &str, id: &str| json!({"engine": engine, "id": id, "name": crate::voices::display_name(engine, id)});
+    let mut voices = vec![voice(crate::voices::SYSTEM, crate::voices::SYSTEM)];
+    voices.extend(crate::voices::kokoro_voices().iter().map(|id| voice(crate::voices::KOKORO, id)));
+    voices.extend(crate::voices::pocket_voices().iter().map(|id| voice(crate::voices::POCKET, id)));
+    // The owner's clone is offered only once recorded, and never while Agent Link is on.
+    if crate::agents::owner_voice_recorded(&st.app.store) && !cfg.agent.agent_link {
+        voices.push(json!({"engine": crate::voices::POCKET, "id": crate::voices::OWNER, "name": "My own voice"}));
+    }
+    Ok(Json(json!({"engines": engines, "voices": voices})))
+}
+
+/// The Mac app reports each sentence it spoke, whatever engine spoke it. The last few are kept in
+/// memory so Heron's own voice, heard back through the microphone, is not taken for the owner's.
+pub(super) async fn voice_played(State(st): super::S, Json(body): Json<Value>) -> std::result::Result<StatusCode, super::ApiError> {
+    let played = crate::link::addressing::PlayedStore::parse(&body).map_err(|e| super::bad(&e))?;
+    st.app.played.record(played);
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// What the Mac app's camera sees at the desk: a face count and, once identity exists, a score. The
+/// core decides who is present, keeps it in memory only and publishes changes as `presence` events.
+/// Refused while Agent Link is off.
+pub(super) async fn post_presence(State(st): super::S, Json(body): Json<Value>) -> std::result::Result<StatusCode, super::ApiError> {
+    let report = crate::link::presence::parse(&body).map_err(|e| super::bad(&e))?;
+    if !st.app.cfg().agent.agent_link {
+        return Err(super::ApiError(StatusCode::CONFLICT, "Agent Link is off, so Heron is not watching the desk.".into()));
+    }
+    st.app.record_presence(&report);
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// "Not now": mute spoken alerts for `minutes` (0 clears). Muting only makes Heron quieter, so it
+/// needs no verification. The alerts still arrive as their usual notifications.
+pub(super) async fn link_mute(State(st): super::S, Json(body): Json<Value>) -> super::ApiResult {
+    let minutes = crate::link::speak_first::parse_mute(&body).map_err(|e| super::bad(&e))?;
+    let until = crate::link::speak_first::set_mute(&st.app.store, minutes, crate::link::speak_first::wall_ms()).map_err(|e| super::ApiError(StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")))?;
+    st.app.store.audit("", "link mute", "", if until.is_some() { "muted" } else { "cleared" }, &format!("minutes={minutes}"));
+    Ok(Json(json!({"muted_until_ms": until})))
+}
+
+/// Pause lives in the Mac app; this tells the core, which then speaks nothing first and refuses
+/// hands-free desk turns until it is resumed. Talk still works. In memory only.
+pub(super) async fn link_pause(State(st): super::S, Json(body): Json<Value>) -> std::result::Result<StatusCode, super::ApiError> {
+    let paused = body.get("paused").and_then(Value::as_bool).ok_or_else(|| super::bad("paused must be true or false."))?;
+    st.app.link.set_paused(paused);
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// One spoken turn from the Mac's own microphone: Talk or hands-free at the desk. Siri stays on
+/// `/ask`. The core first screens it ([`crate::link::addressing`]): a stop command answers
+/// `{"stop": true, "muted_until_ms": ...}`, and a desk transcript that is Heron's own echo or not
+/// meant for the agent answers `{"dropped": true}`; neither is stored, logged as text or sent to a
+/// model. Otherwise the core decides whether the words are the owner's ([`crate::link::verdict`])
+/// and picks the conversation; the turn then runs as a chat does, under the `room` policy, and the
+/// stream starts with one `verdict` event. Nothing here can approve anything.
+pub(super) async fn voice_utterance(State(st): super::S, Json(body): Json<Value>) -> std::result::Result<Response, super::ApiError> {
+    let input = crate::link::parse_utterance(&body).map_err(|e| super::bad(&e))?;
+    let link = crate::link::LinkConfig::from_agent(&st.app.cfg().agent);
+    if !link.admits(input.source) {
+        return Err(super::ApiError(StatusCode::CONFLICT, "Agent Link is off, so Heron is not listening at the desk.".into()));
+    }
+    if input.source == crate::link::Source::Desk && st.app.link.paused() {
+        return Err(super::ApiError(StatusCode::CONFLICT, "Agent Link is paused, so Heron is not listening at the desk.".into()));
+    }
+    let utterance_error = |e: anyhow::Error| {
+        if e.is::<crate::link::UnknownAgent>() {
+            super::ApiError(StatusCode::NOT_FOUND, "That agent is not on this computer.".into())
+        } else {
+            super::ApiError(StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}"))
+        }
+    };
+    let screened = crate::link::screen_utterance(&st.app.store, &st.app.cfg().agent, &st.app.played, &input).map_err(utterance_error)?;
+    let input = match screened {
+        // Only quieter, so no verdict and no risk notice stand in front of it.
+        crate::link::Screened::Stop(stop) => {
+            // Spoken input only tightens: a longer mute the owner set stays.
+            let until = if stop.mutes() {
+                Some(crate::link::speak_first::extend_mute(&st.app.store, crate::link::speak_first::NOT_NOW_MINUTES, crate::link::speak_first::wall_ms()).map_err(|e| super::ApiError(StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")))?)
+            } else {
+                None
+            };
+            st.app.store.audit("", "link stop", "", stop.as_str(), &format!("source={}", input.source.as_str()));
+            return Ok(Json(json!({"stop": true, "muted_until_ms": until})).into_response());
+        }
+        crate::link::Screened::Dropped(_) => return Ok(Json(json!({"dropped": true})).into_response()),
+        crate::link::Screened::Forward(text) => crate::link::UtteranceInput { text, ..input },
+    };
+    if crate::risk_notice::blocks(&st.app.store) {
+        return Err(super::ApiError(StatusCode::PRECONDITION_REQUIRED, "risk_notice_not_accepted".into()));
+    }
+    let now = crate::link::clock::now_ms();
+    let enrollment = crate::link::current_enrollment(&st.app.store);
+    let routed = crate::link::route_utterance(&st.app.store, &input, enrollment.as_ref(), now, link, crate::link::verdict::verdict).map_err(utterance_error)?;
+    let first = json!({"type": "verdict", "verdict": routed.verdict.label(), "reason": routed.verdict.reason(), "session_id": routed.session.id});
+    Ok(super::chat::launch_run(&st, routed.session, routed.message, true, Some(first)))
+}
+
+pub(super) fn routes() -> Router<Arc<super::ServerState>> {
+    Router::new()
+        .route("/voice/utterance", post(voice_utterance))
+        .route("/voice/speak", get(voice_speak))
+        .route("/voice/played", post(voice_played))
+        .route("/presence", post(post_presence))
+        .route("/link/mute", post(link_mute))
+        .route("/link/pause", post(link_pause))
+        .route("/voices", get(list_voices))
+}
