@@ -17,6 +17,7 @@ pub mod code_mode;
 pub mod computer;
 pub mod config;
 pub mod connectors;
+pub mod context_arch;
 pub mod discord_bot;
 mod credential_transaction;
 pub mod egress;

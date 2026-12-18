@@ -3,6 +3,7 @@
 
 pub mod fs;
 pub mod mail_draft;
+pub mod offload;
 pub mod personal;
 pub mod office;
 pub mod shell;
@@ -191,6 +192,7 @@ impl ToolRegistry {
             r.register(Arc::new(t));
         }
         r.register(Arc::new(crate::evolution::tool::tool()));
+        r.register(Arc::new(offload::tool()));
         // An email draft opens in the Mac's mail app, which only a Mac has. Heron never sends it.
         #[cfg(target_os = "macos")]
         r.register(Arc::new(mail_draft::DraftEmail::from_env()));

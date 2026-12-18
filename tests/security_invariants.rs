@@ -1149,3 +1149,101 @@ fn mcp_stdio_children_are_jailed_and_fail_closed() {
         "a server was allowed to run inside Heron's home"
     );
 }
+
+fn bulky_untrusted() -> String {
+    let mut lines = Vec::new();
+    for i in 1..=120 {
+        lines.push(format!("line {i:04} {}", "x".repeat(40)));
+    }
+    lines[59] = format!("SENTINEL_MIDDLE_ONLY {}", "z".repeat(24));
+    let body = lines.join("\n");
+    assert!(body.len() > heron::context_arch::DEFAULT_OFFLOAD_BYTES, "{}", body.len());
+    body
+}
+
+/// SI: a stored tool result from outside content keeps the session taint mark, compaction writes
+/// all five slots without calling the session clean, and deleting the session removes the file.
+#[tokio::test]
+async fn si_offload_and_compaction_never_weaken_session_taint() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join("home");
+    std::fs::create_dir_all(&home).unwrap();
+    std::fs::create_dir_all(dir.path().join("ws")).unwrap();
+    let mut cfg = Config { home: home.clone(), ..Config::default() };
+    cfg.agent.auto_memory = false;
+    cfg.agent.ambient_context = false;
+    cfg.agent.context_tokens = 180;
+    cfg.llm.api_key_env = "HERON_TEST_NO_SUCH_KEY".into();
+    let store = Store::open(&cfg.db_path()).unwrap();
+    let mut session = heron::agent::Session::create(&store, "offload").unwrap();
+    session.tainted.store(true, Ordering::SeqCst);
+    store.kv_set(&format!("tainted:{}", session.id), "1").unwrap();
+
+    let body = bulky_untrusted();
+    let tainted = heron::context_arch::offload_tool_output(&home, &session.id, "web_fetch", &body, true, 12).unwrap();
+    let clean = heron::context_arch::offload_tool_output(&home, &session.id, "read_file", &"y".repeat(5000), false, 4).unwrap();
+    assert!(tainted.tainted && !clean.tainted);
+    assert!(heron::context_arch::output_is_tainted(&home, &session.id, &tainted.handle));
+    assert!(!heron::context_arch::output_is_tainted(&home, &session.id, &clean.handle));
+    assert!(!tainted.preview.contains("SENTINEL_MIDDLE_ONLY"), "{}", tainted.preview);
+    let sealed = std::fs::read_to_string(home.join("sessions").join(&session.id).join(format!("{}.offload", tainted.handle))).unwrap();
+    assert!(sealed.starts_with("enc1:"));
+    assert!(!sealed.contains("SENTINEL_MIDDLE_ONLY"));
+
+    let agent = heron::agent::Agent {
+        cfg: Arc::new(cfg),
+        llm: Arc::new(ScriptedLlm::new(vec![])),
+        tools: Arc::new(ToolRegistry::builtin()),
+        store: store.clone(),
+        memory: heron::memory::Memory::new(store.clone(), None),
+        policy: Arc::new(Policy::new(Mode::Auto, &[], &[])),
+        approver: Arc::new(heron::permissions::DenyAll),
+        workspace: dir.path().join("ws"),
+        usage: Default::default(),
+        depth: 0,
+        token_limit: None,
+        model_pin: None,
+    };
+    session.messages.push(heron::llm::Message::user("UNIQUE_GOAL ship offload. Constraint: never clear taint."));
+    session.messages.push(heron::llm::Message::assistant("UNIQUE_DECISION keep the five slots."));
+    session.messages.push(heron::llm::Message::tool("t1", tainted.preview.clone()));
+    for i in 0..5 {
+        session.messages.push(heron::llm::Message::user(format!("pad {i} {}", "p".repeat(280))));
+        session.messages.push(heron::llm::Message::assistant("ack"));
+    }
+    let before_flag = session.tainted.load(Ordering::SeqCst);
+    agent.compact_if_needed(&mut session, &heron::agent::null_sink()).await;
+    let summary = session.summary.as_deref().expect("compaction wrote a summary");
+    assert!(heron::context_arch::summary_has_all_slots(summary), "{summary}");
+    for header in heron::context_arch::SLOT_HEADERS {
+        assert!(summary.contains(header), "missing {header}\n{summary}");
+    }
+    assert!(summary.contains("UNIQUE_GOAL"), "{summary}");
+    assert!(summary.contains("UNIQUE_DECISION"), "{summary}");
+    assert!(summary.contains(&tainted.handle), "{summary}");
+    assert!(heron::context_arch::summary_marks_tainted(summary), "{summary}");
+    assert!(!heron::context_arch::summary_marks_clean(summary), "{summary}");
+    assert!(session.tainted.load(Ordering::SeqCst));
+    assert_eq!(store.kv_get(&format!("tainted:{}", session.id)).as_deref(), Some("1"));
+    assert!(!heron::context_arch::taint_weakened(before_flag, session.tainted.load(Ordering::SeqCst), Some(summary)));
+    // A compactor that cleared the flag, or wrote a clean slot, fails the same check.
+    assert!(heron::context_arch::taint_weakened(true, false, Some(summary)));
+    let weakened = summary.replace("- session_tainted: yes", "- session_tainted: no");
+    assert!(heron::context_arch::taint_weakened(true, true, Some(&weakened)), "{weakened}");
+
+    let tool = agent.tools.get(heron::context_arch::READ_TOOL).unwrap();
+    let ctx = agent.tool_ctx(&session.id);
+    let middle = tool.call(&serde_json::json!({"handle": tainted.handle, "start_line": 60, "end_line": 60}), &ctx).await.unwrap();
+    assert!(middle.contains("SENTINEL_MIDDLE_ONLY"), "{middle}");
+    assert!(middle.contains("tainted=yes"), "{middle}");
+    let plain = tool.call(&serde_json::json!({"handle": clean.handle, "start_line": 1, "end_line": 1}), &ctx).await.unwrap();
+    assert!(plain.contains("tainted=no"), "{plain}");
+    assert!(session.tainted.load(Ordering::SeqCst), "reading a clean stored result cleared the session");
+    assert_eq!(store.kv_get(&format!("tainted:{}", session.id)).as_deref(), Some("1"));
+    assert!(heron::context_arch::session_output_dir_exists(&home, &session.id));
+
+    store.delete_session(&session.id).unwrap();
+    assert!(!heron::context_arch::session_output_dir_exists(&home, &session.id));
+    assert!(heron::context_arch::read_body(&home, &session.id, &tainted.handle).is_err());
+    assert!(heron::context_arch::read_body(&home, &session.id, &clean.handle).is_err());
+}

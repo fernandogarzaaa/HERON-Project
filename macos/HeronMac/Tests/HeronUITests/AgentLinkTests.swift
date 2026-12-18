@@ -541,10 +541,13 @@ final class AgentLinkTests: XCTestCase {
                              audio: audio(preview, engine: engine), capture: FakeTalkCapture(), now: { self.now })
         model.startEvents()
         defer { model.stopEvents() }
-        // An answer to something said is always read.
+        // An answer to something said is always read. Wait for that text, not for the first buffer:
+        // playback can schedule another sentence first, and `speakRequests.first` is then not the
+        // calendar line even though the answer is on its way.
         await model.voice.apply("what's on my calendar", chat: model.chat)
-        await waitUntil("the spoken answer to be read") { engine.scheduled.count >= 1 }
-        XCTAssertTrue(preview.speakRequests.first?.text.contains("three events") ?? false)
+        await waitUntil("the spoken calendar answer") {
+            preview.speakRequests.contains { $0.text.contains("three events") }
+        }
         await waitUntil("the spoken answer to finish") { !model.audio.isSpeaking }
         await waitUntil("the Talk run to end") { !model.chat.isRunning }
 

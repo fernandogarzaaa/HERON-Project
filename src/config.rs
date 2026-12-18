@@ -263,6 +263,14 @@ impl ApiKeyAllow {
     }
 }
 
+fn default_tool_output_offload_bytes() -> usize {
+    crate::context_arch::DEFAULT_OFFLOAD_BYTES
+}
+
+fn default_tool_output_preview_lines() -> usize {
+    crate::context_arch::DEFAULT_PREVIEW_LINES
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AgentConfig {
@@ -275,6 +283,13 @@ pub struct AgentConfig {
     pub max_delegate_depth: usize,
     pub tool_timeout_secs: u64,
     pub max_tool_output_chars: usize,
+    /// Tool results larger than this many bytes are stored for the conversation and replaced with
+    /// a preview. 0 keeps the result inline, still capped by `max_tool_output_chars`.
+    #[serde(default = "default_tool_output_offload_bytes")]
+    pub tool_output_offload_bytes: usize,
+    /// How many lines of a stored result to show at the start of its preview.
+    #[serde(default = "default_tool_output_preview_lines")]
+    pub tool_output_preview_lines: usize,
     /// Shell command run with HERON_MESSAGE set when a scheduled job finishes (e.g. `notify-send Heron "$HERON_MESSAGE"`).
     pub notify_command: String,
     /// Shell used for commands: "powershell", "pwsh", "cmd", "bash", "zsh", ... Empty = the system default
@@ -540,6 +555,8 @@ impl Default for AgentConfig {
             max_delegate_depth: 2,
             tool_timeout_secs: 120,
             max_tool_output_chars: 30_000,
+            tool_output_offload_bytes: default_tool_output_offload_bytes(),
+            tool_output_preview_lines: default_tool_output_preview_lines(),
             notify_command: String::new(),
             shell: String::new(),
             shell_backend: "host".into(),
@@ -1878,6 +1895,8 @@ cli_args = []                        # extra argv for "custom-cli"; {prompt} and
 name = "Heron"
 max_steps = 40
 context_tokens = 100000
+tool_output_offload_bytes = 4096     # larger tool results are stored for this conversation; 0 keeps them inline
+tool_output_preview_lines = 12       # opening lines kept in a stored result's preview
 auto_memory = true
 notify_command = ""                  # e.g. 'notify-send Heron "$HERON_MESSAGE"'; without it, only the Mac app shows banners
 shell_env = []                       # extra variables commands may see, e.g. ["GITHUB_TOKEN"]; others are withheld
@@ -2096,6 +2115,8 @@ mod tests {
         assert_eq!(parsed.llm.model, d.llm.model);
         assert_eq!(parsed.permissions.mode, "ask");
         assert_eq!(parsed.server.port, 7878);
+        assert_eq!(parsed.agent.tool_output_offload_bytes, d.agent.tool_output_offload_bytes);
+        assert_eq!(parsed.agent.tool_output_preview_lines, d.agent.tool_output_preview_lines);
     }
 
     #[test]
@@ -2143,6 +2164,8 @@ mod tests {
         std::fs::write(dir.path().join("config.toml"), "[agent]\nmax_repeats = 0\negress = \"open\"\negress_allow = [\"*.example.com\"]\ndeny_local_ports = [9000]\n").unwrap();
         let saved = Config::read_saved(dir.path()).unwrap().agent;
         assert_eq!((saved.max_repeats, saved.egress.as_str(), saved.egress_allow, saved.deny_local_ports), (0, "open", vec!["*.example.com".to_string()], vec![9000]));
+        assert_eq!(saved.tool_output_offload_bytes, crate::context_arch::DEFAULT_OFFLOAD_BYTES);
+        assert_eq!(saved.tool_output_preview_lines, crate::context_arch::DEFAULT_PREVIEW_LINES);
     }
 
     fn key_var_after_loading(toml: &str) -> String {
