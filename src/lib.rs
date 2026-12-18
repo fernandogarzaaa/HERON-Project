@@ -29,6 +29,10 @@ mod fieldcrypt;
 pub mod job_opts;
 pub mod intelligence;
 pub mod journal;
+#[cfg(kani)]
+mod kani_proofs;
+#[cfg(test)]
+mod invariants;
 pub mod kokoro;
 pub mod link;
 pub mod llm;
