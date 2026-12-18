@@ -502,6 +502,19 @@ async fn a_killed_core_leaves_completed_effects_done_and_the_in_flight_one_uncer
 // 5 -------------------------------------------------------------------------------------------
 
 #[tokio::test]
+async fn a_new_trigger_is_off_and_complete_from_the_moment_it_exists() {
+    let dir = tempfile::tempdir().unwrap();
+    let core = app(dir.path(), Arc::new(ScriptedLlm::new(vec![]))).await;
+    let api = Api::serve(core.clone(), "5-born-off").await;
+    rusqlite::Connection::open(dir.path().join("home/heron.db"))
+        .unwrap()
+        .execute_batch("CREATE TRIGGER seen AFTER INSERT ON schedules BEGIN INSERT INTO kv(k,v) VALUES ('seen:'||NEW.id, NEW.enabled||':'||(NEW.workflow<>'')); END;")
+        .unwrap();
+    let id = api.ok("POST", "/triggers", Some(json!({"name": "Born off", "kind": "message", "pattern": "invoice", "prompt": "", "workflow": [{"id": "seen", "do": "set", "value": "x"}]}))).await["id"].as_i64().unwrap();
+    assert_eq!(core.store.kv_get(&format!("seen:{id}")).as_deref(), Some("0:1"), "a tick or trigger scan must never meet it enabled or without its steps");
+}
+
+#[tokio::test]
 async fn an_enabled_trigger_admits_each_event_once_across_repeats_and_restart() {
     let dir = tempfile::tempdir().unwrap();
     let core = app(dir.path(), Arc::new(ScriptedLlm::new(vec![]))).await;
