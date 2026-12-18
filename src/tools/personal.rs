@@ -478,6 +478,17 @@ pub fn tools() -> Vec<FnTool> {
             run: |a, c| Box::pin(task_add(a, c)),
         },
         FnTool {
+            name: "page_watch",
+            description: "Compare a fetched page with the last check of the same page and phrase. Answers appeared, gone or unchanged. Used by the page-watching automation.",
+            parameters: schema(json!({"key": {"type": "string", "description": "Which watch this is, such as the page address"}, "phrase": {"type": "string"}, "page": {"type": "string", "description": "The page text"}}), &["key", "phrase"]),
+            summary: |a| field("key")(a),
+            risk: safe,
+            detail: None,
+            untrusted: false,
+            target: None,
+            run: |a, c| Box::pin(async move { watch_page(&c.store, a) }),
+        },
+        FnTool {
             name: "task_list",
             description: "List the user's tasks.",
             parameters: schema(json!({"status": {"type": "string", "enum": ["open", "in_progress", "done", "all"]}}), &[]),

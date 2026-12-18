@@ -1,7 +1,7 @@
 {
   "recipe": 1,
   "name": "Watch a page for a phrase",
-  "description": "Checks a web page on a schedule and tells you when a phrase appears or disappears, such as \"sold out\" on a ticket page.",
+  "description": "Checks a web page on a schedule and tells you when a phrase appears, and once when it disappears, such as \"sold out\" on a ticket page. It stays quiet while nothing changes.",
   "when": "every 2h",
   "placeholders": [
     {"name": "url", "label": "Page to watch", "example": "https://example.com/tickets"},
@@ -9,8 +9,11 @@
   ],
   "steps": [
     {"id": "page", "do": "tool", "tool": "web_fetch", "args": {"url": "[[url]]"}},
-    {"id": "check", "do": "if", "condition": "{{ steps.page.out }} contains \"[[phrase]]\"",
-     "then": [{"id": "still", "do": "stop", "reason": "the phrase is still there"}],
-     "else": [{"id": "tell", "do": "notify", "title": "Page changed", "text": "\"[[phrase]]\" is no longer on [[url]]."}]}
+    {"id": "state", "do": "tool", "tool": "page_watch", "args": {"key": "[[url]]", "phrase": "[[phrase]]", "page": "{{ steps.page.out }}"}},
+    {"id": "check", "do": "if", "condition": "{{ steps.state.out }} == appeared",
+     "then": [{"id": "appeared", "do": "notify", "title": "Page changed", "text": "\"[[phrase]]\" is now on [[url]]."}],
+     "else": [{"id": "gone_check", "do": "if", "condition": "{{ steps.state.out }} == gone",
+               "then": [{"id": "gone", "do": "notify", "title": "Page changed", "text": "\"[[phrase]]\" is no longer on [[url]]."}],
+               "else": [{"id": "quiet", "do": "stop", "reason": "nothing changed since the last check"}]}]}
   ]
 }

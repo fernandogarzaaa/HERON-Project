@@ -880,8 +880,8 @@ args = { url = "[[url]]" }
         }
         let counts: Vec<usize> = told.iter().map(Vec::len).collect();
         assert_eq!(counts, vec![0, 0, 1, 0, 1, 0], "{told:?}");
-        assert!(told[2][0].contains("is now on"), "{told:?}");
-        assert!(told[4][0].contains("no longer on"), "{told:?}");
+        assert!(told[2][0].contains("no longer on"), "{told:?}");
+        assert!(told[4][0].contains("is now on"), "{told:?}");
     }
 
     /// Audit C22: the bundled weekly digest searches the web, which taints the run, then adds a task.
