@@ -892,21 +892,35 @@ impl Config {
         // between the path SQLite records and the path the caller used.
         let canonical = dunce::canonicalize(home).unwrap_or_else(|_| home.to_path_buf());
         let home = canonical.as_path();
-        if let Some(existing) = vault::get(home, "heron_db_key") {
-            if database_key_ok(&existing) {
+        // Held across the read so two first callers cannot each mint a key.
+        let mut cache = DATABASE_KEYS.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(cached) = cache.get(home) {
+            return Ok(cached.clone());
+        }
+        match vault::get_checked(home, "heron_db_key") {
+            Ok(Some(existing)) if database_key_ok(&existing) => {
+                cache.insert(home.to_path_buf(), existing.clone());
                 return Ok(existing);
             }
+            Ok(_) => {}
+            // A key may already be stored; minting now would overwrite it and orphan the database.
+            Err(e) if vault_usable(home) => {
+                anyhow::bail!("could not read the database key from {}: {e}", vault::NAME);
+            }
+            Err(_) => {}
         }
         let file = home.join("db.key");
         if let Ok(text) = std::fs::read_to_string(&file) {
             let text = text.trim().to_string();
             if database_key_ok(&text) {
+                cache.insert(home.to_path_buf(), text.clone());
                 return Ok(text);
             }
         }
         let key = new_database_key();
         if vault::set(home, "heron_db_key", &key) {
             let _ = std::fs::remove_file(&file);
+            cache.insert(home.to_path_buf(), key.clone());
             return Ok(key);
         }
         std::fs::create_dir_all(home)?;
@@ -918,6 +932,7 @@ impl Config {
             std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600))?;
         }
         std::fs::rename(&tmp, &file)?;
+        cache.insert(home.to_path_buf(), key.clone());
         Ok(key)
     }
 
@@ -1271,6 +1286,7 @@ pub(crate) mod test_vault {
         failures: Vec<(PathBuf, VaultOp, Option<String>)>,
         /// Entries whose every read fails until the test switches it back, as under a locked Keychain.
         unreadable: HashSet<(PathBuf, String)>,
+        reads: HashMap<(PathBuf, String), usize>,
     }
 
     static STATE: LazyLock<Mutex<State>> = LazyLock::new(Default::default);
@@ -1314,8 +1330,14 @@ pub(crate) mod test_vault {
         at.map(|i| st.failures.remove(i)).is_some()
     }
 
+    /// How many times this entry has been read, failed reads included.
+    pub fn read_count(home: &Path, name: &str) -> usize {
+        state().reads.get(&(home.to_path_buf(), name.to_string())).copied().unwrap_or(0)
+    }
+
     pub fn read(home: &Path, name: &str) -> Result<Option<String>, String> {
         let mut st = state();
+        *st.reads.entry((home.to_path_buf(), name.to_string())).or_default() += 1;
         if failing(&mut st, home, VaultOp::Read, name) || st.unreadable.contains(&(home.to_path_buf(), name.to_string())) {
             return Err(format!("test vault refused to read {name}"));
         }
@@ -1457,6 +1479,19 @@ mod vault {
         }
         Ok(())
     }
+}
+
+static DATABASE_KEYS: std::sync::LazyLock<std::sync::Mutex<std::collections::HashMap<PathBuf, String>>> =
+    std::sync::LazyLock::new(Default::default);
+
+/// Whether a failed vault read is a real error. Where the platform has no vault, a read always fails.
+fn vault_usable(home: &Path) -> bool {
+    #[cfg(test)]
+    if test_vault::enrolled(home) {
+        return true;
+    }
+    let _ = home;
+    cfg!(any(target_os = "macos", windows))
 }
 
 fn database_key_ok(text: &str) -> bool {
@@ -1745,6 +1780,43 @@ mod tests {
             vault_entry_key(&alias, "oauth_google_refresh_token"),
             "this Telegram-only fix must not rewrite OAuth vault namespaces"
         );
+    }
+
+    #[test]
+    fn database_key_never_mints_a_key_when_the_vault_read_fails() {
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = Config { home: dir.path().join("home"), ..Default::default() };
+        std::fs::create_dir_all(&cfg.home).unwrap();
+        cfg.enroll_test_vault();
+        let canonical = dunce::canonicalize(&cfg.home).unwrap();
+        test_vault::enroll(&canonical);
+        let original = "ab".repeat(32);
+        test_vault::write(&canonical, "heron_db_key", &original).unwrap();
+        test_vault::set_unreadable(&canonical, "heron_db_key", true);
+        assert!(Config::database_key(&cfg.home).is_err());
+        assert!(!cfg.home.join("db.key").exists());
+        test_vault::set_unreadable(&canonical, "heron_db_key", false);
+        assert_eq!(Config::database_key(&cfg.home).unwrap(), original);
+    }
+
+    #[test]
+    fn database_key_reads_the_vault_once_per_home_and_mints_only_on_a_clean_miss() {
+        let a = tempfile::tempdir().unwrap();
+        let b = tempfile::tempdir().unwrap();
+        let canon_a = dunce::canonicalize(a.path()).unwrap();
+        let canon_b = dunce::canonicalize(b.path()).unwrap();
+        test_vault::enroll(&canon_a);
+        test_vault::enroll(&canon_b);
+        let first = Config::database_key(a.path()).unwrap();
+        assert!(database_key_ok(&first));
+        let reads_after_mint = test_vault::read_count(&canon_a, "heron_db_key");
+        for _ in 0..5 {
+            assert_eq!(Config::database_key(a.path()).unwrap(), first);
+        }
+        assert_eq!(test_vault::read_count(&canon_a, "heron_db_key"), reads_after_mint);
+        let other = Config::database_key(b.path()).unwrap();
+        assert_ne!(other, first);
+        assert_eq!(test_vault::read_count(&canon_a, "heron_db_key"), reads_after_mint);
     }
 
     #[test]
