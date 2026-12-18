@@ -917,7 +917,7 @@ mod tests {
         let literal = file.display().to_string().replace('\\', "\\\\");
         let code = format!("count_item(#{{n: 4}}); read_file(#{{path: \"{literal}\"}});");
         let grant = format!("read:{}/**", notes.display());
-        let r = rig_with(vec![program(&code), Message::assistant("done")], Policy::new(Mode::Auto, &[grant.clone()], &[]), Arc::new(DenyAll), true);
+        let r = rig_with(vec![program(&code), Message::assistant("done")], Policy::new(Mode::Auto, std::slice::from_ref(&grant), &[]), Arc::new(DenyAll), true);
         let s = turn(&r).await;
         let rows = r.agent.store.audit_log(10_000).unwrap();
         let inner = rows.iter().find(|e| e.tool == "count_item").expect("the call inside the program was logged");
