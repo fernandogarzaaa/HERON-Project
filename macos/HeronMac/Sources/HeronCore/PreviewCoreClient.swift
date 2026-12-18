@@ -113,6 +113,9 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
 
     /// What the next install prints, and whether it keeps running until `cancelInstall` (test hooks).
     public func scriptInstall(lines: [String], holds: Bool = false) { lock.withLock { installOutput = lines; installHolds = holds } }
+    /// Adds a provider row (test hook), for example one whose install is a vendor page.
+    public func addProvider(_ provider: ProviderStatus) { lock.withLock { data.providers.append(provider) } }
+
     /// A CLI the owner installed outside Heron, so the next `providers()` finds it (test hook).
     public func markProviderInstalled(_ id: String) {
         lock.withLock { if let i = data.providers.firstIndex(where: { $0.id == id }) { data.providers[i].installed = true; data.providers[i].version = "1.0.0" } }

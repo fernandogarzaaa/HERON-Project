@@ -5,8 +5,14 @@ import HeronCore
 /// Settings › Model › Install on a missing CLI, against the `PreviewCoreClient` stub.
 @MainActor
 final class InstallStoreTests: XCTestCase {
+    static let cursor = ProviderStatus(id: "cursor-cli", displayName: "Cursor", installed: false, version: nil, testedRange: nil,
+                                       inRange: false, loggedIn: false, experimental: true, versionAccepted: false,
+                                       loginCommand: "agent login", authKind: "Cursor subscription", isActive: false,
+                                       install: .page(URL(string: "https://cursor.com/cli")!))
+
     private func makeStore() async -> (PreviewCoreClient, SettingsStore) {
         let client = PreviewCoreClient(endpoint: CoreEndpoint(port: 1, token: "t", backgroundOwner: true, version: "test"))
+        client.addProvider(Self.cursor)
         let settings = SettingsStore(client: client)
         settings.installer.pollInterval = .milliseconds(5)
         await settings.load()

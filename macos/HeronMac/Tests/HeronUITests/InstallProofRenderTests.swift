@@ -7,6 +7,11 @@ import HeronCore
 /// Without it the tests skip: they assert only that the picture was drawn.
 @MainActor
 final class InstallProofRenderTests: XCTestCase {
+    static let cursor = ProviderStatus(id: "cursor-cli", displayName: "Cursor", installed: false, version: nil, testedRange: nil,
+                                       inRange: false, loggedIn: false, experimental: true, versionAccepted: false,
+                                       loginCommand: "agent login", authKind: "Cursor subscription", isActive: false,
+                                       install: .page(URL(string: "https://cursor.com/cli")!))
+
     private func proofDir() throws -> URL {
         guard let path = ProcessInfo.processInfo.environment["HERON_PROOF_DIR"], !path.isEmpty else { throw XCTSkip("HERON_PROOF_DIR is not set") }
         let url = URL(fileURLWithPath: path, isDirectory: true)
@@ -31,6 +36,7 @@ final class InstallProofRenderTests: XCTestCase {
     private func makeModel() async -> (PreviewCoreClient, AppModel) {
         let client = PreviewCoreClient(endpoint: CoreEndpoint(port: 1, token: "t", backgroundOwner: true, version: "test"))
         let model = AppModel(client: client, preferences: DisplayPreferences(defaults: TestDefaults.make()), userFirstName: "Sam")
+        client.addProvider(Self.cursor)
         model.settings.installer.pollInterval = .milliseconds(5)
         await model.settings.load()
         return (client, model)
