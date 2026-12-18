@@ -307,7 +307,7 @@ async fn inv40_a_permit_longer_than_asked_is_refused() {
 
 fn luhn_spec(digits: &[u32]) -> bool {
     let sum: u32 = digits.iter().rev().enumerate().map(|(i, d)| if i % 2 == 1 { (d * 2) / 10 + (d * 2) % 10 } else { *d }).sum();
-    (13..=19).contains(&digits.len()) && sum % 10 == 0
+    (13..=19).contains(&digits.len()) && sum.is_multiple_of(10)
 }
 
 /// INV-65 (property side): `card_shaped` agrees with the Luhn specification (13 to 19 digits, any
