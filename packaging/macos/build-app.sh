@@ -210,10 +210,14 @@ plutil -lint "$APP/Contents/Info.plist"
 cp packaging/icons/icon.icns "$APP/Contents/Resources/icon.icns"
 # App Intents metadata ("Ask Heron" in Siri and Shortcuts). Xcode extracts it; SwiftPM does not, so run the
 # extractor on the constant values the compiler left for the app target. Older SwiftPM wrote those objects
-# under .build/out; Xcode 26 writes them under .build/apple.
-INTENT_OBJECTS=$(find macos/HeronMac/.build -type d -path '*Release/Heron-p.build/Objects-normal/arm64' -print -quit 2>/dev/null || true)
+# under .build/out as Heron-p.build; Xcode 26 writes them under .build/apple, sometimes as Heron.build.
+INTENT_OBJECTS=$(find macos/HeronMac/.build -type d \( -path '*Release/Heron-p.build/Objects-normal/arm64' -o -path '*Release/Heron.build/Objects-normal/arm64' \) -print -quit 2>/dev/null || true)
 if [ -z "$INTENT_OBJECTS" ]; then
-  echo "No compiled App Intents constants under macos/HeronMac/.build (Release/Heron-p.build/Objects-normal/arm64)" >&2
+  const=$(find macos/HeronMac/.build -name '*.swiftconstvalues' -path '*arm64*' -path '*Heron*' -print -quit 2>/dev/null || true)
+  if [ -n "$const" ]; then INTENT_OBJECTS=$(dirname "$const"); fi
+fi
+if [ -z "$INTENT_OBJECTS" ]; then
+  echo "No compiled App Intents constants under macos/HeronMac/.build" >&2
   find macos/HeronMac/.build -type d -name 'Objects-normal' -print >&2 || true
   exit 1
 fi
