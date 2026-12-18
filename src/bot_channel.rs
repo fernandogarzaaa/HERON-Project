@@ -1455,6 +1455,43 @@ pub(crate) mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn an_approved_bot_ask_is_closed_not_left_running() {
+        let (_dir, app, _llm) = app_with(vec![ScriptedLlm::tool_call("remember", json!({"content": "x"})), Message::assistant("ok")]).await;
+        turn_on(&app.store, Some(Surface::Slack)).unwrap();
+        pair_owner(&app.store, Surface::Slack, "UOWNER");
+        let rec = Arc::new(Recorder::default());
+        let gateway = Gateway::new(app.clone(), Surface::Slack, "T1", rec.clone()).unwrap();
+        let _outbox = gateway.start_outbox();
+        gateway.hear(heard(Surface::Slack, "UOWNER", "C1", "remember x")).await;
+        until("the ask is parked", || app.store.pending_approvals().unwrap().len() == 1).await;
+        let id = app.store.pending_approvals().unwrap()[0].id;
+        let tx = phone_wait(&app, id);
+        assert!(app.store.claim_approval(id).unwrap());
+        tx.send(true).unwrap();
+        until("the reply is posted", || !rec.posts.lock().unwrap().is_empty()).await;
+        let row = app.store.get_approval(id).unwrap();
+        assert_eq!(row.status, "approved", "the Approvals list must not show it as running for ever");
+        assert!(row.result.unwrap_or_default().contains("Approved at the Mac"));
+    }
+
+    #[tokio::test]
+    async fn stopping_the_replies_dismisses_the_asks_they_were_waiting_on() {
+        let (_dir, app, _llm) = app_with(vec![ScriptedLlm::tool_call("remember", json!({"content": "x"})), Message::assistant("ok")]).await;
+        turn_on(&app.store, Some(Surface::Slack)).unwrap();
+        pair_owner(&app.store, Surface::Slack, "UOWNER");
+        let rec = Arc::new(Recorder::default());
+        let gateway = Gateway::new(app.clone(), Surface::Slack, "T1", rec.clone()).unwrap();
+        gateway.hear(heard(Surface::Slack, "UOWNER", "C1", "remember x")).await;
+        until("the ask is parked", || app.store.pending_approvals().unwrap().len() == 1).await;
+        let id = app.store.pending_approvals().unwrap()[0].id;
+        let mut dm = heard(Surface::Slack, "UOWNER", "D1", "stop");
+        dm.direct = true;
+        gateway.hear(dm).await;
+        assert_eq!(app.store.get_approval(id).unwrap().status, "dismissed");
+        assert!(app.store.pending_approvals().unwrap().is_empty(), "a halted turn leaves no ask for the owner to answer");
+    }
+
     #[test]
     fn the_owner_may_follow_up_inside_the_sender_gap_but_others_may_not() {
         let store = Store::in_memory().unwrap();
