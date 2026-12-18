@@ -38,6 +38,7 @@
   "espeak_path": "",
   "fallback_models": "",
   "fast_model": "",
+  "handoff_threshold": 0.82,
   "home": "/tmp/heron-fixture/home",
   "key_source": "none",
   "link_owner_verdict": false,
@@ -47,11 +48,13 @@
   "mcp_changed": [],
   "mode": "ask",
   "model": "anthropic/claude-sonnet-5.5",
+  "model_context_limit": 0,
   "morning_brief": false,
   "morning_brief_at": "08:00",
   "name": "Heron",
   "neural_available": false,
   "neural_memory": false,
+  "organism_max_iterations": 8,
   "provider": "http",
   "providers": [
     {
