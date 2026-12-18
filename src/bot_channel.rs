@@ -26,7 +26,7 @@ use anyhow::{anyhow, bail, Context, Result};
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
-use std::collections::{BTreeSet, HashMap, VecDeque};
+use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
@@ -653,7 +653,8 @@ fn chunks(text: &str, max_chars: usize) -> Vec<String> {
 struct OwnerApprover {
     app: Arc<App>,
     surface: Surface,
-    /// The id of the ask this turn waits on at the Mac, or 0. A waiting turn holds no room and no slot.
+    /// The id of the ask this turn waits on at the Mac, or 0. A waiting turn holds no concurrent slot.
+    /// It still holds the room: a second turn must not write into the same conversation.
     parked: Arc<AtomicI64>,
 }
 
@@ -729,9 +730,32 @@ struct Running {
     done: oneshot::Receiver<()>,
 }
 
+/// Why a message does not start a turn.
+enum RoomBusy {
+    /// An awake turn, a turn still starting, or the concurrent cap.
+    Working,
+    /// The room's turn is parked for the owner's approval. The conversation stays one turn deep.
+    PendingApproval,
+}
+
+/// Holds a room in [`Shared::room_gate`] until the turn is in `running`, or this is dropped.
+struct RoomClaim<'a> {
+    gateway: &'a Gateway,
+    key: String,
+}
+
+impl Drop for RoomClaim<'_> {
+    fn drop(&mut self) {
+        self.gateway.shared.room_gate.lock().unwrap_or_else(|e| e.into_inner()).remove(&self.key);
+    }
+}
+
 #[derive(Default)]
 struct Shared {
     running: Mutex<HashMap<u64, Running>>,
+    /// Rooms that passed the gate and have not been inserted into `running` yet. Same-room checks
+    /// look at this and at `running` together, so two messages cannot both start a turn.
+    room_gate: Mutex<HashSet<String>>,
     next: AtomicU64,
     rate: Mutex<RateBook>,
     /// Rooms told they hit a limit, and the hour they were told.
@@ -923,19 +947,56 @@ impl Gateway {
         Ok(())
     }
 
+    /// Claim `key` for a new turn, or say why not. The claim is dropped when the turn is in `running`.
+    fn claim_room<'a>(&'a self, key: &str, limits: &Limits) -> std::result::Result<RoomClaim<'a>, RoomBusy> {
+        let mut gate = self.shared.room_gate.lock().unwrap_or_else(|e| e.into_inner());
+        let running = self.shared.running.lock().unwrap_or_else(|e| e.into_inner());
+        let mut awake_here = false;
+        let mut parked_here = false;
+        for room in running.values().filter(|r| r.room == key) {
+            if room.parked.load(Ordering::Relaxed) == 0 {
+                awake_here = true;
+            } else {
+                parked_here = true;
+            }
+        }
+        let busy = if awake_here || gate.contains(key) {
+            Some(RoomBusy::Working)
+        } else if parked_here {
+            Some(RoomBusy::PendingApproval)
+        } else if running.values().filter(|r| r.parked.load(Ordering::Relaxed) == 0).count() + gate.len() >= limits.concurrent {
+            Some(RoomBusy::Working)
+        } else {
+            None
+        };
+        if let Some(busy) = busy {
+            drop(running);
+            drop(gate);
+            return Err(busy);
+        }
+        gate.insert(key.to_string());
+        drop(running);
+        drop(gate);
+        Ok(RoomClaim { gateway: self, key: key.to_string() })
+    }
+
     fn turn(self: &Arc<Self>, heard: Heard, owner: bool) {
         let key = heard.room_thread();
         let limits = limits(&self.app.store, self.surface);
-        {
-            let running = self.shared.running.lock().unwrap_or_else(|e| e.into_inner());
-            let awake = |r: &&Running| r.parked.load(Ordering::Relaxed) == 0;
-            if running.values().filter(awake).any(|r| r.room == key) || running.values().filter(awake).count() >= limits.concurrent {
-                drop(running);
+        // A parked turn keeps the room. The next message gets a notice and does not start a second
+        // model turn on the same conversation. Parked turns still do not count toward `concurrent`.
+        let _claim = match self.claim_room(&key, &limits) {
+            Ok(claim) => claim,
+            Err(busy) => {
                 self.remember_refused(&heard);
-                let _ = self.queue(&heard, "Still working on the last request here.", None);
+                let text = match busy {
+                    RoomBusy::Working => "Still working on the last request here.",
+                    RoomBusy::PendingApproval => "A request in this conversation is waiting for your approval on the Mac.",
+                };
+                let _ = self.queue(&heard, text, None);
                 return;
             }
-        }
+        };
         let inbound = InboundMessage { identity: heard.identity(), provider_message_id: heard.message_id.clone(), thread_id: heard.thread_id.clone(), text: heard.text.clone() };
         match self.spool.accept_inbound(&heard.identity(), &inbound, crate::util::now_ts()) {
             Ok(true) => {}
@@ -1565,8 +1626,8 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
-    async fn a_turn_parked_for_the_owner_does_not_block_another_sender_in_the_room() {
-        let (_dir, app, _llm) = app_with(vec![ScriptedLlm::tool_call("remember", json!({"content": "x"})), Message::assistant("hello friend"), Message::assistant("first done")]).await;
+    async fn a_turn_parked_for_approval_does_not_share_its_conversation() {
+        let (_dir, app, llm) = app_with(vec![ScriptedLlm::tool_call("remember", json!({"content": "x"})), Message::assistant("hello friend"), Message::assistant("first done")]).await;
         turn_on(&app.store, Some(Surface::Slack)).unwrap();
         pair_owner(&app.store, Surface::Slack, "UOWNER");
         allow(&app.store, Surface::Slack, Who::Person, "UFRIEND").unwrap();
@@ -1574,13 +1635,25 @@ pub(crate) mod tests {
         let gateway = Gateway::new(app.clone(), Surface::Slack, "T1", rec.clone()).unwrap();
         let _outbox = gateway.start_outbox();
         gateway.hear(heard(Surface::Slack, "UOWNER", "C1", "remember x")).await;
-        until("the ask is parked", || app.store.pending_approvals().unwrap().len() == 1).await;
+        until("the ask is parked", || {
+            app.store.pending_approvals().unwrap().len() == 1 && gateway.shared.running.lock().unwrap().values().any(|r| r.parked.load(Ordering::Relaxed) != 0)
+        })
+        .await;
+        let requests_while_parked = llm.requests.lock().unwrap().len();
         gateway.hear(heard(Surface::Slack, "UFRIEND", "C1", "hi there")).await;
-        until("the second sender is answered", || !rec.posts.lock().unwrap().is_empty()).await;
+        until("the room is told an approval is waiting", || !rec.posts.lock().unwrap().is_empty()).await;
         let posts = rec.posts.lock().unwrap().iter().map(|p| p.2.clone()).collect::<Vec<_>>();
-        assert_eq!(posts, vec!["hello friend".to_string()], "a real turn, not 'Still working'");
+        assert_eq!(posts, vec!["A request in this conversation is waiting for your approval on the Mac.".to_string()]);
+        assert_eq!(llm.requests.lock().unwrap().len(), requests_while_parked, "the second message did not start a model turn");
+        let session_id = app.store.kv_get("bot:slack:session:C1:100.1").unwrap();
+        let transcript = app.store.load_messages(&session_id).unwrap();
+        assert!(transcript.iter().all(|m| !m.text().contains("hi there")), "the friend's words are not in the parked conversation: {transcript:?}");
+        assert_eq!(app.store.pending_approvals().unwrap().len(), 1, "one parked ask, for the first turn");
         let id = app.store.pending_approvals().unwrap()[0].id;
         phone_wait(&app, id).send(false).unwrap();
+        until("the first turn finishes", || rec.posts.lock().unwrap().len() >= 2).await;
+        assert_eq!(rec.posts.lock().unwrap()[1].2, "hello friend");
+        assert_eq!(app.store.kv_get("bot:slack:session:C1:100.1").as_deref(), Some(session_id.as_str()), "still one conversation for the room");
     }
 
     #[tokio::test]

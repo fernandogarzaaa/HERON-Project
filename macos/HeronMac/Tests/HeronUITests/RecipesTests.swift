@@ -59,6 +59,21 @@ final class RecipesTests: XCTestCase {
         XCTAssertNotNil(store.error)
     }
 
+    func testPerCallIsDecodedForAnAgentStep() throws {
+        let json = """
+        {"name":"n","description":"d","when":"daily","placeholders":[],"missing":[],"needs":[
+          {"step":"work","tool":"agent","effect":"agent","sentence":"works on its own and can use any tool","waits":false,"blocked":false,"per_call":true},
+          {"step":"page","tool":"web_fetch","effect":"network","sentence":"reads a web page you named","waits":false,"blocked":false,"per_call":false}
+        ]}
+        """
+        let preview = try CoreWire.recipePreview(Data(json.utf8))
+        let needs = try XCTUnwrap(preview.needs)
+        XCTAssertEqual(needs.map(\.perCall), [true, false])
+        XCTAssertEqual(RecipeNeed.perCallTag, "checked each time")
+        XCTAssertTrue(needs[0].perCall)
+        XCTAssertFalse(needs[1].perCall)
+    }
+
     func testTheAppModelHoldsTheRecipeStore() {
         let model = AppModel(client: PreviewCoreClient(), preferences: DisplayPreferences(defaults: TestDefaults.make()), userFirstName: "Sam")
         XCTAssertNil(model.recipes.source)
