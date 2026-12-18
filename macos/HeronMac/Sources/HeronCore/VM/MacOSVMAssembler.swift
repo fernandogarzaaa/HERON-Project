@@ -116,7 +116,7 @@ public final class MacOSLiveInstaller: NSObject, MacOSGuestInstaller, URLSession
             machineIdentifier: identifier.dataRepresentation,
             cpu: plan.cpuCount,
             memoryMib: plan.memoryMib,
-            buildVersion: local.image.buildVersion ?? ""
+            buildVersion: local.image.buildVersion
         )
     }
 
@@ -129,7 +129,7 @@ public final class MacOSLiveInstaller: NSObject, MacOSGuestInstaller, URLSession
         try FileManager.default.createDirectory(at: imageDirectory, withIntermediateDirectories: true)
         if let ipsw {
             report(progress, phase: "download", fraction: 1)
-            let image = try await VZMacOSRestoreImage.load(from: ipsw)
+            let image = try await loadImage(from: ipsw)
             return LoadedImage(image: image, url: ipsw)
         }
         report(progress, phase: "download", fraction: 0)
@@ -138,12 +138,20 @@ public final class MacOSLiveInstaller: NSObject, MacOSGuestInstaller, URLSession
         let saved = imageDirectory.appendingPathComponent(fileName)
         if FileManager.default.fileExists(atPath: saved.path) {
             report(progress, phase: "download", fraction: 1)
-            let local = try await VZMacOSRestoreImage.load(from: saved)
+            let local = try await loadImage(from: saved)
             return LoadedImage(image: local, url: saved)
         }
         let downloaded = try await download(image.url, to: saved, progress: progress)
-        let local = try await VZMacOSRestoreImage.load(from: downloaded)
+        let local = try await loadImage(from: downloaded)
         return LoadedImage(image: local, url: downloaded)
+    }
+
+    private func loadImage(from url: URL) async throws -> VZMacOSRestoreImage {
+        try await withCheckedThrowingContinuation { continuation in
+            VZMacOSRestoreImage.load(from: url) { result in
+                continuation.resume(with: result)
+            }
+        }
     }
 
     private func requirements(of image: VZMacOSRestoreImage) throws -> VZMacOSConfigurationRequirements {

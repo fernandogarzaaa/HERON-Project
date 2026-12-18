@@ -48,8 +48,10 @@ public final class MacOSViewDisplay: MacOSGuestDisplay {
     }
 
     public func scroll(dx: Int, dy: Int) throws {
-        let point = try windowPoint(x: displayWidth / 2, y: displayHeight / 2)
-        let event = NSEvent.scrollWheelEvent(withPhase: .began, momentumPhase: [], location: point, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: view.window?.windowNumber ?? 0, context: nil, hasPreciseScrollingDeltas: true, scrollingDeltaX: CGFloat(dx), scrollingDeltaY: CGFloat(dy), scrollingDeltaZ: 0)
+        guard let cg = CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 2, wheel1: Int32(dy), wheel2: Int32(dx), wheel3: 0),
+              let event = NSEvent(cgEvent: cg) else {
+            throw VMError.unavailable("could not build a guest scroll event")
+        }
         view.scrollWheel(with: event)
     }
 

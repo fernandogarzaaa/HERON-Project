@@ -287,6 +287,7 @@ public enum GuestKeyParser {
     }
 }
 
+@MainActor
 public protocol MacOSGuestDisplay: AnyObject {
     var displayWidth: Int { get }
     var displayHeight: Int { get }
@@ -299,6 +300,7 @@ public protocol MacOSGuestDisplay: AnyObject {
 
 /// Sends a `GuiAction` to a guest display. It never posts a host pointer or key event.
 public enum MacOSGuestBridge {
+    @MainActor
     public static func perform(_ action: GuiAction, on display: any MacOSGuestDisplay) throws -> VMGuiResult {
         try action.validate()
         switch action.action {
@@ -328,6 +330,7 @@ public enum MacOSGuestBridge {
     }
 }
 
+@MainActor
 public final class MockGuestDisplay: MacOSGuestDisplay {
     public let displayWidth: Int
     public let displayHeight: Int
