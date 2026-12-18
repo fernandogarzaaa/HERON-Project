@@ -2790,7 +2790,7 @@ fn is_risk_notice_refusal(e: &anyhow::Error) -> bool {
 
 #[async_trait::async_trait]
 impl crate::workflow::Host for JobHost<'_> {
-    async fn tool(&self, name: &str, args: &serde_json::Value) -> std::result::Result<String, String> {
+    async fn tool(&self, name: &str, args: &serde_json::Value) -> std::result::Result<String, crate::workflow::ToolError> {
         // `delegate` hands the work to a sub-agent, which calls the model: held like `ask` and `agent`.
         if name == "delegate" {
             self.hold().map_err(|e| e.to_string())?;

@@ -490,12 +490,46 @@ pub struct RunRecord {
     pub error: Option<String>,
 }
 
+/// Why a tool step did not produce a result. The host says which; the text is only for people.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ToolError {
+    /// Heron's permission rules or the user said no, or the call was parked for approval.
+    Refused(String),
+    Failed(String),
+}
+
+impl ToolError {
+    pub fn message(&self) -> &str {
+        match self {
+            Self::Refused(m) | Self::Failed(m) => m,
+        }
+    }
+}
+
+impl std::fmt::Display for ToolError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.message())
+    }
+}
+
+impl From<&str> for ToolError {
+    fn from(m: &str) -> Self {
+        Self::Failed(m.into())
+    }
+}
+
+impl From<String> for ToolError {
+    fn from(m: String) -> Self {
+        Self::Failed(m)
+    }
+}
+
 /// What an automation can do in the outside world. Implemented by the app (real tools and model)
 /// and by tests (scripted).
 #[async_trait::async_trait]
 pub trait Host: Send + Sync {
     /// Call a tool. Ok(text) on success; Err with the tool's message on failure or refusal.
-    async fn tool(&self, name: &str, args: &Value) -> std::result::Result<String, String>;
+    async fn tool(&self, name: &str, args: &Value) -> std::result::Result<String, ToolError>;
     /// One model call without tools.
     async fn ask(&self, prompt: &str) -> Result<String>;
     /// A full agent run.
@@ -741,7 +775,7 @@ impl Run<'_> {
                         match self.host.tool(tool, &args).await {
                             Ok(text) => break text,
                             // A refusal is a decision, not a glitch: never retried.
-                            Err(msg) if msg.starts_with("Permission denied") => {
+                            Err(ToolError::Refused(msg)) => {
                                 let waiting = msg.contains("saved for the user to approve");
                                 self.log(
                                     &step.id,
@@ -762,15 +796,14 @@ impl Run<'_> {
                                     }
                                 );
                             }
-                            Err(msg) if self.sink.is_none() && attempt < step.retry => {
+                            Err(_) if self.sink.is_none() && attempt < step.retry => {
                                 attempt += 1;
-                                let _ = msg;
                                 tokio::time::sleep(std::time::Duration::from_millis(
                                     400 * attempt as u64,
                                 ))
                                 .await;
                             }
-                            Err(msg) => {
+                            Err(ToolError::Failed(msg)) => {
                                 self.log(&step.id, tool, "failed", &msg, started);
                                 bail!(
                                     "step \"{}\" ({tool}) failed: {}",
@@ -1074,7 +1107,7 @@ mod tests {
 
     #[async_trait::async_trait]
     impl Host for Fake {
-        async fn tool(&self, name: &str, args: &Value) -> std::result::Result<String, String> {
+        async fn tool(&self, name: &str, args: &Value) -> std::result::Result<String, ToolError> {
             self.calls.lock().unwrap().push(format!("{name} {args}"));
             match name {
                 "web_fetch" => Ok("Concert tickets\nStatus: SOLD OUT\nNext release: Friday".into()),
@@ -1088,8 +1121,9 @@ mod tests {
                         Ok("worked".into())
                     }
                 }
-                "write_file" => Err("Permission denied: nobody is here to approve this right now, so it was NOT done. It has been saved for the user to approve later".into()),
-                "shell" => Err("Permission denied: the user has switched this ability off in Settings".into()),
+                "write_file" => Err(ToolError::Refused("Permission denied: nobody is here to approve this right now, so it was NOT done. It has been saved for the user to approve later".into())),
+                "lookalike" => Err(ToolError::Failed("Permission denied: this is only what the service printed".into())),
+                "shell" => Err(ToolError::Refused("Permission denied: the user has switched this ability off in Settings".into())),
                 other => Ok(format!("ran {other}")),
             }
         }
@@ -1342,6 +1376,13 @@ mod tests {
         let r = run(&Fake::default(), &wf(json!([{"id": "s", "do": "tool", "tool": "shell", "args": {"command": "ls"}}])), None).await;
         assert_eq!(r.status, "failed");
 
+        // a failure whose text reads like a refusal is still a failure: it is retried and not reported as "not allowed"
+        let host = Fake::default();
+        let r = run(&host, &wf(json!([{"id": "l", "do": "tool", "tool": "lookalike", "retry": 2}])), None).await;
+        assert_eq!(r.status, "failed");
+        assert_eq!(host.calls.lock().unwrap().len(), 3, "retried twice");
+        assert!(r.error.unwrap().contains("failed:"));
+
         // the trigger's event is available, and runaway loops are cut off
         let host = Fake::default();
         let r = run(&host, &wf(json!([{"id": "n", "do": "notify", "text": "Got: {{ trigger.event }}"}])), Some("These files changed: a.md")).await;
@@ -1392,11 +1433,11 @@ mod durable_failure_tests {
 
     #[async_trait::async_trait]
     impl Host for Host2 {
-        async fn tool(&self, name: &str, _args: &Value) -> std::result::Result<String, String> {
+        async fn tool(&self, name: &str, _args: &Value) -> std::result::Result<String, ToolError> {
             self.calls.lock().unwrap().push(name.to_string());
             match name {
                 "broken" => Err("Error: the service said no".into()),
-                "parked" => Err("Permission denied: nobody is here to approve this right now, so it was NOT done. It has been saved for the user to approve later".into()),
+                "parked" => Err(ToolError::Refused("Permission denied: nobody is here to approve this right now, so it was NOT done. It has been saved for the user to approve later".into())),
                 other => Ok(format!("ran {other}")),
             }
         }
@@ -1483,7 +1524,7 @@ mod durable_failure_tests {
         struct Big;
         #[async_trait::async_trait]
         impl Host for Big {
-            async fn tool(&self, _: &str, _: &Value) -> std::result::Result<String, String> {
+            async fn tool(&self, _: &str, _: &Value) -> std::result::Result<String, ToolError> {
                 Ok("y".repeat(70000))
             }
             async fn ask(&self, _: &str) -> Result<String> {

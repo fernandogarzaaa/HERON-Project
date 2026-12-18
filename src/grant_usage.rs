@@ -59,13 +59,20 @@ impl<'a> Matcher<'a> {
     }
 
     fn covers(&self, row: &AuditEntry) -> bool {
-        let values = string_values(&row.args);
+        let args = without_step(&row.args);
+        let values = string_values(args);
         match self {
             Self::Folder(rule) => READ_TOOLS.contains(&row.tool.as_str()) && values.iter().filter_map(|v| absolute(v)).any(|p| read_rule_covers(rule, &p)),
             Self::File(file) => READ_TOOLS.contains(&row.tool.as_str()) && values.iter().filter_map(|v| absolute(v)).any(|p| p == *file),
-            Self::Glob(g) => g.is_match(format!("{}:{}", row.tool, row.args)) || values.iter().any(|v| g.is_match(format!("{}:{v}", row.tool))),
+            Self::Glob(g) => g.is_match(format!("{}:{}", row.tool, args)) || values.iter().any(|v| g.is_match(format!("{}:{v}", row.tool))),
         }
     }
+}
+
+/// The logged arguments without the `[run_program <id> step <n>] ` a call made by a program is
+/// logged under (see `code_mode::current_step`), so those calls match like direct ones.
+fn without_step(args: &str) -> &str {
+    args.strip_prefix('[').filter(|rest| rest.starts_with(crate::code_mode::RUN_PROGRAM)).and_then(|rest| rest.split_once("] ")).map_or(args, |(_, tail)| tail)
 }
 
 /// The top-level string values of the logged arguments. Arguments cut short in the log are not

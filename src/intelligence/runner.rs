@@ -60,9 +60,9 @@ struct ExecutionHost<'a> {
 
 #[async_trait::async_trait]
 impl Host for ExecutionHost<'_> {
-    async fn tool(&self, name: &str, args: &Value) -> std::result::Result<String, String> {
+    async fn tool(&self, name: &str, args: &Value) -> std::result::Result<String, crate::workflow::ToolError> {
         if name == "delegate" && self.app.blocks_unattended_model(self.attended) {
-            return Err(crate::app::Held.to_string());
+            return Err(crate::app::Held.to_string().into());
         }
         self.agent.call_tool(&self.ctx, name, args).await
     }
