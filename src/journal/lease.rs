@@ -143,6 +143,30 @@ pub(crate) mod tests {
         path
     }
 
+    /// Runs `step` until it says it is done, for up to five seconds. A process being spawned on another
+    /// thread briefly holds a copy of every open descriptor, and so of every lock, including the one a
+    /// lock probe just released. A sweep or an `is_dead` probe can therefore miss a lease that is
+    /// really free. The miss is safe (a lock is never taken from a live holder) and the next try gets it.
+    pub(crate) fn eventually(mut step: impl FnMut() -> bool) -> bool {
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while !step() {
+            if std::time::Instant::now() >= deadline {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        true
+    }
+
+    fn sweep_until(heron_home: &Path, except: &[String], want: usize) -> usize {
+        let mut removed = 0;
+        eventually(|| {
+            removed += sweep(heron_home, except);
+            removed >= want
+        });
+        removed
+    }
+
     #[test]
     fn missing_lease_file_counts_as_dead() {
         let home = tempfile::tempdir().unwrap();
@@ -153,7 +177,7 @@ pub(crate) mod tests {
         let held = hold_lease(home.path(), "alive");
         assert!(!Lease::is_dead(home.path(), "alive"));
         drop(held);
-        assert!(Lease::is_dead(home.path(), "alive"));
+        assert!(eventually(|| Lease::is_dead(home.path(), "alive")));
     }
 
     #[test]
@@ -196,10 +220,41 @@ pub(crate) mod tests {
         assert!(lease_path(home.path(), proc_id()).exists());
         assert!(!Lease::is_dead(home.path(), proc_id()));
         drop(live);
-        assert_eq!(sweep(home.path(), &[]), 2);
+        assert_eq!(sweep_until(home.path(), &[], 2), 2);
         assert!(!lease_path(home.path(), "live").exists());
         assert!(!kept.exists());
         assert!(lease_path(home.path(), proc_id()).exists());
         Lease::release(home.path());
+    }
+
+    /// Hammers the race the other tests tolerate. It slows every other test's probes, so it runs on request.
+    #[test]
+    #[ignore = "spawns processes in a loop; run alone with --ignored"]
+    fn a_released_lease_is_swept_while_other_threads_spawn_processes() {
+        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let spawners: Vec<_> = (0..8)
+            .map(|_| {
+                let stop = stop.clone();
+                std::thread::spawn(move || {
+                    while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+                        let _ = std::process::Command::new("/usr/bin/true").status();
+                    }
+                })
+            })
+            .collect();
+        let mut missed = 0;
+        for _ in 0..300 {
+            let home = tempfile::tempdir().unwrap();
+            let live = hold_lease(home.path(), "live");
+            drop(live);
+            if sweep_until(home.path(), &[], 1) != 1 {
+                missed += 1;
+            }
+        }
+        stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        for s in spawners {
+            s.join().unwrap();
+        }
+        assert_eq!(missed, 0, "released leases that were never swept");
     }
 }
