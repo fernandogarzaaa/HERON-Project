@@ -346,6 +346,7 @@ fn build_router_with_installs(app: Arc<App>, token: String, loopback_only: bool,
         .route("/risk-notice", get(get_risk_notice).post(accept_risk_notice))
         .route("/providers", get(list_providers))
         .route("/providers/{id}/accept-version", post(accept_provider_version))
+        .route("/providers/{id}/install", post(start_install).get(get_install).delete(cancel_install))
         .route("/grants", get(list_grants).delete(revoke_grant))
         .route("/session-grants", get(list_session_grants).delete(revoke_session_grant))
         .route("/skills", get(list_skills))
@@ -1577,10 +1578,71 @@ async fn list_providers(State(st): S) -> ApiResult {
                 "supported": spec.supported.map(|r| format!(">={}.{}.{} <{}.{}.{}", r.min.0, r.min.1, r.min.2, r.below.0, r.below.1, r.below.2)),
                 "in_range": in_range, "logged_in": status.logged_in, "experimental": spec.experimental,
                 "version_accepted": version.is_some() && accepted.is_some() && accepted == version,
+                "install": install_json(spec),
             })
         })
         .collect();
     Ok(Json(json!(items)))
+}
+
+/// What the Settings screen shows for a missing CLI: the exact command (npm or Homebrew), or the
+/// vendor's page. Built from the table only.
+fn install_json(spec: &crate::cli_llm::CliSpec) -> Value {
+    use crate::install::InstallMethod;
+    let command = crate::install::install_command(&spec.install).map(|c| c.join(" "));
+    match spec.install {
+        InstallMethod::Npm { .. } => json!({"kind": "npm", "command": command, "url": null}),
+        InstallMethod::Brew { .. } => json!({"kind": "brew", "command": command, "url": null}),
+        InstallMethod::Page { url } => json!({"kind": "page", "command": null, "url": url}),
+        InstallMethod::NoInstaller => json!({"kind": "none", "command": null, "url": null}),
+    }
+}
+
+/// Owner only. Installs the provider's CLI with the command in Heron's own table. No tool calls
+/// this route, so a model never starts an install.
+async fn start_install(State(st): S, Path(id): Path<String>, headers: HeaderMap) -> std::result::Result<(StatusCode, Json<Value>), ApiError> {
+    use crate::install::StartError;
+    local_connector_admin(&st, &headers)?;
+    let Some(spec) = crate::cli_llm::spec_for(&id) else { return Err(ApiError(StatusCode::NOT_FOUND, "Unknown provider.".into())) };
+    match st.installs.start(&spec) {
+        Ok(job) => {
+            st.app.store.audit("providers", "provider.install", &id, "user-local", &crate::install::install_command(&spec.install).map(|c| c.join(" ")).unwrap_or_default());
+            Ok((StatusCode::ACCEPTED, Json(json!({"job": job}))))
+        }
+        Err(StartError::PageOnly(Some(url))) => Err(bad(&format!("Heron does not run an installer for {}. Install it from {url}.", spec.display_name))),
+        Err(StartError::PageOnly(None)) => Err(bad(&format!("There is nothing for Heron to install for {}.", spec.display_name))),
+        Err(StartError::Busy) => Err(ApiError(StatusCode::CONFLICT, "Another install is running. Wait for it or cancel it.".into())),
+        Err(StartError::Needs { need: "node", url }) => Err(ApiError(StatusCode::CONFLICT, format!("Installing needs Node.js and npm, which Heron could not find. Install Node.js from {url}, then try again."))),
+        Err(StartError::Needs { url, .. }) => Err(ApiError(StatusCode::CONFLICT, format!("Installing needs Homebrew, which Heron could not find. Install it from {url}, then try again."))),
+        Err(StartError::Spawn(e)) => Err(ApiError(StatusCode::INTERNAL_SERVER_ERROR, format!("The install could not start: {e}"))),
+    }
+}
+
+#[derive(Deserialize)]
+struct InstallPoll {
+    #[serde(default)]
+    from: usize,
+}
+
+async fn get_install(State(st): S, Path(id): Path<String>, headers: HeaderMap, axum::extract::Query(q): axum::extract::Query<InstallPoll>) -> ApiResult {
+    local_connector_admin(&st, &headers)?;
+    if crate::cli_llm::spec_for(&id).is_none() {
+        return Err(ApiError(StatusCode::NOT_FOUND, "Unknown provider.".into()));
+    }
+    st.installs.status(&id, q.from).map(Json).ok_or_else(|| ApiError(StatusCode::NOT_FOUND, "No install for this provider.".into()))
+}
+
+async fn cancel_install(State(st): S, Path(id): Path<String>, headers: HeaderMap) -> std::result::Result<StatusCode, ApiError> {
+    local_connector_admin(&st, &headers)?;
+    if crate::cli_llm::spec_for(&id).is_none() {
+        return Err(ApiError(StatusCode::NOT_FOUND, "Unknown provider.".into()));
+    }
+    if st.installs.cancel(&id) {
+        st.app.store.audit("providers", "provider.install_cancel", &id, "user-local", "");
+        Ok(StatusCode::NO_CONTENT)
+    } else {
+        Err(ApiError(StatusCode::NOT_FOUND, "No install is running for this provider.".into()))
+    }
 }
 
 #[derive(Deserialize)]

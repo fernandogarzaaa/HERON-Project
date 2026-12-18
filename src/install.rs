@@ -7,6 +7,7 @@
 use crate::cli_llm::{CliSpec, CHILD_ENV_ALLOWED};
 use serde_json::{json, Value};
 use std::collections::VecDeque;
+use tokio::io::AsyncReadExt;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
@@ -44,30 +45,57 @@ const KEEP_FINISHED: Duration = Duration::from_secs(600);
 
 /// `["npm", "install", "-g", "pkg@version"]` or `["brew", "install", formula]`. None for a page.
 pub fn install_command(method: &InstallMethod) -> Option<Vec<String>> {
-    todo!("{method:?}")
+    match method {
+        InstallMethod::Npm { package, version } => Some(vec!["npm".into(), "install".into(), "-g".into(), format!("{package}@{version}")]),
+        InstallMethod::Brew { formula } => Some(vec!["brew".into(), "install".into(), (*formula).into()]),
+        InstallMethod::Page { .. } | InstallMethod::NoInstaller => None,
+    }
 }
 
 /// The command for a provider id, from the table only.
 pub fn install_command_for(id: &str) -> Option<Vec<String>> {
-    todo!("{id}")
+    crate::cli_llm::spec_for(id).and_then(|s| install_command(&s.install))
 }
 
 /// What status and error text says about installing: replaces the old free-text hint.
 pub fn install_text(spec: &CliSpec) -> String {
-    todo!("{}", spec.id)
+    match (&spec.install, install_command(&spec.install)) {
+        (_, Some(cmd)) => format!("Install it with `{}`.", cmd.join(" ")),
+        (InstallMethod::Page { url }, None) => format!("Install it from {url}."),
+        _ if spec.id == "custom-cli" => "Set [llm] cli_command to the binary.".to_string(),
+        _ => format!("No official installer is known for {}. Install it yourself so `{}` is on your PATH.", spec.display_name, spec.binary),
+    }
 }
 
 /// The environment for the install child: the allowed names that `get` finds, with `PATH` rewritten
 /// so the folder of the resolved `npm` or `brew` comes first.
 pub fn install_env(get: &dyn Fn(&str) -> Option<String>, program_dir: &Path) -> Vec<(String, String)> {
-    let _ = (get, program_dir);
-    todo!()
+    let mut env = Vec::new();
+    for name in CHILD_ENV_ALLOWED.iter().chain(INSTALL_ENV_EXTRA) {
+        let value = get(name);
+        if *name == "PATH" {
+            let rest = value.unwrap_or_else(|| "/usr/bin:/bin:/usr/sbin:/sbin".to_string());
+            env.push((name.to_string(), format!("{}:{rest}", program_dir.display())));
+        } else if let Some(v) = value {
+            env.push((name.to_string(), v));
+        }
+    }
+    env
 }
 
 /// A readable reason for a failed install, when the output shows one we know.
 pub fn map_error(lines: &[String], exit_code: Option<i32>) -> Option<String> {
-    let _ = (lines, exit_code);
-    todo!()
+    if exit_code == Some(0) {
+        return None;
+    }
+    let has = |needle: &str| lines.iter().any(|l| l.contains(needle));
+    if has("EACCES") || has("EPERM") {
+        return Some("npm has no permission to write to its global folder. Give npm a folder you own (run `npm config set prefix ~/.npm-global` and add ~/.npm-global/bin to your PATH), or fix the folder's permission, then try again.".to_string());
+    }
+    if has("ENOTFOUND") || has("ETIMEDOUT") || has("ECONNRESET") || has("EAI_AGAIN") {
+        return Some("The install could not reach the package registry. Check the network or proxy, then try again.".to_string());
+    }
+    None
 }
 
 /// The seams a test replaces: finding `npm` and `brew`, starting the child, and looking for the
@@ -83,17 +111,26 @@ pub struct RealRunner;
 
 impl InstallRunner for RealRunner {
     fn resolve(&self, tool: &str) -> Option<PathBuf> {
-        todo!("{tool}")
+        crate::cli_llm::resolve_binary(tool, "")
     }
     fn spawn(&self, program: &Path, args: &[String], env: &[(String, String)]) -> std::io::Result<tokio::process::Child> {
-        let _ = (program, args, env);
-        todo!()
+        let mut cmd = tokio::process::Command::new(program);
+        cmd.args(args)
+            .env_clear()
+            .envs(env.iter().map(|(k, v)| (k, v)))
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .kill_on_drop(false);
+        #[cfg(unix)]
+        cmd.process_group(0);
+        cmd.spawn()
     }
     fn detect(&self, binary: &str) -> Option<PathBuf> {
-        todo!("{binary}")
+        crate::cli_llm::resolve_binary(binary, "")
     }
     fn parent_env(&self, key: &str) -> Option<String> {
-        todo!("{key}")
+        std::env::var(key).ok()
     }
 }
 
@@ -144,27 +181,144 @@ impl Installs {
     }
 
     pub fn start(&self, spec: &CliSpec) -> Result<u64, StartError> {
-        let _ = (spec, &self.runner, &self.job, &self.next_id);
-        todo!()
+        let page = match spec.install {
+            InstallMethod::Page { url } => Some(url),
+            _ => None,
+        };
+        let Some(argv) = install_command(&spec.install) else { return Err(StartError::PageOnly(page)) };
+        let runner = self.runner.read().unwrap().clone();
+        let (need, url) = if argv[0] == "npm" { ("node", "https://nodejs.org/en/download") } else { ("brew", "https://brew.sh") };
+        let Some(program) = runner.resolve(&argv[0]) else { return Err(StartError::Needs { need, url }) };
+        let dir = program.parent().map(Path::to_path_buf).unwrap_or_default();
+        let env = install_env(&|k| runner.parent_env(k), &dir);
+
+        let mut slot = self.job.lock().unwrap();
+        if slot.as_ref().is_some_and(|j| !j.done) {
+            return Err(StartError::Busy);
+        }
+        let mut child = runner.spawn(&program, &argv[1..], &env).map_err(|e| StartError::Spawn(e.to_string()))?;
+        let id = self.next_id.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        *slot = Some(JobState {
+            id,
+            provider: spec.id.to_string(),
+            first: 0,
+            lines: VecDeque::new(),
+            done: false,
+            exit_code: None,
+            error: None,
+            installed: None,
+            pgid: child.id(),
+            cancelled: false,
+            finished_at: None,
+        });
+        drop(slot);
+
+        let stdout = child.stdout.take();
+        let stderr = child.stderr.take();
+        let job = self.job.clone();
+        let binary = spec.binary;
+        let name = spec.display_name;
+        tokio::spawn(async move {
+            let out = tokio::spawn(pump(stdout, job.clone(), id));
+            let err = tokio::spawn(pump(stderr, job.clone(), id));
+            let status = child.wait().await;
+            let _ = out.await;
+            let _ = err.await;
+            let code = status.as_ref().ok().and_then(|s| s.code());
+            let installed = (code == Some(0)).then(|| runner.detect(binary).is_some());
+            let mut guard = job.lock().unwrap();
+            let Some(j) = guard.as_mut().filter(|j| j.id == id) else { return };
+            j.exit_code = code;
+            j.installed = installed;
+            j.error = if j.cancelled {
+                Some("Cancelled.".to_string())
+            } else if let Err(e) = &status {
+                Some(format!("The install could not be waited on: {e}"))
+            } else if code != Some(0) {
+                let lines: Vec<String> = j.lines.iter().cloned().collect();
+                Some(map_error(&lines, code).unwrap_or_else(|| match code {
+                    Some(c) => format!("The install stopped with exit code {c}."),
+                    None => "The install was stopped by a signal.".to_string(),
+                }))
+            } else if installed == Some(false) {
+                Some(format!("The install finished, but `{binary}` is not on this Mac's PATH yet. Add the install folder to PATH, or open a new Terminal, then check again. ({name})"))
+            } else {
+                None
+            };
+            j.done = true;
+            j.pgid = None;
+            j.finished_at = Some(Instant::now());
+        });
+        Ok(id)
     }
 
     /// The job for this provider, from line `from`. None when there is none (or it expired).
     pub fn status(&self, id: &str, from: usize) -> Option<Value> {
-        let _ = (id, from);
-        let _ = json!(null);
-        todo!()
+        let guard = self.job.lock().unwrap();
+        let j = guard.as_ref().filter(|j| j.provider == id)?;
+        if j.finished_at.is_some_and(|t| t.elapsed() > KEEP_FINISHED) {
+            return None;
+        }
+        let dropped = from < j.first;
+        let skip = from.saturating_sub(j.first);
+        let lines: Vec<&String> = j.lines.iter().skip(skip).collect();
+        Some(json!({
+            "job": j.id, "lines": lines, "next": j.first + j.lines.len(), "dropped": dropped,
+            "done": j.done, "exit_code": j.exit_code, "error": j.error, "installed": j.installed,
+        }))
     }
 
     /// Stop the running job for this provider. False when none is running.
     pub fn cancel(&self, id: &str) -> bool {
-        let _ = id;
-        todo!()
+        let (job_id, pgid) = {
+            let mut guard = self.job.lock().unwrap();
+            let Some(j) = guard.as_mut().filter(|j| j.provider == id && !j.done) else { return false };
+            j.cancelled = true;
+            (j.id, j.pgid)
+        };
+        let Some(pgid) = pgid else { return true };
+        #[cfg(unix)]
+        unsafe {
+            libc::killpg(pgid as libc::pid_t, libc::SIGTERM);
+        }
+        let job = self.job.clone();
+        let grace = *self.grace.lock().unwrap();
+        tokio::spawn(async move {
+            tokio::time::sleep(grace).await;
+            let still_running = job.lock().unwrap().as_ref().is_some_and(|j| j.id == job_id && !j.done);
+            if still_running {
+                crate::cli_llm::kill_group(pgid);
+            }
+        });
+        true
     }
 }
 
-#[allow(dead_code)]
-fn unused(_: &Duration, _: Instant, _: &[&str]) {
-    let _ = (KEEP_LINES, MAX_LINE, KEEP_FINISHED, CHILD_ENV_ALLOWED);
+async fn pump<R: tokio::io::AsyncRead + Unpin>(stream: Option<R>, job: Arc<Mutex<Option<JobState>>>, id: u64) {
+    use tokio::io::AsyncBufReadExt;
+    let Some(stream) = stream else { return };
+    let mut reader = tokio::io::BufReader::new(stream).take(MAX_LINE as u64);
+    let mut buf = Vec::new();
+    loop {
+        buf.clear();
+        reader.set_limit(MAX_LINE as u64);
+        match reader.read_until(b'\n', &mut buf).await {
+            Ok(0) | Err(_) => break,
+            Ok(_) => {}
+        }
+        let text = String::from_utf8_lossy(&buf);
+        let line = text.trim_end_matches(['\n', '\r']).rsplit('\r').next().unwrap_or("").to_string();
+        if line.is_empty() {
+            continue;
+        }
+        let mut guard = job.lock().unwrap();
+        let Some(j) = guard.as_mut().filter(|j| j.id == id) else { return };
+        j.lines.push_back(line);
+        if j.lines.len() > KEEP_LINES {
+            j.lines.pop_front();
+            j.first += 1;
+        }
+    }
 }
 
 #[cfg(test)]
