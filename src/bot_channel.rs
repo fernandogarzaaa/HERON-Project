@@ -27,7 +27,7 @@ use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::collections::{BTreeSet, HashMap, VecDeque};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 use tokio::sync::oneshot;
@@ -613,6 +613,17 @@ fn chunks(text: &str, max_chars: usize) -> Vec<String> {
 struct OwnerApprover {
     app: Arc<App>,
     surface: Surface,
+    /// The id of the ask this turn waits on at the Mac, or 0. A waiting turn holds no room and no slot.
+    parked: Arc<AtomicI64>,
+}
+
+/// Clears the turn's parked id however the wait ends, including the task being aborted.
+struct ParkedGuard(Arc<AtomicI64>);
+
+impl Drop for ParkedGuard {
+    fn drop(&mut self) {
+        self.0.store(0, Ordering::Relaxed);
+    }
 }
 
 #[async_trait]
@@ -628,6 +639,8 @@ impl Approver for OwnerApprover {
         };
         let (tx, rx) = oneshot::channel();
         app.phone_waits.lock().unwrap_or_else(|e| e.into_inner()).insert(id, tx);
+        self.parked.store(id, Ordering::Relaxed);
+        let _parked = ParkedGuard(self.parked.clone());
         // The Mac decodes the event only with an `id`; a bot's ask has no live approval, so it gets its own.
         app.events.publish(&req.session_id, self.surface.name(), json!({"type": "approval_parked", "id": uuid::Uuid::new_v4().to_string(), "parked_id": id, "tool": req.tool, "summary": req.summary, "risk": req.risk.label(), "detail": req.detail, "tainted": req.tainted}));
         let _ = app.store.add_inbox(&format!("A {} request is waiting for your approval", self.surface.label()), &format!("Someone in {} asked Heron for something that needs your approval ({}). Open Approvals to allow or deny it.", self.surface.label(), req.tool));
@@ -668,6 +681,8 @@ pub trait Transport: Send + Sync {
 
 struct Running {
     n: u64,
+    room: String,
+    parked: Arc<AtomicI64>,
     session_id: String,
     run_id: String,
     handle: tokio::task::AbortHandle,
@@ -676,7 +691,7 @@ struct Running {
 
 #[derive(Default)]
 struct Shared {
-    running: Mutex<HashMap<String, Running>>,
+    running: Mutex<HashMap<u64, Running>>,
     next: AtomicU64,
     rate: Mutex<RateBook>,
     /// Rooms told they hit a limit, and the hour they were told.
@@ -833,7 +848,8 @@ impl Gateway {
         let limits = limits(&self.app.store, self.surface);
         {
             let running = self.shared.running.lock().unwrap_or_else(|e| e.into_inner());
-            if running.contains_key(&key) || running.len() >= limits.concurrent {
+            let awake = |r: &&Running| r.parked.load(Ordering::Relaxed) == 0;
+            if running.values().filter(awake).any(|r| r.room == key) || running.values().filter(awake).count() >= limits.concurrent {
                 drop(running);
                 let _ = self.queue(&heard, "Still working on the last request here.", None);
                 return;
@@ -865,6 +881,8 @@ impl Gateway {
         let (stopped, done) = oneshot::channel::<()>();
         let gateway = self.clone();
         let (task_sid, task_run) = (sid.clone(), run_id.clone());
+        let parked = Arc::new(AtomicI64::new(0));
+        let task_parked = parked.clone();
         let mut running = self.shared.running.lock().unwrap_or_else(|e| e.into_inner());
         let task = tokio::spawn(async move {
             let _stopped = stopped;
@@ -872,13 +890,13 @@ impl Gateway {
             let app = gateway.app.clone();
             app.reload_rules();
             let input = turn_input(&heard, owner);
-            let mut agent = app.agent(Arc::new(OwnerApprover { app: app.clone(), surface: gateway.surface }));
+            let mut agent = app.agent(Arc::new(OwnerApprover { app: app.clone(), surface: gateway.surface, parked: task_parked }));
             agent.policy = channel_policy(&app);
             agent.token_limit = Some(limits.turn_tokens);
             let sink = app.sink_for(&task_sid, &task_run);
             let frame = crate::agent::RunFrame::new(crate::agent::turn_run_id(&task_run), app.workspace.clone(), app.store.clone(), sink.clone());
             let outcome = crate::agent::in_run(frame, agent.run_turn(&mut session, &input, &sink)).await;
-            if !gateway.finish(&heard.room_thread(), n) {
+            if !gateway.finish(n) {
                 return; // stopped: the stop ends the run on the bus
             }
             app.publish_outcome(&task_sid, &task_run, outcome.as_deref());
@@ -898,18 +916,12 @@ impl Gateway {
                 eprintln!("HERON {}: a reply could not be queued: {err}", gateway.surface.label());
             }
         });
-        running.insert(key, Running { n, session_id: sid, run_id, handle: task.abort_handle(), done });
+        running.insert(n, Running { n, room: key, parked, session_id: sid, run_id, handle: task.abort_handle(), done });
     }
 
     /// The turn numbered `n` in this room is over. False when a stop got there first.
-    fn finish(&self, key: &str, n: u64) -> bool {
-        let mut running = self.shared.running.lock().unwrap_or_else(|e| e.into_inner());
-        if running.get(key).is_some_and(|r| r.n == n) {
-            running.remove(key);
-            true
-        } else {
-            false
-        }
+    fn finish(&self, n: u64) -> bool {
+        self.shared.running.lock().unwrap_or_else(|e| e.into_inner()).remove(&n).is_some()
     }
 
     /// Abort every running turn and end each run on the bus once its task has stopped.
