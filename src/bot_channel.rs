@@ -1742,6 +1742,33 @@ pub(crate) mod tests {
         assert!(!all.contains("garden-report"), "no skills list in a shared room");
     }
 
+    #[tokio::test]
+    async fn a_shared_room_prompt_does_not_point_at_the_owners_recent_activity_but_a_dm_does() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut cfg = Config { home: dir.path().join("home"), ..Default::default() };
+        cfg.agent.auto_memory = false;
+        cfg.agent.ambient_context = true;
+        cfg.ensure_home().unwrap();
+        let llm = Arc::new(ScriptedLlm::new(vec![Message::assistant("room"), Message::assistant("dm")]));
+        let app = Arc::new(App::assemble(cfg, dir.path().join("ws"), Store::open(&dir.path().join("home/heron.db")).unwrap(), llm.clone()).await.unwrap());
+        crate::risk_notice::accept_current(&app.store).unwrap();
+        turn_on(&app.store, Some(Surface::Slack)).unwrap();
+        pair_owner(&app.store, Surface::Slack, "UOWNER");
+        allow(&app.store, Surface::Slack, Who::Person, "UP").unwrap();
+        let rec = Arc::new(Recorder::default());
+        let gateway = Gateway::new(app.clone(), Surface::Slack, "T1", rec.clone()).unwrap();
+        let _outbox = gateway.start_outbox();
+        gateway.hear(heard(Surface::Slack, "UP", "C1", "hello")).await;
+        until("the room is answered", || rec.posts.lock().unwrap().len() == 1).await;
+        let mut dm = heard(Surface::Slack, "UOWNER", "D1", "hello");
+        dm.direct = true;
+        gateway.hear(dm).await;
+        until("the dm is answered", || rec.posts.lock().unwrap().len() == 2).await;
+        let text = |i: usize| llm.requests.lock().unwrap()[i].messages.iter().filter_map(|m| m.content.clone()).collect::<Vec<_>>().join("\n");
+        assert!(!text(0).contains("recent_activity"), "a room is not told how to read the owner's folder activity");
+        assert!(text(1).contains("recent_activity"), "the owner's own DM keeps the hint");
+    }
+
     #[test]
     fn only_mail_heron_may_answer_is_worth_keeping_state_for() {
         let store = Store::in_memory().unwrap();
