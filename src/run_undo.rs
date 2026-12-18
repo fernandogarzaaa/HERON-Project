@@ -267,7 +267,7 @@ pub fn undo_run(store: &Store, run_id: &str, restore_anyway: Option<&str>) -> Re
         if outside {
             if allow == Some(confirm.as_str()) {
                 allow = None;
-                if restored_one(store, &saved, Some(&confirm), &mut report)? {
+                if restored_one(store, &rec.session_id, &saved, Some(&confirm), &mut report)? {
                     restored += 1;
                 } else if report.conflict.is_some() {
                     break;
@@ -286,6 +286,7 @@ pub fn undo_run(store: &Store, run_id: &str, restore_anyway: Option<&str>) -> Re
         }
         match fs::restore_checkpoint(
             store,
+            &rec.session_id,
             saved.id,
             saved.ts,
             &saved.path,
@@ -300,7 +301,7 @@ pub fn undo_run(store: &Store, run_id: &str, restore_anyway: Option<&str>) -> Re
             Undo::Conflict { id, why } => {
                 if allow == Some(id.as_str()) {
                     allow = None;
-                    if restored_one(store, &saved, Some(&id), &mut report)? {
+                    if restored_one(store, &rec.session_id, &saved, Some(&id), &mut report)? {
                         restored += 1;
                     } else if report.conflict.is_some() {
                         break;
@@ -334,12 +335,14 @@ pub fn undo_run(store: &Store, run_id: &str, restore_anyway: Option<&str>) -> Re
 
 fn restored_one(
     store: &Store,
+    session_id: &str,
     saved: &SavedFile,
     confirm: Option<&str>,
     report: &mut FileUndo,
 ) -> Result<bool> {
     match fs::restore_checkpoint(
         store,
+        session_id,
         saved.id,
         saved.ts,
         &saved.path,
@@ -402,12 +405,7 @@ mod tests {
 
     async fn write(ctx: &ToolCtx, path: &str, content: &str) {
         let tools = ToolRegistry::builtin();
-        tools
-            .get("write_file")
-            .unwrap()
-            .call(&json!({"path": path, "content": content}), ctx)
-            .await
-            .unwrap();
+        crate::capability_gate::harness_call(tools.get("write_file").unwrap().as_ref(), &json!({"path": path, "content": content}), ctx).await.unwrap();
     }
 
     async fn during<T>(ctx: &ToolCtx, run: &str, work: impl std::future::Future<Output = T>) -> T {
@@ -464,15 +462,7 @@ mod tests {
         std::fs::write(c.workspace.join("notes.md"), "keep this").unwrap();
         during(&c, "run-edit", async {
             let tools = ToolRegistry::builtin();
-            tools
-                .get("edit_file")
-                .unwrap()
-                .call(
-                    &json!({"path": "notes.md", "old_string": "keep", "new_string": "drop"}),
-                    &c,
-                )
-                .await
-                .unwrap();
+            crate::capability_gate::harness_call(tools.get("edit_file").unwrap().as_ref(), &json!({"path": "notes.md", "old_string": "keep", "new_string": "drop"}), &c).await.unwrap();
         })
         .await;
         assert_eq!(
@@ -496,10 +486,7 @@ mod tests {
         std::fs::write(c.workspace.join("notdir"), "x").unwrap();
         during(&c, "run-fail", async {
             let tools = ToolRegistry::builtin();
-            let err = tools
-                .get("write_file")
-                .unwrap()
-                .call(&json!({"path": "notdir/a.md", "content": "z"}), &c)
+            let err = crate::capability_gate::harness_call(tools.get("write_file").unwrap().as_ref(), &json!({"path": "notdir/a.md", "content": "z"}), &c)
                 .await;
             assert!(err.is_err());
         })

@@ -23,11 +23,19 @@ fn sandbox_grants(ctx: &ToolCtx) -> Vec<crate::sandbox::ReadGrant> {
     ctx.read_grants()
 }
 
+fn spawn_with_capability(permit: &crate::capability_gate::Permit, cmd: &mut tokio::process::Command) -> std::io::Result<tokio::process::Child> {
+    permit.ensure(crate::capability_gate::ActionKind::Shell).map_err(|err| std::io::Error::other(err.to_string()))?;
+    cmd.spawn()
+}
+
 async fn run(args: &Value, ctx: &ToolCtx) -> Result<String> {
     let command = arg_str(args, "command")?;
     let timeout = opt_i64(args, "timeout_secs").unwrap_or(ctx.cfg.agent.tool_timeout_secs as i64).clamp(1, 1800) as u64;
     match ctx.cfg.agent.shell_target() {
-        "vm" => return crate::vm::exec_in_vm(command, timeout, ctx).await,
+        "vm" => {
+            let permit = crate::capability_gate::take(crate::capability_gate::ActionKind::VmExec, command, ctx)?;
+            return crate::vm::exec_in_vm(&permit, command, timeout, ctx).await;
+        }
         "host" => {}
         _ => anyhow::bail!("shell_backend must be \"host\" or \"vm\", so Heron will not run this on the host"),
     }
@@ -81,6 +89,7 @@ async fn run(args: &Value, ctx: &ToolCtx) -> Result<String> {
     if sandbox.is_none() && crate::sandbox::required() {
         anyhow::bail!("the sandbox is off, so Heron won't run shell commands");
     }
+    let permit = crate::capability_gate::take(crate::capability_gate::ActionKind::Shell, command, ctx)?;
     let mut spawned = None;
     let mut last_err = None;
     for (shell, flags) in candidates {
@@ -110,7 +119,7 @@ async fn run(args: &Value, ctx: &ToolCtx) -> Result<String> {
         }
         #[cfg(unix)]
         cmd.process_group(0); // so a timeout kills the whole process tree, not just the shell
-        match cmd.spawn() {
+        match spawn_with_capability(&permit, &mut cmd) {
             Ok(child) => {
                 spawned = Some(child);
                 break;
@@ -365,6 +374,15 @@ pub(crate) mod tests {
     use crate::memory::Memory;
     use crate::store::Store;
     use std::sync::Arc;
+
+    async fn run(args: &Value, ctx: &ToolCtx) -> Result<String> {
+        let command = args.get("command").and_then(|v| v.as_str()).unwrap_or("");
+        if command.is_empty() {
+            return super::run(args, ctx).await;
+        }
+        let token = crate::capability_gate::harness_token(ctx, "shell", args, classify_shell(command)).map_err(|e| anyhow::anyhow!("{e}"))?;
+        crate::capability_gate::scope(token, super::run(args, ctx)).await
+    }
 
     #[tokio::test]
     async fn commands_see_a_short_list_of_variables_not_the_whole_environment() {
@@ -1704,6 +1722,12 @@ pub(crate) mod tests {
 #[cfg(test)]
 mod vm_target {
     use super::*;
+
+    async fn run(args: &Value, ctx: &ToolCtx) -> Result<String> {
+        let command = args.get("command").and_then(|v| v.as_str()).unwrap_or("");
+        let token = crate::capability_gate::harness_token(ctx, "shell", args, classify_shell(command)).map_err(|e| anyhow::anyhow!("{e}"))?;
+        crate::capability_gate::scope(token, super::run(args, ctx)).await
+    }
     use crate::memory::Memory;
     use crate::store::Store;
     use crate::vm::MockRuntime;

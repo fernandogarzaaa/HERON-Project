@@ -34,7 +34,8 @@ pub fn note_vm_finished(flag: &AtomicBool) {
 }
 
 /// Run a command in the Linux VM. Refuses when the VM is down. Does not start a host process.
-pub async fn exec_in_vm(command: &str, timeout_secs: u64, ctx: &ToolCtx) -> Result<String> {
+pub(crate) async fn exec_in_vm(permit: &crate::capability_gate::Permit, command: &str, timeout_secs: u64, ctx: &ToolCtx) -> Result<String> {
+    permit.ensure(crate::capability_gate::ActionKind::VmExec)?;
     let result = async {
         let bridge = for_home(&ctx.cfg.home).ok_or_else(|| {
             anyhow!("the Linux VM is not available, so Heron will not run this on the host")

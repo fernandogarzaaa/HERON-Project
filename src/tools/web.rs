@@ -96,8 +96,14 @@ pub fn html_to_text(html: &[u8]) -> String {
     html2text::from_read(html, 100).unwrap_or_else(|_| String::from_utf8_lossy(html).to_string())
 }
 
+async fn fetch_for_tool(permit: &crate::capability_gate::Permit, url: url::Url) -> Result<(String, Vec<u8>)> {
+    permit.ensure(crate::capability_gate::ActionKind::WebFetch)?;
+    get_limited(url).await
+}
+
 async fn web_fetch(args: &Value, ctx: &ToolCtx) -> Result<String> {
     let raw = arg_str(args, "url")?;
+    let _permit = crate::capability_gate::take(crate::capability_gate::ActionKind::WebFetch, &crate::capability_gate::target_of("web_fetch", args), ctx)?;
     let url = match check_url(raw).await {
         Ok(url) => url,
         Err(err) => {
@@ -106,7 +112,7 @@ async fn web_fetch(args: &Value, ctx: &ToolCtx) -> Result<String> {
         }
     };
     let max_chars = opt_i64(args, "max_chars").unwrap_or(20_000).clamp(500, 100_000) as usize;
-    let (ctype, body) = match get_limited(url).await {
+    let (ctype, body) = match fetch_for_tool(&_permit, url).await {
         Ok(body) => body,
         Err(err) => {
             note_web(ctx, raw, 0, true);
@@ -182,6 +188,8 @@ pub async fn search_public(query: &str, limit: usize) -> Result<Vec<SearchResult
 
 async fn web_search(args: &Value, ctx: &ToolCtx) -> Result<String> {
     let query = arg_str(args, "query")?;
+    let permit = crate::capability_gate::take(crate::capability_gate::ActionKind::WebFetch, &crate::capability_gate::target_of("web_search", args), ctx)?;
+    permit.ensure(crate::capability_gate::ActionKind::WebFetch)?;
     let limit = opt_i64(args, "limit").unwrap_or(8).clamp(1, 20) as usize;
     let results = search_public(query, limit).await.map_err(|err| {
         note_web(ctx, "https://html.duckduckgo.com/html/", 0, true);
