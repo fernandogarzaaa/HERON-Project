@@ -25,6 +25,9 @@ pub struct Config {
     /// Computer use (heron-computer-use.md §8). Off by default; left out of `config.toml` while it is.
     #[serde(skip_serializing_if = "ComputerConfig::is_default")]
     pub computer: ComputerConfig,
+    /// How long conversations are kept. Left out of `config.toml` while it is the default.
+    #[serde(skip_serializing_if = "ConversationsConfig::is_default")]
+    pub conversations: ConversationsConfig,
     #[serde(skip)]
     pub home: PathBuf,
     /// The standing rules as [`Config::read_saved`] read them from `config.toml`; None when these
@@ -63,6 +66,21 @@ impl Default for ComputerConfig {
 }
 
 impl ComputerConfig {
+    pub fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
+/// Automatic deletion of old conversations.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ConversationsConfig {
+    /// Delete conversations that have not changed for this many days. 0 = never. Pinned
+    /// conversations, ones with a run in progress and ones waiting for an answer are always kept.
+    pub expire_after_days: u32,
+}
+
+impl ConversationsConfig {
     pub fn is_default(&self) -> bool {
         *self == Self::default()
     }
@@ -375,6 +393,7 @@ impl Default for Config {
             sources: SourcesConfig::default(),
             telegram: TelegramConfig::default(),
             computer: ComputerConfig::default(),
+            conversations: ConversationsConfig::default(),
             home: default_home(),
             loaded_rules: None,
             revision: 0,
@@ -1716,6 +1735,11 @@ ask = []                             # e.g. ["shell:*git push*"]; asks every tim
 [server]
 bind = "127.0.0.1"
 port = 7878
+
+# Delete conversations that have not changed for this long. Pinned ones, ones with a run in progress
+# and ones waiting for your answer are kept. 0 = never (the default); the app offers 7, 30 and 90.
+# [conversations]
+# expire_after_days = 0
 
 # Connect any MCP server; its tools become available to the agent.
 # [mcp.servers.filesystem]

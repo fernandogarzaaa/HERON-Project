@@ -1351,7 +1351,37 @@ impl Store {
         Ok(())
     }
 
+    /// Deletes conversations that last changed before `cutoff_unix` (seconds), except those in
+    /// `keep`. Each goes through [`Store::delete_session`], so a deletion cleans up exactly as the
+    /// user's own does. Archived ones are not exempt. The number deleted.
+    pub fn expire_sessions(&self, cutoff_unix: i64, keep: &std::collections::HashSet<String>) -> Result<usize> {
+        let old = self.sessions_older_than(cutoff_unix)?;
+        let mut deleted = 0;
+        for id in old.iter().filter(|id| !keep.contains(*id)) {
+            self.delete_session(id)?;
+            deleted += 1;
+        }
+        Ok(deleted)
+    }
+
+    /// Ids of conversations that last changed before `cutoff_unix` (seconds).
+    pub fn sessions_older_than(&self, cutoff_unix: i64) -> Result<Vec<String>> {
+        let db = self.db();
+        let mut st = db.prepare("SELECT id FROM sessions WHERE updated_at < ?")?;
+        let ids = st.query_map([cutoff_unix], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
+        Ok(ids)
+    }
+
+    /// Conversations with a request waiting for an answer, or approved and being carried out.
+    pub fn sessions_with_open_approvals(&self) -> Result<std::collections::HashSet<String>> {
+        let db = self.db();
+        let mut st = db.prepare("SELECT DISTINCT session_id FROM approvals WHERE status IN ('new', 'running')")?;
+        let ids = st.query_map([], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
+        Ok(ids)
+    }
+
     fn delete_session_in(tx: &rusqlite::Transaction, id: &str) -> Result<()> {
+        tx.execute("UPDATE job_runs SET session_id=NULL WHERE session_id=?", [id])?;
         tx.execute("DELETE FROM session_projects WHERE session_id=?", [id])?;
         tx.execute("DELETE FROM sessions WHERE id=?", [id])?;
         for flag in [SessionFlag::Pinned, SessionFlag::Archived] {

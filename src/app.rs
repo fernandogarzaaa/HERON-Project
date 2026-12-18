@@ -1606,6 +1606,9 @@ impl App {
         if self.paused() {
             return 0;
         }
+        if let Err(e) = expire_conversations(&self.store, &self.cfg().conversations, crate::util::now_ts(), &self.runs) {
+            eprintln!("heron: old conversations could not be deleted: {e:#}");
+        }
         let due = self.store.due_schedules(crate::util::now_ts()).unwrap_or_default();
         let mut ran = 0;
         for job in &due {
@@ -1771,6 +1774,7 @@ impl App {
         let outcome = async {
             let mut session = Session::create_with_origin(&self.store, &format!("⏰ {}", job.name), crate::agent::Origin::Schedule)?;
             sid = session.id.clone();
+            let _held = self.runs.hold(&sid);
             if let Some(run) = run {
                 let _ = self.store.link_job_run(run, &sid);
             }
@@ -1839,6 +1843,7 @@ impl App {
             opts.ensure_script_only(&workflow)?;
             let session = Session::create_with_origin(&self.store, &format!("⚙ {}", job.name), crate::agent::Origin::Automation)?;
             *session_id.lock().unwrap() = session.id.clone();
+            let _held = self.runs.hold(&session.id);
             if let Some(run) = run {
                 let _ = self.store.link_job_run(run, &session.id);
             }
@@ -2805,6 +2810,32 @@ fn note_owner_urls(seen: &crate::tools::SeenUrls, workflow: &str, imported: bool
     if !imported {
         seen.note(workflow);
     }
+}
+
+/// Deletes conversations that have not changed for `cfg.expire_after_days`, at most once in 24 hours
+/// (the last pass is kept in `conversations_expired_at`). Pinned conversations, ones with a run in
+/// progress and ones with a request waiting for an answer are kept; so are archived ones that are
+/// not old enough. Off (0 days) does nothing at all. The number deleted is written to the activity log.
+pub fn expire_conversations(store: &Store, cfg: &crate::config::ConversationsConfig, now: i64, running: &crate::link::RunsInProgress) -> Result<usize> {
+    const DAY: i64 = 86_400;
+    if cfg.expire_after_days == 0 {
+        return Ok(0);
+    }
+    let last = store.kv_get("conversations_expired_at").and_then(|v| v.parse::<i64>().ok());
+    if last.is_some_and(|at| now.saturating_sub(at) < DAY && at <= now) {
+        return Ok(0);
+    }
+    // Stamped before the work, so a failing pass is retried tomorrow, not on every tick.
+    store.kv_set("conversations_expired_at", &now.to_string())?;
+    let cutoff = now - i64::from(cfg.expire_after_days) * DAY;
+    let mut keep = store.sessions_with_flag(crate::store::SessionFlag::Pinned)?;
+    keep.extend(store.sessions_with_open_approvals()?);
+    keep.extend(store.sessions_older_than(cutoff)?.into_iter().filter(|id| running.contains(id)));
+    let deleted = store.expire_sessions(cutoff, &keep)?;
+    if deleted > 0 {
+        store.audit("", "expire_conversations", &cfg.expire_after_days.to_string(), "allow", &format!("deleted {deleted}"));
+    }
+    Ok(deleted)
 }
 
 /// The run record as stored, with the conversation the run wrote to (empty when it made none).

@@ -520,6 +520,7 @@ async fn get_settings(State(st): S) -> ApiResult {
     settings["espeak_path"] = json!(cfg.agent.espeak_path);
     settings["read_replies_aloud"] = json!(cfg.agent.read_replies_aloud);
     settings["urgent_senders"] = json!(cfg.agent.urgent_senders);
+    settings["conversations_expire_after_days"] = json!(cfg.conversations.expire_after_days);
     Ok(Json(settings))
 }
 
@@ -754,6 +755,12 @@ fn apply_settings(body: &Value, cfg: &mut Config) -> std::result::Result<(), Api
     }
     if let Some(v) = body.get("run_snapshots").and_then(|v| v.as_bool()) {
         cfg.agent.run_snapshots = v;
+    }
+    if let Some(v) = body.get("conversations_expire_after_days") {
+        match v.as_u64() {
+            Some(days @ (0 | 7 | 30 | 90)) => cfg.conversations.expire_after_days = days as u32,
+            _ => return Err(bad("conversations_expire_after_days must be 0 (never), 7, 30 or 90.")),
+        }
     }
     if let Some(v) = body.get("agent_link").and_then(|v| v.as_bool()) {
         cfg.agent.agent_link = v;
