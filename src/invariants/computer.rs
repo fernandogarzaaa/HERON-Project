@@ -94,7 +94,6 @@ fn observation_with(value: &str, label: &str, window: &str) -> Observation {
 /// whole text is card-shaped, so a card number followed by its expiry (20+ digits in all) passes
 /// `screen`, while the approval card masks the same text as a card number.
 #[test]
-#[ignore = "counterexample: see orchestrate/heron-fixall/invariants.md#INV-29"]
 fn inv29_the_gate_refuses_typing_a_card_number_with_its_expiry() {
     let text = "4111 1111 1111 1111 12/27";
     let action = Action::Type { element: 1, text: text.into() };

@@ -385,7 +385,7 @@ pub fn screen(
         if element.is_some_and(is_secure_field) {
             return Err(Refusal::SecureField);
         }
-        if card_shaped(text) {
+        if contains_card_number(text) {
             return Err(Refusal::CardNumber);
         }
     }
