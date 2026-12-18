@@ -257,9 +257,11 @@ mod tests {
         let home = c.cfg.home.join("config.toml");
         assert_eq!(risk(&json!({"path": home.to_string_lossy(), "markdown": "x"}), &c), Effect::Refused);
         // A source outside the working folder is judged as a read of it.
-        let outside = dunce::canonicalize(dir.path()).unwrap().join("elsewhere.md");
+        let outside = dirs::home_dir().unwrap().join("heron-office-gate-test").join("elsewhere.md");
         let judged = risk(&json!({"path": "a.docx", "source": outside.to_string_lossy()}), &c);
-        assert_eq!(judged, stricter(Effect::WorkspaceWrite, read_risk(&json!({"path": outside.to_string_lossy()}), &c)));
+        assert_eq!(judged, Effect::Privileged);
+        std::fs::write(c.workspace.join(".env"), "TOKEN=x\n").unwrap();
+        assert_eq!(risk(&json!({"path": "a.docx", "source": ".env"}), &c), Effect::SensitiveWrite);
         assert!(detail(&json!({"path": "a.docx", "markdown": "# Hi"}), &c).starts_with("Create a.docx from Markdown"));
     }
 }

@@ -317,49 +317,54 @@ fn inv20_a_channel_ceiling_is_never_yolo() {
     assert_eq!(channel_ceiling_or_default(None), Mode::Ask);
 }
 
-fn decide_plain(mode: Mode, effect: Effect) -> Verdict {
-    Policy::new(mode, &[], &[]).decide(&Call { tool: "tool", summary: "x", effect, read_target: None }, &test_ctx(false))
-}
-
-/// The path effects `classify_path` returns, so the pairs `stricter` sees from the file tools.
-const PATH_EFFECTS: [Effect; 6] = [Effect::LocalRead, Effect::WorkspaceWrite, Effect::OutsideRead, Effect::SensitiveRead, Effect::Privileged, Effect::Refused];
-
-/// INV-21: `stricter` is commutative in strictness, never looser than either argument by strictness score, and
-/// absorbing: stricter(s, a) = s. It returns one of its arguments except where the two readings need
-/// a combined effect (INV-22). Exhaustive over 13 x 13.
+/// INV-21: `stricter` is a join over all 13 effects. It is commutative, idempotent and absorbing
+/// (stricter(s, a) = s for s = stricter(a, b)), `Forbidden` and `Refused` absorb everything, and where
+/// exactly one argument changes something the result changes something too. Exhaustive over 13 x 13.
 #[test]
 fn inv21_stricter_is_a_join_of_its_arguments() {
     for a in Effect::ALL {
+        assert_eq!(stricter(a, a), a);
         for b in Effect::ALL {
             let s = stricter(a, b);
-            assert_eq!(s.strictness(), stricter(b, a).strictness(), "{a:?} {b:?}");
-            assert!(s.strictness() >= a.strictness().max(b.strictness()), "{a:?} {b:?} -> {s:?}");
-            if s != a && s != b {
-                assert!(matches!(s, Effect::SensitiveWrite | Effect::Privileged), "{a:?} {b:?} -> {s:?}");
+            assert_eq!(s, stricter(b, a), "{a:?} {b:?}");
+            assert_eq!(stricter(s, a), s, "{a:?} {b:?} -> {s:?}");
+            assert_eq!(stricter(s, b), s, "{a:?} {b:?} -> {s:?}");
+            if a.mutates() || b.mutates() {
+                assert!(s.mutates() || matches!(s, Effect::Refused), "{a:?} {b:?} -> {s:?} would let read-only mode through");
             }
-            assert_eq!(stricter(s, a), s);
-            assert_eq!(stricter(s, b), s);
+            if matches!(a, Effect::Forbidden) || matches!(b, Effect::Forbidden) {
+                assert_eq!(s, Effect::Forbidden, "{a:?} {b:?}");
+            }
         }
     }
 }
 
 /// INV-22: "the stricter of two readings wins" means the combined effect is decided no looser than
-/// either reading, in every mode. See invariants.md#INV-22.
+/// either reading. Exhaustive over 13 x 13 effects, 4 modes, tainted and clean, the user, Telegram and
+/// bot-room origins, a credential held or not, and no allow rule or a `*` allow rule.
 #[test]
 fn inv22_stricter_is_decided_no_looser_than_either_reading() {
+    let ctxs: Vec<Ctx> = contexts().into_iter().filter(|c| matches!(c.origin, Some(Origin::User | Origin::Telegram | Origin::Channel))).collect();
+    assert_eq!(ctxs.len(), 12);
     let mut bad = vec![];
-    for a in PATH_EFFECTS {
-        for b in PATH_EFFECTS {
-            for mode in MODES {
-                let combined = decide_plain(mode, stricter(a, b));
-                let worst = rank(&decide_plain(mode, a)).min(rank(&decide_plain(mode, b)));
-                if rank(&combined) > worst {
-                    bad.push(format!("{mode:?} stricter({a:?}, {b:?}) = {:?} -> {combined:?}", stricter(a, b)));
+    for allow in [vec![], vec!["*".to_string()]] {
+        let policies: Vec<Policy> = MODES.iter().map(|m| Policy::new(*m, &allow, &[])).collect();
+        for a in Effect::ALL {
+            for b in Effect::ALL {
+                let j = stricter(a, b);
+                for c in ctxs.iter() {
+                    for (i, mode) in MODES.iter().enumerate() {
+                        let got = decide(&policies[i], c, "tool", "x", j, None);
+                        let worst = rank(&decide(&policies[i], c, "tool", "x", a, None)).min(rank(&decide(&policies[i], c, "tool", "x", b, None)));
+                        if rank(&got) > worst {
+                            bad.push(format!("{mode:?} allow={allow:?} origin={:?} tainted={} secret={} stricter({a:?}, {b:?}) = {j:?} -> {got:?}", c.origin, c.tainted, c.secret));
+                        }
+                    }
                 }
             }
         }
     }
-    assert!(bad.is_empty(), "{}", bad.join("\n"));
+    assert!(bad.is_empty(), "{} looser:\n{}", bad.len(), bad.join("\n"));
 }
 
 fn office_ctx(dir: &std::path::Path) -> ToolCtx {
@@ -381,9 +386,9 @@ fn create_document(ctx: &ToolCtx, mode: Mode, args: serde_json::Value) -> (Effec
     (effect, Policy::new(mode, &[], &[]).decide(&Call { tool: "create_document", summary: &summary, effect, read_target: None }, ctx))
 }
 
-/// INV-23: read-only mode refuses every tool that writes a file. `create_document`
-/// with a secret `source` is judged `SensitiveRead` (strictness 4 beats `WorkspaceWrite` 1), which
-/// does not mutate, so read-only mode asks instead of refusing; approved, it writes the file.
+/// INV-23: read-only mode refuses every tool that writes a file, whatever it reads on the way.
+/// `create_document` with a secret `source` writes a file and reads a secret, so it is judged
+/// `SensitiveWrite` and read-only mode refuses it.
 #[tokio::test]
 async fn inv23_read_only_refuses_create_document_with_a_secret_source() {
     let dir = tempfile::tempdir().unwrap();
@@ -397,10 +402,9 @@ async fn inv23_read_only_refuses_create_document_with_a_secret_source() {
     assert!(matches!(verdict, Verdict::Deny(_)), "read-only: {effect:?} -> {verdict:?}, and an approval writes out.docx");
 }
 
-/// INV-24: copying a secret asks in every mode (step 5). `create_document` writing
-/// outside the working folder from a secret source is judged `Privileged` (tie at strictness 4,
-/// first argument wins), so unrestricted mode allows it unasked, and the conversation is not
-/// marked as holding a secret.
+/// INV-24: copying a secret asks in every mode (step 5), unrestricted mode included.
+/// `create_document` writing outside the working folder from a secret source is judged
+/// `SensitiveWrite`, and the conversation is marked as holding a secret.
 #[tokio::test]
 async fn inv24_a_secret_source_asks_in_unrestricted_mode() {
     let dir = tempfile::tempdir().unwrap();
