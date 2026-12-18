@@ -1,19 +1,23 @@
-//! Operating-system sandbox for commands the agent runs and for the CLI providers it spawns.
+//! Operating-system sandbox for commands the agent runs, for the CLI providers it spawns, and for
+//! the MCP servers it starts over stdio.
 //!
 //! Pattern matching on a command line can be fooled; the operating system cannot. On macOS every shell
-//! command, and every CLI provider child, runs inside a Seatbelt profile built by one function
-//! ([`seatbelt_profile`]):
+//! command, every CLI provider child, and every stdio MCP server runs inside a Seatbelt profile built
+//! by [`seatbelt_profile`] (MCP uses [`seatbelt_mcp_profile`]):
 //!   - reads are denied by default under the user roots (`$HOME`, `/Users`, `/Volumes`) and Heron's
 //!     own home. The working folder (or the CLI's run folder), folders the user granted and the
 //!     toolchain folders builds and git need are opened again; Refused paths and secrets are then
-//!     denied again, whatever the command line says;
+//!     denied again, whatever the command line says. An MCP server gets its executable's folder, its
+//!     working folder and the folders its settings declare, and nothing of Heron's home is reopened;
 //!   - writes are allowed only in the working folder, temporary folders and a few tool caches (for a
-//!     CLI: only its run folder and its own config folders).
+//!     CLI: only its run folder and its own config folders; for an MCP server: its working folder,
+//!     temporary folders and the folders its settings declare).
 //!
-//! Linux uses bubblewrap for the shell when a root-owned `/usr/bin/bwrap` or `/usr/local/bin/bwrap` is
-//! installed, with today's rules, and says once that commands run unsandboxed when not. Windows has no
-//! equivalent here yet. On macOS a missing sandbox is not a fallback: [`required`] is true, and the
-//! callers refuse to run commands or CLIs without one.
+//! Linux uses bubblewrap for the shell and for stdio MCP servers when a root-owned `/usr/bin/bwrap` or
+//! `/usr/local/bin/bwrap` is installed, with today's rules, and says once that commands run unsandboxed
+//! when not. A CLI is wrapped only by Seatbelt. Windows has no equivalent here yet. On macOS a missing
+//! sandbox is not a fallback: [`required`] is true, and the callers refuse to run commands, CLIs or
+//! MCP servers without one.
 
 use crate::cli_llm::{CliSpec, CredentialStore};
 use crate::config::Config;
@@ -123,6 +127,10 @@ pub enum Profile<'a> {
     /// A CLI provider child. `binary_dir` is the install folder of its binary. `extra_read` holds the
     /// interpreter's folder when the binary is a script.
     Cli { spec: &'a CliSpec, binary_dir: PathBuf, extra_read: Vec<PathBuf> },
+    /// An MCP server started over stdio. `command_dir` is the folder of its executable. `read` and
+    /// `write` are the extra paths its settings declare. Heron's home, Refused paths and secrets stay
+    /// closed even when one of those paths names them. `egress` is the network rules (`None`: open).
+    Mcp { command_dir: PathBuf, read: Vec<PathBuf>, write: Vec<PathBuf>, egress: Option<EgressRules> },
 }
 
 /// The mach services of the Keychain (securityd). Denied to shell commands only, so a command cannot
@@ -453,13 +461,207 @@ fn local_sockets(workdir: &Path) -> String {
     )
 }
 
+/// May an MCP grant name this path? Absolute, not too broad, not a secret, not Refused, and not
+/// inside Heron's home. A working folder that merely contains Heron's home stays open: the home is
+/// denied again after the grant, which is what closes it.
+pub(crate) fn mcp_grant_open(cfg: &Config, path: &Path) -> bool {
+    if !path.is_absolute()
+        || crate::permissions::too_broad(path)
+        || crate::permissions::is_secret_path(path)
+    {
+        return false;
+    }
+    if crate::permissions::ReadRoots::of(cfg)
+        .refused(path)
+        .is_some()
+    {
+        return false;
+    }
+    !crate::permissions::heron_homes(cfg)
+        .iter()
+        .any(|home| path.starts_with(home))
+}
+
+/// Paths bubblewrap hides from an MCP server: the shell's secret set, every Heron home that exists,
+/// and every Refused path that exists. Heron's home is hidden even when the working folder sits
+/// inside it (`hidden` would otherwise keep that folder visible).
+/// `/var` and `/private/var` are the same folder on macOS, and so are `/tmp` and `/private/tmp`.
+/// A rule that names only the canonical spelling misses the path a process still has.
+fn symlink_alias(path: &Path) -> Option<PathBuf> {
+    let text = path.to_string_lossy();
+    let swap = |from: &str, to: &str| -> Option<String> {
+        if text == from {
+            Some(to.to_string())
+        } else {
+            text.strip_prefix(&format!("{from}/")).map(|rest| format!("{to}/{rest}"))
+        }
+    };
+    let mapped = swap("/private/var", "/var").or_else(|| swap("/var", "/private/var")).or_else(|| swap("/private/tmp", "/tmp")).or_else(|| swap("/tmp", "/private/tmp"))?;
+    Some(PathBuf::from(mapped))
+}
+
+/// Read and write rules for the database a server keeps in its working folder: `heron.db` (and its
+/// WAL sidecars) and `db.key`, at any depth under the folder, in both `/var` spellings.
+fn own_database(workdir: &Path) -> String {
+    let mut roots = vec![workdir.to_path_buf()];
+    if let Some(alias) = symlink_alias(workdir) {
+        if !roots.contains(&alias) {
+            roots.push(alias);
+        }
+    }
+    let mut rule = String::from("(allow file-read* file-write*");
+    for root in roots {
+        let escaped = seatbelt_regex(&crate::protect::regex_escape(&root.to_string_lossy()));
+        rule.push_str(&format!(
+            r#" (regex #"^{escaped}(/.*)?/heron\.db(-wal|-shm)?$") (regex #"^{escaped}(/.*)?/db\.key$")"#
+        ));
+    }
+    rule.push_str(")\n");
+    rule
+}
+
+fn push_alias(out: &mut Vec<PathBuf>, path: PathBuf) {
+    if !out.contains(&path) {
+        out.push(path.clone());
+    }
+    if let Some(alias) = symlink_alias(&path) {
+        if !out.contains(&alias) {
+            out.push(alias);
+        }
+    }
+}
+
+fn mcp_concealed(cfg: &Config, home: &Path, workdir: &Path) -> Vec<PathBuf> {
+    let mut v = hidden(cfg, home, workdir);
+    let push = |v: &mut Vec<PathBuf>, path: &Path| {
+        if !path.exists() {
+            return;
+        }
+        let path = dunce::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+        if !v.contains(&path) {
+            v.push(path);
+        }
+    };
+    for path in crate::permissions::heron_homes(cfg) {
+        push(&mut v, &path);
+    }
+    for path in crate::permissions::ReadRoots::of(cfg).refused_paths() {
+        push(&mut v, path);
+    }
+    v
+}
+
+/// The Seatbelt profile for one stdio MCP server. Same last-match order as [`seatbelt_profile`]: deny
+/// reads under the user roots and Heron's homes, allow metadata, allow the executable's folder, the
+/// working folder and the declared paths, deny every write, allow the working folder, temporary
+/// folders and the declared write paths, then deny Refused paths and secrets again. Heron's homes are
+/// denied once more after the CA bundles, so a declared path cannot reopen them. The network stays
+/// open unless `egress` says otherwise. Launching anything outside the sandbox is last.
+pub fn seatbelt_mcp_profile(
+    cfg: &Config,
+    home: &Path,
+    workdir: &Path,
+    command_dir: &Path,
+    read: &[PathBuf],
+    write: &[PathBuf],
+    egress: Option<&EgressRules>,
+) -> String {
+    let roots = crate::permissions::ReadRoots::of(cfg);
+    let mut deny_roots = Vec::new();
+    for path in [home.to_path_buf(), PathBuf::from("/Users"), PathBuf::from("/Volumes")].into_iter().chain(crate::permissions::heron_homes(cfg)) {
+        push_alias(&mut deny_roots, path);
+    }
+    let mut p = String::from("(version 1)\n(allow default)\n");
+    p.push_str(&format!("(deny file-read*{})\n", subpaths(&deny_roots)));
+    p.push_str("(allow file-read-metadata)\n");
+    let mut readable = Vec::new();
+    for path in [workdir, command_dir] {
+        if mcp_grant_open(cfg, path) {
+            push_alias(&mut readable, path.to_path_buf());
+        }
+    }
+    for path in read {
+        if mcp_grant_open(cfg, path) {
+            push_alias(&mut readable, path.clone());
+        }
+    }
+    if !readable.is_empty() {
+        p.push_str(&format!("(allow file-read*{})\n", subpaths(&readable)));
+    }
+    p.push_str("(deny file-write*)\n");
+    let mut writable = Vec::new();
+    for path in [PathBuf::from("/private/tmp"), PathBuf::from("/private/var/folders"), PathBuf::from("/dev"), shell_tmpdir()] {
+        push_alias(&mut writable, path);
+    }
+    if mcp_grant_open(cfg, workdir) {
+        push_alias(&mut writable, workdir.to_path_buf());
+    }
+    for path in write {
+        if mcp_grant_open(cfg, path) {
+            push_alias(&mut writable, path.clone());
+        }
+    }
+    p.push_str(&format!("(allow file-write*{})\n", subpaths(&writable)));
+    if !roots.refused_paths().is_empty() {
+        p.push_str(&format!(
+            "(deny file-read* file-write*{})\n",
+            subpaths(roots.refused_paths())
+        ));
+        let ancestors = refused_ancestors(roots.refused_paths(), &writable);
+        if !ancestors.is_empty() {
+            p.push_str(&format!("(deny file-write*{})\n", literals(&ancestors)));
+        }
+    }
+    let regexes = |patterns: &[&str]| -> String {
+        patterns
+            .iter()
+            .map(|r| format!(" (regex #\"{}\")", seatbelt_regex(r)))
+            .collect()
+    };
+    p.push_str(&format!(
+        "(deny file-read*{})\n(deny file-write*{}{})\n",
+        regexes(SEATBELT_SECRET_PATTERNS),
+        regexes(SEATBELT_SECRET_PATTERNS),
+        regexes(SEATBELT_SECRET_FOLDERS)
+    ));
+    // Those secret rules close every `heron.db` and `*.key`. A server whose home is its working
+    // folder (another Heron, in particular) still has to create its own database there. Reopen only
+    // that folder's database files. Heron's homes are denied again below, so this does not reopen
+    // the copy that lives in `~/.heron`.
+    if mcp_grant_open(cfg, workdir) {
+        p.push_str(&own_database(workdir));
+    }
+    p.push_str(&ca_bundles());
+    let mut homes = Vec::new();
+    for path in crate::permissions::heron_homes(cfg) {
+        push_alias(&mut homes, path);
+    }
+    p.push_str(&format!(
+        "(deny file-read* file-write*{})\n",
+        subpaths(&homes)
+    ));
+    // Keychain lookups stay allowed. Denying the securityd mach services does not fail the call:
+    // the Security framework waits for an answer that never comes, and Heron stores its database
+    // key there. File secrets, Heron's home and Refused paths stay closed, and the server still
+    // cannot ask LaunchServices or launchd to run something outside the sandbox.
+    p.push_str(&local_sockets(workdir));
+    if let Some(egress) = egress {
+        p.push_str(&crate::egress::seatbelt_rules(&egress.deny_ports, home));
+    }
+    p.push_str(&format!("{JOB_CREATION}\n{LAUNCH_SERVICES}\n"));
+    p
+}
+
 /// The Seatbelt profile for one command or CLI. Seatbelt applies the last rule that matches, so the
 /// order is the design: deny reads under the user roots, allow metadata everywhere, allow the readable
 /// set, deny writes except the writable set, deny protected paths inside it (shell only), then deny
 /// Refused paths and secrets again (writes too, so nothing is renamed out of its rule), reopen the
 /// public CA bundles for reading, the socket and network rules, and last, launching anything outside
-/// the sandbox.
+/// the sandbox. An MCP server uses [`seatbelt_mcp_profile`], which adds a last deny of Heron's homes.
 pub fn seatbelt_profile(cfg: &Config, home: &Path, workdir: &Path, profile: &Profile) -> String {
+    if let Profile::Mcp { command_dir, read, write, egress } = profile {
+        return seatbelt_mcp_profile(cfg, home, workdir, command_dir, read, write, egress.as_ref());
+    }
     let roots = crate::permissions::ReadRoots::of(cfg);
     let mut p = String::from("(version 1)\n(allow default)\n");
     p.push_str(&format!("(deny file-read*{})\n", subpaths(&[home.to_path_buf(), PathBuf::from("/Users"), PathBuf::from("/Volumes"), cfg.home.clone()])));
@@ -540,13 +742,15 @@ pub fn seatbelt_profile(cfg: &Config, home: &Path, workdir: &Path, profile: &Pro
             }
             p.push_str(&launch);
         }
+        Profile::Mcp { .. } => unreachable!("an MCP profile is built by seatbelt_mcp_profile"),
     }
     p
 }
 
 /// The command prefix that runs a program inside the sandbox, or None when there is none. `workdir` is
-/// the working folder for the shell and the run folder for a CLI. The caller appends the program and
-/// its arguments. A CLI is wrapped only by Seatbelt: on Linux and Windows it runs as before.
+/// the working folder for the shell and an MCP server, and the run folder for a CLI. The caller
+/// appends the program and its arguments. A CLI is wrapped only by Seatbelt: on Linux and Windows it
+/// runs as before. An MCP server is wrapped by Seatbelt and by bubblewrap.
 pub fn wrap(cfg: &Config, workdir: &Path, profile: &Profile) -> Option<(String, Vec<String>)> {
     let home = dirs::home_dir().unwrap_or_else(|| PathBuf::from("/"));
     let home = dunce::canonicalize(&home).unwrap_or(home);
@@ -561,6 +765,33 @@ pub fn wrap(cfg: &Config, workdir: &Path, profile: &Profile) -> Option<(String, 
                 a.extend(["--bind".to_string(), s(dir), s(dir)]);
             }
             for path in hidden(cfg, &home, workdir) {
+                if path.is_dir() {
+                    a.extend(["--tmpfs".to_string(), s(&path)]);
+                } else {
+                    a.extend(["--ro-bind".to_string(), "/dev/null".to_string(), s(&path)]);
+                }
+            }
+            a.extend(["--chdir".to_string(), s(workdir), "--".to_string()]);
+            Some((s(&probed().program), a))
+        }
+        (Kind::Bubblewrap, Profile::Mcp { command_dir, read, write, .. }) => {
+            let mut a: Vec<String> = ["--die-with-parent", "--ro-bind", "/", "/", "--dev-bind", "/dev", "/dev", "--tmpfs", "/tmp"].iter().map(|x| (*x).to_string()).collect();
+            // Writable binds first, then the executable and declared reads, then the concealed paths
+            // so a grant cannot reopen Heron's home, a Refused path or a secret directory.
+            let bind = |a: &mut Vec<String>, flag: &str, dir: &Path| {
+                if mcp_grant_open(cfg, dir) && dir.exists() {
+                    a.extend([flag.to_string(), s(dir), s(dir)]);
+                }
+            };
+            bind(&mut a, "--bind", workdir);
+            for dir in write {
+                bind(&mut a, "--bind", dir);
+            }
+            bind(&mut a, "--ro-bind", command_dir);
+            for dir in read {
+                bind(&mut a, "--ro-bind", dir);
+            }
+            for path in mcp_concealed(cfg, &home, workdir) {
                 if path.is_dir() {
                     a.extend(["--tmpfs".to_string(), s(&path)]);
                 } else {
@@ -1198,5 +1429,296 @@ mod tests {
         let launch = at(JOB_CREATION);
         assert!(own_sockets < resolver_allowed && resolver_allowed < ip_deny && ip_deny < loopback && loopback < api_port && api_port < resolver_denied && resolver_denied < docker && docker < launch, "{profile}");
         assert!(profile.ends_with(&format!("{JOB_CREATION}\n{LAUNCH_SERVICES}\n")), "{profile}");
+    }
+
+    /// A path that is absolute on every platform the tests run on.
+    fn abs(path: &str) -> PathBuf {
+        if cfg!(windows) {
+            PathBuf::from(format!("C:{path}"))
+        } else {
+            PathBuf::from(path)
+        }
+    }
+
+    fn mcp_profile(read: Vec<PathBuf>, write: Vec<PathBuf>) -> String {
+        let home = abs("/Users/someone");
+        let cfg = Config {
+            home: abs("/Users/someone/.heron"),
+            ..Default::default()
+        };
+        seatbelt_mcp_profile(
+            &cfg,
+            &home,
+            &abs("/Users/someone/project"),
+            &abs("/usr/bin"),
+            &read,
+            &write,
+            None,
+        )
+    }
+
+    #[test]
+    fn mcp_profile_closes_heron_home_secrets_and_refused_paths_after_the_grants() {
+        let home = abs("/Users/someone");
+        let heron = abs("/Users/someone/.heron");
+        let project = abs("/Users/someone/project");
+        let notes = abs("/Users/someone/Documents/notes");
+        let bin = abs("/usr/bin");
+        let cfg = Config {
+            home: heron.clone(),
+            ..Default::default()
+        };
+        // A declared grant of Heron's home, of a key folder and of a secret file must not be opened.
+        let profile = seatbelt_mcp_profile(
+            &cfg,
+            &home,
+            &project,
+            &bin,
+            &[
+                notes.clone(),
+                heron.clone(),
+                abs("/Users/someone/.ssh"),
+                abs("/Users/someone/id_rsa"),
+            ],
+            &[notes.clone(), heron.clone()],
+            None,
+        );
+        no_bare_file_rules(&profile);
+        let at = |needle: &str| {
+            profile
+                .find(needle)
+                .unwrap_or_else(|| panic!("{needle} missing from:\n{profile}"))
+        };
+        let deny_roots = at("(deny file-read*");
+        let metadata = at("(allow file-read-metadata)");
+        let grant = at("(allow file-read* (subpath");
+        let deny_write = at("(deny file-write*)");
+        let allow_write = at("(allow file-write*");
+        let secrets = at("(deny file-read* (regex #\"");
+        let homes = profile.rfind("(deny file-read* file-write*").unwrap();
+        let launch = at(JOB_CREATION);
+        assert!(
+            deny_roots < metadata
+                && metadata < grant
+                && grant < deny_write
+                && deny_write < allow_write
+                && allow_write < secrets
+                && secrets < homes
+                && homes < launch,
+            "{profile}"
+        );
+        assert!(
+            profile.ends_with(&format!("{JOB_CREATION}\n{LAUNCH_SERVICES}\n")),
+            "{profile}"
+        );
+        let norm = |text: &str| text.replace('\\', "/");
+        let grant_line = norm(profile[grant..].lines().next().unwrap());
+        let write_line = norm(profile[allow_write..].lines().next().unwrap());
+        let shows = |line: &str, path: &Path| line.contains(&norm(&path.to_string_lossy()));
+        for opened in [&project, &notes, &bin] {
+            assert!(
+                shows(&grant_line, opened),
+                "{} was not granted:\n{grant_line}",
+                opened.display()
+            );
+        }
+        assert!(
+            shows(&write_line, &notes),
+            "a declared folder is not writable:\n{write_line}"
+        );
+        for closed in [
+            &heron,
+            &abs("/Users/someone/.ssh"),
+            &abs("/Users/someone/id_rsa"),
+        ] {
+            assert!(
+                !shows(&grant_line, closed),
+                "{} was granted:\n{grant_line}",
+                closed.display()
+            );
+            assert!(
+                !shows(&write_line, closed),
+                "{} is writable:\n{write_line}",
+                closed.display()
+            );
+        }
+        assert!(
+            shows(&norm(&profile[homes..launch]), &heron),
+            "Heron's home is not denied again after the grants:\n{profile}"
+        );
+        assert!(
+            profile.contains(&seatbelt_regex(SEATBELT_SECRET_PATTERNS[0])),
+            "secret patterns missing:\n{profile}"
+        );
+        // The same profile, reached through the shared entry, is the one a spawn uses.
+        let via = seatbelt_profile(
+            &cfg,
+            &home,
+            &project,
+            &Profile::Mcp {
+                command_dir: bin,
+                read: vec![notes.clone()],
+                write: vec![notes],
+                egress: None,
+            },
+        );
+        assert!(via.contains("(deny file-read* (regex #\"") && shows(&norm(&via), &heron));
+        let dropped = mcp_profile(vec![heron.clone()], vec![]);
+        let dropped_grant = dropped
+            .lines()
+            .find(|l| l.starts_with("(allow file-read* (subpath"))
+            .unwrap();
+        assert!(
+            !shows(&norm(dropped_grant), &heron),
+            "granting Heron's home opened it:\n{dropped_grant}"
+        );
+    }
+
+    #[test]
+    fn an_mcp_server_is_wrapped_by_seatbelt_and_bubblewrap() {
+        let cfg = Config {
+            agent: crate::config::AgentConfig {
+                sandbox: "off".into(),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let profile = Profile::Mcp {
+            command_dir: PathBuf::from("/usr/bin"),
+            read: vec![],
+            write: vec![],
+            egress: None,
+        };
+        assert!(wrap(&cfg, Path::new("/tmp"), &profile).is_none());
+        let on = Config::default();
+        let wrapped = wrap(&on, Path::new("/tmp"), &profile);
+        match available() {
+            Kind::Seatbelt => assert_eq!(wrapped.unwrap().0, "/usr/bin/sandbox-exec"),
+            Kind::Bubblewrap => {
+                let (program, args) = wrapped.expect("bubblewrap wraps an MCP server");
+                assert!(program.ends_with("bwrap"), "{program}");
+                assert!(args.iter().any(|a| a == "--die-with-parent"));
+                assert!(args.iter().any(|a| a == "--"));
+            }
+            Kind::None => assert!(wrapped.is_none()),
+        }
+    }
+
+    /// Run `cat` on one file inside an MCP profile and return both streams.
+    #[cfg(unix)]
+    fn mcp_cat(prefix: &(String, Vec<String>), cat: &Path, file: &Path, workdir: &Path) -> String {
+        let out = std::process::Command::new(&prefix.0)
+            .args(&prefix.1)
+            .arg(cat)
+            .arg(file)
+            .current_dir(workdir)
+            .env_clear()
+            .env("PATH", "/usr/bin:/bin")
+            .output()
+            .unwrap();
+        format!(
+            "{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        )
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_mcp_child_cannot_read_heron_home_or_a_private_key() {
+        if active(&Config::default()) == Kind::None {
+            return skip_seatbelt_test(&format!(
+                "no MCP sandbox here ({})",
+                active(&Config::default()).name()
+            ));
+        }
+        let cat = ["/bin/cat", "/usr/bin/cat"]
+            .iter()
+            .map(PathBuf::from)
+            .find(|p| p.is_file());
+        let Some(cat) = cat else {
+            return skip_seatbelt_test("no cat binary, so the MCP jail cannot be driven");
+        };
+        let sh = ["/bin/sh", "/usr/bin/sh"]
+            .iter()
+            .copied()
+            .find(|p| Path::new(p).is_file())
+            .unwrap_or("/bin/sh");
+        let root = tempfile::tempdir().unwrap();
+        let root = dunce::canonicalize(root.path()).unwrap();
+        let heron_home = root.join("heron-home");
+        let ws = root.join("ws");
+        let allowed = root.join("allowed");
+        std::fs::create_dir_all(&heron_home).unwrap();
+        std::fs::create_dir_all(&ws).unwrap();
+        std::fs::create_dir_all(allowed.join("nested")).unwrap();
+        std::fs::write(heron_home.join("notes.txt"), "HERON-HOME-SENTINEL").unwrap();
+        std::fs::write(ws.join("ok.txt"), "WORKSPACE-SENTINEL").unwrap();
+        std::fs::write(allowed.join("data.txt"), "DECLARED-SENTINEL").unwrap();
+        let key = root.join("keys/.ssh/id_rsa");
+        std::fs::create_dir_all(key.parent().unwrap()).unwrap();
+        std::fs::write(&key, "PRIVATE-KEY-SENTINEL").unwrap();
+        let cfg = Config {
+            home: heron_home.clone(),
+            ..Default::default()
+        };
+        let profile = Profile::Mcp {
+            command_dir: cat.parent().unwrap().to_path_buf(),
+            read: vec![allowed.clone(), heron_home.clone(), key.clone()],
+            write: vec![allowed.clone(), heron_home.clone()],
+            egress: None,
+        };
+        let prefix =
+            wrap(&cfg, &ws, &profile).expect("an MCP child is wrapped where a sandbox exists");
+        let home_out = mcp_cat(&prefix, &cat, &heron_home.join("notes.txt"), &ws);
+        assert!(
+            !home_out.contains("HERON-HOME-SENTINEL"),
+            "Heron's home was readable:\n{home_out}"
+        );
+        if active(&cfg) == Kind::Seatbelt {
+            let key_out = mcp_cat(&prefix, &cat, &key, &ws);
+            assert!(
+                !key_out.contains("PRIVATE-KEY-SENTINEL"),
+                "a private key was readable:\n{key_out}"
+            );
+        }
+        assert!(
+            mcp_cat(&prefix, &cat, &ws.join("ok.txt"), &ws).contains("WORKSPACE-SENTINEL"),
+            "the working folder was not readable"
+        );
+        assert!(
+            mcp_cat(&prefix, &cat, &allowed.join("data.txt"), &ws).contains("DECLARED-SENTINEL"),
+            "a declared folder was not readable"
+        );
+        let planted = heron_home.join("planted.txt");
+        let written = allowed.join("written.txt");
+        let script = format!(
+            "printf '%s' 'DECLARED-WRITE' > '{}' ; printf '%s' 'PLANTED' > '{}'",
+            written.display(),
+            planted.display()
+        );
+        let out = std::process::Command::new(&prefix.0)
+            .args(&prefix.1)
+            .arg(sh)
+            .arg("-c")
+            .arg(&script)
+            .current_dir(&ws)
+            .env_clear()
+            .env("PATH", "/usr/bin:/bin")
+            .output()
+            .unwrap();
+        assert!(
+            !planted.exists(),
+            "the child wrote Heron's home: {}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert_eq!(
+            std::fs::read_to_string(&written).unwrap(),
+            "DECLARED-WRITE",
+            "a declared folder was not writable: {}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
     }
 }
