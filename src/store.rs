@@ -1504,6 +1504,9 @@ impl Store {
     pub fn memory_history(&self, id: i64) -> Result<Vec<String>> {
         let db = self.db();
         let mut out = vec![];
+        if db.query_row("SELECT COUNT(*) FROM memories WHERE id=?", [id], |r| r.get::<_, i64>(0))? == 0 {
+            return Ok(out);
+        }
         let mut cur = id;
         for _ in 0..20 {
             let prev: Option<(i64, String)> = db.query_row("SELECT id, content FROM memories WHERE superseded_by=? ORDER BY id DESC LIMIT 1", [cur], |r| Ok((r.get(0)?, r.get(1)?))).optional()?;
@@ -1527,8 +1530,17 @@ impl Store {
         Ok(changed)
     }
 
+    /// Forgets a fact and every earlier version of it, so no text of it stays in the database.
     pub fn delete_memory(&self, id: i64) -> Result<bool> {
-        let changed = self.db().execute("DELETE FROM memories WHERE id=?", [id])? > 0;
+        let mut db = self.db();
+        let tx = db.transaction()?;
+        let changed = tx.execute(
+            "WITH RECURSIVE chain(id) AS (SELECT id FROM memories WHERE id=?1 UNION SELECT m.id FROM memories m JOIN chain c ON m.superseded_by=c.id)
+             DELETE FROM memories WHERE id IN (SELECT id FROM chain)",
+            [id],
+        )? > 0;
+        tx.commit()?;
+        drop(db);
         if changed {
             self.invalidate_embed_cache();
         }

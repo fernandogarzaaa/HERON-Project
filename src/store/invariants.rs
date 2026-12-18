@@ -341,7 +341,6 @@ async fn inv52_outside_sources_never_confirm_by_themselves() {
 /// rowid without AUTOINCREMENT, so the next memory saved takes the id and `memory_history` (served
 /// at `/memories/{id}/history`) shows the forgotten fact's earlier versions as its own.
 #[test]
-#[ignore = "counterexample: see orchestrate/heron-fixall/invariants.md#INV-53"]
 fn inv53_a_forgotten_memorys_history_never_resurfaces() {
     let store = Store::in_memory().unwrap();
     let old = store.insert_memory("fact", "The user's therapist is Dr. Lee", "", 0.5, "user", None, true, "hash-v1").unwrap();
