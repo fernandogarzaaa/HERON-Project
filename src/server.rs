@@ -5291,6 +5291,29 @@ mod tests {
         assert!(h.app.store.pending_approvals().unwrap().iter().all(|a| a.tool != "write_file"), "a read-only phone turn asked instead of refusing");
     }
 
+    /// A phone cannot approve a parked call the phone ceiling would refuse, even one it may otherwise allow once.
+    #[tokio::test]
+    async fn a_read_only_phone_ceiling_stops_another_device_approving_a_parked_write() {
+        let h = harness(scripted(vec![]), true, |c| {
+            c.server.bind = "0.0.0.0".into();
+            c.permissions.mode = "yolo".into();
+        })
+        .await;
+        let sid = h.app.store.create_session("job", "phone").unwrap();
+        let args = json!({"path": "later.txt", "content": "x"});
+        let park = || h.app.store.park_approval(&sid, "write_file", &args.to_string(), "write later.txt", "", crate::permissions::Effect::WorkspaceWrite.label(), false, "Phone").unwrap();
+        let before = park();
+        assert_eq!(h.send("POST", &format!("/approvals/{before}"), json!({"action": "approve"})).await.status, 200, "ask ceiling: a working-folder file is allowed once from the phone");
+        assert!(h.app.workspace.join("later.txt").exists());
+        std::fs::remove_file(h.app.workspace.join("later.txt")).unwrap();
+
+        h.app.store.set_channel_ceiling(crate::permissions::PHONE_CALL, "readonly").unwrap();
+        let id = h.app.store.park_approval(&sid, "write_file", &args.to_string(), "write later.txt again", "", crate::permissions::Effect::WorkspaceWrite.label(), false, "Phone").unwrap();
+        assert_eq!(h.send("POST", &format!("/approvals/{id}"), json!({"action": "approve"})).await.status, 403);
+        assert!(!h.app.workspace.join("later.txt").exists(), "a read-only phone ceiling let the phone approve a write");
+        assert!(h.app.store.pending_approvals().unwrap().iter().any(|a| a.id == id), "the refused request stays waiting for the Mac");
+    }
+
     #[tokio::test]
     async fn a_phone_ask_cannot_schedule_work_that_runs_at_the_background_mode() {
         let h = harness(
