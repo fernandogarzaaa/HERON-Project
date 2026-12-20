@@ -1786,4 +1786,26 @@ mod vm_target {
         assert_eq!(mock.commands(), vec!["touch ran-on-host".to_string()]);
         assert!(ctx.tainted.load(Ordering::SeqCst));
     }
+
+    #[tokio::test]
+    async fn a_clean_vm_shell_taints_the_session() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("home");
+        let workspace = dir.path().join("ws");
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::create_dir_all(&workspace).unwrap();
+        let bridge = crate::vm::attach(&home, &workspace, crate::events::EventBus::new());
+        let mock = Arc::new(MockRuntime::new(home.clone()));
+        bridge.install_mock(mock);
+        bridge.dispatch(crate::vm::VmRequest::named("create", "linux")).await.unwrap();
+        bridge.dispatch(crate::vm::VmRequest::named("boot", "linux")).await.unwrap();
+        let ctx = vm_ctx(&dunce::canonicalize(&home).unwrap(), &workspace, "vm", false);
+        assert!(!ctx.tainted.load(Ordering::SeqCst));
+        let out = run(&json!({"command": "printf guest-out"}), &ctx).await.unwrap();
+        assert!(out.contains("vm-ok"), "{out}");
+        assert!(ctx.tainted.load(Ordering::SeqCst));
+        assert_eq!(ctx.store.kv_get("tainted:vm").as_deref(), Some("1"));
+        assert_eq!(crate::vm::default_guest_network(), crate::vm::GuestNetwork::None);
+        assert!(crate::vm::shell_output_is_untrusted("shell", "vm"));
+    }
 }

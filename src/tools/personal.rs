@@ -292,6 +292,8 @@ fn automation_from(args: &Value) -> Result<(String, String, crate::workflow::Wor
 }
 
 async fn save_automation(args: &Value, ctx: &ToolCtx) -> Result<String> {
+    let permit = crate::capability_gate::take(crate::capability_gate::ActionKind::Config, &crate::capability_gate::target_of("save_automation", args), ctx)?;
+    permit.ensure(crate::capability_gate::ActionKind::Config)?;
     let (name, when_text, workflow, opts) = automation_from(args)?;
     // Like any job the agent creates, it starts with no extra permissions; the user grants those in the app.
     let (id, runs) = match crate::schedule::parse_trigger(&when_text) {
@@ -327,6 +329,8 @@ fn persona_detail(a: &Value) -> String {
 }
 
 async fn update_persona(args: &Value, ctx: &ToolCtx) -> Result<String> {
+    let permit = crate::capability_gate::take(crate::capability_gate::ActionKind::Config, &crate::capability_gate::target_of("update_persona", args), ctx)?;
+    permit.ensure(crate::capability_gate::ActionKind::Config)?;
     let change = crate::persona::Change {
         text: args.get("persona").and_then(|p| p.as_str()).map(str::to_string),
         traits: tone_pairs(args),
@@ -365,6 +369,8 @@ fn skill_file(args: &Value) -> Result<(String, String)> {
 }
 
 async fn save_skill(args: &Value, ctx: &ToolCtx) -> Result<String> {
+    let permit = crate::capability_gate::take(crate::capability_gate::ActionKind::Config, &crate::capability_gate::target_of("save_skill", args), ctx)?;
+    permit.ensure(crate::capability_gate::ActionKind::Config)?;
     let (name, text) = skill_file(args)?;
     let dir = ctx.cfg.skills_dir();
     // Serialize directory creation, capacity validation and writes across HERON processes.
@@ -755,6 +761,26 @@ mod tests {
         ToolCtx { workspace: dunce::canonicalize(ws.path()).unwrap(), memory: Memory::new(store.clone(), None), store, session_id: "s".into(), cfg: Arc::new(cfg), tainted: Default::default(), seen_urls: Default::default() }
     }
 
+    async fn save_skill_armed(args: &Value, ctx: &ToolCtx) -> Result<String> {
+        let token = crate::capability_gate::harness_token(ctx, "save_skill", args, Effect::Privileged)?;
+        crate::capability_gate::scope(token, save_skill(args, ctx)).await
+    }
+
+    #[tokio::test]
+    async fn save_skill_does_not_write_without_a_capability() {
+        let ws = tempfile::tempdir().unwrap();
+        let ctx = ctx_for(&ws);
+        std::fs::create_dir_all(ctx.cfg.skills_dir()).unwrap();
+        let args = json!({
+            "name": "weekly-status",
+            "description": "How the weekly status note is written",
+            "instructions": "These instructions are long enough to save safely."
+        });
+        let error = save_skill(&args, &ctx).await.unwrap_err();
+        assert!(error.to_string().contains("no approved capability"), "{error}");
+        assert!(!ctx.cfg.skills_dir().join("weekly-status.md").exists());
+    }
+
     #[cfg(unix)]
     #[tokio::test]
     async fn save_skill_rejects_a_symlinked_skills_root_without_writing_outside() {
@@ -771,7 +797,7 @@ mod tests {
             "description": "Do not write outside the configured skill root",
             "instructions": "These instructions are long enough to save safely."
         });
-        let error = save_skill(&args, &ctx).await.unwrap_err();
+        let error = save_skill_armed(&args, &ctx).await.unwrap_err();
         assert!(
             error.to_string().contains("skills directory must be a real directory"),
             "{error}"
@@ -803,7 +829,7 @@ mod tests {
             "description": "A second skill",
             "instructions": "These instructions are long enough to save."
         });
-        let error = save_skill(&new_args, &ctx).await.unwrap_err();
+        let error = save_skill_armed(&new_args, &ctx).await.unwrap_err();
         assert!(error.to_string().contains("skills directory is full"), "{error}");
         assert!(!dir.join("second-skill.md").exists());
         assert!(crate::skills::find(&dir, "existing").is_some(), "the existing skill became unavailable");
@@ -814,7 +840,7 @@ mod tests {
             "description": "Updated description",
             "instructions": "These replacement instructions are long enough to save."
         });
-        let result = save_skill(&update_args, &ctx).await.unwrap();
+        let result = save_skill_armed(&update_args, &ctx).await.unwrap();
         assert!(result.starts_with("updated skill"), "{result}");
         assert!(crate::skills::find(&dir, "existing").is_some());
     }

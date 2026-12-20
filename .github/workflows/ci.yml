@@ -32,13 +32,13 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y libssl-dev pkg-config
       - name: Tests
         run: cargo test --locked
-      - name: Swift DTO parity
-        run: cargo test --locked --test swift_dto_parity
         env:
           # Also drive the machine's real browser (Chrome or Edge) against a local test site.
           HERON_TEST_BROWSER: "1"
           # On macOS a Seatbelt test that cannot run fails instead of skipping.
           HERON_REQUIRE_SEATBELT: ${{ runner.os == 'macOS' && '1' || '' }}
+      - name: Swift DTO parity
+        run: cargo test --locked --test swift_dto_parity
       - name: Security invariants
         run: cargo test --locked --test security_invariants
       - name: Deterministic agent eval replay

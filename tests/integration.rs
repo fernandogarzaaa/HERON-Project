@@ -11,9 +11,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
 async fn run_approved(tool: &dyn heron::tools::Tool, args: &Value, ctx: &heron::tools::ToolCtx) -> anyhow::Result<String> {
-    use heron::capability_gate::{bound_hash, scope, session_surface, ActionKind, CapabilityGate, Grant};
+    use heron::capability_gate::{scope, token_for_execution, ActionKind};
     use heron::permissions::{Call, Mode, Policy};
-    let Some(kind) = ActionKind::for_tool(tool.name()) else {
+    let Some(_) = ActionKind::for_tool(tool.name()) else {
         return tool.call(args, ctx).await;
     };
     let effect = tool.risk(args, ctx);
@@ -21,12 +21,7 @@ async fn run_approved(tool: &dyn heron::tools::Tool, args: &Value, ctx: &heron::
     let read = tool.read_target(args, ctx);
     let call = Call { tool: tool.name(), summary: &summary, effect, read_target: read.as_deref() };
     let policy = Policy::new(Mode::Yolo, &[], &[]);
-    let target = heron::capability_gate::target_of(tool.name(), args);
-    let surface = session_surface(ctx);
-    let tainted = ctx.tainted.load(Ordering::SeqCst);
-    let hash = bound_hash(kind, &target, tool.name(), &heron::journal::args_hash(args), &surface, tainted);
-    let proof = CapabilityGate::bind(&uuid::Uuid::new_v4().simple().to_string(), &hash, &surface, &uuid::Uuid::new_v4().simple().to_string(), heron::util::now_ts() + 900, tainted, true).map_err(|err| anyhow::anyhow!("{err}"))?;
-    let token = CapabilityGate::mint(&policy, &call, args, ctx, kind, &target, Grant::Approved(&proof), None).map_err(|err| anyhow::anyhow!("{err}"))?;
+    let token = token_for_execution(&policy, None, &call, args, ctx, "approved", None).map_err(|err| anyhow::anyhow!("{err}"))?.ok_or_else(|| anyhow::anyhow!("this tool has no capability"))?;
     scope(token, tool.call(args, ctx)).await
 }
 

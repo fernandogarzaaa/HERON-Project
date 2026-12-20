@@ -2089,6 +2089,7 @@ impl App {
             let reason = if risk == crate::permissions::Effect::Refused { crate::permissions::refused_text(&parked.tool, &args, &ctx, reason) } else { reason };
             return block(reason);
         }
+        crate::capability_gate::note_approval_surface(&parked.session_id, "desktop");
         let capability = match crate::capability_gate::token_for_execution(self.policy.as_ref(), narrowing.as_ref(), &call, &args, &ctx, "approved", Some(&id.to_string())) {
             Ok(token) => token,
             Err(err) => return block(err.to_string()),

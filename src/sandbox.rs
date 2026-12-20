@@ -133,11 +133,20 @@ pub enum Profile<'a> {
     Mcp { command_dir: PathBuf, read: Vec<PathBuf>, write: Vec<PathBuf>, egress: Option<EgressRules> },
 }
 
-/// The mach services of the Keychain (securityd). Denied to shell commands only, so a command cannot
+/// The mach services of the Keychain (securityd). Denied to shell commands, so a command cannot
 /// ask securityd for a Keychain item without touching any file. No CLI profile denies them: the
 /// Security framework loads the system root certificates through securityd, and without them a CLI
 /// such as codex-cli cannot verify TLS.
 pub const KEYCHAIN_SERVICES: &[&str] = &["com.apple.SecurityServer", "com.apple.securityd.xpc", "com.apple.security.keychaind", "com.apple.securityd"];
+
+/// Trust evaluation. These services load system roots and do not return Keychain items.
+/// Jailed MCP servers may look them up so process startup and TLS fail closed instead of waiting.
+pub const TRUST_SERVICES: &[&str] = &["com.apple.trustd", "com.apple.trustd.agent"];
+
+/// Keychain item services denied to a jailed MCP server, including the agent the Security
+/// framework falls through to. A deny of `securityd` alone does not fail the call: the framework
+/// waits on `com.apple.security.agent` for a prompt that never arrives, which is the startup stall.
+pub const MCP_KEYCHAIN_SERVICES: &[&str] = &["com.apple.SecurityServer", "com.apple.securityd", "com.apple.securityd.xpc", "com.apple.security.keychaind", "com.apple.security.agent"];
 
 /// The last rule of every profile: no asking LaunchServices or Apple Events to start a program, which
 /// would run it outside the sandbox (`open -g -j <app the command wrote>`).
@@ -500,24 +509,47 @@ fn symlink_alias(path: &Path) -> Option<PathBuf> {
     Some(PathBuf::from(mapped))
 }
 
-/// Read and write rules for the database a server keeps in its working folder: `heron.db` (and its
-/// WAL sidecars) and `db.key`, at any depth under the folder, in both `/var` spellings.
-fn own_database(workdir: &Path) -> String {
+fn database_roots(workdir: &Path) -> Vec<PathBuf> {
     let mut roots = vec![workdir.to_path_buf()];
     if let Some(alias) = symlink_alias(workdir) {
         if !roots.contains(&alias) {
             roots.push(alias);
         }
     }
+    roots
+}
+
+/// Read and write rules for the database files that sit directly in the server's working folder:
+/// `heron.db` (and its WAL sidecars) and `db.key`. Not any descendant. A copy under a Refused
+/// folder, a `backups` directory, or any other path inside the folder stays closed.
+fn own_database(workdir: &Path) -> String {
     let mut rule = String::from("(allow file-read* file-write*");
-    for root in roots {
+    for root in database_roots(workdir) {
         let escaped = seatbelt_regex(&crate::protect::regex_escape(&root.to_string_lossy()));
         rule.push_str(&format!(
-            r#" (regex #"^{escaped}(/.*)?/heron\.db(-wal|-shm)?$") (regex #"^{escaped}(/.*)?/db\.key$")"#
+            r#" (regex #"^{escaped}/heron\.db(-wal|-shm)?$") (regex #"^{escaped}/db\.key$")"#
         ));
     }
     rule.push_str(")\n");
     rule
+}
+
+/// Last-match deny for every database copy the allow above must not reopen: nested paths and backups.
+fn reclose_database_copies(workdir: &Path) -> String {
+    let mut rule = String::from("(deny file-read* file-write*");
+    for root in database_roots(workdir) {
+        let escaped = seatbelt_regex(&crate::protect::regex_escape(&root.to_string_lossy()));
+        rule.push_str(&format!(
+            r#" (regex #"^{escaped}/.+/heron\.db(-wal|-shm)?$") (regex #"^{escaped}/.+/db\.key$") (regex #"^{escaped}/backups(/.*)?$")"#
+        ));
+    }
+    rule.push_str(")\n");
+    rule
+}
+
+fn mach_rule(action: &str, names: &[&str]) -> String {
+    let body: String = names.iter().map(|name| format!(" (global-name \"{name}\")")).collect();
+    format!("({action} mach-lookup{body})\n")
 }
 
 fn push_alias(out: &mut Vec<PathBuf>, path: PathBuf) {
@@ -625,11 +657,19 @@ pub fn seatbelt_mcp_profile(
         regexes(SEATBELT_SECRET_FOLDERS)
     ));
     // Those secret rules close every `heron.db` and `*.key`. A server whose home is its working
-    // folder (another Heron, in particular) still has to create its own database there. Reopen only
-    // that folder's database files. Heron's homes are denied again below, so this does not reopen
-    // the copy that lives in `~/.heron`.
+    // folder (another Heron, in particular) still has to create its own database there. Reopen
+    // only the files that sit directly in that folder. The next rules close nested copies,
+    // backups, and Refused paths again, so the allow is not the last match for them. Heron's
+    // homes are denied once more below, so this does not reopen the copy in `~/.heron`.
     if mcp_grant_open(cfg, workdir) {
         p.push_str(&own_database(workdir));
+        p.push_str(&reclose_database_copies(workdir));
+    }
+    if !roots.refused_paths().is_empty() {
+        p.push_str(&format!(
+            "(deny file-read* file-write*{})\n",
+            subpaths(roots.refused_paths())
+        ));
     }
     p.push_str(&ca_bundles());
     let mut homes = Vec::new();
@@ -640,10 +680,11 @@ pub fn seatbelt_mcp_profile(
         "(deny file-read* file-write*{})\n",
         subpaths(&homes)
     ));
-    // Keychain lookups stay allowed. Denying the securityd mach services does not fail the call:
-    // the Security framework waits for an answer that never comes, and Heron stores its database
-    // key there. File secrets, Heron's home and Refused paths stay closed, and the server still
-    // cannot ask LaunchServices or launchd to run something outside the sandbox.
+    // Trust evaluation stays allowed (it does not return secrets). Keychain item lookups,
+    // including the security agent, are denied so `git credential-osxkeychain` cannot read an
+    // item and so startup does not wait on an agent prompt that never arrives.
+    p.push_str(&mach_rule("allow", TRUST_SERVICES));
+    p.push_str(&mach_rule("deny", MCP_KEYCHAIN_SERVICES));
     p.push_str(&local_sockets(workdir));
     if let Some(egress) = egress {
         p.push_str(&crate::egress::seatbelt_rules(&egress.deny_ports, home));
@@ -1572,6 +1613,47 @@ mod tests {
             !shows(&norm(dropped_grant), &heron),
             "granting Heron's home opened it:\n{dropped_grant}"
         );
+    }
+
+    #[test]
+    fn mcp_profile_denies_securityd_and_keeps_trust_evaluation() {
+        let profile = mcp_profile(vec![], vec![]);
+        let trust = profile.find("(allow mach-lookup").expect("trustd stays allowed so startup does not wait");
+        let deny = profile.find("(deny mach-lookup (global-name \"com.apple.SecurityServer\")").expect("keychain deny");
+        assert!(trust < deny, "the non-secret trust lookup is allowed and the keychain deny is the later match:\n{profile}");
+        let deny_line = profile[deny..].lines().next().unwrap();
+        for name in MCP_KEYCHAIN_SERVICES {
+            assert!(deny_line.contains(&format!("(global-name \"{name}\")")), "{name} missing from {deny_line}");
+        }
+        for name in TRUST_SERVICES {
+            assert!(!deny_line.contains(name), "trust service {name} was denied:\n{deny_line}");
+            assert!(profile[..deny].contains(name), "{name} is not allowed before the keychain deny:\n{profile}");
+        }
+        assert!(profile.ends_with(&format!("{JOB_CREATION}\n{LAUNCH_SERVICES}\n")), "{profile}");
+    }
+
+    #[test]
+    fn mcp_database_allow_does_not_reopen_nested_refused_or_backup_copies() {
+        let home = abs("/Users/someone");
+        let project = abs("/Users/someone/project");
+        let cfg = Config { home: abs("/Users/someone/.heron"), ..Default::default() };
+        let profile = seatbelt_mcp_profile(&cfg, &home, &project, &abs("/usr/bin"), &[], &[], None);
+        let allow_at = profile.find("(allow file-read* file-write* (regex").expect("exact database allow");
+        let allow_line = profile[allow_at..].lines().next().unwrap();
+        assert!(!allow_line.contains("(/.*)?"), "the database allow matches any descendant:\n{allow_line}");
+        let root = seatbelt_regex(&crate::protect::regex_escape(&project.to_string_lossy()));
+        assert!(allow_line.contains(&format!(r#"^{root}/heron\.db(-wal|-shm)?$"#)), "{allow_line}");
+        assert!(allow_line.contains(&format!(r#"^{root}/db\.key$"#)), "{allow_line}");
+        let reclose_at = allow_at + allow_line.len();
+        let reclose = profile[reclose_at..].find("(deny file-read* file-write* (regex").expect("nested database deny");
+        let reclose_line = profile[reclose_at + reclose..].lines().next().unwrap();
+        assert!(reclose_line.contains(&format!(r#"^{root}/.+/heron\.db(-wal|-shm)?$"#)), "{reclose_line}");
+        assert!(reclose_line.contains(&format!(r#"^{root}/.+/db\.key$"#)), "{reclose_line}");
+        assert!(reclose_line.contains(&format!(r#"^{root}/backups(/.*)?$"#)), "{reclose_line}");
+        let refused_again = profile[reclose_at + reclose..].find("(deny file-read* file-write* (subpath").expect("refused paths are denied again after the database allow");
+        assert!(allow_at < reclose_at + reclose && reclose < refused_again, "deny of nested copies and Refused paths must win over the database allow:\n{profile}");
+        let secrets = profile.find("(deny file-read* (regex #\"").unwrap();
+        assert!(secrets < allow_at, "secret denies still come before the exact database allow:\n{profile}");
     }
 
     #[test]

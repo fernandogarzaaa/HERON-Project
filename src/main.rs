@@ -280,6 +280,9 @@ impl Approver for TerminalApprover {
     fn live(&self) -> bool {
         std::io::stdin().is_terminal()
     }
+    fn approval_surface(&self) -> Option<&'static str> {
+        Some("desktop")
+    }
     async fn approve(&self, req: &ApprovalRequest) -> Approval {
         if !std::io::stdin().is_terminal() {
             // Say the real reason, so the model passes on advice that will actually work.

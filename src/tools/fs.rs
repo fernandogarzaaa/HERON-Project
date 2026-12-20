@@ -606,6 +606,8 @@ pub(crate) fn restore_checkpoint(store: &crate::store::Store, session_id: &str, 
     let changed_meanwhile = || Undo::Conflict { id: name.clone(), why: format!("{path} changed while it was being restored. Nothing was restored.{kept}") };
     let said = match prev {
         Some(bytes) => {
+            let permit = crate::capability_gate::admit_owner_restore(store, session_id, path)?;
+            permit.ensure(crate::capability_gate::ActionKind::FsWrite)?;
             if !replace_if_unchanged(file, &bytes, &current)? {
                 return Ok(changed_meanwhile());
             }

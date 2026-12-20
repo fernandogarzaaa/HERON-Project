@@ -120,6 +120,9 @@ impl Approver for WebApprover {
     fn live(&self) -> bool {
         true
     }
+    fn approval_surface(&self) -> Option<&'static str> {
+        Some("desktop")
+    }
     async fn approve(&self, req: &ApprovalRequest) -> Approval {
         let app = &self.state.app;
         let id = uuid::Uuid::new_v4().simple().to_string();

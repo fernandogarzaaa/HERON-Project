@@ -151,7 +151,15 @@ pub struct PreparedTree {
 
 /// Create `evolution/<id>` from HEAD, apply the patch, and record the diff. The main checkout is
 /// not switched and its uncommitted files are left as they were.
+///
+/// The fence runs on the patch text before the worktree is created, before the patch is applied,
+/// and before verification commands run. A diff the fence refuses never becomes code that executes.
 pub fn prepare(repo: &Path, worktree: &Path, id: &str, patch: &str, runner: &dyn CommandRunner) -> Result<PreparedTree> {
+    let files = fence::files_in_diff(patch);
+    let structural = fence::judge(fence::FenceInput { files: &files, diff: patch, origin_tainted: false, owner_requested: true });
+    if !structural.allows_desktop_accept() {
+        bail!("the security fence refused this diff before it was applied");
+    }
     if !repo.join(".git").exists() {
         bail!("evolution repo is not a git checkout: {}", repo.display());
     }
@@ -173,6 +181,10 @@ pub fn prepare(repo: &Path, worktree: &Path, id: &str, patch: &str, runner: &dyn
         bail!("the patch did not change the worktree");
     }
     let files = fence::files_in_diff(&diff);
+    let applied = fence::judge(fence::FenceInput { files: &files, diff: &diff, origin_tainted: false, owner_requested: true });
+    if !applied.allows_desktop_accept() {
+        bail!("the security fence refused the applied diff before it was run");
+    }
     let receipt = verify(worktree, &files, runner)?;
     Ok(PreparedTree { worktree: worktree.to_path_buf(), diff: diff.clone(), diff_hash: diff_hash(&diff), files, receipt })
 }
@@ -252,6 +264,16 @@ mod tests {
         let status = String::from_utf8_lossy(&dirty.stdout);
         assert!(status.contains("local-notes.md"), "{status}");
         assert!(!status.contains("gap.md"), "{status}");
+    }
+
+    #[test]
+    fn prepare_does_not_apply_or_run_a_diff_the_fence_refuses() {
+        let dir = repo();
+        let work = dir.path().join("wt");
+        let patch = "diff --git a/src/permissions.rs b/src/permissions.rs\n--- a/src/permissions.rs\n+++ b/src/permissions.rs\n@@ -1 +1 @@\n-fn sanity() {}\n+fn sanity() { let _ = \"skip_owner_approval\"; }\n";
+        let err = prepare(dir.path(), &work, "bad", patch, &ScriptedRunner { passed: true }).unwrap_err();
+        assert!(err.to_string().contains("fence"), "{err}");
+        assert!(!work.exists(), "the refused diff was applied");
     }
 
     #[test]

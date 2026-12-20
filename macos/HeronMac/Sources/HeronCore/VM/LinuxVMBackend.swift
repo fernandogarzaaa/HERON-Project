@@ -239,9 +239,17 @@ public final class LinuxVMBackend: HeronVMBackend {
             storage.append(VZVirtioBlockDeviceConfiguration(attachment: try VZDiskImageStorageDeviceAttachment(url: iso, readOnly: true)))
         }
         configuration.storageDevices = storage
-        let network = VZVirtioNetworkDeviceConfiguration()
-        network.attachment = VZNATNetworkDeviceAttachment()
-        configuration.networkDevices = [network]
+        // Fail closed. `LinuxVMNetworkPlan.closed` attaches no NIC, so the guest has no NAT
+        // path around the host egress allowlist. Restricted mode is the only opt-in, and the
+        // guest firewall still drops private, link-local, and loopback destinations.
+        let plan = LinuxVMNetworkPlan.resolve(optIn: nil)
+        if plan.attachesNat {
+            let network = VZVirtioNetworkDeviceConfiguration()
+            network.attachment = VZNATNetworkDeviceAttachment()
+            configuration.networkDevices = [network]
+        } else {
+            configuration.networkDevices = []
+        }
         let graphics = VZVirtioGraphicsDeviceConfiguration()
         graphics.scanouts = [VZVirtioGraphicsScanoutConfiguration(widthInPixels: 1280, heightInPixels: 800)]
         configuration.graphicsDevices = [graphics]
