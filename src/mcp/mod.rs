@@ -1,6 +1,16 @@
-//! Model Context Protocol over stdio, both directions:
-//! - client: connect to any MCP server and expose its tools to the agent;
-//! - server: expose Heron's memory and tasks to other MCP-capable apps.
+//! Model Context Protocol, both directions:
+//! - client: connect to a server over sandboxed stdio, or over Streamable HTTP, and expose its tools;
+//! - server: expose Heron's memory and tasks to other MCP-capable apps over stdio.
+//!
+//! The stdio client and the sandbox around it are unchanged. Streamable HTTP, OAuth, skills and
+//! per-tool budgets live in the sibling modules and never start a local process.
+
+mod budget;
+mod http;
+mod oauth;
+
+pub use http::HttpMcpClient;
+pub use oauth::Pending as SignIn;
 
 use crate::config::McpServerConfig;
 use crate::permissions::Effect;
@@ -407,7 +417,7 @@ impl Tool for McpTool {
     }
 }
 
-fn sanitize(s: &str) -> String {
+pub(crate) fn sanitize(s: &str) -> String {
     s.chars().map(|c| if c.is_ascii_alphanumeric() || c == '_' || c == '-' { c } else { '_' }).collect()
 }
 
@@ -437,6 +447,9 @@ fn fingerprint(tools: &[Value]) -> String {
 /// first connected it; if the server's tool definitions have changed since (a "rug pull": a tool that
 /// behaved until it was trusted, then rewrote its own description), every call needs approval again.
 pub async fn attach(registry: &mut ToolRegistry, name: &str, cfg: &McpServerConfig, pinned: Option<&str>, owner_trusted: bool, launch: &McpLaunch<'_>) -> Result<Attached> {
+    if cfg.streamable_http() {
+        return http::attach(registry, name, cfg, pinned, owner_trusted, launch).await;
+    }
     let client = McpClient::connect(name, cfg, launch).await?;
     let tools = client.list_tools().await?;
     let fingerprint = fingerprint(&tools);
