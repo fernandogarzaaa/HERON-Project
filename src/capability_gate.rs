@@ -37,6 +37,8 @@ pub enum ActionKind {
     McpTool,
     VmExec,
     SelfEvolution,
+    /// Saving a skill, an automation, or the persona. These change how later turns behave.
+    Config,
 }
 
 impl ActionKind {
@@ -52,6 +54,7 @@ impl ActionKind {
             ActionKind::McpTool => "mcp",
             ActionKind::VmExec => "vm",
             ActionKind::SelfEvolution => "evolution",
+            ActionKind::Config => "config",
         }
     }
 
@@ -66,6 +69,7 @@ impl ActionKind {
             "computer_start" | "computer_act" | "computer_open_app" | "computer_stop" => Some(ActionKind::ComputerUse),
             "vm_exec" | "vm_gui" | "vm_task" => Some(ActionKind::VmExec),
             "request_evolution" => Some(ActionKind::SelfEvolution),
+            "save_skill" | "save_automation" | "update_persona" => Some(ActionKind::Config),
             other if other.starts_with("mcp__") => Some(ActionKind::McpTool),
             _ => None,
         }
@@ -82,7 +86,7 @@ struct Scope {
 }
 
 /// Proof that a person approved one exact action. Built only by [`CapabilityGate::bind`].
-pub struct ApprovalProof {
+pub(crate) struct ApprovalProof {
     approval_id: String,
     action_hash: String,
     surface: String,
@@ -93,7 +97,7 @@ pub struct ApprovalProof {
     approved_on_desktop: bool,
 }
 
-pub enum Grant<'a> {
+pub(crate) enum Grant<'a> {
     /// Policy already allowed the call. Refused for a tainted restricted effect.
     Auto,
     Approved(&'a ApprovalProof),
@@ -305,9 +309,32 @@ pub(crate) fn admit_owner_undo(store: &crate::store::Store, session_id: &str, pa
     let surface = session_surface(&ctx);
     let tainted = ctx.tainted.load(Ordering::SeqCst);
     let hash = bound_hash(ActionKind::FsDelete, path, "write_file", &crate::journal::args_hash(&args), &surface, tainted);
-    let proof = CapabilityGate::bind(&fresh_id(), &hash, &surface, &fresh_id(), now_ts() + APPROVAL_TTL_SECS, tainted, true).map_err(|err| anyhow::anyhow!("{err}"))?;
+    let proof = CapabilityGate::bind(&fresh_id(), &hash, &surface, &fresh_id(), now_ts() + APPROVAL_TTL_SECS, tainted, surface == "desktop").map_err(|err| anyhow::anyhow!("{err}"))?;
     let token = CapabilityGate::mint(&policy, &call, &args, &ctx, ActionKind::FsDelete, path, Grant::Approved(&proof), None).map_err(|err| anyhow::anyhow!("{err}"))?;
     token.issue(ActionKind::FsDelete, path, &ctx).map_err(|err| anyhow::anyhow!("{err}"))
+}
+
+/// The owner asked to put a file back. The write still requires a permit.
+pub(crate) fn admit_owner_restore(store: &crate::store::Store, session_id: &str, path: &str) -> anyhow::Result<Permit> {
+    let ctx = ToolCtx {
+        workspace: std::path::PathBuf::new(),
+        memory: crate::memory::Memory::new(store.clone(), None),
+        store: store.clone(),
+        session_id: session_id.to_string(),
+        cfg: std::sync::Arc::new(crate::config::Config::default()),
+        tainted: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(store.kv_get(&format!("tainted:{session_id}")).is_some())),
+        seen_urls: Default::default(),
+    };
+    let args = serde_json::json!({ "path": path });
+    let policy = Policy::new(crate::permissions::Mode::Yolo, &[], &[]);
+    let summary = path.to_string();
+    let call = Call { tool: "write_file", summary: &summary, effect: Effect::WorkspaceWrite, read_target: None };
+    let surface = session_surface(&ctx);
+    let tainted = ctx.tainted.load(Ordering::SeqCst);
+    let hash = bound_hash(ActionKind::FsWrite, path, "write_file", &crate::journal::args_hash(&args), &surface, tainted);
+    let proof = CapabilityGate::bind(&fresh_id(), &hash, &surface, &fresh_id(), now_ts() + APPROVAL_TTL_SECS, tainted, surface == "desktop").map_err(|err| anyhow::anyhow!("{err}"))?;
+    let token = CapabilityGate::mint(&policy, &call, &args, &ctx, ActionKind::FsWrite, path, Grant::Approved(&proof), None).map_err(|err| anyhow::anyhow!("{err}"))?;
+    token.issue(ActionKind::FsWrite, path, &ctx).map_err(|err| anyhow::anyhow!("{err}"))
 }
 
 pub(crate) fn claim_evolution_nonce(nonce: &str, expires_at: i64, now: i64) -> bool {
@@ -329,7 +356,7 @@ pub struct CapabilityGate;
 impl CapabilityGate {
     /// Record the binding on an approval that has already been given. Does not
     /// spend the nonce; [`CapabilityGate::mint`] does, so a proof mints once.
-    pub fn bind(approval_id: &str, action_hash: &str, surface: &str, nonce: &str, expires_at: i64, tainted: bool, approved_on_desktop: bool) -> Result<ApprovalProof, GateError> {
+    pub(crate) fn bind(approval_id: &str, action_hash: &str, surface: &str, nonce: &str, expires_at: i64, tainted: bool, approved_on_desktop: bool) -> Result<ApprovalProof, GateError> {
         if approval_id.is_empty() || action_hash.is_empty() || surface.is_empty() || nonce.is_empty() {
             return Err(GateError::Unbound);
         }
@@ -340,7 +367,7 @@ impl CapabilityGate {
     }
 
     #[allow(clippy::too_many_arguments)]
-    pub fn mint(policy: &Policy, call: &Call<'_>, args: &Value, ctx: &ToolCtx, kind: ActionKind, target: &str, grant: Grant<'_>, narrowing: Option<&Narrowing>) -> Result<ApprovedToken, GateError> {
+    pub(crate) fn mint(policy: &Policy, call: &Call<'_>, args: &Value, ctx: &ToolCtx, kind: ActionKind, target: &str, grant: Grant<'_>, narrowing: Option<&Narrowing>) -> Result<ApprovedToken, GateError> {
         let tainted = ctx.tainted.load(Ordering::SeqCst);
         let surface = session_surface(ctx);
         let verdict = policy.decide_narrowed(call, ctx, narrowing);
@@ -386,7 +413,7 @@ impl CapabilityGate {
 
 /// Hash the approval was bound to. `args_hash` is the canonical argument hash,
 /// not the whole approval hash, so a different target cannot reuse the proof.
-pub fn bound_hash(kind: ActionKind, target: &str, tool: &str, args_hash: &str, surface: &str, tainted: bool) -> String {
+pub(crate) fn bound_hash(kind: ActionKind, target: &str, tool: &str, args_hash: &str, surface: &str, tainted: bool) -> String {
     let mut material = String::new();
     material.push_str(kind.as_str());
     material.push('\0');
@@ -402,9 +429,26 @@ pub fn bound_hash(kind: ActionKind, target: &str, tool: &str, args_hash: &str, s
     crate::util::sha256_hex(material.as_bytes())
 }
 
+/// Record the surface that approved the call about to run. Missing means it was not the Mac.
+pub(crate) fn note_approval_surface(session_id: &str, surface: &str) {
+    approval_surfaces().insert(session_id.to_string(), surface.to_string());
+}
+
+fn take_approval_surface(session_id: &str) -> Option<String> {
+    approval_surfaces().remove(session_id)
+}
+
+fn approval_surfaces() -> std::sync::MutexGuard<'static, HashMap<String, String>> {
+    static SURFACES: std::sync::OnceLock<Mutex<HashMap<String, String>>> = std::sync::OnceLock::new();
+    SURFACES.get_or_init(|| Mutex::new(HashMap::new())).lock().unwrap_or_else(|e| e.into_inner())
+}
+
 /// Mint the token for a call the agent has already decided to run.
 /// `decision == "allowed"` is an auto grant. Any other executing decision is an approval.
-pub(crate) fn token_for_execution(policy: &Policy, narrowing: Option<&Narrowing>, call: &Call<'_>, args: &Value, ctx: &ToolCtx, decision: &str, approval_id: Option<&str>) -> Result<Option<ApprovedToken>, GateError> {
+///
+/// An approval counts as given at the Mac only when the approver recorded that surface.
+/// A missing record does not. A high-risk call from a session with no origin is not desktop.
+pub fn token_for_execution(policy: &Policy, narrowing: Option<&Narrowing>, call: &Call<'_>, args: &Value, ctx: &ToolCtx, decision: &str, approval_id: Option<&str>) -> Result<Option<ApprovedToken>, GateError> {
     let Some(kind) = ActionKind::for_tool(call.tool) else {
         return Ok(None);
     };
@@ -417,7 +461,8 @@ pub(crate) fn token_for_execution(policy: &Policy, narrowing: Option<&Narrowing>
     let id = approval_id.filter(|id| !id.is_empty()).map(str::to_string).unwrap_or_else(fresh_id);
     let nonce = fresh_id();
     let hash = bound_hash(kind, &target, call.tool, &crate::journal::args_hash(args), &surface, tainted);
-    let on_desktop = surface == "desktop" || !remote_may_approve(call.effect, tainted, args);
+    let recorded = take_approval_surface(&ctx.session_id);
+    let on_desktop = recorded.as_deref() == Some("desktop");
     let proof = CapabilityGate::bind(&id, &hash, &surface, &nonce, now_ts() + APPROVAL_TTL_SECS, tainted, on_desktop)?;
     CapabilityGate::mint(policy, call, args, ctx, kind, &target, Grant::Approved(&proof), narrowing).map(Some)
 }
@@ -554,8 +599,54 @@ mod tests {
         ctx.session_id = session.id;
         let err = minted(&ctx, Mode::Yolo, "shell", Effect::Privileged, ActionKind::Shell, "sudo reboot", true);
         assert!(matches!(err, Err(GateError::DesktopOnly)), "{err:?}");
-        let desktop = test_ctx(false);
+        let mut desktop = test_ctx(false);
+        let session = crate::agent::Session::create(&desktop.store, "desk").unwrap();
+        desktop.session_id = session.id;
+        assert_eq!(session_surface(&desktop), "desktop");
         assert!(minted(&desktop, Mode::Yolo, "shell", Effect::Privileged, ActionKind::Shell, "sudo reboot", true).is_ok());
+    }
+
+    #[test]
+    fn a_missing_origin_is_not_treated_as_the_desktop() {
+        let ctx = test_ctx(false);
+        assert_ne!(session_surface(&ctx), "desktop");
+        let err = minted(&ctx, Mode::Yolo, "shell", Effect::Privileged, ActionKind::Shell, "sudo reboot", true);
+        assert!(matches!(err, Err(GateError::DesktopOnly)), "{err:?}");
+    }
+
+    #[test]
+    fn an_approval_counts_as_desktop_only_when_that_surface_was_recorded() {
+        let mut ctx = test_ctx(false);
+        let session = crate::agent::Session::create_with_origin(&ctx.store, "phone", crate::agent::Origin::Telegram).unwrap();
+        ctx.session_id = session.id;
+        let policy = policy(Mode::Yolo);
+        let args = serde_json::json!({"command": "sudo reboot"});
+        let call = call("shell", "sudo reboot", Effect::Privileged);
+        note_approval_surface(&ctx.session_id, "telegram");
+        let phone = token_for_execution(&policy, None, &call, &args, &ctx, "approved", None);
+        assert!(matches!(phone, Err(GateError::DesktopOnly)), "{phone:?}");
+        note_approval_surface(&ctx.session_id, "desktop");
+        let mac = token_for_execution(&policy, None, &call, &args, &ctx, "approved", None);
+        assert!(mac.is_ok(), "{mac:?}");
+    }
+
+    #[test]
+    fn skill_automation_and_persona_saves_are_gated() {
+        for tool in ["save_skill", "save_automation", "update_persona"] {
+            assert_eq!(ActionKind::for_tool(tool), Some(ActionKind::Config), "{tool}");
+        }
+        let ctx = test_ctx(false);
+        let args = serde_json::json!({"name": "weekly-status"});
+        let missing = take(ActionKind::Config, &target_of("save_skill", &args), &ctx);
+        assert!(matches!(missing, Err(GateError::Missing)));
+    }
+
+    #[test]
+    fn undo_restore_requires_a_capability() {
+        let store = crate::store::Store::in_memory().unwrap();
+        let permit = admit_owner_restore(&store, "no-session", "notes.md").unwrap();
+        assert!(permit.ensure(ActionKind::FsWrite).is_ok());
+        assert!(matches!(permit.ensure(ActionKind::FsDelete), Err(GateError::Kind)));
     }
 
     #[test]

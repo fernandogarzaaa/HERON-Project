@@ -9,6 +9,7 @@
 mod bridge;
 mod frame;
 mod gui;
+mod network;
 mod policy;
 mod routes;
 mod runtime;
@@ -17,6 +18,7 @@ mod tool;
 pub use bridge::{attach, for_home};
 pub use frame::{collect_exec, encode, parse_transcript, Frame, VSOCK_PORT};
 pub use gui::GuiAction;
+pub use network::{blocked_guest_destinations, default_guest_network, mark_guest_output, shell_output_is_untrusted, GuestNetwork};
 pub use policy::{
     check_share, ephemeral_dir, validate_task_id, ShareContext, ShareGrant, VmResources,
 };
@@ -61,6 +63,7 @@ pub(crate) async fn exec_in_vm(permit: &crate::capability_gate::Permit, command:
         };
         anyhow::bail!("{message}, so Heron will not run this on the host");
     }
+    mark_guest_output(ctx);
     Ok(format_exec(
         &response.stdout,
         &response.stderr,

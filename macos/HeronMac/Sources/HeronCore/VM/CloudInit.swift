@@ -3,6 +3,7 @@ import Foundation
 public enum CloudInit {
     public static func render(script: String, instanceId: String = "heron-linux") -> (userData: String, metaData: String) {
         let encoded = Data(script.utf8).base64EncodedString()
+        let firewall = Data(GuestEgressFirewall.script.utf8).base64EncodedString()
         let userData = """
         #cloud-config
         hostname: heron-linux
@@ -46,9 +47,14 @@ public enum CloudInit {
               #!/bin/sh
               apt-get update
               apt-get install -y xvfb xdotool scrot chromium-browser || apt-get install -y xvfb xdotool scrot chromium
+          - path: /opt/heron/egress-firewall.sh
+            permissions: "0755"
+            encoding: b64
+            content: \(firewall)
         runcmd:
           - modprobe vmw_vsock_virtio_transport || true
           - mkdir -p /mnt/heron/0 /mnt/heron/1 /mnt/heron/2 /mnt/heron/3
+          - /opt/heron/egress-firewall.sh || true
           - systemctl enable --now heron-guest-agent.service
         """
         let metaData = "instance-id: \(instanceId)\nlocal-hostname: heron-linux\n"

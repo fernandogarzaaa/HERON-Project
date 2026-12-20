@@ -43,7 +43,9 @@ pub fn surface_of(origin: &str, session_id: &str) -> String {
     match origin {
         "telegram" => "telegram".into(),
         "schedule" | "automation" | "proactive" => "daemon".into(),
-        "user" | "" => "desktop".into(),
+        "user" => "desktop".into(),
+        // A session with no recorded origin is not the Mac. High-risk desktop checks fail closed.
+        "" => "unrecorded".into(),
         other => other.to_string(),
     }
 }

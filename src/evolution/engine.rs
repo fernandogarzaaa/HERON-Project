@@ -45,6 +45,17 @@ pub fn draft(store: &Store, paths: &EvolutionPaths, spec: GapSpec, references: V
             worktree::new_file_diff(&rel, &note)
         }
     };
+    // Judge the diff before any worktree is written and before any command runs.
+    let files = fence::files_in_diff(&patch);
+    let verdict = fence::judge(fence::FenceInput {
+        files: &files,
+        diff: &patch,
+        origin_tainted: spec.origin_tainted,
+        owner_requested: spec.owner_requested,
+    });
+    if !verdict.allows_desktop_accept() {
+        return save_denied(store, id, spec, references, title, diagnosis, plan, research_tainted, verdict, "the security fence refused this change before it was applied or run");
+    }
     let prepared = match worktree::prepare(&paths.repo, &paths.worktree(&id), &id, &patch, runner) {
         Ok(prepared) => prepared,
         Err(err) => return save_denied(store, id, spec, references, title, diagnosis, plan, research_tainted, fence::FenceVerdict::Deny, &format!("{err:#}")),
@@ -247,10 +258,12 @@ mod tests {
     fn a_tainted_session_cannot_draft_an_applicable_candidate() {
         let (_dir, paths) = checkout();
         let store = Store::in_memory().unwrap();
-        let candidate = draft(&store, &paths, spec(false, true), offline_references("x", "y"), &worktree::ScriptedRunner { passed: true }).unwrap();
+        let candidate = draft(&store, &paths, spec(false, true), offline_references("x", "y"), &RefuseToRun).unwrap();
         assert_eq!(candidate.fence_verdict, "deny_tainted");
         assert!(candidate.diff_patch.is_empty());
+        assert!(!candidate.verification_receipt.executed);
         assert!(!fence::FenceVerdict::parse(&candidate.fence_verdict).allows_desktop_accept());
+        assert!(!candidate.verification_receipt.output_tail.contains("executed before the fence"), "{}", candidate.verification_receipt.output_tail);
     }
 
     #[test]
@@ -265,8 +278,19 @@ mod tests {
         std::fs::write(paths.repo.join("src/permissions.rs"), "fn sanity() {}\n").unwrap();
         worktree::run_git(&paths.repo, &["add".into(), "-A".into()]).unwrap();
         worktree::run_git(&paths.repo, &["commit".into(), "-m".into(), "perm".into()]).unwrap();
-        let candidate = draft(&store, &paths, spec, offline_references("x", "y"), &worktree::ScriptedRunner { passed: true }).unwrap();
+        let candidate = draft(&store, &paths, spec, offline_references("x", "y"), &RefuseToRun).unwrap();
         assert_eq!(candidate.fence_verdict, "deny_policy");
         assert_ne!(candidate.status, CandidateStatus::ReadyForReview);
+        assert!(!candidate.verification_receipt.executed);
+        assert!(!candidate.verification_receipt.output_tail.contains("executed before the fence"), "{}", candidate.verification_receipt.output_tail);
     }
+
+    struct RefuseToRun;
+
+    impl worktree::CommandRunner for RefuseToRun {
+        fn run(&self, _cwd: &std::path::Path, _program: &str, _args: &[String]) -> Result<worktree::CommandOutput> {
+            bail!("executed before the fence");
+        }
+    }
+
 }

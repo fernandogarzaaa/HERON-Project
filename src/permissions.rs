@@ -777,6 +777,11 @@ pub trait Approver: Send + Sync {
     /// Whether an answer comes from a person, now. Only such an answer may run a call whose
     /// interrupted copy waits in Approvals.
     fn live(&self) -> bool;
+    /// Where a yes from this approver is recorded. `None` when the approver records the
+    /// surface itself (a phone that sometimes waits for the Mac).
+    fn approval_surface(&self) -> Option<&'static str> {
+        None
+    }
 }
 
 /// Non-interactive contexts (scheduled jobs): anything that would need a human is declined.

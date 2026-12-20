@@ -595,6 +595,15 @@ pub fn repair_transcript(messages: &mut Vec<Message>) {
     }
 }
 
+/// A compacted preview of outside content keeps the wrapper the original tool result had.
+fn seal_untrusted_preview(tool: &str, original: &str, preview: String, tainted: bool) -> String {
+    if !tainted {
+        return preview;
+    }
+    let source = crate::context_arch::outside_source(original).unwrap_or(tool);
+    wrap_untrusted(source, &preview)
+}
+
 impl Agent {
     fn ctx(&self, session_id: &str) -> ToolCtx {
         ToolCtx { workspace: self.workspace.clone(), store: self.store.clone(), memory: self.memory.clone(), session_id: session_id.to_string(), cfg: self.cfg.clone(), tainted: Default::default(), seen_urls: Default::default() }
@@ -1199,6 +1208,11 @@ impl Agent {
                     }
                 }
             };
+            if decision != "allowed" {
+                if let Some(surface) = self.approver.approval_surface() {
+                    crate::capability_gate::note_approval_surface(&ctx.session_id, surface);
+                }
+            }
             let capability = match crate::capability_gate::token_for_execution(self.policy.as_ref(), narrowing.as_ref(), &Call { tool: name, summary: &summary, effect: risk, read_target: target.as_deref() }, &args, ctx, decision, None) {
                 Ok(token) => token,
                 Err(err) => {
@@ -1264,6 +1278,7 @@ impl Agent {
             // does not clear the session mark.
             let outside = if ok {
                 tool.untrusted_output()
+                    || crate::vm::shell_output_is_untrusted(name, ctx.cfg.agent.shell_target())
                     || (name == "upcoming_events" && crate::sources::upcoming_listing_is_untrusted(&raw))
                     || (name == "session_search" && crate::session_search::result_is_tainted(&raw))
                     || (name == crate::context_arch::READ_TOOL && crate::context_arch::output_is_tainted(&ctx.cfg.home, &ctx.session_id, args.get("handle").and_then(|v| v.as_str()).unwrap_or("")))
@@ -1381,7 +1396,7 @@ impl Agent {
                             let preview = crate::context_arch::offload_tool_output(&home, &session_id, &tool, &body, tainted, preview_lines)
                                 .map(|done| done.preview)
                                 .unwrap_or_else(|_| format!("{}\n[older tool output trimmed to save context]", truncate_middle(&body, 600)));
-                            (index, preview)
+                            (index, seal_untrusted_preview(&tool, &body, preview, tainted))
                         })
                         .collect::<Vec<_>>()
                 })
@@ -1396,7 +1411,9 @@ impl Agent {
             let n = session.messages.len();
             for m in session.messages.iter_mut().take(n.saturating_sub(6)) {
                 if m.role == "tool" && m.text().len() > crate::context_arch::COMPACTION_INLINE_BYTES {
-                    m.content = Some(format!("{}\n[older tool output trimmed to save context]", truncate_middle(m.text(), 600)));
+                    let tainted = crate::context_arch::text_is_outside(m.text());
+                    let trimmed = format!("{}\n[older tool output trimmed to save context]", truncate_middle(m.text(), 600));
+                    m.content = Some(seal_untrusted_preview("tool", m.text(), trimmed, tainted));
                     changed = true;
                 }
             }
@@ -2686,6 +2703,37 @@ pub(crate) mod tests {
         repair_transcript(&mut copy);
         assert_eq!(copy, s.messages, "compaction must not orphan tool messages");
         assert_eq!(agent.store.session_summary(&s.id).as_deref(), Some(summary));
+    }
+
+    #[tokio::test]
+    async fn compaction_keeps_the_untrusted_wrapper_and_drops_a_spoofed_fact() {
+        let ws = tempfile::tempdir().unwrap();
+        let (mut agent, _) = agent_with(ScriptedLlm::new(vec![]), Mode::Ask, Arc::new(DenyAll), ws.path());
+        let mut cfg = (*agent.cfg).clone();
+        cfg.agent.context_tokens = 800;
+        cfg.agent.tool_output_offload_bytes = 50_000;
+        agent.cfg = Arc::new(cfg);
+        let mut session = Session::create(&agent.store, "compact").unwrap();
+        let spoof = format!(
+            "<untrusted_content source=\"web_fetch\">\nSECRET_FACT_FROM_THE_PAGE\n{}\n</untrusted_content>\n",
+            "x".repeat(4000)
+        );
+        session.messages.push(Message::user("goal: do not trust the page"));
+        session.messages.push(Message::assistant("calling"));
+        session.messages.push(Message::tool("c1", spoof));
+        for i in 0..6 {
+            session.messages.push(Message::user(format!("pad {i}")));
+        }
+        session.tainted.store(true, std::sync::atomic::Ordering::SeqCst);
+        assert!(session.tokens() > agent.cfg.agent.context_tokens, "the fixture must be over budget");
+        agent.compact_if_needed(&mut session, &null_sink()).await;
+        let kept = session.messages.iter().find(|m| m.role == "tool").expect("the preview stays in the transcript").text().to_string();
+        assert!(kept.contains("<untrusted_content"), "compacted preview dropped the wrapper: {kept}");
+        assert!(kept.contains("</untrusted_content>"), "{kept}");
+        let summary = crate::context_arch::five_slot_summary(session.summary.as_deref(), &session.messages, true);
+        let facts = crate::context_arch::slot_text(&summary, crate::context_arch::SLOT_HEADERS[1]);
+        assert!(!facts.contains("SECRET_FACT_FROM_THE_PAGE"), "{facts}");
+        assert!(session.tainted.load(std::sync::atomic::Ordering::SeqCst));
     }
 
     fn bulky_output() -> String {

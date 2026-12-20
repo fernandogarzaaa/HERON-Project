@@ -127,6 +127,17 @@ fn declared_paths(workspace: &Path, raw: &[String]) -> Vec<PathBuf> {
         .collect()
 }
 
+/// A home this server was given, resolved against its working folder. Only that directory's
+/// own database files are reopened; `backups` and every other descendant stay closed.
+fn server_database_dirs(workdir: &Path, env: &std::collections::BTreeMap<String, String>) -> Vec<PathBuf> {
+    let Some(raw) = env.get("HERON_HOME").map(|value| value.trim()).filter(|value| !value.is_empty()) else {
+        return Vec::new();
+    };
+    let path = PathBuf::from(raw);
+    let path = if path.is_absolute() { path } else { workdir.join(path) };
+    vec![dunce::canonicalize(&path).unwrap_or(path)]
+}
+
 fn server_workdir(workspace: &Path, cwd: &str) -> PathBuf {
     let cwd = cwd.trim();
     if cwd.is_empty() {
@@ -169,6 +180,7 @@ pub fn stdio_command(
         read: declared_paths(launch.workspace, &server.read),
         write: declared_paths(launch.workspace, &server.write),
         egress: None,
+        database_dirs: server_database_dirs(&workdir, &server.env),
     };
     let sandbox = crate::sandbox::wrap(launch.cfg, &workdir, &profile);
     if sandbox.is_none() && crate::sandbox::required() {

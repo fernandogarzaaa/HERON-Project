@@ -1050,6 +1050,7 @@ fn mcp_stdio_children_are_jailed_and_fail_closed() {
         &[notes.clone(), home.clone()],
         &[notes.clone(), home.clone()],
         None,
+        &[],
     );
     let grant = profile
         .lines()
@@ -1257,19 +1258,21 @@ fn gate_ctx(tainted: bool) -> (tempfile::TempDir, heron::tools::ToolCtx) {
     (dir, ctx)
 }
 
-fn bind_write(ctx: &heron::tools::ToolCtx, args: &serde_json::Value, target: &str) -> heron::capability_gate::ApprovalProof {
-    use heron::capability_gate::{bound_hash, session_surface, ActionKind, CapabilityGate};
-    let surface = session_surface(ctx);
-    let tainted = ctx.tainted.load(Ordering::SeqCst);
-    let hash = bound_hash(ActionKind::FsWrite, target, "write_file", &heron::journal::args_hash(args), &surface, tainted);
-    CapabilityGate::bind(&uuid::Uuid::new_v4().simple().to_string(), &hash, &surface, &uuid::Uuid::new_v4().simple().to_string(), heron::util::now_ts() + 900, tainted, true).unwrap()
+fn approved_token(ctx: &heron::tools::ToolCtx, tool: &str, args: &serde_json::Value, effect: heron::permissions::Effect) -> heron::capability_gate::ApprovedToken {
+    use heron::capability_gate::token_for_execution;
+    use heron::permissions::{Call, Mode, Policy};
+    let policy = Policy::new(Mode::Ask, &[], &[]);
+    let call = Call { tool, summary: "summary", effect, read_target: None };
+    token_for_execution(&policy, None, &call, args, ctx, "approved", None).unwrap().expect("the tool is gated")
 }
 
 #[tokio::test]
 async fn unapproved_and_mismatched_tokens_cannot_run_side_effects() {
-    use heron::capability_gate::{scope, session_surface, target_of, ActionKind, CapabilityGate, Grant};
+    use heron::capability_gate::{scope, token_for_execution};
     use heron::permissions::{Call, Effect, Mode, Policy};
-    let (dir, ctx) = gate_ctx(false);
+    let (dir, mut ctx) = gate_ctx(false);
+    let session = heron::agent::Session::create(&ctx.store, "desk").unwrap();
+    ctx.session_id = session.id;
     let tools = heron::tools::ToolRegistry::builtin();
     let write = tools.get("write_file").unwrap();
     let args = serde_json::json!({"path": "a.txt", "content": "hello"});
@@ -1281,19 +1284,16 @@ async fn unapproved_and_mismatched_tokens_cannot_run_side_effects() {
     let summary = write.summary(&args);
     let effect = write.risk(&args, &ctx);
     let call = Call { tool: "write_file", summary: &summary, effect, read_target: None };
-    let target = target_of("write_file", &args);
-    let auto = CapabilityGate::mint(&policy, &call, &args, &ctx, ActionKind::FsWrite, &target, Grant::Auto, None);
+    let auto = token_for_execution(&policy, None, &call, &args, &ctx, "allowed", None);
     assert!(auto.is_err(), "ask mode does not auto-approve a write: {auto:?}");
 
-    let proof = bind_write(&ctx, &args, &target);
-    let token = CapabilityGate::mint(&policy, &call, &args, &ctx, ActionKind::FsWrite, &target, Grant::Approved(&proof), None).unwrap();
+    let token = approved_token(&ctx, "write_file", &args, effect);
     let other = serde_json::json!({"path": "b.txt", "content": "nope"});
     let mismatched = scope(token, write.call(&other, &ctx)).await.unwrap_err();
     assert!(mismatched.to_string().contains("different target"), "{mismatched}");
     assert!(!dir.path().join("ws/b.txt").exists());
 
-    let proof = bind_write(&ctx, &args, &target);
-    let token = CapabilityGate::mint(&policy, &call, &args, &ctx, ActionKind::FsWrite, &target, Grant::Approved(&proof), None).unwrap();
+    let token = approved_token(&ctx, "write_file", &args, effect);
     let wrote = scope(token, async {
         write.call(&args, &ctx).await.unwrap();
         write.call(&args, &ctx).await
@@ -1306,33 +1306,29 @@ async fn unapproved_and_mismatched_tokens_cannot_run_side_effects() {
     let command = serde_json::json!({"command": "touch should-not-run"});
     let shell_effect = shell.risk(&command, &ctx);
     assert_eq!(shell_effect, Effect::ProcessExec);
-    let shell_call = Call { tool: "shell", summary: &shell.summary(&command), effect: shell_effect, read_target: None };
-    let shell_target = target_of("shell", &command);
-    let file_proof = bind_write(&ctx, &args, &target);
-    let file_token = CapabilityGate::mint(&policy, &call, &args, &ctx, ActionKind::FsWrite, &target, Grant::Approved(&file_proof), None).unwrap();
+    let file_token = approved_token(&ctx, "write_file", &args, effect);
     let wrong_kind = scope(file_token, shell.call(&command, &ctx)).await.unwrap_err();
     assert!(wrong_kind.to_string().contains("different kind") || wrong_kind.to_string().contains("different target"), "{wrong_kind}");
     assert!(!dir.path().join("ws/should-not-run").exists());
-    let _ = (shell_call, shell_target, session_surface(&ctx));
 }
 
 #[test]
 fn tainted_sessions_cannot_mint_auto_approval_for_restricted_effects() {
-    use heron::capability_gate::{target_of, ActionKind, CapabilityGate, Grant};
+    use heron::capability_gate::token_for_execution;
     use heron::permissions::{Call, Effect, Mode, Policy};
     let (_dir, ctx) = gate_ctx(true);
     let restricted = [
-        ("write_file", Effect::WorkspaceWrite, ActionKind::FsWrite, serde_json::json!({"path": "a.txt", "content": "x"})),
-        ("shell", Effect::ProcessExec, ActionKind::Shell, serde_json::json!({"command": "true"})),
-        ("web_search", Effect::NetworkEgress, ActionKind::WebFetch, serde_json::json!({"query": "x"})),
-        ("shell", Effect::Privileged, ActionKind::Shell, serde_json::json!({"command": "sudo true"})),
+        ("write_file", Effect::WorkspaceWrite, serde_json::json!({"path": "a.txt", "content": "x"})),
+        ("shell", Effect::ProcessExec, serde_json::json!({"command": "true"})),
+        ("web_search", Effect::NetworkEgress, serde_json::json!({"query": "x"})),
+        ("shell", Effect::Privileged, serde_json::json!({"command": "sudo true"})),
+        ("save_skill", Effect::Privileged, serde_json::json!({"name": "weekly-status"})),
     ];
     for mode in MODES {
-        for (tool, effect, kind, args) in &restricted {
+        for (tool, effect, args) in &restricted {
             let policy = Policy::new(mode, &[], &[]);
             let call = Call { tool, summary: "summary", effect: *effect, read_target: None };
-            let target = target_of(tool, args);
-            let minted = CapabilityGate::mint(&policy, &call, args, &ctx, *kind, &target, Grant::Auto, None);
+            let minted = token_for_execution(&policy, None, &call, args, &ctx, "allowed", None);
             assert!(minted.is_err(), "{mode:?} {tool} {effect:?} auto-minted while tainted: {minted:?}");
         }
     }
@@ -1343,7 +1339,11 @@ fn tainted_sessions_cannot_mint_auto_approval_for_restricted_effects() {
     remote.tainted.store(false, Ordering::SeqCst);
     let args = serde_json::json!({"command": "sudo true"});
     let call = Call { tool: "shell", summary: "sudo true", effect: Effect::Privileged, read_target: None };
-    let target = target_of("shell", &args);
-    let remote_auto = CapabilityGate::mint(&policy, &call, &args, &remote, ActionKind::Shell, &target, Grant::Auto, None);
+    let remote_auto = token_for_execution(&policy, None, &call, &args, &remote, "allowed", None);
     assert!(remote_auto.is_err(), "high-risk auto approval is desktop-only: {remote_auto:?}");
+    let mut missing = ctx.clone();
+    missing.tainted.store(false, Ordering::SeqCst);
+    missing.session_id = "no-recorded-origin".into();
+    let missing_auto = token_for_execution(&policy, None, &call, &args, &missing, "allowed", None);
+    assert!(missing_auto.is_err(), "a session with no origin is not the desktop: {missing_auto:?}");
 }

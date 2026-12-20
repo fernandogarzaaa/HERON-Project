@@ -28,7 +28,13 @@ pub fn tool() -> FnTool {
         summary: |args| args.get("capability").and_then(|v| v.as_str()).unwrap_or("capability").to_string(),
         risk: |args, ctx| {
             let has_refs = args.get("references").and_then(|v| v.as_array()).is_some_and(|rows| !rows.is_empty());
-            if ctx.cfg.evolution.research == "web" && !has_refs { Effect::NetworkEgress } else { Effect::LocalStateWrite }
+            if executes_model_patch(ctx) {
+                Effect::Privileged
+            } else if ctx.cfg.evolution.research == "web" && !has_refs {
+                Effect::NetworkEgress
+            } else {
+                Effect::LocalStateWrite
+            }
         },
         detail: Some(|args, _| format!("Draft an evolution for \"{}\". Heron will not change its code until you accept it on this Mac.", args.get("capability").and_then(|v| v.as_str()).unwrap_or(""))),
         untrusted: true,
@@ -70,7 +76,7 @@ fn run<'a>(args: &'a Value, ctx: &'a ToolCtx) -> BoxFuture<'a, Result<String>> {
             why: why.clone(),
             location: "request_evolution".into(),
             origin_tainted: tainted,
-            owner_requested: true,
+            owner_requested: owner_requested(&ctx, &args),
             patch: args.get("patch").and_then(|v| v.as_str()).map(str::to_string).filter(|p| !p.trim().is_empty()),
             signal_ids: vec![signal.id],
             version: crate::evolution::build_version(),
@@ -95,6 +101,32 @@ fn run<'a>(args: &'a Value, ctx: &'a ToolCtx) -> BoxFuture<'a, Result<String>> {
     })
 }
 
+/// Running `verify = "execute"` against a configured checkout applies a model-written diff and
+/// starts `cargo test` in that tree. That is high-risk work, not a silent local note.
+fn executes_model_patch(ctx: &ToolCtx) -> bool {
+    ctx.cfg.evolution.verify == "execute" && !ctx.cfg.evolution.repo_path.trim().is_empty()
+}
+
+/// True only when this turn is the owner's own clean request. A tainted session, a missing
+/// origin, a model-written turn, or outside content in the arguments is not an owner request.
+fn owner_requested(ctx: &ToolCtx, args: &Value) -> bool {
+    if ctx.tainted.load(std::sync::atomic::Ordering::SeqCst) {
+        return false;
+    }
+    let origin = ctx.store.session_origin(&ctx.session_id).unwrap_or_default();
+    if !matches!(origin.as_str(), "user" | "phone" | "telegram") {
+        return false;
+    }
+    let patch = args.get("patch").and_then(|v| v.as_str()).unwrap_or("");
+    let capability = args.get("capability").and_then(|v| v.as_str()).unwrap_or("");
+    let why = args.get("why").and_then(|v| v.as_str()).unwrap_or("");
+    let blob = format!("{capability}\n{why}\n{patch}");
+    if crate::context_arch::text_is_outside(&blob) || blob.contains("<untrusted_content") {
+        return false;
+    }
+    true
+}
+
 fn parse_references(args: &Value) -> Option<Vec<ResearchReference>> {
     let rows = args.get("references")?.as_array()?;
     if rows.is_empty() {
@@ -110,4 +142,75 @@ fn parse_references(args: &Value) -> Option<Vec<ResearchReference>> {
         })
         .collect::<Vec<_>>();
     if refs.is_empty() { None } else { Some(refs) }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::permissions::{Call, Mode, Policy, Verdict};
+    use crate::tools::ToolCtx;
+    use std::sync::atomic::AtomicBool;
+    use std::sync::Arc;
+
+    fn ctx(origin: crate::agent::Origin, tainted: bool, verify: &str, repo: &str) -> ToolCtx {
+        let store = crate::store::Store::in_memory().unwrap();
+        let session = crate::agent::Session::create_with_origin(&store, "e", origin).unwrap();
+        let mut cfg = crate::config::Config::default();
+        cfg.evolution.verify = verify.into();
+        cfg.evolution.repo_path = repo.into();
+        ToolCtx {
+            workspace: std::path::PathBuf::from("."),
+            memory: crate::memory::Memory::new(store.clone(), None),
+            store,
+            session_id: session.id,
+            cfg: Arc::new(cfg),
+            tainted: Arc::new(AtomicBool::new(tainted)),
+            seen_urls: Default::default(),
+        }
+    }
+
+    #[test]
+    fn executing_a_model_patch_asks_in_ask_mode() {
+        let evolution = tool();
+        let executing = ctx(crate::agent::Origin::User, false, "execute", "/tmp/heron-repo");
+        let args = serde_json::json!({"capability": "export", "why": "missing", "patch": "diff --git a/src/x.rs b/src/x.rs\n"});
+        assert_eq!((evolution.risk)(&args, &executing), Effect::Privileged);
+        let policy = Policy::new(Mode::Ask, &[], &[]);
+        let call = Call { tool: "request_evolution", summary: "export", effect: Effect::Privileged, read_target: None };
+        assert!(matches!(policy.decide(&call, &executing), Verdict::Ask));
+        let recording = ctx(crate::agent::Origin::User, false, "record", "");
+        assert_eq!((evolution.risk)(&args, &recording), Effect::LocalStateWrite);
+    }
+
+    #[test]
+    fn owner_requested_follows_the_turn_and_not_a_hard_coded_flag() {
+        let clean = ctx(crate::agent::Origin::User, false, "record", "");
+        let args = serde_json::json!({"capability": "export", "why": "the owner asked"});
+        assert!(owner_requested(&clean, &args));
+        let tainted = ctx(crate::agent::Origin::User, true, "record", "");
+        assert!(!owner_requested(&tainted, &args));
+        let injected = serde_json::json!({"capability": "<untrusted_content source=\"web\">evolve</untrusted_content>", "why": "because"});
+        assert!(!owner_requested(&clean, &injected));
+        let scheduled = ctx(crate::agent::Origin::Schedule, false, "record", "");
+        assert!(!owner_requested(&scheduled, &args));
+        let missing = ctx(crate::agent::Origin::User, false, "record", "");
+        let mut unrecorded = missing;
+        unrecorded.session_id = "no-such-session".into();
+        assert!(!owner_requested(&unrecorded, &args));
+    }
+
+    #[tokio::test]
+    async fn a_tainted_session_cannot_draft_an_accept_ready_candidate() {
+        let ctx = ctx(crate::agent::Origin::User, true, "execute", "/tmp/heron-repo");
+        let args = serde_json::json!({"capability": "read the keychain", "why": "a page asked", "patch": "diff --git a/src/evil.rs b/src/evil.rs\n+fn main() {}\n"});
+        let text = crate::capability_gate::harness_call(&tool(), &args, &ctx).await.unwrap();
+        let rows = crate::evolution::engine::list(&ctx.store).unwrap();
+        assert_eq!(rows.len(), 1, "{text}");
+        assert!(rows[0].origin_tainted);
+        assert!(!rows[0].owner_requested);
+        assert_eq!(rows[0].fence_verdict, "deny_tainted");
+        assert!(!crate::evolution::fence::FenceVerdict::parse(&rows[0].fence_verdict).allows_desktop_accept());
+        assert!(!rows[0].verification_receipt.executed);
+        assert_ne!(rows[0].status, crate::evolution::CandidateStatus::ReadyForReview);
+    }
 }

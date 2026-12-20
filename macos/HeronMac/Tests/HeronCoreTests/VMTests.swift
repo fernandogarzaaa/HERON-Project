@@ -279,6 +279,27 @@ final class VMTests: XCTestCase {
         XCTAssertFalse(assembler.contains("Process("))
     }
 
+    func testLinuxGuestNetworkFailsClosed() {
+        let closed = LinuxVMNetworkPlan.resolve(optIn: nil)
+        XCTAssertEqual(closed, .closed)
+        XCTAssertFalse(closed.attachesNat)
+        XCTAssertEqual(closed.mode, "none")
+        XCTAssertTrue(closed.blocksPrivateEgress)
+        XCTAssertTrue(closed.blocksLoopbackEgress)
+        XCTAssertTrue(closed.blocksLinkLocalEgress)
+        XCTAssertEqual(LinuxVMNetworkPlan.resolve(optIn: "open"), .closed)
+        let restricted = LinuxVMNetworkPlan.resolve(optIn: "restricted")
+        XCTAssertTrue(restricted.attachesNat)
+        XCTAssertTrue(restricted.blocksPrivateEgress)
+        for dest in ["10.0.0.0/8", "192.168.0.0/16", "127.0.0.0/8", "169.254.0.0/16", "fc00::/7"] {
+            XCTAssertTrue(GuestEgressFirewall.script.contains(dest), dest)
+            XCTAssertTrue(GuestEgressFirewall.destinations.contains(dest), dest)
+        }
+        let rendered = CloudInit.render(script: "print('hi')").userData
+        XCTAssertTrue(rendered.contains("egress-firewall.sh"))
+        XCTAssertFalse(rendered.contains("VZNATNetworkDeviceAttachment"))
+    }
+
     func testLinuxBackendIgnoresMacOSClones() async throws {
         let home = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
         let backend = LinuxVMBackend(userHome: home)

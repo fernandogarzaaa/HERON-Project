@@ -111,6 +111,7 @@ pub fn tools() -> Vec<FnTool> {
                         request.timeout_secs = timeout;
                         request.task_id = task.to_string();
                         let response = dispatch(request, ctx).await?;
+                        super::mark_guest_output(ctx);
                         return Ok(super::format_exec(&response.stdout, &response.stderr, response.exit_code));
                     }
                     exec_in_vm(&permit, command, timeout, ctx).await

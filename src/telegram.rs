@@ -459,7 +459,10 @@ impl Approver for TelegramApprover {
         let answer = tokio::time::timeout(Duration::from_secs(PHONE_APPROVAL_SECS as u64), rx).await;
         self.shared.pending.lock().unwrap().take();
         match answer {
-            Ok(Ok(true)) if self.bot.is_current_owner(self.chat) => Approval::Once,
+            Ok(Ok(true)) if self.bot.is_current_owner(self.chat) => {
+                crate::capability_gate::note_approval_surface(&req.session_id, "telegram");
+                Approval::Once
+            }
             Ok(_) => Approval::Deny(None),
             Err(_) => Approval::Deny(Some("no answer within ten minutes".into())),
         }
@@ -493,6 +496,7 @@ impl TelegramApprover {
             Ok(Ok(true)) => {
                 self.bot.app.store.audit(&req.session_id, &req.tool, "", "approved-at-mac", "once");
                 let _ = self.bot.app.store.resolve_approval(id, "approved", Some("Approved at the Mac; ran in the bot's turn"));
+                crate::capability_gate::note_approval_surface(&req.session_id, "desktop");
                 Approval::Once
             }
             Ok(Ok(false)) => Approval::Deny(Some("denied at the Mac".into())),
