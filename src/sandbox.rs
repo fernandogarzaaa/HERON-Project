@@ -130,7 +130,7 @@ pub enum Profile<'a> {
     /// An MCP server started over stdio. `command_dir` is the folder of its executable. `read` and
     /// `write` are the extra paths its settings declare. Heron's home, Refused paths and secrets stay
     /// closed even when one of those paths names them. `egress` is the network rules (`None`: open).
-    Mcp { command_dir: PathBuf, read: Vec<PathBuf>, write: Vec<PathBuf>, egress: Option<EgressRules> },
+    Mcp { command_dir: PathBuf, read: Vec<PathBuf>, write: Vec<PathBuf>, egress: Option<EgressRules>, database_dirs: Vec<PathBuf> },
 }
 
 /// The mach services of the Keychain (securityd). Denied to shell commands, so a command cannot
@@ -519,16 +519,34 @@ fn database_roots(workdir: &Path) -> Vec<PathBuf> {
     roots
 }
 
-/// Read and write rules for the database files that sit directly in the server's working folder:
-/// `heron.db` (and its WAL sidecars) and `db.key`. Not any descendant. A copy under a Refused
-/// folder, a `backups` directory, or any other path inside the folder stays closed.
-fn own_database(workdir: &Path) -> String {
+fn path_is_backup(path: &Path) -> bool {
+    path.components().any(|component| component.as_os_str() == "backups")
+}
+
+/// Directories whose own `heron.db` and `db.key` a jailed server may open: its working folder, and
+/// a home it was explicitly given. Refused folders, Heron's homes, secrets, and `backups` are left out.
+pub(crate) fn mcp_database_dirs(cfg: &Config, workdir: &Path, extra: &[PathBuf]) -> Vec<PathBuf> {
+    let mut dirs = Vec::new();
+    for path in std::iter::once(workdir.to_path_buf()).chain(extra.iter().cloned()) {
+        if path_is_backup(&path) || !mcp_grant_open(cfg, &path) || dirs.iter().any(|have| have == &path) {
+            continue;
+        }
+        dirs.push(path);
+    }
+    dirs
+}
+
+/// Read and write rules for `heron.db` (and its WAL sidecars) and `db.key` sitting directly in
+/// `dirs`. Not any descendant of those directories.
+fn own_database(dirs: &[PathBuf]) -> String {
     let mut rule = String::from("(allow file-read* file-write*");
-    for root in database_roots(workdir) {
-        let escaped = seatbelt_regex(&crate::protect::regex_escape(&root.to_string_lossy()));
-        rule.push_str(&format!(
-            r#" (regex #"^{escaped}/heron\.db(-wal|-shm)?$") (regex #"^{escaped}/db\.key$")"#
-        ));
+    for dir in dirs {
+        for root in database_roots(dir) {
+            let escaped = seatbelt_regex(&crate::protect::regex_escape(&root.to_string_lossy()));
+            rule.push_str(&format!(
+                r#" (regex #"^{escaped}/heron\.db(-wal|-shm)?$") (regex #"^{escaped}/db\.key$")"#
+            ));
+        }
     }
     rule.push_str(")\n");
     rule
@@ -589,6 +607,7 @@ fn mcp_concealed(cfg: &Config, home: &Path, workdir: &Path) -> Vec<PathBuf> {
 /// folders and the declared write paths, then deny Refused paths and secrets again. Heron's homes are
 /// denied once more after the CA bundles, so a declared path cannot reopen them. The network stays
 /// open unless `egress` says otherwise. Launching anything outside the sandbox is last.
+#[allow(clippy::too_many_arguments)]
 pub fn seatbelt_mcp_profile(
     cfg: &Config,
     home: &Path,
@@ -597,6 +616,7 @@ pub fn seatbelt_mcp_profile(
     read: &[PathBuf],
     write: &[PathBuf],
     egress: Option<&EgressRules>,
+    database_dirs: &[PathBuf],
 ) -> String {
     let roots = crate::permissions::ReadRoots::of(cfg);
     let mut deny_roots = Vec::new();
@@ -656,14 +676,14 @@ pub fn seatbelt_mcp_profile(
         regexes(SEATBELT_SECRET_PATTERNS),
         regexes(SEATBELT_SECRET_FOLDERS)
     ));
-    // Those secret rules close every `heron.db` and `*.key`. A server whose home is its working
-    // folder (another Heron, in particular) still has to create its own database there. Reopen
-    // only the files that sit directly in that folder. The next rules close nested copies,
-    // backups, and Refused paths again, so the allow is not the last match for them. Heron's
-    // homes are denied once more below, so this does not reopen the copy in `~/.heron`.
-    if mcp_grant_open(cfg, workdir) {
-        p.push_str(&own_database(workdir));
+    // Those secret rules close every `heron.db` and `*.key`. Reopen only the database files that
+    // sit directly in the working folder or in a home this server was given. Nested copies,
+    // `backups`, and Refused paths are denied first and again afterwards, so the allow is not the
+    // last match for them. Heron's homes are denied once more below.
+    let db_dirs = mcp_database_dirs(cfg, workdir, database_dirs);
+    if !db_dirs.is_empty() {
         p.push_str(&reclose_database_copies(workdir));
+        p.push_str(&own_database(&db_dirs));
     }
     if !roots.refused_paths().is_empty() {
         p.push_str(&format!(
@@ -700,8 +720,8 @@ pub fn seatbelt_mcp_profile(
 /// public CA bundles for reading, the socket and network rules, and last, launching anything outside
 /// the sandbox. An MCP server uses [`seatbelt_mcp_profile`], which adds a last deny of Heron's homes.
 pub fn seatbelt_profile(cfg: &Config, home: &Path, workdir: &Path, profile: &Profile) -> String {
-    if let Profile::Mcp { command_dir, read, write, egress } = profile {
-        return seatbelt_mcp_profile(cfg, home, workdir, command_dir, read, write, egress.as_ref());
+    if let Profile::Mcp { command_dir, read, write, egress, database_dirs } = profile {
+        return seatbelt_mcp_profile(cfg, home, workdir, command_dir, read, write, egress.as_ref(), database_dirs);
     }
     let roots = crate::permissions::ReadRoots::of(cfg);
     let mut p = String::from("(version 1)\n(allow default)\n");
@@ -1495,6 +1515,7 @@ mod tests {
             &read,
             &write,
             None,
+            &[],
         )
     }
 
@@ -1523,6 +1544,7 @@ mod tests {
             ],
             &[notes.clone(), heron.clone()],
             None,
+            &[],
         );
         no_bare_file_rules(&profile);
         let at = |needle: &str| {
@@ -1601,6 +1623,7 @@ mod tests {
                 read: vec![notes.clone()],
                 write: vec![notes],
                 egress: None,
+                database_dirs: vec![],
             },
         );
         assert!(via.contains("(deny file-read* (regex #\"") && shows(&norm(&via), &heron));
@@ -1636,24 +1659,31 @@ mod tests {
     fn mcp_database_allow_does_not_reopen_nested_refused_or_backup_copies() {
         let home = abs("/Users/someone");
         let project = abs("/Users/someone/project");
+        let server_home = abs("/Users/someone/project/server-home");
         let cfg = Config { home: abs("/Users/someone/.heron"), ..Default::default() };
-        let profile = seatbelt_mcp_profile(&cfg, &home, &project, &abs("/usr/bin"), &[], &[], None);
-        let allow_at = profile.find("(allow file-read* file-write* (regex").expect("exact database allow");
-        let allow_line = profile[allow_at..].lines().next().unwrap();
-        assert!(!allow_line.contains("(/.*)?"), "the database allow matches any descendant:\n{allow_line}");
+        let profile = seatbelt_mcp_profile(&cfg, &home, &project, &abs("/usr/bin"), &[], &[], None, std::slice::from_ref(&server_home));
         let root = seatbelt_regex(&crate::protect::regex_escape(&project.to_string_lossy()));
-        assert!(allow_line.contains(&format!(r#"^{root}/heron\.db(-wal|-shm)?$"#)), "{allow_line}");
-        assert!(allow_line.contains(&format!(r#"^{root}/db\.key$"#)), "{allow_line}");
-        let reclose_at = allow_at + allow_line.len();
-        let reclose = profile[reclose_at..].find("(deny file-read* file-write* (regex").expect("nested database deny");
-        let reclose_line = profile[reclose_at + reclose..].lines().next().unwrap();
+        let home_root = seatbelt_regex(&crate::protect::regex_escape(&server_home.to_string_lossy()));
+        let reclose_at = profile.find("(deny file-read* file-write* (regex").expect("nested database deny");
+        let reclose_line = profile[reclose_at..].lines().next().unwrap();
         assert!(reclose_line.contains(&format!(r#"^{root}/.+/heron\.db(-wal|-shm)?$"#)), "{reclose_line}");
         assert!(reclose_line.contains(&format!(r#"^{root}/.+/db\.key$"#)), "{reclose_line}");
         assert!(reclose_line.contains(&format!(r#"^{root}/backups(/.*)?$"#)), "{reclose_line}");
-        let refused_again = profile[reclose_at + reclose..].find("(deny file-read* file-write* (subpath").expect("refused paths are denied again after the database allow");
-        assert!(allow_at < reclose_at + reclose && reclose < refused_again, "deny of nested copies and Refused paths must win over the database allow:\n{profile}");
+        let allow_at = reclose_at + profile[reclose_at..].find("(allow file-read* file-write* (regex").expect("exact database allow");
+        let allow_line = profile[allow_at..].lines().next().unwrap();
+        assert!(!allow_line.contains("(/.*)?"), "the database allow matches any descendant:\n{allow_line}");
+        assert!(allow_line.contains(&format!(r#"^{root}/heron\.db(-wal|-shm)?$"#)), "{allow_line}");
+        assert!(allow_line.contains(&format!(r#"^{home_root}/heron\.db(-wal|-shm)?$"#)), "the server's own home database stays open:\n{allow_line}");
+        assert!(allow_line.contains(&format!(r#"^{home_root}/db\.key$"#)), "{allow_line}");
+        assert!(!allow_line.contains("backups"), "a backup copy was reopened:\n{allow_line}");
+        let refused_again = profile[allow_at..].find("(deny file-read* file-write* (subpath").expect("refused paths are denied again after the database allow");
+        assert!(reclose_at < allow_at && allow_at < allow_at + refused_again, "Refused paths are denied after the exact database allow:\n{profile}");
         let secrets = profile.find("(deny file-read* (regex #\"").unwrap();
-        assert!(secrets < allow_at, "secret denies still come before the exact database allow:\n{profile}");
+        assert!(secrets < reclose_at, "secret denies still come before the database rules:\n{profile}");
+        let backup_home = abs("/Users/someone/project/backups");
+        let closed = seatbelt_mcp_profile(&cfg, &home, &project, &abs("/usr/bin"), &[], &[], None, &[backup_home]);
+        let closed_allow = closed[closed.find("(allow file-read* file-write* (regex").unwrap()..].lines().next().unwrap();
+        assert!(!closed_allow.contains("backups"), "a backups directory was accepted as a database home:\n{closed_allow}");
     }
 
     #[test]
@@ -1670,6 +1700,7 @@ mod tests {
             read: vec![],
             write: vec![],
             egress: None,
+            database_dirs: vec![],
         };
         assert!(wrap(&cfg, Path::new("/tmp"), &profile).is_none());
         let on = Config::default();
@@ -1749,6 +1780,7 @@ mod tests {
             read: vec![allowed.clone(), heron_home.clone(), key.clone()],
             write: vec![allowed.clone(), heron_home.clone()],
             egress: None,
+            database_dirs: vec![],
         };
         let prefix =
             wrap(&cfg, &ws, &profile).expect("an MCP child is wrapped where a sandbox exists");

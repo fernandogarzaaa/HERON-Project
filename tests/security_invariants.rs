@@ -1050,6 +1050,7 @@ fn mcp_stdio_children_are_jailed_and_fail_closed() {
         &[notes.clone(), home.clone()],
         &[notes.clone(), home.clone()],
         None,
+        &[],
     );
     let grant = profile
         .lines()
@@ -1269,7 +1270,9 @@ fn approved_token(ctx: &heron::tools::ToolCtx, tool: &str, args: &serde_json::Va
 async fn unapproved_and_mismatched_tokens_cannot_run_side_effects() {
     use heron::capability_gate::{scope, token_for_execution};
     use heron::permissions::{Call, Effect, Mode, Policy};
-    let (dir, ctx) = gate_ctx(false);
+    let (dir, mut ctx) = gate_ctx(false);
+    let session = heron::agent::Session::create(&ctx.store, "desk").unwrap();
+    ctx.session_id = session.id;
     let tools = heron::tools::ToolRegistry::builtin();
     let write = tools.get("write_file").unwrap();
     let args = serde_json::json!({"path": "a.txt", "content": "hello"});
