@@ -23,6 +23,8 @@ how to undo it.
 | D14 | The Swift end-to-end voice check (Swift fbank, then Core ML) uses cosine ≥ 0.995 against the ONNX output on torchaudio's fbank; the model-only parity in `convert.py` is ≥ 0.999. | The end-to-end path adds the float32 FFT difference between Swift and torchaudio. `FbankTests` bounds that separately (largest difference < 0.05). | Tighten after the first macOS run shows the real numbers. |
 | D15 | A look request older than 5 s on arrival, or a frame that arrives after the 5 s expiry, posts nothing in the app (the core would answer 410 anyway). | Don't send a frame the core will refuse; the camera isn't even asked for a late id. | None. |
 | D16 | Without the compiled models in the app, identity is off and Settings says so; look frames come from the identity camera, so "look at this" needs the models too. | A look needs the owner present, which needs a face score, which needs the face model. | None. |
+| D17 | The look card names the endpoint's host for the default `http` provider ("OpenRouter", "OpenAI", or the host), not "http". | Found in the live run: "Send one camera frame to http?" doesn't tell the owner where the frame goes. | None. |
+| D18 | Enrollment JSON shows thresholds rounded to 4 places (0.45). The version hash still uses the exact f32 bits. | Found in the live run: it showed 0.44999998807907104. | None. |
 
 ## What was checked, and how
 

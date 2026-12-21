@@ -160,9 +160,24 @@ impl LookBroker {
 }
 
 /// The provider the frame is sent to, as the owner sees it named.
+/// For the default `http` provider that is the endpoint's host ("OpenRouter", "OpenAI", or the host
+/// itself), since "http" says nothing about where the frame goes.
 pub fn provider_label(cfg: &crate::config::Config) -> String {
     let p = cfg.llm.provider.trim();
-    if p.is_empty() { "your model provider".into() } else { p.to_string() }
+    match p {
+        "" | "http" => {
+            let host = reqwest::Url::parse(cfg.llm.base_url.trim()).ok().and_then(|u| u.host_str().map(str::to_string)).unwrap_or_default();
+            match host.as_str() {
+                "" => "your model provider".into(),
+                "openrouter.ai" => "OpenRouter".into(),
+                "api.openai.com" => "OpenAI".into(),
+                "api.anthropic.com" => "Anthropic".into(),
+                other => other.to_string(),
+            }
+        }
+        "anthropic" => "Anthropic".into(),
+        other => other.to_string(),
+    }
 }
 
 /// Why `camera_look` is refused before any approval card, or `None` when it may ask.
@@ -283,6 +298,20 @@ mod tests {
         assert!(!broker.owner_present(1_001 + super::super::presence::STALE_MS));
         broker.note_presence(false, 2_000);
         assert!(!broker.owner_present(2_000));
+    }
+
+    #[test]
+    fn the_ask_names_where_the_frame_goes() {
+        let mut cfg = crate::config::Config::default();
+        cfg.llm.provider = "http".into();
+        cfg.llm.base_url = "https://openrouter.ai/api/v1".into();
+        assert_eq!(provider_label(&cfg), "OpenRouter");
+        cfg.llm.base_url = "http://127.0.0.1:11434/v1".into();
+        assert_eq!(provider_label(&cfg), "127.0.0.1", "a local server is named by its host, not as \"http\"");
+        cfg.llm.provider = "anthropic".into();
+        assert_eq!(provider_label(&cfg), "Anthropic");
+        cfg.llm.provider = "openrouter".into();
+        assert_eq!(provider_label(&cfg), "openrouter");
     }
 
     #[test]

@@ -100,8 +100,8 @@ impl Stored {
             "enrolled": true,
             "stale": self.stale,
             "enrollment_version": self.version,
-            "face_threshold": FACE_THRESHOLD,
-            "voice_threshold": VOICE_THRESHOLD,
+            "face_threshold": threshold_for_display(FACE_THRESHOLD),
+            "voice_threshold": threshold_for_display(VOICE_THRESHOLD),
             "models": self.models,
             "face": self.face,
             "voice": self.voice,
@@ -146,6 +146,11 @@ fn check_vector(name: &str, v: &[f32], dim: usize) -> std::result::Result<(), St
         return Err(format!("{name} is all zeros"));
     }
     Ok(())
+}
+
+/// A threshold as JSON shows it: 0.45, not the f32's 0.44999998807907104.
+fn threshold_for_display(t: f32) -> f64 {
+    (f64::from(t) * 1e4).round() / 1e4
 }
 
 /// The enrollment version: SHA-256 over templates, models and thresholds, in a fixed order.
