@@ -328,6 +328,7 @@ private struct PermissionsTab: View {
                 }.pickerStyle(.segmented).labelsHidden().frame(maxWidth: 420)
                 Text(store.mode.sentence).font(HeronFont.callout).foregroundStyle(theme.ink2)
             }
+            SavedLoginsSection(store: model.savedLogins)
             VStack(alignment: .leading, spacing: Spacing.s2) {
                 SectionLabel("What you've allowed")
                 if store.grants.isEmpty {
@@ -410,5 +411,77 @@ private struct UsageTab: View {
                 SkeletonRows(count: 3)
             }
         }
+    }
+}
+
+/// Saved logins: each one is typed only on its https site, from the Keychain or 1Password, after an approval at this Mac.
+private struct SavedLoginsSection: View {
+    @Bindable var store: SavedLoginsStore
+    @Environment(\.heronTheme) private var theme
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: Spacing.s2) {
+            SectionLabel("Saved logins")
+            Text(SavedLoginCopy.intro).font(HeronFont.callout).foregroundStyle(theme.ink2).fixedSize(horizontal: false, vertical: true)
+            if store.logins.isEmpty {
+                Text("None yet. Without one, Heron hands you the browser to sign in yourself.").foregroundStyle(theme.ink2)
+            } else {
+                RowGroup {
+                    ForEach(Array(store.logins.enumerated()), id: \.element.id) { i, login in
+                        if i > 0 { RowDivider() }
+                        HStack {
+                            VStack(alignment: .leading, spacing: 1) {
+                                Text(login.label).foregroundStyle(theme.ink)
+                                Text(SavedLoginCopy.row(login)).font(HeronFont.callout).foregroundStyle(theme.ink2)
+                            }
+                            Spacer()
+                            Button("Remove") { store.askToRemove(login) }.buttonStyle(HButtonStyle(.secondary))
+                                .accessibilityLabel("Remove \(login.label)")
+                        }
+                    }
+                }
+            }
+            if let pending = store.pendingRemoval {
+                HStack(spacing: Spacing.s3) {
+                    Text(SavedLoginCopy.removalSentence(pending)).foregroundStyle(theme.ink).fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: 0)
+                    Button("Cancel") { store.cancelRemoval() }.buttonStyle(HButtonStyle(.secondary))
+                    Button("Remove") { Task { await store.confirmRemoval() } }.buttonStyle(HButtonStyle(.danger))
+                }
+            }
+            VStack(alignment: .leading, spacing: Spacing.s2) {
+                HStack(spacing: Spacing.s2) {
+                    TextField("Name, such as Work GitHub", text: $store.draftLabel).textFieldStyle(.roundedBorder)
+                    TextField("id, such as work-github", text: $store.draftID).textFieldStyle(.roundedBorder).frame(maxWidth: 180)
+                }
+                TextField("https://github.com", text: $store.draftSite).textFieldStyle(.roundedBorder)
+                HStack(spacing: Spacing.s2) {
+                    Picker("Kept in", selection: $store.draftUsesOnePassword) {
+                        Text("Keychain").tag(false)
+                        Text("1Password").tag(true)
+                    }.pickerStyle(.segmented).frame(maxWidth: 200)
+                    TextField(store.draftUsesOnePassword ? "1Password item" : "Keychain item name", text: $store.draftItem).textFieldStyle(.roundedBorder)
+                    TextField(store.draftUsesOnePassword ? "Vault (optional)" : "Account (optional)", text: $store.draftAccount).textFieldStyle(.roundedBorder).frame(maxWidth: 160)
+                }
+                HStack {
+                    Spacer()
+                    Button("Add login") { Task { await store.add() } }.buttonStyle(HButtonStyle(.primary)).disabled(store.isSaving)
+                }
+                if let error = store.error {
+                    Text(error).font(HeronFont.callout).foregroundStyle(theme.danger).fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            VStack(alignment: .leading, spacing: Spacing.s2) {
+                SectionLabel("Forget a site in Heron's browser")
+                HStack(spacing: Spacing.s2) {
+                    TextField("https://github.com", text: $store.forgetSite).textFieldStyle(.roundedBorder)
+                    Button("Forget site") { Task { await store.forget() } }.buttonStyle(HButtonStyle(.secondary))
+                }
+                if let note = store.forgetNote {
+                    Text(note).font(HeronFont.callout).foregroundStyle(theme.ink2)
+                }
+            }
+        }
+        .task { await store.load() }
     }
 }

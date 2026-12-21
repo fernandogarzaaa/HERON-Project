@@ -194,6 +194,13 @@ public final class ManagedCoreClient: CoreClientProtocol, @unchecked Sendable {
     }
     public func removeAPIKey() async throws { try await current().removeAPIKey() }
     public func setAwareness(_ enabled: Bool) async throws { try await current().setAwareness(enabled) }
+    public func browserWaiting() async throws -> BrowserWaiting? { try await current().browserWaiting() }
+    public func handBrowserBack() async throws { try await current().handBrowserBack() }
+    @discardableResult
+    public func forgetBrowserSite(_ site: String) async throws -> Int { try await current().forgetBrowserSite(site) }
+    public func savedLogins() async throws -> [SavedLogin] { try await current().savedLogins() }
+    public func saveLogin(_ login: SavedLogin) async throws -> [SavedLogin] { try await current().saveLogin(login) }
+    public func deleteLogin(id: String) async throws -> [SavedLogin] { try await current().deleteLogin(id: id) }
     public func grants() async throws -> [Grant] { try await current().grants() }
     public func revokeGrant(rule: String) async throws { try await current().revokeGrant(rule: rule) }
     public func recipes() async throws -> [RecipeSummary] { try await current().recipes() }
