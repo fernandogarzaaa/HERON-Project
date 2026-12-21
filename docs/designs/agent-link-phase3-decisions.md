@@ -25,6 +25,7 @@ how to undo it.
 | D16 | Without the compiled models in the app, identity is off and Settings says so; look frames come from the identity camera, so "look at this" needs the models too. | A look needs the owner present, which needs a face score, which needs the face model. | None. |
 | D17 | The look card names the endpoint's host for the default `http` provider ("OpenRouter", "OpenAI", or the host), not "http". | Found in the live run: "Send one camera frame to http?" doesn't tell the owner where the frame goes. | None. |
 | D18 | Enrollment JSON shows thresholds rounded to 4 places (0.45). The version hash still uses the exact f32 bits. | Found in the live run: it showed 0.44999998807907104. | None. |
+| D19 | In-memory stores (tests and evals only) read with `PRAGMA read_uncommitted`. Files on disk are unchanged. | macOS CI failed once on `stopped_run_rehashes_without_a_notice` with "database table is locked: audit". The same failure is on an older branch (07dc935), so it predates this work. SQLite's shared cache answers a reader at once while a table is being written, and `busy_timeout` doesn't cover that. `an_in_memory_read_during_a_write_is_not_refused` reproduces the exact error without the fix. | Drop the pragma if in-memory stores stop using a shared cache. |
 
 ## What was checked, and how
 
