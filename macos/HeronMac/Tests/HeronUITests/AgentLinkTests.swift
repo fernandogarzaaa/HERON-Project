@@ -236,9 +236,12 @@ final class AgentLinkTests: XCTestCase {
         XCTAssertNil(out.fallbackReason)
         XCTAssertFalse(out.isSpeaking)
         XCTAssertEqual(engine.idles, 1, "the speaker is let go once there is nothing more to say")
-        // Each sentence is its own request, so each has its own span.
+        // Each sentence is its own request, so each has its own span. The next sentence is rendered while the one
+        // before it plays, so the two requests race each other to the client and may arrive in either order.
         await out.speak("One. Two.")
-        XCTAssertEqual(preview.speakRequests.map(\.text), ["Good morning.", "One.", "Two."])
+        let texts = preview.speakRequests.map(\.text)
+        XCTAssertEqual(texts.first, "Good morning.")
+        XCTAssertEqual(texts.dropFirst().sorted(), ["One.", "Two."])
         XCTAssertEqual(engine.scheduled.count, 3)
     }
 
