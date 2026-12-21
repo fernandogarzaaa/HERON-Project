@@ -1606,15 +1606,16 @@ pub(crate) mod tests {
             let asked = camera_app(&agent.cfg.home, true);
             let mut s = Session::create(&agent.store, "").unwrap();
             assert_eq!(agent.run_turn(&mut s, "look at this", &null_sink()).await.unwrap(), "It says hello.");
-            let reqs = approver.0.lock().unwrap();
-            assert_eq!(reqs.len(), 1, "{mode:?}: asked once");
-            assert!(reqs[0].once_only && !reqs[0].can_session() && !reqs[0].can_always(), "{mode:?}: answered for this look only");
-            assert_eq!(reqs[0].detail, "Send one camera frame to openrouter?");
+            {
+                let reqs = approver.0.lock().unwrap();
+                assert_eq!(reqs.len(), 1, "{mode:?}: asked once");
+                assert!(reqs[0].once_only && !reqs[0].can_session() && !reqs[0].can_always(), "{mode:?}: answered for this look only");
+                assert_eq!(reqs[0].detail, "Send one camera frame to openrouter?");
+            }
             assert_eq!(*asked.lock().unwrap(), 1, "{mode:?}: one frame");
             assert!(!llm.requests.lock().unwrap()[1].messages.iter().all(|m| m.images.is_empty()), "{mode:?}: the frame reached the model");
             // A second look in the same conversation asks again: the "session" answer granted nothing.
             llm.responses.lock().unwrap().extend([ScriptedLlm::tool_call(crate::link::look::TOOL, json!({})), Message::assistant("Again.")]);
-            drop(reqs);
             agent.run_turn(&mut s, "look again", &null_sink()).await.unwrap();
             assert_eq!(approver.0.lock().unwrap().len(), 2, "{mode:?}: asked again");
         }
@@ -1895,6 +1896,7 @@ pub(crate) mod tests {
             ("web_fetch", json!({"url": "https://example.com/page"}), NetworkRead),
             ("web_fetch", json!({"url": "https://example.com/page?leak=1"}), NetworkEgress),
             ("web_search", json!({"query": "x"}), NetworkEgress),
+            ("camera_look", json!({}), NetworkEgress),
             ("remember", json!({"content": "x"}), LocalStateWrite),
             ("recall", json!({"query": "x"}), LocalRead),
             ("recall_unconfirmed", json!({"query": "x"}), LocalRead),

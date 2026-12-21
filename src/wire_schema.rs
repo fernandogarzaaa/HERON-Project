@@ -109,6 +109,9 @@ pub struct SpokenUtteranceWire {
     pub end_ms: i64,
     pub heron_speaking: bool,
     pub last_playback_end_ms: Option<i64>,
+    /// Face and voice scores for the phrase (Agent Link U10): `faces_min`, `faces_max`, `face_span_ms`,
+    /// `face_score`, `voice_score`, `face_samples`, `enrollment_version`. Numbers only, never a frame or audio.
+    pub evidence: Option<serde_json::Value>,
 }
 
 #[derive(Serialize, JsonSchema)]

@@ -282,10 +282,14 @@ pub(super) async fn post_enrollment(State(st): super::S, Json(body): Json<Value>
 /// there is none.
 pub(super) async fn get_enrollment(State(st): super::S) -> super::ApiResult {
     let key = enrollment_key(&st)?;
-    Ok(Json(match crate::link::enrollment::load(&st.app.store, &key) {
+    // `owner_verdict` is "Trust my verified voice", so Settings shows the switch as the core has it.
+    let owner_verdict = st.app.cfg().agent.link_owner_verdict;
+    let mut body = match crate::link::enrollment::load(&st.app.store, &key) {
         Some(stored) => stored.to_json(),
         None => json!({"enrolled": false}),
-    }))
+    };
+    body["owner_verdict"] = json!(owner_verdict);
+    Ok(Json(body))
 }
 
 /// "Delete my face and voice data".

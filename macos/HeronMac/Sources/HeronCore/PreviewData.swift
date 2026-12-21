@@ -258,6 +258,13 @@ struct PreviewData {
     var presencePostsHeld = false
     var pauseRequests: [Bool] = []
     var muteRequests: [Int] = []
+    /// `GET`/`POST`/`DELETE /api/link/enrollment`, as the core keeps it, and "Trust my verified voice".
+    var enrollment: LinkEnrollment?
+    var trustVerifiedVoice = false
+    var enrollmentCount = 0
+    /// Every frame posted to `/api/voice/look/{id}`, and the ids the core still takes.
+    var lookFrames: [(id: String, bytes: Int)] = []
+    var openLookIDs: Set<String> = []
     /// When spoken alerts are muted until, on the wall clock in milliseconds. Nil when they are not.
     var mutedUntilMs: Int64?
 

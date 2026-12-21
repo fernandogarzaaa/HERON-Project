@@ -1007,7 +1007,7 @@ use super::voice::MAX_SPEAK_CHARS;
             cfg.agent.link_owner_verdict = true;
         })
         .await;
-        assert_eq!(h.json("GET", "/link/enrollment", Value::Null).await, json!({"enrolled": false}));
+        assert_eq!(h.json("GET", "/link/enrollment", Value::Null).await, json!({"enrolled": false, "owner_verdict": true}), "Settings sees the switch as the core has it");
         let version = h.json("POST", "/link/enrollment", enrollment_body()).await["enrollment_version"].as_str().unwrap().to_string();
         assert_eq!(version.len(), 64);
         let stored = h.json("GET", "/link/enrollment", Value::Null).await;
@@ -1046,7 +1046,7 @@ use super::voice::MAX_SPEAK_CHARS;
         assert_eq!(h.send("POST", "/link/enrollment", other).await.status, 400);
         assert_eq!(h.send("POST", "/link/enrollment", enrollment_body()).await.status, 200);
         assert_eq!(h.send("DELETE", "/link/enrollment", Value::Null).await.status, 204);
-        assert_eq!(h.json("GET", "/link/enrollment", Value::Null).await, json!({"enrolled": false}));
+        assert_eq!(h.json("GET", "/link/enrollment", Value::Null).await, json!({"enrolled": false, "owner_verdict": false}));
         assert_eq!(h.send("GET", "/link/enrollment", Value::Null).await.status, 200);
         assert_eq!(h.send_with_token("GET", "/link/enrollment", Value::Null, None).await.status, 401, "the templates need the token");
     }
@@ -1062,7 +1062,7 @@ use super::voice::MAX_SPEAK_CHARS;
         h.json("POST", "/settings", json!({"agent_link": false})).await;
         assert!(h.app.store.kv_get(crate::link::enrollment::KV_KEY).is_none(), "templates deleted with the switch");
         h.json("POST", "/settings", json!({"agent_link": true})).await;
-        assert_eq!(h.json("GET", "/link/enrollment", Value::Null).await, json!({"enrolled": false}), "on again starts with enrollment");
+        assert_eq!(h.json("GET", "/link/enrollment", Value::Null).await, json!({"enrolled": false, "owner_verdict": false}), "on again starts with enrollment");
     }
 
     #[tokio::test]
