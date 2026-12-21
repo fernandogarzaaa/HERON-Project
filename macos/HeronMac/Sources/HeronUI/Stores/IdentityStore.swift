@@ -238,8 +238,14 @@ public final class IdentityStore {
         guard clock() - asked <= Self.lookExpiryMs else { return }
         do {
             try await client.postLookFrame(id: id, jpeg: jpeg)
-            sentFrameUntilMs = clock() + Self.sentFrameMs
+            let until = clock() + Self.sentFrameMs
+            sentFrameUntilMs = until
             shutter()
+            // Time passing alone redraws nothing: clearing the value takes "Sent a frame" out of the menu bar.
+            Task { [weak self] in
+                try? await Task.sleep(for: .milliseconds(Self.sentFrameMs))
+                if let self, self.sentFrameUntilMs == until { self.sentFrameUntilMs = nil }
+            }
         } catch {
             self.error = describe(error)
         }

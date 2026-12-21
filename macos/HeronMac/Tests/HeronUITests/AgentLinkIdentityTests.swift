@@ -234,10 +234,14 @@ extension AgentLinkTests {
         let shutters = Counter()
         let (identity, _) = identityRig(preview, clock: clock, shutter: { shutters.n += 1 })
         let rig = LinkRig(preview: preview, now: identityNow)
-        XCTAssertNotEqual(rig.store.statusText, "Sent a frame")
+        let link = AgentLinkStore(client: preview, observer: rig.observer, listener: rig.listener, audio: rig.audio,
+                                  permissions: rig.permissions, watcher: rig.watcher, identity: identity,
+                                  defaults: rig.defaults, tickEvery: nil)
+        XCTAssertNotEqual(link.statusText, "Sent a frame")
         preview.openLook(id: "look-2")
 
         await identity.lookRequested(id: "look-2")
+        XCTAssertEqual(link.statusText, "Sent a frame", "the menu bar line says so")
 
         XCTAssertTrue(identity.showsSentAFrame)
         XCTAssertEqual(shutters.n, 1, "the shutter sound plays when a frame leaves")
