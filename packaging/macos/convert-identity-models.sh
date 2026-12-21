@@ -27,8 +27,8 @@ VOICE_SHA256="9fea6516d7ad6bf0a76c7689f5a49b65d330fad6dde96c91bb4435ffbfe056a1"
 # Public speech for the fixed voice centering mean (CC BY 4.0). dev-clean, so the test-clean set
 # the measurement protocol uses for impostor trials stays unseen.
 SPEECH_URL="https://www.openslr.org/resources/12/dev-clean.tar.gz"
-# Pinned from the first conversion run (OpenSLR publishes MD5 only); empty means "print it".
-SPEECH_SHA256="${HERON_SPEECH_SHA256:-}"
+# Matches the SHA-256 in torchaudio 2.8.0 datasets/librispeech.py _CHECKSUMS (checked 2026-12-21).
+SPEECH_SHA256="${HERON_SPEECH_SHA256:-76f87d090650617fca0cac8f88b9416e0ebf80350acb97b343a85fa903728ab3}"
 
 if [ "$(uname -s)" != Darwin ] || [ "$(uname -m)" != arm64 ]; then
   echo "convert-identity-models.sh needs an Apple Silicon Mac (Core ML parity and coremlcompiler)." >&2

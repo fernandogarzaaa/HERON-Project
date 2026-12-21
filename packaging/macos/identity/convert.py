@@ -94,6 +94,29 @@ def to_torch(onnx_path):
     return convert(onnx.load(onnx_path)).eval()
 
 
+def register_prod():
+    """coremltools 9.0 has no converter for aten::prod. onnx2torch turns the
+    WeSpeaker graph's ReduceProd (a product of shape entries in a dynamic
+    reshape) into torch.prod, so map it onto MIL reduce_prod."""
+    from coremltools.converters.mil import Builder as mb
+    from coremltools.converters.mil.frontend.torch.ops import _get_inputs
+    from coremltools.converters.mil.frontend.torch.torch_op_registry import _TORCH_OPS_REGISTRY, register_torch_op
+
+    if "prod" in _TORCH_OPS_REGISTRY:
+        return
+
+    @register_torch_op
+    def prod(context, node):
+        inputs = _get_inputs(context, node, min_expected=1)
+        x = inputs[0]
+        kwargs = {}
+        # aten::prod(x, dtype) reduces everything; aten::prod(x, dim, keepdim, dtype) one axis.
+        if len(inputs) >= 3 and inputs[1] is not None and inputs[1].val is not None:
+            kwargs["axes"] = [int(inputs[1].val)]
+            kwargs["keep_dims"] = bool(inputs[2].val) if inputs[2] is not None else False
+        context.add(mb.reduce_prod(x=x, name=node.name, **kwargs))
+
+
 def onnx_session(path):
     import onnxruntime as ort
 
@@ -154,6 +177,7 @@ def convert_voice(onnx_path, out_dir, speech_archive):
     model = to_torch(onnx_path)
     example = torch.from_numpy(fbank(test_waveform(2.0))[None])
     traced = torch.jit.trace(model, example)
+    register_prod()
     shape = ct.Shape(shape=(1, ct.RangeDim(lower_bound=50, upper_bound=3000, default=200), 80))
     mlmodel = ct.convert(traced, inputs=[ct.TensorType(name="feats", shape=shape)], outputs=[ct.TensorType(name="embedding")],
                          convert_to="mlprogram", compute_precision=ct.precision.FLOAT32, minimum_deployment_target=ct.target.macOS13)
