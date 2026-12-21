@@ -1854,3 +1854,91 @@ fn bot_connect_teams_asks_for_the_app_id_and_tenant_id_unless_given() {
     assert!(!stderr.contains("teams_app_id: ") && !stderr.contains("teams_tenant_id: "), "settings given as flags are not asked again: {stderr}");
     assert!(stderr.contains("teams_client_secret"), "{stderr}");
 }
+
+// ---------- Agent Link, Phase 3: speech, presence, identity and "look at this" ----------
+
+#[tokio::test]
+async fn api_speak_streams_pcm_or_reports_unavailable() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = scripted_app(dir.path(), vec![], |_| {}).await;
+    let api = serve(app).await;
+    assert_eq!(api.get("/voice/speak?text=").send().await.unwrap().status(), 400, "empty text");
+    let reply = api.get("/voice/speak?text=Hello%20there.").send().await.unwrap();
+    match reply.status().as_u16() {
+        // Kokoro is linked and its model is present: 16-bit mono PCM at 24 kHz.
+        200 => {
+            let kind = reply.headers()["content-type"].to_str().unwrap().to_string();
+            assert!(kind.starts_with("audio/L16") && kind.contains("rate=24000"), "{kind}");
+            let pcm = reply.bytes().await.unwrap();
+            assert!(!pcm.is_empty() && pcm.len() % 2 == 0, "{} bytes", pcm.len());
+        }
+        // Otherwise a reason the Mac app shows while it uses the system voice.
+        503 => {
+            let body: Value = reply.json().await.unwrap();
+            assert!(body["reason"].as_str().is_some_and(|r| !r.is_empty()), "{body}");
+        }
+        other => panic!("GET /voice/speak answered {other}"),
+    }
+}
+
+#[tokio::test]
+async fn api_presence_is_not_persisted() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = scripted_app(dir.path(), vec![], |cfg| cfg.agent.agent_link = true).await;
+    let api = serve(app.clone()).await;
+    let mut events = api.events(None).await;
+    assert_eq!(api.status_of_post("/presence", json!({"faces": 1, "face_score": null, "enrollment_version": null})).await, 204);
+    let seen = events.until("presence").await.pop().unwrap();
+    assert_eq!((seen["faces"].as_u64(), seen["owner"].as_bool()), (Some(1), Some(false)), "{seen}");
+    // Nothing about who sat at the desk reaches heron.db: no kv row, no audit row.
+    let db = rusqlite::Connection::open(dir.path().join("home/heron.db")).unwrap();
+    let kv: Vec<String> = db.prepare("SELECT k FROM kv").unwrap().query_map([], |r| r.get(0)).unwrap().map(|r| r.unwrap()).collect();
+    assert!(kv.iter().all(|k| !k.contains("presence") && !k.starts_with("link:face")), "{kv:?}");
+    assert!(app.store.audit_log(50).unwrap().iter().all(|r| !r.tool.contains("presence")));
+    // A core started on the same database knows nobody is there.
+    let again = scripted_app(dir.path(), vec![], |cfg| cfg.agent.agent_link = true).await;
+    assert!(!again.link.presence.current(heron::link::clock::now_ms()).present());
+    assert_eq!(api.status_of_post("/presence", json!({"faces": "one"})).await, 400);
+}
+
+/// The whole "look at this" path over HTTP, with this test as the Mac app: enroll, report the owner
+/// at the desk, ask to look, approve the card, answer the `look_request` with one JPEG.
+#[tokio::test]
+async fn api_look_at_this_end_to_end() {
+    use heron::link::enrollment::*;
+    let dir = tempfile::tempdir().unwrap();
+    let script = vec![ScriptedLlm::tool_call(heron::link::look::TOOL, json!({})), Message::assistant("The letter says the contract is signed.")];
+    let app = scripted_app(dir.path(), script, |cfg| {
+        cfg.agent.agent_link = true;
+        cfg.llm.provider = "openrouter".into();
+    })
+    .await;
+    heron::risk_notice::accept_current(&app.store).unwrap();
+    let api = serve(app.clone()).await;
+    let v = |dim: usize, k: f32| (0..dim).map(|i| ((i as f32 + 1.0) * k).sin()).collect::<Vec<f32>>();
+    let enrolled = api.post_json("/link/enrollment", json!({"face": v(FACE_DIM, 0.3), "voice": v(VOICE_DIM, 0.5), "models": {"face": FACE_MODEL, "voice": VOICE_MODEL, "face_sha256": "c".repeat(64), "voice_sha256": "d".repeat(64)}})).await;
+    let version = enrolled["enrollment_version"].as_str().unwrap().to_string();
+    assert_eq!(api.status_of_post("/presence", json!({"faces": 1, "face_score": 0.8, "enrollment_version": version})).await, 204);
+
+    let mut bus = api.events(None).await;
+    let mut chat = api.chat(json!({"message": "Heron, look at this. What does it say?"})).await;
+    let sid = chat.next().await.unwrap()["id"].as_str().unwrap().to_string();
+    let card = chat.until("approval").await.pop().unwrap();
+    assert_eq!((card["tool"].as_str(), card["detail"].as_str()), (Some("camera_look"), Some("Send one camera frame to openrouter?")), "{card}");
+    api.approve(&card["id"], "once").await;
+    let ask = bus.until("look_request").await.pop().unwrap();
+    let id = ask["id"].as_str().unwrap().to_string();
+    let jpeg = vec![0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, b'J', b'F', b'I', b'F'];
+    let post = |id: &str, body: Vec<u8>| api.post(&format!("/voice/look/{id}")).header("content-type", "image/jpeg").body(body).send();
+    assert_eq!(post(&id, jpeg.clone()).await.unwrap().status(), 204);
+    assert_eq!(post(&id, jpeg.clone()).await.unwrap().status(), 410, "single use");
+    assert_eq!(post("not-an-id", jpeg.clone()).await.unwrap().status(), 404);
+    assert_eq!(post(&id, b"GIF89a".to_vec()).await.unwrap().status(), 400, "only a JPEG");
+    assert_eq!(post(&id, vec![0xff; heron::link::look::MAX_FRAME_BYTES + 10]).await.unwrap().status(), 413);
+    let rest = chat.all().await;
+    assert_eq!(find(&rest, "done")["text"], "The letter says the contract is signed.");
+    // The conversation is tainted by the frame, and heron.db holds only its label.
+    assert!(app.store.kv_get(&format!("tainted:{sid}")).is_some());
+    let stored = serde_json::to_string(&app.store.load_messages(&sid).unwrap()).unwrap();
+    assert!(stored.contains("[camera frame sent to openrouter]") && !stored.contains("/9j/"), "{stored}");
+}

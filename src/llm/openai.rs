@@ -66,6 +66,12 @@ impl HttpLlm {
             let mut value = serde_json::to_value(m).unwrap_or_else(|_| json!({}));
             if let Some(obj) = value.as_object_mut() {
                 obj.remove("thinking");
+                // A message carrying a camera frame is sent as a content array: its text, then the image.
+                if !m.images.is_empty() {
+                    let mut parts = vec![json!({"type": "text", "text": m.text()})];
+                    parts.extend(m.images.iter().map(|i| json!({"type": "image_url", "image_url": {"url": i.data_url()}})));
+                    obj.insert("content".into(), Value::Array(parts));
+                }
             }
             value
         }).collect()
@@ -274,6 +280,7 @@ impl StreamAccumulator {
                 tool_call_id: None,
                 thinking: Vec::new(),
                 cache_prefix: None,
+                images: vec![],
             },
             usage: self.usage,
             model: model.to_string(),
@@ -479,6 +486,27 @@ mod tests {
         assert!(!raw.contains("sig-hide"), "{body}");
         assert_eq!(body["messages"][0]["content"], "ready");
         assert!(body["messages"][0].get("thinking").is_none(), "{body}");
+    }
+
+    #[test]
+    fn image_part_encodes_as_data_url() {
+        let llm = http_llm("https://api.openai.com/v1");
+        let frame = crate::llm::ImagePart { mime: "image/jpeg".into(), data: vec![0xff, 0xd8, 0xff, 0xe0] };
+        let message = crate::link::look::frame_message("openrouter", frame.clone());
+        let req = ChatRequest { messages: vec![Message::user("look"), message.clone()], ..Default::default() };
+        let body = llm.chat_body("m", &req);
+        assert_eq!(body["messages"][0]["content"], "look", "a message without images stays a string");
+        let parts = body["messages"][1]["content"].as_array().expect("a content array");
+        assert_eq!(parts[0]["type"], "text");
+        assert!(parts[0]["text"].as_str().unwrap().contains("[camera frame sent to openrouter]"));
+        assert_eq!(parts[1], json!({"type": "image_url", "image_url": {"url": "data:image/jpeg;base64,/9j/4A=="}}));
+        assert_eq!(frame.data_url(), "data:image/jpeg;base64,/9j/4A==");
+        // Stored, the message keeps only its text: the frame is never serialized.
+        let stored = serde_json::to_string(&message).unwrap();
+        assert!(!stored.contains("/9j/") && !stored.contains("images"), "{stored}");
+        let back: Message = serde_json::from_str(&stored).unwrap();
+        assert!(back.images.is_empty());
+        assert_eq!(format!("{frame:?}"), "ImagePart(image/jpeg, 4 bytes)");
     }
 }
 

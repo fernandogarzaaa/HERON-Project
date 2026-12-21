@@ -7,6 +7,8 @@
 
 pub mod addressing;
 pub mod clock;
+pub mod enrollment;
+pub mod look;
 pub mod presence;
 pub mod speak_first;
 pub mod triage;
@@ -107,10 +109,12 @@ impl LinkState {
     }
 }
 
-/// The enrollment the verdict checks against. Enrollment is stored with identity (U9); until then
-/// there is none, so no turn can be verified.
-pub fn current_enrollment(_store: &Store) -> Option<Enrollment> {
-    None
+/// The enrollment the verdict and presence check against: the sealed templates in kv, opened with
+/// the field key of `home`. None when the owner has not enrolled, or the key cannot open them, so
+/// no turn can be verified.
+pub fn current_enrollment(store: &Store, home: &std::path::Path) -> Option<Enrollment> {
+    let key = crate::config::Config::database_key(home).ok()?;
+    enrollment::load(store, &key).map(|stored| stored.enrollment())
 }
 
 #[derive(Deserialize)]

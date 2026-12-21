@@ -233,6 +233,13 @@ pub(crate) mod tests {
         }
     }
 
+    /// [`passing`] from the desk, scored against the enrollment `version`.
+    pub(crate) fn passing_with_version(version: &str) -> UtteranceInput {
+        let mut input = passing(Source::Desk);
+        input.evidence.as_mut().unwrap().enrollment_version = version.into();
+        input
+    }
+
     fn decide(input: &UtteranceInput) -> Verdict {
         verdict(input, Some(&enrollment()), NOW, true)
     }

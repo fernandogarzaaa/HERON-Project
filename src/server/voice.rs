@@ -237,10 +237,61 @@ pub(super) async fn voice_utterance(State(st): super::S, Json(body): Json<Value>
         return Err(super::ApiError(StatusCode::PRECONDITION_REQUIRED, "risk_notice_not_accepted".into()));
     }
     let now = crate::link::clock::now_ms();
-    let enrollment = crate::link::current_enrollment(&st.app.store);
+    let enrollment = crate::link::current_enrollment(&st.app.store, &st.app.cfg().home);
     let routed = crate::link::route_utterance(&st.app.store, &input, enrollment.as_ref(), now, link, crate::link::verdict::verdict).map_err(utterance_error)?;
     let first = json!({"type": "verdict", "verdict": routed.verdict.label(), "reason": routed.verdict.reason(), "session_id": routed.session.id});
     Ok(super::chat::launch_run(&st, routed.session, routed.message, true, Some(first)))
+}
+
+/// The one camera frame a `look_request` asked for: raw JPEG, at most 2 MB, once per id, within 5 s.
+pub(super) async fn post_look(State(st): super::S, axum::extract::Path(id): axum::extract::Path<String>, body: axum::body::Bytes) -> std::result::Result<StatusCode, super::ApiError> {
+    use crate::link::look;
+    if body.len() > look::MAX_FRAME_BYTES {
+        return Err(super::ApiError(StatusCode::PAYLOAD_TOO_LARGE, "A camera frame can be at most 2 MB.".into()));
+    }
+    if !body.starts_with(&[0xff, 0xd8, 0xff]) {
+        return Err(super::bad("A camera frame must be a JPEG."));
+    }
+    match look::broker(&st.app.cfg().home).deliver(&id, body.to_vec(), crate::link::clock::now_ms()) {
+        Ok(()) => Ok(StatusCode::NO_CONTENT),
+        Err(look::Refused::Unknown) => Err(super::ApiError(StatusCode::NOT_FOUND, "No look asked for this frame.".into())),
+        Err(look::Refused::Gone) => Err(super::ApiError(StatusCode::GONE, "This look already has its frame or expired.".into())),
+    }
+}
+
+/// The field key that seals the enrollment, from the core's home.
+fn enrollment_key(st: &super::ServerState) -> std::result::Result<String, super::ApiError> {
+    crate::config::Config::database_key(&st.app.cfg().home).map_err(|e| super::ApiError(StatusCode::INTERNAL_SERVER_ERROR, format!("cannot read the field key: {e:#}")))
+}
+
+/// Enroll the owner: the Mac app posts the averaged face and voice embeddings it computed with the
+/// pinned models. The core seals them with the field key and answers the `enrollment_version` that
+/// every later utterance and presence report must carry. Refused while Agent Link is off.
+pub(super) async fn post_enrollment(State(st): super::S, Json(body): Json<Value>) -> super::ApiResult {
+    let req = crate::link::enrollment::parse(&body).map_err(|e| super::bad(&e))?;
+    if !st.app.cfg().agent.agent_link {
+        return Err(super::ApiError(StatusCode::CONFLICT, "Agent Link is off, so there is nothing to enroll for.".into()));
+    }
+    let key = enrollment_key(&st)?;
+    let version = crate::link::enrollment::save(&st.app.store, &key, &req).map_err(|e| super::ApiError(StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")))?;
+    Ok(Json(json!({"enrollment_version": version})))
+}
+
+/// What the Mac app scores against: the templates, the thresholds and whether a model or threshold
+/// changed since enrollment (`stale`, Settings then offers Re-enroll). `{"enrolled": false}` when
+/// there is none.
+pub(super) async fn get_enrollment(State(st): super::S) -> super::ApiResult {
+    let key = enrollment_key(&st)?;
+    Ok(Json(match crate::link::enrollment::load(&st.app.store, &key) {
+        Some(stored) => stored.to_json(),
+        None => json!({"enrolled": false}),
+    }))
+}
+
+/// "Delete my face and voice data".
+pub(super) async fn delete_enrollment(State(st): super::S) -> std::result::Result<StatusCode, super::ApiError> {
+    crate::link::enrollment::delete(&st.app.store).map_err(|e| super::ApiError(StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")))?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 pub(super) fn routes() -> Router<Arc<super::ServerState>> {
@@ -251,5 +302,7 @@ pub(super) fn routes() -> Router<Arc<super::ServerState>> {
         .route("/presence", post(post_presence))
         .route("/link/mute", post(link_mute))
         .route("/link/pause", post(link_pause))
+        .route("/voice/look/{id}", post(post_look).layer(axum::extract::DefaultBodyLimit::max(crate::link::look::MAX_FRAME_BYTES + 1)))
+        .route("/link/enrollment", post(post_enrollment).get(get_enrollment).delete(delete_enrollment))
         .route("/voices", get(list_voices))
 }
