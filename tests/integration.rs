@@ -681,6 +681,21 @@ async fn browser_reads_pages_follows_links_and_fills_in_forms() {
     let again = run("browser_read", json!({})).await.unwrap();
     assert!(again.contains("Good evening, Ada"));
     assert!(run("browser_click", json!({"id": 99})).await.is_err());
+    // A saved login is never typed on a plain http:// page, even when the owner bound one to this
+    // host and approved the fill. It is refused before the Keychain or 1Password is asked.
+    {
+        use heron::login_broker::*;
+        let port = url::Url::parse(&base).unwrap().port().unwrap();
+        let site = format!("https://127.0.0.1:{port}");
+        let mut reg = Registry::default();
+        reg.put(LoginEntry { id: LoginRef::parse("test-site").unwrap(), label: "Test site".into(), site: SiteBinding { origin: Origin::parse(&site).unwrap() }, vault: VaultItem::Keychain { service: "heron-test-site-never-saved".into(), account: None } }).unwrap();
+        reg.save(&dir.path().join("home")).unwrap();
+        run("browser_open", json!({"url": format!("{base}/")})).await.unwrap();
+        let err = run("browser_fill_login", json!({"id": 3, "login": "test-site", "site": site})).await.unwrap_err().to_string();
+        assert!(err.contains("only on an https:// page") && err.contains("Nothing was read"), "{err}");
+        let err = run("browser_fill_login", json!({"id": 3, "login": "test-site", "site": "https://elsewhere.example"})).await.unwrap_err().to_string();
+        assert!(err.contains("different site"), "{err}");
+    }
     // Addresses that are not web pages are refused.
     assert!(run("browser_open", json!({"url": "file:///etc/passwd"})).await.is_err());
 
