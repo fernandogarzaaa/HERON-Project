@@ -2439,6 +2439,24 @@ use super::voice::MAX_SPEAK_CHARS;
     }
 
     #[tokio::test]
+    async fn handing_the_browser_back_does_not_pause_or_unpause_heron() {
+        let h = harness(scripted(vec![]), true, |_| {}).await;
+        let waiting = h.send("GET", "/browser/waiting", Value::Null).await.json().await;
+        assert_eq!(waiting["owner"], false);
+        assert!(waiting.get("waiting").is_some());
+        assert!(!h.app.paused());
+        let back = h.send("POST", "/browser/release", Value::Null).await.json().await;
+        assert_eq!(back["paused"], false, "a hand-back does not start a pause");
+        // A pause the owner set themselves is not lifted by handing the browser back.
+        h.app.set_paused(true);
+        let back = h.send("POST", "/browser/release", Value::Null).await.json().await;
+        assert_eq!(back["paused"], true);
+        h.app.set_paused(false);
+        assert!(!super::auth::another_device_may_call(&axum::http::Method::POST, "/api/browser/release"));
+        assert!(!super::auth::another_device_may_call(&axum::http::Method::GET, "/api/browser/waiting"));
+    }
+
+    #[tokio::test]
     async fn the_owner_manages_saved_logins_at_this_computer_only() {
         let h = harness(scripted(vec![]), true, |_| {}).await;
         let empty = h.send("GET", "/logins", Value::Null).await.json().await;
