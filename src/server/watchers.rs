@@ -73,6 +73,17 @@ pub(super) async fn browser_release(State(st): super::S) -> super::ApiResult {
     Ok(Json(json!({"owner": crate::browser::owner_has_window(), "paused": st.app.paused()})))
 }
 
+/// The owner's "forget this site": Heron's browser drops that site's cookies and stored data, so the
+/// next visit is signed out. It does not touch the owner's own browser or the saved login list.
+pub(super) async fn browser_forget(State(st): super::S, Json(b): Json<Value>) -> super::ApiResult {
+    let site = b.get("site").and_then(|v| v.as_str()).ok_or_else(|| super::bad("Name the site to forget."))?;
+    let parsed = url::Url::parse(site.trim()).map_err(|_| super::bad("That is not a web address."))?;
+    let host = parsed.host_str().unwrap_or("").to_string();
+    let removed = crate::browser::forget_site(&st.app.cfg(), site).await.map_err(|e| super::bad(&e.to_string()))?;
+    st.app.store.audit("", "browser_forget", &host, "allowed", &format!("{removed} cookies removed"));
+    Ok(Json(json!({"site": host, "cookies_removed": removed})))
+}
+
 /// The owner's saved logins: id, label, site and where the secret is kept. There is no secret here.
 pub(super) async fn list_logins(State(st): super::S) -> super::ApiResult {
     let registry = crate::login_broker::Registry::load(&st.app.cfg().home).map_err(|e| super::bad(&e.to_string()))?;
@@ -208,6 +219,7 @@ pub(super) fn routes() -> Router<Arc<super::ServerState>> {
         .route("/awareness", get(get_awareness).post(set_awareness).delete(clear_awareness))
         .route("/browser/handoff", post(browser_handoff))
         .route("/browser/release", post(browser_release))
+        .route("/browser/forget", post(browser_forget))
         .route("/logins", get(list_logins).post(put_login))
         .route("/logins/{id}", delete(delete_login))
         .route("/today", get(get_today))
