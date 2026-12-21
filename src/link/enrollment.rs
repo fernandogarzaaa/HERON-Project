@@ -90,7 +90,7 @@ pub struct Stored {
 
 impl Stored {
     pub fn enrollment(&self) -> Enrollment {
-        Enrollment { version: self.version.clone(), face_threshold: FACE_THRESHOLD, voice_threshold: VOICE_THRESHOLD }
+        Enrollment { version: self.version.clone(), face_threshold: FACE_THRESHOLD, voice_threshold: VOICE_THRESHOLD, stale: self.stale }
     }
 
     /// `GET /api/link/enrollment`: what the Mac app scores against. The templates travel only over
@@ -278,12 +278,51 @@ mod tests {
             crate::link::verdict::verdict(&input, Some(&loaded.enrollment()), crate::link::verdict::tests::NOW, true),
             crate::link::Verdict::Outside(crate::link::Reason::EnrollmentStale)
         );
+        // The recomputed version, which `GET /api/link/enrollment` shows, does not get around it.
+        let recomputed = crate::link::verdict::tests::passing_with_version(&loaded.version);
+        assert_eq!(
+            crate::link::verdict::verdict(&recomputed, Some(&loaded.enrollment()), crate::link::verdict::tests::NOW, true),
+            crate::link::Verdict::Outside(crate::link::Reason::EnrollmentStale)
+        );
+        let report = crate::link::presence::Report { faces: 1, face_score: Some(0.99), enrollment_version: Some(loaded.version.clone()) };
+        assert!(!crate::link::Presence::decide(&report, Some(&loaded.enrollment()), 0).owner, "nor does presence take it");
         // A fresh enrollment is not stale and passes the same check.
         let fresh = save(&store, &key(), &req).unwrap();
         let loaded = load(&store, &key()).unwrap();
         assert!(!loaded.stale);
         let input = crate::link::verdict::tests::passing_with_version(&fresh);
         assert_eq!(crate::link::verdict::verdict(&input, Some(&loaded.enrollment()), crate::link::verdict::tests::NOW, true), crate::link::Verdict::Owner);
+    }
+
+    /// Each reason on its own makes a record stale, even one whose version matches its contents.
+    #[test]
+    fn any_single_mismatch_makes_the_enrollment_stale() {
+        let good = request();
+        let with = |change: fn(&mut Request)| {
+            let mut r = good.clone();
+            change(&mut r);
+            r
+        };
+        let store = Store::in_memory().unwrap();
+        for (what, req) in [
+            ("face model", with(|r| r.models.face = "old-face".into())),
+            ("voice model", with(|r| r.models.voice = "old-voice".into())),
+            ("face length", with(|r| r.face.truncate(FACE_DIM - 1))),
+            ("voice length", with(|r| r.voice.truncate(VOICE_DIM - 1))),
+        ] {
+            save(&store, &key(), &req).unwrap();
+            assert!(load(&store, &key()).unwrap().stale, "{what}");
+        }
+        save(&store, &key(), &good).unwrap();
+        assert!(!load(&store, &key()).unwrap().stale);
+    }
+
+    #[test]
+    fn enrollment_json_shows_the_thresholds_as_written() {
+        let store = Store::in_memory().unwrap();
+        save(&store, &key(), &request()).unwrap();
+        let shown = load(&store, &key()).unwrap().to_json();
+        assert_eq!((&shown["face_threshold"], &shown["voice_threshold"]), (&json!(0.45), &json!(0.55)));
     }
 
     #[test]
@@ -306,6 +345,9 @@ mod tests {
         let mut zeros = body(&req);
         zeros["voice"] = json!(vec![0.0; VOICE_DIM]);
         assert!(parse(&zeros).unwrap_err().contains("all zeros"));
+        let mut negative = body(&req);
+        negative["voice"] = json!(vec![-0.5; VOICE_DIM]);
+        assert!(parse(&negative).is_ok(), "only a zero vector has no direction");
         let mut other = body(&req);
         other["models"]["face"] = json!("arcface");
         assert!(parse(&other).unwrap_err().contains(FACE_MODEL));

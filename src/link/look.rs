@@ -276,6 +276,10 @@ mod tests {
         assert_eq!(broker.deliver(&id, vec![0xff, 0xd8], 1_500), Ok(()));
         assert_eq!(rx.await.unwrap(), vec![0xff, 0xd8]);
         assert_eq!(broker.deliver(&id, vec![9], 1_600), Err(Refused::Gone), "a second post is refused");
+        // The last moment still counts, also after another request swept the old ids.
+        let (edge, _rx) = broker.request(5_000).unwrap();
+        let _ = broker.request(5_000 + EXPIRY_MS).unwrap();
+        assert_eq!(broker.deliver(&edge, vec![1], 5_000 + EXPIRY_MS), Ok(()));
         // Too late: refused, and the waiting tool gets nothing.
         let (late, rx) = broker.request(10_000).unwrap();
         assert_eq!(broker.deliver(&late, vec![1], 10_000 + EXPIRY_MS + 1), Err(Refused::Gone));
@@ -287,6 +291,24 @@ mod tests {
         let _ = broker.request(30_000).unwrap();
         let _ = broker.request(30_000 + EXPIRY_MS + 1).unwrap();
         assert_eq!(broker.pending_count(), 1, "the expired one was swept");
+    }
+
+    /// Remembered ids are bounded: at most 1,001 before the list starts again.
+    #[test]
+    fn spent_ids_are_bounded() {
+        let broker = LookBroker::default();
+        for i in 0..1_001 {
+            broker.cancel(&i.to_string());
+        }
+        assert_eq!(broker.deliver("0", vec![1], 0), Err(Refused::Gone), "still remembered");
+        broker.cancel("1001");
+        assert_eq!(broker.deliver("0", vec![1], 0), Err(Refused::Unknown), "started again");
+    }
+
+    #[test]
+    fn limits_and_refusal_text_are_as_documented() {
+        assert_eq!(MAX_FRAME_BYTES, 2_097_152);
+        assert_eq!(only_owner_text(), "Only the owner can ask me to look, and only while they are at the desk.");
     }
 
     #[test]
@@ -318,6 +340,9 @@ mod tests {
     fn vision_errors_are_recognised() {
         assert!(is_vision_rejection("HTTP 400 Bad Request: this model does not support image input"));
         assert!(is_vision_rejection("invalid content type: image_url is only supported by vision models"));
+        for one in ["400: image", "invalid image", "does not support image", "unsupported image", "bad request: image", "invalid: vision", "invalid: multimodal"] {
+            assert!(is_vision_rejection(one), "{one}");
+        }
         assert!(!is_vision_rejection("HTTP 429 rate limited"));
         assert!(!is_vision_rejection("HTTP 400: max_tokens too large"));
     }

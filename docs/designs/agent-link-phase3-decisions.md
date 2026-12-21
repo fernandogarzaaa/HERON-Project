@@ -20,20 +20,27 @@ how to undo it.
 | D11 | `identity.sha256` hashes the **compiled** `.mlmodelc` folders, and those hashes go to the core as `face_sha256`/`voice_sha256`. The ONNX pins are folded into the enrollment version by the core. | Any change to what the app actually runs makes the enrollment stale. | None. |
 | D12 | "Trust my verified voice" can't be switched on in the app until measured rates exist (`IdentityStore.measuredRates`, nil today). The core setting is unchanged. | The spike's go condition 5: the owner turns it on only after seeing the measured rates, including replay and photo. Nobody has run the measurement protocol yet. | Fill `measuredRates` from the measurement export once the protocol has been run. |
 | D13 | Thresholds stay at the spike's estimates (face 0.45, voice 0.55). | Measuring needs the owner, five other people and the replay setup; it can't be done from here. | U13's "Measured rates" section says what is still to measure. |
-| D14 | The Swift end-to-end voice check (Swift fbank, then Core ML) uses cosine ≥ 0.995 against the ONNX output on torchaudio's fbank; the model-only parity in `convert.py` is ≥ 0.999. | The end-to-end path adds the float32 FFT difference between Swift and torchaudio. `FbankTests` bounds that separately (largest difference < 0.05). | Tighten after the first macOS run shows the real numbers. |
+| D14 | The Swift end-to-end voice check (Swift fbank, then Core ML) uses cosine ≥ 0.995 against the ONNX output on torchaudio's fbank; the model-only parity in `convert.py` is ≥ 0.999. | The end-to-end path adds the float32 FFT difference between Swift and torchaudio. `FbankTests` bounds that separately (largest difference < 0.05). | Tighten once the test prints the measured cosine; it passed at this bound on macOS CI. |
 | D15 | A look request older than 5 s on arrival, or a frame that arrives after the 5 s expiry, posts nothing in the app (the core would answer 410 anyway). | Don't send a frame the core will refuse; the camera isn't even asked for a late id. | None. |
 | D16 | Without the compiled models in the app, identity is off and Settings says so; look frames come from the identity camera, so "look at this" needs the models too. | A look needs the owner present, which needs a face score, which needs the face model. | None. |
 | D17 | The look card names the endpoint's host for the default `http` provider ("OpenRouter", "OpenAI", or the host), not "http". | Found in the live run: "Send one camera frame to http?" doesn't tell the owner where the frame goes. | None. |
 | D18 | Enrollment JSON shows thresholds rounded to 4 places (0.45). The version hash still uses the exact f32 bits. | Found in the live run: it showed 0.44999998807907104. | None. |
 | D19 | In-memory stores (tests and evals only) read with `PRAGMA read_uncommitted`. Files on disk are unchanged. | macOS CI failed once on `stopped_run_rehashes_without_a_notice` with "database table is locked: audit". The same failure is on an older branch (07dc935), so it predates this work. SQLite's shared cache answers a reader at once while a table is being written, and `busy_timeout` doesn't cover that. `an_in_memory_read_during_a_write_is_not_refused` reproduces the exact error without the fix. | Drop the pragma if in-memory stores stop using a shared cache. |
+| D20 | The core itself refuses a stale enrollment (`Enrollment::stale`), for verdicts and for presence. | Found while closing the mutation gaps. `GET /api/link/enrollment` shows a stale record's recomputed version, and evidence naming that version would have passed. Only the app's own check stood in the way; the design says every verdict is `enrollment_stale` until re-enrollment. `enrollment_stale_after_model_change` now covers it. | None. |
 
 ## What was checked, and how
 
 *   Mutation checks (pstack "prove it works"): removing the `camera_look` once-only line made
     `camera_look_asks_in_every_mode` fail; disabling the pre-policy refusal made
     `camera_look_refused_in_desk_session` and `cli_provider_refuses_images` fail. Both were restored.
+*   `cargo mutants` on `enrollment.rs` and `look.rs`: 96 deliberate breakages, 5 of which didn't compile. The tests caught
+    65 of the other 91. With the tests added since, they catch 90. The last one is a second check that sealing changed the
+    text, which can't fail on its own. This run is scoped to the two new files and a filtered set of lib tests; the design's
+    full `testteeth run --base main` over the whole 0.4.2 diff was not run.
 *   The live run against `heron serve` is in [agent-link-phase3-proof.md](agent-link-phase3-proof.md).
-*   The Swift code can't build in the Linux container; macOS CI builds and tests it on the pull request.
+*   The Swift code can't build in the Linux container, so macOS CI builds and tests it. All 18 new Swift tests pass
+    there, including the shipped Core ML models against the ONNX reference and the Swift fbank against torchaudio
+    (largest difference under 0.05).
 
 ## Not done, and why
 

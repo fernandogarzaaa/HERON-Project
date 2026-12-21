@@ -86,6 +86,9 @@ pub struct Enrollment {
     pub version: String,
     pub face_threshold: f32,
     pub voice_threshold: f32,
+    /// Enrolled under other models or thresholds: nothing matches it until the owner re-enrolls,
+    /// not even evidence that names its recomputed version.
+    pub stale: bool,
 }
 
 /// Why a turn is outside content: the first check it failed.
@@ -167,7 +170,7 @@ pub fn verdict(input: &UtteranceInput, enrollment: Option<&Enrollment>, now: i64
         return outside(Reason::HeronSpeaking);
     }
     let Some(enrollment) = enrollment else { return outside(Reason::NotEnrolled) };
-    if ev.enrollment_version != enrollment.version {
+    if enrollment.stale || ev.enrollment_version != enrollment.version {
         return outside(Reason::EnrollmentStale);
     }
     if ev.faces_min != 1 || ev.faces_max != 1 {
@@ -207,7 +210,7 @@ pub(crate) mod tests {
     pub(crate) const NOW: i64 = 1_000_000;
 
     pub(crate) fn enrollment() -> Enrollment {
-        Enrollment { version: "v1".into(), face_threshold: 0.7, voice_threshold: 0.6 }
+        Enrollment { version: "v1".into(), face_threshold: 0.7, voice_threshold: 0.6, stale: false }
     }
 
     /// A turn that passes every check, ending 1 s before `NOW`.

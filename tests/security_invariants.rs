@@ -458,7 +458,7 @@ const NOW: i64 = 1_000_000;
 const LINK_ON: LinkConfig = LinkConfig { agent_link: true, owner_verdict: true };
 
 fn enrolled() -> Enrollment {
-    Enrollment { version: "v1".into(), face_threshold: 0.7, voice_threshold: 0.6 }
+    Enrollment { version: "v1".into(), face_threshold: 0.7, voice_threshold: 0.6, stale: false }
 }
 
 /// A turn that passes every check, ending 1 s before `NOW`.
