@@ -615,7 +615,10 @@ async fn browser_reads_pages_follows_links_and_fills_in_forms() {
         <input type="hidden" name="token" value="do-not-list"><button style="display:none">Hidden</button>
         <script>document.getElementById('js').textContent = 'Rendered by script';
         document.getElementById('go').onclick = () => { const f = document.forms[0]; document.getElementById('out').textContent = 'Good ' + f.when.value.toLowerCase() + ', ' + f.name.value; };</script>"#;
-    let router = Router::new().route("/", get(move || async move { Html(first) })).route("/second", get(|| async { Html("<title>Second</title><p>Second page here</p><a href=\"/\">Back</a>") }));
+    let router = Router::new().route("/", get(move || async move { Html(first) })).route("/second", get(|| async { Html("<title>Second</title><p>Second page here</p><a href=\"/\">Back</a>") }))
+        .route("/sign-in", get(|| async { Html("<title>Sign in</title><p id=c></p><script>document.cookie = 'sid=half-done; path=/'; document.getElementById('c').textContent = 'set';</script>") }))
+        .route("/tab-state", get(|| async { Html("<title>Tab state</title><p id=c></p><script>if (!sessionStorage.getItem('step')) sessionStorage.setItem('step', 'two-factor'); document.getElementById('c').textContent = 'step: ' + sessionStorage.getItem('step') + ' loaded: ' + performance.timeOrigin;</script>") }))
+        .route("/cookies", get(|| async { Html("<title>Cookies</title><p id=c></p><script>document.getElementById('c').textContent = 'cookies: [' + document.cookie + ']';</script>") }));
     let base = spawn(router).await;
 
     let dir = tempfile::tempdir().unwrap();
@@ -698,6 +701,39 @@ async fn browser_reads_pages_follows_links_and_fills_in_forms() {
     }
     // Addresses that are not web pages are refused.
     assert!(run("browser_open", json!({"url": "file:///etc/passwd"})).await.is_err());
+
+    // A session-only cookie (a half-finished sign-in) survives the browser being started again for
+    // the owner, and the owner's "forget this site" clears it.
+    run("browser_open", json!({"url": format!("{base}/sign-in")})).await.unwrap();
+    let before = run("browser_open", json!({"url": format!("{base}/cookies")})).await.unwrap();
+    assert!(before.contains("cookies: [sid=half-done]"), "{before}");
+    let cfg = app.cfg();
+    let address = heron::browser::restart_keeping_session(&cfg).await.unwrap();
+    assert!(address.ends_with("/cookies"), "{address}");
+    let after = run("browser_read", json!({})).await.unwrap();
+    assert!(after.contains("cookies: [sid=half-done]"), "the session cookie was carried over: {after}");
+    let removed = heron::browser::forget_site(&cfg, &base).await.unwrap();
+    assert!(removed >= 1, "{removed}");
+    let forgotten = run("browser_open", json!({"url": format!("{base}/cookies")})).await.unwrap();
+    assert!(forgotten.contains("cookies: []"), "{forgotten}");
+
+    // With a minimized window instead of headless, handing the browser to the owner shows that same
+    // window: the tab is not reloaded, so its per-tab state (a half-finished sign-in) is still there.
+    // Needs a display, so it runs on macOS and where DISPLAY is set.
+    if cfg!(target_os = "macos") || std::env::var_os("DISPLAY").is_some() {
+        let mut minimized = (*cfg).clone();
+        minimized.agent.browser_minimized = true;
+        heron::browser::restart_keeping_session(&minimized).await.unwrap();
+        let first = run("browser_open", json!({"url": format!("{base}/tab-state")})).await.unwrap();
+        assert!(first.contains("step: two-factor"), "{first}");
+        let loaded = first.split("loaded: ").nth(1).unwrap().split_whitespace().next().unwrap().to_string();
+        let shown = heron::browser::hand_to_owner(&minimized).await.unwrap();
+        assert!(shown.ends_with("/tab-state"), "{shown}");
+        assert!(run("browser_read", json!({})).await.is_err(), "Heron does not drive while the owner has the window");
+        heron::browser::return_from_owner().await;
+        let back = run("browser_read", json!({})).await.unwrap();
+        assert!(back.contains(&format!("loaded: {loaded}")), "the same page, not a reload: {back}");
+    }
 
     heron::browser::shutdown().await;
     assert!(dir.path().join("home/browser").is_dir(), "the browser used its own profile inside the Heron folder");

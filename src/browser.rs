@@ -179,6 +179,10 @@ struct Live {
     opened: bool,
     /// Heron's home folder, where the owner's saved login list is.
     home: PathBuf,
+    /// A headless browser has no window to show. Handing it to the owner needs a new process.
+    headless: bool,
+    /// The tab Heron drives.
+    target_id: String,
 }
 
 /// Fingerprints of secrets the broker has typed, so a page that shows one again has it redacted.
@@ -251,7 +255,8 @@ async fn start(cfg: &Config) -> Result<Live> {
     cmd.arg("--remote-debugging-port=0")
         .arg(format!("--user-data-dir={}", profile.display()))
         .args(["--no-first-run", "--no-default-browser-check", "--disable-sync", "--mute-audio", "--window-size=1280,900", "--disable-features=Translate,MediaRouter"]);
-    if !cfg.agent.browser_visible && !owner_has_window() {
+    let window = window_for(cfg, owner_has_window());
+    if window == Window::Headless {
         cmd.arg("--headless=new");
     }
     #[cfg(unix)]
@@ -280,7 +285,68 @@ async fn start(cfg: &Config) -> Result<Live> {
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
     };
-    attach(conn, Some(child), cfg.home.clone()).await
+    let live = attach(conn, Some(child), cfg.home.clone()).await?;
+    if window == Window::Minimized {
+        let _ = set_window_state(&live, "minimized").await;
+    }
+    Ok(live)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Window {
+    Headless,
+    Minimized,
+    Shown,
+}
+
+/// How a new browser starts: shown when the owner has it or asked to see it, a minimized window
+/// when the owner wants handoffs to keep the same browser, headless otherwise.
+fn window_for(cfg: &Config, owner: bool) -> Window {
+    if owner || cfg.agent.browser_visible {
+        Window::Shown
+    } else if cfg.agent.browser_minimized {
+        Window::Minimized
+    } else {
+        Window::Headless
+    }
+}
+
+async fn set_window_state(b: &Live, state: &str) -> Result<()> {
+    let win = b.conn.call("Browser.getWindowForTarget", json!({"targetId": &b.target_id})).await?;
+    let id = win["windowId"].as_i64().ok_or_else(|| anyhow!("the browser has no window"))?;
+    if state != "normal" {
+        // A minimized or maximized window must pass through normal first on some platforms.
+        let _ = b.conn.call("Browser.setWindowBounds", json!({"windowId": id, "bounds": {"windowState": "normal"}})).await;
+    }
+    b.conn.call("Browser.setWindowBounds", json!({"windowId": id, "bounds": {"windowState": state}})).await?;
+    Ok(())
+}
+
+/// The browser's cookies, session-only ones included. Kept in memory only, to carry a session
+/// across a restart; never logged or shown.
+async fn cookies_of(b: &Live) -> Option<Value> {
+    b.conn.call("Network.getAllCookies", json!({})).await.ok().map(|r| r["cookies"].clone())
+}
+
+/// The cookies as `Network.setCookies` takes them. Session cookies stay session cookies.
+pub(crate) fn cookie_params(cookies: &Value) -> Value {
+    let mut out = vec![];
+    for c in cookies.as_array().into_iter().flatten() {
+        let (Some(name), Some(value), Some(domain)) = (c["name"].as_str(), c["value"].as_str(), c["domain"].as_str()) else { continue };
+        let mut p = json!({"name": name, "value": value, "domain": domain, "path": c["path"].as_str().unwrap_or("/"), "secure": c["secure"].as_bool().unwrap_or(false), "httpOnly": c["httpOnly"].as_bool().unwrap_or(false)});
+        for key in ["sameSite", "priority", "sourceScheme", "sourcePort", "partitionKey"] {
+            if !c[key].is_null() {
+                p[key] = c[key].clone();
+            }
+        }
+        if !c["session"].as_bool().unwrap_or(false) {
+            if let Some(exp) = c["expires"].as_f64().filter(|e| *e > 0.0) {
+                p["expires"] = json!(exp);
+            }
+        }
+        out.push(p);
+    }
+    Value::Array(out)
 }
 
 #[cfg(unix)]
@@ -290,14 +356,16 @@ fn is_root() -> bool {
 
 async fn attach(conn: Arc<Conn>, child: Option<tokio::process::Child>, home: PathBuf) -> Result<Live> {
     let target = conn.call("Target.createTarget", json!({"url": "about:blank"})).await?;
-    let target_id = target["targetId"].as_str().ok_or_else(|| anyhow!("the browser did not open a page"))?;
-    let attached = conn.call("Target.attachToTarget", json!({"targetId": target_id, "flatten": true})).await?;
+    let target_id = target["targetId"].as_str().ok_or_else(|| anyhow!("the browser did not open a page"))?.to_string();
+    let attached = conn.call("Target.attachToTarget", json!({"targetId": &target_id, "flatten": true})).await?;
     *conn.page.lock().unwrap() = attached["sessionId"].as_str().unwrap_or("").to_string();
     conn.call("Page.enable", json!({})).await?;
     conn.call("Runtime.enable", json!({})).await?;
     // Nothing is saved to disk on a page's say-so.
     let _ = conn.call("Browser.setDownloadBehavior", json!({"behavior": "deny"})).await;
-    Ok(Live { conn, child, used: Instant::now(), opened: false, home })
+    let version = conn.call("Browser.getVersion", json!({})).await.unwrap_or_default();
+    let headless = version["userAgent"].as_str().unwrap_or("").contains("HeadlessChrome") || version["product"].as_str().unwrap_or("").contains("Headless");
+    Ok(Live { conn, child, used: Instant::now(), opened: false, home, headless, target_id })
 }
 
 /// Close the browser (when Heron exits, or after it has been idle).
@@ -341,29 +409,15 @@ fn mark_owner_window(on: bool) {
     OWNER_WINDOW.store(on, Ordering::SeqCst);
 }
 
-/// Stop driving and open a visible window on the page that was open. The caller pauses the agent.
+/// Stop driving and show the owner the browser, on the page that was open. The caller pauses the run.
+///
+/// A browser with a window is shown as it is: same process, same tabs, same half-finished sign-in.
+/// A headless one has no window, so a visible one is started on the same profile, and the cookies
+/// (session-only ones too) and the address are carried over.
 pub async fn hand_to_owner(cfg: &Config) -> Result<String> {
     mark_owner_window(true);
-    let url = {
-        let guard = live().lock().await;
-        match guard.as_ref() {
-            Some(b) => b.conn.eval("location.href").await.ok().and_then(|v| v.as_str().filter(|s| !s.is_empty()).map(str::to_string)),
-            None => None,
-        }
-    };
-    shutdown().await;
-    match start(cfg).await {
-        Ok(mut started) => {
-            if let Some(raw) = url.as_deref() {
-                if let Ok(parsed) = url::Url::parse(raw) {
-                    if matches!(parsed.scheme(), "http" | "https") && (local_allowed() || !url_host_obviously_local(&parsed)) {
-                        let _ = navigate(&mut started, &parsed).await;
-                    }
-                }
-            }
-            *live().lock().await = Some(started);
-            Ok(url.unwrap_or_else(|| "about:blank".into()))
-        }
+    match show_or_restart(cfg).await {
+        Ok(url) => Ok(url),
         Err(e) => {
             mark_owner_window(false);
             Err(e)
@@ -371,9 +425,116 @@ pub async fn hand_to_owner(cfg: &Config) -> Result<String> {
     }
 }
 
+async fn show_or_restart(cfg: &Config) -> Result<String> {
+    {
+        let mut guard = live().lock().await;
+        if let Some(b) = guard.as_mut() {
+            if !b.headless {
+                let url = current_url(b).await;
+                set_window_state(b, "normal").await?;
+                let _ = b.conn.call("Target.activateTarget", json!({"targetId": &b.target_id})).await;
+                let _ = b.conn.call("Page.bringToFront", json!({})).await;
+                return Ok(url.unwrap_or_else(|| "about:blank".into()));
+            }
+        }
+    }
+    restart_keeping_session(cfg).await
+}
+
+async fn current_url(b: &Live) -> Option<String> {
+    b.conn.eval("location.href").await.ok().and_then(|v| v.as_str().filter(|s| !s.is_empty()).map(str::to_string))
+}
+
+/// Start the browser again (shown if the owner has it, otherwise as configured), carrying over the
+/// cookies and the open address. Used when a headless browser must become visible.
+#[doc(hidden)]
+pub async fn restart_keeping_session(cfg: &Config) -> Result<String> {
+    let (url, cookies) = {
+        let guard = live().lock().await;
+        match guard.as_ref() {
+            Some(b) => (current_url(b).await, cookies_of(b).await),
+            None => (None, None),
+        }
+    };
+    shutdown().await;
+    let mut started = start(cfg).await?;
+    if let Some(cookies) = cookies.as_ref().map(cookie_params).filter(|c| c.as_array().is_some_and(|a| !a.is_empty())) {
+        let _ = started.conn.call("Network.setCookies", json!({"cookies": cookies})).await;
+    }
+    if let Some(raw) = url.as_deref() {
+        if let Ok(parsed) = url::Url::parse(raw) {
+            if matches!(parsed.scheme(), "http" | "https") && (local_allowed() || !url_host_obviously_local(&parsed)) {
+                let _ = navigate(&mut started, &parsed).await;
+            }
+        }
+    }
+    *live().lock().await = Some(started);
+    watch_idle();
+    Ok(url.unwrap_or_else(|| "about:blank".into()))
+}
+
+/// The owner's "forget this site": clear the cookies and stored data Heron's browser holds for it.
+/// Starts the browser if it is not running, so what is on disk is cleared too.
+pub async fn forget_site(cfg: &Config, site: &str) -> Result<usize> {
+    let url = url::Url::parse(site.trim()).map_err(|_| anyhow!("that is not a web address"))?;
+    if !matches!(url.scheme(), "http" | "https") {
+        bail!("only a web site's data can be forgotten");
+    }
+    let host = url.host_str().ok_or_else(|| anyhow!("the address has no host"))?.to_ascii_lowercase();
+    let origin = url.origin().ascii_serialization();
+    let mut guard = live().lock().await;
+    if guard.is_none() {
+        *guard = Some(start(cfg).await?);
+        watch_idle();
+    }
+    let b = guard.as_mut().unwrap();
+    b.used = Instant::now();
+    let mut removed = 0;
+    if let Some(cookies) = cookies_of(b).await {
+        for c in cookies.as_array().into_iter().flatten() {
+            let domain = c["domain"].as_str().unwrap_or("").trim_start_matches('.').to_ascii_lowercase();
+            if domain == host || host.ends_with(&format!(".{domain}")) || domain.ends_with(&format!(".{host}")) {
+                let _ = b.conn.call("Network.deleteCookies", json!({"name": c["name"], "domain": c["domain"], "path": c["path"]})).await;
+                removed += 1;
+            }
+        }
+    }
+    for scheme in ["https", "http"] {
+        let o = format!("{scheme}://{}", origin.split_once("://").map(|(_, rest)| rest).unwrap_or(&host));
+        let _ = b.conn.call("Storage.clearDataForOrigin", json!({"origin": o, "storageTypes": "all"})).await;
+    }
+    Ok(removed)
+}
+
 /// The owner is done. Heron may drive the same window again. This does not unpause by itself.
 pub async fn return_from_owner() {
+    if let Some(b) = live().lock().await.as_mut() {
+        b.used = Instant::now(); // the idle clock starts again from the hand-back
+    }
     mark_owner_window(false);
+}
+
+/// Close the browser once it has been idle, unless the owner has its window. One watcher at a time.
+fn watch_idle() {
+    static WATCHING: AtomicBool = AtomicBool::new(false);
+    if WATCHING.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    tokio::spawn(async {
+        loop {
+            tokio::time::sleep(Duration::from_secs(60)).await;
+            // The owner may be signing in by hand: their window is not closed under them.
+            let idle = match live().lock().await.as_ref() {
+                Some(b) => b.used.elapsed() > IDLE && !owner_has_window(),
+                None => break,
+            };
+            if idle {
+                shutdown().await;
+                break;
+            }
+        }
+        WATCHING.store(false, Ordering::SeqCst);
+    });
 }
 
 async fn with_browser<T, F>(ctx: &ToolCtx, work: F) -> Result<T>
@@ -384,20 +545,7 @@ where
     let mut guard = live().lock().await;
     if guard.is_none() {
         *guard = Some(start(&ctx.cfg).await?);
-        // Do not leave a browser running for ever once it is no longer being used.
-        tokio::spawn(async {
-            loop {
-                tokio::time::sleep(Duration::from_secs(60)).await;
-                let idle = match live().lock().await.as_ref() {
-                    Some(b) => b.used.elapsed() > IDLE,
-                    None => return,
-                };
-                if idle {
-                    shutdown().await;
-                    return;
-                }
-            }
-        });
+        watch_idle();
     }
     let b = guard.as_mut().unwrap();
     b.used = Instant::now();
@@ -1105,6 +1253,37 @@ mod tests {
         let policy = Policy::new(Mode::Yolo, &["*".into(), "browser_click:*".into()], &[]);
         let verdict = policy.decide(&Call { tool: "browser_click", summary: "click button \"Buy now\"", effect: Effect::SensitiveWrite, read_target: None }, &ctx);
         assert_eq!(verdict, Verdict::Ask);
+    }
+
+    #[test]
+    fn session_cookies_are_carried_as_session_cookies() {
+        let got = serde_json::json!([
+            {"name": "sid", "value": "abc", "domain": ".example.com", "path": "/", "expires": -1, "size": 6, "httpOnly": true, "secure": true, "session": true, "sameSite": "Lax", "priority": "Medium", "sourceScheme": "Secure", "sourcePort": 443},
+            {"name": "pref", "value": "1", "domain": "example.com", "path": "/a", "expires": 1900000000.5, "httpOnly": false, "secure": false, "session": false},
+            {"name": "broken"}
+        ]);
+        let params = super::cookie_params(&got);
+        let params = params.as_array().unwrap();
+        assert_eq!(params.len(), 2, "a cookie without a value or domain is skipped");
+        assert_eq!(params[0]["name"], "sid");
+        assert!(params[0].get("expires").is_none(), "a session cookie stays a session cookie");
+        assert!(params[0].get("size").is_none() && params[0].get("session").is_none(), "only CookieParam fields are sent");
+        assert_eq!(params[0]["sameSite"], "Lax");
+        assert_eq!(params[0]["httpOnly"], true);
+        assert_eq!(params[1]["expires"], 1900000000.5);
+        assert_eq!(params[1]["path"], "/a");
+    }
+
+    #[test]
+    fn a_new_browser_is_headless_minimized_or_shown_as_configured() {
+        use super::{window_for, Window};
+        let mut cfg = crate::config::Config::default();
+        assert_eq!(window_for(&cfg, false), Window::Headless);
+        assert_eq!(window_for(&cfg, true), Window::Shown, "the owner's handoff always shows a window");
+        cfg.agent.browser_minimized = true;
+        assert_eq!(window_for(&cfg, false), Window::Minimized);
+        cfg.agent.browser_visible = true;
+        assert_eq!(window_for(&cfg, false), Window::Shown);
     }
 
     #[test]
