@@ -18,6 +18,7 @@ mod connectors;
 mod channels;
 mod organism;
 mod evolution;
+mod inherit;
 mod providers;
 mod watchers;
 mod vm;
@@ -146,6 +147,10 @@ fn build_router(app: Arc<App>, token: String, loopback_only: bool, http: crate::
     build_router_with_installs(app, token, loopback_only, http, crate::install::Installs::real())
 }
 fn build_router_with_installs(app: Arc<App>, token: String, loopback_only: bool, http: crate::oauth::ProviderHttp, installs: crate::install::Installs) -> Router {
+    build(app, token, loopback_only, http, installs).0
+}
+/// The router and the state behind it, for work the server starts by itself.
+fn build(app: Arc<App>, token: String, loopback_only: bool, http: crate::oauth::ProviderHttp, installs: crate::install::Installs) -> (Router, Arc<ServerState>) {
     // The Mac app's driver reaches the computer tools through this home's bridge (computer/bridge.rs).
     crate::computer::bridge::attach(&app.cfg().home, app.events.clone());
     crate::vm::attach(&app.cfg().home, &app.workspace, app.events.clone());
@@ -173,17 +178,19 @@ fn build_router_with_installs(app: Arc<App>, token: String, loopback_only: bool,
         .merge(vm::routes())
         .merge(organism::routes())
         .merge(evolution::routes())
+        .merge(inherit::routes())
         .route("/self", get(persona_api::get_self))
         .merge(intelligence_api::routes())
         .layer(middleware::from_fn_with_state(state.clone(), auth::auth));
-    Router::new()
+    let router = Router::new()
         .route("/", get(|| async { ([(header::CACHE_CONTROL, "no-store"), (header::HeaderName::from_static("content-security-policy"), "default-src 'self'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'")], Html(INDEX_HTML)) }))
         // OAuth provider redirects cannot carry Heron\'s API bearer token; the callback is
         // authenticated by an unguessable, single-use state and a loopback Host check.
         .route("/oauth/callback/{provider}", get(oauth::oauth_callback))
         .route("/hooks/{name}", post(schedules::trigger_hook))
         .nest("/api", api)
-        .with_state(state)
+        .with_state(state.clone());
+    (router, state)
 }
 pub async fn serve(app: Arc<App>, listener: tokio::net::TcpListener, token: String) -> Result<()> {
     // Before anything can be started from the app: if this Heron is to own background work, it takes
@@ -257,7 +264,8 @@ pub async fn start_endpoint(app: Arc<App>, bind: &str, port: u16) -> Result<Star
     if let Err(err) = crate::evolution::health::reconcile_on_boot(&app.store, app.cfg().as_ref()) {
         eprintln!("heron: upgrade health check could not finish: {err:#}");
     }
-    let router = router_with(app.clone(), token.clone(), addr.ip().is_loopback());
+    let (router, state) = build(app.clone(), token.clone(), addr.ip().is_loopback(), crate::oauth::ProviderHttp::Live, crate::install::Installs::real());
+    tokio::spawn(inherit::watch(state));
     let task = tokio::spawn(run_server(app, listener, router));
     Ok(Started { url, port: addr.port(), token, background_owner, task })
 }
