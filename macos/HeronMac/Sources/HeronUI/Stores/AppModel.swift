@@ -3,7 +3,7 @@ import Observation
 import HeronCore
 
 public enum Destination: String, CaseIterable, Sendable, Identifiable, Hashable {
-    case today, chat, inbox, memory, tasks, schedules, activity, agents, sessions, runs, evolution
+    case today, chat, inbox, memory, tasks, schedules, activity, agents, office, sessions, runs, evolution
     public var id: String { rawValue }
     public var title: String { self == .sessions ? "AI sessions" : rawValue.capitalized }
     public var symbol: String {
@@ -16,6 +16,7 @@ public enum Destination: String, CaseIterable, Sendable, Identifiable, Hashable 
         case .schedules: "clock"
         case .activity: "list.bullet.rectangle"
         case .agents: "person.2"
+        case .office: "building.2"
         case .sessions: "rectangle.stack"
         case .runs: "list.bullet.indent"
         case .evolution: "arrow.triangle.2.circlepath"
@@ -25,7 +26,7 @@ public enum Destination: String, CaseIterable, Sendable, Identifiable, Hashable 
     public static let everyday: [Destination] = [.today, .chat, .inbox, .memory, .tasks, .schedules]
     public static let behindTheScenes: [Destination] = allCases.filter { !everyday.contains($0) }
     /// Pages reached from the sidebar and the Go menu only.
-    private static let unnumbered: Set<Destination> = [.sessions, .evolution]
+    private static let unnumbered: Set<Destination> = [.office, .sessions, .evolution]
     /// ⌘1 to ⌘9 for nine of the pages.
     public var shortcutDigit: Int? {
         guard !Self.unnumbered.contains(self) else { return nil }
@@ -73,6 +74,7 @@ public final class AppModel {
     public private(set) var startedOffers: [StartedOffer] = []
     public let agents: AgentsStore
     public let teams: TeamsStore
+    public let office: OfficeStore
     /// Sessions other AI tools left unfinished on this Mac.
     public let inherit: InheritStore
     /// "Always ask" rules, opened from the Activity screen.
@@ -163,6 +165,7 @@ public final class AppModel {
         activity = ActivityStore(client: client)
         agents = AgentsStore(client: client)
         teams = TeamsStore(client: client)
+        office = OfficeStore(client: client)
         inherit = InheritStore(client: client)
         askRules = AskRulesStore(client: client)
         memoryReview = MemoryReviewStore(client: client)
@@ -352,6 +355,7 @@ public final class AppModel {
     /// Sends one event to the avatar and the stores. Public so tests and U4b's replay can drive it directly.
     public func route(_ event: CoreEvent) {
         activity.observe(event)
+        office.handle(event)
         if case .notification(let title, let body, let kind, _, let suggestion) = event.kind {
             postNotification(seq: event.seq, title: title, body: body, suggestion: suggestion)
             if kind == "suggestion" { Task { await inbox.loadSuggestions(); await refreshState() } }
@@ -504,6 +508,10 @@ public final class AppModel {
         case .agents:
             await agents.load()
             await teams.load()
+        case .office:
+            // The page asks who is there itself. Requests that came before it opened are fetched here.
+            await approvals.load()
+            await sortLiveApprovals()
         case .sessions: await inherit.load()
         case .runs: await runs.load()
         case .evolution: await evolution.load()
