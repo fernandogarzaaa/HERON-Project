@@ -222,10 +222,13 @@ pub fn create(store: &Store, name: &str, instructions: &str, mode_ceiling: &str,
     if id.is_empty() || id == "heron" {
         bail!("bad_agent name");
     }
-    if load(store)?.iter().any(|a| a.id == id) {
+    let others = load(store)?;
+    if others.iter().any(|a| a.id == id) {
         bail!("name_taken");
     }
-    let agent = NamedAgent { id, name: name.trim().to_string(), call_names, instructions: instructions.to_string(), mode_ceiling: mode_ceiling.to_string(), rules: vec![], voice: crate::voices::AgentVoice::default(), model: None, account: None, identity: Identity::default(), look: None };
+    // A voice of its own from the start, so the owner can tell who is talking.
+    let voice = crate::voices::cast(0, &others.into_iter().map(|a| a.voice).collect::<Vec<_>>());
+    let agent = NamedAgent { id, name: name.trim().to_string(), call_names, instructions: instructions.to_string(), mode_ceiling: mode_ceiling.to_string(), rules: vec![], voice, model: None, account: None, identity: Identity::default(), look: None };
     save(store, &agent)?;
     Ok(agent)
 }
@@ -703,6 +706,14 @@ mod tests {
             agent.model = Some(bad.into());
             assert!(validate(&agent).is_err(), "{bad:?}");
         }
+    }
+
+    #[test]
+    fn new_agents_do_not_share_a_voice() {
+        let store = Store::in_memory().unwrap();
+        let a = create(&store, "Ada", "", "ask", vec![]).unwrap();
+        let b = create(&store, "Bo", "", "ask", vec![]).unwrap();
+        assert_eq!(a.voice == b.voice, !cfg!(feature = "kokoro"), "only the Mac's voice is shared");
     }
 
     #[test]

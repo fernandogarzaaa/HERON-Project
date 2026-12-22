@@ -111,6 +111,7 @@ pub(super) async fn delete_session(State(st): super::S, Path(id): Path<String>) 
         return Err(super::ApiError(StatusCode::CONFLICT, "This conversation has its own copy of a project. Throw the copy away first, then delete the conversation.".into()));
     }
     st.app.store.delete_session(&id)?;
+    crate::senses::forget(&st.app.cfg(), &id);
     Ok(Json(json!({"ok": true})))
 }
 
@@ -186,6 +187,10 @@ pub(super) struct ChatBody {
     /// The composer picker. It beats an `@Name` at the start of the message.
     #[serde(default)]
     agent: Option<String>,
+    /// Pictures, recordings and documents shared with the message: `{name, data, text}`, `data` in
+    /// base64 ([`crate::senses::parse`]).
+    #[serde(default)]
+    attachments: Vec<Value>,
 }
 
 pub(super) fn session_busy() -> Response {
@@ -193,16 +198,20 @@ pub(super) fn session_busy() -> Response {
 }
 
 pub(super) async fn chat(State(st): super::S, Json(body): Json<ChatBody>) -> std::result::Result<Response, super::ApiError> {
-    let message = body.message.trim().to_string();
+    let shared = crate::senses::parse(&body.attachments).map_err(|e| super::bad(&e))?;
+    let mut message = body.message.trim().to_string();
     if message.is_empty() {
-        return Err(super::bad("Type a message first."));
+        if shared.is_empty() {
+            return Err(super::bad("Type a message first."));
+        }
+        message = crate::senses::default_words(&shared).into();
     }
     // Checked before anything starts: once the SSE response begins, its status can no longer change.
     if crate::risk_notice::blocks(&st.app.store) {
         return Err(super::ApiError(StatusCode::PRECONDITION_REQUIRED, "risk_notice_not_accepted".into()));
     }
     if let Some(id) = body.session_id.as_deref().filter(|id| crate::team::is_team(&st.app.store, id)) {
-        return super::team::message(&st, id, &message);
+        return super::team::message(&st, id, &message, shared);
     }
     let route = crate::agents::route_chat(&st.app.store, body.session_id.as_deref(), &message, body.agent.as_deref()).map_err(|e| {
         let msg = e.to_string();
@@ -217,7 +226,8 @@ pub(super) async fn chat(State(st): super::S, Json(body): Json<ChatBody>) -> std
     if st.running.lock().unwrap().contains_key(&route.session_id) {
         return Ok(session_busy());
     }
-    let session = Session::load(&st.app.store, &route.session_id).map_err(|e| super::ApiError(StatusCode::NOT_FOUND, e.to_string()))?;
+    let mut session = Session::load(&st.app.store, &route.session_id).map_err(|e| super::ApiError(StatusCode::NOT_FOUND, e.to_string()))?;
+    session.shared = shared;
     Ok(launch_run(&st, session, route.text, false, None))
 }
 
@@ -567,7 +577,7 @@ pub(super) fn routes() -> Router<Arc<super::ServerState>> {
     Router::new()
         .route("/sessions", get(list_sessions).post(new_session))
         .route("/sessions/{id}", get(get_session).post(update_session).delete(delete_session))
-        .route("/chat", post(chat))
+        .route("/chat", post(chat).layer(axum::extract::DefaultBodyLimit::max(crate::senses::MAX_BODY_BYTES)))
         .route("/ask", post(ask))
         .route("/approve", post(approve))
         .route("/cancel", post(cancel))

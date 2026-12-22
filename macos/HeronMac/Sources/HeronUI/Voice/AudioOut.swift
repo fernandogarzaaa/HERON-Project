@@ -63,6 +63,17 @@ public final class AudioOut: PlaybackTiming {
     /// When Heron last went quiet, on the host clock. Nil before it has said anything.
     public private(set) var lastPlaybackEndMs: Int64?
     public private(set) var spans: [PlaybackSpan] = []
+    /// How often speech was stopped. A reply that is still being written uses it to stay silent after a stop.
+    public private(set) var stopCount = 0
+    /// An agent's voice began (true) or ended.
+    @ObservationIgnored public var onVoice: (@MainActor (_ agent: String, _ isSpeaking: Bool) -> Void)?
+    @ObservationIgnored private var speaker: String? {
+        didSet {
+            guard speaker != oldValue else { return }
+            if let oldValue { onVoice?(oldValue, false) }
+            if let speaker { onVoice?(speaker, true) }
+        }
+    }
 
     /// "Using the Mac's voice: <reason>", the line Settings › Voice shows under the picker.
     public var voiceLine: String? { fallbackReason.map { "Using the Mac's voice: \($0)" } }
@@ -105,19 +116,21 @@ public final class AudioOut: PlaybackTiming {
     }
 
     /// Starts speaking `text` after whatever is being said, and returns at once.
+    /// With `ahead` the first sentence is made while earlier speech still plays, so a reply that comes in pieces has no gaps.
     @discardableResult
-    public func enqueue(_ text: String, agent: String? = nil) -> Task<Void, Never>? {
+    public func enqueue(_ text: String, agent: String? = nil, ahead: Bool = false) -> Task<Void, Never>? {
         let sentences = SentenceSplitter.split(SpokenText.plain(text), limit: Self.maxSpokenCharacters)
         guard !sentences.isEmpty else { return nil }
         let gen = generation
         let previous = tail
+        let first = ahead && queued < 3 ? startRender(sentences[0], agent: agent) : nil
         let id = UUID()
         queued += 1
         let task = Task { [weak self] in
             await previous?.value
             guard let self else { return }
             if self.generation == gen, !Task.isCancelled {
-                await self.play(sentences, agent: agent, generation: gen)
+                await self.play(sentences, first: first, agent: agent, generation: gen)
             }
             self.finished(id: id, generation: gen)
         }
@@ -131,6 +144,7 @@ public final class AudioOut: PlaybackTiming {
     public func stop() {
         let wasActive = isSpeaking || queued > 0
         generation += 1
+        stopCount += 1
         queued = 0
         tail = nil
         for task in running.values { task.cancel() }
@@ -138,6 +152,7 @@ public final class AudioOut: PlaybackTiming {
         for task in renders.values { task.cancel() }
         renders.removeAll()
         isSpeaking = false
+        speaker = nil
         activeSince = nil
         guard wasActive else { return }
         engine.stop()
@@ -159,16 +174,18 @@ public final class AudioOut: PlaybackTiming {
         queued = max(0, queued - 1)
         guard queued == 0 else { return }
         isSpeaking = false
+        speaker = nil
         activeSince = nil
         engine.idle()
     }
 
-    private func play(_ sentences: [String], agent: String?, generation gen: Int) async {
+    private func play(_ sentences: [String], first: Task<[Float]?, Never>?, agent: String?, generation gen: Int) async {
         do { try engine.start() } catch { return }
         isSpeaking = true
+        speaker = agent ?? NamedAgent.defaultID
         if activeSince == nil { activeSince = clock() }
         var lastReport: Task<Void, Never>?
-        var upcoming: Task<[Float]?, Never>? = startRender(sentences[0], agent: agent)
+        var upcoming: Task<[Float]?, Never>? = first ?? startRender(sentences[0], agent: agent)
         for index in sentences.indices {
             guard let current = upcoming else { break }
             upcoming = index + 1 < sentences.count ? startRender(sentences[index + 1], agent: agent) : nil
@@ -285,10 +302,15 @@ public struct PCMDecoder: Sendable {
 public enum SpokenText {
     public static func plain(_ text: String) -> String {
         var result = text
+        // Code and tables are for the eye. They are on screen.
+        result = result.replacingOccurrences(of: #"(?s)```.*?(```|\z)"#, with: "", options: .regularExpression)
+        result = result.replacingOccurrences(of: #"(?m)^\s*\|.*$"#, with: "", options: .regularExpression)
         // [words](address) is read as "words".
         result = result.replacingOccurrences(of: #"\[([^\]]*)\]\([^)]*\)"#, with: "$1", options: .regularExpression)
         result = result.replacingOccurrences(of: #"(?m)^\s{0,3}#{1,6}\s+"#, with: "", options: .regularExpression)
         result = result.replacingOccurrences(of: #"(?m)^\s*([-*•]|\d+[.)])\s+"#, with: "", options: .regularExpression)
+        // Of a bare address only the site is said.
+        result = result.replacingOccurrences(of: #"https?://(?:www\.)?([^\s/)>\]]+)[^\s)>\]]*"#, with: "$1", options: .regularExpression)
         for mark in ["**", "__", "`", "*"] { result = result.replacingOccurrences(of: mark, with: "") }
         return result.trimmingCharacters(in: .whitespacesAndNewlines)
     }

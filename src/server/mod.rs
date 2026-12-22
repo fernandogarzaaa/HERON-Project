@@ -80,10 +80,12 @@ pub struct ServerState {
     /// The one CLI sign-in (owner routes only).
     logins: crate::cli_login::Logins,
     skill_checks: team::SkillChecks,
+    /// Shared things a team's bots have not had a turn to take yet, by the bot's own conversation.
+    shared: Mutex<HashMap<String, Vec<crate::senses::Share>>>,
 }
 impl ServerState {
     fn new(app: Arc<App>, token: String, loopback_only: bool, oauth_http: crate::oauth::ProviderHttp) -> Arc<ServerState> {
-        Arc::new(ServerState { app, token, loopback_only, approvals: Default::default(), oauth_pending: Default::default(), oauth_transition: Default::default(), oauth_http, running: Default::default(), installs: crate::install::Installs::real(), logins: Default::default(), skill_checks: Default::default() })
+        Arc::new(ServerState { app, token, loopback_only, approvals: Default::default(), oauth_pending: Default::default(), oauth_transition: Default::default(), oauth_http, running: Default::default(), installs: crate::install::Installs::real(), logins: Default::default(), skill_checks: Default::default(), shared: Default::default() })
     }
 
     /// The run is over: clear its entry. False when a cancel got there first, in which case the

@@ -77,9 +77,13 @@ impl HttpLlm {
             if let Some(obj) = value.as_object_mut() {
                 obj.remove("thinking");
                 // A message carrying a camera frame is sent as a content array: its text, then the image.
+                // A recording the owner shared goes the same way.
                 if !m.images.is_empty() {
                     let mut parts = vec![json!({"type": "text", "text": m.text()})];
-                    parts.extend(m.images.iter().map(|i| json!({"type": "image_url", "image_url": {"url": i.data_url()}})));
+                    parts.extend(m.images.iter().map(|i| match i.mime.strip_prefix("audio/") {
+                        Some(format) => json!({"type": "input_audio", "input_audio": {"data": i.base64(), "format": format}}),
+                        None => json!({"type": "image_url", "image_url": {"url": i.data_url()}}),
+                    }));
                     obj.insert("content".into(), Value::Array(parts));
                 }
             }
@@ -387,6 +391,18 @@ mod tests {
         let mut cfg = Config::default();
         cfg.llm.base_url = base_url.into();
         HttpLlm::from_config(&cfg).unwrap()
+    }
+
+    #[test]
+    fn pictures_and_recordings_go_as_their_own_parts() {
+        let part = |mime: &str| crate::llm::ImagePart { mime: mime.into(), data: vec![1, 2, 3] };
+        let message = Message { images: vec![part("image/png"), part("audio/wav")], ..Message::user("hi") };
+        let sent = HttpLlm::wire_messages(&[message], true);
+        assert_eq!(sent[0]["content"], json!([
+            {"type": "text", "text": "hi"},
+            {"type": "image_url", "image_url": {"url": "data:image/png;base64,AQID"}},
+            {"type": "input_audio", "input_audio": {"data": "AQID", "format": "wav"}},
+        ]));
     }
 
     #[test]

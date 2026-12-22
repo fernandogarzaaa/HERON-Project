@@ -33,7 +33,7 @@ pub fn only_owner_text() -> String {
 /// Said when the model cannot take images.
 pub const NO_VISION: &str = "This model can't see images, so no camera frame was taken.";
 /// Said when the provider refused the image.
-pub const VISION_REJECTED: &str = "The selected model can't see images. The camera frame was dropped.";
+pub const VISION_REJECTED: &str = "The selected model can't see images. The picture was not used.";
 /// Said when the app did not post a frame in time.
 pub const NO_FRAME: &str = "The camera did not send a frame.";
 /// The tool's result text; the frame follows in its own message.
@@ -191,7 +191,7 @@ pub fn refusal(ctx: &ToolCtx, now_ms: i64) -> Option<String> {
     if !broker(&ctx.cfg.home).owner_present(now_ms) {
         return Some(only_owner_text());
     }
-    if crate::cli_llm::is_cli_provider(&ctx.cfg.llm.provider) {
+    if crate::senses::sees(&ctx.cfg) == crate::senses::Can::No {
         return Some(NO_VISION.into());
     }
     None
@@ -208,7 +208,7 @@ pub fn frame_message(provider: &str, image: ImagePart) -> Message {
 /// Whether a provider error says it cannot take images.
 pub fn is_vision_rejection(error: &str) -> bool {
     let e = error.to_ascii_lowercase();
-    (e.contains("400") || e.contains("invalid") || e.contains("not support") || e.contains("unsupported") || e.contains("bad request")) && (e.contains("image") || e.contains("vision") || e.contains("multimodal"))
+    (e.contains("400") || e.contains("invalid") || e.contains("not support") || e.contains("unsupported") || e.contains("bad request")) && (e.contains("image") || e.contains("vision") || e.contains("audio") || e.contains("multimodal"))
 }
 
 /// Drop every frame from `messages` after a vision rejection, and say so in their place.
@@ -216,7 +216,10 @@ pub fn drop_frames(messages: &mut [Message]) -> bool {
     let mut dropped = false;
     for m in messages.iter_mut().filter(|m| !m.images.is_empty()) {
         m.images.clear();
-        m.content = Some(crate::util::wrap_untrusted("camera", VISION_REJECTED));
+        let note = crate::util::wrap_untrusted("camera", VISION_REJECTED);
+        // A camera frame is a message of its own. A shared picture came with the owner's words, which stay.
+        let frame_only = m.text().starts_with("<untrusted_content source=\"camera\">");
+        m.content = Some(if frame_only { note } else { format!("{}\n\n{note}", m.text()) });
         dropped = true;
     }
     dropped

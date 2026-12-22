@@ -179,13 +179,22 @@ struct AgentsView: View {
     private func row(_ agent: NamedAgent) -> some View {
         HStack(alignment: .top, spacing: Spacing.s3) {
             VStack(alignment: .leading, spacing: 2) {
-                Text(agent.name).font(HeronFont.body.weight(.semibold)).foregroundStyle(theme.ink)
+                HStack(spacing: Spacing.s2) {
+                    Text(agent.name).font(HeronFont.body.weight(.semibold)).foregroundStyle(theme.ink)
+                    if let voice = store.voices[agent.id] {
+                        Label(voice == .speaking ? "Speaking" : "Listening", systemImage: voice == .speaking ? "waveform" : "ear")
+                            .font(HeronFont.sub).foregroundStyle(theme.accent)
+                    }
+                }
                 if !agent.identity.title.isEmpty {
                     Text(agent.identity.title).font(HeronFont.callout).foregroundStyle(theme.ink)
                 }
                 Text(detail(agent)).font(HeronFont.callout).foregroundStyle(theme.ink2)
                 if !agent.isDefault {
                     Text(modelLine(agent)).font(HeronFont.callout).foregroundStyle(theme.ink2)
+                }
+                if let senses = AgentsStore.sensesLine(for: agent) {
+                    Text(senses).font(HeronFont.callout).foregroundStyle(theme.ink2)
                 }
                 if !agent.instructions.isEmpty {
                     Text(agent.instructions).font(HeronFont.callout).foregroundStyle(theme.ink3).lineLimit(2)

@@ -100,6 +100,7 @@ pub(super) async fn run_turn(st: &Arc<ServerState>, agent: &Agent, session: &mut
     route::settle(store, &session.id)?;
     let mut input = message.to_string();
     let mut moves = 0;
+    let mut shared = session.shared.clone();
     loop {
         let before = session.messages.len();
         let error = match agent.run_turn(session, &input, sink).await {
@@ -124,13 +125,15 @@ pub(super) async fn run_turn(st: &Arc<ServerState>, agent: &Agent, session: &mut
         let said = format!("{from_name} has reached its usage limit, so {} goes on with this conversation.", to.name);
         sink(Event::Notice(said.clone()));
         tell(st, "Moved to another account", &said);
-        if session.messages.len() == before + 1 && session.messages.last().is_some_and(|m| m.role == "user" && m.text() == input) {
+        if session.messages.len() == before + 1 && session.messages.last().is_some_and(|m| m.role == "user" && crate::senses::own_words(m.text()) == crate::senses::own_words(&input)) {
             // Nothing was done yet: the same request is simply asked again.
             session.messages.pop();
             store.replace_messages(&session.id, &session.messages)?;
         } else {
             input = "[system notice] The model that was working reached its usage limit, and you are taking over. Carry on with the user's last request from where it stopped. Check what is already done before you repeat a step.".into();
+            shared = crate::senses::once_only(&shared);
         }
+        session.shared = shared.clone();
     }
 }
 

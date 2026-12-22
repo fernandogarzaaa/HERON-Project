@@ -448,8 +448,9 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
         }
     }
 
-    public func sendMessage(sessionID: String?, message: String, title: String?, agent: String?) async throws -> ChatStart {
+    public func sendMessage(sessionID: String?, message: String, title: String?, agent: String?, attachments: [SharedItem]) async throws -> ChatStart {
         lock.withLock { typedMessages.append(message) }
+        with { $0.lastAttachments = attachments }
         if let failure = lock.withLock({ sendFailure }) { throw failure }
         let accepted = with { $0.riskNotice.acceptedVersion == $0.riskNotice.version }
         guard accepted else { throw CoreError.riskNoticeNotAccepted }
@@ -1320,6 +1321,16 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
 
     public func reportPlayed(text: String, startMs: Int64, endMs: Int64) async throws {
         with { $0.playedReports.append(PreviewPlayedReport(text: text, startMs: startMs, endMs: endMs)) }
+    }
+
+    /// Every `reportVoice` call, in order, as "agent state" (a test hook).
+    public var voiceReports: [String] { with { $0.voiceReports } }
+
+    /// What the last typed message carried (a test hook).
+    public var lastAttachments: [SharedItem] { with { $0.lastAttachments } }
+
+    public func reportVoice(agent: String, state: AgentVoiceState) async throws {
+        with { $0.voiceReports.append("\(agent) \(state.rawValue)") }
     }
 
     /// As the core does: only a voice it can use is kept.

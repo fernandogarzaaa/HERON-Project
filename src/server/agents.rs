@@ -2,8 +2,26 @@
 
 use super::*;
 
-pub(super) fn agent_json(agent: &crate::agents::NamedAgent) -> Value {
-    json!({"id": agent.id, "name": agent.name, "call_names": agent.call_names, "instructions": agent.instructions, "mode_ceiling": agent.mode_ceiling, "voice": {"engine": agent.voice.engine, "voice_id": agent.voice.voice_id}, "model": agent.model, "account": agent.account, "identity": agent.identity, "look": agent.look()})
+/// Which senses the agent's model has, `{"see","hear"}`: each "yes", "no" or "maybe". Null when its
+/// account is gone.
+fn senses_json(st: &super::ServerState, agent: &crate::agents::NamedAgent) -> Value {
+    let mut cfg = Config::clone(&st.app.cfg());
+    match &agent.account {
+        Some(id) => match crate::accounts::get(&st.app.store, id) {
+            Ok(account) => cfg = crate::accounts::config_for(&cfg, &account, agent.model.as_deref()),
+            Err(_) => return Value::Null,
+        },
+        None => {
+            if let Some(model) = &agent.model {
+                cfg.llm.model = model.clone();
+            }
+        }
+    }
+    crate::senses::json(&cfg)
+}
+
+pub(super) fn agent_json(st: &super::ServerState, agent: &crate::agents::NamedAgent) -> Value {
+    json!({"senses": senses_json(st, agent), "id": agent.id, "name": agent.name, "call_names": agent.call_names, "instructions": agent.instructions, "mode_ceiling": agent.mode_ceiling, "voice": {"engine": agent.voice.engine, "voice_id": agent.voice.voice_id}, "model": agent.model, "account": agent.account, "identity": agent.identity, "look": agent.look()})
 }
 
 /// The `model` a request sets, checked before anything is saved. None: not mentioned. Some(""): clear it.
@@ -62,13 +80,13 @@ fn save_choices(st: &super::ServerState, agent: crate::agents::NamedAgent, ident
     if let Some(look) = look {
         agent = crate::agents::set_look(&st.app.store, &agent.id, look)?;
     }
-    Ok(Json(agent_json(&agent)))
+    Ok(Json(agent_json(st, &agent)))
 }
 
 pub(super) async fn list_named_agents(State(st): super::S) -> super::ApiResult {
-    let mut rows = vec![json!({"id": "heron", "name": "Heron", "call_names": ["heron"], "instructions": "", "mode_ceiling": st.app.policy.mode().name(), "model": null, "account": null, "identity": crate::agents::Identity::default(), "look": crate::looks::heron(&st.app.store)})];
+    let mut rows = vec![json!({"id": "heron", "name": "Heron", "call_names": ["heron"], "instructions": "", "mode_ceiling": st.app.policy.mode().name(), "model": null, "account": null, "senses": crate::senses::json(&st.app.cfg()), "identity": crate::agents::Identity::default(), "look": crate::looks::heron(&st.app.store)})];
     for agent in crate::agents::list(&st.app.store)? {
-        rows.push(agent_json(&agent));
+        rows.push(agent_json(&st, &agent));
     }
     Ok(Json(json!(rows)))
 }

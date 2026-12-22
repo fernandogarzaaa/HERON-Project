@@ -87,12 +87,23 @@ fn launch(st: &Arc<super::ServerState>, chat: &str) -> Option<String> {
 
 /// The owner wrote in a team chat. A working team gets it at its next turn; otherwise it sets the
 /// team to work again. Either way the answer is the run's event stream.
-pub(super) fn message(st: &Arc<super::ServerState>, chat: &str, text: &str) -> std::result::Result<Response, super::ApiError> {
+pub(super) fn message(st: &Arc<super::ServerState>, chat: &str, text: &str, shared: Vec<crate::senses::Share>) -> std::result::Result<Response, super::ApiError> {
     let events = st.app.events.subscribe(None);
+    let said = if shared.is_empty() { text.to_string() } else { format!("{text}\n\n{}", crate::senses::listing(&shared)) };
     let joined = {
         // Under the lock, so the run cannot end between looking for messages and this one.
         let running = st.running.lock().unwrap();
-        st.app.store.append_message(chat, &Message::user(text))?;
+        if !shared.is_empty() {
+            // Each bot gets it at its next turn, in the form its own model takes.
+            for member in crate::team::load(&st.app.store, chat)?.iter().flat_map(|t| &t.members) {
+                let mut waiting = st.shared.lock().unwrap_or_else(|e| e.into_inner());
+                let waiting = waiting.entry(member.session.clone()).or_default();
+                waiting.extend(shared.iter().cloned());
+                // A bot may not have a turn for a long time, so only the newest things wait for it.
+                waiting.drain(..waiting.len().saturating_sub(crate::senses::MAX_SHARES));
+            }
+        }
+        st.app.store.append_message(chat, &Message::user(&said))?;
         running.get(chat).map(|(run_id, _)| run_id.clone())
     };
     let mut opening = None;
@@ -100,7 +111,7 @@ pub(super) fn message(st: &Arc<super::ServerState>, chat: &str, text: &str) -> s
         Some(run_id) => {
             // This answer starts in the middle of a run, so it names the run itself.
             opening = Some(Ok(axum::response::sse::Event::default().data(json!({"type": "session", "id": chat, "session_id": chat, "run_id": run_id}).to_string())));
-            st.app.events.publish(chat, &run_id, json!({"type": "team_message", "text": text}));
+            st.app.events.publish(chat, &run_id, json!({"type": "team_message", "text": said}));
             run_id
         }
         None => match launch(st, chat) {
@@ -235,6 +246,10 @@ async fn turns(st: &Arc<super::ServerState>, chat: &str, run_id: &str, sink: &Ev
         let model = crate::team::model_of(&cfg, store, &team.members[who]);
         let posted = crate::team::heading(&team.members[who], &model) + if text.is_empty() { "(No comment.)" } else { &text };
         save_post(st, chat, &posted)?;
+        if !text.is_empty() {
+            let me = &team.members[who];
+            st.app.events.publish(chat, run_id, json!({"type": "team_said", "bot": me.name, "speaker": me.speaker(), "text": text}));
+        }
         let mut last = posted;
         let done = match report {
             Ok(r) => team.apply(who, r),
@@ -310,6 +325,7 @@ async fn take_turn(
     let chat = team.session.clone();
     let mut input = brief;
     let mut retried = false;
+    let mut shared = vec![];
     team.turn = who;
     team.turn_after = st.app.events.last_seq();
     crate::team::save(store, team)?;
@@ -328,6 +344,8 @@ async fn take_turn(
         let _held = st.app.runs.hold(&me.session);
         session.tainted = tainted.clone();
         session.seen_urls = seen_urls.clone();
+        shared.extend(st.shared.lock().unwrap_or_else(|e| e.into_inner()).remove(&me.session).unwrap_or_default());
+        session.shared = shared.clone();
         let (events, flush) = bot_sink(sink, crate::team::heading(&me, &model));
         let result = agent.run_turn(&mut session, &input, &events).await;
         flush();
@@ -352,8 +370,9 @@ async fn take_turn(
             retried = true;
         }
         // What the bot did before the error is in its own conversation, so it does not start over.
-        if session.messages.iter().any(|m| m.role == "user" && m.text() == input) {
+        if session.messages.iter().any(|m| m.role == "user" && crate::senses::own_words(m.text()) == crate::senses::own_words(&input)) {
             input = "The connection to your model was cut. Carry on with your turn from where you were. Check what is already done before you repeat a step.".into();
+            shared = crate::senses::once_only(&shared);
         }
     }
 }
