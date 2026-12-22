@@ -71,7 +71,7 @@ fn marks(chars: &[char]) -> Vec<bool> {
         hidden[i] = if is_joiner(c) {
             // A joiner joins two characters of a script that uses it, or two emoji.
             let joins = |n: Option<char>| n.is_some_and(|n| !n.is_ascii() && !is_joiner(n) && !is_variation_selector(n) && !always_hidden(n) && !n.is_whitespace());
-            !(before.is_some_and(|b| joins(Some(b)) || is_variation_selector(b)) && (joins(chars.get(i + 1).copied()) || c == '\u{200C}'))
+            !(before.is_some_and(|b| joins(Some(b)) || is_variation_selector(b)) && joins(chars.get(i + 1).copied()))
         } else if is_variation_selector(c) {
             // One selector styles the character before it. A run of them, or one with nothing to
             // style, carries data. Digits, # and * take one in keycap emoji.
@@ -169,6 +169,8 @@ mod tests {
             ("ig\u{200B}nore", "ignore", 1),
             ("a\u{200D}b", "ab", 1),
             ("a\u{200C}b", "ab", 1),
+            ("خانه\u{200C} x", "خانه x", 1),
+            ("é\u{200C}b\u{200C}", "éb", 2),
             ("\u{FEFF}start", "start", 1),
             ("pay \u{202E}gpj.exe\u{202C}", "pay gpj.exe", 2),
             ("\u{2066}x\u{2069}", "x", 2),
@@ -186,7 +188,7 @@ mod tests {
     #[test]
     fn ordinary_writing_is_untouched() {
         let flag = format!("\u{1F3F4}{}\u{E007F}", tags("gbsct"));
-        for text in ["plain", "naïve café", "👩\u{200D}💻", "❤\u{FE0F}\u{200D}🔥", "1\u{FE0F}\u{20E3}", "می\u{200C}خواهم", "خانه\u{200C} ها", "क्\u{200D}ष", "עברית \u{200F}(א)", "日本語", &flag] {
+        for text in ["plain", "naïve café", "👩\u{200D}💻", "❤\u{FE0F}\u{200D}🔥", "1\u{FE0F}\u{20E3}", "می\u{200C}خواهم", "क्\u{200D}ष", "עברית \u{200F}(א)", "日本語", &flag] {
             assert_eq!(strip(text), (Cow::Borrowed(text), 0), "{text:?}");
         }
         // Only the three real flags may be spelled with tag letters.
