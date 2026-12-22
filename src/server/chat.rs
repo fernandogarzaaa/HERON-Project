@@ -107,6 +107,9 @@ pub(super) async fn delete_session(State(st): super::S, Path(id): Path<String>) 
     if st.running.lock().unwrap().contains_key(&id) {
         return Err(super::ApiError(StatusCode::CONFLICT, "Stop the running reply before deleting this conversation.".into()));
     }
+    if crate::project_copy::of(&st.app.store, &id)?.is_some_and(|c| c.state == crate::project_copy::State::Open) {
+        return Err(super::ApiError(StatusCode::CONFLICT, "This conversation has its own copy of a project. Throw the copy away first, then delete the conversation.".into()));
+    }
     st.app.store.delete_session(&id)?;
     Ok(Json(json!({"ok": true})))
 }
@@ -346,7 +349,7 @@ pub(super) async fn run_chat_turn(st: Arc<super::ServerState>, mut session: Sess
     }
     // The frame ends before the outcome is published, so a protected-file notice reaches the stream.
     let sink = st.app.sink_for(&sid, &run_id);
-    let frame = crate::agent::RunFrame::new(crate::agent::turn_run_id(&run_id), st.app.workspace.clone(), st.app.store.clone(), sink.clone());
+    let frame = crate::agent::RunFrame::new(crate::agent::turn_run_id(&run_id), st.app.folder_for(&sid).unwrap_or_else(|_| st.app.workspace.clone()), st.app.store.clone(), sink.clone());
     st.app.snapshot_run(&run_id);
     let turned = super::inherit::run_turn(&st, &agent, &mut session, &message, &sink, &run_id, turn != Turn::SelfStarted);
     let outcome = crate::agent::in_run(frame, turned).await;

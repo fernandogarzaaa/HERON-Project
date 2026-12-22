@@ -6,6 +6,7 @@ mod team;
 mod office;
 mod auth;
 mod chat;
+mod copies;
 mod memory;
 mod approvals;
 mod voice;
@@ -161,6 +162,7 @@ fn build(app: Arc<App>, token: String, loopback_only: bool, http: crate::oauth::
         // storing API keys never activates a remote tool or exposes a key.
         .merge(settings::routes())
         .merge(chat::routes())
+        .merge(copies::routes())
         .merge(memory::routes())
         .merge(agents::routes())
         .merge(accounts::routes())
