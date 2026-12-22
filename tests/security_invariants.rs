@@ -370,6 +370,79 @@ fn every_builtin_tool_has_an_effect_classification() {
         let effect = tool.risk(&serde_json::json!({}), &ctx);
         assert!(Effect::ALL.contains(&effect), "{name} classified as {effect:?}, which is not in Effect::ALL");
     }
+    // The camera sends a frame to the model provider: it is egress, never a read.
+    let look = registry.get(heron::link::look::TOOL).expect("camera_look is a built-in tool");
+    assert_eq!(look.risk(&serde_json::json!({}), &ctx), Effect::NetworkEgress);
+    assert!(look.untrusted_output(), "a camera frame is outside content");
+}
+
+// ---------- "look at this": camera_look, through production code ----------
+
+fn look_call() -> Call<'static> {
+    Call { tool: heron::link::look::TOOL, summary: "send one camera frame to the model", effect: Effect::NetworkEgress, read_target: None }
+}
+
+#[tokio::test]
+async fn camera_look_asks_in_every_mode() {
+    let allow_sets: [&[&str]; 4] = [&[], &["*"], &["camera_look:*"], &["camera_look:send one camera frame to the model"]];
+    let mut cases = 0;
+    for allow in allow_sets {
+        let dir = tempfile::tempdir().unwrap();
+        let app = app_in(dir.path(), allow).await;
+        for mode in MODES {
+            app.policy.set_mode(mode);
+            let typed = Policy::new(mode, &allow.iter().map(|r| r.to_string()).collect::<Vec<_>>(), &[]);
+            let spoken = app.channel_policy(heron::link::ROOM);
+            for (surface, policy) in [("bare policy", &typed), ("desktop", app.policy.as_ref()), ("room", &spoken)] {
+                for tainted in [false, true] {
+                    let (_d, ctx) = context(tainted);
+                    let got = policy.decide(&look_call(), &ctx);
+                    assert_eq!(got, Verdict::Ask, "{surface} {} allow {allow:?} tainted {tainted}", mode.name());
+                    assert!(policy.once_only_call(heron::link::look::TOOL, look_call().summary, Effect::NetworkEgress, None), "{surface}: no grant answers it");
+                    cases += 1;
+                }
+            }
+        }
+    }
+    assert_eq!(cases, 4 * MODES.len() * 3 * 2);
+}
+
+#[tokio::test]
+async fn camera_look_refused_in_desk_session() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut cfg = Config { home: dir.path().join("home"), ..Default::default() };
+    cfg.agent.agent_link = true;
+    cfg.llm.provider = "openrouter".into();
+    let store = Store::in_memory().unwrap();
+    let broker = heron::link::look::broker(&cfg.home);
+    let now = heron::link::clock::now_ms();
+    broker.note_presence(true, now);
+    let ctx_for = |session: &Session, cfg: &Config| ToolCtx {
+        workspace: dir.path().join("ws"),
+        memory: heron::memory::Memory::new(store.clone(), None),
+        store: store.clone(),
+        session_id: session.id.clone(),
+        cfg: Arc::new(cfg.clone()),
+        tainted: session.tainted.clone(),
+        seen_urls: Default::default(),
+    };
+    let owner = Session::create(&store, "mine").unwrap();
+    assert_eq!(heron::link::look::refusal(&ctx_for(&owner, &cfg), now), None, "the owner at the desk may be asked");
+    for heard in [Session::create_desk(&store, "desk").unwrap(), Session::create_talk(&store, "talk").unwrap()] {
+        assert_eq!(heron::link::look::refusal(&ctx_for(&heard, &cfg), now), Some(heron::link::look::only_owner_text()), "{:?}", store.session_origin(&heard.id));
+    }
+    // A routed unverified utterance lands in such a session, so it is refused too.
+    let routed = heron::link::route_utterance(&store, &passing(Source::Desk), None, NOW, LINK_ON, heron::link::verdict::verdict).unwrap();
+    assert!(heron::link::look::refusal(&ctx_for(&routed.session, &cfg), now).is_some());
+    // Nobody at the desk, or presence gone stale: refused for the owner's conversation as well.
+    broker.note_presence(false, now);
+    assert!(heron::link::look::refusal(&ctx_for(&owner, &cfg), now).is_some());
+    broker.note_presence(true, now - heron::link::presence::STALE_MS - 1);
+    assert!(heron::link::look::refusal(&ctx_for(&owner, &cfg), now).is_some());
+    // Agent Link off: refused.
+    broker.note_presence(true, now);
+    cfg.agent.agent_link = false;
+    assert!(heron::link::look::refusal(&ctx_for(&owner, &cfg), now).is_some());
 }
 
 // ---------- spoken turns, through production code ----------
@@ -385,7 +458,7 @@ const NOW: i64 = 1_000_000;
 const LINK_ON: LinkConfig = LinkConfig { agent_link: true, owner_verdict: true };
 
 fn enrolled() -> Enrollment {
-    Enrollment { version: "v1".into(), face_threshold: 0.7, voice_threshold: 0.6 }
+    Enrollment { version: "v1".into(), face_threshold: 0.7, voice_threshold: 0.6, stale: false }
 }
 
 /// A turn that passes every check, ending 1 s before `NOW`.

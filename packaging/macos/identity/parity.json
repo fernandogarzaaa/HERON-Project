@@ -1,0 +1,17 @@
+{
+  "parity_min": 0.999,
+  "face": {
+    "min_cosine": 0.999999999997782,
+    "embedding_dim": 128,
+    "onnx_output_shape": [
+      1,
+      128
+    ],
+    "inputs": 50
+  },
+  "voice": {
+    "min_cosine": 0.999934854826006,
+    "embedding_dim": 256,
+    "inputs": 50
+  }
+}

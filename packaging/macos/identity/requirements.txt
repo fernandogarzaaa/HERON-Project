@@ -1,0 +1,10 @@
+# Pinned for packaging/macos/convert-identity-models.sh (Apple Silicon, Python 3.12).
+# torch 2.8.0 is the newest release coremltools 9.0 is tested with on arm64 (coremltools reqs/pytorch.pip).
+torch==2.8.0
+torchaudio==2.8.0
+coremltools==9.0
+onnx==1.18.0
+onnx2torch==1.5.15
+onnxruntime==1.22.1
+numpy==2.2.6
+soundfile==0.13.1

@@ -128,6 +128,11 @@ pub(crate) fn save_settings(app: &App, body: &Value) -> std::result::Result<bool
         super::voice::check_voice_settings(app, body, &cfg.agent).map_err(|e| anyhow::anyhow!(e.1))
     }).setting_mode(mode), chosen)?;
     app.policy.set_local_review(app.cfg().agent.local_reviewer);
+    // Turning Agent Link off deletes the face and voice templates, so turning it on again starts
+    // with enrollment.
+    if body.get("agent_link").and_then(Value::as_bool) == Some(false) {
+        crate::link::enrollment::delete(&app.store).map_err(|e| super::ApiError(StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")))?;
+    }
     for (channel, ceiling) in ceilings {
         app.store.set_channel_ceiling(&channel, &ceiling).map_err(|e| super::bad(&e.to_string()))?;
     }
