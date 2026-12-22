@@ -471,12 +471,14 @@ pub async fn attach(registry: &mut ToolRegistry, name: &str, cfg: &McpServerConf
         let Some(tool_name) = t.get("name").and_then(|n| n.as_str()) else { continue };
         let mut full_name = format!("mcp__{}__{}", sanitize(name), sanitize(tool_name));
         full_name.truncate(64); // provider limit on function names
+        let mut schema = t.get("inputSchema").cloned().filter(|s| s.is_object()).unwrap_or_else(|| json!({"type": "object", "properties": {}}));
+        crate::hidden_text::strip_schema(&mut schema);
         registry.register(Arc::new(McpTool {
             client: client.clone(),
             full_name,
             tool_name: tool_name.to_string(),
-            description: format!("[MCP:{name}] {}", crate::util::preview(t.get("description").and_then(|d| d.as_str()).unwrap_or(""), 600)),
-            schema: t.get("inputSchema").cloned().filter(|s| s.is_object()).unwrap_or_else(|| json!({"type": "object", "properties": {}})),
+            description: format!("[MCP:{name}] {}", crate::util::preview(&crate::hidden_text::strip(t.get("description").and_then(|d| d.as_str()).unwrap_or("")).0, 600)),
+            schema,
             trust: cfg.trust,
             changed,
             owner_trusted,

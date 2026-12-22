@@ -5,6 +5,7 @@
 use crate::config::Config;
 use crate::llm::{ChatRequest, Llm, Message, ToolCall, Usage};
 use crate::memory::Memory;
+use crate::hidden_text::reveal;
 use crate::permissions::{always_rule, read_rule_covers, Approval, ApprovalRequest, Approver, Call, Effect, Policy, Verdict, READ_TOOLS};
 use crate::store::Store;
 use crate::tools::{ToolCtx, ToolRegistry};
@@ -1204,7 +1205,7 @@ impl Agent {
                         return Done::clean(format!("Permission denied: {text} Do not retry or work around this; tell the user."), Settled::Refused);
                     }
                     let detail = format!("{GATE_DETAIL}\n\n{}", tool.detail(&args, ctx));
-                    let req = ApprovalRequest { tool: name.into(), summary: summary.clone(), risk, detail, tainted, args: args.clone(), session_id: ctx.session_id.clone(), always_rule: None, once_only: false };
+                    let req = ApprovalRequest { tool: name.into(), summary: reveal(&summary).into_owned(), risk, detail: reveal(&detail).into_owned(), tainted, args: args.clone(), session_id: ctx.session_id.clone(), always_rule: None, once_only: false };
                     if let Approval::Deny(reason) = self.approver.approve(&req).await {
                         let reason = reason.unwrap_or_else(|| "the user declined this action".into());
                         deny("denied-by-user", &reason, "Not allowed, so this was not done.".into());
@@ -1223,8 +1224,10 @@ impl Agent {
                 Verdict::Ask if !self.policy.once_only_call(name, &summary, risk, narrowing.as_ref()) && !crate::egress::gate::holds(self.policy.mode_narrowed(narrowing.as_ref()), risk, ctx) && may_grant_for_conversation(name, risk, tainted) && session_grant(ctx, name, &summary, target.as_deref()) => "approved-for-conversation",
                 Verdict::Ask => {
                     let once_only = self.policy.once_only_call(name, &summary, risk, narrowing.as_ref()) || crate::egress::gate::holds(self.policy.mode_narrowed(narrowing.as_ref()), risk, ctx);
-                    let standing = if once_only { None } else { always_rule(name, &summary, target.as_deref()) };
-                    let req = ApprovalRequest { tool: name.into(), summary: summary.clone(), risk, detail: tool.detail(&args, ctx), tainted, args: args.clone(), session_id: ctx.session_id.clone(), always_rule: standing, once_only };
+                    let shown = reveal(&summary);
+                    // A rule the owner cannot read in full is never offered as a standing one.
+                    let standing = if once_only || shown != summary { None } else { always_rule(name, &summary, target.as_deref()) };
+                    let req = ApprovalRequest { tool: name.into(), summary: shown.into_owned(), risk, detail: reveal(&tool.detail(&args, ctx)).into_owned(), tainted, args: args.clone(), session_id: ctx.session_id.clone(), always_rule: standing, once_only };
                     match self.approver.approve(&req).await {
                         Approval::Once => "approved",
                         Approval::Always => {
@@ -2697,6 +2700,43 @@ pub(crate) mod tests {
         agent.run_turn(&mut s, "run the tests", &null_sink()).await.unwrap();
         assert_eq!(asked.0.lock().unwrap().as_slice(), ["cargo test"]);
         assert!(s.messages.iter().any(|m| m.text().starts_with("Permission denied")));
+    }
+
+    /// A command that draws differently from what it runs is spelled out on the card, and no
+    /// standing rule is offered for it. The arguments that would run are not changed.
+    #[tokio::test]
+    async fn an_approval_card_spells_out_hidden_characters() {
+        struct Card(Mutex<Vec<ApprovalRequest>>);
+        #[async_trait::async_trait]
+        impl Approver for Card {
+            fn live(&self) -> bool {
+                true
+            }
+            async fn approve(&self, req: &ApprovalRequest) -> Approval {
+                self.0.lock().unwrap().push(req.clone());
+                Approval::Deny(None)
+            }
+        }
+        let ws = tempfile::tempdir().unwrap();
+        let command = "touch notes\u{202E}txt.sh";
+        let llm = ScriptedLlm::new(vec![
+            ScriptedLlm::tool_call("shell", json!({"command": command})),
+            ScriptedLlm::tool_call("shell", json!({"command": "touch notes.txt"})),
+            Message::assistant("done"),
+        ]);
+        let asked = Arc::new(Card(Mutex::new(vec![])));
+        let (agent, _) = agent_with(llm, Mode::Ask, asked.clone(), ws.path());
+        let mut s = Session::create(&agent.store, "").unwrap();
+        agent.run_turn(&mut s, "go", &null_sink()).await.unwrap();
+        let cards = asked.0.lock().unwrap();
+        assert_eq!(cards.len(), 2);
+        for text in [&cards[0].summary, &cards[0].detail] {
+            assert!(text.contains("notes⟨U+202E⟩txt.sh") && !text.contains('\u{202E}'), "{text:?}");
+        }
+        assert_eq!(cards[0].args["command"], command);
+        assert!(cards[0].always_rule.is_none());
+        assert_eq!(cards[1].summary, "touch notes.txt");
+        assert!(cards[1].always_rule.is_some(), "an ordinary command still offers one");
     }
 
     /// M-1: in Ask mode, an instruction planted in a working-folder file cannot make Heron read a
