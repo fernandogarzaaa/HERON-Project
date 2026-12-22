@@ -613,7 +613,7 @@ final class CoreClientTests: XCTestCase {
     }
 
     func testWatchingIsReadChangedAndFed() async throws {
-        let client = makeClient { _ in .init(200, json: #"{"apps":true,"screen":false,"exclude":["com.a"],"held":3,"held_since":null,"retention_days":14,"paused":true,"paused_until":null}"#) }
+        let client = makeClient { _ in .init(200, json: #"{"apps":true,"screen":false,"keys":false,"exclude":["com.a"],"held":3,"held_since":null,"retention_days":14,"paused":true,"paused_until":null}"#) }
         let got = try await client.setWatching(WatchChange(apps: true, pause: .untilResumed))
         XCTAssertEqual(got, WatchSettings(apps: true, exclude: ["com.a"], paused: true, held: 3))
         try await client.sendVisits([WatchVisit(start: 1, end: 2, app: "Mail", bundle: "com.apple.mail", title: "Inbox")])

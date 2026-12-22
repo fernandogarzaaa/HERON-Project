@@ -259,7 +259,12 @@ public enum CoreWire {
             var `class`: String?
             var evidence: [Evidence]?; var params: Params?
         }
-        struct Evidence: Decodable { var label: String? }
+        // The label is only for show: an entry in another shape has none, and never takes the whole list down.
+        struct Evidence: Decodable {
+            var label: String?
+            enum CodingKeys: String, CodingKey { case label }
+            init(from decoder: Decoder) throws { label = try? decoder.container(keyedBy: CodingKeys.self).decode(String.self, forKey: .label) }
+        }
         struct Params: Decodable { var brief: String? }
         return try decode([DTO].self, data).map {
             Suggestion(id: $0.id, timestamp: date($0.ts), title: $0.title, why: $0.why, prompt: $0.prompt ?? "", status: $0.status, cardClass: $0.`class`,
