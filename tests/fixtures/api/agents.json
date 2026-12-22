@@ -12,6 +12,7 @@
     "call_names": ["mango", "garden"],
     "instructions": "Garden notes.",
     "mode_ceiling": "readonly",
-    "voice": {"engine": "kokoro", "voice_id": "af_heart"}
+    "voice": {"engine": "kokoro", "voice_id": "af_heart"},
+    "senses": {"see": "yes", "hear": "no"}
   }
 ]

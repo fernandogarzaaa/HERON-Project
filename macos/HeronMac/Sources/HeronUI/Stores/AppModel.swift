@@ -129,6 +129,12 @@ public final class AppModel {
     @ObservationIgnored private var spokenRuns: Set<String> = []
     @ObservationIgnored private var finishedReplies: [(runID: String, text: String)] = []
     @ObservationIgnored private var readRuns: Set<String> = []
+    /// Replies as they are written, newest last: a spoken turn's reply is said sentence by sentence.
+    @ObservationIgnored private var replyStreams: [(runID: String, stream: ReplyStream)] = []
+    /// The last report of who is talking or listening. The next one waits for it, so they arrive in order.
+    @ObservationIgnored private var voiceReport: Task<Void, Never>?
+    /// Who Talk is listening for. nil while it is closed.
+    @ObservationIgnored private var listeningAgent: String?
     /// The runs among `spokenRuns` that a phrase heard at the desk started.
     @ObservationIgnored private var deskRuns: Set<String> = []
 
@@ -200,10 +206,20 @@ public final class AppModel {
         voice.onStop = { [weak voiceOut] in voiceOut?.stop() }
         voice.onReplyStarted = { [weak self] runID in self?.replyIsSpoken(runID: runID) }
         // Hands-free listening gives the microphone to Talk while it is open, and a "not now" heard in Talk mutes alerts too.
-        voice.onOpenChanged = { [weak self] open in self?.link.talkOpened(open) }
+        voice.onOpenChanged = { [weak self] open in
+            self?.link.talkOpened(open)
+            self?.talkOpened(open)
+        }
+        voiceOut.onVoice = { [weak self] agent, isSpeaking in
+            guard let self else { return }
+            self.report(agent, isSpeaking ? .speaking : agent == self.listeningAgent ? .listening : .idle)
+        }
         voice.onMuted = { [weak self] untilMs in self?.link.muted(untilMs: untilMs) }
         // What the desk listener hears starts runs like Talk does: its replies are read aloud, and the risk notice comes first.
-        self.link.listener.onReplyStarted = { [weak self] runID in self?.replyIsSpoken(runID: runID, fromDesk: true) }
+        self.link.listener.onReplyStarted = { [weak self] runID, agent in
+            if let agent { self?.chat.remember(agent: agent, ofRun: runID) }
+            self?.replyIsSpoken(runID: runID, fromDesk: true)
+        }
         self.link.listener.onRiskNotice = { [weak self] in self?.chat.requestRiskNotice() }
         voice.onUtterance = { [weak self] phrase in
             guard let self else { return }
@@ -370,6 +386,10 @@ public final class AppModel {
             Task { await identity.lookRequested(id: id) }
             return
         }
+        if case .agentVoice(let agent, let state) = event.kind {
+            agents.heard(agent, state)
+            return
+        }
         // The browser card belongs to no conversation and no avatar state. The core also sends a notification.
         if case .browserWaiting(let waiting) = event.kind {
             browserHandoff.apply(waiting)
@@ -377,7 +397,15 @@ public final class AppModel {
         }
         organism.apply(event, openSession: chat.currentSessionID)
         avatar.handle(event)
-        if case .done(let text, _) = event.kind { replyFinished(event, text: text) }
+        switch event.kind {
+        case .text(let chunk): replyGrew(event.runID, by: chunk)
+        // The words before a step are said while it runs.
+        case .toolStart, .approval: sayStream(event.runID, flush: true)
+        case .teamSaid(_, let speaker, let text):
+            if settings.readRepliesAloud, !link.isLocked, event.sessionID == chat.currentSessionID { audio.enqueue(text, agent: speaker) }
+        case .done(let text, _): replyFinished(event, text: text)
+        default: break
+        }
         switch event.kind {
         case .approval:
             if selection == .chat, chat.isStartingTurn || event.sessionID == chat.currentSessionID {
@@ -406,12 +434,88 @@ public final class AppModel {
     /// A spoken turn started a run: its reply is read aloud, whichever conversation it lands in. `fromDesk` is a hands-free
     /// phrase heard at the desk, which Pause, a locked screen and switching Agent Link off all silence (agent-link.md §5).
     public func replyIsSpoken(runID: String, fromDesk: Bool = false) {
+        // The owner has moved on: what is still being said about the last question ends.
+        if audio.isSpeaking { audio.stop() }
         spokenRuns.insert(runID)
+        if listeningAgent != nil, let agent = chat.agent(ofRun: runID) { listen(for: agent) }
         if fromDesk {
             deskRuns.insert(runID)
             if deskRuns.count > 64 { deskRuns = [runID] }
         }
-        if let done = finishedReplies.first(where: { $0.runID == runID }) { read(runID: runID, text: done.text) }
+        if let done = finishedReplies.first(where: { $0.runID == runID }) {
+            finishReading(runID: runID, text: done.text)
+        } else {
+            sayStream(runID)
+        }
+    }
+
+    private func replyGrew(_ runID: String?, by chunk: String) {
+        guard let runID, !runID.isEmpty, !readRuns.contains(runID) else { return }
+        if let index = replyStreams.lastIndex(where: { $0.runID == runID }) {
+            replyStreams[index].stream.add(chunk)
+        } else {
+            var stream = ReplyStream()
+            stream.add(chunk)
+            replyStreams.append((runID: runID, stream: stream))
+            if replyStreams.count > 8 { replyStreams.removeFirst() }
+        }
+        sayStream(runID)
+    }
+
+    /// Says what has been written of a spoken turn's reply so far, up to its last whole sentence, or all of it.
+    private func sayStream(_ runID: String?, flush: Bool = false) {
+        guard let runID, spokenRuns.contains(runID), !readRuns.contains(runID), mayRead(runID: runID),
+              let index = replyStreams.lastIndex(where: { $0.runID == runID }) else { return }
+        // "Stop" is for the whole reply, also for what is not written yet.
+        if let before = replyStreams[index].stream.stopsBefore, before != audio.stopCount { return }
+        guard let piece = replyStreams[index].stream.next(flush: flush) else { return }
+        if replyStreams[index].stream.stopsBefore == nil { replyStreams[index].stream.stopsBefore = audio.stopCount }
+        audio.enqueue(piece, agent: chat.agent(ofRun: runID) ?? chat.selectedAgentID, ahead: true)
+    }
+
+    /// The end of a spoken turn's reply: the rest of what was being said, or all of it when it came in one piece.
+    private func finishReading(runID: String, text: String) {
+        guard replyStreams.contains(where: { $0.runID == runID && $0.stream.hasText }) else {
+            read(runID: runID, text: text)
+            return
+        }
+        sayStream(runID, flush: true)
+        replyStreams.removeAll { $0.runID == runID }
+        markRead(runID)
+    }
+
+    private func markRead(_ runID: String) {
+        if readRuns.count > 64 { readRuns = [] }
+        readRuns.insert(runID)
+        spokenRuns.remove(runID)
+        deskRuns.remove(runID)
+    }
+
+    // MARK: Who is talking
+
+    private func talkOpened(_ open: Bool) {
+        if open {
+            listen(for: chat.selectedAgentID)
+        } else if let agent = listeningAgent {
+            listeningAgent = nil
+            report(agent, .idle)
+        }
+    }
+
+    private func listen(for agent: String) {
+        guard listeningAgent != agent else { return }
+        if let last = listeningAgent { report(last, .idle) }
+        listeningAgent = agent
+        report(agent, .listening)
+    }
+
+    /// Tells the core, which tells every window and the office.
+    private func report(_ agent: String, _ state: AgentVoiceState) {
+        let previous = voiceReport
+        voiceReport = Task { [client] in
+            await previous?.value
+            try? await client.reportVoice(agent: agent, state: state)
+        }
     }
 
     /// A reply is complete. It is read aloud when a spoken turn asked for it, or when the owner turned on "Read replies
@@ -422,7 +526,7 @@ public final class AppModel {
         finishedReplies.append((runID: runID, text: text))
         if finishedReplies.count > 8 { finishedReplies.removeFirst(finishedReplies.count - 8) }
         if spokenRuns.contains(runID) {
-            read(runID: runID, text: text)
+            finishReading(runID: runID, text: text)
         } else if settings.readRepliesAloud, let session = event.sessionID, session == chat.currentSessionID {
             read(runID: runID, text: text)
         }
@@ -443,10 +547,8 @@ public final class AppModel {
             deskRuns.remove(runID)
             return
         }
-        guard readRuns.insert(runID).inserted else { return }
-        if readRuns.count > 64 { readRuns = [runID] }
-        spokenRuns.remove(runID)
-        deskRuns.remove(runID)
+        guard !readRuns.contains(runID) else { return }
+        markRead(runID)
         audio.enqueue(text, agent: chat.agent(ofRun: runID) ?? chat.selectedAgentID)
     }
 
