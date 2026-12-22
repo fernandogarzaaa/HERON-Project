@@ -5,7 +5,7 @@ on:
     branches: [claude/project-thread-yhf5jg]
     paths: ["macos/HeronMac/**", ".github/workflows/office-pictures.yml"]
 permissions:
-  contents: read
+  contents: write # it commits the pictures to this branch, for looking at
 concurrency:
   group: office-pictures
   cancel-in-progress: true
@@ -27,9 +27,20 @@ jobs:
         env:
           HERON_PROOF_DIR: ${{ github.workspace }}/pictures
         run: swift test --skip-build --package-path macos/HeronMac --filter "OfficeTests|ScreenStoreTests"
-      - uses: actions/upload-artifact@v4
+      - name: Keep the pictures on this branch
         if: always()
-        with:
-          name: office-pictures
-          path: pictures
-          if-no-files-found: ignore
+        run: |
+          shopt -s nullglob
+          files=(pictures/*.png)
+          [ ${#files[@]} -gt 0 ] || exit 0
+          mkdir -p macos/office-pictures
+          for f in "${files[@]}"; do
+            sips -s format jpeg -s formatOptions 80 -Z 1600 "$f" --out "macos/office-pictures/$(basename "$f" .png).jpg" >/dev/null
+          done
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add macos/office-pictures
+          git diff --cached --quiet && exit 0
+          git commit -m "Office pictures from the Mac build (temporary)"
+          git pull --rebase origin "$GITHUB_REF_NAME"
+          git push origin "HEAD:$GITHUB_REF_NAME"
