@@ -66,7 +66,10 @@ async fn run(dir: &Path, axiom: AxiomConfig, turns: &[(&str, Vec<Step>)]) -> Run
     heron::risk_notice::accept_current(&store).unwrap();
     let mut cfg = Config { home: dir.join("home"), axiom, ..Default::default() };
     cfg.agent.auto_memory = false;
-    cfg.agent.sandbox = "off".into();
+    // macOS refuses to run a shell command without its sandbox.
+    if !cfg!(target_os = "macos") {
+        cfg.agent.sandbox = "off".into();
+    }
     cfg.ensure_home().unwrap();
     let agent = Agent {
         cfg: Arc::new(cfg),
