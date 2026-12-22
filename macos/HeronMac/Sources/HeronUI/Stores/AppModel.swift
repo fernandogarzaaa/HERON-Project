@@ -645,6 +645,15 @@ public final class AppModel {
         await chat.open(id: id, readOnly: true)
     }
 
+    /// Today › Due › Done. Loads the tasks first when Tasks was never opened. False when the task is gone, already done,
+    /// or the core did not save it.
+    public func finishDueTask(_ id: Int) async -> Bool {
+        if !tasks.tasks.contains(where: { $0.id == id }) { await tasks.load() }
+        guard let task = tasks.tasks.first(where: { $0.id == id }), task.status != "done" else { return false }
+        await tasks.toggle(task)
+        return tasks.tasks.first { $0.id == id }?.status == "done"
+    }
+
     /// "Prep my day": a new conversation titled "Prep · Tue 18 Nov" that sends the D6 prompt.
     public func prepMyDay() async {
         chat.startNewConversation()
