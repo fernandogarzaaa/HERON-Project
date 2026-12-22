@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Browser logins are site-bound. The owner keeps a list of saved logins (`<HERON_HOME>/logins.json`, managed at this computer through `/api/logins`), each tied to one `https://` site and one Keychain or 1Password item. `browser_fill_login` now takes a saved login id and the site instead of a vault label, takes its capability first, checks that the live page, its frame and its form are still on that site, and only then reads the vault. The approval shows the site and the login's label, never the secret, and a secret that a page shows again is redacted from later reads.
+- Browser logins are site-bound. The owner keeps a list of saved logins (`<HERON_HOME>/logins.json`, managed at this computer through `/api/logins`), each tied to one `https://` site and one Keychain or 1Password item. `browser_fill_login` now takes a saved login id and the site instead of a vault label, takes its capability first, checks that the live page, its frame and its form are still on that site, and only then reads the vault. The approval shows the site and the login's label, never the secret, and a secret that a page shows again is redacted from later reads, page and link addresses included.
 - The legacy Slint desktop window (`heron-desktop`) is removed. The command-line tool, the daemon, the Mac app, and the phone package are unchanged. Windows and Linux packages ship that command-line tool.
 
 ## 0.4.1 — 2026-12-18
