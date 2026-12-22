@@ -478,6 +478,33 @@ impl Fingerprints {
         out
     }
 
+    /// `url` as it may be shown. When a remembered secret is in it, plain or percent-encoded (a form
+    /// that submits with GET puts its fields there), only the site is kept.
+    pub fn redact_url(&self, url: &str) -> String {
+        if self.seen.is_empty() || !self.in_url(url) {
+            return url.to_string();
+        }
+        let site = url::Url::parse(url).ok().map(|u| u.origin()).filter(|o| o.is_tuple()).map(|o| o.ascii_serialization());
+        match site.filter(|s| self.redact(s) == *s) {
+            Some(site) => format!("{site}/[redacted]"),
+            None => "[redacted]".into(),
+        }
+    }
+
+    fn in_url(&self, url: &str) -> bool {
+        // Twice, for an address carried inside another address.
+        let mut forms = vec![url.to_string()];
+        for _ in 0..2 {
+            let last = forms.last().unwrap();
+            forms.push(percent_encoding::percent_decode_str(last).decode_utf8_lossy().into_owned());
+        }
+        // In a form's query a space is a plus, so each reading is tried both ways.
+        let plus = percent_encoding::percent_decode_str(&url.replace('+', " ")).decode_utf8_lossy().into_owned();
+        forms.push(percent_encoding::percent_decode_str(&plus.replace('+', " ")).decode_utf8_lossy().into_owned());
+        forms.push(plus);
+        forms.iter().any(|f| self.redact(f) != *f)
+    }
+
     fn redact_one(&self, text: &str, len: usize, fp: &[u8; 32]) -> String {
         let starts: Vec<usize> = text.char_indices().map(|(i, _)| i).chain(std::iter::once(text.len())).collect();
         if starts.len() <= len {
@@ -650,6 +677,21 @@ mod tests {
         let mut bad = entry("https://github.com");
         bad.vault = VaultItem::OnePassword { item: "-x".into(), vault: None };
         assert!(Registry::default().put(bad).is_err());
+    }
+
+    #[test]
+    fn an_address_that_carries_a_typed_secret_keeps_only_its_site() {
+        let mut fp = Fingerprints::default();
+        let secret = "p&ss +w%rd/x";
+        fp.remember(&Secret::new(secret.into()));
+        let form: String = url::form_urlencoded::byte_serialize(secret.as_bytes()).collect();
+        let strict = form.replace('+', "%20");
+        let twice: String = url::form_urlencoded::byte_serialize(form.as_bytes()).collect();
+        for hidden in [secret.to_string(), form, strict, twice] {
+            assert_eq!(fp.redact_url(&format!("https://a.example/in?user=me&pw={hidden}&x=1")), "https://a.example/[redacted]", "{hidden}");
+        }
+        assert_eq!(fp.redact_url("https://a.example/in?user=me&x=100%25+off"), "https://a.example/in?user=me&x=100%25+off");
+        assert_eq!(fp.redact_url(&format!("mailto:{secret}")), "[redacted]");
     }
 
     #[test]
