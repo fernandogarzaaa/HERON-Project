@@ -461,7 +461,7 @@ private struct SavedLoginsSection: View {
                     Picker("Kept in", selection: $store.draftUsesOnePassword) {
                         Text("Keychain").tag(false)
                         Text("1Password").tag(true)
-                    }.pickerStyle(.segmented).frame(maxWidth: 200)
+                    }.pickerStyle(.segmented).fixedSize()
                     TextField(store.draftUsesOnePassword ? "1Password item" : "Keychain item name", text: $store.draftItem).textFieldStyle(.roundedBorder)
                     TextField(store.draftUsesOnePassword ? "Vault (optional)" : "Account (optional)", text: $store.draftAccount).textFieldStyle(.roundedBorder).frame(maxWidth: 160)
                 }
