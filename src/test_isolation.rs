@@ -65,6 +65,24 @@ pub(crate) fn open_connection_with_flags(path: impl AsRef<Path>, flags: OpenFlag
     Connection::open_with_flags(path, flags)
 }
 
+/// Whether this process may add entries to the operating system's credential store. A test run may
+/// not: each test's temporary home gets a key of its own, and nothing would ever remove them. This
+/// crate's own unit tests already use a stand-in (`config::vault_backend`), so they are let through.
+pub(crate) fn may_write_vault() -> bool {
+    cfg!(test) || !isolation_enabled()
+}
+
+/// Whether `home` is in the system's temporary folder. Such a home is thrown away with its files, and
+/// an entry made for it in the credential store would stay behind.
+pub(crate) fn is_temporary(home: &Path) -> bool {
+    let mut roots = candidates(&std::env::temp_dir());
+    #[cfg(unix)]
+    roots.extend(candidates(Path::new("/tmp")));
+    // A temporary folder set to a drive's root says nothing about what is in it.
+    roots.retain(|root| root.parent().is_some());
+    candidates(home).iter().any(|home| roots.iter().any(|root| home.starts_with(root)))
+}
+
 fn isolation_enabled() -> bool {
     if std::env::var_os("HERON_TEST_ISOLATION").is_some() {
         return true;
@@ -249,6 +267,16 @@ fn account_home_uncached() -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_home_in_the_temporary_folder_is_temporary() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(is_temporary(&dir.path().join("not/made/yet")));
+        assert!(is_temporary(&dunce::canonicalize(dir.path()).unwrap()));
+        if let Some(real) = real_data_dir() {
+            assert!(!is_temporary(&real));
+        }
+    }
 
     const NO_NEVERS: &str = "CREATE TRIGGER no_nevers BEFORE UPDATE ON kv WHEN NEW.k = 'deny_rules' BEGIN SELECT RAISE(ABORT, 'the disk is full'); END;";
 

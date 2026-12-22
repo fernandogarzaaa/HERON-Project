@@ -20,6 +20,9 @@ public enum Destination: String, CaseIterable, Sendable, Identifiable, Hashable 
         case .evolution: "arrow.triangle.2.circlepath"
         }
     }
+    /// The sidebar's two groups, in the order of `allCases`, so the ⌘ digits still count down the sidebar.
+    public static let everyday: [Destination] = [.today, .chat, .inbox, .memory, .tasks, .schedules]
+    public static let behindTheScenes: [Destination] = allCases.filter { !everyday.contains($0) }
     /// ⌘1 to ⌘9 for the first nine pages. Evolution is reached from the sidebar.
     public var shortcutDigit: Int? {
         guard self != .evolution else { return nil }

@@ -162,7 +162,7 @@ pub(crate) fn ask_text(row: &Interrupted) -> AskText {
         Kind::Tool => AskText {
             tool: row.name.clone(),
             args: row.args.clone().unwrap_or_else(|| "{}".into()),
-            summary: format!("{} was interrupted. Run again?", row.summary),
+            summary: format!("{} was interrupted. Run again?", crate::hidden_text::reveal(&row.summary)),
             detail: format!("Heron stopped while doing this, in {}. It may or may not have finished. Check before running it again.", row.workspace.display()),
             risk: row.risk.clone(),
             origin,

@@ -128,6 +128,7 @@ fn sniff(data: &[u8]) -> Option<&'static str> {
 
 /// A file name as it is shown to the model and the owner: one short line.
 fn clean_name(name: &str) -> String {
+    let (name, _) = crate::hidden_text::strip(name);
     let name: String = name.chars().filter(|c| !c.is_control() && !matches!(c, '<' | '>' | '[' | ']')).take(80).collect();
     let name = name.trim();
     if name.is_empty() { "untitled".into() } else { name.into() }
@@ -203,7 +204,9 @@ pub fn shown(text: &str) -> String {
     while let Some(at) = rest.find(OPEN) {
         let whole = &rest[at..];
         let block = &whole[OPEN.len()..];
-        let Some((source, body)) = block.split_once("\">\n") else { break };
+        let Some((tag, body)) = block.split_once(">\n") else { break };
+        // The tag may also say how many hidden characters were removed.
+        let source = tag.split('"').next().unwrap_or_default();
         let Some((body, after)) = body.split_once(CLOSE) else { break };
         out.push_str(&rest[..at]);
         // The sentence after the block is for the model.
@@ -423,6 +426,10 @@ mod tests {
         let given = give(&cfg, &[picture("desk.png"), Share::Text { name: "n.md".into(), text: "secret \"plan\"".into() }]);
         assert_eq!(shown(&format!("what is this?{}", given.text)), "what is this?\n\n[Shared: desk.png]\n[Shared: n.md]");
         assert_eq!(shown(&crate::util::wrap_untrusted(crate::link::HEARD, "hello\nthere")), "hello\nthere");
+        let hidden = give(&cfg, &[Share::Text { name: "n.md".into(), text: "se\u{200B}cret".into() }]);
+        assert!(hidden.text.contains("\nsecret\n"), "{}", hidden.text);
+        assert_eq!(shown(&format!("read it{}", hidden.text)), "read it\n\n[Shared: n.md]");
+        assert_eq!(clean_name("plan\u{202E}fdp.exe"), "planfdp.exe");
         assert_eq!(shown("plain <b> text"), "plain <b> text");
         let web = format!("a {} b", crate::util::wrap_untrusted("web", "page"));
         assert_eq!(shown(&web), web);

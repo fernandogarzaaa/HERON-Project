@@ -2,7 +2,7 @@ import XCTest
 import HeronCore
 @testable import HeronUI
 
-/// Schedules › History, the sidebar's "Show scheduled runs" toggle and the expiry setting.
+/// Schedules › History, Heron's own runs in Activity and the expiry setting.
 @MainActor
 final class ScheduleHistoryTests: XCTestCase {
     private let now = Date(timeIntervalSince1970: 1_795_003_200)
@@ -61,22 +61,32 @@ final class ScheduleHistoryTests: XCTestCase {
         XCTAssertTrue(model.schedules.history(for: 999).isEmpty)
     }
 
-    func test_sidebarToggleShowsScheduled() async throws {
+    func test_heronsOwnRunsAreInActivityNotTheChatHistory() async throws {
         let client = makeClient()
         client.seedSession(id: "s-mine", title: "Mine", origin: "user")
-        client.seedSession(id: "s-sched", title: "Morning briefing", origin: "schedule")
-        client.seedSession(id: "s-auto", title: "Invoices", origin: "automation")
-        let chat = ChatStore(client: client, now: { self.now })
-        await chat.loadSessions()
-        XCTAssertTrue(chat.sessions.contains { $0.id == "s-mine" })
-        XCTAssertFalse(chat.sessions.contains { $0.id == "s-sched" || $0.id == "s-auto" }, "scheduled runs stay out by default")
-        XCTAssertFalse(chat.showsScheduled)
-        await chat.toggleScheduled()
-        XCTAssertTrue(chat.showsScheduled)
-        XCTAssertTrue(chat.sessions.contains { $0.id == "s-sched" })
-        XCTAssertTrue(chat.sessions.first { $0.id == "s-auto" }?.isScheduledRun == true)
-        await chat.toggleScheduled()
-        XCTAssertFalse(chat.sessions.contains { $0.id == "s-sched" })
+        client.seedSession(id: "s-sched", title: "⏰ Morning briefing", origin: "schedule")
+        client.seedSession(id: "s-auto", title: "⚙ Invoices", origin: "automation")
+        client.seedSession(id: "s-self", title: "✦ Draft the invoice", origin: "proactive")
+        let model = AppModel(client: client, preferences: DisplayPreferences(defaults: TestDefaults.make()), userFirstName: "Sam")
+        let own: Set<String> = ["s-sched", "s-auto", "s-self"]
+        await model.chat.loadSessions()
+        XCTAssertTrue(model.chat.conversations.contains { $0.id == "s-mine" })
+        XCTAssertFalse(model.chat.conversations.contains { own.contains($0.id) }, "chat history is only the owner's chats")
+
+        await model.activity.load()
+        XCTAssertTrue(own.isSubset(of: Set(model.activity.runs.map(\.id))))
+        XCTAssertFalse(model.activity.runs.contains { $0.id == "s-mine" })
+        model.activity.filter = .runs
+        XCTAssertTrue(model.activity.entries.isEmpty, "this filter shows runs, not actions")
+        XCTAssertFalse(model.activity.isEmpty)
+        let sched = try XCTUnwrap(model.activity.visibleRuns.first { $0.id == "s-sched" })
+        XCTAssertEqual(ActivityStore.runTitle(sched), "Morning briefing")
+        XCTAssertEqual(ActivityStore.runKind(sched), "Scheduled")
+
+        await model.openConversation("s-sched")
+        XCTAssertEqual(model.selection, .chat)
+        XCTAssertEqual(model.chat.title, "⏰ Morning briefing", "a run outside the list still shows its name")
+        XCTAssertTrue(model.chat.readOnlyTranscript)
     }
 
     func test_expirySettingPostsDays() async throws {
