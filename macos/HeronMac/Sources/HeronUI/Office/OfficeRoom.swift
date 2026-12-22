@@ -187,7 +187,7 @@ final class OfficeRoom {
 
     // MARK: Furniture
 
-    private struct Builder {
+    @MainActor private struct Builder {
         static let lamps: [SIMD2<Float>] = [v2(-4.7, firstDesk), v2(-0.8, firstDesk), table]
         let night: Bool, rows: Int, line: Float, front: Float
         let shape = OfficeShape()

@@ -212,3 +212,8 @@ final class OfficeTests: XCTestCase {
         return nil
     }
 }
+
+private actor Sent {
+    private(set) var all: [OfficeRequest] = []
+    func add(_ request: OfficeRequest) { all.append(request) }
+}
