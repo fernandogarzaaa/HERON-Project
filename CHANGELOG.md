@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Heron can work on your other computers over your own `ssh`. Add one with `heron computer add`, and Heron can run commands and change files there; nothing is installed on it. Each command asks and shows where it runs, and it ends when you stop the reply or Heron ends.
 - Heron can look after a pull request it opened (`heron copy look-after`). It works on failing checks, review comments and conflicts in the copy's own conversation, and with your leave sends the fixes (`--push`) and merges when everything passed (`--merge`). It is off until you turn it on. Changes made after reading GitHub still ask, fixes to CI files are always shown to you first, and comments from people who may not change the repository are not read. Publishing a copy again now updates its pull request.
 - Heron can check its own work on a web page. It starts the project's server, opens the page in a fresh browser, clicks and types, and sees script errors, failed requests and a picture of the page before it says it is done. The page can reach only the servers that conversation started. See [docs/features/check-own-work.md](docs/features/check-own-work.md).
 - Add something while Heron is still replying, in the Mac app, the browser and through the API: Heron reads it at its next step, or answers it right after the reply. Waiting messages show above the message box, where you can change them or take them back. Stopping a reply holds them, so nothing starts on its own afterwards. See [docs/features/waiting-messages.md](docs/features/waiting-messages.md).

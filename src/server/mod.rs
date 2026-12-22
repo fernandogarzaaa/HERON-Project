@@ -7,6 +7,7 @@ mod team;
 mod office;
 mod auth;
 mod chat;
+mod computers;
 mod copies;
 mod look_after;
 mod memory;
@@ -172,6 +173,7 @@ fn build(app: Arc<App>, token: String, loopback_only: bool, http: crate::oauth::
         .merge(settings::routes())
         .merge(chat::routes())
         .merge(copies::routes())
+        .merge(computers::routes())
         .merge(memory::routes())
         .merge(agents::routes())
         .merge(accounts::routes())

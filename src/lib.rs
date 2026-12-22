@@ -21,6 +21,7 @@ pub mod cli_login;
 pub mod install;
 pub mod code_mode;
 pub mod computer;
+pub mod computers;
 pub mod config;
 pub mod connectors;
 pub mod context_arch;

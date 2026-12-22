@@ -56,6 +56,11 @@ enum Cmd {
         #[command(subcommand)]
         action: Option<CopyCmd>,
     },
+    /// Your other computers, where Heron can run commands over your own ssh
+    Computer {
+        #[command(subcommand)]
+        action: Option<ComputerCmd>,
+    },
     /// Start the app in your browser, with the scheduler running
     Serve {
         #[arg(long)]
@@ -178,6 +183,24 @@ enum InheritCmd {
 enum LimitChoice {
     Auto,
     Ask,
+}
+
+#[derive(Subcommand)]
+enum ComputerCmd {
+    /// List them (default)
+    List,
+    /// Add one that you can already reach with ssh and a key
+    Add {
+        /// What you and Heron call it
+        name: String,
+        /// user@host, user@host:port, or a name from your ssh configuration
+        address: String,
+        /// The folder there that commands start in, such as '~/shop'
+        #[arg(long, default_value = "")]
+        folder: String,
+    },
+    /// Take one away
+    Remove { name: String },
 }
 
 #[derive(Subcommand)]
@@ -614,6 +637,30 @@ fn project_copies(app: &App, action: CopyCmd) -> Result<()> {
             } else {
                 println!("Thrown away.");
             }
+        }
+    }
+    Ok(())
+}
+
+async fn computers(app: &App, action: ComputerCmd) -> Result<()> {
+    use heron::computers as pc;
+    match action {
+        ComputerCmd::List => {
+            let all = pc::all(&app.store)?;
+            if all.is_empty() {
+                println!("No other computers. `heron computer add mini me@mini.local --folder ~/shop` adds one.");
+            }
+            for c in all {
+                println!("{}  {}  {}", c.name, c.address, if c.folder.is_empty() { "~" } else { &c.folder });
+            }
+        }
+        ComputerCmd::Add { name, address, folder } => {
+            let said = pc::add(&app.store, &name, &address, &folder).await?;
+            println!("Added {name}. It answered: {}", said.replace('\n', ", "));
+        }
+        ComputerCmd::Remove { name } => {
+            pc::remove(&app.store, &name)?;
+            println!("Removed {name}. Heron no longer runs commands there.");
         }
     }
     Ok(())
@@ -1425,6 +1472,7 @@ async fn real_main() -> Result<()> {
             let agent = app.agent(Arc::new(TerminalApprover));
             turn(&app, &agent, &mut session, &text).await.map(|_| ())
         }
+        Cmd::Computer { action } => computers(&app, action.unwrap_or(ComputerCmd::List)).await,
         Cmd::Copy { action } => project_copies(&app, action.unwrap_or(CopyCmd::List)),
         Cmd::Serve { port, no_open, print_endpoint } => {
             let cfg = app.cfg();

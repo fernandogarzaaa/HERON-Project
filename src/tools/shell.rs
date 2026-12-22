@@ -368,7 +368,7 @@ pub(crate) fn env_allowed(name: &str, value: &str, extra: &[String], model_key: 
 /// Read a pipe to its end, keeping at most `keep` bytes. Reading continues past that point (the bytes
 /// are dropped) so the command is never left blocked on a full pipe. Returns what was kept and whether
 /// anything was dropped.
-async fn read_capped<R: tokio::io::AsyncRead + Unpin>(pipe: Option<R>, keep: usize) -> (Vec<u8>, bool) {
+pub(crate) async fn read_capped<R: tokio::io::AsyncRead + Unpin>(pipe: Option<R>, keep: usize) -> (Vec<u8>, bool) {
     use tokio::io::AsyncReadExt;
     let mut kept = Vec::new();
     let mut dropped = false;

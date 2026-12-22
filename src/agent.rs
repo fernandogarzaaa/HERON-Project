@@ -384,7 +384,7 @@ fn tool_limit(name: &str, configured_secs: u64) -> Duration {
     let configured = Duration::from_secs(configured_secs);
     match name {
         // The shell tool enforces its own (argument-controlled) timeout.
-        "shell" => Duration::from_secs(1900),
+        "shell" | crate::computers::TOOL => Duration::from_secs(1900),
         // The wait for the owner, and time to show the window before it and read the page after it.
         "browser_handoff" => configured.max(crate::browser::OWNER_WAIT + Duration::from_secs(120)),
         // The computer tools bound their own waits (the permit sheet, the permit's expiry), at most an hour.
@@ -415,8 +415,7 @@ fn session_grants(ctx: &ToolCtx) -> Vec<String> {
 fn session_grant(ctx: &ToolCtx, tool: &str, summary: &str, target: Option<&Path>) -> bool {
     // The same shape as a standing rule: the tool, or for commands the program being run. A command
     // with anything chained, piped or redirected is never covered.
-    let compound = tool == "shell" && (summary.contains([';', '&', '|', '`', '\n', '\r', '>', '<']) || summary.contains("$("));
-    if compound {
+    if crate::permissions::runs_commands(tool) && crate::permissions::is_compound(summary) {
         return false;
     }
     let grants = session_grants(ctx);
@@ -640,6 +639,16 @@ impl Agent {
 
     fn tool_schemas(&self) -> Vec<Value> {
         let mut t = self.tools.schemas();
+        // Offered once the owner has added a computer, and it names them.
+        let computers = crate::computers::describe(&self.store);
+        t.retain_mut(|t| {
+            let function = &mut t["function"];
+            if function["name"] == crate::computers::TOOL {
+                function["description"] = json!(computers);
+                return computers.is_some();
+            }
+            true
+        });
         if self.depth < self.cfg.agent.max_delegate_depth {
             t.push(delegate_schema());
         }
@@ -2120,6 +2129,7 @@ pub(crate) mod tests {
             ("shell", json!({"command": "cat ~/.npmrc"}), SensitiveRead),
             ("shell", json!({"command": "rm -rf build"}), Privileged),
             ("shell", json!({"command": "rm -rf /"}), Forbidden),
+            ("other_computer", json!({"computer": "mini", "command": "ls -la"}), ExternalWrite),
             ("vm_exec", json!({"command": "ls -la"}), LocalRead),
             ("vm_exec", json!({"command": "cargo build"}), ProcessExec),
             ("vm_gui", json!({"action": "screenshot"}), LocalRead),

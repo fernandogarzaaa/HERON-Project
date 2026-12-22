@@ -64,7 +64,7 @@ impl ActionKind {
     /// The executor a tool must pass through, when it has a side effect this gate covers.
     pub fn for_tool(name: &str) -> Option<ActionKind> {
         match name {
-            "shell" => Some(ActionKind::Shell),
+            "shell" | crate::computers::TOOL => Some(ActionKind::Shell),
             "write_file" | "edit_file" | "create_document" | "create_slides" => Some(ActionKind::FsWrite),
             "web_fetch" | "web_search" => Some(ActionKind::WebFetch),
             "browser_open" | "browser_click" | "browser_type" | "browser_handoff" | "page_check" => Some(ActionKind::Browser),
