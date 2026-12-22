@@ -311,6 +311,10 @@ pub struct AgentConfig {
     pub browser: String,
     /// Show the browser's window while Heron uses it (default: it works out of sight).
     pub browser_visible: bool,
+    /// When the window is not shown: keep a real window, minimized, instead of running headless, so
+    /// handing the browser to the owner shows that same window with its session and half-finished
+    /// sign-in, instead of starting a new browser.
+    pub browser_minimized: bool,
     /// Default working folder for the desktop app / web UI. Empty = ~/Heron.
     pub workspace: String,
     /// Understand meaning, not just shared words, when searching memory: runs a small model locally.
@@ -593,6 +597,7 @@ impl Default for AgentConfig {
             sandbox: "auto".into(),
             browser: String::new(),
             browser_visible: false,
+            browser_minimized: false,
             workspace: String::new(),
             neural_memory: false,
             ambient_context: true,
@@ -1935,6 +1940,7 @@ monthly_token_limit = 0              # the same, per calendar month
 routing = "auto"                     # send short, simple requests to fast_model when one is set; "off" = never
 browser = ""                         # empty = find Chrome/Edge/Chromium/Brave; a path; or "off"
 browser_visible = false              # true = show the browser window while Heron uses it
+browser_minimized = false            # true = a minimized window instead of headless, so a handoff keeps the same browser
 morning_brief = false                # local note at morning_brief_at; never calls a model
 morning_brief_at = "08:00"
 watch_next_meeting = false           # a note before the next event; calendar text stays data

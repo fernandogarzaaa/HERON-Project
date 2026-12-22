@@ -482,6 +482,58 @@ public enum CoreWire {
         return try decode([DTO].self, data).map { Grant(rule: $0.rule, kind: $0.kind) }
     }
 
+    /// `GET /api/browser/waiting`: `{"owner", "waiting": {session_id, reason, site, since} | null}`.
+    public static func browserWaiting(_ data: Data) throws -> BrowserWaiting? {
+        guard let o = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            throw DecodingError.dataCorrupted(.init(codingPath: [], debugDescription: "browser waiting needs a JSON object"))
+        }
+        return browserWaiting(object: o["waiting"] as? [String: Any])
+    }
+
+    /// One `waiting` object. An unknown reason is shown as a sign-in, so a newer core's reason still gets a card.
+    static func browserWaiting(object o: [String: Any]?) -> BrowserWaiting? {
+        guard let o, let session = o["session_id"] as? String else { return nil }
+        let reason = (o["reason"] as? String).flatMap(BrowserWaitReason.init(rawValue:)) ?? .signIn
+        return BrowserWaiting(sessionID: session, reason: reason, site: o["site"] as? String ?? "", since: o["since"] as? Int ?? 0)
+    }
+
+    /// `GET /api/logins` and the answers to adding or removing one: `{"logins": [{id, label, site: {origin}, vault: {kind, ...}}]}`.
+    /// An entry whose vault kind this app doesn't know is left out rather than shown wrongly.
+    public static func savedLogins(_ data: Data) throws -> [SavedLogin] {
+        struct Site: Decodable { var origin: String }
+        struct Vault: Decodable { var kind: String; var service: String?; var account: String?; var item: String?; var vault: String? }
+        struct Entry: Decodable { var id: String; var label: String; var site: Site; var vault: Vault }
+        struct DTO: Decodable { var logins: [Entry] }
+        return try decode(DTO.self, data).logins.compactMap { e in
+            let vault: SavedLoginVault
+            switch e.vault.kind {
+            case "keychain":
+                guard let service = e.vault.service else { return nil }
+                vault = .keychain(service: service, account: e.vault.account)
+            case "1password":
+                guard let item = e.vault.item else { return nil }
+                vault = .onePassword(item: item, vault: e.vault.vault)
+            default:
+                return nil
+            }
+            return SavedLogin(id: e.id, label: e.label, site: e.site.origin, vault: vault)
+        }
+    }
+
+    /// The body `POST /api/logins` takes for `login`.
+    public static func savedLoginBody(_ login: SavedLogin) -> [String: Any] {
+        var vault: [String: Any]
+        switch login.vault {
+        case .keychain(let service, let account):
+            vault = ["kind": "keychain", "service": service]
+            if let account, !account.isEmpty { vault["account"] = account }
+        case .onePassword(let item, let name):
+            vault = ["kind": "1password", "item": item]
+            if let name, !name.isEmpty { vault["vault"] = name }
+        }
+        return ["id": login.id, "label": login.label, "site": ["origin": login.site], "vault": vault]
+    }
+
     /// `GET /api/nevers`: `[{"rule", "tool", "in_file"}]`.
     public static func nevers(_ data: Data) throws -> [NeverRule] {
         struct DTO: Decodable { var rule: String; var tool: String; var inFile: Bool }
@@ -762,6 +814,8 @@ public enum CoreWire {
         case "session_handoff":
             return make(.sessionHandoff(fromSession: o["from_session_id"] as? String ?? "", toSession: o["to_session_id"] as? String ?? "",
                                         generation: optionalInt("generation") ?? 0, reason: o["reason"] as? String ?? "", tainted: o["tainted"] as? Bool ?? false))
+        case "browser_waiting":
+            return make(.browserWaiting(browserWaiting(object: o["waiting"] as? [String: Any])))
         case "resync": return Envelope(seq: nil, event: CoreEvent(seq: 0, kind: .resync(oldest: try int("oldest"))))
         default: return Envelope(seq: seq, event: nil)
         }

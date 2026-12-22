@@ -999,6 +999,30 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
     public func seedOffers(_ suggestions: [Suggestion], settings: ProactivitySettings) {
         with { $0.suggestions = suggestions; $0.proactivity = settings }
     }
+    public func browserWaiting() async throws -> BrowserWaiting? { with { $0.browserWaiting } }
+    public func handBrowserBack() async throws { with { $0.browserWaiting = nil } }
+    @discardableResult
+    public func forgetBrowserSite(_ site: String) async throws -> Int {
+        guard site.hasPrefix("https://") || site.hasPrefix("http://") else { throw CoreError.failed("That is not a web address.") }
+        return 0
+    }
+    public func savedLogins() async throws -> [SavedLogin] { with { $0.savedLogins } }
+    public func saveLogin(_ login: SavedLogin) async throws -> [SavedLogin] {
+        guard login.site.hasPrefix("https://") else { throw CoreError.failed("A saved login needs an id, a label, an https:// site and a Keychain or 1Password item.") }
+        return with { d in
+            if let i = d.savedLogins.firstIndex(where: { $0.id == login.id }) { d.savedLogins[i] = login } else { d.savedLogins.append(login) }
+            return d.savedLogins
+        }
+    }
+    public func deleteLogin(id: String) async throws -> [SavedLogin] {
+        try with { d in
+            guard d.savedLogins.contains(where: { $0.id == id }) else { throw CoreError.notFound }
+            d.savedLogins.removeAll { $0.id == id }
+            return d.savedLogins
+        }
+    }
+    /// Test hook: a run starts or stops waiting for the owner in the browser.
+    public func setBrowserWaiting(_ waiting: BrowserWaiting?) { with { $0.browserWaiting = waiting } }
     public func grants() async throws -> [Grant] { with { $0.grants } }
 
     public func revokeGrant(rule: String) async throws {

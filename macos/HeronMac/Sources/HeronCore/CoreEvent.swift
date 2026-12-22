@@ -55,6 +55,8 @@ public struct CoreEvent: Sendable, Equatable {
         case contextPressure(utilization: Double, threshold: Double, estimatedTokens: Int, contextLimit: Int)
         /// The run moved from one session to a fresh one. `tainted` is never cleared by the move.
         case sessionHandoff(fromSession: String, toSession: String, generation: Int, reason: String, tainted: Bool)
+        /// A run started or stopped waiting for the owner in Heron's browser. Nil means nobody is waiting now.
+        case browserWaiting(BrowserWaiting?)
         /// The client fell behind or asked for a `since` the ring no longer holds: reload, then continue.
         case resync(oldest: Int)
     }

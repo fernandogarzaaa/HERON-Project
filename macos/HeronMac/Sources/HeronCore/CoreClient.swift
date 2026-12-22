@@ -505,6 +505,20 @@ public final class CoreClient: CoreClientProtocol, Sendable {
     }
 
     public func setAwareness(_ enabled: Bool) async throws { try await send("POST", "/awareness", body: ["enabled": enabled]) }
+    public func browserWaiting() async throws -> BrowserWaiting? { try CoreWire.browserWaiting(try await send("GET", "/browser/waiting")) }
+    public func handBrowserBack() async throws { try await send("POST", "/browser/release", body: [:]) }
+    @discardableResult
+    public func forgetBrowserSite(_ site: String) async throws -> Int {
+        let o = try object(try await send("POST", "/browser/forget", body: ["site": site]))
+        return o["cookies_removed"] as? Int ?? 0
+    }
+    public func savedLogins() async throws -> [SavedLogin] { try CoreWire.savedLogins(try await send("GET", "/logins")) }
+    public func saveLogin(_ login: SavedLogin) async throws -> [SavedLogin] {
+        try CoreWire.savedLogins(try await send("POST", "/logins", body: CoreWire.savedLoginBody(login)))
+    }
+    public func deleteLogin(id: String) async throws -> [SavedLogin] {
+        try CoreWire.savedLogins(try await send("DELETE", "/logins/\(segment(id))"))
+    }
     public func grants() async throws -> [Grant] { try CoreWire.grants(try await send("GET", "/grants")) }
     public func revokeGrant(rule: String) async throws { try await send("DELETE", "/grants", body: ["rule": rule]) }
     public func recipes() async throws -> [RecipeSummary] { try CoreWire.recipes(try await send("GET", "/recipes")) }
