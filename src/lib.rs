@@ -29,6 +29,7 @@ pub mod grant_usage;
 pub mod eval;
 pub mod evolution;
 pub mod hermes;
+pub mod hidden_text;
 pub mod events;
 mod fieldcrypt;
 pub mod job_opts;
