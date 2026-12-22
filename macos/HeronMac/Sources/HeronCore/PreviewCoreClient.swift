@@ -966,6 +966,23 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
     public func setUnattendedSubscription(_ allowed: Bool) async throws { with { $0.allowSubscriptionUnattended = allowed } }
     public func setCLIModel(_ model: String) async throws { with { $0.cliModel = model } }
     public func setAwareness(_ enabled: Bool) async throws { with { $0.awareness = enabled } }
+    public func watching() async throws -> WatchSettings { with { $0.watching } }
+    public func setWatching(_ change: WatchChange) async throws -> WatchSettings {
+        with { d in
+            if let apps = change.apps { d.watching.apps = apps }
+            if let screen = change.screen { d.watching.screen = screen }
+            if let exclude = change.exclude { d.watching.exclude = exclude }
+            if let pause = change.pause { d.watching.paused = pause != .resume }
+            return d.watching
+        }
+    }
+    public func forgetWatched() async throws -> WatchSettings {
+        with { d in
+            d.watching = WatchSettings(exclude: d.watching.exclude)
+            return d.watching
+        }
+    }
+    public func sendVisits(_ visits: [WatchVisit]) async throws { with { $0.watching.held += visits.count } }
     public func proactivity() async throws -> ProactivitySettings { with { $0.proactivity } }
     public func setProactivity(level: String, sources: [OfferSource]) async throws -> ProactivitySettings {
         with { d in

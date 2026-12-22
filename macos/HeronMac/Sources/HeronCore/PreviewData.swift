@@ -229,6 +229,7 @@ struct PreviewData {
     var apiKeyModelSaves: [PreviewAPIKeySave] = []
     var awareness = true
     var proactivity = ProactivitySettings()
+    var watching = WatchSettings()
     var suggestionFailure: CoreError?
     var egress = "allowlist"
     var egressAllow = [

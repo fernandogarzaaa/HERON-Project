@@ -125,6 +125,11 @@ public protocol CoreClientProtocol: Sendable {
     /// Deletes the saved API key (`{"remove_api_key": true}`).
     func removeAPIKey() async throws                                         // POST /api/settings
     func setAwareness(_ enabled: Bool) async throws                          // POST /api/awareness
+    /// What Heron watches on this Mac.
+    func watching() async throws -> WatchSettings                            // GET /api/observe
+    func setWatching(_ change: WatchChange) async throws -> WatchSettings    // POST /api/observe
+    func forgetWatched() async throws -> WatchSettings                       // DELETE /api/observe
+    func sendVisits(_ visits: [WatchVisit]) async throws                     // POST /api/observe/visits
     /// The tasks Heron offers: on or off, and from what.
     func proactivity() async throws -> ProactivitySettings                   // GET /api/awareness
     func setProactivity(level: String, sources: [OfferSource]) async throws -> ProactivitySettings  // POST /api/awareness

@@ -35,11 +35,11 @@ final class OffersTests: XCTestCase {
         await model.offers.setOn(true)
         XCTAssertEqual(model.offers.settings?.sources, OfferSource.allCases)
         await model.offers.set(.mail, false)
-        XCTAssertEqual(model.offers.settings?.sources, [.calendar, .tasks, .code])
+        XCTAssertEqual(model.offers.settings?.sources, [.calendar, .tasks, .code, .activity])
         await model.offers.setOn(false)
         XCTAssertFalse(model.offers.isOn)
         await model.offers.setOn(true)
-        XCTAssertEqual(model.offers.settings?.sources, [.calendar, .tasks, .code], "the owner's choice comes back")
+        XCTAssertEqual(model.offers.settings?.sources, [.calendar, .tasks, .code, .activity], "the owner's choice comes back")
     }
 
     func testAHeldSubscriptionIsExplained() async {

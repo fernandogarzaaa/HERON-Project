@@ -2,7 +2,7 @@ import Foundation
 
 /// Where the tasks Heron offers may come from (`agent.proactive_sources`).
 public enum OfferSource: String, Sendable, Equatable, CaseIterable, Identifiable {
-    case mail, calendar, tasks, code
+    case mail, calendar, tasks, code, activity
     public var id: String { rawValue }
 }
 

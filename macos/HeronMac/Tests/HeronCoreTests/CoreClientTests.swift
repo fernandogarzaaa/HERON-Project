@@ -612,6 +612,15 @@ final class CoreClientTests: XCTestCase {
         XCTAssertEqual(try body(StubProtocol.seen[0]) as NSDictionary, ["proactive": "suggest", "sources": ["mail", "code"]] as NSDictionary)
     }
 
+    func testWatchingIsReadChangedAndFed() async throws {
+        let client = makeClient { _ in .init(200, json: #"{"apps":true,"screen":false,"exclude":["com.a"],"held":3,"held_since":null,"retention_days":14,"paused":true,"paused_until":null}"#) }
+        let got = try await client.setWatching(WatchChange(apps: true, pause: .untilResumed))
+        XCTAssertEqual(got, WatchSettings(apps: true, exclude: ["com.a"], paused: true, held: 3))
+        try await client.sendVisits([WatchVisit(start: 1, end: 2, app: "Mail", bundle: "com.apple.mail", title: "Inbox")])
+        XCTAssertEqual(StubProtocol.seen.map(\.path), ["/api/observe", "/api/observe/visits"])
+        XCTAssertEqual(try body(StubProtocol.seen[0]) as NSDictionary, ["apps": true, "pause_minutes": NSNull()] as NSDictionary)
+    }
+
     func testABotsOfferCarriesItsBriefAndEvidence() throws {
         let offer = #"[{"id":3,"ts":1795000000,"kind":"bot_offer","class":"run","title":"Tidy","why":"w","status":"new","evidence":[{"label":"Offered by Mango"}],"params":{"brief":"Sort the notes."}}]"#
         let s = try XCTUnwrap(CoreWire.suggestions(Data(offer.utf8)).first)

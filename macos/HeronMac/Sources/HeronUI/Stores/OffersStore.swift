@@ -64,6 +64,7 @@ public final class OffersStore {
         case .calendar: "Calendar"
         case .tasks: "Open tasks"
         case .code: "Unfinished code"
+        case .activity: "What you do on this Mac"
         }
     }
 
@@ -73,6 +74,7 @@ public final class OffersStore {
         case .calendar: "Meetings about to start: title, time and place."
         case .tasks: "Your open tasks: title, notes and due date."
         case .code: "Branches in the working folder with work that was never pushed or committed: names and commit titles, no code."
+        case .activity: "The window you work in and routines you repeat, once you turn on watching below."
         }
     }
 }

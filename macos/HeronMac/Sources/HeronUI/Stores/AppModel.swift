@@ -61,6 +61,8 @@ public final class AppModel {
     public let activity: ActivityStore
     /// Whether Heron looks for work to offer, and from what.
     public let offers: OffersStore
+    /// Watching the apps and the screen of this Mac.
+    public let watch: WatchStore
     /// Offers approved without leaving the screen, newest first, so their conversations can be opened.
     public private(set) var startedOffers: [StartedOffer] = []
     public let agents: AgentsStore
@@ -126,7 +128,7 @@ public final class AppModel {
     ///   - link: Agent Link. Without one, the app builds it on the real camera, microphone and lock watcher, none of which
     ///     does anything until the switch is on.
     public init(client: any CoreClientProtocol, preferences: DisplayPreferences? = nil,
-                userFirstName: String? = nil, notifier: (any NotificationPosting)? = nil,
+                userFirstName: String? = nil, notifier: (any NotificationPosting)? = nil, watchProbe: (any WatchProbe)? = nil,
                 audio: AudioOut? = nil, capture: (any TalkCapture)? = nil, link: AgentLinkStore? = nil,
                 urlOpener: URLOpener = URLOpener(),
                 now: @escaping () -> Date = Date.init) {
@@ -140,6 +142,7 @@ public final class AppModel {
         approvals = ApprovalsStore(client: client)
         inbox = InboxStore(client: client, approvals: approvals)
         offers = OffersStore(client: client)
+        watch = WatchStore(client: client, probe: watchProbe)
         today = TodayStore(client: client, userFirstName: userFirstName ?? TodayStore.systemFirstName())
         memory = MemoryStore(client: client)
         tasks = TasksStore(client: client, now: now)
@@ -163,6 +166,8 @@ public final class AppModel {
         settings.installer.openURL = { [urlOpener] in urlOpener.open($0) }
         persona = PersonaStore(client: client)
         firstRun = FirstRunStore(client: client)
+        watch.onSwitched = { [weak self] in Task { await self?.offers.load() } }
+        watch.isHeronPaused = { [weak self] in self?.paused ?? false }
         chat.onOtherApproval = { [weak self] event in self?.addToFeed(event) }
         organism.onFollow = { [weak self] session in Task { await self?.chat.open(id: session) } }
         organism.onCommand = { [weak self] command in
@@ -285,6 +290,7 @@ public final class AppModel {
         await carryVoiceToCore()
         await settings.loadVoice()
         await link.load()
+        await watch.load()
         await settings.refreshLocalCalendarIfConnected()
         await settings.refreshLocalMailIfConnected()
     }
