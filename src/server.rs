@@ -368,7 +368,12 @@ pub async fn serve(app: Arc<App>, listener: tokio::net::TcpListener, token: Stri
     run_server(app.clone(), listener, router(app, token)).await
 }
 
-async fn run_server(app: Arc<App>, listener: tokio::net::TcpListener, router: Router) -> Result<()> {
+async fn run_server<L>(app: Arc<App>, listener: L, router: Router) -> Result<()>
+where
+    // A plain `TcpListener`, or the HTTPS one from `server_tls` (src/server_tls.rs).
+    L: axum::serve::Listener<Addr = std::net::SocketAddr>,
+    for<'a> std::net::SocketAddr: axum::extract::connect_info::Connected<axum::serve::IncomingStream<'a, L>>,
+{
     // After the endpoint line. A Keychain prompt here does not block `heron serve --print-endpoint`.
     let migrating = app.clone();
     let _ = tokio::task::spawn_blocking(move || crate::oauth::migrate_legacy_accounts(&migrating)).await;
@@ -429,15 +434,23 @@ pub async fn start_endpoint(app: Arc<App>, bind: &str, port: u16) -> Result<Star
         Err(_) => tokio::net::TcpListener::bind((bind, 0)).await?,
     };
     let addr = listener.local_addr()?;
+    // Beyond loopback: HTTPS, or a refusal to serve plain HTTP (src/server_tls.rs).
+    let tls = crate::server_tls::prepare(&app.cfg().server, &app.cfg().home, addr.ip())?;
     note_bound_port(addr.port());
     let token = new_token();
     let host = if addr.ip().is_unspecified() || addr.ip().is_loopback() { "127.0.0.1".to_string() } else { addr.ip().to_string() };
-    let url = format!("http://{host}:{}/?token={token}", addr.port());
+    let url = format!("{}://{host}:{}/?token={token}", if tls.is_some() { "https" } else { "http" }, addr.port());
     // Before anything can be started from the app: if this Heron is to own background work, it takes
     // ownership (and reports what the previous one left unfinished) now, never in the middle of its own work.
     let background_owner = app.own_background_work();
     let router = router_with(app.clone(), token.clone(), addr.ip().is_loopback());
-    let task = tokio::spawn(run_server(app, listener, router));
+    let task = match tls {
+        Some(tls) => {
+            eprintln!("{}", crate::server_tls::pairing_line(&tls.fingerprint));
+            tokio::spawn(run_server(app, crate::server_tls::served(crate::server_tls::TlsListener::new(listener, tls.acceptor)?), router))
+        }
+        None => tokio::spawn(run_server(app, listener, router)),
+    };
     Ok(Started { url, port: addr.port(), token, background_owner, task })
 }
 
@@ -7319,6 +7332,26 @@ mod tests {
         let (notes, inbox) = first_tick_notifications(false).await;
         assert_eq!(inbox, vec!["digest".to_string()], "the job ran and its notice is in the Inbox");
         assert!(notes.is_empty(), "{notes:?}");
+    }
+
+    #[tokio::test]
+    async fn a_server_beyond_loopback_is_https_or_refuses_to_start() {
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = Config { home: dir.path().join("home"), ..Default::default() };
+        let app = Arc::new(App::assemble(cfg.clone(), dir.path().join("ws"), Store::in_memory().unwrap(), scripted(vec![])).await.unwrap());
+        let refused = start_endpoint(app, "0.0.0.0", 0).await.err().expect("plain HTTP on every interface is refused");
+        assert_eq!(refused.to_string(), crate::server_tls::PLAIN_HTTP_REFUSED);
+
+        let mut tls = cfg;
+        tls.server.tls = true;
+        let app = Arc::new(App::assemble(tls, dir.path().join("ws"), Store::in_memory().unwrap(), scripted(vec![])).await.unwrap());
+        let started = start_endpoint(app, "0.0.0.0", 0).await.unwrap();
+        assert!(started.url.starts_with("https://127.0.0.1:"), "{}", started.url);
+        let pem = std::fs::read(dir.path().join("home/tls/cert.pem")).unwrap();
+        let client = reqwest::Client::builder().add_root_certificate(reqwest::Certificate::from_pem(&pem).unwrap()).resolve("heron.local", std::net::SocketAddr::from(([127, 0, 0, 1], started.port))).build().unwrap();
+        let state = client.get(format!("https://heron.local:{}/api/state", started.port)).header("x-heron-token", &started.token).send().await.unwrap();
+        assert_eq!(state.status(), 200, "the same API, over HTTPS");
+        started.task.abort();
     }
 
     #[tokio::test]
