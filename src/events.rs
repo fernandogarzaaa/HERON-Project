@@ -21,6 +21,7 @@ pub struct BusEvent {
     pub seq: u64,
     pub session_id: String,
     pub run_id: String,
+    pub at: std::time::Instant,
     /// `{"type": …, …fields}`, the shape `/api/chat` has always streamed.
     pub json: Value,
 }
@@ -110,7 +111,7 @@ impl EventBus {
         // subscriber sees events in `seq` order and none falls between its backlog and its live feed.
         let mut ring = self.0.ring.lock().unwrap_or_else(|e| e.into_inner());
         let seq = self.0.next_seq.fetch_add(1, Ordering::SeqCst);
-        let event = Arc::new(BusEvent { seq, session_id: session_id.to_string(), run_id: run_id.to_string(), json });
+        let event = Arc::new(BusEvent { seq, session_id: session_id.to_string(), run_id: run_id.to_string(), at: std::time::Instant::now(), json });
         ring.push_back(event.clone());
         while ring.len() > RING_CAPACITY {
             ring.pop_front();
@@ -126,6 +127,19 @@ impl EventBus {
         let ring = self.0.ring.lock().unwrap_or_else(|e| e.into_inner());
         let text = ring.iter().filter(|e| e.seq > since && e.session_id == session_id && e.kind() == "text").filter_map(|e| e.json["text"].as_str()).collect();
         (text, self.0.next_seq.load(Ordering::SeqCst) - 1)
+    }
+
+    /// The last thing each conversation did, of the events kept. Bookkeeping (usage, notices, the end
+    /// marker after an outcome) is passed over.
+    pub fn latest(&self) -> std::collections::HashMap<String, Arc<BusEvent>> {
+        let ring = self.0.ring.lock().unwrap_or_else(|e| e.into_inner());
+        let mut last = std::collections::HashMap::new();
+        for e in ring.iter().rev() {
+            if matches!(e.kind(), "session" | "text" | "tool_start" | "tool_end" | "approval" | "approval_resolved" | "approval_parked" | "team_turn" | "done" | "error" | "cancelled") && !last.contains_key(&e.session_id) {
+                last.insert(e.session_id.clone(), e.clone());
+            }
+        }
+        last
     }
 
     /// The last `seq` issued, or the one before the first when there has been no event.

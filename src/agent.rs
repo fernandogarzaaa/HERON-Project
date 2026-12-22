@@ -3549,7 +3549,7 @@ pub(crate) mod tests {
             rules,
             voice: Default::default(),
             model: None,
-            account: None,
+            look: None, account: None,
         };
         crate::agents::save(store, &agent).unwrap();
         store.kv_set(&format!("session_agent:{}", session.id), "mango").unwrap();

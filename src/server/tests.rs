@@ -1061,6 +1061,93 @@ use super::voice::MAX_SPEAK_CHARS;
         assert_eq!(h.send("DELETE", &format!("/sessions/{}", team.members[0].session), Value::Null).await.status, 400);
     }
 
+    fn in_office(office: &Value, id: &str) -> Value {
+        office["agents"].as_array().unwrap().iter().find(|a| a["id"] == id).cloned().unwrap_or(Value::Null)
+    }
+
+    #[tokio::test]
+    async fn an_agents_look_is_saved_shown_and_checked() {
+        let h = harness(scripted(vec![]), true, |_| {}).await;
+        h.json("POST", "/agents", json!({"name": "Mango"})).await;
+        let first = in_office(&h.json("GET", "/office", Value::Null).await, "mango");
+        assert_eq!((first["state"].as_str(), &first["look"]), (Some("idle"), &h.json("GET", "/agents", Value::Null).await[1]["look"]));
+        let look = json!({"body": "cat", "color": "rose", "outfit": "sky", "skin": "s2", "hat": "party", "glasses": "round", "desk": "duck"});
+        assert_eq!(h.json("POST", "/agents/mango", json!({"look": look})).await["look"], look);
+        assert_eq!(h.json("POST", "/agents/mango", json!({"instructions": "Hi"})).await["look"], look, "an edit that does not mention the look keeps it");
+        for bad in [json!({"look": {"body": "dragon"}}), json!({"look": "cat"}), json!({"look": {"hat": 3}})] {
+            assert_eq!(h.send("POST", "/agents/mango", bad).await.status, 400);
+        }
+        assert_eq!(in_office(&h.json("GET", "/office", Value::Null).await, "mango")["look"], look);
+        assert_eq!(h.json("POST", "/agents/mango", json!({"look": null})).await["look"], first["look"]);
+        // Heron can be dressed here, and nothing else about it can be changed here.
+        h.json("POST", "/agents/heron", json!({"look": {"hat": "tophat"}})).await;
+        assert_eq!(h.send("POST", "/agents/heron", json!({"look": {"hat": "cap"}, "instructions": "x"})).await.status, 409);
+        assert_eq!(h.json("GET", "/agents", Value::Null).await[0]["look"]["hat"], "tophat");
+        let scene = h.send("GET", "/office/scene.js", Value::Null).await;
+        assert_eq!(scene.status, 200);
+    }
+
+    #[tokio::test]
+    async fn the_office_shows_what_a_team_is_really_doing() {
+        let h = harness(scripted(vec![]), true, |_| {}).await;
+        let gpt = scripted(vec![Message { content: Some("Writing it.".into()), ..write("a.txt", "a") }, Message::assistant("Saved.\n```team\n{\"finish\": true}\n```")]);
+        let [a, b] = team_accounts(&h, gpt, scripted(vec![])).await;
+        h.json("POST", "/agents", json!({"name": "Mango", "account": b})).await;
+        let made = h.json("POST", "/teams", json!({"goal": "Go", "members": [{"account": a}, {"agent": "mango"}], "roles": {"lead": 0, "builder": 0, "reviewer": 1, "researcher": 1}})).await;
+        let chat = made["session_id"].as_str().unwrap();
+        let mut live = json!([]);
+        while live == json!([]) {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+            live = h.json("GET", "/approvals/live", Value::Null).await;
+        }
+        h.app.store.kv_set(&format!("tainted:{chat}"), "1").unwrap();
+        let office = h.json("GET", "/office", Value::Null).await;
+        let guest = in_office(&office, &format!("account:{a}"));
+        assert_eq!((guest["name"].as_str(), guest["state"].as_str(), guest["tool"].as_str(), guest["session_id"].as_str()), (Some("ChatGPT"), Some("waiting"), Some("write_file"), Some(chat)), "{office}");
+        assert_eq!((guest["saved"].as_bool(), guest["outside"].as_bool()), (Some(false), Some(true)));
+        let mango = in_office(&office, "mango");
+        assert_eq!((mango["state"].as_str(), mango["team"].as_bool()), (Some("listening"), Some(true)));
+        assert_eq!(in_office(&office, "heron")["state"], "idle");
+        assert_eq!((office["board"]["title"].as_str(), office["board"]["busy"].as_bool()), (Some("Go"), Some(true)));
+        h.json("POST", "/approve", json!({"id": live[0]["id"], "decision": "once"})).await;
+        team_run(&h, chat).await;
+        // `busy` ends just before the outcome is published.
+        let mut done = Value::Null;
+        for _ in 0..100 {
+            done = in_office(&h.json("GET", "/office", Value::Null).await, "mango")["state"].clone();
+            if done == "done" {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert_eq!(done, "done");
+    }
+
+    #[tokio::test]
+    async fn the_office_shows_a_chat_that_waits_a_failure_and_a_parked_request() {
+        let h = harness(scripted(vec![write("a.txt", "a"), Message::assistant("Done.")]), true, |_| {}).await;
+        let mut chat = h.chat(json!({"message": "Write it"})).await;
+        let ask = loop {
+            let e = chat.next().await.unwrap();
+            if e["type"] == "approval" {
+                break e;
+            }
+        };
+        let heron = in_office(&h.json("GET", "/office", Value::Null).await, "heron");
+        assert_eq!((heron["state"].as_str(), heron["tool"].as_str(), &heron["session_id"]), (Some("waiting"), Some("write_file"), &ask["session_id"]));
+        h.json("POST", "/approve", json!({"id": ask["id"], "decision": "once"})).await;
+        chat.all().await;
+        assert_eq!(in_office(&h.json("GET", "/office", Value::Null).await, "heron")["state"], "done");
+        let broken = harness(Arc::new(FailingLlm("401: bad key")), true, |_| {}).await;
+        broken.chat(json!({"message": "Hi"})).await.all().await;
+        assert_eq!(in_office(&broken.json("GET", "/office", Value::Null).await, "heron")["state"], "error");
+        let sid = h.app.store.create_session("", "user").unwrap();
+        h.app.store.kv_set(&format!("session_agent:{sid}"), "someone-removed").unwrap();
+        h.app.store.park_approval(&sid, "shell", "{}", "ls", "ls", "write", false, "user").unwrap();
+        let heron = in_office(&h.json("GET", "/office", Value::Null).await, "heron");
+        assert_eq!((heron["state"].as_str(), heron["tool"].as_str()), (Some("waiting"), Some("shell")), "a removed agent's conversation is Heron's");
+    }
+
     #[tokio::test]
     async fn the_skill_check_runs_when_asked_and_counts_towards_roles() {
         let h = harness(scripted(vec![]), true, |_| {}).await;
