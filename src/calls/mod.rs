@@ -983,6 +983,7 @@ fn tidy_reply(reply: &str) -> Option<String> {
     let text = crate::util::without_untrusted(reply);
     let text = text.replace(['*', '#', '`', '_'], "");
     let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let text = text.trim_start_matches(['-', ' ']).to_string();
     let bare: String = text.chars().filter(|c| c.is_alphanumeric()).collect();
     if bare.is_empty() || bare.eq_ignore_ascii_case("pass") {
         return None;

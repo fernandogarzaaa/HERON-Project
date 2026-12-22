@@ -65,6 +65,37 @@ pub fn save(cfg: &Config, store: &Store, raw: &str, key: Option<&str>) -> Result
     store.kv_set(ADDRESS, &base)
 }
 
+/// The script that sets up a server on the owner's computer.
+const SETUP: &str = include_str!("../../packaging/meeting-server/setup.sh");
+
+fn setup_dir(cfg: &Config) -> std::path::PathBuf {
+    cfg.home.join("meeting-server")
+}
+
+/// Put the setup script in Heron's folder, and give the command that runs it.
+pub fn write_setup(cfg: &Config) -> Result<String> {
+    let dir = setup_dir(cfg);
+    std::fs::create_dir_all(&dir)?;
+    let path = dir.join("setup.sh");
+    std::fs::write(&path, SETUP)?;
+    Ok(format!("bash '{}'", path.to_string_lossy().replace('\'', "'\\''")))
+}
+
+/// Take over the address and key the script left beside itself, and delete the file.
+pub fn adopt_setup(cfg: &Config, store: &Store) -> Result<bool> {
+    #[derive(Deserialize)]
+    struct Left {
+        address: String,
+        key: String,
+    }
+    let path = setup_dir(cfg).join("connect.json");
+    let Ok(text) = std::fs::read_to_string(&path) else { return Ok(false) };
+    let left: Left = serde_json::from_str(&text).context("the setup script's connect.json could not be read; run the script again with the word key")?;
+    save(cfg, store, &left.address, Some(&left.key))?;
+    std::fs::remove_file(&path)?;
+    Ok(true)
+}
+
 fn saved_key(cfg: &Config, base: &str) -> Option<String> {
     let saved: SavedKey = serde_json::from_str(&cfg.secret(SECRET)?).ok()?;
     (Some(saved.origin) == crate::accounts::origin(base) && !saved.key.is_empty()).then_some(saved.key)
@@ -149,7 +180,7 @@ fn complaint(body: &[u8]) -> String {
 impl Service {
     pub fn open(cfg: &Config, store: &Store) -> Result<Service> {
         let base = check_address(&address(store))?;
-        let key = saved_key(cfg, &base).context("Set up your meeting server on the Calls screen first: Heron has no key for it yet.")?;
+        let key = saved_key(cfg, &base).context("Set up your meeting server on the Calls screen first. Heron has no key for it yet.")?;
         let local = url::Url::parse(&base).is_ok_and(|u| crate::accounts::is_loopback(&u));
         let mut http = reqwest::Client::builder().redirect(reqwest::redirect::Policy::none()).timeout(TIMEOUT);
         if local {
@@ -228,7 +259,16 @@ impl Service {
 
     pub async fn state(&self, bot: &str) -> Answer<BotState> {
         let (v, _) = self.ask(reqwest::Method::GET, &format!("bots/{bot}"), &[], None).await?;
-        let why = v["events"].as_array().and_then(|events| events.iter().rev().map(|e| text_of(e, "sub_type")).find(|s| !s.is_empty())).unwrap_or_default();
+        let events = v["events"].as_array().map(Vec::as_slice).unwrap_or_default();
+        // Why it may not record is no reason for the call to end, and a call that ended by itself has none.
+        let why = events
+            .iter()
+            .rev()
+            .take_while(|e| text_of(e, "type") != "meeting_ended")
+            .filter(|e| !text_of(e, "type").contains("permission"))
+            .map(|e| text_of(e, "sub_type"))
+            .find(|s| !s.is_empty())
+            .unwrap_or_default();
         Ok(BotState { state: text_of(&v, "state"), why })
     }
 
@@ -325,9 +365,62 @@ mod tests {
     }
 
     #[test]
+    fn what_the_setup_script_leaves_is_taken_over_once() {
+        let home = tempfile::tempdir().unwrap();
+        let cfg = Config { home: home.path().join("it's here"), ..Config::default() };
+        let store = Store::in_memory().unwrap();
+        let command = write_setup(&cfg).unwrap();
+        assert!(command.starts_with("bash '") && command.contains("it'\\''s here"), "{command}");
+        assert!(!adopt_setup(&cfg, &store).unwrap());
+        let left = cfg.home.join("meeting-server/connect.json");
+        std::fs::write(&left, r#"{"address":"http://localhost:8123","key":"abc"}"#).unwrap();
+        assert!(adopt_setup(&cfg, &store).unwrap());
+        assert!(!left.exists() && has_key(&cfg, &store));
+        assert_eq!(address(&store), "http://localhost:8123");
+    }
+
+    #[test]
     fn a_complaint_is_short_and_plain() {
         assert_eq!(complaint(br#"{"meeting_url":["Invalid\nlink"]}"#), "Invalidlink");
         assert_eq!(complaint(b"<html>"), "");
         assert_eq!(complaint(format!("{{\"error\":\"{}\"}}", "x".repeat(900)).as_bytes()).len(), 240);
+    }
+
+    /// Against a real Attendee server: its address and key in HERON_TEST_ATTENDEE ("http://… key").
+    /// With HERON_TEST_ATTENDEE_BOT naming a bot that is in a call where Sam said "hello there" and
+    /// wrote "hi", what Heron reads and sends there is checked too. Skipped without them.
+    #[tokio::test]
+    async fn a_real_attendee_server_understands_heron() {
+        let Ok(server) = std::env::var("HERON_TEST_ATTENDEE") else { return };
+        let (base, key) = server.split_once(' ').unwrap();
+        let service = |key: &str| Service { http: reqwest::Client::builder().no_proxy().build().unwrap(), base: base.into(), key: key.into() };
+        assert!(matches!(service("wrong").check().await, Err(Failure::Refused(401 | 403, _))));
+        let s = service(key);
+        s.check().await.unwrap();
+        for (link, zoom) in [("https://meet.google.com/abc-defg-hij", false), ("https://us02web.zoom.us/j/123456789?pwd=abc", true), ("https://teams.live.com/meet/9312345678901?p=abcDEF", false)] {
+            let id = uuid::Uuid::new_v4().simple().to_string();
+            let notice = crate::calls::notice("Nova");
+            let bot = s.join(&Join { link, shown_name: &crate::calls::shown_name("Nova"), notice: &notice, zoom, call_id: &id }).await.unwrap_or_else(|e| panic!("{link}: {e}"));
+            assert_eq!(s.state(&bot).await.unwrap().state, "joining");
+            assert_eq!(s.said(&bot, None).await.unwrap().0, vec![]);
+            assert_eq!(s.written(&bot, None).await.unwrap().0, vec![]);
+            assert!(matches!(s.write(&bot, "hello").await, Err(Failure::Refused(400, _))), "not in the call yet");
+            s.leave(&bot).await.unwrap();
+        }
+        assert!(matches!(s.join(&Join { link: "https://meet.google.com/", shown_name: "x", notice: "x", zoom: false, call_id: "x" }).await, Err(Failure::Refused(400, _))));
+        assert!(matches!(s.state("bot_nobody").await, Err(Failure::Refused(404, _))));
+        let Ok(bot) = std::env::var("HERON_TEST_ATTENDEE_BOT") else { return };
+        let (said, since) = s.said(&bot, None).await.unwrap();
+        assert_eq!((said[0].speaker.as_str(), said[0].text.as_str(), said[0].at_ms > 0), ("Sam", "hello there", true));
+        let since = since.expect("the server says what time it is");
+        s.said(&bot, Some(&since)).await.unwrap();
+        s.said(&bot, Some("2099-01-01T00:00:00Z")).await.map(|(lines, _)| assert!(lines.is_empty())).unwrap();
+        let (written, _) = s.written(&bot, Some("2020-01-01T00:00:00Z")).await.unwrap();
+        assert_eq!((written.len(), written[0].speaker.as_str(), written[0].text.as_str()), (60, "Sam", "hi"), "every page is read");
+        s.write(&bot, "Hello all.").await.unwrap();
+        s.play(&bot, &crate::calls::mpeg::encode(&vec![0.2; 24_000 * 20])).await.unwrap();
+        s.leave(&bot).await.unwrap();
+        assert_eq!(s.state(&bot).await.unwrap().state, "leaving");
+        assert!(matches!(s.forget(&bot).await, Err(Failure::Refused(400, _))), "not while it is leaving");
     }
 }

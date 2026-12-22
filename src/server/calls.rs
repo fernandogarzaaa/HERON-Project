@@ -83,14 +83,24 @@ async fn set_server(State(st): super::S, headers: HeaderMap, Json(body): Json<Se
     Ok(Json(server_json(&st)))
 }
 
-/// Does the server answer, and take the key?
+/// Does the server answer, and take the key? What the setup script left is taken over first.
 async fn check_server(State(st): super::S, headers: HeaderMap) -> super::ApiResult {
     super::connectors::local_connector_admin(&st, &headers)?;
+    let adopted = service::adopt_setup(&st.app.cfg(), &st.app.store).map_err(failed)?;
+    if adopted {
+        st.app.store.audit("calls", "call.server", &service::address(&st.app.store), "user-local", "from the setup script");
+    }
     let answer = match service::Service::open(&st.app.cfg(), &st.app.store) {
         Ok(server) => server.check().await.map_err(|e| e.to_string()),
         Err(e) => Err(format!("{e:#}")),
     };
-    Ok(Json(json!({"ready": answer.is_ok(), "note": answer.err().unwrap_or_default()})))
+    Ok(Json(json!({"ready": answer.is_ok(), "note": answer.err().unwrap_or_default(), "server": server_json(&st)})))
+}
+
+/// The command that sets up a server on this computer. Heron writes the script; the owner runs it.
+async fn setup_server(State(st): super::S, headers: HeaderMap) -> super::ApiResult {
+    super::connectors::local_connector_admin(&st, &headers)?;
+    Ok(Json(json!({"command": service::write_setup(&st.app.cfg()).map_err(failed)?})))
 }
 
 pub(super) fn routes() -> Router<Arc<super::ServerState>> {
@@ -98,6 +108,7 @@ pub(super) fn routes() -> Router<Arc<super::ServerState>> {
         .route("/calls", get(list_calls).post(join))
         .route("/calls/server", post(set_server))
         .route("/calls/server/check", post(check_server))
+        .route("/calls/server/setup", post(setup_server))
         .route("/calls/{id}", get(one_call))
         .route("/calls/{id}/leave", post(leave))
         .route("/calls/{id}/say", post(say))
