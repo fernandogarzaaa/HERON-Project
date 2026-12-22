@@ -3,14 +3,15 @@
 A conversation can work in its own copy of a git project. Several can then work on the same project
 at the same time, and the project itself stays as it is until you decide.
 
-## In the Mac app
+## In the Mac app and the browser
 
 On the page of a new conversation, tick "Work in its own copy of a project" and choose a folder of a
 git project. Above that conversation you see how much it changed. "Look at changes" shows each file and
 lets you save the changes, bring them into the project, publish them as a pull request, or throw the copy
 away. If the project moved on, "Update the copy" brings the newer commits in, and when both changed the
 same lines you can ask Heron to settle them. "Copies" lists every copy, with the ones that wait for you
-first.
+first. In the browser, type the folder; the copies are listed on the page of a new conversation. A browser
+tab stays with a conversation while it is replying, so open another tab to start a second one.
 
 ## In Terminal
 
