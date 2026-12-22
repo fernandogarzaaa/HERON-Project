@@ -195,6 +195,14 @@ public final class ManagedCoreClient: CoreClientProtocol, @unchecked Sendable {
     }
     public func removeAPIKey() async throws { try await current().removeAPIKey() }
     public func setAwareness(_ enabled: Bool) async throws { try await current().setAwareness(enabled) }
+    public func watching() async throws -> WatchSettings { try await current().watching() }
+    public func setWatching(_ change: WatchChange) async throws -> WatchSettings { try await current().setWatching(change) }
+    public func forgetWatched() async throws -> WatchSettings { try await current().forgetWatched() }
+    public func sendVisits(_ visits: [WatchVisit]) async throws { try await current().sendVisits(visits) }
+    public func proactivity() async throws -> ProactivitySettings { try await current().proactivity() }
+    public func setProactivity(level: String, sources: [OfferSource]) async throws -> ProactivitySettings {
+        try await current().setProactivity(level: level, sources: sources)
+    }
     public func browserWaiting() async throws -> BrowserWaiting? { try await current().browserWaiting() }
     public func handBrowserBack() async throws { try await current().handBrowserBack() }
     @discardableResult

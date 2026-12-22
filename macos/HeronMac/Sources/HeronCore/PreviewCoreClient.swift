@@ -587,9 +587,15 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
     public func answerSuggestion(id: Int, answer: SuggestionAnswer) async throws -> String? {
         try with { d in
             guard let i = d.suggestions.firstIndex(where: { $0.id == id }) else { throw CoreError.notFound }
-            d.suggestions[i].status = answer == .dismiss ? "dismissed" : answer == .approve ? "approved" : "accepted"
+            if let failure = d.suggestionFailure { d.suggestionFailure = nil; throw failure }
+            d.suggestions[i].status = switch answer {
+            case .approve: "approved"
+            case .accept: "accepted"
+            case .snooze: "snoozed"
+            case .dismiss, .neverSource, .neverKind: "dismissed"
+            }
         }
-        return answer == .dismiss ? nil : "s-suggestion-\(id)"
+        return answer == .approve || answer == .accept ? "s-suggestion-\(id)" : nil
     }
 
     // MARK: Memory, tasks, schedules, audit
@@ -983,6 +989,39 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
     public func setUnattendedSubscription(_ allowed: Bool) async throws { with { $0.allowSubscriptionUnattended = allowed } }
     public func setCLIModel(_ model: String) async throws { with { $0.cliModel = model } }
     public func setAwareness(_ enabled: Bool) async throws { with { $0.awareness = enabled } }
+    public func watching() async throws -> WatchSettings { with { $0.watching } }
+    public func setWatching(_ change: WatchChange) async throws -> WatchSettings {
+        with { d in
+            if let apps = change.apps { d.watching.apps = apps }
+            if let screen = change.screen { d.watching.screen = screen }
+            if let keys = change.keys { d.watching.keys = keys }
+            if let exclude = change.exclude { d.watching.exclude = exclude }
+            if let pause = change.pause { d.watching.paused = pause != .resume }
+            return d.watching
+        }
+    }
+    public func forgetWatched() async throws -> WatchSettings {
+        with { d in
+            d.watching = WatchSettings(exclude: d.watching.exclude)
+            return d.watching
+        }
+    }
+    public func sendVisits(_ visits: [WatchVisit]) async throws { with { $0.watching.held += visits.count } }
+    public func proactivity() async throws -> ProactivitySettings { with { $0.proactivity } }
+    public func setProactivity(level: String, sources: [OfferSource]) async throws -> ProactivitySettings {
+        with { d in
+            d.proactivity.level = level
+            d.proactivity.sources = sources
+            return d.proactivity
+        }
+    }
+
+    /// Makes the next `answerSuggestion` fail with `error`, as a core that refuses it would.
+    public func failNextSuggestionAnswer(with error: CoreError) { with { $0.suggestionFailure = error } }
+    /// Replaces the offers and the switch behind them.
+    public func seedOffers(_ suggestions: [Suggestion], settings: ProactivitySettings) {
+        with { $0.suggestions = suggestions; $0.proactivity = settings }
+    }
     public func browserWaiting() async throws -> BrowserWaiting? { with { $0.browserWaiting } }
     public func handBrowserBack() async throws { with { $0.browserWaiting = nil } }
     @discardableResult

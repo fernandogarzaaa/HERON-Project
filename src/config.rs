@@ -348,7 +348,7 @@ pub struct AgentConfig {
     /// Do not come up with suggestions while the user is in the middle of something: wait until the
     /// folder has been quiet for this many seconds.
     pub proactive_quiet_secs: u64,
-    /// What suggestion cards may be made from: `mail` and `calendar` (docs/designs/heron-proactive-onboarding.md).
+    /// What suggestion cards may be made from: `mail`, `calendar`, `tasks`, `code` and `activity` (docs/designs/heron-proactive-onboarding.md).
     /// Empty (the default) makes no cards. Cards are only ever offered; none starts without a click.
     pub proactive_sources: Vec<String>,
     /// The most suggestion cards made in any 24 hours.
