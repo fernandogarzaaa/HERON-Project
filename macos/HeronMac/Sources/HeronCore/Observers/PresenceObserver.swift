@@ -61,6 +61,9 @@ public final class PresenceObserver {
     public private(set) var problem: String?
     /// Called on every sample with the count, and with nil when the camera turns off.
     @ObservationIgnored public var onFaces: (@MainActor (Int?) -> Void)?
+    /// The owner-match score of the latest one-face sample and the enrollment it was scored against, once the owner is
+    /// enrolled (U10). The core applies the threshold; nil sends no score.
+    @ObservationIgnored public var identity: (@MainActor () -> (score: Double, version: String)?)?
 
     @ObservationIgnored private let source: any PresenceSource
     @ObservationIgnored private let client: any CoreClientProtocol
@@ -249,10 +252,11 @@ public final class PresenceObserver {
     private func enqueuePost(_ count: Int) {
         let epoch = postEpoch
         let previous = postTail
+        let scored = count == 1 ? identity?() : nil
         postTail = Task { [client, weak self] in
             await previous?.value
             guard let self, epoch == self.postEpoch else { return }
-            _ = try? await client.postPresence(faces: count, faceScore: nil, enrollmentVersion: nil)
+            _ = try? await client.postPresence(faces: count, faceScore: scored?.score, enrollmentVersion: scored?.version)
         }
     }
 }

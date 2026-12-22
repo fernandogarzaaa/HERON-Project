@@ -2356,7 +2356,8 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn draining_outbox_does_not_block_inbound_polling() {
-        let (base, paths) = mock_telegram_with_send_delay(Duration::from_millis(400), false).await;
+        // The first send never ends within the test, so any later poll came while it was in flight.
+        let (base, paths) = mock_telegram_with_send_delay(Duration::from_secs(60), false).await;
         let dir = tempfile::tempdir().unwrap();
         let app = paired_heron(dir.path()).await;
         queue_test_replies(&app, "OUTBOX-SLOW-SEND", 3);
@@ -2365,13 +2366,10 @@ mod tests {
         let count = |suffix: &str| paths.lock().unwrap().iter()
             .filter(|path| path.ends_with(suffix)).count();
         until("first slow outbound send", || count("/sendMessage") > 0).await;
+        // More than one, because a poll may already have been on its way.
         let polls_before = count("/getUpdates");
-        tokio::time::sleep(Duration::from_millis(120)).await;
-        let polls_after = count("/getUpdates");
-        assert!(
-            polls_after > polls_before,
-            "inbound polling stopped while sendMessage was in flight: before={polls_before}, after={polls_after}"
-        );
+        until("inbound polling while sendMessage is in flight", || count("/getUpdates") > polls_before + 1).await;
+        assert_eq!(count("/sendMessage"), 1, "the first send must still be in flight");
         gateway.abort();
     }
 

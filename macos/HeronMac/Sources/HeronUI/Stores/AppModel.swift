@@ -21,6 +21,9 @@ public enum Destination: String, CaseIterable, Sendable, Identifiable, Hashable 
         case .evolution: "arrow.triangle.2.circlepath"
         }
     }
+    /// The sidebar's two groups, in the order of `allCases`, so the ⌘ digits still count down the sidebar.
+    public static let everyday: [Destination] = [.today, .chat, .inbox, .memory, .tasks, .schedules]
+    public static let behindTheScenes: [Destination] = allCases.filter { !everyday.contains($0) }
     /// ⌘1 to ⌘9 for nine of the pages. Evolution and Office are reached from the sidebar.
     public var shortcutDigit: Int? {
         guard self != .evolution, self != .office else { return nil }
@@ -181,6 +184,7 @@ public final class AppModel {
             }
         }
         voice.playback = voiceOut
+        chat.spokenEvidence = { [weak self] phrase in await self?.link.identity.evidence(for: phrase) }
         // A Talk press or a stop command ends Heron's speech at once.
         voice.onTalkPress = { [weak voiceOut] in voiceOut?.stop() }
         voice.onStop = { [weak voiceOut] in voiceOut?.stop() }
@@ -345,6 +349,12 @@ public final class AppModel {
         }
         if case .presence(let faces, let owner) = event.kind {
             link.presenceChanged(faces: faces, owner: owner)
+            return
+        }
+        // "Look at this": one camera frame, once, only for an id the core just made (U11).
+        if case .lookRequest(let id) = event.kind {
+            let identity = link.identity
+            Task { await identity.lookRequested(id: id) }
             return
         }
         // The browser card belongs to no conversation and no avatar state. The core also sends a notification.

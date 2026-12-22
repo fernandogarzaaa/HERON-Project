@@ -1362,6 +1362,43 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
 
     public func setLinkPaused(_ paused: Bool) async throws { with { $0.pauseRequests.append(paused) } }
 
+    public func linkEnrollment() async throws -> (enrollment: LinkEnrollment?, trustVerifiedVoice: Bool) {
+        with { ($0.enrollment, $0.trustVerifiedVoice) }
+    }
+
+    /// As the core does: refused while Agent Link is off, and for templates of the wrong length.
+    public func enroll(face: [Float], voice: [Float], pins: IdentityModelPins) async throws -> String {
+        try with { d in
+            guard d.agentLink else { throw CoreError.failed("Agent Link is off, so there is nothing to enroll for.") }
+            guard face.count == IdentityModelID.faceDimension, voice.count == IdentityModelID.voiceDimension else {
+                throw CoreError.failed("face must have 128 values and voice 256.")
+            }
+            let version = "preview-\(d.enrollmentCount + 1)"
+            d.enrollmentCount += 1
+            d.enrollment = LinkEnrollment(version: version, stale: false, faceThreshold: 0.45, voiceThreshold: 0.55, face: face, voice: voice, pins: pins)
+            return version
+        }
+    }
+
+    public func deleteEnrollment() async throws { with { $0.enrollment = nil } }
+
+    public func setTrustVerifiedVoice(_ on: Bool) async throws { with { $0.trustVerifiedVoice = on } }
+
+    /// As the core does: an id is taken once, and only while it is open.
+    public func postLookFrame(id: String, jpeg: Data) async throws {
+        try with { d in
+            guard d.openLookIDs.remove(id) != nil else { throw CoreError.failed("This look already has its frame or expired.") }
+            d.lookFrames.append((id, jpeg.count))
+        }
+    }
+
+    /// Opens a look id as `camera_look` would (a test hook).
+    public func openLook(id: String) { with { _ = $0.openLookIDs.insert(id) } }
+    /// Every frame posted, in order (a test hook).
+    public var lookFrames: [(id: String, bytes: Int)] { with { $0.lookFrames } }
+    /// Marks the stored enrollment stale, as a model or threshold change would (a test hook).
+    public func markEnrollmentStale() { with { $0.enrollment?.stale = true } }
+
     @discardableResult
     public func muteSpokenAlerts(minutes: Int) async throws -> Int64? {
         try with { d in

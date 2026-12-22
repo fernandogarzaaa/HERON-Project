@@ -1281,6 +1281,105 @@ use super::voice::MAX_SPEAK_CHARS;
         assert_eq!(h.send("POST", "/voice/utterance", utterance("desk", "Heron, again", None)).await.status, 409);
     }
 
+    /// An enrollment body as the Mac app posts it: averaged embeddings of the pinned models.
+    fn enrollment_body() -> Value {
+        use crate::link::enrollment::*;
+        let v = |dim: usize, k: f32| (0..dim).map(|i| ((i as f32 + 1.0) * k).cos()).collect::<Vec<f32>>();
+        json!({"face": v(FACE_DIM, 0.11), "voice": v(VOICE_DIM, 0.23), "models": {"face": FACE_MODEL, "voice": VOICE_MODEL, "face_sha256": "a".repeat(64), "voice_sha256": "b".repeat(64)}})
+    }
+
+    /// `utterance` scored against `version`, with both scores at `score`.
+    fn scored_utterance(text: &str, version: &str, score: f32) -> Value {
+        let mut body = utterance("desk", text, None);
+        body["evidence"]["enrollment_version"] = json!(version);
+        body["evidence"]["face_score"] = json!(score);
+        body["evidence"]["voice_score"] = json!(score);
+        body
+    }
+
+    #[tokio::test]
+    async fn enrolled_owner_is_verified_and_a_weak_score_is_not() {
+        let h = harness(scripted(vec![Message::assistant("Two meetings."), Message::assistant("Heard you.")]), true, |cfg| {
+            cfg.agent.agent_link = true;
+            cfg.agent.link_owner_verdict = true;
+        })
+        .await;
+        assert_eq!(h.json("GET", "/link/enrollment", Value::Null).await, json!({"enrolled": false, "owner_verdict": true}), "Settings sees the switch as the core has it");
+        let version = h.json("POST", "/link/enrollment", enrollment_body()).await["enrollment_version"].as_str().unwrap().to_string();
+        assert_eq!(version.len(), 64);
+        let stored = h.json("GET", "/link/enrollment", Value::Null).await;
+        assert_eq!((stored["enrolled"].clone(), stored["stale"].clone(), stored["enrollment_version"].clone()), (json!(true), json!(false), json!(version)));
+        assert_eq!(stored["face"].as_array().unwrap().len(), crate::link::enrollment::FACE_DIM);
+        // Scores at the pinned thresholds pass: the turn joins the owner's own, untainted conversation.
+        let events = h.send("POST", "/voice/utterance", scored_utterance("Heron, what's on today?", &version, 0.56)).await.events().all().await;
+        assert_eq!((events[0]["verdict"].as_str(), events[0]["reason"].as_str()), (Some("owner"), Some("")), "{events:?}");
+        let sid = events[0]["session_id"].as_str().unwrap().to_string();
+        assert_eq!(h.app.store.session_origin(&sid).as_deref(), Some("user"));
+        assert!(h.app.store.kv_get(&format!("tainted:{sid}")).is_none(), "the owner's conversation stays clean");
+        // Just under the face threshold: outside content, in a desk session of its own.
+        let mut weak = scored_utterance("Heron, delete my notes", &version, 0.9);
+        weak["evidence"]["face_score"] = json!(crate::link::enrollment::FACE_THRESHOLD - 0.01);
+        let events = h.send("POST", "/voice/utterance", weak).await.events().all().await;
+        assert_eq!((events[0]["verdict"].as_str(), events[0]["reason"].as_str()), (Some("outside"), Some("face_below_threshold")), "{events:?}");
+        assert_ne!(events[0]["session_id"].as_str(), Some(sid.as_str()));
+        // Evidence computed against some other enrollment is stale.
+        let events = h.send("POST", "/voice/utterance", scored_utterance("Heron, hi", &"0".repeat(64), 0.99)).await.events().all().await;
+        assert_eq!(events[0]["reason"].as_str(), Some("enrollment_stale"), "{events:?}");
+        // The audit log names the verdicts, never the text or the templates.
+        let rows = format!("{:?}", h.app.store.audit_log(50).unwrap());
+        assert!(rows.contains("link enrollment") && !rows.contains("delete my notes") && !rows.contains("0.11"));
+    }
+
+    #[tokio::test]
+    async fn enrollment_routes_check_their_input() {
+        let h = harness(scripted(vec![]), true, |_| {}).await;
+        assert_eq!(h.send("POST", "/link/enrollment", enrollment_body()).await.status, 409, "Agent Link off");
+        h.json("POST", "/settings", json!({"agent_link": true})).await;
+        let mut short = enrollment_body();
+        short["voice"] = json!([0.5, 0.5]);
+        assert_eq!(h.send("POST", "/link/enrollment", short).await.status, 400);
+        let mut other = enrollment_body();
+        other["models"]["voice"] = json!("ecapa");
+        assert_eq!(h.send("POST", "/link/enrollment", other).await.status, 400);
+        assert_eq!(h.send("POST", "/link/enrollment", enrollment_body()).await.status, 200);
+        assert_eq!(h.send("DELETE", "/link/enrollment", Value::Null).await.status, 204);
+        assert_eq!(h.json("GET", "/link/enrollment", Value::Null).await, json!({"enrolled": false, "owner_verdict": false}));
+        assert_eq!(h.send("GET", "/link/enrollment", Value::Null).await.status, 200);
+        assert_eq!(h.send_with_token("GET", "/link/enrollment", Value::Null, None).await.status, 401, "the templates need the token");
+    }
+
+    #[tokio::test]
+    async fn link_off_deletes_templates() {
+        let h = harness(scripted(vec![]), true, |cfg| cfg.agent.agent_link = true).await;
+        h.json("POST", "/link/enrollment", enrollment_body()).await;
+        assert!(h.app.store.kv_get(crate::link::enrollment::KV_KEY).is_some());
+        // Saving another setting keeps it; switching Agent Link off deletes it.
+        h.json("POST", "/settings", json!({"wake_phrase": "heron"})).await;
+        assert!(h.app.store.kv_get(crate::link::enrollment::KV_KEY).is_some());
+        h.json("POST", "/settings", json!({"agent_link": false})).await;
+        assert!(h.app.store.kv_get(crate::link::enrollment::KV_KEY).is_none(), "templates deleted with the switch");
+        h.json("POST", "/settings", json!({"agent_link": true})).await;
+        assert_eq!(h.json("GET", "/link/enrollment", Value::Null).await, json!({"enrolled": false, "owner_verdict": false}), "on again starts with enrollment");
+    }
+
+    #[tokio::test]
+    async fn presence_owner_decided_by_core_threshold() {
+        let h = harness(scripted(vec![]), true, |cfg| cfg.agent.agent_link = true).await;
+        let version = h.json("POST", "/link/enrollment", enrollment_body()).await["enrollment_version"].as_str().unwrap().to_string();
+        let at = |score: f32, version: &str| json!({"faces": 1, "face_score": score, "enrollment_version": version});
+        let owner = |h: &Harness| h.app.link.presence.current(crate::link::clock::now_ms()).owner;
+        let t = crate::link::enrollment::FACE_THRESHOLD;
+        assert_eq!(h.send("POST", "/presence", at(t, &version)).await.status, 204);
+        assert!(owner(&h), "at the core's threshold the owner is present");
+        h.send("POST", "/presence", at(t - 0.01, &version)).await;
+        assert!(!owner(&h), "the app cannot lower the threshold: just under it is someone, not the owner");
+        h.send("POST", "/presence", at(0.99, &"f".repeat(64))).await;
+        assert!(!owner(&h), "a score against another enrollment is not the owner");
+        h.send("DELETE", "/link/enrollment", Value::Null).await;
+        h.send("POST", "/presence", at(0.99, &version)).await;
+        assert!(!owner(&h), "no enrollment, no owner");
+    }
+
     #[tokio::test]
     async fn talk_accepted_as_outside_when_link_off() {
         let h = harness(scripted(vec![Message::assistant("Here is your calendar.")]), true, |cfg| cfg.agent.link_owner_verdict = true).await;
@@ -5099,15 +5198,17 @@ use super::voice::MAX_SPEAK_CHARS;
     }
 
     #[tokio::test]
-    async fn sidebar_hides_scheduled_sessions() {
+    async fn sidebar_hides_herons_own_runs() {
         let h = harness(scripted(vec![]), true, |_| {}).await;
         let chat = saved_session(&h, "Prep my day");
         let card = run_session(&h, "proactive", "Do it from a card");
+        run_session(&h, "organism", "Tidy the notes");
         run_session(&h, "schedule", "⏰ Morning digest");
         run_session(&h, "automation", "⚙ Inbox sweep");
-        let listed = ids(&h.json("GET", "/sessions", Value::Null).await);
-        assert_eq!(listed.len(), 2, "{listed:?}");
-        assert!(listed.contains(&chat) && listed.contains(&card), "the owner's chats and cards they started stay: {listed:?}");
+        assert_eq!(ids(&h.json("GET", "/sessions", Value::Null).await), vec![chat], "chat history holds only the owner's chats");
+        assert_eq!(ids(&h.json("GET", "/sessions?include_scheduled=true", Value::Null).await).len(), 5);
+        h.app.store.set_session_flag(&card, crate::store::SessionFlag::Archived, true).unwrap();
+        assert_eq!(ids(&h.json("GET", "/sessions?archived=true", Value::Null).await), vec![card], "an archived run can still be found");
     }
 
     #[tokio::test]
@@ -5116,7 +5217,8 @@ use super::voice::MAX_SPEAK_CHARS;
         let chat = saved_session(&h, "Prep my day");
         h.app.store.with_conn(|c| Ok(c.execute("UPDATE sessions SET updated_at = updated_at - 1000 WHERE id=?", [&chat])?)).unwrap();
         for n in 0..600 {
-            h.app.store.create_session(&format!("⏰ run {n}"), "schedule").unwrap();
+            let origin = ["schedule", "automation", "proactive", "organism"][n % 4];
+            h.app.store.create_session(&format!("run {n}"), origin).unwrap();
         }
         assert_eq!(ids(&h.json("GET", "/sessions", Value::Null).await), vec![chat]);
     }

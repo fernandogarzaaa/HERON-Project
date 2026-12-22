@@ -251,6 +251,13 @@ public final class ManagedCoreClient: CoreClientProtocol, @unchecked Sendable {
         try await current().postPresence(faces: faces, faceScore: faceScore, enrollmentVersion: enrollmentVersion)
     }
     public func setLinkPaused(_ paused: Bool) async throws { try await current().setLinkPaused(paused) }
+    public func linkEnrollment() async throws -> (enrollment: LinkEnrollment?, trustVerifiedVoice: Bool) { try await current().linkEnrollment() }
+    public func enroll(face: [Float], voice: [Float], pins: IdentityModelPins) async throws -> String {
+        try await current().enroll(face: face, voice: voice, pins: pins)
+    }
+    public func deleteEnrollment() async throws { try await current().deleteEnrollment() }
+    public func setTrustVerifiedVoice(_ on: Bool) async throws { try await current().setTrustVerifiedVoice(on) }
+    public func postLookFrame(id: String, jpeg: Data) async throws { try await current().postLookFrame(id: id, jpeg: jpeg) }
     @discardableResult
     public func muteSpokenAlerts(minutes: Int) async throws -> Int64? { try await current().muteSpokenAlerts(minutes: minutes) }
 }

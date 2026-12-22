@@ -1,5 +1,5 @@
 //! One event bus for every session (M15). Conversations, background runs and Telegram turns all
-//! publish here, each event numbered with a `seq` that starts at 1 for each core process. A client
+//! publish here, each event numbered with a `seq` that starts higher in each core process. A client
 //! that reconnects resumes from the last `seq` it saw; one that asks for more than the ring holds, or
 //! falls behind the live channel, gets `resync` and is disconnected.
 
@@ -64,6 +64,8 @@ struct Shared {
     ring: Mutex<VecDeque<Arc<BusEvent>>>,
     tx: broadcast::Sender<Arc<BusEvent>>,
     next_seq: AtomicU64,
+    /// The first `seq` this bus issues.
+    first: u64,
 }
 
 impl Shared {
@@ -85,9 +87,22 @@ impl Default for EventBus {
 }
 
 impl EventBus {
+    /// A bus numbering from 1.
     pub fn new() -> Self {
+        Self::starting_at(1)
+    }
+
+    /// The bus of a core process. It numbers from the current time in microseconds, so its first
+    /// `seq` is above every one an earlier process issued and a client that reconnects with an old
+    /// position is always told to `resync`, never served the new process's events as if it had seen
+    /// the ones before them. Positions stay below 2^53, exact in a JSON number, until the year 2255.
+    pub fn for_process() -> Self {
+        Self::starting_at(chrono::Utc::now().timestamp_micros().max(1) as u64)
+    }
+
+    fn starting_at(first: u64) -> Self {
         let (tx, _) = broadcast::channel(LIVE_CAPACITY);
-        EventBus(Arc::new(Shared { ring: Mutex::new(VecDeque::new()), tx, next_seq: AtomicU64::new(1) }))
+        EventBus(Arc::new(Shared { ring: Mutex::new(VecDeque::new()), tx, next_seq: AtomicU64::new(first), first }))
     }
 
     /// Publish one event and return its `seq`.
@@ -127,21 +142,22 @@ impl EventBus {
         last
     }
 
-    /// The last `seq` issued, 0 before the first event.
+    /// The last `seq` issued, or the one before the first when there has been no event.
     pub fn last_seq(&self) -> u64 {
         self.0.next_seq.load(Ordering::SeqCst) - 1
     }
 
     /// Events after `since` from the ring, then live ones. Without `since`, live events only.
-    /// A `since` the ring can no longer serve, or one newer than the last `seq` issued (the client
-    /// saw an earlier core process), yields `resync` at once.
+    /// `since` 0, which is never issued, means everything from this bus's first event. A `since` the
+    /// ring can no longer serve, one from an earlier core process, or one newer than the last `seq`
+    /// issued yields `resync` at once.
     pub fn subscribe(&self, since: Option<u64>) -> Subscription {
         let ring = self.0.ring.lock().unwrap_or_else(|e| e.into_inner());
         let rx = self.0.tx.subscribe();
         let last = self.0.next_seq.load(Ordering::SeqCst) - 1;
         let oldest = self.0.oldest(&ring);
         let mut sub = Subscription { bus: self.clone(), backlog: VecDeque::new(), rx, pending_resync: None, last_yielded: last, done: false };
-        if let Some(since) = since {
+        if let Some(since) = since.map(|s| if s == 0 { self.0.first - 1 } else { s }) {
             if since > last || since.saturating_add(1) < oldest {
                 sub.pending_resync = Some(oldest);
             } else {
@@ -334,6 +350,29 @@ mod tests {
         let fresh = EventBus::new();
         let mut after_restart = fresh.subscribe(Some(500));
         assert!(matches!(drain(&mut after_restart, 3).await.as_slice(), [Item::Resync { oldest: 1 }]));
+    }
+
+    #[tokio::test]
+    async fn a_position_from_an_earlier_process_resyncs_however_far_the_new_one_has_got() {
+        let old = EventBus::for_process();
+        for _ in 0..5 {
+            old.publish("s", "r", json!({"type": "text"}));
+        }
+        let seen = old.last_seq();
+        assert!(seen < 1 << 53, "exact in a JSON number");
+        tokio::time::sleep(std::time::Duration::from_millis(2)).await;
+        let new = EventBus::for_process();
+        for published in [0, 10] {
+            let first = new.last_seq() + 1;
+            for _ in 0..published {
+                new.publish("s", "r", json!({"type": "text"}));
+            }
+            let mut sub = new.subscribe(Some(seen));
+            assert!(matches!(drain(&mut sub, 3).await.as_slice(), [Item::Resync { oldest }] if *oldest == first), "after {published} events");
+        }
+        assert_eq!(drain(&mut new.subscribe(Some(0)), 10).await.len(), 10, "0 asks for everything this process sent");
+        let mut current = new.subscribe(Some(new.last_seq() - 2));
+        assert_eq!(drain(&mut current, 2).await.len(), 2, "a position from this process still resumes");
     }
 
     #[tokio::test]
