@@ -5961,6 +5961,30 @@ use super::voice::MAX_SPEAK_CHARS;
     }
 
     #[tokio::test]
+    async fn a_dry_run_lists_each_step_and_does_none_of_them() {
+        let h = harness(scripted(vec![]), true, |_| {}).await;
+        let steps = json!([
+            {"id": "files", "do": "tool", "tool": "list_dir", "args": {"path": "."}},
+            {"id": "save", "do": "tool", "tool": "write_file", "args": {"path": "dry.md", "content": "{{ steps.files.out }}"}},
+            {"id": "tell", "do": "notify", "text": "Tidied."},
+        ]);
+        let id = h.app.store.add_automation_off("tidy", "0 9 * * *", None, &steps.to_string(), "").unwrap();
+        let body = h.json("GET", &format!("/schedules/{id}/dry-run"), Value::Null).await;
+        let of = |key: &str| body["steps"].as_array().unwrap().iter().map(|s| s[key].clone()).collect::<Vec<_>>();
+        assert_eq!(of("id"), ["files", "save", "tell"], "{body}");
+        assert_eq!(of("reached"), [true, true, false], "{body}");
+        assert_eq!(body["steps"][1]["check"]["decision"], "asks");
+        assert_eq!((&body["ends_at"], &body["would_ask"]), (&json!("save"), &json!(1)));
+        assert!(!h.app.workspace.join("dry.md").exists());
+        assert!(h.app.store.inbox(true, 10).unwrap().is_empty());
+        assert!(h.app.store.get_schedule(id).unwrap().last_run.is_none());
+
+        assert_eq!(h.send("GET", "/schedules/99999/dry-run", Value::Null).await.status, 404);
+        let plain = h.app.store.add_schedule("ask", "0 9 * * *", "summarize my day", i64::MAX - 1, "").unwrap();
+        assert_eq!(h.send("GET", &format!("/schedules/{plain}/dry-run"), Value::Null).await.status, 400);
+    }
+
+    #[tokio::test]
     async fn schedule_runs_route_merges_job_and_automation_rows() {
         let h = harness(scripted(vec![]), true, |_| {}).await;
         let (schedule, job_session, auto_session) = seed_runs(&h);

@@ -158,6 +158,13 @@ pub(super) async fn run_schedule(State(st): super::S, Path(id): Path<i64>) -> su
     Ok(Json(json!({"started": true})))
 }
 
+/// What each step of a saved automation would do. Nothing runs and nothing is saved.
+pub(super) async fn dry_run_schedule(State(st): super::S, Path(id): Path<i64>) -> super::ApiResult {
+    let job = st.app.store.get_schedule(id).ok_or_else(|| super::ApiError(StatusCode::NOT_FOUND, "That job no longer exists.".into()))?;
+    let report = crate::dry_run::schedule(&st.app, &job).map_err(|e| super::bad(&format!("{e:#}")))?;
+    Ok(Json(json!(report)))
+}
+
 #[derive(Deserialize)]
 pub(super) struct ScheduleRunsQuery {
     limit: Option<usize>,
@@ -205,6 +212,7 @@ pub(super) fn routes() -> Router<Arc<super::ServerState>> {
         .route("/schedules", get(list_schedules).post(add_schedule))
         .route("/schedules/{id}", post(update_schedule).delete(delete_schedule))
         .route("/schedules/{id}/run", post(run_schedule))
+        .route("/schedules/{id}/dry-run", get(dry_run_schedule))
         .route("/schedules/{id}/runs", get(schedule_runs))
         .route("/recipes", get(super::recipes_api::list_recipes))
         .route("/recipes/preview", post(super::recipes_api::preview_recipe))

@@ -27,6 +27,7 @@ pub mod connectors;
 pub mod context_arch;
 pub mod discord_bot;
 mod credential_transaction;
+pub mod dry_run;
 pub mod egress;
 pub mod email_bot;
 pub mod embed;
