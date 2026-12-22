@@ -377,6 +377,7 @@ private struct ConnectionsTab: View {
         let store = model.settings
         VStack(alignment: .leading, spacing: Spacing.s4) {
             ConnectionsPanel(store: store)
+            OffersSettings(model: model)
             VStack(alignment: .leading, spacing: Spacing.s1) {
                 Toggle("Awareness", isOn: Binding(get: { store.settings?.awareness ?? false }, set: { v in Task { await store.setAwareness(v) } }))
                 Text("Lets Heron notice what you're working on, so it can suggest things. Its suggestions appear in the Inbox.")

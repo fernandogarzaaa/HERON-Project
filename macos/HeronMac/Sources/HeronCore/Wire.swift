@@ -230,9 +230,13 @@ public enum CoreWire {
         struct DTO: Decodable {
             var id: Int; var ts: Int; var title: String; var why: String; var prompt: String?; var status: String
             var `class`: String?
+            var evidence: [Evidence]?; var params: Params?
         }
+        struct Evidence: Decodable { var label: String? }
+        struct Params: Decodable { var brief: String? }
         return try decode([DTO].self, data).map {
-            Suggestion(id: $0.id, timestamp: date($0.ts), title: $0.title, why: $0.why, prompt: $0.prompt ?? "", status: $0.status, cardClass: $0.`class`)
+            Suggestion(id: $0.id, timestamp: date($0.ts), title: $0.title, why: $0.why, prompt: $0.prompt ?? "", status: $0.status, cardClass: $0.`class`,
+                       evidence: ($0.evidence ?? []).compactMap(\.label), brief: $0.params?.brief)
         }
     }
 
@@ -740,7 +744,7 @@ public enum CoreWire {
         case "notice": return make(.notice(try str("text")))
         case "notification":
             return make(.notification(title: try str("title"), body: o["body"] as? String ?? "",
-                                      kind: o["kind"] as? String ?? "other", priority: o["priority"] as? String ?? "normal"))
+                                      kind: o["kind"] as? String ?? "other", priority: o["priority"] as? String ?? "normal", suggestion: o["suggestion_id"] as? Int))
         case "presence": return make(.presence(faces: try int("faces"), owner: o["owner"] as? Bool ?? false))
         case "speak": return make(.speak(kind: o["kind"] as? String ?? "other", key: o["key"] as? String ?? "", text: try str("text")))
         case "learned": return make(.learned(o["items"] as? [String] ?? []))

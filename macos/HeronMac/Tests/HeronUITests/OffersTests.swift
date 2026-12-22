@@ -1,0 +1,92 @@
+import XCTest
+import HeronCore
+@testable import HeronUI
+
+@MainActor
+final class OffersTests: XCTestCase {
+    override func tearDown() {
+        TestDefaults.removeAll()
+        super.tearDown()
+    }
+
+    private final class Poster: NotificationPosting {
+        var suggestions: [Int?] = []
+        func post(title: String, body: String, identifier: String, suggestion: Int?) { suggestions.append(suggestion) }
+    }
+
+    private func card(_ id: Int, _ title: String = "Finish the login form") -> Suggestion {
+        Suggestion(id: id, timestamp: Date(), title: title, why: "You left it yesterday.", prompt: "", status: "new", cardClass: "run",
+                   evidence: ["Branch feat/login in site"])
+    }
+
+    private func makeModel(_ cards: [Suggestion], settings: ProactivitySettings = ProactivitySettings(), poster: Poster? = nil) async -> (AppModel, PreviewCoreClient) {
+        let client = PreviewCoreClient()
+        await client.seedOffers(cards, settings: settings)
+        let model = AppModel(client: client, preferences: DisplayPreferences(defaults: TestDefaults.make()), userFirstName: "Sam", notifier: poster)
+        await model.inbox.loadSuggestions()
+        await model.offers.load()
+        return (model, client)
+    }
+
+    func testOffersAreOffUntilTurnedOnAndRememberTheirSources() async {
+        let (model, _) = await makeModel([])
+        XCTAssertFalse(model.offers.isOn)
+        XCTAssertNil(model.offers.statusLine)
+        await model.offers.setOn(true)
+        XCTAssertEqual(model.offers.settings?.sources, OfferSource.allCases)
+        await model.offers.set(.mail, false)
+        XCTAssertEqual(model.offers.settings?.sources, [.calendar, .tasks, .code])
+        await model.offers.setOn(false)
+        XCTAssertFalse(model.offers.isOn)
+        await model.offers.setOn(true)
+        XCTAssertEqual(model.offers.settings?.sources, [.calendar, .tasks, .code], "the owner's choice comes back")
+    }
+
+    func testAHeldSubscriptionIsExplained() async {
+        let (model, _) = await makeModel([], settings: ProactivitySettings(level: "suggest", sources: [.mail], lastStatus: "held_subscription"))
+        XCTAssertTrue(model.offers.needsSubscriptionConsent)
+        XCTAssertNotNil(model.offers.statusLine)
+    }
+
+    func testApprovingFromTodayStaysThereAndKeepsALinkToTheWork() async {
+        let (model, _) = await makeModel([card(7)])
+        model.selection = .today
+        await model.approve(card(7), open: false)
+        XCTAssertEqual(model.selection, .today)
+        XCTAssertEqual(model.startedOffers, [StartedOffer(id: "s-suggestion-7", title: "Finish the login form")])
+        XCTAssertTrue(model.inbox.suggestions.isEmpty)
+    }
+
+    func testAnAnswerThatFailsKeepsTheOffer() async {
+        let (model, client) = await makeModel([card(7)])
+        await client.failNextSuggestionAnswer(with: .riskNoticeNotAccepted)
+        await model.approve(card(7), open: false)
+        XCTAssertEqual(model.inbox.suggestions.map(\.id), [7])
+        XCTAssertNotNil(model.inbox.answerError)
+        XCTAssertTrue(model.startedOffers.isEmpty)
+        await model.approve(card(7), open: false)
+        XCTAssertNil(model.inbox.answerError)
+        XCTAssertEqual(model.startedOffers.count, 1)
+    }
+
+    func testANotificationCarriesItsOfferAndItsAnswers() async {
+        let poster = Poster()
+        let (model, _) = await makeModel([card(7), card(8, "Tidy the notes"), card(9, "Renew the domain")], poster: poster)
+        model.route(CoreEvent(seq: 1, sessionID: "", runID: "", kind: .notification(title: "Finish the login form", body: "", kind: "suggestion", suggestion: 7)))
+        XCTAssertEqual(poster.suggestions, [7])
+        await model.answerNotification(suggestion: 8, .notNow)
+        XCTAssertEqual(model.inbox.suggestions.map(\.id), [7, 9])
+        await model.answerNotification(suggestion: 9, .show)
+        XCTAssertEqual(model.inbox.selection, .suggestion(9))
+        await model.answerNotification(suggestion: 7, .approve)
+        XCTAssertEqual(model.inbox.suggestions.map(\.id), [9])
+        XCTAssertEqual(model.selection, .chat)
+    }
+
+    func testAnOfferAlreadyAnsweredElsewhereOpensTheInbox() async {
+        let (model, _) = await makeModel([])
+        await model.answerNotification(suggestion: 7, .approve)
+        XCTAssertEqual(model.selection, .inbox)
+        XCTAssertTrue(model.startedOffers.isEmpty)
+    }
+}

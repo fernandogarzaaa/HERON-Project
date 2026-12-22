@@ -565,9 +565,15 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
     public func answerSuggestion(id: Int, answer: SuggestionAnswer) async throws -> String? {
         try with { d in
             guard let i = d.suggestions.firstIndex(where: { $0.id == id }) else { throw CoreError.notFound }
-            d.suggestions[i].status = answer == .dismiss ? "dismissed" : answer == .approve ? "approved" : "accepted"
+            if let failure = d.suggestionFailure { d.suggestionFailure = nil; throw failure }
+            d.suggestions[i].status = switch answer {
+            case .approve: "approved"
+            case .accept: "accepted"
+            case .snooze: "snoozed"
+            case .dismiss, .neverSource, .neverKind: "dismissed"
+            }
         }
-        return answer == .dismiss ? nil : "s-suggestion-\(id)"
+        return answer == .approve || answer == .accept ? "s-suggestion-\(id)" : nil
     }
 
     // MARK: Memory, tasks, schedules, audit
@@ -960,6 +966,21 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
     public func setUnattendedSubscription(_ allowed: Bool) async throws { with { $0.allowSubscriptionUnattended = allowed } }
     public func setCLIModel(_ model: String) async throws { with { $0.cliModel = model } }
     public func setAwareness(_ enabled: Bool) async throws { with { $0.awareness = enabled } }
+    public func proactivity() async throws -> ProactivitySettings { with { $0.proactivity } }
+    public func setProactivity(level: String, sources: [OfferSource]) async throws -> ProactivitySettings {
+        with { d in
+            d.proactivity.level = level
+            d.proactivity.sources = sources
+            return d.proactivity
+        }
+    }
+
+    /// Makes the next `answerSuggestion` fail with `error`, as a core that refuses it would.
+    public func failNextSuggestionAnswer(with error: CoreError) { with { $0.suggestionFailure = error } }
+    /// Replaces the offers and the switch behind them.
+    public func seedOffers(_ suggestions: [Suggestion], settings: ProactivitySettings) {
+        with { $0.suggestions = suggestions; $0.proactivity = settings }
+    }
     public func grants() async throws -> [Grant] { with { $0.grants } }
 
     public func revokeGrant(rule: String) async throws {

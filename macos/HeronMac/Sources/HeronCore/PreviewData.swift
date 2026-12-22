@@ -228,6 +228,8 @@ struct PreviewData {
     /// Every `saveAPIKeyModel` call with the key left out, only whether one was sent (a test hook).
     var apiKeyModelSaves: [PreviewAPIKeySave] = []
     var awareness = true
+    var proactivity = ProactivitySettings()
+    var suggestionFailure: CoreError?
     var egress = "allowlist"
     var egressAllow = [
         "index.crates.io", "static.crates.io", "static.rust-lang.org", "github.com", "codeload.github.com",

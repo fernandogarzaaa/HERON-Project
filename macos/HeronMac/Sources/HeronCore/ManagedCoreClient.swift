@@ -194,6 +194,10 @@ public final class ManagedCoreClient: CoreClientProtocol, @unchecked Sendable {
     }
     public func removeAPIKey() async throws { try await current().removeAPIKey() }
     public func setAwareness(_ enabled: Bool) async throws { try await current().setAwareness(enabled) }
+    public func proactivity() async throws -> ProactivitySettings { try await current().proactivity() }
+    public func setProactivity(level: String, sources: [OfferSource]) async throws -> ProactivitySettings {
+        try await current().setProactivity(level: level, sources: sources)
+    }
     public func grants() async throws -> [Grant] { try await current().grants() }
     public func revokeGrant(rule: String) async throws { try await current().revokeGrant(rule: rule) }
     public func recipes() async throws -> [RecipeSummary] { try await current().recipes() }

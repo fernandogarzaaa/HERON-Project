@@ -311,7 +311,7 @@ public final class CoreClient: CoreClientProtocol, Sendable {
 
     @discardableResult
     public func answerSuggestion(id: Int, answer: SuggestionAnswer) async throws -> String? {
-        let data = try await send("POST", "/suggestions/\(id)", body: ["action": answer.rawValue])
+        let data = try await send("POST", "/suggestions/\(id)", body: answer.body)
         return (try? JSONSerialization.jsonObject(with: data) as? [String: Any])?["session_id"] as? String
     }
 
@@ -484,6 +484,12 @@ public final class CoreClient: CoreClientProtocol, Sendable {
 
     public func setUnattendedSubscription(_ allowed: Bool) async throws {
         try await send("POST", "/settings", body: ["allow_unattended_subscription": allowed])
+    }
+
+    public func proactivity() async throws -> ProactivitySettings { try CoreWire.proactivity(try await send("GET", "/awareness")) }
+
+    public func setProactivity(level: String, sources: [OfferSource]) async throws -> ProactivitySettings {
+        try CoreWire.proactivity(try await send("POST", "/awareness", body: ["proactive": level, "sources": sources.map(\.rawValue)]))
     }
 
     public func setAwareness(_ enabled: Bool) async throws { try await send("POST", "/awareness", body: ["enabled": enabled]) }

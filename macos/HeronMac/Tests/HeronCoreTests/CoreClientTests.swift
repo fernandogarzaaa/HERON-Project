@@ -591,6 +591,34 @@ final class CoreClientTests: XCTestCase {
         XCTAssertEqual(try body(StubProtocol.seen[0])["action"] as? String, "approve")
     }
 
+    func testDontSuggestAgainNamesItsScope() async throws {
+        let client = makeClient { _ in .init(200, json: #"{"status":"dismissed","rule_id":1}"#) }
+        try await client.answerSuggestion(id: 9, answer: .neverSource)
+        try await client.answerSuggestion(id: 9, answer: .neverKind)
+        try await client.answerSuggestion(id: 9, answer: .snooze)
+        let seen = StubProtocol.seen
+        XCTAssertEqual(try body(seen[0]) as NSDictionary, ["action": "never", "scope": "source"] as NSDictionary)
+        XCTAssertEqual(try body(seen[1]) as NSDictionary, ["action": "never", "scope": "kind"] as NSDictionary)
+        XCTAssertEqual(try body(seen[2]) as NSDictionary, ["action": "snooze"] as NSDictionary)
+    }
+
+    func testProactivityIsReadAndSavedThroughAwareness() async throws {
+        let client = makeClient { _ in .init(200, json: #"{"enabled":false,"proactive":"suggest","sources":["mail","code","later"],"cards_last_pass":{"ts":1795000000,"status":"held_subscription","items":0,"cards":0}}"#) }
+        let saved = try await client.setProactivity(level: "suggest", sources: [.mail, .code])
+        XCTAssertEqual(saved.sources, [.mail, .code], "a source this app does not know is left out")
+        XCTAssertEqual(saved.lastStatus, "held_subscription")
+        XCTAssertTrue(saved.isOn)
+        XCTAssertEqual(StubProtocol.seen.map(\.path), ["/api/awareness"])
+        XCTAssertEqual(try body(StubProtocol.seen[0]) as NSDictionary, ["proactive": "suggest", "sources": ["mail", "code"]] as NSDictionary)
+    }
+
+    func testABotsOfferCarriesItsBriefAndEvidence() throws {
+        let offer = #"[{"id":3,"ts":1795000000,"kind":"bot_offer","class":"run","title":"Tidy","why":"w","status":"new","evidence":[{"label":"Offered by Mango"}],"params":{"brief":"Sort the notes."}}]"#
+        let s = try XCTUnwrap(CoreWire.suggestions(Data(offer.utf8)).first)
+        XCTAssertEqual(s.brief, "Sort the notes.")
+        XCTAssertEqual(s.evidence, ["Offered by Mango"])
+    }
+
     func testCLIModelIsSavedAsCliModel() async throws {
         let client = makeClient { _ in .init(200, json: "{}") }
         try await client.setCLIModel("opencode/deepseek-v4.1-flash-free")

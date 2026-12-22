@@ -26,6 +26,8 @@ const ALIAS: &[(&str, &str, &str)] = &[
 const CLIENT_ONLY: &[(&str, &str)] = &[
     ("ApprovalRequest", "outsideSource"),
     ("ApprovalRequest", "reason"),
+    // Read out of `params`, which holds more than this.
+    ("Suggestion", "brief"),
     ("TaskItem", "progress"),
     ("TaskItem", "completedAt"),
     ("ScheduleItem", "heldReason"),

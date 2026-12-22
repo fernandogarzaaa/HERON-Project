@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Heron brings you tasks to approve. Turn on "Bring me tasks" on Today (or in Settings › Connections) and Heron looks for work it can do in your email, calendar, open tasks and unfinished branches in the working folder, then offers it on Today, in the Inbox and in a notification with Do it and Not now. A bot can offer work of its own with the new `offer_work` tool. It is off until you turn it on, what it reads goes to your model provider, nothing starts until you approve it, and each change or send in an approved task still asks. "Don't suggest this again" stops one source or one kind of work. An answer that fails now keeps the offer and says why.
 - The legacy Slint desktop window (`heron-desktop`) is removed. The command-line tool, the daemon, the Mac app, and the phone package are unchanged. Windows and Linux packages ship that command-line tool.
 
 ## 0.4.1 — 2026-12-18
