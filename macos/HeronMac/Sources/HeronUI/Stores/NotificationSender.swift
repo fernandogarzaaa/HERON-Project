@@ -14,7 +14,7 @@ public protocol NotificationCenterClient: Sendable {
     func authorization() async -> NotificationAuthorization
     /// Shows the permission prompt. Returns whether the owner allowed notifications.
     func requestAuthorization() async throws -> Bool
-    func add(identifier: String, title: String, body: String) async throws
+    func add(identifier: String, title: String, body: String, suggestion: Int?) async throws
 }
 
 /// Asks for permission the first time there is something to show, then posts. Neither failure stops
@@ -36,7 +36,7 @@ public struct NotificationSender: Sendable {
     }
 
     @discardableResult
-    public func send(title: String, body: String, identifier: String) async -> Outcome {
+    public func send(title: String, body: String, identifier: String, suggestion: Int? = nil) async -> Outcome {
         switch await center.authorization() {
         case .allowed: break
         case .denied: return .notAllowed
@@ -49,7 +49,7 @@ public struct NotificationSender: Sendable {
             }
         }
         do {
-            try await center.add(identifier: identifier, title: title, body: body)
+            try await center.add(identifier: identifier, title: title, body: body, suggestion: suggestion)
             return .posted
         } catch {
             log("Posting notification \(identifier) failed: \(error.localizedDescription)")
