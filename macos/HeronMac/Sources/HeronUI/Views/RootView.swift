@@ -254,6 +254,7 @@ struct DestinationView: View {
         case .agents: AgentsView(model: model)
         case .runs: RunsView(model: model)
         case .evolution: EvolutionView(model: model)
+        case .plugins: PluginsView(model: model)
         }
     }
 }

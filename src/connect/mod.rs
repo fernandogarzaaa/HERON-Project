@@ -1,0 +1,571 @@
+//! Apps the owner connects on the Plugins page: Notion, Linear, GitHub and any other service that
+//! speaks MCP over HTTPS.
+//!
+//! * Connecting is the owner's own act in the app: a sign-in in the browser, or a key they paste. The
+//!   token is sealed in the operating system's vault and never reaches the model, a log or a file.
+//! * Nothing is contacted at startup. An app is opened when an agent asks for it with
+//!   `open_connector`, and only then do its tools and their descriptions, which are outside text, enter
+//!   the conversation. A conversation that uses no app pays nothing for it, in tokens or in trust.
+//! * Every call goes through the ordinary approval gate. The one switch is per app: its look-ups may
+//!   run without asking (the owner's decision, 2026-12-22), offered only where a look-up stays in the owner's own
+//!   account, and only for tools the service marks as read-only. It never applies in a conversation
+//!   that came from outside the desk or that holds a credential.
+//! * The tools an app offered when it was connected are pinned. If they change, every call needs a
+//!   fresh approval and the switch stops working until the owner has looked at them.
+
+pub mod catalog;
+pub mod directory;
+#[cfg(test)]
+pub(crate) mod mock;
+pub mod tool;
+
+use crate::config::Config;
+use crate::mcp::{AppRules, AppTools, HttpMcpClient, ToolNote};
+use crate::tools::Tool;
+use anyhow::{anyhow, bail, Context, Result};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, RwLock};
+use std::time::{Duration, Instant};
+
+const FILE: &str = "connections.json";
+const FILE_BYTES: u64 = 4 * 1024 * 1024;
+const VERSION: u32 = 1;
+const MAX_APPS: usize = 64;
+const SIGN_IN_TTL: Duration = Duration::from_secs(600);
+const MAX_SIGN_INS: usize = 16;
+/// How long one app may take to answer and list its tools.
+const OPEN_LIMIT: Duration = Duration::from_secs(45);
+
+/// One connected app, as `connections.json` keeps it. No secret is ever in here.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Connection {
+    pub id: String,
+    pub name: String,
+    pub endpoint: String,
+    /// A public OAuth client id the owner made in the service. Empty when HERON registers its own.
+    pub client_id: String,
+    pub enabled: bool,
+    /// The owner's switch: look-ups run without asking.
+    pub lookups: bool,
+    /// The tools as the owner last reviewed them.
+    pub tools: Vec<ToolNote>,
+    pub pin: String,
+    pub connected_at: i64,
+}
+
+impl Default for Connection {
+    fn default() -> Self {
+        Self { id: String::new(), name: String::new(), endpoint: String::new(), client_id: String::new(), enabled: true, lookups: false, tools: vec![], pin: String::new(), connected_at: 0 }
+    }
+}
+
+impl Connection {
+    /// Whether the look-ups switch may be offered: the service is one HERON knows, at the address
+    /// HERON knows, and a look-up there asks only the owner's own account.
+    pub fn may_offer_lookups(&self) -> bool {
+        catalog::find(&self.id).is_some_and(|entry| entry.own_account && entry.url == self.endpoint)
+    }
+
+    fn free(&self) -> HashSet<String> {
+        if !(self.lookups && self.may_offer_lookups()) {
+            return HashSet::new();
+        }
+        self.tools.iter().filter(|t| t.looks_only).map(|t| t.name.clone()).collect()
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+struct File {
+    version: u32,
+    apps: Vec<Connection>,
+}
+
+pub(crate) fn valid_id(id: &str) -> bool {
+    (2..=24).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-') && !id.starts_with('-') && !id.ends_with('-')
+}
+
+/// An id made from the name the owner gave.
+fn id_from_name(name: &str) -> String {
+    let mut id = String::new();
+    for c in name.chars().map(|c| c.to_ascii_lowercase()) {
+        if c.is_ascii_alphanumeric() {
+            id.push(c);
+        } else if !id.ends_with('-') && !id.is_empty() {
+            id.push('-');
+        }
+    }
+    id.truncate(20);
+    let id = id.trim_matches('-').to_string();
+    if id.len() < 2 { "app".into() } else { id }
+}
+
+/// Check an address the owner typed or picked: HTTPS at a public name, or this computer.
+pub(crate) fn check_endpoint(raw: &str) -> Result<url::Url> {
+    let url = url::Url::parse(raw.trim()).map_err(|_| anyhow!("Use the app's full address, starting with https://."))?;
+    if raw.len() > 2048 || !url.username().is_empty() || url.password().is_some() || url.fragment().is_some() {
+        bail!("Use the app's plain address, without a name or password in it.");
+    }
+    if url.query().is_some() {
+        bail!("Leave out the part of the address after the question mark. If it holds a key, paste the key in its own field, so it is kept in your keychain.");
+    }
+    if crate::mcp::is_loopback(&url) {
+        let port = url.port_or_known_default().unwrap_or(0);
+        if crate::server::bound_ports().contains(&port) {
+            bail!("That is Heron's own address.");
+        }
+        return Ok(url);
+    }
+    if url.scheme() != "https" || crate::permissions::url_host_obviously_local(&url) || !matches!(url.host(), Some(url::Host::Domain(d)) if d.trim_end_matches('.').contains('.')) {
+        bail!("Heron connects to apps over HTTPS at a public address, or to one running on this computer.");
+    }
+    Ok(url)
+}
+
+/// What the owner asked to connect.
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(default)]
+pub struct Request {
+    /// An app from the catalog, or one already connected, to sign in again.
+    pub id: String,
+    /// For an app that is not in the catalog.
+    pub name: String,
+    pub url: String,
+    /// A key instead of a sign-in.
+    pub key: String,
+    pub client_id: String,
+}
+
+pub enum Started {
+    Connected(Box<Connection>),
+    SignIn { url: String, attempt: String },
+}
+
+struct Live {
+    client: Arc<HttpMcpClient>,
+    rules: Arc<AppRules>,
+    tools: Vec<Arc<dyn Tool>>,
+    notes: Vec<ToolNote>,
+    fingerprint: String,
+}
+
+enum Phase {
+    Waiting(Box<(crate::mcp::SignIn, Arc<HttpMcpClient>, Connection)>),
+    /// The code is being redeemed. A second callback finds nothing to use.
+    Working,
+    Done(String),
+    Failed(String),
+}
+
+struct Attempt {
+    started: Instant,
+    state: String,
+    phase: Phase,
+}
+
+/// The connected apps of one HERON. The tool registry asks it for an app's tools.
+pub struct Hub {
+    home: PathBuf,
+    /// Names already used by servers in the settings file. Two apps never share a tool name.
+    taken: Vec<String>,
+    live: RwLock<BTreeMap<String, Live>>,
+    /// Apps that need the owner to sign in again.
+    signed_out: Mutex<HashSet<String>>,
+    attempts: Mutex<HashMap<String, Attempt>>,
+    /// Opening, connecting and disconnecting happen one at a time.
+    change: tokio::sync::Mutex<()>,
+}
+
+fn token_name(id: &str) -> String {
+    format!("app_{id}")
+}
+
+impl Hub {
+    pub fn new(cfg: &Config) -> Arc<Hub> {
+        let taken = cfg.mcp.servers.keys().map(|name| crate::mcp::sanitize(name).to_ascii_lowercase()).collect();
+        Arc::new(Hub { home: cfg.home.clone(), taken, live: Default::default(), signed_out: Default::default(), attempts: Default::default(), change: Default::default() })
+    }
+
+    fn cfg(&self) -> Config {
+        Config { home: self.home.clone(), ..Config::default() }
+    }
+
+    // ---- the saved list ----
+
+    pub fn list(&self) -> Result<Vec<Connection>> {
+        let Some(bytes) = crate::connectors::read_own_file(&self.home.join(FILE), FILE_BYTES)? else {
+            return Ok(vec![]);
+        };
+        let file: File = serde_json::from_slice(&bytes).context("The list of connected apps is damaged, so Heron left it as it is.")?;
+        if file.version != VERSION {
+            bail!("The list of connected apps was written by a newer Heron.");
+        }
+        Ok(file.apps.into_iter().filter(|app| valid_id(&app.id) && check_endpoint(&app.endpoint).is_ok()).collect())
+    }
+
+    fn update<T>(&self, change: impl FnOnce(&mut Vec<Connection>) -> Result<T>) -> Result<T> {
+        let _lock = crate::connectors::lock_registry(&self.cfg())?;
+        let mut apps = self.list()?;
+        let out = change(&mut apps)?;
+        apps.sort_by_key(|a| a.name.to_lowercase());
+        crate::connectors::write_own_file(&self.home.join(FILE), &serde_json::to_vec_pretty(&File { version: VERSION, apps })?)?;
+        Ok(out)
+    }
+
+    pub fn get(&self, id: &str) -> Result<Connection> {
+        self.list()?.into_iter().find(|app| app.id == id).ok_or_else(|| anyhow!("That app is not connected."))
+    }
+
+    /// The apps an agent may open, by name. An unreadable list is no apps.
+    pub fn ready(&self) -> Vec<Connection> {
+        self.list().unwrap_or_default().into_iter().filter(|app| app.enabled && !self.is_signed_out(&app.id)).collect()
+    }
+
+    /// The connected app an agent means by `wanted`: its id, or its name in any case.
+    pub fn named(&self, wanted: &str) -> Option<Connection> {
+        let wanted = wanted.trim();
+        self.list().unwrap_or_default().into_iter().find(|app| app.id.eq_ignore_ascii_case(wanted) || app.name.eq_ignore_ascii_case(wanted))
+    }
+
+    // ---- tools, for the registry ----
+
+    fn read_live(&self) -> std::sync::RwLockReadGuard<'_, BTreeMap<String, Live>> {
+        self.live.read().unwrap_or_else(|e| e.into_inner())
+    }
+
+    pub fn tool(&self, full_name: &str) -> Option<Arc<dyn Tool>> {
+        self.read_live().values().flat_map(|app| &app.tools).find(|t| t.name() == full_name).cloned()
+    }
+
+    pub fn tool_names(&self) -> Vec<String> {
+        self.read_live().values().flat_map(|app| &app.tools).map(|t| t.name().to_string()).collect()
+    }
+
+    /// An open app's tools, by the service's own names; all of them when `only` is empty.
+    pub fn tools_of(&self, id: &str, only: &HashSet<String>) -> Vec<Arc<dyn Tool>> {
+        let live = self.read_live();
+        let Some(app) = live.get(id) else { return vec![] };
+        app.tools.iter().zip(&app.notes).filter(|(_, note)| only.is_empty() || only.contains(&note.name) || only.contains(&note.full_name)).map(|(tool, _)| tool.clone()).collect()
+    }
+
+    pub fn notes_of(&self, id: &str) -> Option<Vec<ToolNote>> {
+        self.read_live().get(id).map(|app| app.notes.clone())
+    }
+
+    // ---- opening ----
+
+    fn rules(app: &Connection) -> Arc<AppRules> {
+        let host = url::Url::parse(&app.endpoint).ok().and_then(|u| u.host_str().map(str::to_string)).unwrap_or_default();
+        Arc::new(AppRules { label: app.name.clone(), host, free: RwLock::new(app.free()), changed: AtomicBool::new(false), signed_out: AtomicBool::new(false) })
+    }
+
+    async fn fetch(app: &Connection, client: Arc<HttpMcpClient>) -> Result<Live> {
+        let rules = Self::rules(app);
+        let opened = tokio::time::timeout(OPEN_LIMIT, crate::mcp::open_app(client, &app.id, rules.clone())).await;
+        let AppTools { client, tools, notes, fingerprint } = opened.map_err(|_| anyhow!("{} took too long to answer.", app.name))??;
+        // Whether a tool only looks things up is part of what the owner reviewed.
+        let marks: Vec<(&str, bool)> = notes.iter().map(|n| (n.name.as_str(), n.looks_only)).collect();
+        let fingerprint = crate::util::sha256_hex(format!("{fingerprint}\n{}", json!(marks)).as_bytes());
+        Ok(Live { client, rules, tools, notes, fingerprint })
+    }
+
+    /// Make an app's tools available, contacting it if this HERON has not done so yet.
+    pub async fn open(&self, id: &str) -> Result<Connection> {
+        let app = self.get(id)?;
+        if !app.enabled {
+            bail!("{} is switched off. The user can switch it on under Plugins.", app.name);
+        }
+        if self.is_open(id) {
+            return Ok(app);
+        }
+        let _one = self.change.lock().await;
+        // It may have been opened, or disconnected, while this waited.
+        let app = self.get(id)?;
+        if self.is_open(id) {
+            return Ok(app);
+        }
+        let client = crate::mcp::app_client(&token_name(id), &app.endpoint, &app.client_id, &self.home)?;
+        match Self::fetch(&app, client).await {
+            Ok(live) => {
+                live.rules.changed.store(live.fingerprint != app.pin, Ordering::SeqCst);
+                self.signed_out.lock().unwrap_or_else(|e| e.into_inner()).remove(id);
+                self.live.write().unwrap_or_else(|e| e.into_inner()).insert(id.to_string(), live);
+                Ok(app)
+            }
+            Err(err) if crate::mcp::needs_sign_in(&err) => {
+                self.note_signed_out(id);
+                bail!("{} needs the user to sign in again, under Plugins.", app.name)
+            }
+            Err(err) => Err(err),
+        }
+    }
+
+    fn is_open(&self, id: &str) -> bool {
+        self.read_live().get(id).is_some_and(|app| !app.rules.signed_out.load(Ordering::SeqCst))
+    }
+
+    /// The service refused the saved sign-in. Its tools go away until the owner signs in again.
+    fn note_signed_out(&self, id: &str) {
+        self.signed_out.lock().unwrap_or_else(|e| e.into_inner()).insert(id.to_string());
+        self.live.write().unwrap_or_else(|e| e.into_inner()).remove(id);
+    }
+
+    // ---- connecting ----
+
+    /// The record a request describes, before anything is contacted.
+    fn plan(&self, request: &Request) -> Result<Connection> {
+        let apps = self.list()?;
+        let client_id = request.client_id.trim().to_string();
+        if let Some(known) = apps.iter().find(|app| app.id == request.id) {
+            let mut app = known.clone();
+            if !client_id.is_empty() {
+                app.client_id = client_id;
+            }
+            return Ok(app);
+        }
+        if apps.len() >= MAX_APPS {
+            bail!("Disconnect an app first. Heron keeps up to {MAX_APPS}.");
+        }
+        let mut app = Connection { client_id, connected_at: crate::util::now_ts(), ..Default::default() };
+        if let Some(entry) = catalog::find(&request.id) {
+            (app.id, app.name, app.endpoint) = (entry.id.into(), entry.name.into(), entry.url.into());
+        } else {
+            if !request.id.is_empty() {
+                bail!("Heron does not know that app. Add it by its address.");
+            }
+            let endpoint = check_endpoint(&request.url)?;
+            let name: String = crate::mcp::plain_line(&request.name).chars().filter(|c| c.is_alphanumeric() || " .-_&'+()".contains(*c)).take(40).collect();
+            app.name = name.trim().to_string();
+            if app.name.chars().count() < 2 {
+                bail!("Give the app a name.");
+            }
+            app.endpoint = endpoint.to_string();
+            if let Some(entry) = catalog::CATALOG.iter().find(|entry| check_endpoint(entry.url).is_ok_and(|url| url == endpoint)) {
+                bail!("{} is already in the list. Connect it there.", entry.name);
+            }
+            if apps.iter().any(|a| a.endpoint == app.endpoint || a.name.eq_ignore_ascii_case(&app.name)) {
+                bail!("An app with that name or address is already connected.");
+            }
+            let base = id_from_name(&app.name);
+            let used = |id: &str| apps.iter().any(|a| a.id == id) || catalog::find(id).is_some() || self.taken.iter().any(|t| t == id);
+            app.id = (1..100).map(|n| if n == 1 { base.clone() } else { format!("{base}-{n}") }).find(|id| valid_id(id) && !used(id)).ok_or_else(|| anyhow!("Give the app another name."))?;
+        }
+        if self.taken.contains(&app.id) {
+            bail!("Your settings file already connects a server called {}. Remove it there first.", app.id);
+        }
+        Ok(app)
+    }
+
+    /// Connect an app, or begin the sign-in it asks for. `redirect` is this server's callback address.
+    pub async fn connect(&self, request: &Request, redirect: &str) -> Result<Started> {
+        let app = self.plan(request)?;
+        let key = request.key.trim();
+        let wants_secret = !key.is_empty() || catalog::find(&app.id).is_some_and(|e| e.sign_in != catalog::SignIn::Open);
+        if wants_secret && !self.cfg().vault_available() {
+            bail!("Heron keeps sign-ins in the Mac's keychain, and this computer has no such place, so it cannot connect {} here.", app.name);
+        }
+        let _one = self.change.lock().await;
+        let known = self.get(&app.id).is_ok();
+        let client = crate::mcp::app_client(&token_name(&app.id), &app.endpoint, &app.client_id, &self.home)?;
+        if !key.is_empty() {
+            crate::mcp::store_app_key(&client, key)?;
+        } else if !known {
+            // Nothing left over from an earlier connection may sign this one in.
+            crate::mcp::forget_app(&self.cfg(), &token_name(&app.id))?;
+        }
+        match Self::fetch(&app, client.clone()).await {
+            Ok(live) => Ok(Started::Connected(Box::new(self.keep(app, live)?))),
+            Err(err) if crate::mcp::needs_sign_in(&err) => {
+                if !key.is_empty() {
+                    if !known {
+                        let _ = crate::mcp::forget_app(&self.cfg(), &token_name(&app.id));
+                    }
+                    bail!("{} did not accept that key.", app.name);
+                }
+                if !self.cfg().vault_available() {
+                    bail!("Heron keeps sign-ins in the Mac's keychain, and this computer has no such place, so it cannot connect {} here.", app.name);
+                }
+                let pending = client.begin_oauth(redirect).await?;
+                let url = pending.authorize_url().to_string();
+                let attempt = crate::server::new_token();
+                let mut attempts = self.attempts.lock().unwrap_or_else(|e| e.into_inner());
+                attempts.retain(|_, a| a.started.elapsed() < SIGN_IN_TTL);
+                if attempts.len() >= MAX_SIGN_INS {
+                    bail!("Too many unfinished sign-ins. Try again in a few minutes.");
+                }
+                attempts.insert(attempt.clone(), Attempt { started: Instant::now(), state: pending.state().to_string(), phase: Phase::Waiting(Box::new((pending, client, app))) });
+                Ok(Started::SignIn { url, attempt })
+            }
+            Err(err) => {
+                if !known && !key.is_empty() {
+                    let _ = crate::mcp::forget_app(&self.cfg(), &token_name(&app.id));
+                }
+                Err(err)
+            }
+        }
+    }
+
+    /// Save an app that answered, with the tools it offered as the ones the owner is shown.
+    fn keep(&self, mut app: Connection, live: Live) -> Result<Connection> {
+        let known = self.get(&app.id).ok();
+        // Signing in again is not a review: tools that changed meanwhile still wait for one.
+        let changed = known.as_ref().is_some_and(|k| !k.pin.is_empty() && k.pin != live.fingerprint);
+        if !changed {
+            app.tools = live.notes.clone();
+            app.pin = live.fingerprint.clone();
+        }
+        app.enabled = true;
+        self.update(|apps| {
+            apps.retain(|a| a.id != app.id);
+            apps.push(app.clone());
+            Ok(())
+        })?;
+        live.rules.changed.store(changed, Ordering::SeqCst);
+        *live.rules.free.write().unwrap_or_else(|e| e.into_inner()) = app.free();
+        self.signed_out.lock().unwrap_or_else(|e| e.into_inner()).remove(&app.id);
+        self.live.write().unwrap_or_else(|e| e.into_inner()).insert(app.id.clone(), live);
+        Ok(app)
+    }
+
+    /// The browser came back from the service. Returns the app's name, or a sentence for the owner.
+    /// Nothing the service wrote is in either.
+    pub async fn callback(&self, query: &HashMap<String, String>) -> std::result::Result<String, String> {
+        const OVER: &str = "This sign-in has expired or was already used. Start again in Heron.";
+        let state = query.get("state").cloned().unwrap_or_default();
+        let found = {
+            let mut attempts = self.attempts.lock().unwrap_or_else(|e| e.into_inner());
+            attempts.iter_mut().find(|(_, a)| a.state == state && a.started.elapsed() < SIGN_IN_TTL && matches!(a.phase, Phase::Waiting(_))).map(|(id, a)| (id.clone(), std::mem::replace(&mut a.phase, Phase::Working)))
+        };
+        let Some((attempt, Phase::Waiting(waiting))) = found else { return Err(OVER.into()) };
+        let (pending, client, app) = *waiting;
+        let name = app.name.clone();
+        let outcome = match (query.get("error"), query.get("code")) {
+            (None, Some(code)) => self.redeem(app, client, &pending, code, &state, query.get("iss").map(String::as_str)).await,
+            (Some(error), _) if error == "access_denied" => Err(anyhow!("You did not allow the connection, so nothing was connected.")),
+            _ => Err(anyhow!("{name} did not finish the sign-in. Try again.")),
+        };
+        let mut attempts = self.attempts.lock().unwrap_or_else(|e| e.into_inner());
+        let (phase, result) = match outcome {
+            Ok(app) => (Phase::Done(app.id), Ok(name)),
+            Err(err) => (Phase::Failed(format!("{err:#}")), Err(format!("{err:#}"))),
+        };
+        if let Some(a) = attempts.get_mut(&attempt) {
+            a.phase = phase;
+        }
+        result
+    }
+
+    async fn redeem(&self, app: Connection, client: Arc<HttpMcpClient>, pending: &crate::mcp::SignIn, code: &str, state: &str, iss: Option<&str>) -> Result<Connection> {
+        let _one = self.change.lock().await;
+        let known = self.get(&app.id).is_ok();
+        client.finish_oauth(&self.cfg(), pending, code, state, iss).await?;
+        let kept = match Self::fetch(&app, client).await {
+            Ok(live) => self.keep(app.clone(), live),
+            Err(err) => Err(err),
+        };
+        if kept.is_err() && !known {
+            let _ = crate::mcp::forget_app(&self.cfg(), &token_name(&app.id));
+        }
+        kept
+    }
+
+    /// How a sign-in is going, for the window that waits for it.
+    pub fn attempt(&self, attempt: &str) -> Value {
+        let attempts = self.attempts.lock().unwrap_or_else(|e| e.into_inner());
+        match attempts.get(attempt).filter(|a| a.started.elapsed() < SIGN_IN_TTL).map(|a| &a.phase) {
+            Some(Phase::Waiting(_) | Phase::Working) => json!({"status": "waiting", "id": "", "message": ""}),
+            Some(Phase::Done(id)) => json!({"status": "connected", "id": id, "message": ""}),
+            Some(Phase::Failed(message)) => json!({"status": "failed", "id": "", "message": message}),
+            None => json!({"status": "expired", "id": "", "message": "The sign-in ran out of time. Start again."}),
+        }
+    }
+
+    // ---- the owner's choices ----
+
+    pub fn set_enabled(&self, id: &str, on: bool) -> Result<Connection> {
+        let app = self.edit(id, |app| {
+            app.enabled = on;
+            Ok(())
+        })?;
+        if !on {
+            self.live.write().unwrap_or_else(|e| e.into_inner()).remove(id);
+        }
+        Ok(app)
+    }
+
+    pub fn set_lookups(&self, id: &str, on: bool) -> Result<Connection> {
+        let app = self.edit(id, |app| {
+            if on && !app.may_offer_lookups() {
+                bail!("Looking something up in {} sends it outside your own account, so Heron asks each time.", app.name);
+            }
+            app.lookups = on;
+            Ok(())
+        })?;
+        if let Some(live) = self.read_live().get(id) {
+            *live.rules.free.write().unwrap_or_else(|e| e.into_inner()) = app.free();
+        }
+        Ok(app)
+    }
+
+    fn edit(&self, id: &str, change: impl FnOnce(&mut Connection) -> Result<()>) -> Result<Connection> {
+        self.update(|apps| {
+            let app = apps.iter_mut().find(|a| a.id == id).ok_or_else(|| anyhow!("That app is not connected."))?;
+            change(app)?;
+            Ok(app.clone())
+        })
+    }
+
+    /// The owner looked at the tools an app offers now and accepts them. `pin` names what was shown,
+    /// so tools that change again in between are not accepted unseen.
+    pub fn accept(&self, id: &str, pin: &str) -> Result<Connection> {
+        let live = self.read_live();
+        let now = live.get(id).ok_or_else(|| anyhow!("Open the app's page again to see its tools."))?;
+        if now.fingerprint != pin {
+            bail!("The tools changed again. Look at them once more.");
+        }
+        let (notes, fingerprint) = (now.notes.clone(), now.fingerprint.clone());
+        let app = self.edit(id, |app| {
+            (app.tools, app.pin) = (notes, fingerprint);
+            Ok(())
+        })?;
+        *now.rules.free.write().unwrap_or_else(|e| e.into_inner()) = app.free();
+        now.rules.changed.store(false, Ordering::SeqCst);
+        Ok(app)
+    }
+
+    /// Whether an open app's tools differ from the reviewed ones, and the name of what it offers now.
+    pub fn changed(&self, id: &str) -> Option<String> {
+        self.read_live().get(id).filter(|app| app.rules.changed.load(Ordering::SeqCst)).map(|app| app.fingerprint.clone())
+    }
+
+    pub fn is_signed_out(&self, id: &str) -> bool {
+        self.signed_out.lock().unwrap_or_else(|e| e.into_inner()).contains(id) || self.read_live().get(id).is_some_and(|app| app.rules.signed_out.load(Ordering::SeqCst))
+    }
+
+    /// Forget an app: its sign-in first, so a failure never leaves a sign-in HERON no longer lists.
+    pub async fn disconnect(&self, id: &str) -> Result<Connection> {
+        let _one = self.change.lock().await;
+        let app = self.get(id)?;
+        crate::mcp::forget_app(&self.cfg(), &token_name(id))?;
+        self.update(|apps| {
+            apps.retain(|a| a.id != id);
+            Ok(())
+        })?;
+        self.signed_out.lock().unwrap_or_else(|e| e.into_inner()).remove(id);
+        self.attempts.lock().unwrap_or_else(|e| e.into_inner()).retain(|_, a| !matches!(&a.phase, Phase::Waiting(w) if w.2.id == id));
+        let live = self.live.write().unwrap_or_else(|e| e.into_inner()).remove(id);
+        if let Some(live) = live {
+            tokio::spawn(async move {
+                let _ = live.client.shutdown().await;
+            });
+        }
+        Ok(app)
+    }
+}
+
+#[cfg(test)]
+mod tests;

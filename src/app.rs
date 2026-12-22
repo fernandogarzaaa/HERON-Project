@@ -836,6 +836,8 @@ impl App {
             }
         }
 
+        registry.connect_apps(crate::connect::Hub::new(&cfg));
+
         let mode = Mode::parse(&cfg.permissions.mode)?;
         let policy = Policy::new(mode, &cfg.permissions.allow, &cfg.permissions.deny).with_ask(&cfg.permissions.ask).with_review(cfg.agent.local_reviewer);
         let saved = parse_rules(store.kv_get(RULES_KEY).as_deref());

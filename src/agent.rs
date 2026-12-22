@@ -549,9 +549,9 @@ impl PromptSource {
             PromptSource::RelevantUnconfirmed => &["## Possibly relevant memories"],
             PromptSource::OpenTasks => &["# Open tasks"],
             PromptSource::Ambient => &["# What you have noticed in the background"],
-            PromptSource::ConnectedSources => &["# Connected sources"],
+            PromptSource::ConnectedSources => &["# Connected sources", "# Connected apps"],
             PromptSource::Calendar => &["# Upcoming events"],
-            PromptSource::Skills => &["# Available skills"],
+            PromptSource::Skills => &["# Available skills", "# Plugin skills"],
             PromptSource::SessionSummary => &["# Summary of the earlier part of this conversation"],
         }
     }
@@ -627,8 +627,16 @@ impl Agent {
         self.ctx(session_id)
     }
 
-    fn tool_schemas(&self) -> Vec<Value> {
+    /// The tools offered for the next step: HERON's own, and those of the connected apps this
+    /// conversation has opened. An app's descriptions are the service's words, so offering them marks
+    /// the conversation before the model reads them.
+    fn tool_schemas(&self, session: &Session) -> Vec<Value> {
         let mut t = self.tools.schemas();
+        let apps: Vec<_> = self.tools.apps().map(|hub| crate::connect::tool::offered(hub, &crate::connect::tool::opened(hub, &session.messages))).unwrap_or_default();
+        if !apps.is_empty() && !session.tainted.swap(true, std::sync::atomic::Ordering::SeqCst) && session.persist {
+            let _ = self.store.kv_set(&format!("tainted:{}", session.id), "1");
+        }
+        t.extend(apps.iter().map(|tool| crate::tools::tool_schema(tool.as_ref())));
         if self.depth < self.cfg.agent.max_delegate_depth {
             t.push(delegate_schema());
         }
@@ -637,6 +645,17 @@ impl Agent {
             t.push(crate::code_mode::schema(&crate::code_mode::Limits::default()));
         }
         t
+    }
+
+    /// Apps this conversation opened before HERON was restarted are opened again, so an agent can go
+    /// on with them. One that does not answer is left out, and the agent may try it again itself.
+    async fn reopen_apps(&self, session: &Session) {
+        let Some(hub) = self.tools.apps() else { return };
+        for id in crate::connect::tool::opened(hub, &session.messages).keys() {
+            if hub.notes_of(id).is_none() && !hub.is_signed_out(id) {
+                let _ = hub.open(id).await;
+            }
+        }
     }
 
     /// The system prompt, one block per `PromptSource`.
@@ -784,6 +803,12 @@ impl Agent {
                 }
                 blocks.push(PromptBlock { source: PromptSource::ConnectedSources, text });
             }
+            // Names only, which the owner chose. What a service says about itself stays out of the
+            // prompt until an agent opens it.
+            let apps: Vec<String> = if shared_room { vec![] } else { self.tools.apps().map(|hub| hub.ready().into_iter().map(|app| app.name).collect()).unwrap_or_default() };
+            if !apps.is_empty() {
+                blocks.push(PromptBlock { source: PromptSource::ConnectedSources, text: format!("\n# Connected apps\nThe user connected: {}. When a request concerns one of them, call `open_connector` with its name first; its tools are then yours to use.\n", apps.join(", ")) });
+            }
             let skills = if shared_room { vec![] } else { crate::skills::load_all(&self.cfg.skills_dir()) };
             if !skills.is_empty() {
                 let mut text = String::from("\n# Available skills\nLoad one with `use_skill` before doing a task it covers.\n");
@@ -791,6 +816,10 @@ impl Agent {
                     text.push_str(&format!("- {}: {}\n", s.name, s.description));
                 }
                 blocks.push(PromptBlock { source: PromptSource::Skills, text });
+            }
+            let plugins = if shared_room { String::new() } else { crate::plugins::prompt(&self.cfg.home) };
+            if !plugins.is_empty() {
+                blocks.push(PromptBlock { source: PromptSource::Skills, text: format!("\n# Plugin skills\nFrom plugins the user added. Load one with `use_skill`, by the name shown, before doing a task it covers.\n{plugins}") });
             }
         }
         if let Some(text) = turn_context {
@@ -884,12 +913,14 @@ impl Agent {
             self.store.observe("chat", &session.id, crate::util::now_ts()); // when the user is active, not what they said
         }
         let (system, cache_prefix) = self.system_prompt(session, input).await;
-        let tools = self.tool_schemas();
+        self.reopen_apps(session).await;
+        let mut tools = self.tool_schemas(session);
         // Remote MCP tool and skill descriptions are outside content, and they are in `tools` above.
         // Taint the turn before the model sees them. A stdio server does not set this flag.
         if self.tools.outside_descriptions() && !session.tainted.swap(true, std::sync::atomic::Ordering::SeqCst) && session.persist {
             let _ = self.store.kv_set(&format!("tainted:{}", session.id), "1");
         }
+        let mut opened_app = false;
         let mut repeats = crate::repeat::RepeatGuard::default();
         let max_repeats = self.cfg.agent.max_repeats;
         let mut stopped: Option<String> = None;
@@ -921,6 +952,10 @@ impl Agent {
                 }
             }
             self.compact_if_needed(session, sink).await;
+            if opened_app {
+                tools = self.tool_schemas(session);
+                opened_app = false;
+            }
             let mut messages = Vec::with_capacity(session.messages.len() + 1);
             messages.push(Self::system_message(system.clone(), cache_prefix));
             messages.extend(session.messages.iter().cloned());
@@ -992,6 +1027,7 @@ impl Agent {
             let mut stop = None;
             for (call, mut result) in calls.iter().zip(results) {
                 let name = call.function.name.as_str();
+                opened_app |= name == crate::connect::tool::NAME;
                 let input: Value = serde_json::from_str(&call.function.arguments).unwrap_or(Value::Null);
                 let found = repeats.observe(max_repeats, name, &input, !crate::repeat::is_failure(name, &result), &result);
                 stop = stop.or(found);
@@ -1332,6 +1368,7 @@ impl Agent {
                 tool.untrusted_output()
                     || crate::vm::shell_output_is_untrusted(name, ctx.cfg.agent.shell_target())
                     || (name == "upcoming_events" && crate::sources::upcoming_listing_is_untrusted(&raw))
+                    || (name == "use_skill" && crate::plugins::is_outside_method(&raw))
                     || (name == "session_search" && crate::session_search::result_is_tainted(&raw))
                     || (name == crate::context_arch::READ_TOOL && crate::context_arch::output_is_tainted(&ctx.cfg.home, &ctx.session_id, args.get("handle").and_then(|v| v.as_str()).unwrap_or("")))
             } else {
@@ -1342,6 +1379,7 @@ impl Agent {
             }
             let shown = self.present_tool_output(ctx, name, &raw, outside).await;
             let text = match (ok, outside) {
+                (true, true) if name == "use_skill" => crate::plugins::wrap_method(&shown),
                 (true, true) => wrap_untrusted(name, &shown),
                 (true, false) => shown,
                 // "Error:" stays first: automations and transcripts read a failed call by it.

@@ -9,7 +9,8 @@ mod budget;
 mod http;
 mod oauth;
 
-pub use http::HttpMcpClient;
+pub(crate) use http::{is_loopback, plain_line, public_client};
+pub use http::{needs_client_id, needs_sign_in, AppRules, AppTools, HttpMcpClient, ToolNote};
 pub use oauth::Pending as SignIn;
 
 use crate::config::McpServerConfig;
@@ -484,6 +485,45 @@ pub async fn attach(registry: &mut ToolRegistry, name: &str, cfg: &McpServerConf
         n += 1;
     }
     Ok(Attached { tools: n, fingerprint, changed })
+}
+
+/// A remote app the owner connects on the Plugins page: an HTTP client that is not open yet. An
+/// address outside this computer is only ever reached at a public address.
+pub(crate) fn app_client(token_name: &str, endpoint: &str, client_id: &str, home: &Path) -> Result<Arc<HttpMcpClient>> {
+    let server = McpServerConfig {
+        transport: "http".into(),
+        url: endpoint.into(),
+        oauth_client_id: client_id.into(),
+        // The built-in caps are for a server in the settings file. An app someone works in all day
+        // needs more, and each call that changes anything is still approved.
+        max_calls: 100_000,
+        max_calls_per_window: 60,
+        ..McpServerConfig::default()
+    };
+    let public_only = !is_loopback(&http::endpoint_ok(endpoint)?);
+    HttpMcpClient::unconnected(token_name, &server, home, public_only)
+}
+
+/// Open the connection and list the app's tools.
+pub(crate) async fn open_app(client: Arc<HttpMcpClient>, app: &str, rules: Arc<AppRules>) -> Result<AppTools> {
+    client.open().await?;
+    http::app_tools(client, app, rules).await
+}
+
+/// Seal a key the owner made in the service, in place of a sign-in.
+pub(crate) fn store_app_key(client: &HttpMcpClient, key: &str) -> Result<()> {
+    client.use_key(key)
+}
+
+/// Forget an app's sign-in or key.
+pub(crate) fn forget_app(cfg: &crate::config::Config, token_name: &str) -> Result<()> {
+    oauth::forget(cfg, token_name)
+}
+
+/// Whether an app has a sign-in or key saved.
+#[cfg(test)]
+pub(crate) fn app_has_token(cfg: &crate::config::Config, token_name: &str) -> bool {
+    oauth::load(cfg, token_name).is_ok_and(|token| token.is_some())
 }
 
 /// Tools Heron offers to other apps when acting as an MCP server.

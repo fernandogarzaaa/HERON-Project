@@ -6,6 +6,8 @@ import Foundation
 public protocol CoreClientProtocol: Sendable {
     func intelligence(_ request: IntelligenceRequest) async throws -> Data
     func evolution(_ request: EvolutionRequest) async throws -> Data
+    /// Connected apps and plugins (`/api/apps`, `/api/plugins`).
+    func plugins(_ request: PluginsRequest) async throws -> Data
     /// What the endpoint line said. `backgroundOwner == false` shows the "another Heron" banner.
     var endpoint: CoreEndpoint { get }
 

@@ -3,7 +3,7 @@ import Observation
 import HeronCore
 
 public enum Destination: String, CaseIterable, Sendable, Identifiable, Hashable {
-    case today, chat, inbox, memory, tasks, schedules, activity, agents, runs, evolution
+    case today, chat, inbox, memory, tasks, schedules, activity, agents, runs, evolution, plugins
     public var id: String { rawValue }
     public var title: String { rawValue.capitalized }
     public var symbol: String {
@@ -18,13 +18,13 @@ public enum Destination: String, CaseIterable, Sendable, Identifiable, Hashable 
         case .agents: "person.2"
         case .runs: "list.bullet.indent"
         case .evolution: "arrow.triangle.2.circlepath"
+        case .plugins: "puzzlepiece.extension"
         }
     }
-    /// ⌘1 to ⌘9 for the first nine pages. Evolution is reached from the sidebar.
+    /// ⌘1 to ⌘9 for the first nine pages. Evolution and Plugins are reached from the sidebar.
     public var shortcutDigit: Int? {
-        guard self != .evolution else { return nil }
-        let numbered = Self.allCases.filter { $0 != .evolution }
-        return (numbered.firstIndex(of: self) ?? 0) + 1
+        let numbered = Self.allCases.filter { $0 != .evolution && $0 != .plugins }
+        return numbered.firstIndex(of: self).map { $0 + 1 }
     }
 }
 
@@ -66,6 +66,8 @@ public final class AppModel {
     public let memoryReview: MemoryReviewStore
     /// The Schedules screen's recipe sheet.
     public let recipes: RecipesStore
+    /// Connected apps and plugins.
+    public let plugins: PluginsStore
     public let runs: RunsStore
     /// Self-evolution: sensed limitations and owner-accepted upgrades.
     public let evolution: EvolutionStore
@@ -148,6 +150,7 @@ public final class AppModel {
         askRules = AskRulesStore(client: client)
         memoryReview = MemoryReviewStore(client: client)
         recipes = RecipesStore(client: client)
+        plugins = PluginsStore(client: client, open: { urlOpener.open($0) })
         runs = RunsStore(client: client)
         evolution = EvolutionStore(client: client, poster: notifier)
         organism = OrganismStore()
@@ -475,6 +478,7 @@ public final class AppModel {
         case .agents: await agents.load()
         case .runs: await runs.load()
         case .evolution: await evolution.load()
+        case .plugins: await plugins.load()
         }
     }
 

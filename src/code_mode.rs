@@ -351,7 +351,7 @@ impl Agent {
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Request>();
         let cancel = Arc::new(AtomicBool::new(false));
         let _cancel_on_drop = CancelOnDrop(cancel.clone());
-        let tools = self.tools.names();
+        let tools = self.tools.callable_names();
         let (code_owned, script_limits, script_cancel) = (code.to_string(), limits.clone(), cancel.clone());
         let script = tokio::task::spawn_blocking(move || run_script(&code_owned, &tools, &script_limits, tx, script_cancel));
 
