@@ -91,6 +91,13 @@ pub(super) async fn answer(st: &Arc<ServerState>, card: Card, b: Value) -> ApiRe
             store.kv_set(&format!("tainted:{}", session.id), "1")?;
             session.tainted.store(true, std::sync::atomic::Ordering::SeqCst);
             let sid = session.id.clone();
+            // A bot's offer is done by that bot, under its own instructions and limits. Heron does it
+            // when the bot is gone.
+            if card.kind == Kind::BotOffer.as_str() {
+                if let Some(agent) = card.evidence[0]["key"].as_str().filter(|a| crate::agents::list(store).is_ok_and(|all| all.iter().any(|x| x.id == *a))) {
+                    store.kv_set(&format!("session_agent:{sid}"), agent)?;
+                }
+            }
             store.answer_card(card.id, "approved", None, Some(&sid))?;
             let run_id = start_run(st, session, brief);
             Ok(Json(json!({"status": "approved", "session_id": sid, "run_id": run_id})))
@@ -126,7 +133,7 @@ pub(super) async fn answer(st: &Arc<ServerState>, card: Card, b: Value) -> ApiRe
                 Some("kind") => (kind.to_string(), "*".to_string(), "*".to_string(), format!("No {} cards", kind.replace('_', " "))),
                 Some("source") => {
                     let (Some(source), Some(key)) = (lead["source"].as_str(), lead["key"].as_str()) else { return Err(bad("This suggestion has nothing to rule out.")) };
-                    if source != Source::Mail.as_str() && source != Source::Calendar.as_str() {
+                    if Source::parse(source).is_none() {
                         return Err(bad("This suggestion has nothing to rule out."));
                     }
                     (kind.to_string(), source.to_string(), key.to_lowercase(), lead["label"].as_str().unwrap_or(key).to_string())
@@ -152,12 +159,8 @@ fn rule_out_open_cards(st: &ServerState) -> anyhow::Result<()> {
     for card in st.app.store.list_cards(true, 200)? {
         let Some(kind) = Kind::parse(&card.kind) else { continue };
         let hit = card.evidence.as_array().into_iter().flatten().any(|e| {
-            let source = match e["source"].as_str() {
-                Some("mail") => Source::Mail,
-                Some("calendar") => Source::Calendar,
-                _ => return false,
-            };
-            let item = crate::proactive::Evidence { id: String::new(), source, origin: String::new(), reference: 0, label: String::new(), key: e["key"].as_str().unwrap_or("").to_string(), title: card.title.clone(), excerpt: String::new(), ts: 0 };
+            let Some(source) = e["source"].as_str().and_then(Source::parse) else { return false };
+            let item = crate::proactive::Evidence { id: String::new(), source, origin: String::new(), reference: String::new(), label: String::new(), key: e["key"].as_str().unwrap_or("").to_string(), title: card.title.clone(), excerpt: String::new(), ts: 0 };
             ruleset.iter().any(|r| rules::blocks(r, kind, &item))
         });
         if hit {
@@ -196,8 +199,11 @@ pub(super) fn parse_sources(v: &Value) -> std::result::Result<Vec<String>, ApiEr
     let mut out: Vec<String> = vec![];
     for s in list {
         match s.as_str() {
-            Some(s @ ("mail" | "calendar")) if !out.iter().any(|o| o == s) => out.push(s.to_string()),
-            Some("mail" | "calendar") => {}
+            Some(s) if Source::SETTINGS.contains(&s) => {
+                if !out.iter().any(|o| o == s) {
+                    out.push(s.to_string());
+                }
+            }
             _ => return Err(bad("Unknown suggestion source.")),
         }
     }

@@ -2875,6 +2875,28 @@ use super::voice::MAX_SPEAK_CHARS;
         assert_eq!(again["run_id"], Value::Null);
     }
 
+    /// A bot's offer is shown with its whole brief, and the bot that made it does the work once approved.
+    #[tokio::test]
+    async fn an_approved_offer_runs_as_the_bot_that_made_it() {
+        let h = harness(scripted(vec![Message::assistant("Done."), Message::assistant("Done.")]), true, |c| c.agent.proactive = "suggest".into()).await;
+        let bot = crate::agents::create(&h.app.store, "Mango", "Keep the notes tidy.", "ask", vec![]).unwrap();
+        let offer = |session: &str, title: &str| crate::proactive::offer::save(&h.app.store, &h.app.cfg(), session, title, "The notes are out of order.", "Sort the notes by date.", crate::util::now_ts()).unwrap();
+        h.app.store.kv_set("session_agent:s1", &bot.id).unwrap();
+        h.app.store.kv_set("session_agent:s2", "long-gone").unwrap();
+        let (mine, orphan) = (offer("s1", "Tidy the notes"), offer("s2", "Sort the notes"));
+        let listed = h.json("GET", "/suggestions?catalog=1", Value::Null).await;
+        assert_eq!((listed[1]["kind"].as_str(), listed[1]["params"]["brief"].as_str()), (Some("bot_offer"), Some("Sort the notes by date.")));
+        for (card, agent) in [(mine, bot.id.as_str()), (orphan, "heron")] {
+            let approved = h.json("POST", &format!("/suggestions/{card}"), json!({"action": "approve"})).await;
+            let sid = approved["session_id"].as_str().unwrap();
+            assert_eq!(crate::agents::session_agent(&h.app.store, sid), agent);
+            assert_eq!(h.app.store.kv_get(&format!("tainted:{sid}")).as_deref(), Some("1"));
+        }
+        let sources = h.json("POST", "/awareness", json!({"proactive": "suggest", "sources": ["mail", "calendar", "tasks", "code"]})).await;
+        assert_eq!(sources["sources"], json!(["mail", "calendar", "tasks", "code"]));
+        assert_eq!(h.send("POST", "/awareness", json!({"sources": ["bot"]})).await.status, 400, "a bot's offers are not a source to switch on");
+    }
+
     #[tokio::test]
     async fn card_answers_accept_snooze_dismiss_and_expiry() {
         let h = harness(scripted(vec![]), true, |_| {}).await;
@@ -2920,6 +2942,29 @@ use super::voice::MAX_SPEAK_CHARS;
         h.json("DELETE", &format!("/suggestions/rules/{}", topic["id"]), Value::Null).await;
         assert_eq!(h.send("DELETE", &format!("/suggestions/rules/{}", topic["id"]), Value::Null).await.status, 404);
         assert_eq!(h.send("POST", &format!("/suggestions/{other}"), json!({"action": "never", "scope": "everything"})).await.status, 400);
+    }
+
+    #[tokio::test]
+    async fn watching_is_off_until_switched_on_and_can_be_paused_and_forgotten() {
+        let h = harness(scripted(vec![]), true, |_| {}).await;
+        let now = crate::util::now_ts();
+        let visits = json!({"visits": [{"start": now - 600, "end": now - 300, "app": "Numbers", "bundle": "com.apple.Numbers", "title": "Invoices"}]});
+        let off = h.json("GET", "/observe", Value::Null).await;
+        assert_eq!((&off["apps"], &off["screen"], &off["held"]), (&json!(false), &json!(false), &json!(0)));
+        assert_eq!(h.json("POST", "/observe/visits", visits.clone()).await["kept"], 0);
+
+        h.json("POST", "/observe", json!({"apps": true})).await;
+        assert!(h.json("GET", "/awareness", Value::Null).await["sources"].as_array().unwrap().contains(&json!("activity")), "what is watched becomes a source of offers");
+        assert_eq!(h.json("POST", "/observe/visits", visits.clone()).await["kept"], 1);
+
+        let paused = h.json("POST", "/observe", json!({"pause_minutes": null})).await;
+        assert_eq!((&paused["paused"], &paused["paused_until"]), (&json!(true), &Value::Null));
+        assert_eq!(h.json("POST", "/observe/visits", visits.clone()).await["kept"], 0);
+        assert_eq!(h.json("POST", "/observe", json!({"pause_minutes": 0})).await["paused"], false);
+
+        let gone = h.json("DELETE", "/observe", Value::Null).await;
+        assert_eq!((&gone["apps"], &gone["held"]), (&json!(false), &json!(0)));
+        assert_eq!(h.send("POST", "/observe/visits", json!({"visits": "x"})).await.status, 400);
     }
 
     #[tokio::test]

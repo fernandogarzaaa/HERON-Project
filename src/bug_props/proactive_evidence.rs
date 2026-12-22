@@ -31,11 +31,11 @@ fn prop_successive_passes_offer_every_mail_exactly_once() {
                 store.upsert_knowledge(family, &format!("m{n}"), "subject", &body, now).unwrap();
             }
         }
-        let mut expected: BTreeMap<i64, usize> = BTreeMap::new();
+        let mut expected: BTreeMap<String, usize> = BTreeMap::new();
         for base in crate::sources::EMAIL_BASES {
             for k in store.knowledge_after_family(base, 0, 100_000).unwrap() {
                 if mail_item(&k).is_some() {
-                    expected.insert(k.id, 0);
+                    expected.insert(format!("knowledge:{}", k.id), 0);
                 }
             }
         }
@@ -52,8 +52,8 @@ fn prop_successive_passes_offer_every_mail_exactly_once() {
             }
             assert!(pass < 1999, "seed {seed}: the cursor never settled");
         }
-        let missed: Vec<_> = expected.iter().filter(|(_, c)| **c == 0).map(|(id, _)| *id).collect();
-        let twice: Vec<_> = expected.iter().filter(|(_, c)| **c > 1).map(|(id, _)| *id).collect();
+        let missed: Vec<_> = expected.iter().filter(|(_, c)| **c == 0).map(|(id, _)| id.clone()).collect();
+        let twice: Vec<_> = expected.iter().filter(|(_, c)| **c > 1).map(|(id, _)| id.clone()).collect();
         assert!(missed.is_empty(), "seed {seed}: {} mails were never offered, first {:?}", missed.len(), missed.first());
         assert!(twice.is_empty(), "seed {seed}: mails offered twice: {twice:?}");
     }
