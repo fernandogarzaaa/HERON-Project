@@ -172,7 +172,9 @@ final class OfficeTests: XCTestCase {
     /// The whole app window, as macOS shows it.
     func test_photographTheWindow() async throws {
         let dir = try proofDir()
-        let (_, model) = try await makeModel()
+        let (client, model) = try await makeModel()
+        try await client.acceptRiskNotice(version: 3)
+        try await client.setOnboarded()
         _ = NSApplication.shared
         NSApp.setActivationPolicy(.regular)
         let window = NSWindow(contentRect: CGRect(x: 40, y: 80, width: 1240, height: 780), styleMask: [.titled, .closable, .resizable, .fullSizeContentView],
