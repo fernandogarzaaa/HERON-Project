@@ -286,18 +286,21 @@ file tools are refused `config.toml` and `heron.db` and the shell can't reach th
 
 Source: [the Agent Link design](../designs/agent-link.md) §1. The user-facing description is
 [docs/features/agent-link.md](../features/agent-link.md). This section covers what Phases 1 and 2
-shipped: spoken-turn trust, speech out, presence, speaking first and hands-free listening. Phase 3
-(identity and "look at this") is not built.
+shipped: spoken-turn trust, speech out, presence, speaking first and hands-free listening, and what
+Phase 3 adds: owner enrollment, face and voice evidence, and "look at this" (`camera_look`).
 
 The numbers T1 to T11 below are the design's. They are separate from the T numbers in
 "Known weaknesses" above.
 
 Agent Link gives the agent a new input: words heard through the Mac's own microphone. The rule
 is that heard words are outside content unless the core decides otherwise for that one
-utterance. In Phases 1 and 2 the core never decides otherwise. `link::current_enrollment` returns
-`None` and the Mac app sends no `evidence`, so every Talk and desk turn is
-`outside(no_evidence)`. `link_owner_verdict` is off by default as well. The `Owner` verdict
-exists in code and tests, and is unreachable in the shipped app.
+utterance. Without an enrollment the core never decides otherwise: `link::current_enrollment`
+returns `None`, the Mac app sends no `evidence`, and every Talk and desk turn is
+`outside(no_evidence)`. With an enrollment (Phase 3) the app sends face and voice scores, never a
+frame or audio, and the core applies the thresholds. `link_owner_verdict` ("Trust my verified
+voice") is off by default, and the app keeps it off until this Mac's false-accept and
+false-reject rates have been measured and shown, so the `Owner` verdict stays unreachable until
+the owner turns it on.
 
 Every spoken word from Heron's microphone reaches the core through one route,
 `POST /api/voice/utterance` (`src/server.rs`, `voice_utterance`). The core handles a turn in this
@@ -324,14 +327,12 @@ order:
 | T3 | One stray utterance taints the owner's conversation | Taint is saved per conversation | An outside turn never enters the owner's conversation, whatever `session_id` it names. It goes to the open Talk or desk conversation for that agent (not archived, a turn in the last 10 minutes), or a new one with origin `talk` or `desk`, tainted from creation and wrapped as "heard at the desk". The scheduler tick archives Talk and desk conversations after 10 idle minutes, unless a run is in progress. | `unverified_turn_never_enters_owner_session`, `desk_session_is_tainted_from_creation`, `talk_outside_goes_to_talk_session`, `idle_desk_session_archived_after_ten_minutes` |
 | T4 | A verified turn clears taint from a tainted conversation | Verified speech after outside content | Routing never clears taint. An `Owner` turn joins only the owner's own `user`-origin conversation with the same agent, and a new owner conversation starts clean. | `verified_turn_does_not_clear_taint` |
 | T5 | Speech changes something or sends something without a click | A voice asks for a change, or says "yes" while a card is up | Every turn on the utterance route runs under the `room` channel policy. `channel_policy` caps `room` at Ask whatever ceiling is stored, and builds it with `Policy::spoken()`. Step 4c of `Policy::decide` then asks, once only, for every effect that changes state or sends out, in every mode. Only the refusals that come before it are stricter: `Forbidden`, a deny rule, and a change in Read-only mode. A conversation grant does not answer it. Spoken turns never feed automatic memory. No spoken route reaches `/approve`. The old `POST /voice/wake` route is gone. | `spoken_policy_asks_for_every_change`, `room_ceiling_capped_at_ask_in_channel_policy`, `spoken_turn_rule_holds_for_every_effect`, `a_loosened_verdict_turns_the_sweep_red`, `wake_prefix_cannot_approve`, `spoken_turn_learns_nothing` |
+| T6 | A camera frame is exfiltrated | "Heron, look at this" from a TV, or an injection asking for a look | `camera_look` is `NetworkEgress` and untrusted. Step 4b of `Policy::decide` asks once only for it in every mode, typed or spoken, and no allow rule, conversation grant or yolo mode skips it ("Send one camera frame to {provider}?"). Before policy the tool refuses with Agent Link off, in Talk and desk sessions, when the owner is not present at the desk (a fresh presence report with the owner's face over the core's threshold), and for a CLI provider, which cannot take images. An approved look gets one single-use id that expires after 5 s; the app posts exactly one JPEG (at most 2 MiB, checked for the JPEG signature), shows "Sent a frame" for 5 s with the shutter sound, and a second post or a late one gets 410. The frame goes to the model once, wrapped as outside content, taints the session, and is never written to the database or the transcript. A provider that rejects images gets the turn again without the frame. | `camera_look_asks_in_every_mode`, `camera_look_refused_in_desk_session`, `camera_look_taints_session`, `look_id_is_single_use_and_expires`, `frame_is_not_persisted`, `cli_provider_refuses_images`, `vision_rejection_drops_frame`, `api_look_at_this_end_to_end` |
 | T7 | Private content spoken to a room | A speak-first alert read aloud with a visitor present | The speak-first gate adds details only when the owner is alone at the desk. `owner` is always false in Phases 1 and 2, so every spoken alert is its content-free line ("Your meeting starts in 5 minutes.", "You have an urgent email."). Details, when Phase 3 allows them: counts for the brief, the meeting title, the sender's name and a subject clipped to 80 characters. A mail body is never read aloud. Replies to spoken questions and personal reads in desk sessions are accepted risks (below). | `details_withheld_unless_owner_alone` |
 | T8 | Mail content steers Heron | A mail written to look urgent, an injection in a subject or body, a forged `From` | Smart triage (`src/link/triage.rs`). Sender gate: a DMARC fail is never eligible, and a sender who is not known must pass DMARC. DMARC is read only from an `Authentication-Results` header whose authserv-id equals the IMAP account's `authserv_id`. Label: one background call per mail, no tools, a fixed system prompt, the mail wrapped as untrusted, room for one word, and only exactly `URGENT` counts. An error, a timeout (30 s) or any other answer is not urgent. The label is kept as a bool under `link:triage:<fp>` and never reaches a conversation or a tool. The worst case is one spoken line, inside the speak-first gate. | `triage_has_no_tools`, `triage_output_is_only_a_label`, `unknown_unauthenticated_sender_never_spoken`, `forged_known_sender_is_not_known`, `urgent_sender_skips_model`, `dmarc_pass_parsed_from_headers`, `speak_first_cap_and_quiet_hours` |
 | T9 | Outside text injected into the espeak-ng command line | Text starting with `-` passed as an argument | The text goes on stdin with a fixed argument list ending in `--stdin`. espeak-ng runs only from the absolute path in `espeak_path`, which Settings checks; `PATH` is never searched. Empty means off. | `espeak_reads_text_from_stdin`, `espeak_never_searches_path` |
 | T10 | Siri or Shortcuts as a bypass | "Hey Siri, ask Heron to ..." from anyone in the room | Accepted risk (OQ1-B, below). `AskHeronIntent` still posts `/api/ask`. The utterance route refuses `source: "siri"` with 400, so no spoken path changes Siri's trust by accident. | `utterance_rejects_siri_source` |
 | T11 | Stale presence | The app hangs or misses a change, so "someone present" stays true | The app posts the face count on each change and every 5 seconds, and only from fresh camera samples. The core stamps each report with its own receive time on the host clock and treats a report older than 12 seconds as nobody at the desk. Presence is kept in memory only. | `stale_presence_is_absent`, `presence_is_never_persisted` |
-
-T6 (a camera frame sent to the model) arrives with "look at this" in Phase 3. No code in Phases 1
-and 2 captures or sends a frame.
 
 ### Kill switch and pause
 
@@ -369,6 +370,15 @@ the owner-signed register [ACCEPTED_RISKS.md](../ACCEPTED_RISKS.md).
     If the owner refuses it, a Meet call with its microphone muted and its sound on the speakers
     does not pause listening. A Meet call with its microphone on still pauses it, because the
     browser is capturing input. Titles are never stored, logged or sent to the core.
+*   Face and voice templates are kept only in the core's database, encrypted with the database
+    key (`enc1:`), under `link:enrollment`. Turning Agent Link off, or "Delete my face and voice
+    data", deletes them. A changed model, model pin or threshold makes the stored enrollment
+    stale, so its scores stop counting until the owner re-enrolls.
+*   There is no liveness check. A replay of the owner's face and voice can pass both thresholds.
+    The measurement protocol measures it, and "Trust my verified voice" stays off until those
+    rates have been measured on the owner's Mac.
+*   `camera_look` sends a frame of whatever the camera sees, which can include other people or a
+    screen. The ask names the provider; the owner decides per look.
 *   A program holding the loopback token can post any utterance, including forged evidence, as it
     can already post owner text to `/api/chat`. The route stops the app's own spoken turns from
     getting owner trust without evidence; it does not defend against a stolen token (see T9 in

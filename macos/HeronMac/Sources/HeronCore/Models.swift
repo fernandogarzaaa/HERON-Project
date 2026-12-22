@@ -322,14 +322,18 @@ public struct SpokenUtterance: Sendable, Equatable {
     public var endMs: Int64
     public var heronSpeaking: Bool
     public var lastPlaybackEndMs: Int64?
+    /// Face and voice scores for this phrase, once the owner is enrolled. Numbers only.
+    public var evidence: UtteranceEvidence?
 
-    public init(text: String, source: UtteranceSource, startMs: Int64, endMs: Int64, heronSpeaking: Bool = false, lastPlaybackEndMs: Int64? = nil) {
+    public init(text: String, source: UtteranceSource, startMs: Int64, endMs: Int64, heronSpeaking: Bool = false, lastPlaybackEndMs: Int64? = nil,
+                evidence: UtteranceEvidence? = nil) {
         self.text = text
         self.source = source
         self.startMs = startMs
         self.endMs = endMs
         self.heronSpeaking = heronSpeaking
         self.lastPlaybackEndMs = lastPlaybackEndMs
+        self.evidence = evidence
     }
 }
 

@@ -476,7 +476,9 @@ impl Policy {
     pub fn once_only_narrowed(&self, tool: &str, summary: &str, narrowing: Option<&Narrowing>) -> bool {
         let key = format!("{tool}:{summary}");
         // An email draft is one click from being sent: it is asked about each time, like an ask rule.
+        // So is a camera frame: `camera_look` asks every time, in every mode and policy.
         tool == crate::tools::mail_draft::NAME
+            || tool == crate::link::look::TOOL
             || self.ask.read().unwrap().iter().any(|(_, g)| g.is_match(&key))
             || narrowing.is_some_and(|n| n.ask.iter().any(|(_, g)| g.is_match(&key)))
     }
