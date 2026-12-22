@@ -1993,6 +1993,7 @@ pub(crate) mod tests {
             ("recent_activity", json!({}), LocalRead),
             ("forget", json!({"id": 1}), LocalStateWrite),
             ("task_add", json!({"title": "x"}), LocalStateWrite),
+            ("offer_work", json!({"title": "Tidy the notes", "why": "w", "brief": "b"}), LocalRead),
             ("task_list", json!({}), LocalRead),
             ("page_watch", json!({"key": "k", "phrase": "p", "page": "x"}), LocalRead),
             ("task_update", json!({"id": 1, "status": "done"}), LocalStateWrite),
@@ -3985,7 +3986,10 @@ pub(crate) mod tests {
         task.abort();
         assert!(task.await.unwrap_err().is_cancelled());
         let deadline = std::time::Instant::now() + Duration::from_secs(20);
-        while protect_rows(&store).is_empty() {
+        // The comparison writes from another task, and a shared in-memory database answers a read during a write
+        // with "locked" at once, whatever the busy timeout: that is "not yet", and so is a row without its note.
+        let done = || store.audit_log(100).is_ok_and(|rows| rows.iter().any(|r| r.tool == "protect")) && store.inbox(false, 10).is_ok_and(|i| !i.is_empty());
+        while !done() {
             assert!(std::time::Instant::now() < deadline, "the stopped run was never compared");
             tokio::time::sleep(Duration::from_millis(20)).await;
         }

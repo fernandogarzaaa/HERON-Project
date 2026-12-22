@@ -63,6 +63,12 @@ public final class AppModel {
     public let tasks: TasksStore
     public let schedules: SchedulesStore
     public let activity: ActivityStore
+    /// Whether Heron looks for work to offer, and from what.
+    public let offers: OffersStore
+    /// Watching the apps and the screen of this Mac.
+    public let watch: WatchStore
+    /// Offers approved without leaving the screen, newest first, so their conversations can be opened.
+    public private(set) var startedOffers: [StartedOffer] = []
     public let agents: AgentsStore
     public let teams: TeamsStore
     public let office: OfficeStore
@@ -132,7 +138,7 @@ public final class AppModel {
     ///   - link: Agent Link. Without one, the app builds it on the real camera, microphone and lock watcher, none of which
     ///     does anything until the switch is on.
     public init(client: any CoreClientProtocol, preferences: DisplayPreferences? = nil,
-                userFirstName: String? = nil, notifier: (any NotificationPosting)? = nil,
+                userFirstName: String? = nil, notifier: (any NotificationPosting)? = nil, watchProbe: (any WatchProbe)? = nil,
                 audio: AudioOut? = nil, capture: (any TalkCapture)? = nil, link: AgentLinkStore? = nil,
                 urlOpener: URLOpener = URLOpener(),
                 now: @escaping () -> Date = Date.init) {
@@ -145,6 +151,8 @@ public final class AppModel {
         chat = ChatStore(client: client)
         approvals = ApprovalsStore(client: client)
         inbox = InboxStore(client: client, approvals: approvals)
+        offers = OffersStore(client: client)
+        watch = WatchStore(client: client, probe: watchProbe)
         today = TodayStore(client: client, userFirstName: userFirstName ?? TodayStore.systemFirstName())
         memory = MemoryStore(client: client)
         tasks = TasksStore(client: client, now: now)
@@ -172,6 +180,8 @@ public final class AppModel {
         settings.installer.openURL = { [urlOpener] in urlOpener.open($0) }
         persona = PersonaStore(client: client)
         firstRun = FirstRunStore(client: client)
+        watch.onSwitched = { [weak self] in Task { await self?.offers.load() } }
+        watch.isHeronPaused = { [weak self] in self?.paused ?? false }
         chat.onOtherApproval = { [weak self] event in self?.addToFeed(event) }
         organism.onFollow = { [weak self] session in Task { await self?.chat.open(id: session) } }
         organism.onCommand = { [weak self] command in
@@ -290,10 +300,12 @@ public final class AppModel {
         async let f: Void = schedules.load()
         async let g: Void = agents.load()
         async let h: Void = runs.load()
-        _ = await (a, b, c, d, e, f, g, h)
+        async let i: Void = offers.load()
+        _ = await (a, b, c, d, e, f, g, h, i)
         await carryVoiceToCore()
         await settings.loadVoice()
         await link.load()
+        await watch.load()
         await settings.refreshLocalCalendarIfConnected()
         await settings.refreshLocalMailIfConnected()
     }
@@ -338,8 +350,9 @@ public final class AppModel {
     public func route(_ event: CoreEvent) {
         activity.observe(event)
         office.handle(event)
-        if case .notification(let title, let body, _, _) = event.kind {
-            postNotification(seq: event.seq, title: title, body: body)
+        if case .notification(let title, let body, let kind, _, let suggestion) = event.kind {
+            postNotification(seq: event.seq, title: title, body: body, suggestion: suggestion)
+            if kind == "suggestion" { Task { await inbox.loadSuggestions(); await refreshState() } }
             return
         }
         // What the core says about the desk, and what Heron should say unasked, belong to no conversation and no avatar state.
@@ -438,12 +451,12 @@ public final class AppModel {
     }
 
     /// A notification is not part of any conversation, so it skips the avatar and the stores.
-    private func postNotification(seq: Int, title: String, body: String) {
+    private func postNotification(seq: Int, title: String, body: String, suggestion: Int?) {
         if seq > 0 {
             guard seq > lastNotifiedSeq else { return }
             lastNotifiedSeq = seq
         }
-        notifier?.post(title: title, body: body, identifier: "heron.notification.\(notificationGeneration).\(seq)")
+        notifier?.post(title: title, body: body, identifier: "heron.notification.\(notificationGeneration).\(seq)", suggestion: suggestion)
     }
 
     private func addToFeed(_ event: CoreEvent) {
@@ -555,6 +568,52 @@ public final class AppModel {
         Task { await inbox.load() }
     }
 
+    public func review(suggestion id: Int) {
+        selection = .inbox
+        inbox.selection = .suggestion(id)
+    }
+
+    /// Do what a suggestion offers. `open` shows the conversation; otherwise the owner stays where they are and it is
+    /// listed in `startedOffers`.
+    public func approve(_ s: Suggestion, open: Bool) async {
+        // A card's work starts in the conversation the core opens on approval: it already holds the card's brief, so
+        // nothing is sent from here. A `direct` card only records the answer.
+        if let cardClass = s.cardClass {
+            let session = await inbox.answer(s, cardClass == "run" ? .approve : .accept)
+            guard cardClass == "run", let session else { return }
+            if open {
+                await openConversation(session)
+            } else {
+                startedOffers.removeAll { $0.id == session }
+                startedOffers.insert(StartedOffer(id: session, title: s.title), at: 0)
+                if startedOffers.count > 3 { startedOffers.removeLast() }
+            }
+            return
+        }
+        // An older suggestion runs in the conversation the core opened for it, which is tainted: its prompt came from
+        // what Heron noticed, not from the owner.
+        guard let session = await inbox.answer(s, .accept) else { return }
+        await openConversation(session)
+        // Only into that conversation: if it failed to open, the prompt goes nowhere.
+        guard chat.currentSessionID == session else { return }
+        await chat.send(s.prompt, title: s.title)
+    }
+
+    /// The owner answered an offer from its notification.
+    public func answerNotification(suggestion id: Int, _ answer: OfferNotificationAnswer) async {
+        await inbox.loadSuggestions()
+        guard let s = inbox.suggestions.first(where: { $0.id == id }) else {
+            // Answered somewhere else, or it has expired: the Inbox shows what is left.
+            if answer != .notNow { selection = .inbox }
+            return
+        }
+        switch answer {
+        case .approve: await approve(s, open: true)
+        case .notNow: await inbox.answer(s, .snooze)
+        case .show: review(suggestion: id)
+        }
+    }
+
     public func review(live request: ApprovalRequest) {
         selection = .inbox
         inbox.selection = .live(request.id)
@@ -572,4 +631,10 @@ public final class AppModel {
             await refreshState()
         }
     }
+}
+
+/// An offer the owner approved, by its conversation's id.
+public struct StartedOffer: Sendable, Equatable, Identifiable {
+    public var id: String
+    public var title: String
 }

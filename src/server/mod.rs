@@ -13,6 +13,7 @@ mod settings;
 mod schedules;
 mod agents;
 mod oauth;
+mod observe;
 mod connectors;
 mod channels;
 mod organism;
@@ -162,6 +163,7 @@ fn build_router_with_installs(app: Arc<App>, token: String, loopback_only: bool,
         .merge(office::routes())
         .merge(schedules::routes())
         .merge(watchers::routes())
+        .merge(observe::routes())
         .merge(connectors::routes())
         .merge(voice::routes())
         .merge(approvals::routes())

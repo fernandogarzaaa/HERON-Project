@@ -74,6 +74,7 @@ struct TodayView: View {
                     Text(today.greeting(now: now)).font(HeronFont.large).foregroundStyle(theme.ink).accessibilityAddTraits(.isHeader)
                     Text(today.subtitle(now: now)).foregroundStyle(theme.ink2)
                 }
+                OffersPanel(model: model)
                 prepCard
                 HStack(alignment: .top, spacing: Spacing.s5) {
                     eventsPanel.frame(maxWidth: .infinity, alignment: .topLeading)
@@ -351,29 +352,22 @@ struct InboxView: View {
         VStack(alignment: .leading, spacing: Spacing.s4) {
             Text(s.title).font(HeronFont.title2).foregroundStyle(theme.ink)
             Text(s.why).foregroundStyle(theme.ink2)
+            ForEach(Array(s.evidence.enumerated()), id: \.offset) { _, line in
+                Label(line, systemImage: "doc.text.magnifyingglass").font(HeronFont.callout).foregroundStyle(theme.ink2)
+            }
+            if let brief = s.brief {
+                VStack(alignment: .leading, spacing: Spacing.s1) {
+                    SectionLabel("What it will do")
+                    Text(brief).foregroundStyle(theme.ink).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            if let error = inbox.answerError {
+                Text(error).font(HeronFont.callout).foregroundStyle(theme.danger).fixedSize(horizontal: false, vertical: true)
+            }
             HStack {
-                Button("Not now") { Task { await inbox.answer(s, .dismiss) } }.buttonStyle(HButtonStyle(.secondary))
-                Button(s.cardClass == "direct" ? "Got it" : "Do it") {
-                    Task {
-                        // A card's work starts in the conversation the core opens on approval: it already holds the
-                        // card's brief, so nothing is sent from here. A `direct` card only records the answer.
-                        if let cardClass = s.cardClass {
-                            let session = await inbox.answer(s, cardClass == "run" ? .approve : .accept)
-                            guard cardClass == "run", let session else { return }
-                            await model.chat.open(id: session)
-                            model.selection = .chat
-                            return
-                        }
-                        // The suggestion runs in the conversation the core opened for it, which is tainted:
-                        // its prompt came from what Heron noticed, not from the owner.
-                        guard let session = await inbox.answer(s, .accept) else { return }
-                        await model.chat.open(id: session)
-                        model.selection = .chat
-                        // Only into that conversation: if it failed to open, the prompt goes nowhere.
-                        guard model.chat.currentSessionID == session else { return }
-                        await model.chat.send(s.prompt, title: s.title)
-                    }
-                }.buttonStyle(HButtonStyle(.primary))
+                DeclineOfferMenu(suggestion: s) { a in Task { await inbox.answer(s, a) } }
+                Button(s.cardClass == "direct" ? "Got it" : "Do it") { Task { await model.approve(s, open: true) } }
+                    .buttonStyle(HButtonStyle(.primary))
             }
         }.padding(Spacing.s6)
     }
