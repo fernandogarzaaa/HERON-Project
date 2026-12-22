@@ -165,7 +165,7 @@ fn work() -> Vec<(&'static str, Vec<Turn>)> {
         ("The same task, then a tool AXIOM did not foresee", vec![
             ("how does the tasks file store a task?", vec![Call("list_dir", json!({"path": "."})), read("tasks.rs", 1, 60), Say("Like this.")]),
             ("and the usage figures?", vec![read("usage.rs", 1, 70), read("usage.rs", 90, 70), Say("Like this.")]),
-            ("put that somewhere I can hand out", vec![Load("create_document"), Call("create_document", json!({"path": "a.docx", "title": "A", "markdown": "# A\n\ntext"})), Say("Made it.")]),
+            ("put that somewhere I can project it", vec![Load("create_slides"), Call("create_slides", json!({"path": "a.pptx", "title": "A", "markdown": "# A\n\ntext"})), Say("Made it.")]),
         ]),
     ]
 }
@@ -194,10 +194,10 @@ async fn axiom_sends_fewer_tokens_for_the_same_work() {
 #[tokio::test]
 async fn a_tool_that_was_only_named_can_be_loaded_and_used() {
     let dir = tempfile::tempdir().unwrap();
-    let r = run(dir.path(), AxiomConfig::default(), &[("put that somewhere I can hand out", vec![Load("create_document"), Call("create_document", json!({"path": "a.docx", "title": "A", "markdown": "# A\n\ntext"})), Say("ok")])]).await;
-    let described = |i: usize| r.sent[i].tools.iter().any(|t| t["function"]["name"] == "create_document");
+    let r = run(dir.path(), AxiomConfig::default(), &[("put that somewhere I can project it", vec![Load("create_slides"), Call("create_slides", json!({"path": "a.pptx", "title": "A", "markdown": "# A\n\ntext"})), Say("ok")])]).await;
+    let described = |i: usize| r.sent[i].tools.iter().any(|t| t["function"]["name"] == "create_slides");
     assert!(!described(0) && described(1) && described(2));
-    assert!(dir.path().join("ws/a.docx").exists());
+    assert!(dir.path().join("ws/a.pptx").exists());
 }
 
 #[tokio::test]

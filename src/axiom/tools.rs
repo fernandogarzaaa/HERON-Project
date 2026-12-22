@@ -27,8 +27,16 @@ const SMALL_SERVER: usize = 15;
 /// Always described: what ordinary requests use, and what the system prompt tells the model to call.
 const CORE: &[&str] = &[
     "read_file", "write_file", "edit_file", "list_dir", "search_files", "find_files", "shell", "web_search", "web_fetch", "remember", "recall", "search_knowledge", "task_add", "task_list",
-    "schedule_add", "use_skill", "delegate", "run_program", crate::context_arch::READ_TOOL,
+    "schedule_add", "use_skill", "delegate", "run_program", "create_document", "describe_self",
+    crate::context_arch::READ_TOOL,
 ];
+
+/// Longest summary of a tool that is not described.
+const SUMMARY_CHARS: usize = 64;
+
+/// Bytes of summaries for tools from connected servers. Past this they are only named, because a
+/// large server would cost as much as describing it.
+const SERVER_SUMMARY_BYTES: usize = 3_000;
 
 /// Tools that are only useful together.
 const FAMILIES: &[&str] = &["browser_", "computer_", "vm_", "schedule_"];
@@ -39,7 +47,6 @@ const HINTS: &[(&str, &[&str])] = &[
     ("computer_", &["screen", "click", "app", "apps", "application", "window", "desktop"]),
     ("vm_", &["linux", "sandbox", "virtual", "machine"]),
     ("schedule_", &["remind", "reminder", "cancel", "alarm", "recurring", "every", "daily", "weekly"]),
-    ("create_document", &["word", "docx", "report", "letter", "memo", "essay", "proposal", "resume", "invoice"]),
     ("create_slides", &["slide", "deck", "presentation", "powerpoint", "pptx", "pitch"]),
     ("save_automation", &["automate", "automation", "automatic", "every", "whenever", "daily", "weekly", "recurring", "monitor", "routine"]),
     ("save_skill", &["skill", "procedure", "workflow"]),
@@ -53,7 +60,6 @@ const HINTS: &[(&str, &[&str])] = &[
     ("forget", &["forget", "delete", "memory", "wrong"]),
     ("recall_unconfirmed", &["remember", "memory", "unconfirmed", "email", "mail"]),
     ("update_persona", &["persona", "personality", "tone", "character", "voice", "behave", "formal", "casual"]),
-    ("describe_self", &["yourself", "who", "capable", "abilities", "your"]),
     ("request_evolution", &["evolve", "evolution", "improve", "yourself", "upgrade", "feature"]),
     ("draft_email", &["email", "mail", "draft", "reply", "write"]),
 ];
@@ -135,10 +141,33 @@ fn asked_names(arguments: &Value) -> Vec<String> {
     }
 }
 
-fn load_schema(deferred: &[&str]) -> Value {
+/// What a tool does, in its first sentence. A name alone is not enough for a model to pick it.
+fn summary(tool: &Value) -> String {
+    let text = tool["function"]["description"].as_str().unwrap_or("").split_whitespace().collect::<Vec<_>>().join(" ");
+    let first = text.split(". ").next().unwrap_or("").trim_end_matches('.');
+    if first.chars().count() <= SUMMARY_CHARS {
+        return first.to_string();
+    }
+    let cut: String = first.chars().take(SUMMARY_CHARS).collect();
+    format!("{}…", cut.rsplit_once(' ').map_or(cut.as_str(), |(head, _)| head))
+}
+
+fn load_schema(all: &[Value], deferred: &[&str]) -> Value {
+    let mut room = SERVER_SUMMARY_BYTES;
+    let mut lines = String::new();
+    for tool in all.iter().filter(|t| deferred.contains(&name(t))) {
+        let line = format!("\n- {}: {}", name(tool), summary(tool));
+        if mcp_parts(name(tool)).is_some() {
+            if line.len() > room {
+                continue;
+            }
+            room -= line.len();
+        }
+        lines.push_str(&line);
+    }
     json!({"type": "function", "function": {
         "name": LOAD_TOOLS,
-        "description": "More tools exist than are described here. `names` lists them. When a request needs one, load it with this call first (several at once if you need them), then call it. Do not tell the user you cannot do something before checking this list.",
+        "description": format!("More tools you have, not described in full here. When a request fits one, load it with this call first (several at once if you need them), then call it. Prefer one of these to working around it with a shell command, and do not tell the user you cannot do something before checking this list. `names` has them all.{lines}"),
         "parameters": {"type": "object", "properties": {"names": {"type": "array", "items": {"type": "string", "enum": deferred}}}, "required": ["names"], "additionalProperties": false}
     }})
 }
@@ -202,7 +231,7 @@ pub fn select(all: &[Value], messages: &[Message]) -> Selection {
             _ => {}
         }
     }
-    let load = load_schema(&deferred);
+    let load = load_schema(all, &deferred);
     let mut tools: Vec<Value> = all.iter().filter(|t| !deferred.contains(&name(t))).cloned().collect();
     let mut left_out = -(tokens(&load));
     tools.push(load);
@@ -238,7 +267,7 @@ pub fn load_reply(all: &[Value], arguments: &Value) -> Result<String, String> {
     if found.is_empty() && (asked.is_empty() || !missing.is_empty()) {
         return Err(format!("Error: no such tool. Names you can load: {}", deferred.join(", ")));
     }
-    let mut out = if found.is_empty() { "Those tools are already available. Call them now.".to_string() } else { format!("Loaded: {}. Call them now.", found.join(", ")) };
+    let mut out = if found.is_empty() { "Those tools are already available. Call them now.".to_string() } else { format!("Loaded: {}. Their full descriptions are now in your tool list and they work in this conversation. Call them now.", found.join(", ")) };
     if !missing.is_empty() {
         out.push_str(&format!(" No such tool: {}.", missing.join(", ")));
     }
@@ -306,6 +335,26 @@ mod tests {
         }
     }
 
+    /// Found with a live model: given names alone, it did not load the document tool for a printable file.
+    #[test]
+    fn a_tool_that_is_not_described_says_what_it_does() {
+        let mut all = builtin();
+        all.extend(mcp("big", &(0..200).map(|i| format!("op{i}_thing")).collect::<Vec<_>>().iter().map(String::as_str).collect::<Vec<_>>()));
+        let tools = select(&all, &[Message::user("hi")]).tools;
+        let load = tools.iter().find(|t| name(t) == LOAD_TOOLS).unwrap();
+        let text = load["function"]["description"].as_str().unwrap();
+        assert!(text.contains("- create_slides: Make a slide deck"), "{text}");
+        assert!(builtin().iter().map(name).filter(|n| !CORE.contains(n)).all(|n| text.contains(&format!("- {n}: "))));
+        assert!(text.len() < 8_000, "a large server is not summarised whole: {} bytes", text.len());
+        assert!(offered_names(load).contains(&"mcp__big__op199_thing".to_string()), "but every name is there");
+    }
+
+    #[test]
+    fn printing_and_the_version_need_no_loading() {
+        let got = names(&select(&builtin(), &[Message::user("hi")]));
+        assert!(got.contains(&"create_document".to_string()) && got.contains(&"describe_self".to_string()));
+    }
+
     #[test]
     fn the_users_words_load_what_they_ask_for() {
         let all = with_browser();
@@ -315,7 +364,6 @@ mod tests {
             ("log in to the library website and renew my books", "browser_open"),
             ("cancel that reminder", "schedule_remove"),
             ("mark the milk task as done", "task_update"),
-            ("write a report on it as a Word file", "create_document"),
             ("automate this for me", "save_automation"),
         ] {
             assert!(names(&select(&all, &[Message::user(said)])).contains(&tool.to_string()), "{said:?} did not load {tool}");
