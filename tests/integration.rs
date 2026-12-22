@@ -615,7 +615,11 @@ async fn browser_reads_pages_follows_links_and_fills_in_forms() {
         <input type="hidden" name="token" value="do-not-list"><button style="display:none">Hidden</button>
         <script>document.getElementById('js').textContent = 'Rendered by script';
         document.getElementById('go').onclick = () => { const f = document.forms[0]; document.getElementById('out').textContent = 'Good ' + f.when.value.toLowerCase() + ', ' + f.name.value; };</script>"#;
-    let router = Router::new().route("/", get(move || async move { Html(first) })).route("/second", get(|| async { Html("<title>Second</title><p>Second page here</p><a href=\"/\">Back</a>") }));
+    let router = Router::new().route("/", get(move || async move { Html(first) })).route("/second", get(|| async { Html("<title>Second</title><p>Second page here</p><a href=\"/\">Back</a>") }))
+        .route("/sign-in", get(|| async { Html("<title>Sign in</title><p id=c></p><script>document.cookie = 'sid=half-done; path=/'; document.getElementById('c').textContent = 'set';</script>") }))
+        .route("/two-factor", get(|| async { Html("<title>Verify</title><p>Enter the code from your authenticator app</p><form onsubmit=\"return false\"><input name=\"otp\" autocomplete=\"one-time-code\"><button>Verify</button></form><script>if (location.hash === '#owner') setTimeout(() => { location.href = '/second'; }, 1500);</script>") }))
+        .route("/tab-state", get(|| async { Html("<title>Tab state</title><p id=c></p><script>if (!sessionStorage.getItem('step')) sessionStorage.setItem('step', 'two-factor'); document.getElementById('c').textContent = 'step: ' + sessionStorage.getItem('step') + ' loaded: ' + performance.timeOrigin;</script>") }))
+        .route("/cookies", get(|| async { Html("<title>Cookies</title><p id=c></p><script>document.getElementById('c').textContent = 'cookies: [' + document.cookie + ']';</script>") }));
     let base = spawn(router).await;
 
     let dir = tempfile::tempdir().unwrap();
@@ -681,8 +685,79 @@ async fn browser_reads_pages_follows_links_and_fills_in_forms() {
     let again = run("browser_read", json!({})).await.unwrap();
     assert!(again.contains("Good evening, Ada"));
     assert!(run("browser_click", json!({"id": 99})).await.is_err());
+    // A saved login is never typed on a plain http:// page, even when the owner bound one to this
+    // host and approved the fill. It is refused before the Keychain or 1Password is asked.
+    {
+        use heron::login_broker::*;
+        let port = url::Url::parse(&base).unwrap().port().unwrap();
+        let site = format!("https://127.0.0.1:{port}");
+        let mut reg = Registry::default();
+        reg.put(LoginEntry { id: LoginRef::parse("test-site").unwrap(), label: "Test site".into(), site: SiteBinding { origin: Origin::parse(&site).unwrap() }, vault: VaultItem::Keychain { service: "heron-test-site-never-saved".into(), account: None } }).unwrap();
+        reg.save(&dir.path().join("home")).unwrap();
+        run("browser_open", json!({"url": format!("{base}/")})).await.unwrap();
+        let err = run("browser_fill_login", json!({"id": 3, "login": "test-site", "site": site})).await.unwrap_err().to_string();
+        assert!(err.contains("only on an https:// page") && err.contains("Nothing was read"), "{err}");
+        let err = run("browser_fill_login", json!({"id": 3, "login": "test-site", "site": "https://elsewhere.example"})).await.unwrap_err().to_string();
+        assert!(err.contains("different site"), "{err}");
+    }
     // Addresses that are not web pages are refused.
     assert!(run("browser_open", json!({"url": "file:///etc/passwd"})).await.is_err());
+
+    // A session-only cookie (a half-finished sign-in) survives the browser being started again for
+    // the owner, and the owner's "forget this site" clears it.
+    run("browser_open", json!({"url": format!("{base}/sign-in")})).await.unwrap();
+    let before = run("browser_open", json!({"url": format!("{base}/cookies")})).await.unwrap();
+    assert!(before.contains("cookies: [sid=half-done]"), "{before}");
+    let cfg = app.cfg();
+    let address = heron::browser::restart_keeping_session(&cfg).await.unwrap();
+    assert!(address.ends_with("/cookies"), "{address}");
+    let after = run("browser_read", json!({})).await.unwrap();
+    assert!(after.contains("cookies: [sid=half-done]"), "the session cookie was carried over: {after}");
+    let removed = heron::browser::forget_site(&cfg, &base).await.unwrap();
+    assert!(removed >= 1, "{removed}");
+    let forgotten = run("browser_open", json!({"url": format!("{base}/cookies")})).await.unwrap();
+    assert!(forgotten.contains("cookies: []"), "{forgotten}");
+
+    // A two-factor page is recognised from its markup, and Heron says it will not type the code.
+    let verify = run("browser_open", json!({"url": format!("{base}/two-factor")})).await.unwrap();
+    assert!(verify.contains("asks for a two-factor code") && verify.contains("reason \"two_factor\""), "{verify}");
+
+    // With a minimized window instead of headless, handing the browser to the owner shows that same
+    // window: the tab is not reloaded, so its per-tab state (a half-finished sign-in) is still there.
+    // Needs a display, so it runs on macOS and where DISPLAY is set.
+    if cfg!(target_os = "macos") || std::env::var_os("DISPLAY").is_some() {
+        let mut minimized = (*cfg).clone();
+        minimized.agent.browser_minimized = true;
+        heron::browser::restart_keeping_session(&minimized).await.unwrap();
+        let first = run("browser_open", json!({"url": format!("{base}/tab-state")})).await.unwrap();
+        assert!(first.contains("step: two-factor"), "{first}");
+        let loaded = first.split("loaded: ").nth(1).unwrap().split_whitespace().next().unwrap().to_string();
+        let shown = heron::browser::hand_to_owner(&minimized).await.unwrap();
+        assert!(shown.ends_with("/tab-state"), "{shown}");
+        assert!(run("browser_read", json!({})).await.is_err(), "Heron does not drive while the owner has the window");
+        heron::browser::return_from_owner().await;
+        let back = run("browser_read", json!({})).await.unwrap();
+        assert!(back.contains(&format!("loaded: {loaded}")), "the same page, not a reload: {back}");
+
+        // A run waits for the owner on a two-factor page, in its own tool call, and continues by
+        // itself once the page moves on past it. The wait is visible while it lasts.
+        run("browser_open", json!({"url": format!("{base}/two-factor#owner")})).await.unwrap();
+        let waiting = tokio::spawn(run("browser_handoff", json!({})));
+        let began = std::time::Instant::now();
+        while heron::browser_wait::current().is_none() && began.elapsed() < std::time::Duration::from_secs(10) {
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        let seen = heron::browser_wait::current().expect("the run is waiting for the owner");
+        assert_eq!(seen.reason, heron::browser_wait::WaitReason::TwoFactor);
+        assert_eq!(seen.site, "127.0.0.1");
+        let tainted_before = ctx.tainted.load(std::sync::atomic::Ordering::SeqCst);
+        let resumed = tokio::time::timeout(std::time::Duration::from_secs(30), waiting).await.unwrap().unwrap().unwrap();
+        assert!(resumed.contains("The page moved on after a two-factor code") && resumed.contains("This approved nothing"), "{resumed}");
+        assert!(resumed.contains("Second page here"), "{resumed}");
+        assert!(heron::browser_wait::current().is_none());
+        assert!(!heron::browser::owner_has_window());
+        assert_eq!(ctx.tainted.load(std::sync::atomic::Ordering::SeqCst), tainted_before, "resuming does not clear taint");
+    }
 
     heron::browser::shutdown().await;
     assert!(dir.path().join("home/browser").is_dir(), "the browser used its own profile inside the Heron folder");
