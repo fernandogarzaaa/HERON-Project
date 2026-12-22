@@ -15,7 +15,7 @@ public enum CoreWire {
         return d
     }
 
-    private static func decode<T: Decodable>(_ type: T.Type, _ data: Data) throws -> T {
+    static func decode<T: Decodable>(_ type: T.Type, _ data: Data) throws -> T {
         try decoder().decode(type, from: data)
     }
 
@@ -24,7 +24,7 @@ public enum CoreWire {
     public static func recipePreview(_ data: Data) throws -> RecipePreview { try decode(RecipePreview.self, data) }
     public static func recipeDryRun(_ data: Data) throws -> RecipeDryRun { try decode(RecipeDryRun.self, data) }
 
-    private static func date(_ unix: Int) -> Date { Date(timeIntervalSince1970: TimeInterval(unix)) }
+    static func date(_ unix: Int) -> Date { Date(timeIntervalSince1970: TimeInterval(unix)) }
 
     // MARK: Endpoint line
 
