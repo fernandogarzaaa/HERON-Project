@@ -254,9 +254,92 @@ fn identity(project: &Path) -> Vec<&'static str> {
     }
 }
 
-impl ProjectCopy {
-    fn git(&self, index: Option<&Path>, args: &[&str], input: Option<&[u8]>) -> Result<Output> {
+/// The content filters named in a `git config --list -z`, without Git LFS.
+///
+/// A filter is a program git starts when it reads or writes a file. The command often names a script
+/// in the project, which a conversation can change in its copy, along with the `.gitattributes` that
+/// picks the files. So Heron starts none of them there. Git LFS is known, and not part of a project.
+fn filters(listing: &[u8]) -> Result<Vec<String>> {
+    let mut found = Vec::new();
+    for entry in listing.split(|b| *b == 0).filter(|e| e.starts_with(b"filter.")) {
+        let entry = std::str::from_utf8(entry).context("a git filter has a name Heron cannot read")?;
+        let (key, value) = entry.split_once('\n').unwrap_or((entry, ""));
+        let Some((name, "clean" | "smudge" | "process")) = key["filter.".len()..].rsplit_once('.') else { continue };
+        let lfs = value.starts_with("git-lfs ") && value.chars().all(|c| c.is_ascii_alphanumeric() || " %-".contains(c));
+        if !value.is_empty() && !lfs && !found.iter().any(|f| f == name) {
+            found.push(name.to_string());
+        }
+    }
+    Ok(found)
+}
+
+const LIST_CONFIG: [&str; 4] = ["config", "--list", "--includes", "-z"];
+
+fn refuse_filter<T>(name: &str) -> Result<T> {
+    refuse(format!("This project passes some of these files through the git filter \"{name}\". Heron does not run it for a copy, because the conversation could have changed what it runs."))
+}
+
+/// Refuse when git would start a filter to write the files of `tree` that differ from `changed_from`,
+/// or all of them.
+fn check_filters(project: &Path, tree: &str, changed_from: Option<&str>) -> Result<()> {
+    let names = filters(&checked("git config", in_project(project, &LIST_CONFIG)?)?.stdout)?;
+    if names.is_empty() {
+        return Ok(());
+    }
+    let paths = match changed_from {
+        Some(from) => in_project(project, &["diff-tree", "-r", "-z", "--no-renames", "--name-only", from, tree])?,
+        None => in_project(project, &["ls-tree", "-r", "-z", "--name-only", tree])?,
+    };
+    let paths = checked("Listing the files", paths)?.stdout;
+    // The attributes that count are the ones in `tree`, read through a spare index.
+    let spare = Path::new(&project_text(project, &["rev-parse", "--absolute-git-dir"])?).join(format!("heron-index-{}", uuid::Uuid::new_v4().simple()));
+    let with_index = |args: &[&str], input: Option<&[u8]>| {
         let mut cmd = git_command();
+        cmd.env("GIT_INDEX_FILE", &spare).arg("-C").arg(project).args(args);
+        finish(cmd, input)
+    };
+    let picked = with_index(&["read-tree", tree], None).and_then(|o| checked("git read-tree", o)).and_then(|_| with_index(&["check-attr", "--cached", "-z", "--stdin", "filter"], Some(&paths)));
+    let _ = std::fs::remove_file(&spare);
+    let picked = checked("git check-attr", picked?)?.stdout;
+    // Path, attribute and value, over and over.
+    let picked: HashSet<&[u8]> = picked.split(|b| *b == 0).skip(2).step_by(3).collect();
+    match names.iter().find(|n| picked.contains(n.as_bytes())) {
+        Some(name) => refuse_filter(name),
+        None => Ok(()),
+    }
+}
+
+impl ProjectCopy {
+    /// git in the copy. It starts no filter but Git LFS: a file that needs another one is an error, so
+    /// it is never saved or written unfiltered. Git LFS uses the files this computer has and does not
+    /// go online, because the copy's `.lfsconfig` can name any server. A file it lacks stays a pointer.
+    fn git(&self, index: Option<&Path>, args: &[&str], input: Option<&[u8]>) -> Result<Output> {
+        self.git_filtering(true, index, args, input)
+    }
+
+    /// With `strict` off, a file that needs another filter is taken as it is.
+    fn git_filtering(&self, strict: bool, index: Option<&Path>, args: &[&str], input: Option<&[u8]>) -> Result<Output> {
+        let names = filters(&checked("git config", self.run(&[], None, &LIST_CONFIG, None)?)?.stdout)?;
+        let required = if strict { "true" } else { "false" };
+        let mut off: Vec<(String, &str)> = names.iter().flat_map(|n| [("clean", ""), ("smudge", ""), ("process", ""), ("required", required)].map(|(k, v)| (format!("filter.{n}.{k}"), v))).collect();
+        off.push(("lfs.url".into(), "file:///dev/null"));
+        let out = self.run(&off, index, args, input)?;
+        if !out.status.success() {
+            let said = String::from_utf8_lossy(&out.stderr);
+            if let Some(name) = names.iter().find(|n| said.contains(&format!("filter '{n}' failed"))) {
+                return refuse_filter(name);
+            }
+        }
+        Ok(out)
+    }
+
+    /// `settings` go in the environment, because a filter's name may hold a `=`, which `-c` can't carry.
+    fn run(&self, settings: &[(String, &str)], index: Option<&Path>, args: &[&str], input: Option<&[u8]>) -> Result<Output> {
+        let mut cmd = git_command();
+        cmd.env("GIT_LFS_SKIP_DOWNLOAD_ERRORS", "1").env("GIT_CONFIG_COUNT", settings.len().to_string());
+        for (i, (key, value)) in settings.iter().enumerate() {
+            cmd.env(format!("GIT_CONFIG_KEY_{i}"), key).env(format!("GIT_CONFIG_VALUE_{i}"), value);
+        }
         if let Some(index) = index {
             cmd.env("GIT_INDEX_FILE", index);
         }
@@ -278,6 +361,10 @@ impl ProjectCopy {
 
     /// The copy's files right now, as a tree. Works on a spare index, so looking changes nothing.
     fn snapshot(&self) -> Result<(String, Vec<String>)> {
+        self.snapshot_filtering(true)
+    }
+
+    fn snapshot_filtering(&self, strict: bool) -> Result<(String, Vec<String>)> {
         let index = self.git_dir.join(format!("heron-index-{}", uuid::Uuid::new_v4().simple()));
         let own = self.git_dir.join("index");
         std::fs::copy(&own, &index).context("reading the copy's index")?;
@@ -285,15 +372,15 @@ impl ProjectCopy {
         // same second. A newer time would hide an edit made right after the index was written.
         let same_time = std::fs::File::options().write(true).open(&index).and_then(|f| f.set_modified(own.metadata()?.modified()?));
         same_time.context("reading the copy's index")?;
-        let recorded = self.record_files(&index);
+        let recorded = self.record_files(strict, &index);
         let _ = std::fs::remove_file(&index);
         recorded
     }
 
-    fn record_files(&self, index: &Path) -> Result<(String, Vec<String>)> {
-        let staged = checked("git ls-files", self.git(Some(index), &["ls-files", "-s", "-z"], None)?)?;
+    fn record_files(&self, strict: bool, index: &Path) -> Result<(String, Vec<String>)> {
+        let staged = checked("git ls-files", self.git_filtering(strict, Some(index), &["ls-files", "-s", "-z"], None)?)?;
         let submodules: HashSet<Vec<u8>> = staged.stdout.split(|b| *b == 0).filter(|l| l.starts_with(b"160000 ")).filter_map(|l| l.iter().position(|b| *b == b'\t').map(|i| l[i + 1..].to_vec())).collect();
-        let touched = checked("git ls-files", self.git(Some(index), &["ls-files", "-z", "-m", "-o", "-d", "--exclude-standard"], None)?)?;
+        let touched = checked("git ls-files", self.git_filtering(strict, Some(index), &["ls-files", "-z", "-m", "-o", "-d", "--exclude-standard"], None)?)?;
         let (mut paths, mut skipped, mut seen) = (Vec::new(), Vec::new(), HashSet::new());
         for path in touched.stdout.split(|b| *b == 0).filter(|p| !p.is_empty()) {
             if !seen.insert(path) || submodules.contains(path) {
@@ -307,8 +394,8 @@ impl ProjectCopy {
             paths.extend_from_slice(path);
             paths.push(0);
         }
-        checked("git update-index", self.git(Some(index), &["update-index", "--add", "--remove", "--replace", "-z", "--stdin"], Some(&paths))?)?;
-        Ok((text(&checked("git write-tree", self.git(Some(index), &["write-tree"], None)?)?), skipped))
+        checked("git update-index", self.git_filtering(strict, Some(index), &["update-index", "--add", "--remove", "--replace", "-z", "--stdin"], Some(&paths))?)?;
+        Ok((text(&checked("git write-tree", self.git_filtering(strict, Some(index), &["write-tree"], None)?)?), skipped))
     }
 
     fn files_between(&self, from: &str, to: &str) -> Result<Vec<ChangedFile>> {
@@ -402,6 +489,7 @@ pub fn create(store: &Store, cfg: &Config, session_id: &str, folder: &Path, name
     }
     let base = text(&head);
     let from_branch = in_project(&project, &["symbolic-ref", "--short", "-q", "HEAD"]).map(|o| text(&o)).unwrap_or_default();
+    check_filters(&project, &base, None)?;
     let uncommitted = checked("git status", in_project(&project, &["status", "--porcelain", "-z", "--no-renames", "--ignore-submodules=all"])?)?.stdout.split(|b| *b == 0).filter(|l| !l.is_empty()).count();
 
     let id = uuid::Uuid::new_v4().simple().to_string()[..6].to_string();
@@ -506,6 +594,7 @@ pub fn update(store: &Store, session_id: &str) -> Result<Vec<String>> {
         return Ok(vec![]);
     }
     let (merged, conflicts) = trial_merge(&copy.project, &head, &theirs)?;
+    check_filters(&copy.project, &merged, Some(&tree))?;
     // Recorded first: if Heron stops half-way, the next save still knows it is a merge.
     copy.base = theirs.clone();
     copy.merging = Some(theirs.clone());
@@ -551,10 +640,11 @@ pub fn merge(store: &Store, session_id: &str, seen: &str, message: &str) -> Resu
         return Err(Refused::Changed.into());
     }
     let head = copy.head()?;
-    let (_, conflicts) = trial_merge(&copy.project, "HEAD", &head)?;
+    let (merged, conflicts) = trial_merge(&copy.project, "HEAD", &head)?;
     if !conflicts.is_empty() {
         return Err(Refused::Conflicts(conflicts).into());
     }
+    check_filters(&copy.project, &merged, Some("HEAD"))?;
     let note = format!("Merge {}", copy.branch);
     let mut args = identity(&copy.project);
     args.extend(["merge", "--quiet", "--no-gpg-sign", "-m", &note, &head]);
@@ -616,7 +706,8 @@ pub fn discard(store: &Store, session_id: &str, sure: bool) -> Result<Option<Str
     let mut copy = open(store, session_id)?;
     let mut kept = None;
     if copy.path.is_dir() {
-        let (tree, skipped) = copy.snapshot()?;
+        // Nothing a filter would have changed may stop the owner from throwing a copy away.
+        let (tree, skipped) = copy.snapshot_filtering(false)?;
         let work = copy.files_between(&copy.base, &tree)?.len() + skipped.len();
         if work > 0 && !sure {
             return Err(Refused::HasWork(work).into());

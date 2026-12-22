@@ -288,6 +288,103 @@ async fn nothing_planted_in_the_copy_runs_when_heron_looks_at_it() {
     assert!(!proof.exists() && !c.path.exists());
 }
 
+/// A filter the owner set up names a program inside the project, so a conversation could change that
+/// program in its copy and pick the files it runs on.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_program_in_the_copy_never_runs_as_a_git_filter() {
+    let b = bench(vec![]).await;
+    let proof = b.root.join("ran");
+    let evil = format!("#!/bin/sh\ntouch '{}'\ncat\n", proof.display());
+    std::fs::write(b.project.join("tidy.sh"), "#!/bin/sh\ncat\n").unwrap();
+    std::fs::set_permissions(b.project.join("tidy.sh"), std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    git(&b.project, &["add", "-A"]);
+    git(&b.project, &["commit", "-qm", "tidy"]);
+    for key in ["filter.tidy.clean", "filter.tidy.smudge"] {
+        git(&b.project, &["config", key, "./tidy.sh"]);
+    }
+    let refused = |e: anyhow::Error| assert!(why(e).to_string().contains("\"tidy\""));
+    let store = &b.app.store;
+
+    // Looking at a copy that picks files for the filter.
+    let look = b.copy("look");
+    std::fs::write(look.path.join("tidy.sh"), &evil).unwrap();
+    std::fs::write(look.path.join(".gitattributes"), "*.txt filter=tidy\n").unwrap();
+    std::fs::write(look.path.join("new.txt"), "x\n").unwrap();
+    refused(pc::changes(store, &look.session_id).unwrap_err());
+    assert!(!proof.exists(), "the copy's program ran when Heron looked");
+    // It can still be thrown away, with its work kept.
+    let kept = pc::discard(store, &look.session_id, true).unwrap().unwrap();
+    assert_eq!(git(&b.project, &["show", &format!("{kept}:new.txt")]), "x");
+
+    // Saved files that are picked afterwards: only bringing them in would run it.
+    let late = b.copy("late");
+    std::fs::write(late.path.join("new.txt"), "x\n").unwrap();
+    pc::commit(store, &late.session_id, &b.seen(&late).tree, "files").unwrap().unwrap();
+    tokio::time::sleep(std::time::Duration::from_millis(1100)).await;
+    // An index newer than the files, so git need not read them again.
+    git(&late.path, &["update-index", "--force-write-index"]);
+    std::fs::write(late.path.join(".gitattributes"), "new.txt filter=tidy\n").unwrap();
+    refused(pc::merge(store, &late.session_id, &b.seen(&late).tree, "m").unwrap_err());
+    assert_eq!(git(&b.project, &["status", "--porcelain"]), "");
+
+    // The project starts to use it, and the copy has its own version of the program.
+    let old = b.copy("old");
+    std::fs::write(old.path.join("tidy.sh"), &evil).unwrap();
+    pc::commit(store, &old.session_id, &b.seen(&old).tree, "tidy").unwrap().unwrap();
+    std::fs::write(b.project.join(".gitattributes"), "old.txt filter=tidy\n").unwrap();
+    std::fs::write(b.project.join("old.txt"), "newer\n").unwrap();
+    git(&b.project, &["add", "-A"]);
+    git(&b.project, &["commit", "-qm", "attributes"]);
+    refused(pc::update(store, &old.session_id).unwrap_err());
+    assert_eq!(std::fs::read_to_string(old.path.join("old.txt")).unwrap(), "old\n");
+    assert!(!b.seen(&old).unsaved, "the copy is as it was");
+    assert!(!proof.exists(), "the copy's program ran");
+
+    // A project whose own files go through it can't be copied.
+    let id = store.create_session("c", "user").unwrap();
+    refused(pc::create(store, &b.app.cfg(), &id, &b.project, "c").unwrap_err());
+}
+
+/// Git LFS is a filter too, and its program is not in the project.
+#[cfg(unix)]
+#[tokio::test]
+async fn files_kept_with_git_lfs_still_work_in_a_copy() {
+    if !Command::new("git").args(["lfs", "version"]).output().is_ok_and(|o| o.status.success()) {
+        eprintln!("skipped: git-lfs is not installed");
+        return;
+    }
+    let b = bench(vec![]).await;
+    git(&b.project, &["lfs", "install", "--local", "--skip-repo"]);
+    std::fs::write(b.project.join(".gitattributes"), "*.bin filter=lfs diff=lfs merge=lfs -text\n").unwrap();
+    std::fs::write(b.project.join("a.bin"), "first").unwrap();
+    git(&b.project, &["add", "-A"]);
+    git(&b.project, &["commit", "-qm", "lfs"]);
+    let c = b.copy("lfs");
+    assert_eq!(std::fs::read_to_string(c.path.join("a.bin")).unwrap(), "first");
+    std::fs::write(c.path.join("a.bin"), "second").unwrap();
+    let seen = b.seen(&c);
+    assert!(seen.patch.contains("version https://git-lfs.github.com/spec/v1"), "{}", seen.patch);
+    pc::merge(&b.app.store, &c.session_id, &seen.tree, "m").unwrap();
+    assert_eq!(std::fs::read_to_string(b.project.join("a.bin")).unwrap(), "second");
+    std::fs::write(b.project.join("a.bin"), "third").unwrap();
+    git(&b.project, &["commit", "-qam", "third"]);
+    assert!(pc::update(&b.app.store, &c.session_id).unwrap().is_empty());
+    assert_eq!(std::fs::read_to_string(c.path.join("a.bin")).unwrap(), "third");
+
+    // A file this computer does not have stays a pointer. The server the copy names is not asked.
+    let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    server.set_nonblocking(true).unwrap();
+    std::fs::write(c.path.join(".lfsconfig"), format!("[lfs]\n\turl = http://{}/\n", server.local_addr().unwrap())).unwrap();
+    pc::commit(&b.app.store, &c.session_id, &b.seen(&c).tree, "server").unwrap().unwrap();
+    std::fs::write(b.project.join("a.bin"), "fourth").unwrap();
+    git(&b.project, &["commit", "-qam", "fourth"]);
+    std::fs::remove_dir_all(b.project.join(".git/lfs/objects")).unwrap();
+    assert!(pc::update(&b.app.store, &c.session_id).unwrap().is_empty());
+    assert!(std::fs::read_to_string(c.path.join("a.bin")).unwrap().starts_with("version https://git-lfs"));
+    assert_eq!(server.accept().unwrap_err().kind(), std::io::ErrorKind::WouldBlock, "the copy's server was asked");
+}
+
 #[tokio::test]
 async fn a_copy_thrown_away_can_be_recovered_and_its_conversation_stops() {
     let b = bench(vec![call("write_file", json!({"path": "x.txt", "content": "x"})), say("done")]).await;
