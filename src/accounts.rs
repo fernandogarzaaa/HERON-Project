@@ -110,13 +110,13 @@ pub struct Draft {
 
 /// The host a key is tied to: scheme, name and port, so a key saved for one server is never sent to
 /// another, or in the clear.
-fn origin(base_url: &str) -> Option<String> {
+pub(crate) fn origin(base_url: &str) -> Option<String> {
     let url = url::Url::parse(base_url).ok()?;
     url.host_str()?;
     Some(url.origin().ascii_serialization())
 }
 
-fn is_loopback(url: &url::Url) -> bool {
+pub(crate) fn is_loopback(url: &url::Url) -> bool {
     match url.host() {
         Some(url::Host::Domain(d)) => d.eq_ignore_ascii_case("localhost"),
         Some(url::Host::Ipv4(ip)) => ip.is_loopback(),
