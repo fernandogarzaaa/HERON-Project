@@ -207,7 +207,7 @@ async fn watch_once(st: &Arc<ServerState>) -> Result<Option<String>> {
             Err(ApiError(StatusCode::CONFLICT | StatusCode::NOT_FOUND, _)) => continue,
             Err(ApiError(_, why)) => anyhow::bail!(why),
         };
-        tell(st, "Continuing your session", &format!("{} reached its usage limit on \"{}\". {} goes on with it in Heron, and asks before it changes anything.", f.tool, f.title, begun.account));
+        tell(st, "Continuing your session", &format!("{} reached its usage limit on \"{}\". {} goes on with it, and asks before it changes anything. Open it from Activity.", f.tool, f.title, begun.account));
         return Ok(Some(begun.session_id));
     }
     Ok(None)

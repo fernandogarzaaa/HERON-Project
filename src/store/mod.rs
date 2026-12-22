@@ -883,6 +883,19 @@ mod tests {
         assert_eq!((checked, first_bad), (300, None), "two processes writing at once must not look like tampering");
     }
 
+    /// An in-memory store is one shared cache, where a table being written answered "table is locked"
+    /// to a reader at once. That failed `stopped_run_rehashes_without_a_notice` now and then in CI.
+    #[test]
+    fn an_in_memory_read_during_a_write_is_not_refused() {
+        let store = Store::in_memory().unwrap();
+        assert!(store.reader_pool_len() > 0);
+        store.audit("s", "t", "a", "d", "r");
+        let writer = store.db();
+        writer.execute_batch("BEGIN IMMEDIATE; INSERT INTO audit(ts, session_id, tool, args, decision) VALUES (1, 's', 't', '', 'd');").unwrap();
+        store.audit_log(10).unwrap();
+        writer.execute_batch("ROLLBACK").unwrap();
+    }
+
     #[test]
     fn an_activity_log_entry_waits_for_a_busy_database_instead_of_being_dropped() {
         let dir = tempfile::tempdir().unwrap();

@@ -356,6 +356,10 @@ pub struct AgentConfig {
     pub browser: String,
     /// Show the browser's window while Heron uses it (default: it works out of sight).
     pub browser_visible: bool,
+    /// When the window is not shown: keep a real window, minimized, instead of running headless, so
+    /// handing the browser to the owner shows that same window with its session and half-finished
+    /// sign-in, instead of starting a new browser.
+    pub browser_minimized: bool,
     /// Default working folder for the desktop app / web UI. Empty = ~/Heron.
     pub workspace: String,
     /// Understand meaning, not just shared words, when searching memory: runs a small model locally.
@@ -641,6 +645,7 @@ impl Default for AgentConfig {
             sandbox: "auto".into(),
             browser: String::new(),
             browser_visible: false,
+            browser_minimized: false,
             workspace: String::new(),
             neural_memory: false,
             ambient_context: true,
@@ -1130,7 +1135,8 @@ impl Config {
     }
 
     /// The key for `heron.db`. On macOS and Windows it is kept in the credential store. Where that
-    /// store cannot hold it, it is an owner-only `db.key` file in the Heron folder. Created once.
+    /// store cannot hold it, and for a home in the system's temporary folder, it is an owner-only
+    /// `db.key` file in the Heron folder. Created once.
     pub fn database_key(home: &Path) -> Result<String> {
         crate::test_isolation::refuse_real_data_dir(home);
         // macOS reports the same folder as /var and /private/var. The key must not change
@@ -1197,12 +1203,17 @@ impl Config {
             Err(_) => {}
         }
         let key = new_database_key();
-        let stored = vault_answer({
-            let home = home.to_path_buf();
-            let key = key.clone();
-            move || vault::set(&home, "heron_db_key", &key)
-        })
-        .unwrap_or(false);
+        // A temporary home keeps the key beside its database, so both go when the folder does. In the
+        // credential store it would stay for good. (Unit tests run in temporary homes against a
+        // stand-in store, and must see the path a real home takes.)
+        let throwaway = cfg!(not(test)) && crate::test_isolation::is_temporary(home);
+        let stored = !throwaway
+            && vault_answer({
+                let home = home.to_path_buf();
+                let key = key.clone();
+                move || vault::set(&home, "heron_db_key", &key)
+            })
+            .unwrap_or(false);
         if stored {
             let _ = std::fs::remove_file(&file);
             cache.insert(home.to_path_buf(), key.clone());
@@ -1349,7 +1360,7 @@ impl Config {
 
     /// Whether vault-only entries can be written here: an OS vault, or (tests only) the test vault.
     pub(crate) fn vault_available(&self) -> bool {
-        cfg!(any(target_os = "macos", windows)) || self.test_vault_enrolled()
+        (cfg!(any(target_os = "macos", windows)) && crate::test_isolation::may_write_vault()) || self.test_vault_enrolled()
     }
 
     /// Whether this home uses the in-memory test vault. Always false outside tests.
@@ -1741,6 +1752,9 @@ mod vault {
         if super::test_vault::enrolled(home) {
             return super::test_vault::write(home, name, value);
         }
+        if !crate::test_isolation::may_write_vault() {
+            return Err("a test run does not add to the OS credential store".into());
+        }
         let key = key(home, name);
         backend::write(&key, value).map_err(|error| format!("OS credential write rejected: {error}"))?;
         let saved = backend::read(&key).map_err(|error| format!("OS credential read-back failed after write: {error}"))?;
@@ -1986,6 +2000,7 @@ monthly_token_limit = 0              # the same, per calendar month
 routing = "auto"                     # send short, simple requests to fast_model when one is set; "off" = never
 browser = ""                         # empty = find Chrome/Edge/Chromium/Brave; a path; or "off"
 browser_visible = false              # true = show the browser window while Heron uses it
+browser_minimized = false            # true = a minimized window instead of headless, so a handoff keeps the same browser
 morning_brief = false                # local note at morning_brief_at; never calls a model
 morning_brief_at = "08:00"
 watch_next_meeting = false           # a note before the next event; calendar text stays data

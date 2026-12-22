@@ -1,0 +1,74 @@
+name: Identity models
+# Agent Link U10p: convert the pinned face and voice models to Core ML on Apple Silicon, check
+# parity against onnxruntime and compile them.
+#
+# On a pull request this only checks that the conversion works. The path filter compares the PR with
+# its base, so a branch that merely merges its base in does not start it. (A push filter would.)
+# Commits happen only when someone runs it by hand with "commit" ticked, and only to the claude/ or
+# feat/ branch they picked.
+on:
+  workflow_dispatch:
+    inputs:
+      commit:
+        description: "Commit the compiled models to the selected branch (claude/ or feat/ only)"
+        type: boolean
+        default: false
+  pull_request:
+    paths:
+      - packaging/macos/convert-identity-models.sh
+      - packaging/macos/identity/convert.py
+      - packaging/macos/identity/requirements.txt
+permissions:
+  contents: read
+concurrency:
+  group: identity-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  convert:
+    runs-on: macos-15
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - name: Select Xcode 26.3
+        run: sudo xcode-select --switch /Applications/Xcode_26.3.app/Contents/Developer
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Convert, check parity, compile
+        run: bash packaging/macos/convert-identity-models.sh --work "$RUNNER_TEMP/identity"
+      - name: Collect the changes as a patch
+        run: |
+          git add packaging/macos/identity macos/HeronMac/Tests/HeronCoreTests/Fixtures/identity-reference.json
+          git diff --cached --stat
+          git diff --cached --binary > "$RUNNER_TEMP/identity-models.patch"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: identity-models-patch
+          path: ${{ runner.temp }}/identity-models.patch
+          if-no-files-found: error
+          retention-days: 7
+  commit:
+    needs: convert
+    if: >-
+      github.event_name == 'workflow_dispatch' && inputs.commit &&
+      (startsWith(github.ref, 'refs/heads/claude/') || startsWith(github.ref, 'refs/heads/feat/'))
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: identity-models-patch
+          path: ${{ runner.temp }}
+      - name: Commit the compiled models
+        run: |
+          if [ ! -s "$RUNNER_TEMP/identity-models.patch" ]; then
+            echo "Models unchanged."
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git apply --index "$RUNNER_TEMP/identity-models.patch"
+          git commit -m "chore(identity): compiled Core ML identity models from convert-identity-models.sh"
+          git push origin "HEAD:${GITHUB_REF_NAME}"

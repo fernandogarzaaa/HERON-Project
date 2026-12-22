@@ -56,6 +56,8 @@ The ChatGPT and Claude websites and apps keep chats on their servers, so there i
 
 `POST /api/inherit/continue {"key": "codex:<id>"}` reads the file again, starts a conversation and returns it. A second call for the same, unchanged session returns the same conversation.
 
+The conversation has origin `proactive`, so it is held to the rules for work Heron proposed. It is listed in the activity log, not in the chat history.
+
 The first message holds Heron's fixed words, then the old session inside an outside-content block: title, folder, branch, why it stopped, changed files, and the messages that fit the budget. The model is told to look at the folder first, because files may have changed.
 
 ## Safety

@@ -763,3 +763,29 @@ extension ModelDecodingTests {
         XCTAssertNotNil(files[1].note)
     }
 }
+
+final class BrowserHandoffWireTests: XCTestCase {
+    func test_browserWaitingEventAndEndpoint() throws {
+        let start = #"{"seq":12,"session_id":"s1","run_id":"","type":"browser_waiting","waiting":{"session_id":"s1","reason":"captcha","site":"shop.example","since":1800000000}}"#
+        let e = try XCTUnwrap(CoreWire.envelope(Data(start.utf8)).event)
+        XCTAssertEqual(e.kind, .browserWaiting(BrowserWaiting(sessionID: "s1", reason: .captcha, site: "shop.example", since: 1_800_000_000)))
+        let end = #"{"seq":13,"session_id":"","run_id":"","type":"browser_waiting","waiting":null}"#
+        XCTAssertEqual(try XCTUnwrap(CoreWire.envelope(Data(end.utf8)).event).kind, .browserWaiting(nil))
+        let newer = #"{"waiting":{"session_id":"s2","reason":"something_new","site":"","since":1}}"#
+        XCTAssertEqual(try CoreWire.browserWaiting(Data(newer.utf8))?.reason, .signIn, "an unknown reason still gets a card")
+        XCTAssertNil(try CoreWire.browserWaiting(Data(#"{"owner":false,"waiting":null}"#.utf8)))
+    }
+
+    func test_savedLoginsDecodeAndEncode() throws {
+        let json = #"{"logins":[{"id":"work-github","label":"Work GitHub","site":{"origin":"https://github.com"},"vault":{"kind":"keychain","service":"github.com"}},{"id":"bank","label":"Bank","site":{"origin":"https://bank.example"},"vault":{"kind":"1password","item":"Bank","vault":"Private"}},{"id":"later","label":"Later","site":{"origin":"https://x.example"},"vault":{"kind":"hardware-token"}}]}"#
+        let logins = try CoreWire.savedLogins(Data(json.utf8))
+        XCTAssertEqual(logins, [
+            SavedLogin(id: "work-github", label: "Work GitHub", site: "https://github.com", vault: .keychain(service: "github.com", account: nil)),
+            SavedLogin(id: "bank", label: "Bank", site: "https://bank.example", vault: .onePassword(item: "Bank", vault: "Private")),
+        ], "a vault kind this app doesn't know is left out")
+        let body = CoreWire.savedLoginBody(logins[1])
+        XCTAssertEqual(body["id"] as? String, "bank")
+        XCTAssertEqual((body["site"] as? [String: String])?["origin"], "https://bank.example")
+        XCTAssertEqual((body["vault"] as? [String: String]) ?? [:], ["kind": "1password", "item": "Bank", "vault": "Private"])
+    }
+}

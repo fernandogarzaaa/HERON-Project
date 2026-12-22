@@ -5,7 +5,7 @@ Mac's camera, microphone and speakers. It notices when someone is at the desk, l
 answers out loud, and speaks first for three events: the morning brief, a meeting that starts in 5
 minutes, and urgent email.
 
-This page describes what Phases 1 and 2 shipped. The design is
+This page describes what Phases 1 and 2 shipped, and Phase 3's identity and "look at this". The design is
 [docs/designs/agent-link.md](../designs/agent-link.md). The threats and accepted risks are in
 [SECURITY_THREAT_MODEL.md](../engineering/SECURITY_THREAT_MODEL.md#agent-link).
 
@@ -23,15 +23,40 @@ This page describes what Phases 1 and 2 shipped. The design is
     triage, at most 3 an hour.
 *   **Controls.** Pause, Not now, quiet hours, screen lock and the switch itself.
 
-## What is not built yet
+## Identity and enrollment
 
-Phase 3 adds face and voice identity, enrollment and "look at this". Until then:
+*   **Enroll.** Settings › Agent Link › "Enroll my face and voice": about 10 seconds looking at the
+    camera, then three sentences read aloud. The app averages the embeddings (SFace for the face,
+    WeSpeaker ResNet34 for the voice, both as Core ML models in the app) and posts the two
+    templates once to `POST /api/link/enrollment`. Nothing else is kept: no frame, no audio.
+*   **Scores, not pictures.** For each phrase the app sends `evidence`: the face count range, the
+    one-face span around the phrase, the lowest face score over that span, one voice score, and the
+    enrollment version. Presence reports carry the latest one-face score. The core applies the
+    thresholds (face 0.45, voice 0.55, both estimates until measured).
+*   **Re-enroll and Delete.** A changed model, model pin or threshold makes the enrollment stale;
+    Settings says "Heron was updated: re-enroll…" and nothing is scored until then. "Delete my face
+    and voice data" removes the templates, and so does turning Agent Link off.
+*   **"Trust my verified voice"** (`link_owner_verdict`) is off, and the switch can't be turned on
+    until this Mac's false-accept and false-reject rates have been measured
+    ([measurement protocol](../spikes/agent-link-identity.md#measurement-protocol)). Until then a
+    verified turn is still outside content.
+*   Without the identity models in the app, Settings says so and nothing is scored.
 
-*   Nothing heard is ever the owner's. The core has no enrollment and the app sends no identity
-    evidence, so every spoken turn is `outside(no_evidence)`. Settings shows "Not enrolled: Heron
-    will ask before changing anything you say."
-*   "Owner alone" is never true, so spoken alerts say only their content-free line.
-*   No camera frame leaves the Mac.
+## Look at this
+
+"Heron, look at this" (typed or spoken) lets the agent call `camera_look`, which sends one camera
+frame to the model.
+
+*   **It always asks.** `camera_look` asks once only in every permission mode, with "Send one camera
+    frame to {provider}?". No allow rule, conversation grant or mode skips the card.
+*   **It refuses** with Agent Link off, in Talk and desk conversations (anyone in the room could have
+    asked), when the owner is not at the desk, and with a CLI provider, which can't take images.
+*   **One frame, once.** An approved look gets a single-use id that expires after 5 seconds. The app
+    takes the next camera frame, sends it as a JPEG (long edge at most 1,024 px), plays the shutter
+    sound and shows "Sent a frame" in the menu bar for 5 seconds. A late or second frame is refused.
+*   **Outside content.** The frame reaches the model once, labelled as outside content, and the
+    conversation is tainted from then on. It is never saved in the conversation or the database.
+    A provider that rejects images gets the turn again without it, and Heron says so.
 
 ## Turning it on
 
@@ -172,7 +197,7 @@ survives a restart. The menu shows "Muted until 10:42" while it holds.
 | Key | Default | Meaning |
 |---|---|---|
 | `agent_link` | false | The switch |
-| `link_owner_verdict` | false | "Trust my verified voice". Has no effect until Phase 3, because there is no enrollment |
+| `link_owner_verdict` | false | "Trust my verified voice". Needs an enrollment; the app keeps it off until the rates are measured |
 | `urgent_senders` | empty | Addresses smart triage treats as urgent when their mail passes DMARC |
 | `voice_engine`, `voice_id` | Kokoro `af_heart` when linked, else system | Heron's own voice |
 | `read_replies_aloud` | false | Read typed conversations aloud too |
@@ -191,6 +216,10 @@ All are on `GET` and `POST /api/settings`.
 | `POST /api/presence` | Face count | 400 malformed; 409 while off |
 | `POST /api/link/mute` | `{"minutes": n}`, 0 clears, at most 1,440 | 400 |
 | `POST /api/link/pause` | `{"paused": bool}` | 400 |
+| `GET /api/link/enrollment` | `{"enrolled": false, "owner_verdict"}` or the stored enrollment, with `stale` | none |
+| `POST /api/link/enrollment` | Face and voice templates with the model ids and pins | 400 malformed; 409 while off |
+| `DELETE /api/link/enrollment` | Deletes the templates | none |
+| `POST /api/voice/look/{id}` | One JPEG for an approved `camera_look` | 400 not a JPEG; 404 unknown id; 410 expired or already sent; 413 over 2 MiB |
 
 The old `POST /api/voice/wake` route and its `wake_listening` flag are removed.
 
@@ -211,7 +240,10 @@ The old `POST /api/voice/wake` route and its `wake_listening` flag are removed.
 | Mail sender and DMARC result | `sender` and `dmarc_pass` columns on mail rows | Same as mail |
 | Consent | UserDefaults `observe_consent:agent_link:1` | Until the switch goes off |
 | Audit rows | `desk utterance`, `link stop`, `link mute`, `speak first`, `mail triage`, with no text and no scores | Same as the audit log |
-| Face and voice templates | Not built (Phase 3) | |
+| Face and voice templates | kv `link:enrollment`, encrypted with the database key | Until Delete, Re-enroll or the switch goes off |
+| Face and voice scores | Each utterance's `evidence` and presence reports; core memory | Not stored |
+| Heard audio for voice scoring | App memory, the last 20 seconds | Overwritten as it goes; cleared when the switch goes off |
+| "Look at this" frame | App memory, then one request to the model | Dropped after that turn; never in the transcript or database |
 
 ## Tests
 
@@ -225,3 +257,11 @@ The old `POST /api/voice/wake` route and its `wake_listening` flag are removed.
     and `api_talk_utterance_when_link_off_is_outside` in `tests/integration.rs`.
 *   Mac app: `AgentLinkTests` in `macos/HeronMac/Tests/HeronUITests`, with fake camera,
     microphone, audio and core clients.
+*   Phase 3, core: `templates_are_encrypted`, `enrollment_stale_after_model_change`,
+    `delete_removes_templates`, `link_off_deletes_templates`, `presence_owner_decided_by_core_threshold`,
+    `camera_look_asks_in_every_mode`, `camera_look_refused_in_desk_session`, `camera_look_taints_session`,
+    `look_id_is_single_use_and_expires`, `frame_is_not_persisted`, `image_part_encodes_as_data_url`,
+    `cli_provider_refuses_images`, `vision_rejection_drops_frame`, and `api_look_at_this_end_to_end`.
+*   Phase 3, Mac app: the identity and look tests in `AgentLinkTests`, and `FbankTests` and
+    `CoreMLIdentityTests` in `HeronCoreTests`, which check the Swift fbank and the Core ML models
+    against the Python reference.

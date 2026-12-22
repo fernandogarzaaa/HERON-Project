@@ -141,8 +141,6 @@ public final class ChatStore {
     /// Shown under "Archived" in the sidebar once opened.
     public private(set) var archivedSessions: [SessionSummary] = []
     public private(set) var showsArchived = false
-    /// "Show scheduled runs": lists the conversations that schedules and automations made, which the core leaves out by default.
-    public private(set) var showsScheduled = false
     /// Select mode in the sidebar: rows toggle in and out of `selectedIDs` instead of opening.
     public private(set) var isSelecting = false
     public private(set) var selectedIDs: Set<String> = []
@@ -203,10 +201,16 @@ public final class ChatStore {
         self.now = now
     }
 
-    public var title: String { sessions.first { $0.id == currentSessionID }?.title ?? "New conversation" }
+    public var title: String {
+        if let listed = sessions.first(where: { $0.id == currentSessionID }) { return listed.title }
+        // A scheduled run is not in the list, so its name comes from the conversation itself.
+        if let opened, opened.id == currentSessionID, !opened.title.isEmpty { return opened.title }
+        return "New conversation"
+    }
+    @ObservationIgnored private var opened: (id: String, title: String)?
 
-    /// The owner's own conversations: everything that was not heard at the desk.
-    public var conversations: [SessionSummary] { sessions.filter { !$0.isHeardAtTheDesk } }
+    /// The owner's own conversations: not heard at the desk, and not a run of Heron's own (Activity lists those).
+    public var conversations: [SessionSummary] { sessions.filter { !$0.isHeardAtTheDesk && !$0.isHeronsOwnRun } }
     /// Talk and hands-free sessions. They are outside content and stay out of the owner's conversations.
     public var heardAtDesk: [SessionSummary] { sessions.filter(\.isHeardAtTheDesk) }
     public var canSend: Bool { !readOnlyTranscript && !composer.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && (!isRunning || team != nil) && liveApproval == nil }
@@ -242,7 +246,7 @@ public final class ChatStore {
     }
 
     public func loadSessions() async {
-        do { sessions = try await client.sessions(includeScheduled: showsScheduled) } catch { loadState = .failed(describe(error)) }
+        do { sessions = try await client.sessions(includeScheduled: false) } catch { loadState = .failed(describe(error)) }
     }
 
     // MARK: Sidebar actions
@@ -250,11 +254,6 @@ public final class ChatStore {
     public func toggleArchived() async {
         showsArchived.toggle()
         if showsArchived { await loadArchived() }
-    }
-
-    public func toggleScheduled() async {
-        showsScheduled.toggle()
-        await loadSessions()
     }
 
     // MARK: Select mode and bulk delete
@@ -396,6 +395,7 @@ public final class ChatStore {
                 projectBindingKnown = true
                 projectError = nil
             } catch { projectError = describe(error) }
+            opened = (id, detail.title)
             currentSessionID = id
             currentRunID = nil
             readOnlyTranscript = detail.isScheduledRun || readOnly == true
@@ -508,12 +508,18 @@ public final class ChatStore {
         replayHeldEvents()
     }
 
+    /// Face and voice scores for a Talk phrase, once the owner is enrolled (U10).
+    @ObservationIgnored public var spokenEvidence: (@MainActor (SpokenUtterance) async -> UtteranceEvidence?)?
+
     /// Sends one spoken turn to the utterance route. The core decides whose words they are and where they go.
     /// Words that are not provably the owner's run in a Talk session of their own, and the open conversation does
     /// not change. Only a turn the core puts in the open conversation (the owner's verified words, or Talk heard
     /// again while a Talk session is open) shows here, as `send` shows a typed message. The open conversation's
     /// events are held meanwhile, as in `send`, so a fast reply cannot land before its messages exist.
-    public func sendSpoken(_ utterance: SpokenUtterance) async throws -> UtteranceOutcome {
+
+    public func sendSpoken(_ phrase: SpokenUtterance) async throws -> UtteranceOutcome {
+        var utterance = phrase
+        if let spokenEvidence { utterance.evidence = await spokenEvidence(phrase) }
         // A Talk session is not the owner's conversation, so it is never named as the one a verified turn joins.
         let owners = sessions.first { $0.id == currentSessionID }?.isHeardAtTheDesk == true ? nil : currentSessionID
         awaitingStart = true
@@ -754,7 +760,7 @@ public final class ChatStore {
             if let sent = sentToTeam.firstIndex(of: words) { sentToTeam.remove(at: sent) } else { beginTurn(after: words) }
         case .teamTasks:
             Task { await loadTeam() }
-        case .usage, .model, .notice, .notification, .presence, .speak, .learned, .verdict, .resync, .feedbackTick, .contextPressure, .sessionHandoff:
+        case .usage, .model, .notice, .notification, .presence, .speak, .lookRequest, .learned, .verdict, .resync, .feedbackTick, .contextPressure, .sessionHandoff, .browserWaiting:
             break
         }
     }

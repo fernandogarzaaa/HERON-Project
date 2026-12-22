@@ -178,6 +178,8 @@ public final class AgentLinkStore {
 
     public let observer: PresenceObserver
     public let listener: DeskListener
+    /// Enrollment, face and voice scores, and "look at this" (U10).
+    public let identity: IdentityStore
 
     @ObservationIgnored private let client: any CoreClientProtocol
     @ObservationIgnored private let audio: AudioOut?
@@ -193,11 +195,13 @@ public final class AgentLinkStore {
     /// - Parameters:
     ///   - tickEvery: how often calls and an empty desk are looked at again. Nil in tests, which call `tick()` themselves.
     public init(client: any CoreClientProtocol, observer: PresenceObserver, listener: DeskListener, audio: AudioOut?,
-                permissions: any AgentLinkPermissions, watcher: any SessionWatching, defaults: UserDefaults = .standard,
-                now: @escaping () -> Date = Date.init, tickEvery: Duration? = .seconds(2)) {
+                permissions: any AgentLinkPermissions, watcher: any SessionWatching, identity: IdentityStore? = nil,
+                defaults: UserDefaults = .standard, now: @escaping () -> Date = Date.init, tickEvery: Duration? = .seconds(2)) {
         self.client = client
         self.observer = observer
         self.listener = listener
+        let identity = identity ?? IdentityStore(client: client, scorer: nil, voices: VoiceRing(), frames: nil)
+        self.identity = identity
         self.audio = audio
         self.permissions = permissions
         self.watcher = watcher
@@ -213,20 +217,45 @@ public final class AgentLinkStore {
         }
         listener.onStop = { [weak self] in self?.audio?.stop() }
         listener.onMuted = { [weak self] untilMs in self?.muted(untilMs: untilMs) }
+        // Only scores leave the Mac: presence carries the latest one-face score, a phrase its face span and voice score.
+        observer.identity = { [weak identity] in identity?.presenceScore() }
+        listener.evidence = { [weak identity] phrase in await identity?.evidence(for: phrase) }
     }
 
     /// The store the running app uses: the real camera, microphone, permissions and lock watcher. All of them are inert until
     /// the switch is on.
     public static func system(client: any CoreClientProtocol, audio: AudioOut, shared: SharedAudioEngine,
                               defaults: UserDefaults = .standard) -> AgentLinkStore {
-        let observer = PresenceObserver(source: CameraPresenceSource(), client: client, clock: { HostClock.nowMs() }, idleSeconds: {
+        let camera = CameraPresenceSource()
+        let observer = PresenceObserver(source: camera, client: client, clock: { HostClock.nowMs() }, idleSeconds: {
             CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: CGEventType(rawValue: ~0)!)
         })
         let permissions = SystemAgentLinkPermissions()
         let listener = DeskListener(capture: SystemDeskCapture(shared: shared), calls: CoreAudioCallDetector(screenRecording: permissions),
                                     client: client)
+        // Identity models ship in the app (Contents/Resources/identity). Without them nothing is scored or looked at, and
+        // Settings says so.
+        var scorer: CoreMLIdentityScorer?
+        var unavailable: String?
+        if let directory = CoreMLIdentityScorer.defaultDirectory() {
+            do { scorer = try CoreMLIdentityScorer(directory: directory) } catch {
+                unavailable = (error as? IdentityError)?.message ?? "Identity models couldn't be loaded."
+            }
+        }
+        var identityCamera: IdentityCamera?
+        let store = Holder()
+        if let scorer {
+            let tap = IdentityCamera(scorer: scorer) { faces, embedding, atMs in
+                Task { @MainActor in store.identity?.faceSampled(faces: faces, embedding: embedding, atMs: atMs) }
+            }
+            camera.frameTap = { pixels, faces in tap.process(pixels, faces: faces) }
+            identityCamera = tap
+        }
+        let identity = IdentityStore(client: client, scorer: scorer, voices: shared.heard, frames: identityCamera,
+                                     unavailable: unavailable, shutter: { NSSound(named: "Grab")?.play() })
+        store.identity = identity
         return AgentLinkStore(client: client, observer: observer, listener: listener, audio: audio,
-                              permissions: permissions, watcher: SystemSessionWatcher(), defaults: defaults)
+                              permissions: permissions, watcher: SystemSessionWatcher(), identity: identity, defaults: defaults)
     }
 
     // MARK: What the menu and Settings show
@@ -240,7 +269,8 @@ public final class AgentLinkStore {
     }
 
     public var statusText: String {
-        switch status {
+        if identity.showsSentAFrame { return "Sent a frame" }
+        return switch status {
         case .off: "Agent Link is off"
         case .paused: "Paused"
         case .locked: "Locked"
@@ -270,6 +300,7 @@ public final class AgentLinkStore {
         guard let core = try? await client.settings() else { return }
         urgentSenders = core.urgentSenders
         guard core.agentLink, !isOn else { return }
+        await identity.load()
         let missing = permissions.missing().filter(\.isRequired)
         guard defaults.bool(forKey: Self.consentKey), missing.isEmpty else {
             missingPermissions = missing
@@ -321,6 +352,7 @@ public final class AgentLinkStore {
         isOn = true
         screenRecordingOff = missing.contains(.screenRecording)
         begin()
+        await identity.load()
     }
 
     /// "Cancel" on the consent sheet.
@@ -346,6 +378,8 @@ public final class AgentLinkStore {
         screenRecordingOff = false
         defaults.removeObject(forKey: Self.consentKey)
         do { try await client.setAgentLink(false) } catch { self.error = describe(error) }
+        // The core deleted the face and voice templates with the switch.
+        identity.linkTurnedOff()
         try? await client.setLinkPaused(false)
     }
 
@@ -485,4 +519,10 @@ public final class AgentLinkStore {
         }
         return true
     }
+}
+
+/// Lets the camera's face callback reach the identity store made after it.
+@MainActor
+private final class Holder {
+    weak var identity: IdentityStore?
 }
