@@ -60,6 +60,7 @@ public final class AppModel {
     public let schedules: SchedulesStore
     public let activity: ActivityStore
     public let agents: AgentsStore
+    public let teams: TeamsStore
     /// "Always ask" rules, opened from the Activity screen.
     public let askRules: AskRulesStore
     /// The Memory screen's review sheet.
@@ -141,6 +142,7 @@ public final class AppModel {
         schedules = SchedulesStore(client: client)
         activity = ActivityStore(client: client)
         agents = AgentsStore(client: client)
+        teams = TeamsStore(client: client)
         askRules = AskRulesStore(client: client)
         memoryReview = MemoryReviewStore(client: client)
         recipes = RecipesStore(client: client)
@@ -428,6 +430,11 @@ public final class AppModel {
     public func resynchronize() async {
         if let id = chat.currentSessionID { await chat.open(id: id) }
         await approvals.load()
+        await sortLiveApprovals()
+    }
+
+    /// Shows what the open conversation waits on as its sheet, and the rest in the feed.
+    private func sortLiveApprovals() async {
         guard let live = try? await client.liveApprovals() else { return }
         var others: [ApprovalRequest] = []
         for request in live {
@@ -452,7 +459,9 @@ public final class AppModel {
         case .tasks: await tasks.load()
         case .schedules: await schedules.load()
         case .activity: await activity.load()
-        case .agents: await agents.load()
+        case .agents:
+            await agents.load()
+            await teams.load()
         case .runs: await runs.load()
         case .evolution: await evolution.load()
         }
@@ -474,6 +483,12 @@ public final class AppModel {
     public func openConversation(_ id: String) async {
         selection = .chat
         await chat.open(id: id)
+    }
+
+    /// Opens a team's chat, with what one of its bots may be waiting on: that event came before this chat was open.
+    public func openTeam(_ id: String) async {
+        await openConversation(id)
+        await sortLiveApprovals()
     }
 
     /// Schedules › History › Open transcript. A run whose conversation was deleted has nothing to open.

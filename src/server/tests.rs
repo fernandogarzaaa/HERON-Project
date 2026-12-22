@@ -997,6 +997,30 @@ use super::voice::MAX_SPEAK_CHARS;
     }
 
     #[tokio::test]
+    async fn a_message_to_a_working_team_joins_its_run() {
+        let h = harness(scripted(vec![]), true, |_| {}).await;
+        let gpt = scripted(vec![write("a.txt", "a"), Message::assistant("Saved.\n```team\n{\"finish\": true}\n```"), Message::assistant("Noted.\n```team\n{\"finish\": true}\n```")]);
+        let [a, b] = team_accounts(&h, gpt, scripted(vec![])).await;
+        let made = h.json("POST", "/teams", json!({"goal": "Go", "members": [{"account": a}, {"account": b}], "roles": {"lead": 0, "builder": 0, "reviewer": 1, "researcher": 1}})).await;
+        let chat = made["session_id"].as_str().unwrap();
+        let mut live = json!([]);
+        while live == json!([]) {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+            live = h.json("GET", "/approvals/live", Value::Null).await;
+        }
+        assert_eq!((live[0]["session_id"].as_str(), live[0]["bot"].as_str()), (Some(chat), Some("ChatGPT")));
+        assert_eq!(h.json("GET", &format!("/teams/{chat}"), Value::Null).await["turn"], 0);
+        let mut joined = h.chat(json!({"session_id": chat, "message": "Keep it short."})).await;
+        let first = joined.next().await.unwrap();
+        assert_eq!((first["type"].as_str(), first["id"].as_str(), &first["run_id"]), (Some("session"), Some(chat), &made["run_id"]));
+        assert_eq!(joined.next().await.unwrap()["type"], "team_message");
+        h.json("POST", "/approve", json!({"id": live[0]["id"], "decision": "once"})).await;
+        assert_eq!(types(&joined.all().await).last(), Some(&"run_end"));
+        assert!(team_run(&h, chat).await["turn"].is_null());
+        assert_eq!(chat_texts(&h, chat).iter().filter(|t| *t == "Keep it short.").count(), 1);
+    }
+
+    #[tokio::test]
     async fn a_bot_at_its_limit_carries_on_with_another_account() {
         let h = harness(scripted(vec![Message::assistant("Done here.\n```team\n{\"finish\": true}\n```")]), true, |_| {}).await;
         let [a, b] = team_accounts(&h, Arc::new(FailingLlm("429: You have hit your usage limit. Try again in 3 hours.")), scripted(vec![])).await;

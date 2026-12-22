@@ -19,6 +19,8 @@ public final class AgentsStore {
     /// False is "Same as Heron". True runs the agent on `draftModel`.
     public var draftOwnModel = false
     public var draftModel = ""
+    /// The model account it runs on. Empty is the provider Heron is set to.
+    public var draftAccount = ""
 
     public init(client: any CoreClientProtocol) { self.client = client }
 
@@ -57,6 +59,7 @@ public final class AgentsStore {
         draftVoice = VoiceCatalog.normalized(agent.voice)
         draftOwnModel = agent.model != nil
         draftModel = agent.model ?? ""
+        draftAccount = agent.account ?? ""
         saveError = nil
     }
 
@@ -87,7 +90,7 @@ public final class AgentsStore {
             return
         }
         do {
-            _ = try await client.editAgent(id: id, instructions: draftInstructions, ceiling: ceiling, voice: draftVoice, model: model)
+            _ = try await client.editAgent(id: id, instructions: draftInstructions, ceiling: ceiling, voice: draftVoice, model: model, account: draftAccount)
             editingID = nil
             saveError = nil
             await load()

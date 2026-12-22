@@ -1,0 +1,244 @@
+import Foundation
+import Observation
+import HeronCore
+
+/// The Agents screen's teams and model accounts: who can join a team, which role each bot gets and why,
+/// and adding, signing in to, checking and removing accounts.
+@MainActor
+@Observable
+public final class TeamsStore {
+    public struct Candidate: Identifiable, Equatable {
+        public var pick: TeamPick
+        public var name: String
+        public var note: String
+        public var blocked: String?
+        public var id: TeamPick { pick }
+    }
+
+    public let client: any CoreClientProtocol
+    public private(set) var teams: [TeamInfo] = []
+    public private(set) var accounts = ModelAccounts()
+    public private(set) var loadError: String?
+
+    // A new team
+    public var goal = ""
+    public private(set) var picks: [TeamPick] = []
+    public private(set) var plan: TeamPlan?
+    public var roles: TeamRoles?
+    public private(set) var teamError: String?
+    public private(set) var isStarting = false
+    @ObservationIgnored private var picksChosen = false
+
+    // A new account
+    /// `cli:<id>`, `key:<preset id>` or `key:other`.
+    public var draftKind = "" { didSet { if draftKind != oldValue { draftKindChanged() } } }
+    public var draftName = ""
+    public var draftModel = ""
+    public var draftKey = ""
+    public var draftURL = ""
+    public var draftSeparateLogin = false
+    public private(set) var accountError: String?
+
+    /// One line under an account: the last check, sign-in or skill check.
+    public private(set) var notes: [String: String] = [:]
+    public private(set) var busyAccounts: Set<String> = []
+    /// The open sign-in, with the page and the code to show.
+    public private(set) var signIn: ModelSignIn?
+    public var signInCode = ""
+    /// What an API key's provider listed, by account.
+    @ObservationIgnored private var listedModels: [String: [String]] = [:]
+
+    public init(client: any CoreClientProtocol) { self.client = client }
+
+    public func load() async {
+        do {
+            accounts = try await client.modelAccounts()
+            teams = try await client.teamList()
+            loadError = nil
+        } catch {
+            loadError = describe(error)
+        }
+        if draftKind.isEmpty, let first = accounts.clis.first { draftKind = "cli:" + first.id }
+    }
+
+    // MARK: A new team
+
+    public func candidates(agents: [NamedAgent], heronModel: String) -> [Candidate] {
+        let named = agents.filter { !$0.isDefault }.map { agent in
+            let account = accounts.accounts.first { $0.id == agent.account }
+            let model = agent.model ?? account?.model ?? ""
+            return Candidate(pick: .agent(agent.id), name: agent.name,
+                             note: "\(model.isEmpty ? "its default model" : model) · \(account?.name ?? "Heron's provider")", blocked: account?.blocked)
+        }
+        let own = accounts.accounts.map {
+            Candidate(pick: .account($0.id), name: $0.name, note: "\($0.model.isEmpty ? "its default model" : $0.model) · \($0.providerName)", blocked: $0.blocked)
+        }
+        return named + [Candidate(pick: .heron, name: "Heron's model", note: heronModel, blocked: nil)] + own
+    }
+
+    /// Keeps the picks among who is there now. The first time, it picks the owner's model accounts.
+    public func keepPicks(among candidates: [Candidate]) async {
+        let usable = candidates.filter { $0.blocked == nil }.map(\.pick)
+        if !picksChosen {
+            picks = Array(usable.filter { if case .account = $0 { true } else { false } }.prefix(4))
+        } else {
+            picks = picks.filter(usable.contains)
+        }
+        await replan()
+    }
+
+    public func setPicked(_ pick: TeamPick, _ on: Bool) async {
+        picksChosen = true
+        picks.removeAll { $0 == pick }
+        if on { picks.append(pick) }
+        await replan()
+    }
+
+    public var canStart: Bool {
+        (2...4).contains(picks.count) && !goal.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !isStarting
+    }
+
+    private func replan() async {
+        let asked = picks
+        plan = nil
+        roles = nil
+        teamError = nil
+        guard (2...4).contains(asked.count) else { return }
+        do {
+            let answer = try await client.planTeam(asked)
+            guard asked == picks else { return }
+            plan = answer
+            roles = answer.roles
+        } catch {
+            if asked == picks { teamError = describe(error) }
+        }
+    }
+
+    /// Starts the team and returns its chat.
+    public func start() async -> String? {
+        guard canStart else { return nil }
+        isStarting = true
+        defer { isStarting = false }
+        do {
+            let id = try await client.startTeam(goal: goal.trimmingCharacters(in: .whitespacesAndNewlines), picks: picks, roles: roles)
+            goal = ""
+            teamError = nil
+            return id
+        } catch {
+            teamError = describe(error)
+            return nil
+        }
+    }
+
+    // MARK: Accounts
+
+    /// The models to offer for an account: a command-line app's known ones, or what the key's provider lists.
+    public func models(for account: String) async -> [String] {
+        guard let found = accounts.accounts.first(where: { $0.id == account }) else { return [] }
+        if found.cli { return accounts.clis.first { $0.id == found.provider }?.models ?? [] }
+        if let known = listedModels[account] { return known }
+        let listed = (try? await client.checkModelAccount(id: account))?.models ?? []
+        if !listed.isEmpty { listedModels[account] = listed }
+        return listed
+    }
+
+    public var draftCLI: ModelAccounts.CLI? { accounts.clis.first { "cli:" + $0.id == draftKind } }
+    public var draftPreset: ModelAccounts.Preset? { accounts.presets.first { "key:" + $0.id == draftKind } }
+    /// A provider on this Mac, or one Heron has no preset for, needs its address.
+    public var draftNeedsURL: Bool { draftCLI == nil && (draftPreset?.keyPage.isEmpty ?? true) }
+
+    private func draftKindChanged() {
+        draftURL = draftPreset?.baseUrl ?? ""
+        draftSeparateLogin = false
+        accountError = nil
+    }
+
+    public func addAccount() async {
+        let typed = draftName.trimmingCharacters(in: .whitespacesAndNewlines)
+        let model = draftModel.trimmingCharacters(in: .whitespacesAndNewlines)
+        let draft: ModelAccountDraft
+        if let cli = draftCLI {
+            draft = ModelAccountDraft(name: typed.isEmpty ? cli.name : typed, provider: cli.id, model: model, separateLogin: draftSeparateLogin)
+        } else {
+            draft = ModelAccountDraft(name: typed.isEmpty ? (draftPreset?.name ?? "") : typed, provider: draftPreset?.provider ?? "http", model: model,
+                                      baseURL: draftURL.trimmingCharacters(in: .whitespacesAndNewlines), key: draftKey)
+        }
+        do {
+            _ = try await client.teams(.addAccount(draft))
+            draftName = ""
+            draftModel = ""
+            draftKey = ""
+            accountError = nil
+            await load()
+        } catch {
+            accountError = describe(error)
+        }
+    }
+
+    public func removeAccount(_ account: ModelAccount) async {
+        await work(on: account.id) {
+            _ = try await self.client.teams(.removeAccount(account.id))
+            await self.load()
+            return nil
+        }
+    }
+
+    public func check(_ account: ModelAccount) async {
+        await work(on: account.id) { try await self.client.checkModelAccount(id: account.id).sentence }
+    }
+
+    /// Asks the model Heron's eight short questions and waits for the marks.
+    public func testSkills(_ account: ModelAccount) async {
+        notes[account.id] = "Asking eight short questions…"
+        await work(on: account.id) {
+            var state = try await self.client.startSkillCheck(account: account.id)
+            while state.running {
+                try await Task.sleep(for: .seconds(2))
+                state = try await self.client.skillCheck(account: account.id)
+            }
+            if let error = state.error { throw CoreError.failed(error) }
+            await self.replan()
+            return state.sentence
+        }
+    }
+
+    /// Runs the provider's own sign-in and follows it until it ends.
+    public func signIn(to account: ModelAccount, method: ModelAccounts.SignInMethod) async {
+        signInCode = ""
+        await work(on: account.id) {
+            defer { self.signIn = nil }
+            var state = try await self.client.startModelSignIn(account: account.id, method: method.id)
+            while !state.isOver {
+                if self.signIn != state { self.signIn = state }
+                try await Task.sleep(for: .seconds(1))
+                do { state = try await self.client.modelSignIn(account: account.id) } catch CoreError.notFound {
+                    return "The sign-in was cancelled."
+                }
+            }
+            if state.phase == "failed" { throw CoreError.failed(state.error ?? "The sign-in did not finish.") }
+            return "Signed in."
+        }
+    }
+
+    public func sendSignInCode() async {
+        guard let account = signIn?.account else { return }
+        do {
+            _ = try await client.teams(.signInCode(account, signInCode.trimmingCharacters(in: .whitespacesAndNewlines)))
+            signInCode = ""
+        } catch {
+            notes[account] = describe(error)
+        }
+    }
+
+    public func cancelSignIn() async {
+        guard let account = signIn?.account else { return }
+        _ = try? await client.teams(.cancelSignIn(account))
+    }
+
+    /// One thing at a time for each account. What it returns, or why it failed, shows under the account.
+    private func work(on account: String, _ body: @MainActor () async throws -> String?) async {
+        guard busyAccounts.insert(account).inserted else { return }
+        defer { busyAccounts.remove(account) }
+        do { notes[account] = try await body() } catch { notes[account] = describe(error) }
+    }
+}

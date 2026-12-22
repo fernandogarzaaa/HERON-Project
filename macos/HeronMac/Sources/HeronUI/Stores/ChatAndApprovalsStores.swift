@@ -156,6 +156,10 @@ public final class ChatStore {
     public private(set) var projectError: String?
     private var projectBindingKnown = true
     public private(set) var messages: [ChatMessage] = []
+    /// The team at work in this conversation, when it is a team chat.
+    public private(set) var team: TeamInfo?
+    /// What the owner sent to a working team, until the team's stream repeats it.
+    @ObservationIgnored private var sentToTeam: [String] = []
     public var composer = ""
     /// The composer chip. An empty send still names Heron, so a later message can leave a named agent.
     public private(set) var selectedAgentID = NamedAgent.defaultID
@@ -205,7 +209,7 @@ public final class ChatStore {
     public var conversations: [SessionSummary] { sessions.filter { !$0.isHeardAtTheDesk } }
     /// Talk and hands-free sessions. They are outside content and stay out of the owner's conversations.
     public var heardAtDesk: [SessionSummary] { sessions.filter(\.isHeardAtTheDesk) }
-    public var canSend: Bool { !readOnlyTranscript && !composer.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !isRunning && liveApproval == nil }
+    public var canSend: Bool { !readOnlyTranscript && !composer.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && (!isRunning || team != nil) && liveApproval == nil }
 
     /// The composer chip. Sending names this agent, which beats an `@Name` at the start of the message.
     public func select(_ agent: NamedAgent) {
@@ -225,13 +229,15 @@ public final class ChatStore {
 
     /// The composer's placeholder while a run waits for an answer.
     public var composerPlaceholder: String {
-        liveApproval != nil ? "Heron is waiting for your answer above." : "Ask Heron anything"
+        if liveApproval != nil { return "Heron is waiting for your answer above." }
+        return team == nil ? "Ask Heron anything" : "Message the team, or @name"
     }
 
     /// "Thinking. Esc stops Heron." until a step or text shows, then the latest step ("Reading your calendar…").
     public var runStatusLine: String? {
         guard isRunning, let last = messages.last, last.role == .assistant, last.text.isEmpty else { return nil }
         if let step = last.steps.last(where: { $0.status == .running }) { return step.sentence }
+        if let team, let turn = team.turn, team.members.indices.contains(turn) { return "\(team.members[turn].name) is working. Esc stops the team." }
         return "Thinking. Esc stops Heron."
     }
 
@@ -408,7 +414,12 @@ public final class ChatStore {
                     loaded.append(ChatMessage(id: "cut-\(loaded.count)", role: .assistant, text: "", steps: [], finished: true, error: .cutOff))
                 }
             }
+            // The turn under way streams into a message of its own.
+            if detail.isTeam && detail.busy { loaded.append(ChatMessage(id: "team-\(loaded.count)", role: .assistant, text: "", steps: [], finished: false, error: nil)) }
             messages = loaded
+            sentToTeam = []
+            team = nil
+            if detail.isTeam { await loadTeam() }
             isRunning = detail.busy
             isOutsideContent = detail.tainted
             outsideSource = nil
@@ -427,6 +438,7 @@ public final class ChatStore {
         currentSessionID = nil
         currentRunID = nil
         messages = []
+        team = nil
         isRunning = false
         liveApproval = nil
         isOutsideContent = false
@@ -477,8 +489,8 @@ public final class ChatStore {
             remember(agent: agent, ofRun: start.runID)
             currentSessionID = start.sessionID
             currentRunID = start.runID
-            messages.append(ChatMessage(id: "u-\(messages.count)", role: .user, text: body, steps: [], finished: true, error: nil))
-            messages.append(ChatMessage(id: "a-\(messages.count)", role: .assistant, text: "", steps: [], finished: false, error: nil))
+            if team != nil && isRunning { sentToTeam.append(body) }
+            beginTurn(after: body)
             isRunning = true
             if text == nil { composer = "" }
             replayHeldEvents()
@@ -516,13 +528,25 @@ public final class ChatStore {
         if case .started(_, let runID) = outcome { remember(agent: agent, ofRun: runID) }
         if case .started(let verdict, let runID) = outcome, verdict.sessionID == currentSessionID {
             currentRunID = runID
-            messages.append(ChatMessage(id: "u-\(messages.count)", role: .user, text: utterance.text, steps: [], finished: true, error: nil))
-            messages.append(ChatMessage(id: "a-\(messages.count)", role: .assistant, text: "", steps: [], finished: false, error: nil))
+            beginTurn(after: utterance.text)
             isRunning = true
         }
         replayHeldEvents()
         await loadSessions()
         return outcome
+    }
+
+    /// The owner's words, then an empty reply for what comes next.
+    private func beginTurn(after words: String) {
+        mutateAssistant { $0.finished = true }
+        messages.append(ChatMessage(id: "u-\(messages.count)", role: .user, text: words, steps: [], finished: true, error: nil))
+        messages.append(ChatMessage(id: "a-\(messages.count)", role: .assistant, text: "", steps: [], finished: false, error: nil))
+    }
+
+    /// Reads the open team chat's bots and tasks.
+    private func loadTeam() async {
+        guard let id = currentSessionID, let loaded = try? await client.team(id: id), id == currentSessionID else { return }
+        team = loaded
     }
 
     /// The agent `runID` was started with from this app. Nil for a run started elsewhere.
@@ -702,6 +726,19 @@ public final class ChatStore {
         case .runEnd:
             endRun()
             Task { await loadSessions() }
+            if team != nil { Task { await loadTeam() } }
+        case .teamTurn(let bot):
+            isRunning = true
+            let turn = team?.members.firstIndex { $0.name == bot }
+            team?.turn = turn
+            // A reply that is still empty is this bot's.
+            if let last = messages.last, last.role == .assistant, last.text.isEmpty, last.steps.isEmpty { break }
+            mutateAssistant { $0.finished = true }
+            messages.append(ChatMessage(id: "team-\(messages.count)", role: .assistant, text: "", steps: [], finished: false, error: nil))
+        case .teamMessage(let words):
+            if let sent = sentToTeam.firstIndex(of: words) { sentToTeam.remove(at: sent) } else { beginTurn(after: words) }
+        case .teamTasks:
+            Task { await loadTeam() }
         case .usage, .model, .notice, .notification, .presence, .speak, .learned, .verdict, .resync, .feedbackTick, .contextPressure, .sessionHandoff:
             break
         }

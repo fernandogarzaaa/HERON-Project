@@ -72,6 +72,15 @@ pub const PRESETS: &[Preset] = &[
     Preset { id: "lmstudio", name: "LM Studio (this computer)", provider: "http", base_url: "http://localhost:1234/v1", key_page: "" },
 ];
 
+/// Model names to offer for a CLI, which cannot list its own. Any other name can be typed.
+pub fn suggested_models(provider: &str) -> &'static [&'static str] {
+    match provider {
+        "claude-cli" => &["claude-fable-5-2", "claude-opus-5-6", "claude-sonnet-5-6", "claude-haiku-5-5"],
+        "codex-cli" => &["gpt-6.3-astra", "gpt-6-astra", "gpt-5.6-sol", "gpt-5.6-terra"],
+        _ => &[],
+    }
+}
+
 pub fn list(store: &Store) -> Result<Vec<Account>> {
     match store.kv_read(KEY)? {
         None => Ok(vec![]),
@@ -511,6 +520,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let cfg = Config { home: dir.path().join("home"), ..Default::default() };
         cfg.ensure_home().unwrap();
+        cfg.enroll_test_vault();
         (dir, cfg, Store::in_memory().unwrap())
     }
 
@@ -564,9 +574,11 @@ mod tests {
 
     #[test]
     fn a_separate_login_has_its_own_refused_folder_and_goes_with_the_account() {
-        let (_d, mut cfg, store) = home();
+        let (dir, mut cfg, store) = home();
+        let main_login = dir.path().join("main-login");
+        std::fs::create_dir_all(&main_login).unwrap();
         cfg.llm.provider = "claude-cli".into();
-        cfg.llm.cli_config_dir = "/tmp/heron-test-main-login".into();
+        cfg.llm.cli_config_dir = main_login.to_string_lossy().into();
         let a = create(&cfg, &store, &Draft { name: "Second Claude".into(), provider: "claude-cli".into(), separate_login: true, ..Default::default() }).unwrap();
         ensure_login_dir(&cfg, &a).unwrap();
         let on = config_for(&cfg, &a, Some("claude-opus-5-6"));
@@ -574,7 +586,7 @@ mod tests {
         let own = login_dir(&cfg, &a);
         assert_eq!(on.llm.cli_config_dir, own.to_string_lossy());
         let roots = crate::permissions::ReadRoots::of(&on);
-        for path in [own.as_path(), std::path::Path::new("/tmp/heron-test-main-login")] {
+        for path in [own.as_path(), main_login.as_path()] {
             assert!(roots.refused_paths().iter().any(|r| path.starts_with(r)), "{} stays refused", path.display());
         }
         remove(&cfg, &store, &a.id).unwrap();
@@ -611,7 +623,7 @@ mod tests {
         note_limited(&store, &a.id, now + 500).unwrap();
         note_limited(&store, &a.id, now + 100).unwrap();
         assert_eq!(limited_until(&store, &a.id), Some(now + 500), "an earlier time does not shorten it");
-        assert_eq!(ids(), [b.id.clone()]);
+        assert_eq!(ids(), std::slice::from_ref(&b.id));
         store.kv_set(&format!("account_limit:{}", a.id), &(now - 1).to_string()).unwrap();
         assert_eq!(ids().len(), 2);
     }

@@ -1,8 +1,7 @@
 {
   "busy": false,
-  "id": "d7b37882d0ad",
+  "id": "09e1494d5aba",
   "interrupted": false,
-  "origin": "user",
   "messages": [
     {
       "content": "Save a plan as plan.md",
@@ -16,7 +15,7 @@
             "arguments": "{\"content\":\"# Plan\\n\\n1. Connect a real model in Settings\\n2. Ask Heron for the real plan\\n\",\"path\":\"plan.md\"}",
             "name": "write_file"
           },
-          "id": "call_c29142fee4f44a15a4097848e0210174",
+          "id": "call_0ace0e9343d54d12bcf0dd9c77e8ed17",
           "type": "function"
         }
       ]
@@ -24,12 +23,14 @@
     {
       "content": "wrote 75 bytes to plan.md",
       "role": "tool",
-      "tool_call_id": "call_c29142fee4f44a15a4097848e0210174"
+      "tool_call_id": "call_0ace0e9343d54d12bcf0dd9c77e8ed17"
     },
     {
       "content": "Done. Here is the result:\n\n```\nwrote 75 bytes to plan.md\n```",
       "role": "assistant"
     }
   ],
+  "origin": "user",
+  "team": false,
   "title": "Save a plan as plan.md"
 }

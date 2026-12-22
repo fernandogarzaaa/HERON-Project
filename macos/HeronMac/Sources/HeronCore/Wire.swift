@@ -101,8 +101,9 @@ public enum CoreWire {
     public static func session(_ data: Data) throws -> SessionDetail {
         struct Call: Decodable { struct Fn: Decodable { var name: String; var arguments: String? }; var id: String; var function: Fn }
         struct Raw: Decodable { var role: String; var content: String?; var toolCalls: [Call]?; var toolCallId: String? }
-        struct DTO: Decodable { var id: String; var title: String; var messages: [Raw]; var busy: Bool; var interrupted: Bool; var tainted: Bool?; var origin: String? }
+        struct DTO: Decodable { var id: String; var title: String; var messages: [Raw]; var busy: Bool; var interrupted: Bool; var tainted: Bool?; var origin: String?; var team: Bool? }
         let d = try decode(DTO.self, data)
+        let isTeam = d.team ?? false
 
         var out: [SessionMessage] = []
         // Where each call's step lives, to attach its result: (message index in `out`, step index).
@@ -119,7 +120,8 @@ public enum CoreWire {
                                  ok: nil, durationMs: nil, untrusted: false)
                 }
                 let text = raw.content ?? ""
-                if lastWasAssistant, var previous = out.popLast() {
+                // In a team chat each message is another bot's.
+                if lastWasAssistant, !isTeam, var previous = out.popLast() {
                     if !text.isEmpty { previous.content += previous.content.isEmpty ? text : "\n\n" + text }
                     previous.toolCalls += steps
                     out.append(previous)
@@ -137,7 +139,7 @@ public enum CoreWire {
                 break
             }
         }
-        return SessionDetail(id: d.id, title: d.title, messages: out, busy: d.busy, interrupted: d.interrupted, tainted: d.tainted ?? false, origin: d.origin ?? SessionSummary.typedOrigin)
+        return SessionDetail(id: d.id, title: d.title, messages: out, busy: d.busy, interrupted: d.interrupted, tainted: d.tainted ?? false, origin: d.origin ?? SessionSummary.typedOrigin, isTeam: isTeam)
     }
 
     /// "write file · plan.md": the tool's name in words and its first argument, since the transcript has no summary.
@@ -384,12 +386,13 @@ public enum CoreWire {
         var modeCeiling: String
         var voice: AgentVoiceDTO?
         var model: String?
+        var account: String?
 
         func agent() throws -> NamedAgent {
             let voice = AgentVoice(engine: filled(voice?.engine) ?? AgentVoice.kokoro,
                                    voiceID: filled(voice?.voiceId) ?? AgentVoice.defaultVoiceID)
             return NamedAgent(id: id, name: name, callNames: callNames ?? [], instructions: instructions ?? "",
-                              modeCeiling: try CoreWire.mode(modeCeiling), voice: voice, model: filled(model))
+                              modeCeiling: try CoreWire.mode(modeCeiling), voice: voice, model: filled(model), account: filled(account))
         }
     }
 
@@ -731,7 +734,7 @@ public enum CoreWire {
                                           detail: o["detail"] as? String ?? "", alwaysRule: o["always_rule"] as? String,
                                           canAlways: o["can_always"] as? Bool ?? false, canSession: o["can_session"] as? Bool ?? false,
                                           tainted: o["tainted"] as? Bool ?? false, outsideSource: o["outside_source"] as? String,
-                                          reason: o["reason"] as? String, sessionID: sessionID)
+                                          reason: o["reason"] as? String ?? (o["bot"] as? String).map { "\($0) is asking." }, sessionID: sessionID)
             return make(.approval(request))
         case "approval_resolved": return make(.approvalResolved(id: try str("id"), decision: try str("decision")))
         case "approval_parked": return make(.approvalParked(id: try str("id"), parkedID: try int("parked_id")))
@@ -750,6 +753,9 @@ public enum CoreWire {
         case "error":
             return make(.error(message: o["message"] as? String ?? "", code: o["code"] as? String, provider: o["provider"] as? String, version: o["version"] as? String, login: o["login"] as? String, hint: o["hint"] as? String))
         case "run_end": return make(.runEnd)
+        case "team_turn": return make(.teamTurn(bot: try str("bot")))
+        case "team_message": return make(.teamMessage(try str("text")))
+        case "team_tasks": return make(.teamTasks)
         case "feedback_tick":
             return make(.feedbackTick(iteration: optionalInt("iteration") ?? 0, verdict: o["verdict"] as? String ?? "", status: o["status"] as? String ?? ""))
         case "context_pressure":
