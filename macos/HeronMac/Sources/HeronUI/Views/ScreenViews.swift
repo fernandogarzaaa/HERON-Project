@@ -95,7 +95,10 @@ struct TodayView: View {
             Spacer(minLength: Spacing.s4)
             Button("Prep my day") { Task { await model.prepMyDay() } }.buttonStyle(HButtonStyle(.primary))
         }
-        .heronCard()
+        .padding(.horizontal, Spacing.s5).padding(.vertical, Spacing.s4)
+        // The tinted card of the approved Today design: the one thing on the page that invites a click.
+        .background(RoundedRectangle(cornerRadius: Radius.card, style: .continuous).fill(theme.accentSoft))
+        .overlay { if theme.increasedContrast { RoundedRectangle(cornerRadius: Radius.card, style: .continuous).stroke(theme.cardBorder, lineWidth: theme.cardBorderWidth) } }
     }
 
     private var eventsPanel: some View {
