@@ -14,11 +14,18 @@ final class WatchTests: XCTestCase {
         private var afterRead: FrontWindow?
         let canReadTitles = true
         let canReadScreen = false
+        let canReadKeys = true
+        private var keys = ""
+        private var on = false
+        var isListening: Bool { lock.withLock { on } }
+        func type(_ text: String) { lock.withLock { if on { keys += text } } }
+        func listen(_ on: Bool) { lock.withLock { self.on = on; if !on { keys = "" } } }
+        func typed(into pid: Int32) -> String { lock.withLock { defer { keys = "" }; return keys } }
 
         func show(_ w: FrontWindow?, afterRead next: FrontWindow? = nil) { lock.withLock { window = w; afterRead = next } }
         var wordReads: Int { lock.withLock { reads } }
         var asked: [Bool] { lock.withLock { requests } }
-        func requestAccess(screen: Bool) { lock.withLock { requests.append(screen) } }
+        func requestAccess(screen: Bool, keys: Bool) { lock.withLock { requests.append(screen) } }
         func front() async -> FrontWindow? { lock.withLock { window } }
         func words(in window: FrontWindow) async -> String? {
             lock.withLock {
@@ -88,6 +95,29 @@ final class WatchTests: XCTestCase {
         XCTAssertEqual(probe.wordReads, 2, "a window without a title may be a private one")
     }
 
+    func testTypingCountsOnlyWhileOneAllowedWindowStaysInFront() async {
+        let probe = FakeProbe(), watcher = Watcher(probe: probe)
+        let on = WatchSettings(keys: true)
+        probe.show(sheet)
+        await watcher.look(on, now: 100)
+        probe.type("harbor")
+        await watcher.look(on, now: 105)
+        probe.type("lost")
+        probe.show(mail)
+        await watcher.look(on, now: 110)
+        let seen = await watcher.take()
+        XCTAssertEqual(seen.map(\.typed), ["harbor"], "what was typed around a change of window belongs to neither")
+        probe.show(FrontWindow(app: "1Password", bundle: "com.1password.1password", title: "Vault"))
+        await watcher.look(on, now: 115)
+        XCTAssertFalse(probe.isListening)
+        probe.show(FrontWindow(app: "Safari", bundle: "com.apple.Safari", title: ""))
+        await watcher.look(on, now: 120)
+        XCTAssertFalse(probe.isListening, "a window without a title may be a private one")
+        probe.show(sheet)
+        await watcher.look(WatchSettings(apps: true), now: 125)
+        XCTAssertFalse(probe.isListening, "typing has its own switch")
+    }
+
     func testASwitchExplainsItselfBeforeItTurnsOnAndForgetTurnsAllOff() async {
         let client = PreviewCoreClient(), probe = FakeProbe()
         let store = WatchStore(client: client, probe: probe)
@@ -116,6 +146,7 @@ final class WatchTests: XCTestCase {
     func testConsentSaysWhatLeavesTheMac() {
         XCTAssertTrue(WatchStore.consent(.apps).contains { $0.contains("go to your model provider") })
         XCTAssertTrue(WatchStore.consent(.screen).contains { $0.contains("not sent to your model provider") })
+        XCTAssertTrue(WatchStore.consent(.keys).contains { $0.contains("not sent to your model provider") })
     }
 
     func testTheMenuBarSaysHeronIsWatching() {

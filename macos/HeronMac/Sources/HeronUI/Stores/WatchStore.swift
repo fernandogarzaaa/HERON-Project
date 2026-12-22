@@ -6,7 +6,7 @@ import HeronCore
 @MainActor
 @Observable
 public final class WatchStore {
-    public enum Switch: String, Sendable, Identifiable { case apps, screen; public var id: String { rawValue } }
+    public enum Switch: String, Sendable, Identifiable { case apps, screen, keys; public var id: String { rawValue } }
 
     /// Nil until the core has answered.
     public private(set) var settings: WatchSettings?
@@ -16,6 +16,7 @@ public final class WatchStore {
     /// macOS permissions the running switches still need.
     public private(set) var missingTitles = false
     public private(set) var missingScreen = false
+    public private(set) var missingKeys = false
 
     /// Heron itself is paused: nothing is watched.
     @ObservationIgnored public var isHeronPaused: () -> Bool = { false }
@@ -47,7 +48,7 @@ public final class WatchStore {
 
     /// Turning a switch on explains itself first; off is at once.
     public func set(_ which: Switch, _ on: Bool) async {
-        if on { asking = which } else { await change(which == .apps ? WatchChange(apps: false) : WatchChange(screen: false)) }
+        if on { asking = which } else { await change(Self.change(which, false)) }
     }
 
     public func cancel() { asking = nil }
@@ -55,16 +56,32 @@ public final class WatchStore {
     public func confirm() async {
         guard let which = asking else { return }
         asking = nil
-        // Words are only read from a window whose title is known, so the screen switch needs both permissions.
-        probe?.requestAccess(screen: which == .screen)
-        await change(which == .apps ? WatchChange(apps: true) : WatchChange(screen: true))
+        // Words and typing are only taken from a window whose title is known, so those switches need Accessibility too.
+        probe?.requestAccess(screen: which == .screen, keys: which == .keys)
+        await change(Self.change(which, true))
+    }
+
+    private static func change(_ which: Switch, _ on: Bool) -> WatchChange {
+        switch which {
+        case .apps: WatchChange(apps: on)
+        case .screen: WatchChange(screen: on)
+        case .keys: WatchChange(keys: on)
+        }
+    }
+
+    public func isOn(_ which: Switch) -> Bool {
+        switch which {
+        case .apps: settings?.apps ?? false
+        case .screen: settings?.screen ?? false
+        case .keys: settings?.keys ?? false
+        }
     }
 
     public func pause(_ pause: WatchChange.Pause) async { await change(WatchChange(pause: pause)) }
 
     public func setExcluded(_ bundles: [String]) async { await change(WatchChange(exclude: bundles)) }
 
-    /// Turns both switches off and deletes everything recorded.
+    /// Turns every switch off and deletes everything recorded.
     public func forget() async {
         loop?.cancel()
         loop = nil
@@ -94,9 +111,10 @@ public final class WatchStore {
     }
 
     public func refreshPermissions() {
-        guard let probe, isOn else { missingTitles = false; missingScreen = false; return }
+        guard let probe, isOn else { missingTitles = false; missingScreen = false; missingKeys = false; return }
         missingTitles = !probe.canReadTitles
         missingScreen = settings?.screen == true && !probe.canReadScreen
+        missingKeys = settings?.keys == true && !probe.canReadKeys
     }
 
     private func run() async {
@@ -128,7 +146,13 @@ public final class WatchStore {
         do { try await client.sendVisits(visits) } catch { await watcher.putBack(visits) }
     }
 
-    public static func title(_ s: Switch) -> String { s == .apps ? "Apps and windows" : "Words on the screen" }
+    public static func title(_ s: Switch) -> String {
+        switch s {
+        case .apps: "Apps and windows"
+        case .screen: "Words on the screen"
+        case .keys: "What you type"
+        }
+    }
 
     /// What the owner agrees to, one sentence each.
     public static func consent(_ s: Switch) -> [String] {
@@ -146,6 +170,13 @@ public final class WatchStore {
             "Heron takes out card numbers, codes and passwords it recognises, but it can miss some.",
             "The words are encrypted on this Mac and deleted after 14 days.",
             "macOS will ask you to allow Accessibility and Screen Recording.",
+        ]
+        case .keys: [
+            "Heron records the text you type, in every app it doesn't leave out. That can include private messages.",
+            "Password fields are never recorded. Heron takes out card numbers, codes and passwords it recognises elsewhere, but it can miss some.",
+            "The text decides which of your emails and tasks your work is about. It is not sent to your model provider.",
+            "It is encrypted on this Mac and deleted after 14 days.",
+            "macOS will ask you to allow Accessibility and Input Monitoring.",
         ]
         }
     }

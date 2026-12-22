@@ -1,5 +1,5 @@
-//! What the owner does on this Mac: which app and window is in front and, with its own switch, the words on
-//! the screen. The Mac app records it (`HeronCore/Observing`); this module keeps it, finds the work in hand and
+//! What the owner does on this Mac: which app and window is in front and, each with its own switch, the words on
+//! the screen and what is typed. The Mac app records it (`HeronCore/Observing`); this module keeps it, finds the work in hand and
 //! the routines in it, and turns those into evidence for suggestion cards.
 //! See docs/designs/heron-harness2.md §8.
 //!
@@ -9,7 +9,7 @@
 //!   whatever the app sent;
 //! - app names, titles and words are sealed with the key of `heron.db`, in a file of their own that no backup
 //!   copies, and are deleted after 14 days;
-//! - the words on the screen never leave this module. They only decide which of the owner's own emails and tasks
+//! - the words on the screen and the typed text never leave this module. They only decide which of the owner's own emails and tasks
 //!   the work in hand is about. Cards are made from app names, window titles and minutes.
 
 use crate::proactive::evidence::{sender_of, Evidence, Source};
@@ -61,6 +61,7 @@ const PRIVATE_TITLES: &[&str] = &[
 pub struct Settings {
     pub apps: bool,
     pub screen: bool,
+    pub keys: bool,
     /// Nothing is recorded before this time; `i64::MAX` until the owner resumes.
     pub paused_until: i64,
     /// Bundle ids the owner added to the fixed list.
@@ -77,7 +78,7 @@ impl Settings {
     }
 
     pub fn on(&self) -> bool {
-        self.apps || self.screen
+        self.apps || self.screen || self.keys
     }
 
     fn records(&self, now: i64) -> bool {
@@ -107,6 +108,9 @@ pub struct Visit {
     /// The words on the screen, when that switch is on.
     #[serde(default)]
     pub text: String,
+    /// What was typed in it, when that switch is on.
+    #[serde(default)]
+    pub typed: String,
 }
 
 /// The sealed part of a row, without the words, which only the work in hand needs.
@@ -156,7 +160,7 @@ impl Log {
         // `secure_delete` overwrites what retention removes.
         db.execute_batch(
             "PRAGMA secure_delete=ON;
-             CREATE TABLE IF NOT EXISTS visits(id INTEGER PRIMARY KEY, start INTEGER NOT NULL, end INTEGER NOT NULL, window TEXT NOT NULL, words TEXT NOT NULL);
+             CREATE TABLE IF NOT EXISTS visits(id INTEGER PRIMARY KEY, start INTEGER NOT NULL, end INTEGER NOT NULL, window TEXT NOT NULL, words TEXT NOT NULL, typed TEXT NOT NULL);
              CREATE INDEX IF NOT EXISTS visits_end ON visits(end);",
         )?;
         Ok(Log { db, key: crate::config::Config::database_key(home)? })
@@ -185,14 +189,28 @@ impl Log {
             }
             let window = Window { app: clean(&v.app, 80), bundle: clean(&v.bundle, 160), title: clean(&v.title, MAX_TITLE) };
             let words = if settings.screen { clean(&v.text, MAX_TEXT) } else { String::new() };
-            let last = self.db.query_row("SELECT id, end, window FROM visits ORDER BY id DESC LIMIT 1", [], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?, r.get::<_, String>(2)?))).ok();
-            let same = last.filter(|(_, end, sealed)| {
+            let typed = if settings.keys { clean(&v.typed, MAX_TEXT) } else { String::new() };
+            let last = self.db.query_row("SELECT id, end, window, typed FROM visits ORDER BY id DESC LIMIT 1", [], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?, r.get::<_, String>(2)?, r.get::<_, String>(3)?))).ok();
+            let same = last.filter(|(_, end, sealed, _)| {
                 (0..=JOIN_SECS).contains(&(v.start - end)) && self.window(sealed).is_some_and(|w| w.bundle == window.bundle && w.title == window.title)
             });
             match same {
-                Some((id, ..)) if words.is_empty() => self.db.execute("UPDATE visits SET end=?2 WHERE id=?1", params![id, v.end])?,
-                Some((id, ..)) => self.db.execute("UPDATE visits SET end=?2, words=?3 WHERE id=?1", params![id, v.end, self.seal(&words)?])?,
-                None => self.db.execute("INSERT INTO visits(start, end, window, words) VALUES(?1,?2,?3,?4)", params![v.start, v.end, self.seal(&serde_json::to_string(&window)?)?, self.seal(&words)?])?,
+                Some((id, _, _, before)) => {
+                    // The newest words on the screen stand for the visit; typing adds up, and a code split over
+                    // two uploads is caught by cleaning the whole.
+                    if !typed.is_empty() {
+                        let all = format!("{}{}", crate::fieldcrypt::try_open(&self.key, &before).unwrap_or_default(), v.typed);
+                        self.db.execute("UPDATE visits SET typed=?2 WHERE id=?1", params![id, self.seal(&clean(&all, MAX_TEXT))?])?;
+                    }
+                    if !words.is_empty() {
+                        self.db.execute("UPDATE visits SET words=?2 WHERE id=?1", params![id, self.seal(&words)?])?;
+                    }
+                    self.db.execute("UPDATE visits SET end=?2 WHERE id=?1", params![id, v.end])?
+                }
+                None => self.db.execute(
+                    "INSERT INTO visits(start, end, window, words, typed) VALUES(?1,?2,?3,?4,?5)",
+                    params![v.start, v.end, self.seal(&serde_json::to_string(&window)?)?, self.seal(&words)?, self.seal(&typed)?],
+                )?,
             };
             kept += 1;
         }
@@ -205,14 +223,14 @@ impl Log {
 
     /// Visits that ended after `since`, oldest first.
     fn visits(&self, since: i64, with_words: bool) -> Result<Vec<Visit>> {
-        let mut q = self.db.prepare("SELECT start, end, window, words FROM visits WHERE end>?1 ORDER BY start, id")?;
-        let rows = q.query_map([since], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?, r.get::<_, String>(2)?, r.get::<_, String>(3)?)))?;
+        let mut q = self.db.prepare("SELECT start, end, window, words, typed FROM visits WHERE end>?1 ORDER BY start, id")?;
+        let rows = q.query_map([since], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?, r.get::<_, String>(2)?, r.get::<_, String>(3)?, r.get::<_, String>(4)?)))?;
         let mut out = vec![];
         for row in rows {
-            let (start, end, window, words) = row?;
+            let (start, end, window, words, typed) = row?;
             let Some(w) = self.window(&window) else { continue };
-            let text = if with_words { crate::fieldcrypt::try_open(&self.key, &words).unwrap_or_default() } else { String::new() };
-            out.push(Visit { start, end, app: w.app, bundle: w.bundle, title: w.title, text });
+            let open = |sealed: &str| if with_words { crate::fieldcrypt::try_open(&self.key, sealed).unwrap_or_default() } else { String::new() };
+            out.push(Visit { start, end, app: w.app, bundle: w.bundle, title: w.title, text: open(&words), typed: open(&typed) });
         }
         Ok(out)
     }
@@ -272,7 +290,7 @@ fn work_in_hand(visits: &[Visit], store: &Store, sources: &[String], now: i64) -
         e.1 = e.1.max(v.end);
     }
     let ((bundle, title), (secs, last, app)) = spent.into_iter().filter(|(_, (secs, last, _))| *secs >= WORK_MIN_SECS && *last > now - WORK_FRESH).max_by_key(|(_, (secs, ..))| *secs)?;
-    let seen = terms(&visits.iter().filter(|v| v.bundle == bundle && v.title == title).map(|v| format!("{} {}", v.title, v.text)).collect::<Vec<_>>().join(" "));
+    let seen = terms(&visits.iter().filter(|v| v.bundle == bundle && v.title == title).map(|v| format!("{} {} {}", v.title, v.text, v.typed)).collect::<Vec<_>>().join(" "));
     let on = |s: Source| sources.iter().any(|x| x == s.as_str());
     let mut related: Vec<(usize, String, String)> = vec![];
     if on(Source::Mail) {
@@ -414,7 +432,7 @@ mod tests {
     use super::*;
 
     fn visit(start: i64, mins: i64, app: &str, title: &str, text: &str) -> Visit {
-        Visit { start, end: start + mins * 60, app: app.into(), bundle: format!("test.{}", app.to_lowercase()), title: title.into(), text: text.into() }
+        Visit { start, end: start + mins * 60, app: app.into(), bundle: format!("test.{}", app.to_lowercase()), title: title.into(), text: text.into(), typed: String::new() }
     }
 
     fn setup(settings: Settings) -> (tempfile::TempDir, Store, Log) {
@@ -425,7 +443,7 @@ mod tests {
         (dir, store, log)
     }
 
-    const BOTH: Settings = Settings { apps: true, screen: true, paused_until: 0, exclude: vec![] };
+    const BOTH: Settings = Settings { apps: true, screen: true, keys: false, paused_until: 0, exclude: vec![] };
 
     #[test]
     fn nothing_is_kept_while_off_paused_or_excluded() {
@@ -462,6 +480,25 @@ mod tests {
             assert!(!raw.windows(word.len()).any(|w| w == word.as_bytes()), "{word} is readable in the file");
         }
         assert_eq!(log.prune(now + 15 * DAY).unwrap(), 1);
+    }
+
+    #[test]
+    fn typing_has_its_own_switch_adds_up_and_only_matches() {
+        let now = crate::util::now_ts();
+        let (dir, store, log) = setup(Settings { keys: true, screen: false, ..BOTH });
+        let settings = Settings::load(&store);
+        store.add_task("Send harbor invoice", "", 2, None).unwrap();
+        let typed = |start, mins, t: &str| Visit { typed: t.into(), ..visit(start, mins, "Notes", "Draft", "") };
+        log.record(&settings, &[typed(now - 1_500, 10, "harbor invoice zebra my code is 48"), typed(now - 900, 10, "2913 done")], now).unwrap();
+        let got = log.visits(0, true).unwrap();
+        assert_eq!(got.len(), 1);
+        assert_eq!(got[0].typed, "harbor invoice zebra my code is [REDACTED] done");
+        let items = evidence(&store, dir.path(), &["tasks".to_string(), "activity".to_string()], now);
+        assert!(items[0].excerpt.contains("Send harbor invoice"), "{items:?}");
+        assert!(!format!("{items:?}").contains("zebra"), "typed text stays here");
+        // Off: what the app sent anyway is dropped.
+        log.record(&BOTH, &[Visit { title: "Other".into(), ..typed(now - 60, 1, "secret") }], now).unwrap();
+        assert_eq!(log.visits(0, true).unwrap()[1].typed, "");
     }
 
     #[test]

@@ -658,11 +658,11 @@ These memories can be confirmed by the owner's click, as v1's email memories can
 
 ### 8. Observation and workflow learning
 
-> **As built (2026-12-22), first part.** The Screen and App use switches, workflow learning, exclusions, pause, retention and forget are built in `src/observe.rs`, `src/server/observe.rs` and `HeronCore/Observers/Watching.swift`. It differs from the design below in these ways:
+> **As built (2026-12-22), first part.** The Screen, App use and Keystrokes switches, workflow learning, exclusions, pause, retention and forget are built in `src/observe.rs`, `src/server/observe.rs` and `HeronCore/Observers/Watching.swift`. It differs from the design below in these ways:
 >
-> *   **Storage.** Not sealbox: its additions (Pre-4) don't exist yet and it needs Python. Visits are in `~/.heron/observe/observe.db`, sealed with the `heron.db` key (`src/fieldcrypt.rs`). OD3's containment still holds for screen words: they never leave `src/observe.rs`.
+> *   **Storage.** Not sealbox: its additions (Pre-4) don't exist yet and it needs Python. Visits are in `~/.heron/observe/observe.db`, sealed with the `heron.db` key (`src/fieldcrypt.rs`). OD3's containment still holds for screen words and typed text: they never leave `src/observe.rs`.
 > *   **What it is used for.** The owner asked on 2026-12-22 for tasks offered from what they do, matched with email. So the window in front, with the emails and tasks it matches, and repeated app sequences become suggestion-card evidence (`activity`, `routine`). No memories are saved.
-> *   **Not built:** Keystrokes, Browser history, and Files outside the working folder. The excluded sites are matched in window titles, since no browser history is read.
+> *   **Not built:** Browser history, and Files outside the working folder. The excluded sites are matched in window titles, since no browser history is read.
 
 **What each switch turns on.** Each switch is off by default. It shows a consent screen the first time, and records `observe_consent:<switch>:<version>`.
 

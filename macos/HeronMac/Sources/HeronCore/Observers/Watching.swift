@@ -1,12 +1,13 @@
 import Foundation
 
 // What Heron may watch on this Mac (docs/designs/heron-harness2.md §8): the app and window in front, and with its
-// own switch the words on the screen. The core keeps it sealed and decides what is offered from it (`src/observe.rs`).
+// own switches the words on the screen and what is typed. The core keeps it sealed and decides what is offered from it (`src/observe.rs`).
 
 /// `GET /api/observe`.
 public struct WatchSettings: Sendable, Equatable, Decodable {
     public var apps: Bool
     public var screen: Bool
+    public var keys: Bool
     /// Bundle ids the owner added to the ones never watched.
     public var exclude: [String]
     public var paused: Bool
@@ -16,9 +17,10 @@ public struct WatchSettings: Sendable, Equatable, Decodable {
     public var held: Int
     public var retentionDays: Int
 
-    public init(apps: Bool = false, screen: Bool = false, exclude: [String] = [], paused: Bool = false, pausedUntil: Int? = nil, held: Int = 0, retentionDays: Int = 14) {
+    public init(apps: Bool = false, screen: Bool = false, keys: Bool = false, exclude: [String] = [], paused: Bool = false, pausedUntil: Int? = nil, held: Int = 0, retentionDays: Int = 14) {
         self.apps = apps
         self.screen = screen
+        self.keys = keys
         self.exclude = exclude
         self.paused = paused
         self.pausedUntil = pausedUntil
@@ -26,7 +28,7 @@ public struct WatchSettings: Sendable, Equatable, Decodable {
         self.retentionDays = retentionDays
     }
 
-    public var isOn: Bool { apps || screen }
+    public var isOn: Bool { apps || screen || keys }
 }
 
 /// A change to what is watched. Only what is set is sent.
@@ -34,12 +36,14 @@ public struct WatchChange: Sendable, Equatable {
     public enum Pause: Sendable, Equatable { case resume, minutes(Int), untilResumed }
     public var apps: Bool?
     public var screen: Bool?
+    public var keys: Bool?
     public var exclude: [String]?
     public var pause: Pause?
 
-    public init(apps: Bool? = nil, screen: Bool? = nil, exclude: [String]? = nil, pause: Pause? = nil) {
+    public init(apps: Bool? = nil, screen: Bool? = nil, keys: Bool? = nil, exclude: [String]? = nil, pause: Pause? = nil) {
         self.apps = apps
         self.screen = screen
+        self.keys = keys
         self.exclude = exclude
         self.pause = pause
     }
@@ -48,6 +52,7 @@ public struct WatchChange: Sendable, Equatable {
         var out: [String: Any] = [:]
         if let apps { out["apps"] = apps }
         if let screen { out["screen"] = screen }
+        if let keys { out["keys"] = keys }
         if let exclude { out["exclude"] = exclude }
         switch pause {
         case .resume: out["pause_minutes"] = 0
@@ -67,17 +72,19 @@ public struct WatchVisit: Sendable, Equatable {
     public var bundle: String
     public var title: String
     public var text: String
+    public var typed: String
 
-    public init(start: Int, end: Int, app: String, bundle: String, title: String, text: String = "") {
+    public init(start: Int, end: Int, app: String, bundle: String, title: String, text: String = "", typed: String = "") {
         self.start = start
         self.end = end
         self.app = app
         self.bundle = bundle
         self.title = title
         self.text = text
+        self.typed = typed
     }
 
-    var body: [String: Any] { ["start": start, "end": end, "app": app, "bundle": bundle, "title": title, "text": text] }
+    var body: [String: Any] { ["start": start, "end": end, "app": app, "bundle": bundle, "title": title, "text": text, "typed": typed] }
 }
 
 extension CoreWire {
@@ -104,12 +111,17 @@ public struct FrontWindow: Sendable, Equatable {
 public protocol WatchProbe: Sendable {
     var canReadTitles: Bool { get }
     var canReadScreen: Bool { get }
+    var canReadKeys: Bool { get }
     /// Shows macOS's own prompts for what is missing.
-    func requestAccess(screen: Bool)
+    func requestAccess(screen: Bool, keys: Bool)
     /// Nil while the screen is locked or asleep, or nobody has touched the Mac for a while.
     func front() async -> FrontWindow?
     /// The words in that window, read on this Mac. The picture is dropped at once.
     func words(in window: FrontWindow) async -> String?
+    /// Starts or stops listening to the keyboard. Never hears a password field.
+    func listen(_ on: Bool)
+    /// What was typed into the app with this process id since the last call. The rest is thrown away.
+    func typed(into pid: Int32) -> String
 }
 
 /// What is never recorded, checked before anything is read from a window. The core checks the same list again.
@@ -137,6 +149,7 @@ public actor Watcher {
     private var visits: [WatchVisit] = []
     private var lastLook: Int?
     private var lastWords = 0
+    private var lastWindow: FrontWindow?
 
     public init(probe: any WatchProbe) { self.probe = probe }
 
@@ -144,9 +157,18 @@ public actor Watcher {
     public func look(_ settings: WatchSettings, now: Int) async {
         let gap = lastLook.map { now - $0 } ?? .max
         guard settings.isOn, !settings.paused, let window = await probe.front(), !WatchExclusions.excludes(window, extra: settings.exclude) else {
+            probe.listen(false)
             lastLook = nil
+            lastWindow = nil
             return
         }
+        // Typing counts only when the same allowed window was in front at both looks around it, and the listener is
+        // off outside allowed windows. Without a title a private window can't be told from any other.
+        let types = settings.keys && !window.title.isEmpty
+        probe.listen(types)
+        let heard = types ? probe.typed(into: window.pid) : ""
+        let typed = lastWindow == window && gap <= 20 ? heard : ""
+        lastWindow = window
         lastLook = now
         if let last = visits.last, last.bundle == window.bundle, last.title == window.title, gap <= 20 {
             visits[visits.count - 1].end = now
@@ -156,7 +178,8 @@ public actor Watcher {
             visits.append(WatchVisit(start: now, end: now, app: window.app, bundle: window.bundle, title: window.title))
             if visits.count > Self.maxHeld { visits.removeFirst() }
         }
-        // Without a title a private window can't be told from any other, so its words are not read.
+        if !typed.isEmpty { visits[visits.count - 1].typed += typed }
+        // For the same reason its words are not read.
         guard settings.screen, !window.title.isEmpty, now - lastWords >= Self.wordsEvery else { return }
         lastWords = now
         guard let words = await probe.words(in: window) else { return }
@@ -172,6 +195,7 @@ public actor Watcher {
         if var last = out.last, lastLook != nil {
             last.start = last.end
             last.text = ""
+            last.typed = ""
             visits = [last]
         }
         return out.filter { $0.end > $0.start }
@@ -181,7 +205,9 @@ public actor Watcher {
     public func putBack(_ old: [WatchVisit]) { visits = Array((old + visits).suffix(Self.maxHeld)) }
 
     public func drop() {
+        probe.listen(false)
         visits = []
         lastLook = nil
+        lastWindow = nil
     }
 }

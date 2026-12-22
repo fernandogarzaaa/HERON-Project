@@ -971,6 +971,7 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
         with { d in
             if let apps = change.apps { d.watching.apps = apps }
             if let screen = change.screen { d.watching.screen = screen }
+            if let keys = change.keys { d.watching.keys = keys }
             if let exclude = change.exclude { d.watching.exclude = exclude }
             if let pause = change.pause { d.watching.paused = pause != .resume }
             return d.watching

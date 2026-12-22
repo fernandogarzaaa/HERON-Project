@@ -16,6 +16,7 @@ struct WatchSettingsView: View {
             SectionLabel("What Heron watches on this Mac")
             toggle(.apps, detail: "Which app and window is in front, and for how long.")
             toggle(.screen, detail: "The words in the window in front, read on this Mac every 30 seconds.")
+            toggle(.keys, detail: "The text you type, except in password fields.")
             if watch.isOn {
                 if !offersOn {
                     Text("Turn on “Bring me tasks to approve” above to get offers from this.").font(HeronFont.callout).foregroundStyle(theme.ink)
@@ -25,6 +26,9 @@ struct WatchSettingsView: View {
                 }
                 if watch.missingScreen {
                     permission("Heron can't read the screen until you allow it under Screen Recording. You may need to reopen Heron.", pane: "Privacy_ScreenCapture")
+                }
+                if watch.missingKeys {
+                    permission("Heron can't hear the keyboard until you allow it under Input Monitoring. You may need to reopen Heron.", pane: "Privacy_ListenEvent")
                 }
                 HStack(spacing: Spacing.s3) {
                     if watch.isPaused {
@@ -55,7 +59,7 @@ struct WatchSettingsView: View {
 
     private func toggle(_ which: WatchStore.Switch, detail: String) -> some View {
         VStack(alignment: .leading, spacing: 1) {
-            Toggle(WatchStore.title(which), isOn: Binding(get: { (which == .apps ? watch.settings?.apps : watch.settings?.screen) ?? false },
+            Toggle(WatchStore.title(which), isOn: Binding(get: { watch.isOn(which) },
                                                           set: { on in Task { await watch.set(which, on) } }))
                 .disabled(watch.settings == nil)
             Text(detail).font(HeronFont.callout).foregroundStyle(theme.ink2)
@@ -103,9 +107,17 @@ struct WatchConsentView: View {
     let onContinue: () -> Void
     @Environment(\.heronTheme) private var theme
 
+    private var question: String {
+        switch which {
+        case .apps: "Let Heron see which apps and windows you use?"
+        case .screen: "Let Heron read the words on your screen?"
+        case .keys: "Let Heron record what you type?"
+        }
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: Spacing.s3) {
-            Text(which == .apps ? "Let Heron see which apps and windows you use?" : "Let Heron read the words on your screen?")
+            Text(question)
                 .font(HeronFont.title2).foregroundStyle(theme.ink)
             ForEach(WatchStore.consent(which), id: \.self) { line in
                 Text(line).foregroundStyle(theme.ink2).fixedSize(horizontal: false, vertical: true)

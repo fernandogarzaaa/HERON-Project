@@ -8,7 +8,7 @@ fn view(st: &super::ServerState) -> super::ApiResult {
     let s = Settings::load(&st.app.store);
     let (held, since) = Log::existing(&st.app.cfg().home).and_then(|l| l.held().ok()).unwrap_or((0, None));
     Ok(Json(json!({
-        "apps": s.apps, "screen": s.screen, "exclude": s.exclude, "held": held, "held_since": since, "retention_days": RETENTION_DAYS,
+        "apps": s.apps, "screen": s.screen, "keys": s.keys, "exclude": s.exclude, "held": held, "held_since": since, "retention_days": RETENTION_DAYS,
         // JSON readers lose digits past 2^53: null is "until resumed".
         "paused": s.paused_until > crate::util::now_ts(),
         "paused_until": (s.paused_until < i64::MAX).then_some(s.paused_until),
@@ -28,6 +28,9 @@ async fn set_observe(State(st): super::S, Json(b): Json<Value>) -> super::ApiRes
     }
     if let Some(v) = b.get("screen").and_then(Value::as_bool) {
         s.screen = v;
+    }
+    if let Some(v) = b.get("keys").and_then(Value::as_bool) {
+        s.keys = v;
     }
     if let Some(v) = b.get("pause_minutes") {
         s.paused_until = match v.as_i64() {
