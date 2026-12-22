@@ -101,7 +101,8 @@ impl App {
         let recent = self.store.cards_since(now - parse::REPEAT_WINDOW_SECS)?;
         let unfinished = if cfg.agent.proactive_sources.iter().any(|s| s == evidence::Source::Code.as_str()) {
             let ws = self.workspace.clone();
-            tokio::task::spawn_blocking(move || code::unfinished(&ws, now)).await.unwrap_or_default()
+            let copies = crate::project_copy::all(&self.store)?.into_iter().map(|c| c.branch).collect();
+            tokio::task::spawn_blocking(move || code::unfinished(&ws, &copies, now)).await.unwrap_or_default()
         } else {
             vec![]
         };
@@ -405,6 +406,31 @@ mod tests {
         app.card_tick().await.unwrap();
         let second = prompt_of(&llm, 1);
         assert!(second.contains("Book the room") && !second.contains("Renew the domain"), "only what is new");
+    }
+
+    /// Work in a conversation's own copy of a project belongs to that conversation, so it is not offered again.
+    #[tokio::test]
+    async fn a_conversations_copy_of_a_project_is_not_offered_as_unfinished_work() {
+        use crate::proactive::code::{
+            self,
+            tests::{checkout, run},
+        };
+        let (d, app, llm) = app_with(vec![], |c| {
+            on(c);
+            c.agent.proactive_sources = vec!["code".into()];
+        })
+        .await;
+        let now = crate::util::now_ts();
+        let repo = app.workspace.join("site");
+        checkout(&repo, now - 3 * 86_400);
+        let mut cfg = (*app.cfg()).clone();
+        cfg.agent.copies_dir = d.path().join("copies").display().to_string();
+        let chat = app.store.create_session("Fix the menu", "user").unwrap();
+        let (copy, _) = crate::project_copy::create(&app.store, &cfg, &chat, &repo, "Fix the menu").unwrap();
+        run(&copy.path, &["commit", "-q", "--allow-empty", "-m", "the menu"], now - 86_400);
+        assert_eq!(code::unfinished(&app.workspace, &Default::default(), now).len(), 1, "the branch alone looks unfinished");
+        assert!(app.card_tick().await.unwrap().is_empty());
+        assert!(llm.requests.lock().unwrap().is_empty(), "nothing to ask a model about");
     }
 
     #[tokio::test]

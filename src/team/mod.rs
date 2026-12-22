@@ -59,6 +59,11 @@ impl Member {
         self.covering.as_deref().unwrap_or(&self.account)
     }
 
+    /// Whose voice it speaks with: its agent's, or its account's.
+    pub fn speaker(&self) -> String {
+        self.agent.clone().unwrap_or_else(|| format!("{ACCOUNT_SPEAKER}{}", self.account))
+    }
+
     pub fn has(&self, role: Role) -> bool {
         self.roles.contains(&role)
     }
@@ -132,6 +137,9 @@ pub struct Pick {
 fn key(session: &str) -> String {
     format!("team:{session}")
 }
+
+/// What names a bot's voice when it is a model account and no named agent: this, then the account's id.
+pub const ACCOUNT_SPEAKER: &str = "account:";
 
 pub(crate) const MEMBER_KEY: &str = "team_member:";
 

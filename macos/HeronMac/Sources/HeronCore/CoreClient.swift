@@ -181,10 +181,11 @@ public final class CoreClient: CoreClientProtocol, Sendable {
     /// `POST /api/chat` answers with the run's events as SSE. This reads only up to its `session` event and then
     /// drops the response: the run goes on without it (heron-v1.md §3), and its events reach the app once, on `events(since:)`.
     /// The core has no title field on `/api/chat`: `title` is accepted for the protocol and not sent (DESIGN-CHOICES.md).
-    public func sendMessage(sessionID: String?, message: String, title: String?, agent: String?) async throws -> ChatStart {
+    public func sendMessage(sessionID: String?, message: String, title: String?, agent: String?, attachments: [SharedItem]) async throws -> ChatStart {
         var body: [String: Any] = ["message": message]
         if let sessionID { body["session_id"] = sessionID }
         if let agent = agent?.trimmingCharacters(in: .whitespacesAndNewlines), !agent.isEmpty { body["agent"] = agent }
+        if !attachments.isEmpty { body["attachments"] = attachments.map(\.wire) }
         let (bytes, http) = try await open(try urlRequest("POST", "/chat", body: body))
         guard (200..<300).contains(http.statusCode) else {
             var data = Data()
@@ -228,7 +229,7 @@ public final class CoreClient: CoreClientProtocol, Sendable {
         }
         var parser = SSEParser()
         var line = Data()
-        var ruling: (isOwner: Bool, reason: String, sessionID: String?)?
+        var ruling: (isOwner: Bool, reason: String, sessionID: String?, agentID: String?)?
         for try await byte in bytes {
             line.append(byte)
             guard byte == 0x0A else { continue }
@@ -237,9 +238,9 @@ public final class CoreClient: CoreClientProtocol, Sendable {
             for sse in messages {
                 guard let event = try? CoreWire.envelope(Data(sse.data.utf8)).event else { continue }
                 switch event.kind {
-                case .verdict(let isOwner, let reason): ruling = (isOwner, reason, event.sessionID)
+                case .verdict(let isOwner, let reason, let agentID): ruling = (isOwner, reason, event.sessionID, agentID)
                 case .session(let id, let runID):
-                    let verdict = SpokenVerdict(isOwner: ruling?.isOwner ?? false, reason: ruling?.reason ?? "", sessionID: ruling?.sessionID ?? id)
+                    let verdict = SpokenVerdict(isOwner: ruling?.isOwner ?? false, reason: ruling?.reason ?? "", sessionID: ruling?.sessionID ?? id, agentID: ruling?.agentID)
                     return .started(verdict: verdict, runID: runID)
                 case .error(let text, _, _, _, _, _): throw CoreError.failed(text)
                 default: continue
@@ -666,6 +667,10 @@ public final class CoreClient: CoreClientProtocol, Sendable {
 
     public func reportPlayed(text: String, startMs: Int64, endMs: Int64) async throws {
         try await send("POST", "/voice/played", body: ["text": text, "start_ms": startMs, "end_ms": endMs])
+    }
+
+    public func reportVoice(agent: String, state: AgentVoiceState) async throws {
+        try await send("POST", "/voice/activity", body: ["agent_id": agent, "state": state.rawValue])
     }
 
     public func setVoice(_ voice: AgentVoice) async throws {
