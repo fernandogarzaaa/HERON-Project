@@ -1,0 +1,106 @@
+import XCTest
+import HeronCore
+@testable import HeronUI
+
+@MainActor
+final class TeamsStoreTests: XCTestCase {
+    private func makeClient() -> PreviewCoreClient {
+        PreviewCoreClient(endpoint: CoreEndpoint(port: 1, token: "t", backgroundOwner: true, version: "test"), now: Date(timeIntervalSince1970: 1_795_003_200))
+    }
+
+    private nonisolated static let accounts = Data(#"{"accounts":[{"id":"a","name":"ChatGPT","provider":"codex-cli","provider_name":"Codex","model":"gpt","has_key":false,"cli":true},{"id":"b","name":"Gemini","provider":"http","provider_name":"Gemini key","model":"gem","has_key":true,"cli":false,"blocked":"Its key is missing."}],"presets":[{"id":"ollama","name":"Ollama","provider":"http","base_url":"http://localhost:11434/v1","key_page":""},{"id":"openai","name":"OpenAI","provider":"http","base_url":"https://api.openai.com/v1","key_page":"https://platform.openai.com/api-keys"}],"clis":[{"id":"codex-cli","name":"Codex","installed":true,"separate_login":true,"sign_in":[],"models":["gpt"]}]}"#.utf8)
+    private nonisolated static let plan = Data(#"{"members":[{"name":"Heron","model":"h","strengths":[]},{"name":"ChatGPT","model":"gpt","strengths":[]}],"roles":{"lead":0,"builder":1,"reviewer":0,"researcher":0},"benchmarks_read":"2026-12-21"}"#.utf8)
+
+    func test_aNewTeamStartsFromTheOwnersAccountsAndTheirRoles() async throws {
+        let client = makeClient()
+        client.interceptTeams { request in
+            switch request {
+            case .accounts: Self.accounts
+            case .plan: Self.plan
+            case .start: Data(#"{"session_id":"team-1","run_id":"r"}"#.utf8)
+            default: nil
+            }
+        }
+        let store = TeamsStore(client: client)
+        await store.load()
+        XCTAssertNil(store.loadError)
+        let candidates = store.candidates(agents: [], heronModel: "h")
+        XCTAssertEqual(candidates.map(\.name), ["Heron's model", "ChatGPT", "Gemini"])
+        await store.keepPicks(among: candidates)
+        XCTAssertEqual(store.picks, [.heron, .account("a")], "an account that can't be used is not picked")
+        XCTAssertEqual(store.roles?[.builder], 1)
+        XCTAssertFalse(store.canStart, "a team needs a goal")
+        store.goal = "Add tests"
+        let chat = await store.start()
+        XCTAssertEqual(chat, "team-1")
+        XCTAssertEqual(store.goal, "")
+        await store.setPicked(.heron, false)
+        XCTAssertNil(store.roles, "one bot is not a team")
+    }
+
+    func test_theAccountFormAsksForAnAddressOnlyWhenHeronDoesNotKnowIt() async {
+        let client = makeClient()
+        client.interceptTeams { if case .accounts = $0 { Self.accounts } else { nil } }
+        let store = TeamsStore(client: client)
+        await store.load()
+        XCTAssertEqual(store.draftKind, "cli:codex-cli")
+        XCTAssertFalse(store.draftNeedsURL)
+        store.draftKind = "key:openai"
+        XCTAssertFalse(store.draftNeedsURL)
+        XCTAssertEqual(store.draftURL, "https://api.openai.com/v1")
+        store.draftKind = "key:ollama"
+        XCTAssertTrue(store.draftNeedsURL)
+        store.draftKind = "key:other"
+        XCTAssertTrue(store.draftNeedsURL)
+        XCTAssertEqual(store.draftURL, "")
+    }
+
+    func test_anAgentsAccountIsSavedAndCleared() async throws {
+        let client = makeClient()
+        _ = try await client.addAgent(name: "Mango")
+        let store = AgentsStore(client: client)
+        await store.load()
+        store.beginEdit(try XCTUnwrap(store.agents.first { $0.id == "mango" }), desktop: .ask)
+        store.draftAccount = "a"
+        await store.saveEdit(desktop: .ask)
+        let saved = try XCTUnwrap(store.agents.first { $0.id == "mango" })
+        XCTAssertEqual(saved.account, "a")
+        store.beginEdit(saved, desktop: .ask)
+        XCTAssertEqual(store.draftAccount, "a")
+        store.draftAccount = ""
+        await store.saveEdit(desktop: .ask)
+        XCTAssertNil(store.agents.first { $0.id == "mango" }?.account)
+    }
+
+    func test_aTeamChatOpenedMidTurnShowsTheTurnFromItsStart() async throws {
+        let client = makeClient()
+        client.interceptTeams { _ in
+            Data(#"{"session_id":"t","title":"Team","status":"working","busy":true,"turn":0,"turn_text":"**Maker** · builder\n\nI will","seq":7,"members":[],"tasks":[]}"#.utf8)
+        }
+        client.seedTeamChat(id: "t")
+        let chat = ChatStore(client: client)
+        await chat.open(id: "t")
+        XCTAssertEqual(chat.messages.last?.text, "**Maker** · builder\n\nI will")
+        chat.handle(CoreEvent(seq: 8, sessionID: "t", runID: "r", kind: .text(" start.")))
+        XCTAssertEqual(chat.messages.last?.text, "**Maker** · builder\n\nI will start.")
+        XCTAssertTrue(chat.isRunning)
+    }
+
+    func test_eachBotsTurnIsAMessageOfItsOwn() async {
+        let client = makeClient()
+        client.seedSession(id: "t", title: "Team", origin: "user")
+        let chat = ChatStore(client: client)
+        await chat.open(id: "t")
+        let before = chat.messages.count
+        func event(_ kind: CoreEvent.Kind) -> CoreEvent { CoreEvent(seq: 1, sessionID: "t", runID: "r", kind: kind) }
+        chat.handle(event(.teamTurn(bot: "Maker")))
+        chat.handle(event(.text("**Maker** · builder\n\nDone.")))
+        chat.handle(event(.teamTurn(bot: "Gem")))
+        chat.handle(event(.text("**Gem** · reviewer\n\nFine.")))
+        chat.handle(event(.teamMessage("Thanks")))
+        XCTAssertEqual(chat.messages.dropFirst(before).map(\.text), ["**Maker** · builder\n\nDone.", "**Gem** · reviewer\n\nFine.", "Thanks", ""])
+        XCTAssertTrue(chat.isRunning)
+        chat.handle(event(.runEnd))
+        XCTAssertFalse(chat.isRunning)
+    }
+}

@@ -120,6 +120,14 @@ impl EventBus {
         seq
     }
 
+    /// What a conversation has streamed as text after `since`, and the `seq` that text runs up to:
+    /// a client that joins late shows it, then goes on with the events after that `seq`.
+    pub fn text_since(&self, session_id: &str, since: u64) -> (String, u64) {
+        let ring = self.0.ring.lock().unwrap_or_else(|e| e.into_inner());
+        let text = ring.iter().filter(|e| e.seq > since && e.session_id == session_id && e.kind() == "text").filter_map(|e| e.json["text"].as_str()).collect();
+        (text, self.0.next_seq.load(Ordering::SeqCst) - 1)
+    }
+
     /// The last `seq` issued, or the one before the first when there has been no event.
     pub fn last_seq(&self) -> u64 {
         self.0.next_seq.load(Ordering::SeqCst) - 1

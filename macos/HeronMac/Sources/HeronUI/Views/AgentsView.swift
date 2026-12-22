@@ -1,12 +1,15 @@
 import SwiftUI
 import HeronCore
 
-/// Named agents: a list, a way to add one, and an editor for instructions and the permission ceiling.
+/// Team chats, the named agents (a list, a way to add one, and an editor for instructions, provider, model and the
+/// permission ceiling) and the model accounts they run on.
 /// Heron is listed and has no Archive. The ceiling picker only offers modes at or below the desktop mode.
 struct AgentsView: View {
     @Bindable var model: AppModel
     @Environment(\.heronTheme) private var theme
     @State private var pendingArchive: NamedAgent?
+    /// Models to pick from for the provider chosen in the editor. Any other name can be typed.
+    @State private var offeredModels: [String] = []
 
     private var store: AgentsStore { model.agents }
     private var desktop: PermissionMode { model.state?.mode ?? .ask }
@@ -15,6 +18,8 @@ struct AgentsView: View {
         ScreenScaffold(loading: store.loadState.isLoading, failure: store.loadState.failureText, isEmpty: store.agents.isEmpty,
                        empty: EmptyStateView(title: "No agents yet", text: "Heron is always here. A named agent appears once you add one.")) {
             VStack(alignment: .leading, spacing: Spacing.s4) {
+                TeamsSection(model: model)
+                SectionLabel("Your agents")
                 Text("A named agent has its own instructions and a permission ceiling. The ceiling can never be higher than the desktop mode (\(desktop.title)). Pick who you are talking to from the chip in the composer.")
                     .foregroundStyle(theme.ink2)
                     .fixedSize(horizontal: false, vertical: true)
@@ -29,10 +34,12 @@ struct AgentsView: View {
                         row(agent)
                     }
                 }
+                ModelAccountsSection(store: model.teams)
             }
         }
         .task {
             await store.load()
+            await model.teams.load()
             if model.settings.voiceListing == nil { await model.settings.loadVoice() }
         }
         .confirmationDialog(archiveTitle, isPresented: Binding(get: { pendingArchive != nil }, set: { if !$0 { pendingArchive = nil } }),
@@ -74,6 +81,11 @@ struct AgentsView: View {
         return { Task { await model.audio.preview(agentName: agent.name, agent: agent.id) } }
     }
 
+    private var modelNote: String {
+        if store.draftOwnModel { return "Used on the provider above. It does not change what this agent may do." }
+        return store.draftAccount.isEmpty ? "Runs on whichever model Heron uses." : "Runs on the model saved with the account."
+    }
+
     private var editor: some View {
         VStack(alignment: .leading, spacing: Spacing.s3) {
             Text("Instructions").font(HeronFont.subLabel).foregroundStyle(theme.ink3)
@@ -95,19 +107,34 @@ struct AgentsView: View {
                 Text(store.draftCeiling.sentence).font(HeronFont.callout).foregroundStyle(theme.ink2)
             }
             VStack(alignment: .leading, spacing: Spacing.s1) {
+                Text("AI provider").font(HeronFont.subLabel).foregroundStyle(theme.ink3)
+                Picker("AI provider", selection: Bindable(store).draftAccount) {
+                    Text("Same as Heron (default)").tag("")
+                    ForEach(model.teams.accounts.accounts) { Text($0.name).tag($0.id) }
+                }
+                .labelsHidden()
+                .fixedSize()
+            }
+            VStack(alignment: .leading, spacing: Spacing.s1) {
                 Text("Model").font(HeronFont.subLabel).foregroundStyle(theme.ink3)
                 Picker("Model", selection: Bindable(store).draftOwnModel) {
-                    Text("Same as Heron (default)").tag(false)
+                    Text(store.draftAccount.isEmpty ? "Same as Heron (default)" : "The account's own model").tag(false)
                     Text("A specific model").tag(true)
                 }
                 .pickerStyle(.segmented)
                 .labelsHidden()
                 if store.draftOwnModel {
-                    TextField("Model name, such as claude-haiku", text: Bindable(store).draftModel)
-                        .textFieldStyle(.roundedBorder)
-                        .accessibilityLabel("Model name")
+                    HStack(spacing: Spacing.s2) {
+                        TextField("Model name, such as claude-haiku", text: Bindable(store).draftModel)
+                            .textFieldStyle(.roundedBorder)
+                            .accessibilityLabel("Model name")
+                        if !offeredModels.isEmpty {
+                            Menu("Choose") { ForEach(offeredModels, id: \.self) { name in Button(name) { store.draftModel = name } } }
+                                .fixedSize()
+                        }
+                    }
                 }
-                Text(store.draftOwnModel ? "Used on the provider Heron is set to. It does not change what this agent may do." : "Runs on whichever model Heron uses.")
+                Text(modelNote)
                     .font(HeronFont.callout).foregroundStyle(theme.ink2)
             }
             VoicePickers(voice: Bindable(store).draftVoice,
@@ -120,6 +147,7 @@ struct AgentsView: View {
                 Button("Cancel") { store.cancelEdit() }.buttonStyle(HButtonStyle(.secondary))
             }
         }
+        .task(id: store.draftAccount) { offeredModels = await model.teams.models(for: store.draftAccount) }
         .onChange(of: desktop) { _, mode in store.draftCeiling = store.draftCeiling.clamped(to: mode) }
         .padding(Spacing.s4)
         .background(RoundedRectangle(cornerRadius: Radius.card, style: .continuous).fill(theme.raised))
@@ -131,7 +159,7 @@ struct AgentsView: View {
                 Text(agent.name).font(HeronFont.body.weight(.semibold)).foregroundStyle(theme.ink)
                 Text(detail(agent)).font(HeronFont.callout).foregroundStyle(theme.ink2)
                 if !agent.isDefault {
-                    Text(AgentsStore.modelLine(for: agent)).font(HeronFont.callout).foregroundStyle(theme.ink2)
+                    Text(modelLine(agent)).font(HeronFont.callout).foregroundStyle(theme.ink2)
                 }
                 if !agent.instructions.isEmpty {
                     Text(agent.instructions).font(HeronFont.callout).foregroundStyle(theme.ink3).lineLimit(2)
@@ -148,6 +176,12 @@ struct AgentsView: View {
         .padding(.horizontal, Spacing.s4)
         .padding(.vertical, 10)
         .accessibilityElement(children: .contain)
+    }
+
+    private func modelLine(_ agent: NamedAgent) -> String {
+        guard let id = agent.account else { return AgentsStore.modelLine(for: agent) }
+        let account = model.teams.accounts.accounts.first { $0.id == id }?.name ?? "a removed account"
+        return agent.model.map { "Model: \($0) on \(account)" } ?? "Model: \(account)"
     }
 
     private func detail(_ agent: NamedAgent) -> String {

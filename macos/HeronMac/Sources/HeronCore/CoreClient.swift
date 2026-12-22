@@ -33,6 +33,12 @@ public final class CoreClient: CoreClientProtocol, Sendable {
         return try await send(wire.method, wire.path, query: query, body: body)
     }
 
+    public func teams(_ request: TeamRequest) async throws -> Data {
+        let wire = request.wire
+        let body = try wire.body.map { try JSONSerialization.jsonObject(with: JSONEncoder().encode($0)) as? [String: Any] } ?? nil
+        return try await send(wire.method, wire.path, body: body)
+    }
+
     public func evolution(_ request: EvolutionRequest) async throws -> Data {
         let wire = request.wire
         let body: [String: Any]?
@@ -391,9 +397,10 @@ public final class CoreClient: CoreClientProtocol, Sendable {
         try CoreWire.agent(try await send("POST", "/agents", body: ["name": name]))
     }
 
-    public func editAgent(id: String, instructions: String, ceiling: PermissionMode, voice: AgentVoice?, model: String?) async throws -> NamedAgent {
+    public func editAgent(id: String, instructions: String, ceiling: PermissionMode, voice: AgentVoice?, model: String?, account: String?) async throws -> NamedAgent {
         var body: [String: Any] = ["instructions": instructions, "mode_ceiling": ceiling.rawValue]
         if let model { body["model"] = model }
+        if let account { body["account"] = account }
         if let voice {
             body["voice_engine"] = voice.engine
             body["voice_id"] = voice.voiceID
