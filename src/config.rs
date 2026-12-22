@@ -359,6 +359,8 @@ pub struct AgentConfig {
     pub browser: String,
     /// Show the browser's window while Heron uses it (default: it works out of sight).
     pub browser_visible: bool,
+    /// Where a conversation's own copy of a project is kept. Empty = `HeronCopies` in the home folder.
+    pub copies_dir: String,
     /// When the window is not shown: keep a real window, minimized, instead of running headless, so
     /// handing the browser to the owner shows that same window with its session and half-finished
     /// sign-in, instead of starting a new browser.
@@ -649,6 +651,7 @@ impl Default for AgentConfig {
             sandbox: "auto".into(),
             browser: String::new(),
             browser_visible: false,
+            copies_dir: String::new(),
             browser_minimized: false,
             workspace: String::new(),
             neural_memory: false,
@@ -2004,6 +2007,7 @@ monthly_token_limit = 0              # the same, per calendar month
 routing = "auto"                     # send short, simple requests to fast_model when one is set; "off" = never
 browser = ""                         # empty = find Chrome/Edge/Chromium/Brave; a path; or "off"
 browser_visible = false              # true = show the browser window while Heron uses it
+copies_dir = ""                      # where copies of a project are kept; empty = ~/HeronCopies
 browser_minimized = false            # true = a minimized window instead of headless, so a handoff keeps the same browser
 morning_brief = false                # local note at morning_brief_at; never calls a model
 morning_brief_at = "08:00"

@@ -6,6 +6,7 @@
 //! three are switched off here.
 
 use crate::store::Store;
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -46,7 +47,7 @@ fn git(repo: &Path, args: &[&str]) -> Option<String> {
 fn filters_off(repo: &Path) -> Option<Vec<(String, &'static str)>> {
     // `git config` exits 1 when nothing matches, so the whole list is read and matched here.
     let names = git(repo, &["config", "--list", "--name-only", "-z"])?;
-    let drivers: std::collections::BTreeSet<&str> = names.split('\0').filter_map(|k| k.strip_prefix("filter.")?.rsplit_once('.').map(|(d, _)| d)).collect();
+    let drivers: BTreeSet<&str> = names.split('\0').filter_map(|k| k.strip_prefix("filter.")?.rsplit_once('.').map(|(d, _)| d)).collect();
     Some(drivers.into_iter().flat_map(|d| [("clean", ""), ("smudge", ""), ("process", ""), ("required", "false")].map(|(k, v)| (format!("filter.{d}.{k}"), v))).collect())
 }
 
@@ -112,7 +113,7 @@ fn checkouts(workspace: &Path) -> Vec<PathBuf> {
 /// Tracked files that differ from the last commit, by git's own records, and the latest change among them.
 fn changed_files(repo: &Path) -> (usize, i64) {
     let Some(off) = filters_off(repo) else { return (0, 0) };
-    let mut names = std::collections::BTreeSet::new();
+    let mut names = BTreeSet::new();
     for args in [
         &["diff-files", "--name-only", "--ignore-submodules=all", "-z"][..],
         &["diff-index", "--cached", "--name-only", "--ignore-submodules=all", "-z", "HEAD"][..],
@@ -144,8 +145,9 @@ fn unpushed(repo: &Path, branch: &str, has_remote: bool, trunk: Option<&str>) ->
     out.and_then(|n| n.trim().parse().ok()).unwrap_or(0)
 }
 
-fn in_checkout(workspace: &Path, repo: &Path, now: i64) -> Vec<Unfinished> {
-    let Some(refs) = git(repo, &["for-each-ref", "--sort=-committerdate", "--count=20", "--format=%(refname:lstrip=2)%09%(objectname:short)%09%(committerdate:unix)%09%(contents:subject)", "refs/heads"]) else {
+fn in_checkout(workspace: &Path, repo: &Path, skip: &BTreeSet<String>, now: i64) -> Vec<Unfinished> {
+    let count = format!("--count={}", 20 + skip.len());
+    let Some(refs) = git(repo, &["for-each-ref", "--sort=-committerdate", &count, "--format=%(refname:lstrip=2)%09%(objectname:short)%09%(committerdate:unix)%09%(contents:subject)", "refs/heads"]) else {
         return vec![];
     };
     let current = git(repo, &["symbolic-ref", "--short", "-q", "HEAD"]).map(|s| s.trim().to_string()).unwrap_or_default();
@@ -159,6 +161,9 @@ fn in_checkout(workspace: &Path, repo: &Path, now: i64) -> Vec<Unfinished> {
     let mut out = vec![];
     for c in &rows {
         let (branch, committed) = (c[0], c[2].parse::<i64>().unwrap_or(0));
+        if skip.contains(branch) {
+            continue;
+        }
         let (changed, touched) = if branch == current { changed_files(repo) } else { (0, 0) };
         let ts = committed.max(touched);
         if ts > now - IDLE_SECS || ts < now - STALE_SECS {
@@ -176,9 +181,11 @@ fn in_checkout(workspace: &Path, repo: &Path, now: i64) -> Vec<Unfinished> {
     out
 }
 
-/// Unfinished branches in the working folder, latest first.
-pub fn unfinished(workspace: &Path, now: i64) -> Vec<Unfinished> {
-    let mut all: Vec<Unfinished> = checkouts(workspace).iter().flat_map(|r| in_checkout(workspace, r, now)).collect();
+/// Unfinished branches in the working folder, latest first. `skip` holds the branches of
+/// conversations that work in their own copy: that work has an owner, and git won't check such a
+/// branch out a second time.
+pub fn unfinished(workspace: &Path, skip: &BTreeSet<String>, now: i64) -> Vec<Unfinished> {
+    let mut all: Vec<Unfinished> = checkouts(workspace).iter().flat_map(|r| in_checkout(workspace, r, skip, now)).collect();
     all.sort_by(|a, b| b.ts.cmp(&a.ts).then(a.repo.cmp(&b.repo)));
     all
 }
@@ -193,7 +200,7 @@ fn load_seen(store: &Store) -> std::collections::BTreeMap<String, i64> {
 }
 
 /// The fingerprints still inside the window.
-pub fn seen(store: &Store, now: i64) -> std::collections::BTreeSet<String> {
+pub fn seen(store: &Store, now: i64) -> BTreeSet<String> {
     load_seen(store).into_iter().filter(|(_, ts)| now - ts < SEEN_SECS).map(|(k, _)| k).collect()
 }
 
@@ -249,10 +256,25 @@ pub(crate) mod tests {
         branch(&repo, "typing-now", "just now", now - 60);
         branch(&repo, "ancient", "long ago", now - 25 * 86_400);
         run(&repo, &["branch", "-q", "merged", "main"], now);
-        let found = unfinished(d.path(), now);
+        let found = unfinished(d.path(), &BTreeSet::new(), now);
         assert_eq!(found.len(), 1, "{found:?}");
         let f = &found[0];
         assert_eq!((f.repo.as_str(), f.branch.as_str(), f.subject.as_str(), f.unpushed, f.changed), ("apps/site", "feat/login", "wip: login form", 1, 0));
+    }
+
+    #[test]
+    fn a_conversations_own_copy_is_not_unfinished_and_hides_nothing_else() {
+        let d = tempfile::tempdir().unwrap();
+        let now = 1_800_000_000;
+        checkout(d.path(), now - 5 * 86_400);
+        branch(d.path(), "feat", "mine", now - 2 * 86_400);
+        // Newer than the owner's branch, and more than one scan reports.
+        let copies: BTreeSet<String> = (0..4).map(|i| format!("heron/copy-{i}")).collect();
+        for c in &copies {
+            branch(d.path(), c, "a copy's work", now - 86_400);
+        }
+        let found = unfinished(d.path(), &copies, now);
+        assert_eq!(found.iter().map(|f| f.branch.as_str()).collect::<Vec<_>>(), ["feat"]);
     }
 
     #[test]
@@ -261,9 +283,9 @@ pub(crate) mod tests {
         let now = 1_800_000_000;
         checkout(d.path(), now - 3 * 86_400);
         branch(d.path(), "feat", "done", now - 86_400);
-        assert_eq!(unfinished(d.path(), now).len(), 1);
+        assert_eq!(unfinished(d.path(), &BTreeSet::new(), now).len(), 1);
         run(d.path(), &["update-ref", "refs/remotes/origin/feat", "refs/heads/feat"], now);
-        assert!(unfinished(d.path(), now).is_empty());
+        assert!(unfinished(d.path(), &BTreeSet::new(), now).is_empty());
     }
 
     #[test]
@@ -272,8 +294,8 @@ pub(crate) mod tests {
         let now = crate::util::now_ts();
         checkout(d.path(), now - 5 * 86_400);
         std::fs::write(d.path().join("a.txt"), "one\ntwo\n").unwrap();
-        assert!(unfinished(d.path(), now).is_empty(), "changed a moment ago");
-        let later = unfinished(d.path(), now + IDLE_SECS + 60);
+        assert!(unfinished(d.path(), &BTreeSet::new(), now).is_empty(), "changed a moment ago");
+        let later = unfinished(d.path(), &BTreeSet::new(), now + IDLE_SECS + 60);
         assert_eq!(later.len(), 1);
         assert_eq!((later[0].repo.as_str(), later[0].branch.as_str(), later[0].changed), (".", "main", 1));
     }
@@ -297,7 +319,7 @@ pub(crate) mod tests {
         std::fs::write(repo.join(".git/info/attributes"), "* filter=x\nb.txt filter=a=b\n").unwrap();
         // Same size, new time: git would run the filter to compare.
         std::fs::write(repo.join("a.txt"), "two\n").unwrap();
-        assert_eq!(unfinished(d.path(), now + IDLE_SECS + 60).len(), 1);
+        assert_eq!(unfinished(d.path(), &BTreeSet::new(), now + IDLE_SECS + 60).len(), 1);
         assert!(!mark.exists(), "a program named by the checkout ran");
     }
 
