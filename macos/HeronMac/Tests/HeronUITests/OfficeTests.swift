@@ -169,42 +169,46 @@ final class OfficeTests: XCTestCase {
         }
     }
 
-    /// The whole app window, as macOS shows it.
-    func test_photographTheWindow() async throws {
+    /// The app's sidebar with the Office page beside it. Drawn off screen: no window opens and the screen is not read.
+    func test_renderTheOfficePageBesideTheSidebar() async throws {
         let dir = try proofDir()
         let (client, model) = try await makeModel()
         try await client.acceptRiskNotice(version: 3)
         try await client.setOnboarded()
-        _ = NSApplication.shared
-        NSApp.setActivationPolicy(.regular)
-        let window = NSWindow(contentRect: CGRect(x: 40, y: 80, width: 1240, height: 780), styleMask: [.titled, .closable, .resizable, .fullSizeContentView],
-                              backing: .buffered, defer: false)
-        window.isReleasedWhenClosed = false
-        window.contentViewController = NSHostingController(rootView: RootView(model: model))
-        window.setContentSize(CGSize(width: 1240, height: 780))
-        window.makeKeyAndOrderFront(nil)
-        NSApp.activate(ignoringOtherApps: true)
-        try await Task.sleep(for: .seconds(3))
-        model.go(.office)
-        try await Task.sleep(for: .seconds(6))
-        photograph(window, to: dir.appendingPathComponent("window.png"))
-        model.office.pickedID = "mango"
-        try await Task.sleep(for: .seconds(4))
-        photograph(window, to: dir.appendingPathComponent("window-card.png"))
-        XCTAssertEqual(model.selection, .office)
-        window.close()
+        await model.refreshState()
+        model.selection = .office
+        await model.office.load()
+        let size = CGSize(width: 1240, height: 780)
+        for dark in [false, true] {
+            let theme = HeronTheme.resolve(theme: .dusk, accent: .system, isDark: dark)
+            for picked in [nil, "mango"] as [String?] {
+                model.office.pickedID = picked
+                let page = HStack(spacing: 0) {
+                    SidebarView(model: model).frame(width: 240)
+                    DestinationView(model: model).background(theme.surface)
+                }
+                .environment(\.colorScheme, dark ? .dark : .light)
+                .environment(\.heronTheme, theme)
+                .frame(width: size.width, height: size.height)
+                .background(theme.window)
+                let hosted = Snapshot.makeHosted(page, size: size, dark: dark)
+                Snapshot.settle(hosted.view)
+                let canvas = try XCTUnwrap(find(OfficeCanvas.self, in: hosted.view), "the Office page has no room")
+                canvas.holdStill(settled: 3)
+                Snapshot.settle(hosted.view)
+                let rep = try XCTUnwrap(hosted.view.bitmapImageRepForCachingDisplay(in: hosted.view.bounds))
+                hosted.view.cacheDisplay(in: hosted.view.bounds, to: rep)
+                let png = try XCTUnwrap(rep.representation(using: .png, properties: [:]))
+                try png.write(to: dir.appendingPathComponent("page-\(dark ? "night" : "day")-\(picked ?? "all").png"))
+                canvas.stop()
+                withExtendedLifetime(hosted) {}
+            }
+        }
     }
 
-    private func photograph(_ window: NSWindow, to url: URL) {
-        let shot = Process()
-        shot.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
-        shot.arguments = ["-x", "-o", "-l", String(window.windowNumber), url.path]
-        try? shot.run()
-        shot.waitUntilExit()
+    private func find<V: NSView>(_ kind: V.Type, in view: NSView) -> V? {
+        if let hit = view as? V { return hit }
+        for child in view.subviews { if let hit = find(kind, in: child) { return hit } }
+        return nil
     }
-}
-
-private actor Sent {
-    private(set) var all: [OfficeRequest] = []
-    func add(_ request: OfficeRequest) { all.append(request) }
 }

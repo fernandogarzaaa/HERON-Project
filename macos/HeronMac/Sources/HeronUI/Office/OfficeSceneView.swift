@@ -199,6 +199,14 @@ final class OfficeCanvas: NSView {
 
     override func magnify(with event: NSEvent) { stage.zoom(by: Float(1 + event.magnification)) }
 
+    /// Puts a still of the room where the live one is, for pictures in tests: AppKit can't copy what SceneKit draws.
+    func holdStill(settled seconds: Float) {
+        let still = NSImageView(image: photograph(settled: seconds))
+        still.frame = bounds
+        still.imageScaling = .scaleAxesIndependently
+        addSubview(still, positioned: .above, relativeTo: picture)
+    }
+
     /// The scene as it is now, for pictures in tests. The names are drawn on top.
     func photograph(settled seconds: Float) -> NSImage {
         layoutSubtreeIfNeeded()
