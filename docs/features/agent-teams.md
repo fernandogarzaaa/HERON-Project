@@ -22,6 +22,10 @@ Each named agent can run on its own account and model. With none chosen it runs
 on the provider and model in Settings. An account an agent uses cannot be
 removed until the agent uses another.
 
+A new agent gets a voice no other agent has, and you can
+[talk to it by its name](talk-and-share.md). The list says whether its model can
+see pictures and hear recordings.
+
 ## Teams
 
 Pick two to four bots (agents, accounts, or the model in Settings), say what they
@@ -41,7 +45,9 @@ team works until it is done, needs you, or reaches a limit (30 turns or 1.5
 million tokens).
 
 **You are in the chat.** Write at any time and the team reads it at its next turn.
-Start with `@Name` to ask one bot. Stop halts all of them. Leaving the chat does
+Start with `@Name` to ask one bot. Pictures, recordings and documents you attach
+reach every bot, each in the form its model takes
+([Talk and share](talk-and-share.md)). Stop halts all of them. Leaving the chat does
 not stop the team.
 
 **The same rules apply.** Every bot is held to the permission mode, the sandbox

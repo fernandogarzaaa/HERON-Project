@@ -54,6 +54,8 @@ const NOT_A_DIRECT_WIRE_OBJECT: &[&str] = &[
     // Reshaped from the usage tuple `["model", prompt, completion, calls]`.
     "UsageDay",
     "UsageReport",
+    // An entry of `attachments`: `data` is base64 there, and the kind and id are the app's own.
+    "SharedItem",
 ];
 
 fn camel_to_snake(name: &str) -> String {

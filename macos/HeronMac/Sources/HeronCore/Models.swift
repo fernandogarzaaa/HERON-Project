@@ -144,6 +144,57 @@ public struct SpeechUnavailable: Error, Sendable, Equatable {
     public init(reason: String) { self.reason = reason }
 }
 
+/// Whether an agent's model takes one kind of input.
+public enum Sense: String, Sendable, Equatable, Hashable {
+    case yes, no
+    /// The core can't tell before it tries.
+    case maybe
+}
+
+/// What an agent's model takes: pictures and sound.
+public struct AgentSenses: Sendable, Equatable, Hashable {
+    public var see: Sense
+    public var hear: Sense
+
+    public init(see: Sense, hear: Sense) {
+        self.see = see
+        self.hear = hear
+    }
+}
+
+/// Whether an agent is talking or being talked to, as every window shows it.
+public enum AgentVoiceState: String, Sendable, Equatable {
+    case speaking, listening, idle
+}
+
+/// Something the owner shares with a message: a picture, a recording or a document. It is held in memory until it is sent.
+public struct SharedItem: Sendable, Equatable, Identifiable {
+    public enum Kind: Sendable, Equatable { case picture, recording, document }
+
+    public var id = UUID()
+    public var kind: Kind
+    public var name: String
+    /// The bytes of a picture or a recording.
+    public var data: Data?
+    /// A document's text, or the words in a recording.
+    public var text: String?
+
+    public init(kind: Kind, name: String, data: Data? = nil, text: String? = nil) {
+        self.kind = kind
+        self.name = name
+        self.data = data
+        self.text = text
+    }
+
+    /// One entry of a message's `attachments`.
+    public var wire: [String: Any] {
+        var body: [String: Any] = ["name": name]
+        if let data { body["data"] = data.base64EncodedString() }
+        if let text { body["text"] = text }
+        return body
+    }
+}
+
 /// One named agent from `GET /api/agents`. `heron` is always first and cannot be archived.
 public struct NamedAgent: Sendable, Equatable, Identifiable, Hashable {
     public static let defaultID = "heron"
@@ -158,10 +209,12 @@ public struct NamedAgent: Sendable, Equatable, Identifiable, Hashable {
     public var model: String?
     /// The model account it runs on. nil is the provider Heron is set to.
     public var account: String?
+    /// Whether it can see and hear. nil from a core that doesn't say.
+    public var senses: AgentSenses?
 
     public var isDefault: Bool { id == Self.defaultID }
 
-    public init(id: String, name: String, callNames: [String], instructions: String, modeCeiling: PermissionMode, voice: AgentVoice = .kokoroDefault, model: String? = nil, account: String? = nil) {
+    public init(id: String, name: String, callNames: [String], instructions: String, modeCeiling: PermissionMode, voice: AgentVoice = .kokoroDefault, model: String? = nil, account: String? = nil, senses: AgentSenses? = nil) {
         self.id = id
         self.name = name
         self.callNames = callNames
@@ -170,6 +223,7 @@ public struct NamedAgent: Sendable, Equatable, Identifiable, Hashable {
         self.voice = voice
         self.model = model
         self.account = account
+        self.senses = senses
     }
 
     /// The same id the core makes from a display name: lowercase letters, digits and single hyphens.
@@ -327,6 +381,8 @@ public struct SpokenUtterance: Sendable, Equatable {
     public var lastPlaybackEndMs: Int64?
     /// Face and voice scores for this phrase, once the owner is enrolled. Numbers only.
     public var evidence: UtteranceEvidence?
+    /// What was in the message box when Talk heard this. Hands-free phrases carry nothing.
+    public var attachments: [SharedItem] = []
 
     public init(text: String, source: UtteranceSource, startMs: Int64, endMs: Int64, heronSpeaking: Bool = false, lastPlaybackEndMs: Int64? = nil,
                 evidence: UtteranceEvidence? = nil) {
@@ -347,11 +403,14 @@ public struct SpokenVerdict: Sendable, Equatable {
     /// Why it was outside content (`no_evidence`, `not_enrolled`, …), as the core names it.
     public var reason: String
     public var sessionID: String
+    /// Who answers: the agent the words named, or else the one the owner was talking with.
+    public var agentID: String?
 
-    public init(isOwner: Bool, reason: String, sessionID: String) {
+    public init(isOwner: Bool, reason: String, sessionID: String, agentID: String? = nil) {
         self.isOwner = isOwner
         self.reason = reason
         self.sessionID = sessionID
+        self.agentID = agentID
     }
 }
 
@@ -359,6 +418,8 @@ public struct SpokenVerdict: Sendable, Equatable {
 public enum UtteranceOutcome: Sendable, Equatable {
     /// A run started in the conversation the verdict names.
     case started(verdict: SpokenVerdict, runID: String)
+    /// The open conversation is a team's: the words go in the message box, for the owner to read and send.
+    case draft(String)
     /// A hands-free phrase that was not addressed to Heron. Nothing was stored.
     case dropped
     /// A stop command ("stop", "not now"). Nothing was stored. `mutedUntilMs` is when spoken alerts are muted until, on the

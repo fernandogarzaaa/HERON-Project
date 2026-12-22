@@ -52,6 +52,25 @@ pub fn engine_linked(engine: &str) -> bool {
     }
 }
 
+/// The voices agents are given, best first, neighbours easy to tell apart. Heron's own default is not one.
+const CAST: &[&str] = &["af_bella", "bm_george", "bf_emma", "am_michael", "af_nicole", "am_fenrir", "bf_isabella", "bm_fable", "af_aoede", "am_puck", "af_kore", "bm_lewis"];
+
+/// The `n`th free voice for someone who has not been given one, passing over those in `taken`. When
+/// all are taken they are shared. A build without Kokoro has only the Mac's voice.
+pub fn cast(n: usize, taken: &[AgentVoice]) -> AgentVoice {
+    if !engine_linked(KOKORO) {
+        return AgentVoice::default();
+    }
+    let id = cast_id(n, |id| taken.iter().any(|v| v.engine == KOKORO && v.voice_id == id));
+    AgentVoice { engine: KOKORO.into(), voice_id: id.into() }
+}
+
+fn cast_id(n: usize, taken: impl Fn(&str) -> bool) -> &'static str {
+    let free: Vec<&str> = CAST.iter().copied().filter(|id| !taken(id)).collect();
+    let from = if free.is_empty() { CAST } else { &free };
+    from[n % from.len()]
+}
+
 pub fn kokoro_voices() -> &'static [&'static str] {
     KOKORO_VOICES
 }
@@ -158,6 +177,22 @@ mod tests {
         assert!(is_owner_clone(&own) && !is_owner_clone(&kokoro));
         // `owner` on another engine is not the clone.
         assert!(!is_owner_clone(&AgentVoice { engine: KOKORO.into(), voice_id: OWNER.into() }));
+    }
+
+    #[test]
+    fn everyone_is_cast_with_a_voice_of_their_own() {
+        for id in CAST {
+            assert!(KOKORO_VOICES.contains(id), "{id}");
+        }
+        let mut used: Vec<&str> = vec![];
+        for _ in CAST {
+            let next = cast_id(0, |id| used.contains(&id));
+            assert!(!used.contains(&next), "{next} was given twice");
+            used.push(next);
+        }
+        assert_eq!(cast_id(1, |id| used.contains(&id)), CAST[1], "all taken: shared");
+        assert_ne!(cast_id(0, |_| false), cast_id(1, |_| false));
+        validate_voice(&cast(0, &[]), false).unwrap();
     }
 
     #[test]

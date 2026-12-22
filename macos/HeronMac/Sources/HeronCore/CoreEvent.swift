@@ -43,7 +43,9 @@ public struct CoreEvent: Sendable, Equatable {
         case learned([String])
         /// The ruling on a spoken turn, first in its stream: the owner's, or outside content with the reason.
         /// The event's `sessionID` is the conversation the turn went to.
-        case verdict(isOwner: Bool, reason: String)
+        case verdict(isOwner: Bool, reason: String, agentID: String? = nil)
+        /// An agent started or stopped talking or listening. It holds until that agent's next one.
+        case agentVoice(agentID: String, state: AgentVoiceState)
         case done(text: String, title: String?)
         case cancelled
         /// `code` is `cli_version_untested` (with `provider` and `version`), `cli_logged_out` (with
@@ -55,6 +57,8 @@ public struct CoreEvent: Sendable, Equatable {
         case teamTurn(bot: String)
         /// The owner wrote in a team chat while the team was at work.
         case teamMessage(String)
+        /// A bot's finished post. `speaker` is whose voice it has in `/api/voice/speak`.
+        case teamSaid(bot: String, speaker: String, text: String)
         /// The team's task list changed.
         case teamTasks
         /// One pass of a persistent run's verify loop.

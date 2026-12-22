@@ -161,6 +161,13 @@ public final class ChatStore {
     /// What the owner sent to a working team, until the team's stream repeats it.
     @ObservationIgnored private var sentToTeam: [String] = []
     public var composer = ""
+    /// What goes with the next message: pictures, recordings and documents.
+    public private(set) var attachments: [SharedItem] = []
+    /// Files being read now.
+    public private(set) var readingAttachments = 0
+    public private(set) var attachmentError: String?
+    /// Reads one file. Tests pass their own.
+    @ObservationIgnored public var readAttachment: @Sendable (URL) async throws -> SharedItem = { try await AttachmentReader.read($0) }
     /// The composer chip. An empty send still names Heron, so a later message can leave a named agent.
     public private(set) var selectedAgentID = NamedAgent.defaultID
     public private(set) var selectedAgentName = "Heron"
@@ -209,7 +216,7 @@ public final class ChatStore {
     public var conversations: [SessionSummary] { sessions.filter { !$0.isHeardAtTheDesk } }
     /// Talk and hands-free sessions. They are outside content and stay out of the owner's conversations.
     public var heardAtDesk: [SessionSummary] { sessions.filter(\.isHeardAtTheDesk) }
-    public var canSend: Bool { !readOnlyTranscript && !composer.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && (!isRunning || team != nil) && liveApproval == nil }
+    public var canSend: Bool { !readOnlyTranscript && (!composer.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !attachments.isEmpty) && readingAttachments == 0 && (!isRunning || team != nil) && liveApproval == nil }
 
     /// The composer chip. Sending names this agent, which beats an `@Name` at the start of the message.
     public func select(_ agent: NamedAgent) {
@@ -230,7 +237,7 @@ public final class ChatStore {
     /// The composer's placeholder while a run waits for an answer.
     public var composerPlaceholder: String {
         if liveApproval != nil { return "Heron is waiting for your answer above." }
-        return team == nil ? "Ask Heron anything" : "Message the team, or @name"
+        return team == nil ? "Ask \(selectedAgentName) anything" : "Message the team, or @name"
     }
 
     /// "Thinking. Esc stops Heron." until a step or text shows, then the latest step ("Reading your calendar…").
@@ -446,6 +453,73 @@ public final class ChatStore {
         readOnlyTranscript = false
         composerError = nil
         composer = ""
+        attachments = []
+        attachmentError = nil
+    }
+
+    // MARK: Attachments
+
+    /// Reads `files` and puts them with the next message.
+    public func attach(_ files: [URL]) async {
+        await attach { [readAttachment] in
+            var items: [SharedItem] = []
+            for file in files.prefix(AttachmentReader.maxItems + 1) { items.append(try await readAttachment(file)) }
+            return items
+        }
+    }
+
+    /// Puts the picture or the files on the clipboard with the next message.
+    public func attachClipboard() async {
+        await attach { try await AttachmentReader.clipboard() }
+    }
+
+    private func attach(_ read: () async throws -> [SharedItem]) async {
+        guard !readOnlyTranscript else { return }
+        attachmentError = nil
+        readingAttachments += 1
+        defer { readingAttachments -= 1 }
+        do {
+            let items = try await read()
+            guard attachments.count + items.count <= AttachmentReader.maxItems else {
+                attachmentError = "Share at most \(AttachmentReader.maxItems) things at a time."
+                return
+            }
+            attachments += items
+        } catch {
+            attachmentError = describe(error)
+        }
+    }
+
+    public func removeAttachment(_ id: UUID) {
+        attachments.removeAll { $0.id == id }
+        attachmentError = nil
+    }
+
+    /// Takes what was sent out of the box. Something added meanwhile stays.
+    private func clear(_ sent: [SharedItem]) {
+        attachments.removeAll { item in sent.contains { $0.id == item.id } }
+    }
+
+    /// What the core puts for the owner who shares something without a word.
+    private static func said(_ words: String, _ shared: [SharedItem]) -> String {
+        guard words.isEmpty, let first = shared.first else { return words }
+        switch first.kind {
+        case .picture: return "Look at this."
+        case .recording: return "Listen to this."
+        case .document: return "Read this."
+        }
+    }
+
+    /// What a working team's stream repeats for such a message.
+    private static func toTeam(_ words: String, _ shared: [SharedItem]) -> String {
+        guard !shared.isEmpty else { return words }
+        return said(words, shared) + "\n\n[Shared: " + shared.map(\.name).joined(separator: ", ") + "]"
+    }
+
+    /// The owner's words and what they shared, as the core shows them again later.
+    private static func shown(_ words: String, _ shared: [SharedItem]) -> String {
+        guard !shared.isEmpty else { return words }
+        return said(words, shared) + "\n\n" + shared.map { "[Shared: \($0.name)]" }.joined(separator: "\n")
     }
 
     /// Leaves a scheduled transcript for a new conversation the owner can type in.
@@ -471,7 +545,9 @@ public final class ChatStore {
     /// Sends the composer text (or `text` when given, as "Prep my day" does).
     public func send(_ text: String? = nil, title: String? = nil) async {
         let body = (text ?? composer).trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !body.isEmpty, !readOnlyTranscript else { return }
+        // What is in the box goes with what is typed there, not with a prompt the app sends.
+        let shared = text == nil ? attachments : []
+        guard !body.isEmpty || !shared.isEmpty, !readOnlyTranscript else { return }
         composerError = nil
         awaitingStart = true
         do {
@@ -485,12 +561,13 @@ public final class ChatStore {
             if currentSessionID == nil, let projectID {
                 currentSessionID = try await IntelligenceStore(client: client).newConversation(project: projectID)
             }
-            let start = try await client.sendMessage(sessionID: currentSessionID, message: body, title: title, agent: agent)
+            let start = try await client.sendMessage(sessionID: currentSessionID, message: body, title: title, agent: agent, attachments: shared)
             remember(agent: agent, ofRun: start.runID)
             currentSessionID = start.sessionID
             currentRunID = start.runID
-            if team != nil && isRunning { sentToTeam.append(body) }
-            beginTurn(after: body)
+            if team != nil && isRunning { sentToTeam.append(Self.toTeam(body, shared)) }
+            beginTurn(after: Self.shown(body, shared))
+            clear(shared)
             isRunning = true
             if text == nil { composer = "" }
             replayHeldEvents()
@@ -520,6 +597,8 @@ public final class ChatStore {
     public func sendSpoken(_ phrase: SpokenUtterance) async throws -> UtteranceOutcome {
         var utterance = phrase
         if let spokenEvidence { utterance.evidence = await spokenEvidence(phrase) }
+        let shared = attachments
+        utterance.attachments = shared
         // A Talk session is not the owner's conversation, so it is never named as the one a verified turn joins.
         let owners = sessions.first { $0.id == currentSessionID }?.isHeardAtTheDesk == true ? nil : currentSessionID
         awaitingStart = true
@@ -531,10 +610,19 @@ public final class ChatStore {
             replayHeldEvents()
             throw error
         }
-        if case .started(_, let runID) = outcome { remember(agent: agent, ofRun: runID) }
+        switch outcome {
+        case .started(let verdict, let runID):
+            remember(agent: verdict.agentID ?? agent, ofRun: runID)
+            clear(shared)
+        case .draft(let words):
+            // What was typed stays, and the spoken words go after it.
+            composer = composer.isEmpty ? words : composer + " " + words
+        case .dropped, .stop:
+            break
+        }
         if case .started(let verdict, let runID) = outcome, verdict.sessionID == currentSessionID {
             currentRunID = runID
-            beginTurn(after: utterance.text)
+            beginTurn(after: Self.shown(utterance.text, shared))
             isRunning = true
         }
         replayHeldEvents()
@@ -575,7 +663,8 @@ public final class ChatStore {
         runAgents.last { $0.runID == runID }?.agent
     }
 
-    private func remember(agent: String, ofRun runID: String) {
+    /// The agent whose voice reads the reply of `runID`.
+    func remember(agent: String, ofRun runID: String) {
         runAgents.append((runID: runID, agent: agent))
         if runAgents.count > 32 { runAgents.removeFirst(runAgents.count - 32) }
     }
@@ -606,7 +695,7 @@ public final class ChatStore {
 
     /// "Try again" on a card: sends what is kept in the box, or else the last message again.
     public func retry() async {
-        if !composer.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+        if !composer.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !attachments.isEmpty {
             await send()
         } else if let last = messages.last(where: { $0.role == .user })?.text {
             await send(last)
@@ -760,7 +849,7 @@ public final class ChatStore {
             if let sent = sentToTeam.firstIndex(of: words) { sentToTeam.remove(at: sent) } else { beginTurn(after: words) }
         case .teamTasks:
             Task { await loadTeam() }
-        case .usage, .model, .notice, .notification, .presence, .speak, .lookRequest, .learned, .verdict, .resync, .feedbackTick, .contextPressure, .sessionHandoff, .browserWaiting:
+        case .usage, .model, .notice, .notification, .presence, .speak, .lookRequest, .agentVoice, .teamSaid, .learned, .verdict, .resync, .feedbackTick, .contextPressure, .sessionHandoff, .browserWaiting:
             break
         }
     }

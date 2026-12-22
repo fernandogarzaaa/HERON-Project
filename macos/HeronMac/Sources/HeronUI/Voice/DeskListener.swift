@@ -325,7 +325,7 @@ public final class DeskListener {
     /// Heron's own voice: what a phrase reports about it (`heron_speaking`, `last_playback_end_ms`).
     @ObservationIgnored public var playback: (any PlaybackTiming)?
     /// A phrase started a run; its reply is read aloud when it arrives.
-    @ObservationIgnored public var onReplyStarted: (@MainActor (_ runID: String) -> Void)?
+    @ObservationIgnored public var onReplyStarted: (@MainActor (_ runID: String, _ agent: String?) -> Void)?
     /// A stop command was heard: playback ends.
     @ObservationIgnored public var onStop: (@MainActor () -> Void)?
     /// "Not now" was heard: spoken alerts are muted until this wall-clock time, in milliseconds since 1970.
@@ -508,12 +508,12 @@ public final class DeskListener {
         if let evidence { spoken.evidence = await evidence(phrase) }
         do {
             switch try await client.sendUtterance(spoken, sessionID: nil, agent: nil) {
-            case .started(_, let runID):
-                onReplyStarted?(runID)
+            case .started(let verdict, let runID):
+                onReplyStarted?(runID, verdict.agentID)
             case .stop(let mutedUntilMs):
                 onStop?()
                 if let mutedUntilMs { onMuted?(mutedUntilMs) }
-            case .dropped:
+            case .dropped, .draft:
                 break
             }
             sendError = nil

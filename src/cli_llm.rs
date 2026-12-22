@@ -479,10 +479,18 @@ pub fn spec_for(id: &str) -> Option<CliSpec> {
     providers().into_iter().find(|s| s.id == id)
 }
 
-/// A CLI provider is driven through a prompt, which cannot carry an image: a request with one is
-/// refused, worded as a provider's vision rejection so the agent drops the frame and goes on.
-pub fn refuses_images(req: &ChatRequest) -> Result<()> {
-    if req.messages.iter().any(|m| !m.images.is_empty()) {
+/// The CLIs that take a picture with their prompt. Claude Code reads image blocks on stdin
+/// (`--input-format stream-json`) and Codex takes files (`--image`). Both were checked against a
+/// stand-in API: the picture reaches the model request. Antigravity's headless mode documents text
+/// blocks only, and Gemini CLI did not send an `@picture.png` on.
+pub fn takes_images(id: &str) -> bool {
+    matches!(id, "claude-cli" | "codex-cli")
+}
+
+/// Any other CLI provider is driven through a prompt that cannot carry an image: a request with one
+/// is refused, worded as a provider's vision rejection so the agent drops the frame and goes on.
+pub fn refuses_images(id: &str, req: &ChatRequest) -> Result<()> {
+    if !takes_images(id) && req.messages.iter().any(|m| !m.images.is_empty()) {
         anyhow::bail!("Bad request: a CLI provider does not support image input");
     }
     Ok(())
@@ -2314,6 +2322,29 @@ impl Drop for KillTreeOnDrop {
     }
 }
 
+/// Put `images` where the CLI looks for them, and return what goes on its stdin. The files Codex
+/// reads are in the turn's run folder, which is removed when the turn ends.
+fn attach_images(id: &str, prompt: String, images: &[&crate::llm::ImagePart], args: &mut Vec<String>, run_dir: &Path) -> Result<String> {
+    if images.is_empty() {
+        return Ok(prompt);
+    }
+    if id == "claude-cli" {
+        args.extend(["--input-format".into(), "stream-json".into()]);
+        let mut content = vec![serde_json::json!({"type": "text", "text": prompt})];
+        content.extend(images.iter().map(|i| {
+            serde_json::json!({"type": "image", "source": {"type": "base64", "media_type": i.mime, "data": i.base64()}})
+        }));
+        return Ok(format!("{}\n", serde_json::json!({"type": "user", "message": {"role": "user", "content": content}})));
+    }
+    for (n, image) in images.iter().enumerate() {
+        let file = run_dir.join(format!("shared-{}.{}", n + 1, image.mime.rsplit('/').next().unwrap_or("png")));
+        std::fs::write(&file, &image.data)?;
+        // One flag with `=` each: `--image` alone would take the arguments after it as more files.
+        args.push(format!("--image={}", file.display()));
+    }
+    Ok(prompt)
+}
+
 /// Removes the request's private temp directory when dropped, so
 /// cancellation (which skips the explicit cleanup calls) and early
 /// errors cannot leave request artifacts behind.
@@ -2341,7 +2372,7 @@ pub fn override_for_provider<'a>(spec_id: &str, selected: &str, cli_command: &'a
 #[async_trait]
 impl Llm for CliLlm {
     async fn chat(&self, req: ChatRequest, on_delta: DeltaFn<'_>) -> Result<ChatResponse> {
-        refuses_images(&req)?;
+        refuses_images(self.spec.id, &req)?;
         let result = self.turn(req, on_delta).await;
         if result.is_err() {
             // A failed turn may mean the CLI changed under us: read its version again next time.
@@ -2381,7 +2412,9 @@ impl CliLlm {
         // so a CLI is never asked for another provider's model.
         let fast = self.cfg.llm.fast_model.trim();
         let model = choose_cli_model(req.model.as_deref(), fast, self.cfg.llm.model.trim(), self.model.as_str());
-        let (path, args) = self.argv(&prompt, model)?;
+        let (path, mut args) = self.argv(&prompt, model)?;
+        let images: Vec<&crate::llm::ImagePart> = req.messages.iter().flat_map(|m| &m.images).collect();
+        let prompt = attach_images(self.spec.id, prompt, &images, &mut args, &run_dir)?;
         let (binary_dir, extra_read) = self.binary_dirs(&path);
         let profile = crate::sandbox::Profile::Cli { spec: &self.spec, binary_dir, extra_read };
         let sandbox = crate::sandbox::wrap(&self.cfg, &run_dir, &profile);
@@ -4757,6 +4790,26 @@ mod tests {
         // A second turn gets a new folder.
         let again = llm.chat(hi(), &|_| {}).await.unwrap().message.text().lines().next().unwrap().to_string();
         assert_ne!(PathBuf::from(again), cwd);
+    }
+
+    #[test]
+    fn claude_and_codex_get_pictures_their_own_way() {
+        let dir = tempfile::tempdir().unwrap();
+        let image = crate::llm::ImagePart { mime: "image/png".into(), data: vec![1, 2, 3] };
+        let mut args = vec!["-p".to_string()];
+        assert_eq!(attach_images("claude-cli", "hi".into(), &[], &mut args, dir.path()).unwrap(), "hi");
+        assert_eq!(args, ["-p"], "nothing changes without a picture");
+        let stdin = attach_images("claude-cli", "hi".into(), &[&image], &mut args, dir.path()).unwrap();
+        assert_eq!(args, ["-p", "--input-format", "stream-json"]);
+        let line: Value = serde_json::from_str(stdin.strip_suffix('\n').unwrap()).unwrap();
+        assert_eq!(line["message"]["content"][0]["text"], "hi");
+        assert_eq!(line["message"]["content"][1]["source"], serde_json::json!({"type": "base64", "media_type": "image/png", "data": "AQID"}));
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+        let mut args = vec![];
+        assert_eq!(attach_images("codex-cli", "hi".into(), &[&image], &mut args, dir.path()).unwrap(), "hi");
+        let file = dir.path().join("shared-1.png");
+        assert_eq!(args, [format!("--image={}", file.display())]);
+        assert_eq!(std::fs::read(file).unwrap(), [1, 2, 3]);
     }
 
     /// U2w: the registry is the recorded containment results (`eval/containment/*.json`) applied.

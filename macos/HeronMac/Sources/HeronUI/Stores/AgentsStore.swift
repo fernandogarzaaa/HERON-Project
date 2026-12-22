@@ -10,6 +10,8 @@ public final class AgentsStore {
     public let client: any CoreClientProtocol
     public private(set) var agents: [NamedAgent] = []
     public private(set) var loadState: LoadState = .idle
+    /// The agents that are talking or listening now.
+    public private(set) var voices: [String: AgentVoiceState] = [:]
     public var newName = ""
     public var saveError: String?
     public var editingID: String?
@@ -61,6 +63,22 @@ public final class AgentsStore {
         draftModel = agent.model ?? ""
         draftAccount = agent.account ?? ""
         saveError = nil
+    }
+
+    /// `agent_voice`: who is talking or being talked to.
+    public func heard(_ agent: String, _ state: AgentVoiceState) {
+        voices[agent] = state == .idle ? nil : state
+    }
+
+    /// What the agent's model takes, in words. nil when the core doesn't say.
+    public static func sensesLine(for agent: NamedAgent) -> String? {
+        guard let senses = agent.senses else { return nil }
+        let sees = switch senses.see {
+        case .yes: "Sees pictures"
+        case .no: "Can't see pictures"
+        case .maybe: "May see pictures"
+        }
+        return senses.hear == .yes ? "\(sees) and hears recordings" : "\(sees), reads what recordings say"
     }
 
     /// The model line the list shows for one agent.

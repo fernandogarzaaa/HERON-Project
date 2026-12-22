@@ -126,8 +126,8 @@ public final class ManagedCoreClient: CoreClientProtocol, @unchecked Sendable {
     public func updateSession(id: String, title: String?, pinned: Bool?, archived: Bool?) async throws {
         try await current().updateSession(id: id, title: title, pinned: pinned, archived: archived)
     }
-    public func sendMessage(sessionID: String?, message: String, title: String?, agent: String?) async throws -> ChatStart {
-        try await currentStartingIfStopped().sendMessage(sessionID: sessionID, message: message, title: title, agent: agent)
+    public func sendMessage(sessionID: String?, message: String, title: String?, agent: String?, attachments: [SharedItem]) async throws -> ChatStart {
+        try await currentStartingIfStopped().sendMessage(sessionID: sessionID, message: message, title: title, agent: agent, attachments: attachments)
     }
     public func sendUtterance(_ utterance: SpokenUtterance, sessionID: String?, agent: String?) async throws -> UtteranceOutcome {
         try await currentStartingIfStopped().sendUtterance(utterance, sessionID: sessionID, agent: agent)
@@ -239,6 +239,7 @@ public final class ManagedCoreClient: CoreClientProtocol, @unchecked Sendable {
     public func reportPlayed(text: String, startMs: Int64, endMs: Int64) async throws {
         try await current().reportPlayed(text: text, startMs: startMs, endMs: endMs)
     }
+    public func reportVoice(agent: String, state: AgentVoiceState) async throws { try await current().reportVoice(agent: agent, state: state) }
     public func setVoice(_ voice: AgentVoice) async throws { try await current().setVoice(voice) }
     public func scheduleRuns(id: Int, limit: Int) async throws -> [ScheduleRun] { try await current().scheduleRuns(id: id, limit: limit) }
     public func setConversationsExpireAfterDays(_ days: Int) async throws { try await current().setConversationsExpireAfterDays(days) }

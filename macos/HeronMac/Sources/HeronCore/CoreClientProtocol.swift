@@ -23,8 +23,9 @@ public protocol CoreClientProtocol: Sendable {
 
     /// `POST /api/chat`. Returns once the run has started (its `session` event arrived); the run's events
     /// then arrive on `events(since:)`. Throws `CoreError.sessionBusy` (409) or `.riskNoticeNotAccepted` (428).
+    /// `attachments` are shared with the message; each agent gets them in the form its model takes.
     /// `agent` is the composer chip. Nil leaves the field off, so the core keeps the thread's agent.
-    func sendMessage(sessionID: String?, message: String, title: String?, agent: String?) async throws -> ChatStart
+    func sendMessage(sessionID: String?, message: String, title: String?, agent: String?, attachments: [SharedItem]) async throws -> ChatStart
     /// `POST /api/voice/utterance`: one spoken turn from Talk. The core decides whose words they are and which
     /// conversation they go to; words that are not provably the owner's start or continue a Talk session of their
     /// own. `sessionID` is the owner's open conversation, `agent` the composer chip. Like `sendMessage` it returns
@@ -174,6 +175,8 @@ public protocol CoreClientProtocol: Sendable {
     func speak(text: String, agent: String?) async throws -> AsyncThrowingStream<Data, Error>
     /// `POST /api/voice/played`: one sentence the app said, on the host clock (`HostClock`), whatever engine said it.
     func reportPlayed(text: String, startMs: Int64, endMs: Int64) async throws
+    /// `POST /api/voice/activity`: `agent` started or stopped talking or listening here. Every client hears of it.
+    func reportVoice(agent: String, state: AgentVoiceState) async throws
     /// `POST /api/settings {voice_engine, voice_id}`: Heron's own voice. The core refuses a voice it can't use.
     func setVoice(_ voice: AgentVoice) async throws
     /// `POST /api/settings {read_replies_aloud}`.
@@ -261,7 +264,12 @@ public extension CoreClientProtocol {
 
     /// A message with no composer chip: the core keeps the thread's agent.
     func sendMessage(sessionID: String?, message: String, title: String?) async throws -> ChatStart {
-        try await sendMessage(sessionID: sessionID, message: message, title: title, agent: nil)
+        try await sendMessage(sessionID: sessionID, message: message, title: title, agent: nil, attachments: [])
+    }
+
+    /// A message with nothing attached.
+    func sendMessage(sessionID: String?, message: String, title: String?, agent: String?) async throws -> ChatStart {
+        try await sendMessage(sessionID: sessionID, message: message, title: title, agent: agent, attachments: [])
     }
 
     /// Edit instructions and the ceiling and leave the voice and the model as they are.

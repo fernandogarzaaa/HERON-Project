@@ -241,6 +241,8 @@ pub struct Session {
     /// their phone). A schedule's, an automation's or a proactive run's prompt, and a sub-agent's
     /// task, may hold text a model wrote, so the addresses in them are not the owner's.
     pub owner_typed: bool,
+    /// What the owner shared with the next message ([`crate::senses`]). The turn takes it.
+    pub shared: Vec<crate::senses::Share>,
 }
 
 /// Where a conversation came from.
@@ -316,7 +318,7 @@ impl Session {
 
     pub fn create_with_origin(store: &Store, title: &str, origin: Origin) -> Result<Session> {
         let owner_typed = matches!(origin, Origin::User | Origin::Telegram | Origin::Phone);
-        Ok(Session { id: store.create_session(title, origin.as_str())?, messages: vec![], summary: None, persist: true, tainted: Default::default(), seen_urls: Default::default(), owner_typed })
+        Ok(Session { id: store.create_session(title, origin.as_str())?, messages: vec![], summary: None, persist: true, tainted: Default::default(), seen_urls: Default::default(), owner_typed, shared: vec![] })
     }
 
     pub fn load(store: &Store, id: &str) -> Result<Session> {
@@ -328,11 +330,11 @@ impl Session {
         for m in messages.iter().filter(|m| owner_typed && typed_by_owner(m)) {
             seen_urls.note(&crate::util::without_untrusted(m.text()));
         }
-        Ok(Session { messages, summary: store.session_summary(&id), id, persist: true, tainted, seen_urls, owner_typed })
+        Ok(Session { messages, summary: store.session_summary(&id), id, persist: true, tainted, seen_urls, owner_typed, shared: vec![] })
     }
 
     pub(crate) fn ephemeral(parent: &str, tainted: Arc<std::sync::atomic::AtomicBool>, seen_urls: crate::tools::SeenUrls) -> Session {
-        Session { id: parent.to_string(), messages: vec![], summary: None, persist: false, tainted, seen_urls, owner_typed: false }
+        Session { id: parent.to_string(), messages: vec![], summary: None, persist: false, tainted, seen_urls, owner_typed: false, shared: vec![] }
     }
 
     pub fn tokens(&self) -> usize {
@@ -661,8 +663,10 @@ impl Agent {
         let shared_room = self.store.session_origin(&session.id).as_deref() == Some(Origin::Channel.as_str());
         let workspace_line = if shared_room { String::new() } else { format!("- Workspace (default directory for files and commands): {}\n", self.workspace.display()) };
         let mode_line = if shared_room { String::new() } else { format!("- Permission mode: {}\n", self.policy.mode_narrowed(crate::agents::narrowing_for_session(&self.store, &session.id).as_ref()).name()) };
+        // Said aloud, by voice in and voice out: a written answer would be painful to listen to.
+        let speaking = if crate::link::is_spoken(&self.store, &session.id, input) { crate::link::SPEAKING } else { "" };
         let mut turn_context = Some(format!(
-            "\n# Current context\n# Environment\n- Now: {} ({})\n- OS: {} (the shell tool runs {})\n{workspace_line}{mode_line}\n",
+            "{speaking}\n# Current context\n# Environment\n- Now: {} ({})\n- OS: {} (the shell tool runs {})\n{workspace_line}{mode_line}\n",
             now.format("%A, %Y-%m-%d %H:%M"),
             now.format("UTC%:z"),
             std::env::consts::OS,
@@ -835,6 +839,32 @@ impl Agent {
         session.messages.push(msg);
     }
 
+    /// The owner's message with what they shared, in the form this agent's model takes, and the
+    /// pictures the conversation was shown a moment ago. Sharing anything taints the conversation.
+    fn with_shared(&self, session: &mut Session, input: &str, sink: &EventSink) -> Message {
+        let shared = std::mem::take(&mut session.shared);
+        if self.depth > 0 {
+            return Message::user(input);
+        }
+        let now = crate::util::now_ts();
+        let earlier = crate::senses::recent(&self.cfg, &session.id, now);
+        if shared.is_empty() && earlier.is_empty() {
+            return Message::user(input);
+        }
+        if !session.tainted.swap(true, std::sync::atomic::Ordering::SeqCst) && session.persist {
+            let _ = self.store.kv_set(&format!("tainted:{}", session.id), "1");
+        }
+        crate::senses::keep(&self.cfg, &session.id, &shared, now);
+        let given = crate::senses::give(&self.cfg, &shared);
+        if let Some(notice) = given.notice {
+            sink(Event::Notice(notice));
+        }
+        let mut message = Message::user(format!("{input}{}", given.text));
+        message.images = crate::senses::give(&self.cfg, &earlier).media;
+        message.images.extend(given.media);
+        message
+    }
+
     /// Run one user turn to completion. Returns the assistant's final text.
     pub async fn run_turn(&self, session: &mut Session, input: &str, sink: &EventSink) -> Result<String> {
         let bound = self.on_account(&session.id)?;
@@ -937,7 +967,8 @@ impl Agent {
         if let Some(run) = current_run() {
             let _ = crate::runs::identify(&self.store, &run.run_id, &session.id);
         }
-        self.push(session, Message::user(input));
+        let message = self.with_shared(session, input, sink);
+        self.push(session, message);
         if self.depth == 0 && session.persist && self.cfg.agent.ambient_context {
             self.store.observe("chat", &session.id, crate::util::now_ts()); // when the user is active, not what they said
         }
@@ -1768,17 +1799,17 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
-    async fn cli_provider_refuses_images() {
+    async fn a_blind_cli_provider_refuses_images() {
         let ws = tempfile::tempdir().unwrap();
-        let (agent, _, approver) = looking_agent(look_script("ok"), Mode::Auto, Approval::Once, ws.path(), |c| c.llm.provider = "claude-cli".into());
+        let (agent, _, approver) = looking_agent(look_script("ok"), Mode::Auto, Approval::Once, ws.path(), |c| c.llm.provider = "antigravity-cli".into());
         let asked = camera_app(&agent.cfg.home, true);
         let mut s = Session::create(&agent.store, "").unwrap();
         agent.run_turn(&mut s, "look at this", &null_sink()).await.unwrap();
         assert!(approver.0.lock().unwrap().is_empty(), "no card");
         assert_eq!(*asked.lock().unwrap(), 0, "no frame captured");
         assert!(s.messages.iter().find(|m| m.role == "tool").unwrap().text().contains(crate::link::look::NO_VISION));
-        // And the CLI client itself never takes an image.
-        let cli = crate::cli_llm::refuses_images(&ChatRequest { messages: vec![crate::link::look::frame_message("x", crate::llm::ImagePart { mime: "image/jpeg".into(), data: vec![1] })], ..Default::default() });
+        // And the CLI client itself does not take one for it.
+        let cli = crate::cli_llm::refuses_images("antigravity-cli", &ChatRequest { messages: vec![crate::link::look::frame_message("x", crate::llm::ImagePart { mime: "image/jpeg".into(), data: vec![1] })], ..Default::default() });
         assert!(crate::link::look::is_vision_rejection(&format!("{:#}", cli.unwrap_err())));
     }
 
