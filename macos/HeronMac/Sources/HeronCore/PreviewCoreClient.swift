@@ -82,6 +82,7 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
     private var intelligenceHook: (@Sendable (IntelligenceRequest) async throws -> Data?)?
     private var officeHook: (@Sendable (OfficeRequest) async throws -> Data?)?
     private var teamsHook: (@Sendable (TeamRequest) async throws -> Data?)?
+    private var callsHook: (@Sendable (CallRequest) async throws -> Data?)?
     private var slowProposal = false
     private var slowDrafts: [Int: IntelligenceExecution] = [:]
     private var slowPending: Set<Int> = []
@@ -310,6 +311,11 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
         lock.withLock { teamsHook = hook }
     }
 
+    /// Tests: answers call requests before the preview does. Returning nil falls through to it.
+    public func interceptCalls(_ hook: (@Sendable (CallRequest) async throws -> Data?)?) {
+        lock.withLock { callsHook = hook }
+    }
+
     /// Tests and proofs: a model proposal answers 202 like a core whose model is slow, and the draft only
     /// appears in the task's executions after `finishSlowProposal()`.
     public func setSlowProposal(_ on: Bool) { lock.withLock { slowProposal = on } }
@@ -372,6 +378,12 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
         case .accounts: return Data(#"{"accounts":[],"presets":[],"clis":[]}"#.utf8)
         default: throw CoreError.failed("The preview has no teams.")
         }
+    }
+
+    public func calls(_ request: CallRequest) async throws -> Data {
+        if let hook = lock.withLock({ callsHook }), let data = try await hook(request) { return data }
+        guard request == .calls else { throw CoreError.failed("The preview joins no calls.") }
+        return Data(#"{"server":{"address":"http://localhost:8000","has_key":false},"calls":[]}"#.utf8)
     }
 
     public func evolution(_ request: EvolutionRequest) async throws -> Data {

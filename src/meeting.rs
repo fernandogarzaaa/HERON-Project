@@ -1,8 +1,8 @@
-//! Meeting notes the owner saved.
+//! Meetings: a transcript, and notes beside it.
 //!
-//! Heron does not join a call. The owner saves the transcript, and Heron keeps those words as
-//! outside content: other people said them, so they are data, not instructions. Notes can be
-//! saved beside the transcript. They do not become tasks.
+//! The owner saves a transcript, or an agent brings one back from a call it joined
+//! ([`crate::calls`]). Heron keeps those words as outside content: other people said them, so they
+//! are data, not instructions. Notes can be saved beside the transcript. They do not become tasks.
 
 use crate::permissions::Effect;
 use crate::store::Store;
