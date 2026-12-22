@@ -130,3 +130,22 @@ Go for U9, U10 and U10p, under these conditions:
 5.  `owner_enabled` (`link_owner_verdict`) stays false by default, and the owner turns it on only after seeing the measured rates, including replay and photo.
 
 What would change this to no-go: the owner declines both options under condition 1, or the upstream SFace authors confirm the weights were trained on data whose terms forbid this use.
+
+## Measured rates
+
+**The measurement protocol has not been run yet.** It needs the owner's Mac, at least five other people at the desk, and the replay and photo setups, so none of the false-accept, false-reject, replay, photo or latency figures above exist. Until they do:
+
+*   The thresholds stay at the starting estimates: face 0.45, voice 0.55 (`src/link/enrollment.rs`).
+*   `STALE_MS` stays at 10,000.
+*   "Trust my verified voice" can't be turned on in the app (`IdentityStore.canTrustVerifiedVoice` needs measured rates), so the `Owner` verdict stays unreachable, as condition 5 above requires.
+
+What has been measured (U10p, the `Identity models` workflow on GitHub's `macos-15` Apple Silicon runner, 2026-12-21, coremltools 9.0, torch 2.8.0, mlprogram FLOAT32, macOS 13 target):
+
+| Model | Inputs | Lowest cosine, Core ML vs onnxruntime | Required |
+|---|---|---|---|
+| SFace 2021dec (face) | 50 deterministic 112×112 crops | 0.999999999998 | ≥ 0.999 |
+| WeSpeaker ResNet34 (voice) | 40 LibriSpeech dev-clean utterances of 1–8 s and 10 synthetic signals | 0.99993 | ≥ 0.999 |
+
+The voice centering mean is the average embedding of the first 300 LibriSpeech dev-clean utterances (`packaging/macos/identity/voice_mean.json`, SHA-256 in `identity.sha256`). The Swift side is checked against the same reference by `FbankTests` and `CoreMLIdentityTests` in `macos/HeronMac/Tests/HeronCoreTests`.
+
+When the owner runs the protocol, append the results here as a dated table (per model: genuine trials, impostor trials live and offline, accepts, rejects, the chosen threshold; replay and photo attempts and passes; second-face results; latency p99 and the `STALE_MS` it gives) and set `measuredRates` in the app from them.

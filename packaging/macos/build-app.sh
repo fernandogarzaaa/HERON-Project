@@ -249,6 +249,18 @@ packaging/macos/extract-appintents.sh "$APP" "$INTENT_OBJECTS" 14.0
 # Kokoro's files, already checked against the pins. CoreProcess.swift passes this folder to the core as HERON_KOKORO_DIR.
 mkdir -p "$APP/Contents/Resources/kokoro"
 cp "$KOKORO_CACHE/model_q8f16.onnx" "$KOKORO_CACHE/af_heart.bin" "$APP/Contents/Resources/kokoro/"
+# Agent Link identity models (U10p), compiled and committed by convert-identity-models.sh. CoreMLIdentity.swift
+# looks in Contents/Resources/identity and reports identity.sha256's folder hashes to the core with the templates,
+# so a changed model makes the enrollment stale.
+# Without them the app runs and Settings says identity is not installed.
+IDENTITY_SRC=packaging/macos/identity
+if [ -d "$IDENTITY_SRC/face.mlmodelc" ] && [ -d "$IDENTITY_SRC/voice.mlmodelc" ] && [ -s "$IDENTITY_SRC/identity.sha256" ]; then
+  mkdir -p "$APP/Contents/Resources/identity"
+  cp -R "$IDENTITY_SRC/face.mlmodelc" "$IDENTITY_SRC/voice.mlmodelc" "$APP/Contents/Resources/identity/"
+  cp "$IDENTITY_SRC/identity.sha256" "$IDENTITY_SRC/voice_mean.json" "$APP/Contents/Resources/identity/"
+else
+  echo "warning: no compiled identity models in $IDENTITY_SRC; the app will ship without face and voice identity." >&2
+fi
 
 # 4. Signing. Sparkle's helpers and framework first, then heron-cli, then the app that contains them.
 # No --deep: each piece is signed on purpose.

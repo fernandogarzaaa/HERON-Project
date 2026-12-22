@@ -70,7 +70,34 @@ public enum CoreWire {
         if let sessionID { body["session_id"] = sessionID }
         if let agent = agent?.trimmingCharacters(in: .whitespacesAndNewlines), !agent.isEmpty { body["agent_id"] = agent }
         if let last = u.lastPlaybackEndMs { body["last_playback_end_ms"] = last }
+        if let evidence = u.evidence { body["evidence"] = evidence.wire }
         return body
+    }
+
+    /// `POST /api/link/enrollment`.
+    public static func enrollmentBody(face: [Float], voice: [Float], pins: IdentityModelPins) -> [String: Any] {
+        var models: [String: Any] = ["face": IdentityModelID.face, "voice": IdentityModelID.voice,
+                                     "face_sha256": pins.faceSHA256, "voice_sha256": pins.voiceSHA256]
+        if let mean = pins.voiceMeanSHA256 { models["voice_mean_sha256"] = mean }
+        return ["face": face.map { Double($0) }, "voice": voice.map { Double($0) }, "models": models]
+    }
+
+    /// `GET /api/link/enrollment`: `{enrolled: false, owner_verdict}` or the stored enrollment.
+    public static func enrollment(_ data: Data) throws -> (enrollment: LinkEnrollment?, trustVerifiedVoice: Bool) {
+        guard let o = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            throw DecodingError.dataCorrupted(.init(codingPath: [], debugDescription: "expected a JSON object"))
+        }
+        let trust = o["owner_verdict"] as? Bool ?? false
+        guard o["enrolled"] as? Bool == true else { return (nil, trust) }
+        let floats = { (key: String) -> [Float] in (o[key] as? [NSNumber])?.map(\.floatValue) ?? [] }
+        let models = o["models"] as? [String: Any] ?? [:]
+        let pins = IdentityModelPins(faceSHA256: models["face_sha256"] as? String ?? "", voiceSHA256: models["voice_sha256"] as? String ?? "",
+                                     voiceMeanSHA256: models["voice_mean_sha256"] as? String)
+        let enrollment = LinkEnrollment(version: o["enrollment_version"] as? String ?? "", stale: o["stale"] as? Bool ?? true,
+                                        faceThreshold: (o["face_threshold"] as? NSNumber)?.doubleValue ?? 1,
+                                        voiceThreshold: (o["voice_threshold"] as? NSNumber)?.doubleValue ?? 1,
+                                        face: floats("face"), voice: floats("voice"), pins: pins)
+        return (enrollment, trust)
     }
 
     /// The answer of a phrase that did not start a run: a JSON object with `dropped` or `stop` set.
@@ -794,6 +821,7 @@ public enum CoreWire {
             return make(.notification(title: try str("title"), body: o["body"] as? String ?? "",
                                       kind: o["kind"] as? String ?? "other", priority: o["priority"] as? String ?? "normal"))
         case "presence": return make(.presence(faces: try int("faces"), owner: o["owner"] as? Bool ?? false))
+        case "look_request": return make(.lookRequest(id: try str("id")))
         case "speak": return make(.speak(kind: o["kind"] as? String ?? "other", key: o["key"] as? String ?? "", text: try str("text")))
         case "learned": return make(.learned(o["items"] as? [String] ?? []))
         case "verdict": return make(.verdict(isOwner: try str("verdict") == "owner", reason: o["reason"] as? String ?? ""))
