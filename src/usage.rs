@@ -234,6 +234,8 @@ pub struct Report {
     pub routing: bool,
     pub background_today: u64,
     pub background_limit: u64,
+    /// What the built-in token saver kept out of requests.
+    pub axiom: crate::axiom::ledger::Summary,
 }
 
 pub fn report(store: &Store, cfg: &Config, background_today: u64) -> Report {
@@ -253,6 +255,7 @@ pub fn report(store: &Store, cfg: &Config, background_today: u64) -> Report {
         routing: !fast.is_empty() && fast != cfg.llm.model && !cfg.agent.routing.eq_ignore_ascii_case("off"),
         background_today,
         background_limit: cfg.agent.background_tokens_per_day,
+        axiom: crate::axiom::ledger::summary(store, cfg.axiom.enabled, today),
     }
 }
 

@@ -31,6 +31,7 @@ a few bash scripts.
 | `--out DIR` | Folder that gets `summary.json`. |
 | `--driver eve\|direct` | How the turn is sent. Default `eve`. |
 | `--topology envelope` | The only topology. `hybrid` was removed in U2w (the envelope won the spike) and is refused. |
+| `--axiom on\|off` | Run with the built-in token saver on (the default) or off, to compare the two. Use a different `--out` for each. |
 | `--build debug\|release` | Build with `cargo build --locked` (plus `--release`). Default `release`. |
 | `--heron-bin PATH` | Use this binary and skip the build. |
 | `--artifacts DIR` | Per-run folders (home, working folder, logs). Default `DIR/runs`. |
