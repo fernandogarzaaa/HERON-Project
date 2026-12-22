@@ -209,18 +209,18 @@ final class OfficeCanvas: NSView {
         }
         placeTags()
         let scene = picture.snapshot()
-        let image = NSImage(size: bounds.size, flipped: true) { [self] rect in
-            scene.draw(in: rect, from: .zero, operation: .copy, fraction: 1, respectFlipped: true, hints: nil)
-            for view in tags.values.sorted(by: { $0.frame.minY < $1.frame.minY }) where !view.isHidden {
-                NSGraphicsContext.saveGraphicsState()
-                let move = NSAffineTransform()
-                move.translateX(by: view.frame.minX, yBy: view.frame.minY)
-                move.concat()
-                view.draw(view.bounds)
-                NSGraphicsContext.restoreGraphicsState()
-            }
-            return true
+        let image = NSImage(size: bounds.size)
+        image.lockFocusFlipped(true)
+        scene.draw(in: bounds, from: .zero, operation: .copy, fraction: 1, respectFlipped: true, hints: nil)
+        for view in tags.values.sorted(by: { $0.frame.minY < $1.frame.minY }) where !view.isHidden {
+            NSGraphicsContext.saveGraphicsState()
+            let move = NSAffineTransform()
+            move.translateX(by: view.frame.minX, yBy: view.frame.minY)
+            move.concat()
+            view.draw(view.bounds)
+            NSGraphicsContext.restoreGraphicsState()
         }
+        image.unlockFocus()
         return image
     }
 }

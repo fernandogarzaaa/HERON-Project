@@ -12,7 +12,7 @@ struct OfficeColor: Equatable {
             let v = Float((hex >> shift) & 0xFF) / 255
             return v <= 0.04045 ? v / 12.92 : pow((v + 0.055) / 1.055, 2.4)
         }
-        rgb = SIMD3(linear(16), linear(8), linear(0))
+        rgb = v3(linear(16), linear(8), linear(0))
     }
 
     /// The same hue, lighter or darker.
@@ -36,7 +36,7 @@ struct OfficeColor: Equatable {
             if t < 2 / 3 { return p + (q - p) * 6 * (2 / 3 - t) }
             return p
         }
-        return OfficeColor(rgb: SIMD3(part(hue + 1 / 3), part(hue), part(hue - 1 / 3)))
+        return OfficeColor(rgb: v3(part(hue + 1 / 3), part(hue), part(hue - 1 / 3)))
     }
 
     var nsColor: NSColor {
@@ -104,9 +104,9 @@ final class OfficeShape {
     }
 
     static func rotation(_ x: Float, _ y: Float, _ z: Float) -> simd_quatf {
-        let qx = simd_quatf(angle: x, axis: SIMD3(1, 0, 0))
-        let qy = simd_quatf(angle: y, axis: SIMD3(0, 1, 0))
-        let qz = simd_quatf(angle: z, axis: SIMD3(0, 0, 1))
+        let qx = simd_quatf(angle: x, axis: v3(1, 0, 0))
+        let qy = simd_quatf(angle: y, axis: v3(0, 1, 0))
+        let qz = simd_quatf(angle: z, axis: v3(0, 0, 1))
         return qx * qy * qz
     }
 
@@ -136,7 +136,7 @@ final class OfficeShape {
     func box(_ w: Float, _ h: Float, _ d: Float, _ color: OfficeColor, _ x: Float, _ y: Float, _ z: Float, _ radius: Float = 0.04,
              rx: Float = 0, ry: Float = 0, rz: Float = 0) -> OfficeShape {
         let r = min(radius, w / 2.01, h / 2.01, d / 2.01)
-        let half = SIMD3<Float>(w, h, d) / 2 - SIMD3<Float>(repeating: r)
+        let half = v3(w, h, d) / 2 - SIMD3<Float>(repeating: r)
         let steps: [Float] = [-0.5, -0.3, -0.1, 0.1, 0.3, 0.5]
         var solid = Solid()
         for axis in 0..<3 {
@@ -155,7 +155,7 @@ final class OfficeShape {
                 solid.sheet(from: start, rows: 6, columns: 6)
             }
         }
-        add(solid, color, SIMD3(x, y, z), SIMD3(rx, ry, rz), SIMD3(1, 1, 1))
+        add(solid, color, v3(x, y, z), SIMD3(rx, ry, rz), v3(1, 1, 1))
         return self
     }
 
@@ -167,20 +167,20 @@ final class OfficeShape {
         for (radius, height) in [(top, h / 2), (bottom, -h / 2)] {
             for i in 0...sides {
                 let a = Float(i) / Float(sides) * 2 * .pi
-                solid.add(SIMD3(radius * sin(a), height, radius * cos(a)), simd_normalize(SIMD3(sin(a), slope, cos(a))))
+                solid.add(SIMD3(radius * sin(a), height, radius * cos(a)), simd_normalize(v3(sin(a), slope, cos(a))))
             }
         }
         solid.sheet(from: 0, rows: 2, columns: sides + 1)
         for (radius, height, up) in [(top, h / 2, Float(1)), (bottom, -h / 2, Float(-1))] where radius > 0 {
             let centre = UInt32(solid.points.count)
-            solid.add(SIMD3(0, height, 0), SIMD3(0, up, 0))
+            solid.add(v3(0, height, 0), v3(0, up, 0))
             for i in 0...sides {
                 let a = Float(i) / Float(sides) * 2 * .pi
-                solid.add(SIMD3(radius * sin(a), height, radius * cos(a)), SIMD3(0, up, 0))
+                solid.add(SIMD3(radius * sin(a), height, radius * cos(a)), v3(0, up, 0))
             }
             for i in 0..<UInt32(sides) { solid.indices += [centre, centre + 1 + i, centre + 2 + i] }
         }
-        add(solid, color, SIMD3(x, y, z), SIMD3(rx, ry, rz), SIMD3(1, 1, 1))
+        add(solid, color, v3(x, y, z), SIMD3(rx, ry, rz), v3(1, 1, 1))
         return self
     }
 
@@ -192,26 +192,26 @@ final class OfficeShape {
 
     /// A ball, or the part of one down to the angle `cap` from its top.
     @discardableResult
-    func ball(_ radius: Float, _ color: OfficeColor, _ x: Float, _ y: Float, _ z: Float, scale: SIMD3<Float> = SIMD3(1, 1, 1),
+    func ball(_ radius: Float, _ color: OfficeColor, _ x: Float, _ y: Float, _ z: Float, scale: SIMD3<Float> = v3(1, 1, 1),
               rx: Float = 0, ry: Float = 0, rz: Float = 0, cap: Float = .pi, sides: Int = 24, rows: Int = 16) -> OfficeShape {
         var solid = Solid()
         for r in 0...rows {
             let down = Float(r) / Float(rows) * cap
             for c in 0...sides {
                 let around = Float(c) / Float(sides) * 2 * .pi
-                let n = SIMD3<Float>(-cos(around) * sin(down), cos(down), sin(around) * sin(down))
+                let n = v3(-cos(around) * sin(down), cos(down), sin(around) * sin(down))
                 solid.add(n * radius, n)
             }
         }
         solid.sheet(from: 0, rows: rows + 1, columns: sides + 1)
-        add(solid, color, SIMD3(x, y, z), SIMD3(rx, ry, rz), scale)
+        add(solid, color, v3(x, y, z), SIMD3(rx, ry, rz), scale)
         return self
     }
 
     /// A rounded stick, `length` long between its two half balls.
     @discardableResult
     func pill(_ radius: Float, _ length: Float, _ color: OfficeColor, _ x: Float, _ y: Float, _ z: Float,
-              rx: Float = 0, rz: Float = 0, scale: SIMD3<Float> = SIMD3(1, 1, 1)) -> OfficeShape {
+              rx: Float = 0, rz: Float = 0, scale: SIMD3<Float> = v3(1, 1, 1)) -> OfficeShape {
         var solid = Solid()
         let rows = 7, sides = 18
         for half in 0..<2 {
@@ -219,13 +219,13 @@ final class OfficeShape {
                 let down = (Float(r) / Float(rows - 1) + Float(half)) * .pi / 2
                 for c in 0...sides {
                     let around = Float(c) / Float(sides) * 2 * .pi
-                    let n = SIMD3<Float>(cos(around) * sin(down), cos(down), sin(around) * sin(down))
-                    solid.add(n * radius + SIMD3(0, half == 0 ? length / 2 : -length / 2, 0), n)
+                    let n = v3(cos(around) * sin(down), cos(down), sin(around) * sin(down))
+                    solid.add(n * radius + v3(0, half == 0 ? length / 2 : -length / 2, 0), n)
                 }
             }
         }
         solid.sheet(from: 0, rows: rows * 2, columns: sides + 1)
-        add(solid, color, SIMD3(x, y, z), SIMD3(rx, 0, rz), scale)
+        add(solid, color, v3(x, y, z), SIMD3(rx, 0, rz), scale)
         return self
     }
 
@@ -239,12 +239,12 @@ final class OfficeShape {
             let v = Float(i) / Float(across) * 2 * .pi
             for j in 0...along {
                 let u = Float(j) / Float(along) * arc
-                let n = SIMD3<Float>(cos(v) * cos(u), cos(v) * sin(u), sin(v))
+                let n = v3(cos(v) * cos(u), cos(v) * sin(u), sin(v))
                 solid.add(SIMD3(radius * cos(u), radius * sin(u), 0) + n * thick, n)
             }
         }
         solid.sheet(from: 0, rows: across + 1, columns: along + 1)
-        add(solid, color, SIMD3(x, y, z), SIMD3(rx, ry, 0), SIMD3(1, 1, 1))
+        add(solid, color, v3(x, y, z), SIMD3(rx, ry, 0), v3(1, 1, 1))
         return self
     }
 
@@ -265,7 +265,7 @@ final class OfficeShape {
         }
         line.append(path[path.count - 1])
         var solid = Solid()
-        let side = SIMD3<Float>(1, 0, 0), around = 10
+        let side = v3(1, 0, 0), around = 10
         for i in line.indices {
             let along = simd_normalize(line[min(line.count - 1, i + 1)] - line[max(0, i - 1)])
             let up = simd_normalize(simd_cross(along, side))
@@ -276,7 +276,7 @@ final class OfficeShape {
             }
         }
         solid.sheet(from: 0, rows: line.count, columns: around + 1)
-        add(solid, color, SIMD3(0, 0, 0), SIMD3(0, 0, 0), SIMD3(1, 1, 1))
+        add(solid, color, v3(0, 0, 0), v3(0, 0, 0), v3(1, 1, 1))
         return self
     }
 

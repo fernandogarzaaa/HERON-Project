@@ -1,5 +1,9 @@
 import simd
 
+/// Points with one exact type, so the compiler never has to guess it in the middle of a sum.
+func v2(_ x: Float, _ y: Float) -> SIMD2<Float> { SIMD2<Float>(x, y) }
+func v3(_ x: Float, _ y: Float, _ z: Float) -> SIMD3<Float> { SIMD3<Float>(x, y, z) }
+
 /// Where an agent can be: at a desk, at the table, on the mat or somewhere to rest.
 struct OfficeSpot: Equatable {
     var at: SIMD2<Float>
@@ -11,11 +15,11 @@ struct OfficeSpot: Equatable {
     var pose: OfficePose = .stand
 
     static func seat(_ x: Float, _ z: Float, yaw: Float, from: SIMD2<Float>) -> OfficeSpot {
-        OfficeSpot(at: SIMD2(x, z), yaw: yaw, sits: true, from: from, pose: .sit)
+        OfficeSpot(at: v2(x, z), yaw: yaw, sits: true, from: from, pose: .sit)
     }
 
     static func stand(_ x: Float, _ z: Float, yaw: Float, pose: OfficePose = .stand) -> OfficeSpot {
-        OfficeSpot(at: SIMD2(x, z), yaw: yaw, from: SIMD2(x, z), pose: pose)
+        OfficeSpot(at: v2(x, z), yaw: yaw, from: v2(x, z), pose: pose)
     }
 }
 
@@ -40,7 +44,7 @@ struct OfficePaths {
         shut = Array(repeating: false, count: columns * rows)
         for j in 0..<rows {
             for i in 0..<columns {
-                let p = low + SIMD2(Float(i) + 0.5, Float(j) + 0.5) * step
+                let p = low + v2(Float(i) + 0.5, Float(j) + 0.5) * step
                 let byWall = p.x < low.x + 0.25 || p.x > high.x - 0.25 || p.y < low.y + 0.25 || p.y > high.y - 0.25
                 let inside = blocks.contains { b in
                     p.x > b.low.x - 0.17 && p.x < b.high.x + 0.17 && p.y > b.low.y - 0.17 && p.y < b.high.y + 0.17
@@ -61,7 +65,7 @@ struct OfficePaths {
     }
 
     private func centre(_ k: Int) -> SIMD2<Float> {
-        low + SIMD2(Float(k % columns) + 0.5, Float(k / columns) + 0.5) * step
+        low + v2(Float(k % columns) + 0.5, Float(k / columns) + 0.5) * step
     }
 
     /// The nearest open cell.

@@ -37,7 +37,7 @@ final class OfficeCharacter {
 
     private func joint(_ parent: SCNNode, _ x: Float, _ y: Float, _ z: Float, _ shape: OfficeShape, _ clay: SCNMaterial) -> SCNNode {
         let node = SCNNode()
-        node.simdPosition = SIMD3(x, y, z)
+        node.simdPosition = v3(x, y, z)
         node.addChildNode(shape.node(clay))
         parent.addChildNode(node)
         return node
@@ -67,7 +67,7 @@ final class OfficeCharacter {
 
         // torso
         let b = OfficeShape()
-        torso.simdPosition = SIMD3(0, 0.30, 0)
+        torso.simdPosition = v3(0, 0.30, 0)
         if robot {
             b.box(0.46, 0.44, 0.36, main, 0, 0.23, 0, 0.12)
             b.box(0.26, 0.18, 0.05, main.shaded(0.12), 0, 0.27, 0.17, 0.024)
@@ -76,20 +76,20 @@ final class OfficeCharacter {
             b.box(0.09, 0.03, 0.02, .ink, 0.05, 0.245, 0.198, 0.009)
             b.cylinder(0.09, 0.09, 0.1, main.shaded(-0.15), 0, 0.47, 0)
         } else if bird {
-            b.ball(0.25, main, 0, 0.21, -0.03, scale: SIMD3(1, 0.98, 1.08))
-            b.ball(0.2, .white, 0, 0.2, 0.09, scale: SIMD3(0.95, 1.05, 0.85))
+            b.ball(0.25, main, 0, 0.21, -0.03, scale: v3(1, 0.98, 1.08))
+            b.ball(0.2, .white, 0, 0.2, 0.09, scale: v3(0.95, 1.05, 0.85))
             b.cone(0.13, 0.3, main.shaded(-0.08), 0, 0.17, -0.33, rx: -1.9)
             b.cylinder(0.085, 0.13, 0.2, .white, 0, 0.44, 0.02)
             b.ring(0.112, 0.045, fit, 0, 0.46, 0.02, rx: half)
             b.box(0.09, 0.2, 0.04, fit, 0.09, 0.35, 0.15, 0.019, rx: -0.25, rz: 0.2)
         } else {
-            b.pill(0.215, 0.13, fit, 0, 0.24, 0, scale: SIMD3(1, 1, 0.88))
+            b.pill(0.215, 0.13, fit, 0, 0.24, 0, scale: v3(1, 1, 0.88))
             b.ring(0.12, 0.035, fit.shaded(0.08), 0, 0.445, 0, rx: half)
         }
         torso.addChildNode(b.node(clay))
         if cat {
             let s = OfficeShape()
-            let curve: [SIMD3<Float>] = [SIMD3(0, 0, 0), SIMD3(0, 0.02, -0.16), SIMD3(0, 0.18, -0.26), SIMD3(0, 0.36, -0.2)]
+            let curve: [SIMD3<Float>] = [v3(0, 0, 0), v3(0, 0.02, -0.16), v3(0, 0.18, -0.26), v3(0, 0.36, -0.2)]
             s.tube(curve, 0.042, main)
             s.ball(0.048, .white, 0, 0.36, -0.2)
             tail = joint(torso, 0, 0.06, -0.17, s, clay)
@@ -99,8 +99,8 @@ final class OfficeCharacter {
         func arm(_ side: Float) -> SCNNode {
             let s = OfficeShape()
             if bird {
-                s.ball(0.17, main.shaded(-0.06), 0, -0.13, -0.01, scale: SIMD3(0.4, 1.12, 0.78))
-                s.ball(0.12, .ink, 0, -0.27, -0.02, scale: SIMD3(0.35, 0.8, 0.7))
+                s.ball(0.17, main.shaded(-0.06), 0, -0.13, -0.01, scale: v3(0.4, 1.12, 0.78))
+                s.ball(0.12, .ink, 0, -0.27, -0.02, scale: v3(0.35, 0.8, 0.7))
             } else {
                 s.pill(0.062, 0.17, robot ? main.shaded(-0.12) : fit, 0, -0.12, 0)
                 s.ball(0.073, robot ? fit : person ? skin : .white, 0, -0.27, 0)
@@ -111,7 +111,7 @@ final class OfficeCharacter {
         armR = arm(1)
 
         // head
-        head.simdPosition = SIMD3(0, robot ? 0.5 : bird ? 0.55 : 0.46, 0)
+        head.simdPosition = v3(0, robot ? 0.5 : bird ? 0.55 : 0.46, 0)
         let h = OfficeShape()
         let bare = ["none", "headphones", "flower"].contains(look.hat)
         var eyeZ: Float = 0.262, eyeY: Float = 0.27, eyeX: Float = 0.105, top: Float = 0.55, wide: Float = 0.3
@@ -126,7 +126,7 @@ final class OfficeCharacter {
             }
         } else if bird {
             top = 0.45; wide = 0.235; eyeZ = 0.178; eyeY = 0.255; eyeX = 0.115
-            h.ball(0.235, .white, 0, 0.22, 0, scale: SIMD3(1, 0.97, 1))
+            h.ball(0.235, .white, 0, 0.22, 0, scale: v3(1, 0.97, 1))
             h.ball(0.242, main, 0, 0.222, -0.012, rx: -0.35, cap: 1.15)
             h.cone(0.062, 0.46, .beak, 0, 0.185, 0.41, rx: half + 0.06)
             if bare {
@@ -135,25 +135,25 @@ final class OfficeCharacter {
                 h.cone(0.03, 0.34, .ink, 0, 0.38, -0.29, rx: -2.0)
             }
         } else {
-            h.ball(0.3, person ? skin : main, 0, 0.26, 0, scale: SIMD3(1, 0.94, 0.94))
+            h.ball(0.3, person ? skin : main, 0, 0.26, 0, scale: v3(1, 0.94, 0.94))
             if cat {
                 for side: Float in [-1, 1] {
                     h.cone(0.12, 0.2, main, side * 0.175, 0.53, 0, rz: -side * 0.28)
                     h.cone(0.075, 0.14, OfficeColor(0xEBA9B0), side * 0.172, 0.515, 0.045, rx: 0.1, rz: -side * 0.28)
                 }
-                h.ball(0.12, .white, 0, 0.18, 0.2, scale: SIMD3(1.15, 0.72, 0.7))
-                h.ball(0.028, OfficeColor(0xD97F8B), 0, 0.225, 0.285, scale: SIMD3(1.2, 0.8, 0.8))
+                h.ball(0.12, .white, 0, 0.18, 0.2, scale: v3(1.15, 0.72, 0.7))
+                h.ball(0.028, OfficeColor(0xD97F8B), 0, 0.225, 0.285, scale: v3(1.2, 0.8, 0.8))
                 top = 0.53
             } else {
                 for side: Float in [-1, 1] { h.ball(0.05, skin, side * 0.295, 0.25, 0) }
                 h.ball(0.318, main, 0, 0.275, -0.03, rx: -0.5, cap: 1.5)
                 h.ball(0.028, skin.shaded(-0.05), 0, 0.215, 0.285)
-                if bare { h.ball(0.12, main, -0.09, 0.49, 0.17, scale: SIMD3(1.5, 0.62, 0.8)) }
+                if bare { h.ball(0.12, main, -0.09, 0.49, 0.17, scale: v3(1.5, 0.62, 0.8)) }
                 top = 0.56
             }
         }
         dress(h, look, fit, top: top, wide: wide, robot: robot, bird: bird)
-        glasses(h, look, fit, eye: SIMD3(eyeX, eyeY, eyeZ), robot: robot, bird: bird)
+        glasses(h, look, fit, eye: v3(eyeX, eyeY, eyeZ), robot: robot, bird: bird)
         head.addChildNode(h.node(clay))
 
         // the face moves, so it is apart
@@ -169,7 +169,7 @@ final class OfficeCharacter {
         }
         for side: Float in [-1, 1] {
             let eye = dot(robot ? 0.045 : 0.034)
-            eye.simdPosition = SIMD3(side * eyeX, eyeY, eyeZ)
+            eye.simdPosition = v3(side * eyeX, eyeY, eyeZ)
             eyes.append(eye)
         }
         if bird {
@@ -178,7 +178,7 @@ final class OfficeCharacter {
             beak = joint(head, 0, 0.155, 0.17, jaw, clay)
         } else {
             let m = dot(0.036)
-            m.simdPosition = SIMD3(0, robot ? 0.185 : cat ? 0.165 : 0.145, robot ? 0.247 : 0.268)
+            m.simdPosition = v3(0, robot ? 0.185 : cat ? 0.165 : 0.145, robot ? 0.247 : 0.268)
             mouth = m
         }
     }
@@ -188,11 +188,11 @@ final class OfficeCharacter {
         let w = wide / 0.3, half = Float.pi / 2
         switch look.hat {
         case "cap":
-            h.ball(0.27 * w, fit, 0, y - 0.15, -0.01, scale: SIMD3(1.05, 0.8, 1.05), cap: half)
+            h.ball(0.27 * w, fit, 0, y - 0.15, -0.01, scale: v3(1.05, 0.8, 1.05), cap: half)
             h.box(0.34 * w, 0.03, 0.24, fit.shaded(-0.08), 0, y - 0.13, 0.33 * w, 0.014, rx: 0.12)
             h.ball(0.028, .white, 0, y + 0.065, -0.01)
         case "beanie":
-            h.ball(0.28 * w, fit, 0, y - 0.16, -0.02, scale: SIMD3(1.06, 0.98, 1.06), rx: -0.08, cap: half)
+            h.ball(0.28 * w, fit, 0, y - 0.16, -0.02, scale: v3(1.06, 0.98, 1.06), rx: -0.08, cap: half)
             h.ring(0.28 * w, 0.042, fit.shaded(0.1), 0, y - 0.15, -0.02, rx: half - 0.08)
             h.ball(0.07, .white, 0, y + 0.13, -0.04)
         case "party":
@@ -207,7 +207,7 @@ final class OfficeCharacter {
             let fx = 0.19 * w, fy = y - 0.08, fz = 0.13 * w
             for i in 0..<6 {
                 let a = Float(i) * 1.047
-                h.ball(0.045, .white, fx + cos(a) * 0.062, fy + sin(a) * 0.062, fz + 0.02, scale: SIMD3(1, 1, 0.6))
+                h.ball(0.045, .white, fx + cos(a) * 0.062, fy + sin(a) * 0.062, fz + 0.02, scale: v3(1, 1, 0.6))
             }
             h.ball(0.04, .beak, fx, fy, fz + 0.045)
         case "headphones":
@@ -286,8 +286,8 @@ final class OfficeCharacter {
         now.hop += (p.hop - now.hop) * k
         now.open += (p.open - now.open) * k
 
-        let ax = SIMD3<Float>(1, 0, 0), az = SIMD3<Float>(0, 0, 1)
-        hips.simdPosition = SIMD3(0, now.y + now.hop, 0)
+        let ax = v3(1, 0, 0), az = v3(0, 0, 1)
+        hips.simdPosition = v3(0, now.y + now.hop, 0)
         torso.simdOrientation = simd_quatf(angle: now.lean, axis: ax)
         head.simdOrientation = OfficeShape.rotation(now.hx, now.hy, now.hz)
         armL.simdOrientation = simd_quatf(angle: -now.lz, axis: az) * simd_quatf(angle: now.lx, axis: ax)
@@ -299,8 +299,8 @@ final class OfficeCharacter {
             if blink < -0.13 { blink = Float.random(in: 1.6...5.1) }
         }
         let lid: Float = blink < 0 && !still ? 0.12 : pose == .slump ? 0.5 : 1.25
-        for eye in eyes { eye.simdScale = SIMD3(1, lid, 0.5) }
-        mouth?.simdScale = SIMD3(1.1, 0.22 + now.open * 0.85, 0.4)
+        for eye in eyes { eye.simdScale = v3(1, lid, 0.5) }
+        mouth?.simdScale = v3(1.1, 0.22 + now.open * 0.85, 0.4)
         beak?.simdOrientation = simd_quatf(angle: now.open * 0.3, axis: ax)
         tail?.simdOrientation = OfficeShape.rotation(0, s(1.7) * 0.4, s(1.1) * 0.25)
     }
@@ -323,7 +323,7 @@ final class OfficeCharacter {
             s.box(0.24, 0.045, 0.17, .rose, 0, 0.128, 0, 0.012, ry: -0.12)
         case "duck":
             let yellow = OfficeColor(0xF3E27A)
-            s.ball(0.085, yellow, 0, 0.07, 0, scale: SIMD3(1.1, 0.8, 1))
+            s.ball(0.085, yellow, 0, 0.07, 0, scale: v3(1.1, 0.8, 1))
             s.ball(0.058, yellow, 0.05, 0.155, 0)
             s.cone(0.022, 0.05, .beak, 0.115, 0.15, 0, rz: -.pi / 2)
             for side: Float in [-1, 1] { s.ball(0.009, .ink, 0.09, 0.17, side * 0.032, sides: 8, rows: 6) }
@@ -332,7 +332,7 @@ final class OfficeCharacter {
             for i in 0..<7 {
                 let a = Float(i), leaf = OfficeColor(i % 2 == 1 ? 0x5E9A56 : 0x79B268)
                 s.ball(0.07, leaf, cos(a * 0.9) * 0.055, 0.19 + Float(i % 3) * 0.03, sin(a * 0.9) * 0.055,
-                       scale: SIMD3(0.45, 1.25, 0.45), rx: sin(a) * 0.6, rz: cos(a) * 0.6, sides: 10, rows: 8)
+                       scale: v3(0.45, 1.25, 0.45), rx: sin(a) * 0.6, rz: cos(a) * 0.6, sides: 10, rows: 8)
             }
         }
         return s.node(OfficeLight.clay(night: night))

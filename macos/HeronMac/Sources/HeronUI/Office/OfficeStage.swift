@@ -44,7 +44,7 @@ final class OfficeStage {
 
     private struct View {
         var yaw: Float = 0.5, pitch: Float = 0.62, zoom: Float = 1
-        var at = SIMD3<Float>(0, 0.55, 0)
+        var at = v3(0, 0.55, 0)
         /// How far the middle moves left to make room for the card, as a share of the width.
         var shift: Float = 0
     }
@@ -121,8 +121,8 @@ final class OfficeStage {
         scene.rootNode.addChildNode(room.node)
         sun.light?.color = OfficeColor(night ? 0xB9CCF2 : 0xFFF3DF).nsColor
         sun.light?.intensity = CGFloat((night ? 0.9 : 1.75) / Float.pi * 1000)
-        let middle = SIMD3<Float>(0, 0, (OfficeRoom.back + room.front) / 2)
-        sun.simdPosition = SIMD3(5.5, 12, room.front + 3)
+        let middle = v3(0, 0, (OfficeRoom.back + room.front) / 2)
+        sun.simdPosition = v3(5.5, 12, room.front + 3)
         sun.simdLook(at: middle)
         room.show(now.board)
         fit()
@@ -210,8 +210,8 @@ final class OfficeStage {
         let desk = room.desks[p.desk], own = OfficeCharacter.trinket(p.agent.look.desk, night: night)
         own.simdPosition = desk.item
         p.lid = OfficeRoom.disc(inner: 0, outer: 0.05, OfficeColor(0x7FD6EE))
-        p.lid.simdPosition = SIMD3(desk.screen.x, 0.87, desk.screen.y + 0.132)
-        p.lid.simdOrientation = simd_quatf(angle: 0.25, axis: SIMD3(1, 0, 0))
+        p.lid.simdPosition = v3(desk.screen.x, 0.87, desk.screen.y + 0.132)
+        p.lid.simdOrientation = simd_quatf(angle: 0.25, axis: v3(1, 0, 0))
         p.lid.isHidden = true
         p.things.addChildNode(own)
         p.things.addChildNode(p.lid)
@@ -291,7 +291,7 @@ final class OfficeStage {
         stale = true
     }
 
-    private var home: SIMD3<Float> { SIMD3(0, 0.55, (OfficeRoom.back + room.front) / 2) }
+    private var home: SIMD3<Float> { v3(0, 0.55, (OfficeRoom.back + room.front) / 2) }
 
     func turn(yaw: Float, pitch: Float) {
         aim.yaw = min(1.35, max(-0.15, aim.yaw - yaw))
@@ -317,8 +317,8 @@ final class OfficeStage {
         var corners: [SIMD3<Float>] = []
         for x in [OfficeRoom.left, OfficeRoom.right] {
             for z in [OfficeRoom.back, room.front] {
-                corners.append(SIMD3(x, -0.3, z))
-                corners.append(SIMD3(x, x == OfficeRoom.left || z == OfficeRoom.back ? OfficeRoom.height : 0, z))
+                corners.append(v3(x, -0.3, z))
+                corners.append(v3(x, x == OfficeRoom.left || z == OfficeRoom.back ? OfficeRoom.height : 0, z))
             }
         }
         base = 12
@@ -343,8 +343,8 @@ final class OfficeStage {
         let tall: Float, aspect: Float
 
         init(_ v: View, distance: Float, aspect: Float) {
-            back = SIMD3(sin(v.yaw) * cos(v.pitch), sin(v.pitch), cos(v.yaw) * cos(v.pitch))
-            right = simd_normalize(simd_cross(SIMD3(0, 1, 0), back))
+            back = v3(sin(v.yaw) * cos(v.pitch), sin(v.pitch), cos(v.yaw) * cos(v.pitch))
+            right = simd_normalize(simd_cross(v3(0, 1, 0), back))
             up = simd_cross(back, right)
             tall = tan(26 * Float.pi / 360)
             self.aspect = aspect
@@ -359,7 +359,7 @@ final class OfficeStage {
         /// x and y from -1 to 1 inside the view; z is the distance.
         func project(_ p: SIMD3<Float>) -> SIMD3<Float> {
             let d = p - eye, away = max(0.01, -simd_dot(d, back))
-            return SIMD3(simd_dot(d, right) / (away * tall * aspect), simd_dot(d, up) / (away * tall), away)
+            return v3(simd_dot(d, right) / (away * tall * aspect), simd_dot(d, up) / (away * tall), away)
         }
     }
 
@@ -377,7 +377,7 @@ final class OfficeStage {
         SCNTransaction.animationDuration = 0
         let speaker = people.first { $0.agent.team && [.working, .thinking, .talking].contains($0.agent.state) }
         for p in people { live(p, dt, speaker) }
-        if let picked, let p = people.first(where: { $0.id == picked }) { aim.at = SIMD3(p.at.x, 0.75, p.at.y) }
+        if let picked, let p = people.first(where: { $0.id == picked }) { aim.at = v3(p.at.x, 0.75, p.at.y) }
         let k: Float = still ? 1 : 1 - exp(-5 * dt)
         view.yaw += (aim.yaw - view.yaw) * k
         view.pitch += (aim.pitch - view.pitch) * k
@@ -440,14 +440,14 @@ final class OfficeStage {
             let apart = atan2(sin(target - p.yaw), cos(target - p.yaw))
             p.yaw += apart * (1 - exp(-9 * dt))
         }
-        p.body.root.simdPosition = SIMD3(p.at.x, 0.02, p.at.y)
-        p.body.root.simdOrientation = simd_quatf(angle: p.yaw, axis: SIMD3(0, 1, 0))
+        p.body.root.simdPosition = v3(p.at.x, 0.02, p.at.y)
+        p.body.root.simdOrientation = simd_quatf(angle: p.yaw, axis: v3(0, 1, 0))
         p.body.step(pose, seated: !walking && spot.sits && pose != .cheer, time: time, dt: dt, still: still)
         p.lid.isHidden = walking || state == .error || !isAtDeskWork(state) || spot != room.desks[p.desk].spot
         let ring: OfficeColor? = state == .waiting ? .gold : state == .error ? .red
             : p.agent.outside && state != .idle ? .violet : p.id == picked ? .chosen : nil
         p.halo.isHidden = ring == nil
-        p.halo.simdPosition = SIMD3(p.at.x, 0.055, p.at.y)
+        p.halo.simdPosition = v3(p.at.x, 0.055, p.at.y)
         if let ring { p.halo.geometry?.firstMaterial?.diffuse.contents = ring.nsColor }
     }
 
@@ -461,11 +461,11 @@ final class OfficeStage {
             plane.materials = [OfficeLight.flat(paint[i % paint.count])]
             let node = SCNNode(geometry: plane)
             node.castsShadow = false
-            node.simdPosition = SIMD3(p.at.x, 1.25, p.at.y)
+            node.simdPosition = v3(p.at.x, 1.25, p.at.y)
             scene.rootNode.addChildNode(node)
             let a = Float.random(in: 0...(2 * .pi)), v = Float.random(in: 0.6...1.9)
-            confetti.append(Bit(node: node, life: .random(in: 1.7...2.3), speed: SIMD3(cos(a) * v, .random(in: 2.4...4.1), sin(a) * v),
-                                turn: SIMD3(.random(in: 0...9), .random(in: 0...9), .random(in: 0...9))))
+            confetti.append(Bit(node: node, life: .random(in: 1.7...2.3), speed: v3(cos(a) * v, .random(in: 2.4...4.1), sin(a) * v),
+                                turn: v3(.random(in: 0...9), .random(in: 0...9), .random(in: 0...9))))
         }
     }
 
@@ -492,7 +492,7 @@ final class OfficeStage {
     func tags() -> [Tag] {
         let lens = Lens(view, distance: base / view.zoom, aspect: aspect)
         return people.map { p in
-            let at = lens.project(SIMD3(p.at.x, 1.85, p.at.y))
+            let at = lens.project(v3(p.at.x, 1.85, p.at.y))
             let point = CGPoint(x: CGFloat((at.x + 1) / 2) * size.width, y: CGFloat((1 - at.y) / 2) * size.height)
             let seen = point.x >= 0 && point.x <= size.width && point.y >= 0 && point.y <= size.height + 40
             return Tag(id: p.id, name: p.agent.name, says: OfficeWords.tag(p.agent), state: p.agent.state, outside: p.agent.outside,

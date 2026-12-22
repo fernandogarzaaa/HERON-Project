@@ -13,7 +13,7 @@ final class OfficeRoom {
 
     static let left: Float = -7, right: Float = 7, back: Float = -4.6, height: Float = 2.9
     static let deskColumns: [Float] = [-5.7, -3.75, -1.8, 0.15]
-    private static let row: Float = 2.3, firstDesk: Float = -2.5, table = SIMD2<Float>(4.75, -1.55)
+    private static let row: Float = 2.3, firstDesk: Float = -2.5, table = v2(4.75, -1.55)
 
     let node = SCNNode()
     let night: Bool
@@ -43,10 +43,10 @@ final class OfficeRoom {
         rests = b.rests
         waits = b.waits
         blocks = b.blocks
-        paths = OfficePaths(low: SIMD2(Self.left, Self.back), high: SIMD2(Self.right, front), blocks: b.blocks)
+        paths = OfficePaths(low: v2(Self.left, Self.back), high: v2(Self.right, front), blocks: b.blocks)
         node.addChildNode(b.shape.node(OfficeLight.clay(night: night)))
 
-        mat.simdPosition = SIMD3(4.55, 0.045, line + 1.85)
+        mat.simdPosition = v3(4.55, 0.045, line + 1.85)
         mat.opacity = 0
         node.addChildNode(mat)
         addWindowsAndBoard()
@@ -64,7 +64,7 @@ final class OfficeRoom {
         let geometry = SCNShape(path: shape, extrusionDepth: 0)
         geometry.materials = [OfficeLight.flat(color)]
         let node = SCNNode(geometry: geometry)
-        node.simdOrientation = simd_quatf(angle: -.pi / 2, axis: SIMD3(1, 0, 0))
+        node.simdOrientation = simd_quatf(angle: -.pi / 2, axis: v3(1, 0, 0))
         node.castsShadow = false
         return node
     }
@@ -75,7 +75,7 @@ final class OfficeRoom {
         view.diffuse.contents = OfficePictures.sky(night: night)
         sky.materials = [view]
         let skyNode = SCNNode(geometry: sky)
-        skyNode.simdPosition = SIMD3(-0.9, 1.75, Self.back - 0.19)
+        skyNode.simdPosition = v3(-0.9, 1.75, Self.back - 0.19)
         skyNode.castsShadow = false
         node.addChildNode(skyNode)
 
@@ -86,7 +86,7 @@ final class OfficeRoom {
         if night { sheet.multiply.contents = OfficeColor(0xC9D2DC).nsColor }
         paper.materials = [sheet]
         board.geometry = paper
-        board.simdPosition = SIMD3(Self.table.x, 1.75, Self.back + 0.1)
+        board.simdPosition = v3(Self.table.x, 1.75, Self.back + 0.1)
         board.castsShadow = false
         node.addChildNode(board)
     }
@@ -96,12 +96,12 @@ final class OfficeRoom {
         let water = OfficeShape()
         water.cylinder(1, 1, 0.01, OfficeColor(night ? 0x2F6A86 : 0x6FBBD3), 0, 0, 0, sides: 48)
         let pond = water.node(OfficeLight.clay(night: night))
-        pond.simdPosition = SIMD3(px, 0.07, pz)
-        pond.simdScale = SIMD3(1.12, 1, 0.77)
+        pond.simdPosition = v3(px, 0.07, pz)
+        pond.simdScale = v3(1.12, 1, 0.77)
         node.addChildNode(pond)
         for _ in 0..<3 {
             let ripple = Self.disc(inner: 0.94, outer: 1, OfficeColor(0xFFFFFF))
-            ripple.simdPosition = SIMD3(px - 0.2, 0.082, pz - 0.1)
+            ripple.simdPosition = v3(px - 0.2, 0.082, pz - 0.1)
             ripple.opacity = 0
             node.addChildNode(ripple)
             ripples.append(ripple)
@@ -111,7 +111,7 @@ final class OfficeRoom {
             puff.segmentCount = 10
             puff.materials = [OfficeLight.flat(OfficeColor(0xFFFFFF))]
             let cloud = SCNNode(geometry: puff)
-            cloud.simdPosition = SIMD3(1.8, 1.05, Self.back + 0.58)
+            cloud.simdPosition = v3(1.8, 1.05, Self.back + 0.58)
             cloud.opacity = 0
             cloud.castsShadow = false
             node.addChildNode(cloud)
@@ -125,10 +125,10 @@ final class OfficeRoom {
             let box = SCNBox(width: 0.008, height: length, length: width, chamferRadius: 0)
             box.materials = [OfficeLight.flat(.ink)]
             let hand = SCNNode(geometry: box)
-            hand.simdPosition = SIMD3(0, Float(length) / 2, 0)
+            hand.simdPosition = v3(0, Float(length) / 2, 0)
             hand.castsShadow = false
             let pin = SCNNode()
-            pin.simdPosition = SIMD3(Self.left + 0.085, 2.15, line - 0.55)
+            pin.simdPosition = v3(Self.left + 0.085, 2.15, line - 0.55)
             pin.addChildNode(hand)
             node.addChildNode(pin)
             hands.append(pin)
@@ -147,11 +147,11 @@ final class OfficeRoom {
             let bulb = SCNSphere(radius: 0.12)
             bulb.materials = [OfficeLight.flat(OfficeColor(0xFFE3B5))]
             let glow = SCNNode(geometry: bulb)
-            glow.simdPosition = SIMD3(lamp.x, 2.7, lamp.y)
+            glow.simdPosition = v3(lamp.x, 2.7, lamp.y)
             glow.castsShadow = false
             let source = SCNNode()
             source.light = light
-            source.simdPosition = SIMD3(lamp.x, 2.5, lamp.y)
+            source.simdPosition = v3(lamp.x, 2.5, lamp.y)
             node.addChildNode(glow)
             node.addChildNode(source)
         }
@@ -169,26 +169,26 @@ final class OfficeRoom {
         if !still {
             for (i, ripple) in ripples.enumerated() {
                 let k = (t / 4.5 + Float(i) / 3).truncatingRemainder(dividingBy: 1)
-                ripple.simdScale = SIMD3(0.08 + k * 0.72, 0.05 + k * 0.48, 1)
+                ripple.simdScale = v3(0.08 + k * 0.72, 0.05 + k * 0.48, 1)
                 ripple.opacity = CGFloat(0.5 * (1 - k))
             }
             for (i, puff) in steam.enumerated() {
                 let k = (t / 2.6 + Float(i) / 3).truncatingRemainder(dividingBy: 1)
-                puff.simdPosition = SIMD3(1.8 + sin(k * 5 + Float(i)) * 0.025, 1.03 + k * 0.34, Self.back + 0.58)
+                puff.simdPosition = v3(1.8 + sin(k * 5 + Float(i)) * 0.025, 1.03 + k * 0.34, Self.back + 0.58)
                 puff.simdScale = SIMD3(repeating: 0.6 + k)
                 puff.opacity = CGFloat(0.42 * sin(k * .pi))
             }
         }
         let time = Calendar.current.dateComponents([.hour, .minute], from: date)
         let minutes = Float(time.minute ?? 0) / 60, hours = (Float((time.hour ?? 0) % 12) + minutes) / 12
-        hands[0].simdOrientation = simd_quatf(angle: -hours * 2 * .pi, axis: SIMD3(1, 0, 0))
-        hands[1].simdOrientation = simd_quatf(angle: -minutes * 2 * .pi, axis: SIMD3(1, 0, 0))
+        hands[0].simdOrientation = simd_quatf(angle: -hours * 2 * .pi, axis: v3(1, 0, 0))
+        hands[1].simdOrientation = simd_quatf(angle: -minutes * 2 * .pi, axis: v3(1, 0, 0))
     }
 
     // MARK: Furniture
 
     private struct Builder {
-        static let lamps: [SIMD2<Float>] = [SIMD2(-4.7, firstDesk), SIMD2(-0.8, firstDesk), table]
+        static let lamps: [SIMD2<Float>] = [v2(-4.7, firstDesk), v2(-0.8, firstDesk), table]
         let night: Bool, rows: Int, line: Float, front: Float
         let shape = OfficeShape()
         var desks: [Desk] = [], seats: [OfficeSpot] = [], rests: [OfficeSpot] = [], waits: [OfficeSpot] = [], blocks: [OfficeBlock] = []
@@ -209,7 +209,7 @@ final class OfficeRoom {
         }
 
         private mutating func solid(_ x: Float, _ z: Float, _ w: Float, _ d: Float) {
-            blocks.append(OfficeBlock(low: SIMD2(x - w / 2, z - d / 2), high: SIMD2(x + w / 2, z + d / 2)))
+            blocks.append(OfficeBlock(low: v2(x - w / 2, z - d / 2), high: v2(x + w / 2, z + d / 2)))
         }
 
         mutating func build() {
@@ -228,7 +228,7 @@ final class OfficeRoom {
             plant(1.95, line - 0.15, 0.8, .clay)
             for lamp in Self.lamps {
                 shape.cylinder(0.012, 0.012, 0.7, metal, lamp.x, 3.25, lamp.y)
-                shape.ball(0.34, .clay, lamp.x, 2.72, lamp.y, scale: SIMD3(1, 0.75, 1), cap: .pi / 2)
+                shape.ball(0.34, .clay, lamp.x, 2.72, lamp.y, scale: v3(1, 0.75, 1), cap: .pi / 2)
             }
             shape.cylinder(0.33, 0.33, 0.05, metal, left + 0.04, 2.15, line - 0.55, rz: .pi / 2)
             shape.cylinder(0.28, 0.28, 0.06, .white, left + 0.045, 2.15, line - 0.55, rz: .pi / 2)
@@ -285,8 +285,8 @@ final class OfficeRoom {
                 shape.box(0.46, 0.3, 0.02, silver, x, 0.86, z + 0.115, 0.009, rx: 0.25)
                 solid(x, z, 1.4, 0.72)
                 solid(x, cz, 0.42, 0.42)
-                desks.append(Desk(spot: .seat(x, cz, yaw: 0, from: SIMD2(x + 0.62, cz - 0.1)), screen: SIMD2(x, z),
-                                  item: SIMD3(x + 0.47, 0.71, z + 0.08)))
+                desks.append(Desk(spot: .seat(x, cz, yaw: 0, from: v2(x + 0.62, cz - 0.1)), screen: v2(x, z),
+                                  item: v3(x + 0.47, 0.71, z + 0.08)))
             }
         }
 
@@ -304,7 +304,7 @@ final class OfficeRoom {
                 shape.cylinder(0.23, 0.23, 0.08, soft, sx, 0.31, sz)
                 shape.cylinder(0.03, 0.03, 0.28, metal, sx, 0.15, sz)
                 shape.cylinder(0.17, 0.19, 0.03, metal, sx, 0.04, sz)
-                seats.append(.seat(sx, sz, yaw: a + .pi, from: SIMD2(x + sin(a) * 1.85, z + cos(a) * 1.85)))
+                seats.append(.seat(sx, sz, yaw: a + .pi, from: v2(x + sin(a) * 1.85, z + cos(a) * 1.85)))
             }
             shape.box(3.0, 1.62, 0.06, metal, x, 1.75, back + 0.06, 0.025)
         }
@@ -358,7 +358,7 @@ final class OfficeRoom {
             let stones = [OfficeColor(0xA9A79F), OfficeColor(0xBDBAB0), OfficeColor(0x96958F)]
             for i in 0..<17 {
                 let a = Float(i) / 17 * 2 * .pi
-                shape.ball(0.2, stones[i % 3], px + cos(a) * 1.18, 0.06, pz + sin(a) * 0.82, scale: SIMD3(1, 0.62, 0.8), ry: a, sides: 12, rows: 9)
+                shape.ball(0.2, stones[i % 3], px + cos(a) * 1.18, 0.06, pz + sin(a) * 0.82, scale: v3(1, 0.62, 0.8), ry: a, sides: 12, rows: 9)
             }
             for i in 0..<9 {
                 let a = 3.5 + Float(i) * 0.17, bend = Float(i % 3 - 1), tall = Float(i % 3)
@@ -366,9 +366,9 @@ final class OfficeRoom {
                 shape.cylinder(0.014, 0.018, 0.7 + tall * 0.17, Self.leaves[i % 3], x, 0.4, z, rz: bend * 0.1)
                 if i % 2 == 1 { shape.pill(0.032, 0.1, OfficeColor(0x7A5238), x - bend * 0.045, 0.86 + tall * 0.06, z) }
             }
-            let pads: [SIMD3<Float>] = [SIMD3(0.45, 0.2, 0.17), SIMD3(0.1, 0.42, 0.12), SIMD3(-0.35, 0.25, 0.14)]
+            let pads: [SIMD3<Float>] = [v3(0.45, 0.2, 0.17), v3(0.1, 0.42, 0.12), v3(-0.35, 0.25, 0.14)]
             for pad in pads { shape.cylinder(pad.z, pad.z, 0.015, Self.leaves[1], px + pad.x, 0.087, pz + pad.y) }
-            shape.ball(0.045, OfficeColor(0xF0B9C6), px + 0.45, 0.12, pz + 0.2, scale: SIMD3(1, 0.8, 1))
+            shape.ball(0.045, OfficeColor(0xF0B9C6), px + 0.45, 0.12, pz + 0.2, scale: v3(1, 0.8, 1))
             solid(px, pz, 2.5, 1.8)
         }
 
@@ -377,7 +377,7 @@ final class OfficeRoom {
             for i in 0..<9 {
                 let a = Float(i) * 2.4, r = 0.13 * h + Float(i % 3) * 0.055 * h
                 shape.ball(0.17 * h, Self.leaves[i % 3], x + cos(a) * r, (0.55 + Float(i) * 0.065) * h, z + sin(a) * r,
-                           scale: SIMD3(0.42, 1.35, 0.42), rx: sin(a) * 0.7, rz: -cos(a) * 0.7, sides: 12, rows: 9)
+                           scale: v3(0.42, 1.35, 0.42), rx: sin(a) * 0.7, rz: -cos(a) * 0.7, sides: 12, rows: 9)
             }
             solid(x, z, 0.4 * h, 0.4 * h)
         }
@@ -386,9 +386,9 @@ final class OfficeRoom {
         private mutating func places() {
             let mx: Float = 4.55, mz = line + 1.85, lz = line + 1.8, px: Float = -0.6, pz = line + 1.95, quarter = Float.pi / 2
             shape.cylinder(1.7, 1.7, 0.02, OfficeColor(night ? 0x4A4F57 : 0xE6E2DA), mx, 0.026, mz, sides: 56)
-            let around: [SIMD2<Float>] = [SIMD2(0, 0.1), SIMD2(-0.85, -0.2), SIMD2(0.85, -0.2), SIMD2(-0.42, -0.95), SIMD2(0.42, -0.95), SIMD2(0, -1.35)]
+            let around: [SIMD2<Float>] = [v2(0, 0.1), v2(-0.85, -0.2), v2(0.85, -0.2), v2(-0.42, -0.95), v2(0.42, -0.95), v2(0, -1.35)]
             waits = around.map { .stand(mx + $0.x, mz + $0.y, yaw: 0.42) }
-            for a: Float in [-0.8, 0, 0.8] { rests.append(.seat(-6.05, lz + a, yaw: quarter, from: SIMD2(-5.25, lz + a))) }
+            for a: Float in [-0.8, 0, 0.8] { rests.append(.seat(-6.05, lz + a, yaw: quarter, from: v2(-5.25, lz + a))) }
             rests.append(.stand(2.05, back + 1.2, yaw: 0.4, pose: .sip))
             rests.append(.stand(px + 1.65, pz - 0.25, yaw: 0.35 - quarter))
             rests.append(.stand(-3.0, back + 0.55, yaw: 2.7))
