@@ -378,6 +378,8 @@ private struct ConnectionsTab: View {
         let store = model.settings
         VStack(alignment: .leading, spacing: Spacing.s4) {
             ConnectionsPanel(store: store)
+            OffersSettings(model: model)
+            WatchSettingsView(watch: model.watch, offersOn: model.offers.isOn)
             VStack(alignment: .leading, spacing: Spacing.s1) {
                 Toggle("Awareness", isOn: Binding(get: { store.settings?.awareness ?? false }, set: { v in Task { await store.setAwareness(v) } }))
                 Text("Lets Heron notice what you're working on, so it can suggest things. Its suggestions appear in the Inbox.")
@@ -456,12 +458,10 @@ private struct SavedLoginsSection: View {
                 }
                 TextField("https://github.com", text: $store.draftSite).textFieldStyle(.roundedBorder)
                 HStack(spacing: Spacing.s2) {
-                    // The label sits outside the picker: inside its 200 pt it was squeezed and broke mid-word.
-                    Text("Kept in").foregroundStyle(theme.ink).lineLimit(1).fixedSize().accessibilityHidden(true)
                     Picker("Kept in", selection: $store.draftUsesOnePassword) {
                         Text("Keychain").tag(false)
                         Text("1Password").tag(true)
-                    }.pickerStyle(.segmented).labelsHidden().frame(maxWidth: 200)
+                    }.pickerStyle(.segmented).fixedSize()
                     TextField(store.draftUsesOnePassword ? "1Password item" : "Keychain item name", text: $store.draftItem).textFieldStyle(.roundedBorder)
                     TextField(store.draftUsesOnePassword ? "Vault (optional)" : "Account (optional)", text: $store.draftAccount).textFieldStyle(.roundedBorder).frame(maxWidth: 160)
                 }

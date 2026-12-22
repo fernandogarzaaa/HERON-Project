@@ -73,8 +73,10 @@ struct HeronApp: App {
 
     init() {
         let runtime = Runtime()
-        let model = AppModel(client: runtime.client, notifier: UserNotificationPoster(),
+        let poster = UserNotificationPoster()
+        let model = AppModel(client: runtime.client, notifier: poster, watchProbe: SystemWatchProbe(),
                              urlOpener: URLOpener { NSWorkspace.shared.open($0) })
+        poster?.onOffer = { id, answer in Task { await model.answerNotification(suggestion: id, answer) } }
         runtime.start(model: model)
         TalkHotKeyInstaller.install { Task { await model.voice.toggle() } }
         _model = State(initialValue: model)
@@ -98,7 +100,7 @@ struct HeronApp: App {
         MenuBarExtra(isInserted: Bindable(model.preferences).showMenuBarExtra) {
             MenuBarContent(model: model)
         } label: {
-            Image(nsImage: MenuBarIcon.image(waiting: model.waitingCount > 0, link: model.link.status))
+            Image(nsImage: MenuBarIcon.image(waiting: model.waitingCount > 0, link: model.link.status, watching: model.watch.isWatching))
         }
         .menuBarExtraStyle(.window)
     }
