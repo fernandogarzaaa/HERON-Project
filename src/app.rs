@@ -849,7 +849,7 @@ impl App {
         store.set_live_policy(&policy);
         let config_seen = Mutex::new(ConfigSeen { allow: config_rules.allow, nevers, ..Default::default() });
         let home = cfg.home.clone();
-        let app = App { cfg: RwLock::new(Arc::new(cfg)), store, llm, memory, tools: Arc::new(registry), policy, workspace, mcp_status, mcp_pending, usage: Default::default(), telegram_task: Default::default(), phone_waits: Default::default(), background: Default::default(), events: EventBus::new(), native_app: AtomicBool::new(false), played: Default::default(), link: Default::default(), rules_seen: Mutex::new(saved), config_seen, runs: Default::default(), #[cfg(test)] test_hooks: Default::default() };
+        let app = App { cfg: RwLock::new(Arc::new(cfg)), store, llm, memory, tools: Arc::new(registry), policy, workspace, mcp_status, mcp_pending, usage: Default::default(), telegram_task: Default::default(), phone_waits: Default::default(), background: Default::default(), events: EventBus::for_process(), native_app: AtomicBool::new(false), played: Default::default(), link: Default::default(), rules_seen: Mutex::new(saved), config_seen, runs: Default::default(), #[cfg(test)] test_hooks: Default::default() };
         // "Look at this": the look broker asks the Mac app for a frame through this core's event bus.
         let bus = app.events.clone();
         crate::link::look::broker(&home).set_publisher(move |event| {
@@ -1620,42 +1620,63 @@ impl App {
         let _ = self.store.kv_set("paused", if paused { "1" } else { "0" });
     }
 
-    /// Run every schedule that is due. Unattended: never prompts.
-    pub async fn run_due_schedules(&self) -> usize {
+    /// The schedules due now, soonest first, after old conversations are cleared. None while paused.
+    pub(crate) fn due_jobs(&self) -> Vec<crate::store::Schedule> {
         if self.paused() {
-            return 0;
+            return Vec::new();
         }
         if let Err(e) = expire_conversations(&self.store, &self.cfg().conversations, crate::util::now_ts(), &self.runs) {
             eprintln!("heron: old conversations could not be deleted: {e:#}");
         }
-        let due = self.store.due_schedules(crate::util::now_ts()).unwrap_or_default();
+        self.store.due_schedules(crate::util::now_ts()).unwrap_or_default()
+    }
+
+    /// Take a due job for running and return its `job_runs` row, or `None` when it must not run now.
+    pub(crate) fn claim_job(&self, job: &crate::store::Schedule) -> Option<i64> {
+        // Before the risk notice is accepted nothing runs, and nothing is claimed: a one-shot
+        // reminder stays due and runs once the notice is accepted.
+        if self.refuse_before_notice(job) {
+            return None;
+        }
+        let next = crate::schedule::next_run(&job.cron, chrono::Local::now());
+        if crate::job_opts::JobOpts::from_stored(&job.workflow).skip_missed(job.next_run, crate::util::now_ts()) {
+            let _ = self.store.advance_schedule(job.id, next);
+            let _ = self.store.record_schedule_run(job.id, "Missed while away. Catch-up is off, so this run was skipped.", 0);
+            return None;
+        }
+        // Claim first, in one step with moving the schedule on: a crash or a slow run can never
+        // make the same job fire in a loop, two schedulers can never both run it, and a run that
+        // is cut short stays on record.
+        self.store.claim_due_job(job, next).ok().flatten()
+    }
+
+    /// Run a job [`App::claim_job`] took. Unattended: never prompts.
+    pub(crate) async fn run_claimed_job(&self, job: &crate::store::Schedule, run: i64) {
+        // The computer stays awake only while a job runs.
+        let _power = crate::alerts::hold_for_job();
+        let status = self.run_job(job, Some(run), None, false).await;
+        let _ = self.store.finish_job_run(run, status.as_str(), "");
+    }
+
+    /// Close the record of a job that panicked, and tell the owner.
+    pub(crate) fn job_crashed(&self, schedule: i64, name: &str, run: i64, note: &str) {
+        let _ = self.store.finish_job_run(run, RunStatus::Failed.as_str(), note);
+        let _ = self.store.record_schedule_run(schedule, note, 0);
+        let _ = self.store.add_inbox(name, note);
+        self.notify_other(&self.cfg(), name, note);
+    }
+
+    /// Run every due schedule to its end, one after another. The scheduler itself starts them
+    /// through [`crate::job_pool::JobPool`]; the tests of what one job does want them finished.
+    #[cfg(test)]
+    pub async fn run_due_schedules(&self) -> usize {
         let mut ran = 0;
-        for job in &due {
+        for job in self.due_jobs() {
             if self.paused() {
                 break;
             }
-            // Before the risk notice is accepted nothing runs, and nothing is claimed: a one-shot
-            // reminder stays due and runs once the notice is accepted.
-            if self.refuse_before_notice(job) {
-                continue;
-            }
-            // Claim first, in one step with moving the schedule on: a crash or a slow run can never
-            // make the same job fire in a loop, two schedulers can never both run it, and a run that
-            // is cut short stays on record.
-            let opts = crate::job_opts::JobOpts::from_stored(&job.workflow);
-            if opts.skip_missed(job.next_run, crate::util::now_ts()) {
-                let next = crate::schedule::next_run(&job.cron, chrono::Local::now());
-                let _ = self.store.advance_schedule(job.id, next);
-                let _ = self.store.record_schedule_run(job.id, "Missed while away. Catch-up is off, so this run was skipped.", 0);
-                continue;
-            }
-            let Ok(Some(run)) = self.store.claim_due_job(job, crate::schedule::next_run(&job.cron, chrono::Local::now())) else { continue };
-            // The computer stays awake only while this job runs. The guard releases it before the next one.
-            let status = {
-                let _power = crate::alerts::hold_for_job();
-                self.run_job(job, Some(run), None, false).await
-            };
-            let _ = self.store.finish_job_run(run, status.as_str(), "");
+            let Some(run) = self.claim_job(&job) else { continue };
+            self.run_claimed_job(&job, run).await;
             ran += 1;
         }
         ran
@@ -2557,6 +2578,7 @@ impl App {
         const HOUSEKEEPING_EVERY: u64 = 6 * 60 * 60 / 20;
         let mut ticks: u64 = 0;
         let mut said = false;
+        let mut jobs = crate::job_pool::JobPool::default();
         loop {
             if ticks.is_multiple_of(HOUSEKEEPING_EVERY) {
                 if let Err(e) = self.store.maintain() {
@@ -2564,18 +2586,28 @@ impl App {
                 }
             }
             ticks += 1;
-            if !self.scheduler_tick().await && !said {
+            if !self.scheduler_tick(&mut jobs).await && !said {
                 said = true;
                 eprintln!("heron: another Heron on this computer is already running reminders and scheduled jobs; this one will take over if it stops.");
             }
-            tokio::time::sleep(std::time::Duration::from_secs(20)).await;
+            // A job that ends makes room at once for one that is waiting, without a new tick.
+            let next_tick = tokio::time::sleep(std::time::Duration::from_secs(20));
+            tokio::pin!(next_tick);
+            loop {
+                tokio::select! {
+                    _ = &mut next_tick => break,
+                    _ = jobs.job_ended(&self) => {
+                        jobs.start_due(&self);
+                    }
+                }
+            }
         }
     }
 
     /// One scheduler tick. Only one Heron runs reminders and jobs and recovers interrupted calls; if
     /// another already does, this one waits and takes over within a few seconds of the other
     /// stopping. Returns whether this one owns background work.
-    pub(crate) async fn scheduler_tick(&self) -> bool {
+    pub(crate) async fn scheduler_tick(self: &Arc<Self>, jobs: &mut crate::job_pool::JobPool) -> bool {
         if !self.own_background_work() {
             return false;
         }
@@ -2583,7 +2615,7 @@ impl App {
         if let Err(e) = crate::journal::recover(&self.store, &self.cfg().home) {
             eprintln!("heron: the journal could not recover interrupted calls: {e:#}");
         }
-        self.run_due_schedules().await;
+        jobs.start_due(self);
         self.deliver_daemon_notices();
         self.speak_first_tick(&crate::brief::Clock::local_now()).await;
         if let Err(e) = crate::link::archive_idle_sessions(&self.store, crate::util::now_ts(), &self.runs) {
@@ -6205,15 +6237,16 @@ mod tests {
         cfg.agent.auto_memory = false;
         let store = Store::in_memory().unwrap();
         let llm = Arc::new(ScriptedLlm::new(vec![]));
-        let owner = App::assemble(cfg.clone(), dir.path().join("ws"), store.clone(), llm.clone()).await.unwrap();
+        let owner = Arc::new(App::assemble(cfg.clone(), dir.path().join("ws"), store.clone(), llm.clone()).await.unwrap());
+        let mut jobs = crate::job_pool::JobPool::default();
         crate::risk_notice::accept_current(&store).unwrap();
-        assert!(owner.scheduler_tick().await);
-        let other = App::assemble(cfg, dir.path().join("ws"), store.clone(), llm).await.unwrap();
+        assert!(owner.scheduler_tick(&mut jobs).await);
+        let other = Arc::new(App::assemble(cfg, dir.path().join("ws"), store.clone(), llm).await.unwrap());
         let session = Session::create(&store, "terminal").unwrap();
         crashed_row(&owner, &session.id, "write_file", &json!({"path": "a.txt", "content": "x"}), "turn:t", &owner.workspace, false);
-        assert!(!other.scheduler_tick().await);
+        assert!(!other.scheduler_tick(&mut jobs).await);
         assert!(store.pending_approvals().unwrap().is_empty(), "only the owner recovers");
-        assert!(owner.scheduler_tick().await);
+        assert!(owner.scheduler_tick(&mut jobs).await);
         assert_eq!(store.pending_approvals().unwrap().len(), 1, "the owner's next tick asks");
     }
 
