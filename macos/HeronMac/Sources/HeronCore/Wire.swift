@@ -71,6 +71,7 @@ public enum CoreWire {
         if let agent = agent?.trimmingCharacters(in: .whitespacesAndNewlines), !agent.isEmpty { body["agent_id"] = agent }
         if let last = u.lastPlaybackEndMs { body["last_playback_end_ms"] = last }
         if let evidence = u.evidence { body["evidence"] = evidence.wire }
+        if !u.attachments.isEmpty { body["attachments"] = u.attachments.map(\.wire) }
         return body
     }
 
@@ -105,9 +106,10 @@ public enum CoreWire {
         guard let o = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
             throw DecodingError.dataCorrupted(.init(codingPath: [], debugDescription: "expected a JSON object"))
         }
+        if let draft = o["draft"] as? String { return .draft(draft) }
         if o["dropped"] as? Bool == true { return .dropped }
         if o["stop"] as? Bool == true { return .stop(mutedUntilMs: (o["muted_until_ms"] as? NSNumber)?.int64Value) }
-        throw DecodingError.dataCorrupted(.init(codingPath: [], debugDescription: "an utterance answer is a stream, dropped or stop"))
+        throw DecodingError.dataCorrupted(.init(codingPath: [], debugDescription: "an utterance answer is a stream, a draft, dropped or stop"))
     }
 
     // MARK: Sessions
@@ -423,12 +425,16 @@ public enum CoreWire {
         var voice: AgentVoiceDTO?
         var model: String?
         var account: String?
+        var senses: SensesDTO?
+
+        struct SensesDTO: Decodable { var see: String; var hear: String }
 
         func agent() throws -> NamedAgent {
             let voice = AgentVoice(engine: filled(voice?.engine) ?? AgentVoice.kokoro,
                                    voiceID: filled(voice?.voiceId) ?? AgentVoice.defaultVoiceID)
             return NamedAgent(id: id, name: name, callNames: callNames ?? [], instructions: instructions ?? "",
-                              modeCeiling: try CoreWire.mode(modeCeiling), voice: voice, model: filled(model), account: filled(account))
+                              modeCeiling: try CoreWire.mode(modeCeiling), voice: voice, model: filled(model), account: filled(account),
+                              senses: senses.map { AgentSenses(see: Sense(rawValue: $0.see) ?? .maybe, hear: Sense(rawValue: $0.hear) ?? .maybe) })
         }
     }
 
@@ -836,7 +842,10 @@ public enum CoreWire {
         case "look_request": return make(.lookRequest(id: try str("id")))
         case "speak": return make(.speak(kind: o["kind"] as? String ?? "other", key: o["key"] as? String ?? "", text: try str("text")))
         case "learned": return make(.learned(o["items"] as? [String] ?? []))
-        case "verdict": return make(.verdict(isOwner: try str("verdict") == "owner", reason: o["reason"] as? String ?? ""))
+        case "verdict": return make(.verdict(isOwner: try str("verdict") == "owner", reason: o["reason"] as? String ?? "", agentID: o["agent_id"] as? String))
+        case "agent_voice":
+            guard let state = AgentVoiceState(rawValue: try str("state")) else { return Envelope(seq: seq, event: nil) }
+            return make(.agentVoice(agentID: try str("agent_id"), state: state))
         case "done": return make(.done(text: o["text"] as? String ?? "", title: o["title"] as? String))
         case "cancelled": return make(.cancelled)
         case "error":
@@ -844,6 +853,7 @@ public enum CoreWire {
         case "run_end": return make(.runEnd)
         case "team_turn": return make(.teamTurn(bot: try str("bot")))
         case "team_message": return make(.teamMessage(try str("text")))
+        case "team_said": return make(.teamSaid(bot: try str("bot"), speaker: try str("speaker"), text: try str("text")))
         case "team_tasks": return make(.teamTasks)
         case "feedback_tick":
             return make(.feedbackTick(iteration: optionalInt("iteration") ?? 0, verdict: o["verdict"] as? String ?? "", status: o["status"] as? String ?? ""))

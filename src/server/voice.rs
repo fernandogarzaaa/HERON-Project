@@ -36,6 +36,18 @@ pub(super) struct SpeakQuery {
 pub(super) fn voice_for(app: &App, cfg: &Config, agent_id: Option<&str>) -> std::result::Result<crate::voices::AgentVoice, super::ApiError> {
     match agent_id.map(str::trim).filter(|id| !id.is_empty() && *id != "heron") {
         None => Ok(crate::voices::AgentVoice { engine: cfg.agent.voice_engine.clone(), voice_id: cfg.agent.voice_id.clone() }),
+        // A team bot that is a model account and no named agent: the account's place in the list gives
+        // it a voice no agent has.
+        Some(id) if id.starts_with(crate::team::ACCOUNT_SPEAKER) => {
+            let account = &id[crate::team::ACCOUNT_SPEAKER.len()..];
+            if account == crate::accounts::SETTINGS {
+                return voice_for(app, cfg, None);
+            }
+            let place = crate::accounts::list(&app.store)?.iter().position(|a| a.id == account).ok_or_else(|| super::ApiError(StatusCode::NOT_FOUND, "That account is not on this computer.".into()))?;
+            let mut taken: Vec<_> = crate::agents::list(&app.store)?.into_iter().map(|a| a.voice).collect();
+            taken.push(voice_for(app, cfg, None)?);
+            Ok(crate::voices::cast(place, &taken))
+        }
         Some(id) => crate::agents::list(&app.store)?
             .into_iter()
             .find(|agent| agent.id == id)
@@ -165,6 +177,17 @@ pub(super) async fn voice_played(State(st): super::S, Json(body): Json<Value>) -
     Ok(StatusCode::NO_CONTENT)
 }
 
+/// Whoever plays or hears sound says which agent it is for, and every client shows it: `agent_voice`
+/// events, each holding until that agent's next one.
+pub(super) async fn voice_activity(State(st): super::S, Json(body): Json<Value>) -> std::result::Result<StatusCode, super::ApiError> {
+    let state = body.get("state").and_then(Value::as_str).filter(|s| matches!(*s, "speaking" | "listening" | "idle")).ok_or_else(|| super::bad("state must be speaking, listening or idle."))?;
+    let agent = body.get("agent_id").and_then(Value::as_str).map(str::trim).filter(|a| !a.is_empty()).unwrap_or("heron");
+    // Also checks that there is such an agent.
+    voice_for(&st.app, &st.app.cfg(), Some(agent))?;
+    st.app.events.publish("", "", json!({"type": "agent_voice", "agent_id": agent, "state": state}));
+    Ok(StatusCode::NO_CONTENT)
+}
+
 /// What the Mac app's camera sees at the desk: a face count and, once identity exists, a score. The
 /// core decides who is present, keeps it in memory only and publishes changes as `presence` events.
 /// Refused while Agent Link is off.
@@ -217,6 +240,11 @@ pub(super) async fn voice_utterance(State(st): super::S, Json(body): Json<Value>
             super::ApiError(StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}"))
         }
     };
+    // What the owner put in the message box goes with what they say about it. Hands-free words carry nothing.
+    let attachments = body.get("attachments").and_then(Value::as_array).filter(|_| input.source == crate::link::Source::Talk);
+    let shared = crate::senses::parse(attachments.map_or(&[], Vec::as_slice)).map_err(|e| super::bad(&e))?;
+    let team = input.session_id.as_deref().filter(|id| input.source == crate::link::Source::Talk && crate::team::is_team(&st.app.store, id)).is_some();
+    let input = if team { input } else { st.app.link.direct(&st.app.store, &st.app.cfg().agent, input).map_err(utterance_error)? };
     let screened = crate::link::screen_utterance(&st.app.store, &st.app.cfg().agent, &st.app.played, &input).map_err(utterance_error)?;
     let input = match screened {
         // Only quieter, so no verdict and no risk notice stand in front of it.
@@ -233,13 +261,20 @@ pub(super) async fn voice_utterance(State(st): super::S, Json(body): Json<Value>
         crate::link::Screened::Dropped(_) => return Ok(Json(json!({"dropped": true})).into_response()),
         crate::link::Screened::Forward(text) => crate::link::UtteranceInput { text, ..input },
     };
+    // A team works on what the owner writes. Words nobody has checked would taint its chat, so they
+    // come back as a draft: the owner reads them and sends them.
+    if team {
+        return Ok(Json(json!({"draft": input.text})).into_response());
+    }
     if crate::risk_notice::blocks(&st.app.store) {
         return Err(super::ApiError(StatusCode::PRECONDITION_REQUIRED, "risk_notice_not_accepted".into()));
     }
     let now = crate::link::clock::now_ms();
     let enrollment = crate::link::current_enrollment(&st.app.store, &st.app.cfg().home);
-    let routed = crate::link::route_utterance(&st.app.store, &input, enrollment.as_ref(), now, link, crate::link::verdict::verdict).map_err(utterance_error)?;
-    let first = json!({"type": "verdict", "verdict": routed.verdict.label(), "reason": routed.verdict.reason(), "session_id": routed.session.id});
+    let mut routed = crate::link::route_utterance(&st.app.store, &input, enrollment.as_ref(), now, link, crate::link::verdict::verdict).map_err(utterance_error)?;
+    st.app.link.talked(now);
+    routed.session.shared = shared;
+    let first = json!({"type": "verdict", "verdict": routed.verdict.label(), "reason": routed.verdict.reason(), "session_id": routed.session.id, "agent_id": routed.agent_id});
     Ok(super::chat::launch_run(&st, routed.session, routed.message, true, Some(first)))
 }
 
@@ -300,7 +335,8 @@ pub(super) async fn delete_enrollment(State(st): super::S) -> std::result::Resul
 
 pub(super) fn routes() -> Router<Arc<super::ServerState>> {
     Router::new()
-        .route("/voice/utterance", post(voice_utterance))
+        .route("/voice/utterance", post(voice_utterance).layer(axum::extract::DefaultBodyLimit::max(crate::senses::MAX_BODY_BYTES)))
+        .route("/voice/activity", post(voice_activity))
         .route("/voice/speak", get(voice_speak))
         .route("/voice/played", post(voice_played))
         .route("/presence", post(post_presence))

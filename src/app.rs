@@ -1275,6 +1275,11 @@ impl App {
         Ok(())
     }
 
+    /// The folder a conversation's work happens in: its own copy of a project, or Heron's folder.
+    pub fn folder_for(&self, session_id: &str) -> Result<PathBuf> {
+        Ok(crate::project_copy::folder(&self.store, session_id)?.unwrap_or_else(|| self.workspace.clone()))
+    }
+
     pub fn agent(&self, approver: Arc<dyn Approver>) -> Agent {
         Agent {
             cfg: self.cfg(),
@@ -2059,7 +2064,8 @@ impl App {
 
     /// The user approved something that was parked while they were away: do exactly that one action now.
     pub async fn run_parked(&self, id: i64) -> Result<String> {
-        let frame = crate::agent::RunFrame::new(crate::journal::parked_run_id(id), self.workspace.clone(), self.store.clone(), crate::agent::null_sink());
+        let folder = self.store.get_approval(id).and_then(|a| self.folder_for(&a.session_id).ok()).unwrap_or_else(|| self.workspace.clone());
+        let frame = crate::agent::RunFrame::new(crate::journal::parked_run_id(id), folder, self.store.clone(), crate::agent::null_sink());
         crate::agent::in_run(frame, self.carry_out_parked(id)).await
     }
 
@@ -2099,13 +2105,18 @@ impl App {
                 return Err(e);
             }
         };
+        // A step asked for in a conversation's own copy is done there, or not at all.
+        let folder = match self.folder_for(&parked.session_id) {
+            Ok(f) => f,
+            Err(e) => return block(format!("{e:#}")),
+        };
         if let Some(then) = &asked_in {
-            let same = matches!((std::fs::canonicalize(then), std::fs::canonicalize(&self.workspace)), (Ok(a), Ok(b)) if a == b);
+            let same = matches!((std::fs::canonicalize(then), std::fs::canonicalize(&folder)), (Ok(a), Ok(b)) if a == b);
             if !same {
-                return block(format!("This ran in {}, and Heron is now working in {}.", then.display(), self.workspace.display()));
+                return block(format!("This ran in {}, and Heron is now working in {}.", then.display(), folder.display()));
             }
         }
-        let agent = self.agent(Arc::new(DenyAll));
+        let agent = Agent { workspace: folder.clone(), ..self.agent(Arc::new(DenyAll)) };
         let mut ctx = agent.tool_ctx(&parked.session_id);
         // The call keeps the taint it was parked with: a `remember` parked from a conversation that
         // had read outside content is still saved as unconfirmed (M-7). A shell call or a walk
@@ -2144,7 +2155,7 @@ impl App {
                 session_id: parked.session_id.clone(),
                 run_id: crate::journal::parked_run_id(id),
                 origin: parked.origin.clone(),
-                workspace: self.workspace.clone(),
+                workspace: folder.clone(),
                 label: None,
             };
             match crate::journal::guarded(&self.store, &self.cfg().home, intent, limit, crate::egress::with_approval(id, crate::capability_gate::invoke(capability, tool.call(&args, &ctx)))).await {

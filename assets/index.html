@@ -279,6 +279,12 @@ td select{padding:4px 8px;border:1px solid var(--line);border-radius:6px;backgro
 .composer textarea{flex:1;min-width:0;resize:none;max-height:38vh;min-height:38px;padding:8px 9px;border:0;background:none;line-height:1.45;outline:none}
 .composer .btn{min-height:38px;padding:0 16px;border-radius:9px}
 .composer small{display:block;max-width:720px;margin:8px auto 0;padding:0 10px;color:var(--muted);font-size:12.5px}
+.shares{max-width:720px;margin:0 auto 8px;display:flex;flex-wrap:wrap;gap:6px}
+.shares:empty{display:none}
+.shares span{display:flex;align-items:center;gap:6px;max-width:260px;padding:3px 4px 3px 10px;border:1px solid var(--line);border-radius:10px;background:var(--surface);font-size:13px}
+.shares b{font-weight:400;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.shares button{border:0;background:none;color:var(--muted);cursor:pointer;min-width:24px;min-height:24px}
+.composer.drop form{border-color:var(--slate);border-style:dashed}
 .stop{background:var(--surface);color:var(--danger);border-color:var(--danger)}
 
 /* ---------- pages ---------- */
@@ -749,8 +755,11 @@ td,.meta,.note,#hint,.usage{font-variant-numeric:tabular-nums}
   </div></section>
 
   <div class="composer" id="composer">
+    <div class="shares" id="shares" aria-label="Shared with your next message"></div>
     <div id="ro" hidden><span>This is a scheduled run, so it is read-only.</span><button class="btn quiet" id="ro-new" type="button">Start a new chat</button></div>
     <form id="send">
+      <button class="btn quiet" id="attach" type="button" title="Share a picture, a recording or a text file">Attach</button>
+      <input type="file" id="files" multiple hidden>
       <label class="sr" for="input">Message Heron</label>
       <textarea id="input" rows="1" placeholder="Ask Heron to do something"></textarea>
       <button class="btn" id="go">Send</button>
@@ -1001,17 +1010,46 @@ async function openSession(id) {
 }
 // A scheduled run's conversation can be read but not added to, as in the Mac app, so a message never mixes into the job's history.
 let readOnly = false;
-function setReadOnly(on) { readOnly = on; $('#send').hidden = on; $('#hint').hidden = on; $('#ro').hidden = !on; }
+function setReadOnly(on) { readOnly = on; $('#send').hidden = on; $('#hint').hidden = on; $('#ro').hidden = !on; if (on) takeShares(); }
 $('#ro-new').onclick = () => startNew();
-function startNew() { if (!leave()) return; current = null; setReadOnly(false); setTitle('New conversation'); $('#undo').hidden = true; show('chat'); showEmpty(); refreshSessions(); refreshState().catch(() => {}); document.body.classList.remove('nav-open'); input.focus(); }
+function startNew() { if (!leave()) return; current = null; setReadOnly(false); setTitle('New conversation'); takeShares(); $('#undo').hidden = true; show('chat'); showEmpty(); refreshSessions(); refreshState().catch(() => {}); document.body.classList.remove('nav-open'); input.focus(); }
 
 // ----- sending -----
 function setBusy(b) { busy = b; const go = $('#go'); go.textContent = b ? 'Stop' : 'Send'; go.classList.toggle('stop', b); $('#hint').textContent = b ? (team ? 'The team is working. Enter sends them a message. Press Esc or Stop to halt them.' : 'Heron is working. Press Esc or Stop to halt it.') : 'Enter to send, Shift+Enter for a new line'; if (!b) $('#latest').hidden = true; }
 function thinking(label) { const t = el('div', 'thinking'); t.setAttribute('role', 'status'); t.append(el('i'), el('i'), el('i'), el('span', '', label || 'Thinking…')); return t; }
-async function send(text) {
-  addUser(text);
-  await watch(signal => fetch('/api/chat', { method: 'POST', signal, headers: { 'content-type': 'application/json', 'x-heron-token': token || '' }, body: JSON.stringify({ session_id: current, message: text }) }));
+async function send(text, shared = []) {
+  addUser([text, shared.map(s => `[Shared: ${s.name}]`).join('\n')].filter(Boolean).join('\n\n'));
+  await watch(signal => fetch('/api/chat', { method: 'POST', signal, headers: { 'content-type': 'application/json', 'x-heron-token': token || '' }, body: JSON.stringify({ session_id: current, message: text, attachments: shared }) })
+    .then(r => { if (!r.ok) { shares = shared; renderShares(); } return r; }));
 }
+
+// ----- sharing pictures, recordings and text with a message -----
+let shares = [];
+const MAX_SHARES = 6, MAX_SHARE_BYTES = 15 * 1024 * 1024;
+function renderShares() { $('#shares').replaceChildren(...shares.map(s => { const c = el('span'), x = el('button', '', '✕'); x.type = 'button'; x.setAttribute('aria-label', 'Remove ' + s.name); x.onclick = () => { shares = shares.filter(o => o !== s); renderShares(); input.focus(); }; c.append(el('b', '', s.name), x); return c; })); }
+const base64 = blob => new Promise((ok, no) => { const r = new FileReader(); r.onload = () => ok(r.result.slice(r.result.indexOf(',') + 1)); r.onerror = () => no(new Error('The file could not be read.')); r.readAsDataURL(blob); });
+// A picture is drawn again at a size every provider takes, which also drops where and when it was taken.
+async function smaller(file) { let img; try { img = await createImageBitmap(file, { imageOrientation: 'from-image' }); } catch (e) { throw new Error(`Heron can't open ${file.name}.`); }
+  const k = Math.min(1, 2048 / Math.max(img.width, img.height)), c = el('canvas'); c.width = Math.max(1, Math.round(img.width * k)); c.height = Math.max(1, Math.round(img.height * k));
+  const g = c.getContext('2d'); g.fillStyle = '#fff'; g.fillRect(0, 0, c.width, c.height); g.drawImage(img, 0, 0, c.width, c.height); return new Promise((ok, no) => c.toBlob(b => b ? ok(b) : no(new Error(`Heron can't open ${file.name}.`)), 'image/jpeg', .85)); }
+async function share(files) {
+  const hint = $('#hint');
+  try { for (const f of files) {
+    if (shares.length >= MAX_SHARES) throw new Error(`Share at most ${MAX_SHARES} things at a time.`);
+    const picture = f.type.startsWith('image/') && f.type !== 'image/svg+xml';
+    if (!picture && f.size > MAX_SHARE_BYTES) throw new Error(`${f.name} is too large to share.`);
+    const data = await base64(picture ? await smaller(f) : f); if (!data) throw new Error(`${f.name} is empty.`);
+    shares.push({ name: f.name || 'Pasted picture', data }); renderShares(); } }
+  catch (e) { hint.textContent = e.message; }
+  input.focus();
+}
+$('#attach').onclick = () => $('#files').click();
+$('#files').onchange = e => { share([...e.target.files]).finally(() => { e.target.value = ''; }); };
+$('#composer').addEventListener('dragover', e => { if (e.dataTransfer.types.includes('Files')) { e.preventDefault(); $('#composer').classList.add('drop'); } });
+$('#composer').addEventListener('dragleave', () => $('#composer').classList.remove('drop'));
+$('#composer').addEventListener('drop', e => { $('#composer').classList.remove('drop'); if (e.dataTransfer.files.length) { e.preventDefault(); if (!readOnly) share([...e.dataTransfer.files]); } });
+input.addEventListener('paste', e => { if (e.clipboardData.files.length) { e.preventDefault(); share([...e.clipboardData.files]); } });
+const takeShares = () => { const taken = shares; shares = []; renderShares(); return taken; };
 // Joins the run a team is already on, from now on.
 const follow = id => watch(signal => fetch('/api/events', { signal, headers: { 'x-heron-token': token || '' } }), id);
 // Shows one run as it streams. `only`: the stream carries every conversation, and this one is meant.
@@ -1082,8 +1120,8 @@ async function watch(open, only) {
 }
 async function stop() { if (current) await api('/cancel', { method: 'POST', body: { session_id: current } }).catch(() => {}); else abortCtl?.abort(); }
 function grow() { input.style.height = 'auto'; input.style.height = Math.min(input.scrollHeight + 2, innerHeight * .38) + 'px'; }
-$('#send').onsubmit = e => { e.preventDefault(); if (busy) return stop(); const t = input.value.trim(); if (!t) return; input.value = ''; grow(); send(t); };
-input.addEventListener('keydown', e => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); if (busy && team && input.value.trim()) tellTeam(); else if (!busy) $('#send').requestSubmit(); } });
+$('#send').onsubmit = e => { e.preventDefault(); if (busy) return stop(); const t = input.value.trim(); if (!t && !shares.length) return; input.value = ''; grow(); send(t, takeShares()); };
+input.addEventListener('keydown', e => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); if (busy && team && (input.value.trim() || shares.length)) tellTeam(); else if (!busy) $('#send').requestSubmit(); } });
 input.addEventListener('input', grow);
 document.addEventListener('keydown', e => { if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'n' && !e.shiftKey) { e.preventDefault(); startNew(); } if (e.key === 'Escape') { if (document.body.classList.contains('nav-open')) document.body.classList.remove('nav-open'); else if (busy) stop(); } });
 $('#new').onclick = startNew;
@@ -1142,9 +1180,9 @@ function renderTeam() {
 function teamTurn(ev) { if (!team) return; team.busy = true; for (const m of team.members) { m.state = m.name === ev.bot ? 'working' : null; if (m.name === ev.bot) { m.model = ev.model; m.account = ev.account; } } renderTeam(); }
 function teamWaits(bot, on) { if (!team) return; for (const m of team.members) if (m.state) m.state = on && (!bot || m.name === bot) ? 'waiting' : 'working'; renderTeam(); }
 // The answer to this request is the run already on screen, so only its start is read.
-async function tellTeam() { const text = input.value.trim(); input.value = ''; grow(); const ctl = new AbortController();
-  try { const r = await fetch('/api/chat', { method: 'POST', signal: ctl.signal, headers: { 'content-type': 'application/json', 'x-heron-token': token || '' }, body: JSON.stringify({ session_id: current, message: text }) }); if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || 'The message was not sent.'); }
-  catch (e) { input.value = text; $('#hint').textContent = e.message; } ctl.abort(); }
+async function tellTeam() { const text = input.value.trim(), shared = takeShares(); input.value = ''; grow(); const ctl = new AbortController();
+  try { const r = await fetch('/api/chat', { method: 'POST', signal: ctl.signal, headers: { 'content-type': 'application/json', 'x-heron-token': token || '' }, body: JSON.stringify({ session_id: current, message: text, attachments: shared }) }); if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || 'The message was not sent.'); }
+  catch (e) { input.value = text; shares = shared; renderShares(); $('#hint').textContent = e.message; } ctl.abort(); }
 
 // ----- agents -----
 const HERON_MODEL = 'settings';
@@ -1201,10 +1239,11 @@ $('#t-new').onsubmit = async e => { e.preventDefault(); const goal = $('#t-goal'
   $('#t-go').disabled = true;
   try { const r = await api('/teams', { method: 'POST', body: { goal, members: chosen(), ...(ag.roles ? { roles: ag.roles } : {}) } }); $('#t-goal').value = ''; await openSession(r.session_id); }
   catch (er) { say(err, er.message === 'risk_notice_not_accepted' ? 'Accept Heron’s risk notice first.' : er.message); } finally { $('#t-go').disabled = false; } };
+const senses = a => a.senses && [{ yes: 'Sees pictures', no: 'Can’t see pictures', maybe: 'May see pictures' }[a.senses.see], a.senses.hear === 'yes' ? 'hears recordings' : 'reads what recordings say'].join(', ');
 function renderAgentRows() {
   const box = $('#a-list'); box.replaceChildren(); if (!ag.agents.length) box.append(el('p', 'note', 'No agents yet. An agent has its own instructions, provider and model.'));
   for (const a of ag.agents) {
-    const f = el('form', 'src'); f.append(el('h4', '', a.name)); const g = el('div', 'grid2');
+    const f = el('form', 'src'); f.append(el('h4', '', a.name)); if (senses(a)) f.append(el('p', 'note', senses(a))); const g = el('div', 'grid2');
     const acc = el('select'); acc.append(option('', 'Heron’s provider', a.account || ''), ...ag.accounts.map(x => option(x.id, x.name, a.account || '')));
     const model = el('input'), list = el('datalist'); model.value = a.model || ''; model.placeholder = 'The account’s own model'; list.id = 'models-' + a.id; model.setAttribute('list', list.id); model.onfocus = () => fillModels(list, acc.value);
     acc.onchange = () => { model.value = ''; list.replaceChildren(); };

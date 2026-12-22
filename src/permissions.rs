@@ -897,7 +897,7 @@ pub fn too_broad(folder: &Path) -> bool {
     })
 }
 
-fn expand_tilde(raw: &str) -> PathBuf {
+pub(crate) fn expand_tilde(raw: &str) -> PathBuf {
     if raw == "~" {
         dirs::home_dir().unwrap_or_default()
     } else if let Some(rest) = raw.strip_prefix("~/") {

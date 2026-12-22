@@ -255,6 +255,8 @@ struct PreviewData {
     var speech = PreviewSpeech.pcm([Data(count: 4_800)])
     var speakRequests: [PreviewSpeakRequest] = []
     var playedReports: [PreviewPlayedReport] = []
+    var voiceReports: [String] = []
+    var lastAttachments: [SharedItem] = []
     /// Agent Link: the switch and the urgent senders (`GET`/`POST /api/settings`), and what the Mac posted about the desk.
     var agentLink = false
     var urgentSenders: [String] = []

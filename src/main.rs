@@ -47,6 +47,14 @@ enum Cmd {
         prompt: Vec<String>,
         #[arg(short, long)]
         session: Option<String>,
+        /// Work in a new copy of this git project, so the project itself does not change
+        #[arg(long, conflicts_with = "session")]
+        copy: bool,
+    },
+    /// Copies of a project that conversations work in: see, save, bring in, publish, throw away
+    Copy {
+        #[command(subcommand)]
+        action: Option<CopyCmd>,
     },
     /// Start the app in your browser, with the scheduler running
     Serve {
@@ -170,6 +178,53 @@ enum InheritCmd {
 enum LimitChoice {
     Auto,
     Ask,
+}
+
+#[derive(Subcommand)]
+enum CopyCmd {
+    /// List the copies (default)
+    List,
+    /// Show what a conversation changed in its copy
+    Show {
+        /// The conversation's id (or unique prefix)
+        id: String,
+        /// Also print the changed lines
+        #[arg(long)]
+        patch: bool,
+    },
+    /// Save the changes as a commit on the copy's branch
+    Save {
+        id: String,
+        /// What changed, in a few words
+        #[arg(short, long)]
+        message: String,
+    },
+    /// Bring the project's newer commits into the copy
+    Update { id: String },
+    /// Bring the copy's changes into the project
+    BringIn {
+        id: String,
+        /// What changed, for changes not saved yet
+        #[arg(short, long)]
+        message: Option<String>,
+        /// Do not ask first
+        #[arg(short, long)]
+        yes: bool,
+    },
+    /// Push the copy's branch and open a pull request with `gh`
+    Publish {
+        id: String,
+        /// The pull request's title (default: the conversation's title)
+        #[arg(short, long)]
+        title: Option<String>,
+    },
+    /// Throw the copy away
+    Discard {
+        id: String,
+        /// Even when the project does not have its changes
+        #[arg(short, long)]
+        yes: bool,
+    },
 }
 
 #[derive(Subcommand)]
@@ -439,6 +494,115 @@ fn ensure_risk_notice(app: &App) -> Result<()> {
     }
     eprintln!("Heron does not run until its risk notice is accepted.");
     std::process::exit(RISK_NOTICE_EXIT);
+}
+
+fn print_changes(changes: &heron::project_copy::Changes) {
+    if changes.files.is_empty() {
+        println!("No changes.");
+    }
+    for f in &changes.files {
+        let lines = match (f.added, f.removed) {
+            (Some(a), Some(r)) => format!("+{a} -{r}"),
+            _ => "not text".into(),
+        };
+        println!("  {:<8} {}  {lines}", f.status, f.path);
+    }
+    if !changes.skipped.is_empty() {
+        println!("Left out, because they are git projects of their own: {}", changes.skipped.join(", "));
+    }
+    if changes.behind > 0 {
+        println!("The project has {} newer commit(s). `heron copy update` brings them into the copy.", changes.behind);
+    }
+}
+
+fn project_copies(app: &App, action: CopyCmd) -> Result<()> {
+    use heron::project_copy as pc;
+    let store = &app.store;
+    match action {
+        CopyCmd::List => {
+            let open: Vec<_> = pc::all(store)?.into_iter().filter(|c| c.state == pc::State::Open).collect();
+            if open.is_empty() {
+                println!("No copies. `heron run --copy \"...\"` in a git project starts one.");
+            }
+            for c in open {
+                let what = match pc::changes(store, &c.session_id) {
+                    Ok(ch) if ch.files.is_empty() => "nothing the project lacks".to_string(),
+                    Ok(ch) => format!("{} file(s) changed{}", ch.files.len(), if ch.unsaved { ", not saved" } else { "" }),
+                    Err(e) => format!("{e:#}"),
+                };
+                println!("{}  {}\n    {} · {what}", &c.session_id[..8], store.session_title(&c.session_id), c.path.display());
+            }
+        }
+        CopyCmd::Show { id, patch } => {
+            let changes = pc::changes(store, &store.resolve_session(&id)?)?;
+            print_changes(&changes);
+            if patch {
+                println!("\n{}", changes.patch);
+                if changes.patch_cut {
+                    println!("(cut: the rest is too long to show)");
+                }
+            }
+        }
+        CopyCmd::Save { id, message } => {
+            let id = store.resolve_session(&id)?;
+            let seen = pc::changes(store, &id)?;
+            match pc::commit(store, &id, &seen.tree, &message)? {
+                Some(commit) => println!("Saved as {}.", &commit[..10]),
+                None => println!("Nothing new to save."),
+            }
+        }
+        CopyCmd::Update { id } => {
+            let id = store.resolve_session(&id)?;
+            let conflicts = pc::update(store, &id)?;
+            if conflicts.is_empty() {
+                println!("The copy has the project's latest commits.");
+            } else {
+                println!("These files changed in both and now carry conflict marks: {}\nAsk Heron to settle them: heron run --session {} \"settle the conflicts\"", conflicts.join(", "), &id[..8]);
+            }
+        }
+        CopyCmd::BringIn { id, message, yes } => {
+            let id = store.resolve_session(&id)?;
+            let seen = pc::changes(store, &id)?;
+            print_changes(&seen);
+            if !yes && !seen.files.is_empty() && !confirm("Bring these into the project?")? {
+                return Ok(());
+            }
+            let into = pc::merge(store, &id, &seen.tree, &message.unwrap_or_else(|| title_or(app, &id)))?;
+            println!("Done. The changes are on '{into}' in the project.");
+        }
+        CopyCmd::Publish { id, title } => {
+            let id = store.resolve_session(&id)?;
+            let seen = pc::changes(store, &id)?;
+            let done = pc::publish(store, &id, &seen.tree, &title.unwrap_or_else(|| title_or(app, &id)), "")?;
+            println!("Published {}.", done.branch);
+            for line in done.url.iter().chain(&done.note) {
+                println!("{line}");
+            }
+        }
+        CopyCmd::Discard { id, yes } => {
+            if let Some(kept) = pc::discard(store, &store.resolve_session(&id)?, yes)? {
+                println!("Thrown away. To get it back: git branch recovered {}", &kept[..10]);
+            } else {
+                println!("Thrown away.");
+            }
+        }
+    }
+    Ok(())
+}
+
+fn confirm(question: &str) -> Result<bool> {
+    if !std::io::stdin().is_terminal() {
+        bail!("nobody is here to answer; add --yes to go ahead");
+    }
+    print!("{question} [y/N] ");
+    std::io::stdout().flush()?;
+    let mut answer = String::new();
+    std::io::stdin().read_line(&mut answer)?;
+    Ok(matches!(answer.trim().to_lowercase().as_str(), "y" | "yes"))
+}
+
+fn title_or(app: &App, session_id: &str) -> String {
+    Some(app.store.session_title(session_id)).filter(|t| !t.trim().is_empty()).unwrap_or_else(|| "Work from Heron".into())
 }
 
 async fn turn(app: &App, agent: &Agent, session: &mut Session, input: &str) -> Result<String> {
@@ -1199,7 +1363,7 @@ async fn real_main() -> Result<()> {
             };
             repl(app, session).await
         }
-        Cmd::Run { prompt, session } => {
+        Cmd::Run { prompt, session, copy } => {
             let mut text = prompt.join(" ");
             if !std::io::stdin().is_terminal() {
                 let mut piped = String::new();
@@ -1215,9 +1379,18 @@ async fn real_main() -> Result<()> {
                 Some(id) => Session::load(&app.store, &id)?,
                 None => Session::create(&app.store, "")?,
             };
+            if copy {
+                let (made, uncommitted) = heron::project_copy::create(&app.store, &app.cfg(), &session.id, &app.workspace, &heron::util::preview(&text, 40))?;
+                app.store.set_session_title(&session.id, &heron::util::preview(&text, 60))?;
+                eprintln!("Working in a copy: {}\nConversation {}. See its changes with `heron copy show {}`.", made.path.display(), session.id, &session.id[..8]);
+                if uncommitted > 0 {
+                    eprintln!("{uncommitted} file(s) not committed in the project are not in the copy.");
+                }
+            }
             let agent = app.agent(Arc::new(TerminalApprover));
             turn(&app, &agent, &mut session, &text).await.map(|_| ())
         }
+        Cmd::Copy { action } => project_copies(&app, action.unwrap_or(CopyCmd::List)),
         Cmd::Serve { port, no_open, print_endpoint } => {
             let cfg = app.cfg();
             if print_endpoint {

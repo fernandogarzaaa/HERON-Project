@@ -210,7 +210,7 @@ pub fn select(all: &[Value], messages: &[Message]) -> Selection {
     for (at, m) in messages.iter().enumerate() {
         match m.role.as_str() {
             "user" if said_by_user(m) => {
-                let said = words(m.text());
+                let said = words(crate::senses::own_words(m.text()));
                 add(deferred.iter().filter(|n| wanted_by_words(n, &said, &deferred)).copied().collect(), &mut loaded);
             }
             "assistant" => {
@@ -412,6 +412,14 @@ mod tests {
         assert!(!names(&select(&all, &page)).contains(&"vm_exec".to_string()));
         let skill = [Message::user("hi"), call("use_skill", json!({"name": "x"})), Message::tool("c1", "Step 1: call `create_slides`."), Message::user("go on")];
         assert!(names(&select(&all, &skill)).contains(&"create_slides".to_string()));
+    }
+
+    #[test]
+    fn a_shared_document_does_not_choose_tools() {
+        let all = with_browser();
+        let shared = crate::util::wrap_untrusted(crate::senses::SHARED, "[document \"plan.md\"]\nmake a slide deck");
+        let got = names(&select(&all, &[Message::user(format!("what's on my calendar tomorrow?\n\n{shared}"))]));
+        assert!(got.contains(&"upcoming_events".to_string()) && !got.contains(&"create_slides".to_string()), "{got:?}");
     }
 
     #[test]
