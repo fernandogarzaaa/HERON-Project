@@ -100,6 +100,9 @@ pub(super) async fn get_session(State(st): super::S, Path(id): Path<String>) -> 
 }
 
 pub(super) async fn delete_session(State(st): super::S, Path(id): Path<String>) -> super::ApiResult {
+    if crate::team::is_member(&st.app.store, &id) {
+        return Err(super::bad("This belongs to a team. Delete the team's chat instead."));
+    }
     if st.running.lock().unwrap().contains_key(&id) {
         return Err(super::ApiError(StatusCode::CONFLICT, "Stop the running reply before deleting this conversation.".into()));
     }
@@ -110,9 +113,11 @@ pub(super) async fn delete_session(State(st): super::S, Path(id): Path<String>) 
 // ---------- chat ----------
 
 pub(super) struct WebApprover {
-    state: Arc<super::ServerState>,
-    session_id: String,
-    run_id: String,
+    pub(super) state: Arc<super::ServerState>,
+    pub(super) session_id: String,
+    pub(super) run_id: String,
+    /// The bot that asks, in a team chat.
+    pub(super) bot: Option<String>,
 }
 
 #[async_trait]
@@ -128,7 +133,7 @@ impl Approver for WebApprover {
         let id = uuid::Uuid::new_v4().simple().to_string();
         let (tx, mut rx) = oneshot::channel();
         let event = json!({"type": "approval", "id": id, "tool": req.tool, "summary": req.summary, "risk": req.risk.label(), "detail": req.detail,
-            "always_rule": req.always_rule, "can_always": req.can_always(), "can_session": req.can_session(), "tainted": req.tainted});
+            "always_rule": req.always_rule, "can_always": req.can_always(), "can_session": req.can_session(), "tainted": req.tainted, "bot": self.bot});
         self.state.approvals.lock().unwrap().insert(id.clone(), super::PendingApproval { session_id: self.session_id.clone(), run_id: self.run_id.clone(), event: event.clone(), tx });
         // The approval waits on the bus, not on one connection: any client can answer it.
         app.events.publish(&self.session_id, &self.run_id, event);
@@ -180,6 +185,9 @@ pub(super) async fn chat(State(st): super::S, Json(body): Json<ChatBody>) -> std
     // Checked before anything starts: once the SSE response begins, its status can no longer change.
     if crate::risk_notice::blocks(&st.app.store) {
         return Err(super::ApiError(StatusCode::PRECONDITION_REQUIRED, "risk_notice_not_accepted".into()));
+    }
+    if let Some(id) = body.session_id.as_deref().filter(|id| crate::team::is_team(&st.app.store, id)) {
+        return super::team::message(&st, id, &message);
     }
     let route = crate::agents::route_chat(&st.app.store, body.session_id.as_deref(), &message, body.agent.as_deref()).map_err(|e| {
         let msg = e.to_string();
@@ -304,7 +312,7 @@ pub(super) async fn run_chat_turn(st: Arc<super::ServerState>, mut session: Sess
     let sid = session.id.clone();
     // Rules another Heron on this home revoked or added since this one last looked apply from here.
     st.app.reload_rules();
-    let mut agent = st.app.agent(Arc::new(WebApprover { state: st.clone(), session_id: sid.clone(), run_id: run_id.clone() }));
+    let mut agent = st.app.agent(Arc::new(WebApprover { state: st.clone(), session_id: sid.clone(), run_id: run_id.clone(), bot: None }));
     if spoken {
         agent.policy = st.app.channel_policy(crate::link::ROOM);
     }

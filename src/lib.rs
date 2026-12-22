@@ -76,6 +76,7 @@ pub mod sources;
 pub mod speech;
 pub mod store;
 pub mod teams_bot;
+pub mod team;
 pub mod telegram;
 pub mod test_isolation;
 pub mod toolchain;

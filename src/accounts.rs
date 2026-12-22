@@ -401,12 +401,15 @@ fn session_key(session_id: &str) -> String {
 }
 
 /// Run one conversation on an account, whichever agent it belongs to. Empty clears it, and the
-/// agent's own account (or the model in Settings) answers again.
+/// agent's own account (or the model in Settings) answers again. [`SETTINGS`] runs it on the model in
+/// Settings even when its agent has an account of its own.
 pub fn bind_session(store: &Store, session_id: &str, account: &str) -> Result<()> {
     if account.is_empty() {
         return store.kv_delete(&session_key(session_id));
     }
-    get(store, account)?;
+    if account != SETTINGS {
+        get(store, account)?;
+    }
     store.kv_set(&session_key(session_id), account)
 }
 

@@ -2,6 +2,7 @@
 //! Loopback-only by default; every API call requires the per-launch token.
 
 mod accounts;
+mod team;
 mod auth;
 mod chat;
 mod memory;
@@ -74,10 +75,11 @@ pub struct ServerState {
     installs: crate::install::Installs,
     /// The one CLI sign-in (owner routes only).
     logins: crate::cli_login::Logins,
+    skill_checks: team::SkillChecks,
 }
 impl ServerState {
     fn new(app: Arc<App>, token: String, loopback_only: bool, oauth_http: crate::oauth::ProviderHttp) -> Arc<ServerState> {
-        Arc::new(ServerState { app, token, loopback_only, approvals: Default::default(), oauth_pending: Default::default(), oauth_transition: Default::default(), oauth_http, running: Default::default(), installs: crate::install::Installs::real(), logins: Default::default() })
+        Arc::new(ServerState { app, token, loopback_only, approvals: Default::default(), oauth_pending: Default::default(), oauth_transition: Default::default(), oauth_http, running: Default::default(), installs: crate::install::Installs::real(), logins: Default::default(), skill_checks: Default::default() })
     }
 
     /// The run is over: clear its entry. False when a cancel got there first, in which case the
@@ -155,6 +157,7 @@ fn build_router_with_installs(app: Arc<App>, token: String, loopback_only: bool,
         .merge(memory::routes())
         .merge(agents::routes())
         .merge(accounts::routes())
+        .merge(team::routes())
         .merge(schedules::routes())
         .merge(watchers::routes())
         .merge(connectors::routes())

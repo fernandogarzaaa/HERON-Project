@@ -264,6 +264,8 @@ pub enum Origin {
     Desk,
     /// A room on a bot channel (Slack, Discord, Teams, email). Outside content from creation.
     Channel,
+    /// A bot's own conversation in a team (`team`). Its prompts hold what other bots wrote.
+    Team,
 }
 
 impl Origin {
@@ -278,6 +280,7 @@ impl Origin {
             Origin::Talk => "talk",
             Origin::Desk => "desk",
             Origin::Channel => "channel",
+            Origin::Team => "team",
         }
     }
 }
@@ -694,6 +697,9 @@ impl Agent {
                     ),
                 });
             }
+            if let Some(text) = crate::team::prompt_block(&self.store, &session.id) {
+                blocks.push(PromptBlock { source: PromptSource::BaseInstructions, text });
+            }
             if let Some(text) = crate::intelligence::runner::project_block(&self.store, &session.id) {
                 blocks.push(PromptBlock { source: PromptSource::BaseInstructions, text });
             }
@@ -844,6 +850,9 @@ impl Agent {
         let own = named.as_ref().and_then(|n| n.account.clone());
         let bound = crate::accounts::session_account(&self.store, session_id)?;
         let Some(id) = bound.clone().or(own.clone()) else { return Ok(None) };
+        if id == crate::accounts::SETTINGS {
+            return Ok(None);
+        }
         let account = crate::accounts::get(&self.store, &id).map_err(|_| anyhow::anyhow!("{who}'s model account is gone. Choose another one for it."))?;
         if let Some(why) = crate::accounts::blocker(&account) {
             anyhow::bail!("{who} cannot answer: {why}");
@@ -879,6 +888,8 @@ impl Agent {
             };
         }
         match crate::agents::bound_agent(&self.store, session_id) {
+            // An agent with its own account names a model there. Here Settings' model stands in for it.
+            Ok(Some(agent)) if agent.account.is_some() => (None, None),
             Ok(Some(agent)) => match agent.model.filter(|m| crate::job_opts::check_model_pin(m).is_ok()) {
                 Some(model) => (Some(model), Some(format!("{}'s own model", agent.name))),
                 None => (None, None),
