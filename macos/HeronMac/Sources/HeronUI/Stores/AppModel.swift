@@ -3,7 +3,7 @@ import Observation
 import HeronCore
 
 public enum Destination: String, CaseIterable, Sendable, Identifiable, Hashable {
-    case today, chat, inbox, memory, tasks, schedules, activity, agents, office, sessions, runs, evolution
+    case today, chat, inbox, memory, tasks, schedules, activity, agents, office, sessions, runs, evolution, calls
     public var id: String { rawValue }
     public var title: String { self == .sessions ? "AI sessions" : rawValue.capitalized }
     public var symbol: String {
@@ -20,13 +20,14 @@ public enum Destination: String, CaseIterable, Sendable, Identifiable, Hashable 
         case .sessions: "rectangle.stack"
         case .runs: "list.bullet.indent"
         case .evolution: "arrow.triangle.2.circlepath"
+        case .calls: "video"
         }
     }
     /// The sidebar's two groups, in the order of `allCases`, so the ⌘ digits still count down the sidebar.
     public static let everyday: [Destination] = [.today, .chat, .inbox, .memory, .tasks, .schedules]
     public static let behindTheScenes: [Destination] = allCases.filter { !everyday.contains($0) }
     /// Pages reached from the sidebar and the Go menu only.
-    private static let unnumbered: Set<Destination> = [.office, .sessions, .evolution]
+    private static let unnumbered: Set<Destination> = [.office, .sessions, .evolution, .calls]
     /// ⌘1 to ⌘9 for nine of the pages.
     public var shortcutDigit: Int? {
         guard !Self.unnumbered.contains(self) else { return nil }
@@ -74,6 +75,8 @@ public final class AppModel {
     public private(set) var startedOffers: [StartedOffer] = []
     public let agents: AgentsStore
     public let teams: TeamsStore
+    /// Agents in video calls.
+    public let calls: CallsStore
     public let office: OfficeStore
     /// Sessions other AI tools left unfinished on this Mac.
     public let inherit: InheritStore
@@ -171,6 +174,7 @@ public final class AppModel {
         activity = ActivityStore(client: client)
         agents = AgentsStore(client: client)
         teams = TeamsStore(client: client)
+        calls = CallsStore(client: client)
         office = OfficeStore(client: client)
         inherit = InheritStore(client: client)
         askRules = AskRulesStore(client: client)
@@ -617,6 +621,7 @@ public final class AppModel {
         case .sessions: await inherit.load()
         case .runs: await runs.load()
         case .evolution: await evolution.load()
+        case .calls: await calls.load()
         }
     }
 
