@@ -1294,6 +1294,7 @@ impl App {
             depth: 0,
             token_limit: None,
             model_pin: None,
+            takes_messages: false,
         }
     }
 

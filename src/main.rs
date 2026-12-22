@@ -440,7 +440,7 @@ fn terminal_sink() -> EventSink {
                 newline_if_needed(&mut out);
                 let _ = writeln!(out, "{}", st.dim(&format!("  {n}")));
             }
-            Event::Usage(_) => {}
+            Event::Usage(_) | Event::MessageTaken { .. } => {}
             Event::Model { name, why } => {
                 let _ = writeln!(out, "{}", st.dim(&format!("  model: {name} ({why})")));
             }

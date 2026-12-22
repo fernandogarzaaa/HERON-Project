@@ -32,5 +32,6 @@
       "role": "assistant"
     }
   ],
-  "title": "Save a plan as plan.md"
+  "title": "Save a plan as plan.md",
+  "waiting": []
 }

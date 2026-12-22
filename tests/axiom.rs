@@ -84,6 +84,7 @@ async fn run(dir: &Path, axiom: AxiomConfig, turns: &[(&str, Vec<Step>)]) -> Run
         usage: Default::default(),
         token_limit: None,
         model_pin: None,
+        takes_messages: false,
     };
     let mut session = Session::create(&agent.store, "").unwrap();
     for (said, _) in turns {

@@ -2255,6 +2255,133 @@ use super::voice::MAX_SPEAK_CHARS;
         assert_eq!(again.next().await.unwrap()["id"], sid.as_str());
     }
 
+    /// A conversation held busy by an approval, with that approval's id.
+    async fn waiting_on_an_approval(h: &Harness) -> (SseReader, String, Value) {
+        let mut run = h.chat(json!({"message": "write a"})).await;
+        let sid = run.next().await.unwrap()["id"].as_str().unwrap().to_string();
+        let ask = run.until("approval").await.pop().unwrap();
+        (run, sid, ask["id"].clone())
+    }
+
+    fn texts(list: &Value) -> Vec<&str> {
+        list["waiting"].as_array().unwrap().iter().map(|w| w["text"].as_str().unwrap()).collect()
+    }
+
+    /// The words of each user message in the transcript.
+    fn said(h: &Harness, sid: &str) -> Vec<String> {
+        h.app.store.load_messages(sid).unwrap().iter().filter(|m| m.role == "user").map(|m| m.text().to_string()).collect()
+    }
+
+    async fn idle(h: &Harness, sid: &str) {
+        for _ in 0..500 {
+            let s = h.json("GET", &format!("/sessions/{sid}"), Value::Null).await;
+            if s["busy"] == false {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        panic!("the conversation stayed busy");
+    }
+
+    #[tokio::test]
+    async fn a_message_sent_during_a_reply_is_read_at_its_next_step() {
+        let h = harness(scripted(vec![write("a.txt", "a"), Message::assistant("Done, in French.")]), true, |_| {}).await;
+        let (mut run, sid, ask) = waiting_on_an_approval(&h).await;
+        let kept = h.send("POST", "/chat", json!({"session_id": sid, "message": "in French please", "while_busy": "now"})).await;
+        assert_eq!(kept.status, 202);
+        assert_eq!(kept.json().await["waiting"]["when"], "now");
+        assert_eq!(said(&h, &sid), ["write a"], "it is not in the transcript before it is read");
+        h.json("POST", "/approve", json!({"id": ask, "decision": "once"})).await;
+        let events = run.all().await;
+        assert_eq!(find(&events, "message_taken")["text"], "in French please");
+        let order = types(&events);
+        let at = |kind: &str| order.iter().position(|t| *t == kind).unwrap();
+        assert!(at("tool_end") < at("message_taken") && at("message_taken") < at("done"), "{order:?}");
+        // One run did both, and the message sits between the tool's result and the answer.
+        let roles: Vec<String> = h.app.store.load_messages(&sid).unwrap().iter().map(|m| m.role.clone()).collect();
+        assert_eq!(roles, ["user", "assistant", "tool", "user", "assistant"]);
+        assert!(texts(&h.json("GET", &format!("/sessions/{sid}/waiting"), Value::Null).await).is_empty());
+    }
+
+    #[tokio::test]
+    async fn messages_kept_for_after_a_reply_are_answered_in_order_and_can_be_taken_back() {
+        let h = harness(scripted(vec![write("a.txt", "a"), Message::assistant("One."), Message::assistant("Two."), Message::assistant("Three.")]), true, |_| {}).await;
+        let (mut run, sid, ask) = waiting_on_an_approval(&h).await;
+        let mut ids = vec![];
+        for text in ["second", "not this", "third"] {
+            let kept = h.json("POST", "/chat", json!({"session_id": sid, "message": text, "while_busy": "next"})).await;
+            ids.push(kept["waiting"]["id"].as_str().unwrap().to_string());
+        }
+        let gone = format!("/sessions/{sid}/waiting/{}", ids[1]);
+        assert_eq!(h.json("DELETE", &gone, Value::Null).await["removed"]["text"], "not this");
+        assert_eq!(h.send("DELETE", &gone, Value::Null).await.status, 404);
+        assert_eq!(texts(&h.json("GET", &format!("/sessions/{sid}"), Value::Null).await), ["second", "third"]);
+        h.json("POST", "/approve", json!({"id": ask, "decision": "once"})).await;
+        let first = run.all().await;
+        assert!(!types(&first).contains(&"message_taken"), "the reply in progress does not read them: {first:?}");
+        for _ in 0..500 {
+            if h.app.store.load_messages(&sid).unwrap().last().unwrap().text() == "Three." {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        idle(&h, &sid).await;
+        assert_eq!(said(&h, &sid), ["write a", "second", "third"]);
+        assert_eq!(h.app.store.load_messages(&sid).unwrap().last().unwrap().text(), "Three.");
+    }
+
+    #[tokio::test]
+    async fn stopping_a_reply_holds_what_was_waiting_until_the_owner_sends_it() {
+        let h = harness(scripted(vec![write("a.txt", "a"), Message::assistant("Sent after all.")]), true, |_| {}).await;
+        let (_run, sid, _) = waiting_on_an_approval(&h).await;
+        for when in ["now", "next"] {
+            h.json("POST", "/chat", json!({"session_id": sid, "message": when, "while_busy": when})).await;
+        }
+        assert_eq!(h.json("POST", "/cancel", json!({"session_id": sid})).await["cancelled"], true);
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        let held = h.json("GET", &format!("/sessions/{sid}"), Value::Null).await;
+        assert_eq!(held["busy"], false);
+        assert_eq!(texts(&held), ["now", "next"]);
+        assert!(held["waiting"].as_array().unwrap().iter().all(|w| w["held"] == true));
+        assert_eq!(said(&h, &sid), ["write a"]);
+        // Sending one leaves the other held, also after that run has ended.
+        let id = held["waiting"][1]["id"].as_str().unwrap();
+        assert!(h.json("POST", &format!("/sessions/{sid}/waiting/{id}"), json!({"when": "next"})).await["run_id"].is_string());
+        idle(&h, &sid).await;
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert_eq!(said(&h, &sid), ["write a", "next"]);
+        assert_eq!(texts(&h.json("GET", &format!("/sessions/{sid}/waiting"), Value::Null).await), ["now"]);
+        // An idle conversation starts a run, whatever `while_busy` says.
+        assert_eq!(h.send("POST", "/chat", json!({"session_id": sid, "message": "hi", "while_busy": "next"})).await.status, 200);
+    }
+
+    /// Answers from a script, then fails as a provider that cannot be reached does.
+    struct ThenFails(ScriptedLlm, std::sync::atomic::AtomicIsize);
+
+    #[async_trait]
+    impl Llm for ThenFails {
+        async fn chat(&self, req: ChatRequest, on_delta: DeltaFn<'_>) -> Result<ChatResponse> {
+            if self.1.fetch_sub(1, std::sync::atomic::Ordering::SeqCst) <= 0 {
+                anyhow::bail!("the provider is not answering");
+            }
+            self.0.chat(req, on_delta).await
+        }
+    }
+
+    #[tokio::test]
+    async fn a_reply_that_fails_holds_what_was_waiting() {
+        let h = harness(Arc::new(ThenFails(ScriptedLlm::new(vec![write("a.txt", "a")]), 1.into())), true, |_| {}).await;
+        let (mut run, sid, ask) = waiting_on_an_approval(&h).await;
+        h.json("POST", "/chat", json!({"session_id": sid, "message": "later", "while_busy": "next"})).await;
+        h.json("POST", "/approve", json!({"id": ask, "decision": "once"})).await;
+        let events = run.all().await;
+        assert!(types(&events).contains(&"error"), "{events:?}");
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert_eq!(said(&h, &sid), ["write a"]);
+        let left = h.json("GET", &format!("/sessions/{sid}/waiting"), Value::Null).await;
+        assert_eq!((texts(&left), &left["waiting"][0]["held"]), (vec!["later"], &json!(true)));
+    }
+
     #[tokio::test]
     async fn a_conversation_with_its_own_copy_is_worked_reviewed_and_thrown_away_over_the_api() {
         let copies = tempfile::tempdir().unwrap();
@@ -2878,6 +3005,35 @@ use super::voice::MAX_SPEAK_CHARS;
         let seen: Vec<&str> = requests[0].messages.iter().map(|m| m.role.as_str()).collect();
         assert_eq!(&seen[1..], ["user", "assistant", "tool", "user"]);
         assert!(requests[0].messages.last().unwrap().text().starts_with("[system notice]"));
+    }
+
+    #[tokio::test]
+    async fn waiting_messages_survive_a_move_to_another_account() {
+        let h = harness(scripted(vec![]), true, |c| c.inherit.enabled = true).await;
+        let gemini = Arc::new(ScriptedLlm::new(vec![Message::assistant("Done, in French."), Message::assistant("And the next.")]));
+        let [gpt, _] = team_accounts(&h, Arc::new(OneStep(std::sync::atomic::AtomicBool::new(false))), gemini.clone()).await;
+        let s = Session::create(&h.app.store, "").unwrap();
+        crate::accounts::bind_session(&h.app.store, &s.id, &gpt).unwrap();
+        let mut run = h.chat(json!({"session_id": s.id, "message": "write one"})).await;
+        let ask = run.until("approval").await.pop().unwrap();
+        for (text, when) in [("in French please", "now"), ("then the next", "next")] {
+            h.json("POST", "/chat", json!({"session_id": s.id, "message": text, "while_busy": when})).await;
+        }
+        h.json("POST", "/approve", json!({"id": ask["id"], "decision": "once"})).await;
+        run.all().await;
+        // The answer to the message kept for later is a run of its own.
+        for _ in 0..500 {
+            if gemini.requests.lock().unwrap().len() == 2 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        idle(&h, &s.id).await;
+        let texts = said(&h, &s.id);
+        assert_eq!((texts.len(), texts[0].as_str(), texts[1].as_str(), texts[3].as_str()), (4, "write one", "in French please", "then the next"), "{texts:?}");
+        assert!(texts[2].starts_with("[system notice]"));
+        assert_eq!(gemini.requests.lock().unwrap().len(), 2);
+        assert!(h.app.store.waiting(&s.id).unwrap().is_empty());
     }
 
     #[tokio::test]
