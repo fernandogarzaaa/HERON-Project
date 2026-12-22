@@ -492,7 +492,7 @@ The refusal is checked where the command is spawned, through `sandbox::required(
 
 #### One event bus
 
-Every event from every session goes onto one bus, `App.events`. It lives in `App` rather than in `ServerState`, so background runs (schedules, automations, proactive sessions, which use `null_sink()` today, `app.rs:227, 640`) and Telegram turns publish to it too. Each event gets a sequence number, `seq`: a `u64` that starts at 1 for each core process.
+Every event from every session goes onto one bus, `App.events`. It lives in `App` rather than in `ServerState`, so background runs (schedules, automations, proactive sessions, which use `null_sink()` today, `app.rs:227, 640`) and Telegram turns publish to it too. Each event gets a sequence number, `seq`: a `u64` that starts from the clock, in microseconds, for each core process, so it is always above what an earlier process issued.
 
 The buffer is an in-memory ring of the last 10,000 events. That covers a 5-minute disconnect at 30 events per second. The ring doesn't need to survive a core restart, because a restart ends every run. Live subscribers read through a `tokio::sync::broadcast` channel with room for 1,024 events; a subscriber that falls further behind gets `resync` and is disconnected.
 
@@ -513,7 +513,7 @@ The buffer is an in-memory ring of the last 10,000 events. That covers a 5-minut
     | `error` | `message`, `code` (**new**: `cli_version_untested` with `provider` and `version`, `risk_notice_not_accepted`, `workspace_refused`, or `null`) | a run ends with an error |
     | `run_end` | none | **new**: the last event of every run, after `done`, `error` or `cancelled` and any `learned`; `/api/chat` ends its stream on it |
     | `notification` | `title`, `body` (at most 180 characters); `session_id` and `run_id` are empty | **new**: the owner should see this outside the app (a scheduled job's result, an automation's notice). Published only while a native app is attached (`heron serve --print-endpoint`); see the features doc, "Notifications have one owner" |
-    | `resync` | `oldest` | **new**: the client asked for a `since` older than the ring holds, or newer than the last `seq` (after a core restart), or fell behind |
+    | `resync` | `oldest` | **new**: the client asked for a `since` older than the ring holds, or one from an earlier core process, or fell behind |
 *   **Without `since`,** the stream starts with new events only.
 *   **After `resync`,** the client reloads with `GET /api/sessions/{id}` and `GET /api/approvals`, then continues from the newest `seq` it has.
 *   **Live approvals after `resync`** (PR #62 review). `GET /api/approvals/live` returns the approvals runs are waiting on now, each as its `approval` event plus `session_id` and `run_id`; `GET /api/approvals` lists parked ones only. After a resync the Mac app reopens the open conversation's sheet from it and replaces its Inbox feed with the rest, since the original events are not replayed.
@@ -1563,7 +1563,7 @@ Open at v1 (2026-11-20). The review rule for the last rounds: a medium or high f
     *   **`BusEvent`** is `{seq, session_id, run_id: String, json: serde_json::Value}`.
     *   **Methods.** `publish(session_id, run_id, json)`, and `subscribe(since: Option<u64>) -> Subscription`. A `Subscription` yields the ring's events after `since`, then live ones. It yields `resync {oldest}` and ends in three cases:
         *   `since` is older than the ring's oldest event;
-        *   `since` is newer than the last `seq` issued, which happens after a core restart, because `seq` starts again at 1 (M16);
+        *   `since` is from an earlier core process, whose numbers are all below this one's, or newer than the last `seq` issued (M16);
         *   the receiver lags.
     *   **`App.events: EventBus`** is new. `App::sink_for(session_id, run_id) -> EventSink` turns each `Event` into JSON with `event_json`, which moves from `server.rs:436-445` to `events.rs` as `pub fn event_json`, and publishes it. The background runs that use `null_sink()` today use it, with a new UUID `run_id`: `run_job` (`app.rs:227`), `act_on_suggestion` (`app.rs:640`) and `JobHost::agent` (`app.rs:747`).
     *   **Who publishes the end of a run.** Whoever spawned the run publishes its last events after `run_turn` returns, as `chat` sends them today (`server.rs:504-526`): `done {text, title}` or `error {message, code}`, then `learned {items}` when learning found anything, and finally `run_end {}`. `cancel` publishes `cancelled {}` and then `run_end {}`. `run_job`, `act_on_suggestion` and Telegram publish `done` or `error`, then `run_end`.
