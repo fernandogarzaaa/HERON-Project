@@ -7,18 +7,19 @@ use super::*;
 #[derive(Deserialize)]
 pub(super) struct SessionsQuery {
     archived: Option<bool>,
-    /// `true` or `1`: also list the conversations that schedules and automations made.
+    /// `true` or `1`: also list Heron's own runs.
     include_scheduled: Option<String>,
 }
 
 /// The sidebar's conversations, pinned ones first, then the most recent. A session with no saved
 /// message is left out: there is nothing in it to open. `?archived=true` lists the archived ones instead.
-/// Conversations that a schedule or an automation made are left out unless `?include_scheduled=true`;
-/// they are reached from the schedule's history.
+/// Heron's own runs (schedules, automations and work it started itself) are left out unless
+/// `?include_scheduled=true`, before the limit, so they never push out the owner's chats. The activity
+/// log shows them. The archived list holds whatever was archived, runs included.
 pub(super) async fn list_sessions(State(st): super::S, Query(q): Query<SessionsQuery>) -> super::ApiResult {
     use crate::store::SessionFlag;
     let want_archived = q.archived.unwrap_or(false);
-    let include_runs = matches!(q.include_scheduled.as_deref(), Some("true" | "1"));
+    let include_runs = want_archived || matches!(q.include_scheduled.as_deref(), Some("true" | "1"));
     let pinned = st.app.store.sessions_with_flag(SessionFlag::Pinned)?;
     let archived = st.app.store.sessions_with_flag(SessionFlag::Archived)?;
     let mut out: Vec<Value> = st
