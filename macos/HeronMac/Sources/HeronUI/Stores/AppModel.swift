@@ -3,7 +3,7 @@ import Observation
 import HeronCore
 
 public enum Destination: String, CaseIterable, Sendable, Identifiable, Hashable {
-    case today, chat, inbox, memory, tasks, schedules, activity, agents, runs, evolution
+    case today, chat, inbox, memory, tasks, schedules, activity, agents, office, runs, evolution
     public var id: String { rawValue }
     public var title: String { rawValue.capitalized }
     public var symbol: String {
@@ -16,6 +16,7 @@ public enum Destination: String, CaseIterable, Sendable, Identifiable, Hashable 
         case .schedules: "clock"
         case .activity: "list.bullet.rectangle"
         case .agents: "person.2"
+        case .office: "building.2"
         case .runs: "list.bullet.indent"
         case .evolution: "arrow.triangle.2.circlepath"
         }
@@ -23,10 +24,10 @@ public enum Destination: String, CaseIterable, Sendable, Identifiable, Hashable 
     /// The sidebar's two groups, in the order of `allCases`, so the ⌘ digits still count down the sidebar.
     public static let everyday: [Destination] = [.today, .chat, .inbox, .memory, .tasks, .schedules]
     public static let behindTheScenes: [Destination] = allCases.filter { !everyday.contains($0) }
-    /// ⌘1 to ⌘9 for the first nine pages. Evolution is reached from the sidebar.
+    /// ⌘1 to ⌘9 for nine of the pages. Evolution and Office are reached from the sidebar.
     public var shortcutDigit: Int? {
-        guard self != .evolution else { return nil }
-        let numbered = Self.allCases.filter { $0 != .evolution }
+        guard self != .evolution, self != .office else { return nil }
+        let numbered = Self.allCases.filter { $0 != .evolution && $0 != .office }
         return (numbered.firstIndex(of: self) ?? 0) + 1
     }
 }
@@ -70,6 +71,7 @@ public final class AppModel {
     public private(set) var startedOffers: [StartedOffer] = []
     public let agents: AgentsStore
     public let teams: TeamsStore
+    public let office: OfficeStore
     /// "Always ask" rules, opened from the Activity screen.
     public let askRules: AskRulesStore
     /// The Memory screen's review sheet.
@@ -164,6 +166,7 @@ public final class AppModel {
         activity = ActivityStore(client: client)
         agents = AgentsStore(client: client)
         teams = TeamsStore(client: client)
+        office = OfficeStore(client: client)
         askRules = AskRulesStore(client: client)
         memoryReview = MemoryReviewStore(client: client)
         recipes = RecipesStore(client: client)
@@ -362,6 +365,7 @@ public final class AppModel {
     /// Sends one event to the avatar and the stores. Public so tests and U4b's replay can drive it directly.
     public func route(_ event: CoreEvent) {
         activity.observe(event)
+        office.handle(event)
         if case .notification(let title, let body, let kind, _, let suggestion) = event.kind {
             postNotification(seq: event.seq, title: title, body: body, suggestion: suggestion)
             if kind == "suggestion" { Task { await inbox.loadSuggestions(); await refreshState() } }
@@ -600,6 +604,10 @@ public final class AppModel {
         case .agents:
             await agents.load()
             await teams.load()
+        case .office:
+            // The page asks who is there itself. Requests that came before it opened are fetched here.
+            await approvals.load()
+            await sortLiveApprovals()
         case .runs: await runs.load()
         case .evolution: await evolution.load()
         }

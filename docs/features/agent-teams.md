@@ -26,6 +26,8 @@ A new agent gets a voice no other agent has, and you can
 [talk to it by its name](talk-and-share.md). The list says whether its model can
 see pictures and hear recordings.
 
+Each agent also has a look, and you can watch them all work in [the office](office.md).
+
 ## Teams
 
 Pick two to four bots (agents, accounts, or the model in Settings), say what they

@@ -80,6 +80,7 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
     private var cancelFailure: CoreError?
     private var projectLookupFailure: CoreError?
     private var intelligenceHook: (@Sendable (IntelligenceRequest) async throws -> Data?)?
+    private var officeHook: (@Sendable (OfficeRequest) async throws -> Data?)?
     private var teamsHook: (@Sendable (TeamRequest) async throws -> Data?)?
     private var slowProposal = false
     private var slowDrafts: [Int: IntelligenceExecution] = [:]
@@ -296,6 +297,11 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
         lock.withLock { intelligenceHook = hook }
     }
 
+    /// Tests: answers office requests before the preview does. Returning nil falls through to it.
+    public func interceptOffice(_ hook: (@Sendable (OfficeRequest) async throws -> Data?)?) {
+        lock.withLock { officeHook = hook }
+    }
+
     /// Tests: answers team requests before the preview does. Returning nil falls through to it.
     public func interceptTeams(_ hook: (@Sendable (TeamRequest) async throws -> Data?)?) {
         lock.withLock { teamsHook = hook }
@@ -349,6 +355,11 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
             guard detail.messages.isEmpty else { throw CoreError.failed("Start a new conversation to change its project.") }
         }
         return try await intelligenceState.request(request)
+    }
+
+    public func office(_ request: OfficeRequest) async throws -> Data {
+        if let hook = lock.withLock({ officeHook }), let data = try await hook(request) { return data }
+        return Data(#"{"agents":[{"id":"heron","name":"Heron","look":{},"saved":true,"state":"idle","team":false,"outside":false}],"board":null}"#.utf8)
     }
 
     public func teams(_ request: TeamRequest) async throws -> Data {
