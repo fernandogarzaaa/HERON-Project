@@ -1,4 +1,4 @@
-//! Suggestion cards: Heron offers work from mail, meetings, open tasks and unfinished code, its bots offer
+//! Suggestion cards: Heron offers work from mail, meetings, open tasks, unfinished code and unfinished AI sessions (`session`), its bots offer
 //! work of their own (`offer`), and the owner approves it.
 //! See docs/designs/heron-proactive-onboarding.md.
 //!
@@ -23,6 +23,7 @@ pub mod evidence;
 pub mod offer;
 pub mod parse;
 pub mod rules;
+pub mod session;
 
 pub use catalog::Kind;
 pub use evidence::Evidence;

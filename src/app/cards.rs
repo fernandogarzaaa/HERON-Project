@@ -4,7 +4,7 @@
 
 use super::App;
 use crate::llm::Llm;
-use crate::proactive::{code, evidence, offer, parse};
+use crate::proactive::{code, evidence, offer, parse, session};
 use anyhow::Result;
 
 /// kv keys this pass owns.
@@ -28,6 +28,36 @@ impl App {
     /// One pass of the card proposer. Returns the ids of new cards. Cards are only ever offered:
     /// at every level, `prepare` and `takeover` included, nothing here starts work.
     pub async fn card_tick(&self) -> Result<Vec<i64>> {
+        // First, and whatever the model's state: this makes no model call.
+        let session = self.session_card().await.unwrap_or_else(|e| {
+            eprintln!("heron: unfinished sessions could not be looked at: {e:#}");
+            None
+        });
+        let mut ids = self.proposer_pass().await?;
+        if let Some(id) = session {
+            self.record_card_pass(crate::util::now_ts(), "suggestions_created", 1, 1 + ids.len());
+            ids.push(id);
+        }
+        Ok(ids)
+    }
+
+    /// Offer one session another AI tool left unfinished, and take down such cards that are out of date.
+    async fn session_card(&self) -> Result<Option<i64>> {
+        let cfg = self.cfg();
+        if self.paused() || !self.cards_enabled() || !cfg.agent.proactive_sources.iter().any(|s| s == evidence::Source::Session.as_str()) {
+            return Ok(None);
+        }
+        let read = cfg.clone();
+        let found = tokio::task::spawn_blocking(move || crate::inherit::unfinished(&read)).await??;
+        session::retire(&self.store, &found)?;
+        let now = crate::util::now_ts();
+        if crate::risk_notice::blocks(&self.store) || offer::room(&self.store, &cfg, now)? == 0 {
+            return Ok(None);
+        }
+        session::next(&self.store, &cfg, &found, now)?.map(|card| self.store.add_card(&card)).transpose()
+    }
+
+    async fn proposer_pass(&self) -> Result<Vec<i64>> {
         let cfg = self.cfg();
         let now = crate::util::now_ts();
         let last: i64 = self.store.kv_get(LAST).and_then(|v| v.parse().ok()).unwrap_or(0);
