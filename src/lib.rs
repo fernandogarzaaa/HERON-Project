@@ -10,6 +10,7 @@ pub mod bot_channel;
 pub mod brief;
 pub mod capability_gate;
 pub mod browser;
+pub mod browser_wait;
 pub mod channel;
 pub mod channel_pair;
 pub mod cli_llm;

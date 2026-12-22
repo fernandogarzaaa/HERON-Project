@@ -617,6 +617,7 @@ async fn browser_reads_pages_follows_links_and_fills_in_forms() {
         document.getElementById('go').onclick = () => { const f = document.forms[0]; document.getElementById('out').textContent = 'Good ' + f.when.value.toLowerCase() + ', ' + f.name.value; };</script>"#;
     let router = Router::new().route("/", get(move || async move { Html(first) })).route("/second", get(|| async { Html("<title>Second</title><p>Second page here</p><a href=\"/\">Back</a>") }))
         .route("/sign-in", get(|| async { Html("<title>Sign in</title><p id=c></p><script>document.cookie = 'sid=half-done; path=/'; document.getElementById('c').textContent = 'set';</script>") }))
+        .route("/two-factor", get(|| async { Html("<title>Verify</title><p>Enter the code from your authenticator app</p><form onsubmit=\"return false\"><input name=\"otp\" autocomplete=\"one-time-code\"><button>Verify</button></form><script>if (location.hash === '#owner') setTimeout(() => { location.href = '/second'; }, 1500);</script>") }))
         .route("/tab-state", get(|| async { Html("<title>Tab state</title><p id=c></p><script>if (!sessionStorage.getItem('step')) sessionStorage.setItem('step', 'two-factor'); document.getElementById('c').textContent = 'step: ' + sessionStorage.getItem('step') + ' loaded: ' + performance.timeOrigin;</script>") }))
         .route("/cookies", get(|| async { Html("<title>Cookies</title><p id=c></p><script>document.getElementById('c').textContent = 'cookies: [' + document.cookie + ']';</script>") }));
     let base = spawn(router).await;
@@ -717,6 +718,10 @@ async fn browser_reads_pages_follows_links_and_fills_in_forms() {
     let forgotten = run("browser_open", json!({"url": format!("{base}/cookies")})).await.unwrap();
     assert!(forgotten.contains("cookies: []"), "{forgotten}");
 
+    // A two-factor page is recognised from its markup, and Heron says it will not type the code.
+    let verify = run("browser_open", json!({"url": format!("{base}/two-factor")})).await.unwrap();
+    assert!(verify.contains("asks for a two-factor code") && verify.contains("reason \"two_factor\""), "{verify}");
+
     // With a minimized window instead of headless, handing the browser to the owner shows that same
     // window: the tab is not reloaded, so its per-tab state (a half-finished sign-in) is still there.
     // Needs a display, so it runs on macOS and where DISPLAY is set.
@@ -733,6 +738,25 @@ async fn browser_reads_pages_follows_links_and_fills_in_forms() {
         heron::browser::return_from_owner().await;
         let back = run("browser_read", json!({})).await.unwrap();
         assert!(back.contains(&format!("loaded: {loaded}")), "the same page, not a reload: {back}");
+
+        // A run waits for the owner on a two-factor page, in its own tool call, and continues by
+        // itself once the page moves on past it. The wait is visible while it lasts.
+        run("browser_open", json!({"url": format!("{base}/two-factor#owner")})).await.unwrap();
+        let waiting = tokio::spawn(run("browser_handoff", json!({})));
+        let began = std::time::Instant::now();
+        while heron::browser_wait::current().is_none() && began.elapsed() < std::time::Duration::from_secs(10) {
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        let seen = heron::browser_wait::current().expect("the run is waiting for the owner");
+        assert_eq!(seen.reason, heron::browser_wait::WaitReason::TwoFactor);
+        assert_eq!(seen.site, "127.0.0.1");
+        let tainted_before = ctx.tainted.load(std::sync::atomic::Ordering::SeqCst);
+        let resumed = tokio::time::timeout(std::time::Duration::from_secs(30), waiting).await.unwrap().unwrap().unwrap();
+        assert!(resumed.contains("The page moved on after a two-factor code") && resumed.contains("This approved nothing"), "{resumed}");
+        assert!(resumed.contains("Second page here"), "{resumed}");
+        assert!(heron::browser_wait::current().is_none());
+        assert!(!heron::browser::owner_has_window());
+        assert_eq!(ctx.tainted.load(std::sync::atomic::Ordering::SeqCst), tainted_before, "resuming does not clear taint");
     }
 
     heron::browser::shutdown().await;

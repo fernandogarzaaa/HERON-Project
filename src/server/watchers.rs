@@ -50,27 +50,29 @@ pub(super) async fn clear_awareness(State(st): super::S) -> super::ApiResult {
     Ok(Json(json!({"removed": removed})))
 }
 
-/// The owner takes the browser window. Heron pauses and stops driving it.
+/// The owner takes the browser window. Heron stops driving it; nothing else is paused.
 pub(super) async fn browser_handoff(State(st): super::S) -> super::ApiResult {
     let cfg = st.app.cfg();
     let address = crate::browser::hand_to_owner(&cfg).await?;
-    if !st.app.paused() {
-        st.app.set_paused(true);
-        let _ = st.app.store.kv_set("browser_handoff_paused", "1");
-    }
     st.app.store.audit("", "browser_handoff", "", "allowed", "the owner has the window");
-    Ok(Json(json!({"owner": true, "paused": st.app.paused(), "address": address})))
+    Ok(Json(json!({"owner": true, "paused": st.app.paused(), "address": address, "waiting": crate::browser_wait::current()})))
 }
 
-/// The owner hands the window back. Heron may drive it again, and a pause that the handoff set is lifted.
+/// "Hand back to Heron". A run waiting for the owner continues; this approves nothing and clears no taint.
 pub(super) async fn browser_release(State(st): super::S) -> super::ApiResult {
     crate::browser::return_from_owner().await;
+    // A pause set by an older Heron's handoff is lifted, as it was before.
     if st.app.store.kv_get("browser_handoff_paused").as_deref() == Some("1") {
         st.app.set_paused(false);
         let _ = st.app.store.kv_set("browser_handoff_paused", "0");
     }
     st.app.store.audit("", "browser_release", "", "allowed", "Heron may drive the window again");
     Ok(Json(json!({"owner": crate::browser::owner_has_window(), "paused": st.app.paused()})))
+}
+
+/// Whether a run is waiting for the owner in the browser, for the app's card.
+pub(super) async fn browser_waiting(State(_st): super::S) -> super::ApiResult {
+    Ok(Json(json!({"owner": crate::browser::owner_has_window(), "waiting": crate::browser_wait::current()})))
 }
 
 /// The owner's "forget this site": Heron's browser drops that site's cookies and stored data, so the
@@ -220,6 +222,7 @@ pub(super) fn routes() -> Router<Arc<super::ServerState>> {
         .route("/browser/handoff", post(browser_handoff))
         .route("/browser/release", post(browser_release))
         .route("/browser/forget", post(browser_forget))
+        .route("/browser/waiting", get(browser_waiting))
         .route("/logins", get(list_logins).post(put_login))
         .route("/logins/{id}", delete(delete_login))
         .route("/today", get(get_today))

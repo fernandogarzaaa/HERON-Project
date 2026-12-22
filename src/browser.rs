@@ -652,15 +652,32 @@ async fn look(b: &mut Live, max_chars: usize) -> Result<String> {
     let text = scrub(page["text"].as_str().unwrap_or("").trim());
     let text: String = text.lines().map(str::trim_end).filter(|l| !l.trim().is_empty()).collect::<Vec<_>>().join("\n");
     let address = page["url"].as_str().unwrap_or("");
+    let challenge = signals(b).await.and_then(|s| crate::browser_wait::classify(&s)).filter(|r| *r != crate::browser_wait::WaitReason::SignIn);
     Ok(format!(
-        "Page: {}\nAddress: {}\n\n{}\n\nOn this page you can use (by number, with browser_click or browser_type):\n{}{}{}",
+        "Page: {}\nAddress: {}\n\n{}\n\nOn this page you can use (by number, with browser_click or browser_type):\n{}{}{}{}",
         scrub(page["title"].as_str().unwrap_or("")),
         scrub_url(address),
         if text.is_empty() { "(the page shows no text)".to_string() } else { crate::util::truncate_middle(&text, max_chars) },
         if lines.is_empty() { "(nothing)".to_string() } else { lines.join("\n") },
         if more > 0 { format!("\n({more} more are not listed)") } else { String::new() },
         if login_fields { saved_logins_note(&b.home, address) } else { String::new() },
+        match challenge {
+            Some(r) => format!("\n\nThis page asks for {}. Heron does not solve or type these. Call browser_handoff with reason \"{}\" so the owner can finish it in the window; Heron continues when they are done.", r.label(), r.as_str()),
+            None => String::new(),
+        },
     ))
+}
+
+/// What the page shows, for recognising a challenge. Reads no field's value.
+async fn signals(b: &Live) -> Option<crate::browser_wait::Signals> {
+    let raw = b.conn.eval(crate::browser_wait::DETECT).await.ok()?;
+    serde_json::from_str(raw.as_str()?).ok()
+}
+
+/// Look at the page while the owner has the window. This reads; it does not click, type or navigate.
+async fn peek_signals() -> Option<crate::browser_wait::Signals> {
+    let guard = live().lock().await;
+    signals(guard.as_ref()?).await
 }
 
 /// The saved logins the owner bound to this page's site, by id. No vault names, no secrets.
@@ -903,11 +920,14 @@ pub fn tools() -> Vec<FnTool> {
         },
         FnTool {
             name: "browser_handoff",
-            description: "Stop driving the browser and give the owner the window. Heron pauses and does not click, type, or navigate until the owner takes the window back. Use this when the owner should sign in, pay, or look for themselves.",
-            parameters: schema(json!({}), &[]),
-            summary: |_| "hand the browser window to the owner".into(),
+            description: "Give the owner the browser window and wait for them, in this run only, when a page needs a person: a CAPTCHA, a two-factor code, a passkey, or a sign-in. Heron never solves these. It does not click, type, or navigate until the owner hands the window back or the page moves on past the challenge, then it continues and returns the page. Also use this when the owner should pay or look for themselves.",
+            parameters: schema(json!({"reason": {"type": "string", "enum": ["captcha", "two_factor", "passkey", "sign_in"], "description": "What the owner needs to do. Left out, Heron reads it from the page."}}), &[]),
+            summary: |a| match a.get("reason").and_then(|v| v.as_str()).and_then(crate::browser_wait::WaitReason::parse) {
+                Some(r) => format!("hand the browser window to the owner for {}", r.label()),
+                None => "hand the browser window to the owner".into(),
+            },
             risk: |_, _| Effect::Privileged,
-            detail: Some(|_, _| "Stop driving the browser, show its window, and pause Heron. The secret and the page are not copied into this request.".into()),
+            detail: Some(|_, _| "Stop driving the browser, show its window, and wait in this run until the owner hands it back or the page moves on. Other work carries on. The secret and the page are not copied into this request.".into()),
             untrusted: true,
             target: None,
             run: |a, c| Box::pin(handoff_tool(a, c)),
@@ -944,16 +964,48 @@ fn fill_detail(a: &Value, home: &Path) -> String {
     }
 }
 
+/// How long a run waits for the owner before it stops waiting (the window stays with them).
+pub(crate) const OWNER_WAIT: Duration = Duration::from_secs(15 * 60);
+
+/// Hand the window to the owner and wait, in this run only, until they hand it back or the page
+/// moves on past the challenge. No global pause; other runs carry on. Resuming approves nothing and
+/// clears no taint, and what the page shows afterwards is outside content like any page.
 async fn handoff_tool(args: &Value, ctx: &ToolCtx) -> Result<String> {
+    use crate::browser_wait::{self as wait, Resume, WaitReason, WaitingForOwner};
+    let asked = match args.get("reason").and_then(|v| v.as_str()) {
+        Some(raw) => Some(WaitReason::parse(raw).ok_or_else(|| anyhow!("reason must be captcha, two_factor, passkey or sign_in"))?),
+        None => None,
+    };
     let permit = crate::capability_gate::take(crate::capability_gate::ActionKind::Browser, &crate::capability_gate::target_of("browser_handoff", args), ctx)?;
     permit.ensure(crate::capability_gate::ActionKind::Browser)?;
+    let start = peek_signals().await.unwrap_or_default();
+    let reason = asked.or_else(|| wait::classify(&start)).unwrap_or(WaitReason::SignIn);
     let address = hand_to_owner(&ctx.cfg).await?;
-    if ctx.store.kv_get("paused").as_deref() != Some("1") {
-        ctx.store.kv_set("paused", "1")?;
-        ctx.store.kv_set("browser_handoff_paused", "1")?;
+    let site = url::Url::parse(&address).ok().and_then(|u| u.host_str().map(str::to_string)).unwrap_or_default();
+    ctx.store.audit(&ctx.session_id, "browser_handoff", &site, "allowed", &format!("waiting for the owner: {}", reason.as_str()));
+    wait::begin(WaitingForOwner { session_id: ctx.session_id.clone(), reason, site: site.clone(), since: crate::util::now_ts() });
+    struct EndWait<'a>(&'a str);
+    impl Drop for EndWait<'_> {
+        fn drop(&mut self) {
+            crate::browser_wait::end(self.0);
+        }
     }
-    let shown = crate::util::preview(&address, 120);
-    Ok(format!("The owner has the browser window and Heron is paused. It is not driving the browser.\nAddress: {shown}"))
+    let _end = EndWait(&ctx.session_id);
+    let start = if start.url.is_empty() { wait::Signals { url: address.clone(), ..Default::default() } } else { start };
+    let resumed = wait::wait(&start, owner_has_window, peek_signals, Duration::from_secs(1), OWNER_WAIT).await;
+    let shown = crate::util::preview(&scrub_url(&address), 120);
+    match resumed {
+        Resume::TimedOut => Ok(format!("The owner has not finished {} on {site} yet. Heron stopped waiting; the window stays with the owner and Heron does not drive it until they hand it back.\nAddress: {shown}", reason.label())),
+        Resume::HandedBack | Resume::MovedOn => {
+            if resumed == Resume::MovedOn {
+                return_from_owner().await;
+            }
+            let how = if resumed == Resume::MovedOn { "The page moved on" } else { "The owner handed the browser back" };
+            let limit = max_chars(args);
+            let page = with_browser(ctx, |b| Box::pin(async move { look(b, limit).await })).await.unwrap_or_default();
+            Ok(format!("{how} after {}. Heron may drive the browser again. This approved nothing: actions still ask as before.\n\n{page}", reason.label()))
+        }
+    }
 }
 
 /// What the page says about the field, read just before the vault is.
@@ -1284,6 +1336,32 @@ mod tests {
         assert_eq!(window_for(&cfg, false), Window::Minimized);
         cfg.agent.browser_visible = true;
         assert_eq!(window_for(&cfg, false), Window::Shown);
+    }
+
+    #[tokio::test]
+    #[allow(clippy::await_holding_lock)] // a failed restart clears the shared page list; hold it
+    async fn a_failed_handoff_leaves_no_wait_and_keeps_taint() {
+        use crate::capability_gate::{harness_token, scope};
+        let _page = hold_page();
+        use crate::permissions::Effect;
+        let dir = tempfile::tempdir().unwrap();
+        let mut ctx = crate::permissions::test_ctx(true);
+        let mut cfg = crate::config::Config { home: dir.path().to_path_buf(), ..Default::default() };
+        cfg.agent.browser = "off".into();
+        ctx.cfg = std::sync::Arc::new(cfg);
+        ctx.session_id = "handoff-test".into();
+        let bad = serde_json::json!({"reason": "solve it for me"});
+        assert!(super::handoff_tool(&bad, &ctx).await.unwrap_err().to_string().contains("reason must be"));
+        let args = serde_json::json!({"reason": "captcha"});
+        assert!(super::handoff_tool(&args, &ctx).await.unwrap_err().to_string().contains("no approved capability"));
+        let token = harness_token(&ctx, "browser_handoff", &args, Effect::Privileged).unwrap();
+        let err = scope(token, super::handoff_tool(&args, &ctx)).await.unwrap_err().to_string();
+        assert!(err.contains("no browser"), "{err}");
+        assert!(!super::owner_has_window(), "a handoff that could not show a window does not hold the browser");
+        assert!(crate::browser_wait::current().is_none_or(|w| w.session_id != "handoff-test"));
+        assert!(ctx.tainted.load(std::sync::atomic::Ordering::SeqCst));
+        let summary = (super::tools().into_iter().find(|t| t.name == "browser_handoff").unwrap().summary)(&args);
+        assert_eq!(summary, "hand the browser window to the owner for a CAPTCHA");
     }
 
     #[test]
