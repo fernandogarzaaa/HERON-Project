@@ -379,6 +379,7 @@
     function place(p) {
       const st = p.state;
       if (st === 'waiting') { if (!R.waits.includes(p.spot)) send(p, free(R.waits, p)[0] || R.desks[p.desk]); }
+      else if (p.voice && p.spot) { /* speaks or listens where it already is */ }
       else if (p.team && TEAM_WORK.has(st)) { if (!R.seats.includes(p.spot)) send(p, free(R.seats, p)[0] || R.desks[p.desk]); }
       else if (DESK_WORK.has(st)) send(p, R.desks[p.desk]);
       else if (st === 'done' && p.spot) { p.move = t + 6; }
@@ -393,9 +394,9 @@
       for (const a of shown) {
         const p = people.get(a.id) || person(a); if (p.desk == null || p.desk >= R.desks.length) { p.desk = R.desks.findIndex((_, i) => !used.has(i)); used.add(p.desk); }
         dress(p, { ...DEFAULT, ...a.look }, p.desk); p.team = a.team || null; p.outside = !!a.outside;
-        if (p.state !== a.state) { const had = p.state; p.state = a.state; p.since = t; if (a.state === 'done' && had && had !== 'idle') burst(p); }
+        if (p.state !== a.state) { const had = p.state; p.state = a.state; p.since = t; if (a.state === 'done' && had && had !== 'idle' && !p.voice) burst(p); } p.voice = a.voice || null;
         if (p.team && ['working', 'thinking', 'talking'].includes(a.state)) speaker = p;
-        place(p); p.name.textContent = a.name; const says = { working: a.doing || 'Working', thinking: 'Thinking…', talking: a.doing || 'Writing a reply', waiting: a.doing || 'Needs your OK', done: 'Done', error: a.doing || 'Stopped by a problem' }[a.state] || '';
+        place(p); p.name.textContent = a.name; const says = { working: a.doing || 'Working', thinking: 'Thinking…', talking: a.doing || 'Writing a reply', waiting: a.doing || 'Needs your OK', done: 'Done', listening: a.doing || '', error: a.doing || 'Stopped by a problem' }[a.state] || '';
         p.says.textContent = says; p.tag.dataset.state = a.state; p.tag.classList.toggle('outside', p.outside); p.tag.classList.toggle('on', p.id === picked); p.tag.setAttribute('aria-label', `${a.name}: ${says || (a.state === 'listening' ? 'With the team' : 'Free')}${p.outside ? '. Has read outside content' : ''}`);
       }
       people.forEach(p => { p.watch = p.state === 'listening' ? speaker : null; }); drawBoard(R, next.board); dirty = true;
