@@ -2,10 +2,10 @@
 
 You can add something while Heron is still replying, instead of stopping it first.
 
-In the Mac app, type in the message box as usual. Return adds it to the reply: Heron reads it at its next
-step. "After this reply" (Command-Return) has Heron answer it once the reply is done. What waits shows
-above the box, where you can change when it is read, edit it or remove it. The phone and browser screens
-do not offer this yet.
+Type in the message box as usual, in the Mac app or the browser. Return adds it to the reply: Heron reads it at its next
+step. "After this reply" (Command-Return on the Mac) has Heron answer it once the reply is done. What waits shows
+above the box, where you can change when it is read, edit it or remove it. In the browser, Escape
+or Stop still stops the reply. The phone app does not offer this yet.
 
 ## API
 

@@ -275,6 +275,12 @@ td select{padding:4px 8px;border:1px solid var(--line);border-radius:6px;backgro
 .shares span{display:flex;align-items:center;gap:6px;max-width:260px;padding:3px 4px 3px 10px;border:1px solid var(--line);border-radius:10px;background:var(--surface);font-size:13px}
 .shares b{font-weight:400;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .shares button{border:0;background:none;color:var(--muted);cursor:pointer;min-width:24px;min-height:24px}
+.waits{max-width:720px;margin:0 auto 8px;border:1px solid var(--line);border-radius:10px;background:var(--surface)}
+.waits:empty{display:none}
+.waits div{display:flex;align-items:center;gap:4px 14px;flex-wrap:wrap;padding:8px 12px;font-size:14px}
+.waits div+div{border-top:1px solid var(--line)}
+.waits p{flex:1 1 220px;min-width:0;margin:0;overflow-wrap:anywhere;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.waits small{margin:0;padding:0;font-size:12.5px;max-width:none;flex:0 0 100%;order:9}
 .composer.drop form{border-color:var(--slate);border-style:dashed}
 .stop{background:var(--surface);color:var(--danger);border-color:var(--danger)}
 
@@ -337,6 +343,10 @@ td.m{font:12.5px/1.5 var(--mono)}
   .modes{flex:1 1 100%}
   .modes button{flex:1;padding:7px 4px}
   .composer{padding-left:12px;padding-right:12px}
+  .composer form:has(#add:not([hidden])){flex-wrap:wrap;justify-content:flex-end}
+  .composer form:has(#add:not([hidden])) textarea{flex-basis:100%}
+  .composer form:has(#add:not([hidden])) #attach{display:none}
+  .waits .link{min-height:32px}
   .composer textarea,.field input,.field select,.field textarea,.inline input,.inline select{font-size:16px}
   .col{padding:20px 16px 32px}
   .empty h2{font-size:28px}
@@ -711,6 +721,7 @@ td,.meta,.note,#hint,.usage{font-variant-numeric:tabular-nums}
   </div></section>
 
   <div class="composer" id="composer">
+    <div class="waits" id="waits" role="group" aria-label="Messages waiting for Heron"></div>
     <div class="shares" id="shares" aria-label="Shared with your next message"></div>
     <div id="ro" hidden><span>This is a scheduled run, so it is read-only.</span><button class="btn quiet" id="ro-new" type="button">Start a new chat</button></div>
     <form id="send">
@@ -718,6 +729,8 @@ td,.meta,.note,#hint,.usage{font-variant-numeric:tabular-nums}
       <input type="file" id="files" multiple hidden>
       <label class="sr" for="input">Message Heron</label>
       <textarea id="input" rows="1" placeholder="Ask Heron to do something"></textarea>
+      <button class="btn quiet" id="later" type="button" title="Heron answers this once the reply is done" hidden>After this reply</button>
+      <button class="btn quiet" id="add" type="button" title="Heron reads this at its next step (Enter)" hidden>Add</button>
       <button class="btn" id="go">Send</button>
     </form>
     <small id="hint" role="status">Enter to send, Shift+Enter for a new line</small>
@@ -950,7 +963,7 @@ $('#v-chat').addEventListener('scroll', () => { following = nearEnd($('#v-chat')
 $('#latest').onclick = () => scroll(true);
 
 // A team works on without being watched: leaving its chat only closes this page's view of it.
-function leave() { if (busy && !team) return false; if (busy) { abortCtl?.abort(); abortCtl = null; setBusy(false); } team = null; renderTeam(); return true; }
+function leave() { if (busy && !team) return false; if (busy) { abortCtl?.abort(); abortCtl = null; setBusy(false); } team = null; renderTeam(); waits = []; renderWaits(); return true; }
 async function openSession(id) {
   if (!leave()) return;
   show('chat'); current = id;
@@ -959,6 +972,7 @@ async function openSession(id) {
     setTitle(s.title || 'Conversation'); $('#undo').hidden = false;
     // The brief Heron adds in front of a job is for the model; the job's own words are what the owner wants to read.
     if (OWN_RUN[s.origin]) { const m = s.messages.find(m => m.role === 'user'), end = m && /^\[(Scheduled job|You are)/.test(m.content || '') ? m.content.indexOf(']\n\n') : -1; if (end > 0) m.content = m.content.slice(end + 3); }
+    waits = s.waiting || []; renderWaits();
     renderHistory(s.messages); setReadOnly(s.origin === 'schedule' || s.origin === 'automation');
     if (s.interrupted && !readOnly) { const t = newTurn(); t.note('This reply was cut short before Heron finished.'); const b = el('button', 'btn quiet', 'Continue from here'); b.onclick = () => { t.el.remove(); send('Continue from where you left off.'); }; t.el.append(b); scroll(true); } }
   catch (e) { current = null; setReadOnly(false); showEmpty(); }
@@ -971,7 +985,7 @@ $('#ro-new').onclick = () => startNew();
 function startNew() { if (!leave()) return; current = null; setReadOnly(false); setTitle('New conversation'); takeShares(); $('#undo').hidden = true; show('chat'); showEmpty(); refreshSessions(); refreshState().catch(() => {}); document.body.classList.remove('nav-open'); input.focus(); }
 
 // ----- sending -----
-function setBusy(b) { busy = b; const go = $('#go'); go.textContent = b ? 'Stop' : 'Send'; go.classList.toggle('stop', b); $('#hint').textContent = b ? (team ? 'The team is working. Enter sends them a message. Press Esc or Stop to halt them.' : 'Heron is working. Press Esc or Stop to halt it.') : 'Enter to send, Shift+Enter for a new line'; if (!b) $('#latest').hidden = true; }
+function setBusy(b) { busy = b; const go = $('#go'); go.textContent = b ? 'Stop' : 'Send'; go.classList.toggle('stop', b); $('#hint').textContent = b ? (team ? 'The team is working. Enter sends them a message. Press Esc or Stop to halt them.' : 'Heron is working. Enter adds to this reply. Press Esc or Stop to halt it.') : 'Enter to send, Shift+Enter for a new line'; if (!b) $('#latest').hidden = true; offerAdd(); }
 function thinking(label) { const t = el('div', 'thinking'); t.setAttribute('role', 'status'); t.append(el('i'), el('i'), el('i'), el('span', '', label || 'Thinking…')); return t; }
 async function send(text, shared = []) {
   addUser([text, shared.map(s => `[Shared: ${s.name}]`).join('\n')].filter(Boolean).join('\n\n'));
@@ -979,10 +993,45 @@ async function send(text, shared = []) {
     .then(r => { if (!r.ok) { shares = shared; renderShares(); } return r; }));
 }
 
+// ----- messages sent while Heron is still replying -----
+// `now`: read at the reply's next step. `next`: answered after it. Held: the reply it waited for ended early, so the owner decides.
+let waits = [];
+const FILES_WAIT = 'Files can’t be added to a reply. Send this message when Heron is done.';
+function offerAdd() { const on = busy && !team && !readOnly && !!current && !!input.value.trim() && !shares.length; $('#add').hidden = $('#later').hidden = !on; }
+function renderWaits() {
+  const act = (text, fn) => { const b = el('button', 'link', text); b.type = 'button'; b.onclick = async () => { b.disabled = true; try { await fn(); } catch (e) { $('#hint').textContent = e.message; } await loadWaits(); input.focus(); }; return b; };
+  $('#waits').replaceChildren(...waits.map(w => {
+    const line = el('div'), at = `/sessions/${current}/waiting/${w.id}`, when = v => api(at, { method: 'POST', body: { when: v } }); const words = el('p', '', w.text); words.title = w.text; line.append(words);
+    if (w.held) line.append(act('Send', () => busy ? when('now') : release(at)));
+    else line.append(w.when === 'now' ? act('After this reply', () => when('next')) : act('Read it now', () => when('now')));
+    line.append(act('Edit', async () => { const r = await api(at, { method: 'DELETE' }); input.value = [input.value, r.removed.text].filter(Boolean).join('\n'); grow(); offerAdd(); }), act('Remove', () => api(at, { method: 'DELETE' })),
+      el('small', '', w.held ? 'Not sent: the reply it waited for ended early' : w.when === 'now' ? 'Heron reads this at its next step' : 'Heron answers this after its reply'));
+    return line; }));
+  if (waits.length) scroll();
+}
+async function loadWaits() { const id = current, r = id && !team ? await api(`/sessions/${id}/waiting`).catch(() => null) : { waiting: [] }; if (r && current === id) { waits = r.waiting; renderWaits(); } }
+const listen = (signal, since) => fetch('/api/events' + (since ? '?since=' + since : ''), { signal, headers: { 'x-heron-token': token || '' } });
+// Listening starts before the message is let go, so nothing its reply says is missed.
+function release(at) { watch(async signal => { const r = await listen(signal); await api(at, { method: 'POST', body: { when: 'now' } }); return r; }, null, current); }
+async function add(when) {
+  const text = input.value.trim(), id = current; if (!text || !id) return; if (shares.length) { $('#hint').textContent = FILES_WAIT; return; }
+  input.value = ''; grow(); offerAdd(); const ctl = new AbortController();
+  try {
+    const r = await fetch('/api/chat', { method: 'POST', signal: ctl.signal, headers: { 'content-type': 'application/json', 'x-heron-token': token || '' }, body: JSON.stringify({ session_id: id, message: text, while_busy: when }) });
+    if (r.status === 202) { const kept = (await r.json()).waiting; if (current === id && !waits.some(w => w.id === kept.id) && !taken.has(kept.id)) { waits.push(kept); renderWaits(); } return; }
+    if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || `Request failed (${r.status})`);
+    // The reply had just ended, so this message started one of its own.
+    if (current !== id) { ctl.abort(); return; } abortCtl?.abort(); addUser(text); await watch(() => Promise.resolve(r));
+  } catch (e) { if (current === id) { input.value = [text, input.value].filter(Boolean).join('\n'); grow(); } $('#hint').textContent = e.message; }
+}
+const taken = new Set();
+$('#add').onclick = () => { add('now'); input.focus(); };
+$('#later').onclick = () => { add('next'); input.focus(); };
+
 // ----- sharing pictures, recordings and text with a message -----
 let shares = [];
 const MAX_SHARES = 6, MAX_SHARE_BYTES = 15 * 1024 * 1024;
-function renderShares() { $('#shares').replaceChildren(...shares.map(s => { const c = el('span'), x = el('button', '', '✕'); x.type = 'button'; x.setAttribute('aria-label', 'Remove ' + s.name); x.onclick = () => { shares = shares.filter(o => o !== s); renderShares(); input.focus(); }; c.append(el('b', '', s.name), x); return c; })); }
+function renderShares() { $('#shares').replaceChildren(...shares.map(s => { const c = el('span'), x = el('button', '', '✕'); x.type = 'button'; x.setAttribute('aria-label', 'Remove ' + s.name); x.onclick = () => { shares = shares.filter(o => o !== s); renderShares(); input.focus(); }; c.append(el('b', '', s.name), x); return c; })); offerAdd(); if (busy && !team && shares.length) $('#hint').textContent = FILES_WAIT; }
 const base64 = blob => new Promise((ok, no) => { const r = new FileReader(); r.onload = () => ok(r.result.slice(r.result.indexOf(',') + 1)); r.onerror = () => no(new Error('The file could not be read.')); r.readAsDataURL(blob); });
 // A picture is drawn again at a size every provider takes, which also drops where and when it was taken.
 async function smaller(file) { let img; try { img = await createImageBitmap(file, { imageOrientation: 'from-image' }); } catch (e) { throw new Error(`Heron can't open ${file.name}.`); }
@@ -1009,9 +1058,10 @@ const takeShares = () => { const taken = shares; shares = []; renderShares(); re
 // Joins the run a team is already on, from now on.
 const follow = id => watch(signal => fetch('/api/events', { signal, headers: { 'x-heron-token': token || '' } }), id);
 // Shows one run as it streams. `only`: the stream carries every conversation, and this one is meant.
-async function watch(open, only) {
+// `next`: the same, for the reply to a message that waited in that conversation.
+async function watch(open, only, next) {
   let turn = newTurn(); const waiting = thinking(); turn.el.append(waiting); scroll(true); setBusy(true);
-  const requestCtl = new AbortController(); abortCtl = requestCtl; let finished = false, answered = false; const asked = new Set();
+  const requestCtl = new AbortController(); abortCtl = requestCtl; let finished = false, answered = false, stopped = false, begun = !next, seq = 0; const asked = new Set();
   try {
     const res = await open(requestCtl.signal);
     // It may have ended between reading the conversation and listening to it.
@@ -1030,7 +1080,10 @@ async function watch(open, only) {
         if (i > maxSseFrameChars) throw new Error('Heron sent an oversized chat event.');
         const chunk = buf.slice(0, i); buf = buf.slice(i + 2);
         const data = chunk.split('\n').filter(l => l.startsWith('data:')).map(l => l.slice(5).trim()).join(''); if (!data) continue;
-        const ev = JSON.parse(data); if (only && (ev.session_id !== only || ev.seq <= team?.joined)) continue; waiting.remove();
+        const ev = JSON.parse(data); if (only && (ev.session_id !== only || ev.seq <= team?.joined) || next && ev.session_id !== next) continue;
+        if (ev.seq) seq = ev.seq;
+        if (ev.type === 'waiting') { waits = ev.waiting; renderWaits(); if (!begun && !waits.some(w => !w.held)) { requestCtl.abort(); break; } continue; }
+        waiting.remove(); begun = true;
         // Between steps the model is reading results and deciding what to do next: say so, rather than
         // leaving the page looking finished.
         const between = { session: 'Thinking…', tool_end: 'Working out the next step…', notice: 'Thinking…' }[ev.type];
@@ -1038,6 +1091,7 @@ async function watch(open, only) {
         else if (ev.type === 'team_turn') { turn.done(); turn = newTurn(); teamTurn(ev); $('span', waiting).textContent = `${ev.bot} is ${ev.reviewing ? 'reviewing' : 'working'}…`; turn.el.append(waiting); }
         else if (ev.type === 'team_tasks') { if (team) { team.tasks = ev.tasks; renderTeam(); } }
         else if (ev.type === 'team_message') { turn.done(); addUser(ev.text); turn = newTurn(); turn.el.append(waiting); }
+        else if (ev.type === 'message_taken') { taken.add(ev.id); waits = waits.filter(w => w.id !== ev.id); renderWaits(); turn.done(); if (!turn.el.childElementCount) turn.el.remove(); addUser(ev.text); turn = newTurn(); turn.el.append(waiting); }
         else if (ev.type === 'text') turn.text(ev.text, true);
         else if (ev.type === 'tool_start') turn.step(ev.id, ev.name, ev.summary, 'run');
         else if (ev.type === 'tool_end') turn.end(ev.id, ev.name, ev.ok, ev.preview);
@@ -1046,12 +1100,12 @@ async function watch(open, only) {
         else if (ev.type === 'notice') turn.note(ev.text);
         else if (ev.type === 'model' && !team) turn.note(`Using ${ev.name}: ${ev.why}.`);
         else if (ev.type === 'learned') turn.note('Saved to memory: ' + ev.items.join(' / '));
-        else if (ev.type === 'error') { turn.done(); turn.fail(ev.message); finished = true; if (abortCtl === requestCtl) setBusy(false); }
-        else if (ev.type === 'cancelled') { turn.done(); turn.note('Stopped.'); finished = true; if (abortCtl === requestCtl) setBusy(false); }
+        else if (ev.type === 'error') { turn.done(); turn.fail(ev.message); finished = stopped = true; if (abortCtl === requestCtl) setBusy(false); }
+        else if (ev.type === 'cancelled') { turn.done(); turn.note('Stopped.'); finished = stopped = true; if (abortCtl === requestCtl) setBusy(false); }
         else if (ev.type === 'done') { turn.done(); finished = answered = true; if (abortCtl === requestCtl) { setBusy(false); if (ev.title) setTitle(ev.title); refreshSessions(); refreshState(); } }
         if (between && !finished) { $('span', waiting).textContent = between; turn.el.append(waiting); }
         scroll();
-        if (only && ev.type === 'run_end') { requestCtl.abort(); break; }
+        if ((only || next) && ev.type === 'run_end') { requestCtl.abort(); break; }
       }
       if (buf.length > maxSseFrameChars) throw new Error('Heron sent an oversized chat event.');
     }
@@ -1072,13 +1126,17 @@ async function watch(open, only) {
   if (abortCtl === requestCtl) {
     abortCtl = null;
     setBusy(false); refreshState().catch(() => {}); input.focus();
+    if (!turn.el.childElementCount) turn.el.remove();
+    // Heron goes on by itself with the next message that waits, unless this reply was stopped or failed.
+    if (!team && current && begun && !stopped && seq && waits.some(w => !w.held)) return watch(signal => listen(signal, seq), null, current);
+    await loadWaits();
   }
 }
 async function stop() { if (current) await api('/cancel', { method: 'POST', body: { session_id: current } }).catch(() => {}); else abortCtl?.abort(); }
 function grow() { input.style.height = 'auto'; input.style.height = Math.min(input.scrollHeight + 2, innerHeight * .38) + 'px'; }
 $('#send').onsubmit = e => { e.preventDefault(); if (busy) return stop(); const t = input.value.trim(); if (!t && !shares.length) return; input.value = ''; grow(); send(t, takeShares()); };
-input.addEventListener('keydown', e => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); if (busy && team && (input.value.trim() || shares.length)) tellTeam(); else if (!busy) $('#send').requestSubmit(); } });
-input.addEventListener('input', grow);
+input.addEventListener('keydown', e => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); if (busy && team && (input.value.trim() || shares.length)) tellTeam(); else if (busy && !team) add('now'); else if (!busy) $('#send').requestSubmit(); } });
+input.addEventListener('input', () => { grow(); offerAdd(); });
 document.addEventListener('keydown', e => { if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'n' && !e.shiftKey) { e.preventDefault(); startNew(); } if (e.key === 'Escape') { if (document.body.classList.contains('nav-open')) document.body.classList.remove('nav-open'); else if (busy) stop(); } });
 $('#new').onclick = startNew;
 $('#menu').onclick = () => document.body.classList.toggle('nav-open');
