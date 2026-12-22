@@ -350,7 +350,7 @@ private struct PermissionsTab: View {
                     }
                 }
             }
-            NeverSection(store: store)
+            NeverSection(store: store).id(NeverSection.scrollID)
             if !store.ruleNotices.isEmpty {
                 VStack(alignment: .leading, spacing: Spacing.s2) {
                     SectionLabel("Older rules")
