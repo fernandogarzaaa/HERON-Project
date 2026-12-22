@@ -80,6 +80,7 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
     private var cancelFailure: CoreError?
     private var projectLookupFailure: CoreError?
     private var intelligenceHook: (@Sendable (IntelligenceRequest) async throws -> Data?)?
+    private var teamsHook: (@Sendable (TeamRequest) async throws -> Data?)?
     private var slowProposal = false
     private var slowDrafts: [Int: IntelligenceExecution] = [:]
     private var slowPending: Set<Int> = []
@@ -178,6 +179,13 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
             s.detail.tainted = origin != SessionSummary.typedOrigin
             d.sessions[id] = s
         }
+    }
+
+    /// Tests: a team chat whose bots are at work.
+    public func seedTeamChat(id: String) {
+        seedSession(id: id, title: "Team", origin: SessionSummary.typedOrigin, messages: 1)
+        with { $0.sessions[id]?.detail.isTeam = true }
+        lock.withLock { _ = activeRuns.insert(id) }
     }
 
     /// Sets what `/api/state` serves as `model` and `model_label` (`servesLabel: false` omits the label, as an older core does).
@@ -288,6 +296,11 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
         lock.withLock { intelligenceHook = hook }
     }
 
+    /// Tests: answers team requests before the preview does. Returning nil falls through to it.
+    public func interceptTeams(_ hook: (@Sendable (TeamRequest) async throws -> Data?)?) {
+        lock.withLock { teamsHook = hook }
+    }
+
     /// Tests and proofs: a model proposal answers 202 like a core whose model is slow, and the draft only
     /// appears in the task's executions after `finishSlowProposal()`.
     public func setSlowProposal(_ on: Bool) { lock.withLock { slowProposal = on } }
@@ -336,6 +349,15 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
             guard detail.messages.isEmpty else { throw CoreError.failed("Start a new conversation to change its project.") }
         }
         return try await intelligenceState.request(request)
+    }
+
+    public func teams(_ request: TeamRequest) async throws -> Data {
+        if let hook = lock.withLock({ teamsHook }), let data = try await hook(request) { return data }
+        switch request {
+        case .teams: return Data(#"{"teams":[]}"#.utf8)
+        case .accounts: return Data(#"{"accounts":[],"presets":[],"clis":[]}"#.utf8)
+        default: throw CoreError.failed("The preview has no teams.")
+        }
     }
 
     public func evolution(_ request: EvolutionRequest) async throws -> Data {
@@ -810,7 +832,7 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
         }
     }
 
-    public func editAgent(id: String, instructions: String, ceiling: PermissionMode, voice: AgentVoice?, model: String?) async throws -> NamedAgent {
+    public func editAgent(id: String, instructions: String, ceiling: PermissionMode, voice: AgentVoice?, model: String?, account: String?) async throws -> NamedAgent {
         try with { d in
             if id == NamedAgent.defaultID { throw CoreError.failed("Heron is edited in Settings.") }
             guard let index = d.namedAgents.firstIndex(where: { $0.id == id }) else { throw CoreError.notFound }
@@ -827,6 +849,7 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
                 }
                 d.namedAgents[index].model = trimmed.isEmpty ? nil : trimmed
             }
+            if let account { d.namedAgents[index].account = account.isEmpty ? nil : account }
             d.namedAgents[index].instructions = instructions
             // The screen clamps first. The stub clamps again, so a direct call cannot raise the ceiling either.
             d.namedAgents[index].modeCeiling = ceiling.clamped(to: d.mode)

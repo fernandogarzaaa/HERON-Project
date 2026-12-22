@@ -265,6 +265,8 @@ pub enum Origin {
     Desk,
     /// A room on a bot channel (Slack, Discord, Teams, email). Outside content from creation.
     Channel,
+    /// A bot's own conversation in a team (`team`). Its prompts hold what other bots wrote.
+    Team,
 }
 
 impl Origin {
@@ -279,6 +281,7 @@ impl Origin {
             Origin::Talk => "talk",
             Origin::Desk => "desk",
             Origin::Channel => "channel",
+            Origin::Team => "team",
         }
     }
 }
@@ -709,6 +712,9 @@ impl Agent {
                     ),
                 });
             }
+            if let Some(text) = crate::team::prompt_block(&self.store, &session.id) {
+                blocks.push(PromptBlock { source: PromptSource::BaseInstructions, text });
+            }
             if let Some(text) = crate::intelligence::runner::project_block(&self.store, &session.id) {
                 blocks.push(PromptBlock { source: PromptSource::BaseInstructions, text });
             }
@@ -832,6 +838,48 @@ impl Agent {
 
     /// Run one user turn to completion. Returns the assistant's final text.
     pub async fn run_turn(&self, session: &mut Session, input: &str, sink: &EventSink) -> Result<String> {
+        let bound = self.on_account(&session.id)?;
+        let agent = bound.as_ref().unwrap_or(self);
+        let result = agent.run_turn_here(session, input, sink).await;
+        if let (0, Err(e)) = (self.depth, &result) {
+            // Remembered, so the next piece of work can go to an account that still has room.
+            if let Some(until) = crate::accounts::limit_from_error(&format!("{e:#}"), chrono::Local::now()) {
+                let id = &agent.cfg.llm.account;
+                let _ = crate::accounts::note_limited(&self.store, if id.is_empty() { crate::accounts::SETTINGS } else { id }, until);
+            }
+        }
+        result
+    }
+
+    /// This agent on the model account the conversation is bound to, or else on the one its named
+    /// agent uses. None: no account is named, or this already is that agent (a sub-agent works on its
+    /// parent's account). An account that is gone or has no key is an error: the turn never falls
+    /// back to another provider.
+    fn on_account(&self, session_id: &str) -> Result<Option<Agent>> {
+        if self.depth > 0 || !self.cfg.llm.account.is_empty() {
+            return Ok(None);
+        }
+        // An agent list that cannot be read holds the run to read-only elsewhere; it names no account.
+        let named = crate::agents::bound_agent(&self.store, session_id).ok().flatten();
+        let who = named.as_ref().map_or("Heron", |n| n.name.as_str());
+        let own = named.as_ref().and_then(|n| n.account.clone());
+        let bound = crate::accounts::session_account(&self.store, session_id)?;
+        let Some(id) = bound.clone().or(own.clone()) else { return Ok(None) };
+        if id == crate::accounts::SETTINGS {
+            return Ok(None);
+        }
+        let account = crate::accounts::get(&self.store, &id).map_err(|_| anyhow::anyhow!("{who}'s model account is gone. Choose another one for it."))?;
+        if let Some(why) = crate::accounts::blocker(&account) {
+            anyhow::bail!("{who} cannot answer: {why}");
+        }
+        // The agent's model is a name on its own account's provider.
+        let model = named.as_ref().and_then(|n| n.model.as_deref()).filter(|_| own.as_deref() == Some(id.as_str()));
+        let cfg = crate::accounts::config_for(&self.cfg, &account, model);
+        let llm = crate::accounts::client(&cfg, &self.store)?;
+        Ok(Some(Agent { cfg: Arc::new(cfg), llm, ..self.clone() }))
+    }
+
+    async fn run_turn_here(&self, session: &mut Session, input: &str, sink: &EventSink) -> Result<String> {
         let result = if self.depth == 0 && current_run().is_none() {
             let frame = RunFrame::new(turn_run_id(&crate::events::new_run_id()), self.workspace.clone(), self.store.clone(), sink.clone());
             in_run(frame, self.turn(session, input, sink)).await
@@ -854,7 +902,17 @@ impl Agent {
         if let Some(pin) = &self.model_pin {
             return (Some(pin.clone()), None);
         }
+        // On an account, its settings already name the model: the agent's own, or the account's.
+        if !self.cfg.llm.account.is_empty() {
+            let name = crate::accounts::get(&self.store, &self.cfg.llm.account).map(|a| a.name).unwrap_or_default();
+            return match self.cfg.llm.model.as_str() {
+                "" => (None, None),
+                model => (Some(model.to_string()), Some(format!("on {name}"))),
+            };
+        }
         match crate::agents::bound_agent(&self.store, session_id) {
+            // An agent with its own account names a model there. Here Settings' model stands in for it.
+            Ok(Some(agent)) if agent.account.is_some() => (None, None),
             Ok(Some(agent)) => match agent.model.filter(|m| crate::job_opts::check_model_pin(m).is_ok()) {
                 Some(model) => (Some(model), Some(format!("{}'s own model", agent.name))),
                 None => (None, None),
@@ -1523,6 +1581,15 @@ impl Agent {
 
     /// Background learning from the latest exchange (no-op unless auto_memory is on).
     pub async fn learn(&self, session: &Session, user: &str, assistant: &str) -> Vec<String> {
+        // On the same account as the turn: the conversation is not sent to another provider.
+        match self.on_account(&session.id) {
+            Ok(Some(agent)) => agent.learn_here(session, user, assistant).await,
+            Ok(None) => self.learn_here(session, user, assistant).await,
+            Err(_) => vec![],
+        }
+    }
+
+    async fn learn_here(&self, session: &Session, user: &str, assistant: &str) -> Vec<String> {
         // Learning costs a model call of its own, so it is among the first things to stop when the
         // allowance runs low.
         if !self.cfg.agent.auto_memory || self.depth > 0 || !crate::usage::Budget::now(&self.store, &self.cfg).background_allowed() {
@@ -3390,6 +3457,7 @@ pub(crate) mod tests {
             rules,
             voice: Default::default(),
             model: None,
+            account: None,
         };
         crate::agents::save(store, &agent).unwrap();
         store.kv_set(&format!("session_agent:{}", session.id), "mango").unwrap();
@@ -3416,6 +3484,31 @@ pub(crate) mod tests {
         let system = format!("{:?}", llm.requests.lock().unwrap()[0]);
         assert!(system.contains("You keep the garden notes.") && system.contains("Mango"), "the agent's instructions reach the model");
         assert!(system.contains("Permission mode: ask"), "the prompt names the mode the run is held to");
+    }
+
+    #[tokio::test]
+    async fn a_named_agent_and_its_sub_agent_run_on_the_agents_account() {
+        let ws = tempfile::tempdir().unwrap();
+        let (agent, main) = agent_with(ScriptedLlm::new(vec![Message::assistant("from settings")]), Mode::Ask, Arc::new(DenyAll), ws.path());
+        let mut s = Session::create(&agent.store, "").unwrap();
+        bind_agent(&agent.store, &s, "ask", vec![]);
+        let draft = crate::accounts::Draft { name: "Gemini".into(), provider: "http".into(), model: "gemini-4-carbon".into(), base_url: "http://localhost:9/v1".into(), ..Default::default() };
+        let account = crate::accounts::create(&agent.cfg, &agent.store, &draft).unwrap();
+        crate::agents::set_account(&agent.store, "mango", &account.id).unwrap();
+        let own = Arc::new(ScriptedLlm::new(vec![ScriptedLlm::tool_call("delegate", json!({"task": "look"})), Message::assistant("looked"), Message::assistant("from gemini")]));
+        crate::accounts::test_clients::set(&account.id, own.clone());
+        assert_eq!(agent.run_turn(&mut s, "go", &null_sink()).await.unwrap(), "from gemini");
+        let asked: Vec<Option<String>> = own.requests.lock().unwrap().iter().map(|r| r.model.clone()).collect();
+        assert_eq!(asked, vec![Some("gemini-4-carbon".into()); 3], "the sub-agent too");
+        assert!(main.requests.lock().unwrap().is_empty(), "the model in Settings is not called");
+
+        // An account with no key, or one that is gone, stops the turn. It never falls back.
+        let far = crate::accounts::create(&agent.cfg, &agent.store, &crate::accounts::Draft { name: "No key".into(), base_url: "https://api.openai.com/v1".into(), ..draft }).unwrap();
+        crate::agents::set_account(&agent.store, "mango", &far.id).unwrap();
+        assert!(agent.run_turn(&mut s, "go", &null_sink()).await.unwrap_err().to_string().contains("no API key"));
+        agent.store.kv_set("model_accounts", "[]").unwrap();
+        assert!(agent.run_turn(&mut s, "go", &null_sink()).await.unwrap_err().to_string().contains("gone"));
+        assert!(main.requests.lock().unwrap().is_empty());
     }
 
     #[tokio::test]
