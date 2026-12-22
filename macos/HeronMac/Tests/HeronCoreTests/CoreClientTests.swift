@@ -399,6 +399,15 @@ final class CoreClientTests: XCTestCase {
         }
     }
 
+    func testAMessageSentDuringAReplyIsKeptOrStartsItsOwn() async throws {
+        let busy = makeClient { _ in .init(202, json: #"{"session_id":"s1","waiting":{"id":"w1","text":"hi","when":"next","held":false,"created_at":1795003200}}"#) }
+        let kept = try await busy.sendWhileBusy(sessionID: "s1", message: "hi", when: .next)
+        XCTAssertEqual(kept, .waiting(WaitingMessage(id: "w1", text: "hi", when: .next)))
+        let gone = makeClient { _ in .init(200, json: #"{"removed":{"id":"w1","text":"hi","when":"next","held":true,"created_at":1795003200}}"#) }
+        let words = try await gone.removeWaiting(sessionID: "s1", id: "w1")
+        XCTAssertEqual(words, "hi")
+    }
+
     func testStatusCodesBecomeTheErrorsScreensReactTo() async throws {
         let busy = makeClient { _ in .init(409, json: #"{"error":"session_busy","message":"Heron is still replying."}"#) }
         do { _ = try await busy.sendMessage(sessionID: "s1", message: "hi", title: nil); XCTFail("expected sessionBusy") } catch {

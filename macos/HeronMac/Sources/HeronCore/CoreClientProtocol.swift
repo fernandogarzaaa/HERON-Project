@@ -28,6 +28,12 @@ public protocol CoreClientProtocol: Sendable {
     /// `attachments` are shared with the message; each agent gets them in the form its model takes.
     /// `agent` is the composer chip. Nil leaves the field off, so the core keeps the thread's agent.
     func sendMessage(sessionID: String?, message: String, title: String?, agent: String?, attachments: [SharedItem]) async throws -> ChatStart
+    /// `POST /api/chat` with `while_busy`: a message for a conversation that is still replying. Files can't wait, so there are none.
+    func sendWhileBusy(sessionID: String, message: String, when: WaitingMessage.When) async throws -> BusySend
+    /// `POST /api/sessions/{id}/waiting/{message}`: says when a waiting message is read. In an idle conversation it is sent at once.
+    func releaseWaiting(sessionID: String, id: String, when: WaitingMessage.When) async throws
+    /// `DELETE /api/sessions/{id}/waiting/{message}`: takes it back. Returns its words.
+    func removeWaiting(sessionID: String, id: String) async throws -> String
     /// `POST /api/voice/utterance`: one spoken turn from Talk. The core decides whose words they are and which
     /// conversation they go to; words that are not provably the owner's start or continue a Talk session of their
     /// own. `sessionID` is the owner's open conversation, `agent` the composer chip. Like `sendMessage` it returns
@@ -299,4 +305,8 @@ public extension CoreClientProtocol {
     func teams(_ request: TeamRequest) async throws -> Data {
         throw CoreError.failed("This client does not support bot teams.")
     }
+
+    func sendWhileBusy(sessionID: String, message: String, when: WaitingMessage.When) async throws -> BusySend { throw CoreError.sessionBusy }
+    func releaseWaiting(sessionID: String, id: String, when: WaitingMessage.When) async throws { throw CoreError.notFound }
+    func removeWaiting(sessionID: String, id: String) async throws -> String { throw CoreError.notFound }
 }

@@ -180,7 +180,32 @@ public final class CoreClient: CoreClientProtocol, Sendable {
         if let sessionID { body["session_id"] = sessionID }
         if let agent = agent?.trimmingCharacters(in: .whitespacesAndNewlines), !agent.isEmpty { body["agent"] = agent }
         if !attachments.isEmpty { body["attachments"] = attachments.map(\.wire) }
+        guard case .started(let start) = try await postChat(body) else { throw CoreError.sessionBusy }
+        return start
+    }
+
+    public func sendWhileBusy(sessionID: String, message: String, when: WaitingMessage.When) async throws -> BusySend {
+        try await postChat(["session_id": sessionID, "message": message, "while_busy": when.rawValue])
+    }
+
+    public func releaseWaiting(sessionID: String, id: String, when: WaitingMessage.When) async throws {
+        try await send("POST", "/sessions/\(segment(sessionID))/waiting/\(segment(id))", body: ["when": when.rawValue])
+    }
+
+    public func removeWaiting(sessionID: String, id: String) async throws -> String {
+        struct Body: Decodable { var removed: WaitingMessage }
+        return try CoreWire.decode(Body.self, try await send("DELETE", "/sessions/\(segment(sessionID))/waiting/\(segment(id))")).removed.text
+    }
+
+    /// `202` is a message that waits; anything else that worked is the stream of a new run.
+    private func postChat(_ body: [String: Any]) async throws -> BusySend {
         let (bytes, http) = try await open(try urlRequest("POST", "/chat", body: body))
+        if http.statusCode == 202 {
+            struct Kept: Decodable { var waiting: WaitingMessage }
+            var data = Data()
+            for try await byte in bytes { data.append(byte) }
+            return .waiting(try CoreWire.decode(Kept.self, data).waiting)
+        }
         guard (200..<300).contains(http.statusCode) else {
             var data = Data()
             for try await byte in bytes { data.append(byte); if data.count > 64 * 1024 { break } }
@@ -196,7 +221,7 @@ public final class CoreClient: CoreClientProtocol, Sendable {
             for sse in messages {
                 guard let event = try? CoreWire.envelope(Data(sse.data.utf8)).event else { continue }
                 switch event.kind {
-                case .session(let id, let runID): return ChatStart(sessionID: id, runID: runID)
+                case .session(let id, let runID): return .started(ChatStart(sessionID: id, runID: runID))
                 case .error(let text, _, _, _, _, _): throw CoreError.failed(text)
                 default: continue
                 }

@@ -1,7 +1,13 @@
 # Messages sent while Heron is working
 
-You can add something while Heron is still replying, instead of stopping it first. The core and its
-API do this. The Mac, phone and browser screens do not offer it yet.
+You can add something while Heron is still replying, instead of stopping it first.
+
+In the Mac app, type in the message box as usual. Return adds it to the reply: Heron reads it at its next
+step. "After this reply" (Command-Return) has Heron answer it once the reply is done. What waits shows
+above the box, where you can change when it is read, edit it or remove it. The phone and browser screens
+do not offer this yet.
+
+## API
 
 `POST /api/chat` takes `while_busy`:
 

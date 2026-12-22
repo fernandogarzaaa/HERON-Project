@@ -189,6 +189,12 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
         lock.withLock { _ = activeRuns.insert(id) }
     }
 
+    /// Adds a conversation with a reply that stays under way, for tests that send while Heron is busy.
+    public func seedBusySession(id: String) {
+        seedSession(id: id, title: "Busy", origin: SessionSummary.typedOrigin, messages: 1)
+        lock.withLock { _ = activeRuns.insert(id) }
+    }
+
     /// Sets what `/api/state` serves as `model` and `model_label` (`servesLabel: false` omits the label, as an older core does).
     public func setModel(_ model: String, label: String?, servesLabel: Bool = true) {
         with { $0.activeModel = model; $0.modelLabel = label; $0.servesModelLabel = servesLabel }
@@ -478,6 +484,44 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
         Task { [self] in await run(script: script, sid: sid, runID: runID) }
         if let hook = lock.withLock({ beforeSendReturns }) { await hook(sid) }
         return ChatStart(sessionID: sid, runID: runID)
+    }
+
+    public func sendWhileBusy(sessionID: String, message: String, when: WaitingMessage.When) async throws -> BusySend {
+        guard lock.withLock({ activeRuns.contains(sessionID) }) else {
+            return .started(try await sendMessage(sessionID: sessionID, message: message, title: nil, agent: nil, attachments: []))
+        }
+        let kept = WaitingMessage(id: UUID().uuidString.lowercased(), text: message, when: when)
+        changeWaiting(sessionID) { $0.append(kept) }
+        return .waiting(kept)
+    }
+
+    public func releaseWaiting(sessionID: String, id: String, when: WaitingMessage.When) async throws {
+        if lock.withLock({ activeRuns.contains(sessionID) }) {
+            changeWaiting(sessionID) { list in
+                for i in list.indices where list[i].id == id { list[i].when = when; list[i].held = false }
+            }
+            return
+        }
+        let text = try await removeWaiting(sessionID: sessionID, id: id)
+        publish(sessionID, nil, .messageTaken(id: id, text: text))
+        _ = try await sendMessage(sessionID: sessionID, message: text, title: nil, agent: nil, attachments: [])
+    }
+
+    public func removeWaiting(sessionID: String, id: String) async throws -> String {
+        guard let item = with({ $0.sessions[sessionID]?.detail.waiting.first { $0.id == id } }) else { throw CoreError.notFound }
+        changeWaiting(sessionID) { $0.removeAll { $0.id == id } }
+        return item.text
+    }
+
+    /// Changes what waits in a conversation, and tells every client (also a test hook).
+    public func changeWaiting(_ sessionID: String, _ change: (inout [WaitingMessage]) -> Void) {
+        let list = with { d -> [WaitingMessage] in
+            guard var detail = d.sessions[sessionID]?.detail else { return [] }
+            change(&detail.waiting)
+            d.sessions[sessionID]?.detail = detail
+            return detail.waiting
+        }
+        publish(sessionID, nil, .waiting(list))
     }
 
     /// As the core does with no enrollment: the words are outside content (`no_evidence`) and go to the open Talk

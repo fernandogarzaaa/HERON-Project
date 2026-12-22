@@ -477,8 +477,10 @@ public struct SessionDetail: Sendable, Equatable {
     public var origin: String
     /// The chat a team of bots works in.
     public var isTeam: Bool
+    /// Messages the owner sent that Heron has not read yet.
+    public var waiting: [WaitingMessage]
 
-    public init(id: String, title: String, messages: [SessionMessage], busy: Bool, interrupted: Bool, tainted: Bool, origin: String = SessionSummary.typedOrigin, isTeam: Bool = false) {
+    public init(id: String, title: String, messages: [SessionMessage], busy: Bool, interrupted: Bool, tainted: Bool, origin: String = SessionSummary.typedOrigin, isTeam: Bool = false, waiting: [WaitingMessage] = []) {
         self.id = id
         self.title = title
         self.messages = messages
@@ -487,6 +489,7 @@ public struct SessionDetail: Sendable, Equatable {
         self.tainted = tainted
         self.origin = origin
         self.isTeam = isTeam
+        self.waiting = waiting
     }
 
     /// A conversation a schedule or an automation wrote. Opening one is read-only.
