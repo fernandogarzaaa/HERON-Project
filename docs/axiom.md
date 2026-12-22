@@ -9,7 +9,7 @@ of [AXIOM-AETHER](https://github.com/fernandogarzaaa/AXIOM-AETHER), built into t
 
 | Part | What changes |
 |---|---|
-| `tools` | Every model call used to describe all of Heron's tools, about 6,700 tokens before you said anything. Now 21 everyday tools are described in full and the others get one short line each in a single `load_tools` entry (a connected server with very many tools: names only past the first 3,000 bytes). A tool is described once your words call for it ("slides", "calendar", "log in"), once it has been used, or when the model asks for it. Tools from connected apps (MCP) work the same way. |
+| `tools` | Every model call used to describe all of Heron's tools, about 6,700 tokens before you said anything. Now 22 everyday tools are described in full and the others get one short line each in a single `load_tools` entry (a connected server with very many tools: names only past the first 3,000 bytes). A tool is described once your words call for it ("slides", "calendar", "log in"), once it has been used, or when the model asks for it. Tools from connected apps (MCP) work the same way. |
 | `results` | Colour codes, progress bars and repeated lines are taken out of short terminal output. A result identical to an earlier one is replaced by a note that points at it. The preview of a long stored result ends with an outline: the shape of JSON, the declarations in code, the errors in a log, each with its line number. |
 | `history` | When you send a new message, long tool results from before your last message move to Heron's sealed store and leave a preview. The model reads them back with `read_tool_output`. |
 
@@ -25,10 +25,10 @@ and assumes the cache never expires between messages.
 
 | Work | Tokens sent, off | on | Less | Cost less, with a prompt cache |
 |---|---|---|---|---|
-| A greeting | 7,056 | 4,610 | 35% | 35% |
-| A quick question and a reminder | 21,288 | 14,486 | 32% | 31% |
-| A coding task over five messages | 122,918 | 88,124 | 28% | 14% |
-| Two coding questions, then a tool AXIOM did not foresee | 66,759 | 57,471 | 14% | -7% (costs more) |
+| A greeting | 7,329 | 4,819 | 34% | 34% |
+| A quick question and a reminder | 22,107 | 15,114 | 32% | 31% |
+| A coding task over five messages | 126,471 | 90,841 | 28% | 15% |
+| Two coding questions, then a tool AXIOM did not foresee | 68,945 | 59,352 | 14% | -7% (costs more) |
 
 The model's turns are scripted, so this measures what is sent, not how good the answers are. The last
 row is the weak case: loading a tool costs a step, and part of the provider's cache is written again.

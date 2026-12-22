@@ -25,9 +25,10 @@ const MAX_SCAN: usize = 8_000;
 const SMALL_SERVER: usize = 15;
 
 /// Always described: what ordinary requests use, and what the system prompt tells the model to call.
+/// `offer_work` is here because no request asks for it: Heron uses it when it notices something.
 const CORE: &[&str] = &[
     "read_file", "write_file", "edit_file", "list_dir", "search_files", "find_files", "shell", "web_search", "web_fetch", "remember", "recall", "search_knowledge", "task_add", "task_list",
-    "schedule_add", "use_skill", "delegate", "run_program", "create_document", "describe_self",
+    "schedule_add", "use_skill", "delegate", "run_program", "create_document", "describe_self", "offer_work",
     crate::context_arch::READ_TOOL,
 ];
 
