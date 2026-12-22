@@ -75,7 +75,7 @@ public final class OffersStore {
         case .calendar: "Meetings about to start: title, time and place."
         case .tasks: "Your open tasks: title, notes and due date."
         case .code: "Branches in the working folder with work that was never pushed or committed: names and commit titles, no code."
-        case .sessions: "Codex and Claude Code sessions that hit a usage limit, failed or were interrupted. Turn on session pick-up first, with heron inherit on in Terminal."
+        case .sessions: "Codex and Claude Code sessions that hit a usage limit, failed or were interrupted. Heron sees them once you turn that on under AI sessions."
         case .activity: "The window you work in and routines you repeat, once you turn on watching below."
         }
     }

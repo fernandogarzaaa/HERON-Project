@@ -534,6 +534,11 @@ public final class AppModel {
         await sortLiveApprovals()
     }
 
+    /// Unfinished sessions are ticked as a source of offers, but Heron may not look for them yet.
+    public var offersNeedSessions: Bool {
+        (offers.settings?.sources.contains(.sessions) ?? false) && inherit.found?.enabled == false
+    }
+
     /// AI sessions › Continue: goes on with the session in a new conversation and opens it.
     public func continueInherited(_ session: InheritedSession, account: String? = nil) async {
         guard let id = await inherit.resume(session, account: account) else { return }

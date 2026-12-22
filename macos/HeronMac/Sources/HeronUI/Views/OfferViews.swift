@@ -101,6 +101,7 @@ struct OffersPanel: View {
 struct OffersSettings: View {
     @Bindable var model: AppModel
     @Environment(\.heronTheme) private var theme
+    @Environment(\.openWindow) private var openWindow
 
     var body: some View {
         let offers = model.offers
@@ -116,6 +117,9 @@ struct OffersSettings: View {
                                                                         set: { on in Task { await offers.set(source, on) } }))
                         Text(OffersStore.explanation(source)).font(HeronFont.callout).foregroundStyle(theme.ink2)
                             .fixedSize(horizontal: false, vertical: true)
+                        if source == .sessions, model.offersNeedSessions {
+                            Button("Turn on in AI sessions") { model.go(.sessions); openWindow(id: "main") }.buttonStyle(HButtonStyle(.link))
+                        }
                     }
                     .padding(.leading, Spacing.s4)
                 }
@@ -130,6 +134,9 @@ struct OffersSettings: View {
             }
             if let error = offers.error { Text(error).font(HeronFont.callout).foregroundStyle(theme.danger) }
         }
-        .task { await offers.load() }
+        .task {
+            await offers.load()
+            await model.inherit.load()
+        }
     }
 }
