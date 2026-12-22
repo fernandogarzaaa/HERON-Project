@@ -393,14 +393,21 @@ public final class CoreClient: CoreClientProtocol, Sendable {
 
     public func agents() async throws -> [NamedAgent] { try CoreWire.agents(try await send("GET", "/agents")) }
 
+    public func agentStarters() async throws -> [AgentStarter] {
+        try CoreWire.decoder().decode([AgentStarter].self, from: try await send("GET", "/agent-starters"))
+    }
+
     public func addAgent(name: String) async throws -> NamedAgent {
         try CoreWire.agent(try await send("POST", "/agents", body: ["name": name]))
     }
 
-    public func editAgent(id: String, instructions: String, ceiling: PermissionMode, voice: AgentVoice?, model: String?, account: String?) async throws -> NamedAgent {
+    public func editAgent(id: String, instructions: String, ceiling: PermissionMode, voice: AgentVoice?, model: String?, account: String?, identity: AgentIdentity?) async throws -> NamedAgent {
         var body: [String: Any] = ["instructions": instructions, "mode_ceiling": ceiling.rawValue]
         if let model { body["model"] = model }
         if let account { body["account"] = account }
+        if let identity {
+            body["identity"] = ["title": identity.title, "personality": identity.personality, "expertise": identity.expertise] as [String: Any]
+        }
         if let voice {
             body["voice_engine"] = voice.engine
             body["voice_id"] = voice.voiceID

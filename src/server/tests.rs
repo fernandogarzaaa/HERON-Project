@@ -867,6 +867,16 @@ use super::voice::MAX_SPEAK_CHARS;
         assert_eq!(h.json("GET", "/agents", Value::Null).await.as_array().unwrap().len(), 2, "a refused create saves nothing");
         let kept = h.json("POST", "/agents/mango", json!({"instructions": "Keep notes."})).await;
         assert_eq!(kept["model"], "claude-haiku", "an edit that does not mention the model keeps it");
+        let who = json!({"title": "Garden keeper", "personality": "Patient.", "expertise": ["roses", "soil"]});
+        assert_eq!(h.json("POST", "/agents/mango", json!({"identity": who})).await["identity"], who);
+        assert_eq!(h.json("POST", "/agents/mango", json!({"instructions": "Keep notes."})).await["identity"], who, "an edit that leaves it out keeps it");
+        for bad in [json!("a gardener"), json!({"expertise": "roses"}), json!({"title": "x".repeat(81)})] {
+            assert_eq!(h.send("POST", "/agents/mango", json!({"instructions": "changed", "identity": bad})).await.status, 400);
+        }
+        assert_eq!(h.json("GET", "/agents", Value::Null).await[1]["instructions"], "Keep notes.", "a refused identity changes nothing");
+        assert_eq!(h.json("POST", "/agents/mango", json!({"identity": null})).await["identity"]["title"], "");
+        let starters = h.json("GET", "/agent-starters", Value::Null).await;
+        assert!(starters.as_array().unwrap().iter().all(|s| s["title"].is_string() && s["instructions"].is_string()));
         assert_eq!(h.send("POST", "/agents/mango", json!({"model": "-rf"})).await.status, 400);
         assert_eq!(h.json("GET", "/agents", Value::Null).await[1]["model"], "claude-haiku", "a refused edit changes nothing");
         let changed = h.json("POST", "/agents/mango", json!({"model": " claude-opus "})).await;

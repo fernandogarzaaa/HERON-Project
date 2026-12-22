@@ -5368,6 +5368,7 @@ mod tests {
             voice: Default::default(),
             model: None,
             account: None,
+            identity: Default::default(),
         };
         crate::agents::save(&app.store, &agent).unwrap();
         app.store.kv_set(&format!("session_agent:{}", session.id), "mango").unwrap();

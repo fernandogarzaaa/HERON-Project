@@ -586,7 +586,7 @@ impl Team {
         out.push_str(&match step {
             Step::Plan => format!(
                 "Plan the work for the user's request. Look at what is there first if that helps. If it is a single step, or needs no teamwork, do it yourself now and report `\"finish\": true`. \
-                 Otherwise split it into the fewest tasks that make sense, each with one owner, chosen by role, and a clear result. The new tasks are numbered from {}.",
+                 Otherwise split it into the fewest tasks that make sense, each with one owner, chosen by role and by what they are good at, and a clear result. The new tasks are numbered from {}.",
                 self.next_id()
             ),
             Step::Answer => "The user wrote to the team. Answer them, and change the task list if their message changes the work. New tasks can be added even if the work was finished.".into(),
@@ -621,7 +621,9 @@ pub fn prompt_block(store: &Store, session: &str) -> Option<String> {
     let chat = store.kv_get(&format!("{MEMBER_KEY}{session}"))?;
     let team = load(store, &chat).ok().flatten()?;
     let me = team.members.iter().find(|m| m.session == session)?;
-    let mates: String = team.members.iter().filter(|m| m.session != session).map(|m| format!("- {}: {}\n", m.name, m.role_names())).collect();
+    let agents = crate::agents::list(store).unwrap_or_default();
+    let about = |m: &Member| agents.iter().find(|a| Some(&a.id) == m.agent.as_ref()).map(|a| a.identity.line()).filter(|l| !l.is_empty()).map(|l| format!(" ({l})")).unwrap_or_default();
+    let mates: String = team.members.iter().filter(|m| m.session != session).map(|m| format!("- {}: {}{}\n", m.name, m.role_names(), about(m))).collect();
     Some(format!(
         "# Your team\nYou are {}, the {} in a team of AI bots that run on different models and work on one task for the user. Your teammates:\n{mates}\
          The team talks in one chat, which the user reads and can write in. Your reply is posted there, so write it for them: what you did, what you found, what the next one needs to know, in a few sentences. \

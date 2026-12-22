@@ -832,7 +832,7 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
         }
     }
 
-    public func editAgent(id: String, instructions: String, ceiling: PermissionMode, voice: AgentVoice?, model: String?, account: String?) async throws -> NamedAgent {
+    public func editAgent(id: String, instructions: String, ceiling: PermissionMode, voice: AgentVoice?, model: String?, account: String?, identity: AgentIdentity?) async throws -> NamedAgent {
         try with { d in
             if id == NamedAgent.defaultID { throw CoreError.failed("Heron is edited in Settings.") }
             guard let index = d.namedAgents.firstIndex(where: { $0.id == id }) else { throw CoreError.notFound }
@@ -850,6 +850,7 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
                 d.namedAgents[index].model = trimmed.isEmpty ? nil : trimmed
             }
             if let account { d.namedAgents[index].account = account.isEmpty ? nil : account }
+            if let identity { d.namedAgents[index].identity = identity }
             d.namedAgents[index].instructions = instructions
             // The screen clamps first. The stub clamps again, so a direct call cannot raise the ceiling either.
             d.namedAgents[index].modeCeiling = ceiling.clamped(to: d.mode)

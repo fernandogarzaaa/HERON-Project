@@ -97,7 +97,10 @@ public protocol CoreClientProtocol: Sendable {
     /// `POST /api/agents/{id}`. The ceiling is the one the screen already clamped to the desktop mode.
     /// `voice` is sent only when the screen chose one. Nil leaves the agent's voice as it is.
     /// `model`: nil leaves the agent's model as it is, an empty string clears it (Same as Heron). `account` works the same way.
-    func editAgent(id: String, instructions: String, ceiling: PermissionMode, voice: AgentVoice?, model: String?, account: String?) async throws -> NamedAgent
+    /// `identity`: nil leaves who the agent is as it is.
+    func editAgent(id: String, instructions: String, ceiling: PermissionMode, voice: AgentVoice?, model: String?, account: String?, identity: AgentIdentity?) async throws -> NamedAgent
+    /// Ready-made identities to start an agent from.
+    func agentStarters() async throws -> [AgentStarter]                      // GET /api/agent-starters
     func archiveAgent(id: String) async throws                               // DELETE /api/agents/{id}
 
     // Persona and first run
@@ -231,10 +234,12 @@ public extension CoreClientProtocol {
         try await editAgent(id: id, instructions: instructions, ceiling: ceiling, voice: nil, model: nil)
     }
 
-    /// An edit that leaves the agent on the model account it has.
+    /// An edit that leaves the agent on the model account it has, and who it is.
     func editAgent(id: String, instructions: String, ceiling: PermissionMode, voice: AgentVoice?, model: String?) async throws -> NamedAgent {
-        try await editAgent(id: id, instructions: instructions, ceiling: ceiling, voice: voice, model: model, account: nil)
+        try await editAgent(id: id, instructions: instructions, ceiling: ceiling, voice: voice, model: model, account: nil, identity: nil)
     }
+
+    func agentStarters() async throws -> [AgentStarter] { [] }
 
     func teams(_ request: TeamRequest) async throws -> Data {
         throw CoreError.failed("This client does not support bot teams.")

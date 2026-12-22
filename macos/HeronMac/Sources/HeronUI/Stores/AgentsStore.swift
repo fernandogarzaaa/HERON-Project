@@ -21,6 +21,11 @@ public final class AgentsStore {
     public var draftModel = ""
     /// The model account it runs on. Empty is the provider Heron is set to.
     public var draftAccount = ""
+    public var draftTitle = ""
+    public var draftPersonality = ""
+    /// What it is good at, with commas between.
+    public var draftExpertise = ""
+    public private(set) var starters: [AgentStarter] = []
 
     public init(client: any CoreClientProtocol) { self.client = client }
 
@@ -29,6 +34,7 @@ public final class AgentsStore {
         do {
             agents = try await client.agents()
             loadState = .loaded
+            if starters.isEmpty { starters = (try? await client.agentStarters()) ?? [] }
         } catch {
             loadState = .failed(describe(error))
         }
@@ -60,7 +66,24 @@ public final class AgentsStore {
         draftOwnModel = agent.model != nil
         draftModel = agent.model ?? ""
         draftAccount = agent.account ?? ""
+        draftTitle = agent.identity.title
+        draftPersonality = agent.identity.personality
+        draftExpertise = agent.identity.expertise.joined(separator: ", ")
         saveError = nil
+    }
+
+    /// Fills the open editor from a ready-made identity. Nothing is saved until the owner saves.
+    public func start(from starter: AgentStarter) {
+        draftTitle = starter.title
+        draftPersonality = starter.personality
+        draftExpertise = starter.expertise.joined(separator: ", ")
+        draftInstructions = starter.instructions
+    }
+
+    private var draftIdentity: AgentIdentity {
+        let skills = draftExpertise.split(separator: ",").map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+        return AgentIdentity(title: draftTitle.trimmingCharacters(in: .whitespacesAndNewlines),
+                             personality: draftPersonality.trimmingCharacters(in: .whitespacesAndNewlines), expertise: skills)
     }
 
     /// The model line the list shows for one agent.
@@ -90,7 +113,7 @@ public final class AgentsStore {
             return
         }
         do {
-            _ = try await client.editAgent(id: id, instructions: draftInstructions, ceiling: ceiling, voice: draftVoice, model: model, account: draftAccount)
+            _ = try await client.editAgent(id: id, instructions: draftInstructions, ceiling: ceiling, voice: draftVoice, model: model, account: draftAccount, identity: draftIdentity)
             editingID = nil
             saveError = nil
             await load()

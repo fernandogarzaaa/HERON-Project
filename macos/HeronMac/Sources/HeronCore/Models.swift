@@ -145,6 +145,21 @@ public struct SpeechUnavailable: Error, Sendable, Equatable {
 }
 
 /// One named agent from `GET /api/agents`. `heron` is always first and cannot be archived.
+/// Who an agent is, in the owner's words. It shapes how the agent works and speaks, never what it may do.
+public struct AgentIdentity: Sendable, Equatable, Hashable, Codable {
+    /// What it is, in a few words, such as "Careful code reviewer".
+    public var title: String
+    public var personality: String
+    /// What it is good at, one short phrase each.
+    public var expertise: [String]
+
+    public init(title: String = "", personality: String = "", expertise: [String] = []) {
+        self.title = title
+        self.personality = personality
+        self.expertise = expertise
+    }
+}
+
 public struct NamedAgent: Sendable, Equatable, Identifiable, Hashable {
     public static let defaultID = "heron"
 
@@ -158,10 +173,11 @@ public struct NamedAgent: Sendable, Equatable, Identifiable, Hashable {
     public var model: String?
     /// The model account it runs on. nil is the provider Heron is set to.
     public var account: String?
+    public var identity: AgentIdentity
 
     public var isDefault: Bool { id == Self.defaultID }
 
-    public init(id: String, name: String, callNames: [String], instructions: String, modeCeiling: PermissionMode, voice: AgentVoice = .kokoroDefault, model: String? = nil, account: String? = nil) {
+    public init(id: String, name: String, callNames: [String], instructions: String, modeCeiling: PermissionMode, voice: AgentVoice = .kokoroDefault, model: String? = nil, account: String? = nil, identity: AgentIdentity = AgentIdentity()) {
         self.id = id
         self.name = name
         self.callNames = callNames
@@ -170,6 +186,7 @@ public struct NamedAgent: Sendable, Equatable, Identifiable, Hashable {
         self.voice = voice
         self.model = model
         self.account = account
+        self.identity = identity
     }
 
     /// The same id the core makes from a display name: lowercase letters, digits and single hyphens.
