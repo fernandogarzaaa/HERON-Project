@@ -2374,6 +2374,40 @@ use super::voice::MAX_SPEAK_CHARS;
         assert_eq!(again.next().await.unwrap()["id"], sid.as_str());
     }
 
+    #[tokio::test]
+    async fn a_conversation_with_its_own_copy_is_worked_reviewed_and_thrown_away_over_the_api() {
+        let copies = tempfile::tempdir().unwrap();
+        let dir = copies.path().display().to_string();
+        let h = harness(scripted(vec![write("a.txt", "a"), Message::assistant("Done.")]), true, move |cfg| cfg.agent.copies_dir = dir).await;
+        // The working folder is no git project yet: refused, and no empty conversation is left.
+        let before = h.app.store.list_sessions(100, true).unwrap().len();
+        assert_eq!(h.send("POST", "/copies", json!({"name": "x"})).await.json().await["error"], "refused");
+        assert_eq!(h.app.store.list_sessions(100, true).unwrap().len(), before);
+        for args in [vec!["init", "-q"], vec!["-c", "user.name=T", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false", "commit", "-q", "--allow-empty", "-m", "start"]] {
+            assert!(std::process::Command::new("git").arg("-C").arg(&h.app.workspace).args(args).status().unwrap().success());
+        }
+        let made = h.json("POST", "/copies", json!({"name": "Add a file"})).await;
+        let sid = made["session_id"].as_str().unwrap().to_string();
+        let mut run = h.chat(json!({"session_id": sid, "message": "write a"})).await;
+        let ask = run.until("approval").await.pop().unwrap();
+        assert_eq!(h.json("GET", "/copies", Value::Null).await["copies"][0]["doing"], "waiting");
+        for (method, path) in [("DELETE", format!("/copies/{sid}?sure=true")), ("POST", format!("/copies/{sid}/update"))] {
+            assert_eq!(h.send(method, &path, Value::Null).await.json().await["error"], "session_busy", "{path}");
+        }
+        h.json("POST", "/approve", json!({"id": ask["id"], "decision": "once"})).await;
+        run.all().await;
+        let seen = h.json("GET", &format!("/copies/{sid}"), Value::Null).await;
+        assert_eq!(seen["files"][0]["path"], "a.txt");
+        assert!(!h.app.workspace.join("a.txt").exists());
+        assert_eq!(h.send("POST", &format!("/copies/{sid}/save"), json!({"tree": "0000", "message": "m"})).await.json().await["error"], "changed");
+        assert_eq!(h.send("DELETE", &format!("/sessions/{sid}"), Value::Null).await.status, 409);
+        assert_eq!(h.send("DELETE", &format!("/copies/{sid}"), Value::Null).await.json().await["error"], "has_work");
+        assert_eq!(h.send("DELETE", &format!("/copies/{sid}?sure=true"), Value::Null).await.status, 200);
+        assert_eq!(h.json("GET", "/copies", Value::Null).await["copies"], json!([]));
+        assert_eq!(h.send("DELETE", &format!("/sessions/{sid}"), Value::Null).await.status, 200);
+        assert!(!super::auth::another_device_may_call(&axum::http::Method::POST, "/api/copies"));
+    }
+
     /// A model step that panics, as a slicing bug on odd output would.
     struct Panics;
 

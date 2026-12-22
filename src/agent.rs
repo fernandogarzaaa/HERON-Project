@@ -663,11 +663,20 @@ impl Agent {
         // not where the owner keeps files, how Heron is set to ask, or what skills the owner wrote.
         let shared_room = self.store.session_origin(&session.id).as_deref() == Some(Origin::Channel.as_str());
         let workspace_line = if shared_room { String::new() } else { format!("- Workspace (default directory for files and commands): {}\n", self.workspace.display()) };
+        let copy_line = match crate::project_copy::working_in(&self.store, &session.id) {
+            Ok(Some(c)) if !shared_room => format!(
+                "- That folder is this conversation's own copy of the project at {}, on branch {}. Work only in the copy. The user looks at the changes, then saves them and brings them into the project, so do not commit, switch branch or edit the project itself. Files git ignores (installed packages, .env) are not in the copy: install what a build needs.{}\n",
+                c.project.display(),
+                c.branch,
+                if c.conflicts.is_empty() { String::new() } else { format!(" The project's newer work was just brought in and these files have conflict marks to settle: {}.", c.conflicts.join(", ")) }
+            ),
+            _ => String::new(),
+        };
         let mode_line = if shared_room { String::new() } else { format!("- Permission mode: {}\n", self.policy.mode_narrowed(crate::agents::narrowing_for_session(&self.store, &session.id).as_ref()).name()) };
         // Said aloud, by voice in and voice out: a written answer would be painful to listen to.
         let speaking = if crate::link::is_spoken(&self.store, &session.id, input) { crate::link::SPEAKING } else { "" };
         let mut turn_context = Some(format!(
-            "{speaking}\n# Current context\n# Environment\n- Now: {} ({})\n- OS: {} (the shell tool runs {})\n{workspace_line}{mode_line}\n",
+            "{speaking}\n# Current context\n# Environment\n- Now: {} ({})\n- OS: {} (the shell tool runs {})\n{workspace_line}{copy_line}{mode_line}\n",
             now.format("%A, %Y-%m-%d %H:%M"),
             now.format("UTC%:z"),
             std::env::consts::OS,
@@ -911,6 +920,14 @@ impl Agent {
     }
 
     async fn run_turn_here(&self, session: &mut Session, input: &str, sink: &EventSink) -> Result<String> {
+        // A conversation with its own copy of a project works there, whichever surface asked. When
+        // that copy is gone this is an error: it never falls back to the project itself.
+        if let Some(folder) = crate::project_copy::folder(&self.store, &session.id)? {
+            if folder != self.workspace {
+                let there = Agent { workspace: folder, ..self.clone() };
+                return Box::pin(there.run_turn_here(session, input, sink)).await;
+            }
+        }
         let result = if self.depth == 0 && current_run().is_none() {
             let frame = RunFrame::new(turn_run_id(&crate::events::new_run_id()), self.workspace.clone(), self.store.clone(), sink.clone());
             in_run(frame, self.turn(session, input, sink)).await
