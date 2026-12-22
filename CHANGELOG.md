@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- The office: a 3D room, in the browser and the Mac app, where your agents are characters that show what they are really doing. They work at desks, meet at the team table, and wave from a gold mat when they need your answer, which you can give there. Every agent has a look you can change (docs/features/office.md). Adds three.js 0.188.0 (MIT) to the program.
 - The legacy Slint desktop window (`heron-desktop`) is removed. The command-line tool, the daemon, the Mac app, and the phone package are unchanged. Windows and Linux packages ship that command-line tool.
 
 ## 0.4.1 — 2026-12-18

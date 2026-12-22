@@ -81,7 +81,9 @@ public final class AppModel {
     public let persona: PersonaStore
     public let firstRun: FirstRunStore
 
-    public var selection: Destination = .today
+    public var selection: Destination = .today { didSet { showsOffice = false } }
+    /// The agents' 3D office is shown in place of the page. Going anywhere closes it.
+    public var showsOffice = false
     public var settingsTab: SettingsTab = .general
     /// Set when first run's "Use an API key instead" finishes: Settings › Model opens with the API key field focused.
     public var focusAPIKeySection = false
@@ -489,6 +491,18 @@ public final class AppModel {
     public func openTeam(_ id: String) async {
         await openConversation(id)
         await sortLiveApprovals()
+    }
+
+    /// What was chosen in the office: a character's chat, or a new one with that agent.
+    func answerOffice(_ request: OfficeRequest) async {
+        switch request {
+        case .open(let id, let isTeam):
+            if isTeam { await openTeam(id) } else { await openConversation(id) }
+        case .talk(let id):
+            newConversation()
+            if !agents.agents.contains(where: { $0.id == id }) { await agents.load() }
+            if let agent = agents.agents.first(where: { $0.id == id }) { chat.select(agent) }
+        }
     }
 
     /// Schedules › History › Open transcript. A run whose conversation was deleted has nothing to open.

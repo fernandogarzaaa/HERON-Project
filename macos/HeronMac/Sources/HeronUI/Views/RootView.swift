@@ -86,7 +86,7 @@ struct MainView: View {
         } detail: {
             VStack(spacing: 0) {
                 banners
-                DestinationView(model: model)
+                if model.showsOffice { OfficeView(model: model) } else { DestinationView(model: model) }
             }
             .background(theme.surface)
             .navigationTitle(title)
@@ -107,7 +107,8 @@ struct MainView: View {
     }
 
     private var title: String {
-        model.selection == .chat ? model.chat.title : model.selection.title
+        if model.showsOffice { return "Office" }
+        return model.selection == .chat ? model.chat.title : model.selection.title
     }
 
     // MARK: Banners
@@ -154,7 +155,7 @@ struct MainView: View {
 
     @ToolbarContentBuilder private var toolbar: some ToolbarContent {
         ToolbarItemGroup(placement: .primaryAction) {
-            if model.selection == .chat && model.chat.isOutsideContent {
+            if model.selection == .chat && !model.showsOffice && model.chat.isOutsideContent {
                 HTag("Outside content", tone: .outside, symbol: "globe")
                     .help("This conversation has read outside content, so Heron asks before it writes, sends or reads outside your folder.")
                     .accessibilityLabel("Outside content. This conversation has read outside content, so Heron asks before it writes, sends or reads outside your folder.")
@@ -184,6 +185,10 @@ struct MainView: View {
                         .accessibilityLabel(line)
                 }
             }
+            Button { model.showsOffice.toggle() } label: {
+                Label(model.showsOffice ? "Close the office" : "Office", systemImage: model.showsOffice ? "building.2.fill" : "building.2")
+            }
+            .help(model.showsOffice ? "Close the office" : "See your agents at work in their office")
             Button { model.newConversation() } label: { Label("New conversation", systemImage: "square.and.pencil") }
                 .help("New conversation (⌘N)")
         }
