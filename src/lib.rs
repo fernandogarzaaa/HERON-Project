@@ -36,6 +36,7 @@ pub mod hidden_text;
 pub mod events;
 mod fieldcrypt;
 pub mod job_opts;
+pub mod inherit;
 pub mod job_pool;
 pub mod intelligence;
 pub mod journal;

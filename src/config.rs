@@ -34,6 +34,9 @@ pub struct Config {
     /// Self-evolution. Left out of `config.toml` while it is the default (record only, no repo).
     #[serde(skip_serializing_if = "EvolutionConfig::is_default")]
     pub evolution: EvolutionConfig,
+    /// Reading other AI tools' sessions. Off by default; left out of `config.toml` while it is.
+    #[serde(skip_serializing_if = "InheritConfig::is_default")]
+    pub inherit: InheritConfig,
     /// The built-in token saver. On by default; left out of `config.toml` while nothing was changed.
     #[serde(skip_serializing_if = "crate::axiom::AxiomConfig::is_default")]
     pub axiom: crate::axiom::AxiomConfig,
@@ -137,6 +140,40 @@ impl Default for EvolutionConfig {
 }
 
 impl EvolutionConfig {
+    pub fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
+/// Session inheritance (docs/designs/session-inheritance.md): whether Heron may read the sessions
+/// other AI tools keep on this computer, how far back, and whether work moves to another account by
+/// itself. While `enabled` is off, nothing moves.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct InheritConfig {
+    pub enabled: bool,
+    pub days: u32,
+    /// What Heron does when an account reaches its usage limit in the middle of work.
+    pub on_limit: OnLimit,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum OnLimit {
+    /// Go on with another model account at once, and tell the owner.
+    #[default]
+    Auto,
+    /// Ask first.
+    Ask,
+}
+
+impl Default for InheritConfig {
+    fn default() -> Self {
+        InheritConfig { enabled: false, days: 14, on_limit: OnLimit::Auto }
+    }
+}
+
+impl InheritConfig {
     pub fn is_default(&self) -> bool {
         *self == Self::default()
     }
@@ -536,6 +573,7 @@ impl Default for Config {
             computer: ComputerConfig::default(),
             conversations: ConversationsConfig::default(),
             evolution: EvolutionConfig::default(),
+            inherit: InheritConfig::default(),
             axiom: crate::axiom::AxiomConfig::default(),
             home: default_home(),
             loaded_rules: None,
