@@ -680,6 +680,21 @@ mod tests {
     }
 
     #[test]
+    fn the_wire_names_match_the_exported_schemas() {
+        let entry = serde_json::to_value(entry("https://github.com")).unwrap();
+        let keys: std::collections::BTreeSet<String> = entry.as_object().unwrap().keys().cloned().collect();
+        let wire = crate::wire_schema::wire_fields();
+        let want: std::collections::BTreeSet<String> = wire["SavedLogin"].keys().cloned().collect();
+        assert_eq!(keys, want);
+        assert_eq!(entry["site"], json!({"origin": "https://github.com"}));
+        let waiting = serde_json::to_value(crate::browser_wait::WaitingForOwner { session_id: "s".into(), reason: crate::browser_wait::WaitReason::TwoFactor, site: "github.com".into(), since: 1 }).unwrap();
+        let keys: std::collections::BTreeSet<String> = waiting.as_object().unwrap().keys().cloned().collect();
+        let want: std::collections::BTreeSet<String> = wire["BrowserWaiting"].keys().cloned().collect();
+        assert_eq!(keys, want);
+        assert_eq!(waiting["reason"], "two_factor");
+    }
+
+    #[test]
     fn an_address_that_carries_a_typed_secret_keeps_only_its_site() {
         let mut fp = Fingerprints::default();
         let secret = "p&ss +w%rd/x";
