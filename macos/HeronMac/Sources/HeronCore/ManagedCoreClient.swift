@@ -116,6 +116,7 @@ public final class ManagedCoreClient: CoreClientProtocol, @unchecked Sendable {
     public func intelligence(_ request: IntelligenceRequest) async throws -> Data { try await current().intelligence(request) }
 
     public func evolution(_ request: EvolutionRequest) async throws -> Data { try await current().evolution(request) }
+    public func teams(_ request: TeamRequest) async throws -> Data { try await current().teams(request) }
 
     public func state() async throws -> CoreState { try await current().state() }
     public func sessions(includeScheduled: Bool) async throws -> [SessionSummary] { try await current().sessions(includeScheduled: includeScheduled) }
@@ -171,8 +172,8 @@ public final class ManagedCoreClient: CoreClientProtocol, @unchecked Sendable {
     public func runDiff(id: String) async throws -> [RunFileDiff] { try await current().runDiff(id: id) }
     public func agents() async throws -> [NamedAgent] { try await current().agents() }
     public func addAgent(name: String) async throws -> NamedAgent { try await current().addAgent(name: name) }
-    public func editAgent(id: String, instructions: String, ceiling: PermissionMode, voice: AgentVoice?, model: String?) async throws -> NamedAgent {
-        try await current().editAgent(id: id, instructions: instructions, ceiling: ceiling, voice: voice, model: model)
+    public func editAgent(id: String, instructions: String, ceiling: PermissionMode, voice: AgentVoice?, model: String?, account: String?) async throws -> NamedAgent {
+        try await current().editAgent(id: id, instructions: instructions, ceiling: ceiling, voice: voice, model: model, account: account)
     }
     public func archiveAgent(id: String) async throws { try await current().archiveAgent(id: id) }
     public func persona() async throws -> Persona { try await current().persona() }

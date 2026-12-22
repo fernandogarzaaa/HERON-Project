@@ -59,8 +59,11 @@ pub(super) fn message(st: &Arc<super::ServerState>, chat: &str, text: &str) -> s
         st.app.store.append_message(chat, &Message::user(text))?;
         running.get(chat).map(|(run_id, _)| run_id.clone())
     };
+    let mut opening = None;
     let run_id = match joined {
         Some(run_id) => {
+            // This answer starts in the middle of a run, so it names the run itself.
+            opening = Some(Ok(axum::response::sse::Event::default().data(json!({"type": "session", "id": chat, "session_id": chat, "run_id": run_id}).to_string())));
             st.app.events.publish(chat, &run_id, json!({"type": "team_message", "text": text}));
             run_id
         }
@@ -70,7 +73,7 @@ pub(super) fn message(st: &Arc<super::ServerState>, chat: &str, text: &str) -> s
         },
     };
     let stream = super::chat::run_view(events, run_id).map(|item| Ok::<_, std::convert::Infallible>(super::chat::sse(&item)));
-    Ok(Sse::new(stream).keep_alive(KeepAlive::new().interval(Duration::from_secs(15))).into_response())
+    Ok(Sse::new(futures_util::stream::iter(opening).chain(stream)).keep_alive(KeepAlive::new().interval(Duration::from_secs(15))).into_response())
 }
 
 async fn run(st: Arc<super::ServerState>, chat: String, run_id: String) {
@@ -268,6 +271,9 @@ async fn take_turn(
     let chat = team.session.clone();
     let mut input = brief;
     let mut retried = false;
+    team.turn = who;
+    team.turn_after = st.app.events.last_seq();
+    crate::team::save(store, team)?;
     loop {
         let me = team.members[who].clone();
         let model = crate::team::model_of(&st.app.cfg(), store, &me);
@@ -366,6 +372,7 @@ fn team_json(st: &super::ServerState, mut team: Team) -> Value {
         team.status = Status::Stopped;
     }
     let (cfg, store) = (st.app.cfg(), &st.app.store);
+    let so_far = busy.then(|| st.app.events.text_since(&team.session, team.turn_after));
     let members: Vec<Value> = team
         .members
         .iter()
@@ -374,7 +381,8 @@ fn team_json(st: &super::ServerState, mut team: Team) -> Value {
                 "account_name": crate::team::account_name(store, m.current_account()), "standing_in": m.covering.is_some()})
         })
         .collect();
-    json!({"session_id": team.session, "title": store.session_title(&team.session), "status": team.status, "busy": busy, "members": members, "tasks": team.tasks})
+    json!({"session_id": team.session, "title": store.session_title(&team.session), "status": team.status, "busy": busy, "turn": busy.then_some(team.turn),
+        "turn_text": so_far.as_ref().map(|s| &s.0), "seq": so_far.as_ref().map(|s| s.1), "members": members, "tasks": team.tasks})
 }
 
 async fn get_team(State(st): super::S, Path(id): Path<String>) -> super::ApiResult {

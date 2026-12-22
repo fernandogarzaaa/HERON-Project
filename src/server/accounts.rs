@@ -40,7 +40,7 @@ pub(super) async fn list_accounts(State(st): super::S) -> super::ApiResult {
         .map(|s| {
             let methods: Vec<Value> = crate::cli_login::methods(s.id).iter().map(|m| json!({"id": m.id, "label": m.label})).collect();
             json!({"id": s.id, "name": s.display_name, "installed": crate::cli_llm::resolve_binary(s.binary, "").is_some(), "experimental": s.experimental,
-                "separate_login": s.config_dir_env.is_some(), "sign_in": methods, "login_command": s.login_command})
+                "separate_login": s.config_dir_env.is_some(), "sign_in": methods, "login_command": s.login_command, "models": crate::accounts::suggested_models(s.id)})
         })
         .collect();
     Ok(Json(json!({"accounts": accounts, "presets": presets, "clis": clis})))
