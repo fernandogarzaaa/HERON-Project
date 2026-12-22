@@ -84,6 +84,13 @@ nav [data-view="usage"]{margin-top:12px}
 .sessions button{display:block;width:100%;flex:none;border:0;background:none;padding:5px 10px;border-radius:6px;text-align:left;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-size:14px;color:var(--ink2)}
 .sessions button:hover{background:var(--hover);color:var(--ink)}
 .sessions button[aria-current="true"]{background:var(--press);color:var(--ink);font-weight:500}
+#ro{display:flex;gap:12px;align-items:center;justify-content:space-between;flex-wrap:wrap;max-width:720px;margin:0 auto;color:var(--ink2);font-size:14px}
+.runs{list-style:none;margin:0 0 8px;padding:0;border:1px solid var(--line);border-radius:10px;background:var(--surface);overflow:hidden}
+.runs li+li{border-top:1px solid var(--line)}
+.runs button{display:flex;gap:12px;align-items:baseline;width:100%;min-height:42px;padding:9px 14px;border:0;background:none;text-align:left;color:var(--ink)}
+.runs button:hover{background:var(--hover)}
+.runs b{flex:1;min-width:0;font-weight:500;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.runs span,.runs time{flex:none;font-size:13px;color:var(--muted);font-variant-numeric:tabular-nums}
 .sessions p{color:var(--muted);font-size:13.5px;padding:4px 10px;margin:0}
 .rail footer{font-size:12.5px;color:var(--ink2);padding:10px 10px 0;border-top:1px solid var(--line);margin-top:8px;overflow-wrap:anywhere}
 
@@ -289,6 +296,7 @@ td.m{font:12.5px/1.5 var(--mono)}
   .rail{position:fixed;inset:0 20% 0 0;z-index:5;transform:translateX(-102%);visibility:hidden;transition:transform .22s var(--ease),visibility 0s .22s;box-shadow:0 0 0 100vmax rgba(0,0,0,0)}
   body.nav-open .rail{transform:none;visibility:visible;transition-delay:0s;box-shadow:0 0 0 100vmax rgba(0,0,0,.35)}
   .rail nav button,.sessions button,.new{min-height:42px}
+  .runs button{flex-wrap:wrap;gap:2px 12px}.runs b{flex:1 0 100%}
   .menu{display:grid}
   .bar{padding:6px 16px 8px;gap:4px 8px}
   .modes{flex:1 1 100%}
@@ -523,7 +531,12 @@ td,.meta,.note,#hint,.usage{font-variant-numeric:tabular-nums}
 
   <section class="view page" id="v-activity" hidden><div class="col" style="max-width:980px">
     <h2>Activity log</h2>
-    <p>Every action Heron took or was refused, newest first. Passwords and keys are blanked out before anything is logged.</p>
+    <h3>Heron's own runs</h3>
+    <p>Scheduled jobs, automations and work Heron started by itself. Open one to read the whole conversation.</p>
+    <ul class="runs" id="runs"></ul>
+    <button class="btn quiet" id="runs-more" type="button" hidden></button>
+    <h3>Every action</h3>
+    <p>Everything Heron did or was refused, newest first. Passwords and keys are blanked out before anything is logged.</p>
     <div id="audit"></div>
   </div></section>
 
@@ -597,6 +610,7 @@ td,.meta,.note,#hint,.usage{font-variant-numeric:tabular-nums}
   </div></section>
 
   <div class="composer" id="composer">
+    <div id="ro" hidden><span>This is a scheduled run, so it is read-only.</span><button class="btn quiet" id="ro-new" type="button">Start a new chat</button></div>
     <form id="send">
       <label class="sr" for="input">Message Heron</label>
       <textarea id="input" rows="1" placeholder="Ask Heron to do something"></textarea>
@@ -712,10 +726,21 @@ function presence() {
 }
 new MutationObserver(presence).observe($('#go'), { attributes: true, attributeFilter: ['class'] });
 async function refreshSessions() {
-  const list = await api('/sessions'); const box = $('#sessions'); box.replaceChildren();
-  const shown = list.filter(s => s.messages > 0);
+  // Only the owner's own chats. What Heron ran by itself is in the activity log.
+  const list = await api('/sessions'), box = $('#sessions'); box.replaceChildren(); const shown = list.filter(s => s.messages > 0 && !OWN_RUN[s.origin]);
   if (!shown.length) box.append(el('p', '', 'Conversations you start appear here.'));
   for (const s of shown) { const b = el('button', '', s.title || 'Untitled'); b.title = fmtTime(s.updated_at); if (s.id === current) b.setAttribute('aria-current', 'true'); b.onclick = () => openSession(s.id); box.append(b); }
+}
+// Conversations nobody was typing in, and what the activity log calls them.
+const OWN_RUN = { schedule: 'Scheduled', automation: 'Automation', proactive: 'Started by Heron', organism: 'Started by Heron' }; let allRuns = false;
+async function renderRuns() {
+  const runs = (await api('/sessions?include_scheduled=true')).filter(s => s.messages > 0 && OWN_RUN[s.origin]), box = $('#runs'), more = $('#runs-more'); box.replaceChildren();
+  if (!runs.length) box.append(el('li', 'blank', 'Nothing yet. Scheduled jobs and work Heron starts by itself appear here.'));
+  for (const s of allRuns ? runs : runs.slice(0, 5)) {
+    const li = el('li'), b = el('button'), title = (s.title || 'Untitled').replace(/^[⏰⚙✦]\uFE0F?\s*/u, '');
+    b.append(el('b', '', title), el('span', '', OWN_RUN[s.origin]), el('time', '', fmtTime(s.updated_at))); b.onclick = () => openSession(s.id); li.append(b); box.append(li);
+  }
+  more.hidden = runs.length <= 5; more.textContent = allRuns ? 'Show fewer' : `Show all ${runs.length} runs`; more.onclick = () => { allRuns = !allRuns; renderRuns(); };
 }
 
 // ----- rendering a conversation -----
@@ -822,12 +847,19 @@ $('#latest').onclick = () => scroll(true);
 async function openSession(id) {
   if (busy) return;
   show('chat'); current = id;
-  try { const s = await api('/sessions/' + id); setTitle(s.title || 'Conversation'); renderHistory(s.messages); $('#undo').hidden = false;
-    if (s.interrupted) { const t = newTurn(); t.note('This reply was cut short before Heron finished.'); const b = el('button', 'btn quiet', 'Continue from here'); b.onclick = () => { t.el.remove(); send('Continue from where you left off.'); }; t.el.append(b); scroll(true); } }
-  catch (e) { current = null; showEmpty(); }
-  refreshSessions(); document.body.classList.remove('nav-open'); input.focus();
+  try { const s = await api('/sessions/' + id); setTitle(s.title || 'Conversation'); $('#undo').hidden = false;
+    // The brief Heron adds in front of a job is for the model; the job's own words are what the owner wants to read.
+    if (OWN_RUN[s.origin]) { const m = s.messages.find(m => m.role === 'user'), end = m && /^\[(Scheduled job|You are)/.test(m.content || '') ? m.content.indexOf(']\n\n') : -1; if (end > 0) m.content = m.content.slice(end + 3); }
+    renderHistory(s.messages); setReadOnly(s.origin === 'schedule' || s.origin === 'automation');
+    if (s.interrupted && !readOnly) { const t = newTurn(); t.note('This reply was cut short before Heron finished.'); const b = el('button', 'btn quiet', 'Continue from here'); b.onclick = () => { t.el.remove(); send('Continue from where you left off.'); }; t.el.append(b); scroll(true); } }
+  catch (e) { current = null; setReadOnly(false); showEmpty(); }
+  refreshSessions(); document.body.classList.remove('nav-open'); (readOnly ? $('#ro-new') : input).focus();
 }
-function startNew() { if (busy) return; current = null; setTitle('New conversation'); $('#undo').hidden = true; show('chat'); showEmpty(); refreshSessions(); refreshState().catch(() => {}); document.body.classList.remove('nav-open'); input.focus(); }
+// A scheduled run's conversation can be read but not added to, as in the Mac app, so a message never mixes into the job's history.
+let readOnly = false;
+function setReadOnly(on) { readOnly = on; $('#send').hidden = on; $('#hint').hidden = on; $('#ro').hidden = !on; }
+$('#ro-new').onclick = () => startNew();
+function startNew() { if (busy) return; current = null; setReadOnly(false); setTitle('New conversation'); $('#undo').hidden = true; show('chat'); showEmpty(); refreshSessions(); refreshState().catch(() => {}); document.body.classList.remove('nav-open'); input.focus(); }
 
 // ----- sending -----
 function setBusy(b) { busy = b; const go = $('#go'); go.textContent = b ? 'Stop' : 'Send'; go.classList.toggle('stop', b); $('#hint').textContent = b ? 'Heron is working. Press Esc or Stop to halt it.' : 'Enter to send, Shift+Enter for a new line'; if (!b) $('#latest').hidden = true; }
@@ -1121,6 +1153,7 @@ async function loadReminders() {
         for (const st of r.record.steps || []) { const item = el('li', '', `${label(st.what)} — ${({ ok: 'done', failed: 'failed', waiting: 'waiting for you' })[st.status] || st.status}${st.output ? ': ' + st.output.slice(0, 160) : ''}`); if (st.status !== 'ok') item.style.color = 'var(--danger)'; ol.append(item); }
         if (r.record.error) { const e = el('li', '', r.record.error); e.style.color = 'var(--danger)'; ol.append(e); }
         hist.replaceWith(ol); }; tools.append(hist); }
+    if (!s.outline && s.last_run) { const open = el('button', 'btn quiet', 'Open last run'); open.style.cssText = 'padding:3px 10px;font-size:13px'; open.onclick = async () => { const last = (await api(`/schedules/${s.id}/runs`)).find(r => r.session_id); if (last) openSession(last.session_id); else out.textContent = 'That run has no saved conversation.'; }; tools.append(open); }
     tools.append(out); body.append(tools); list.append(li); }
   const il = $('#inbox-list'); il.replaceChildren();
   if (!inbox.length) blank(il, 'Results of scheduled runs appear here.');
@@ -1183,12 +1216,13 @@ function details(args) {
   const d = el('details'); d.append(el('summary', '', line), el('pre', '', args)); td.append(d); return td;
 }
 async function loadActivity() {
+  await renderRuns();
   const log = await api('/audit'); const items = log.entries; const box = $('#audit'); box.replaceChildren();
   if (!items.length) return box.append(el('p', 'blank', 'Nothing yet. Actions appear here as Heron works.'));
   const seal = el('p', 'note', log.intact ? `The log is intact: ${log.checked.toLocaleString()} entries checked, none altered or removed.` : 'Warning: this log has been altered outside Heron. Entries may have been changed or removed.'); if (!log.intact) seal.style.color = 'var(--danger)'; box.append(seal);
   const t = el('table'); t.innerHTML = '<thead><tr><th>When</th><th>Action</th><th>Details</th><th>Outcome</th></tr></thead>'; const tb = el('tbody');
   for (const a of items) { const tr = el('tr'); tr.append(el('td', '', fmtTime(a.ts)), el('td', '', label(a.tool)), details(a.args));
-    const d = el('td', a.decision.startsWith('denied') ? 'd-denied' : '', { allowed: 'Done', approved: 'You allowed', 'approved-always': 'You allowed (always)', 'denied-by-user': "You didn't allow", 'denied-by-policy': 'Blocked' }[a.decision] || a.decision); tr.append(d); tb.append(tr); }
+    const d = el('td', a.decision.startsWith('denied') ? 'd-denied' : '', { allowed: 'Done', approved: 'You allowed', 'approved-always': 'You allowed (always)', 'approved-for-conversation': 'You allowed (this conversation)', 'approved-later': 'You allowed (later)', 'approved-via-phone': 'You allowed (on your phone)', 'approved-at-mac': 'You allowed (on the Mac)', 'approved-credential': 'You allowed', 'allowed-credential': 'Done', 'allowed-mcp': 'Done', 'denied-credential': "You didn't allow", 'denied-by-user': "You didn't allow", 'denied-by-policy': 'Blocked' }[a.decision] || a.decision); tr.append(d); tb.append(tr); }
   t.append(tb); const wide = el('div', 'scroll'); wide.tabIndex = 0; wide.setAttribute('role', 'region'); wide.setAttribute('aria-label', 'Activity'); wide.append(t); box.append(wide);
 }
 

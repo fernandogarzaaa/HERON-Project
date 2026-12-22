@@ -277,12 +277,6 @@ struct SidebarView: View {
             if !model.chat.conversations.isEmpty || model.chat.showsArchived {
                 Section {
                     ForEach(model.chat.sidebarConversations) { s in conversationRow(s) }
-                    Button { Task { await model.chat.toggleScheduled() } } label: {
-                        Label(model.chat.showsScheduled ? "Hide scheduled runs" : "Show scheduled runs",
-                              systemImage: model.chat.showsScheduled ? "clock.badge.checkmark" : "clock")
-                            .font(HeronFont.sub).foregroundStyle(theme.ink3)
-                    }
-                    .buttonStyle(.plain)
                     Button { Task { await model.chat.toggleArchived() } } label: {
                         Label(model.chat.showsArchived ? "Hide archived" : "Archived",
                               systemImage: model.chat.showsArchived ? "chevron.down" : "chevron.right")
