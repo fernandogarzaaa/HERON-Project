@@ -107,6 +107,14 @@ enum Cmd {
     Inbox,
     /// Show the audit log of tool actions
     Audit,
+    /// Look up a package in its public registry before installing it
+    Slopguard {
+        /// Package name, with an optional version (name@1.2.3 or name==1.2.3)
+        name: String,
+        /// npm, pypi or crates
+        #[arg(long, default_value = "npm")]
+        registry: String,
+    },
     /// Show recent runs and the changes each one made
     Runs,
     /// Save a meeting transcript and read it back
@@ -1597,6 +1605,25 @@ async fn real_main() -> Result<()> {
                 println!("{}  {:<8} {:<40} {:>10} bytes  {:<10} {}", fmt_ts(row.ts), row.decision, row.host, row.bytes, row.surface, row.agent);
             }
             Ok(())
+        }
+        Cmd::Slopguard { name, registry } => {
+            use heron::slopguard::{check_all, install_targets, Local, Registry, Verdict};
+            let registry = Registry::parse(&registry).ok_or_else(|| anyhow::anyhow!("unknown registry {registry:?}: use npm, pypi or crates"))?;
+            // Read as an install command, so a version is split off the same way.
+            let install = match registry {
+                Registry::Npm => "npm install",
+                Registry::PyPi => "pip install",
+                Registry::Crates => "cargo add",
+            };
+            let home = heron::toolchain::user_home();
+            let targets = install_targets(&format!("{install} '{name}'"), &Local { workspace: &app.workspace, home: &home });
+            let result = check_all(&targets).await?.pop().ok_or_else(|| anyhow::anyhow!("{name} is not a name in a public registry"))?;
+            println!("{}", result.explain());
+            std::process::exit(match result.verdict {
+                Verdict::Safe => 0,
+                Verdict::Suspicious => 1,
+                Verdict::Hallucinated => 2,
+            });
         }
         Cmd::Audit => {
             let (checked, altered) = app.store.verify_audit()?;
