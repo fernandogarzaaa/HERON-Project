@@ -3,6 +3,7 @@
 
 mod accounts;
 mod team;
+mod office;
 mod auth;
 mod chat;
 mod memory;
@@ -158,6 +159,7 @@ fn build_router_with_installs(app: Arc<App>, token: String, loopback_only: bool,
         .merge(agents::routes())
         .merge(accounts::routes())
         .merge(team::routes())
+        .merge(office::routes())
         .merge(schedules::routes())
         .merge(watchers::routes())
         .merge(connectors::routes())
