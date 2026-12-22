@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Hidden characters can no longer slip past you. Text from web pages, email, chats and connected apps can carry characters nobody can see (zero-width spaces, invisible tag letters, reversed-text marks) that a model still reads. Heron now removes them before the model reads the text and notes how many it removed. On an approval card they are spelled out, as `⟨U+202E⟩`, so a command cannot look different from what will run, and Heron offers no "always allow" for such a command. Emoji and scripts that need joining characters, such as Persian and Hindi, are unchanged. Files in your working folder are not changed or cleaned. Adapted from the SYNK project.
 - The legacy Slint desktop window (`heron-desktop`) is removed. The command-line tool, the daemon, the Mac app, and the phone package are unchanged. Windows and Linux packages ship that command-line tool.
 
 ## 0.4.1 — 2026-12-18
