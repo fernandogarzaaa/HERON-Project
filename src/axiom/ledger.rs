@@ -83,5 +83,8 @@ mod tests {
         let s = summary(&store, true, chrono::NaiveDate::from_ymd_opt(2026, 12, 2).unwrap());
         assert_eq!((s.saved_today, s.saved_month), (40, 163));
         assert_eq!(s.month, Saved { tools: 140, results: 20, history: 3 });
+        // The Mac app reads these names (`TokenSaverWire`).
+        let wire = serde_json::to_value(&s).unwrap();
+        assert_eq!((&wire["enabled"], &wire["saved_today"], &wire["saved_month"]), (&true.into(), &40.into(), &163.into()));
     }
 }

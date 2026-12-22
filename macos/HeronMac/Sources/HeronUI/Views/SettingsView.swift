@@ -409,8 +409,24 @@ private struct UsageTab: View {
                         }.padding(.horizontal, Spacing.s4).padding(.vertical, 10)
                     }
                 }
+                if let axiom = usage.axiom { tokenSaver(axiom) }
             } else {
                 SkeletonRows(count: 3)
+            }
+        }
+    }
+
+    private func tokenSaver(_ axiom: TokenSaver) -> some View {
+        VStack(alignment: .leading, spacing: Spacing.s1) {
+            Toggle("Use AXIOM to send fewer tokens", isOn: Binding(get: { axiom.enabled }, set: { on in Task { await model.settings.setAxiom(on) } }))
+            Text("Works with every model provider. Heron describes rarely used tools only when they are needed, and does not send the same tool output twice. Everything left out can still be read back.")
+                .font(HeronFont.callout).foregroundStyle(theme.ink2)
+            if axiom.enabled || axiom.savedMonth > 0 {
+                Text("Saved about \(Fmt.tokens(max(0, axiom.savedMonth))) tokens this month, \(Fmt.tokens(max(0, axiom.savedToday))) today (estimate)")
+                    .font(HeronFont.callout).foregroundStyle(theme.ink).monospacedDigit()
+            }
+            if let error = model.settings.axiomError {
+                Text(error).font(HeronFont.callout).foregroundStyle(theme.danger)
             }
         }
     }
