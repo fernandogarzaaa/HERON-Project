@@ -91,6 +91,7 @@ impl ReplayLlm {
             tool_call_id: None,
             thinking: vec![],
             cache_prefix: None,
+            images: vec![],
         }
     }
 }

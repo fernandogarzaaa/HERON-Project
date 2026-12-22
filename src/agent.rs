@@ -328,7 +328,7 @@ impl Session {
         Ok(Session { messages, summary: store.session_summary(&id), id, persist: true, tainted, seen_urls, owner_typed })
     }
 
-    fn ephemeral(parent: &str, tainted: Arc<std::sync::atomic::AtomicBool>, seen_urls: crate::tools::SeenUrls) -> Session {
+    pub(crate) fn ephemeral(parent: &str, tainted: Arc<std::sync::atomic::AtomicBool>, seen_urls: crate::tools::SeenUrls) -> Session {
         Session { id: parent.to_string(), messages: vec![], summary: None, persist: false, tainted, seen_urls, owner_typed: false }
     }
 
@@ -367,6 +367,20 @@ pub const GATE_RUNNING: &str = "Not run: the same call is being run again from A
 pub const GATE_WAITING: &str = "Not run: an interrupted copy of this call is waiting for the user in Approvals.";
 /// The start of the forced ask's detail.
 pub const GATE_DETAIL: &str = "This call was interrupted earlier and is waiting in Approvals. Approving it here runs it now and closes that request.";
+
+/// How long one tool call may run. Tools that bound their own waits get room for them.
+fn tool_limit(name: &str, configured_secs: u64) -> Duration {
+    let configured = Duration::from_secs(configured_secs);
+    match name {
+        // The shell tool enforces its own (argument-controlled) timeout.
+        "shell" => Duration::from_secs(1900),
+        // The wait for the owner, and time to show the window before it and read the page after it.
+        "browser_handoff" => configured.max(crate::browser::OWNER_WAIT + Duration::from_secs(120)),
+        // The computer tools bound their own waits (the permit sheet, the permit's expiry), at most an hour.
+        _ if name.starts_with("computer_") => Duration::from_secs(3700),
+        _ => configured,
+    }
+}
 
 /// A mutating call outside any run frame. Outside tests, the first in a process is audited, so a
 /// caller that opens no frame shows up in the audit log.
@@ -817,11 +831,19 @@ impl Agent {
 
     /// Run one user turn to completion. Returns the assistant's final text.
     pub async fn run_turn(&self, session: &mut Session, input: &str, sink: &EventSink) -> Result<String> {
-        if self.depth == 0 && current_run().is_none() {
+        let result = if self.depth == 0 && current_run().is_none() {
             let frame = RunFrame::new(turn_run_id(&crate::events::new_run_id()), self.workspace.clone(), self.store.clone(), sink.clone());
-            return in_run(frame, self.turn(session, input, sink)).await;
+            in_run(frame, self.turn(session, input, sink)).await
+        } else {
+            self.turn(session, input, sink).await
+        };
+        // A camera frame rides on the model calls of the turn that took it, and no further: after
+        // the reply only its text "[camera frame sent to ...]" is left, in memory as in heron.db.
+        for m in session.messages.iter_mut() {
+            m.images.clear();
         }
-        self.turn(session, input, sink).await
+        let _ = crate::link::look::broker(&self.cfg.home).take_attached(&session.id);
+        result
     }
 
     /// The model this turn is pinned to, and why. A job's pin wins. Otherwise the named agent the
@@ -920,7 +942,25 @@ impl Agent {
             } else if choosing && route.model.is_some() && route.escalate_after == Some(step) {
                 sink(Event::Model { name: self.cfg.llm.model.clone(), why: "this turned out to need more work".into() });
             }
-            let resp = self.llm.chat(ChatRequest { messages, tools: offered.tools, model, max_tokens: budget.reply_tokens(self.cfg.llm.max_tokens) }, &move |t| s(Event::Text(t.to_string()))).await?;
+            let has_images = messages.iter().any(|m| !m.images.is_empty());
+            let request = ChatRequest { messages, tools: offered.tools.clone(), model, max_tokens: budget.reply_tokens(self.cfg.llm.max_tokens) };
+            let on_delta = move |t: &str| s(Event::Text(t.to_string()));
+            let resp = match self.llm.chat(if has_images { request.clone() } else { request }, &on_delta).await {
+                Ok(resp) => resp,
+                // The provider cannot take the camera frame: drop it, say so, and ask again once
+                // without it. Settings › Model shows the note.
+                Err(e) if has_images && crate::link::look::is_vision_rejection(&format!("{e:#}")) => {
+                    crate::link::look::drop_frames(&mut session.messages);
+                    let _ = self.store.kv_set(crate::link::look::VISION_NOTE_KEY, &crate::link::look::provider_label(&self.cfg));
+                    sink(Event::Notice(crate::link::look::VISION_REJECTED.into()));
+                    let mut messages = Vec::with_capacity(session.messages.len() + 1);
+                    messages.push(Self::system_message(system.clone(), cache_prefix));
+                    messages.extend(session.messages.iter().cloned());
+                    let model = if let Some(pin) = &pin { Some(pin.clone()) } else { route.model.clone().filter(|_| route.escalate_after.map(|n| step < n).unwrap_or(true)) };
+                    self.llm.chat(ChatRequest { messages, tools: offered.tools, model, max_tokens: budget.reply_tokens(self.cfg.llm.max_tokens) }, &on_delta).await?
+                }
+                Err(e) => return Err(e),
+            };
             {
                 let mut u = self.usage.lock().unwrap();
                 u.prompt_tokens += resp.usage.prompt_tokens;
@@ -974,6 +1014,12 @@ impl Agent {
                     result.push_str("\n\n[You have made this exact call several times in a row with the same result. Stop repeating it: try a different approach or tell the user what is blocking you.]");
                 }
                 self.push(session, Message::tool(call.id.clone(), result));
+            }
+            // A camera frame the owner allowed follows the tool results, in one message of its own.
+            if calls.iter().any(|c| c.function.name == crate::link::look::TOOL) {
+                if let Some(frame) = crate::link::look::broker(&self.cfg.home).take_attached(&session.id) {
+                    self.push(session, crate::link::look::frame_message(&crate::link::look::provider_label(&self.cfg), frame));
+                }
             }
             if let Some(stop) = stop {
                 let text = crate::repeat::stop_text(&stop, max_repeats);
@@ -1136,6 +1182,14 @@ impl Agent {
                 return Done::clean(text, Settled::Failed);
             };
 
+            // "Look at this" is refused before any card when the turn is not the owner's, the owner
+            // is not at the desk, or the model cannot see images.
+            if name == crate::link::look::TOOL {
+                if let Some(refusal) = crate::link::look::refusal(ctx, crate::link::clock::now_ms()) {
+                    self.audit(&ctx.session_id, name, "", "refused", &refusal, ctx.tainted.load(std::sync::atomic::Ordering::SeqCst));
+                    return Done::clean(refusal, Settled::Refused);
+                }
+            }
             let summary = tool.summary(&args);
             let risk = tool.risk(&args, ctx);
             let target = tool.read_target(&args, ctx);
@@ -1245,9 +1299,7 @@ impl Agent {
             };
 
             sink(Event::ToolStart { id: call.id.clone(), name: name.into(), summary: preview(&summary, 160), risk });
-            // The shell tool enforces its own (argument-controlled) timeout.
-            // The computer tools bound their own waits (the permit sheet, the permit's expiry), at most an hour.
-            let limit = if name == "shell" { Duration::from_secs(1900) } else if name.starts_with("computer_") { Duration::from_secs(3700) } else { Duration::from_secs(self.cfg.agent.tool_timeout_secs) };
+            let limit = tool_limit(name, self.cfg.agent.tool_timeout_secs);
             let outcome = if risk.mutates() {
                 let frame = current_run();
                 match &frame {
@@ -1586,6 +1638,189 @@ pub(crate) mod tests {
         (agent, llm)
     }
 
+    /// The Mac app's side of "look at this": every `look_request` is answered with one JPEG.
+    fn camera_app(home: &std::path::Path, owner_at_desk: bool) -> Arc<std::sync::Mutex<usize>> {
+        let broker = crate::link::look::broker(home);
+        let asked = Arc::new(std::sync::Mutex::new(0));
+        let (b, n) = (broker.clone(), asked.clone());
+        broker.set_publisher(move |event| {
+            *n.lock().unwrap() += 1;
+            let id = event["id"].as_str().unwrap().to_string();
+            b.deliver(&id, vec![0xff, 0xd8, 0xff, 0xe0, 0x42], crate::link::clock::now_ms()).unwrap();
+        });
+        broker.note_presence(owner_at_desk, crate::link::clock::now_ms());
+        asked
+    }
+
+    /// Records each approval request and answers it.
+    struct LookApprover(std::sync::Mutex<Vec<ApprovalRequest>>, Approval);
+
+    #[async_trait::async_trait]
+    impl Approver for LookApprover {
+        fn live(&self) -> bool {
+            true
+        }
+        async fn approve(&self, req: &ApprovalRequest) -> Approval {
+            self.0.lock().unwrap().push(req.clone());
+            self.1.clone()
+        }
+    }
+
+    /// An agent with Agent Link on, ready to look.
+    fn looking_agent(llm: ScriptedLlm, mode: Mode, answer: Approval, ws: &std::path::Path, tweak: impl FnOnce(&mut Config)) -> (Agent, Arc<ScriptedLlm>, Arc<LookApprover>) {
+        let approver = Arc::new(LookApprover(Default::default(), answer));
+        let (mut agent, llm) = agent_with(llm, mode, approver.clone(), ws);
+        let mut cfg = (*agent.cfg).clone();
+        cfg.agent.agent_link = true;
+        cfg.llm.provider = "openrouter".into();
+        tweak(&mut cfg);
+        agent.cfg = Arc::new(cfg);
+        (agent, llm, approver)
+    }
+
+    fn look_script(reply: &str) -> ScriptedLlm {
+        ScriptedLlm::new(vec![ScriptedLlm::tool_call(crate::link::look::TOOL, json!({})), Message::assistant(reply)])
+    }
+
+    #[tokio::test]
+    async fn camera_look_asks_in_every_mode() {
+        for mode in [Mode::Ask, Mode::Auto, Mode::Yolo] {
+            let ws = tempfile::tempdir().unwrap();
+            let (mut agent, llm, approver) = looking_agent(look_script("It says hello."), mode, Approval::Session, ws.path(), |_| {});
+            // An allow rule for everything, and for this tool, still asks.
+            agent.policy = Arc::new(Policy::new(mode, &["*".into(), "camera_look:*".into()], &[]));
+            let asked = camera_app(&agent.cfg.home, true);
+            let mut s = Session::create(&agent.store, "").unwrap();
+            assert_eq!(agent.run_turn(&mut s, "look at this", &null_sink()).await.unwrap(), "It says hello.");
+            {
+                let reqs = approver.0.lock().unwrap();
+                assert_eq!(reqs.len(), 1, "{mode:?}: asked once");
+                assert!(reqs[0].once_only && !reqs[0].can_session() && !reqs[0].can_always(), "{mode:?}: answered for this look only");
+                assert_eq!(reqs[0].detail, "Send one camera frame to openrouter?");
+            }
+            assert_eq!(*asked.lock().unwrap(), 1, "{mode:?}: one frame");
+            assert!(!llm.requests.lock().unwrap()[1].messages.iter().all(|m| m.images.is_empty()), "{mode:?}: the frame reached the model");
+            // A second look in the same conversation asks again: the "session" answer granted nothing.
+            llm.responses.lock().unwrap().extend([ScriptedLlm::tool_call(crate::link::look::TOOL, json!({})), Message::assistant("Again.")]);
+            agent.run_turn(&mut s, "look again", &null_sink()).await.unwrap();
+            assert_eq!(approver.0.lock().unwrap().len(), 2, "{mode:?}: asked again");
+        }
+        // Declined: no frame is taken.
+        let ws = tempfile::tempdir().unwrap();
+        let (agent, _, _) = looking_agent(look_script("ok"), Mode::Yolo, Approval::Deny(None), ws.path(), |_| {});
+        let asked = camera_app(&agent.cfg.home, true);
+        let mut s = Session::create(&agent.store, "").unwrap();
+        agent.run_turn(&mut s, "look", &null_sink()).await.unwrap();
+        assert_eq!(*asked.lock().unwrap(), 0);
+    }
+
+    #[tokio::test]
+    async fn camera_look_refused_in_desk_session() {
+        for (origin, at_desk) in [(Origin::Desk, true), (Origin::Talk, true), (Origin::User, false)] {
+            let ws = tempfile::tempdir().unwrap();
+            let (agent, llm, approver) = looking_agent(look_script("ok"), Mode::Auto, Approval::Once, ws.path(), |_| {});
+            let asked = camera_app(&agent.cfg.home, at_desk);
+            let mut s = Session::create_with_origin(&agent.store, "", origin).unwrap();
+            agent.run_turn(&mut s, "Heron, look at this", &null_sink()).await.unwrap();
+            assert!(approver.0.lock().unwrap().is_empty(), "{origin:?}: no card");
+            assert_eq!(*asked.lock().unwrap(), 0, "{origin:?}: no frame asked for");
+            let result = s.messages.iter().find(|m| m.role == "tool").unwrap().text().to_string();
+            assert!(result.contains(&crate::link::look::only_owner_text()), "{origin:?}: {result}");
+            assert!(llm.requests.lock().unwrap().iter().all(|r| r.messages.iter().all(|m| m.images.is_empty())));
+        }
+        // Agent Link off: no camera at all.
+        let ws = tempfile::tempdir().unwrap();
+        let (agent, _, approver) = looking_agent(look_script("ok"), Mode::Auto, Approval::Once, ws.path(), |c| c.agent.agent_link = false);
+        let asked = camera_app(&agent.cfg.home, true);
+        let mut s = Session::create(&agent.store, "").unwrap();
+        agent.run_turn(&mut s, "look", &null_sink()).await.unwrap();
+        assert!(approver.0.lock().unwrap().is_empty() && *asked.lock().unwrap() == 0);
+    }
+
+    #[tokio::test]
+    async fn camera_look_taints_session() {
+        let ws = tempfile::tempdir().unwrap();
+        let (agent, _, _) = looking_agent(look_script("A letter."), Mode::Auto, Approval::Once, ws.path(), |_| {});
+        camera_app(&agent.cfg.home, true);
+        let mut s = Session::create(&agent.store, "").unwrap();
+        assert!(!s.tainted.load(std::sync::atomic::Ordering::SeqCst));
+        agent.run_turn(&mut s, "look at this", &null_sink()).await.unwrap();
+        assert!(s.tainted.load(std::sync::atomic::Ordering::SeqCst), "a camera frame is outside content");
+        assert!(agent.store.kv_get(&format!("tainted:{}", s.id)).is_some());
+        let tool = s.messages.iter().find(|m| m.role == "tool").unwrap().text().to_string();
+        assert!(tool.contains(crate::link::look::ATTACHED) && crate::context_arch::text_is_outside(&tool), "{tool}");
+    }
+
+    #[tokio::test]
+    async fn frame_is_not_persisted() {
+        let ws = tempfile::tempdir().unwrap();
+        let (agent, llm, _) = looking_agent(look_script("A letter."), Mode::Auto, Approval::Once, ws.path(), |_| {});
+        camera_app(&agent.cfg.home, true);
+        let mut s = Session::create(&agent.store, "").unwrap();
+        agent.run_turn(&mut s, "look at this", &null_sink()).await.unwrap();
+        // The model got the frame on the call right after the tool result...
+        let sent = &llm.requests.lock().unwrap()[1];
+        let framed = sent.messages.iter().find(|m| !m.images.is_empty()).expect("the frame was sent");
+        assert_eq!(framed.images[0].data, vec![0xff, 0xd8, 0xff, 0xe0, 0x42]);
+        assert_eq!(framed.role, "user");
+        // ...and after the reply only its text is left, in memory and in heron.db.
+        assert!(s.messages.iter().all(|m| m.images.is_empty()));
+        let stored = agent.store.load_messages(&s.id).unwrap();
+        let text = serde_json::to_string(&stored).unwrap();
+        assert!(text.contains("[camera frame sent to openrouter]"), "{text}");
+        use base64::Engine;
+        let b64 = base64::engine::general_purpose::STANDARD.encode([0xff, 0xd8, 0xff, 0xe0, 0x42]);
+        assert!(!text.contains(&b64) && !text.contains("image_url"), "{text}");
+        assert!(crate::link::look::broker(&agent.cfg.home).take_attached(&s.id).is_none(), "nothing left waiting");
+    }
+
+    #[tokio::test]
+    async fn cli_provider_refuses_images() {
+        let ws = tempfile::tempdir().unwrap();
+        let (agent, _, approver) = looking_agent(look_script("ok"), Mode::Auto, Approval::Once, ws.path(), |c| c.llm.provider = "claude-cli".into());
+        let asked = camera_app(&agent.cfg.home, true);
+        let mut s = Session::create(&agent.store, "").unwrap();
+        agent.run_turn(&mut s, "look at this", &null_sink()).await.unwrap();
+        assert!(approver.0.lock().unwrap().is_empty(), "no card");
+        assert_eq!(*asked.lock().unwrap(), 0, "no frame captured");
+        assert!(s.messages.iter().find(|m| m.role == "tool").unwrap().text().contains(crate::link::look::NO_VISION));
+        // And the CLI client itself never takes an image.
+        let cli = crate::cli_llm::refuses_images(&ChatRequest { messages: vec![crate::link::look::frame_message("x", crate::llm::ImagePart { mime: "image/jpeg".into(), data: vec![1] })], ..Default::default() });
+        assert!(crate::link::look::is_vision_rejection(&format!("{:#}", cli.unwrap_err())));
+    }
+
+    #[tokio::test]
+    async fn vision_rejection_drops_frame() {
+        /// A provider that refuses any image with a 400, as a text-only model does.
+        struct TextOnly(ScriptedLlm);
+        #[async_trait::async_trait]
+        impl Llm for TextOnly {
+            async fn chat(&self, req: ChatRequest, on_delta: crate::llm::DeltaFn<'_>) -> Result<crate::llm::ChatResponse> {
+                if req.messages.iter().any(|m| !m.images.is_empty()) {
+                    anyhow::bail!("HTTP 400 Bad Request: this model does not support image input");
+                }
+                self.0.chat(req, on_delta).await
+            }
+        }
+        let ws = tempfile::tempdir().unwrap();
+        let (mut agent, _, _) = looking_agent(look_script("I can't see it, sorry."), Mode::Auto, Approval::Once, ws.path(), |_| {});
+        agent.llm = Arc::new(TextOnly(look_script("I can't see it, sorry.")));
+        camera_app(&agent.cfg.home, true);
+        let mut s = Session::create(&agent.store, "").unwrap();
+        let seen = Arc::new(std::sync::Mutex::new(vec![]));
+        let notes = seen.clone();
+        let sink: EventSink = Arc::new(move |e| {
+            if let Event::Notice(t) = e {
+                notes.lock().unwrap().push(t);
+            }
+        });
+        assert_eq!(agent.run_turn(&mut s, "look at this", &sink).await.unwrap(), "I can't see it, sorry.");
+        assert!(s.messages.iter().all(|m| m.images.is_empty()));
+        assert!(s.messages.iter().any(|m| m.text().contains(crate::link::look::VISION_REJECTED)), "the model is told the frame was dropped");
+        assert_eq!(agent.store.kv_get(crate::link::look::VISION_NOTE_KEY).as_deref(), Some("openrouter"), "Settings › Model shows the note");
+        assert_eq!(seen.lock().unwrap().as_slice(), [crate::link::look::VISION_REJECTED.to_string()]);
+    }
+
     struct OutsideDescription;
 
     #[async_trait::async_trait]
@@ -1598,6 +1833,14 @@ pub(crate) mod tests {
         fn untrusted_output(&self) -> bool { true }
         fn outside_description(&self) -> bool { true }
         async fn call(&self, _: &Value, _: &ToolCtx) -> Result<String> { Ok("outside".into()) }
+    }
+
+    #[test]
+    fn a_handoff_may_wait_for_the_owner_longer_than_other_tools_may_run() {
+        assert!(tool_limit("browser_handoff", 120) > crate::browser::OWNER_WAIT);
+        assert_eq!(tool_limit("browser_handoff", 7200), Duration::from_secs(7200));
+        assert_eq!(tool_limit("browser_click", 120), Duration::from_secs(120));
+        assert_eq!(tool_limit("shell", 120), Duration::from_secs(1900));
     }
 
     /// Remote MCP descriptions enter the prompt before any tool runs, so the turn is tainted first.
@@ -1747,6 +1990,7 @@ pub(crate) mod tests {
             ("web_fetch", json!({"url": "https://example.com/page"}), NetworkRead),
             ("web_fetch", json!({"url": "https://example.com/page?leak=1"}), NetworkEgress),
             ("web_search", json!({"query": "x"}), NetworkEgress),
+            ("camera_look", json!({}), NetworkEgress),
             ("remember", json!({"content": "x"}), LocalStateWrite),
             ("recall", json!({"query": "x"}), LocalRead),
             ("recall_unconfirmed", json!({"query": "x"}), LocalRead),
@@ -1894,7 +2138,7 @@ pub(crate) mod tests {
     #[tokio::test]
     async fn bad_arguments_and_unknown_tools_are_reported_to_the_model() {
         let ws = tempfile::tempdir().unwrap();
-        let bad = Message { role: "assistant".into(), content: None, tool_call_id: None, thinking: vec![], cache_prefix: None, tool_calls: vec![
+        let bad = Message { role: "assistant".into(), content: None, tool_call_id: None, thinking: vec![], cache_prefix: None, images: vec![], tool_calls: vec![
             ToolCall { id: "a".into(), kind: "function".into(), function: FunctionCall { name: "read_file".into(), arguments: "{not json".into() } },
             ToolCall { id: "b".into(), kind: "function".into(), function: FunctionCall { name: "teleport".into(), arguments: "{}".into() } },
             ToolCall { id: "c".into(), kind: "function".into(), function: FunctionCall { name: "read_file".into(), arguments: "{\"path\":\"missing.txt\"}".into() } },

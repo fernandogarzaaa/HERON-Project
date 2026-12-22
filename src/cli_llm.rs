@@ -479,6 +479,15 @@ pub fn spec_for(id: &str) -> Option<CliSpec> {
     providers().into_iter().find(|s| s.id == id)
 }
 
+/// A CLI provider is driven through a prompt, which cannot carry an image: a request with one is
+/// refused, worded as a provider's vision rejection so the agent drops the frame and goes on.
+pub fn refuses_images(req: &ChatRequest) -> Result<()> {
+    if req.messages.iter().any(|m| !m.images.is_empty()) {
+        anyhow::bail!("Bad request: a CLI provider does not support image input");
+    }
+    Ok(())
+}
+
 pub fn is_cli_provider(id: &str) -> bool {
     spec_for(id).is_some()
 }
@@ -2260,6 +2269,7 @@ impl Accumulator {
             tool_call_id: None,
             thinking: Vec::new(),
             cache_prefix: None,
+            images: vec![],
         };
         ChatResponse {
             message,
@@ -2334,6 +2344,7 @@ pub fn override_for_provider<'a>(spec_id: &str, selected: &str, cli_command: &'a
 #[async_trait]
 impl Llm for CliLlm {
     async fn chat(&self, req: ChatRequest, on_delta: DeltaFn<'_>) -> Result<ChatResponse> {
+        refuses_images(&req)?;
         let result = self.turn(req, on_delta).await;
         if result.is_err() {
             // A failed turn may mean the CLI changed under us: read its version again next time.

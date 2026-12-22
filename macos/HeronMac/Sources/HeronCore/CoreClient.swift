@@ -487,6 +487,20 @@ public final class CoreClient: CoreClientProtocol, Sendable {
     }
 
     public func setAwareness(_ enabled: Bool) async throws { try await send("POST", "/awareness", body: ["enabled": enabled]) }
+    public func browserWaiting() async throws -> BrowserWaiting? { try CoreWire.browserWaiting(try await send("GET", "/browser/waiting")) }
+    public func handBrowserBack() async throws { try await send("POST", "/browser/release", body: [:]) }
+    @discardableResult
+    public func forgetBrowserSite(_ site: String) async throws -> Int {
+        let o = try object(try await send("POST", "/browser/forget", body: ["site": site]))
+        return o["cookies_removed"] as? Int ?? 0
+    }
+    public func savedLogins() async throws -> [SavedLogin] { try CoreWire.savedLogins(try await send("GET", "/logins")) }
+    public func saveLogin(_ login: SavedLogin) async throws -> [SavedLogin] {
+        try CoreWire.savedLogins(try await send("POST", "/logins", body: CoreWire.savedLoginBody(login)))
+    }
+    public func deleteLogin(id: String) async throws -> [SavedLogin] {
+        try CoreWire.savedLogins(try await send("DELETE", "/logins/\(segment(id))"))
+    }
     public func grants() async throws -> [Grant] { try CoreWire.grants(try await send("GET", "/grants")) }
     public func revokeGrant(rule: String) async throws { try await send("DELETE", "/grants", body: ["rule": rule]) }
     public func recipes() async throws -> [RecipeSummary] { try CoreWire.recipes(try await send("GET", "/recipes")) }
@@ -637,6 +651,30 @@ public final class CoreClient: CoreClientProtocol, Sendable {
     }
 
     public func setLinkPaused(_ paused: Bool) async throws { try await send("POST", "/link/pause", body: ["paused": paused]) }
+
+    public func linkEnrollment() async throws -> (enrollment: LinkEnrollment?, trustVerifiedVoice: Bool) {
+        try CoreWire.enrollment(try await send("GET", "/link/enrollment"))
+    }
+
+    public func enroll(face: [Float], voice: [Float], pins: IdentityModelPins) async throws -> String {
+        let data = try await send("POST", "/link/enrollment", body: CoreWire.enrollmentBody(face: face, voice: voice, pins: pins))
+        guard let o = try JSONSerialization.jsonObject(with: data) as? [String: Any], let version = o["enrollment_version"] as? String else {
+            throw CoreError.failed("The core did not return an enrollment version.")
+        }
+        return version
+    }
+
+    public func deleteEnrollment() async throws { try await send("DELETE", "/link/enrollment") }
+
+    public func setTrustVerifiedVoice(_ on: Bool) async throws { try await send("POST", "/settings", body: ["link_owner_verdict": on]) }
+
+    public func postLookFrame(id: String, jpeg: Data) async throws {
+        var request = try urlRequest("POST", "/voice/look/\(segment(id))")
+        request.setValue("image/jpeg", forHTTPHeaderField: "Content-Type")
+        request.httpBody = jpeg
+        let (data, response) = try await transport(request)
+        guard (200..<300).contains(response.statusCode) else { throw Self.error(status: response.statusCode, body: data) }
+    }
 
     @discardableResult
     public func muteSpokenAlerts(minutes: Int) async throws -> Int64? {

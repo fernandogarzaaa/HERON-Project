@@ -61,6 +61,7 @@ const HINTS: &[(&str, &[&str])] = &[
     ("recall_unconfirmed", &["remember", "memory", "unconfirmed", "email", "mail"]),
     ("update_persona", &["persona", "personality", "tone", "character", "voice", "behave", "formal", "casual"]),
     ("request_evolution", &["evolve", "evolution", "improve", "yourself", "upgrade", "feature"]),
+    ("camera_look", &["look", "camera", "webcam", "see", "hold", "holding", "pointing"]),
     ("draft_email", &["email", "mail", "draft", "reply", "write"]),
 ];
 
@@ -188,6 +189,12 @@ fn add<'a>(found: Vec<&'a str>, loaded: &mut Vec<&'a str>) {
     }
 }
 
+/// Something the user said. A camera frame is also sent as a user message, in the middle of a
+/// request, but it is outside content.
+fn said_by_user(m: &Message) -> bool {
+    m.role == "user" && !crate::context_arch::text_is_outside(m.text())
+}
+
 /// Choose what to describe for the next call, given the conversation so far.
 pub fn select(all: &[Value], messages: &[Message]) -> Selection {
     let deferred = deferred_names(all);
@@ -197,10 +204,10 @@ pub fn select(all: &[Value], messages: &[Message]) -> Selection {
     let mut loaded: Vec<&str> = vec![];
     let mut skill_calls: HashSet<&str> = HashSet::new();
     // What the current request's own steps did counts from the next request on.
-    let request = messages.iter().rposition(|m| m.role == "user").unwrap_or(0);
+    let request = messages.iter().rposition(said_by_user).unwrap_or(0);
     for (at, m) in messages.iter().enumerate() {
         match m.role.as_str() {
-            "user" => {
+            "user" if said_by_user(m) => {
                 let said = words(m.text());
                 add(deferred.iter().filter(|n| wanted_by_words(n, &said, &deferred)).copied().collect(), &mut loaded);
             }
@@ -402,6 +409,19 @@ mod tests {
         assert!(!names(&select(&all, &page)).contains(&"vm_exec".to_string()));
         let skill = [Message::user("hi"), call("use_skill", json!({"name": "x"})), Message::tool("c1", "Step 1: call `create_slides`."), Message::user("go on")];
         assert!(names(&select(&all, &skill)).contains(&"create_slides".to_string()));
+    }
+
+    #[test]
+    fn a_camera_frame_is_not_a_new_request() {
+        let all = with_browser();
+        let mut msgs = vec![Message::user("look at this"), call("vm_exec", json!({"command": "ls"})), Message::tool("c1", "ok")];
+        let before = names(&select(&all, &msgs));
+        assert!(before.contains(&"camera_look".to_string()));
+        let image = crate::llm::ImagePart { mime: "image/jpeg".into(), data: vec![0] };
+        msgs.push(crate::link::look::frame_message("the browser website form", image));
+        assert_eq!(before, names(&select(&all, &msgs)), "the list stays the same while the request runs");
+        crate::link::look::drop_frames(&mut msgs);
+        assert_eq!(before, names(&select(&all, &msgs)));
     }
 
     #[test]

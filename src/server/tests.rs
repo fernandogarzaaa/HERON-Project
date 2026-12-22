@@ -984,6 +984,105 @@ use super::voice::MAX_SPEAK_CHARS;
         assert_eq!(h.send("POST", "/voice/utterance", utterance("desk", "Heron, again", None)).await.status, 409);
     }
 
+    /// An enrollment body as the Mac app posts it: averaged embeddings of the pinned models.
+    fn enrollment_body() -> Value {
+        use crate::link::enrollment::*;
+        let v = |dim: usize, k: f32| (0..dim).map(|i| ((i as f32 + 1.0) * k).cos()).collect::<Vec<f32>>();
+        json!({"face": v(FACE_DIM, 0.11), "voice": v(VOICE_DIM, 0.23), "models": {"face": FACE_MODEL, "voice": VOICE_MODEL, "face_sha256": "a".repeat(64), "voice_sha256": "b".repeat(64)}})
+    }
+
+    /// `utterance` scored against `version`, with both scores at `score`.
+    fn scored_utterance(text: &str, version: &str, score: f32) -> Value {
+        let mut body = utterance("desk", text, None);
+        body["evidence"]["enrollment_version"] = json!(version);
+        body["evidence"]["face_score"] = json!(score);
+        body["evidence"]["voice_score"] = json!(score);
+        body
+    }
+
+    #[tokio::test]
+    async fn enrolled_owner_is_verified_and_a_weak_score_is_not() {
+        let h = harness(scripted(vec![Message::assistant("Two meetings."), Message::assistant("Heard you.")]), true, |cfg| {
+            cfg.agent.agent_link = true;
+            cfg.agent.link_owner_verdict = true;
+        })
+        .await;
+        assert_eq!(h.json("GET", "/link/enrollment", Value::Null).await, json!({"enrolled": false, "owner_verdict": true}), "Settings sees the switch as the core has it");
+        let version = h.json("POST", "/link/enrollment", enrollment_body()).await["enrollment_version"].as_str().unwrap().to_string();
+        assert_eq!(version.len(), 64);
+        let stored = h.json("GET", "/link/enrollment", Value::Null).await;
+        assert_eq!((stored["enrolled"].clone(), stored["stale"].clone(), stored["enrollment_version"].clone()), (json!(true), json!(false), json!(version)));
+        assert_eq!(stored["face"].as_array().unwrap().len(), crate::link::enrollment::FACE_DIM);
+        // Scores at the pinned thresholds pass: the turn joins the owner's own, untainted conversation.
+        let events = h.send("POST", "/voice/utterance", scored_utterance("Heron, what's on today?", &version, 0.56)).await.events().all().await;
+        assert_eq!((events[0]["verdict"].as_str(), events[0]["reason"].as_str()), (Some("owner"), Some("")), "{events:?}");
+        let sid = events[0]["session_id"].as_str().unwrap().to_string();
+        assert_eq!(h.app.store.session_origin(&sid).as_deref(), Some("user"));
+        assert!(h.app.store.kv_get(&format!("tainted:{sid}")).is_none(), "the owner's conversation stays clean");
+        // Just under the face threshold: outside content, in a desk session of its own.
+        let mut weak = scored_utterance("Heron, delete my notes", &version, 0.9);
+        weak["evidence"]["face_score"] = json!(crate::link::enrollment::FACE_THRESHOLD - 0.01);
+        let events = h.send("POST", "/voice/utterance", weak).await.events().all().await;
+        assert_eq!((events[0]["verdict"].as_str(), events[0]["reason"].as_str()), (Some("outside"), Some("face_below_threshold")), "{events:?}");
+        assert_ne!(events[0]["session_id"].as_str(), Some(sid.as_str()));
+        // Evidence computed against some other enrollment is stale.
+        let events = h.send("POST", "/voice/utterance", scored_utterance("Heron, hi", &"0".repeat(64), 0.99)).await.events().all().await;
+        assert_eq!(events[0]["reason"].as_str(), Some("enrollment_stale"), "{events:?}");
+        // The audit log names the verdicts, never the text or the templates.
+        let rows = format!("{:?}", h.app.store.audit_log(50).unwrap());
+        assert!(rows.contains("link enrollment") && !rows.contains("delete my notes") && !rows.contains("0.11"));
+    }
+
+    #[tokio::test]
+    async fn enrollment_routes_check_their_input() {
+        let h = harness(scripted(vec![]), true, |_| {}).await;
+        assert_eq!(h.send("POST", "/link/enrollment", enrollment_body()).await.status, 409, "Agent Link off");
+        h.json("POST", "/settings", json!({"agent_link": true})).await;
+        let mut short = enrollment_body();
+        short["voice"] = json!([0.5, 0.5]);
+        assert_eq!(h.send("POST", "/link/enrollment", short).await.status, 400);
+        let mut other = enrollment_body();
+        other["models"]["voice"] = json!("ecapa");
+        assert_eq!(h.send("POST", "/link/enrollment", other).await.status, 400);
+        assert_eq!(h.send("POST", "/link/enrollment", enrollment_body()).await.status, 200);
+        assert_eq!(h.send("DELETE", "/link/enrollment", Value::Null).await.status, 204);
+        assert_eq!(h.json("GET", "/link/enrollment", Value::Null).await, json!({"enrolled": false, "owner_verdict": false}));
+        assert_eq!(h.send("GET", "/link/enrollment", Value::Null).await.status, 200);
+        assert_eq!(h.send_with_token("GET", "/link/enrollment", Value::Null, None).await.status, 401, "the templates need the token");
+    }
+
+    #[tokio::test]
+    async fn link_off_deletes_templates() {
+        let h = harness(scripted(vec![]), true, |cfg| cfg.agent.agent_link = true).await;
+        h.json("POST", "/link/enrollment", enrollment_body()).await;
+        assert!(h.app.store.kv_get(crate::link::enrollment::KV_KEY).is_some());
+        // Saving another setting keeps it; switching Agent Link off deletes it.
+        h.json("POST", "/settings", json!({"wake_phrase": "heron"})).await;
+        assert!(h.app.store.kv_get(crate::link::enrollment::KV_KEY).is_some());
+        h.json("POST", "/settings", json!({"agent_link": false})).await;
+        assert!(h.app.store.kv_get(crate::link::enrollment::KV_KEY).is_none(), "templates deleted with the switch");
+        h.json("POST", "/settings", json!({"agent_link": true})).await;
+        assert_eq!(h.json("GET", "/link/enrollment", Value::Null).await, json!({"enrolled": false, "owner_verdict": false}), "on again starts with enrollment");
+    }
+
+    #[tokio::test]
+    async fn presence_owner_decided_by_core_threshold() {
+        let h = harness(scripted(vec![]), true, |cfg| cfg.agent.agent_link = true).await;
+        let version = h.json("POST", "/link/enrollment", enrollment_body()).await["enrollment_version"].as_str().unwrap().to_string();
+        let at = |score: f32, version: &str| json!({"faces": 1, "face_score": score, "enrollment_version": version});
+        let owner = |h: &Harness| h.app.link.presence.current(crate::link::clock::now_ms()).owner;
+        let t = crate::link::enrollment::FACE_THRESHOLD;
+        assert_eq!(h.send("POST", "/presence", at(t, &version)).await.status, 204);
+        assert!(owner(&h), "at the core's threshold the owner is present");
+        h.send("POST", "/presence", at(t - 0.01, &version)).await;
+        assert!(!owner(&h), "the app cannot lower the threshold: just under it is someone, not the owner");
+        h.send("POST", "/presence", at(0.99, &"f".repeat(64))).await;
+        assert!(!owner(&h), "a score against another enrollment is not the owner");
+        h.send("DELETE", "/link/enrollment", Value::Null).await;
+        h.send("POST", "/presence", at(0.99, &version)).await;
+        assert!(!owner(&h), "no enrollment, no owner");
+    }
+
     #[tokio::test]
     async fn talk_accepted_as_outside_when_link_off() {
         let h = harness(scripted(vec![Message::assistant("Here is your calendar.")]), true, |cfg| cfg.agent.link_owner_verdict = true).await;
@@ -2435,6 +2534,53 @@ use super::voice::MAX_SPEAK_CHARS;
         assert!(super::settings::is_openrouter("https://openrouter.ai/api/v1"));
         for other in ["https://openrouter.ai.example/api/v1", "http://openrouter.ai/api/v1", "https://example.com/openrouter.ai", "https://api.openrouter.ai.evil/v1", "not a url"] {
             assert!(!super::settings::is_openrouter(other), "{other}");
+        }
+    }
+
+    #[tokio::test]
+    async fn handing_the_browser_back_does_not_pause_or_unpause_heron() {
+        let h = harness(scripted(vec![]), true, |_| {}).await;
+        let waiting = h.send("GET", "/browser/waiting", Value::Null).await.json().await;
+        assert_eq!(waiting["owner"], false);
+        assert!(waiting.get("waiting").is_some());
+        assert!(!h.app.paused());
+        let back = h.send("POST", "/browser/release", Value::Null).await.json().await;
+        assert_eq!(back["paused"], false, "a hand-back does not start a pause");
+        // A pause the owner set themselves is not lifted by handing the browser back.
+        h.app.set_paused(true);
+        let back = h.send("POST", "/browser/release", Value::Null).await.json().await;
+        assert_eq!(back["paused"], true);
+        h.app.set_paused(false);
+        assert!(!super::auth::another_device_may_call(&axum::http::Method::POST, "/api/browser/release"));
+        assert!(!super::auth::another_device_may_call(&axum::http::Method::GET, "/api/browser/waiting"));
+    }
+
+    #[tokio::test]
+    async fn the_owner_manages_saved_logins_at_this_computer_only() {
+        let h = harness(scripted(vec![]), true, |_| {}).await;
+        let empty = h.send("GET", "/logins", Value::Null).await.json().await;
+        assert_eq!(empty["logins"], json!([]));
+        let entry = json!({"id": "work-github", "label": "Work GitHub", "site": {"origin": "https://GitHub.com/login"}, "vault": {"kind": "keychain", "service": "github.com"}});
+        let saved = h.send("POST", "/logins", entry).await.json().await;
+        assert_eq!(saved["logins"][0]["site"]["origin"], "https://github.com");
+        assert_eq!(saved["logins"][0]["vault"]["kind"], "keychain");
+        let op = json!({"id": "bank", "label": "Bank", "site": {"origin": "https://bank.example"}, "vault": {"kind": "1password", "item": "Bank", "vault": "Private"}});
+        assert_eq!(h.send("POST", "/logins", op).await.status, 200);
+        for bad in [
+            json!({"id": "plain", "label": "Plain", "site": {"origin": "http://plain.example"}, "vault": {"kind": "keychain", "service": "plain"}}),
+            json!({"id": "Not An Id", "label": "x", "site": {"origin": "https://x.example"}, "vault": {"kind": "keychain", "service": "x"}}),
+            json!({"id": "flag", "label": "x", "site": {"origin": "https://x.example"}, "vault": {"kind": "keychain", "service": "-x"}}),
+        ] {
+            assert_eq!(h.send("POST", "/logins", bad).await.status, 400);
+        }
+        assert!(h.dir.path().join("home/logins.json").exists());
+        assert_eq!(h.send("DELETE", "/logins/bank", Value::Null).await.status, 200);
+        assert_eq!(h.send("DELETE", "/logins/bank", Value::Null).await.status, 404);
+        let left = h.send("GET", "/logins", Value::Null).await.json().await;
+        assert_eq!(left["logins"].as_array().unwrap().len(), 1);
+        use axum::http::Method;
+        for (method, path) in [(Method::GET, "/api/logins"), (Method::POST, "/api/logins"), (Method::DELETE, "/api/logins/work-github")] {
+            assert!(!super::auth::another_device_may_call(&method, path), "{method} {path}");
         }
     }
 
