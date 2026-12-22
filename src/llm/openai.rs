@@ -28,6 +28,13 @@ pub struct HttpLlm {
     max_retries: u32,
 }
 
+/// What Google documents for a tool call its API did not make.
+const UNSIGNED_CALL: &str = "skip_thought_signature_validator";
+
+fn host_is_gemini(base_url: &str) -> bool {
+    url::Url::parse(base_url).ok().and_then(|u| u.host_str().map(|h| h.eq_ignore_ascii_case("generativelanguage.googleapis.com"))) == Some(true)
+}
+
 impl HttpLlm {
     pub fn from_config(cfg: &Config) -> Result<Self> {
         let client = reqwest::Client::builder()
@@ -61,11 +68,24 @@ impl HttpLlm {
         rb
     }
 
-    fn wire_messages(messages: &[Message]) -> Vec<Value> {
+    /// `gemini`: the endpoint is Google's, so each tool call goes back with the signature it came
+    /// with. A call another model made (an earlier turn of the conversation) has none; Google
+    /// documents a fixed value for that case.
+    fn wire_messages(messages: &[Message], gemini: bool) -> Vec<Value> {
         messages.iter().map(|m| {
             let mut value = serde_json::to_value(m).unwrap_or_else(|_| json!({}));
             if let Some(obj) = value.as_object_mut() {
                 obj.remove("thinking");
+            }
+            if gemini && !m.tool_calls.is_empty() {
+                let signed = |id: &str| m.thinking.iter().find(|b| b.kind == super::GEMINI_SIGNATURE && b.data == id).map(|b| b.signature.clone());
+                let any = m.tool_calls.iter().any(|c| signed(&c.id).is_some());
+                for (i, call) in m.tool_calls.iter().enumerate() {
+                    let signature = signed(&call.id).or_else(|| (i == 0 && !any).then(|| UNSIGNED_CALL.to_string()));
+                    if let Some(signature) = signature {
+                        value["tool_calls"][i]["extra_content"] = json!({"google": {"thought_signature": signature}});
+                    }
+                }
             }
             value
         }).collect()
@@ -74,7 +94,7 @@ impl HttpLlm {
     fn chat_body(&self, model: &str, req: &ChatRequest) -> Value {
         let mut body = json!({
             "model": model,
-            "messages": Self::wire_messages(&req.messages),
+            "messages": Self::wire_messages(&req.messages, host_is_gemini(&self.base_url)),
             "stream": true,
             "stream_options": {"include_usage": true},
         });
@@ -160,6 +180,8 @@ impl HttpLlm {
 pub struct StreamAccumulator {
     content: String,
     calls: Vec<ToolCall>,
+    /// Gemini's signature for the call at each position.
+    signatures: std::collections::BTreeMap<usize, String>,
     usage: Usage,
     saw_any: bool,
     /// The provider said the reply is finished (`[DONE]`, a finish reason, or a whole non-streamed message).
@@ -235,6 +257,9 @@ impl StreamAccumulator {
                 while self.calls.len() <= idx {
                     self.calls.push(ToolCall { id: String::new(), kind: "function".into(), function: FunctionCall { name: String::new(), arguments: String::new() } });
                 }
+                if let Some(signature) = tc.pointer("/extra_content/google/thought_signature").and_then(|s| s.as_str()).filter(|s| !s.is_empty()) {
+                    self.signatures.insert(idx, signature.to_string());
+                }
                 let call = &mut self.calls[idx];
                 if let Some(id) = tc.get("id").and_then(|i| i.as_str()) {
                     if !id.is_empty() {
@@ -257,7 +282,7 @@ impl StreamAccumulator {
     }
 
     pub fn finish(mut self, model: &str) -> ChatResponse {
-        self.calls.retain(|c| !c.function.name.is_empty());
+        // Ids first: a signature is kept by its call's id, and dropping a nameless call moves positions.
         for (i, c) in self.calls.iter_mut().enumerate() {
             if c.id.is_empty() {
                 c.id = format!("call_{}_{}", i, uuid::Uuid::new_v4().simple());
@@ -266,13 +291,15 @@ impl StreamAccumulator {
                 c.function.arguments = "{}".into();
             }
         }
+        let thinking = self.signatures.into_iter().filter_map(|(i, s)| self.calls.get(i).map(|c| super::ThinkingBlock::gemini(c.id.clone(), s))).collect();
+        self.calls.retain(|c| !c.function.name.is_empty());
         ChatResponse {
             message: Message {
                 role: "assistant".into(),
                 content: if self.content.is_empty() { None } else { Some(self.content) },
                 tool_calls: self.calls,
                 tool_call_id: None,
-                thinking: Vec::new(),
+                thinking,
                 cache_prefix: None,
             },
             usage: self.usage,
@@ -353,6 +380,27 @@ mod tests {
         let mut cfg = Config::default();
         cfg.llm.base_url = base_url.into();
         HttpLlm::from_config(&cfg).unwrap()
+    }
+
+    #[test]
+    fn a_gemini_signature_goes_back_with_its_call_and_only_to_google() {
+        let mut acc = StreamAccumulator::default();
+        let reply = json!({"choices": [{"finish_reason": "tool_calls", "delta": {"tool_calls": [
+            {"index": 0, "id": "a", "function": {"name": "read_file", "arguments": "{}"}, "extra_content": {"google": {"thought_signature": "SIG"}}},
+            {"index": 1, "id": "b", "function": {"name": "list_dir", "arguments": "{}"}}]}}]});
+        acc.feed_value(&reply, &|_| {}).unwrap();
+        let message = acc.finish("gemini-4-carbon").message;
+        let google = HttpLlm::wire_messages(std::slice::from_ref(&message), true);
+        assert_eq!(google[0]["tool_calls"][0]["extra_content"]["google"]["thought_signature"], "SIG");
+        assert!(google[0]["tool_calls"][1].get("extra_content").is_none());
+        assert!(google[0].get("thinking").is_none());
+        assert!(!HttpLlm::wire_messages(std::slice::from_ref(&message), false)[0].to_string().contains("SIG"));
+        // Another model's call has no signature: Google's documented stand-in, on the first call only.
+        let foreign = Message { thinking: vec![], ..message };
+        let sent = HttpLlm::wire_messages(&[foreign], true);
+        assert_eq!(sent[0]["tool_calls"][0]["extra_content"]["google"]["thought_signature"], UNSIGNED_CALL);
+        assert!(sent[0]["tool_calls"][1].get("extra_content").is_none());
+        assert!(host_is_gemini("https://generativelanguage.googleapis.com/v1beta/openai") && !host_is_gemini("https://generativelanguage.googleapis.com.evil.example/v1"));
     }
 
     #[test]

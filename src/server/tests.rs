@@ -877,6 +877,188 @@ use super::voice::MAX_SPEAK_CHARS;
     }
 
     #[tokio::test]
+    async fn accounts_are_added_bound_and_removed_without_showing_a_key() {
+        let h = harness(scripted(vec![]), true, |_| {}).await;
+        let new = json!({"name": "ChatGPT", "provider": "http", "model": "gpt-6.3-astra", "base_url": "https://api.openai.com/v1", "key": "sk-never-shown"});
+        let made = h.json("POST", "/accounts", new.clone()).await;
+        assert_eq!((made["has_key"].as_bool(), made["blocked"].clone()), (Some(true), Value::Null));
+        assert_eq!(h.send("POST", "/accounts", new).await.status, 409, "the name is taken");
+        let id = made["id"].as_str().unwrap().to_string();
+        h.json("POST", "/agents", json!({"name": "Ada", "account": id, "model": "gpt-6-luna"})).await;
+        let ada = h.json("GET", "/agents", Value::Null).await[1].clone();
+        assert_eq!((ada["account"].as_str(), ada["model"].as_str()), (Some(id.as_str()), Some("gpt-6-luna")));
+        assert_eq!(h.send("POST", "/agents/ada", json!({"account": "nope"})).await.status, 404);
+        assert_eq!(h.send("DELETE", &format!("/accounts/{id}"), Value::Null).await.status, 409, "Ada still uses it");
+        let ada = h.json("POST", "/agents/ada", json!({"account": ""})).await;
+        assert_eq!((ada["account"].clone(), ada["model"].clone()), (Value::Null, Value::Null), "the model was the account's");
+        let listed = h.json("GET", "/accounts", Value::Null).await;
+        assert!(!listed.to_string().contains("sk-never-shown") && !h.json("GET", "/audit", Value::Null).await.to_string().contains("sk-never-shown"));
+        assert!(listed["clis"].as_array().unwrap().iter().any(|c| c["id"] == "claude-cli" && c["sign_in"][0]["id"] == "subscription"));
+        assert_eq!(h.send("POST", &format!("/accounts/{id}/login"), json!({})).await.status, 400, "a key account has no sign-in");
+        h.json("DELETE", &format!("/accounts/{id}"), Value::Null).await;
+        assert_eq!(h.send("GET", &format!("/accounts/{id}/login"), Value::Null).await.status, 404);
+    }
+
+    /// A model that always fails with `0`.
+    struct FailingLlm(&'static str);
+
+    #[async_trait]
+    impl Llm for FailingLlm {
+        async fn chat(&self, _: crate::llm::ChatRequest, _: crate::llm::DeltaFn<'_>) -> anyhow::Result<crate::llm::ChatResponse> {
+            anyhow::bail!("{}", self.0)
+        }
+        fn audit_identity(&self) -> (String, String) {
+            ("test".into(), String::new())
+        }
+    }
+
+    /// Two accounts with scripted models, named after their providers.
+    async fn team_accounts(h: &Harness, gpt: Arc<dyn Llm>, gemini: Arc<dyn Llm>) -> [String; 2] {
+        let mut ids = [String::new(), String::new()];
+        for (i, (name, model, url, llm)) in [("ChatGPT", "gpt-6.3-astra", "https://api.openai.com/v1", gpt), ("Gemini", "gemini-4-carbon", "https://generativelanguage.googleapis.com/v1beta/openai", gemini)].into_iter().enumerate() {
+            let made = h.json("POST", "/accounts", json!({"name": name, "provider": "http", "model": model, "base_url": url, "key": "k"})).await;
+            ids[i] = made["id"].as_str().unwrap().into();
+            crate::accounts::test_clients::set(&ids[i], llm);
+        }
+        ids
+    }
+
+    async fn team_run(h: &Harness, session: &str) -> Value {
+        for _ in 0..500 {
+            let team = h.json("GET", &format!("/teams/{session}"), Value::Null).await;
+            if team["busy"] == false {
+                return team;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        panic!("the team never stopped");
+    }
+
+    fn chat_texts(h: &Harness, session: &str) -> Vec<String> {
+        h.app.store.load_messages(session).unwrap().iter().map(|m| m.text().to_string()).collect()
+    }
+
+    #[tokio::test]
+    async fn a_team_plans_builds_reviews_and_finishes_in_one_chat() {
+        let h = harness(scripted(vec![]), true, |c| c.permissions.mode = "auto".into()).await;
+        let gpt = Arc::new(ScriptedLlm::new(vec![
+            ScriptedLlm::tool_call("write_file", json!({"path": "hello.txt", "content": "hi"})),
+            Message::assistant("I wrote hello.txt.\n```team\n{\"done\": [1]}\n```"),
+        ]));
+        let gemini = Arc::new(ScriptedLlm::new(vec![
+            Message::assistant("ChatGPT writes the file.\n```team\n{\"tasks\": [{\"title\": \"Write hello.txt\", \"owner\": \"ChatGPT\"}]}\n```"),
+            Message::assistant("It reads well.\n```team\n{\"approve\": [1]}\n```"),
+            Message::assistant("hello.txt is ready.\n```team\n{\"finish\": true}\n```"),
+            Message::assistant("You are welcome."),
+        ]));
+        let [a, b] = team_accounts(&h, gpt.clone(), gemini.clone()).await;
+        let picks = json!([{"account": a}, {"account": b}]);
+        let plan = h.json("POST", "/teams/plan", json!({"members": picks})).await;
+        assert_eq!(plan["roles"]["builder"], 0, "GPT-6.3 Astra leads the building test: {plan}");
+        assert!(plan["members"][1]["strengths"][0]["evidence"][0]["source"].as_str().unwrap().starts_with("https://"));
+        assert_eq!(h.send("POST", "/teams", json!({"goal": "x", "members": picks, "roles": {"lead": 0, "builder": 1, "reviewer": 1, "researcher": 0}})).await.status, 400);
+
+        let mut bus = h.app.events.subscribe(None);
+        let made = h.json("POST", "/teams", json!({"goal": "Write hello.txt", "members": picks, "roles": {"lead": 1, "builder": 0, "reviewer": 1, "researcher": 1}})).await;
+        let chat = made["session_id"].as_str().unwrap().to_string();
+        let mut streamed = String::new();
+        let mut turns = vec![];
+        while let Some(crate::events::Item::Event(e)) = bus.next().await {
+            assert_eq!(e.session_id, chat, "nothing is streamed on a bot's own conversation");
+            match e.kind() {
+                "text" => streamed.push_str(e.json["text"].as_str().unwrap()),
+                "team_turn" => turns.push(e.json["bot"].as_str().unwrap().to_string()),
+                "run_end" => break,
+                _ => {}
+            }
+        }
+        assert_eq!(turns, ["Gemini", "ChatGPT", "Gemini", "Gemini"]);
+        assert!(streamed.contains("**ChatGPT** · builder · gpt-6.3-astra\n\nI wrote hello.txt.") && !streamed.contains("```team"), "{streamed}");
+        let team = team_run(&h, &chat).await;
+        assert_eq!((team["status"].as_str(), team["tasks"][0]["state"].as_str()), (Some("done"), Some("done")));
+        assert_eq!(std::fs::read_to_string(h.app.workspace.join("hello.txt")).unwrap(), "hi");
+        let said = chat_texts(&h, &chat);
+        assert_eq!(said.len(), 5, "{said:?}");
+        assert!(said[4].contains("hello.txt is ready.") && !said.join("").contains("finish"));
+        assert!(gemini.requests.lock().unwrap()[1].messages.iter().any(|m| m.text().contains("I wrote hello.txt.")), "the reviewer read the builder's post");
+        assert!(gpt.requests.lock().unwrap()[0].messages[0].text().contains("the builder in a team"));
+        assert_eq!(h.json("GET", "/sessions", Value::Null).await.as_array().unwrap().len(), 1, "the bots' own conversations are not listed");
+        let runs = h.json("GET", "/runs", Value::Null).await;
+        assert_eq!((runs["runs"].as_array().unwrap().len(), runs["runs"][0]["session_id"].as_str()), (1, Some(chat.as_str())), "one run to undo: {runs}");
+
+        // The owner writes again in the same chat.
+        let events = h.chat(json!({"session_id": chat, "message": "Thanks!"})).await.all().await;
+        assert!(events.iter().any(|e| e["type"] == "done"));
+        assert!(chat_texts(&h, &chat).last().unwrap().ends_with("You are welcome."));
+        assert_eq!(team_run(&h, &chat).await["status"], "done");
+        h.json("DELETE", &format!("/sessions/{chat}"), Value::Null).await;
+        assert!(h.app.store.list_sessions(50, true).unwrap().is_empty());
+        assert_eq!(h.send("GET", &format!("/teams/{chat}"), Value::Null).await.status, 404);
+    }
+
+    #[tokio::test]
+    async fn a_bot_at_its_limit_carries_on_with_another_account() {
+        let h = harness(scripted(vec![Message::assistant("Done here.\n```team\n{\"finish\": true}\n```")]), true, |_| {}).await;
+        let [a, b] = team_accounts(&h, Arc::new(FailingLlm("429: You have hit your usage limit. Try again in 3 hours.")), scripted(vec![])).await;
+        let made = h.json("POST", "/teams", json!({"goal": "Go", "members": [{"account": a}, {"account": b}], "roles": {"lead": 0, "builder": 0, "reviewer": 1, "researcher": 1}})).await;
+        let chat = made["session_id"].as_str().unwrap();
+        let team = team_run(&h, chat).await;
+        assert_eq!((team["status"].as_str(), team["members"][0]["account"].as_str(), team["members"][0]["standing_in"].as_bool()), (Some("done"), Some("settings"), Some(true)), "{team}");
+        let said = chat_texts(&h, chat);
+        assert!(said[1].contains("ChatGPT has reached its limit, so ChatGPT carries on with Heron's model."), "{said:?}");
+        assert!(crate::accounts::limited_until(&h.app.store, &a).is_some());
+        // Its own account has room again.
+        crate::accounts::clear_limit(&h.app.store, &a).unwrap();
+        crate::accounts::test_clients::set(&a, scripted(vec![Message::assistant("Back.")]));
+        h.chat(json!({"session_id": chat, "message": "@ChatGPT you there?"})).await.all().await;
+        let team = team_run(&h, chat).await;
+        assert_eq!((team["members"][0]["account"].as_str(), team["members"][0]["standing_in"].as_bool()), (Some(a.as_str()), Some(false)));
+    }
+
+    #[tokio::test]
+    async fn a_team_asks_the_owner_and_shares_what_is_outside_content() {
+        let h = harness(scripted(vec![]), true, |c| c.permissions.mode = "auto".into()).await;
+        let gemini = Arc::new(ScriptedLlm::new(vec![Message::assistant("```team\n{\"ask\": \"Which colour?\"}\n```"), Message::assistant("Blue it is.\n```team\n{\"finish\": true}\n```")]));
+        let [a, b] = team_accounts(&h, scripted(vec![]), gemini.clone()).await;
+        let made = h.json("POST", "/teams", json!({"goal": "Paint", "members": [{"account": a}, {"account": b}], "roles": {"lead": 1, "builder": 0, "reviewer": 1, "researcher": 1}})).await;
+        let chat = made["session_id"].as_str().unwrap();
+        assert_eq!(team_run(&h, chat).await["status"], "waiting");
+        assert!(chat_texts(&h, chat).last().unwrap().contains("Gemini** asks you: Which colour?"));
+        // One bot read something from outside: from the next turn that holds for all, and for the chat.
+        let team = crate::team::load(&h.app.store, chat).unwrap().unwrap();
+        h.app.store.kv_set(&format!("tainted:{}", team.members[0].session), "1").unwrap();
+        h.chat(json!({"session_id": chat, "message": "Blue"})).await.all().await;
+        assert_eq!(team_run(&h, chat).await["status"], "done");
+        assert!([chat, &team.members[1].session].iter().all(|s| h.app.store.kv_get(&format!("tainted:{s}")).is_some()));
+        assert_eq!(h.send("DELETE", &format!("/sessions/{}", team.members[0].session), Value::Null).await.status, 400);
+    }
+
+    #[tokio::test]
+    async fn the_skill_check_runs_when_asked_and_counts_towards_roles() {
+        let h = harness(scripted(vec![]), true, |_| {}).await;
+        let [a, b] = team_accounts(&h, scripted(vec![Message::assistant("{\"lines\": [3, 6, 16]}"); 8]), Arc::new(FailingLlm("401: bad key"))).await;
+        let ended = |id: String| {
+            let h = &h;
+            async move {
+                loop {
+                    let s = h.json("GET", &format!("/accounts/{id}/skill-check"), Value::Null).await;
+                    if s["running"] == false {
+                        return s;
+                    }
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            }
+        };
+        assert_eq!(h.send("POST", &format!("/accounts/{a}/skill-check"), json!({})).await.status, 202);
+        let checked = ended(a.clone()).await;
+        assert!(checked["last"]["scores"]["reviewing"].as_f64().unwrap() >= 0.5 && checked["last"]["scores"]["planning"] == 0.0, "{checked}");
+        assert_eq!(h.send("POST", &format!("/accounts/{b}/skill-check"), json!({})).await.status, 202);
+        assert!(ended(b).await["error"].as_str().unwrap().contains("bad key"));
+        let plan = h.json("POST", "/teams/plan", json!({"members": [{"account": a}, {}]})).await;
+        assert!(plan["members"][0]["strengths"][2]["evidence"].to_string().contains("Heron's own check"));
+    }
+
+    #[tokio::test]
     async fn agents_screen_lists_adds_and_archives() {
         let h = harness(scripted(vec![]), true, |_| {}).await;
         let listed = h.json("GET", "/agents", Value::Null).await;

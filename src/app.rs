@@ -1659,9 +1659,7 @@ impl App {
     /// CLI as not a subscription login (a CLI not marked either way counts as one), and the user has
     /// not let unattended work use subscription logins.
     pub fn model_held(&self, attended: bool) -> bool {
-        let cfg = self.cfg();
-        let provider = cfg.llm.provider.trim();
-        !attended && crate::cli_llm::is_cli_provider(provider) && cfg.llm.cli_subscription.get(provider) != Some(&false) && !cfg.llm.allow_unattended_subscription
+        !attended && crate::accounts::subscription_held(&self.cfg())
     }
 
     /// Unattended work must not call the model. A subscription CLI is held. A live HTTP client is
@@ -5369,6 +5367,7 @@ mod tests {
             rules: vec![],
             voice: Default::default(),
             model: None,
+            account: None,
         };
         crate::agents::save(&app.store, &agent).unwrap();
         app.store.kv_set(&format!("session_agent:{}", session.id), "mango").unwrap();

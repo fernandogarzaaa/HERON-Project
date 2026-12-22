@@ -1,0 +1,630 @@
+//! Model accounts: more than one model at the same time, each with its own login.
+//!
+//! An account is a provider, a model, and how Heron signs in to it: an API key saved for that account
+//! alone, or the provider's own CLI on the owner's subscription. A saved agent can name an account,
+//! and its turns then run on that account instead of the model in Settings (`Agent::run_turn`).
+//!
+//! The list lives in heron.db (`model_accounts`) and never holds a key. A key is kept where Heron
+//! keeps its others, together with the host it was saved for: pointing the account at another server
+//! makes the key unusable until the owner enters it again. An account never falls back to a key from
+//! the environment or to the key in Settings.
+
+use crate::cli_llm::{spec_for, CliSpec};
+use crate::config::Config;
+use crate::llm::Llm;
+use crate::store::Store;
+use anyhow::{bail, Context, Result};
+use serde::{Deserialize, Serialize};
+use std::path::PathBuf;
+use std::sync::Arc;
+
+const KEY: &str = "model_accounts";
+const MAX_ACCOUNTS: usize = 24;
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Account {
+    /// Random, never reused, so a new account cannot pick up a removed one's key.
+    pub id: String,
+    pub name: String,
+    /// `http` (OpenAI-compatible), `anthropic`, or a CLI provider's id.
+    pub provider: String,
+    /// Empty only for a CLI: the subscription's own default.
+    #[serde(default)]
+    pub model: String,
+    /// Empty for a CLI.
+    #[serde(default)]
+    pub base_url: String,
+    /// The CLI signs in to a folder of its own under Heron's home, so two accounts of one provider
+    /// do not share a login. Off: the login already on this computer.
+    #[serde(default)]
+    pub separate_login: bool,
+    /// A key was saved. Kept here so listing accounts does not open the keychain.
+    #[serde(default)]
+    pub has_key: bool,
+}
+
+impl Account {
+    pub fn is_cli(&self) -> bool {
+        spec_for(&self.provider).is_some()
+    }
+}
+
+/// A ready-made API-key provider for the add screen.
+pub struct Preset {
+    pub id: &'static str,
+    pub name: &'static str,
+    pub provider: &'static str,
+    pub base_url: &'static str,
+    /// Where the owner makes a key. Empty: none is needed.
+    pub key_page: &'static str,
+}
+
+pub const PRESETS: &[Preset] = &[
+    Preset { id: "anthropic", name: "Claude (Anthropic API key)", provider: "anthropic", base_url: "https://api.anthropic.com", key_page: "https://console.anthropic.com/settings/keys" },
+    Preset { id: "openai", name: "ChatGPT models (OpenAI API key)", provider: "http", base_url: "https://api.openai.com/v1", key_page: "https://platform.openai.com/api-keys" },
+    Preset { id: "gemini", name: "Gemini (Google AI Studio key)", provider: "http", base_url: "https://generativelanguage.googleapis.com/v1beta/openai", key_page: "https://aistudio.google.com/apikey" },
+    Preset { id: "openrouter", name: "OpenRouter", provider: "http", base_url: "https://openrouter.ai/api/v1", key_page: "https://openrouter.ai/keys" },
+    Preset { id: "groq", name: "Groq", provider: "http", base_url: "https://api.groq.com/openai/v1", key_page: "https://console.groq.com/keys" },
+    Preset { id: "mistral", name: "Mistral", provider: "http", base_url: "https://api.mistral.ai/v1", key_page: "https://console.mistral.ai/api-keys" },
+    Preset { id: "xai", name: "Grok (xAI API key)", provider: "http", base_url: "https://api.x.ai/v1", key_page: "https://console.x.ai" },
+    Preset { id: "deepseek", name: "DeepSeek", provider: "http", base_url: "https://api.deepseek.com/v1", key_page: "https://platform.deepseek.com/api_keys" },
+    Preset { id: "ollama", name: "Ollama (this computer)", provider: "http", base_url: "http://localhost:11434/v1", key_page: "" },
+    Preset { id: "lmstudio", name: "LM Studio (this computer)", provider: "http", base_url: "http://localhost:1234/v1", key_page: "" },
+];
+
+pub fn list(store: &Store) -> Result<Vec<Account>> {
+    match store.kv_read(KEY)? {
+        None => Ok(vec![]),
+        Some(raw) => serde_json::from_str(&raw).context("model accounts could not be read"),
+    }
+}
+
+pub fn get(store: &Store, id: &str) -> Result<Account> {
+    list(store)?.into_iter().find(|a| a.id == id).ok_or_else(|| anyhow::anyhow!("unknown_account"))
+}
+
+fn save_all(store: &Store, accounts: &[Account]) -> Result<()> {
+    store.kv_set(KEY, &serde_json::to_string(accounts)?)
+}
+
+/// What the owner sets. `key`: None keeps the saved one, empty removes it.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default)]
+pub struct Draft {
+    pub name: String,
+    pub provider: String,
+    pub model: String,
+    pub base_url: String,
+    pub separate_login: bool,
+    pub key: Option<String>,
+}
+
+/// The host a key is tied to: scheme, name and port, so a key saved for one server is never sent to
+/// another, or in the clear.
+fn origin(base_url: &str) -> Option<String> {
+    let url = url::Url::parse(base_url).ok()?;
+    url.host_str()?;
+    Some(url.origin().ascii_serialization())
+}
+
+fn is_loopback(url: &url::Url) -> bool {
+    match url.host() {
+        Some(url::Host::Domain(d)) => d.eq_ignore_ascii_case("localhost"),
+        Some(url::Host::Ipv4(ip)) => ip.is_loopback(),
+        Some(url::Host::Ipv6(ip)) => ip.is_loopback(),
+        None => false,
+    }
+}
+
+fn check(draft: &Draft) -> Result<Account> {
+    let name = draft.name.trim();
+    if name.is_empty() || name.chars().count() > 60 || name.chars().any(char::is_control) {
+        bail!("Give the account a name of up to 60 characters.");
+    }
+    let provider = draft.provider.trim();
+    let model = draft.model.trim();
+    if !model.is_empty() && crate::job_opts::check_model_pin(model).is_err() {
+        bail!("That is not a model name: no spaces, no leading dash, at most 80 characters.");
+    }
+    let mut account = Account { id: String::new(), name: name.into(), provider: provider.into(), model: model.into(), base_url: String::new(), separate_login: false, has_key: false };
+    if let Some(spec) = spec_for(provider) {
+        if spec.id == "custom-cli" || spec.needs_allow_agent_tools {
+            bail!("{} cannot be used as an account: Heron cannot turn its own tools off.", spec.display_name);
+        }
+        if draft.separate_login && spec.config_dir_env.is_none() {
+            bail!("{} keeps one login on this computer, so it cannot have a separate one.", spec.display_name);
+        }
+        if draft.key.as_deref().is_some_and(|k| !k.trim().is_empty()) {
+            bail!("{} signs in with its own login. To use an API key, add the account as an API key provider.", spec.display_name);
+        }
+        account.separate_login = draft.separate_login;
+        return Ok(account);
+    }
+    if provider != "http" && provider != "anthropic" {
+        bail!("Pick a provider from the list.");
+    }
+    if model.is_empty() {
+        bail!("Say which model this account uses.");
+    }
+    let base = draft.base_url.trim().trim_end_matches('/');
+    let url = url::Url::parse(base).ok().filter(|u| u.host_str().is_some()).ok_or_else(|| anyhow::anyhow!("The address must be a full URL, such as https://api.openai.com/v1."))?;
+    if !(url.scheme() == "https" || (url.scheme() == "http" && is_loopback(&url))) {
+        bail!("The address must start with https://, unless the model runs on this computer.");
+    }
+    if !url.username().is_empty() || url.password().is_some() || url.query().is_some() || url.fragment().is_some() {
+        bail!("Leave keys and options out of the address.");
+    }
+    account.base_url = base.into();
+    Ok(account)
+}
+
+fn secret_name(id: &str) -> String {
+    format!("model_account_key:{id}")
+}
+
+#[derive(Serialize, Deserialize)]
+struct SavedKey {
+    origin: String,
+    key: String,
+}
+
+fn store_key(cfg: &Config, account: &Account, key: &str) -> Result<()> {
+    let key = key.trim();
+    if key.len() > 4096 || key.chars().any(|c| c.is_control() || c.is_whitespace()) {
+        bail!("That does not look like an API key.");
+    }
+    let origin = origin(&account.base_url).context("the account has no address")?;
+    let value = serde_json::to_string(&SavedKey { origin, key: key.into() })?;
+    let name = secret_name(&account.id);
+    if cfg.vault_available() {
+        cfg.store_vault_only_secret(&name, &value)
+    } else {
+        cfg.store_secret(&name, &value)
+    }
+}
+
+fn delete_key(cfg: &Config, id: &str) -> Result<()> {
+    let name = secret_name(id);
+    if cfg.vault_available() {
+        cfg.delete_vault_only_secret(&name)?;
+        cfg.clear_legacy_secret(&name)
+    } else {
+        cfg.store_secret(&name, "")
+    }
+}
+
+/// The key for the account a turn runs on, only when it was saved for the server `cfg` points at.
+/// `Config::api_key` calls this whenever `llm.account` is set, and looks nowhere else.
+pub fn key_for(cfg: &Config) -> Option<String> {
+    let saved: SavedKey = serde_json::from_str(&cfg.secret(&secret_name(&cfg.llm.account))?).ok()?;
+    (Some(saved.origin) == origin(&cfg.llm.base_url) && !saved.key.is_empty()).then_some(saved.key)
+}
+
+fn name_free(accounts: &[Account], name: &str, id: &str) -> Result<()> {
+    if accounts.iter().any(|a| a.id != id && a.name.eq_ignore_ascii_case(name)) {
+        bail!("name_taken");
+    }
+    Ok(())
+}
+
+pub fn create(cfg: &Config, store: &Store, draft: &Draft) -> Result<Account> {
+    let mut account = check(draft)?;
+    let mut accounts = list(store)?;
+    if accounts.len() >= MAX_ACCOUNTS {
+        bail!("Remove an account first: {MAX_ACCOUNTS} is the most Heron keeps.");
+    }
+    name_free(&accounts, &account.name, "")?;
+    account.id = uuid::Uuid::new_v4().simple().to_string();
+    if let Some(key) = draft.key.as_deref().filter(|k| !k.trim().is_empty()) {
+        store_key(cfg, &account, key)?;
+        account.has_key = true;
+    }
+    accounts.push(account.clone());
+    if let Err(e) = save_all(store, &accounts) {
+        let _ = delete_key(cfg, &account.id);
+        return Err(e);
+    }
+    Ok(account)
+}
+
+/// Change an account. Its provider stays. Moving it to another server drops the saved key unless
+/// the same request gives one.
+pub fn update(cfg: &Config, store: &Store, id: &str, draft: &Draft) -> Result<Account> {
+    let mut accounts = list(store)?;
+    let at = accounts.iter().position(|a| a.id == id).ok_or_else(|| anyhow::anyhow!("unknown_account"))?;
+    let before = accounts[at].clone();
+    let mut account = check(&Draft { provider: before.provider.clone(), ..draft.clone() })?;
+    name_free(&accounts, &account.name, id)?;
+    account.id = before.id.clone();
+    let moved = origin(&before.base_url) != origin(&account.base_url);
+    account.has_key = match draft.key.as_deref().map(str::trim) {
+        Some(key) if !key.is_empty() => {
+            store_key(cfg, &account, key)?;
+            true
+        }
+        Some(_) => {
+            delete_key(cfg, id)?;
+            false
+        }
+        None if moved && before.has_key => {
+            delete_key(cfg, id)?;
+            false
+        }
+        None => before.has_key,
+    };
+    accounts[at] = account.clone();
+    save_all(store, &accounts)?;
+    Ok(account)
+}
+
+/// Remove an account, its key, and the separate CLI login folder Heron made for it. The login the
+/// CLI keeps for the whole computer is not touched. Refused while an agent still uses it.
+pub fn remove(cfg: &Config, store: &Store, id: &str) -> Result<()> {
+    let mut accounts = list(store)?;
+    let at = accounts.iter().position(|a| a.id == id).ok_or_else(|| anyhow::anyhow!("unknown_account"))?;
+    let users: Vec<String> = crate::agents::list(store)?.into_iter().filter(|a| a.account.as_deref() == Some(id)).map(|a| a.name).collect();
+    if !users.is_empty() {
+        bail!("in_use: {}", users.join(", "));
+    }
+    let account = accounts.remove(at);
+    if account.has_key {
+        delete_key(cfg, id)?;
+    }
+    save_all(store, &accounts)?;
+    clear_limit(store, id)?;
+    if account.separate_login {
+        let dir = login_dir(cfg, &account);
+        if dir.exists() {
+            std::fs::remove_dir_all(&dir).with_context(|| format!("the account is gone, but its login folder could not be removed: {}", dir.display()))?;
+        }
+    }
+    Ok(())
+}
+
+/// The separate login folder, inside Heron's home, which no tool may read.
+pub fn login_dir(cfg: &Config, account: &Account) -> PathBuf {
+    let home = std::path::absolute(&cfg.home).unwrap_or_else(|_| cfg.home.clone());
+    home.join("accounts").join(&account.id)
+}
+
+/// Make the separate login folder, readable by the owner only.
+pub fn ensure_login_dir(cfg: &Config, account: &Account) -> Result<()> {
+    if !account.separate_login {
+        return Ok(());
+    }
+    cfg.ensure_home()?;
+    let dir = login_dir(cfg, account);
+    std::fs::create_dir_all(&dir).with_context(|| format!("could not make {}", dir.display()))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700))?;
+    }
+    Ok(())
+}
+
+/// The settings a turn on this account runs under: the owner's, with the model part replaced.
+/// `model` is the agent's own model, when it names one. Permissions, sandbox and limits stay.
+pub fn config_for(cfg: &Config, account: &Account, model: Option<&str>) -> Config {
+    let mut out = cfg.clone();
+    let llm = &mut out.llm;
+    let model = model.map(str::trim).filter(|m| !m.is_empty()).unwrap_or(&account.model).to_string();
+    if !llm.cli_config_dir.trim().is_empty() {
+        llm.other_config_dirs.push(llm.cli_config_dir.clone());
+    }
+    // The owner's path to a CLI's binary holds for every account of that CLI.
+    if llm.provider.trim() != account.provider {
+        llm.cli_command = String::new();
+        llm.cli_args = vec![];
+    }
+    llm.account = account.id.clone();
+    llm.provider = account.provider.clone();
+    llm.base_url = account.base_url.clone();
+    llm.api_key_env = String::new();
+    llm.cli_model = if account.is_cli() { model.clone() } else { String::new() };
+    llm.model = model;
+    llm.cli_config_dir = if account.separate_login { login_dir(cfg, account).to_string_lossy().into_owned() } else { String::new() };
+    // These name models of the provider in Settings.
+    llm.fallback_models = vec![];
+    llm.fast_model = String::new();
+    llm.embedding_model = String::new();
+    out
+}
+
+/// The metered model client for [`config_for`]'s settings.
+pub fn client(cfg: &Config, store: &Store) -> Result<Arc<dyn Llm>> {
+    #[cfg(test)]
+    if let Some(fake) = test_clients::get(&cfg.llm.account) {
+        return Ok(fake);
+    }
+    let llm = crate::llm::SwappableLlm::new(crate::llm::build_with_store(cfg, Some(store))?);
+    llm.meter(store.clone());
+    Ok(Arc::new(llm))
+}
+
+/// Whether the account can be used now, and what to do when it cannot. No keychain read.
+pub fn blocker(account: &Account) -> Option<String> {
+    if account.is_cli() || account.has_key || crate::llm::endpoint_is_local(&account.base_url) {
+        return None;
+    }
+    Some(format!("{} has no API key yet.", account.name))
+}
+
+/// Is this a subscription login that unattended work must not use? A CLI not marked either way
+/// counts as one. Works for the model in Settings and for [`config_for`]'s settings alike.
+pub fn subscription_held(cfg: &Config) -> bool {
+    let provider = cfg.llm.provider.trim();
+    crate::cli_llm::is_cli_provider(provider) && cfg.llm.cli_subscription.get(provider) != Some(&false) && !cfg.llm.allow_unattended_subscription
+}
+
+/// Is the account's CLI signed in? None when the CLI cannot say, or for a key account.
+pub async fn probe(cfg: &Config, account: &Account) -> Option<crate::cli_llm::ProviderStatus> {
+    let spec: CliSpec = spec_for(&account.provider)?;
+    Some(crate::cli_llm::probe_status(&config_for(cfg, account, None), &spec).await)
+}
+
+/// The model names an API-key account offers (`GET /models`), at most 500.
+pub async fn models(cfg: &Config, account: &Account) -> Result<Vec<String>> {
+    if account.is_cli() {
+        return Ok(vec![]);
+    }
+    let cfg = config_for(cfg, account, None);
+    let key = cfg.api_key();
+    let anthropic = account.provider == "anthropic";
+    let base = cfg.llm.base_url.trim_end_matches('/');
+    let url = if anthropic && !base.ends_with("/v1") { format!("{base}/v1/models?limit=500") } else { format!("{base}/models") };
+    // A redirect could carry the key to another server.
+    let client = reqwest::Client::builder().redirect(reqwest::redirect::Policy::none()).timeout(std::time::Duration::from_secs(20)).build()?;
+    let mut req = client.get(url);
+    if let Some(key) = key {
+        req = if anthropic { req.header("x-api-key", key).header("anthropic-version", "2023-06-01") } else { req.bearer_auth(key) };
+    }
+    let resp = req.send().await.map_err(|e| anyhow::anyhow!("{} could not be reached: {}", account.name, e.without_url()))?;
+    match resp.status().as_u16() {
+        200 => {}
+        401 | 403 => bail!("{} refused the API key.", account.name),
+        code => bail!("{} answered {code} when asked for its models.", account.name),
+    }
+    let body: serde_json::Value = resp.json().await.map_err(|_| anyhow::anyhow!("{} did not send a list of models.", account.name))?;
+    let mut ids: Vec<String> = body["data"].as_array().into_iter().flatten().filter_map(|m| m["id"].as_str()).map(|id| id.strip_prefix("models/").unwrap_or(id).to_string()).filter(|id| crate::job_opts::check_model_pin(id).is_ok()).collect();
+    ids.sort();
+    ids.dedup();
+    ids.truncate(500);
+    Ok(ids)
+}
+
+/// The model in Settings, where a limit is recorded for it too.
+pub const SETTINGS: &str = "settings";
+
+fn session_key(session_id: &str) -> String {
+    format!("session_account:{session_id}")
+}
+
+/// Run one conversation on an account, whichever agent it belongs to. Empty clears it, and the
+/// agent's own account (or the model in Settings) answers again. [`SETTINGS`] runs it on the model in
+/// Settings even when its agent has an account of its own.
+pub fn bind_session(store: &Store, session_id: &str, account: &str) -> Result<()> {
+    if account.is_empty() {
+        return store.kv_delete(&session_key(session_id));
+    }
+    if account != SETTINGS {
+        get(store, account)?;
+    }
+    store.kv_set(&session_key(session_id), account)
+}
+
+/// The account bound to the conversation itself, if any.
+pub fn session_account(store: &Store, session_id: &str) -> Result<Option<String>> {
+    Ok(store.kv_read(&session_key(session_id))?.filter(|s| !s.is_empty()))
+}
+
+/// Record that an account's provider refuses more work until `until` (unix seconds). [`SETTINGS`]
+/// names the model in Settings. A later time already recorded stays.
+pub fn note_limited(store: &Store, account: &str, until: i64) -> Result<()> {
+    if limited_until(store, account).is_some_and(|t| t >= until) {
+        return Ok(());
+    }
+    store.kv_set(&format!("account_limit:{account}"), &until.to_string())
+}
+
+pub fn clear_limit(store: &Store, account: &str) -> Result<()> {
+    store.kv_delete(&format!("account_limit:{account}"))
+}
+
+/// When the account's limit ends, while it is still in force.
+pub fn limited_until(store: &Store, account: &str) -> Option<i64> {
+    store.kv_get(&format!("account_limit:{account}")).and_then(|t| t.parse::<i64>().ok()).filter(|t| *t > crate::util::now_ts())
+}
+
+/// The accounts that can take work now: set up, and not limited. In the owner's order.
+pub fn available(store: &Store) -> Result<Vec<Account>> {
+    Ok(list(store)?.into_iter().filter(|a| blocker(a).is_none() && limited_until(store, &a.id).is_none()).collect())
+}
+
+/// When a provider's refusal means "you have used up your allowance", the time it ends. None for any
+/// other error. The providers word it differently, so an unreadable time counts as an hour, and a
+/// plain "too many requests" as ten minutes.
+pub fn limit_from_error(text: &str, now: chrono::DateTime<chrono::Local>) -> Option<i64> {
+    use chrono::{Datelike, TimeZone};
+    static RE: std::sync::OnceLock<[regex::Regex; 3]> = std::sync::OnceLock::new();
+    let [epoch, wait, clock] = RE.get_or_init(|| {
+        [
+            r"limit reached\|(\d{10})\b",
+            r"(?:try again|resets?|available again|retry) (?:again )?in (?:about )?((?:\d+ ?(?:days?|d|hours?|hrs?|h|minutes?|mins?|m|seconds?|secs?|s)\b[ ,]*(?:and )?)+)",
+            r"(?:resets?|try again)(?: at)? (\d{1,2})(?::(\d{2}))? ?(am|pm)\b",
+        ]
+        .map(|p| regex::Regex::new(p).expect("a fixed pattern"))
+    });
+    let lower = text.to_lowercase();
+    let used_up = ["usage limit", "hit your limit", "limit reached", "quota exceeded", "exceeded your current quota", "insufficient_quota", "resource_exhausted", "out of credits", "weekly limit"].iter().any(|p| lower.contains(p));
+    let busy = ["429", "rate limit", "rate_limit", "too many requests"].iter().any(|p| lower.contains(p));
+    if !used_up && !busy {
+        return None;
+    }
+    let ts = now.timestamp();
+    let most = ts + 8 * 24 * 3600;
+    if let Some(t) = epoch.captures(&lower).and_then(|c| c[1].parse::<i64>().ok()) {
+        return Some(t.clamp(ts + 60, most));
+    }
+    if let Some(c) = wait.captures(&lower) {
+        static PART: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+        let part = PART.get_or_init(|| regex::Regex::new(r"(\d+) ?([dhms])").expect("a fixed pattern"));
+        let secs = part.captures_iter(&c[1]).fold(0i64, |sum, p| {
+            let unit = match &p[2] { "d" => 86_400, "h" => 3_600, "m" => 60, _ => 1 };
+            sum.saturating_add(p[1].parse::<i64>().unwrap_or(0).saturating_mul(unit))
+        });
+        return Some(ts.saturating_add(secs).clamp(ts + 60, most));
+    }
+    if let Some(c) = clock.captures(&lower) {
+        let hour = c[1].parse::<u32>().ok().filter(|h| (1..=12).contains(h))? % 12 + if &c[3] == "pm" { 12 } else { 0 };
+        let minute = c.get(2).and_then(|m| m.as_str().parse().ok()).unwrap_or(0);
+        let at = chrono::Local.with_ymd_and_hms(now.year(), now.month(), now.day(), hour, minute, 0).earliest()?.timestamp();
+        return Some(if at > ts { at } else { at + 86_400 });
+    }
+    Some(ts + if used_up { 3_600 } else { 600 })
+}
+
+/// Tests put a scripted model behind an account id. Ids are random, so tests cannot collide.
+#[cfg(test)]
+pub(crate) mod test_clients {
+    use super::*;
+    use std::collections::HashMap;
+    use std::sync::{Mutex, OnceLock};
+
+    fn map() -> &'static Mutex<HashMap<String, Arc<dyn Llm>>> {
+        static MAP: OnceLock<Mutex<HashMap<String, Arc<dyn Llm>>>> = OnceLock::new();
+        MAP.get_or_init(Default::default)
+    }
+    pub fn set(id: &str, llm: Arc<dyn Llm>) {
+        map().lock().unwrap().insert(id.into(), llm);
+    }
+    pub fn get(id: &str) -> Option<Arc<dyn Llm>> {
+        map().lock().unwrap().get(id).cloned()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn home() -> (tempfile::TempDir, Config, Store) {
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = Config { home: dir.path().join("home"), ..Default::default() };
+        cfg.ensure_home().unwrap();
+        (dir, cfg, Store::in_memory().unwrap())
+    }
+
+    fn openai(key: &str) -> Draft {
+        Draft { name: "ChatGPT".into(), provider: "http".into(), model: "gpt-6.3-astra".into(), base_url: "https://api.openai.com/v1/".into(), key: Some(key.into()), ..Default::default() }
+    }
+
+    #[test]
+    fn a_key_is_used_only_by_its_account_and_only_at_its_server() {
+        let (_d, cfg, store) = home();
+        cfg.store_api_key("main-key").unwrap();
+        let a = create(&cfg, &store, &openai("sk-one")).unwrap();
+        let b = create(&cfg, &store, &Draft { name: "Second".into(), key: None, ..openai("") }).unwrap();
+        assert!(!store.kv_get(KEY).unwrap().contains("sk-one"), "the list never holds a key");
+        assert_eq!(config_for(&cfg, &a, None).api_key().as_deref(), Some("sk-one"));
+        assert_eq!(config_for(&cfg, &b, None).api_key(), None, "no fallback to the key in Settings");
+        let mut elsewhere = config_for(&cfg, &a, None);
+        for url in ["https://evil.example/v1", "http://api.openai.com/v1", "https://api.openai.com:8443/v1"] {
+            elsewhere.llm.base_url = url.into();
+            assert_eq!(elsewhere.api_key(), None, "{url}");
+        }
+        assert_eq!(cfg.api_key().as_deref(), Some("main-key"));
+    }
+
+    #[test]
+    fn moving_an_account_to_another_server_drops_its_key() {
+        let (_d, cfg, store) = home();
+        let a = create(&cfg, &store, &openai("sk-one")).unwrap();
+        let same = update(&cfg, &store, &a.id, &Draft { model: "gpt-6-luna".into(), key: None, ..openai("") }).unwrap();
+        assert!(same.has_key && same.model == "gpt-6-luna");
+        let moved = update(&cfg, &store, &a.id, &Draft { base_url: "https://openrouter.ai/api/v1".into(), key: None, ..openai("") }).unwrap();
+        assert!(!moved.has_key && blocker(&moved).is_some());
+        assert_eq!(cfg.secret(&secret_name(&a.id)), None);
+    }
+
+    #[test]
+    fn accounts_are_checked_before_they_are_saved() {
+        let (_d, cfg, store) = home();
+        let bad = |d: Draft| create(&cfg, &store, &d).unwrap_err().to_string();
+        assert!(bad(Draft { base_url: "http://api.openai.com/v1".into(), ..openai("k") }).contains("https"));
+        assert!(bad(Draft { base_url: "https://user:pw@api.openai.com/v1".into(), ..openai("k") }).contains("Leave keys"));
+        assert!(bad(Draft { model: "--yolo".into(), ..openai("k") }).contains("model name"));
+        assert!(bad(Draft { provider: "nope".into(), ..openai("k") }).contains("provider"));
+        assert!(bad(Draft { provider: "goose-cli".into(), key: None, ..openai("") }).contains("own tools"));
+        assert!(bad(Draft { provider: "antigravity-cli".into(), separate_login: true, key: None, ..openai("") }).contains("one login"));
+        assert!(bad(Draft { provider: "claude-cli".into(), ..openai("sk") }).contains("own login"));
+        assert!(list(&store).unwrap().is_empty());
+        create(&cfg, &store, &Draft { base_url: "http://localhost:11434/v1".into(), key: None, ..openai("") }).unwrap();
+        assert_eq!(bad(Draft { name: "chatgpt".into(), ..openai("k") }), "name_taken");
+    }
+
+    #[test]
+    fn a_separate_login_has_its_own_refused_folder_and_goes_with_the_account() {
+        let (_d, mut cfg, store) = home();
+        cfg.llm.provider = "claude-cli".into();
+        cfg.llm.cli_config_dir = "/tmp/heron-test-main-login".into();
+        let a = create(&cfg, &store, &Draft { name: "Second Claude".into(), provider: "claude-cli".into(), separate_login: true, ..Default::default() }).unwrap();
+        ensure_login_dir(&cfg, &a).unwrap();
+        let on = config_for(&cfg, &a, Some("claude-opus-5-6"));
+        assert_eq!(on.llm.cli_model, "claude-opus-5-6");
+        let own = login_dir(&cfg, &a);
+        assert_eq!(on.llm.cli_config_dir, own.to_string_lossy());
+        let roots = crate::permissions::ReadRoots::of(&on);
+        for path in [own.as_path(), std::path::Path::new("/tmp/heron-test-main-login")] {
+            assert!(roots.refused_paths().iter().any(|r| path.starts_with(r)), "{} stays refused", path.display());
+        }
+        remove(&cfg, &store, &a.id).unwrap();
+        assert!(!own.exists());
+    }
+
+    #[test]
+    fn a_used_up_allowance_is_told_from_other_errors_and_timed() {
+        use chrono::TimeZone;
+        let now = chrono::Local.with_ymd_and_hms(2026, 12, 22, 14, 0, 0).unwrap();
+        let ts = now.timestamp();
+        let after = |text: &str| limit_from_error(text, now).map(|t| t - ts);
+        assert_eq!(limit_from_error(&format!("Claude AI usage limit reached|{}", ts + 5000), now), Some(ts + 5000));
+        assert_eq!(after("You've hit your limit \u{b7} resets 3:30pm (Asia/Manila)"), Some(5400));
+        assert_eq!(after("You've hit your limit \u{b7} resets 1pm"), Some(23 * 3600), "already past today");
+        assert_eq!(after("You've hit your usage limit. Try again in 3 hours 12 minutes."), Some(3 * 3600 + 720));
+        assert_eq!(after("usage limit; try again in 2 days 1 hour"), Some(49 * 3600));
+        assert_eq!(after("You exceeded your current quota, please check your plan"), Some(3600));
+        assert_eq!(after("429 Too Many Requests from https://api.openai.com/v1"), Some(600));
+        for other in ["401 Unauthorized", "network error", "the model's reply was cut off before it finished"] {
+            assert_eq!(after(other), None, "{other}");
+        }
+    }
+
+    #[test]
+    fn a_limited_account_is_not_available_until_its_time() {
+        let (_d, cfg, store) = home();
+        let a = create(&cfg, &store, &openai("k")).unwrap();
+        let b = create(&cfg, &store, &Draft { name: "Second".into(), ..openai("k2") }).unwrap();
+        create(&cfg, &store, &Draft { name: "No key".into(), key: None, ..openai("") }).unwrap();
+        let ids = || available(&store).unwrap().into_iter().map(|a| a.id).collect::<Vec<_>>();
+        assert_eq!(ids(), [a.id.clone(), b.id.clone()]);
+        let now = crate::util::now_ts();
+        note_limited(&store, &a.id, now + 500).unwrap();
+        note_limited(&store, &a.id, now + 100).unwrap();
+        assert_eq!(limited_until(&store, &a.id), Some(now + 500), "an earlier time does not shorten it");
+        assert_eq!(ids(), [b.id.clone()]);
+        store.kv_set(&format!("account_limit:{}", a.id), &(now - 1).to_string()).unwrap();
+        assert_eq!(ids().len(), 2);
+    }
+
+    #[test]
+    fn an_account_in_use_is_not_removed() {
+        let (_d, cfg, store) = home();
+        let a = create(&cfg, &store, &openai("sk-one")).unwrap();
+        let ada = crate::agents::create(&store, "Ada", "", "ask", vec![]).unwrap();
+        crate::agents::set_account(&store, &ada.id, &a.id).unwrap();
+        assert_eq!(remove(&cfg, &store, &a.id).unwrap_err().to_string(), "in_use: Ada");
+        crate::agents::set_account(&store, &ada.id, "").unwrap();
+        remove(&cfg, &store, &a.id).unwrap();
+        assert_eq!(cfg.secret(&secret_name(&a.id)), None);
+    }
+}

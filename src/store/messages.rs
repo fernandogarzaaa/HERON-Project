@@ -109,12 +109,13 @@ impl Store {
 
     /// The most recently changed conversations. Without `include_runs`, the filter is in the query,
     /// so the window holds only conversations the owner or a card started: sessions that a schedule
-    /// or an automation made cannot push them out.
+    /// or an automation made cannot push them out. A team bot's own conversation is never listed:
+    /// the team chat holds what it said.
     pub fn list_sessions(&self, limit: usize, include_runs: bool) -> Result<Vec<SessionInfo>> {
         let db = self.read();
         let mut st = db.prepare(
             "SELECT s.id, s.title, s.created_at, s.updated_at, (SELECT COUNT(*) FROM messages m WHERE m.session_id=s.id), s.origin
-             FROM sessions s WHERE (?2 = 1 OR s.origin NOT IN ('schedule', 'automation')) ORDER BY s.updated_at DESC LIMIT ?1",
+             FROM sessions s WHERE s.origin <> 'team' AND (?2 = 1 OR s.origin NOT IN ('schedule', 'automation')) ORDER BY s.updated_at DESC LIMIT ?1",
         )?;
         let v = st
             .query_map(params![limit as i64, include_runs as i64], |r| Ok(SessionInfo { id: r.get(0)?, title: r.get(1)?, created_at: r.get(2)?, updated_at: r.get(3)?, messages: r.get(4)?, origin: r.get(5)? }))?
@@ -173,6 +174,10 @@ impl Store {
 
     pub fn delete_session(&self, id: &str) -> Result<()> {
         let home = self.directory().map(std::path::Path::to_path_buf);
+        // A team's bots have conversations of their own, which end with the team chat.
+        for bot in self.team_sessions(id)? {
+            self.delete_session(&bot)?;
+        }
         {
             let mut db = self.db();
             let tx = db.transaction()?;
@@ -184,6 +189,15 @@ impl Store {
             crate::context_arch::remove_session_outputs(&home, id);
         }
         Ok(())
+    }
+
+
+    fn team_sessions(&self, chat: &str) -> Result<Vec<String>> {
+        let prefix = crate::team::MEMBER_KEY;
+        let db = self.read();
+        let mut st = db.prepare("SELECT substr(k, ?1 + 1) FROM kv WHERE substr(k, 1, ?1) = ?2 AND v = ?3")?;
+        let ids = st.query_map(params![prefix.len() as i64, prefix, chat], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
+        Ok(ids)
     }
 
 
@@ -201,10 +215,11 @@ impl Store {
     }
 
 
-    /// Ids of conversations that last changed before `cutoff_unix` (seconds).
+    /// Ids of conversations that last changed before `cutoff_unix` (seconds). A team bot's own
+    /// conversation is left out: it goes when the team chat does.
     pub fn sessions_older_than(&self, cutoff_unix: i64) -> Result<Vec<String>> {
         let db = self.read();
-        let mut st = db.prepare("SELECT id FROM sessions WHERE updated_at < ?")?;
+        let mut st = db.prepare("SELECT id FROM sessions WHERE updated_at < ? AND origin <> 'team'")?;
         let ids = st.query_map([cutoff_unix], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
         Ok(ids)
     }
@@ -237,6 +252,6 @@ impl Store {
 
     /// The conversation the user last said something in (empty ones, opened and closed, do not count).
     pub fn last_conversation(&self) -> Option<String> {
-        self.read().query_row("SELECT s.id FROM sessions s WHERE EXISTS (SELECT 1 FROM messages m WHERE m.session_id=s.id) ORDER BY s.updated_at DESC LIMIT 1", [], |r| r.get(0)).ok()
+        self.read().query_row("SELECT s.id FROM sessions s WHERE s.origin <> 'team' AND EXISTS (SELECT 1 FROM messages m WHERE m.session_id=s.id) ORDER BY s.updated_at DESC LIMIT 1", [], |r| r.get(0)).ok()
     }
 }

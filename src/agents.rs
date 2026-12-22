@@ -30,6 +30,9 @@ pub struct NamedAgent {
     /// A model name on the configured provider. None runs on Heron's own model.
     #[serde(default)]
     pub model: Option<String>,
+    /// The model account (`accounts.rs`) this agent's turns run on. None: the model in Settings.
+    #[serde(default)]
+    pub account: Option<String>,
 }
 
 pub fn validate(agent: &NamedAgent) -> Result<()> {
@@ -118,7 +121,7 @@ pub fn create(store: &Store, name: &str, instructions: &str, mode_ceiling: &str,
     if load(store)?.iter().any(|a| a.id == id) {
         bail!("name_taken");
     }
-    let agent = NamedAgent { id, name: name.trim().to_string(), call_names, instructions: instructions.to_string(), mode_ceiling: mode_ceiling.to_string(), rules: vec![], voice: crate::voices::AgentVoice::default(), model: None };
+    let agent = NamedAgent { id, name: name.trim().to_string(), call_names, instructions: instructions.to_string(), mode_ceiling: mode_ceiling.to_string(), rules: vec![], voice: crate::voices::AgentVoice::default(), model: None, account: None };
     save(store, &agent)?;
     Ok(agent)
 }
@@ -131,7 +134,7 @@ pub fn update(store: &Store, id: &str, name: &str, instructions: Option<&str>, m
     let existing = load(store)?.into_iter().find(|agent| agent.id == id).ok_or_else(|| anyhow::anyhow!("unknown_agent"))?;
     let name = if name.trim().is_empty() { existing.name } else { name.trim().to_string() };
     let call_names = if call_names.is_empty() { existing.call_names } else { call_names };
-    let agent = NamedAgent { id: id.to_string(), name, call_names, instructions: instructions.map_or(existing.instructions, str::to_string), mode_ceiling: mode_ceiling.map_or(existing.mode_ceiling, str::to_string), rules: existing.rules, voice: existing.voice, model: existing.model };
+    let agent = NamedAgent { id: id.to_string(), name, call_names, instructions: instructions.map_or(existing.instructions, str::to_string), mode_ceiling: mode_ceiling.map_or(existing.mode_ceiling, str::to_string), rules: existing.rules, voice: existing.voice, model: existing.model, account: existing.account };
     save(store, &agent)?;
     Ok(agent)
 }
@@ -147,6 +150,29 @@ pub fn set_model(store: &Store, id: &str, model: &str) -> Result<NamedAgent> {
     let model = model.trim();
     agent.model = if model.is_empty() { None } else { Some(model.to_string()) };
     validate(agent)?;
+    let saved = agent.clone();
+    store_all(store, &agents)?;
+    Ok(saved)
+}
+
+/// Choose the model account one saved agent runs on. Empty puts it back on the model in Settings. It
+/// changes which model answers, never what the agent may do.
+pub fn set_account(store: &Store, id: &str, account: &str) -> Result<NamedAgent> {
+    if id == "heron" {
+        bail!("default_agent");
+    }
+    let account = account.trim();
+    if !account.is_empty() {
+        crate::accounts::get(store, account)?;
+    }
+    let mut agents = load(store)?;
+    let Some(agent) = agents.iter_mut().find(|agent| agent.id == id) else { bail!("unknown_agent") };
+    let chosen = (!account.is_empty()).then(|| account.to_string());
+    if agent.account != chosen {
+        // The model was a name on the old account's provider.
+        agent.model = None;
+    }
+    agent.account = chosen;
     let saved = agent.clone();
     store_all(store, &agents)?;
     Ok(saved)
@@ -435,6 +461,7 @@ mod tests {
             rules: vec![AgentRule { pattern: "shell:*git push*".into(), verdict: "ask".into() }],
             voice: crate::voices::AgentVoice::default(),
             model: None,
+            account: None,
         }
     }
 
