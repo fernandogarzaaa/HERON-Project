@@ -1314,6 +1314,14 @@ impl App {
         Arc::new(if spoken { policy.spoken() } else { policy })
     }
 
+    /// The policy for work Heron starts by itself in a conversation: at most ask, only the standing
+    /// grants the owner gave to such work, and no connected apps.
+    pub(crate) fn self_started_policy(&self) -> Arc<Policy> {
+        let cfg = self.cfg();
+        let mode = crate::permissions::cap_mode(self.policy.mode(), Mode::Ask);
+        Arc::new(Policy::new(mode, &cfg.agent.proactive_allow, &proactive_deny_rules(&self.policy.deny_rules())).with_ask(&self.policy.ask_rules()).with_review(cfg.agent.local_reviewer))
+    }
+
     /// A sink that publishes a run's events on the bus.
     pub fn sink_for(&self, session_id: &str, run_id: &str) -> EventSink {
         let (bus, sid, rid) = (self.events.clone(), session_id.to_string(), run_id.to_string());
@@ -2243,6 +2251,9 @@ impl App {
 
     /// One minute's worth of background awareness.
     pub(crate) async fn observer_tick(&self) {
+        // Before the switches are looked at: what was recorded is deleted on time whatever is on or paused.
+        let home = self.cfg().home.clone();
+        let _ = tokio::task::spawn_blocking(move || crate::observe::Log::existing(&home).map(|l| l.prune(crate::util::now_ts()))).await;
         // Another Heron on this home (the app and a terminal `heron serve`) does this work; doing it
         // here too would run every trigger and proactive message twice.
         // Suggestion cards read mail and calendar, which sync here too, so they run with Awareness off.
@@ -2253,6 +2264,7 @@ impl App {
         if !self.cfg().agent.ambient_context {
             crate::sources::sync_due(self).await;
             let _ = self.card_tick().await;
+            let _ = self.announce_cards();
             return;
         }
         let (store, ws, cfg) = (self.store.clone(), self.workspace.clone(), self.cfg());
@@ -2265,6 +2277,7 @@ impl App {
         if cards {
             let _ = self.card_tick().await;
         }
+        let _ = self.announce_cards();
     }
 
     /// Turn observations into lasting insights with the fast model. Opt-in, at most every six hours,
@@ -5421,7 +5434,7 @@ mod tests {
             rules: vec![],
             voice: Default::default(),
             model: None,
-            account: None,
+            look: None, account: None,
         };
         crate::agents::save(&app.store, &agent).unwrap();
         app.store.kv_set(&format!("session_agent:{}", session.id), "mango").unwrap();

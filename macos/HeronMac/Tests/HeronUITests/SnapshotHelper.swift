@@ -60,20 +60,71 @@ enum Snapshot {
 
     /// Like `check`, but renders through an `NSHostingView` so scroll views are real: `ImageRenderer` can't draw
     /// them. Used by the overflow snapshots (heron-v1.md item 41b), which must show where content scrolls.
-    /// The view is drawn at exactly `size`, light or dark, 1 pt = 1 pixel.
+    /// The view is drawn at exactly `size`, light or dark, 1 pt = 1 pixel. With `scrolledTo`, the page is first
+    /// scrolled so the view with that id is at the top.
     @MainActor
-    static func checkScrolling<V: View>(_ view: V, name: String, size: CGSize, dark: Bool) throws -> Outcome {
+    static func checkScrolling<V: View>(_ view: V, name: String, size: CGSize, dark: Bool, scrolledTo id: String? = nil) throws -> Outcome {
         if skipForOtherMacOS(name) { return .skippedOtherMacOS }
-        let theme = HeronTheme.resolve(theme: .dusk, accent: .system, isDark: dark)
-        let content = view
-            .environment(\.colorScheme, dark ? .dark : .light)
-            .environment(\.heronTheme, theme)
-            .environment(\.heronSnapshotMode, true)
-            .environment(\.heronFlatScroll, false)
-            .frame(width: size.width, height: size.height, alignment: .topLeading)
-            .background(theme.window)
-        let image = try renderHosted(content, size: size, dark: dark)
+        let scroller = Scroller()
+        let image = try renderHosted(scrollingContent(view, size: size, dark: dark, scroller: scroller), size: size, dark: dark) { hostedView in
+            if let id { try scroller.scroll(to: id, in: hostedView) }
+        }
         return try compare(image, name: name)
+    }
+
+    @MainActor
+    private static func scrollingContent<V: View>(_ view: V, size: CGSize, dark: Bool, scroller: Scroller) -> some View {
+        let theme = HeronTheme.resolve(theme: .dusk, accent: .system, isDark: dark)
+        return ScrollViewReader { proxy in
+            let _ = scroller.hold(proxy)
+            view
+        }
+        .environment(\.colorScheme, dark ? .dark : .light)
+        .environment(\.heronTheme, theme)
+        .environment(\.heronSnapshotMode, true)
+        .environment(\.heronFlatScroll, false)
+        .frame(width: size.width, height: size.height, alignment: .topLeading)
+        .background(theme.window)
+    }
+
+    /// Scrolls a hosted page to a view by its id, and fails when the page did not move.
+    @MainActor
+    final class Scroller {
+        private var held: ScrollViewProxy?
+
+        func hold(_ proxy: ScrollViewProxy) { held = proxy }
+
+        func scroll(to id: String, in hostedView: NSView) throws {
+            let proxy = try XCTUnwrap(held, "the page has not been drawn")
+            let page = try XCTUnwrap(Snapshot.scrollView(in: hostedView), "the page has no scroll view")
+            let before = page.contentView.bounds.origin.y
+            proxy.scrollTo(id, anchor: .top)
+            Snapshot.settle(hostedView)
+            if page.contentView.bounds.origin.y == before { throw DidNotScroll(id: id) }
+        }
+    }
+
+    struct DidNotScroll: Error, CustomStringConvertible {
+        let id: String
+        var description: String { "the page did not scroll to \(id); is that id still on the page?" }
+    }
+
+    @MainActor
+    fileprivate static func scrollView(in view: NSView) -> NSScrollView? {
+        if let found = view as? NSScrollView { return found }
+        for child in view.subviews { if let found = scrollView(in: child) { return found } }
+        return nil
+    }
+
+    /// Lays the page out and scrolls it to `id` without drawing or comparing a picture, so it runs on every
+    /// macOS version, also where the pictures are skipped.
+    @MainActor
+    static func checkScrolls<V: View>(_ view: V, to id: String, size: CGSize) throws {
+        let scroller = Scroller()
+        let hosted = makeHosted(scrollingContent(view, size: size, dark: false, scroller: scroller), size: size)
+        settle(hosted.view)
+        try scroller.scroll(to: id, in: hosted.view)
+        withExtendedLifetime(hosted) {}
     }
 
     /// An `NSHostingView` for a view, sized to `size` and put in an off-screen window, so it lays out and draws.
@@ -106,11 +157,12 @@ enum Snapshot {
     }
 
     @MainActor
-    static func renderHosted<V: View>(_ content: V, size: CGSize, dark: Bool) throws -> CGImage {
+    static func renderHosted<V: View>(_ content: V, size: CGSize, dark: Bool, beforeDrawing: (NSView) throws -> Void = { _ in }) throws -> CGImage {
         let hosted = makeHosted(content, size: size, dark: dark)
         let hostedView = hosted.view
         settle(hostedView)
         defer { withExtendedLifetime(hosted) {} }
+        try beforeDrawing(hostedView)
         let rep = try XCTUnwrap(hostedView.bitmapImageRepForCachingDisplay(in: hostedView.bounds), "the hosting view can't be drawn")
         hostedView.cacheDisplay(in: hostedView.bounds, to: rep)
         let drawn = try XCTUnwrap(rep.cgImage, "the hosting view drew nothing")
@@ -200,8 +252,8 @@ extension XCTestCase {
 
     /// Asserts a snapshot rendered with real scroll views (`Snapshot.checkScrolling`), with the same rules.
     @MainActor
-    func assertScrollingSnapshot<V: View>(_ view: V, name: String, size: CGSize, dark: Bool = false, file: StaticString = #filePath, line: UInt = #line) throws {
-        try reportSnapshot(try Snapshot.checkScrolling(view, name: name, size: size, dark: dark), name: name, file: file, line: line)
+    func assertScrollingSnapshot<V: View>(_ view: V, name: String, size: CGSize, dark: Bool = false, scrolledTo id: String? = nil, file: StaticString = #filePath, line: UInt = #line) throws {
+        try reportSnapshot(try Snapshot.checkScrolling(view, name: name, size: size, dark: dark, scrolledTo: id), name: name, file: file, line: line)
     }
 
     private func reportSnapshot(_ outcome: Snapshot.Outcome, name: String, file: StaticString, line: UInt) throws {

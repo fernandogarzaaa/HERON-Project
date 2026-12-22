@@ -10,6 +10,8 @@ public protocol CoreClientProtocol: Sendable {
     func teams(_ request: TeamRequest) async throws -> Data
     /// Agents in video calls (`CallRequest` names the routes).
     func calls(_ request: CallRequest) async throws -> Data
+    /// The agents' office and their looks.
+    func office(_ request: OfficeRequest) async throws -> Data
     /// What the endpoint line said. `backgroundOwner == false` shows the "another Heron" banner.
     var endpoint: CoreEndpoint { get }
 
@@ -129,6 +131,14 @@ public protocol CoreClientProtocol: Sendable {
     /// Deletes the saved API key (`{"remove_api_key": true}`).
     func removeAPIKey() async throws                                         // POST /api/settings
     func setAwareness(_ enabled: Bool) async throws                          // POST /api/awareness
+    /// What Heron watches on this Mac.
+    func watching() async throws -> WatchSettings                            // GET /api/observe
+    func setWatching(_ change: WatchChange) async throws -> WatchSettings    // POST /api/observe
+    func forgetWatched() async throws -> WatchSettings                       // DELETE /api/observe
+    func sendVisits(_ visits: [WatchVisit]) async throws                     // POST /api/observe/visits
+    /// The tasks Heron offers: on or off, and from what.
+    func proactivity() async throws -> ProactivitySettings                   // GET /api/awareness
+    func setProactivity(level: String, sources: [OfferSource]) async throws -> ProactivitySettings  // POST /api/awareness
     func grants() async throws -> [Grant]                                    // GET /api/grants
     func revokeGrant(rule: String) async throws                              // DELETE /api/grants
     func nevers() async throws -> [NeverRule]                                // GET /api/nevers
@@ -274,6 +284,10 @@ public extension CoreClientProtocol {
     /// An edit that leaves the agent on the model account it has.
     func editAgent(id: String, instructions: String, ceiling: PermissionMode, voice: AgentVoice?, model: String?) async throws -> NamedAgent {
         try await editAgent(id: id, instructions: instructions, ceiling: ceiling, voice: voice, model: model, account: nil)
+    }
+
+    func office(_ request: OfficeRequest) async throws -> Data {
+        throw CoreError.failed("This client does not have an office.")
     }
 
     func teams(_ request: TeamRequest) async throws -> Data {

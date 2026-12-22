@@ -1,0 +1,98 @@
+# Where AI tools keep their sessions, and how Heron reads them.
+#
+# This is Heron's directive for session inheritance (docs/designs/session-inheritance.md). Heron looks
+# only in the folders named here. It never searches the rest of the computer.
+#
+# To change it, write ~/.heron/session_sources.toml in the same form. An entry with an id from this
+# file replaces the fields it names; a new id adds a source. A second Claude login, for example:
+#
+#   [[source]]
+#   id = "claude-work"
+#   name = "Claude Code (work)"
+#   roots = ["~/.claude-work"]
+#   sessions = "projects"
+#   depth = 2
+#   suffixes = [".jsonl"]
+#   format = "claude"
+#
+# id        short name, [a-z0-9-]. It starts every session key: "codex:<session id>".
+# env       variable that moves the tool's folder. Looked in as well as `roots`.
+# roots     the tool's own folders. "~/" is your home folder.
+# sessions  the session folder (or database) inside a root.
+# depth     how many levels below `sessions` a session file sits. Files at other levels are not sessions.
+# prefix, suffixes   what a session file's name starts and ends with.
+# format    the reader: "codex" or "claude". Empty: Heron knows where the sessions are and reports
+#           that the tool is there, but has no reader for them yet.
+
+[[source]]
+id = "codex"
+name = "Codex"
+env = "CODEX_HOME"
+roots = ["~/.codex"]
+sessions = "sessions"          # <year>/<month>/<day>/rollout-<time>-<id>.jsonl, older ones .zst
+depth = 4
+prefix = "rollout-"
+suffixes = [".jsonl", ".jsonl.zst"]
+format = "codex"
+
+[[source]]
+id = "claude"
+name = "Claude Code"
+env = "CLAUDE_CONFIG_DIR"
+roots = ["~/.claude"]
+sessions = "projects"          # <project folder>/<id>.jsonl; subagents sit deeper
+depth = 2
+suffixes = [".jsonl"]
+format = "claude"
+
+# Known places without a reader yet.
+
+[[source]]
+id = "opencode"
+name = "OpenCode"
+env = "OPENCODE_DATA_DIR"
+roots = ["~/.local/share/opencode"]
+sessions = "opencode.db"
+
+[[source]]
+id = "kilo"
+name = "Kilo Code"
+roots = ["~/.local/share/kilo"]
+sessions = "storage"
+
+[[source]]
+id = "muse"
+name = "Muse Code"
+roots = ["~/.local/share/muse"]
+sessions = "sessions"
+
+[[source]]
+id = "copilot"
+name = "GitHub Copilot CLI"
+roots = ["~/.copilot"]
+sessions = "session-state"
+
+[[source]]
+id = "cline"
+name = "Cline"
+roots = ["~/.cline/data"]
+sessions = "sessions"
+
+[[source]]
+id = "cursor"
+name = "Cursor"
+roots = ["~/.cursor"]
+sessions = "projects"
+
+[[source]]
+id = "grok"
+name = "Grok Build"
+env = "GROK_HOME"
+roots = ["~/.grok"]
+sessions = "sessions"
+
+[[source]]
+id = "t3"
+name = "T3 Code"
+roots = ["~/.t3/userdata"]
+sessions = "statev2.sqlite"

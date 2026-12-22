@@ -165,6 +165,17 @@ impl Store {
     }
 
 
+    /// Delete every card made from one of these evidence sources, answered or not.
+    pub fn delete_cards_from(&self, sources: &[&str]) -> Result<usize> {
+        let ids: Vec<i64> = self.cards_since(0)?.iter().filter(|c| c.evidence.as_array().is_some_and(|a| a.iter().any(|e| e["source"].as_str().is_some_and(|s| sources.contains(&s))))).map(|c| c.id).collect();
+        let db = self.db();
+        for id in &ids {
+            db.execute("DELETE FROM suggestions WHERE id=?1", [id])?;
+        }
+        Ok(ids.len())
+    }
+
+
     /// The owner's latest answers to cards, newest first: (kind, approved). Only answers that say
     /// something about usefulness count: approved is yes; "not useful" and "don't suggest" are no.
     pub fn card_answers(&self, limit: usize) -> Result<Vec<(String, bool)>> {
