@@ -66,6 +66,7 @@ pub mod profile_card;
 pub mod proactive;
 pub mod proactivity_events;
 pub mod project_copy;
+pub mod pull_request;
 pub mod protect;
 pub mod repeat;
 pub mod review;

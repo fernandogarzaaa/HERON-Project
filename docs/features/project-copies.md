@@ -29,7 +29,8 @@ heron copy bring-in 3f2a                # put them in the project
 | `heron copy save <id> -m "..."` | Commits the changes on the copy's branch. The project does not change. |
 | `heron copy update <id>` | Brings the project's newer commits into the copy. If both changed the same lines, those files get conflict marks and Heron can settle them in that conversation. |
 | `heron copy bring-in <id>` | Saves what is not saved, then merges the branch into the branch the project is on. |
-| `heron copy publish <id>` | Pushes the branch and opens a pull request with GitHub's `gh`, using your own sign-ins. |
+| `heron copy publish <id>` | Pushes the branch and opens a pull request with GitHub's `gh`, using your own sign-ins. The next time it updates that pull request. |
+| `heron copy look-after <id>` | Lets Heron work on the pull request's failing checks and comments: [how](pull-requests.md). |
 | `heron copy discard <id>` | Removes the copy and its branch. It asks for `--yes` when the project lacks some of the work. |
 
 `<id>` is the start of the conversation's id. Go on in a copy with `heron run --session <id> "..."`.

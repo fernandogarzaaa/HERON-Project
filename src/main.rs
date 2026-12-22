@@ -218,6 +218,22 @@ enum CopyCmd {
         #[arg(short, long)]
         title: Option<String>,
     },
+    /// Let Heron look after the copy's pull request: it fixes failing checks and review comments
+    ///
+    /// Heron does this while its app or `heron serve` is open. Without --push you look at each fix
+    /// first. Run it again after you had a look, to let Heron go on.
+    LookAfter {
+        id: String,
+        /// Send fixes without asking first
+        #[arg(long)]
+        push: bool,
+        /// Merge it once every check has passed and nothing is open: merge, squash or rebase
+        #[arg(long, value_name = "HOW", value_parser = merge_method)]
+        merge: Option<heron::pull_request::Method>,
+        /// Stop looking after it
+        #[arg(long, conflicts_with_all = ["push", "merge"])]
+        off: bool,
+    },
     /// Throw the copy away
     Discard {
         id: String,
@@ -531,6 +547,9 @@ fn project_copies(app: &App, action: CopyCmd) -> Result<()> {
                     Err(e) => format!("{e:#}"),
                 };
                 println!("{}  {}\n    {} · {what}", &c.session_id[..8], store.session_title(&c.session_id), c.path.display());
+                if let Some(w) = heron::pull_request::of(store, &c.session_id)? {
+                    println!("    {}{}{}", w.url, if w.on && !w.ended() { " · looked after" } else { "" }, if w.note.is_empty() { String::new() } else { format!("\n    {}", w.note) });
+                }
             }
         }
         CopyCmd::Show { id, patch } => {
@@ -579,6 +598,16 @@ fn project_copies(app: &App, action: CopyCmd) -> Result<()> {
                 println!("{line}");
             }
         }
+        CopyCmd::LookAfter { id, push, merge, off } => {
+            let w = heron::pull_request::look_after(store, &store.resolve_session(&id)?, !off, push, merge)?;
+            if off {
+                println!("Heron leaves {} alone now.", w.url);
+            } else {
+                println!("Heron looks after {}.", w.url);
+                println!("{}", if push { "It sends fixes on its own." } else { "It asks you to look at each fix first." });
+                println!("{}", if merge.is_some() { "It merges once every check has passed and nothing is open." } else { "It does not merge." });
+            }
+        }
         CopyCmd::Discard { id, yes } => {
             if let Some(kept) = pc::discard(store, &store.resolve_session(&id)?, yes)? {
                 println!("Thrown away. To get it back: git branch recovered {}", &kept[..10]);
@@ -588,6 +617,10 @@ fn project_copies(app: &App, action: CopyCmd) -> Result<()> {
         }
     }
     Ok(())
+}
+
+fn merge_method(how: &str) -> std::result::Result<heron::pull_request::Method, String> {
+    serde_json::from_value(serde_json::json!(how)).map_err(|_| "use merge, squash or rebase".to_string())
 }
 
 fn confirm(question: &str) -> Result<bool> {

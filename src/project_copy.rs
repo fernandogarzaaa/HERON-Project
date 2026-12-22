@@ -385,6 +385,15 @@ impl ProjectCopy {
         format!("refs/heads/{}", self.branch)
     }
 
+    /// The project's remote for the branch the copy was made from.
+    fn remote(&self) -> String {
+        Some(self.from_branch.as_str())
+            .filter(|b| !b.is_empty())
+            .and_then(|b| project_text(&self.project, &["config", &format!("branch.{b}.remote")]).ok())
+            .filter(|r| !r.is_empty() && r != ".")
+            .unwrap_or_else(|| "origin".into())
+    }
+
     fn head(&self) -> Result<String> {
         self.git_text(&["rev-parse", "--verify", &format!("{}^{{commit}}", self.branch_ref())])
     }
@@ -607,20 +616,38 @@ fn trial_merge(project: &Path, ours: &str, theirs: &str) -> Result<(String, Vec<
 /// in conflict: they now carry conflict marks for the conversation to settle, and the next save ends
 /// the update.
 pub fn update(store: &Store, session_id: &str) -> Result<Vec<String>> {
-    let mut copy = open(store, session_id)?;
+    let copy = open(store, session_id)?;
     if copy.merging.is_some() {
         return Err(Refused::Conflicts(copy.conflicts).into());
     }
     if copy.from_branch.is_empty() {
         return refuse("The project was on no branch when this copy was made, so there is nothing to update from.");
     }
+    let from = format!("refs/heads/{}", copy.from_branch);
+    update_to(store, copy, &from)
+}
+
+/// [`update`], from `branch` as the project's remote has it now. The project's own branches stay as
+/// they are.
+pub(crate) fn update_from_remote(store: &Store, session_id: &str, branch: &str) -> Result<Vec<String>> {
+    let copy = open(store, session_id)?;
+    if copy.merging.is_some() {
+        return Err(Refused::Conflicts(copy.conflicts).into());
+    }
+    checked("git check-ref-format", in_project(&copy.project, &["check-ref-format", "--branch", branch])?)?;
+    let kept = format!("refs/heron/remote/{branch}");
+    checked("Getting the latest commits", in_project(&copy.project, &["fetch", "--quiet", "--no-tags", "--no-write-fetch-head", "--no-recurse-submodules", &copy.remote(), &format!("+refs/heads/{branch}:{kept}")])?)?;
+    update_to(store, copy, &kept)
+}
+
+fn update_to(store: &Store, mut copy: ProjectCopy, from: &str) -> Result<Vec<String>> {
     let head = copy.head()?;
     let (tree, _) = copy.snapshot()?;
     if copy.git_text(&["rev-parse", &format!("{head}^{{tree}}")])? != tree {
         return refuse("Save the copy's changes first.");
     }
-    let theirs = copy.git_text(&["rev-parse", "--verify", &format!("refs/heads/{}^{{commit}}", copy.from_branch)])?;
-    if copy.behind() == 0 {
+    let theirs = copy.git_text(&["rev-parse", "--verify", &format!("{from}^{{commit}}")])?;
+    if copy.git_text(&["rev-list", "--count", &format!("{head}..{theirs}")])? == "0" {
         return Ok(vec![]);
     }
     let (merged, conflicts) = trial_merge(&copy.project, &head, &theirs)?;
@@ -640,7 +667,8 @@ pub fn update(store: &Store, session_id: &str) -> Result<Vec<String>> {
         return Err(e);
     }
     if conflicts.is_empty() {
-        let message = format!("Merge branch '{}' into {}", copy.from_branch, copy.branch);
+        let name = from.trim_start_matches("refs/heads/").trim_start_matches("refs/heron/remote/");
+        let message = format!("Merge branch '{name}' into {}", copy.branch);
         copy.commit_tree(&merged, &[&head, &theirs], &message)?;
         copy.merging = None;
         save(store, &copy)?;
@@ -697,36 +725,80 @@ pub struct Published {
     pub note: Option<String>,
 }
 
-/// Push the copy's branch to the project's remote and open a pull request with `gh`. Uses the owner's
-/// own git and `gh` sign-ins. The owner asks for this each time.
-pub fn publish(store: &Store, session_id: &str, seen: &str, title: &str, body: &str) -> Result<Published> {
+/// Push the copy's branch to the project's remote. What is there must be what was looked at, and
+/// saved. Returns the commit that was pushed.
+pub(crate) fn push(store: &Store, session_id: &str, seen: &str) -> Result<String> {
     let copy = open(store, session_id)?;
     let (tree, _) = copy.snapshot()?;
     if tree != seen {
         return Err(Refused::Changed.into());
     }
-    if copy.merging.is_some() || copy.git_text(&["rev-parse", &format!("{}^{{tree}}", copy.branch_ref())])? != tree {
+    let head = copy.head()?;
+    if copy.merging.is_some() || copy.git_text(&["rev-parse", &format!("{head}^{{tree}}")])? != tree {
         return refuse("Save the copy's changes first.");
     }
-    let remote = Some(copy.from_branch.as_str()).filter(|b| !b.is_empty()).and_then(|b| project_text(&copy.project, &["config", &format!("branch.{b}.remote")]).ok()).filter(|r| !r.is_empty() && r != ".").unwrap_or_else(|| "origin".into());
+    let remote = copy.remote();
     if project_text(&copy.project, &["remote", "get-url", &remote]).is_err() {
         return refuse("This project has no remote to publish to.");
     }
-    let refspec = format!("{0}:{0}", copy.branch_ref());
-    checked("Publishing the branch", in_project(&copy.project, &["push", "--quiet", "--set-upstream", &remote, &refspec])?)?;
+    let refspec = format!("{head}:{}", copy.branch_ref());
+    checked("Publishing the branch", in_project(&copy.project, &["push", "--quiet", &remote, &refspec])?)?;
+    let _ = in_project(&copy.project, &["config", &format!("branch.{}.remote", copy.branch), &remote]);
+    let _ = in_project(&copy.project, &["config", &format!("branch.{}.merge", copy.branch), &copy.branch_ref()]);
+    Ok(head)
+}
+
+/// Push the saved branch and open a pull request with the owner's own `gh`, when it is installed.
+/// The next time, the push alone updates that pull request.
+pub fn publish(store: &Store, session_id: &str, seen: &str, title: &str, body: &str) -> Result<Published> {
+    let copy = open(store, session_id)?;
+    let head = push(store, session_id, seen)?;
     let mut done = Published { branch: copy.branch.clone(), url: None, note: None };
-    let mut gh = Command::new("gh");
-    gh.current_dir(&copy.project).stdin(Stdio::null()).env("GH_PROMPT_DISABLED", "1");
-    gh.args(["pr", "create", "--head", &copy.branch, "--title", title, "--body", body]);
-    if !copy.from_branch.is_empty() {
-        gh.args(["--base", &copy.from_branch]);
+    if let Some(open) = crate::pull_request::of(store, session_id)?.filter(|w| !w.ended()) {
+        crate::pull_request::opened(store, session_id, &open.url, &head)?;
+        done.url = Some(open.url);
+        return Ok(done);
     }
-    match gh.output() {
-        Ok(out) if out.status.success() => done.url = text(&out).lines().rev().find(|l| l.starts_with("https://")).map(String::from),
-        Ok(out) => done.note = Some(format!("The branch is published, but no pull request was opened: {}", crate::util::redact_secrets(String::from_utf8_lossy(&out.stderr).trim()))),
-        Err(_) => done.note = Some("The branch is published. Install GitHub's gh command to open pull requests from here.".into()),
+    let mut args = vec!["pr", "create", "--head", &copy.branch, "--title", title, "--body", body];
+    if !copy.from_branch.is_empty() {
+        args.extend(["--base", &copy.from_branch]);
+    }
+    match crate::pull_request::gh(&copy.project, &args) {
+        Ok(said) => done.url = said.lines().rev().find(|l| l.starts_with("https://")).map(|l| l.trim().to_string()),
+        Err(e) => done.note = Some(format!("The branch is published, but no pull request was opened: {e:#}")),
+    }
+    if let Some(url) = &done.url {
+        crate::pull_request::opened(store, session_id, url, &head)?;
     }
     Ok(done)
+}
+
+/// What is in the copy and not in the commit that was published.
+pub(crate) struct Unpublished {
+    pub tree: String,
+    /// The files written here. What an update brought in from the project's branch is not listed.
+    pub files: Vec<ChangedFile>,
+    /// Their whole patch, however long.
+    pub patch: String,
+    pub nothing: bool,
+}
+
+/// Compared with `published` itself, not with the branch: where there is no sandbox a command could
+/// have committed.
+pub(crate) fn unpublished(store: &Store, session_id: &str, published: &str) -> Result<Unpublished> {
+    let copy = open(store, session_id)?;
+    let (tree, _) = copy.snapshot()?;
+    let nothing = copy.merging.is_none() && copy.head()? == published && copy.git_text(&["rev-parse", &format!("{published}^{{tree}}")])? == tree;
+    let own: HashSet<String> = copy.files_between(&copy.base, &tree)?.into_iter().map(|f| f.path).collect();
+    let mut files = copy.files_between(published, &tree)?;
+    files.retain(|f| own.contains(&f.path));
+    let mut patch = String::new();
+    if !files.is_empty() {
+        let mut args = vec!["--literal-pathspecs", "diff-tree", "-r", "-p", "--no-renames", "--no-ext-diff", "--no-textconv", "--no-color", published, &tree, "--"];
+        args.extend(files.iter().map(|f| f.path.as_str()));
+        patch = String::from_utf8_lossy(&checked("git diff-tree", copy.git(None, &args, None)?)?.stdout).into_owned();
+    }
+    Ok(Unpublished { tree, files, patch, nothing })
 }
 
 /// Throw the copy and its branch away. Refused while the project lacks some of its work, unless

@@ -18,7 +18,7 @@ fn refused(e: anyhow::Error) -> Response {
 }
 
 /// git can take seconds on a large project, so it never runs on the server's own threads.
-async fn git(st: Arc<ServerState>, work: impl FnOnce(&ServerState) -> Result<Value> + Send + 'static) -> Response {
+pub(super) async fn git(st: Arc<ServerState>, work: impl FnOnce(&ServerState) -> Result<Value> + Send + 'static) -> Response {
     match tokio::task::spawn_blocking(move || work(&st)).await {
         Ok(Ok(done)) => Json(done).into_response(),
         Ok(Err(e)) => refused(e),
@@ -34,7 +34,7 @@ fn everyone(st: &ServerState, id: &str) -> Vec<String> {
 }
 
 /// Whether any of them is replying, however its run was started (a team starts its own).
-fn busy(st: &ServerState, id: &str) -> bool {
+pub(super) fn busy(st: &ServerState, id: &str) -> bool {
     let all = everyone(st, id);
     let running = st.running.lock().unwrap_or_else(|e| e.into_inner());
     all.iter().any(|s| running.contains_key(s) || st.app.runs.contains(s))
@@ -54,7 +54,9 @@ fn describe(st: &ServerState, c: &ProjectCopy) -> Value {
     } else {
         "idle"
     };
+    let pull = crate::pull_request::of(&st.app.store, &c.session_id).ok().flatten();
     json!({
+        "pull_request": pull.as_ref().map(super::look_after::describe),
         "session_id": c.session_id, "title": st.app.store.session_title(&c.session_id), "project": c.project, "path": c.path,
         "branch": c.branch, "from_branch": c.from_branch, "conflicts": c.conflicts, "created_at": c.created_at, "doing": doing,
     })
@@ -161,4 +163,6 @@ pub(super) fn routes() -> Router<Arc<super::ServerState>> {
         .route("/copies/{id}/update", post(update))
         .route("/copies/{id}/bring-in", post(bring_in))
         .route("/copies/{id}/publish", post(publish))
+        .route("/copies/{id}/look-after", post(super::look_after::set))
+        .route("/copies/{id}/look-now", post(super::look_after::look_now))
 }
