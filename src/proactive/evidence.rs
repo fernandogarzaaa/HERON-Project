@@ -33,14 +33,16 @@ pub enum Source {
     Activity,
     /// Steps the owner repeats on this Mac (`crate::observe`); read when `activity` is on.
     Routine,
+    /// Sessions other AI tools left unfinished (`super::session`).
+    Session,
     /// An agent's own offer (`super::offer`).
     Bot,
 }
 
 impl Source {
-    pub const ALL: [Source; 7] = [Source::Mail, Source::Calendar, Source::Task, Source::Code, Source::Activity, Source::Routine, Source::Bot];
+    pub const ALL: [Source; 8] = [Source::Mail, Source::Calendar, Source::Task, Source::Code, Source::Activity, Source::Routine, Source::Session, Source::Bot];
     /// The names `agent.proactive_sources` takes.
-    pub const SETTINGS: [&'static str; 5] = ["mail", "calendar", "tasks", "code", "activity"];
+    pub const SETTINGS: [&'static str; 6] = ["mail", "calendar", "tasks", "code", "sessions", "activity"];
 
     pub fn parse(s: &str) -> Option<Source> {
         Source::ALL.into_iter().find(|k| k.as_str() == s)
@@ -54,6 +56,7 @@ impl Source {
             Source::Code => "code",
             Source::Activity => "activity",
             Source::Routine => "routine",
+            Source::Session => "sessions",
             Source::Bot => "bot",
         }
     }
@@ -68,6 +71,7 @@ impl Source {
             Source::Code => &[Kind::FinishCode],
             Source::Activity => &[Kind::HelpWith],
             Source::Routine => &[Kind::AutomateRoutine],
+            Source::Session => &[Kind::ContinueSession],
             Source::Bot => &[Kind::BotOffer],
         }
     }
@@ -82,12 +86,12 @@ pub struct Evidence {
     /// The knowledge source it came from (`google_email`, `calendar_local:<id>`, ...).
     pub origin: String,
     /// What the card stores to name this item: `knowledge:<row>`, `task:<id>`, `code:<checkout>#<branch>`,
-    /// `activity:<hash>`, `routine:<hash>`.
+    /// `activity:<hash>`, `routine:<hash>`, `inherit:<session>`.
     pub reference: String,
     /// Fixed text Heron builds from the row's metadata, shown on the card.
     pub label: String,
     /// What a "don't suggest this again" rule matches: the sender for mail, the event UID for meetings,
-    /// the task's id, the checkout, or the bot.
+    /// the task's id, the checkout, the session's project folder, or the bot.
     pub key: String,
     /// The subject or event title (untrusted).
     pub title: String,
@@ -107,6 +111,7 @@ impl Evidence {
             Source::Code => ("code", format!("Checkout: {}\nBranch: {}\nLast touched: {}\n{}", self.key, self.title, crate::util::fmt_ts(self.ts), self.excerpt)),
             Source::Activity => ("activity", format!("Window: {}\nLast in front: {}\n{}", self.title, crate::util::fmt_ts(self.ts), self.excerpt)),
             Source::Routine => ("routine", format!("Steps: {}\n{}", self.title, self.excerpt)),
+            Source::Session => ("session", format!("Title: {}\nProject folder: {}\nLast touched: {}", self.title, self.key, crate::util::fmt_ts(self.ts))),
             Source::Bot => ("offer", format!("Title: {}\n\n{}", self.title, self.excerpt)),
         };
         format!("{} {}\n{}", name, self.id, crate::util::wrap_untrusted(name, &body))
