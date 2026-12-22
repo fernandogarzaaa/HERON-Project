@@ -67,6 +67,7 @@ nav button:hover{background:var(--hover)}
 nav button[aria-current="page"]{background:var(--press);font-weight:600}
 nav [data-view="chat"]{--i:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M4 5h16v11H9l-5 4z'/%3E%3C/svg%3E")}
 nav [data-view="agents"]{--i:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Ccircle cx='9' cy='8' r='3.2'/%3E%3Cpath d='M3 19a6 6 0 0 1 12 0M16 5.2a3.2 3.2 0 0 1 0 5.8M17.5 13.6A6 6 0 0 1 21 19'/%3E%3C/svg%3E")}
+nav [data-view="office"]{--i:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M4 20V5a1 1 0 0 1 1-1h8a1 1 0 0 1 1 1v15M14 9h5a1 1 0 0 1 1 1v10M2.5 20h19M8 8h2M8 12h2M8 16h2M17 13h.01M17 16.5h.01'/%3E%3C/svg%3E")}
 nav [data-view="onboarding"]{--i:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Ccircle cx='12' cy='12' r='9'/%3E%3Ccircle cx='12' cy='10' r='3'/%3E%3Cpath d='M6.5 18a6 6 0 0 1 11 0'/%3E%3C/svg%3E")}
 nav [data-view="awareness"]{--i:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12z'/%3E%3Ccircle cx='12' cy='12' r='3'/%3E%3C/svg%3E")}
 nav [data-view="memory"]{--i:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M9 4a3 3 0 0 0-3 3 3 3 0 0 0-2 5 3 3 0 0 0 2 5 3 3 0 0 0 6 1V5a2 2 0 0 0-3-1zM15 4a3 3 0 0 1 3 3 3 3 0 0 1 2 5 3 3 0 0 1-2 5 3 3 0 0 1-6 1'/%3E%3C/svg%3E")}
@@ -395,6 +396,20 @@ td,.meta,.note,#hint,.usage{font-variant-numeric:tabular-nums}
 .acts{display:flex;gap:6px;margin:-2px 0 14px}
 .acts button{border:1px solid transparent;background:none;color:var(--muted);border-radius:7px;padding:5px 10px;font-size:13px;min-height:32px;transition:background-color .15s ease,color .15s ease,border-color .15s ease}
 .acts button:hover,.acts button:focus-visible{color:var(--ink);background:var(--surface);border-color:var(--line)}
+/* ---------- the office ---------- */
+#v-office{display:flex;overflow:hidden}
+#v-office[hidden]{display:none}
+#o-room{flex:1;min-width:0;position:relative;overflow:hidden}
+.o-note{position:absolute;left:0;right:0;top:45%;margin:0;padding:0 24px;text-align:center;color:var(--muted)}
+.o-note:empty{display:none}
+#o-side{width:340px;flex:none;overflow:auto;border-left:1px solid var(--line);background:var(--surface);padding:16px 18px 28px}
+#o-side h2{font-size:22px;flex:1;min-width:0;overflow-wrap:anywhere}
+#o-side h3{font:600 15px/1.3 var(--sans);margin:18px 0 0}
+#o-side .row{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:10px}
+#o-side .why{color:var(--muted);margin:0 0 12px;overflow-wrap:anywhere}
+#o-side .track{border-left:0;margin-left:0}#o-side .ask{margin-left:0}
+#o-turn{height:230px;margin:8px -18px 12px;background:var(--paper)}
+@media (max-width:760px){#v-office:not([hidden]){flex-direction:column}#o-side{width:auto;height:55%;border-left:0;border-top:1px solid var(--line)}}
 /* back to the newest message */
 #latest{position:sticky;bottom:12px;left:50%;transform:translateX(-50%);width:max-content;display:block;margin:0 0 -44px;border:1px solid var(--line);background:var(--surface);color:var(--ink);border-radius:999px;padding:7px 14px;font-size:13.5px;box-shadow:0 1px 2px rgba(0,0,0,.06),0 6px 16px rgba(0,0,0,.10);z-index:2}
 #latest:hover{border-color:var(--slate)}
@@ -413,6 +428,7 @@ td,.meta,.note,#hint,.usage{font-variant-numeric:tabular-nums}
   <nav aria-label="Sections">
     <button data-view="chat" aria-current="page">Conversation <span class="count" id="wait-n" hidden></span></button>
     <button data-view="agents">Agents</button>
+    <button data-view="office">Office</button>
     <button data-view="onboarding">Getting to know you</button>
     <button data-view="awareness">Awareness <span class="count" id="offers-n" hidden></span></button>
     <button data-view="memory">Memory</button>
@@ -478,6 +494,20 @@ td,.meta,.note,#hint,.usage{font-variant-numeric:tabular-nums}
       <div class="fail" id="m-err" role="alert" hidden></div>
     </form>
   </div></section>
+
+  <section class="view" id="v-office" hidden>
+    <div id="o-room"><p class="o-note" id="o-note" role="status"></p></div>
+    <aside id="o-side" aria-label="The chosen agent" hidden>
+      <div class="row"><h2 id="o-name"></h2><button class="btn quiet" id="o-close">Close</button></div>
+      <p class="why" id="o-doing"></p>
+      <div class="row"><button class="btn" id="o-open" hidden>Open the chat</button><button class="btn quiet" id="o-talk">Talk to them</button></div>
+      <div id="o-ask"></div>
+      <div id="o-dress"><h3>Their look</h3><div id="o-turn"></div>
+        <div class="row"><button class="btn quiet" id="o-mix">Surprise me</button><button class="btn quiet" id="o-first">Back to the first look</button></div>
+        <div id="o-choices"></div><p class="note" id="o-err" role="alert"></p></div>
+      <p class="note" id="o-guest" hidden>This is a model account on its own. Make it an agent on the Agents page to give it a look.</p>
+    </aside>
+  </section>
 
   <section class="view page" id="v-memory" hidden><div class="col">
     <h2>Memory</h2>
@@ -837,8 +867,8 @@ function showEmpty() {
   box.append(where, st); thread.append(box);
 }
 function addUser(text) { $('.empty', thread)?.remove(); const d = el('div', 'you', text); thread.append(d); return d; }
-function newTurn() {
-  const turn = el('div', 'turn'); thread.append(turn);
+function newTurn(into = thread) {
+  const turn = el('div', 'turn'); into.append(turn);
   let prose = null, raw = '', steps = {};
   const track = () => { const last = turn.lastElementChild; if (last?.classList.contains('track')) return last; const t = el('ol', 'track'); turn.append(t); prose = null; return t; };
   const T = {
@@ -1036,8 +1066,9 @@ $('#undo').onclick = () => undoLast(false);
 $('#modes').onclick = async e => { const m = e.target.dataset.mode; if (!m) return; if (m === 'yolo' && !confirm('Unrestricted means Heron changes files and runs commands without asking. Continue?')) return; await api('/mode', { method: 'POST', body: { mode: m } }); refreshState(); };
 
 // ----- views -----
-const loaders = { agents: loadAgents, onboarding: loadOnboarding, awareness: loadAwareness, memory: loadMemory, tasks: loadTasks, reminders: loadReminders, activity: loadActivity, settings: loadSettings, usage: loadUsage };
+const loaders = { agents: loadAgents, office: loadOffice, onboarding: loadOnboarding, awareness: loadAwareness, memory: loadMemory, tasks: loadTasks, reminders: loadReminders, activity: loadActivity, settings: loadSettings, usage: loadUsage };
 function show(name) {
+  if (name !== 'office') closeOffice();
   document.querySelectorAll('.view').forEach(v => v.hidden = v.id !== 'v-' + name);
   const section = name === 'chat' && team ? 'agents' : name;
   document.querySelectorAll('nav button').forEach(b => b.dataset.view === section ? b.setAttribute('aria-current', 'page') : b.removeAttribute('aria-current'));
@@ -1501,6 +1532,92 @@ $('#settings').onsubmit = async e => { e.preventDefault(); const err = $('#s-err
   try { await api('/settings', { method: 'POST', body: { base_url: $('#s-base').value, model: $('#s-model').value, fallback_models: $('#s-fallback').value, fast_model: $('#s-fast').value, provider: $('#s-provider').value, cli_command: $('#s-cli-command').value, cli_model: $('#s-cli-model').value, api_key: $('#s-key').value, mode: $('#s-mode input:checked')?.value, daemon_mode: $('#s-daemon').value, auto_memory: $('#s-auto').checked, neural_memory: $('#s-neural').checked, browser_visible: $('#s-browser').checked, workspace: $('#s-ws').value } });
     $('#s-saved').textContent = 'Settings saved'; await refreshState(); loadSettings(); }
   catch (er) { err.textContent = er.message; err.hidden = false; } };
+
+// ----- the office: the agents as characters, doing what they are really doing -----
+// The room is drawn by assets/office/office.js. It is fetched the first time it is opened, and put
+// away again when the page changes, so it costs nothing the rest of the time.
+let office = null, oData = { agents: [], board: null }, oPicked = null, oTurn = null, oEdit = null, oStream = null, oTimer = null, oLast = 0, oLoading = null, oAsked = '', oVoice = {}, oSave = null;
+const oVerb = { shell: 'Running a command', read_file: 'Reading', write_file: 'Writing', edit_file: 'Editing', create_document: 'Writing', create_slides: 'Making slides', list_dir: 'Looking in', search_files: 'Searching files', find_files: 'Looking for files', web_fetch: 'Reading a web page', web_search: 'Searching the web', remember: 'Making a note', recall: 'Checking memory', delegate: 'Working with a helper', schedule_add: 'Setting a reminder', use_skill: 'Using a skill' };
+function officeDoing(a) {
+  if (a.state === 'waiting') return a.tool ? askTitleOf(a.tool).replace(/^Heron wants/, 'Wants') : 'Has a question for you';
+  if (a.state !== 'working') return '';
+  if (/^browser_/.test(a.tool)) return 'In the browser';
+  const verb = oVerb[a.tool] || 'Using ' + (a.tool || '').replace(/^mcp__/, '').replace(/__/g, ' → '), file = ['Reading', 'Writing', 'Editing', 'Looking in'].includes(verb) && (a.detail || '').trim().split(/[\\/]/).filter(Boolean).pop();
+  return file ? `${verb} ${file}` : verb;
+}
+async function loadScene() {
+  if (globalThis.HeronOffice) return;
+  const res = await fetch('/api/office/scene.js', { headers: { 'x-heron-token': token || '' } }); if (!res.ok) throw new Error('The office could not be loaded.');
+  const s = el('script'); s.textContent = await res.text(); document.head.append(s); s.remove(); if (!globalThis.HeronOffice) throw new Error('The office could not be loaded.');
+}
+async function loadOffice() {
+  if (office || oLoading) return; const mine = oLoading = {}; const note = $('#o-note'); note.textContent = 'Opening the office…';
+  try { await loadScene(); if (oLoading !== mine) return; office = HeronOffice.mount($('#o-room'), { onPick: pickAgent }); note.textContent = ''; }
+  catch (e) { if (oLoading === mine) note.textContent = /WebGL/i.test(e.message) ? 'This browser cannot draw in 3D, so the office stays closed. Everything else works as usual.' : e.message; return; }
+  finally { if (oLoading === mine) oLoading = null; }
+  await refreshOffice(); listenOffice();
+}
+function closeOffice() { oLoading = null; if (!office) return; pickAgent(null); oStream?.abort(); oStream = null; clearTimeout(oTimer); oTimer = null; office.destroy(); office = null; oVoice = {}; }
+async function refreshOffice() {
+  oLast = Date.now(); clearTimeout(oTimer); oTimer = null;
+  try { const d = await api('/office'); if (!office) return; oData = d; $('#o-note').textContent = ''; drawOffice(); } catch (e) { if (office) $('#o-note').textContent = 'Heron is not answering. The office will catch up when it does.'; }
+  // Some states only pass with time (a finished run stops being news), so look again now and then.
+  if (office && !document.hidden) { clearTimeout(oTimer); oTimer = setTimeout(refreshOffice, 20000); }
+}
+// Something happened: look again soon, at most about twice a second.
+function officeSoon() { if (!office || document.hidden) return; clearTimeout(oTimer); oTimer = setTimeout(refreshOffice, Math.max(150, 500 - (Date.now() - oLast))); }
+async function listenOffice() {
+  const ctl = oStream = new AbortController(); let talking = '';
+  while (office && oStream === ctl) {
+    try {
+      const res = await fetch('/api/events', { signal: ctl.signal, headers: { 'x-heron-token': token || '' } }), reader = res.body.getReader(), dec = new TextDecoder(); let buf = '';
+      officeSoon();
+      for (;;) { const { done, value } = await reader.read(); if (done) break; buf += dec.decode(value, { stream: true }); let i;
+        while ((i = buf.indexOf('\n\n')) >= 0) { const line = buf.slice(0, i).split('\n').find(l => l.startsWith('data:')); buf = buf.slice(i + 2); if (!line) continue; let ev; try { ev = JSON.parse(line.slice(5)); } catch (e) { continue; }
+          if (ev.type === 'agent_voice') { oVoice[ev.agent_id] = ev.state; drawOffice(); continue; }
+          // A reply arrives in many pieces: only the first one is news.
+          if (ev.type === 'usage' || (ev.type === 'text' && talking === ev.session_id)) continue; talking = ev.type === 'text' ? ev.session_id : ''; officeSoon(); }
+        if (buf.length > 4 * 1024 * 1024) buf = ''; }
+    } catch (e) { if (ctl.signal.aborted) return; }
+    await new Promise(r => setTimeout(r, 3000));
+  }
+}
+document.addEventListener('visibilitychange', () => { if (!office) return; if (document.hidden) { clearTimeout(oTimer); oTimer = null; oStream?.abort(); oStream = null; } else { refreshOffice(); if (!oStream) listenOffice(); } });
+const oAgent = () => oData.agents.find(a => a.id === oPicked);
+function drawOffice() {
+  if (!office) return;
+  office.update({ agents: oData.agents.map(a => { const v = oVoice[a.id], heard = v === 'speaking' ? 'talking' : v === 'listening' ? 'listening' : null; return { ...a, doing: heard ? (heard === 'talking' ? 'Speaking' : '') : officeDoing(a), state: a.state === 'waiting' ? 'waiting' : heard || a.state, team: a.team ? a.session_id : null }; }), board: oData.board });
+  if (oPicked && !oAgent()) pickAgent(null); else if (oPicked) drawPicked();
+}
+function drawPicked() {
+  const a = oAgent(), said = { idle: 'Free right now.', listening: 'With the team, waiting for their turn.', thinking: 'Thinking.', talking: 'Writing a reply.', done: 'Just finished.', error: 'Stopped by a problem. The chat says what happened.' };
+  $('#o-doing').textContent = (said[a.state] || officeDoing(a) + '.') + (a.outside ? ' Has read content from outside, so check what it asks for.' : '');
+  $('#o-open').hidden = !a.session_id; drawAsk(a);
+}
+// The request itself, with the same card as in the chat: everything it would do is shown before the buttons.
+async function drawAsk(a) {
+  const box = $('#o-ask'); if (a.state !== 'waiting') { oAsked = ''; box.replaceChildren(); return; }
+  let live = []; try { live = (await api('/approvals/live')).filter(e => e.session_id === a.session_id && (!e.bot || e.bot === a.name || a.saved)); } catch (e) {}
+  if (oPicked !== a.id) return; const ask = live[0], key = ask ? ask.id : 'later'; if (key === oAsked) return; oAsked = key; box.replaceChildren();
+  if (ask) newTurn(box).ask(ask); else if (a.tool) box.append(el('p', 'note', 'It is waiting on the Conversation page, under “Waiting for you”.'));
+}
+function pickAgent(id) {
+  oPicked = id && oData.agents.some(a => a.id === id) ? id : null; oAsked = ''; $('#o-ask').replaceChildren(); $('#o-side').hidden = !oPicked; office?.select(oPicked);
+  oTurn?.destroy(); oTurn = oEdit = null; $('#o-choices').replaceChildren(); $('#o-err').textContent = ''; if (!oPicked) return;
+  const a = oAgent(); $('#o-name').textContent = a.name; $('#o-dress').hidden = !a.saved; $('#o-guest').hidden = a.saved; $('#o-talk').hidden = !a.saved; $('#o-talk').textContent = `Talk to ${a.name}`;
+  if (a.saved) { oTurn = HeronOffice.preview($('#o-turn'), a.look); oEdit = HeronOffice.editor($('#o-choices'), a.look, wearLook); }
+  drawPicked();
+}
+function wearLook(look) {
+  const a = oAgent(); if (!a) return; if (look) { a.look = look; oTurn.set(look); drawOffice(); } $('#o-err').textContent = '';
+  // One save at a time, in order, so the last choice is the one that stays.
+  oSave = (oSave || Promise.resolve()).then(() => api('/agents/' + encodeURIComponent(a.id), { method: 'POST', body: { look } })).then(r => { if (!look) { a.look = r.look; if (oPicked === a.id) { oEdit.set(r.look); oTurn.set(r.look); } drawOffice(); } }, e => { if (oPicked === a.id) $('#o-err').textContent = 'The look was not saved. ' + e.message; });
+}
+$('#o-close').onclick = () => pickAgent(null);
+$('#o-mix').onclick = () => { const l = HeronOffice.shuffle(); oEdit.set(l); wearLook(l); };
+$('#o-first').onclick = () => wearLook(null);
+$('#o-open').onclick = () => { const a = oAgent(); if (busy && !team) $('#o-err').textContent = 'Heron is still replying in another conversation. Stop it first, or wait.'; else openSession(a.session_id); };
+$('#o-talk').onclick = () => { const a = oAgent(); startNew(); if (!current && a.id !== 'heron') { input.value = `@${a.name} `; grow(); } };
 
 // ----- start -----
 (async () => {

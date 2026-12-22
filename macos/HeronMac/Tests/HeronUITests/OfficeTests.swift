@@ -1,0 +1,219 @@
+import XCTest
+import SwiftUI
+import simd
+import HeronCore
+@testable import HeronUI
+
+/// The Office page: what it reads from the core, where it puts each agent, and saving a look.
+@MainActor
+final class OfficeTests: XCTestCase {
+    private nonisolated static let answer = Data(#"""
+    {"agents":[
+      {"id":"heron","name":"Heron","look":{"body":"heron","color":"slate","outfit":"clay","skin":"s2","hat":"none","glasses":"none","desk":"plant"},"saved":true,"state":"talking","session_id":"t1","tool":null,"detail":null,"team":true,"outside":false},
+      {"id":"mango","name":"Mango","look":{"body":"robot","color":"reed","outfit":"sky","skin":"s2","hat":"headphones","glasses":"none","desk":"lamp"},"saved":true,"state":"waiting","session_id":"t1","tool":"write_file","detail":"src/switch.css","team":true,"outside":false},
+      {"id":"ada","name":"Ada","look":{"body":"person","color":"night","outfit":"rose","skin":"s3","hat":"none","glasses":"round","desk":"books"},"saved":true,"state":"working","session_id":"s2","tool":"edit_file","detail":"notes/plan.md","team":false,"outside":true},
+      {"id":"juno","name":"Juno","look":{"body":"cat","color":"rose","outfit":"lagoon","skin":"s2","hat":"party","glasses":"shades","desk":"duck"},"saved":true,"state":"idle","session_id":null,"tool":null,"detail":null,"team":false,"outside":false},
+      {"id":"account:x","name":"Gemini","look":{"body":"robot","color":"cream","outfit":"clay"},"saved":false,"state":"dancing","session_id":"t1","tool":null,"detail":null,"team":true,"outside":false}],
+     "board":{"session_id":"t1","title":"Add a dark mode switch","busy":true,"tasks":[
+      {"title":"Build the switch","owner":"Mango","state":"doing"},{"title":"Check the colours","owner":"Heron","state":"done"}]}}
+    """#.utf8)
+
+    private func makeModel() async throws -> (PreviewCoreClient, AppModel) {
+        let client = PreviewCoreClient(endpoint: CoreEndpoint(port: 1, token: "t", backgroundOwner: true, version: "test"), now: Date(timeIntervalSince1970: 1_795_003_200))
+        client.interceptOffice { request in request == .now ? Self.answer : Data("{}".utf8) }
+        return (client, AppModel(client: client, preferences: DisplayPreferences(defaults: TestDefaults.make()), userFirstName: "Sam"))
+    }
+
+    private func settle(_ stage: OfficeStage, seconds: Float) {
+        for _ in 0..<Int(seconds * 30) { stage.frame(1 / 30) }
+    }
+
+    func test_officeIsItsOwnPageRightAfterAgentsAndTakesNoShortcut() async throws {
+        let pages = Destination.allCases
+        XCTAssertEqual(pages.firstIndex(of: .office), pages.firstIndex(of: .agents).map { $0 + 1 })
+        XCTAssertEqual(Destination.office.title, "Office")
+        XCTAssertNil(Destination.office.shortcutDigit)
+        XCTAssertEqual(Destination.runs.shortcutDigit, 9)
+    }
+
+    func test_theCoresAnswerIsReadAndAnUnknownStateIsFree() async throws {
+        let (_, model) = try await makeModel()
+        await model.office.load()
+        XCTAssertEqual(model.office.loadState, .loaded)
+        XCTAssertEqual(model.office.now.agents.map(\.state), [.talking, .waiting, .working, .idle, .idle])
+        XCTAssertEqual(model.office.now.agents[4].look.desk, "plant", "a missing choice is the plain one")
+        XCTAssertEqual(model.office.now.board?.tasks.count, 2)
+        XCTAssertEqual(OfficeWords.tag(model.office.now.agents[1]), "Wants to write a file")
+        XCTAssertEqual(OfficeWords.tag(model.office.now.agents[2]), "Editing plan.md")
+        XCTAssertTrue(OfficeWords.sentence(model.office.now.agents[2]).contains("outside"))
+    }
+
+    func test_aLookIsWornAtOnceAndSavedOnTheAgent() async throws {
+        let (client, model) = try await makeModel()
+        let sent = Sent()
+        client.interceptOffice { request in
+            if case .wear = request { await sent.add(request); throw CoreError.failed("disk full") }
+            return Self.answer
+        }
+        await model.office.load()
+        model.office.pickedID = "juno"
+        var look = try XCTUnwrap(model.office.picked?.look)
+        look.hat = "cap"
+        await model.office.wear(look)
+        let asked = await sent.all
+        XCTAssertEqual(asked, [.wear(agent: "juno", look)])
+        XCTAssertNotNil(model.office.lookError, "a look that was not saved says so")
+        XCTAssertEqual(model.office.picked?.look.hat, "party", "and the saved one is back")
+        model.office.pickedID = "account:x"
+        await model.office.wear(look)
+        let after = await sent.all
+        XCTAssertEqual(after.count, 1, "a model that is not a saved agent can't be dressed")
+    }
+
+    func test_agentsGoWhereTheirWorkIs() async throws {
+        let (_, model) = try await makeModel()
+        await model.office.load()
+        let stage = OfficeStage(night: false, still: false)
+        var now = model.office.now
+        stage.update(now)
+        settle(stage, seconds: 1)
+        XCTAssertTrue(stage.room.waits.contains(try XCTUnwrap(stage.whereabouts(of: "mango")?.spot)), "who needs you is on the mat")
+        XCTAssertTrue(stage.room.seats.contains(try XCTUnwrap(stage.whereabouts(of: "heron")?.spot)), "a team is at its table")
+        XCTAssertTrue(stage.room.desks.map(\.spot).contains(try XCTUnwrap(stage.whereabouts(of: "ada")?.spot)), "work is done at a desk")
+        XCTAssertTrue(stage.room.rests.contains(try XCTUnwrap(stage.whereabouts(of: "juno")?.spot)), "the free ones rest")
+
+        now.agents[1].state = .working
+        now.agents[2].state = .waiting
+        stage.update(now)
+        XCTAssertTrue(try XCTUnwrap(stage.whereabouts(of: "ada")?.walks), "she walks there")
+        settle(stage, seconds: 14)
+        let ada = try XCTUnwrap(stage.whereabouts(of: "ada"))
+        XCTAssertFalse(ada.walks)
+        XCTAssertEqual(simd_distance(ada.at, try XCTUnwrap(ada.spot?.at)), 0, accuracy: 0.01)
+        XCTAssertTrue(stage.room.waits.contains(try XCTUnwrap(ada.spot)))
+        XCTAssertTrue(stage.room.seats.contains(try XCTUnwrap(stage.whereabouts(of: "mango")?.spot)))
+    }
+
+    func test_reducedMotionPutsEveryoneInPlaceAndThenStaysStill() async throws {
+        let (_, model) = try await makeModel()
+        await model.office.load()
+        let stage = OfficeStage(night: false, still: true)
+        stage.update(model.office.now)
+        stage.frame(1 / 60)
+        XCTAssertFalse(stage.stale, "nothing is left to draw")
+        XCTAssertFalse(stage.isBusy)
+        let juno = try XCTUnwrap(stage.whereabouts(of: "juno"))
+        settle(stage, seconds: 90)
+        XCTAssertEqual(stage.whereabouts(of: "juno")?.at, juno.at, "no one wanders")
+    }
+
+    func test_thereIsAWayBetweenAllPlacesAndItGoesRoundTheFurniture() {
+        let room = OfficeRoom(rows: 3, night: false)
+        let spots = room.desks.map(\.spot) + room.seats + room.rests + room.waits
+        let start = room.waits[0].from
+        for spot in spots {
+            let way = room.paths.way(from: start, to: spot.from)
+            if simd_distance(start, spot.from) > 0.5 { XCTAssertFalse(way.isEmpty, "no way to \(spot.from)") }
+            var from = way.first ?? start
+            for to in way.dropFirst() {
+                for step in 0...20 { XCTAssertTrue(room.paths.isOpen(from + (to - from) * (Float(step) / 20)), "through the furniture near \(to)") }
+                from = to
+            }
+        }
+    }
+
+    func test_shapesFaceOutwards() {
+        let shape = OfficeShape()
+        shape.box(1, 1, 1, .slate, 0, 0, 0)
+        shape.ball(1, .slate, 0, 0, 0)
+        shape.cylinder(0.5, 0.7, 1, .slate, 0, 0, 0)
+        shape.pill(0.3, 0.5, .slate, 0, 0, 0)
+        XCTAssertEqual(shape.points.count, shape.normals.count)
+        var i = 0
+        while i < shape.indices.count {
+            let a = Int(shape.indices[i]), b = Int(shape.indices[i + 1]), c = Int(shape.indices[i + 2])
+            let face = simd_cross(shape.points[b] - shape.points[a], shape.points[c] - shape.points[a])
+            XCTAssertGreaterThan(simd_dot(face, shape.points[a] + shape.points[b] + shape.points[c]), 0)
+            i += 3
+        }
+    }
+
+    // MARK: Pictures for a reviewer, when `HERON_PROOF_DIR` names a folder
+
+    private func proofDir() throws -> URL {
+        guard let path = ProcessInfo.processInfo.environment["HERON_PROOF_DIR"], !path.isEmpty else { throw XCTSkip("HERON_PROOF_DIR is not set") }
+        let url = URL(fileURLWithPath: path, isDirectory: true)
+        try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+        return url
+    }
+
+    func test_renderTheRoom() async throws {
+        let dir = try proofDir()
+        let (_, model) = try await makeModel()
+        await model.office.load()
+        for dark in [false, true] {
+            let theme = HeronTheme.resolve(theme: .dusk, accent: .system, isDark: dark)
+            for picked in [nil, "mango", "ada", "juno"] as [String?] {
+                let canvas = OfficeCanvas(night: dark, still: false)
+                canvas.frame = CGRect(x: 0, y: 0, width: 1200, height: 760)
+                let window = NSWindow(contentRect: canvas.frame, styleMask: [.borderless], backing: .buffered, defer: false)
+                window.contentView = canvas
+                canvas.layoutSubtreeIfNeeded()
+                canvas.show(model.office.now, picked: picked, cardWidth: picked == nil ? 0 : 346, theme: theme, still: false)
+                let image = canvas.photograph(settled: 3)
+                let rep = try XCTUnwrap(image.tiffRepresentation.flatMap(NSBitmapImageRep.init(data:)))
+                let png = try XCTUnwrap(rep.representation(using: .png, properties: [:]))
+                try png.write(to: dir.appendingPathComponent("room-\(dark ? "night" : "day")-\(picked ?? "all").png"))
+                canvas.stop()
+            }
+        }
+    }
+
+    /// The app's sidebar with the Office page beside it. Drawn off screen: no window opens and the screen is not read.
+    func test_renderTheOfficePageBesideTheSidebar() async throws {
+        let dir = try proofDir()
+        let (client, model) = try await makeModel()
+        try await client.acceptRiskNotice(version: 3)
+        try await client.setOnboarded()
+        await model.refreshState()
+        model.selection = .office
+        await model.office.load()
+        let size = CGSize(width: 1240, height: 780)
+        for dark in [false, true] {
+            let theme = HeronTheme.resolve(theme: .dusk, accent: .system, isDark: dark)
+            for picked in [nil, "mango"] as [String?] {
+                model.office.pickedID = picked
+                let page = HStack(spacing: 0) {
+                    SidebarView(model: model).frame(width: 240)
+                    DestinationView(model: model).background(theme.surface)
+                }
+                .environment(\.colorScheme, dark ? .dark : .light)
+                .environment(\.heronTheme, theme)
+                .frame(width: size.width, height: size.height)
+                .background(theme.window)
+                let hosted = Snapshot.makeHosted(page, size: size, dark: dark)
+                Snapshot.settle(hosted.view)
+                let canvas = try XCTUnwrap(find(OfficeCanvas.self, in: hosted.view), "the Office page has no room")
+                canvas.holdStill(settled: 3)
+                Snapshot.settle(hosted.view)
+                let rep = try XCTUnwrap(hosted.view.bitmapImageRepForCachingDisplay(in: hosted.view.bounds))
+                hosted.view.cacheDisplay(in: hosted.view.bounds, to: rep)
+                let png = try XCTUnwrap(rep.representation(using: .png, properties: [:]))
+                try png.write(to: dir.appendingPathComponent("page-\(dark ? "night" : "day")-\(picked ?? "all").png"))
+                canvas.stop()
+                withExtendedLifetime(hosted) {}
+            }
+        }
+    }
+
+    private func find<V: NSView>(_ kind: V.Type, in view: NSView) -> V? {
+        if let hit = view as? V { return hit }
+        for child in view.subviews { if let hit = find(kind, in: child) { return hit } }
+        return nil
+    }
+}
+
+private actor Sent {
+    private(set) var all: [OfficeRequest] = []
+    func add(_ request: OfficeRequest) { all.append(request) }
+}
