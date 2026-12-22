@@ -1,20 +1,17 @@
-//! Fill a login from the macOS Keychain or the 1Password CLI.
+//! Field rules and vault parsing for filling a login from the macOS Keychain or the 1Password CLI.
 //!
-//! The model names an account. It never sends the secret. The secret is read
-//! on this computer, typed into the page, and stripped from anything handed back.
+//! The model names a saved login id (see [`crate::login_broker`]). It never sends the secret and
+//! never names a vault item. The secret is read on this computer, typed into the page, and
+//! stripped from anything handed back.
 
+use crate::login_broker::{Secret, VaultItem, VaultLogin};
 use serde_json::Value;
+use zeroize::Zeroizing;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LoginField {
     Username,
     Password,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Login {
-    pub username: String,
-    pub password: String,
 }
 
 /// A vault command. The secret is not one of the arguments.
@@ -49,7 +46,7 @@ pub fn login_field(raw: Option<&str>) -> Result<LoginField, &'static str> {
 pub fn reject_secret_args(args: &Value) -> Result<(), &'static str> {
     for key in ["password", "secret", "text", "value", "passwd"] {
         if args.get(key).map(|v| !v.is_null()).unwrap_or(false) {
-            return Err("Don't put the secret in the request. Name the account and Heron reads it from the Keychain or 1Password.");
+            return Err("Don't put the secret in the request. Name the saved login and Heron reads it from the Keychain or 1Password.");
         }
     }
     Ok(())
@@ -89,29 +86,46 @@ pub fn fill_allowed(kind: &str, auto: &str, field: LoginField) -> Result<(), &'s
     }
 }
 
-pub fn keychain_command(account: &str) -> Result<VaultCommand, &'static str> {
-    let account = check_account(account)?;
-    Ok(VaultCommand { program: "/usr/bin/security", args: vec!["find-generic-password".into(), "-s".into(), account, "-g".into()] })
+/// The command that reads one registry item. Every name is checked, and none is the secret.
+pub fn vault_command(item: &VaultItem) -> Result<VaultCommand, &'static str> {
+    match item {
+        VaultItem::Keychain { service, account } => {
+            let mut args = vec!["find-generic-password".to_string(), "-s".into(), check_account(service)?];
+            if let Some(account) = account {
+                args.extend(["-a".to_string(), check_account(account)?]);
+            }
+            args.push("-g".into());
+            Ok(VaultCommand { program: "/usr/bin/security", args })
+        }
+        VaultItem::OnePassword { item, vault } => {
+            let mut args = vec!["item".to_string(), "get".into(), check_account(item)?];
+            if let Some(vault) = vault {
+                args.extend(["--vault".to_string(), check_account(vault)?]);
+            }
+            args.extend(["--format".to_string(), "json".into()]);
+            Ok(VaultCommand { program: "op", args })
+        }
+    }
 }
 
-pub fn onepassword_command(account: &str) -> Result<VaultCommand, &'static str> {
-    let account = check_account(account)?;
-    Ok(VaultCommand { program: "op", args: vec!["item".into(), "get".into(), account, "--format".into(), "json".into()] })
+fn login(username: String, password: String) -> Option<VaultLogin> {
+    let (username, password) = (Secret::new(username), Secret::new(password));
+    if password.is_empty() { None } else { Some(VaultLogin { username, password }) }
 }
 
 /// `security -g` writes the password and account on its standard error.
-pub fn parse_keychain(stderr: &str) -> Option<Login> {
+pub fn parse_keychain(stderr: &str) -> Option<VaultLogin> {
     let password = quoted_after(stderr, "password:")?;
     let username = quoted_after(stderr, "\"acct\"<blob>=").unwrap_or_default();
-    if password.is_empty() { None } else { Some(Login { username, password }) }
+    login(username, password)
 }
 
 /// `op item get --format json`.
-pub fn parse_onepassword(stdout: &str) -> Option<Login> {
+pub fn parse_onepassword(stdout: &str) -> Option<VaultLogin> {
     let value: Value = serde_json::from_str(stdout).ok()?;
     let fields = value.get("fields")?.as_array()?;
-    let mut username = String::new();
-    let mut password = String::new();
+    let mut username = Zeroizing::new(String::new());
+    let mut password = Zeroizing::new(String::new());
     for field in fields {
         let purpose = field.get("purpose").and_then(|v| v.as_str()).unwrap_or("");
         let label = field.get("label").and_then(|v| v.as_str()).unwrap_or("");
@@ -121,12 +135,12 @@ pub fn parse_onepassword(stdout: &str) -> Option<Login> {
             continue;
         }
         if purpose.eq_ignore_ascii_case("PASSWORD") || label.eq_ignore_ascii_case("password") || id.eq_ignore_ascii_case("password") {
-            password = got.to_string();
+            *password = got.to_string();
         } else if purpose.eq_ignore_ascii_case("USERNAME") || label.eq_ignore_ascii_case("username") || id.eq_ignore_ascii_case("username") {
-            username = got.to_string();
+            *username = got.to_string();
         }
     }
-    if password.is_empty() { None } else { Some(Login { username, password }) }
+    login(std::mem::take(&mut *username), std::mem::take(&mut *password))
 }
 
 fn quoted_after(text: &str, marker: &str) -> Option<String> {
@@ -149,14 +163,6 @@ fn quoted_after(text: &str, marker: &str) -> Option<String> {
     None
 }
 
-pub fn value_for(login: &Login, field: LoginField) -> Result<&str, &'static str> {
-    match field {
-        LoginField::Password => Ok(login.password.as_str()),
-        LoginField::Username if !login.username.is_empty() => Ok(login.username.as_str()),
-        LoginField::Username => Err("That login has no username."),
-    }
-}
-
 /// Remove the secret from text that might be shown to the model.
 pub fn redact(text: &str, secret: &str) -> String {
     if secret.is_empty() {
@@ -165,43 +171,15 @@ pub fn redact(text: &str, secret: &str) -> String {
     text.replace(secret, "[redacted]")
 }
 
-pub fn filled_note(account: &str, field: LoginField, page: &str, secret: &str) -> String {
-    let which = match field {
+pub fn field_name(field: LoginField) -> &'static str {
+    match field {
         LoginField::Password => "password",
         LoginField::Username => "username",
-    };
-    format!("Filled the {which} for {account} from this computer. The secret is not in this reply.\n{}", redact(page, secret))
-}
-
-/// Read a login. Tests supply one. A release build tries the Keychain, then 1Password.
-pub fn read_login(account: &str) -> Result<Login, String> {
-    let account = check_account(account).map_err(|e| e.to_string())?;
-    #[cfg(test)]
-    {
-        let _ = account;
-        Err("no login is set for this test".into())
-    }
-    #[cfg(not(test))]
-    {
-        if let Some(login) = read_command(&keychain_command(&account)?, true) {
-            return Ok(login);
-        }
-        if let Some(login) = read_command(&onepassword_command(&account)?, false) {
-            return Ok(login);
-        }
-        Err("No saved login for that account in the Keychain or 1Password. Nothing was typed.".into())
     }
 }
 
-#[cfg(not(test))]
-fn read_command(command: &VaultCommand, keychain: bool) -> Option<Login> {
-    let output = std::process::Command::new(command.program).args(&command.args).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).output().ok()?;
-    if !output.status.success() && keychain {
-        return None;
-    }
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    if keychain { parse_keychain(&stderr) } else { parse_onepassword(&stdout) }
+pub fn filled_note(label: &str, site: &str, field: LoginField, page: &str, secret: &str) -> String {
+    format!("Filled the {} for {label} on {site} from this computer. The secret is not in this reply.\n{}", field_name(field), redact(page, secret))
 }
 
 #[cfg(test)]
@@ -214,12 +192,16 @@ mod tests {
     #[test]
     fn the_vault_command_does_not_carry_the_secret() {
         let account = "example.com";
-        for command in [keychain_command(account).unwrap(), onepassword_command(account).unwrap()] {
+        let keychain = VaultItem::Keychain { service: account.into(), account: Some("ada".into()) };
+        let op = VaultItem::OnePassword { item: account.into(), vault: Some("Work".into()) };
+        for command in [vault_command(&keychain).unwrap(), vault_command(&op).unwrap()] {
             assert!(!command.args.iter().any(|a| a.contains(SECRET)), "{command:?}");
             assert_eq!(command.args.iter().filter(|a| a.as_str() == account).count(), 1);
         }
-        assert!(keychain_command("secret\nline").is_err());
-        assert!(keychain_command("-leading").is_err());
+        assert_eq!(vault_command(&keychain).unwrap().args, ["find-generic-password", "-s", "example.com", "-a", "ada", "-g"]);
+        assert!(vault_command(&VaultItem::Keychain { service: "secret\nline".into(), account: None }).is_err());
+        assert!(vault_command(&VaultItem::OnePassword { item: "-leading".into(), vault: None }).is_err());
+        assert!(vault_command(&VaultItem::Keychain { service: "ok".into(), account: Some("-a".into()) }).is_err());
         assert_eq!(account_label("secret\nline"), "saved login");
     }
 
@@ -227,15 +209,17 @@ mod tests {
     fn parsers_find_the_login_and_redact_hides_it() {
         let keychain = format!("\"acct\"<blob>=\"ada@example.com\"\npassword: \"{SECRET}\"");
         let login = parse_keychain(&keychain).unwrap();
-        assert_eq!(login.username, "ada@example.com");
-        assert_eq!(login.password, SECRET);
+        assert_eq!(login.username.expose(), "ada@example.com");
+        assert_eq!(login.password.expose(), SECRET);
         let op = json!({"fields": [
             {"purpose": "USERNAME", "value": "ada@example.com"},
             {"purpose": "PASSWORD", "value": SECRET}
         ]});
-        assert_eq!(parse_onepassword(&op.to_string()).unwrap(), login);
+        let other = parse_onepassword(&op.to_string()).unwrap();
+        assert_eq!((other.username.expose(), other.password.expose()), (login.username.expose(), login.password.expose()));
+        assert!(parse_keychain("password: \"\"").is_none());
         let page = format!("Welcome back. The field shows {SECRET} now.");
-        let note = filled_note("example.com", LoginField::Password, &page, SECRET);
+        let note = filled_note("Work", "https://example.com", LoginField::Password, &page, SECRET);
         assert!(!note.contains(SECRET));
         assert!(note.contains("[redacted]"));
         assert!(note.contains("not in this reply"));

@@ -93,6 +93,22 @@ final class CoreClientTests: XCTestCase {
         try XCTUnwrap(JSONSerialization.jsonObject(with: Data(try XCTUnwrap(seen.body).utf8)) as? [String: Any])
     }
 
+    func testSuggestionsShowTheListThatLoadedWhenTheOtherFails() async throws {
+        let card = #"[{"id":9,"ts":1795000100,"kind":"prep_meeting","class":"direct","title":"Prepare","why":"Soon","status":"new","evidence":[],"params":{},"expires_at":null,"answered_at":null,"reason":null,"session_id":null}]"#
+        let legacy = #"[{"id":2,"ts":1795000000,"title":"Tidy","why":"Full","prompt":"Tidy","status":"new","result":null,"session_id":null}]"#
+        var client = makeClient { $0.query?.contains("catalog") == true ? .init(500, json: "{}") : .init(200, json: legacy) }
+        var ids = try await client.suggestions().map(\.id)
+        XCTAssertEqual(ids, [2], "the card request failed, the older list still shows")
+        client = makeClient { $0.query?.contains("catalog") == true ? .init(200, json: card) : .init(500, json: "{}") }
+        ids = try await client.suggestions().map(\.id)
+        XCTAssertEqual(ids, [9], "the older request failed, the cards still show")
+        client = makeClient { _ in .init(500, json: "{}") }
+        do {
+            _ = try await client.suggestions()
+            XCTFail("both lists failing must throw")
+        } catch {}
+    }
+
     func testEveryRequestCarriesTheToken() async throws {
         let state = try Fixtures.text("state.json")
         let client = makeClient { _ in .init(200, json: state) }
@@ -468,6 +484,23 @@ final class CoreClientTests: XCTestCase {
         XCTAssertEqual(StubProtocol.seen[3].path, "/api/agents/mango")
     }
 
+    func test_editingAnAgentSendsItsModelOnlyWhenAsked() async throws {
+        let one = #"{"id":"mango","name":"Mango","call_names":["Mango"],"instructions":"","mode_ceiling":"ask","voice":{"engine":"kokoro","voice_id":"af_heart"},"model":"claude-haiku"}"#
+        let client = makeClient { _ in .init(200, json: one) }
+        let edited = try await client.editAgent(id: "mango", instructions: "", ceiling: .ask, voice: nil, model: "claude-haiku")
+        XCTAssertEqual(edited.model, "claude-haiku")
+        XCTAssertEqual(try body(StubProtocol.seen[0])["model"] as? String, "claude-haiku")
+        _ = try await client.editAgent(id: "mango", instructions: "", ceiling: .ask, voice: nil, model: "")
+        XCTAssertEqual(try body(StubProtocol.seen[1])["model"] as? String, "", "an empty name clears the pin")
+        _ = try await client.editAgent(id: "mango", instructions: "", ceiling: .ask)
+        XCTAssertNil(try body(StubProtocol.seen[2])["model"], "an edit that says nothing about the model keeps it")
+    }
+
+    func test_anAgentWithoutAModelDecodesAsSameAsHeron() throws {
+        let agents = try CoreWire.agents(Data(#"[{"id":"heron","name":"Heron","call_names":["heron"],"instructions":"","mode_ceiling":"ask","model":null},{"id":"mango","name":"Mango","call_names":[],"instructions":"","mode_ceiling":"ask"},{"id":"lux","name":"Lux","call_names":[],"instructions":"","mode_ceiling":"ask","model":""}]"#.utf8))
+        XCTAssertEqual(agents.map(\.model), [nil, nil, nil])
+    }
+
     func testSendMessageIntoAnExistingConversation() async throws {
         let sse = "id: 1\ndata: {\"seq\":1,\"session_id\":\"abc\",\"run_id\":\"r\",\"type\":\"session\",\"id\":\"abc\"}\n\n"
         let client = makeClient { _ in .init(200, json: sse, contentType: "text/event-stream") }
@@ -527,6 +560,37 @@ final class CoreClientTests: XCTestCase {
         XCTAssertEqual(try body(seen[4])["due"] as? String, "2026-11-30")
     }
 
+    /// B8: the core lists cards only on `?catalog=1`, and a card has no `prompt`.
+    func testSuggestionCardsAreListedFromTheCatalogBesideTheOldList() async throws {
+        let card = #"{"id":9,"ts":1795000100,"kind":"draft_reply","class":"run","title":"Draft a reply to Ana","why":"She asked for the numbers.","status":"new","evidence":[],"params":{}}"#
+        let legacy = #"{"id":2,"ts":1795000000,"title":"Tidy","why":"Downloads is full","prompt":"Tidy Downloads","status":"new","result":null,"session_id":null}"#
+        let client = makeClient { $0.query == "catalog=1" ? .init(200, json: "[\(card)]") : .init(200, json: "[\(legacy)]") }
+        let listed = try await client.suggestions()
+        XCTAssertEqual(StubProtocol.seen.map(\.path), ["/api/suggestions", "/api/suggestions"])
+        XCTAssertTrue(StubProtocol.seen.contains { $0.query == "catalog=1" })
+        XCTAssertEqual(listed.map(\.id), [9, 2], "newest first")
+        XCTAssertEqual(listed[0].cardClass, "run")
+        XCTAssertEqual(listed[0].prompt, "", "the core never sends a card's brief")
+        XCTAssertNil(listed[1].cardClass)
+    }
+
+    /// A core that does not know `catalog` answers both requests with the old list.
+    func testSuggestionsAreNotListedTwiceByACoreWithoutCards() async throws {
+        let legacy = #"[{"id":2,"ts":1795000000,"title":"Tidy","why":"Downloads is full","prompt":"Tidy Downloads","status":"new"}]"#
+        let client = makeClient { _ in .init(200, json: legacy) }
+        let listed = try await client.suggestions()
+        XCTAssertEqual(listed.map(\.id), [2])
+    }
+
+    /// B8: approving is the only answer that starts a card's work; the core answers with its conversation.
+    func testSuggestionApproveIsSentAndReturnsTheConversation() async throws {
+        let client = makeClient { _ in .init(200, json: #"{"status":"approved","session_id":"s-9","run_id":"r-1"}"#) }
+        let session = try await client.answerSuggestion(id: 9, answer: .approve)
+        XCTAssertEqual(session, "s-9")
+        XCTAssertEqual(StubProtocol.seen.map(\.path), ["/api/suggestions/9"])
+        XCTAssertEqual(try body(StubProtocol.seen[0])["action"] as? String, "approve")
+    }
+
     func testCLIModelIsSavedAsCliModel() async throws {
         let client = makeClient { _ in .init(200, json: "{}") }
         try await client.setCLIModel("opencode/deepseek-v4.1-flash-free")
@@ -582,6 +646,38 @@ final class CoreClientTests: XCTestCase {
         let client = makeClient { seen in seen.path == "/api/providers" ? .init(200, json: providers) : .init(200, json: settings) }
         let list = try await client.providers()
         XCTAssertEqual(list.first { $0.id == "claude-cli" }?.loginCommand, "claude auth login")
+    }
+
+    func testProvidersCarryTheCoresInstallOffer() async throws {
+        let providers = try Fixtures.text("providers.json")
+        let settings = try Fixtures.text("settings.json")
+        let client = makeClient { seen in seen.path == "/api/providers" ? .init(200, json: providers) : .init(200, json: settings) }
+        let list = try await client.providers()
+        XCTAssertEqual(list.first { $0.id == "claude-cli" }?.install, .command("npm install -g @anthropic-ai/claude-code@2.1.352", viaHomebrew: false, runsInstallScripts: true))
+        XCTAssertEqual(list.first { $0.id == "codex-cli" }?.install, .command("npm install -g --ignore-scripts @openai/codex@0.179.0", viaHomebrew: false, runsInstallScripts: false))
+        XCTAssertEqual(list.first { $0.id == "cursor-cli" }?.install, .page(URL(string: "https://cursor.com/cli")!))
+        XCTAssertEqual(list.first { $0.id == "custom-cli" }?.install, InstallOffer.none)
+    }
+
+    func testPageOffersMustBeHTTPS() {
+        XCTAssertEqual(CoreWire.installOffer(("page", nil, "http://example.com", nil)), .none)
+        XCTAssertEqual(CoreWire.installOffer(("page", nil, "file:///etc/passwd", nil)), .none)
+        XCTAssertEqual(CoreWire.installOffer(("npm", nil, nil, nil)), .none)
+        XCTAssertEqual(CoreWire.installOffer(("npm", "npm install -g --ignore-scripts pkg@1.0.0", nil, false)), .command("npm install -g --ignore-scripts pkg@1.0.0", viaHomebrew: false, runsInstallScripts: false))
+        XCTAssertEqual(CoreWire.installOffer(("npm", "npm install -g pkg@1.0.0", nil, true)), .command("npm install -g pkg@1.0.0", viaHomebrew: false, runsInstallScripts: true))
+    }
+
+    func testInstallRoutes() async throws {
+        let client = makeClient { seen in
+            if seen.method == "GET" { return .init(200, json: #"{"job":1,"lines":["a"],"next":1,"dropped":false,"done":true,"exit_code":0,"error":null,"installed":true}"#) }
+            return seen.method == "POST" ? .init(202, json: #"{"job":1}"#) : .init(204, json: "")
+        }
+        try await client.startInstall(providerID: "codex-cli")
+        let status = try await client.installStatus(providerID: "codex-cli", from: 7)
+        try await client.cancelInstall(providerID: "codex-cli")
+        let seen = StubProtocol.seen
+        XCTAssertEqual(seen.map { "\($0.method) \($0.path)" }, ["POST /api/providers/codex-cli/install", "GET /api/providers/codex-cli/install", "DELETE /api/providers/codex-cli/install"])
+        XCTAssertEqual(status, InstallJobStatus(lines: ["a"], next: 1, done: true, exitCode: 0, installed: true))
     }
 
     func testSettingsStillLoadWhenTheConnectionRoutesFail() async throws {

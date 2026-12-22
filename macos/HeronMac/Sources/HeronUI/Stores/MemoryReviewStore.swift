@@ -27,6 +27,10 @@ public final class MemoryReviewStore {
     public var isFinished: Bool { current == nil }
     public var remaining: Int { max(0, queue.count - index) }
     public var waitingCount: Int { queue.dropFirst(index).filter { !$0.confirmed }.count }
+    /// How many of those waiting the core marks as outside content.
+    public var waitingOutsideCount: Int {
+        queue.dropFirst(index).filter { !$0.confirmed && $0.outside }.count
+    }
 
     /// Loads the memories in this scope, the waiting ones first, and opens the first.
     public func start() async {
@@ -106,7 +110,7 @@ public final class MemoryReviewStore {
         var newID = m.id
         guard await act({ newID = try await client.reviseMemory(id: m.id, content: text) }) else { return }
         queue[index] = Memory(id: newID, kind: m.kind, content: text, source: m.confirmed ? "user" : m.source,
-                              confirmed: m.confirmed, uses: m.uses, createdAt: m.createdAt)
+                              confirmed: m.confirmed, uses: m.uses, createdAt: m.createdAt, outside: m.confirmed ? false : m.outside)
         await openCurrent()
     }
 

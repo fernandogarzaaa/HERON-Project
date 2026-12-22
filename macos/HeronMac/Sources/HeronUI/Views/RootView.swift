@@ -28,6 +28,7 @@ public struct RootView: View {
         HeronThemed(preferences: model.preferences) {
             RootContent(model: model)
         }
+        .environment(\.heronURLOpener, model.urlOpener)
     }
 }
 
@@ -74,6 +75,7 @@ struct StartingView: View {
 struct MainView: View {
     @Bindable var model: AppModel
     @Environment(\.heronTheme) private var theme
+    @Environment(\.heronURLOpener) private var opener
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var showsLearnMore = false
 
@@ -124,13 +126,26 @@ struct MainView: View {
             }
             if let block = model.voice.block {
                 BannerView(kind: .warning, text: block.message, actionTitle: block.actionTitle, action: {
-                    if let url = block.settingsURL { NSWorkspace.shared.open(url) }
+                    if let url = block.settingsURL { opener.open(url) }
                 }, onDismiss: { model.voice.dismissBlock() })
+            }
+            if let waiting = model.browserHandoff.waiting {
+                BannerView(kind: .warning,
+                           text: "\(BrowserHandoffCopy.title). \(BrowserHandoffCopy.body(waiting))"
+                               + (model.browserHandoff.error.map { " \($0)" } ?? ""),
+                           actionTitle: model.browserHandoff.isHandingBack ? nil : BrowserHandoffCopy.handBack,
+                           action: { Task { await model.browserHandoff.handBack() } })
+                    .accessibilityIdentifier("browser-handoff-card")
             }
             if model.paused {
                 BannerView(kind: .warning,
                            text: "Heron is paused. It starts nothing on its own until you resume it. You can still ask it for things.",
                            actionTitle: "Resume", action: { Task { await model.setPaused(false) } })
+            }
+            if model.coreStatus == .upgrading {
+                BannerView(kind: .info, text: "Starting Heron… (this can take a while after an update)",
+                           actionTitle: "Restart", action: { model.restartCore?() },
+                           secondaryTitle: "Quit", secondaryAction: { NSApp.terminate(nil) })
             }
             if model.coreStatus == .restarted && !model.dismissedRestartBanner {
                 BannerView(kind: .info, text: "Heron restarted its core. If a reply was cut off, send it again.",
@@ -238,6 +253,7 @@ struct DestinationView: View {
         case .activity: ActivityView(model: model)
         case .agents: AgentsView(model: model)
         case .runs: RunsView(model: model)
+        case .evolution: EvolutionView(model: model)
         }
     }
 }
@@ -252,6 +268,7 @@ struct SidebarView: View {
     @State private var renaming: SessionSummary?
     @State private var renameDraft = ""
     @State private var deleting: SessionSummary?
+    @State private var confirmingBulkDelete = false
 
     var body: some View {
         List(selection: Binding(get: { Optional(model.selection) }, set: { if let d = $0 { model.go(d) } })) {
@@ -271,7 +288,13 @@ struct SidebarView: View {
             }
             if !model.chat.conversations.isEmpty || model.chat.showsArchived {
                 Section {
-                    ForEach(model.chat.conversations.prefix(8)) { s in conversationRow(s) }
+                    ForEach(model.chat.sidebarConversations) { s in conversationRow(s) }
+                    Button { Task { await model.chat.toggleScheduled() } } label: {
+                        Label(model.chat.showsScheduled ? "Hide scheduled runs" : "Show scheduled runs",
+                              systemImage: model.chat.showsScheduled ? "clock.badge.checkmark" : "clock")
+                            .font(HeronFont.sub).foregroundStyle(theme.ink3)
+                    }
+                    .buttonStyle(.plain)
                     Button { Task { await model.chat.toggleArchived() } } label: {
                         Label(model.chat.showsArchived ? "Hide archived" : "Archived",
                               systemImage: model.chat.showsArchived ? "chevron.down" : "chevron.right")
@@ -287,7 +310,21 @@ struct SidebarView: View {
                     if let error = model.chat.sessionActionError {
                         Text(error).font(HeronFont.sub).foregroundStyle(theme.danger).fixedSize(horizontal: false, vertical: true)
                     }
-                } header: { SectionLabel("Conversations") }
+                    if let summary = model.chat.bulkDeleteSummary {
+                        Text(summary).font(HeronFont.sub).foregroundStyle(theme.ink2).fixedSize(horizontal: false, vertical: true)
+                    }
+                } header: {
+                    HStack {
+                        SectionLabel("Conversations")
+                        Spacer()
+                        Button(model.chat.isSelecting ? "Done" : "Select") {
+                            confirmingBulkDelete = false
+                            if model.chat.isSelecting { model.chat.endSelecting() } else { model.chat.beginSelecting() }
+                        }
+                        .buttonStyle(.plain).font(HeronFont.sub).foregroundStyle(theme.accent)
+                        .help("Choose several conversations to delete. ⌘-click or Shift-click a row does the same.")
+                    }
+                }
             }
             // Talk and hands-free sessions are outside content. They sit apart so they never read as the owner's own work.
             if !model.chat.heardAtDesk.isEmpty {
@@ -319,7 +356,12 @@ struct SidebarView: View {
         .scrollContentBackground(.hidden)
         .background(reduceTransparency ? AnyShapeStyle(theme.sidebar) : AnyShapeStyle(theme.sidebar.opacity(0.88)))
         .safeAreaInset(edge: .top, spacing: 0) { header }
-        .safeAreaInset(edge: .bottom, spacing: 0) { footer }
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            VStack(spacing: 0) {
+                if model.chat.isSelecting { BulkDeleteBar(chat: model.chat, confirming: $confirmingBulkDelete) }
+                footer
+            }
+        }
     }
 
     static func title(_ s: SessionSummary) -> String { s.title.isEmpty ? "New conversation" : s.title }
@@ -329,13 +371,21 @@ struct SidebarView: View {
 
     /// One conversation: click opens it, right-click offers Pin, Rename, Archive and Delete.
     private func conversationRow(_ s: SessionSummary) -> some View {
-        Button { Task { await model.openConversation(s.id) } } label: {
+        let selected = model.chat.selectedIDs.contains(s.id)
+        return Button { rowClicked(s) } label: {
             HStack(spacing: Spacing.s1) {
+                if model.chat.isSelecting {
+                    Image(systemName: selected ? "checkmark.circle.fill" : "circle")
+                        .foregroundStyle(selected ? theme.accent : theme.ink3).accessibilityHidden(true)
+                }
+                if s.isScheduledRun { Image(systemName: "clock").font(HeronFont.sub).foregroundStyle(theme.ink3).accessibilityLabel("Scheduled run") }
                 if s.pinned { Image(systemName: "pin.fill").font(HeronFont.sub).foregroundStyle(theme.ink3).accessibilityLabel("Pinned") }
                 Text(Self.title(s)).lineLimit(1).foregroundStyle(s.archived ? theme.ink3 : theme.ink2)
             }
         }
         .buttonStyle(.plain)
+        .accessibilityAddTraits(selected ? .isSelected : [])
+        .listRowBackground(selected ? RoundedRectangle(cornerRadius: Radius.control, style: .continuous).fill(theme.accentSoft).padding(.horizontal, 6) : nil)
         .contextMenu {
             Button(s.pinned ? "Unpin" : "Pin") { Task { await model.chat.setPinned(s.id, !s.pinned) } }
             Button("Rename…") { renameDraft = s.title; renaming = s }
@@ -343,6 +393,14 @@ struct SidebarView: View {
             Divider()
             Button("Delete…", role: .destructive) { deleting = s }
         }
+    }
+
+    /// A plain click opens. In Select mode it toggles. ⌘-click toggles and Shift-click extends from the last click, in either mode.
+    private func rowClicked(_ s: SessionSummary) {
+        let flags = NSEvent.modifierFlags
+        if flags.contains(.shift) { model.chat.select(s.id, extend: .range) }
+        else if flags.contains(.command) || model.chat.isSelecting { model.chat.select(s.id, extend: .toggle) }
+        else { Task { await model.openConversation(s.id) } }
     }
 
     private var header: some View {
@@ -391,6 +449,8 @@ struct SidebarView: View {
             if let n = model.state?.memories, n > 0 { plain(n) }
         case .tasks:
             if model.tasks.openCount > 0 { plain(model.tasks.openCount) }
+        case .evolution:
+            if model.evolution.readyCount > 0 { plain(model.evolution.readyCount) }
         default: EmptyView()
         }
     }
@@ -421,8 +481,7 @@ public struct HeronCommands: Commands {
         }
         CommandMenu("Go") {
             ForEach(Destination.allCases) { d in
-                Button(d.title) { model.go(d) }
-                    .keyboardShortcut(KeyEquivalent(Character("\(d.shortcutDigit)")), modifiers: .command)
+                destinationButton(d)
             }
         }
         CommandGroup(after: .toolbar) {
@@ -433,5 +492,55 @@ public struct HeronCommands: Commands {
             Button("Smaller Text") { model.preferences.textSize = model.preferences.textSize.smaller() }
                 .keyboardShortcut("-", modifiers: .command)
         }
+    }
+
+    @ViewBuilder
+    private func destinationButton(_ destination: Destination) -> some View {
+        if let digit = destination.shortcutDigit {
+            Button(destination.title) { model.go(destination) }
+                .keyboardShortcut(KeyEquivalent(Character("\(digit)")), modifiers: .command)
+        } else {
+            Button(destination.title) { model.go(destination) }
+        }
+    }
+}
+
+/// Select mode's bottom bar: **Delete N conversations**, then one confirmation that names the count. A pinned conversation
+/// in the selection is left out unless the owner chooses the second button.
+struct BulkDeleteBar: View {
+    let chat: ChatStore
+    @Binding var confirming: Bool
+    @Environment(\.heronTheme) private var theme
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: Spacing.s2) {
+            if let plan = chat.bulkDeletePlan {
+                if confirming {
+                    Text(plan.unpinnedCount > 0 ? plan.title : "Only pinned conversations are selected").font(HeronFont.body.weight(.semibold)).foregroundStyle(theme.ink)
+                    Text(plan.message).font(HeronFont.sub).foregroundStyle(theme.ink2).fixedSize(horizontal: false, vertical: true)
+                    if plan.unpinnedCount > 0 {
+                        Button(plan.buttonTitle) { run(plan, includingPinned: false) }.buttonStyle(HButtonStyle(.danger))
+                    }
+                    if plan.pinnedCount > 0 {
+                        Button(plan.includingPinnedTitle) { run(plan, includingPinned: true) }.buttonStyle(HButtonStyle(.secondary))
+                    }
+                    Button("Cancel") { confirming = false }.buttonStyle(HButtonStyle(.secondary))
+                } else {
+                    Button("Delete \(plan.ids.count) \(plan.ids.count == 1 ? "conversation" : "conversations")…") { confirming = true }
+                        .buttonStyle(HButtonStyle(.danger))
+                }
+            } else {
+                Text("Select conversations to delete. ⌘-click or Shift-click picks several.").font(HeronFont.sub).foregroundStyle(theme.ink3)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .padding(Spacing.s3).frame(maxWidth: .infinity, alignment: .leading)
+        .overlay(alignment: .top) { Rectangle().fill(theme.hairline).frame(height: 1) }
+        .onChange(of: chat.selectedIDs) { _, ids in if ids.isEmpty { confirming = false } }
+    }
+
+    private func run(_ plan: BulkDeletePlan, includingPinned: Bool) {
+        confirming = false
+        Task { await chat.bulkDelete(ids: plan.ids, includingPinned: includingPinned) }
     }
 }

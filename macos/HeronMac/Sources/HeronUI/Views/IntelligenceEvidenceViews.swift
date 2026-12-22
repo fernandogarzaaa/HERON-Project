@@ -7,6 +7,8 @@ struct MemoryExplanationView: View {
     @Environment(\.dismiss) private var dismiss
     @State private var explanation: IntelligenceJSON?
     @State private var error: String?
+    /// The core's history is a list of earlier wordings as plain strings.
+    static func historyText(_ item: IntelligenceJSON) -> String { item.text ?? item["content"].text ?? item.formatted }
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             HStack { Text("Why Heron remembers this").font(.title2); Spacer(); Button("Done") { dismiss() } }
@@ -24,7 +26,7 @@ struct MemoryExplanationView: View {
                     VStack(alignment: .leading, spacing: 10) {
                         if explanation["history"].values.isEmpty { Text("No revision history is available.").foregroundStyle(.secondary) }
                         ForEach(Array(explanation["history"].values.enumerated()), id: \.offset) { _, item in
-                            Text(item["content"].text ?? item.formatted).textSelection(.enabled)
+                            Text(Self.historyText(item)).textSelection(.enabled)
                         }
                     }
                 }
@@ -56,7 +58,7 @@ struct IntelligenceTriggerView: View {
             Form {
                 TextField("Name", text: $name)
                 Picker("Event source", selection: $kind) { ForEach(["file", "email", "calendar", "message"], id: \.self) { Text($0.capitalized).tag($0) } }
-                TextField("Matching pattern", text: $pattern)
+                TextField("Matching pattern (optional)", text: $pattern)
                 TextField("What should Heron do?", text: $prompt, axis: .vertical).lineLimit(3...6)
             }
             if let error { Text(error).foregroundStyle(.red) }
@@ -68,7 +70,10 @@ struct IntelligenceTriggerView: View {
                     do { _ = try await client.intelligence(.createTrigger(name: name, kind: kind, pattern: pattern, prompt: prompt)); created = true }
                     catch { self.error = error.localizedDescription }
                 }
-            }.disabled(busy || created || name.isEmpty || pattern.isEmpty || prompt.isEmpty)
+            }.disabled(!Self.canCreate(name: name, prompt: prompt, busy: busy, created: created))
         }.padding(24).frame(width: 580, height: 440)
+    }
+    static func canCreate(name: String, prompt: String, busy: Bool, created: Bool) -> Bool {
+        !busy && !created && !name.isEmpty && !prompt.isEmpty
     }
 }

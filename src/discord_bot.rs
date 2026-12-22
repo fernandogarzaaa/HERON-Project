@@ -118,6 +118,49 @@ fn heard_from(d: &Value, bot_id: &str) -> Option<Heard> {
     })
 }
 
+/// The channel a thread hangs from, or empty when `channel` is not a thread (Get Channel's `type`
+/// 10, 11 and 12). A text channel's `parent_id` is only its category, which must not widen an allow.
+fn thread_parent(channel: &Value) -> String {
+    match (channel["type"].as_u64(), channel["parent_id"].as_str()) {
+        (Some(10..=12), Some(parent)) => parent.to_string(),
+        _ => String::new(),
+    }
+}
+
+/// A message in a server channel does not say whether the channel is a thread, so ask once and keep
+/// the answer where `bot_channel` reads it: an allowed channel covers its threads. Best effort: when
+/// Discord cannot say, the thread is simply not covered.
+async fn learn_parent(discord: &Discord, store: &crate::store::Store, heard: &Heard) {
+    learn_parent_within(discord, store, heard, PARENT_WAIT).await;
+}
+
+/// The read loop waits on this lookup, so it is short; a failed one is not asked again for a while.
+const PARENT_WAIT: Duration = Duration::from_secs(5);
+const PARENT_RETRY_SECS: i64 = 10 * 60;
+
+async fn learn_parent_within(discord: &Discord, store: &crate::store::Store, heard: &Heard, wait: Duration) {
+    if heard.direct || !heard.mentioned || heard.from_bot {
+        return;
+    }
+    let key = Surface::Discord.parent_key(&heard.chat_id);
+    if store.kv_get(&key).is_some() || bot_channel::allowed(store, Surface::Discord, &heard.account_id, &heard.chat_id, &heard.sender_id) {
+        return;
+    }
+    let failed_key = Surface::Discord.key(&format!("parent_failed:{}", heard.chat_id));
+    let now = crate::util::now_ts();
+    if store.kv_get(&failed_key).and_then(|at| at.parse::<i64>().ok()).is_some_and(|at| now - at < PARENT_RETRY_SECS) {
+        return;
+    }
+    match tokio::time::timeout(wait, discord.get(&format!("/channels/{}", heard.chat_id))).await {
+        Ok(Ok(channel)) => {
+            let _ = store.kv_set(&key, &thread_parent(&channel));
+        }
+        _ => {
+            let _ = store.kv_set(&failed_key, &now.to_string());
+        }
+    }
+}
+
 /// What a Resume needs (Discord, "Preparing to Resume").
 #[derive(Default, Clone)]
 struct Resume {
@@ -150,7 +193,7 @@ fn jitter_ms(interval: u64) -> u64 {
     nanos % interval.max(1)
 }
 
-async fn read_socket(gateway: &Arc<Gateway>, socket: &mut bot_channel::Socket, token: &str, resume: &mut Resume, bot_id: &mut String) -> Result<Ended> {
+async fn read_socket(gateway: &Arc<Gateway>, discord: &Discord, socket: &mut bot_channel::Socket, token: &str, resume: &mut Resume, bot_id: &mut String) -> Result<Ended> {
     // Hello first, with the heartbeat interval.
     let hello = loop {
         match tokio::time::timeout(Duration::from_secs(20), socket.next()).await {
@@ -197,6 +240,7 @@ async fn read_socket(gateway: &Arc<Gateway>, socket: &mut bot_channel::Socket, t
                     None | Some(Err(_)) => return Ok(Ended::Resume),
                     Some(Ok(frame)) => frame,
                 };
+                gateway.touch();
                 let text = match frame {
                     Frame::Text(text) => text.to_string(),
                     Frame::Close(close) => {
@@ -224,6 +268,7 @@ async fn read_socket(gateway: &Arc<Gateway>, socket: &mut bot_channel::Socket, t
                             }
                             Some("MESSAGE_CREATE") => {
                                 if let Some(heard) = heard_from(&v["d"], bot_id) {
+                                    learn_parent(discord, &gateway.app.store, &heard).await;
                                     gateway.hear(heard).await;
                                 }
                             }
@@ -258,7 +303,7 @@ async fn run(app: Arc<App>, base: String, token: String) -> Result<()> {
     let me = discord.get("/users/@me").await?;
     let mut bot_id = me["id"].as_str().ok_or_else(|| anyhow!("Discord did not name the bot"))?.to_string();
     let gateway_url = discord.get("/gateway/bot").await?["url"].as_str().ok_or_else(|| anyhow!("Discord gave no gateway address"))?.to_string();
-    let gateway = Gateway::new(app, Surface::Discord, &bot_id, Arc::new(discord))?;
+    let gateway = Gateway::new(app, Surface::Discord, &bot_id, Arc::new(discord.clone()))?;
     let _outbox = gateway.start_outbox();
     let mut resume = Resume::default();
     let mut fresh_in_a_row = 0u32;
@@ -268,7 +313,7 @@ async fn run(app: Arc<App>, base: String, token: String) -> Result<()> {
         }
         let url = if resume.seq.is_some() && !resume.url.is_empty() { socket_address(&resume.url) } else { socket_address(&gateway_url) };
         let mut socket = bot_channel::open_socket(&url).await?;
-        match read_socket(&gateway, &mut socket, &token, &mut resume, &mut bot_id).await? {
+        match read_socket(&gateway, &discord, &mut socket, &token, &mut resume, &mut bot_id).await? {
             Ended::Stop => return Ok(()),
             Ended::Resume => fresh_in_a_row = 0,
             Ended::Fresh => {
@@ -352,6 +397,57 @@ mod tests {
         base
     }
 
+    async fn channel_lookups(status: u16, delay: Duration) -> (Discord, Arc<std::sync::atomic::AtomicUsize>) {
+        let hits = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counted = hits.clone();
+        let router = Router::new().route("/channels/{channel}", get(move || {
+            let counted = counted.clone();
+            async move {
+                counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                tokio::time::sleep(delay).await;
+                (axum::http::StatusCode::from_u16(status).unwrap(), Json(json!({"id": "C2", "type": 0})))
+            }
+        }));
+        let api = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", api.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(api, router).await.unwrap() });
+        (Discord { client: reqwest::Client::new(), base, token: "T".into() }, hits)
+    }
+
+    fn mention(chat: &str, sender: &str) -> Heard {
+        heard_from(&message("m", sender, chat, "<@BOT> hi", true)["d"], "BOT").unwrap()
+    }
+
+    #[tokio::test]
+    async fn an_allowed_room_costs_no_thread_lookup() {
+        let (_dir, app, _llm) = app_with(vec![]).await;
+        allow(&app.store, Surface::Discord, Who::Room, "C1").unwrap();
+        let (discord, hits) = channel_lookups(200, Duration::ZERO).await;
+        learn_parent(&discord, &app.store, &mention("C1", "FRIEND")).await;
+        assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), 0, "the message is already allowed, so the read loop does not wait on Discord");
+    }
+
+    #[tokio::test]
+    async fn a_failed_thread_lookup_is_not_repeated_for_ten_minutes() {
+        let (_dir, app, _llm) = app_with(vec![]).await;
+        let (discord, hits) = channel_lookups(500, Duration::ZERO).await;
+        learn_parent(&discord, &app.store, &mention("C2", "STRANGER")).await;
+        learn_parent(&discord, &app.store, &mention("C2", "STRANGER")).await;
+        learn_parent(&discord, &app.store, &mention("C2", "OTHER")).await;
+        assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), 1, "a stranger cannot make every mention a network call");
+    }
+
+    #[tokio::test]
+    async fn a_slow_thread_lookup_gives_up_within_the_wait_and_is_remembered() {
+        let (_dir, app, _llm) = app_with(vec![]).await;
+        let (discord, hits) = channel_lookups(200, Duration::from_secs(20)).await;
+        let started = std::time::Instant::now();
+        learn_parent_within(&discord, &app.store, &mention("C2", "STRANGER"), Duration::from_millis(150)).await;
+        assert!(started.elapsed() < Duration::from_secs(3));
+        learn_parent_within(&discord, &app.store, &mention("C2", "STRANGER"), Duration::from_millis(150)).await;
+        assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), 1);
+    }
+
     #[test]
     fn messages_become_heard_and_others_are_dropped() {
         let h = heard_from(&message("m", "U", "C", "<@!BOT>  hi there", true)["d"], "BOT").unwrap();
@@ -366,6 +462,15 @@ mod tests {
         let mut bot = message("b", "OTHERBOT", "C", "<@BOT> hi", true)["d"].clone();
         bot["author"]["bot"] = json!(true);
         assert!(heard_from(&bot, "BOT").unwrap().from_bot);
+    }
+
+    #[test]
+    fn a_thread_names_the_channel_it_hangs_from_and_a_plain_channel_names_none() {
+        // Get Channel: 10 announcement thread, 11 public thread, 12 private thread; 0 is a text channel.
+        assert_eq!(thread_parent(&json!({"id": "T", "type": 11, "parent_id": "PARENT"})), "PARENT");
+        assert_eq!(thread_parent(&json!({"id": "T", "type": 12, "parent_id": "PARENT"})), "PARENT");
+        assert_eq!(thread_parent(&json!({"id": "C", "type": 0, "parent_id": "CATEGORY"})), "", "a text channel's parent is only its category");
+        assert_eq!(thread_parent(&json!({"id": "T", "type": 11})), "");
     }
 
     #[test]
@@ -404,6 +509,23 @@ mod tests {
         assert_eq!((resume["d"]["session_id"].as_str(), resume["d"]["seq"].as_u64()), (Some("S1"), Some(2)));
         crate::bot_channel::turn_off(&app.store, Some(Surface::Discord)).unwrap();
         tokio::time::timeout(Duration::from_secs(5), task).await.expect("the gateway stops once Discord is off").unwrap().unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_connected_discord_bot_shows_as_connected_in_status() {
+        let (_dir, app, _llm) = app_with(vec![]).await;
+        turn_on(&app.store, Some(Surface::Discord)).unwrap();
+        let fake = Arc::new(Fake::default());
+        let base = fake_discord(fake.clone()).await;
+        let task = tokio::spawn(run(app.clone(), base, "BOT-SECRET-TOKEN".into()));
+        until("the client resumes", || fake.sent.lock().unwrap().iter().any(|v| v["op"] == 6)).await;
+        let now = crate::util::now_ts();
+        let lines = bot_channel::status_lines_at(&app.store, &|_| true, now);
+        let line = lines.iter().find(|l| l.starts_with("discord")).unwrap();
+        assert!(line.contains(" connected") && !line.contains("not connected"), "{line}");
+        let later = bot_channel::status_lines_at(&app.store, &|_| true, now + 20 * 60);
+        assert!(later.iter().find(|l| l.starts_with("discord")).unwrap().contains("last seen 20 min ago"));
+        task.abort();
     }
 
     #[tokio::test]

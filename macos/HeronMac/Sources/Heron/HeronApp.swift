@@ -12,12 +12,17 @@ final class Runtime {
     let client: any CoreClientProtocol
     let process: CoreProcess?
 
+    /// `~/Library/Application Support/Heron/core.pid`: the core this app launched, for the next launch to stop first.
+    private static var corePidFile: URL {
+        FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("Heron/core.pid")
+    }
+
     init(environment: [String: String] = ProcessInfo.processInfo.environment) {
         if environment["HERON_PREVIEW"] == "1" {
             client = PreviewCoreClient(pace: .milliseconds(450))
             process = nil
         } else {
-            let process = CoreProcess(launch: .bundled(environment: environment))
+            let process = CoreProcess(launch: .bundled(environment: environment), pidFile: Self.corePidFile)
             self.process = process
             client = ManagedCoreClient(process: process)
         }
@@ -32,17 +37,21 @@ final class Runtime {
             for await status in statuses {
                 switch status {
                 case .starting: model.coreStatus = .starting
+                case .upgrading: model.coreStatus = .upgrading
                 case .running(let endpoint):
                     ShortcutBridge.remember(endpoint)
                     ComputerUseApp.coreChanged(endpoint)
+                    VMHost.shared.coreChanged(endpoint)
                     model.coreStatus = .running
                 case .restarted(let endpoint):
                     ShortcutBridge.remember(endpoint)
                     ComputerUseApp.coreChanged(endpoint)
+                    VMHost.shared.coreChanged(endpoint)
                     model.coreStatus = .restarted; model.dismissedRestartBanner = false
                     model.chat.coreWentAway()
                 case .stopped(let details):
                     ComputerUseApp.coreStopped()
+                    VMHost.shared.coreStopped()
                     model.coreStatus = .stopped(details: details)
                     model.chat.coreWentAway()
                 }
@@ -64,7 +73,8 @@ struct HeronApp: App {
 
     init() {
         let runtime = Runtime()
-        let model = AppModel(client: runtime.client, notifier: UserNotificationPoster())
+        let model = AppModel(client: runtime.client, notifier: UserNotificationPoster(),
+                             urlOpener: URLOpener { NSWorkspace.shared.open($0) })
         runtime.start(model: model)
         TalkHotKeyInstaller.install { Task { await model.voice.toggle() } }
         _model = State(initialValue: model)
@@ -88,7 +98,7 @@ struct HeronApp: App {
         MenuBarExtra(isInserted: Bindable(model.preferences).showMenuBarExtra) {
             MenuBarContent(model: model)
         } label: {
-            Image(nsImage: MenuBarIcon.image(waiting: model.waitingCount > 0))
+            Image(nsImage: MenuBarIcon.image(waiting: model.waitingCount > 0, link: model.link.status))
         }
         .menuBarExtraStyle(.window)
     }

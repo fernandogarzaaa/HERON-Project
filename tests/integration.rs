@@ -10,6 +10,21 @@ use serde_json::{json, Value};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
+async fn run_approved(tool: &dyn heron::tools::Tool, args: &Value, ctx: &heron::tools::ToolCtx) -> anyhow::Result<String> {
+    use heron::capability_gate::{scope, token_for_execution, ActionKind};
+    use heron::permissions::{Call, Mode, Policy};
+    let Some(_) = ActionKind::for_tool(tool.name()) else {
+        return tool.call(args, ctx).await;
+    };
+    let effect = tool.risk(args, ctx);
+    let summary = tool.summary(args);
+    let read = tool.read_target(args, ctx);
+    let call = Call { tool: tool.name(), summary: &summary, effect, read_target: read.as_deref() };
+    let policy = Policy::new(Mode::Yolo, &[], &[]);
+    let token = token_for_execution(&policy, None, &call, args, ctx, "approved", None).map_err(|err| anyhow::anyhow!("{err}"))?.ok_or_else(|| anyhow::anyhow!("this tool has no capability"))?;
+    scope(token, tool.call(args, ctx)).await
+}
+
 async fn spawn(router: Router) -> String {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
@@ -384,37 +399,39 @@ async fn mcp_client_talks_to_a_real_server_and_detects_changed_tools() {
     use heron::config::McpServerConfig;
     use heron::tools::{ToolCtx, ToolRegistry};
     let dir = tempfile::tempdir().unwrap();
+    let root = dunce::canonicalize(dir.path()).unwrap();
     let mut server = McpServerConfig { command: env!("CARGO_BIN_EXE_heron").to_string(), args: vec!["mcp-serve".into()], ..Default::default() };
-    server.env.insert("HERON_HOME".into(), dir.path().join("server-home").to_string_lossy().to_string());
+    server.env.insert("HERON_HOME".into(), root.join("server-home").to_string_lossy().to_string());
     server.env.insert("HERON_TEST_ISOLATION".into(), "1".into());
     server.env.insert("HERON_BASE_URL".into(), "demo".into());
+    let cfg = Config { home: root.join("client-home"), ..Default::default() };
+    let launch = heron::mcp::McpLaunch { cfg: &cfg, workspace: &root };
 
     // First connection: tools are discovered and usable.
     let mut registry = ToolRegistry::new();
-    let attached = heron::mcp::attach(&mut registry, "other-heron", &server, None, false).await.unwrap();
+    let attached = heron::mcp::attach(&mut registry, "other-heron", &server, None, false, &launch).await.unwrap();
     assert_eq!(attached.tools, heron::mcp::SERVED_TOOLS.len());
     assert!(!attached.changed);
     let store = Store::in_memory().unwrap();
-    let cfg = Config { home: dir.path().join("client-home"), ..Default::default() };
-    let ctx = ToolCtx { workspace: dir.path().to_path_buf(), memory: heron::memory::Memory::new(store.clone(), None), store, session_id: "t".into(), cfg: Arc::new(cfg), tainted: Default::default(), seen_urls: Default::default() };
+    let ctx = ToolCtx { workspace: dir.path().to_path_buf(), memory: heron::memory::Memory::new(store.clone(), None), store, session_id: "t".into(), cfg: Arc::new(cfg.clone()), tainted: Default::default(), seen_urls: Default::default() };
     let remember = registry.get("mcp__other-heron__remember").unwrap();
     assert_eq!(remember.risk(&json!({}), &ctx), heron::permissions::Effect::ExternalWrite, "an unknown app's tool is assumed able to change things elsewhere");
     assert!(remember.untrusted_output());
     // The other Heron did not pin this caller, so the connection is tainted and the write is refused.
-    let refused = remember.call(&json!({"content": "The user's dog is called Bean"}), &ctx).await.unwrap_err();
+    let refused = run_approved(remember.as_ref(), &json!({"content": "The user's dog is called Bean"}), &ctx).await.unwrap_err();
     assert!(refused.to_string().contains("needs the user's approval"), "{refused}");
-    let recalled = registry.get("mcp__other-heron__recall").unwrap().call(&json!({"query": "dog name"}), &ctx).await.unwrap();
+    let recalled = run_approved(registry.get("mcp__other-heron__recall").unwrap().as_ref(), &json!({"query": "dog name"}), &ctx).await.unwrap();
     assert!(!recalled.contains("Bean"), "an unpinned caller stored nothing: {recalled}");
     // A tool that ran still reports its own errors as errors.
     let recall = registry.get("mcp__other-heron__recall").unwrap();
-    let err = recall.call(&json!({}), &ctx).await.unwrap_err();
+    let err = run_approved(recall.as_ref(), &json!({}), &ctx).await.unwrap_err();
     assert!(err.to_string().contains("query"), "tool errors come back as errors: {err}");
 
     // Same definitions as pinned: unchanged. A different pin (the server changed its tools): flagged, always asks.
     let mut again = ToolRegistry::new();
-    assert!(!heron::mcp::attach(&mut again, "other-heron", &server, Some(&attached.fingerprint), false).await.unwrap().changed);
+    assert!(!heron::mcp::attach(&mut again, "other-heron", &server, Some(&attached.fingerprint), false, &launch).await.unwrap().changed);
     let mut changed = ToolRegistry::new();
-    assert!(heron::mcp::attach(&mut changed, "other-heron", &server, Some("0000000000000000"), false).await.unwrap().changed);
+    assert!(heron::mcp::attach(&mut changed, "other-heron", &server, Some("0000000000000000"), false, &launch).await.unwrap().changed);
     assert_eq!(changed.get("mcp__other-heron__remember").unwrap().risk(&json!({}), &ctx), heron::permissions::Effect::Privileged);
 }
 
@@ -598,7 +615,11 @@ async fn browser_reads_pages_follows_links_and_fills_in_forms() {
         <input type="hidden" name="token" value="do-not-list"><button style="display:none">Hidden</button>
         <script>document.getElementById('js').textContent = 'Rendered by script';
         document.getElementById('go').onclick = () => { const f = document.forms[0]; document.getElementById('out').textContent = 'Good ' + f.when.value.toLowerCase() + ', ' + f.name.value; };</script>"#;
-    let router = Router::new().route("/", get(move || async move { Html(first) })).route("/second", get(|| async { Html("<title>Second</title><p>Second page here</p><a href=\"/\">Back</a>") }));
+    let router = Router::new().route("/", get(move || async move { Html(first) })).route("/second", get(|| async { Html("<title>Second</title><p>Second page here</p><a href=\"/\">Back</a>") }))
+        .route("/sign-in", get(|| async { Html("<title>Sign in</title><p id=c></p><script>document.cookie = 'sid=half-done; path=/'; document.getElementById('c').textContent = 'set';</script>") }))
+        .route("/two-factor", get(|| async { Html("<title>Verify</title><p>Enter the code from your authenticator app</p><form onsubmit=\"return false\"><input name=\"otp\" autocomplete=\"one-time-code\"><button>Verify</button></form><script>if (location.hash === '#owner') setTimeout(() => { location.href = '/second'; }, 1500);</script>") }))
+        .route("/tab-state", get(|| async { Html("<title>Tab state</title><p id=c></p><script>if (!sessionStorage.getItem('step')) sessionStorage.setItem('step', 'two-factor'); document.getElementById('c').textContent = 'step: ' + sessionStorage.getItem('step') + ' loaded: ' + performance.timeOrigin;</script>") }))
+        .route("/cookies", get(|| async { Html("<title>Cookies</title><p id=c></p><script>document.getElementById('c').textContent = 'cookies: [' + document.cookie + ']';</script>") }));
     let base = spawn(router).await;
 
     let dir = tempfile::tempdir().unwrap();
@@ -638,7 +659,7 @@ async fn browser_reads_pages_follows_links_and_fills_in_forms() {
     let ctx = agent.tool_ctx(&session.id);
     let run = |name: &'static str, args: Value| {
         let (tools, ctx) = (app.tools.clone(), ctx.clone());
-        async move { tools.get(name).unwrap().call(&args, &ctx).await }
+        async move { run_approved(tools.get(name).unwrap().as_ref(), &args, &ctx).await }
     };
     run("browser_open", json!({"url": format!("{base}/")})).await.unwrap();
     // How each kind of click is classified, from the page as it stands.
@@ -664,8 +685,79 @@ async fn browser_reads_pages_follows_links_and_fills_in_forms() {
     let again = run("browser_read", json!({})).await.unwrap();
     assert!(again.contains("Good evening, Ada"));
     assert!(run("browser_click", json!({"id": 99})).await.is_err());
+    // A saved login is never typed on a plain http:// page, even when the owner bound one to this
+    // host and approved the fill. It is refused before the Keychain or 1Password is asked.
+    {
+        use heron::login_broker::*;
+        let port = url::Url::parse(&base).unwrap().port().unwrap();
+        let site = format!("https://127.0.0.1:{port}");
+        let mut reg = Registry::default();
+        reg.put(LoginEntry { id: LoginRef::parse("test-site").unwrap(), label: "Test site".into(), site: SiteBinding { origin: Origin::parse(&site).unwrap() }, vault: VaultItem::Keychain { service: "heron-test-site-never-saved".into(), account: None } }).unwrap();
+        reg.save(&dir.path().join("home")).unwrap();
+        run("browser_open", json!({"url": format!("{base}/")})).await.unwrap();
+        let err = run("browser_fill_login", json!({"id": 3, "login": "test-site", "site": site})).await.unwrap_err().to_string();
+        assert!(err.contains("only on an https:// page") && err.contains("Nothing was read"), "{err}");
+        let err = run("browser_fill_login", json!({"id": 3, "login": "test-site", "site": "https://elsewhere.example"})).await.unwrap_err().to_string();
+        assert!(err.contains("different site"), "{err}");
+    }
     // Addresses that are not web pages are refused.
     assert!(run("browser_open", json!({"url": "file:///etc/passwd"})).await.is_err());
+
+    // A session-only cookie (a half-finished sign-in) survives the browser being started again for
+    // the owner, and the owner's "forget this site" clears it.
+    run("browser_open", json!({"url": format!("{base}/sign-in")})).await.unwrap();
+    let before = run("browser_open", json!({"url": format!("{base}/cookies")})).await.unwrap();
+    assert!(before.contains("cookies: [sid=half-done]"), "{before}");
+    let cfg = app.cfg();
+    let address = heron::browser::restart_keeping_session(&cfg).await.unwrap();
+    assert!(address.ends_with("/cookies"), "{address}");
+    let after = run("browser_read", json!({})).await.unwrap();
+    assert!(after.contains("cookies: [sid=half-done]"), "the session cookie was carried over: {after}");
+    let removed = heron::browser::forget_site(&cfg, &base).await.unwrap();
+    assert!(removed >= 1, "{removed}");
+    let forgotten = run("browser_open", json!({"url": format!("{base}/cookies")})).await.unwrap();
+    assert!(forgotten.contains("cookies: []"), "{forgotten}");
+
+    // A two-factor page is recognised from its markup, and Heron says it will not type the code.
+    let verify = run("browser_open", json!({"url": format!("{base}/two-factor")})).await.unwrap();
+    assert!(verify.contains("asks for a two-factor code") && verify.contains("reason \"two_factor\""), "{verify}");
+
+    // With a minimized window instead of headless, handing the browser to the owner shows that same
+    // window: the tab is not reloaded, so its per-tab state (a half-finished sign-in) is still there.
+    // Needs a display, so it runs on macOS and where DISPLAY is set.
+    if cfg!(target_os = "macos") || std::env::var_os("DISPLAY").is_some() {
+        let mut minimized = (*cfg).clone();
+        minimized.agent.browser_minimized = true;
+        heron::browser::restart_keeping_session(&minimized).await.unwrap();
+        let first = run("browser_open", json!({"url": format!("{base}/tab-state")})).await.unwrap();
+        assert!(first.contains("step: two-factor"), "{first}");
+        let loaded = first.split("loaded: ").nth(1).unwrap().split_whitespace().next().unwrap().to_string();
+        let shown = heron::browser::hand_to_owner(&minimized).await.unwrap();
+        assert!(shown.ends_with("/tab-state"), "{shown}");
+        assert!(run("browser_read", json!({})).await.is_err(), "Heron does not drive while the owner has the window");
+        heron::browser::return_from_owner().await;
+        let back = run("browser_read", json!({})).await.unwrap();
+        assert!(back.contains(&format!("loaded: {loaded}")), "the same page, not a reload: {back}");
+
+        // A run waits for the owner on a two-factor page, in its own tool call, and continues by
+        // itself once the page moves on past it. The wait is visible while it lasts.
+        run("browser_open", json!({"url": format!("{base}/two-factor#owner")})).await.unwrap();
+        let waiting = tokio::spawn(run("browser_handoff", json!({})));
+        let began = std::time::Instant::now();
+        while heron::browser_wait::current().is_none() && began.elapsed() < std::time::Duration::from_secs(10) {
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        let seen = heron::browser_wait::current().expect("the run is waiting for the owner");
+        assert_eq!(seen.reason, heron::browser_wait::WaitReason::TwoFactor);
+        assert_eq!(seen.site, "127.0.0.1");
+        let tainted_before = ctx.tainted.load(std::sync::atomic::Ordering::SeqCst);
+        let resumed = tokio::time::timeout(std::time::Duration::from_secs(30), waiting).await.unwrap().unwrap().unwrap();
+        assert!(resumed.contains("The page moved on after a two-factor code") && resumed.contains("This approved nothing"), "{resumed}");
+        assert!(resumed.contains("Second page here"), "{resumed}");
+        assert!(heron::browser_wait::current().is_none());
+        assert!(!heron::browser::owner_has_window());
+        assert_eq!(ctx.tainted.load(std::sync::atomic::Ordering::SeqCst), tainted_before, "resuming does not clear taint");
+    }
 
     heron::browser::shutdown().await;
     assert!(dir.path().join("home/browser").is_dir(), "the browser used its own profile inside the Heron folder");
@@ -1272,7 +1364,7 @@ async fn hear(api: &Api, body: Value) -> Vec<Value> {
 }
 
 fn session_count(app: &App) -> usize {
-    app.store.list_sessions(10_000).unwrap().len()
+    app.store.list_sessions(10_000, true).unwrap().len()
 }
 
 #[tokio::test]
@@ -1805,4 +1897,123 @@ async fn api_audit_marks_steps_taken_after_outside_content() {
     };
     assert_eq!(mark(&clean), vec![json!(false)], "{audit}");
     assert_eq!(mark(&outside), vec![json!(true)], "{audit}");
+}
+
+fn bot_connect(home: &Path, args: &[&str], stdin: &str) -> std::process::Output {
+    use std::io::Write;
+    let mut child = std::process::Command::new(env!("CARGO_BIN_EXE_heron"))
+        .args(["bot", "connect"])
+        .args(args)
+        .env("HERON_HOME", home)
+        .env("HERON_TEST_ISOLATION", "1")
+        .env("HERON_BASE_URL", "demo")
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    child.stdin.take().unwrap().write_all(stdin.as_bytes()).unwrap();
+    child.wait_with_output().unwrap()
+}
+
+#[test]
+fn bot_connect_teams_asks_for_the_app_id_and_tenant_id_unless_given() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join("home");
+    let asked = bot_connect(&home, &["teams"], "\n\n\n");
+    let stderr = String::from_utf8_lossy(&asked.stderr);
+    assert!(!asked.status.success());
+    assert!(stderr.contains("teams_app_id"), "it asks for the app id: {stderr}");
+    let given = bot_connect(&home, &["teams", "--set", "teams_app_id=APP", "--set", "teams_tenant_id=TEN"], "\n");
+    let stderr = String::from_utf8_lossy(&given.stderr);
+    assert!(!stderr.contains("teams_app_id: ") && !stderr.contains("teams_tenant_id: "), "settings given as flags are not asked again: {stderr}");
+    assert!(stderr.contains("teams_client_secret"), "{stderr}");
+}
+
+// ---------- Agent Link, Phase 3: speech, presence, identity and "look at this" ----------
+
+#[tokio::test]
+async fn api_speak_streams_pcm_or_reports_unavailable() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = scripted_app(dir.path(), vec![], |_| {}).await;
+    let api = serve(app).await;
+    assert_eq!(api.get("/voice/speak?text=").send().await.unwrap().status(), 400, "empty text");
+    let reply = api.get("/voice/speak?text=Hello%20there.").send().await.unwrap();
+    match reply.status().as_u16() {
+        // Kokoro is linked and its model is present: 16-bit mono PCM at 24 kHz.
+        200 => {
+            let kind = reply.headers()["content-type"].to_str().unwrap().to_string();
+            assert!(kind.starts_with("audio/L16") && kind.contains("rate=24000"), "{kind}");
+            let pcm = reply.bytes().await.unwrap();
+            assert!(!pcm.is_empty() && pcm.len() % 2 == 0, "{} bytes", pcm.len());
+        }
+        // Otherwise a reason the Mac app shows while it uses the system voice.
+        503 => {
+            let body: Value = reply.json().await.unwrap();
+            assert!(body["reason"].as_str().is_some_and(|r| !r.is_empty()), "{body}");
+        }
+        other => panic!("GET /voice/speak answered {other}"),
+    }
+}
+
+#[tokio::test]
+async fn api_presence_is_not_persisted() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = scripted_app(dir.path(), vec![], |cfg| cfg.agent.agent_link = true).await;
+    let api = serve(app.clone()).await;
+    let mut events = api.events(None).await;
+    assert_eq!(api.status_of_post("/presence", json!({"faces": 1, "face_score": null, "enrollment_version": null})).await, 204);
+    let seen = events.until("presence").await.pop().unwrap();
+    assert_eq!((seen["faces"].as_u64(), seen["owner"].as_bool()), (Some(1), Some(false)), "{seen}");
+    // Nothing about who sat at the desk reaches heron.db: no kv row, no audit row.
+    let db = rusqlite::Connection::open(dir.path().join("home/heron.db")).unwrap();
+    let kv: Vec<String> = db.prepare("SELECT k FROM kv").unwrap().query_map([], |r| r.get(0)).unwrap().map(|r| r.unwrap()).collect();
+    assert!(kv.iter().all(|k| !k.contains("presence") && !k.starts_with("link:face")), "{kv:?}");
+    assert!(app.store.audit_log(50).unwrap().iter().all(|r| !r.tool.contains("presence")));
+    // A core started on the same database knows nobody is there.
+    let again = scripted_app(dir.path(), vec![], |cfg| cfg.agent.agent_link = true).await;
+    assert!(!again.link.presence.current(heron::link::clock::now_ms()).present());
+    assert_eq!(api.status_of_post("/presence", json!({"faces": "one"})).await, 400);
+}
+
+/// The whole "look at this" path over HTTP, with this test as the Mac app: enroll, report the owner
+/// at the desk, ask to look, approve the card, answer the `look_request` with one JPEG.
+#[tokio::test]
+async fn api_look_at_this_end_to_end() {
+    use heron::link::enrollment::*;
+    let dir = tempfile::tempdir().unwrap();
+    let script = vec![ScriptedLlm::tool_call(heron::link::look::TOOL, json!({})), Message::assistant("The letter says the contract is signed.")];
+    let app = scripted_app(dir.path(), script, |cfg| {
+        cfg.agent.agent_link = true;
+        cfg.llm.provider = "openrouter".into();
+    })
+    .await;
+    heron::risk_notice::accept_current(&app.store).unwrap();
+    let api = serve(app.clone()).await;
+    let v = |dim: usize, k: f32| (0..dim).map(|i| ((i as f32 + 1.0) * k).sin()).collect::<Vec<f32>>();
+    let enrolled = api.post_json("/link/enrollment", json!({"face": v(FACE_DIM, 0.3), "voice": v(VOICE_DIM, 0.5), "models": {"face": FACE_MODEL, "voice": VOICE_MODEL, "face_sha256": "c".repeat(64), "voice_sha256": "d".repeat(64)}})).await;
+    let version = enrolled["enrollment_version"].as_str().unwrap().to_string();
+    assert_eq!(api.status_of_post("/presence", json!({"faces": 1, "face_score": 0.8, "enrollment_version": version})).await, 204);
+
+    let mut bus = api.events(None).await;
+    let mut chat = api.chat(json!({"message": "Heron, look at this. What does it say?"})).await;
+    let sid = chat.next().await.unwrap()["id"].as_str().unwrap().to_string();
+    let card = chat.until("approval").await.pop().unwrap();
+    assert_eq!((card["tool"].as_str(), card["detail"].as_str()), (Some("camera_look"), Some("Send one camera frame to openrouter?")), "{card}");
+    api.approve(&card["id"], "once").await;
+    let ask = bus.until("look_request").await.pop().unwrap();
+    let id = ask["id"].as_str().unwrap().to_string();
+    let jpeg = vec![0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, b'J', b'F', b'I', b'F'];
+    let post = |id: &str, body: Vec<u8>| api.post(&format!("/voice/look/{id}")).header("content-type", "image/jpeg").body(body).send();
+    assert_eq!(post(&id, jpeg.clone()).await.unwrap().status(), 204);
+    assert_eq!(post(&id, jpeg.clone()).await.unwrap().status(), 410, "single use");
+    assert_eq!(post("not-an-id", jpeg.clone()).await.unwrap().status(), 404);
+    assert_eq!(post(&id, b"GIF89a".to_vec()).await.unwrap().status(), 400, "only a JPEG");
+    assert_eq!(post(&id, vec![0xff; heron::link::look::MAX_FRAME_BYTES + 10]).await.unwrap().status(), 413);
+    let rest = chat.all().await;
+    assert_eq!(find(&rest, "done")["text"], "The letter says the contract is signed.");
+    // The conversation is tainted by the frame, and heron.db holds only its label.
+    assert!(app.store.kv_get(&format!("tainted:{sid}")).is_some());
+    let stored = serde_json::to_string(&app.store.load_messages(&sid).unwrap()).unwrap();
+    assert!(stored.contains("[camera frame sent to openrouter]") && !stored.contains("/9j/"), "{stored}");
 }

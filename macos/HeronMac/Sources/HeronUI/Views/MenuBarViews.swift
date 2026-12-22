@@ -3,9 +3,11 @@ import AppKit
 import HeronCore
 
 /// The menu bar icon: a template image of the `ripple` avatar, drawn in code. While something waits for
-/// you it gets a small dot. It never animates.
+/// you it gets a small dot at the top right. While Agent Link runs it gets a state dot at the bottom right: a ring while
+/// the camera is watching, filled while Heron listens or speaks, none while it is paused or the screen is locked.
+/// It never animates.
 public enum MenuBarIcon {
-    public static func image(waiting: Bool) -> NSImage {
+    public static func image(waiting: Bool, link: AgentLinkStore.Status = .off) -> NSImage {
         let size = NSSize(width: 18, height: 18)
         let image = NSImage(size: size, flipped: false) { rect in
             NSColor.black.setStroke()
@@ -25,10 +27,30 @@ public enum MenuBarIcon {
                 NSGraphicsContext.current?.compositingOperation = .sourceOver
                 NSBezierPath(ovalIn: dot).fill()
             }
+            if link == .watching || link == .listening || link == .speaking {
+                let dot = NSRect(x: rect.maxX - 6, y: rect.minY, width: 6, height: 6)
+                NSGraphicsContext.current?.compositingOperation = .clear
+                NSBezierPath(ovalIn: dot.insetBy(dx: -1.4, dy: -1.4)).fill()
+                NSGraphicsContext.current?.compositingOperation = .sourceOver
+                if link == .watching {
+                    let ring = NSBezierPath(ovalIn: dot.insetBy(dx: 0.6, dy: 0.6))
+                    ring.lineWidth = 1.2
+                    ring.stroke()
+                } else {
+                    NSBezierPath(ovalIn: dot).fill()
+                }
+            }
             return true
         }
         image.isTemplate = true
-        image.accessibilityDescription = waiting ? "Heron, waiting for you" : "Heron"
+        let linkWords: String
+        switch link {
+        case .watching: linkWords = ", Agent Link watching"
+        case .listening: linkWords = ", Agent Link listening"
+        case .speaking: linkWords = ", Agent Link speaking"
+        case .off, .paused, .locked: linkWords = ""
+        }
+        image.accessibilityDescription = (waiting ? "Heron, waiting for you" : "Heron") + linkWords
         return image
     }
 }
@@ -79,6 +101,12 @@ private struct Panel: View {
                     if let line = model.voice.outsideLine {
                         Text(line).font(HeronFont.sub).foregroundStyle(theme.outside)
                     }
+                    if model.link.isOn {
+                        Text("Agent Link · \(model.link.statusText)").font(HeronFont.sub).foregroundStyle(theme.ink2)
+                        if let muted = model.link.mutedLine {
+                            Text(muted).font(HeronFont.sub).foregroundStyle(theme.ink3)
+                        }
+                    }
                 }
                 Spacer()
             }
@@ -109,6 +137,7 @@ private struct Panel: View {
             }
             RowDivider()
             VStack(alignment: .leading, spacing: Spacing.s1) {
+                if model.link.isOn { agentLinkActions }
                 action("Prep my day", symbol: "sun.max") { Task { await model.prepMyDay() }; openMain() }
                 action("New conversation", symbol: "square.and.pencil", shortcut: "⌘N") { model.newConversation(); openMain() }
                 action("Open Heron", symbol: "macwindow") { openMain() }
@@ -124,6 +153,19 @@ private struct Panel: View {
         .frame(width: 320)
         .background(theme.surface)
         .task { await model.today.load(); await model.approvals.load() }
+    }
+
+    /// Pause Agent Link and Not now: the first lines of the actions while Agent Link is on.
+    @ViewBuilder private var agentLinkActions: some View {
+        let link = model.link
+        action(link.isPaused ? "Resume Agent Link" : "Pause Agent Link", symbol: link.isPaused ? "play.circle" : "eye.slash") {
+            Task { await link.setPaused(!link.isPaused) }
+        }
+        if link.mutedLine == nil {
+            action("Not now", symbol: "bell.slash") { Task { await link.notNow() } }
+        } else {
+            action("Unmute alerts", symbol: "bell") { Task { await link.clearNotNow() } }
+        }
     }
 
     private func action(_ title: String, symbol: String, shortcut: String? = nil, perform: @escaping () -> Void) -> some View {

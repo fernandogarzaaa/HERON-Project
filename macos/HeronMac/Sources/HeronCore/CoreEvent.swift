@@ -28,7 +28,18 @@ public struct CoreEvent: Sendable, Equatable {
         case notice(String)
         /// Something the owner should see outside the app: a scheduled job's result, an automation's notice.
         /// Not part of any conversation, so `sessionID` and `runID` are empty.
-        case notification(title: String, body: String)
+        /// `kind` is `brief`, `meeting`, `urgent` or `other`, and `priority` is `normal` or `high`: what the core says the
+        /// notification is. A core that doesn't say gets `other` and `normal`.
+        case notification(title: String, body: String, kind: String = "other", priority: String = "normal")
+        /// Who is at the desk, as the core decides it (`{type: "presence", faces, owner}`). No score, no time, no frame.
+        /// `owner` is false until the Mac can tell whose face it is.
+        case presence(faces: Int, owner: Bool)
+        /// The owner allowed one camera frame (`camera_look`): post the next frame, as a JPEG, to `/api/voice/look/{id}` within
+        /// 5 seconds. The id is single use.
+        case lookRequest(id: String)
+        /// Something Heron should say out loud now, unasked: the morning brief, a meeting in 5 minutes, urgent mail.
+        /// `kind` is `brief`, `meeting` or `urgent`; `key` names the alert, so one is never said twice.
+        case speak(kind: String, key: String, text: String)
         case learned([String])
         /// The ruling on a spoken turn, first in its stream: the owner's, or outside content with the reason.
         /// The event's `sessionID` is the conversation the turn went to.
@@ -40,6 +51,14 @@ public struct CoreEvent: Sendable, Equatable {
         /// and `hint`, how to sign in, in words), `risk_notice_not_accepted`, `workspace_refused`, or nil.
         case error(message: String, code: String?, provider: String?, version: String?, login: String? = nil, hint: String? = nil)
         case runEnd
+        /// One pass of a persistent run's verify loop.
+        case feedbackTick(iteration: Int, verdict: String, status: String)
+        /// How full the session's context window is.
+        case contextPressure(utilization: Double, threshold: Double, estimatedTokens: Int, contextLimit: Int)
+        /// The run moved from one session to a fresh one. `tainted` is never cleared by the move.
+        case sessionHandoff(fromSession: String, toSession: String, generation: Int, reason: String, tainted: Bool)
+        /// A run started or stopped waiting for the owner in Heron's browser. Nil means nobody is waiting now.
+        case browserWaiting(BrowserWaiting?)
         /// The client fell behind or asked for a `since` the ring no longer holds: reload, then continue.
         case resync(oldest: Int)
     }
@@ -68,4 +87,17 @@ public enum CoreError: Error, Sendable, Equatable {
     /// the "Heron's core stopped" card's Copy button, not for a screen's text.
     case coreStopped(details: String)
     case failed(String)
+}
+
+extension CoreError: LocalizedError {
+    public var errorDescription: String? {
+        switch self {
+        case .failed(let message): message
+        case .notFound: "That item no longer exists."
+        case .sessionBusy: "Heron is still working on this conversation."
+        case .riskNoticeNotAccepted: "Accept the risk notice first."
+        case .riskNoticeOutdated: "The risk notice was updated."
+        case .coreStopped: "Heron's core isn't running."
+        }
+    }
 }

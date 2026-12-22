@@ -5,12 +5,14 @@ import Foundation
 /// of the API in heron-v1.md §3 and §4 (`GET /api/state` is `state()`, and so on).
 public protocol CoreClientProtocol: Sendable {
     func intelligence(_ request: IntelligenceRequest) async throws -> Data
+    func evolution(_ request: EvolutionRequest) async throws -> Data
     /// What the endpoint line said. `backgroundOwner == false` shows the "another Heron" banner.
     var endpoint: CoreEndpoint { get }
 
     // State and conversations
     func state() async throws -> CoreState                                   // GET /api/state
-    func sessions() async throws -> [SessionSummary]                         // GET /api/sessions
+    /// `GET /api/sessions`. Conversations that a schedule or an automation made are listed only with `includeScheduled`.
+    func sessions(includeScheduled: Bool) async throws -> [SessionSummary]
     func session(id: String) async throws -> SessionDetail                   // GET /api/sessions/{id}
     func deleteSession(id: String) async throws                              // DELETE /api/sessions/{id}
     func archivedSessions() async throws -> [SessionSummary]                 // GET /api/sessions?archived=true
@@ -66,6 +68,8 @@ public protocol CoreClientProtocol: Sendable {
     func deleteTask(id: Int) async throws                                    // DELETE /api/tasks/{id}
     func schedules() async throws -> [ScheduleItem]                          // GET /api/schedules
     func runSchedule(id: Int) async throws                                   // POST /api/schedules/{id}/run
+    /// `GET /api/schedules/{id}/runs?limit=`: the newest runs first, each with the conversation it wrote to (nil once deleted).
+    func scheduleRuns(id: Int, limit: Int) async throws -> [ScheduleRun]
     func setScheduleEnabled(id: Int, enabled: Bool) async throws             // POST /api/schedules/{id}
     // Recipes: shareable automation templates. Import needs a dry run's `check` and saves the automation off,
     // with no permissions.
@@ -90,7 +94,8 @@ public protocol CoreClientProtocol: Sendable {
     func addAgent(name: String) async throws -> NamedAgent                   // POST /api/agents
     /// `POST /api/agents/{id}`. The ceiling is the one the screen already clamped to the desktop mode.
     /// `voice` is sent only when the screen chose one. Nil leaves the agent's voice as it is.
-    func editAgent(id: String, instructions: String, ceiling: PermissionMode, voice: AgentVoice?) async throws -> NamedAgent
+    /// `model`: nil leaves the agent's model as it is, an empty string clears it (Same as Heron).
+    func editAgent(id: String, instructions: String, ceiling: PermissionMode, voice: AgentVoice?, model: String?) async throws -> NamedAgent
     func archiveAgent(id: String) async throws                               // DELETE /api/agents/{id}
 
     // Persona and first run
@@ -101,12 +106,17 @@ public protocol CoreClientProtocol: Sendable {
     func acceptRiskNotice(version: Int) async throws
     func providers() async throws -> [ProviderStatus]                        // GET /api/providers
     func acceptProviderVersion(id: String, version: String) async throws     // POST /api/providers/{id}/accept-version
+    func startInstall(providerID: String) async throws                       // POST /api/providers/{id}/install (owner only)
+    func installStatus(providerID: String, from: Int) async throws -> InstallJobStatus   // GET /api/providers/{id}/install?from=N
+    func cancelInstall(providerID: String) async throws                      // DELETE /api/providers/{id}/install
     func selectProvider(id: String) async throws                             // POST /api/settings
     func setOnboarded() async throws                                         // POST /api/onboarded
 
     // Settings
     func settings() async throws -> CoreSettings                             // GET /api/settings
     func setUnattendedSubscription(_ allowed: Bool) async throws             // POST /api/settings
+    /// `conversations_expire_after_days`: 0, 7, 30 or 90. The core refuses any other value.
+    func setConversationsExpireAfterDays(_ days: Int) async throws           // POST /api/settings
     func setCLIModel(_ model: String) async throws                           // POST /api/settings
     /// Saves an API-key endpoint: `base_url`, `model`, and `api_key` when one is given (write-only; the core keeps it in
     /// its secret store). `use` also makes it the provider (`"provider": "http"`). `resetEndpointModels` clears
@@ -168,6 +178,53 @@ public protocol CoreClientProtocol: Sendable {
     func setReadRepliesAloud(_ on: Bool) async throws
     /// `POST /api/settings {espeak_path}`: the absolute path of espeak-ng, or empty for off. The core refuses a relative path.
     func setEspeakPath(_ path: String) async throws
+
+    // Agent Link
+    /// `POST /api/settings {agent_link}`: the switch behind the camera, the microphone and speaking first. Turning it off
+    /// also makes the core delete the face and voice templates. The core refuses it while an agent uses the cloned voice.
+    func setAgentLink(_ on: Bool) async throws
+    /// `POST /api/settings {urgent_senders}`: the addresses smart triage treats as urgent. The core refuses one that isn't an address.
+    func setUrgentSenders(_ addresses: [String]) async throws
+    /// `POST /api/presence`: what the camera saw, as a face count. `faceScore` and `enrollmentVersion` stay nil until the Mac can
+    /// tell whose face it is. Throws `CoreError.failed` when Agent Link is off in the core (409).
+    func postPresence(faces: Int, faceScore: Double?, enrollmentVersion: String?) async throws
+    /// `POST /api/link/pause`: Pause lives in the app. This tells the core to speak nothing first and to refuse hands-free input.
+    func setLinkPaused(_ paused: Bool) async throws
+    /// `POST /api/organism/runs/{id}/pause` or `/resume`. The bar moves first; this tells the core.
+    func setOrganismPaused(_ id: String, _ paused: Bool) async throws
+    /// `POST /api/link/mute`: "Not now". Mutes spoken alerts for `minutes` (0 clears). Returns when the mute ends, as wall-clock
+    /// milliseconds since 1970, or nil once cleared.
+    @discardableResult
+    func muteSpokenAlerts(minutes: Int) async throws -> Int64?
+
+    // Agent Link identity (agent-link.md §7, §8)
+    /// `GET /api/link/enrollment`: the owner's templates and thresholds, or nil before enrollment. `trustVerifiedVoice` is the
+    /// core's `link_owner_verdict`.
+    func linkEnrollment() async throws -> (enrollment: LinkEnrollment?, trustVerifiedVoice: Bool)
+    /// `POST /api/link/enrollment`: the averaged templates. Returns the enrollment version evidence must carry.
+    func enroll(face: [Float], voice: [Float], pins: IdentityModelPins) async throws -> String
+    /// `DELETE /api/link/enrollment`: "Delete my face and voice data".
+    func deleteEnrollment() async throws
+    /// `POST /api/settings {link_owner_verdict}`: "Trust my verified voice".
+    func setTrustVerifiedVoice(_ on: Bool) async throws
+    /// `POST /api/voice/look/{id}`: the one JPEG a `look_request` asked for. Throws for an expired or used id.
+    func postLookFrame(id: String, jpeg: Data) async throws
+
+    // MARK: Browser handoff and saved logins
+
+    /// `GET /api/browser/waiting`: the run waiting for the owner in the browser, if one is.
+    func browserWaiting() async throws -> BrowserWaiting?
+    /// `POST /api/browser/release`: "Hand back to Heron". It approves nothing and clears no taint.
+    func handBrowserBack() async throws
+    /// `POST /api/browser/forget`: clear one site's cookies and data in Heron's browser. Returns the cookies removed.
+    @discardableResult
+    func forgetBrowserSite(_ site: String) async throws -> Int
+    /// `GET /api/logins`.
+    func savedLogins() async throws -> [SavedLogin]
+    /// `POST /api/logins`: add or replace by id. Returns the list as it is now.
+    func saveLogin(_ login: SavedLogin) async throws -> [SavedLogin]
+    /// `DELETE /api/logins/{id}`. Returns the list as it is now.
+    func deleteLogin(id: String) async throws -> [SavedLogin]
 }
 
 /// The `session` event that starts a run.
@@ -181,6 +238,22 @@ public struct ChatStart: Sendable, Equatable {
 }
 
 public extension CoreClientProtocol {
+    func evolution(_ request: EvolutionRequest) async throws -> Data {
+        throw CoreError.failed("This client does not support evolution.")
+    }
+
+    // A client that doesn't know the browser handoff or saved logins: nobody is waiting, and there are none.
+    func browserWaiting() async throws -> BrowserWaiting? { nil }
+    func handBrowserBack() async throws {}
+    @discardableResult
+    func forgetBrowserSite(_ site: String) async throws -> Int { throw CoreError.failed("This client does not support forgetting a site.") }
+    func savedLogins() async throws -> [SavedLogin] { [] }
+    func saveLogin(_ login: SavedLogin) async throws -> [SavedLogin] { throw CoreError.failed("This client does not support saved logins.") }
+    func deleteLogin(id: String) async throws -> [SavedLogin] { throw CoreError.failed("This client does not support saved logins.") }
+
+    /// The owner's conversations, without the ones a schedule made.
+    func sessions() async throws -> [SessionSummary] { try await sessions(includeScheduled: false) }
+
     /// A memory the owner writes themselves.
     func addMemory(content: String, kind: String) async throws -> Int { try await addMemory(content: content, kind: kind, source: "user", confirmed: true) }
 
@@ -189,8 +262,8 @@ public extension CoreClientProtocol {
         try await sendMessage(sessionID: sessionID, message: message, title: title, agent: nil)
     }
 
-    /// Edit instructions and the ceiling and leave the voice as it is.
+    /// Edit instructions and the ceiling and leave the voice and the model as they are.
     func editAgent(id: String, instructions: String, ceiling: PermissionMode) async throws -> NamedAgent {
-        try await editAgent(id: id, instructions: instructions, ceiling: ceiling, voice: nil)
+        try await editAgent(id: id, instructions: instructions, ceiling: ceiling, voice: nil, model: nil)
     }
 }

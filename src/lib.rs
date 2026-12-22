@@ -8,14 +8,18 @@ pub mod ambient;
 pub mod app;
 pub mod bot_channel;
 pub mod brief;
+pub mod capability_gate;
 pub mod browser;
+pub mod browser_wait;
 pub mod channel;
 pub mod channel_pair;
 pub mod cli_llm;
+pub mod install;
 pub mod code_mode;
 pub mod computer;
 pub mod config;
 pub mod connectors;
+pub mod context_arch;
 pub mod discord_bot;
 mod credential_transaction;
 pub mod egress;
@@ -23,21 +27,28 @@ pub mod email_bot;
 pub mod embed;
 pub mod grant_usage;
 pub mod eval;
+pub mod evolution;
 pub mod hermes;
 pub mod events;
 mod fieldcrypt;
 pub mod job_opts;
 pub mod intelligence;
 pub mod journal;
+#[cfg(kani)]
+mod kani_proofs;
+#[cfg(test)]
+mod invariants;
 pub mod kokoro;
 pub mod link;
 pub mod llm;
+pub mod login_broker;
 pub mod login_fill;
 pub mod mail;
 pub mod mcp;
 pub mod meeting;
 pub mod memory;
 pub mod oauth;
+pub mod organism;
 pub mod permissions;
 pub mod pocket;
 pub mod recipes;
@@ -69,16 +80,15 @@ pub mod telegram;
 pub mod test_isolation;
 pub mod toolchain;
 pub mod tools;
-/// Slint view logic: the Chat and Views lane state machines.
-/// These are pure Rust (no Slint dependency) so `cargo test --lib`
-/// covers them. The desktop binary's `views_slint.rs` glue drives
-/// them through the generated MainWindow.
-pub mod ui;
-pub mod ui_prefs;
 pub mod usage;
 pub mod util;
+pub mod vm;
 pub mod voices;
 pub mod wake;
+pub mod wire_schema;
 pub mod webhook;
 pub mod voice;
 pub mod workflow;
+#[cfg(test)]
+#[path = "bug_props/gen.rs"]
+pub(crate) mod prop_gen;

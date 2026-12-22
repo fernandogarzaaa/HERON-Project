@@ -9,6 +9,7 @@ use crate::intelligence::runner;
 use crate::intelligence::{ContextKind, Criterion, ExecutionPhase, Provenance};
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
+use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post};
 use axum::{Json, Router};
 use serde_json::{json, Value};
@@ -148,9 +149,36 @@ fn task_exists(st: &ServerState, id: i64) -> Result<bool, ApiError> {
     Ok(st.app.store.with_conn(|c| Ok(c.query_row("SELECT EXISTS(SELECT 1 FROM tasks WHERE id=?)", [id], |r| r.get::<_, bool>(0))?))?)
 }
 
+/// How long a plan request waits for the model before answering "still proposing". Under the
+/// desktop client's 60 s request timeout.
+fn plan_wait() -> std::time::Duration {
+    let ms = std::env::var("HERON_PLAN_WAIT_MS").ok().and_then(|v| v.parse().ok()).unwrap_or(45_000);
+    std::time::Duration::from_millis(ms)
+}
+
+/// Propose and store the draft on its own task, so a client that stops waiting never loses it.
+/// A fast proposal answers with the draft; a slow one answers 202 and the draft appears in the
+/// task's executions when the model is done.
+async fn propose_draft(st: &Arc<ServerState>, task: i64, project: Option<i64>, instruction: &str) -> Result<Response, ApiError> {
+    let app = st.app.clone();
+    let instruction = instruction.to_string();
+    let job = tokio::spawn(async move {
+        let (workflow, criteria) = runner::propose(&app, &instruction, project).await?;
+        runner::validate_criteria(&workflow, &criteria)?;
+        app.store.create_execution(task, project, workflow, json!({}), criteria).map_err(classify)
+    });
+    match tokio::time::timeout(plan_wait(), job).await {
+        Ok(joined) => {
+            let draft = joined.map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, format!("the proposal stopped: {e}")))??;
+            Ok(Json(json!(draft)).into_response())
+        }
+        Err(_) => Ok((StatusCode::ACCEPTED, Json(json!({"status": "proposing", "task_id": task, "message": "The plan is still being written. It will appear in this task's plans when it is ready."}))).into_response()),
+    }
+}
+
 /// Create a draft execution for a task: from a given plan, from a recipe with the owner's values,
 /// or from a model proposal (`instruction`). Nothing runs until the owner starts it.
-async fn plan_task(State(st): S, Path(task): Path<i64>, Json(b): Json<Value>) -> ApiResult {
+async fn plan_task(State(st): S, Path(task): Path<i64>, Json(b): Json<Value>) -> Result<Response, ApiError> {
     if !task_exists(&st, task)? {
         return Err(not_found("task"));
     }
@@ -159,8 +187,7 @@ async fn plan_task(State(st): S, Path(task): Path<i64>, Json(b): Json<Value>) ->
         st.app.store.project(p)?.ok_or_else(|| not_found("project"))?;
     }
     let (workflow, inputs, criteria) = if let Some(instruction) = b.get("instruction").and_then(Value::as_str) {
-        let (workflow, criteria) = runner::propose(&st.app, instruction, project).await?;
-        (workflow, json!({}), criteria)
+        return propose_draft(&st, task, project, instruction).await;
     } else if let Some(recipe) = b.get("recipe") {
         let recipe: crate::recipes::Recipe = match recipe {
             Value::String(t) => crate::recipes::Recipe::parse(t)?,
@@ -180,7 +207,7 @@ async fn plan_task(State(st): S, Path(task): Path<i64>, Json(b): Json<Value>) ->
         return Err(bad("inputs are an object"));
     }
     runner::validate_criteria(&workflow, &criteria)?;
-    Ok(Json(json!(st.app.store.create_execution(task, project, workflow, inputs, criteria).map_err(classify)?)))
+    Ok(Json(json!(st.app.store.create_execution(task, project, workflow, inputs, criteria).map_err(classify)?)).into_response())
 }
 
 async fn list_executions(State(st): S, Query(q): Query<BTreeMap<String, String>>) -> ApiResult {
@@ -306,8 +333,31 @@ async fn create_trigger(State(st): S, Json(b): Json<Value>) -> ApiResult {
     let criteria = criteria_of(&b)?;
     runner::validate_criteria(&workflow, &criteria)?;
     let task = st.app.store.add_task(&format!("Trigger: {name}"), "Work started by an event trigger.", 1, None)?;
-    let id = st.app.store.add_trigger(&name, &format!("@{kind}:{pattern}"), prompt, "")?;
-    st.app.store.set_schedule_workflow(id, &json!({ "steps": workflow.steps, "criteria": criteria, "execution_task": task }).to_string())?;
-    st.app.store.set_schedule_enabled(id, false)?;
+    let stored = json!({ "steps": workflow.steps, "criteria": criteria, "execution_task": task }).to_string();
+    let id = st.app.store.add_trigger_off(&name, &format!("@{kind}:{pattern}"), prompt, &stored, "")?;
     Ok(Json(json!(st.app.store.get_schedule(id).ok_or_else(|| not_found("trigger"))?)))
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::llm::ScriptedLlm;
+    use serde_json::{json, Value};
+    use std::sync::Arc;
+
+    #[tokio::test]
+    async fn a_trigger_prompt_names_the_event_placeholder_for_the_renderer_to_wrap() {
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = crate::config::Config { home: dir.path().join("home"), ..Default::default() };
+        cfg.ensure_home().unwrap();
+        std::fs::create_dir_all(dir.path().join("ws")).unwrap();
+        let store = crate::store::Store::open(&dir.path().join("home/heron.db")).unwrap();
+        let app = Arc::new(crate::app::App::assemble(cfg, dir.path().join("ws"), store, Arc::new(ScriptedLlm::new(vec![]))).await.unwrap());
+        let state = super::ServerState::new(app, "test-token".into(), true, crate::oauth::ProviderHttp::Live);
+        let body = json!({"name": "Mail", "kind": "email", "pattern": "", "prompt": "Summarise it"});
+        let Ok(axum::Json(reply)) = super::create_trigger(axum::extract::State(state), axum::Json(body)).await else { panic!("the trigger was refused") };
+        let workflow: Value = serde_json::from_str(reply["workflow"].as_str().unwrap()).unwrap();
+        let prompt = workflow["steps"][0]["do"]["prompt"].as_str().or_else(|| workflow["steps"][0]["prompt"].as_str()).unwrap();
+        assert!(prompt.contains("{{ trigger.event }}"), "the event is wrapped when the prompt is rendered, not here");
+        assert!(prompt.starts_with("Summarise it"), "the owner's own words stay outside the wrapper");
+    }
 }

@@ -39,7 +39,7 @@ struct IntelligenceProjectsView: View {
                     TextField("Name", text: $name)
                     TextField("Purpose and background", text: $summary, axis: .vertical).lineLimit(2...5)
                     HStack {
-                        Button("Save project") { Task { await store.saveProject(id: editingID, name: name, summary: summary); if store.error == nil { editingID = store.selectedProject } } }
+                        Button("Save project") { Task { let saved = await store.saveProject(id: editingID, name: name, summary: summary); if store.error == nil { editingID = saved } } }
                             .disabled(name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                         Button("New project") { editingID = nil; name = ""; summary = "" }
                     }

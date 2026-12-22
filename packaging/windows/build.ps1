@@ -1,15 +1,17 @@
 # Builds dist\Heron-windows-x64.zip and, when Inno Setup is installed, dist\Heron-Setup-windows-x64.exe.
+# The zip holds the command-line tool. Heron.exe and heron-cli.exe are the same binary, so the
+# Start-menu shortcut and the older installer script both launch it.
 # Run on Windows from the repository root:
 #   powershell -ExecutionPolicy Bypass -File packaging\windows\build.ps1
 $ErrorActionPreference = "Stop"
 Set-Location (Join-Path $PSScriptRoot "..\..")
-cargo build --release --features desktop --bins
+cargo build --release --bins
 if ($LASTEXITCODE -ne 0) { throw "cargo build failed" }
 $out = "dist\Heron"
 if (Test-Path $out) { Remove-Item -Recurse -Force $out }
 Remove-Item -Force "dist\Heron-windows-x64.zip", "dist\Heron-Setup-windows-x64.exe" -ErrorAction SilentlyContinue
 New-Item -ItemType Directory -Force $out | Out-Null
-Copy-Item "target\release\heron-desktop.exe" "$out\Heron.exe"
+Copy-Item "target\release\heron.exe" "$out\Heron.exe"
 Copy-Item "target\release\heron.exe" "$out\heron-cli.exe"
 Copy-Item "LICENSE" "$out\LICENSE.txt"
 Compress-Archive -Path "$out\*" -DestinationPath "dist\Heron-windows-x64.zip"

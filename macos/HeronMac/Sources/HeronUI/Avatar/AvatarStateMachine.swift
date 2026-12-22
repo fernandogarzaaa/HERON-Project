@@ -78,7 +78,7 @@ public struct AvatarStateMachine: Equatable, Sendable {
             errorSince = now
         case .runEnd:
             endRun(run)
-        case .toolEnd, .usage, .model, .notice, .notification, .learned, .verdict, .resync:
+        case .toolEnd, .usage, .model, .notice, .notification, .presence, .speak, .lookRequest, .learned, .verdict, .resync, .feedbackTick, .contextPressure, .sessionHandoff, .browserWaiting:
             break
         }
     }

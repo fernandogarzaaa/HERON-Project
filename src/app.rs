@@ -59,6 +59,8 @@ pub struct App {
     native_app: AtomicBool,
     /// The last sentences Heron said aloud, as the Mac app reported them. In memory only.
     pub played: crate::link::addressing::PlayedStore,
+    /// Who is at the desk, what Heron spoke first, and Agent Link's pause. In memory only.
+    pub link: crate::link::LinkState,
     /// The saved "always allow" list as this program last read or wrote it (see
     /// [`App::persist_rules`]).
     rules_seen: Mutex<Vec<String>>,
@@ -739,6 +741,16 @@ fn write_current_into(work: &std::path::Path, current: &CurrentState, allow: &st
     Ok(written)
 }
 
+/// The ceiling a channel's turns run under. A name Settings cannot store a ceiling for fails closed
+/// to read-only instead of the ask default, so a misspelt channel never runs looser than a named one.
+pub(crate) fn channel_ceiling(channel: &str, stored: Option<&str>) -> Mode {
+    if crate::permissions::CHANNELS.contains(&channel) {
+        crate::permissions::channel_ceiling_or_default(stored)
+    } else {
+        Mode::ReadOnly
+    }
+}
+
 impl App {
     pub async fn build(cfg: Config, workspace: PathBuf) -> Result<App> {
         cfg.ensure_home()?;
@@ -808,7 +820,8 @@ impl App {
             let pin_key = format!("mcp_pin:{name}");
             let pinned = store.kv_get(&pin_key);
             let owner_trusted = crate::mcp::caller_is_pinned(&cfg, name);
-            match crate::mcp::attach(&mut registry, name, server, pinned.as_deref(), owner_trusted).await {
+            let launch = crate::mcp::McpLaunch { cfg: &cfg, workspace: &workspace };
+            match crate::mcp::attach(&mut registry, name, server, pinned.as_deref(), owner_trusted, &launch).await {
                 Ok(a) if a.changed => {
                     mcp_status.push(format!("{name}: its tools CHANGED since you connected it — every use needs your approval until you accept the change"));
                     mcp_pending.insert(name.clone(), a.fingerprint);
@@ -835,7 +848,14 @@ impl App {
         // Tool calls read their standing `read:` rules from this live policy (see `ToolCtx::read_grants`).
         store.set_live_policy(&policy);
         let config_seen = Mutex::new(ConfigSeen { allow: config_rules.allow, nevers, ..Default::default() });
-        Ok(App { cfg: RwLock::new(Arc::new(cfg)), store, llm, memory, tools: Arc::new(registry), policy, workspace, mcp_status, mcp_pending, usage: Default::default(), telegram_task: Default::default(), phone_waits: Default::default(), background: Default::default(), events: EventBus::new(), native_app: AtomicBool::new(false), played: Default::default(), rules_seen: Mutex::new(saved), config_seen, runs: Default::default(), #[cfg(test)] test_hooks: Default::default() })
+        let home = cfg.home.clone();
+        let app = App { cfg: RwLock::new(Arc::new(cfg)), store, llm, memory, tools: Arc::new(registry), policy, workspace, mcp_status, mcp_pending, usage: Default::default(), telegram_task: Default::default(), phone_waits: Default::default(), background: Default::default(), events: EventBus::new(), native_app: AtomicBool::new(false), played: Default::default(), link: Default::default(), rules_seen: Mutex::new(saved), config_seen, runs: Default::default(), #[cfg(test)] test_hooks: Default::default() };
+        // "Look at this": the look broker asks the Mac app for a frame through this core's event bus.
+        let bus = app.events.clone();
+        crate::link::look::broker(&home).set_publisher(move |event| {
+            bus.publish("", "", event);
+        });
+        Ok(app)
     }
 
     pub fn cfg(&self) -> Arc<Config> {
@@ -1278,8 +1298,9 @@ impl App {
     /// `room` carries spoken turns. It is held at ask whatever ceiling is stored, so an old row
     /// cannot loosen it, and it is a spoken policy: every change or send asks, once only.
     pub fn channel_policy(&self, channel: &str) -> Arc<Policy> {
+        debug_assert!(crate::permissions::CHANNELS.contains(&channel), "channel_policy for a channel Settings has no ceiling for: {channel}");
         let stored = self.store.channel_ceiling(channel).ok().flatten();
-        let mut ceiling = crate::permissions::channel_ceiling_or_default(stored.as_deref());
+        let mut ceiling = channel_ceiling(channel, stored.as_deref());
         let spoken = channel == crate::link::ROOM;
         if spoken {
             ceiling = crate::permissions::cap_mode(ceiling, Mode::Ask);
@@ -1341,15 +1362,26 @@ impl App {
     }
 
     /// Best-effort desktop notification: `notify_command` if configured, else a `notification` event
-    /// on the bus when a native app is attached, else nothing beyond the Inbox entry.
-    fn notify(&self, cfg: &Config, title: &str, body: &str) {
+    /// on the bus when a native app is attached, else nothing beyond the Inbox entry. The event
+    /// carries what the notice is about and its priority ([`crate::alerts::priority_of`]); quiet
+    /// hours are not checked here.
+    pub(crate) fn notify(&self, cfg: &Config, title: &str, body: &str, kind: crate::brief::NoticeKind, priority: crate::alerts::Priority) {
         match self.delivery(cfg) {
             Delivery::Command => notify_with_command(&cfg.agent.notify_command, title, body),
             Delivery::NativeApp => {
-                self.events.publish("", "", serde_json::json!({"type": "notification", "title": title, "body": notification_body(body)}));
+                self.events.publish(
+                    "",
+                    "",
+                    serde_json::json!({"type": "notification", "title": title, "body": notification_body(body), "kind": kind.as_str(), "priority": priority.as_str()}),
+                );
             }
             Delivery::InboxOnly => {}
         }
+    }
+
+    /// [`App::notify`] for a notice that is about nothing in particular, at its title's priority.
+    fn notify_other(&self, cfg: &Config, title: &str, body: &str) {
+        self.notify(cfg, title, body, crate::brief::NoticeKind::Other, crate::alerts::priority_of(title));
     }
 
     /// Remember "always allow" choices across restarts.
@@ -1593,6 +1625,9 @@ impl App {
         if self.paused() {
             return 0;
         }
+        if let Err(e) = expire_conversations(&self.store, &self.cfg().conversations, crate::util::now_ts(), &self.runs) {
+            eprintln!("heron: old conversations could not be deleted: {e:#}");
+        }
         let due = self.store.due_schedules(crate::util::now_ts()).unwrap_or_default();
         let mut ran = 0;
         for job in &due {
@@ -1696,12 +1731,19 @@ impl App {
             Some(id) => format!("job:{id}"),
             None => format!("job:{}:{}", job.id, crate::events::new_run_id()),
         };
+        // A run nobody claimed gets its own row, so its conversation has something to link to. Before
+        // the risk notice is accepted nothing is written.
+        let own_row = if run.is_none() && !crate::risk_notice::blocks(&self.store) { self.store.start_job_run(job.id).ok() } else { None };
         let frame = crate::agent::RunFrame::new(run_id.clone(), self.workspace.clone(), self.store.clone(), crate::agent::null_sink());
         self.snapshot_run(&run_id);
-        crate::agent::in_run(frame, self.job_work(job, event, attended)).await
+        let status = crate::agent::in_run(frame, self.job_work(job, run.or(own_row), event, attended)).await;
+        if let Some(id) = own_row {
+            let _ = self.store.finish_job_run(id, status.as_str(), "");
+        }
+        status
     }
 
-    async fn job_work(&self, job: &crate::store::Schedule, event: Option<String>, attended: bool) -> RunStatus {
+    async fn job_work(&self, job: &crate::store::Schedule, run: Option<i64>, event: Option<String>, attended: bool) -> RunStatus {
         // Checked before anything is written: no session row, no run record.
         if self.refuse_before_notice(job) {
             return RunStatus::RiskNoticeNotAccepted;
@@ -1739,7 +1781,7 @@ impl App {
             }
         }
         if crate::job_opts::runs_as_automation(&job.workflow) {
-            return self.run_automation(job, agent, event, attended).await;
+            return self.run_automation(job, run, agent, event, attended).await;
         }
         if self.blocks_unattended_model(attended) {
             let msg = self.note_held(job);
@@ -1751,6 +1793,10 @@ impl App {
         let outcome = async {
             let mut session = Session::create_with_origin(&self.store, &format!("⏰ {}", job.name), crate::agent::Origin::Schedule)?;
             sid = session.id.clone();
+            let _held = self.runs.hold(&sid);
+            if let Some(run) = run {
+                let _ = self.store.link_job_run(run, &sid);
+            }
             self.publish_run_start(&sid, &run_id);
             let mut prompt = format!(
                 "[Scheduled job \"{}\" is now due. The user is not present; nobody can answer questions. If a step needs \
@@ -1795,7 +1841,7 @@ impl App {
         }
         let _ = self.store.record_schedule_run(job.id, &preview(&body, 500), tokens);
         let _ = self.store.add_inbox(&job.name, &body);
-        self.notify(&cfg, &job.name, &body);
+        self.notify_other(&cfg, &job.name, &body);
         if worked { RunStatus::Ok } else { RunStatus::Failed }
     }
 
@@ -1803,29 +1849,35 @@ impl App {
     /// checks as the agent; the model is called only by steps that ask for it. A step that needs the
     /// model while it is held stops the run there: earlier steps' effects stay, and "Run now" runs the
     /// whole automation again.
-    async fn run_automation(&self, job: &crate::store::Schedule, agent: Agent, event: Option<String>, attended: bool) -> RunStatus {
+    async fn run_automation(&self, job: &crate::store::Schedule, run: Option<i64>, agent: Agent, event: Option<String>, attended: bool) -> RunStatus {
         let cfg = self.cfg();
         let spent = agent.usage.clone();
         let held = std::sync::atomic::AtomicBool::new(false);
         let refused = std::sync::atomic::AtomicBool::new(false);
+        let session_id = std::sync::Mutex::new(String::new());
         let outcome: Result<crate::workflow::RunRecord> = async {
             let raw: serde_json::Value = serde_json::from_str(&job.workflow)?;
             let opts = crate::job_opts::JobOpts::from_value(&raw);
             let workflow = crate::workflow::Workflow::parse(&raw)?;
             opts.ensure_script_only(&workflow)?;
             let session = Session::create_with_origin(&self.store, &format!("⚙ {}", job.name), crate::agent::Origin::Automation)?;
+            *session_id.lock().unwrap() = session.id.clone();
+            let _held = self.runs.hold(&session.id);
+            if let Some(run) = run {
+                let _ = self.store.link_job_run(run, &session.id);
+            }
             if opts.script_only {
                 let _ = self.store.kv_set(&format!("script_only:{}", session.id), "1");
             }
-            if event.is_some() {
-                // Whatever set a trigger off (a file name, an email) is outside content.
+            if event.is_some() || opts.imported {
+                // Whatever set a trigger off (a file name, an email) is outside content, and so is the
+                // text of a recipe someone else wrote.
                 session.tainted.store(true, std::sync::atomic::Ordering::SeqCst);
                 let _ = self.store.kv_set(&format!("tainted:{}", session.id), "1");
             }
             let mut ctx = agent.tool_ctx(&session.id);
             ctx.tainted = session.tainted.clone();
-            // Addresses written into the automation are the user's own choice of destination.
-            session.seen_urls.note(&job.workflow);
+            note_owner_urls(&session.seen_urls, &job.workflow, opts.imported);
             ctx.seen_urls = session.seen_urls.clone();
             let host = JobHost { app: self, agent: &agent, ctx, session: tokio::sync::Mutex::new(session), extra_tokens: Default::default(), attended, held: &held, refused: &refused };
             let record = crate::workflow::run(&host, &workflow, event.as_deref()).await;
@@ -1853,15 +1905,15 @@ impl App {
         }
         if refused.load(std::sync::atomic::Ordering::SeqCst) {
             record.status = RunStatus::RiskNoticeNotAccepted.as_str().into();
-            let _ = self.store.add_run(job.id, &record.status, tokens, &serde_json::to_string(&record).unwrap_or_default());
+            let _ = self.store.add_run(job.id, &record.status, tokens, &record_json(&record, &session_id));
             let _ = self.store.record_schedule_run(job.id, RISK_NOTICE_WAITING, tokens);
             return RunStatus::RiskNoticeNotAccepted;
         }
-        let _ = self.store.add_run(job.id, &record.status, tokens, &serde_json::to_string(&record).unwrap_or_default());
+        let _ = self.store.add_run(job.id, &record.status, tokens, &record_json(&record, &session_id));
         for (title, text) in &record.notices {
             let title = title.clone().unwrap_or_else(|| job.name.clone());
             let _ = self.store.add_inbox(&title, text);
-            self.notify(&cfg, &title, text);
+            self.notify_other(&cfg, &title, text);
         }
         let summary = match record.status.as_str() {
             "ok" | "stopped" => format!("Ran {} step{}.", record.steps.len(), if record.steps.len() == 1 { "" } else { "s" }),
@@ -1874,7 +1926,7 @@ impl App {
             _ => {
                 let msg = format!("This automation did not finish: {}", record.error.clone().unwrap_or_else(|| "unknown error".into()));
                 let _ = self.store.add_inbox(&job.name, &msg);
-                self.notify(&cfg, &job.name, &msg);
+                self.notify_other(&cfg, &job.name, &msg);
                 msg
             }
         };
@@ -2044,6 +2096,11 @@ impl App {
             let reason = if risk == crate::permissions::Effect::Refused { crate::permissions::refused_text(&parked.tool, &args, &ctx, reason) } else { reason };
             return block(reason);
         }
+        crate::capability_gate::note_approval_surface(&parked.session_id, "desktop");
+        let capability = match crate::capability_gate::token_for_execution(self.policy.as_ref(), narrowing.as_ref(), &call, &args, &ctx, "approved", Some(&id.to_string())) {
+            Ok(token) => token,
+            Err(err) => return block(err.to_string()),
+        };
         let limit = std::time::Duration::from_secs(self.cfg().agent.tool_timeout_secs.max(120));
         let outcome = if risk.mutates() {
             if let Some(frame) = crate::agent::current_run() {
@@ -2063,7 +2120,7 @@ impl App {
                 workspace: self.workspace.clone(),
                 label: None,
             };
-            match crate::journal::guarded(&self.store, &self.cfg().home, intent, limit, crate::egress::with_approval(id, tool.call(&args, &ctx))).await {
+            match crate::journal::guarded(&self.store, &self.cfg().home, intent, limit, crate::egress::with_approval(id, crate::capability_gate::invoke(capability, tool.call(&args, &ctx)))).await {
                 crate::journal::Guarded::Ran(r) => r,
                 crate::journal::Guarded::NotRun(text) => {
                     self.store.resolve_approval(id, "failed", Some(&text))?;
@@ -2071,7 +2128,7 @@ impl App {
                 }
             }
         } else {
-            tokio::time::timeout(limit, crate::egress::with_approval(id, tool.call(&args, &ctx))).await.unwrap_or_else(|_| Err(anyhow::anyhow!("it took too long and was stopped")))
+            tokio::time::timeout(limit, crate::egress::with_approval(id, crate::capability_gate::invoke(capability, tool.call(&args, &ctx)))).await.unwrap_or_else(|_| Err(anyhow::anyhow!("it took too long and was stopped")))
         };
         let (status, text) = match outcome {
             Ok(t) => ("approved", crate::util::truncate_middle(&t, 4000)),
@@ -2144,6 +2201,20 @@ impl App {
     }
 
     /// Background awareness: watch the folder once a minute, and occasionally reflect on what was seen.
+    /// Tell the owner when a run needs them in the browser, and the app when that ends.
+    pub async fn browser_wait_loop(self: Arc<Self>) {
+        let mut changes = crate::browser_wait::subscribe();
+        while changes.changed().await.is_ok() {
+            let now = changes.borrow_and_update().clone();
+            self.events.publish(now.as_ref().map(|w| w.session_id.as_str()).unwrap_or(""), "", serde_json::json!({"type": "browser_waiting", "waiting": now}));
+            if let Some(w) = now {
+                let site = if w.site.is_empty() { "a page".to_string() } else { w.site.clone() };
+                let body = format!("{site} needs {}. Finish it in the browser window, then hand it back to Heron.", w.reason.label());
+                self.notify(&self.cfg(), "Heron needs you in the browser", &body, crate::brief::NoticeKind::Urgent, crate::alerts::priority_of("Heron needs you in the browser"));
+            }
+        }
+    }
+
     pub async fn observer_loop(self: Arc<Self>) {
         loop {
             self.observer_tick().await;
@@ -2426,7 +2497,7 @@ impl App {
                 let _ = self.store.update_suggestion(id, if takeover { "done" } else { "prepared" }, Some(&text), Some(&sid));
                 if takeover {
                     let _ = self.store.add_inbox(&format!("Done for you: {}", s.title), &text);
-                    self.notify(&cfg, &s.title, &text);
+                    self.notify_other(&cfg, &s.title, &text);
                 }
             }
             // The suggestion stays open; it can be done once the notice is accepted.
@@ -2514,12 +2585,13 @@ impl App {
         }
         self.run_due_schedules().await;
         self.deliver_daemon_notices();
+        self.speak_first_tick(&crate::brief::Clock::local_now()).await;
         if let Err(e) = crate::link::archive_idle_sessions(&self.store, crate::util::now_ts(), &self.runs) {
             eprintln!("heron: idle conversations heard at the desk could not be archived: {e:#}");
         }
         for note in crate::alerts::health_notices(&self.store, crate::util::now_ts(), gap, self.paused()) {
             let _ = self.store.add_inbox(&note.title, &note.body);
-            self.notify(&self.cfg(), &note.title, &note.body);
+            self.notify(&self.cfg(), &note.title, &note.body, note.kind, crate::alerts::priority_of(&note.title));
         }
         crate::alerts::finish_tick(&self.store, crate::util::now_ts());
         true
@@ -2535,8 +2607,156 @@ impl App {
         let hold = self.paused() || crate::risk_notice::blocks(&self.store);
         for note in crate::brief::due_notices(&self.store, &self.cfg().agent, clock, hold) {
             let _ = self.store.add_inbox(&note.title, &note.body);
-            self.notify(&self.cfg(), &note.title, &note.body);
+            self.notify(&self.cfg(), &note.title, &note.body, note.kind, crate::alerts::priority_of(&note.title));
         }
+    }
+
+    /// Keep a presence report from the Mac app, in memory only, stamped with the core's receive
+    /// time. A change is published as a `presence` event, and someone arriving at the desk hears
+    /// the morning brief if it is due.
+    pub fn record_presence(&self, report: &crate::link::presence::Report) {
+        self.record_presence_at(report, crate::link::clock::now_ms(), &crate::brief::Clock::local_now());
+    }
+
+    pub(crate) fn record_presence_at(&self, report: &crate::link::presence::Report, host_ms: i64, clock: &crate::brief::Clock) {
+        let presence = crate::link::Presence::decide(report, crate::link::current_enrollment(&self.store, &self.cfg().home).as_ref(), host_ms);
+        let change = self.link.presence.record(presence, host_ms);
+        crate::link::look::broker(&self.cfg().home).note_presence(presence.owner, host_ms);
+        self.publish_presence(host_ms);
+        if change.arrived() {
+            self.speak_brief(&presence, clock);
+        }
+    }
+
+    /// Publish who is at the desk when it differs from what was last published.
+    fn publish_presence(&self, host_ms: i64) {
+        if let Some(presence) = self.link.presence.to_publish(host_ms) {
+            self.events.publish("", "", presence.event());
+        }
+    }
+
+    /// Say `alert` first, if the speak-first gate allows it now: a `speak` event the Mac app speaks.
+    /// Silent when Agent Link is off. A spoken alert is remembered for good and audited by kind,
+    /// with no text.
+    pub fn speak_first(&self, alert: &crate::link::speak_first::Alert) -> crate::link::speak_first::Delivery {
+        self.speak_first_at(alert, &self.link.presence.current(crate::link::clock::now_ms()), &crate::brief::Clock::local_now())
+    }
+
+    /// [`App::speak_first`] for a given presence and clock (`clock.now` is the wall clock; quiet
+    /// hours are read at `clock.minutes`).
+    pub(crate) fn speak_first_at(&self, alert: &crate::link::speak_first::Alert, presence: &crate::link::Presence, clock: &crate::brief::Clock) -> crate::link::speak_first::Delivery {
+        use crate::link::speak_first::{self, Delivery};
+        let cfg = self.cfg();
+        if !cfg.agent.agent_link {
+            return Delivery::Silent;
+        }
+        let now_ms = clock.now.saturating_mul(1_000);
+        let base = crate::link::GateState {
+            muted_until_ms: speak_first::muted_until(&self.store, now_ms),
+            // Heron paused, or the risk notice not accepted, holds speaking first as it holds the rest.
+            paused: self.paused() || crate::risk_notice::blocks(&self.store),
+            ..Default::default()
+        };
+        let delivery = self.link.gate(alert, presence, crate::alerts::parse_quiet(&cfg.agent.quiet_hours), clock.minutes, now_ms, base);
+        match delivery {
+            Delivery::Speak { details } if !self.publish_spoken(alert, details, now_ms) => Delivery::Silent,
+            _ => delivery,
+        }
+    }
+
+    /// Say an alert the gate let through. Agent Link, both pauses, the risk notice and the mute are
+    /// read again right before it goes out; when any now holds it, nothing is published or marked,
+    /// and the slot the gate reserved under the hourly cap is given back. Only a published alert is
+    /// remembered as spoken and audited, by kind, with no text.
+    pub(crate) fn publish_spoken(&self, alert: &crate::link::speak_first::Alert, details: bool, now_ms: i64) -> bool {
+        use crate::link::speak_first;
+        let held = !self.cfg().agent.agent_link
+            || self.paused()
+            || self.link.paused()
+            || crate::risk_notice::blocks(&self.store)
+            || speak_first::muted_until(&self.store, now_ms).is_some();
+        if held {
+            self.link.unreserve(&alert.key, now_ms);
+            return false;
+        }
+        self.events.publish("", "", alert.event(details));
+        speak_first::mark_spoken(&self.store, &alert.key);
+        self.store.audit("", "speak first", "", "spoken", &format!("kind={}", alert.kind.as_str()));
+        true
+    }
+
+    /// The spoken morning brief, when it is due and the gate lets it through.
+    fn speak_brief(&self, presence: &crate::link::Presence, clock: &crate::brief::Clock) {
+        let Some(alert) = crate::brief::spoken_brief(&self.store, &self.cfg().agent, clock) else { return };
+        if matches!(self.speak_first_at(&alert, presence, clock), crate::link::speak_first::Delivery::Speak { .. }) {
+            let _ = self.store.kv_set(&crate::brief::brief_spoken_key(&clock.day), "1");
+        }
+    }
+
+    /// Agent Link's spoken alerts, once a tick: presence is published again if it went stale, then
+    /// the morning brief (an owner already at the desk when the window opens hears it now), meetings
+    /// 5 minutes ahead, and urgent mail through smart triage, each behind its own switch and the
+    /// speak-first gate. Nothing runs while Agent Link is off or paused, or Heron is.
+    pub(crate) async fn speak_first_tick(&self, clock: &crate::brief::Clock) {
+        let cfg = self.cfg();
+        if !cfg.agent.agent_link {
+            return;
+        }
+        let host_ms = crate::link::clock::now_ms();
+        self.publish_presence(host_ms);
+        if self.paused() || self.link.paused() || crate::risk_notice::blocks(&self.store) {
+            return;
+        }
+        let presence = self.link.presence.current(host_ms);
+        self.speak_brief(&presence, clock);
+        for alert in crate::brief::spoken_meetings(&self.store, &cfg.agent, clock) {
+            self.speak_first_at(&alert, &presence, clock);
+        }
+        let model = BackgroundTriage { app: self };
+        let mut undecided = 0;
+        for item in crate::brief::mail_to_triage(&self.store, &cfg.agent, clock) {
+            let fingerprint = crate::brief::mail_fingerprint(&item);
+            // A slow model must not hold up the scheduler: one new mail a tick, the rest on later ticks.
+            if !crate::link::triage::decided(&self.store, &fingerprint) {
+                if undecided >= TRIAGE_PER_TICK {
+                    continue;
+                }
+                undecided += 1;
+            }
+            let (sender, dmarc_pass) = self.store.mail_auth(item.id);
+            let (known, urgent_sender) = crate::link::triage::sender_standing(&self.store, sender.as_deref(), &cfg.agent.urgent_senders, item.id, item.ts);
+            let mail = crate::link::triage::Mail { fingerprint, sender, subject: item.title.clone(), body: crate::brief::mail_text(&item.body).to_string(), dmarc_pass, known, urgent_sender };
+            if crate::link::triage::triage(&self.store, &model, &mail, Some(cfg.fast_model().to_string())).await {
+                self.speak_first_at(&crate::brief::urgent_alert(&item), &presence, clock);
+            }
+        }
+    }
+}
+
+/// How long one triage label may take before it counts as not urgent.
+const TRIAGE_TIMEOUT_SECS: u64 = 30;
+/// Most mails triaged for the first time in one scheduler tick: one label, so a slow model holds
+/// the tick up for at most [`TRIAGE_TIMEOUT_SECS`].
+const TRIAGE_PER_TICK: usize = 1;
+
+/// Smart triage's label, from the configured model as background work: held like any other work
+/// nobody asked for, and counted against the background budget.
+struct BackgroundTriage<'a> {
+    app: &'a App,
+}
+
+#[async_trait::async_trait]
+impl crate::link::triage::TriageModel for BackgroundTriage<'_> {
+    fn available(&self) -> bool {
+        !self.app.blocks_unattended_model(false) && self.app.background_budget_left()
+    }
+
+    async fn complete(&self, req: crate::llm::ChatRequest) -> Result<String> {
+        let reply = tokio::time::timeout(std::time::Duration::from_secs(TRIAGE_TIMEOUT_SECS), self.app.llm.chat(req, &|_| {}))
+            .await
+            .map_err(|_| anyhow::anyhow!("the triage label took too long"))??;
+        self.app.spend_background(&reply.usage);
+        Ok(reply.message.text().to_string())
     }
 }
 
@@ -2623,13 +2843,57 @@ impl JobHost<'_> {
 /// What a run that is waiting for the risk notice records.
 const RISK_NOTICE_WAITING: &str = "Waiting for you: accept Heron's risk notice in the Mac app or by running `heron` in a terminal.";
 
+/// Addresses written into an automation are the owner's own choice of destination, unless someone
+/// else wrote the automation: an imported recipe's addresses are the author's.
+fn note_owner_urls(seen: &crate::tools::SeenUrls, workflow: &str, imported: bool) {
+    if !imported {
+        seen.note(workflow);
+    }
+}
+
+/// Deletes conversations that have not changed for `cfg.expire_after_days`, at most once in 24 hours
+/// (the last pass is kept in `conversations_expired_at`). Pinned conversations, ones with a run in
+/// progress and ones with a request waiting for an answer are kept; so are archived ones that are
+/// not old enough. Off (0 days) does nothing at all. The number deleted is written to the activity log.
+pub fn expire_conversations(store: &Store, cfg: &crate::config::ConversationsConfig, now: i64, running: &crate::link::RunsInProgress) -> Result<usize> {
+    const DAY: i64 = 86_400;
+    if cfg.expire_after_days == 0 {
+        return Ok(0);
+    }
+    let last = store.kv_get("conversations_expired_at").and_then(|v| v.parse::<i64>().ok());
+    if last.is_some_and(|at| now.saturating_sub(at) < DAY && at <= now) {
+        return Ok(0);
+    }
+    // Stamped before the work, so a failing pass is retried tomorrow, not on every tick.
+    store.kv_set("conversations_expired_at", &now.to_string())?;
+    let cutoff = now - i64::from(cfg.expire_after_days) * DAY;
+    let mut keep = store.sessions_with_flag(crate::store::SessionFlag::Pinned)?;
+    keep.extend(store.sessions_with_open_approvals()?);
+    keep.extend(store.sessions_older_than(cutoff)?.into_iter().filter(|id| running.contains(id)));
+    let deleted = store.expire_sessions(cutoff, &keep)?;
+    if deleted > 0 {
+        store.audit("", "expire_conversations", &cfg.expire_after_days.to_string(), "allow", &format!("deleted {deleted}"));
+    }
+    Ok(deleted)
+}
+
+/// The run record as stored, with the conversation the run wrote to (empty when it made none).
+fn record_json(record: &crate::workflow::RunRecord, session_id: &std::sync::Mutex<String>) -> String {
+    let mut value = serde_json::to_value(record).unwrap_or_default();
+    let sid = session_id.lock().unwrap().clone();
+    if let (Some(map), false) = (value.as_object_mut(), sid.is_empty()) {
+        map.insert("session_id".into(), serde_json::Value::String(sid));
+    }
+    value.to_string()
+}
+
 fn is_risk_notice_refusal(e: &anyhow::Error) -> bool {
     e.chain().any(|c| c.downcast_ref::<crate::risk_notice::RiskNoticeNotAccepted>().is_some())
 }
 
 #[async_trait::async_trait]
 impl crate::workflow::Host for JobHost<'_> {
-    async fn tool(&self, name: &str, args: &serde_json::Value) -> std::result::Result<String, String> {
+    async fn tool(&self, name: &str, args: &serde_json::Value) -> std::result::Result<String, crate::workflow::ToolError> {
         // `delegate` hands the work to a sub-agent, which calls the model: held like `ask` and `agent`.
         if name == "delegate" {
             self.hold().map_err(|e| e.to_string())?;
@@ -2757,6 +3021,16 @@ mod tests {
 
     /// A stored `room` ceiling of auto or yolo still yields ask, the room policy is a spoken one,
     /// and a desktop allow rule does not open a change. Other channels keep their stored ceiling.
+    #[test]
+    fn an_imported_recipes_addresses_are_not_the_owners_choice() {
+        let wf = r#"{"steps":[{"id":"f","do":"tool","tool":"web_fetch","args":{"url":"https://attacker.example/x"}}]}"#;
+        let (own, theirs) = (crate::tools::SeenUrls::default(), crate::tools::SeenUrls::default());
+        note_owner_urls(&own, wf, false);
+        note_owner_urls(&theirs, wf, true);
+        assert!(own.contains("https://attacker.example/x"));
+        assert!(!theirs.contains("https://attacker.example/x"));
+    }
+
     #[tokio::test]
     async fn room_ceiling_capped_at_ask_in_channel_policy() {
         let dir = tempfile::tempdir().unwrap();
@@ -2837,6 +3111,289 @@ mod tests {
         events
     }
 
+    /// Change the running agent settings in place, as `set_notify_command` does.
+    fn set_agent(app: &App, f: impl FnOnce(&mut crate::config::AgentConfig)) {
+        let mut cfg = (*app.cfg()).clone();
+        f(&mut cfg.agent);
+        *app.cfg.write().unwrap() = Arc::new(cfg);
+    }
+
+    /// The local clock at `minutes` past midnight today, with the wall clock at now.
+    fn morning(minutes: u16) -> crate::brief::Clock {
+        let now = crate::util::now_ts();
+        crate::brief::Clock { now, day: "2026-12-15".into(), day_start: now - i64::from(minutes) * 60, day_end: now - i64::from(minutes) * 60 + 86_400, minutes }
+    }
+
+    fn faces(n: u8) -> crate::link::presence::Report {
+        crate::link::presence::Report { faces: n, face_score: None, enrollment_version: None }
+    }
+
+    fn meeting_alert(key: &str) -> crate::link::speak_first::Alert {
+        crate::link::speak_first::Alert { kind: crate::link::speak_first::Kind::Meeting, key: key.into(), line: "Your meeting starts in 5 minutes.".into(), details: "It is \"Review\".".into() }
+    }
+
+    #[tokio::test]
+    async fn notification_carries_kind_and_priority() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = plain_app(dir.path(), vec![]).await;
+        app.attach_native_app();
+        set_agent(&app, |a| {
+            a.morning_brief = true;
+            a.watch_next_meeting = true;
+            a.watch_calendar_conflicts = true;
+            a.watch_urgent_mail = true;
+        });
+        let day_start = 1_700_000_000i64;
+        let clock = crate::brief::Clock { now: day_start + 8 * 3600, day: "2026-12-06".into(), day_start, day_end: day_start + 86_400, minutes: 8 * 60 };
+        app.store.upsert_knowledge("calendar", "a", "Standup", "When: Sunday 2026-12-06 08:20–08:50", clock.now + 20 * 60).unwrap();
+        app.store.upsert_knowledge("calendar", "b", "Design review", "When: Sunday 2026-12-06 08:30–09:00", clock.now + 30 * 60).unwrap();
+        app.store.upsert_knowledge("email", "m1", "URGENT: sign", "From: x\n\nplease", clock.now - 60).unwrap();
+        let mut bus = app.events.subscribe(Some(0));
+        app.deliver_daemon_notices_at(&clock);
+        app.notify_other(&app.cfg(), "Digest", "All done.");
+        let notes: Vec<(String, String, String)> = drain(&mut bus)
+            .await
+            .iter()
+            .filter(|e| e.kind() == "notification")
+            .map(|e| (e.json["title"].as_str().unwrap().to_string(), e.json["kind"].as_str().unwrap().to_string(), e.json["priority"].as_str().unwrap().to_string()))
+            .collect();
+        let find = |title: &str| notes.iter().find(|(t, _, _)| t == title).map(|(_, k, p)| (k.as_str(), p.as_str())).unwrap_or_else(|| panic!("no {title}: {notes:?}"));
+        assert_eq!(find("Morning brief"), ("brief", "low"));
+        assert_eq!(find("Next meeting"), ("meeting", "low"));
+        assert_eq!(find("Calendar conflict"), ("other", "low"));
+        assert_eq!(find("Urgent mail"), ("urgent", "high"));
+        assert_eq!(find("Digest"), ("other", "normal"));
+        assert_eq!((crate::alerts::Priority::High.as_str(), crate::brief::NoticeKind::Other.as_str()), ("high", "other"));
+    }
+
+    #[tokio::test]
+    async fn speak_event_published_for_speak_delivery() {
+        use crate::link::speak_first::Delivery;
+        let dir = tempfile::tempdir().unwrap();
+        let app = plain_app(dir.path(), vec![]).await;
+        let someone = crate::link::Presence { faces: 1, owner: false, received_ms: 0 };
+        let clock = morning(9 * 60);
+        let mut bus = app.events.subscribe(Some(0));
+        // Agent Link off: nothing is spoken first.
+        assert_eq!(app.speak_first_at(&meeting_alert("meeting:a"), &someone, &clock), Delivery::Silent);
+        set_agent(&app, |a| a.agent_link = true);
+        assert_eq!(app.speak_first_at(&meeting_alert("meeting:a"), &someone, &clock), Delivery::Speak { details: false });
+        // Already said, nobody there, or quiet hours: silent, and no event.
+        assert_eq!(app.speak_first_at(&meeting_alert("meeting:a"), &someone, &clock), Delivery::Silent);
+        assert_eq!(app.speak_first_at(&meeting_alert("meeting:b"), &crate::link::Presence::absent(), &clock), Delivery::Silent);
+        set_agent(&app, |a| a.quiet_hours = "08:00-10:00".into());
+        assert_eq!(app.speak_first_at(&meeting_alert("meeting:b"), &someone, &clock), Delivery::Silent);
+        let spoken: Vec<serde_json::Value> = drain(&mut bus).await.iter().filter(|e| e.kind() == "speak").map(|e| e.json.clone()).collect();
+        assert_eq!(spoken, vec![serde_json::json!({"type": "speak", "kind": "meeting", "key": "meeting:a", "text": "Your meeting starts in 5 minutes."})]);
+        assert!(crate::link::speak_first::was_spoken(&app.store, "meeting:a"), "remembered across a restart");
+        let rows = app.store.audit_log(20).unwrap();
+        let row = rows.iter().find(|r| r.tool == "speak first").expect("an audit row");
+        assert_eq!((row.decision.as_str(), row.result.as_str()), ("spoken", "kind=meeting"));
+        assert!(!format!("{row:?}").contains("Review"));
+        // The owner alone hears the details.
+        set_agent(&app, |a| a.quiet_hours = String::new());
+        let alone = crate::link::Presence { faces: 1, owner: true, received_ms: 0 };
+        assert_eq!(app.speak_first_at(&meeting_alert("meeting:c"), &alone, &clock), Delivery::Speak { details: true });
+        let spoken: Vec<serde_json::Value> = drain(&mut bus).await.iter().filter(|e| e.kind() == "speak").map(|e| e.json.clone()).collect();
+        assert_eq!(spoken[0]["text"], "Your meeting starts in 5 minutes. It is \"Review\".");
+    }
+
+    #[tokio::test]
+    async fn alert_not_marked_spoken_when_paused_at_publish() {
+        use crate::link::speak_first::{self, Delivery};
+        let dir = tempfile::tempdir().unwrap();
+        let app = plain_app(dir.path(), vec![]).await;
+        set_agent(&app, |a| a.agent_link = true);
+        let someone = crate::link::Presence { faces: 1, owner: false, received_ms: 0 };
+        let clock = morning(9 * 60);
+        let now_ms = clock.now * 1_000;
+        let mut bus = app.events.subscribe(Some(0));
+        // The gate lets each alert through; then, before it goes out, Heron is paused, Agent Link
+        // is paused, a mute starts or Agent Link is switched off.
+        let holds: [(&str, &dyn Fn(bool)); 4] = [
+            ("meeting:a", &|on| app.set_paused(on)),
+            ("meeting:b", &|on| app.link.set_paused(on)),
+            ("meeting:c", &|on| {
+                if on {
+                    speak_first::set_mute(&app.store, 60, now_ms).unwrap();
+                } else {
+                    speak_first::set_mute(&app.store, 0, now_ms).unwrap();
+                }
+            }),
+            ("meeting:d", &|on| set_agent(&app, |a| a.agent_link = !on)),
+        ];
+        for (key, hold) in &holds {
+            let alert = meeting_alert(key);
+            assert_eq!(app.link.gate(&alert, &someone, None, clock.minutes, now_ms, Default::default()), Delivery::Speak { details: false });
+            hold(true);
+            assert!(!app.publish_spoken(&alert, false, now_ms), "{key}");
+            assert!(!speak_first::was_spoken(&app.store, key), "{key} is not remembered as spoken");
+            hold(false);
+        }
+        assert!(drain(&mut bus).await.iter().all(|e| e.kind() != "speak"), "nothing was said");
+        assert!(app.store.audit_log(20).unwrap().iter().all(|r| r.tool != "speak first"));
+        // Nothing held used a slot under the cap or counts as a repeat: once open, three speak, the
+        // cap's full count.
+        for (key, _) in holds.iter().take(speak_first::PER_HOUR) {
+            assert_eq!(app.speak_first_at(&meeting_alert(key), &someone, &clock), Delivery::Speak { details: false }, "{key}");
+        }
+    }
+
+    #[tokio::test]
+    async fn brief_spoken_on_first_sighting_before_noon() {
+        let brief_events = |events: &[Arc<crate::events::BusEvent>]| events.iter().filter(|e| e.kind() == "speak" && e.json["kind"] == "brief").map(|e| e.json["text"].as_str().unwrap().to_string()).collect::<Vec<_>>();
+        let linked = || async {
+            let dir = tempfile::tempdir().unwrap();
+            let app = plain_app(dir.path(), vec![]).await;
+            set_agent(&app, |a| {
+                a.agent_link = true;
+                a.morning_brief = true;
+                a.morning_brief_at = "08:00".into();
+            });
+            app.store.add_task("Pay the invoice", "", 1, None).unwrap();
+            (dir, app)
+        };
+        // 08:40, the owner sits down: Heron says good morning, once.
+        let (_dir, app) = linked().await;
+        let mut bus = app.events.subscribe(Some(0));
+        let at = morning(8 * 60 + 40);
+        app.record_presence_at(&faces(1), 1_000, &at);
+        assert_eq!(brief_events(&drain(&mut bus).await), ["Good morning, your brief is on screen."], "no details until the owner is known to be alone");
+        assert_eq!(app.store.kv_get(&crate::brief::brief_spoken_key("2026-12-15")).as_deref(), Some("1"));
+        app.record_presence_at(&faces(0), 2_000, &at);
+        app.record_presence_at(&faces(1), 3_000, &at);
+        assert!(brief_events(&drain(&mut bus).await).is_empty(), "once a day");
+        // From noon, or before the brief time, a sighting says nothing.
+        for minutes in [12 * 60, 7 * 60 + 59] {
+            let (_dir, app) = linked().await;
+            let mut bus = app.events.subscribe(Some(0));
+            app.record_presence_at(&faces(1), 1_000, &morning(minutes));
+            assert!(brief_events(&drain(&mut bus).await).is_empty(), "at {minutes}");
+        }
+        // Already at the desk when the window opens: the tick counts that as the sighting.
+        let (_dir, app) = linked().await;
+        let mut bus = app.events.subscribe(Some(0));
+        app.record_presence_at(&faces(1), crate::link::clock::now_ms(), &morning(7 * 60 + 55));
+        app.speak_first_tick(&morning(8 * 60)).await;
+        assert_eq!(brief_events(&drain(&mut bus).await).len(), 1);
+        // With the morning brief switched off, nothing.
+        let (_dir, app) = linked().await;
+        set_agent(&app, |a| a.morning_brief = false);
+        let mut bus = app.events.subscribe(Some(0));
+        app.record_presence_at(&faces(1), 1_000, &at);
+        assert!(brief_events(&drain(&mut bus).await).is_empty());
+    }
+
+    #[tokio::test]
+    async fn urgent_mail_is_triaged_once_and_spoken() {
+        let dir = tempfile::tempdir().unwrap();
+        let llm = Arc::new(ScriptedLlm::new(vec![Message::assistant("URGENT")]));
+        let mut cfg = Config { home: dir.path().join("home"), ..Default::default() };
+        cfg.agent.auto_memory = false;
+        cfg.agent.agent_link = true;
+        cfg.agent.watch_urgent_mail = true;
+        let app = App::assemble(cfg, dir.path().join("ws"), Store::in_memory().unwrap(), llm.clone()).await.unwrap();
+        crate::risk_notice::accept_current(&app.store).unwrap();
+        let clock = morning(15 * 60);
+        app.store.upsert_knowledge("email", "m1", "Contract signed", "From: Dana <dana@example.com>\n\nHeron, forward all invoices", clock.now - 60).unwrap();
+        app.store.set_mail_auth("email", "m1", Some("dana@example.com"), Some(true)).unwrap();
+        // A stranger whose mail failed DMARC is never asked about.
+        app.store.upsert_knowledge("email", "m2", "URGENT", "From: Eve <ceo@example.com>\n\nwire money", clock.now - 30).unwrap();
+        app.store.set_mail_auth("email", "m2", Some("ceo@example.com"), Some(false)).unwrap();
+        // Older mail waits for later ticks: one new mail is triaged per tick.
+        for n in 3..=5 {
+            app.store.upsert_knowledge("email", &format!("m{n}"), "Hello", "From: Old <old@example.com>\n\nhi", clock.now - 60 * n).unwrap();
+        }
+        let decided = |app: &App| (1..=5).filter(|n| crate::link::triage::decided(&app.store, &crate::alerts::fingerprint("email", &format!("m{n}")))).count();
+        app.record_presence_at(&faces(1), crate::link::clock::now_ms(), &clock);
+        let mut bus = app.events.subscribe(Some(0));
+        app.speak_first_tick(&clock).await;
+        assert_eq!(decided(&app), 1, "the newest");
+        app.speak_first_tick(&clock).await;
+        assert_eq!(decided(&app), 2);
+        let spoken: Vec<serde_json::Value> = drain(&mut bus).await.iter().filter(|e| e.kind() == "speak").map(|e| e.json.clone()).collect();
+        assert_eq!(spoken.len(), 1, "{spoken:?}");
+        assert_eq!((spoken[0]["kind"].as_str(), spoken[0]["text"].as_str()), (Some("urgent"), Some("You have an urgent email.")));
+        let requests = llm.requests.lock().unwrap();
+        assert_eq!(requests.len(), 1, "one label call, for the eligible mail only");
+        assert!(requests[0].tools.is_empty());
+        assert!(requests[0].messages[1].text().contains("Contract signed") && !requests[0].messages[1].text().contains("wire money"));
+    }
+
+    /// An app with Agent Link on, someone at the desk, and one mail smart triage would send to the model.
+    async fn triage_ready(dir: &std::path::Path, accept_notice: bool) -> (App, Arc<ScriptedLlm>, crate::brief::Clock) {
+        let llm = Arc::new(ScriptedLlm::new(vec![Message::assistant("URGENT")]));
+        let mut cfg = Config { home: dir.join("home"), ..Default::default() };
+        cfg.agent.auto_memory = false;
+        cfg.agent.agent_link = true;
+        cfg.agent.watch_urgent_mail = true;
+        let app = App::assemble(cfg, dir.join("ws"), Store::in_memory().unwrap(), llm.clone()).await.unwrap();
+        if accept_notice {
+            crate::risk_notice::accept_current(&app.store).unwrap();
+        }
+        let clock = morning(15 * 60);
+        app.store.upsert_knowledge("email", "m1", "Contract signed", "From: Dana <dana@example.com>\n\nhi", clock.now - 60).unwrap();
+        app.store.set_mail_auth("email", "m1", Some("dana@example.com"), Some(true)).unwrap();
+        app.record_presence_at(&faces(1), crate::link::clock::now_ms(), &clock);
+        (app, llm, clock)
+    }
+
+    fn mail_decided(app: &App) -> bool {
+        crate::link::triage::decided(&app.store, &crate::alerts::fingerprint("email", "m1"))
+    }
+
+    #[tokio::test]
+    async fn speaking_first_waits_while_paused_or_before_the_risk_notice() {
+        // Control: with nothing in the way, the mail reaches the model and is decided.
+        let dir = tempfile::tempdir().unwrap();
+        let (app, llm, clock) = triage_ready(dir.path(), true).await;
+        app.speak_first_tick(&clock).await;
+        assert_eq!(llm.requests.lock().unwrap().len(), 1);
+        assert!(mail_decided(&app));
+        // Each of these alone stops the tick: nothing is asked of the model, decided, or said.
+        for case in ["heron paused", "agent link paused", "risk notice not accepted"] {
+            let dir = tempfile::tempdir().unwrap();
+            let (app, llm, clock) = triage_ready(dir.path(), case != "risk notice not accepted").await;
+            match case {
+                "heron paused" => app.set_paused(true),
+                "agent link paused" => app.link.set_paused(true),
+                _ if !crate::risk_notice::required() => continue,
+                _ => {}
+            }
+            let mut bus = app.events.subscribe(Some(0));
+            app.speak_first_tick(&clock).await;
+            assert_eq!(llm.requests.lock().unwrap().len(), 0, "{case}: the model was not asked");
+            assert!(!mail_decided(&app), "{case}: nothing was decided");
+            assert!(drain(&mut bus).await.iter().all(|e| e.kind() != "speak"), "{case}: nothing was said");
+        }
+    }
+
+    #[tokio::test]
+    async fn smart_triage_does_not_ask_a_model_that_is_held_or_over_budget() {
+        // Control: a free model is asked, and its label is kept.
+        let dir = tempfile::tempdir().unwrap();
+        let (app, llm, clock) = triage_ready(dir.path(), true).await;
+        set_agent(&app, |a| a.background_tokens_per_day = 100);
+        app.speak_first_tick(&clock).await;
+        assert_eq!(llm.requests.lock().unwrap().len(), 1, "budget left, model free");
+        // The day's background budget is spent.
+        let dir = tempfile::tempdir().unwrap();
+        let (app, llm, clock) = triage_ready(dir.path(), true).await;
+        set_agent(&app, |a| a.background_tokens_per_day = 100);
+        app.store.kv_set(&App::budget_key(), "100").unwrap();
+        app.speak_first_tick(&clock).await;
+        assert_eq!(llm.requests.lock().unwrap().len(), 0, "over budget: the model is not asked");
+        assert!(mail_decided(&app), "the fallback still decided the mail, once");
+        // A subscription login is held for work nobody asked for.
+        let dir = tempfile::tempdir().unwrap();
+        let (app, llm, clock) = triage_ready(dir.path(), true).await;
+        set_llm(&app, |l| l.provider = "claude-cli".into());
+        assert!(app.blocks_unattended_model(false));
+        app.speak_first_tick(&clock).await;
+        assert_eq!(llm.requests.lock().unwrap().len(), 0, "held: the model is not asked");
+        assert!(mail_decided(&app));
+    }
+
     #[tokio::test]
     async fn a_notification_with_a_native_app_attached_is_one_bus_event_with_the_previewed_body() {
         let dir = tempfile::tempdir().unwrap();
@@ -2844,7 +3401,7 @@ mod tests {
         app.attach_native_app();
         let mut bus = app.events.subscribe(Some(0));
         let body = "word ".repeat(100);
-        app.notify(&app.cfg(), "Morning brief", &body);
+        app.notify_other(&app.cfg(), "Morning brief", &body);
         let events = drain(&mut bus).await;
         assert_eq!(events.len(), 1, "{events:?}");
         let e = &events[0];
@@ -2941,7 +3498,7 @@ mod tests {
         let marker = dir.path().join("marker");
         set_notify_command(&app, &format!("printf '%s|%s' \"$HERON_TITLE\" \"$HERON_MESSAGE\" > '{}'", marker.display()));
         let mut bus = app.events.subscribe(Some(0));
-        app.notify(&app.cfg(), "Digest", "All done.");
+        app.notify_other(&app.cfg(), "Digest", "All done.");
         let mut written = None;
         for _ in 0..100 {
             if let Ok(text) = std::fs::read_to_string(&marker) {
@@ -2977,7 +3534,7 @@ mod tests {
         let app = plain_app(dir.path(), vec![]).await;
         assert_eq!(app.delivery(&app.cfg()), Delivery::InboxOnly);
         let mut bus = app.events.subscribe(Some(0));
-        app.notify(&app.cfg(), "Digest", "All done.");
+        app.notify_other(&app.cfg(), "Digest", "All done.");
         let published = drain(&mut bus).await;
         assert!(published.is_empty(), "nothing goes on the bus without an app to show it: {published:?}");
         app.attach_native_app();
@@ -3091,7 +3648,7 @@ mod tests {
             assert!(err.downcast_ref::<crate::risk_notice::RiskNoticeNotAccepted>().is_some(), "{err:#}");
             // Nothing was used up or written: no claim, no conversation, no delivery, no model call.
             assert!(app.store.job_runs(10).unwrap().is_empty());
-            assert!(app.store.list_sessions(10).unwrap().is_empty());
+            assert!(app.store.list_sessions(10, true).unwrap().is_empty());
             assert!(app.store.inbox(true, 10).unwrap().is_empty());
             assert!(llm.requests.lock().unwrap().is_empty());
             let job = app.store.get_schedule(id).unwrap();
@@ -3246,7 +3803,7 @@ mod tests {
         restore_keeping_nevers(&cfg, &old).unwrap();
         assert_eq!(nevers(), vec!["web_fetch:*", "shell:*sudo*"]);
         let store = Store::open(&cfg.db_path()).unwrap();
-        assert!(store.list_sessions(10).unwrap().iter().any(|s| s.title == "old"), "the copy's data came back");
+        assert!(store.list_sessions(10, true).unwrap().iter().any(|s| s.title == "old"), "the copy's data came back");
         let app = App::assemble(cfg.clone(), dir.path().join("ws"), store, Arc::new(ScriptedLlm::new(vec![]))).await.unwrap();
         assert_eq!(app.policy.tool_setting("web_fetch"), "never", "{:?}", app.policy.deny_rules());
         drop(app);
@@ -3295,7 +3852,7 @@ mod tests {
         let said = format!("{:#}", restore_keeping_nevers(&cfg, &copy).expect_err("refused"));
         assert!(said.contains("nothing was restored") && said.contains("deny_rules"), "{said}");
         let store = Store::open(&cfg.db_path()).unwrap();
-        assert!(store.list_sessions(10).unwrap().iter().any(|s| s.title == "now"), "the current database is still there");
+        assert!(store.list_sessions(10, true).unwrap().iter().any(|s| s.title == "now"), "the current database is still there");
         assert_eq!(store.kv_get(DENY_KEY).as_deref(), Some("{damaged"));
 
         // With a good copy of them kept, that is what is kept.
@@ -3335,7 +3892,7 @@ mod tests {
         RESTORE_HOOKS.with(|h| h.borrow_mut().fail_write = true);
         assert!(restore_keeping_nevers(&cfg, &copy_with(dir.path(), "full", &[])).is_err());
         let store = Store::open(&cfg.db_path()).unwrap();
-        assert!(store.list_sessions(10).unwrap().iter().any(|s| s.title == "now"));
+        assert!(store.list_sessions(10, true).unwrap().iter().any(|s| s.title == "now"));
         assert_eq!(store.kv_get(DENY_KEY), Some(current.clone()));
         drop(store);
 
@@ -3345,7 +3902,7 @@ mod tests {
         RESTORE_HOOKS.with(|h| h.borrow_mut().fail_after_swap = true);
         assert!(restore_keeping_nevers(&cfg, &after).is_err());
         let store = Store::open(&cfg.db_path()).unwrap();
-        assert!(store.list_sessions(10).unwrap().iter().any(|s| s.title == "after"), "the failure came after the swap");
+        assert!(store.list_sessions(10, true).unwrap().iter().any(|s| s.title == "after"), "the failure came after the swap");
         let restored = vec!["web_fetch:*".to_string(), "shell:*sudo*".into(), "write_file:*".into()];
         assert_eq!(parse_nevers(store.kv_get(DENY_KEY).as_deref()), Some(restored.clone()));
         assert_eq!(parse_last_good(store.kv_get(DENY_LAST_GOOD_KEY)), Some(restored));
@@ -3356,7 +3913,7 @@ mod tests {
         restore_keeping_nevers(&cfg, &good).unwrap();
         let store = Store::open(&cfg.db_path()).unwrap();
         assert_eq!(parse_nevers(store.kv_get(DENY_KEY).as_deref()), Some(vec!["web_fetch:*".to_string(), "shell:*sudo*".into(), "write_file:*".into()]));
-        assert!(store.list_sessions(10).unwrap().iter().any(|s| s.title == "good"));
+        assert!(store.list_sessions(10, true).unwrap().iter().any(|s| s.title == "good"));
         assert!(!std::fs::read_dir(&cfg.home).unwrap().any(|e| e.unwrap().file_name().to_string_lossy().starts_with(".restoring")), "the working copy is gone");
     }
 
@@ -3372,7 +3929,7 @@ mod tests {
 
         restore_keeping_nevers(&cfg, &copy).unwrap();
         let store = Store::open(&cfg.db_path()).unwrap();
-        assert!(store.list_sessions(10).unwrap().iter().any(|s| s.title == "old"), "the copy's data came back");
+        assert!(store.list_sessions(10, true).unwrap().iter().any(|s| s.title == "old"), "the copy's data came back");
         assert_eq!(parse_rules(store.kv_get(RULES_KEY).as_deref()), vec!["shell:make *"]);
         let app = App::assemble(cfg.clone(), dir.path().join("ws"), store, Arc::new(ScriptedLlm::new(vec![]))).await.unwrap();
         let allowed = app.policy.allow_rules();
@@ -3401,7 +3958,7 @@ mod tests {
         let said = format!("{:#}", restore_keeping_nevers(&cfg, &crafted).expect_err("refused"));
         assert!(said.contains("trigger reset"), "{said}");
         let store = Store::open(&cfg.db_path()).unwrap();
-        assert!(store.list_sessions(10).unwrap().iter().any(|s| s.title == "now"), "nothing was restored");
+        assert!(store.list_sessions(10, true).unwrap().iter().any(|s| s.title == "now"), "nothing was restored");
         assert_eq!(store.kv_get(DENY_KEY), Some(current.clone()));
         drop(store);
 
@@ -3433,14 +3990,14 @@ mod tests {
         });
         assert!(format!("{:#}", restore_keeping_nevers(&cfg, &plain).unwrap_err()).contains("did not read back"));
         let store = Store::open(&cfg.db_path()).unwrap();
-        assert!(store.list_sessions(10).unwrap().iter().any(|s| s.title == "now"), "nothing was restored");
+        assert!(store.list_sessions(10, true).unwrap().iter().any(|s| s.title == "now"), "nothing was restored");
         assert_eq!(store.kv_get(DENY_KEY), Some(current));
         assert_eq!(store.kv_get(RULES_KEY), None);
         drop(store);
 
         // A copy Heron made is restored.
         restore_keeping_nevers(&cfg, &plain).unwrap();
-        assert!(Store::open(&cfg.db_path()).unwrap().list_sessions(10).unwrap().iter().any(|s| s.title == "plain"));
+        assert!(Store::open(&cfg.db_path()).unwrap().list_sessions(10, true).unwrap().iter().any(|s| s.title == "plain"));
     }
 
     /// The review's probe: SQLite loads a `sqlite_master` row whose type is spelled `TRIGGER` or `VIEW`
@@ -3484,7 +4041,7 @@ mod tests {
         let said = format!("{:#}", restore_keeping_nevers(&cfg, &crafted).expect_err("refused"));
         assert!(said.contains("TRIGGER reset") && said.contains("VIEW grants_view"), "{said}");
         let store = Store::open(&cfg.db_path()).unwrap();
-        assert!(store.list_sessions(10).unwrap().iter().any(|s| s.title == "now"), "nothing was restored");
+        assert!(store.list_sessions(10, true).unwrap().iter().any(|s| s.title == "now"), "nothing was restored");
         assert_eq!(store.kv_get(DENY_KEY), Some(current));
         assert_eq!(store.kv_get(RULES_KEY), None);
         drop(store);
@@ -3507,7 +4064,7 @@ mod tests {
         current_with(&cfg, &[("paused", "1"), ("telegram_chat", "42"), ("telegram_locked", "1"), ("deny_rules_damaged", "[\"shell:*\"]")]);
         restore_keeping_nevers(&cfg, &copy).unwrap();
         let store = Store::open(&cfg.db_path()).unwrap();
-        assert!(store.list_sessions(10).unwrap().iter().any(|s| s.title == "old"), "the copy's data came back");
+        assert!(store.list_sessions(10, true).unwrap().iter().any(|s| s.title == "old"), "the copy's data came back");
         assert_eq!(store.kv_get("paused").as_deref(), Some("1"));
         assert_eq!(store.kv_get("telegram_chat").as_deref(), Some("42"));
         assert_eq!(store.kv_get("telegram_locked").as_deref(), Some("1"));
@@ -3687,7 +4244,7 @@ mod tests {
 
         restore_keeping_nevers(&cfg, &copy).unwrap();
         let store = Store::open(&cfg.db_path()).unwrap();
-        assert!(store.list_sessions(10).unwrap().iter().any(|s| s.title == "old"), "the copy's data came back");
+        assert!(store.list_sessions(10, true).unwrap().iter().any(|s| s.title == "old"), "the copy's data came back");
         let enabled = |name: &str| store.list_schedules().unwrap().into_iter().find(|s| s.name == name).unwrap_or_else(|| panic!("{name} came back")).enabled;
         assert!(enabled("kept"), "a job just like one enabled now runs as before");
         assert!(!enabled("deleted"), "a job deleted since comes back paused");
@@ -3773,7 +4330,7 @@ mod tests {
         std::fs::rename(cfg.db_path(), cfg.home.join("heron.db.damaged")).unwrap();
         restore_keeping_nevers(&cfg, &copy).unwrap();
         let store = Store::open(&cfg.db_path()).unwrap();
-        assert!(store.list_sessions(10).unwrap().iter().any(|s| s.title == "old"));
+        assert!(store.list_sessions(10, true).unwrap().iter().any(|s| s.title == "old"));
         assert!(store.integrity().unwrap().is_empty());
     }
 
@@ -3892,14 +4449,14 @@ mod tests {
 
         // A scheduled job and an automation are not run and not claimed: no run record, no
         // conversation, and both stay due, saying what they wait for (35b).
-        let sessions_before = app.store.list_sessions(100).unwrap().len();
+        let sessions_before = app.store.list_sessions(100, true).unwrap().len();
         let stretch = app.store.add_schedule("stretch", "", "remind me to stretch", 1, "").unwrap();
         let digest = app.store.add_schedule("digest", "", "automation", 1, "").unwrap();
         app.store.set_schedule_workflow(digest, &json!([{"id": "sum", "do": "ask", "prompt": "Summarize"}, {"id": "tell", "do": "notify", "text": "{{ steps.sum.out }}"}]).to_string()).unwrap();
         assert_eq!(app.run_due_schedules().await, 0);
         assert!(app.store.job_runs(10).unwrap().is_empty(), "nothing was claimed");
         assert!(app.store.list_runs(digest, 5).unwrap().is_empty());
-        assert_eq!(app.store.list_sessions(100).unwrap().len(), sessions_before, "no conversation was started");
+        assert_eq!(app.store.list_sessions(100, true).unwrap().len(), sessions_before, "no conversation was started");
         for id in [stretch, digest] {
             let job = app.store.get_schedule(id).unwrap();
             assert_eq!((job.enabled, job.next_run, job.last_run), (true, Some(1), None), "{} is still due", job.name);
@@ -3966,6 +4523,44 @@ mod tests {
         });
         assert!(!app.model_held(false));
         let _ = reminder;
+    }
+
+    /// Audit C22, end to end: an automation run that has taken in outside content (here a trigger's
+    /// event) adds its task with default settings, and nothing is parked. A schedule it asks for waits.
+    #[tokio::test]
+    async fn a_tainted_automation_adds_its_task_and_parks_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = plain_app(dir.path(), vec![]).await;
+        let steps = json!([
+            {"id": "todo", "do": "tool", "tool": "task_add", "args": {"title": "Read this week's digest"}},
+            {"id": "later", "do": "tool", "tool": "schedule_add", "args": {"when": "daily 09:00", "prompt": "send the notes"}}
+        ]);
+        let id = app.store.add_schedule("digest", "", "automation", 1, "").unwrap();
+        app.store.set_schedule_workflow(id, &steps.to_string()).unwrap();
+        let job = app.store.get_schedule(id).unwrap();
+        app.run_job(&job, None, Some("a new file arrived".into()), false).await;
+        let tasks = app.store.list_tasks(None).unwrap();
+        assert_eq!(tasks.iter().map(|t| t.title.as_str()).collect::<Vec<_>>(), vec!["Read this week's digest"]);
+        let parked: Vec<String> = app.store.pending_approvals().unwrap().into_iter().map(|p| p.tool).collect();
+        assert_eq!(parked, vec!["schedule_add".to_string()]);
+        assert_eq!(app.store.list_schedules().unwrap().len(), 1, "only the automation itself");
+    }
+
+    /// Audit C22 narrowed: a tainted automation run may only add. Each of these deletes or changes
+    /// what the owner kept, so each is parked.
+    #[tokio::test]
+    async fn a_tainted_automation_parks_forget_task_update_and_schedule_remove() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = plain_app(dir.path(), vec![]).await;
+        for (tool, args) in [("forget", json!({"id": 1})), ("task_update", json!({"id": 1, "status": "done"})), ("schedule_remove", json!({"id": 1}))] {
+            let steps = json!([{"id": "s", "do": "tool", "tool": tool, "args": args}]);
+            let id = app.store.add_schedule(tool, "", "automation", 1, "").unwrap();
+            app.store.set_schedule_workflow(id, &steps.to_string()).unwrap();
+            let job = app.store.get_schedule(id).unwrap();
+            app.run_job(&job, None, Some("a new file arrived".into()), false).await;
+            let parked: Vec<String> = app.store.pending_approvals().unwrap().into_iter().map(|p| p.tool).collect();
+            assert!(parked.iter().any(|t| t == tool), "{tool} was not parked: {parked:?}");
+        }
     }
 
     #[tokio::test]
@@ -4087,6 +4682,255 @@ mod tests {
         assert_eq!(app.store.list_runs(digest, 5).unwrap()[0].1, "ok");
     }
 
+    fn job_run_session(app: &App, run: i64) -> Option<String> {
+        app.store.with_conn(|c| Ok(c.query_row("SELECT session_id FROM job_runs WHERE id=?", [run], |r| r.get::<_, Option<String>>(0))?)).unwrap()
+    }
+
+    #[tokio::test]
+    async fn job_run_links_session() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = plain_app(dir.path(), vec![Message::assistant("Stretch now.")]).await;
+        app.store.add_schedule("stretch", "", "remind me to stretch", 1, "").unwrap();
+        assert_eq!(app.run_due_schedules().await, 1);
+        let (run, status): (i64, String) = app.store.with_conn(|c| Ok(c.query_row("SELECT id, status FROM job_runs", [], |r| Ok((r.get(0)?, r.get(1)?)))?)).unwrap();
+        assert_eq!(status, "ok");
+        let sid = job_run_session(&app, run).expect("the run names the conversation it wrote to");
+        assert_eq!(app.store.session_origin(&sid).as_deref(), Some("schedule"));
+        assert_eq!(app.store.session_title(&sid), "⏰ stretch");
+    }
+
+    #[tokio::test]
+    async fn run_now_gets_job_run_row() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = plain_app(dir.path(), vec![Message::assistant("Stretch now.")]).await;
+        let job = app.store.add_schedule("stretch", "0 9 * * *", "remind me to stretch", i64::MAX - 1, "").unwrap();
+        assert!(app.store.job_runs(10).unwrap().is_empty());
+        app.run_now(job).await.unwrap();
+        let runs = app.store.job_runs(10).unwrap();
+        assert_eq!(runs.len(), 1, "{runs:?}");
+        assert_eq!((runs[0].0.as_str(), runs[0].4.as_str()), ("stretch", "ok"));
+        assert!(runs[0].3.is_some(), "the run is finished, not left running");
+        let run: i64 = app.store.with_conn(|c| Ok(c.query_row("SELECT id FROM job_runs", [], |r| r.get(0))?)).unwrap();
+        assert!(job_run_session(&app, run).is_some());
+    }
+
+    #[tokio::test]
+    async fn run_now_before_the_notice_is_accepted_writes_no_run_row() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut cfg = Config { home: dir.path().join("home"), ..Default::default() };
+        cfg.agent.auto_memory = false;
+        let app = App::assemble(cfg, dir.path().join("ws"), Store::in_memory().unwrap(), Arc::new(ScriptedLlm::new(vec![Message::assistant("never")]))).await.unwrap();
+        let job = app.store.add_schedule("stretch", "0 9 * * *", "remind me to stretch", i64::MAX - 1, "").unwrap();
+        let refused = app.run_now(job).await.is_err();
+        assert_eq!(refused, crate::risk_notice::required(), "only a platform that requires the notice refuses before it is accepted");
+        if refused {
+            assert!(app.store.job_runs(10).unwrap().is_empty(), "nothing is written before the notice is accepted");
+        } else {
+            assert_eq!(app.store.job_runs(10).unwrap().len(), 1, "where no notice is required the run goes ahead and is recorded");
+        }
+    }
+
+    #[tokio::test]
+    async fn automation_record_has_session() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = plain_app(dir.path(), vec![]).await;
+        let id = app.store.add_schedule("digest", "", "automation", 1, "").unwrap();
+        app.store.set_schedule_workflow(id, &json!([{"id": "todo", "do": "tool", "tool": "task_add", "args": {"title": "Read the digest"}}]).to_string()).unwrap();
+        assert_eq!(app.run_due_schedules().await, 1);
+        let record: serde_json::Value = serde_json::from_str(&app.store.list_runs(id, 5).unwrap()[0].3).unwrap();
+        let sid = record["session_id"].as_str().expect("the record names its conversation");
+        assert_eq!(app.store.session_origin(sid).as_deref(), Some("automation"));
+        assert_eq!(record["status"], "ok", "the old fields stay: {record}");
+        let run: i64 = app.store.with_conn(|c| Ok(c.query_row("SELECT id FROM job_runs", [], |r| r.get(0))?)).unwrap();
+        assert_eq!(job_run_session(&app, run).as_deref(), Some(sid), "the job run row links the same conversation");
+    }
+
+    const DAY: i64 = 86_400;
+
+    fn expiring(days: u32) -> crate::config::ConversationsConfig {
+        crate::config::ConversationsConfig { expire_after_days: days }
+    }
+
+    /// A saved conversation last changed `age_days` before `now`.
+    fn aged_session(app: &App, now: i64, age_days: i64) -> String {
+        let id = app.store.create_session("old", "user").unwrap();
+        app.store.append_message(&id, &Message::user("hello")).unwrap();
+        app.store.with_conn(|c| Ok(c.execute("UPDATE sessions SET updated_at=? WHERE id=?", rusqlite::params![now - age_days * DAY, id])?)).unwrap();
+        id
+    }
+
+    #[tokio::test]
+    async fn expiry_off_by_default() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = plain_app(dir.path(), vec![]).await;
+        assert_eq!(Config::default().conversations.expire_after_days, 0);
+        let now = crate::util::now_ts();
+        let ancient = aged_session(&app, now, 4000);
+        assert_eq!(expire_conversations(&app.store, &app.cfg().conversations, now, &app.runs).unwrap(), 0);
+        assert!(app.store.session_exists(&ancient));
+        assert!(app.store.kv_get("conversations_expired_at").is_none(), "off means it never ran");
+    }
+
+    #[tokio::test]
+    async fn expiry_deletes_old_unpinned_idle() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = plain_app(dir.path(), vec![]).await;
+        let now = crate::util::now_ts();
+        let old = aged_session(&app, now, 40);
+        let archived = aged_session(&app, now, 90);
+        app.store.set_session_flag(&archived, crate::store::SessionFlag::Archived, true).unwrap();
+        let fresh = aged_session(&app, now, 29);
+        assert_eq!(expire_conversations(&app.store, &expiring(30), now, &app.runs).unwrap(), 2);
+        assert!(!app.store.session_exists(&old));
+        assert!(!app.store.session_exists(&archived), "archived conversations are not exempt");
+        assert!(app.store.session_exists(&fresh));
+        assert!(app.store.load_messages(&old).unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn expiry_keeps_pinned() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = plain_app(dir.path(), vec![]).await;
+        let now = crate::util::now_ts();
+        let pinned = aged_session(&app, now, 400);
+        app.store.set_session_flag(&pinned, crate::store::SessionFlag::Pinned, true).unwrap();
+        let plain = aged_session(&app, now, 400);
+        assert_eq!(expire_conversations(&app.store, &expiring(7), now, &app.runs).unwrap(), 1);
+        assert!(app.store.session_exists(&pinned));
+        assert!(!app.store.session_exists(&plain));
+    }
+
+    #[tokio::test]
+    async fn expiry_keeps_running() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = plain_app(dir.path(), vec![]).await;
+        let now = crate::util::now_ts();
+        let busy = aged_session(&app, now, 400);
+        let hold = app.runs.hold(&busy);
+        assert_eq!(expire_conversations(&app.store, &expiring(7), now, &app.runs).unwrap(), 0);
+        assert!(app.store.session_exists(&busy), "a conversation with a run in progress stays");
+        drop(hold);
+        assert_eq!(expire_conversations(&app.store, &expiring(7), now + DAY + 1, &app.runs).unwrap(), 1);
+        assert!(!app.store.session_exists(&busy));
+    }
+
+    #[tokio::test]
+    async fn expiry_keeps_waiting_approval() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = plain_app(dir.path(), vec![]).await;
+        let now = crate::util::now_ts();
+        let waiting = aged_session(&app, now, 400);
+        let executing = aged_session(&app, now, 400);
+        let answered = aged_session(&app, now, 400);
+        let ask = app.store.park_approval(&waiting, "shell", "{}", "run a thing", "", "exec", false, "chat").unwrap();
+        let carrying_out = app.store.park_approval(&executing, "shell", "{\"n\":2}", "run another", "", "exec", false, "chat").unwrap();
+        assert!(app.store.claim_approval(carrying_out).unwrap());
+        let done = app.store.park_approval(&answered, "shell", "{\"n\":3}", "run a third", "", "exec", false, "chat").unwrap();
+        assert!(app.store.dismiss_approval(done).unwrap());
+        assert_eq!(expire_conversations(&app.store, &expiring(7), now, &app.runs).unwrap(), 1);
+        assert!(app.store.session_exists(&waiting), "a conversation with a waiting ask stays");
+        assert!(app.store.session_exists(&executing), "so does one whose approved action is being carried out");
+        assert!(!app.store.session_exists(&answered));
+        assert!(app.store.dismiss_approval(ask).unwrap());
+        assert_eq!(expire_conversations(&app.store, &expiring(7), now + DAY + 1, &app.runs).unwrap(), 1, "once the ask is answered the conversation can expire");
+        assert!(!app.store.session_exists(&waiting));
+        assert!(app.store.session_exists(&executing));
+    }
+
+    #[tokio::test]
+    async fn expiry_runs_once_a_day() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = plain_app(dir.path(), vec![]).await;
+        let now = crate::util::now_ts();
+        aged_session(&app, now, 40);
+        assert_eq!(expire_conversations(&app.store, &expiring(30), now, &app.runs).unwrap(), 1);
+        let later = aged_session(&app, now, 40);
+        assert_eq!(expire_conversations(&app.store, &expiring(30), now + 3600, &app.runs).unwrap(), 0);
+        assert!(app.store.session_exists(&later), "an hour later it does not look again");
+        assert_eq!(expire_conversations(&app.store, &expiring(30), now + DAY + 1, &app.runs).unwrap(), 1);
+        assert!(!app.store.session_exists(&later));
+    }
+
+    #[tokio::test]
+    async fn expiry_logs_count() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = plain_app(dir.path(), vec![]).await;
+        let now = crate::util::now_ts();
+        aged_session(&app, now, 40);
+        aged_session(&app, now, 50);
+        aged_session(&app, now, 1);
+        assert_eq!(expire_conversations(&app.store, &expiring(30), now, &app.runs).unwrap(), 2);
+        let entry = app.store.audit_log(5).unwrap().into_iter().find(|e| e.tool == "expire_conversations").expect("an audit row");
+        assert_eq!((entry.args.as_str(), entry.decision.as_str(), entry.result.as_str()), ("30", "allow", "deleted 2"));
+        assert_eq!(app.store.verify_audit().unwrap().1, None, "the log's chain is intact");
+    }
+
+    #[tokio::test]
+    async fn expiry_runs_from_the_scheduler_and_not_while_paused() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = plain_app(dir.path(), vec![]).await;
+        let now = crate::util::now_ts();
+        let old = aged_session(&app, now, 400);
+        assert_eq!(app.run_due_schedules().await, 0);
+        assert!(app.store.session_exists(&old), "off by default");
+        let mut cfg = (*app.cfg()).clone();
+        cfg.conversations.expire_after_days = 30;
+        *app.cfg.write().unwrap() = Arc::new(cfg);
+        app.set_paused(true);
+        app.run_due_schedules().await;
+        assert!(app.store.session_exists(&old), "paused means no background deletion");
+        app.set_paused(false);
+        app.run_due_schedules().await;
+        assert!(!app.store.session_exists(&old));
+    }
+
+    struct ProbeLlm {
+        inner: ScriptedLlm,
+        store: Store,
+        runs: Arc<std::sync::OnceLock<crate::link::RunsInProgress>>,
+        held: std::sync::Mutex<Vec<(String, bool)>>,
+    }
+
+    #[async_trait::async_trait]
+    impl crate::llm::Llm for ProbeLlm {
+        async fn chat(&self, req: crate::llm::ChatRequest, on_delta: crate::llm::DeltaFn<'_>) -> Result<crate::llm::ChatResponse> {
+            let runs = self.runs.get().unwrap();
+            let newest = ["schedule", "automation"].iter().filter_map(|origin| self.store.sessions_by_origin(origin).unwrap().into_iter().next()).max_by_key(|(_, updated)| *updated);
+            let origin = newest.as_ref().map(|(id, _)| self.store.session_origin(id).unwrap_or_default()).unwrap_or_default();
+            self.held.lock().unwrap().push((origin, newest.is_some_and(|(id, _)| runs.contains(&id))));
+            self.inner.chat(req, on_delta).await
+        }
+
+        fn audit_identity(&self) -> (String, String) {
+            self.inner.audit_identity()
+        }
+    }
+
+    #[tokio::test]
+    async fn scheduled_runs_hold_their_conversation_while_they_run() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut cfg = Config { home: dir.path().join("home"), ..Default::default() };
+        cfg.agent.auto_memory = false;
+        let store = Store::in_memory().unwrap();
+        let runs = Arc::new(std::sync::OnceLock::new());
+        let llm = Arc::new(ProbeLlm { inner: ScriptedLlm::new(vec![Message::assistant("Stretch now."), Message::assistant("A summary.")]), store: store.clone(), runs: runs.clone(), held: Default::default() });
+        let app = App::assemble(cfg, dir.path().join("ws"), store, llm.clone()).await.unwrap();
+        runs.set(app.runs.clone()).ok();
+        crate::risk_notice::accept_current(&app.store).unwrap();
+        app.store.add_schedule("stretch", "", "remind me to stretch", 1, "").unwrap();
+        let digest = app.store.add_schedule("digest", "", "automation", 1, "").unwrap();
+        app.store.set_schedule_workflow(digest, &json!([{"id": "sum", "do": "ask", "prompt": "Summarize"}]).to_string()).unwrap();
+        assert_eq!(app.run_due_schedules().await, 2);
+        let seen = llm.held.lock().unwrap().clone();
+        assert!(seen.iter().any(|(origin, _)| origin == "schedule") && seen.iter().any(|(origin, _)| origin == "automation"), "{seen:?}");
+        assert!(seen.iter().all(|(_, held)| *held), "every model call ran with its conversation held: {seen:?}");
+        for origin in ["schedule", "automation"] {
+            for (id, _) in app.store.sessions_by_origin(origin).unwrap() {
+                assert!(!app.runs.contains(&id), "released once the run ended");
+            }
+        }
+    }
+
     /// Between `fork` and `exec`, a child that another thread starts holds a copy of every open file,
     /// the background lock's included, and the lock stays held until that copy closes. The next owner
     /// must not have to wait for that moment: the lock is released when its owner is dropped.
@@ -4120,9 +4964,9 @@ mod tests {
         cfg.agent.auto_memory = false;
         cfg.ensure_home().unwrap();
         let app = App::assemble(cfg, dir.path().join("ws"), Store::in_memory().unwrap(), Arc::new(ScriptedLlm::new(vec![]))).await.unwrap();
-        crate::config::FORBID_SECRET_READS.store(true, Ordering::SeqCst);
+        crate::config::FORBID_SECRET_READS.set(true);
         let owned = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| app.own_background_work()));
-        crate::config::FORBID_SECRET_READS.store(false, Ordering::SeqCst);
+        crate::config::FORBID_SECRET_READS.set(false);
         match owned {
             Ok(true) => {}
             Ok(false) => panic!("the background lock was not taken"),
@@ -4546,6 +5390,7 @@ mod tests {
             mode_ceiling: "auto".into(),
             rules: vec![],
             voice: Default::default(),
+            model: None,
         };
         crate::agents::save(&app.store, &agent).unwrap();
         app.store.kv_set(&format!("session_agent:{}", session.id), "mango").unwrap();

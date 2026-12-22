@@ -318,6 +318,34 @@ public final class SchedulesStore {
         do { schedules = try await client.schedules(); loadState = .loaded } catch { loadState = .failed(describe(error)) }
     }
 
+    /// Recent runs per schedule, newest first, for Schedules › History.
+    private var runs: [Int: [ScheduleRun]] = [:]
+    public private(set) var historyError: String?
+    public private(set) var historyLoading: Int?
+    /// The schedule whose History is open.
+    public var historyOpenID: Int?
+    public static let historyLimit = 10
+
+    public func history(for scheduleID: Int) -> [ScheduleRun] { runs[scheduleID] ?? [] }
+
+    public func loadHistory(scheduleID: Int) async {
+        historyLoading = scheduleID
+        defer { historyLoading = nil }
+        do {
+            runs[scheduleID] = try await client.scheduleRuns(id: scheduleID, limit: Self.historyLimit)
+            historyError = nil
+        } catch {
+            runs[scheduleID] = []
+            historyError = describe(error)
+        }
+    }
+
+    public func toggleHistory(_ s: ScheduleItem) async {
+        if historyOpenID == s.id { historyOpenID = nil; return }
+        historyOpenID = s.id
+        await loadHistory(scheduleID: s.id)
+    }
+
     public func runNow(_ s: ScheduleItem) async { try? await client.runSchedule(id: s.id); await load() }
     public func setEnabled(_ s: ScheduleItem, _ enabled: Bool) async { try? await client.setScheduleEnabled(id: s.id, enabled: enabled); await load() }
 }
@@ -424,7 +452,7 @@ public final class ActivityStore {
         let reloads: Bool = switch event.kind {
         case .toolEnd, .approval, .approvalResolved, .approvalParked, .done, .cancelled, .runEnd, .resync:
             true
-        case .session, .text, .toolStart, .usage, .model, .notice, .notification, .learned, .verdict, .error:
+        case .session, .text, .toolStart, .usage, .model, .notice, .notification, .presence, .speak, .lookRequest, .learned, .verdict, .error, .feedbackTick, .contextPressure, .sessionHandoff, .browserWaiting:
             false
         }
         if reloads { generation += 1 }
@@ -481,6 +509,7 @@ public final class ActivityStore {
         case "send_email": "Sent an email:"
         case "draft_email": "Opened an email draft"
         case "web_search": "Searched the web for"
+        case "request_evolution": "Asked to evolve"
         default: "Used \(e.tool):"
         }
         return e.args.isEmpty ? verb : "\(verb) \(e.args)"

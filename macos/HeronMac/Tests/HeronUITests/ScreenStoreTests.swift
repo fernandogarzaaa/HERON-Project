@@ -658,6 +658,48 @@ final class ScreenStoreTests: XCTestCase {
         XCTAssertEqual(store.agents.first { $0.id == "mango" }?.modeCeiling, .readonly)
     }
 
+    func test_anAgentsModelIsEditedSavedAndClearedFromTheForm() async throws {
+        let client = try await makeClient()
+        _ = try await client.addAgent(name: "Mango")
+        let store = AgentsStore(client: client)
+        await store.load()
+        let mango = try XCTUnwrap(store.agents.first { $0.id == "mango" })
+        XCTAssertNil(mango.model)
+        store.beginEdit(mango, desktop: .ask)
+        XCTAssertFalse(store.draftOwnModel, "a new agent runs on Heron's model")
+        store.draftOwnModel = true
+        store.draftModel = " claude-haiku "
+        await store.saveEdit(desktop: .ask)
+        XCTAssertNil(store.saveError)
+        let saved = try XCTUnwrap(store.agents.first { $0.id == "mango" })
+        XCTAssertEqual(saved.model, "claude-haiku")
+        store.beginEdit(saved, desktop: .ask)
+        XCTAssertTrue(store.draftOwnModel)
+        XCTAssertEqual(store.draftModel, "claude-haiku")
+        store.draftOwnModel = false
+        await store.saveEdit(desktop: .ask)
+        XCTAssertNil(store.agents.first { $0.id == "mango" }?.model, "Same as Heron clears the pin")
+    }
+
+    func test_aModelNameTheCoreRefusesKeepsTheEditorOpenAndSavesNothing() async throws {
+        let client = try await makeClient()
+        _ = try await client.addAgent(name: "Mango")
+        let store = AgentsStore(client: client)
+        await store.load()
+        store.beginEdit(try XCTUnwrap(store.agents.first { $0.id == "mango" }), desktop: .ask)
+        store.draftOwnModel = true
+        store.draftModel = "has space"
+        await store.saveEdit(desktop: .ask)
+        XCTAssertNotNil(store.saveError)
+        XCTAssertEqual(store.editingID, "mango")
+        XCTAssertNil(store.agents.first { $0.id == "mango" }?.model)
+    }
+
+    func test_theAgentListNamesEachAgentsModel() {
+        XCTAssertEqual(AgentsStore.modelLine(for: NamedAgent(id: "mango", name: "Mango", callNames: [], instructions: "", modeCeiling: .ask, model: "claude-haiku")), "Model: claude-haiku")
+        XCTAssertEqual(AgentsStore.modelLine(for: NamedAgent(id: "lux", name: "Lux", callNames: [], instructions: "", modeCeiling: .ask)), "Model: same as Heron")
+    }
+
     func testTheComposerChipSendsTheSelectedAgentAndDropsAnArchivedOne() async throws {
         let client = try await makeClient()
         _ = try await client.addAgent(name: "Mango")
@@ -1424,7 +1466,7 @@ final class ScreenStoreTests: XCTestCase {
         model.review(parked: 1)
         XCTAssertEqual(model.selection, .inbox)
         XCTAssertEqual(model.inbox.selection, .parked(1))
-        XCTAssertEqual(Destination.allCases.map(\.shortcutDigit), [1, 2, 3, 4, 5, 6, 7, 8, 9])
+        XCTAssertEqual(Destination.allCases.compactMap(\.shortcutDigit), [1, 2, 3, 4, 5, 6, 7, 8, 9])
         XCTAssertEqual(Destination.runs.title, "Runs")
         XCTAssertEqual(Destination.runs.symbol, "list.bullet.indent")
         XCTAssertEqual(Destination.agents.symbol, "person.2")

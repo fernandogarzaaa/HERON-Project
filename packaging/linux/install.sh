@@ -22,35 +22,20 @@ place() {
   mv -f "$APP_DIR/.$2.new" "$APP_DIR/$2"
 }
 place "$HERE/heron" heron x
-place "$HERE/heron-desktop" heron-desktop x
 place "$HERE/heron.png" heron.png -
 place "$HERE/install.sh" install.sh x
+# The window binary is gone. Drop a copy left by an older package so the menu cannot launch it.
+rm -f "$APP_DIR/heron-desktop" "$BIN_DIR/heron-desktop"
 ln -sf "$APP_DIR/heron" "$BIN_DIR/heron"
-ln -sf "$APP_DIR/heron-desktop" "$BIN_DIR/heron-desktop"
 # The launcher's Exec line has its own quoting rules: the path goes in double quotes with " ` $ \
 # escaped, a literal % is doubled, and backslashes are doubled once more for the file format. Without
 # this a folder name with a space in it would be split into two arguments and Heron would not start.
-exec_path=$(printf '%s' "$APP_DIR/heron-desktop" | sed -e 's/[\\"`$]/\\&/g' -e 's/%/%%/g' -e 's/\\/\\\\/g')
+exec_path=$(printf '%s' "$APP_DIR/heron" | sed -e 's/[\\"`$]/\\&/g' -e 's/%/%%/g' -e 's/\\/\\\\/g')
 {
   printf '%s\n' '[Desktop Entry]' 'Type=Application' 'Name=Heron' 'Comment=Personal AI agent that runs on your computer'
   printf 'Exec="%s"\n' "$exec_path"
   printf 'Icon=%s\n' "$APP_DIR/heron.png"
-  printf '%s\n' 'Terminal=false' 'Categories=Utility;Office;' 'StartupWMClass=heron-desktop'
+  printf '%s\n' 'Terminal=true' 'Categories=Utility;Office;'
 } > "$DESKTOP_DIR/heron.desktop"
-echo "Heron is installed. Open it from your applications menu, or run: heron-desktop"
+echo "Heron is installed. Open it from your applications menu, or run: heron"
 case ":$PATH:" in *":$BIN_DIR:"*) ;; *) echo "To use the 'heron' command in a terminal, add $BIN_DIR to your PATH." ;; esac
-# The Slint window needs fontconfig for system fonts and OpenGL for the
-# FemtoVG renderer. Both are present on most desktop Linux installs; if
-# either is missing, point at the package that provides it.
-missing=""
-if ! ldconfig -p 2>/dev/null | grep -q libfontconfig.so.1; then
-  missing="fontconfig"
-fi
-if ! ldconfig -p 2>/dev/null | grep -q libGL.so.1; then
-  missing="$missing OpenGL"
-fi
-if [ -n "$missing" ]; then
-  echo "The Heron window needs:$missing. Install it with your package manager, for example:"
-  echo "  sudo apt install libfontconfig1 libgl1     (Debian, Ubuntu)"
-  echo "  sudo dnf install fontconfig mesa-libGL      (Fedora)"
-fi

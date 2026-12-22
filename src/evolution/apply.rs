@@ -1,0 +1,419 @@
+//! Desktop Accept: re-check the diff and the receipt, commit on the evolution branch, build a
+//! stand-in or a real ad-hoc app, snapshot the current bundle, swap, and leave a sentinel for the
+//! boot health check. Remote and tainted approvals are refused. Nothing force-pushes.
+
+use super::persist;
+use super::worktree::{self, CommandRunner};
+use super::{fence, CandidateStatus, EvolutionCandidate, EvolutionPaths, ProgressEvent};
+use crate::store::Store;
+use anyhow::{bail, Context, Result};
+use serde::Deserialize;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct AcceptRequest {
+    pub approval_id: String,
+    pub diff_hash: String,
+    pub surface: String,
+    pub nonce: String,
+    pub timestamp: i64,
+    #[serde(default)]
+    pub approval_tainted: bool,
+    /// Filled by the route from the socket. Not part of the JSON body.
+    #[serde(default)]
+    pub peer_loopback: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GateFailure {
+    pub status: u16,
+    pub message: String,
+}
+
+pub fn addr_is_loopback(addr: std::net::SocketAddr) -> bool {
+    addr.ip().to_canonical().is_loopback()
+}
+
+/// The Accept checks. A failure here does not touch a checkout or a bundle.
+pub fn gate(candidate: &EvolutionCandidate, request: &AcceptRequest, now: i64) -> Result<(), GateFailure> {
+    let fail = |status, message: String| GateFailure { status, message };
+    if !request.peer_loopback || !request.surface.eq_ignore_ascii_case("Desktop") {
+        return Err(fail(403, "Accept only happens on this Mac, from the Heron window.".into()));
+    }
+    if request.approval_tainted {
+        return Err(fail(403, "A tainted approval cannot evolve Heron.".into()));
+    }
+    if request.approval_id != candidate.id {
+        return Err(fail(403, "The approval does not match this candidate.".into()));
+    }
+    if !fence::FenceVerdict::parse(&candidate.fence_verdict).allows_desktop_accept() {
+        return Err(fail(403, format!("The security fence refused this change ({}).", candidate.fence_verdict)));
+    }
+    if candidate.origin_tainted && !candidate.owner_requested {
+        return Err(fail(403, "A tainted session cannot apply an evolution.".into()));
+    }
+    if candidate.research_tainted && fence::may_auto_apply(candidate) {
+        return Err(fail(403, "Research cannot apply itself.".into()));
+    }
+    if !candidate.verification_receipt.allows_accept() {
+        return Err(fail(409, "Verification has not passed, so this cannot be accepted.".into()));
+    }
+    if request.nonce != candidate.approval_nonce || request.nonce.is_empty() {
+        return Err(fail(403, "The approval nonce does not match.".into()));
+    }
+    let actual = super::diff_hash(&candidate.diff_patch);
+    if request.diff_hash != candidate.approval_diff_hash || request.diff_hash != actual {
+        return Err(fail(403, "The diff hash does not match the change you were shown.".into()));
+    }
+    if now > candidate.approval_expires_at || request.timestamp > candidate.approval_expires_at || request.timestamp > now + 300 {
+        return Err(fail(403, "This approval has expired.".into()));
+    }
+    if !matches!(candidate.status, CandidateStatus::ReadyForReview) {
+        return Err(fail(409, format!("This evolution is {}, not waiting for Accept.", candidate.status.as_str())));
+    }
+    if !fence::loosening_reasons(&candidate.diff_patch).is_empty() {
+        return Err(fail(403, "This change would loosen permissions, taint, or the desktop approval.".into()));
+    }
+    let _ = fail;
+    Ok(())
+}
+
+pub trait UpgradeDriver: Send + Sync {
+    fn build(&self, worktree: &Path, staging: &Path) -> Result<()>;
+    fn relaunch(&self, bundle: &Path) -> Result<()>;
+}
+
+/// Writes a stand-in bundle under the staging path. Used by tests and by the default driver so a
+/// machine never mutates `/Applications` unless the owner points `bundle_path` there and selects
+/// the macOS driver.
+pub struct RecordingDriver;
+
+impl UpgradeDriver for RecordingDriver {
+    fn build(&self, _worktree: &Path, staging: &Path) -> Result<()> {
+        write_marker(staging, b"recorded-heron")
+    }
+
+    fn relaunch(&self, bundle: &Path) -> Result<()> {
+        if let Some(parent) = bundle.parent() {
+            std::fs::create_dir_all(parent)?;
+            std::fs::write(parent.join("relaunch-requested"), bundle.display().to_string())?;
+        }
+        Ok(())
+    }
+}
+
+pub struct MacDriver {
+    pub signing: String,
+}
+
+impl UpgradeDriver for MacDriver {
+    fn build(&self, worktree: &Path, staging: &Path) -> Result<()> {
+        let script = worktree.join("packaging/macos/build-app.sh");
+        let args = build_script_args(&self.signing)?;
+        let status = Command::new("bash").arg(&script).args(&args).current_dir(worktree).status().context("build-app.sh")?;
+        if !status.success() {
+            bail!("the macOS build failed");
+        }
+        copy_dir(&worktree.join("dist/Heron.app"), staging)?;
+        Ok(())
+    }
+
+    fn relaunch(&self, bundle: &Path) -> Result<()> {
+        Command::new("open").arg(bundle).spawn().context("relaunch")?;
+        Ok(())
+    }
+}
+
+/// Ad-hoc (`--unsigned`) or a free self-signed identity (`--self-signed`). Never `--sign`.
+pub fn build_script_args(signing: &str) -> Result<Vec<String>> {
+    match signing {
+        "" | "unsigned" => Ok(vec!["--unsigned".into()]),
+        "self-signed" => Ok(vec!["--self-signed".into()]),
+        "sign" | "notarize" => bail!("personal-use signing does not notarize"),
+        other => bail!("unknown signing mode {other}"),
+    }
+}
+
+pub fn driver_from_config(driver: &str, signing: &str) -> Box<dyn UpgradeDriver> {
+    if driver == "macos" {
+        Box::new(MacDriver { signing: signing.to_string() })
+    } else {
+        Box::new(RecordingDriver)
+    }
+}
+
+pub(crate) fn accept(permit: &crate::capability_gate::Permit, store: &Store, paths: &EvolutionPaths, request: &AcceptRequest, now: i64, runner: &dyn CommandRunner, driver: &dyn UpgradeDriver) -> Result<EvolutionCandidate, GateFailure> {
+    permit.ensure(crate::capability_gate::ActionKind::SelfEvolution).map_err(|err| GateFailure { status: 403, message: err.to_string() })?;
+    let Some(candidate) = persist::get_candidate(store, &request.approval_id).map_err(|e| GateFailure { status: 400, message: format!("{e:#}") })? else {
+        return Err(GateFailure { status: 404, message: "That evolution does not exist.".into() });
+    };
+    gate(&candidate, request, now)?;
+    if !crate::capability_gate::claim_evolution_nonce(&request.nonce, candidate.approval_expires_at, now) {
+        return Err(GateFailure { status: 403, message: "this approval was already used".into() });
+    }
+    persist::set_status(store, &candidate.id, CandidateStatus::Accepted, "", None).map_err(internal)?;
+    persist::add_event(store, &ProgressEvent { candidate_id: candidate.id.clone(), ts: now, kind: "accepted".into(), message: "the owner accepted on this Mac".into() }).ok();
+
+    let prepared = worktree::prepare(&paths.repo, &paths.worktree(&candidate.id), &candidate.id, &candidate.diff_patch, runner).map_err(|e| GateFailure { status: 409, message: format!("could not rebuild the worktree: {e:#}") })?;
+    if prepared.diff_hash != candidate.approval_diff_hash || !prepared.receipt.allows_accept() {
+        persist::set_status(store, &candidate.id, CandidateStatus::Failed, "verification changed", None).ok();
+        return Err(GateFailure { status: 409, message: "The change no longer matches the accepted diff, or verification failed.".into() });
+    }
+    persist::set_status(store, &candidate.id, CandidateStatus::Applying, "", None).map_err(internal)?;
+    let sha = worktree::commit(&paths.worktree(&candidate.id), &format!("evolution: {}", candidate.title)).map_err(|e| GateFailure { status: 409, message: format!("commit failed: {e:#}") })?;
+    persist::set_status(store, &candidate.id, CandidateStatus::Verifying, "", Some(&sha)).map_err(internal)?;
+    persist::add_event(store, &ProgressEvent { candidate_id: candidate.id.clone(), ts: now, kind: "building".into(), message: format!("committed {sha}") }).ok();
+
+    driver.build(&paths.worktree(&candidate.id), &paths.staging()).map_err(|e| GateFailure { status: 409, message: format!("build failed: {e:#}") })?;
+    if paths.bundle.exists() {
+        copy_dir(&paths.bundle, &paths.known_good()).map_err(|e| GateFailure { status: 409, message: format!("could not snapshot the current app: {e:#}") })?;
+    } else if let Some(parent) = paths.known_good().parent() {
+        std::fs::create_dir_all(parent).ok();
+        let _ = write_marker(&paths.known_good(), b"previous");
+    }
+    let pending = super::health::PendingUpgrade {
+        candidate_id: candidate.id.clone(),
+        previous_bundle: paths.bundle.display().to_string(),
+        known_good: paths.known_good().display().to_string(),
+        new_bundle: paths.staging().display().to_string(),
+        new_commit: sha,
+        health_deadline: now + 120,
+        boot_attempted: false,
+    };
+    super::health::write_sentinel(&paths.sentinel(), &pending).map_err(internal)?;
+    snapshot_and_swap(&paths.bundle, &paths.staging()).map_err(|e| GateFailure { status: 409, message: format!("swap failed: {e:#}") })?;
+    driver.relaunch(&paths.bundle).map_err(|e| GateFailure { status: 409, message: format!("relaunch failed: {e:#}") })?;
+    persist::add_event(store, &ProgressEvent { candidate_id: candidate.id.clone(), ts: now, kind: "restarting".into(), message: "swapped the bundle; health check runs on the next boot".into() }).ok();
+    persist::get_candidate(store, &candidate.id).map_err(internal)?.ok_or_else(|| GateFailure { status: 500, message: "candidate disappeared".into() })
+}
+
+fn internal(err: anyhow::Error) -> GateFailure {
+    GateFailure { status: 400, message: format!("{err:#}") }
+}
+
+pub fn snapshot_and_swap(current: &Path, staged: &Path) -> Result<()> {
+    if let Some(parent) = current.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let aside = PathBuf::from(format!("{}.aside", current.display()));
+    if aside.exists() {
+        remove_path(&aside)?;
+    }
+    if current.exists() {
+        std::fs::rename(current, &aside).with_context(|| format!("moving {} aside", current.display()))?;
+    }
+    if let Err(err) = std::fs::rename(staged, current) {
+        if aside.exists() {
+            let _ = std::fs::rename(&aside, current);
+        }
+        return Err(err).context("swapping the new bundle in");
+    }
+    let _ = remove_path(&aside);
+    Ok(())
+}
+
+pub fn restore_known_good(known_good: &Path, current: &Path) -> Result<()> {
+    if !known_good.exists() {
+        bail!("no known-good bundle at {}", known_good.display());
+    }
+    if current.exists() {
+        remove_path(current)?;
+    }
+    if let Some(parent) = current.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    copy_dir(known_good, current)
+}
+
+fn write_marker(bundle: &Path, bytes: &[u8]) -> Result<()> {
+    let macos = bundle.join("Contents/MacOS");
+    std::fs::create_dir_all(&macos)?;
+    std::fs::write(macos.join("Heron"), bytes)?;
+    Ok(())
+}
+
+fn copy_dir(from: &Path, to: &Path) -> Result<()> {
+    if to.exists() {
+        remove_path(to)?;
+    }
+    if let Some(parent) = to.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    copy_recursive(from, to)
+}
+
+fn copy_recursive(from: &Path, to: &Path) -> Result<()> {
+    if from.is_dir() {
+        std::fs::create_dir_all(to)?;
+        for entry in std::fs::read_dir(from)? {
+            let entry = entry?;
+            copy_recursive(&entry.path(), &to.join(entry.file_name()))?;
+        }
+        Ok(())
+    } else {
+        if let Some(parent) = to.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        std::fs::copy(from, to)?;
+        Ok(())
+    }
+}
+
+fn remove_path(path: &Path) -> Result<()> {
+    if path.is_dir() {
+        std::fs::remove_dir_all(path)?;
+    } else if path.exists() {
+        std::fs::remove_file(path)?;
+    }
+    Ok(())
+}
+
+/// Used by the route to attach the peer bit after JSON decoding.
+#[derive(Debug, Deserialize)]
+pub struct AcceptBody {
+    pub approval_id: String,
+    pub diff_hash: String,
+    pub surface: String,
+    pub nonce: String,
+    pub timestamp: i64,
+    #[serde(default)]
+    pub approval_tainted: bool,
+}
+
+impl AcceptBody {
+    pub fn request(self, peer_loopback: bool) -> AcceptRequest {
+        AcceptRequest { approval_id: self.approval_id, diff_hash: self.diff_hash, surface: self.surface, nonce: self.nonce, timestamp: self.timestamp, approval_tainted: self.approval_tainted, peer_loopback }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn signing_args_are_ad_hoc_or_self_signed() {
+        assert_eq!(build_script_args("unsigned").unwrap(), vec!["--unsigned".to_string()]);
+        assert_eq!(build_script_args("self-signed").unwrap(), vec!["--self-signed".to_string()]);
+        assert!(build_script_args("sign").is_err());
+        assert!(build_script_args("notarize").is_err());
+    }
+
+    #[test]
+    fn remote_tainted_mismatched_and_expired_accepts_are_refused() {
+        let candidate = sample(false, true);
+        let now = 1_000;
+        let mut request = good(&candidate, now);
+        request.peer_loopback = false;
+        assert_eq!(gate(&candidate, &request, now).unwrap_err().status, 403);
+        request.peer_loopback = true;
+        request.surface = "Telegram".into();
+        assert_eq!(gate(&candidate, &request, now).unwrap_err().status, 403);
+        request.surface = "Desktop".into();
+        request.approval_tainted = true;
+        assert!(gate(&candidate, &request, now).unwrap_err().message.contains("tainted"));
+        request.approval_tainted = false;
+        request.diff_hash = "nope".into();
+        assert!(gate(&candidate, &request, now).unwrap_err().message.contains("hash"));
+        request.diff_hash = candidate.approval_diff_hash.clone();
+        assert!(gate(&candidate, &request, candidate.approval_expires_at + 5).unwrap_err().message.contains("expired"));
+        let tainted = sample(true, false);
+        let mut tainted_request = good(&tainted, now);
+        tainted_request.peer_loopback = true;
+        assert!(gate(&tainted, &tainted_request, now).unwrap_err().message.contains("tainted session"));
+    }
+
+    fn good(candidate: &EvolutionCandidate, now: i64) -> AcceptRequest {
+        AcceptRequest {
+            approval_id: candidate.id.clone(),
+            diff_hash: candidate.approval_diff_hash.clone(),
+            surface: "Desktop".into(),
+            nonce: candidate.approval_nonce.clone(),
+            timestamp: now,
+            approval_tainted: false,
+            peer_loopback: true,
+        }
+    }
+
+    fn sample(origin_tainted: bool, owner_requested: bool) -> EvolutionCandidate {
+        let diff = "diff --git a/tests/evolution_regressions/gap.md b/tests/evolution_regressions/gap.md\n+++ b/tests/evolution_regressions/gap.md\n+note\n";
+        EvolutionCandidate {
+            id: "cand".into(),
+            signal_ids: vec![],
+            title: "Evolve: gap".into(),
+            diagnosis: String::new(),
+            proposed_plan: String::new(),
+            branch_name: "evolution/cand".into(),
+            diff_patch: diff.into(),
+            files_touched: vec!["tests/evolution_regressions/gap.md".into()],
+            regression_test_summary: String::new(),
+            fence_verdict: "owner_review".into(),
+            status: CandidateStatus::ReadyForReview,
+            approval_nonce: "nonce".into(),
+            approval_diff_hash: super::super::diff_hash(diff),
+            approval_expires_at: 2_000,
+            created_at: 1,
+            origin_tainted,
+            research_tainted: true,
+            owner_requested,
+            verification_receipt: super::super::VerificationReceipt { commands: vec![vec!["cargo".into(), "test".into()]], passed: true, executed: true, output_tail: String::new() },
+            rollback_reason: String::new(),
+            commit_sha: String::new(),
+            references: vec![],
+        }
+    }
+
+    #[test]
+    fn accept_swaps_a_stand_in_and_a_failed_boot_rolls_it_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = dir.path().join("repo");
+        std::fs::create_dir(&repo).unwrap();
+        crate::evolution::worktree::run_git(&repo, &["init".into()]).unwrap();
+        std::fs::write(repo.join("README.md"), "heron\n").unwrap();
+        crate::evolution::worktree::run_git(&repo, &["add".into(), "README.md".into()]).unwrap();
+        crate::evolution::worktree::run_git(&repo, &["commit".into(), "-m".into(), "init".into()]).unwrap();
+        let home = dir.path().join("home");
+        let paths = crate::evolution::EvolutionPaths { home: home.clone(), repo, bundle: home.join("evolution/current/Heron.app") };
+        std::fs::create_dir_all(paths.bundle.join("Contents")).unwrap();
+        std::fs::write(paths.bundle.join("Contents/marker"), b"old").unwrap();
+        let store = crate::store::Store::in_memory().unwrap();
+        let spec = crate::evolution::engine::GapSpec {
+            capability: "export a calendar".into(),
+            why: "there is no ics writer".into(),
+            location: "tools".into(),
+            origin_tainted: false,
+            owner_requested: true,
+            patch: None,
+            signal_ids: vec!["sig".into()],
+            version: "0.4.1".into(),
+            commit: "abc".into(),
+            ttl_secs: 1800,
+        };
+        let refs = vec![crate::evolution::research::ResearchReference::outside("iCalendar", "https://example.com/ics", "web", "the format")];
+        let candidate = crate::evolution::engine::draft(&store, &paths, spec, refs, &crate::evolution::worktree::ScriptedRunner { passed: true }).unwrap();
+        assert!(candidate.research_tainted && !crate::evolution::fence::may_auto_apply(&candidate));
+        let now = candidate.created_at;
+        let request = AcceptRequest {
+            approval_id: candidate.id.clone(),
+            diff_hash: candidate.approval_diff_hash.clone(),
+            surface: "Desktop".into(),
+            nonce: candidate.approval_nonce.clone(),
+            timestamp: now,
+            approval_tainted: false,
+            peer_loopback: true,
+        };
+        let token = crate::capability_gate::issue_evolution(&request.diff_hash, &request.approval_id, &request.nonce, now + 900).unwrap();
+        let permit = crate::capability_gate::take_evolution(&token, &request.diff_hash).unwrap();
+        let applied = accept(&permit, &store, &paths, &request, now, &crate::evolution::worktree::ScriptedRunner { passed: true }, &RecordingDriver).unwrap();
+        assert_eq!(applied.status, CandidateStatus::Verifying);
+        assert_eq!(std::fs::read(paths.known_good().join("Contents/marker")).unwrap(), b"old");
+        assert_eq!(std::fs::read(paths.bundle.join("Contents/MacOS/Heron")).unwrap(), b"recorded-heron");
+        let probe = crate::evolution::health::ScriptedProbe {
+            report: crate::evolution::health::HealthReport { daemon_boot: true, store_ok: false, core_api: false, invariants_ok: true, reason: "store damaged".into() },
+        };
+        let outcome = crate::evolution::health::reconcile(&paths, &store, &probe, now).unwrap();
+        assert_eq!(outcome, Some(crate::evolution::health::BootOutcome::RolledBack { reason: "store damaged".into() }));
+        assert_eq!(std::fs::read(paths.bundle.join("Contents/marker")).unwrap(), b"old");
+        assert_eq!(crate::evolution::persist::get_candidate(&store, &candidate.id).unwrap().unwrap().status, CandidateStatus::RolledBack);
+    }
+}

@@ -20,11 +20,13 @@ pub struct JobOpts {
     pub model: Option<String>,
     /// When false, a run that is more than [`CATCH_UP_GRACE_SECS`] late is skipped.
     pub catch_up: bool,
+    /// Came in as a shared recipe: its steps are someone else's text, so every run is tainted.
+    pub imported: bool,
 }
 
 impl Default for JobOpts {
     fn default() -> Self {
-        Self { script_only: false, context_from: None, model: None, catch_up: true }
+        Self { script_only: false, context_from: None, model: None, catch_up: true, imported: false }
     }
 }
 
@@ -42,6 +44,7 @@ impl JobOpts {
             context_from,
             model,
             catch_up: obj.get("catch_up").and_then(|b| b.as_bool()).unwrap_or(true),
+            imported: obj.get("imported").and_then(|b| b.as_bool()).unwrap_or(false),
         }
     }
 
@@ -92,6 +95,9 @@ impl JobOpts {
         }
         if !self.catch_up {
             obj.insert("catch_up".into(), Value::Bool(false));
+        }
+        if self.imported {
+            obj.insert("imported".into(), Value::Bool(true));
         }
         Ok(body.to_string())
     }
@@ -172,7 +178,7 @@ mod tests {
         let plain = steps(json!([{"id": "n", "do": "notify", "text": "hi"}]));
         let stored = JobOpts::default().store_with(&plain).unwrap();
         assert!(stored.starts_with('['));
-        let opts = JobOpts { script_only: true, context_from: Some(4), model: Some("haiku".into()), catch_up: false };
+        let opts = JobOpts { script_only: true, context_from: Some(4), model: Some("haiku".into()), catch_up: false, imported: true };
         let stored = opts.store_with(&plain).unwrap();
         let back = JobOpts::from_stored(&stored);
         assert_eq!(back, opts);

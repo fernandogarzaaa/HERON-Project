@@ -1,0 +1,360 @@
+import Virtualization
+import XCTest
+import HeronCore
+
+private final class PhaseLog {
+    var phases: [String] = []
+}
+
+@MainActor
+final class VMTests: XCTestCase {
+    func testGuestAgentMatchesThePackagingScript() throws {
+        var root = URL(fileURLWithPath: #filePath)
+        for _ in 0..<5 { root.deleteLastPathComponent() }
+        let file = try String(contentsOf: root.appendingPathComponent("packaging/vm/guest-agent.py"), encoding: .utf8)
+        XCTAssertEqual(GuestAgent.source, file)
+        XCTAssertTrue(GuestAgent.source.contains("AF_VSOCK"))
+        XCTAssertTrue(GuestAgent.source.contains("launch_browser"))
+    }
+
+    func testTheAppEntitlementIncludesVirtualization() throws {
+        var root = URL(fileURLWithPath: #filePath)
+        for _ in 0..<5 { root.deleteLastPathComponent() }
+        let entitlements = try PropertyListSerialization.propertyList(from: Data(contentsOf: root.appendingPathComponent("packaging/macos/Heron.entitlements")), options: [], format: nil) as? [String: Any]
+        XCTAssertEqual(entitlements?["com.apple.security.virtualization"] as? Bool, true)
+    }
+
+    func testCloudInitCarriesTheAgentAndNoHostPath() {
+        let rendered = CloudInit.render(script: "print('hi')\n")
+        XCTAssertTrue(rendered.userData.hasPrefix("#cloud-config"))
+        XCTAssertTrue(rendered.userData.contains("heron-guest-agent"))
+        XCTAssertTrue(rendered.userData.contains(Data("print('hi')\n".utf8).base64EncodedString()))
+        XCTAssertFalse(rendered.userData.contains("/Users"))
+        XCTAssertFalse(rendered.userData.contains(".ssh"))
+        XCTAssertTrue(rendered.metaData.contains("instance-id: heron-linux"))
+    }
+
+    func testFramesRoundTripAnExecTranscript() throws {
+        let line = try VMFrames.execLine(id: "a", command: "uname -a", timeout: 5)
+        let text = String(decoding: line, as: UTF8.self)
+        XCTAssertTrue(text.hasSuffix("\n"))
+        let transcript = text + #"{"v":1,"id":"a","stream":"stdout","data":"Linux\n"}"# + "\n" + #"{"v":1,"id":"a","stream":"exit","code":0}"# + "\n"
+        let collected = try VMFrames.collect(transcript: transcript)
+        XCTAssertEqual(collected.stdout, "Linux\n")
+        XCTAssertEqual(collected.code, 0)
+    }
+
+    func testShareAndEphemeralPathsFailClosed() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let workspace = root.appendingPathComponent("ws", isDirectory: true)
+        let heron = root.appendingPathComponent("home", isDirectory: true)
+        let user = root.appendingPathComponent("user", isDirectory: true)
+        try FileManager.default.createDirectory(at: workspace, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: heron, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: user.appendingPathComponent(".ssh"), withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: user.appendingPathComponent("Library/Keychains"), withIntermediateDirectories: true)
+        try VMPathPolicy.checkShare(path: workspace, workspace: workspace, heronHome: heron, userHome: user)
+        XCTAssertThrowsError(try VMPathPolicy.checkShare(path: heron, workspace: workspace, heronHome: heron, userHome: user))
+        XCTAssertThrowsError(try VMPathPolicy.checkShare(path: user, workspace: workspace, heronHome: heron, userHome: user))
+        XCTAssertThrowsError(try VMPathPolicy.checkShare(path: user.appendingPathComponent(".ssh"), workspace: workspace, heronHome: heron, userHome: user))
+        XCTAssertThrowsError(try VMPathPolicy.checkShare(path: user.appendingPathComponent("Library/Keychains"), workspace: workspace, heronHome: heron, userHome: user))
+        let secret = workspace.appendingPathComponent(".ssh", isDirectory: true)
+        try FileManager.default.createDirectory(at: secret, withIntermediateDirectories: true)
+        XCTAssertThrowsError(try VMPathPolicy.checkShare(path: secret, workspace: workspace, heronHome: heron, userHome: user))
+        XCTAssertThrowsError(try VMPathPolicy.ephemeralDirectory(home: heron, taskId: "../linux"))
+        let dir = try VMPathPolicy.ephemeralDirectory(home: heron, taskId: "task_1")
+        XCTAssertTrue(dir.path.hasSuffix("/vms/ephemeral/task_1"))
+        XCTAssertThrowsError(try VMPathPolicy.requireURL("javascript:alert(1)"))
+        XCTAssertNoThrow(try VMPathPolicy.requireURL("https://example.com/a"))
+        XCTAssertThrowsError(try GuiAction(action: "click", x: -1, y: 2).validate())
+        XCTAssertNoThrow(try GuiAction(action: "click", x: 1, y: 2).validate())
+    }
+
+    func testCopyOnWriteClonesASmallFile() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let source = root.appendingPathComponent("golden")
+        let destination = root.appendingPathComponent("clone")
+        try Data("golden-disk".utf8).write(to: source)
+        let outcome = try EphemeralClone.copyOnWrite(from: source, to: destination)
+        XCTAssertEqual(try Data(contentsOf: destination), Data("golden-disk".utf8))
+        XCTAssertTrue(outcome.usedClonefile)
+        XCTAssertThrowsError(try EphemeralClone.copyOnWrite(from: source, to: destination))
+    }
+
+    func testMockLifecycleNeverTouchesTheHost() async throws {
+        let backend = MockVMBackend()
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let workspace = root.appendingPathComponent("ws", isDirectory: true)
+        try FileManager.default.createDirectory(at: workspace, withIntermediateDirectories: true)
+        backend.setLocations(home: root.appendingPathComponent("home"), workspace: workspace)
+        let created = try await backend.create(VMCreateSpec())
+        XCTAssertEqual(created.power, .stopped)
+        let running = try await backend.boot(id: "linux")
+        XCTAssertEqual(running.power, .running)
+        let exec = try await backend.exec(id: "linux", command: "touch ran-on-host", timeout: 5, taskId: "")
+        XCTAssertEqual(exec.stdout, "vm-ok\n")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: workspace.appendingPathComponent("ran-on-host").path))
+        let gui = try await backend.gui(id: "linux", action: GuiAction(action: "click", x: 4, y: 5), taskId: "")
+        XCTAssertEqual(gui.message, "click ok")
+        do {
+            _ = try await backend.spawnEphemeral(taskId: "task1", resources: .ephemeralDefault)
+            XCTFail("spawned without a golden image")
+        } catch {}
+        _ = try await backend.stop(id: "linux")
+        _ = try await backend.promoteGolden(id: "linux")
+        let ephemeral = try await backend.spawnEphemeral(taskId: "task1", resources: .ephemeralDefault)
+        XCTAssertEqual(ephemeral.taskId, "task1")
+        XCTAssertTrue(ephemeral.shares.isEmpty)
+        try await backend.teardownEphemeral(taskId: "task1")
+        do {
+            try await backend.teardownEphemeral(taskId: "../x")
+            XCTFail("tore down a path that leaves the ephemeral directory")
+        } catch {}
+        _ = try await backend.stop(id: "linux")
+        do {
+            _ = try await backend.exec(id: "linux", command: "true", timeout: 1, taskId: "")
+            XCTFail("ran a command after the VM stopped")
+        } catch {
+            XCTAssertTrue(error.localizedDescription.contains("will not run this on the host"))
+        }
+    }
+
+    func testMacOSDesktopSymbolsAndPolicyGates() {
+        XCTAssertEqual(VMBackendKind.macOSDesktop.phase2Symbols.first, "VZMacOSVirtualMachine")
+        for symbol in ["VZMacOSConfigurationRequirements", "VZMacHardwareModel", "VZMacMachineIdentifier", "VZMacAuxiliaryStorage", "VZMacOSBootLoader", "VZMacOSRestoreImage", "VZMacOSInstaller", "VZMacGraphicsDeviceConfiguration"] {
+            XCTAssertTrue(VMBackendKind.macOSDesktop.phase2Symbols.contains(symbol), symbol)
+        }
+        XCTAssertEqual(MacOSVMPolicy.refusal(op: "exec", kind: "macos_desktop", tainted: false, shareCount: 0, guiAction: nil), MacOSVMPolicy.noShell)
+        XCTAssertEqual(MacOSVMPolicy.refusal(op: "gui", kind: "macos_desktop", tainted: true, shareCount: 0, guiAction: "launch_browser"), MacOSVMPolicy.noBrowser)
+        XCTAssertEqual(MacOSVMPolicy.refusal(op: "shares", kind: "macos_desktop", tainted: true, shareCount: 1, guiAction: nil), MacOSVMPolicy.taintedShare)
+        XCTAssertEqual(MacOSVMPolicy.refusal(op: "spawn_ephemeral", kind: "linux", tainted: false, shareCount: 1, guiAction: nil), MacOSVMPolicy.ephemeralShare)
+        XCTAssertNil(MacOSVMPolicy.refusal(op: "gui", kind: "macos_desktop", tainted: true, shareCount: 0, guiAction: "click"))
+        XCTAssertNil(MacOSVMPolicy.refusal(op: "shares", kind: "macos_desktop", tainted: false, shareCount: 1, guiAction: nil))
+    }
+
+    func testMacOSConfigurationPlanNamesTheGuestDevices() throws {
+        let directory = URL(fileURLWithPath: "/tmp/heron-macos-plan")
+        let plan = try MacOSVMPlanner.plan(resources: .persistentDefault, directory: directory, shares: [], ephemeral: false)
+        XCTAssertEqual(plan.bootLoader, "VZMacOSBootLoader")
+        XCTAssertEqual(plan.platform, "VZMacPlatformConfiguration")
+        XCTAssertEqual(plan.requirements, "VZMacOSConfigurationRequirements")
+        XCTAssertEqual(plan.graphicsDevice, "VZMacGraphicsDeviceConfiguration")
+        XCTAssertEqual(plan.keyboards, MacOSVMConfigurationPlan.keyboardsBoth)
+        XCTAssertEqual(plan.pointingDevices, MacOSVMConfigurationPlan.pointingBoth)
+        XCTAssertEqual(plan.displayWidth, 1280)
+        XCTAssertEqual(plan.displayHeight, 800)
+        XCTAssertEqual(plan.network, "nat")
+        XCTAssertEqual(plan.shareCount, 0)
+        XCTAssertEqual(plan.cpuCount, 4)
+        XCTAssertEqual(plan.memoryMib, 4096)
+        XCTAssertThrowsError(try MacOSVMPlanner.plan(resources: .ephemeralDefault, directory: directory, shares: [VMShareGrant(hostPath: "/tmp")], ephemeral: true))
+        let bumped = try MacOSVMPlanner.plan(resources: VMResources(cpu: 2, memoryMib: 2048, diskGib: 32), directory: directory, shares: [], ephemeral: false, minimumCPU: 4, minimumMemoryBytes: 4 * 1024 * 1024 * 1024)
+        XCTAssertEqual(bumped.cpuCount, 4)
+        XCTAssertEqual(bumped.memoryMib, 4096)
+        XCTAssertThrowsError(try MacOSVMPlanner.plan(resources: .persistentDefault, directory: directory, shares: [], ephemeral: false, minimumCPU: 9, minimumMemoryBytes: 1024 * 1024 * 1024))
+    }
+
+    func testHardwareModelBytesAndMachineIdentifierRoundTrip() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let hardware = Data("hw-model-v1".utf8)
+        let identifier = Data("machine-a".utf8)
+        try MacOSVMBundle.savePlatform(hardware: hardware, identifier: identifier, directory: root)
+        let loaded = try MacOSVMBundle.loadPlatform(directory: root)
+        XCTAssertEqual(loaded.hardware, hardware)
+        XCTAssertEqual(loaded.identifier, identifier)
+        let model = VZMacHardwareModel(dataRepresentation: Data("not-a-model".utf8))
+        XCTAssertTrue(model == nil || model?.isSupported == false)
+        let first = VZMacMachineIdentifier()
+        let data = first.dataRepresentation
+        XCTAssertEqual(VZMacMachineIdentifier(dataRepresentation: data)?.dataRepresentation, data)
+        XCTAssertNotEqual(VZMacMachineIdentifier().dataRepresentation, data)
+    }
+
+    func testMacOSCloneLifecycleAndTaintedShares() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let workspace = root.appendingPathComponent("ws", isDirectory: true)
+        let home = root.appendingPathComponent("home", isDirectory: true)
+        try FileManager.default.createDirectory(at: workspace, withIntermediateDirectories: true)
+        let identifiers = MockMacIdentifiers()
+        let installer = MockMacOSInstaller()
+        let backend = MacOSDesktopVMBackend(userHome: root, installer: installer, identifiers: identifiers)
+        let log = PhaseLog()
+        backend.onProgress = { log.phases.append($0.phase) }
+        backend.setLocations(home: home, workspace: workspace)
+        let created = try await backend.create(VMCreateSpec(id: "desktop", resources: .persistentDefault))
+        XCTAssertEqual(created.power, .stopped)
+        XCTAssertEqual(created.kind, .macOSDesktop)
+        XCTAssertEqual(log.phases, ["download", "download", "install", "install"])
+        let machine = try VMPathPolicy.macosMachineDirectory(home: home, id: "desktop")
+        XCTAssertEqual(try Data(contentsOf: machine.appendingPathComponent("disk.img")), Data("macos-disk".utf8))
+        XCTAssertEqual(try Data(contentsOf: machine.appendingPathComponent("aux.img")), Data("macos-aux".utf8))
+        _ = try await backend.promoteGolden(id: "desktop")
+        let golden = VMPathPolicy.macosGoldenDirectory(home: home)
+        let clone = try backend.cloneEphemeral(taskId: "task_1", resources: .ephemeralDefault)
+        XCTAssertTrue(clone.shares.isEmpty)
+        XCTAssertTrue(clone.ephemeral)
+        let directory = try VMPathPolicy.ephemeralDirectory(home: home, taskId: "task_1")
+        XCTAssertEqual(try Data(contentsOf: directory.appendingPathComponent("disk.img")), try Data(contentsOf: golden.appendingPathComponent("disk.img")))
+        XCTAssertEqual(try Data(contentsOf: directory.appendingPathComponent("aux.img")), try Data(contentsOf: golden.appendingPathComponent("aux.img")))
+        XCTAssertEqual(try Data(contentsOf: directory.appendingPathComponent("hardware.bin")), try Data(contentsOf: golden.appendingPathComponent("hardware.bin")))
+        XCTAssertNotEqual(try Data(contentsOf: directory.appendingPathComponent("machine.bin")), try Data(contentsOf: golden.appendingPathComponent("machine.bin")))
+        XCTAssertEqual(identifiers.minted.count, 1)
+        try await backend.teardownEphemeral(taskId: "task_1")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: directory.path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: golden.appendingPathComponent("disk.img").path))
+        let outside = root.appendingPathComponent("outside", isDirectory: true)
+        try FileManager.default.createDirectory(at: outside, withIntermediateDirectories: true)
+        let linked = try VMPathPolicy.ephemeralDirectory(home: home, taskId: "linked")
+        try FileManager.default.createDirectory(at: linked.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try FileManager.default.createSymbolicLink(at: linked, withDestinationURL: outside)
+        do {
+            try await backend.teardownEphemeral(taskId: "linked")
+            XCTFail("tore down a symlinked ephemeral path")
+        } catch {}
+        XCTAssertTrue(FileManager.default.fileExists(atPath: outside.path))
+        let tainted = await backend.perform(VMHostRequest(id: "s", op: "shares", vmId: "desktop", kind: "macos_desktop", shares: [VMShareGrant(hostPath: workspace.path)], tainted: true))
+        XCTAssertFalse(tainted.ok)
+        XCTAssertTrue(tainted.error.contains("tainted"))
+        let shell = await backend.perform(VMHostRequest(id: "e", op: "exec", vmId: "desktop", kind: "macos_desktop", command: "true"))
+        XCTAssertFalse(shell.ok)
+        XCTAssertTrue(shell.error.contains("no shell"))
+        do {
+            _ = try await backend.boot(id: "desktop")
+            XCTFail("booted a VM whose hardware model is not real")
+        } catch {
+            XCTAssertTrue(error.localizedDescription.contains("hardware model"))
+        }
+        let stopped = try await backend.list()
+        XCTAssertTrue(stopped.contains { $0.id == "desktop" && $0.power == .stopped })
+    }
+
+    func testMacOSGuestBridgeSerializesPixelsWithoutTheHost() throws {
+        let display = MockGuestDisplay()
+        let click = try MacOSGuestBridge.perform(GuiAction(action: "click", x: 12, y: 34), on: display)
+        XCTAssertEqual(click.message, "click ok")
+        XCTAssertEqual(display.clicks.first?.0, 12)
+        XCTAssertEqual(display.clicks.first?.1, 34)
+        _ = try MacOSGuestBridge.perform(GuiAction(action: "double_click", x: 1, y: 2), on: display)
+        XCTAssertEqual(display.clicks.last?.2, 2)
+        _ = try MacOSGuestBridge.perform(GuiAction(action: "scroll", dx: 0, dy: -3), on: display)
+        XCTAssertEqual(display.scrolls.count, 1)
+        XCTAssertEqual(display.scrolls.first?.0, 0)
+        XCTAssertEqual(display.scrolls.first?.1, -3)
+        _ = try MacOSGuestBridge.perform(GuiAction(action: "type_text", text: "hi"), on: display)
+        XCTAssertEqual(display.typed, ["hi"])
+        _ = try MacOSGuestBridge.perform(GuiAction(action: "key_press", key: "command-q"), on: display)
+        XCTAssertEqual(display.keys, ["command-q"])
+        let shot = try MacOSGuestBridge.perform(GuiAction(action: "screenshot"), on: display)
+        XCTAssertEqual(shot.pngBase64, Data("png".utf8).base64EncodedString())
+        XCTAssertEqual(try GuestPointer.viewPoint(x: 0, y: 0, width: 1280, height: 800).y, 799)
+        XCTAssertThrowsError(try MacOSGuestBridge.perform(GuiAction(action: "click", x: 9000, y: 1), on: display))
+        XCTAssertThrowsError(try MacOSGuestBridge.perform(GuiAction(action: "launch_browser", url: "https://example.com"), on: display))
+        let stroke = try GuestKeyParser.parse("command-q")
+        XCTAssertTrue(stroke.command)
+        XCTAssertEqual(stroke.characters, "q")
+        let line = try VMFrames.guiLine(id: "g", action: GuiAction(action: "click", x: 12, y: 34, dx: 1, dy: 2, text: "hi", key: "a"))
+        let trimmed = line.dropLast()
+        let object = try JSONSerialization.jsonObject(with: Data(trimmed)) as? [String: Any]
+        XCTAssertEqual(object?["action"] as? String, "click")
+        XCTAssertEqual(object?["x"] as? Int, 12)
+        XCTAssertEqual(object?["y"] as? Int, 34)
+        XCTAssertEqual(object?["op"] as? String, "gui")
+    }
+
+    func testMacOSSourcesStayOffTheHostDesktop() throws {
+        let root = repoRoot()
+        let assembler = try String(contentsOf: root.appendingPathComponent("macos/HeronMac/Sources/HeronCore/VM/MacOSVMAssembler.swift"), encoding: .utf8)
+        let input = try String(contentsOf: root.appendingPathComponent("macos/HeronMac/Sources/HeronCore/VM/MacOSGuestInput.swift"), encoding: .utf8)
+        for symbol in ["VZMacOSVirtualMachine", "VZMacOSConfigurationRequirements", "VZMacHardwareModel", "VZMacMachineIdentifier", "VZMacAuxiliaryStorage", "VZMacOSBootLoader", "VZMacOSRestoreImage", "VZMacOSInstaller", "VZMacGraphicsDeviceConfiguration", "VZUSBKeyboardConfiguration", "VZMacKeyboardConfiguration", "VZUSBScreenCoordinatePointingDeviceConfiguration", "VZMacTrackpadConfiguration", "clonefile"] {
+            let haystack = symbol == "clonefile" ? try String(contentsOf: root.appendingPathComponent("macos/HeronMac/Sources/HeronCore/VM/EphemeralClone.swift"), encoding: .utf8) : assembler
+            XCTAssertTrue(haystack.contains(symbol), symbol)
+        }
+        for banned in ["CGEvent.post", "CGDisplay", "CGWarpMouse", "kCGHIDEventTap", "osascript", "NSWorkspace.shared.open"] {
+            XCTAssertFalse(input.contains(banned), banned)
+            XCTAssertFalse(assembler.contains(banned), banned)
+        }
+        XCTAssertTrue(input.contains("VZVirtualMachineView"))
+        XCTAssertTrue(input.contains("mouseDown"))
+        XCTAssertFalse(assembler.contains("Process("))
+    }
+
+    func testLinuxGuestNetworkFailsClosed() {
+        let closed = LinuxVMNetworkPlan.resolve(optIn: nil)
+        XCTAssertEqual(closed, .closed)
+        XCTAssertFalse(closed.attachesNat)
+        XCTAssertEqual(closed.mode, "none")
+        XCTAssertTrue(closed.blocksPrivateEgress)
+        XCTAssertTrue(closed.blocksLoopbackEgress)
+        XCTAssertTrue(closed.blocksLinkLocalEgress)
+        XCTAssertEqual(LinuxVMNetworkPlan.resolve(optIn: "open"), .closed)
+        let restricted = LinuxVMNetworkPlan.resolve(optIn: "restricted")
+        XCTAssertTrue(restricted.attachesNat)
+        XCTAssertTrue(restricted.blocksPrivateEgress)
+        for dest in ["10.0.0.0/8", "192.168.0.0/16", "127.0.0.0/8", "169.254.0.0/16", "fc00::/7"] {
+            XCTAssertTrue(GuestEgressFirewall.script.contains(dest), dest)
+            XCTAssertTrue(GuestEgressFirewall.destinations.contains(dest), dest)
+        }
+        let rendered = CloudInit.render(script: "print('hi')").userData
+        XCTAssertTrue(rendered.contains("egress-firewall.sh"))
+        XCTAssertFalse(rendered.contains("VZNATNetworkDeviceAttachment"))
+    }
+
+    func testLinuxBackendIgnoresMacOSClones() async throws {
+        let home = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let backend = LinuxVMBackend(userHome: home)
+        backend.setLocations(home: home, workspace: home.appendingPathComponent("ws"))
+        let directory = try VMPathPolicy.ephemeralDirectory(home: home, taskId: "mac1")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let instance = VMInstance(id: "eph-mac1", kind: .macOSDesktop, power: .stopped, resources: .ephemeralDefault, ephemeral: true, taskId: "mac1")
+        let encoder = JSONEncoder()
+        encoder.keyEncodingStrategy = .convertToSnakeCase
+        try encoder.encode(instance).write(to: directory.appendingPathComponent("config.json"))
+        let listed = try await backend.list()
+        XCTAssertFalse(listed.contains { $0.kind == .macOSDesktop })
+    }
+
+    func testRealMacOSBootIsLocalOnly() async throws {
+        guard ProcessInfo.processInfo.environment["HERON_VM_BOOT"] == "1" else {
+            throw XCTSkip("Set HERON_VM_BOOT=1 on an Apple silicon Mac to boot a real macOS desktop VM")
+        }
+        let backend = VMHost.shared.macosDesktop
+        _ = try await backend.boot(id: "desktop")
+        let running = try await backend.list()
+        XCTAssertTrue(running.contains { $0.id == "desktop" && $0.power == .running })
+    }
+
+    private func repoRoot() -> URL {
+        var root = URL(fileURLWithPath: #filePath)
+        for _ in 0..<5 { root.deleteLastPathComponent() }
+        return root
+    }
+
+    func testLinuxCreateFailsClosedWithoutAnImage() async {
+        let backend = LinuxVMBackend(userHome: FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString))
+        let home = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        backend.setLocations(home: home, workspace: home.appendingPathComponent("ws"))
+        do {
+            _ = try await backend.create(VMCreateSpec())
+            XCTFail("created a VM without an image")
+        } catch {
+            XCTAssertTrue(error.localizedDescription.contains("cloud image"))
+        }
+        do {
+            _ = try await backend.exec(id: "linux", command: "true", timeout: 1, taskId: "")
+            XCTFail("ran without a VM")
+        } catch {
+            XCTAssertTrue(error.localizedDescription.contains("will not run this on the host"))
+        }
+    }
+
+    func testRealBootIsLocalOnly() async throws {
+        guard ProcessInfo.processInfo.environment["HERON_VM_BOOT"] == "1" else {
+            throw XCTSkip("Set HERON_VM_BOOT=1 on a Mac with a cloud image to boot a real VM")
+        }
+        let backend = VMHost.shared.linux
+        _ = try await backend.boot(id: "linux")
+        let running = try await backend.list()
+        XCTAssertTrue(running.contains { $0.id == "linux" && $0.power == .running })
+    }
+}

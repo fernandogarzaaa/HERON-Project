@@ -1,5 +1,6 @@
 import AVFoundation
 import Foundation
+import HeronCore
 import os
 
 /// The app's one `AVAudioEngine`: Heron's voice plays on it, and Talk listens on it (agent-link.md §4).
@@ -23,6 +24,8 @@ public final class SharedAudioEngine: @unchecked Sendable {
     private var player: AVAudioPlayerNode?
     private var tapped = false
     private var capture: (@Sendable (AVAudioPCMBuffer) -> Void)?
+    /// What the microphone heard, kept for scoring the owner's voice (U10). Memory only.
+    public let heard = VoiceRing()
     private var voiceProcessingError: String?
     /// Held only to touch `pending` and `lastTicket`, never while a node is stopped.
     private let lock = NSLock()
@@ -112,6 +115,7 @@ public final class SharedAudioEngine: @unchecked Sendable {
     // MARK: Engine (call with `lifecycle` held)
 
     private func ensureRunningLocked() throws {
+        try SystemSideEffects.refuse("the shared audio engine")
         if engine == nil { buildLocked() }
         guard let engine, let player else { return }
         if !engine.isRunning {
@@ -133,7 +137,14 @@ public final class SharedAudioEngine: @unchecked Sendable {
                 Self.logger.error("Voice processing did not turn on, so Talk hears Heron without echo cancelling: \(error.localizedDescription, privacy: .public)")
             }
             let input = engine.inputNode
-            input.installTap(onBus: 0, bufferSize: 1024, format: input.outputFormat(forBus: 0)) { buffer, _ in handler(buffer) }
+            let heard = self.heard
+            input.installTap(onBus: 0, bufferSize: 1024, format: input.outputFormat(forBus: 0)) { buffer, _ in
+                handler(buffer)
+                if let channel = buffer.floatChannelData?[0], buffer.frameLength > 0 {
+                    heard.append(Array(UnsafeBufferPointer(start: channel, count: Int(buffer.frameLength))),
+                                 sampleRate: buffer.format.sampleRate, atMs: HostClock.nowMs())
+                }
+            }
             tapped = true
         }
         let player = AVAudioPlayerNode()
@@ -190,6 +201,7 @@ public final class SystemVoiceRenderer: SystemVoiceRendering, @unchecked Sendabl
     public init() {}
 
     public func render(_ text: String) async throws -> [Float] {
+        try SystemSideEffects.refuse("the Mac's voice")
         let collector = SpeechCollector()
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<[Float], Error>) in

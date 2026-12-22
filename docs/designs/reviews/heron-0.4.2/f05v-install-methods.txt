@@ -1,0 +1,20 @@
+# F05v install methods, checked 2026-12-18 (HTTP fetches by curl; npm versions from registry.npmjs.org "latest", package ownership and install line from the vendor's own repository README or docs page).
+claude-cli: VERIFIED npm @anthropic-ai/claude-code@2.1.352 https://github.com/anthropics/claude-code
+codex-cli: VERIFIED npm @openai/codex@0.179.0 https://github.com/openai/codex
+cursor-cli: PAGE https://cursor.com/cli
+grok-cli: PAGE https://grok.com/product/build
+opencode-cli: VERIFIED npm @opencode/cli@2.6.3 https://github.com/anomalyco/opencode
+antigravity-cli: PAGE https://antigravity.google/docs/getting-started
+cline-cli: VERIFIED npm cline@3.0.77 https://github.com/cline/cline
+copilot-cli: VERIFIED npm @github/copilot@1.0.128 https://github.com/github/copilot-cli
+qwen-cli: VERIFIED npm @qwen-code/qwen-code@0.30.6 https://github.com/QwenLM/qwen-code
+gemini-cli: VERIFIED npm @google/gemini-cli@0.74.1 https://github.com/google-gemini/gemini-cli
+pi-cli: VERIFIED npm @earendil-works/pi-coding-agent@1.10.0 https://github.com/earendil-works/pi
+fx-cli: OMIT no official ACP-agent "fx" found; antonmedv/fx (fx.wtf) is a JSON viewer, a different product
+kiro-cli: PAGE https://kiro.dev/docs/cli/installation/
+muse-cli: OMIT no official vendor page or repository found
+goose-cli: VERIFIED brew block-goose-cli https://goose-docs.ai/docs/getting-started/installation
+# Notes
+# grok-cli: the vendor page offers only `curl ... | bash`; a Homebrew cask grok-build exists but the vendor page does not list it, so PAGE.
+# claude-cli, codex-cli: the vendor also lists brew casks; npm is used because it can be version-pinned.
+# goose-cli: brew formulas are not version-pinned (stated on the sheet).

@@ -9,17 +9,7 @@ public enum LoadState: Equatable, Sendable {
     case failed(String)
 }
 
-func describe(_ error: Error) -> String {
-    switch error {
-    case CoreError.failed(let m): return m
-    case CoreError.notFound: return "That item no longer exists."
-    case CoreError.sessionBusy: return "Heron is still working on this conversation."
-    case CoreError.riskNoticeNotAccepted: return "Accept the risk notice first."
-    case CoreError.riskNoticeOutdated: return "The risk notice was updated."
-    case CoreError.coreStopped: return "Heron's core isn't running."
-    default: return error.localizedDescription
-    }
-}
+func describe(_ error: Error) -> String { error.localizedDescription }
 
 // MARK: Chat
 
@@ -101,6 +91,36 @@ public struct ChatErrorCard: Equatable, Sendable {
     }
 }
 
+/// What Delete N asks before it deletes. A pinned conversation in the selection is kept unless the owner says otherwise.
+public struct BulkDeletePlan: Equatable, Sendable {
+    public var ids: [String]
+    public var pinnedIDs: [String]
+    public var pinnedCount: Int { pinnedIDs.count }
+    /// The ones the safe default deletes.
+    public var unpinnedCount: Int { ids.count - pinnedIDs.count }
+
+    static func noun(_ n: Int) -> String { n == 1 ? "1 conversation" : "\(n) conversations" }
+    public var title: String { "Delete \(Self.noun(unpinnedCount))?" }
+    public var buttonTitle: String { "Delete \(Self.noun(unpinnedCount))" }
+    public var includingPinnedTitle: String { "Delete \(Self.noun(ids.count)), including \(pinnedCount) pinned" }
+    public var message: String {
+        var text = "This deletes \(unpinnedCount == 1 ? "it" : "them") and everything in \(unpinnedCount == 1 ? "it" : "them"). It can't be undone."
+        if pinnedCount > 0 { text += " \(pinnedCount) pinned \(pinnedCount == 1 ? "conversation is" : "conversations are") left out unless you choose to include them." }
+        return text
+    }
+}
+
+/// What a bulk delete did, one list per outcome.
+public struct BulkDeleteResult: Equatable, Sendable {
+    public var deleted: [String] = []
+    /// A 409: the reply is still running. Reported, not retried.
+    public var keptRunning: [String] = []
+    public var skippedPinned: [String] = []
+    public var failed: [String: String] = [:]
+}
+
+public enum SelectionExtent: Sendable { case toggle, range, only }
+
 public struct ChatMessage: Identifiable, Equatable, Sendable {
     public enum Role: Equatable, Sendable { case user, assistant }
     public var id: String
@@ -121,6 +141,14 @@ public final class ChatStore {
     /// Shown under "Archived" in the sidebar once opened.
     public private(set) var archivedSessions: [SessionSummary] = []
     public private(set) var showsArchived = false
+    /// "Show scheduled runs": lists the conversations that schedules and automations made, which the core leaves out by default.
+    public private(set) var showsScheduled = false
+    /// Select mode in the sidebar: rows toggle in and out of `selectedIDs` instead of opening.
+    public private(set) var isSelecting = false
+    public private(set) var selectedIDs: Set<String> = []
+    @ObservationIgnored private var selectionAnchor: String?
+    /// One line about the last bulk delete, shown under the list.
+    public private(set) var bulkDeleteSummary: String?
     /// The last sidebar action that failed (rename, pin, archive, delete), shown under the list.
     public private(set) var sessionActionError: String?
     public private(set) var currentSessionID: String?
@@ -140,6 +168,10 @@ public final class ChatStore {
     /// What outside content the conversation has read, once known. Non-nil means the violet chip shows.
     public private(set) var outsideSource: String?
     public private(set) var isOutsideContent = false
+    /// A scheduled or automation transcript. The composer is hidden; sending is refused.
+    public private(set) var readOnlyTranscript = false
+    /// The banner above a scheduled transcript.
+    public static let scheduledTranscriptNote = "This is a scheduled run's transcript. It's read-only, so a message here doesn't mix into the job's history."
     /// "Answered from your phone", shown for 3 seconds after an approval was answered elsewhere.
     public private(set) var answeredElsewhere = false
     /// A composer-level error (busy, risk notice).
@@ -173,7 +205,7 @@ public final class ChatStore {
     public var conversations: [SessionSummary] { sessions.filter { !$0.isHeardAtTheDesk } }
     /// Talk and hands-free sessions. They are outside content and stay out of the owner's conversations.
     public var heardAtDesk: [SessionSummary] { sessions.filter(\.isHeardAtTheDesk) }
-    public var canSend: Bool { !composer.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !isRunning && liveApproval == nil }
+    public var canSend: Bool { !readOnlyTranscript && !composer.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !isRunning && liveApproval == nil }
 
     /// The composer chip. Sending names this agent, which beats an `@Name` at the start of the message.
     public func select(_ agent: NamedAgent) {
@@ -204,7 +236,7 @@ public final class ChatStore {
     }
 
     public func loadSessions() async {
-        do { sessions = try await client.sessions() } catch { loadState = .failed(describe(error)) }
+        do { sessions = try await client.sessions(includeScheduled: showsScheduled) } catch { loadState = .failed(describe(error)) }
     }
 
     // MARK: Sidebar actions
@@ -212,6 +244,95 @@ public final class ChatStore {
     public func toggleArchived() async {
         showsArchived.toggle()
         if showsArchived { await loadArchived() }
+    }
+
+    public func toggleScheduled() async {
+        showsScheduled.toggle()
+        await loadSessions()
+    }
+
+    // MARK: Select mode and bulk delete
+
+    /// The sidebar's rows in order. Select mode lists every conversation, not just the first eight.
+    public var sidebarConversations: [SessionSummary] { isSelecting ? conversations : Array(conversations.prefix(8)) }
+    /// What a click can select, in the order the sidebar draws it.
+    public var selectableIDs: [String] { sidebarConversations.map(\.id) + (showsArchived ? archivedSessions.map(\.id) : []) }
+
+    public func beginSelecting() { isSelecting = true }
+
+    public func endSelecting() {
+        isSelecting = false
+        selectedIDs = []
+        selectionAnchor = nil
+    }
+
+    /// ⌘-click toggles one row, Shift-click takes the rows between the last click and this one. Either starts Select mode.
+    public func select(_ id: String, extend: SelectionExtent) {
+        isSelecting = true
+        let order = selectableIDs
+        switch extend {
+        case .toggle:
+            if selectedIDs.contains(id) { selectedIDs.remove(id) } else { selectedIDs.insert(id) }
+            selectionAnchor = id
+        case .only:
+            selectedIDs = [id]
+            selectionAnchor = id
+        case .range:
+            guard let anchor = selectionAnchor, let a = order.firstIndex(of: anchor), let b = order.firstIndex(of: id) else {
+                selectedIDs.insert(id)
+                selectionAnchor = id
+                return
+            }
+            selectedIDs.formUnion(order[min(a, b)...max(a, b)])
+        }
+    }
+
+    public func selectAllVisible() { isSelecting = true; selectedIDs = Set(selectableIDs) }
+
+    private func isPinned(_ id: String) -> Bool {
+        (sessions + archivedSessions).first { $0.id == id }?.pinned ?? false
+    }
+
+    /// What Delete N shows. Nil when nothing is selected, or only pinned ones are and the safe default would delete none.
+    public var bulkDeletePlan: BulkDeletePlan? {
+        let order = selectableIDs.filter { selectedIDs.contains($0) }
+        guard !order.isEmpty else { return nil }
+        return BulkDeletePlan(ids: order, pinnedIDs: order.filter(isPinned))
+    }
+
+    /// Deletes each id in turn through `DELETE /api/sessions/{id}`. Pinned ones are skipped unless `includingPinned`.
+    /// A conversation still replying answers 409: it is kept, named in the result, and not retried.
+    @discardableResult
+    public func bulkDelete(ids: [String], includingPinned: Bool = false) async -> BulkDeleteResult {
+        var result = BulkDeleteResult()
+        for id in ids {
+            if !includingPinned && isPinned(id) { result.skippedPinned.append(id); continue }
+            do {
+                try await client.deleteSession(id: id)
+                result.deleted.append(id)
+            } catch CoreError.sessionBusy {
+                result.keptRunning.append(id)
+            } catch {
+                result.failed[id] = describe(error)
+            }
+        }
+        selectedIDs.subtract(result.deleted)
+        if selectedIDs.isEmpty { endSelecting() }
+        bulkDeleteSummary = Self.summary(of: result)
+        await loadSessions()
+        if showsArchived { await loadArchived() }
+        if let open = currentSessionID, result.deleted.contains(open) { startNewConversation() }
+        return result
+    }
+
+    private static func summary(of r: BulkDeleteResult) -> String {
+        var parts = ["Deleted \(BulkDeletePlan.noun(r.deleted.count))."]
+        if !r.keptRunning.isEmpty {
+            parts.append("\(r.keptRunning.count) \(r.keptRunning.count == 1 ? "is" : "are") still replying and \(r.keptRunning.count == 1 ? "was" : "were") kept: stop \(r.keptRunning.count == 1 ? "it" : "them") first.")
+        }
+        if !r.skippedPinned.isEmpty { parts.append("\(r.skippedPinned.count) pinned \(r.skippedPinned.count == 1 ? "was" : "were") kept.") }
+        if !r.failed.isEmpty { parts.append("\(r.failed.count) could not be deleted: \(r.failed.values.sorted().first ?? "").") }
+        return parts.joined(separator: " ")
     }
 
     public func loadArchived() async {
@@ -236,7 +357,11 @@ public final class ChatStore {
 
     /// Deletes the conversation for good (the sidebar asks first). The open conversation gives way to a new one.
     public func delete(_ id: String) async {
-        await updateSession { try await $0.deleteSession(id: id) }
+        await updateSession {
+            do { try await $0.deleteSession(id: id) } catch CoreError.sessionBusy {
+                throw CoreError.failed("Stop the running reply before deleting this conversation.")
+            }
+        }
         if id == currentSessionID, !sessions.contains(where: { $0.id == id }), sessionActionError == nil { startNewConversation() }
     }
 
@@ -254,7 +379,7 @@ public final class ChatStore {
         return true
     }
 
-    public func open(id: String) async {
+    public func open(id: String, readOnly: Bool? = nil) async {
         loadState = .loading
         do {
             let detail = try await client.session(id: id)
@@ -267,6 +392,7 @@ public final class ChatStore {
             } catch { projectError = describe(error) }
             currentSessionID = id
             currentRunID = nil
+            readOnlyTranscript = detail.isScheduledRun || readOnly == true
             var loaded = detail.messages.map { m in
                 ChatMessage(id: "m\(m.id)", role: m.role == "user" ? .user : .assistant, text: m.content,
                             steps: m.toolCalls.map { ChatStep(id: $0.id, name: $0.name, sentence: $0.summary,
@@ -305,8 +431,14 @@ public final class ChatStore {
         liveApproval = nil
         isOutsideContent = false
         outsideSource = nil
+        readOnlyTranscript = false
         composerError = nil
         composer = ""
+    }
+
+    /// Leaves a scheduled transcript for a new conversation the owner can type in.
+    public func continueInNewChat() {
+        startNewConversation()
     }
 
     public func selectProject(_ id: Int?) async {
@@ -327,11 +459,16 @@ public final class ChatStore {
     /// Sends the composer text (or `text` when given, as "Prep my day" does).
     public func send(_ text: String? = nil, title: String? = nil) async {
         let body = (text ?? composer).trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !body.isEmpty else { return }
+        guard !body.isEmpty, !readOnlyTranscript else { return }
         composerError = nil
         awaitingStart = true
         do {
             let agent = selectedAgentID
+            if !projectBindingKnown, let session = currentSessionID {
+                projectID = try await IntelligenceStore(client: client).conversationProject(session: session)
+                projectBindingKnown = true
+                projectError = nil
+            }
             guard projectBindingKnown else { throw CoreError.failed("Reload this conversation to check its project before sending.") }
             if currentSessionID == nil, let projectID {
                 currentSessionID = try await IntelligenceStore(client: client).newConversation(project: projectID)
@@ -359,12 +496,18 @@ public final class ChatStore {
         replayHeldEvents()
     }
 
+    /// Face and voice scores for a Talk phrase, once the owner is enrolled (U10).
+    @ObservationIgnored public var spokenEvidence: (@MainActor (SpokenUtterance) async -> UtteranceEvidence?)?
+
     /// Sends one spoken turn to the utterance route. The core decides whose words they are and where they go.
     /// Words that are not provably the owner's run in a Talk session of their own, and the open conversation does
     /// not change. Only a turn the core puts in the open conversation (the owner's verified words, or Talk heard
     /// again while a Talk session is open) shows here, as `send` shows a typed message. The open conversation's
     /// events are held meanwhile, as in `send`, so a fast reply cannot land before its messages exist.
-    public func sendSpoken(_ utterance: SpokenUtterance) async throws -> UtteranceOutcome {
+
+    public func sendSpoken(_ phrase: SpokenUtterance) async throws -> UtteranceOutcome {
+        var utterance = phrase
+        if let spokenEvidence { utterance.evidence = await spokenEvidence(phrase) }
         // A Talk session is not the owner's conversation, so it is never named as the one a verified turn joins.
         let owners = sessions.first { $0.id == currentSessionID }?.isHeardAtTheDesk == true ? nil : currentSessionID
         awaitingStart = true
@@ -565,7 +708,7 @@ public final class ChatStore {
         case .runEnd:
             endRun()
             Task { await loadSessions() }
-        case .usage, .model, .notice, .notification, .learned, .verdict, .resync:
+        case .usage, .model, .notice, .notification, .presence, .speak, .lookRequest, .learned, .verdict, .resync, .feedbackTick, .contextPressure, .sessionHandoff, .browserWaiting:
             break
         }
     }

@@ -100,6 +100,24 @@ pub struct Ask<'a> {
 
 const WEEK: i64 = 7 * 86_400;
 const DAY: i64 = 86_400;
+/// How many of the newest activity and egress records a report reads.
+const RECORDS: usize = 500;
+
+/// The span a report line states. A busy log can fill [`RECORDS`] rows inside the span, and then the
+/// rows only reach back to the oldest of them; the line says so instead of claiming the whole span.
+struct Window {
+    text: String,
+    id: String,
+}
+
+impl Window {
+    fn of(oldest: Option<i64>, read: usize, now: i64, span: i64, words: &str) -> Window {
+        match oldest {
+            Some(ts) if read >= RECORDS && ts > now - span => Window { text: format!("since {} (my newest {RECORDS} records reach back no further)", date(ts)), id: format!("newest {RECORDS} records") },
+            _ => Window { text: format!("in the {words}"), id: words.to_string() },
+        }
+    }
+}
 
 fn date(ts: i64) -> String {
     chrono::DateTime::from_timestamp(ts, 0).map(|t| t.with_timezone(&chrono::Local).format("%Y-%m-%d at %H:%M").to_string()).unwrap_or_else(|| ts.to_string())
@@ -160,31 +178,33 @@ pub fn describe(cfg: &Config, store: &Store, ask: Ask<'_>) -> Vec<Line> {
         };
         out.push(line("session", text.into(), "session", key, None));
     }
-    if let Ok(rows) = store.audit_log(500) {
+    if let Ok(rows) = store.audit_log(RECORDS) {
+        let when = Window::of(rows.last().map(|a| a.ts), rows.len(), now, WEEK, "last 7 days");
         let refused: Vec<_> = rows.iter().filter(|a| a.ts >= now - WEEK && (a.decision.starts_with("denied") || a.decision == "blocked")).collect();
         let text = match (refused.first(), ask.private) {
-            (None, _) => "Nothing I tried was refused in the last 7 days.".to_string(),
-            (Some(_), true) => format!("{} of my steps were refused in the last 7 days.", refused.len()),
-            (Some(last), false) => format!("{} of my steps were refused in the last 7 days; the latest was {} on {}.", refused.len(), last.tool, date(last.ts)),
+            (None, _) => format!("Nothing I tried was refused {}.", when.text),
+            (Some(_), true) => format!("{} of my steps were refused {}.", refused.len(), when.text),
+            (Some(last), false) => format!("{} of my steps were refused {}; the latest was {} on {}.", refused.len(), when.text, last.tool, date(last.ts)),
         };
-        out.push(line("refused", text, "audit", "last 7 days", refused.first().map(|a| a.ts)));
+        out.push(line("refused", text, "audit", when.id, refused.first().map(|a| a.ts)));
     }
-    if let Ok(rows) = store.egress_log(500) {
+    if let Ok(rows) = store.egress_log(RECORDS) {
+        let when = Window::of(rows.last().map(|e| e.ts), rows.len(), now, DAY, "last 24 hours");
         let day: Vec<_> = rows.iter().filter(|e| e.ts >= now - DAY).collect();
         let mut hosts: Vec<&str> = day.iter().filter(|e| e.decision == "allowed").map(|e| e.host.as_str()).collect();
         hosts.sort();
         hosts.dedup();
         let blocked = day.iter().filter(|e| e.decision != "allowed").count();
         let text = if day.is_empty() {
-            "I contacted no outside hosts in the last 24 hours.".to_string()
+            format!("I contacted no outside hosts {}.", when.text)
         } else if ask.private || hosts.is_empty() {
-            format!("In the last 24 hours I contacted {} outside hosts; {blocked} attempts were blocked.", hosts.len())
+            format!("I contacted {} outside hosts {}; {blocked} attempts were blocked.", hosts.len(), when.text)
         } else {
             let shown: Vec<&str> = hosts.iter().take(5).copied().collect();
             let more = if hosts.len() > 5 { format!(" and {} more", hosts.len() - 5) } else { String::new() };
-            format!("In the last 24 hours I contacted {}{more}; {blocked} attempts were blocked.", shown.join(", "))
+            format!("I contacted {}{more} {}; {blocked} attempts were blocked.", shown.join(", "), when.text)
         };
-        out.push(line("network", text, "egress", "last 24 hours", day.first().map(|e| e.ts)));
+        out.push(line("network", text, "egress", when.id, day.first().map(|e| e.ts)));
     }
     let waiting = store.unconfirmed_memory_count();
     let text = if waiting == 0 { "No memories are waiting for your confirmation.".to_string() } else { format!("{waiting} things I picked up wait for your confirmation before I rely on them.") };
@@ -278,6 +298,44 @@ mod tests {
     }
 
     #[test]
+    fn a_full_window_of_rows_does_not_claim_a_whole_week() {
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = Config { home: dir.path().join("home"), ..Default::default() };
+        let s = Store::in_memory().unwrap();
+        // One refusal, then 500 newer rows that push it past the newest 500 read.
+        s.audit("sid", "send_payment", "{}", "denied-by-user", "");
+        for _ in 0..500 {
+            s.audit("sid", "read_file", "{}", "allowed", "");
+        }
+        let text = render(&describe(&cfg, &s, Ask::default()));
+        assert!(!text.contains("refused in the last 7 days"), "the claim covers more than the rows read: {text}");
+        assert!(text.contains("Nothing I tried was refused since") && text.contains("newest 500"), "{text}");
+    }
+
+    #[test]
+    fn a_full_window_of_egress_does_not_claim_a_whole_day() {
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = Config { home: dir.path().join("home"), ..Default::default() };
+        let s = Store::in_memory().unwrap();
+        for _ in 0..500 {
+            s.record_egress(&crate::egress::Note { host: "example.org", surface: "web_fetch", agent: "", session_id: "sid", bytes: 1, allowed: true, approval_id: "" }).unwrap();
+        }
+        let text = render(&describe(&cfg, &s, Ask::default()));
+        assert!(!text.contains("in the last 24 hours"), "{text}");
+        assert!(text.contains("since") && text.contains("newest 500"), "{text}");
+    }
+
+    #[test]
+    fn a_short_log_still_says_seven_days() {
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = Config { home: dir.path().join("home"), ..Default::default() };
+        let s = Store::in_memory().unwrap();
+        s.audit("sid", "send_payment", "{}", "denied-by-user", "");
+        let text = render(&describe(&cfg, &s, Ask::default()));
+        assert!(text.contains("1 of my steps were refused in the last 7 days"), "{text}");
+    }
+
+    #[test]
     fn self_model_redacts_in_tainted_session() {
         let dir = tempfile::tempdir().unwrap();
         let cfg = Config { home: dir.path().join("home"), ..Default::default() };
@@ -294,3 +352,7 @@ mod tests {
         assert!(private.contains("includes outside content"), "{private}");
     }
 }
+
+#[cfg(test)]
+#[path = "bug_props/self_model.rs"]
+mod bug_properties;

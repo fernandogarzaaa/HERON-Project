@@ -1,0 +1,283 @@
+//! Mail, calendars, and other connected-source records.
+
+use super::*;
+
+/// An item from a connected source (an email, a calendar event, a document), indexed locally for lookup.
+#[derive(Debug, Clone, Serialize)]
+pub struct KnowledgeItem {
+    pub id: i64,
+    pub source: String,
+    pub reference: String,
+    pub title: String,
+    pub body: String,
+    pub ts: i64,
+}
+
+
+impl Store {
+
+    pub fn knowledge_after(&self, source: &str, after_id: i64, limit: usize) -> Result<Vec<KnowledgeItem>> {
+        self.knowledge_rows("SELECT id, source, ref, title, body, ts FROM knowledge WHERE source=?1 AND id>?2 ORDER BY id LIMIT ?3", &[&source, &after_id, &(limit as i64)])
+    }
+
+
+    pub fn max_knowledge_id(&self, source: &str) -> i64 {
+        self.read().query_row("SELECT COALESCE(MAX(id),0) FROM knowledge WHERE source=?", [source], |r| r.get(0)).unwrap_or(0)
+    }
+
+
+    // ---------- knowledge (connected sources) ----------
+
+    /// Insert or refresh an item. Returns true when it is new or its content changed.
+    pub fn upsert_knowledge(&self, source: &str, reference: &str, title: &str, body: &str, ts: i64) -> Result<bool> {
+        let db = self.db();
+        let existing: Option<(i64, String, String)> =
+            db.query_row("SELECT id, title, body FROM knowledge WHERE source=? AND ref=?", params![source, reference], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).optional()?;
+        match existing {
+            Some((id, t, b)) if t == title && b == body => {
+                // Same text, but the date may have moved (a rescheduled event): keep it current
+                // without sending the text to be read again.
+                db.execute("UPDATE knowledge SET ts=? WHERE id=? AND ts<>?", params![ts, id, ts])?;
+                Ok(false)
+            }
+            Some((id, _, _)) => {
+                db.execute("UPDATE knowledge SET title=?, body=?, ts=?, digested=0 WHERE id=?", params![title, body, ts, id])?;
+                Ok(true)
+            }
+            None => {
+                db.execute("INSERT INTO knowledge(source, ref, title, body, ts) VALUES (?,?,?,?,?)", params![source, reference, title, body, ts])?;
+                Ok(true)
+            }
+        }
+    }
+
+
+    /// Record who sent a mail row and what DMARC said, as the mail source read them. `None` for
+    /// either leaves it unknown.
+    pub fn set_mail_auth(&self, source: &str, reference: &str, sender: Option<&str>, dmarc_pass: Option<bool>) -> Result<()> {
+        self.db().execute("UPDATE knowledge SET sender=?, dmarc_pass=? WHERE source=? AND ref=?", params![sender, dmarc_pass, source, reference])?;
+        Ok(())
+    }
+
+
+    /// The sender and DMARC result stored with a knowledge row; both `None` when unknown or absent.
+    /// One mail can be stored more than once (IMAP, the Mail app, an OAuth account): when DMARC
+    /// failed on any copy of it, every copy reads as failed, so a twin stored with no result cannot
+    /// pass for the sender.
+    pub fn mail_auth(&self, id: i64) -> (Option<String>, Option<bool>) {
+        let (sender, dmarc_pass): (Option<String>, Option<bool>) =
+            self.read().query_row("SELECT sender, dmarc_pass FROM knowledge WHERE id=?", [id], |r| Ok((r.get(0)?, r.get(1)?))).optional().ok().flatten().unwrap_or((None, None));
+        let Some(address) = sender.as_deref().filter(|_| dmarc_pass != Some(false)) else { return (sender, dmarc_pass) };
+        let copies = self.mail_copies(address);
+        let groups = mail_groups(&copies);
+        let mine = copies.iter().zip(&groups).find(|(c, _)| c.id == id).map(|(_, g)| *g);
+        let vetoed = copies.iter().zip(&groups).any(|(c, g)| c.dmarc_failed && Some(*g) == mine);
+        (sender, if vetoed { Some(false) } else { dmarc_pass })
+    }
+
+
+    /// How many mails from `sender` are dated in `[from, before)`, leaving out the row `except` and
+    /// its other copies, and any mail whose DMARC failed on any copy. A mail stored more than once
+    /// counts once.
+    pub fn mail_count_from(&self, sender: &str, from: i64, before: i64, except: i64) -> usize {
+        let copies = self.mail_copies(sender);
+        let groups = mail_groups(&copies);
+        let left_out: Vec<usize> = copies.iter().zip(&groups).filter(|(c, _)| c.dmarc_failed || c.id == except).map(|(_, g)| *g).collect();
+        let mut mails: Vec<usize> = copies.iter().zip(&groups).filter(|(c, g)| c.ts >= from && c.ts < before && !left_out.contains(g)).map(|(_, g)| *g).collect();
+        mails.sort_unstable();
+        mails.dedup();
+        mails.len()
+    }
+
+
+    /// Atomically replace a bounded provider snapshot. Unchanged records keep
+    /// their digested marker; changed content is eligible for learning again.
+    /// A failed transaction never removes the previously indexed snapshot.
+    pub fn replace_knowledge_snapshot(&self, source: &str, records: &[(String, String, String, i64)]) -> Result<()> {
+        let mut db = self.db();
+        let tx = db.transaction()?;
+        for (reference, title, body, ts) in records {
+            tx.execute(
+                "INSERT INTO knowledge(source,ref,title,body,ts,digested)
+                 VALUES (?1,?2,?3,?4,?5,0)
+                 ON CONFLICT(source,ref) DO UPDATE SET
+                   ts=excluded.ts,
+                   digested=CASE WHEN knowledge.title=excluded.title
+                     AND knowledge.body=excluded.body THEN knowledge.digested ELSE 0 END,
+                   title=excluded.title, body=excluded.body",
+                params![source, reference, title, body, ts],
+            )?;
+        }
+        if records.is_empty() {
+            tx.execute("DELETE FROM knowledge WHERE source=?1", [source])?;
+        } else {
+            let args: Vec<&dyn rusqlite::ToSql> = std::iter::once(&source as &dyn rusqlite::ToSql)
+                .chain(records.iter().map(|row| &row.0 as &dyn rusqlite::ToSql)).collect();
+            let marks = vec!["?"; records.len()].join(",");
+            tx.execute(
+                &format!("DELETE FROM knowledge WHERE source=? AND ref NOT IN ({marks})"),
+                rusqlite::params_from_iter(args),
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+
+    pub fn search_knowledge(&self, match_expr: &str, source: Option<&str>, limit: usize) -> Result<Vec<KnowledgeItem>> {
+        self.knowledge_rows(
+            "SELECT k.id, k.source, k.ref, k.title, k.body, k.ts FROM knowledge_fts f JOIN knowledge k ON k.id=f.rowid
+             WHERE knowledge_fts MATCH ?1 AND (?2 IS NULL OR k.source=?2) ORDER BY bm25(knowledge_fts) LIMIT ?3",
+            &[&match_expr, &source, &(limit as i64)],
+        )
+    }
+
+
+    /// As `search_knowledge`, over several sources in one ranked query, so the best matches win
+    /// across all of them rather than the newest from each.
+    pub fn search_knowledge_in(&self, match_expr: &str, sources: &[&str], limit: usize) -> Result<Vec<KnowledgeItem>> {
+        let marks = vec!["?"; sources.len()].join(",");
+        let sql = format!(
+            "SELECT k.id, k.source, k.ref, k.title, k.body, k.ts FROM knowledge_fts f JOIN knowledge k ON k.id=f.rowid
+             WHERE knowledge_fts MATCH ? AND k.source IN ({marks}) ORDER BY bm25(knowledge_fts) LIMIT ?"
+        );
+        let limit = limit as i64;
+        let mut args: Vec<&dyn rusqlite::ToSql> = vec![&match_expr];
+        args.extend(sources.iter().map(|s| s as &dyn rusqlite::ToSql));
+        args.push(&limit);
+        self.knowledge_rows(&sql, &args)
+    }
+
+
+    /// Items of a source, newest first. `undigested_only` = not yet learned from.
+    pub fn knowledge_of(&self, source: &str, undigested_only: bool, limit: usize) -> Result<Vec<KnowledgeItem>> {
+        self.knowledge_rows(
+            "SELECT id, source, ref, title, body, ts FROM knowledge WHERE source=?1 AND (?2=0 OR digested=0) ORDER BY ts DESC LIMIT ?3",
+            &[&source, &(undigested_only as i64), &(limit as i64)],
+        )
+    }
+
+
+    /// Items of a source whose time falls in a window, soonest first (calendar lookups).
+    pub fn knowledge_between(&self, source: &str, from: i64, to: i64, limit: usize) -> Result<Vec<KnowledgeItem>> {
+        self.knowledge_rows(
+            "SELECT id, source, ref, title, body, ts FROM knowledge WHERE source=?1 AND ts>=?2 AND ts<=?3 ORDER BY ts LIMIT ?4",
+            &[&source, &from, &to, &(limit as i64)],
+        )
+    }
+
+
+    pub fn mark_digested(&self, ids: &[i64]) {
+        let db = self.db();
+        for id in ids {
+            let _ = db.execute("UPDATE knowledge SET digested=1 WHERE id=?", [id]);
+        }
+    }
+
+
+    pub fn knowledge_count(&self, source: &str) -> i64 {
+        self.read().query_row("SELECT COUNT(*) FROM knowledge WHERE source=?", [source], |r| r.get(0)).unwrap_or(0)
+    }
+
+
+    /// Items in a source family: the bare `base`, or `base:` followed by an account ID. Not a `LIKE`
+    /// pattern, because `_` in `google_email` is a `LIKE` wildcard.
+    pub fn knowledge_count_family(&self, base: &str) -> i64 {
+        self.read().query_row(&format!("SELECT COUNT(*) FROM knowledge WHERE {}", family_match("source", "?1")), [base], |r| r.get(0)).unwrap_or(0)
+    }
+
+
+    /// As `search_knowledge_in`, over every source in the given families, in one ranked query.
+    pub fn search_knowledge_families(&self, match_expr: &str, bases: &[&str], limit: usize) -> Result<Vec<KnowledgeItem>> {
+        let families = (0..bases.len()).map(|i| family_match("k.source", &format!("?{}", i + 2))).collect::<Vec<_>>().join(" OR ");
+        let families = if families.is_empty() { "0".to_string() } else { families };
+        let sql = format!(
+            "SELECT k.id, k.source, k.ref, k.title, k.body, k.ts FROM knowledge_fts f JOIN knowledge k ON k.id=f.rowid
+             WHERE knowledge_fts MATCH ?1 AND ({families}) ORDER BY bm25(knowledge_fts) LIMIT ?{}",
+            bases.len() + 2
+        );
+        let limit = limit as i64;
+        let mut args: Vec<&dyn rusqlite::ToSql> = vec![&match_expr];
+        args.extend(bases.iter().map(|s| s as &dyn rusqlite::ToSql));
+        args.push(&limit);
+        self.knowledge_rows(&sql, &args)
+    }
+
+
+    /// As `knowledge_between`, over a source family.
+    pub fn knowledge_between_family(&self, base: &str, from: i64, to: i64, limit: usize) -> Result<Vec<KnowledgeItem>> {
+        self.knowledge_rows(
+            &format!("SELECT id, source, ref, title, body, ts FROM knowledge WHERE {} AND ts>=?2 AND ts<=?3 ORDER BY ts LIMIT ?4", family_match("source", "?1")),
+            &[&base, &from, &to, &(limit as i64)],
+        )
+    }
+
+
+    /// Rename sources in one transaction: for each `(old, new)`, items and memories move from `old` to
+    /// `new`, and memory tags equal to `old` become `new`. An `old` item whose reference `new` already
+    /// has is dropped, keeping the one already renamed. Returns (items renamed, memories renamed).
+    pub fn rename_sources(&self, pairs: &[(&str, &str)]) -> Result<(usize, usize)> {
+        let mut db = self.db();
+        let tx = db.transaction()?;
+        let (mut items, mut memories) = (0, 0);
+        for (old, new) in pairs {
+            tx.execute("DELETE FROM knowledge WHERE source=?1 AND ref IN (SELECT ref FROM knowledge WHERE source=?2)", params![old, new])?;
+            items += tx.execute("UPDATE knowledge SET source=?2 WHERE source=?1", params![old, new])?;
+            memories += tx.execute("UPDATE memories SET source=?2 WHERE source=?1", params![old, new])?;
+            tx.execute("UPDATE memories SET tags=?2 WHERE tags=?1", params![old, new])?;
+        }
+        tx.commit()?;
+        Ok((items, memories))
+    }
+
+
+    /// The one-time copy made before the multi-account upgrade. Nothing is done, and `None` returned,
+    /// for a store in memory or when a usable copy is already there (one that opens and passes the
+    /// damage check, and holds Heron's tables), so a retry never replaces the true pre-upgrade copy.
+    /// A copy that isn't usable is left where it is and a new one is made. These copies are never pruned.
+    pub fn backup_before_multi_account(&self) -> Result<Option<PathBuf>> {
+        let Some(path) = &self.path else { return Ok(None) };
+        if let Ok(entries) = std::fs::read_dir(backup_dir(path)) {
+            for entry in entries.flatten() {
+                let name = entry.file_name().to_string_lossy().to_string();
+                if !(name.starts_with("heron-before-multi-account-") && name.ends_with(".db")) {
+                    continue;
+                }
+                let usable = crate::test_isolation::open_connection_with_flags(entry.path(), rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+                    .ok()
+                    .is_some_and(|c| damage(&c).is_ok_and(|d| d.is_empty()) && has_data(&c).unwrap_or(false));
+                if usable {
+                    return Ok(None);
+                }
+            }
+        }
+        let db = self.db();
+        snapshot(&db, path, "before-multi-account").map(Some)
+    }
+
+
+    pub fn clear_knowledge(&self, source: &str) -> Result<usize> {
+        Ok(self.db().execute("DELETE FROM knowledge WHERE source=?", [source])?)
+    }
+
+
+    /// Items of a source family added after `after_id`, oldest first (new mail for suggestion cards).
+    pub fn knowledge_after_family(&self, base: &str, after_id: i64, limit: usize) -> Result<Vec<KnowledgeItem>> {
+        self.knowledge_rows(
+            &format!("SELECT id, source, ref, title, body, ts FROM knowledge WHERE {} AND id>?2 ORDER BY id LIMIT ?3", family_match("source", "?1")),
+            &[&base, &after_id, &(limit as i64)],
+        )
+    }
+
+
+    /// The newest knowledge id of all, so a pass can move its cursor past what it has read.
+    pub fn max_knowledge_id_all(&self) -> i64 {
+        self.read().query_row("SELECT COALESCE(MAX(id),0) FROM knowledge", [], |r| r.get(0)).unwrap_or(0)
+    }
+
+
+    /// The newest knowledge id of a source family: the bare base and every `base:<account>`.
+    pub fn max_knowledge_id_family(&self, base: &str) -> i64 {
+        self.read().query_row(&format!("SELECT COALESCE(MAX(id),0) FROM knowledge WHERE {}", family_match("source", "?1")), [base], |r| r.get(0)).unwrap_or(0)
+    }
+}

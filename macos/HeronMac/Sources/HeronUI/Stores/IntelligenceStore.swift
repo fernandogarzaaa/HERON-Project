@@ -7,10 +7,15 @@ public final class IntelligenceStore {
     public private(set) var projects: [IntelligenceProject] = []
     public private(set) var context: [ProjectContextEntry] = []
     public private(set) var executions: [IntelligenceExecution] = []
-    public private(set) var detail: IntelligenceExecutionDetail?
+    public private(set) var detail: IntelligenceExecutionDetail? { didSet { generation += 1 } }
     public private(set) var error: String?
     public private(set) var notice: String?
     public private(set) var busy = false
+    /// Set after `pollFailureLimit` polls in a row fail, and cleared by the next poll that works.
+    public private(set) var pollWarning: String?
+    public static let pollFailureLimit = 3
+    private var generation = 0
+    private var pollFailures = 0
     public var selectedProject: Int?
     private let client: any CoreClientProtocol
     public init(client: any CoreClientProtocol) { self.client = client }
@@ -26,7 +31,7 @@ public final class IntelligenceStore {
     }
     private func perform(_ action: () async throws -> Void) async {
         guard !busy else { return }
-        busy = true; error = nil
+        busy = true; error = nil; generation += 1
         defer { busy = false }
         do { try await action() } catch { self.error = error.localizedDescription }
     }
@@ -36,12 +41,14 @@ public final class IntelligenceStore {
             executions = try await fetch(.executions(selectedProject), as: Executions.self).executions
         }
     }
-    public func saveProject(id: Int? = nil, name: String, summary: String, archived: Bool = false) async {
+    @discardableResult
+    public func saveProject(id: Int? = nil, name: String, summary: String, archived: Bool = false) async -> Int? {
+        var saved: Int?
         await perform {
-            let project = try await fetch(.saveProject(id, name: name, summary: summary, archived: archived), as: IntelligenceProject.self)
-            selectedProject = project.id
+            saved = try await fetch(.saveProject(id, name: name, summary: summary, archived: archived), as: IntelligenceProject.self).id
             projects = try await fetch(.projects, as: Projects.self).projects
         }
+        return saved
     }
     public func loadContext(project: Int) async {
         await perform { context = try await fetch(.context(project), as: Entries.self).entries }
@@ -69,20 +76,89 @@ public final class IntelligenceStore {
     public func openExecution(id: String) async {
         await perform { detail = try await fetch(.execution(id)) }
     }
+    /// The poll: it neither takes the busy flag nor clears the error, so it cannot drop an owner's click
+    /// or wipe a message they are reading. A result that lands after an action started is dropped,
+    /// because it was read before the action and would put old data back.
+    public func refreshExecution(id: String) async {
+        let started = generation
+        do {
+            let fresh = try await fetch(.execution(id), as: IntelligenceExecutionDetail.self)
+            guard generation == started, detail?.execution.id == id else { return }
+            pollFailures = 0; pollWarning = nil
+            detail = fresh
+        } catch {
+            guard generation == started else { return }
+            pollFailures += 1
+            if pollFailures >= Self.pollFailureLimit {
+                pollWarning = "Heron can't refresh this plan right now. What you see may be out of date."
+            }
+        }
+    }
+    /// The execution the sheet should keep refreshing, or nil once nothing more can change by itself.
+    public var liveExecutionID: String? {
+        guard let execution = detail?.execution, execution.phase.isLive else { return nil }
+        return execution.id
+    }
     public func executionAction(_ request: IntelligenceRequest) async {
         await perform { detail = try await fetch(request) }
     }
+    public struct Drafting: Equatable, Sendable {
+        public let task: Int
+        public let message: String
+        fileprivate let known: Set<String>
+    }
+    /// Set while a slow model proposal is still being written by the core. The draft is stored on the core's
+    /// side, so it appears in the task's executions whether or not this sheet stays open.
+    public private(set) var drafting: Drafting?
+    private var draftingToken = 0
+
     public func propose(task: Int, instruction: String) async {
-        await createExecution(.proposePlan(task, project: selectedProject, instruction: instruction))
+        await perform {
+            stopDrafting()
+            let before = try await fetch(.taskExecutions(task), as: Executions.self).executions.map(\.id)
+            let answer = try await client.intelligence(.proposePlan(task, project: selectedProject, instruction: instruction))
+            switch try PlanProposalOutcome.decode(answer) {
+            case .draft(let execution):
+                try await show(execution.id)
+            case let .drafting(task, message):
+                let text = message.isEmpty || message.hasPrefix("The plan is still") ? "Heron is still drafting the plan\u{2026}" : message
+                drafting = Drafting(task: task, message: text, known: Set(before))
+            }
+        }
+    }
+    private func show(_ id: String) async throws {
+        detail = try await fetch(.execution(id))
+        executions = try await fetch(.executions(selectedProject), as: Executions.self).executions
+    }
+    /// Polls the core for the draft of a slow proposal until it appears, `attempts` runs out, or the sheet
+    /// calls `stopDrafting`. A poll that was in flight when that happened is dropped.
+    public func pollDrafting(every interval: Duration = .seconds(3), attempts: Int = 100) async {
+        guard let started = drafting else { return }
+        let token = draftingToken
+        for _ in 0..<attempts {
+            try? await Task.sleep(for: interval)
+            guard !Task.isCancelled, token == draftingToken else { return }
+            let found = try? await fetch(.taskExecutions(started.task), as: Executions.self).executions
+                .first { !started.known.contains($0.id) }
+            guard token == draftingToken else { return }
+            if let found {
+                do { try await show(found.id); error = nil } catch { self.error = error.localizedDescription }
+                drafting = nil
+                return
+            }
+        }
+        guard token == draftingToken else { return }
+        drafting = nil
+        error = "The plan is taking longer than expected. It will appear in this task's plans when it is ready."
+    }
+    public func stopDrafting() {
+        draftingToken += 1
+        drafting = nil
     }
     public func createDraft(task: Int, body: IntelligenceJSON) async {
-        await createExecution(.createPlan(task, body))
-    }
-    private func createExecution(_ request: IntelligenceRequest) async {
         await perform {
-            let execution = try await fetch(request, as: IntelligenceExecution.self)
-            detail = try await fetch(.execution(execution.id))
-            executions = try await fetch(.executions(selectedProject), as: Executions.self).executions
+            let execution = try await fetch(.createPlan(task, body), as: IntelligenceExecution.self)
+            try await show(execution.id)
         }
     }
     public func editDraft(id: String, body: IntelligenceJSON) async {

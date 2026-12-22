@@ -199,6 +199,7 @@ struct ProviderSection: View {
     let provider: OAuthProviderID
     let store: SettingsStore
     @Environment(\.heronTheme) private var theme
+    @Environment(\.heronURLOpener) private var opener
 
     private var status: OAuthProviderStatus { store.provider(provider) }
     private var waiting: Bool { store.signingIn?.provider == provider }
@@ -267,7 +268,7 @@ struct ProviderSection: View {
     }
 
     private func beginAdd() {
-        store.beginSignIn(provider) { NSWorkspace.shared.open($0) }
+        store.beginSignIn(provider) { opener.open($0) }
     }
 }
 
@@ -301,6 +302,7 @@ struct AccountRow: View {
     let account: OAuthAccount
     let store: SettingsStore
     @Environment(\.heronTheme) private var theme
+    @Environment(\.heronURLOpener) private var opener
 
     private var key: String { provider.accountKey(account.id) }
     private var name: String { SourceCopy.accountName(account, of: provider) }
@@ -343,7 +345,7 @@ struct AccountRow: View {
         } else {
             if signedOut {
                 Button(SourceCopy.signInAgainButton) {
-                    store.beginSignIn(provider, accountID: account.id) { NSWorkspace.shared.open($0) }
+                    store.beginSignIn(provider, accountID: account.id) { opener.open($0) }
                 }
                 .buttonStyle(HButtonStyle(.primary)).disabled(store.signingIn != nil)
                 .accessibilityLabel("Sign in again to \(name)")
@@ -358,6 +360,7 @@ struct AccountRow: View {
 struct LocalCalendarRow: View {
     let store: SettingsStore
     @Environment(\.heronTheme) private var theme
+    @Environment(\.heronURLOpener) private var opener
 
     private var row: ConnectionInfo? { store.settings?.connections.first { $0.id == "calendar_local" } }
     private var connected: Bool { row?.connected == true }
@@ -394,7 +397,7 @@ struct LocalCalendarRow: View {
                     .accessibilityLabel("Couldn't connect the Mac Calendar. \(message)")
                 if store.localCalendarDenied {
                     Button("Open System Settings") {
-                        if let url = URL(string: SourceCopy.privacyCalendarsURL) { NSWorkspace.shared.open(url) }
+                        if let url = URL(string: SourceCopy.privacyCalendarsURL) { opener.open(url) }
                     }.buttonStyle(HButtonStyle(.link))
                 }
             }
@@ -408,6 +411,7 @@ struct LocalCalendarRow: View {
 struct LocalMailRow: View {
     let store: SettingsStore
     @Environment(\.heronTheme) private var theme
+    @Environment(\.heronURLOpener) private var opener
 
     private var row: ConnectionInfo? { store.settings?.connections.first { $0.id == "mail_local" } }
     private var connected: Bool { row?.connected == true }
@@ -445,7 +449,7 @@ struct LocalMailRow: View {
                 if let problem = store.localMailProblem {
                     Button(problem == .automationDenied ? "Open Automation settings" : "Open Internet Accounts") {
                         let target = problem == .automationDenied ? SourceCopy.privacyAutomationURL : SourceCopy.internetAccountsURL
-                        if let url = URL(string: target) { NSWorkspace.shared.open(url) }
+                        if let url = URL(string: target) { opener.open(url) }
                     }.buttonStyle(HButtonStyle(.link))
                 }
             }
@@ -633,6 +637,7 @@ struct ICloudConnectSheet: View {
     let store: SettingsStore
     @Environment(\.dismiss) private var dismiss
     @Environment(\.heronTheme) private var theme
+    @Environment(\.heronURLOpener) private var opener
     @State private var address = ""
     /// Lives only in this sheet: sent once with the request, then cleared.
     @State private var password = ""
@@ -657,7 +662,7 @@ struct ICloudConnectSheet: View {
             }
             Text(SourceCopy.iCloudWhy).font(HeronFont.callout).foregroundStyle(theme.ink2).fixedSize(horizontal: false, vertical: true)
             Button("Open account.apple.com") {
-                if let url = URL(string: SourceCopy.iCloudURL) { NSWorkspace.shared.open(url) }
+                if let url = URL(string: SourceCopy.iCloudURL) { opener.open(url) }
             }.buttonStyle(HButtonStyle(.link))
             SheetError(message: store.sourceErrors["email"])
             HStack {

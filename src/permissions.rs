@@ -118,22 +118,69 @@ impl Effect {
         matches!(self, Effect::LocalRead | Effect::NetworkRead)
     }
 
-    /// How strict a path classification is, so the stricter of two readings of one path wins.
-    fn strictness(&self) -> u8 {
+    /// What `decide` does with this effect, as a set of obligations. A bit means "the decision for
+    /// this effect is at least this strict here", so an effect whose set contains another's decides
+    /// no looser than it in every mode, taint state, origin and rule set.
+    fn obligations(&self) -> u16 {
+        const MUT: u16 = 1; // read-only refuses it, a spoken turn asks
+        const RO_ASK: u16 = 2; // read-only does not allow it silently
+        const TAINT: u16 = 4; // asks after outside content
+        const GATE: u16 = 8; // asks wherever the egress gate applies, with a credential or outside content held
+        const ASK_MODE: u16 = 16; // Ask mode asks when no allow rule covers it
+        const AUTO: u16 = 32; // Auto mode asks
+        const YOLO: u16 = 64; // unrestricted mode asks
+        const HIGH: u16 = 128; // no standing rule allows it
+        const MUTATING: u16 = MUT | RO_ASK;
+        const ASKS: u16 = RO_ASK | TAINT | GATE | ASK_MODE | AUTO | HIGH;
         match self {
-            Effect::Forbidden => 6,
-            Effect::Refused => 5,
-            Effect::Privileged | Effect::SensitiveRead | Effect::SensitiveWrite => 4,
-            Effect::OutsideRead => 2,
-            Effect::WorkspaceWrite => 1,
-            _ => 0,
+            Effect::LocalRead => 0,
+            Effect::NetworkRead => GATE,
+            Effect::NetworkEgress => GATE | TAINT,
+            // Not TAINT on the effect itself: `own_state_write` lets `task_add` through after outside
+            // content. `remember` is not on that list, so a tainted save asks.
+            Effect::LocalStateWrite => MUTATING,
+            Effect::WorkspaceWrite => MUTATING | TAINT | ASK_MODE,
+            Effect::ProcessExec => MUTATING | TAINT | ASK_MODE | GATE,
+            Effect::ExternalWrite => MUTATING | TAINT | ASK_MODE | GATE | AUTO,
+            Effect::OutsideRead => ASKS,
+            Effect::SensitiveRead => ASKS | YOLO,
+            Effect::Privileged => MUTATING | ASKS,
+            Effect::SensitiveWrite => MUTATING | ASKS | YOLO,
+            // Forbidden also beats a deny rule's wording and Refused, so it alone has the last bit.
+            Effect::Refused => u16::MAX >> 1,
+            Effect::Forbidden => u16::MAX,
         }
     }
 }
 
-/// The stricter of two classifications of the same path (as given, and as it really resolves).
+/// The stricter of two classifications of one call (a path as given and as it really resolves, or the
+/// write and the read of a tool that does both). The result is the least strict effect that is decided
+/// no looser than either reading in every mode, taint state, origin and rule set, so it is not always
+/// one of the two. A call that changes something and reads a secret is `SensitiveWrite` (read-only
+/// refuses it, every other mode asks). One that changes something and reads outside the working folder
+/// is `Privileged` (no standing rule opens it, as for the outside read). One that changes something and
+/// fetches is at least `ProcessExec` (asked about once a credential or outside content is held).
 pub fn stricter(a: Effect, b: Effect) -> Effect {
-    if b.strictness() > a.strictness() { b } else { a }
+    if a == b {
+        return a;
+    }
+    let need = a.obligations() | b.obligations();
+    const WEAKEST_FIRST: [Effect; 13] = [
+        Effect::LocalRead,
+        Effect::NetworkRead,
+        Effect::NetworkEgress,
+        Effect::LocalStateWrite,
+        Effect::WorkspaceWrite,
+        Effect::ProcessExec,
+        Effect::ExternalWrite,
+        Effect::OutsideRead,
+        Effect::SensitiveRead,
+        Effect::Privileged,
+        Effect::SensitiveWrite,
+        Effect::Refused,
+        Effect::Forbidden,
+    ];
+    WEAKEST_FIRST.into_iter().find(|e| e.obligations() & need == need).unwrap_or(Effect::Forbidden)
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -175,7 +222,10 @@ impl Mode {
 
 /// Channels that can carry a turn from somewhere other than the desktop.
 /// A ceiling for one of these is stored in `channel_settings`.
-pub const CHANNELS: [&str; 3] = ["telegram", "phone-call", "room"];
+pub const CHANNELS: [&str; 3] = ["telegram", PHONE_CALL, "room"];
+
+/// The channel name for turns asked from another device. The name Settings stores the ceiling under.
+pub const PHONE_CALL: &str = "phone-call";
 
 /// The stricter of two modes. Read-only is stricter than ask, then auto, then yolo.
 pub fn cap_mode(mode: Mode, ceiling: Mode) -> Mode {
@@ -426,7 +476,9 @@ impl Policy {
     pub fn once_only_narrowed(&self, tool: &str, summary: &str, narrowing: Option<&Narrowing>) -> bool {
         let key = format!("{tool}:{summary}");
         // An email draft is one click from being sent: it is asked about each time, like an ask rule.
+        // So is a camera frame: `camera_look` asks every time, in every mode and policy.
         tool == crate::tools::mail_draft::NAME
+            || tool == crate::link::look::TOOL
             || self.ask.read().unwrap().iter().any(|(_, g)| g.is_match(&key))
             || narrowing.is_some_and(|n| n.ask.iter().any(|(_, g)| g.is_match(&key)))
     }
@@ -578,7 +630,15 @@ impl Policy {
         // 6. Once outside content is present, nothing is changed and nothing the model composed is
         //    sent out without the user's approval. This holds in every mode, "unrestricted" included:
         //    telling a model to ignore injected instructions is not a defence, limiting what it can do is.
-        if tainted && (effect.mutates() || effect.sends_out()) {
+        //    The one exception (owner decision D2): adding a task (`task_add` via `own_state_write`),
+        //    in Auto and unrestricted mode or in an unattended run. `remember` asks: a memory written
+        //    here can be recalled in a later clean turn.
+        let own_state_ok = own_state_write(tool, effect) && (matches!(mode, Mode::Auto | Mode::Yolo) || unattended_run(ctx));
+        if tainted && (effect.mutates() || effect.sends_out()) && !own_state_ok {
+            return Verdict::Ask;
+        }
+        // 6a. The owner approves every change to Heron's own persona, in every mode (D4).
+        if tool == "update_persona" {
             return Verdict::Ask;
         }
         // 6b. Operating another app. A permit names the apps and the goal; it is not an allow
@@ -633,6 +693,23 @@ impl Policy {
             _ => Verdict::Ask,
         }
     }
+}
+
+/// An addition to Heron's own task list that step 6 may let through after outside content. An
+/// explicit list, so a new tool asks until someone decides it only adds. `remember` is not on it:
+/// a save made after outside content stays in the store, and a later clean turn can be asked to
+/// recall it, so the owner approves the save. Left off as well, because they delete or overwrite
+/// what the owner kept: `forget`, `task_update`, `schedule_remove`, `save_meeting_notes` (replaces
+/// the notes). Also off: `schedule_add`, whose prompt runs later in a clean conversation with
+/// nothing to show that outside content asked for it.
+pub fn own_state_write(tool: &str, effect: Effect) -> bool {
+    effect == Effect::LocalStateWrite && tool == "task_add"
+}
+
+/// A scheduled job's or an automation's run, which nobody is watching.
+fn unattended_run(ctx: &ToolCtx) -> bool {
+    use crate::agent::Origin;
+    ctx.store.session_origin(&ctx.session_id).is_some_and(|o| o == Origin::Schedule.as_str() || o == Origin::Automation.as_str())
 }
 
 /// Does a standing "always allow" rule cover this request? A rule for one command (`shell:cargo *`) was
@@ -702,6 +779,11 @@ pub trait Approver: Send + Sync {
     /// Whether an answer comes from a person, now. Only such an answer may run a call whose
     /// interrupted copy waits in Approvals.
     fn live(&self) -> bool;
+    /// Where a yes from this approver is recorded. `None` when the approver records the
+    /// surface itself (a phone that sometimes waits for the Mac).
+    fn approval_surface(&self) -> Option<&'static str> {
+        None
+    }
 }
 
 /// Non-interactive contexts (scheduled jobs): anything that would need a human is declined.
@@ -1392,7 +1474,8 @@ pub fn classify_path(path: &Path, workspace: &Path, cfg: &Config, write: bool) -
         let inside = [Some(p), p_alias.as_deref()].into_iter().flatten().any(|p| is_inside(p, workspace) || workspace_alias.as_deref().is_some_and(|w| is_inside(p, w)));
         match (write, secret, inside) {
             (true, false, true) => Effect::WorkspaceWrite,
-            (true, _, _) => Effect::Privileged,
+            (true, true, _) => Effect::SensitiveWrite,
+            (true, false, false) => Effect::Privileged,
             (false, true, _) => Effect::SensitiveRead,
             (false, false, true) => Effect::LocalRead,
             (false, false, false) if roots.in_user_root(p) => Effect::OutsideRead,
@@ -1810,7 +1893,8 @@ mod tests {
                                 assert!(matches!(v, Verdict::Deny(_)), "{ctx}");
                             }
                             // After outside content, nothing is changed or sent without the user: in
-                            // every mode, unrestricted included, and whatever was allowed before.
+                            // every mode, unrestricted included, and whatever was allowed before. The one
+                            // exception (D2) is additive writes by named tools, which "tool" is not.
                             if tainted && (effect.mutates() || effect.sends_out()) {
                                 assert_ne!(v, Verdict::Allow, "{ctx}");
                             }
@@ -1845,6 +1929,69 @@ mod tests {
         assert_eq!(checked, 4 * 13 * 2 * 8 * 3);
     }
 
+    /// Owner decision D2 (2026-12-18), tightened: after outside content, Heron may add a task without
+    /// asking in Auto and unrestricted mode, and in an unattended run. `remember` asks in every mode,
+    /// unattended runs included, because the row can be recalled in a later clean turn. Anything that
+    /// deletes, overwrites, sends or schedules still asks, and so does every floor above step 6.
+    #[test]
+    fn after_outside_content_heron_may_still_keep_its_own_tasks() {
+        for mode in [Mode::Auto, Mode::Yolo] {
+            let p = Policy::new(mode, &[], &[]);
+            assert_eq!(decide_for(&p, "task_add", "x", Effect::LocalStateWrite, true), Verdict::Allow, "{mode:?}");
+            assert_eq!(decide_for(&p, "remember", "the user wants x", Effect::LocalStateWrite, true), Verdict::Ask, "{mode:?}");
+            for tool in ["forget", "task_update", "schedule_remove", "schedule_add", "save_meeting_notes", "a_new_tool"] {
+                assert_eq!(decide_for(&p, tool, "x", Effect::LocalStateWrite, true), Verdict::Ask, "{mode:?} {tool}");
+            }
+            for effect in [Effect::WorkspaceWrite, Effect::ProcessExec, Effect::ExternalWrite, Effect::NetworkEgress, Effect::Privileged, Effect::SensitiveWrite] {
+                assert_eq!(decide_for(&p, "tool", "x", effect, true), Verdict::Ask, "{mode:?} {effect:?}");
+            }
+            // An ask rule and a spoken turn still ask.
+            let asked = Policy::new(mode, &[], &[]).with_ask(&["task_add:*".to_string()]);
+            assert_eq!(decide_for(&asked, "task_add", "x", Effect::LocalStateWrite, true), Verdict::Ask, "{mode:?}");
+            let spoken = Policy::new(mode, &[], &[]).spoken();
+            assert_eq!(decide_for(&spoken, "task_add", "x", Effect::LocalStateWrite, true), Verdict::Ask, "{mode:?}");
+        }
+        // Ask mode: the owner's own conversation still asks. An unattended run may add a task; remember still asks.
+        let p = Policy::new(Mode::Ask, &[], &[]);
+        assert_eq!(decide_for(&p, "task_add", "x", Effect::LocalStateWrite, true), Verdict::Ask);
+        for origin in ["user", "telegram", "talk", "desk", "channel", "proactive"] {
+            let mut ctx = test_ctx(true);
+            ctx.session_id = ctx.store.create_session("", origin).unwrap();
+            assert_eq!(p.decide(&Call { tool: "task_add", summary: "x", effect: Effect::LocalStateWrite, read_target: None }, &ctx), Verdict::Ask, "{origin}");
+        }
+        for origin in ["schedule", "automation"] {
+            let mut ctx = test_ctx(true);
+            ctx.session_id = ctx.store.create_session("", origin).unwrap();
+            let call = |tool, effect| Call { tool, summary: "x", effect, read_target: None };
+            assert_eq!(p.decide(&call("task_add", Effect::LocalStateWrite), &ctx), Verdict::Allow, "{origin}");
+            assert_eq!(p.decide(&call("remember", Effect::LocalStateWrite), &ctx), Verdict::Ask, "{origin}");
+            assert_eq!(p.decide(&call("schedule_add", Effect::LocalStateWrite), &ctx), Verdict::Ask, "{origin}");
+            assert_eq!(p.decide(&call("web_search", Effect::NetworkEgress), &ctx), Verdict::Ask, "{origin}");
+            assert_eq!(p.decide(&call("write_file", Effect::WorkspaceWrite), &ctx), Verdict::Ask, "{origin}");
+            assert!(matches!(Policy::new(Mode::ReadOnly, &[], &[]).decide(&call("task_add", Effect::LocalStateWrite), &ctx), Verdict::Deny(_)), "{origin}");
+        }
+    }
+
+    #[test]
+    fn after_outside_content_forget_and_schedule_remove_still_ask() {
+        for mode in [Mode::Auto, Mode::Yolo] {
+            let p = Policy::new(mode, &[], &[]);
+            for tool in ["forget", "schedule_remove", "task_update", "save_meeting_notes"] {
+                assert_eq!(decide_for(&p, tool, "x", Effect::LocalStateWrite, true), Verdict::Ask, "{mode:?} {tool}");
+                assert!(!own_state_write(tool, Effect::LocalStateWrite), "{tool}");
+            }
+        }
+        for origin in ["schedule", "automation"] {
+            let mut ctx = test_ctx(true);
+            ctx.session_id = ctx.store.create_session("", origin).unwrap();
+            let p = Policy::new(Mode::Ask, &[], &[]);
+            for tool in ["forget", "schedule_remove", "task_update"] {
+                let call = Call { tool, summary: "x", effect: Effect::LocalStateWrite, read_target: None };
+                assert_eq!(p.decide(&call, &ctx), Verdict::Ask, "{origin} {tool}");
+            }
+        }
+    }
+
     #[test]
     fn outside_content_restricts_what_happens_next() {
         let p = Policy::new(Mode::Auto, &["shell:cargo *".into(), "web_search:*".into()], &[]);
@@ -1854,6 +2001,8 @@ mod tests {
         // after outside content: changes need approval even in auto mode and even when an allow rule matches
         assert_eq!(decide_for(&p, "write_file", "a.txt", Effect::WorkspaceWrite, true), Verdict::Ask);
         assert_eq!(decide_for(&p, "shell", "cargo test", Effect::ProcessExec, true), Verdict::Ask);
+        // ...except adding a task (D2). A memory still asks: it can be recalled in a later clean turn.
+        assert_eq!(decide_for(&p, "task_add", "x", Effect::LocalStateWrite, true), Verdict::Allow);
         assert_eq!(decide_for(&p, "remember", "the user wants x", Effect::LocalStateWrite, true), Verdict::Ask);
         // ...and so does anything the model composes and sends: an address it built (the data can ride
         // in the query, the path or the host name), a search query, a connected app's arguments
@@ -1944,7 +2093,8 @@ mod tests {
         assert_eq!(classify_path(std::path::Path::new(r"C:\Users\me\.ssh\id_rsa"), &w, &cfg, false), Effect::SensitiveRead);
         assert_eq!(classify_path(std::path::Path::new(r"C:\Users\me\project\.env"), &w, &cfg, false), Effect::SensitiveRead);
         assert_eq!(classify_path(&resolve_path(&w, ".env"), &w, &cfg, false), Effect::SensitiveRead);
-        assert_eq!(classify_path(&resolve_path(&w, ".env"), &w, &cfg, true), Effect::Privileged);
+        assert_eq!(classify_path(&resolve_path(&w, ".env"), &w, &cfg, true), Effect::SensitiveWrite);
+        assert_eq!(classify_path(&resolve_path(&w, "../.env"), &w, &cfg, true), Effect::SensitiveWrite);
         assert_eq!(classify_path(&resolve_path(&w, "~/.ssh/id_rsa"), &w, &cfg, false), Effect::SensitiveRead);
         assert_eq!(classify_path(&resolve_path(&w, "src/environment.rs"), &w, &cfg, false), Effect::LocalRead);
         // Heron's own home is Refused, whatever the file.

@@ -28,8 +28,20 @@ public final class CoreClient: CoreClientProtocol, Sendable {
         let body = try wire.body.map { try JSONSerialization.jsonObject(with: JSONEncoder().encode($0)) as? [String: Any] } ?? nil
         let query: [URLQueryItem]
         if case .executions(let project) = request, let project { query = [URLQueryItem(name: "project_id", value: String(project))] }
+        else if case .taskExecutions(let task) = request { query = [URLQueryItem(name: "task_id", value: String(task))] }
         else { query = [] }
         return try await send(wire.method, wire.path, query: query, body: body)
+    }
+
+    public func evolution(_ request: EvolutionRequest) async throws -> Data {
+        let wire = request.wire
+        let body: [String: Any]?
+        if let data = wire.body {
+            body = try JSONSerialization.jsonObject(with: data) as? [String: Any]
+        } else {
+            body = nil
+        }
+        return try await send(wire.method, wire.path, body: body)
     }
 
     // MARK: Transport
@@ -128,9 +140,13 @@ public final class CoreClient: CoreClientProtocol, Sendable {
     // MARK: State and conversations
 
     public func state() async throws -> CoreState { try CoreWire.state(try await send("GET", "/state")) }
-    public func sessions() async throws -> [SessionSummary] { try CoreWire.sessions(try await send("GET", "/sessions")) }
+    public func sessions(includeScheduled: Bool) async throws -> [SessionSummary] {
+        let query = includeScheduled ? [URLQueryItem(name: "include_scheduled", value: "true")] : []
+        return try CoreWire.sessions(try await send("GET", "/sessions", query: query))
+    }
     public func session(id: String) async throws -> SessionDetail { try CoreWire.session(try await send("GET", "/sessions/\(segment(id))")) }
-    public func deleteSession(id: String) async throws { try await send("DELETE", "/sessions/\(segment(id))") }
+    /// A 409 is a reply still running.
+    public func deleteSession(id: String) async throws { try await send("DELETE", "/sessions/\(segment(id))", conflict: .sessionBusy) }
 
     public func archivedSessions() async throws -> [SessionSummary] {
         try CoreWire.sessions(try await send("GET", "/sessions", query: [URLQueryItem(name: "archived", value: "true")]))
@@ -268,12 +284,30 @@ public final class CoreClient: CoreClientProtocol, Sendable {
     public func setMode(_ mode: PermissionMode) async throws { try await send("POST", "/mode", body: ["mode": mode.rawValue]) }
     public func setPaused(_ paused: Bool) async throws { try await send("POST", "/pause", body: ["paused": paused]) }
 
+    public func setOrganismPaused(_ id: String, _ paused: Bool) async throws {
+        let path = paused ? "/organism/runs/\(id)/pause" : "/organism/runs/\(id)/resume"
+        _ = try await send("POST", path, body: [:])
+    }
+
     // MARK: Today and inbox
 
     public func today() async throws -> TodaySummary { try CoreWire.today(try await send("GET", "/today")) }
     public func inbox() async throws -> [InboxItem] { try CoreWire.inbox(try await send("GET", "/inbox")) }
     public func markInboxRead() async throws { try await send("POST", "/inbox/read", body: [:]) }
-    public func suggestions() async throws -> [Suggestion] { try CoreWire.suggestions(try await send("GET", "/suggestions")) }
+    /// The older list and the suggestion cards, which the core lists only for `catalog=1`. A core that predates
+    /// cards answers both with the older list, so ids are not repeated.
+    /// Each list loads on its own: one that fails does not hide the other, and only both failing throws.
+    public func suggestions() async throws -> [Suggestion] {
+        var olderError: Error?
+        var older: [Suggestion] = []
+        var cards: [Suggestion] = []
+        do { older = try CoreWire.suggestions(try await send("GET", "/suggestions")) } catch { olderError = error }
+        do { cards = try CoreWire.suggestions(try await send("GET", "/suggestions", query: [URLQueryItem(name: "catalog", value: "1")])) } catch {
+            if let olderError { throw olderError }
+        }
+        let known = Set(cards.map(\.id))
+        return (cards + older.filter { !known.contains($0.id) }).sorted { $0.timestamp > $1.timestamp }
+    }
 
     @discardableResult
     public func answerSuggestion(id: Int, answer: SuggestionAnswer) async throws -> String? {
@@ -337,6 +371,9 @@ public final class CoreClient: CoreClientProtocol, Sendable {
     public func deleteTask(id: Int) async throws { try await send("DELETE", "/tasks/\(id)") }
 
     public func schedules() async throws -> [ScheduleItem] { try CoreWire.schedules(try await send("GET", "/schedules")) }
+    public func scheduleRuns(id: Int, limit: Int) async throws -> [ScheduleRun] {
+        try CoreWire.scheduleRuns(try await send("GET", "/schedules/\(id)/runs", query: [URLQueryItem(name: "limit", value: String(limit))]))
+    }
     public func runSchedule(id: Int) async throws { try await send("POST", "/schedules/\(id)/run", body: [:]) }
 
     /// The core has no route to pause or resume one schedule: `POST /api/schedules/{id}` accepts only `may`
@@ -354,8 +391,9 @@ public final class CoreClient: CoreClientProtocol, Sendable {
         try CoreWire.agent(try await send("POST", "/agents", body: ["name": name]))
     }
 
-    public func editAgent(id: String, instructions: String, ceiling: PermissionMode, voice: AgentVoice?) async throws -> NamedAgent {
+    public func editAgent(id: String, instructions: String, ceiling: PermissionMode, voice: AgentVoice?, model: String?) async throws -> NamedAgent {
         var body: [String: Any] = ["instructions": instructions, "mode_ceiling": ceiling.rawValue]
+        if let model { body["model"] = model }
         if let voice {
             body["voice_engine"] = voice.engine
             body["voice_id"] = voice.voiceID
@@ -403,6 +441,14 @@ public final class CoreClient: CoreClientProtocol, Sendable {
         try await send("POST", "/providers/\(segment(id))/accept-version", body: ["version": version])
     }
 
+    public func startInstall(providerID: String) async throws { try await send("POST", "/providers/\(segment(providerID))/install") }
+
+    public func installStatus(providerID: String, from: Int) async throws -> InstallJobStatus {
+        try CoreWire.installStatus(try await send("GET", "/providers/\(segment(providerID))/install", query: [URLQueryItem(name: "from", value: String(from))]))
+    }
+
+    public func cancelInstall(providerID: String) async throws { try await send("DELETE", "/providers/\(segment(providerID))/install") }
+
     public func selectProvider(id: String) async throws { try await send("POST", "/settings", body: ["provider": id]) }
     public func setOnboarded() async throws { try await send("POST", "/onboarded", body: [:]) }
 
@@ -441,6 +487,20 @@ public final class CoreClient: CoreClientProtocol, Sendable {
     }
 
     public func setAwareness(_ enabled: Bool) async throws { try await send("POST", "/awareness", body: ["enabled": enabled]) }
+    public func browserWaiting() async throws -> BrowserWaiting? { try CoreWire.browserWaiting(try await send("GET", "/browser/waiting")) }
+    public func handBrowserBack() async throws { try await send("POST", "/browser/release", body: [:]) }
+    @discardableResult
+    public func forgetBrowserSite(_ site: String) async throws -> Int {
+        let o = try object(try await send("POST", "/browser/forget", body: ["site": site]))
+        return o["cookies_removed"] as? Int ?? 0
+    }
+    public func savedLogins() async throws -> [SavedLogin] { try CoreWire.savedLogins(try await send("GET", "/logins")) }
+    public func saveLogin(_ login: SavedLogin) async throws -> [SavedLogin] {
+        try CoreWire.savedLogins(try await send("POST", "/logins", body: CoreWire.savedLoginBody(login)))
+    }
+    public func deleteLogin(id: String) async throws -> [SavedLogin] {
+        try CoreWire.savedLogins(try await send("DELETE", "/logins/\(segment(id))"))
+    }
     public func grants() async throws -> [Grant] { try CoreWire.grants(try await send("GET", "/grants")) }
     public func revokeGrant(rule: String) async throws { try await send("DELETE", "/grants", body: ["rule": rule]) }
     public func recipes() async throws -> [RecipeSummary] { try CoreWire.recipes(try await send("GET", "/recipes")) }
@@ -575,8 +635,51 @@ public final class CoreClient: CoreClientProtocol, Sendable {
         try await send("POST", "/settings", body: ["voice_engine": voice.engine, "voice_id": voice.voiceID])
     }
 
+    public func setConversationsExpireAfterDays(_ days: Int) async throws {
+        try await send("POST", "/settings", body: ["conversations_expire_after_days": days])
+    }
     public func setReadRepliesAloud(_ on: Bool) async throws { try await send("POST", "/settings", body: ["read_replies_aloud": on]) }
     public func setEspeakPath(_ path: String) async throws { try await send("POST", "/settings", body: ["espeak_path": path]) }
+
+    // MARK: Agent Link
+
+    public func setAgentLink(_ on: Bool) async throws { try await send("POST", "/settings", body: ["agent_link": on]) }
+    public func setUrgentSenders(_ addresses: [String]) async throws { try await send("POST", "/settings", body: ["urgent_senders": addresses]) }
+
+    public func postPresence(faces: Int, faceScore: Double?, enrollmentVersion: String?) async throws {
+        try await send("POST", "/presence", body: CoreWire.presenceBody(faces: faces, faceScore: faceScore, enrollmentVersion: enrollmentVersion))
+    }
+
+    public func setLinkPaused(_ paused: Bool) async throws { try await send("POST", "/link/pause", body: ["paused": paused]) }
+
+    public func linkEnrollment() async throws -> (enrollment: LinkEnrollment?, trustVerifiedVoice: Bool) {
+        try CoreWire.enrollment(try await send("GET", "/link/enrollment"))
+    }
+
+    public func enroll(face: [Float], voice: [Float], pins: IdentityModelPins) async throws -> String {
+        let data = try await send("POST", "/link/enrollment", body: CoreWire.enrollmentBody(face: face, voice: voice, pins: pins))
+        guard let o = try JSONSerialization.jsonObject(with: data) as? [String: Any], let version = o["enrollment_version"] as? String else {
+            throw CoreError.failed("The core did not return an enrollment version.")
+        }
+        return version
+    }
+
+    public func deleteEnrollment() async throws { try await send("DELETE", "/link/enrollment") }
+
+    public func setTrustVerifiedVoice(_ on: Bool) async throws { try await send("POST", "/settings", body: ["link_owner_verdict": on]) }
+
+    public func postLookFrame(id: String, jpeg: Data) async throws {
+        var request = try urlRequest("POST", "/voice/look/\(segment(id))")
+        request.setValue("image/jpeg", forHTTPHeaderField: "Content-Type")
+        request.httpBody = jpeg
+        let (data, response) = try await transport(request)
+        guard (200..<300).contains(response.statusCode) else { throw Self.error(status: response.statusCode, body: data) }
+    }
+
+    @discardableResult
+    public func muteSpokenAlerts(minutes: Int) async throws -> Int64? {
+        try CoreWire.muteAnswer(try await send("POST", "/link/mute", body: ["minutes": minutes]))
+    }
 }
 
 private struct CodingKeyName: CodingKey {

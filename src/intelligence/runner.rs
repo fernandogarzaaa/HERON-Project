@@ -60,9 +60,9 @@ struct ExecutionHost<'a> {
 
 #[async_trait::async_trait]
 impl Host for ExecutionHost<'_> {
-    async fn tool(&self, name: &str, args: &Value) -> std::result::Result<String, String> {
+    async fn tool(&self, name: &str, args: &Value) -> std::result::Result<String, crate::workflow::ToolError> {
         if name == "delegate" && self.app.blocks_unattended_model(self.attended) {
-            return Err(crate::app::Held.to_string());
+            return Err(crate::app::Held.to_string().into());
         }
         self.agent.call_tool(&self.ctx, name, args).await
     }
@@ -176,6 +176,22 @@ pub async fn drive(app: &App, id: &str, attended: bool) -> Result<ExecutionPhase
 
 async fn drive_owned(app: &App, id: &str, attended: bool) -> Result<ExecutionPhase> {
     let owner = crate::journal::proc_id();
+    let result = run_claimed(app, id, attended, owner).await;
+    if result.is_err() {
+        // This process is alive, so nothing else would ever recover an execution left Running.
+        let _ = app.store.finish_execution(id, owner, ExecutionPhase::Failed, &[]);
+    }
+    result
+}
+
+/// Resolves once the owner has asked to cancel the execution.
+async fn cancel_requested(app: &App, id: &str) {
+    while !app.store.execution_cancelled(id).unwrap_or(false) {
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    }
+}
+
+async fn run_claimed(app: &App, id: &str, attended: bool, owner: &str) -> Result<ExecutionPhase> {
     let execution = app.store.execution(id)?.ok_or_else(|| anyhow!("execution not found"))?;
     let cursor: Cursor = match app.store.execution_checkpoint(id)? {
         Some(state) => serde_json::from_value(state)?,
@@ -189,7 +205,14 @@ async fn drive_owned(app: &App, id: &str, attended: bool) -> Result<ExecutionPha
     ctx.seen_urls = session.seen_urls.clone();
     let host = ExecutionHost { app, agent: &agent, ctx: ctx.clone(), session: tokio::sync::Mutex::new(session), attended };
     let sink = StoreSink { store: &app.store, id, owner, hash: &execution.definition_hash };
-    let outcome = crate::workflow::resume(&host, cursor, &sink).await;
+    let outcome = tokio::select! {
+        outcome = crate::workflow::resume(&host, cursor, &sink) => outcome,
+        // Dropping the step's future stops it; whether its effect landed is no longer known.
+        () = cancel_requested(app, id) => {
+            app.store.abandon_cancelled_steps(id)?;
+            return Ok(ExecutionPhase::Cancelled);
+        }
+    };
     let (phase, checks) = match outcome {
         Ok(done) => {
             let checks = super::verification::verify(&execution.criteria, &done.outputs(), &Artifacts { app, agent: &agent, ctx: &ctx }).await;
@@ -415,7 +438,6 @@ pub fn trigger_task(job: &crate::store::Schedule) -> Option<i64> {
 }
 
 const MESSAGE_SOURCES: [&str; 6] = ["message", "telegram", "imessage", "slack", "discord", "whatsapp"];
-const CALENDAR_SOURCES: [&str; 3] = ["calendar", "google_calendar", "microsoft_calendar"];
 
 /// Look for new events for one execution trigger, admit each new one atomically with the cursor,
 /// then run what was admitted and not yet started (also after a restart). Returns runs started.
@@ -423,20 +445,22 @@ pub async fn run_trigger(app: &App, job: &crate::store::Schedule) -> usize {
     let Some(task_id) = trigger_task(job) else { return 0 };
     let Some((kind, pattern)) = job.cron.split_once(':') else { return 0 };
     let pattern = pattern.to_lowercase();
-    let key = format!("trigger_cursor:{}", job.id);
+    // v2: the first cursor was an exact-source id, stale against the real `<base>:<account>` rows.
+    let key = format!("trigger_cursor_v2:{}", job.id);
     let Ok(raw) = serde_json::from_str::<Value>(&job.workflow) else { return 0 };
     let Ok(workflow) = Workflow::parse(&raw) else { return 0 };
     let criteria: Vec<Criterion> = serde_json::from_value(raw.get("criteria").cloned().unwrap_or(json!([]))).unwrap_or_default();
+    // Source families: an account's items are stored as `google_email:<id>`, never the bare base.
     let sources: &[&str] = match kind {
-        "@email" => &["email"],
-        "@calendar" => &CALENDAR_SOURCES,
+        "@email" => crate::sources::EMAIL_BASES,
+        "@calendar" => crate::sources::CALENDAR_BASES,
         "@message" => &MESSAGE_SOURCES,
         "@file" => &[],
         _ => return 0,
     };
     let Some(cursor) = app.store.kv_get(&key).and_then(|v| v.parse::<i64>().ok()) else {
         // First sight: start from now, never for what happened before the trigger was enabled.
-        let start = if kind == "@file" { crate::util::now_ts() } else { sources.iter().map(|s| app.store.max_knowledge_id(s)).max().unwrap_or(0) };
+        let start = if kind == "@file" { crate::util::now_ts() } else { sources.iter().map(|s| app.store.max_knowledge_id_family(s)).max().unwrap_or(0) };
         let _ = app.store.kv_set(&key, &start.to_string());
         return 0;
     };
@@ -452,14 +476,25 @@ pub async fn run_trigger(app: &App, job: &crate::store::Schedule) -> usize {
             }
         }
     } else {
+        const PAGE: usize = 50;
         let mut rows = vec![];
+        // A source that filled its page may have more behind it: nothing past its last row is taken
+        // this time, or the cursor would move beyond rows that were never read.
+        let mut horizon = i64::MAX;
         for s in sources {
-            rows.extend(app.store.knowledge_after(s, cursor, 50).unwrap_or_default());
+            let page = app.store.knowledge_after_family(s, cursor, PAGE).unwrap_or_default();
+            if page.len() == PAGE {
+                horizon = horizon.min(page[PAGE - 1].id);
+            }
+            rows.extend(page);
         }
+        rows.retain(|r| r.id <= horizon);
         rows.sort_by_key(|r| r.id);
         for r in rows {
             let matched = pattern.is_empty() || r.title.to_lowercase().contains(&pattern) || r.body.to_lowercase().contains(&pattern);
-            events.push((r.id, if matched { format!("{}:{}", r.source, r.reference) } else { String::new() }, format!("{}\n{}", r.title, crate::util::truncate_middle(&r.body, 800))));
+            // The wrapper the prompt puts around the event must not be closable from inside it.
+            let text = crate::util::escape_untrusted_tags(&format!("{}\n{}", r.title, crate::util::truncate_middle(&r.body, 800)));
+            events.push((r.id, if matched { format!("{}:{}", r.source, r.reference) } else { String::new() }, text));
         }
     }
     for (position, event_key, text) in events {
@@ -492,6 +527,120 @@ mod tests {
 
     fn criterion(id: &str, check: Check) -> Criterion {
         Criterion { id: id.into(), description: String::new(), check }
+    }
+
+    async fn app_with(llm: Arc<dyn Llm>) -> (tempfile::TempDir, Arc<App>) {
+        let dir = tempfile::tempdir().unwrap();
+        let mut cfg = crate::config::Config { home: dir.path().join("home"), ..Default::default() };
+        cfg.agent.auto_memory = false;
+        cfg.agent.ambient_context = false;
+        cfg.ensure_home().unwrap();
+        std::fs::create_dir_all(dir.path().join("ws")).unwrap();
+        let store = Store::open(&dir.path().join("home/heron.db")).unwrap();
+        let app = App::assemble(cfg, dir.path().join("ws"), store, llm).await.unwrap();
+        crate::risk_notice::accept_current(&app.store).unwrap();
+        (dir, Arc::new(app))
+    }
+
+    fn trigger(app: &App, kind: &str, pattern: &str) -> crate::store::Schedule {
+        let task = app.store.add_task("Trigger", "", 1, None).unwrap();
+        let id = app.store.add_trigger("t", &format!("@{kind}:{pattern}"), "", "").unwrap();
+        let workflow = json!({ "steps": [{"id": "seen", "do": "set", "value": "{{ trigger.event }}"}], "criteria": [], "execution_task": task });
+        app.store.set_schedule_workflow(id, &workflow.to_string()).unwrap();
+        app.store.get_schedule(id).unwrap()
+    }
+
+    fn draft(app: &App, workflow: Value) -> Execution {
+        let task = app.store.add_task("Proof", "", 1, None).unwrap();
+        app.store.create_execution(task, None, Workflow::parse(&workflow).unwrap(), json!({}), vec![]).unwrap()
+    }
+
+    /// A model that never answers, so a step stays in flight until something stops it.
+    struct Hangs(tokio::sync::Notify);
+
+    #[async_trait::async_trait]
+    impl Llm for Hangs {
+        async fn chat(&self, _: crate::llm::ChatRequest, _: crate::llm::DeltaFn<'_>) -> Result<crate::llm::ChatResponse> {
+            self.0.notify_one();
+            std::future::pending().await
+        }
+    }
+
+    #[tokio::test]
+    async fn email_and_calendar_triggers_match_every_account_source() {
+        let (_dir, app) = app_with(Arc::new(crate::llm::ScriptedLlm::new(vec![]))).await;
+        let (mail, calendar) = (trigger(&app, "email", "invoice"), trigger(&app, "calendar", ""));
+        assert_eq!((run_trigger(&app, &mail).await, run_trigger(&app, &calendar).await), (0, 0), "first sight starts from now");
+        let now = crate::util::now_ts();
+        for (source, title) in [("google_email:abc", "invoice due"), ("mail_local", "invoice 7"), ("microsoft_email:xyz", "lunch?"), ("google_calendar:abc", "standup"), ("calendar_local", "dentist")] {
+            app.store.upsert_knowledge(source, "r1", title, "", now).unwrap();
+        }
+        assert_eq!(run_trigger(&app, &mail).await, 2, "Gmail and Mail.app mail match, a non-matching title does not");
+        assert_eq!(run_trigger(&app, &calendar).await, 2, "Google and Calendar.app events match");
+    }
+
+    #[tokio::test]
+    async fn a_trigger_with_an_old_cursor_does_not_replay_the_mail_history_after_upgrade() {
+        let (_dir, app) = app_with(Arc::new(crate::llm::ScriptedLlm::new(vec![]))).await;
+        let now = crate::util::now_ts();
+        for i in 0..120 {
+            app.store.upsert_knowledge("google_email:abc", &format!("m{i}"), "invoice old", "", now).unwrap();
+        }
+        let job = trigger(&app, "email", "invoice");
+        app.store.kv_set(&format!("trigger_cursor:{}", job.id), "0").unwrap();
+        assert_eq!(run_trigger(&app, &job).await, 0);
+        assert_eq!(run_trigger(&app, &job).await, 0);
+        assert_eq!(app.store.trigger_receipt_count(job.id).unwrap(), 0, "history must not start runs");
+        app.store.upsert_knowledge("google_email:abc", "new", "invoice new", "", now).unwrap();
+        assert_eq!(run_trigger(&app, &job).await, 1);
+        assert_eq!(app.store.trigger_receipt_count(job.id).unwrap(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_busy_source_never_makes_the_trigger_skip_its_events() {
+        let (_dir, app) = app_with(Arc::new(crate::llm::ScriptedLlm::new(vec![]))).await;
+        let job = trigger(&app, "message", "");
+        assert_eq!(run_trigger(&app, &job).await, 0);
+        let now = crate::util::now_ts();
+        for i in 0..52 {
+            app.store.upsert_knowledge("telegram", &format!("t{i}"), "hello", "", now).unwrap();
+        }
+        for i in 0..2 {
+            app.store.upsert_knowledge("slack", &format!("s{i}"), "hello", "", now).unwrap();
+        }
+        for _ in 0..3 {
+            run_trigger(&app, &job).await;
+        }
+        assert_eq!(app.store.trigger_receipt_count(job.id).unwrap(), 54);
+    }
+
+    #[tokio::test]
+    async fn cancel_stops_the_step_in_flight() {
+        let llm = Arc::new(Hangs(tokio::sync::Notify::new()));
+        let (_dir, app) = app_with(llm.clone()).await;
+        let execution = draft(&app, json!([{"id": "think", "do": "ask", "prompt": "hello"}]));
+        claim(&app, &execution.id).unwrap();
+        let run = tokio::spawn({
+            let (app, id) = (app.clone(), execution.id.clone());
+            async move { drive(&app, &id, true).await }
+        });
+        llm.0.notified().await;
+        app.store.cancel_execution(&execution.id).unwrap();
+        let ended = tokio::time::timeout(std::time::Duration::from_secs(5), run).await;
+        assert!(ended.is_ok(), "the run is still waiting on the cancelled step");
+        let detail = app.store.execution_detail(&execution.id).unwrap().unwrap();
+        assert_eq!(detail.execution.phase, ExecutionPhase::Cancelled);
+        assert_eq!(detail.steps[0].phase, StepPhase::Uncertain, "an abandoned action is not shown as still running");
+    }
+
+    #[tokio::test]
+    async fn an_early_error_does_not_leave_the_execution_running() {
+        let (_dir, app) = app_with(Arc::new(crate::llm::ScriptedLlm::new(vec![]))).await;
+        let execution = draft(&app, json!([{"id": "a", "do": "set", "value": 1}]));
+        claim(&app, &execution.id).unwrap();
+        app.store.with_conn(|c| Ok(c.execute("UPDATE executions SET checkpoint='{\"unreadable\":1}' WHERE id=?", [&execution.id])?)).unwrap();
+        assert!(drive(&app, &execution.id, true).await.is_err());
+        assert_eq!(app.store.execution(&execution.id).unwrap().unwrap().phase, ExecutionPhase::Failed);
     }
 
     fn result(id: &str, outcome: CheckOutcome) -> CheckResult {
@@ -559,3 +708,7 @@ mod tests {
         assert!(capped.chars().count() <= 16000 && capped.ends_with("(context cut)\n"));
     }
 }
+
+#[cfg(test)]
+#[path = "../bug_props/runner.rs"]
+mod bug_properties;

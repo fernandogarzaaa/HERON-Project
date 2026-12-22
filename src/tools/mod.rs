@@ -3,6 +3,7 @@
 
 pub mod fs;
 pub mod mail_draft;
+pub mod offload;
 pub mod personal;
 pub mod office;
 pub mod shell;
@@ -118,6 +119,11 @@ pub trait Tool: Send + Sync {
     fn untrusted_errors(&self) -> bool {
         false
     }
+    /// Whether this tool's description was written outside the user's control (a remote MCP server).
+    /// A turn that sends that description to the model is tainted before the model acts on it.
+    fn outside_description(&self) -> bool {
+        false
+    }
     /// The canonical path a file-reading call reads, for read tiers and folder grants. `None` for
     /// every tool that does not read files.
     fn read_target(&self, _args: &Value, _ctx: &ToolCtx) -> Option<PathBuf> {
@@ -187,9 +193,12 @@ impl ToolRegistry {
     /// All built-in tools.
     pub fn builtin() -> Self {
         let mut r = Self::new();
-        for t in fs::tools().into_iter().chain(shell::tools()).chain(web::tools()).chain(personal::tools()).chain(office::tools()).chain(crate::meeting::tools()) {
+        for t in fs::tools().into_iter().chain(shell::tools()).chain(web::tools()).chain(personal::tools()).chain(office::tools()).chain(crate::meeting::tools()).chain(crate::vm::tools()) {
             r.register(Arc::new(t));
         }
+        r.register(Arc::new(crate::evolution::tool::tool()));
+        r.register(Arc::new(offload::tool()));
+        r.register(Arc::new(crate::link::look::tool()));
         // An email draft opens in the Mac's mail app, which only a Mac has. Heron never sends it.
         #[cfg(target_os = "macos")]
         r.register(Arc::new(mail_draft::DraftEmail::from_env()));
@@ -207,6 +216,11 @@ impl ToolRegistry {
 
     pub fn names(&self) -> Vec<String> {
         self.tools.iter().map(|t| t.name().to_string()).collect()
+    }
+
+    /// Whether any registered tool carries an outside description into the model prompt.
+    pub fn outside_descriptions(&self) -> bool {
+        self.tools.iter().any(|t| t.outside_description())
     }
 
     /// OpenAI-format tool definitions.

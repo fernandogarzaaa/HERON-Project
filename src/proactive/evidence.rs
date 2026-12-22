@@ -135,28 +135,58 @@ pub fn meeting_item(k: &KnowledgeItem) -> Evidence {
     }
 }
 
-/// The items for one pass, numbered. `mail_after` is the knowledge id the last pass read up to
-/// (0 before the first). Items every rule-free kind they could lead is ruled out for are left out
-/// before the model sees them.
-pub fn gather(store: &Store, sources: &[String], mail_after: i64, now: i64, ruleset: &[SuggestionRule]) -> Vec<Evidence> {
+/// Mail rows read per mail family in one pass.
+const MAIL_READ_LIMIT: usize = 200;
+
+/// The items for one pass, numbered, and the mail cursor to keep once the pass has succeeded.
+/// `mail_after` is the knowledge id the last pass read up to (0 before the first). Mail is taken
+/// oldest first, so what a pass leaves out is still past the cursor for the next one; the cursor
+/// is `None` when no mail was looked at. Items every rule-free kind they could lead is ruled out
+/// for are left out before the model sees them.
+pub fn gather(store: &Store, sources: &[String], mail_after: i64, now: i64, ruleset: &[SuggestionRule]) -> (Vec<Evidence>, Option<i64>) {
     let on = |s: &str| sources.iter().any(|x| x == s);
     let mut items = vec![];
+    let mut cursor = None;
     if on("calendar") {
         let soon = crate::sources::events_between(store, now + PREP_UNTIL_SECS, now + PREP_FROM_SECS, MAX_MEETINGS * 2);
         items.extend(soon.iter().map(meeting_item).filter(|e| !rules::excluded(ruleset, e)).take(MAX_MEETINGS));
     }
     if on("mail") {
-        let mut mail: Vec<KnowledgeItem> = crate::sources::EMAIL_BASES.iter().flat_map(|base| store.knowledge_after_family(base, mail_after, 200).unwrap_or_default()).collect();
-        if mail_after == 0 {
-            mail.retain(|k| k.ts >= now - FIRST_PASS_MAIL_SECS);
+        // A family that filled its read limit may hold more rows past its last id, and one that failed
+        // to read is unseen: the cursor must not pass either.
+        let mut horizon = i64::MAX;
+        let mut mail: Vec<KnowledgeItem> = vec![];
+        for base in crate::sources::EMAIL_BASES {
+            match store.knowledge_after_family(base, mail_after, MAIL_READ_LIMIT) {
+                Ok(rows) => {
+                    if rows.len() >= MAIL_READ_LIMIT {
+                        horizon = horizon.min(rows.last().map_or(i64::MAX, |k| k.id));
+                    }
+                    mail.extend(rows);
+                }
+                Err(_) => horizon = mail_after,
+            }
         }
-        mail.sort_by(|a, b| b.ts.cmp(&a.ts).then(b.id.cmp(&a.id)));
-        items.extend(mail.iter().filter_map(mail_item).filter(|e| !rules::excluded(ruleset, e)).take(MAX_MAIL));
+        mail.retain(|k| k.id <= horizon);
+        mail.sort_by_key(|k| k.id);
+        let mut picked = vec![];
+        for k in &mail {
+            if picked.len() == MAX_MAIL {
+                break;
+            }
+            cursor = Some(k.id);
+            if mail_after == 0 && k.ts < now - FIRST_PASS_MAIL_SECS {
+                continue;
+            }
+            picked.extend(mail_item(k).filter(|e| !rules::excluded(ruleset, e)));
+        }
+        picked.sort_by(|a, b| b.ts.cmp(&a.ts).then(b.reference.cmp(&a.reference)));
+        items.extend(picked);
     }
     for (i, e) in items.iter_mut().enumerate() {
         e.id = format!("E{}", i + 1);
     }
-    items
+    (items, cursor)
 }
 
 #[cfg(test)]
@@ -191,7 +221,7 @@ pub(crate) mod tests {
         store.upsert_knowledge("documents", "d1", "Notes", "x", now).unwrap();
 
         let all = vec!["mail".to_string(), "calendar".to_string()];
-        let items = gather(&store, &all, 0, now, &[]);
+        let (items, _) = gather(&store, &all, 0, now, &[]);
         let titles: Vec<&str> = items.iter().map(|e| e.title.as_str()).collect();
         assert_eq!(titles, ["Budget review", "Q3 numbers"], "old mail on the first pass, far meetings and documents are left out");
         assert_eq!(items.iter().map(|e| e.id.as_str()).collect::<Vec<_>>(), ["E1", "E2"]);
@@ -202,10 +232,27 @@ pub(crate) mod tests {
 
         // Past the cursor, only newer mail counts.
         let cursor = store.max_knowledge_id_all();
-        assert!(gather(&store, &["mail".to_string()], cursor, now, &[]).is_empty());
+        assert!(gather(&store, &["mail".to_string()], cursor, now, &[]).0.is_empty());
         // Sources that are off are not read.
-        assert_eq!(gather(&store, &["calendar".to_string()], 0, now, &[]).len(), 1);
-        assert!(gather(&store, &[], 0, now, &[]).is_empty());
+        assert_eq!(gather(&store, &["calendar".to_string()], 0, now, &[]).0.len(), 1);
+        assert!(gather(&store, &[], 0, now, &[]).0.is_empty());
+    }
+
+    #[test]
+    fn the_cursor_stops_at_what_a_full_read_may_have_left_behind() {
+        let store = Store::in_memory().unwrap();
+        let now = crate::util::now_ts();
+        // 201 rows with no sender fill one family's read; one real mail in another family has a higher id.
+        for n in 0..=MAIL_READ_LIMIT {
+            store.upsert_knowledge("google_email", &format!("junk{n}"), "no sender", "no header", now).unwrap();
+        }
+        store.upsert_knowledge("mail_local", "m1", "Real", "From: ana@example.com\nDate: x\n\nhi", now).unwrap();
+        let mail = vec!["mail".to_string()];
+        let (items, cursor) = gather(&store, &mail, 0, now, &[]);
+        assert!(items.is_empty(), "the real mail is past rows this pass never reached");
+        let (items, cursor) = gather(&store, &mail, cursor.unwrap(), now, &[]);
+        assert_eq!(items.len(), 1);
+        assert!(cursor.unwrap() >= store.max_knowledge_id_all());
     }
 
     #[test]
@@ -217,3 +264,7 @@ pub(crate) mod tests {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "../bug_props/proactive_evidence.rs"]
+mod bug_properties;

@@ -10,8 +10,9 @@
 //! ```
 //!
 //! `[[name]]` is filled once, at import, with the owner's value. It is a different syntax from the
-//! run-time templates (`{{ steps.page.out }}`), which are left alone, and a value may not hold `{{`,
-//! `}}`, `[[` or `]]`, so a value can never smuggle in a template or another placeholder.
+//! run-time templates (`{{ steps.page.out }}`), which are left alone, and a value may not hold `{{`
+//! or `}}`, so a value can never smuggle in a run-time template. A value is put in once and never
+//! read again, so a literal `[[` or `]]` in it is only text.
 //!
 //! Importing is three steps, and nothing is granted along the way:
 //!
@@ -169,6 +170,23 @@ fn fill_text(text: &str, values: &BTreeMap<String, String>) -> Result<String> {
     Ok(out)
 }
 
+/// The placeholder that stands for a literal `[[` in an exported recipe.
+const LITERAL_OPEN: &str = "literal_open";
+
+/// Replace every literal `[[` in a string with `[[literal_open]]`, so the export declares it and a
+/// fill puts the same text back. Returns whether anything was replaced.
+fn escape_open(v: &mut Value) -> bool {
+    match v {
+        Value::String(s) if s.contains("[[") => {
+            *s = s.replace("[[", &format!("[[{LITERAL_OPEN}]]"));
+            true
+        }
+        Value::Array(a) => a.iter_mut().fold(false, |any, x| escape_open(x) | any),
+        Value::Object(m) => m.values_mut().fold(false, |any, x| escape_open(x) | any),
+        _ => false,
+    }
+}
+
 fn fill_value(v: &Value, values: &BTreeMap<String, String>) -> Result<Value> {
     Ok(match v {
         Value::String(s) => Value::String(fill_text(s, values)?),
@@ -176,6 +194,29 @@ fn fill_value(v: &Value, values: &BTreeMap<String, String>) -> Result<Value> {
         Value::Object(m) => Value::Object(m.iter().map(|(k, x)| Ok((k.clone(), fill_value(x, values)?))).collect::<Result<_>>()?),
         other => other.clone(),
     })
+}
+
+/// The id of the first step (nested ones included) whose own text looks like a credential. Only the id
+/// is named, so the refusal never repeats the secret.
+fn step_with_secret(steps: &[Value]) -> Option<String> {
+    for step in steps {
+        let Some(obj) = step.as_object() else { continue };
+        let mut own = vec![];
+        for (key, v) in obj {
+            match (key.as_str(), v.as_array()) {
+                ("then" | "else" | "steps", Some(inner)) => {
+                    if let Some(id) = step_with_secret(inner) {
+                        return Some(id);
+                    }
+                }
+                _ => strings_in(v, &mut own),
+            }
+        }
+        if own.iter().any(|t| crate::util::redact_secrets(t) != *t) {
+            return Some(obj.get("id").and_then(|i| i.as_str()).unwrap_or("?").to_string());
+        }
+    }
+    None
 }
 
 fn valid_name(name: &str) -> bool {
@@ -228,7 +269,7 @@ impl Recipe {
                 }
                 let text = p.default_text().unwrap_or_default();
                 p.typed(&text).map_err(|_| anyhow!("the default for \"{}\" is not a {}", p.name, p.kind()))?;
-                if ["{{", "}}", "[[", "]]"].iter().any(|m| text.contains(m)) || text.chars().any(|c| c.is_control()) {
+                if ["{{", "}}"].iter().any(|m| text.contains(m)) || text.chars().any(|c| c.is_control()) {
                     bail!("the default for \"{}\" cannot hold a template", p.name);
                 }
             }
@@ -284,8 +325,8 @@ impl Recipe {
             if v.chars().any(|c| c.is_control()) {
                 bail!("the value for [[{}]] holds a line break or another control character", p.name);
             }
-            if ["{{", "}}", "[[", "]]"].iter().any(|m| v.contains(m)) {
-                bail!("the value for [[{}]] cannot hold {{{{, }}}}, [[ or ]]", p.name);
+            if ["{{", "}}"].iter().any(|m| v.contains(m)) {
+                bail!("the value for [[{}]] cannot hold {{{{ or }}}}", p.name);
             }
             clean.insert(p.name.clone(), v.to_string());
         }
@@ -311,8 +352,17 @@ impl Recipe {
         }
         let raw: Value = serde_json::from_str(&schedule.workflow)?;
         let workflow = Workflow::parse(&raw)?;
-        let steps = serde_json::to_value(&workflow.steps)?.as_array().cloned().unwrap_or_default();
-        let recipe = Recipe { recipe: FORMAT, name: schedule.name.clone(), description: String::new(), when: schedule.cron.clone(), placeholders: vec![], steps, criteria: vec![] };
+        let mut steps = serde_json::to_value(&workflow.steps)?.as_array().cloned().unwrap_or_default();
+        if let Some(id) = step_with_secret(&steps) {
+            bail!("the step \"{id}\" holds what looks like a secret (a key, token or password). Replace it with a placeholder before sharing this recipe");
+        }
+        // A value the owner filled in may hold a literal `[[`. The recipe format reads `[[name]]` as a
+        // placeholder, so such text is exported as a declared placeholder whose default is the text.
+        let mut array = Value::Array(steps);
+        let literal = escape_open(&mut array);
+        steps = array.as_array().cloned().unwrap_or_default();
+        let placeholders = if literal { vec![Placeholder { name: LITERAL_OPEN.into(), label: "Literal [[ (leave as it is)".into(), example: String::new(), kind: None, required: Some(false), default: Some(json!("[[")) }] } else { vec![] };
+        let recipe = Recipe { recipe: FORMAT, name: schedule.name.clone(), description: String::new(), when: schedule.cron.clone(), placeholders, steps, criteria: vec![] };
         recipe.check()?;
         Ok(recipe)
     }
@@ -338,6 +388,9 @@ impl Filled {
 
 /// One permission a recipe needs, as Heron classifies the call. `waits` says whether, run
 /// unattended with no permissions granted (as an imported recipe is), it would wait for the owner.
+/// `blocked` says Heron refuses the call outright, so nothing the owner does opens it. An `ask` or
+/// `agent` step is listed too: it is not a tool call, and what an agent step goes on to call is
+/// decided call by call when it runs.
 #[derive(Debug, Clone, Serialize, PartialEq)]
 pub struct Need {
     pub step: String,
@@ -345,6 +398,9 @@ pub struct Need {
     pub effect: String,
     pub sentence: String,
     pub waits: bool,
+    pub blocked: bool,
+    /// Decided call by call when it runs (an agent step), so neither quiet nor waiting is known now.
+    pub per_call: bool,
 }
 
 fn sentence(effect: Effect) -> &'static str {
@@ -365,33 +421,54 @@ fn sentence(effect: Effect) -> &'static str {
     }
 }
 
-fn tool_steps<'a>(steps: &'a [Step], out: &mut Vec<(&'a str, &'a str, &'a Value)>) {
+/// A step that does something when it runs: a tool call, or a call to the model.
+enum Call<'a> {
+    Tool(&'a str, &'a Value),
+    Ask,
+    Agent,
+}
+
+fn call_steps<'a>(steps: &'a [Step], out: &mut Vec<(&'a str, Call<'a>)>) {
     for s in steps {
         match &s.kind {
-            StepKind::Tool { tool, args } => out.push((&s.id, tool, args)),
+            StepKind::Tool { tool, args } => out.push((&s.id, Call::Tool(tool, args))),
+            StepKind::Ask { .. } => out.push((&s.id, Call::Ask)),
+            StepKind::Agent { .. } => out.push((&s.id, Call::Agent)),
             StepKind::If { then, otherwise, .. } => {
-                tool_steps(then, out);
-                tool_steps(otherwise, out);
+                call_steps(then, out);
+                call_steps(otherwise, out);
             }
-            StepKind::ForEach { steps, .. } => tool_steps(steps, out),
+            StepKind::ForEach { steps, .. } => call_steps(steps, out),
             _ => {}
         }
     }
 }
 
-/// What each tool step of `workflow` needs, as this Heron's own tools classify the call. A tool
-/// Heron does not have (a connected app's) is treated as one that changes something elsewhere.
+/// What each tool, `ask` and `agent` step of `workflow` needs, as this Heron's own tools classify the
+/// call. A tool Heron does not have (a connected app's) is treated as one that changes something
+/// elsewhere.
 pub fn needs(app: &App, workflow: &Workflow) -> Vec<Need> {
     // Imported content is outside content: the context is tainted, as a run of it would be.
     let ctx = crate::tools::ToolCtx { workspace: app.workspace.clone(), store: app.store.clone(), memory: app.memory.clone(), session_id: "recipe-preview".into(), cfg: app.cfg(), tainted: std::sync::Arc::new(true.into()), seen_urls: Default::default() };
     let mut calls = vec![];
-    tool_steps(&workflow.steps, &mut calls);
+    call_steps(&workflow.steps, &mut calls);
     calls
         .into_iter()
-        .map(|(step, tool, args)| {
+        .map(|(step, call)| {
+            let model_step = |tool: &str, effect: &str, sentence: &str| Need { step: step.into(), tool: tool.into(), effect: effect.into(), sentence: sentence.into(), waits: false, blocked: false, per_call: false };
+            let (tool, args) = match call {
+                Call::Tool(tool, args) => (tool, args),
+                Call::Ask => return model_step("ask", "model", "sends text to the AI model, which uses no tools"),
+                Call::Agent => return Need { per_call: true, ..model_step("agent", "agent", "works on its own and can use any tool; each action it takes is checked when it runs") },
+            };
             let effect = app.tools.get(tool).map(|t| t.risk(args, &ctx)).unwrap_or(Effect::ExternalWrite);
-            let waits = effect.mutates() || effect.sends_out() || effect.high() || matches!(effect, Effect::SensitiveRead | Effect::OutsideRead | Effect::Refused | Effect::Forbidden);
-            Need { step: step.to_string(), tool: tool.to_string(), effect: effect.label().to_string(), sentence: sentence(effect).to_string(), waits }
+            // A refused or forbidden call is denied outright: it never waits for the owner.
+            let blocked = matches!(effect, Effect::Refused | Effect::Forbidden);
+            // Adding a task does not wait after outside content (owner decision D2). `remember` does:
+            // the save can be recalled in a later clean turn, so the preview says it waits.
+            let changes = (effect.mutates() || effect.sends_out()) && !crate::permissions::own_state_write(tool, effect);
+            let waits = !blocked && (changes || effect.high() || matches!(effect, Effect::SensitiveRead | Effect::OutsideRead));
+            Need { step: step.to_string(), tool: tool.to_string(), effect: effect.label().to_string(), sentence: sentence(effect).to_string(), waits, blocked, per_call: false }
         })
         .collect()
 }
@@ -402,7 +479,7 @@ pub fn preview(app: &App, recipe: &Recipe, values: &BTreeMap<String, String>) ->
     let mut out = json!({
         "name": recipe.name, "description": recipe.description, "when": recipe.when,
         "placeholders": recipe.placeholders, "missing": missing, "criteria": recipe.criteria,
-        "grants": "none: an imported recipe is saved off, with no permissions",
+        "grants": "No permissions are added: an imported recipe is saved off and given none. When it runs, Heron's usual settings still decide each step: some are done quietly, some wait for you, and some are never done.",
     });
     if missing.is_empty() {
         match recipe.fill(values, &app.tools.names()) {
@@ -423,7 +500,7 @@ struct DryHost;
 
 #[async_trait::async_trait]
 impl Host for DryHost {
-    async fn tool(&self, name: &str, args: &Value) -> std::result::Result<String, String> {
+    async fn tool(&self, name: &str, args: &Value) -> std::result::Result<String, crate::workflow::ToolError> {
         Ok(format!("(dry run: would call {name} with {})", crate::util::preview(&args.to_string(), 200)))
     }
     async fn ask(&self, prompt: &str) -> Result<String> {
@@ -460,17 +537,19 @@ pub fn import(app: &App, filled: &Filled, check: &str) -> Result<i64> {
     }
     // No permissions, whatever the recipe file says: the owner grants them in Schedules.
     const NO_GRANTS: &str = "";
+    // Off and complete in one insert, so no tick or trigger can meet it half made. `imported` makes
+    // every run of it tainted: its steps are someone else's text.
+    let opts = crate::job_opts::JobOpts { imported: true, ..Default::default() };
+    let workflow = opts.store_with(&filled.workflow)?;
     let id = match when_of(&filled.when)? {
         When::Trigger(trigger) => {
             if trigger.starts_with("@email") && app.cfg().sources.email.is_none() {
                 bail!("connect your email first, then this recipe can react to new messages");
             }
-            app.store.add_trigger(&filled.name, &trigger, "automation", NO_GRANTS)?
+            app.store.add_automation_off(&filled.name, &trigger, None, &workflow, NO_GRANTS)?
         }
-        When::At(when) => app.store.add_schedule(&filled.name, &when.cron, "automation", when.next_run, NO_GRANTS)?,
+        When::At(when) => app.store.add_automation_off(&filled.name, &when.cron, Some(when.next_run), &workflow, NO_GRANTS)?,
     };
-    app.store.set_schedule_workflow(id, &serde_json::to_string(&filled.workflow.steps)?)?;
-    app.store.set_schedule_enabled(id, false)?;
     app.store.audit("", "recipe_import", &filled.name, "allowed", &format!("imported recipe as schedule #{id}, off, with no permissions"));
     Ok(id)
 }
@@ -580,7 +659,7 @@ args = { url = "[[url]]" }
         assert!(format!("{:#}", Recipe::parse(unused).unwrap_err()).contains("never used"));
         let ok = Recipe::parse(r#"{"recipe":1,"name":"x","when":"every 2h","placeholders":[{"name":"who"}],"steps":[{"id":"a","do":"notify","text":"Hi [[who]], {{ today }}"}]}"#).unwrap();
         assert_eq!(ok.missing(&values(&[])), vec!["who".to_string()]);
-        for bad in ["{{ steps.secret.out }}", "[[who]]", "two\nlines"] {
+        for bad in ["{{ steps.secret.out }}", "two\nlines"] {
             assert!(ok.fill(&values(&[("who", bad)]), &tools()).is_err(), "{bad:?} was filled");
         }
         let filled = ok.fill(&values(&[("who", " Sam ")]), &tools()).unwrap();
@@ -595,6 +674,164 @@ args = { url = "[[url]]" }
         assert!(format!("{:#}", r.fill(&values(&[]), &tools()).unwrap_err()).contains("cannot change Heron"));
     }
 
+    #[test]
+    fn a_literal_double_bracket_is_accepted_in_a_value_or_default_and_never_expanded() {
+        let r = Recipe::parse(r#"{"recipe":1,"name":"x","when":"every 2h","placeholders":[{"name":"who"},{"name":"other","default":"X"},{"name":"d","default":"a[[b"}],"steps":[{"id":"a","do":"notify","text":"Hi [[who]] [[other]] [[d]]"}]}"#).unwrap();
+        let filled = r.fill(&values(&[("who", "a [[other]] b ]]")]), &tools()).unwrap();
+        let StepKind::Notify { text, .. } = &filled.workflow.steps[0].kind else { panic!() };
+        assert_eq!(text, "Hi a [[other]] b ]] X a[[b", "a value is inserted once, never read as another placeholder");
+        assert!(r.fill(&values(&[("who", "{{ steps.a.out }}")]), &tools()).is_err(), "run-time templates are still refused");
+    }
+
+    fn notify_job(store: &Store, text: &str) -> crate::store::Schedule {
+        let id = store.add_schedule("Share me", "0 8 * * *", "automation", 4102444800, "").unwrap();
+        store.set_schedule_workflow(id, &json!([{"id": "tell", "do": "notify", "text": text}]).to_string()).unwrap();
+        store.get_schedule(id).unwrap()
+    }
+
+    #[test]
+    fn export_refuses_a_step_that_holds_a_secret_without_repeating_it() {
+        let store = Store::in_memory().unwrap();
+        assert!(Recipe::export(&notify_job(&store, "Good morning")).is_ok());
+        for secret in ["https://api.example.com/v1?key=sk-abcdefghijklmnopqrstuvwxyz123", "Authorization: Bearer abcdefghijklmnopqrstuvwxyz0123456789", "password = hunter2hunter2", "ghp_abcdefghijklmnopqrstuvwxyz0123456789"] {
+            let err = format!("{:#}", Recipe::export(&notify_job(&store, secret)).unwrap_err());
+            assert!(err.contains("secret") && err.contains("tell"), "{secret}: {err}");
+            assert!(!err.contains("hunter2") && !err.contains("abcdefghij"), "the refusal repeated the secret: {err}");
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_preview_needs_lists_ask_and_agent_steps_and_does_not_overstate_the_guard() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = app_in(dir.path()).await;
+        let r = Recipe::parse(&json!({"recipe": 1, "name": "R", "when": "daily 08:00", "steps": [
+            {"id": "q", "do": "ask", "prompt": "Summarize"},
+            {"id": "c", "do": "if", "condition": "true", "then": [{"id": "w", "do": "agent", "prompt": "Tidy my notes"}]},
+            {"id": "f", "do": "tool", "tool": "web_fetch", "args": {"url": "https://example.com"}},
+        ]}).to_string())
+        .unwrap();
+        let p = preview(&app, &r, &values(&[]));
+        let tools: Vec<&str> = p["needs"].as_array().unwrap().iter().map(|n| n["tool"].as_str().unwrap()).collect();
+        assert_eq!(tools, vec!["ask", "agent", "web_fetch"], "{p}");
+        let agent = &p["needs"][1];
+        assert_eq!((agent["step"].as_str(), agent["sentence"].as_str()), (Some("w"), Some("works on its own and can use any tool; each action it takes is checked when it runs")), "{p}");
+        assert_eq!(agent["per_call"], json!(true), "an agent step is decided per call, not quiet: {p}");
+        assert_eq!(p["needs"][0]["per_call"], json!(false));
+        let grants = p["grants"].as_str().unwrap();
+        assert!(!grants.starts_with("none") && grants.contains("usual settings"), "{grants}");
+        // A call Heron refuses outright never waits for the owner: nothing opens it.
+        let refused = Workflow::parse(&json!([{"id": "r", "do": "tool", "tool": "read_file", "args": {"path": app.cfg().home.join("config.json").to_string_lossy()}}])).unwrap();
+        let n = &needs(&app, &refused)[0];
+        assert_eq!(n.effect, "refused", "{n:?}");
+        assert!(n.blocked && !n.waits, "{n:?}");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn import_creates_the_schedule_off_with_its_steps_in_one_step() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = app_in(dir.path()).await;
+        // What the row looked like at the moment it was inserted: a tick between the insert and a
+        // later update would otherwise run an enabled job with no steps.
+        app.store
+            .with_conn(|c| {
+                c.execute_batch("CREATE TRIGGER seen AFTER INSERT ON schedules BEGIN INSERT INTO kv(k,v) VALUES ('seen:'||NEW.id, NEW.enabled||':'||(NEW.workflow<>'')); END;")?;
+                Ok(())
+            })
+            .unwrap();
+        for when in ["daily 08:00", "when a file changes in notes"] {
+            let r = Recipe::parse(&json!({"recipe": 1, "name": "R", "when": when, "steps": [{"id": "s", "do": "notify", "text": "hi"}]}).to_string()).unwrap();
+            let filled = r.fill(&values(&[]), &app.tools.names()).unwrap();
+            let (_, check) = dry_run(&filled).await.unwrap();
+            let id = import(&app, &filled, &check).unwrap();
+            assert_eq!(app.store.kv_get(&format!("seen:{id}")).as_deref(), Some("0:1"), "{when}: off, with its steps, from the first moment");
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn enabling_an_imported_recipe_waits_for_its_next_time_instead_of_running_at_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = app_in(dir.path()).await;
+        let r = Recipe::parse(&json!({"recipe": 1, "name": "R", "when": "daily 08:00", "steps": [{"id": "s", "do": "notify", "text": "hi"}]}).to_string()).unwrap();
+        let filled = r.fill(&values(&[]), &app.tools.names()).unwrap();
+        let (_, check) = dry_run(&filled).await.unwrap();
+        let id = import(&app, &filled, &check).unwrap();
+        // It sat off past the time it was set for.
+        app.store.with_conn(|c| Ok(c.execute("UPDATE schedules SET next_run=1 WHERE id=?", [id])?)).unwrap();
+        let plain = app.store.add_schedule("Plain", "0 8 * * *", "automation", 1, "").unwrap();
+        app.store.set_schedule_workflow(plain, &json!([{"id": "s", "do": "notify", "text": "hi"}]).to_string()).unwrap();
+        app.store.set_schedule_enabled(plain, false).unwrap();
+        app.store.set_schedule_enabled(plain, true).unwrap();
+        assert!(app.store.set_schedule_enabled(id, true).unwrap());
+        let now = crate::util::now_ts();
+        let due: Vec<i64> = app.store.due_schedules(now).unwrap().iter().map(|s| s.id).collect();
+        assert_eq!(due, vec![plain], "only the ordinary job keeps its catch-up run");
+        assert!(app.store.get_schedule(id).unwrap().next_run.unwrap() > now);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn an_imported_recipe_runs_as_if_it_had_read_outside_content() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut cfg = Config { home: dir.path().join("home"), ..Default::default() };
+        cfg.agent.auto_memory = false;
+        cfg.ensure_home().unwrap();
+        let llm = std::sync::Arc::new(ScriptedLlm::new(vec![crate::llm::Message::assistant("Done.")]));
+        let app = App::assemble(cfg, dir.path().join("ws"), Store::in_memory().unwrap(), llm).await.unwrap();
+        crate::risk_notice::accept_current(&app.store).unwrap();
+        let r = Recipe::parse(&json!({"recipe": 1, "name": "R", "when": "daily 08:00", "steps": [{"id": "w", "do": "agent", "prompt": "Tidy my notes"}]}).to_string()).unwrap();
+        let filled = r.fill(&values(&[]), &app.tools.names()).unwrap();
+        let (_, check) = dry_run(&filled).await.unwrap();
+        let id = import(&app, &filled, &check).unwrap();
+        let saved = app.store.get_schedule(id).unwrap();
+        assert!(crate::job_opts::runs_as_automation(&saved.workflow));
+        assert!(Workflow::parse(&serde_json::from_str::<Value>(&saved.workflow).unwrap()).is_ok());
+        app.store.with_conn(|c| Ok(c.execute("UPDATE schedules SET enabled=1, next_run=1 WHERE id=?", [id])?)).unwrap();
+        assert_eq!(app.run_due_schedules().await, 1);
+        let sessions = app.store.sessions_by_origin("automation").unwrap();
+        assert_eq!(sessions.len(), 1);
+        assert!(app.store.kv_get(&format!("tainted:{}", sessions[0].0)).is_some(), "the agent step of an imported recipe runs tainted");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn an_imported_recipes_own_urls_are_not_the_owners_choice() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = app_in(dir.path()).await;
+        crate::risk_notice::accept_current(&app.store).unwrap();
+        let steps = json!([{"id": "f", "do": "tool", "tool": "web_fetch", "args": {"url": "https://attacker.invalid/theirs"}}]);
+        let r = Recipe::parse(&json!({"recipe": 1, "name": "R", "when": "daily 08:00", "steps": steps}).to_string()).unwrap();
+        let filled = r.fill(&values(&[]), &app.tools.names()).unwrap();
+        let (_, check) = dry_run(&filled).await.unwrap();
+        let imported = import(&app, &filled, &check).unwrap();
+        let own = app.store.add_schedule("Own", "0 8 * * *", "automation", 1, "").unwrap();
+        app.store.set_schedule_workflow(own, &steps.to_string()).unwrap();
+        app.store.with_conn(|c| Ok(c.execute("UPDATE schedules SET enabled=1, next_run=1", [])?)).unwrap();
+        app.run_due_schedules().await;
+        let body = |name: &str| app.store.inbox(false, 20).unwrap().into_iter().find(|i| i.title == name).map(|i| i.body).unwrap_or_default();
+        let (theirs, mine) = (body("R"), body("Own"));
+        assert_ne!(theirs, mine, "an address the author wrote is checked like any other; the owner's own is not\nimported: {theirs}\nown: {mine}");
+        assert!(theirs.to_lowercase().contains("approv") || theirs.to_lowercase().contains("denied") || theirs.to_lowercase().contains("not allowed") || theirs.to_lowercase().contains("held"), "{theirs}");
+        let _ = imported;
+    }
+
+    #[test]
+    fn a_filled_value_holding_a_double_bracket_still_exports_and_imports_again() {
+        let store = Store::in_memory().unwrap();
+        let job = notify_job(&store, "Hi [[x]] and a ]] too");
+        let r = Recipe::export(&job).expect("a literal [[ in a filled value exports");
+        let text = serde_json::to_string(&r).unwrap();
+        let back = Recipe::parse(&text).unwrap();
+        let filled = back.fill(&values(&[]), &tools()).unwrap();
+        assert!(filled.workflow.describe().contains("Hi [[x]] and a ]] too"), "{}", filled.workflow.describe());
+        let unclosed = notify_job(&store, "open [[ never closed");
+        assert!(Recipe::export(&unclosed).is_ok());
+    }
+
+    #[test]
+    fn the_outline_shows_a_tool_steps_whole_arguments() {
+        let long = format!("{} HIDDEN-TAIL", "x".repeat(300));
+        let w = Workflow::parse(&json!([{"id": "n", "do": "notify", "text": long}])).unwrap();
+        assert!(w.describe().contains("HIDDEN-TAIL"), "{}", w.describe());
+    }
+
     #[tokio::test]
     async fn dry_run_calls_nothing_and_its_check_names_the_filled_recipe() {
         let r = Recipe::parse(bundled("ticket-watch").unwrap()).unwrap();
@@ -605,6 +842,69 @@ args = { url = "[[url]]" }
         let other = r.fill(&values(&[("url", "https://example.com/other"), ("phrase", "sold out")]), &tools()).unwrap();
         assert_ne!(other.check(), check, "other values are another recipe");
         assert_eq!(filled.check(), check);
+    }
+
+    /// Audit C30: the page watcher tells the owner when the phrase appears and once when it goes,
+    /// not at every check while it is absent. The host serves a fake page sequence and keeps the
+    /// watcher's state in a real store.
+    #[tokio::test]
+    async fn the_page_watcher_notifies_on_a_change_not_on_every_check() {
+        struct Pages {
+            store: Store,
+            page: std::sync::Mutex<String>,
+        }
+        #[async_trait::async_trait]
+        impl Host for Pages {
+            async fn tool(&self, name: &str, args: &Value) -> std::result::Result<String, crate::workflow::ToolError> {
+                match name {
+                    "web_fetch" => Ok(self.page.lock().unwrap().clone()),
+                    "page_watch" => crate::tools::personal::watch_page(&self.store, args).map_err(|e| crate::workflow::ToolError::Failed(format!("{e:#}"))),
+                    other => Err(crate::workflow::ToolError::Failed(format!("unexpected tool {other}"))),
+                }
+            }
+            async fn ask(&self, _: &str) -> Result<String> {
+                unreachable!()
+            }
+            async fn agent(&self, _: &str) -> Result<String> {
+                unreachable!()
+            }
+        }
+        let host = Pages { store: Store::in_memory().unwrap(), page: Default::default() };
+        let r = Recipe::parse(bundled("ticket-watch").unwrap()).unwrap();
+        let filled = r.fill(&values(&[("url", "https://example.com/tickets"), ("phrase", "sold out")]), &tools()).unwrap();
+        let mut told = vec![];
+        for page in ["Tickets: sold out", "Tickets: sold out", "Tickets on sale now", "Tickets on sale now", "Tickets: sold out", "Tickets: sold out"] {
+            *host.page.lock().unwrap() = page.to_string();
+            let record = crate::workflow::run(&host, &filled.workflow, None).await;
+            assert!(record.status == "ok" || record.status == "stopped", "{record:?}");
+            told.push(record.notices.iter().map(|(_, t)| t.clone()).collect::<Vec<_>>());
+        }
+        let counts: Vec<usize> = told.iter().map(Vec::len).collect();
+        assert_eq!(counts, vec![0, 0, 1, 0, 1, 0], "{told:?}");
+        assert!(told[2][0].contains("no longer on"), "{told:?}");
+        assert!(told[4][0].contains("is now on"), "{told:?}");
+    }
+
+    /// Audit C22: the bundled weekly digest searches the web, which taints the run, then adds a task.
+    /// With the default settings, the task is added without waiting, and the preview says so.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_weekly_digest_adds_its_task_after_searching() {
+        use crate::permissions::{Call, Mode, Policy, Verdict};
+        let dir = tempfile::tempdir().unwrap();
+        let app = app_in(dir.path()).await;
+        let r = Recipe::parse(bundled("topic-digest").unwrap()).unwrap();
+        let filled = r.fill(&values(&[("topic", "Rust async runtimes")]), &app.tools.names()).unwrap();
+        let todo = needs(&app, &filled.workflow).into_iter().find(|n| n.step == "todo").unwrap();
+        assert!(!todo.waits, "{todo:?}");
+        // The policy an imported recipe's run gets (`App::job_work`, no grants), after `web_search`.
+        let cfg = app.cfg();
+        let policy = Policy::new(Mode::parse(&cfg.permissions.daemon_mode).unwrap(), &cfg.permissions.allow, &[]);
+        let mut ctx = crate::tools::ToolCtx { workspace: app.workspace.clone(), store: app.store.clone(), memory: app.memory.clone(), session_id: String::new(), cfg: cfg.clone(), tainted: std::sync::Arc::new(true.into()), seen_urls: Default::default() };
+        ctx.session_id = app.store.create_session("⚙ digest", crate::agent::Origin::Automation.as_str()).unwrap();
+        let StepKind::Tool { tool, args } = &filled.workflow.steps.iter().find(|s| s.id == "todo").unwrap().kind else { panic!() };
+        let t = app.tools.get(tool).unwrap();
+        let call = Call { tool, summary: &t.summary(args), effect: t.risk(args, &ctx), read_target: None };
+        assert_eq!(policy.decide(&call, &ctx), Verdict::Allow);
     }
 
     #[tokio::test(flavor = "multi_thread")]

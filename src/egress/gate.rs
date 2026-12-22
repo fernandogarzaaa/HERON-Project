@@ -59,9 +59,9 @@ pub fn carries_out(effect: Effect) -> bool {
 }
 
 /// Where a conversation came in from outside the desktop: the owner's phone (Telegram), or words
-/// heard through Talk or at the desk (tainted from creation). An always-on bot answers these in
+/// heard through Talk or at the desk, or a bot room (all tainted from creation). An always-on bot answers these in
 /// Auto mode, so the gate covers them there too.
-pub const OUTSIDE_CHANNELS: &[&str] = &["telegram", "talk", "desk"];
+pub const OUTSIDE_CHANNELS: &[&str] = &["telegram", "phone", "talk", "desk", "channel"];
 
 /// Whether this conversation came in over an outside channel.
 pub fn from_outside_channel(ctx: &ToolCtx) -> bool {

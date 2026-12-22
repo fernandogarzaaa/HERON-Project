@@ -53,8 +53,14 @@ fn path(cfg: &Config) -> std::path::PathBuf {
     cfg.home.join("persona.md")
 }
 
+/// The character text for the system prompt. `save` refuses a text over [`MAX_CHARS`], but the file
+/// can be edited by hand, so the cap is applied here too.
 pub fn load(cfg: &Config) -> String {
-    std::fs::read_to_string(path(cfg)).ok().map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).unwrap_or_else(|| DEFAULT.trim().to_string())
+    std::fs::read_to_string(path(cfg))
+        .ok()
+        .map(|s| s.trim().chars().take(MAX_CHARS).collect::<String>().trim_end().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| DEFAULT.trim().to_string())
 }
 
 pub fn is_default(cfg: &Config) -> bool {
@@ -80,16 +86,16 @@ fn validate(text: &str) -> Result<String> {
     Ok(crate::util::redact_secrets(text))
 }
 
-/// Write the character file without recording a version. Every caller outside this module goes
-/// through [`apply`], which records one.
-pub(crate) fn save(cfg: &Config, text: &str) -> Result<()> {
+/// Write the character file in place, for tests that set one up. `apply` stages and renames.
+#[cfg(test)]
+fn save(cfg: &Config, text: &str) -> Result<()> {
     let text = validate(text)?;
     cfg.ensure_home()?;
     std::fs::write(path(cfg), text)?;
     Ok(())
 }
 
-/// Remove the character file without recording a version. See [`save`].
+/// Remove the character file without recording a version.
 pub(crate) fn reset(cfg: &Config) -> Result<()> {
     let p = path(cfg);
     if p.exists() {
@@ -358,7 +364,7 @@ impl Requester<'_> {
     /// by typing (here or on Telegram), as `agent::Session` decides it, and tainted when the
     /// context or the stored mark says so.
     pub fn from_tool(ctx: &crate::tools::ToolCtx) -> Requester<'_> {
-        let owner_typed = ctx.store.session_origin(&ctx.session_id).is_none_or(|o| o == "user" || o == "telegram");
+        let owner_typed = ctx.store.session_origin(&ctx.session_id).is_none_or(|o| o == "user" || o == "telegram" || o == "phone");
         let tainted = ctx.tainted.load(std::sync::atomic::Ordering::SeqCst);
         Requester { session: &ctx.session_id, owner_typed, tainted }
     }
@@ -469,14 +475,41 @@ pub fn apply(cfg: &Config, store: &Store, change: &Change, cause: Cause, req: Re
     if text == current.persona_md && traits == current.traits {
         return Ok(current);
     }
-    if text != current.persona_md {
-        if text == DEFAULT.trim() {
-            reset(cfg)?;
-        } else {
-            save(cfg, &text)?;
+    // Stage the file, record the version, then swap the file in. A failure at any point leaves the
+    // old file, and no version for a file that was never installed.
+    let file_changes = text != current.persona_md;
+    let staged = if file_changes && text != DEFAULT.trim() { Some(stage(cfg, &text)?) } else { None };
+    let recorded = match insert(store, Some(current.id), &traits, &text, cause, change.note.trim(), req) {
+        Ok(v) => v,
+        Err(e) => {
+            if let Some(t) = &staged {
+                let _ = std::fs::remove_file(t);
+            }
+            return Err(e);
         }
+    };
+    let installed = match &staged {
+        Some(t) => std::fs::rename(t, path(cfg)).map_err(anyhow::Error::from),
+        None if file_changes => reset(cfg),
+        None => Ok(()),
+    };
+    if let Err(e) = installed {
+        if let Some(t) = &staged {
+            let _ = std::fs::remove_file(t);
+        }
+        let _ = store.with_conn(|c| Ok(c.execute("DELETE FROM persona_versions WHERE id=?", [recorded.id])?));
+        return Err(e);
     }
-    insert(store, Some(current.id), &traits, &text, cause, change.note.trim(), req)
+    Ok(recorded)
+}
+
+/// Write `text` beside the character file, ready to be renamed over it.
+fn stage(cfg: &Config, text: &str) -> Result<std::path::PathBuf> {
+    let text = validate(text)?;
+    cfg.ensure_home()?;
+    let tmp = cfg.home.join("persona.md.tmp");
+    std::fs::write(&tmp, text)?;
+    Ok(tmp)
 }
 
 /// Back to the default character and tone. A version like any other, so it can be undone.
@@ -574,6 +607,16 @@ mod tests {
     }
 
     #[test]
+    fn a_hand_edited_persona_file_is_capped_when_loaded() {
+        let (_d, cfg, _s) = setup();
+        cfg.ensure_home().unwrap();
+        std::fs::write(path(&cfg), format!("# Who you are\n{}", "- Be terse.\n".repeat(5_000))).unwrap();
+        let loaded = load(&cfg);
+        assert!(loaded.chars().count() <= MAX_CHARS, "{} chars reached the prompt", loaded.chars().count());
+        assert!(loaded.starts_with("# Who you are"));
+    }
+
+    #[test]
     fn persona_save_writes_version() {
         let (_d, cfg, s) = setup();
         let v = apply(&cfg, &s, &Change { text: Some("# Who you are\n- Dry and brief.\n- Call me Dana.".into()), ..Default::default() }, Cause::Edit, Requester::settings()).unwrap();
@@ -610,6 +653,30 @@ mod tests {
         assert_eq!(d["text"]["status"], "unchanged");
     }
 
+    /// Audit D5: the file and the version row change together or not at all.
+    #[test]
+    fn a_failed_history_write_leaves_the_old_persona_file() {
+        let (_d, cfg, s) = setup();
+        apply(&cfg, &s, &Change { text: Some("# Who you are\n- Dry and brief.\n- Call me Dana.".into()), ..Default::default() }, Cause::Edit, Requester::settings()).unwrap();
+        let before = std::fs::read_to_string(path(&cfg)).unwrap();
+        s.with_conn(|c| Ok(c.execute_batch("CREATE TRIGGER fail_persona BEFORE INSERT ON persona_versions BEGIN SELECT RAISE(ABORT, 'disk full'); END;")?)).unwrap();
+        let err = apply(&cfg, &s, &Change { text: Some("# Who you are\n- Warm and slow.\n- Call me Sam.".into()), ..Default::default() }, Cause::Edit, Requester::settings()).unwrap_err();
+        assert!(err.to_string().contains("disk full"), "{err}");
+        assert_eq!(std::fs::read_to_string(path(&cfg)).unwrap(), before, "the file is still the old persona");
+        assert!(!cfg.home.join("persona.md.tmp").exists(), "no staged file is left behind");
+    }
+
+    #[test]
+    fn a_failed_file_write_records_no_version() {
+        let (_d, cfg, s) = setup();
+        ensure_current(&cfg, &s).unwrap();
+        let before = history(&s, DEFAULT_PERSONA_ID, 10).unwrap().len();
+        std::fs::create_dir_all(path(&cfg)).unwrap();
+        let r = apply(&cfg, &s, &Change { text: Some("# Who you are\n- Warm and slow.\n- Call me Sam.".into()), ..Default::default() }, Cause::Edit, Requester::settings());
+        assert!(r.is_err());
+        assert_eq!(history(&s, DEFAULT_PERSONA_ID, 10).unwrap().len(), before, "a persona that was never saved has no version");
+    }
+
     #[test]
     fn history_is_append_only() {
         let (_d, cfg, s) = setup();
@@ -622,7 +689,8 @@ mod tests {
     fn a_file_edited_outside_heron_is_recorded_as_an_edit() {
         let (_d, cfg, s) = setup();
         ensure_current(&cfg, &s).unwrap();
-        save(&cfg, "# Who you are\n- Edited by hand in a text editor.").unwrap();
+        cfg.ensure_home().unwrap();
+        std::fs::write(path(&cfg), "# Who you are\n- Edited by hand in a text editor.").unwrap();
         let v = ensure_current(&cfg, &s).unwrap();
         assert_eq!(v.cause, Cause::Edit);
         assert!(v.persona_md.contains("Edited by hand"));

@@ -30,6 +30,17 @@ pub enum Priority {
     High,
 }
 
+impl Priority {
+    /// The name the `notification` event carries.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Priority::Low => "low",
+            Priority::Normal => "normal",
+            Priority::High => "high",
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PhoneAction {
     Send,
@@ -213,6 +224,7 @@ pub fn health_notices(
         out.push(crate::brief::Notice {
             title: "Daemon health".into(),
             body,
+            kind: crate::brief::NoticeKind::Other,
         });
     }
     let Some(before) = now.checked_sub(STUCK_AFTER_SECS) else {
@@ -233,6 +245,7 @@ pub fn health_notices(
                 "A job has been running for over 30 minutes. It was not started again.\n- {}",
                 quoted(&name)
             ),
+            kind: crate::brief::NoticeKind::Other,
         });
     }
     out

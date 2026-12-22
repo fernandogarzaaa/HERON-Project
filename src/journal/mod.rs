@@ -512,7 +512,7 @@ pub fn workspace_for(store: &Store, approval_id: i64) -> Option<PathBuf> {
 
 #[cfg(test)]
 mod tests {
-    use super::lease::tests::{hold_lease, stale_lease};
+    use super::lease::tests::{eventually, hold_lease, stale_lease};
     use super::*;
     use futures_util::FutureExt;
     use serde_json::json;
@@ -622,7 +622,12 @@ mod tests {
         assert_eq!(approval_count(&store), 0);
         assert!(lease::lease_dir(home.path()).join("live-proc.lock").exists());
         drop(live);
-        assert_eq!(recover(&store, home.path()).unwrap(), 1);
+        let mut recovered = 0;
+        assert!(eventually(|| {
+            recovered += recover(&store, home.path()).unwrap();
+            recovered >= 1
+        }));
+        assert_eq!(recovered, 1);
         assert_eq!(row(&store, theirs).state, "asked");
         assert_eq!(row(&store, ours).state, "intent");
     }

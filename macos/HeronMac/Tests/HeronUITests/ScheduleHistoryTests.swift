@@ -1,0 +1,104 @@
+import XCTest
+import HeronCore
+@testable import HeronUI
+
+/// Schedules › History, the sidebar's "Show scheduled runs" toggle and the expiry setting.
+@MainActor
+final class ScheduleHistoryTests: XCTestCase {
+    private let now = Date(timeIntervalSince1970: 1_795_003_200)
+
+    private func makeClient() -> PreviewCoreClient {
+        PreviewCoreClient(endpoint: CoreEndpoint(port: 1, token: "t", backgroundOwner: true, version: "test"), now: now)
+    }
+
+    func test_historyOpensTranscript() async throws {
+        let client = makeClient()
+        client.seedSession(id: "s-run", title: "Morning briefing", origin: "schedule")
+        client.seedScheduleRuns(scheduleID: 1, [
+            ScheduleRun(source: .job, startedAt: now, finishedAt: now, status: "ok", note: "", tokens: 0, sessionID: "s-run"),
+        ])
+        let model = AppModel(client: client, preferences: DisplayPreferences(defaults: TestDefaults.make()), userFirstName: "Sam")
+        await model.schedules.loadHistory(scheduleID: 1)
+        let run = try XCTUnwrap(model.schedules.history(for: 1).first)
+        XCTAssertEqual(run.transcriptLabel, "Open transcript")
+        await model.openTranscript(of: run)
+        XCTAssertEqual(model.selection, .chat)
+        XCTAssertEqual(model.chat.currentSessionID, "s-run")
+        XCTAssertFalse(model.chat.messages.isEmpty)
+        XCTAssertTrue(model.chat.readOnlyTranscript)
+        XCTAssertTrue(ChatStore.scheduledTranscriptNote.contains("read-only"))
+        model.chat.composer = "add a note to the job"
+        await model.chat.send()
+        XCTAssertTrue(client.sentMessages.isEmpty, "a scheduled transcript does not take a message")
+        model.chat.continueInNewChat()
+        XCTAssertFalse(model.chat.readOnlyTranscript)
+        XCTAssertNil(model.chat.currentSessionID)
+        XCTAssertTrue(model.chat.messages.isEmpty)
+        client.seedSession(id: "s-mine", title: "Mine", origin: "user")
+        await model.openConversation("s-mine")
+        XCTAssertFalse(model.chat.readOnlyTranscript, "an ordinary chat stays writable")
+    }
+
+    func test_historyShowsDeletedTranscript() async throws {
+        let client = makeClient()
+        client.seedScheduleRuns(scheduleID: 1, [
+            ScheduleRun(source: .automation, startedAt: now, finishedAt: now, status: "ok", note: "", tokens: 9, sessionID: nil),
+        ])
+        let model = AppModel(client: client, preferences: DisplayPreferences(defaults: TestDefaults.make()), userFirstName: "Sam")
+        await model.schedules.loadHistory(scheduleID: 1)
+        let run = try XCTUnwrap(model.schedules.history(for: 1).first)
+        XCTAssertNil(run.sessionID)
+        XCTAssertEqual(run.transcriptLabel, "Transcript deleted")
+        XCTAssertFalse(run.canOpenTranscript)
+        await model.openTranscript(of: run)
+        XCTAssertNotEqual(model.selection, .chat, "there is nothing to open")
+    }
+
+    func test_historyReportsAFailedLoad() async throws {
+        let model = AppModel(client: makeClient(), preferences: DisplayPreferences(defaults: TestDefaults.make()), userFirstName: "Sam")
+        await model.schedules.loadHistory(scheduleID: 999)
+        XCTAssertNotNil(model.schedules.historyError)
+        XCTAssertTrue(model.schedules.history(for: 999).isEmpty)
+    }
+
+    func test_sidebarToggleShowsScheduled() async throws {
+        let client = makeClient()
+        client.seedSession(id: "s-mine", title: "Mine", origin: "user")
+        client.seedSession(id: "s-sched", title: "Morning briefing", origin: "schedule")
+        client.seedSession(id: "s-auto", title: "Invoices", origin: "automation")
+        let chat = ChatStore(client: client, now: { self.now })
+        await chat.loadSessions()
+        XCTAssertTrue(chat.sessions.contains { $0.id == "s-mine" })
+        XCTAssertFalse(chat.sessions.contains { $0.id == "s-sched" || $0.id == "s-auto" }, "scheduled runs stay out by default")
+        XCTAssertFalse(chat.showsScheduled)
+        await chat.toggleScheduled()
+        XCTAssertTrue(chat.showsScheduled)
+        XCTAssertTrue(chat.sessions.contains { $0.id == "s-sched" })
+        XCTAssertTrue(chat.sessions.first { $0.id == "s-auto" }?.isScheduledRun == true)
+        await chat.toggleScheduled()
+        XCTAssertFalse(chat.sessions.contains { $0.id == "s-sched" })
+    }
+
+    func test_expirySettingPostsDays() async throws {
+        let client = makeClient()
+        let store = SettingsStore(client: client)
+        await store.load()
+        XCTAssertEqual(store.conversationExpiryDays, 0)
+        await store.setConversationExpiry(days: 30)
+        XCTAssertEqual(client.conversationsExpireAfterDays, 30, "the core got 30")
+        XCTAssertEqual(store.conversationExpiryDays, 30)
+        XCTAssertNil(store.expiryError)
+        XCTAssertEqual(SettingsStore.expiryChoices.map(\.days), [0, 7, 30, 90])
+        XCTAssertEqual(SettingsStore.expiryChoices.map(\.label), ["Never", "After 7 days", "After 30 days", "After 90 days"])
+    }
+
+    func test_expirySettingRefusesAnOddValueAndKeepsTheOldOne() async throws {
+        let client = makeClient()
+        let store = SettingsStore(client: client)
+        await store.load()
+        await store.setConversationExpiry(days: 7)
+        await store.setConversationExpiry(days: 12)
+        XCTAssertEqual(store.conversationExpiryDays, 7)
+        XCTAssertNotNil(store.expiryError)
+    }
+}

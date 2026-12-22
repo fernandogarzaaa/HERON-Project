@@ -3,11 +3,16 @@
 # dist/Heron-macos-universal.zip (the Sparkle update archive, docs/designs/sparkle-updater.md).
 # Run on macOS from the repository root:
 #
-#   ./packaging/macos/build-app.sh [--sign | --unsigned]
+#   ./packaging/macos/build-app.sh [--sign | --self-signed | --unsigned]
 #
 #   --unsigned  ad-hoc signature only (Apple silicon needs one to run). No identity, no notarization.
 #   --sign      Developer ID signature with the hardened runtime, then notarize and staple the app
 #               and the DMG. Needs CODESIGN_IDENTITY, ASC_KEY_PATH, ASC_KEY_ID and ASC_ISSUER_ID.
+#   --self-signed  signs the app, heron-cli and Sparkle's code with the one stable self-signed
+#               certificate (CODESIGN_IDENTITY, made by make-signing-cert.sh), hardened runtime and
+#               entitlements as in --sign, but no timestamp and no notarization. The designated
+#               requirement is the certificate, so Keychain and privacy grants survive updates.
+#               See docs/self-signed-signing.md.
 #   (neither)   today's behaviour: sign with ${CODESIGN_IDENTITY:--}, no notarization.
 #
 # Sparkle: the public EdDSA update key is $SPARKLE_PUBLIC_ED_KEY, else the key line of
@@ -22,10 +27,20 @@ MODE=default
 case "${1:-}" in
   "") ;;
   --sign) MODE=sign ;;
+  --self-signed) MODE=selfsigned ;;
   --unsigned) MODE=unsigned ;;
-  *) echo "usage: build-app.sh [--sign | --unsigned]" >&2; exit 2 ;;
+  *) echo "usage: build-app.sh [--sign | --self-signed | --unsigned]" >&2; exit 2 ;;
 esac
-[ "$#" -le 1 ] || { echo "usage: build-app.sh [--sign | --unsigned]" >&2; exit 2; }
+[ "$#" -le 1 ] || { echo "usage: build-app.sh [--sign | --self-signed | --unsigned]" >&2; exit 2; }
+
+if [ "$MODE" = selfsigned ]; then
+  [ -n "${CODESIGN_IDENTITY:-}" ] || { echo "--self-signed needs CODESIGN_IDENTITY (the certificate name or SHA-1)" >&2; exit 2; }
+  [ "$CODESIGN_IDENTITY" != "-" ] || { echo "--self-signed needs a real identity, not ad-hoc (-)" >&2; exit 2; }
+  # Fail before the long build if the identity is not in a searched keychain.
+  security find-certificate -c "$CODESIGN_IDENTITY" >/dev/null 2>&1 \
+    || security find-certificate -Z -a 2>/dev/null | grep -qi "SHA-1 hash: $CODESIGN_IDENTITY" \
+    || { echo "No certificate '$CODESIGN_IDENTITY' in the keychains on the search list" >&2; exit 2; }
+fi
 
 if [ "$MODE" = sign ]; then
   # Fail before the long build, not after it.
@@ -104,7 +119,7 @@ fetch_kokoro() {
 fetch_kokoro onnx/model_q8f16.onnx model_q8f16.onnx
 fetch_kokoro voices/af_heart.bin af_heart.bin
 
-# 1. The core. --features desktop is not set, so Slint isn't built.
+# 1. The core: the heron CLI and daemon. The Mac window is the SwiftUI app below.
 installed=$(rustup target list --installed)
 for target in $TARGETS; do
   case "$installed" in
@@ -193,9 +208,59 @@ if grep -q '__[A-Z_]*__' "$APP/Contents/Info.plist"; then
 fi
 plutil -lint "$APP/Contents/Info.plist"
 cp packaging/icons/icon.icns "$APP/Contents/Resources/icon.icns"
+# App Intents metadata ("Ask Heron" in Siri and Shortcuts). Xcode's own extract step does not see
+# AskHeronIntent: swiftbuild runs it on HeronCore and HeronUI, which have no intents, and writes nothing.
+# The compiler still leaves AskHeronIntent.swiftconstvalues under .build. The folder name is not stable:
+# older SwiftPM uses Heron-p.build, Xcode 26's swiftbuild uses Heron.build or Heron-*.build, under
+# .build/out or .build/apple. Find the file, then take its Objects-normal/<arch> directory.
+intent_objects_dir() {
+  local build=macos/HeronMac/.build arch file dir
+  [ -d "$build" ] || return 1
+  for arch in arm64 x86_64; do
+    file=$(find "$build" -type f -path "*/Objects-normal/${arch}/AskHeronIntent.swiftconstvalues" -print -quit 2>/dev/null || true)
+    if [ -n "$file" ]; then dirname "$file"; return 0; fi
+  done
+  for arch in arm64 x86_64; do
+    file=$(find "$build" -type f -path "*/Objects-normal/${arch}/*.swiftconstvalues" 2>/dev/null | grep -E '/Heron(-[^/]*)?\.build/' | head -n 1 || true)
+    if [ -n "$file" ]; then dirname "$file"; return 0; fi
+  done
+  # A layout that still names the intent file, even if Objects-normal moved.
+  file=$(find "$build" -type f -name 'AskHeronIntent.swiftconstvalues' -print -quit 2>/dev/null || true)
+  if [ -n "$file" ]; then
+    dir=$(dirname "$file")
+    case $(basename "$dir") in
+      arm64|x86_64) printf '%s\n' "$dir"; return 0 ;;
+    esac
+  fi
+  return 1
+}
+intent_search_dump() {
+  echo "App Intents search under macos/HeronMac/.build found:" >&2
+  find macos/HeronMac/.build \( -name '*.swiftconstvalues' -o -name '*.stringsdata' -o -name 'Heron.build' -o -name 'Heron-*.build' \) -print 2>/dev/null | head -n 80 >&2 || true
+}
+INTENT_OBJECTS=$(intent_objects_dir || true)
+if [ -z "$INTENT_OBJECTS" ]; then
+  echo "No compiled App Intents constants under macos/HeronMac/.build (looked for AskHeronIntent.swiftconstvalues and Heron*.build constvalues in Objects-normal/arm64 and Objects-normal/x86_64)." >&2
+  intent_search_dump
+  exit 1
+fi
+echo "App Intents constants: $INTENT_OBJECTS"
+packaging/macos/extract-appintents.sh "$APP" "$INTENT_OBJECTS" 14.0
 # Kokoro's files, already checked against the pins. CoreProcess.swift passes this folder to the core as HERON_KOKORO_DIR.
 mkdir -p "$APP/Contents/Resources/kokoro"
 cp "$KOKORO_CACHE/model_q8f16.onnx" "$KOKORO_CACHE/af_heart.bin" "$APP/Contents/Resources/kokoro/"
+# Agent Link identity models (U10p), compiled and committed by convert-identity-models.sh. CoreMLIdentity.swift
+# looks in Contents/Resources/identity and reports identity.sha256's folder hashes to the core with the templates,
+# so a changed model makes the enrollment stale.
+# Without them the app runs and Settings says identity is not installed.
+IDENTITY_SRC=packaging/macos/identity
+if [ -d "$IDENTITY_SRC/face.mlmodelc" ] && [ -d "$IDENTITY_SRC/voice.mlmodelc" ] && [ -s "$IDENTITY_SRC/identity.sha256" ]; then
+  mkdir -p "$APP/Contents/Resources/identity"
+  cp -R "$IDENTITY_SRC/face.mlmodelc" "$IDENTITY_SRC/voice.mlmodelc" "$APP/Contents/Resources/identity/"
+  cp "$IDENTITY_SRC/identity.sha256" "$IDENTITY_SRC/voice_mean.json" "$APP/Contents/Resources/identity/"
+else
+  echo "warning: no compiled identity models in $IDENTITY_SRC; the app will ship without face and voice identity." >&2
+fi
 
 # 4. Signing. Sparkle's helpers and framework first, then heron-cli, then the app that contains them.
 # No --deep: each piece is signed on purpose.
@@ -213,10 +278,11 @@ sign_sparkle() {
 }
 case "$MODE" in
   unsigned)
-    # Ad-hoc, so the app runs on Apple silicon.
+    # Ad-hoc, so the app runs on Apple silicon. The virtualization entitlement has to be on this
+    # signature too: a personal-use build has no paid Developer Program and is not notarized.
     sign_sparkle --force --sign -
     codesign --force --sign - "$APP/Contents/MacOS/heron-cli"
-    codesign --force --sign - "$APP"
+    codesign --force --sign - --entitlements packaging/macos/Heron.entitlements "$APP"
     ;;
   sign)
     # Outside the App Sandbox, spawning children, sandbox-exec and loopback networking need no entitlement.
@@ -227,12 +293,26 @@ case "$MODE" in
     codesign --force --options runtime --timestamp --sign "$CODESIGN_IDENTITY" "$APP/Contents/MacOS/heron-cli"
     codesign --force --options runtime --timestamp --entitlements packaging/macos/Heron.entitlements --sign "$CODESIGN_IDENTITY" "$APP"
     ;;
+  selfsigned)
+    # Same as --sign minus --timestamp (a self-signed cert has no use for Apple's timestamp server, and
+    # CI must not depend on it). The identity is the certificate, so the designated requirement is stable.
+    sign_sparkle --force --options runtime --sign "$CODESIGN_IDENTITY"
+    codesign --force --options runtime --sign "$CODESIGN_IDENTITY" "$APP/Contents/MacOS/heron-cli"
+    codesign --force --options runtime --entitlements packaging/macos/Heron.entitlements --sign "$CODESIGN_IDENTITY" "$APP"
+    ;;
   *)
     codesign --force --deep --sign "${CODESIGN_IDENTITY:--}" "$APP"
     ;;
 esac
 # The nested code and the seal must verify, or Sparkle will reject the update this app becomes.
 codesign --verify --deep --strict "$APP"
+if [ "$MODE" = selfsigned ]; then
+  req=$(codesign -d -r- "$APP" 2>&1)
+  echo "$req"
+  # A cdhash-based requirement would mean every build is a new identity again.
+  grep -q 'certificate leaf' <<<"$req" \
+    || { echo "The designated requirement is not certificate-based; grants would not survive an update" >&2; exit 1; }
+fi
 
 notarize() {
   # $1: a file notarytool accepts (zip, dmg or pkg)

@@ -1,0 +1,245 @@
+#!/usr/bin/env python3
+"""Heron Linux guest agent.
+
+Speaks newline-delimited JSON over virtio-vsock to the host (CID 2, port 5022).
+Commands and GUI actions run in the guest. Nothing here starts a host process.
+"""
+
+from __future__ import annotations
+
+import base64
+import json
+import os
+import re
+import shutil
+import socket
+import subprocess
+import time
+
+PORT = 5022
+HOST_CID = 2
+ID_RE = re.compile(r"[A-Za-z0-9_-]{1,64}")
+MAX_FRAME = 8_000_000
+
+
+def send(sock: socket.socket, payload: dict) -> None:
+    line = json.dumps(payload, separators=(",", ":")) + "\n"
+    sock.sendall(line.encode("utf-8"))
+
+
+def mount_shares() -> None:
+    for index in range(8):
+        tag = f"heron-share-{index}"
+        dest = f"/mnt/heron/{index}"
+        os.makedirs(dest, exist_ok=True)
+        subprocess.run(
+            ["mount", "-t", "virtiofs", tag, dest],
+            check=False,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+
+
+def ensure_display() -> str:
+    current = os.environ.get("DISPLAY", "")
+    if current:
+        return current
+    if os.path.exists("/tmp/.X11-unix/X0"):
+        os.environ["DISPLAY"] = ":0"
+        return ":0"
+    if shutil.which("Xvfb"):
+        subprocess.Popen(
+            ["Xvfb", ":99", "-screen", "0", "1280x800x24"],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        time.sleep(0.3)
+        os.environ["DISPLAY"] = ":99"
+        return ":99"
+    return ""
+
+
+def browser_bin() -> str | None:
+    for name in ("chromium", "chromium-browser", "google-chrome"):
+        found = shutil.which(name)
+        if found:
+            return found
+    return None
+
+
+def chunk_text(text: str, size: int = 4096) -> list[str]:
+    if text == "":
+        return []
+    return [text[i : i + size] for i in range(0, len(text), size)]
+
+
+def run_exec(sock: socket.socket, req: dict) -> None:
+    ident = str(req.get("id") or "")
+    command = str(req.get("command") or "")
+    timeout = int(req.get("timeout_secs") or 30)
+    timeout = max(1, min(timeout, 1800))
+    cwd = "/mnt/heron/0" if os.path.isdir("/mnt/heron/0") else "/"
+    try:
+        proc = subprocess.Popen(
+            ["/bin/bash", "-lc", command],
+            cwd=cwd,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            stdin=subprocess.DEVNULL,
+        )
+        try:
+            out, err = proc.communicate(timeout=timeout)
+            code = proc.returncode if proc.returncode is not None else -1
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            out, err = proc.communicate()
+            code = -1
+            err += b"\n[timed out]"
+    except OSError as exc:
+        out, err, code = b"", str(exc).encode(), -1
+    for piece in chunk_text(out.decode("utf-8", "replace")):
+        send(sock, {"v": 1, "id": ident, "stream": "stdout", "data": piece})
+    for piece in chunk_text(err.decode("utf-8", "replace")):
+        send(sock, {"v": 1, "id": ident, "stream": "stderr", "data": piece})
+    send(sock, {"v": 1, "id": ident, "stream": "exit", "code": code})
+
+
+def gui_error(sock: socket.socket, ident: str, message: str) -> None:
+    send(sock, {"v": 1, "id": ident, "stream": "gui", "ok": False, "error": message})
+    send(sock, {"v": 1, "id": ident, "stream": "exit", "code": 1})
+
+
+def run_gui(sock: socket.socket, req: dict) -> None:
+    ident = str(req.get("id") or "")
+    action = str(req.get("action") or "")
+    display = ensure_display()
+    if action not in ("screenshot", "launch_browser") and not display:
+        gui_error(sock, ident, "no display in the guest")
+        return
+    if action == "screenshot":
+        path = "/tmp/heron-shot.png"
+        tool = shutil.which("scrot") or shutil.which("import")
+        if not tool:
+            gui_error(sock, ident, "screenshot tool is not installed")
+            return
+        if os.path.basename(tool) == "scrot":
+            subprocess.run([tool, "-o", path], check=False)
+        else:
+            subprocess.run([tool, "-window", "root", path], check=False)
+        if not os.path.exists(path):
+            gui_error(sock, ident, "screenshot failed")
+            return
+        with open(path, "rb") as handle:
+            raw = handle.read(1_500_000)
+        encoded = base64.b64encode(raw).decode("ascii")
+        send(sock, {"v": 1, "id": ident, "stream": "gui", "ok": True, "png_base64": encoded, "width": 1280, "height": 800})
+        send(sock, {"v": 1, "id": ident, "stream": "exit", "code": 0})
+        return
+    if action != "launch_browser" and not shutil.which("xdotool"):
+        gui_error(sock, ident, "xdotool is not installed")
+        return
+    if action == "click":
+        subprocess.run(["xdotool", "mousemove", str(int(req.get("x") or 0)), str(int(req.get("y") or 0)), "click", "1"], check=False)
+    elif action == "double_click":
+        subprocess.run(["xdotool", "mousemove", str(int(req.get("x") or 0)), str(int(req.get("y") or 0)), "click", "--repeat", "2", "1"], check=False)
+    elif action == "type_text":
+        subprocess.run(["xdotool", "type", "--delay", "12", "--", str(req.get("text") or "")], check=False)
+    elif action == "key_press":
+        subprocess.run(["xdotool", "key", "--", str(req.get("key") or "")], check=False)
+    elif action == "scroll":
+        dy = int(req.get("dy") or 0)
+        dx = int(req.get("dx") or 0)
+        button = "5" if dy > 0 else "4"
+        if dx and not dy:
+            button = "7" if dx > 0 else "6"
+        times = min(20, abs(dy) or abs(dx) or 1)
+        for _ in range(times):
+            subprocess.run(["xdotool", "click", button], check=False)
+    elif action == "launch_browser":
+        url = str(req.get("url") or "")
+        if not (url.startswith("https://") or url.startswith("http://")):
+            gui_error(sock, ident, "only http and https urls are opened")
+            return
+        browser_id = str(req.get("browser_id") or "default")
+        if not ID_RE.fullmatch(browser_id):
+            gui_error(sock, ident, "browser id is not allowed")
+            return
+        binary = browser_bin()
+        if not binary:
+            gui_error(sock, ident, "browser is not installed")
+            return
+        profile = f"/tmp/heron-browsers/{browser_id}"
+        os.makedirs(profile, exist_ok=True)
+        env = os.environ.copy()
+        if display:
+            env["DISPLAY"] = display
+        subprocess.Popen(
+            [binary, f"--user-data-dir={profile}", "--no-first-run", "--new-window", url],
+            env=env,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            start_new_session=True,
+        )
+    else:
+        gui_error(sock, ident, "unknown gui action")
+        return
+    send(sock, {"v": 1, "id": ident, "stream": "gui", "ok": True})
+    send(sock, {"v": 1, "id": ident, "stream": "exit", "code": 0})
+
+
+def handle(sock: socket.socket, req: dict) -> None:
+    op = req.get("op")
+    if op == "exec":
+        run_exec(sock, req)
+    elif op == "gui":
+        run_gui(sock, req)
+    else:
+        ident = str(req.get("id") or "")
+        send(sock, {"v": 1, "id": ident, "stream": "stderr", "data": "unknown op"})
+        send(sock, {"v": 1, "id": ident, "stream": "exit", "code": 1})
+
+
+def serve(sock: socket.socket) -> None:
+    buf = b""
+    while True:
+        chunk = sock.recv(65536)
+        if not chunk:
+            return
+        buf += chunk
+        if len(buf) > MAX_FRAME:
+            return
+        while b"\n" in buf:
+            line, buf = buf.split(b"\n", 1)
+            if not line.strip():
+                continue
+            try:
+                req = json.loads(line.decode("utf-8"))
+            except json.JSONDecodeError:
+                continue
+            if isinstance(req, dict):
+                handle(sock, req)
+
+
+def connect() -> socket.socket:
+    while True:
+        try:
+            sock = socket.socket(socket.AF_VSOCK, socket.SOCK_STREAM)
+            sock.connect((HOST_CID, PORT))
+            return sock
+        except OSError:
+            time.sleep(0.5)
+
+
+def main() -> None:
+    mount_shares()
+    while True:
+        sock = connect()
+        try:
+            serve(sock)
+        finally:
+            sock.close()
+            mount_shares()
+
+
+if __name__ == "__main__":
+    main()

@@ -13,9 +13,12 @@ fn safe(_: &Value, _: &ToolCtx) -> Effect {
     Effect::LocalRead
 }
 
-/// Changes what Heron keeps: a memory, a task, a reminder. Free in normal use, refused in read-only
-/// mode, and asked about once outside content is in the conversation (a job scheduled now runs later
-/// with nothing to show that a web page asked for it).
+/// Changes what Heron keeps: a memory, a task, a reminder. Free in normal use and refused in
+/// read-only mode. Once outside content is in the conversation it asks, except for `task_add` in
+/// Auto and unrestricted mode or an unattended run (owner decision D2, see
+/// `permissions::own_state_write`). `remember` asks too: a save outlives the tainted turn.
+/// Deleting or rewriting what the owner kept (`forget`, `task_update`, `schedule_remove`) and
+/// making a schedule always ask then.
 fn state(_: &Value, _: &ToolCtx) -> Effect {
     Effect::LocalStateWrite
 }
@@ -135,6 +138,25 @@ async fn forget(args: &Value, ctx: &ToolCtx) -> Result<String> {
     Ok(if ctx.store.delete_memory(id)? { format!("forgot memory #{id}") } else { format!("no memory with id {id}") })
 }
 
+/// What a page check means against the last one: `appeared` or `gone` when the phrase changed
+/// state, `unchanged` otherwise. The first check only records where the page stands (`unchanged`).
+/// The state is one flag per (page, phrase) in the kv table.
+pub(crate) fn watch_page(store: &crate::store::Store, args: &Value) -> Result<String> {
+    let key = arg_str(args, "key")?;
+    let phrase = arg_str(args, "phrase")?;
+    let page = opt_str(args, "page").unwrap_or("");
+    let present = !phrase.is_empty() && page.contains(phrase);
+    let slot = format!("watch:{}", &crate::util::sha256_hex(format!("{key}\n{phrase}").as_bytes())[..32]);
+    let before = store.kv_read(&slot)?;
+    store.kv_set(&slot, if present { "1" } else { "0" })?;
+    Ok(match (before.as_deref(), present) {
+        (Some("0"), true) => "appeared",
+        (Some("1"), false) => "gone",
+        _ => "unchanged",
+    }
+    .into())
+}
+
 async fn task_add(args: &Value, ctx: &ToolCtx) -> Result<String> {
     let title = arg_str(args, "title")?;
     let id = ctx.store.add_task(title, opt_str(args, "notes").unwrap_or(""), opt_i64(args, "priority").unwrap_or(2).clamp(1, 3), opt_str(args, "due"))?;
@@ -173,7 +195,11 @@ async fn task_update(args: &Value, ctx: &ToolCtx) -> Result<String> {
     let id = opt_i64(args, "id").ok_or_else(|| anyhow::anyhow!("missing task id"))?;
     if let Some(s) = opt_str(args, "status") {
         if s == "deleted" {
-            return Ok(if ctx.store.delete_task(id)? { format!("deleted task #{id}") } else { format!("no task #{id}") });
+            return Ok(match ctx.store.delete_task(id)? {
+                Some(0) => format!("deleted task #{id}"),
+                Some(n) => format!("deleted task #{id} and {n} finished work plan(s)"),
+                None => format!("no task #{id}"),
+            });
         }
         if !["open", "in_progress", "done"].contains(&s) {
             bail!("status must be open, in_progress, done or deleted");
@@ -266,6 +292,8 @@ fn automation_from(args: &Value) -> Result<(String, String, crate::workflow::Wor
 }
 
 async fn save_automation(args: &Value, ctx: &ToolCtx) -> Result<String> {
+    let permit = crate::capability_gate::take(crate::capability_gate::ActionKind::Config, &crate::capability_gate::target_of("save_automation", args), ctx)?;
+    permit.ensure(crate::capability_gate::ActionKind::Config)?;
     let (name, when_text, workflow, opts) = automation_from(args)?;
     // Like any job the agent creates, it starts with no extra permissions; the user grants those in the app.
     let (id, runs) = match crate::schedule::parse_trigger(&when_text) {
@@ -301,6 +329,8 @@ fn persona_detail(a: &Value) -> String {
 }
 
 async fn update_persona(args: &Value, ctx: &ToolCtx) -> Result<String> {
+    let permit = crate::capability_gate::take(crate::capability_gate::ActionKind::Config, &crate::capability_gate::target_of("update_persona", args), ctx)?;
+    permit.ensure(crate::capability_gate::ActionKind::Config)?;
     let change = crate::persona::Change {
         text: args.get("persona").and_then(|p| p.as_str()).map(str::to_string),
         traits: tone_pairs(args),
@@ -339,6 +369,8 @@ fn skill_file(args: &Value) -> Result<(String, String)> {
 }
 
 async fn save_skill(args: &Value, ctx: &ToolCtx) -> Result<String> {
+    let permit = crate::capability_gate::take(crate::capability_gate::ActionKind::Config, &crate::capability_gate::target_of("save_skill", args), ctx)?;
+    permit.ensure(crate::capability_gate::ActionKind::Config)?;
     let (name, text) = skill_file(args)?;
     let dir = ctx.cfg.skills_dir();
     // Serialize directory creation, capacity validation and writes across HERON processes.
@@ -451,6 +483,17 @@ pub fn tools() -> Vec<FnTool> {
             untrusted: false,
             target: None,
             run: |a, c| Box::pin(task_add(a, c)),
+        },
+        FnTool {
+            name: "page_watch",
+            description: "Compare a fetched page with the last check of the same page and phrase. Answers appeared, gone or unchanged. Used by the page-watching automation.",
+            parameters: schema(json!({"key": {"type": "string", "description": "Which watch this is, such as the page address"}, "phrase": {"type": "string"}, "page": {"type": "string", "description": "The page text"}}), &["key", "phrase"]),
+            summary: |a| field("key")(a),
+            risk: safe,
+            detail: None,
+            untrusted: false,
+            target: None,
+            run: |a, c| Box::pin(async move { watch_page(&c.store, a) }),
         },
         FnTool {
             name: "task_list",
@@ -626,6 +669,28 @@ mod tests {
     use crate::store::Store;
     use std::sync::Arc;
 
+    /// Audit B6 (#210): the owner approves every change to the persona, unrestricted mode and a
+    /// tool-wide allow rule included.
+    #[test]
+    fn update_persona_asks_the_owner_in_every_mode() {
+        use crate::permissions::{test_ctx, Call, Mode, Policy, Verdict};
+        use crate::tools::Tool as _;
+        let tool = tools().into_iter().find(|t| t.name == "update_persona").unwrap();
+        let args = json!({"what_changed": "shorter answers", "tone": {"length": "terse"}});
+        let summary = tool.summary(&args);
+        for tainted in [false, true] {
+            let ctx = test_ctx(tainted);
+            let effect = tool.risk(&args, &ctx);
+            for mode in [Mode::Ask, Mode::Auto, Mode::Yolo] {
+                for allow in [vec![], vec!["*".to_string()], vec!["update_persona:*".to_string()]] {
+                    let p = Policy::new(mode, &allow, &[]);
+                    let got = p.decide(&Call { tool: "update_persona", summary: &summary, effect, read_target: None }, &ctx);
+                    assert_eq!(got, Verdict::Ask, "{mode:?} tainted={tainted} allow={allow:?}");
+                }
+            }
+        }
+    }
+
     #[test]
     fn the_approval_card_shows_what_a_task_or_memory_change_would_write() {
         use crate::tools::Tool as _;
@@ -696,6 +761,26 @@ mod tests {
         ToolCtx { workspace: dunce::canonicalize(ws.path()).unwrap(), memory: Memory::new(store.clone(), None), store, session_id: "s".into(), cfg: Arc::new(cfg), tainted: Default::default(), seen_urls: Default::default() }
     }
 
+    async fn save_skill_armed(args: &Value, ctx: &ToolCtx) -> Result<String> {
+        let token = crate::capability_gate::harness_token(ctx, "save_skill", args, Effect::Privileged)?;
+        crate::capability_gate::scope(token, save_skill(args, ctx)).await
+    }
+
+    #[tokio::test]
+    async fn save_skill_does_not_write_without_a_capability() {
+        let ws = tempfile::tempdir().unwrap();
+        let ctx = ctx_for(&ws);
+        std::fs::create_dir_all(ctx.cfg.skills_dir()).unwrap();
+        let args = json!({
+            "name": "weekly-status",
+            "description": "How the weekly status note is written",
+            "instructions": "These instructions are long enough to save safely."
+        });
+        let error = save_skill(&args, &ctx).await.unwrap_err();
+        assert!(error.to_string().contains("no approved capability"), "{error}");
+        assert!(!ctx.cfg.skills_dir().join("weekly-status.md").exists());
+    }
+
     #[cfg(unix)]
     #[tokio::test]
     async fn save_skill_rejects_a_symlinked_skills_root_without_writing_outside() {
@@ -712,7 +797,7 @@ mod tests {
             "description": "Do not write outside the configured skill root",
             "instructions": "These instructions are long enough to save safely."
         });
-        let error = save_skill(&args, &ctx).await.unwrap_err();
+        let error = save_skill_armed(&args, &ctx).await.unwrap_err();
         assert!(
             error.to_string().contains("skills directory must be a real directory"),
             "{error}"
@@ -744,7 +829,7 @@ mod tests {
             "description": "A second skill",
             "instructions": "These instructions are long enough to save."
         });
-        let error = save_skill(&new_args, &ctx).await.unwrap_err();
+        let error = save_skill_armed(&new_args, &ctx).await.unwrap_err();
         assert!(error.to_string().contains("skills directory is full"), "{error}");
         assert!(!dir.join("second-skill.md").exists());
         assert!(crate::skills::find(&dir, "existing").is_some(), "the existing skill became unavailable");
@@ -755,7 +840,7 @@ mod tests {
             "description": "Updated description",
             "instructions": "These replacement instructions are long enough to save."
         });
-        let result = save_skill(&update_args, &ctx).await.unwrap();
+        let result = save_skill_armed(&update_args, &ctx).await.unwrap();
         assert!(result.starts_with("updated skill"), "{result}");
         assert!(crate::skills::find(&dir, "existing").is_some());
     }

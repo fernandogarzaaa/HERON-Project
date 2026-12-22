@@ -7,6 +7,8 @@ final class FakePresenter: DriverPresenter, @unchecked Sendable {
     var permitAnswer: ((PermitProposal) -> PermitProposal?) = { $0 }
     var stepAnswer: StepChoice = .allowOnce
     var pauseAnswer: PauseChoice = .resume
+    /// Runs while a step card is open, so a test can change the world under it.
+    var whileCardOpen: (() -> Void)?
     private(set) var proposals: [PermitProposal] = []
     private(set) var cards: [StepCard] = []
     private(set) var pauses: [PauseReason] = []
@@ -18,12 +20,48 @@ final class FakePresenter: DriverPresenter, @unchecked Sendable {
 
     func askStep(_ card: StepCard) async -> StepChoice {
         cards.append(card)
+        whileCardOpen?()
         return stepAnswer
     }
 
     func paused(_ reason: PauseReason) async -> PauseChoice {
         pauses.append(reason)
         return pauseAnswer
+    }
+}
+
+/// Holds each prompt open until the test presses a button.
+@MainActor
+final class FakeCardSurface: CardSurface {
+    private(set) var prompts: [CardPrompt] = []
+    private var answers: [@MainActor (Int?) -> Void] = []
+
+    func show(_ prompt: CardPrompt, answer: @escaping @MainActor (Int?) -> Void) {
+        prompts.append(prompt)
+        answers.append(answer)
+    }
+
+    /// The newest open prompt, once one is shown; nil after two seconds without one.
+    func waitForPrompt() async -> CardPrompt? {
+        for _ in 0..<200 where answers.isEmpty {
+            try? await Task.sleep(for: .milliseconds(10))
+        }
+        return answers.isEmpty ? nil : prompts.last
+    }
+
+    func closeAll() {
+        let pending = answers
+        answers.removeAll()
+        for answer in pending { answer(nil) }
+    }
+
+    var openCount: Int { answers.count }
+
+    func press(_ index: Int?, twice: Bool = false) {
+        guard !answers.isEmpty else { return }
+        let answer = answers.removeFirst()
+        answer(index)
+        if twice { answer(0) }
     }
 }
 
@@ -324,6 +362,79 @@ final class ComputerUseTests: XCTestCase {
         XCTAssertEqual(presenter.cards.count, 1)
     }
 
+    func test_typeWithoutElementChecksFreshFocus() async {
+        await driving()
+        // After the observation, focus moved to the password field.
+        desktop.trees[Fixture.notes]?.elements[0].focused = false
+        desktop.trees[Fixture.notes]?.elements[1].focused = true
+        let a = await act(DriverAct(kind: .type, text: "hunter2"))
+        XCTAssertEqual(a.error, .secureField)
+        XCTAssertFalse(desktop.calls.contains { if case .insertText = $0 { return true }; return false })
+    }
+
+    func test_typeWithoutElementActsOnFreshNumbers() async {
+        await driving()
+        // The window was rebuilt: a title field now comes first, so every number moved up by one.
+        var tree = Fixture.notesTree()
+        tree.elements = [Fixture.el(1, "AXTextField", "Title", actions: [])] + tree.elements.map { e in
+            var e = e
+            e.n += 1
+            return e
+        }
+        desktop.trees[Fixture.notes] = tree
+        let a = await act(DriverAct(kind: .type, text: ", charger"))
+        XCTAssertTrue(a.ok)
+        XCTAssertEqual(desktop.calls.filter { if case .insertText = $0 { return true }; return false },
+                       [.insertText(", charger", 2, Fixture.notes)], "typed into the focused note body, not the new title field")
+    }
+
+    func test_keyWithoutElementChecksFreshFocus() async {
+        // Observed with the search field focused, where Return is harmless.
+        desktop.trees[Fixture.notes]?.elements[0].focused = false
+        desktop.trees[Fixture.notes]?.elements[8].focused = true
+        await driving()
+        // Then focus moved to the note body, where Return can send.
+        desktop.trees[Fixture.notes]?.elements[8].focused = false
+        desktop.trees[Fixture.notes]?.elements[0].focused = true
+        presenter.stepAnswer = .skip
+        let a = await act(DriverAct(kind: .key, keys: "return"))
+        XCTAssertEqual(a.error, .declined)
+        XCTAssertEqual(presenter.cards.first?.reason, .irreversibleKey("return"))
+        XCTAssertFalse(desktop.calls.contains(.perform(.confirm, 9, Fixture.notes)))
+    }
+
+    func test_pasteFollowsTypingRules() async {
+        _ = await start(typing: false)
+        _ = await observe()
+        desktop.pasteboard = "charger"
+        let notAllowed = await act(DriverAct(kind: .key, keys: "cmd+v"))
+        XCTAssertEqual(notAllowed.error, .typingNotAllowed)
+
+        build()
+        await driving()
+        desktop.pasteboard = "4242 4242 4242 4242"
+        let card = await act(DriverAct(kind: .key, keys: "cmd+v"))
+        XCTAssertEqual(card.error, .cardNumber)
+        desktop.pasteboard = "charger"
+        desktop.secureInput = true
+        let secureInput = await act(DriverAct(kind: .key, keys: "cmd+v"))
+        XCTAssertEqual(secureInput.error, .secureInputOn)
+        desktop.secureInput = false
+        desktop.trees[Fixture.notes]?.elements[0].focused = false
+        desktop.trees[Fixture.notes]?.elements[1].focused = true
+        let secureField = await act(DriverAct(kind: .key, keys: "cmd+v"))
+        XCTAssertEqual(secureField.error, .secureField)
+        XCTAssertTrue(presenter.cards.isEmpty, "the typing rules hold before any card")
+        XCTAssertFalse(desktop.postedInput)
+
+        desktop.trees[Fixture.notes]?.elements[1].focused = false
+        desktop.trees[Fixture.notes]?.elements[0].focused = true
+        presenter.stepAnswer = .allowOnce
+        let pasted = await act(DriverAct(kind: .key, keys: "cmd+v"))
+        XCTAssertTrue(pasted.ok)
+        XCTAssertTrue(desktop.calls.contains(.postKey("cmd+v", Fixture.notes)))
+    }
+
     func test_secureFieldValueNeverObserved() async {
         await start()
         let o = await observe()
@@ -415,14 +526,143 @@ final class ComputerUseTests: XCTestCase {
     func test_postedClickRequiresHitTest() async {
         await driving()
         presenter.stepAnswer = .allowOnce
-        desktop.hit = Fixture.el(0, "AXButton", "Something else")
+        desktop.hit = DesktopHit(element: Fixture.el(0, "AXButton", "Something else"), bundleID: Fixture.notes)
         let a = await act(DriverAct(kind: .click, element: 8))
         XCTAssertEqual(a.error, .targetMoved)
         XCTAssertFalse(desktop.postedInput)
-        desktop.hit = Fixture.el(0, "AXButton", "Pin note")
+        desktop.hit = DesktopHit(element: Fixture.el(0, "AXButton", "Pin note"), bundleID: Fixture.notes)
         let b = await act(DriverAct(kind: .click, element: 8))
         XCTAssertTrue(b.ok)
         XCTAssertTrue(desktop.postedInput)
+    }
+
+    func test_postedClickRefusedWhenAnotherAppIsUnderTheElement() async {
+        await driving()
+        presenter.stepAnswer = .allowOnce
+        // Same role and label, but another app's window now covers the spot.
+        desktop.hit = DesktopHit(element: Fixture.el(0, "AXButton", "Pin note"), bundleID: "com.example.other")
+        let a = await act(DriverAct(kind: .click, element: 8))
+        XCTAssertEqual(a.error, .targetMoved)
+        desktop.hit = DesktopHit(element: Fixture.el(0, "AXButton", "Pin note"), bundleID: nil)
+        let b = await act(DriverAct(kind: .click, element: 8))
+        XCTAssertEqual(b.error, .targetMoved, "an owner that can't be told is refused")
+        XCTAssertFalse(desktop.postedInput)
+    }
+
+    func test_coordinateClickHitTestsTheOwner() async {
+        await driving()
+        presenter.stepAnswer = .allowOnce
+        let point = CGPoint(x: 300, y: 300)
+        desktop.hit = nil
+        let none = await act(DriverAct(kind: .click, x: 300, y: 300))
+        XCTAssertEqual(none.error, .targetMoved, "nothing readable under the point")
+        desktop.hit = DesktopHit(element: Fixture.el(0, "AXButton", "Buy"), bundleID: "com.example.other")
+        let other = await act(DriverAct(kind: .click, x: 300, y: 300))
+        XCTAssertEqual(other.error, .targetMoved)
+        desktop.hit = DesktopHit(element: Fixture.el(0, "AXTextArea", "zsh"), bundleID: "com.apple.Terminal")
+        let denied = await act(DriverAct(kind: .click, x: 300, y: 300))
+        XCTAssertEqual(denied.error, .appDenied)
+        XCTAssertFalse(desktop.postedInput)
+        desktop.hit = DesktopHit(element: Fixture.el(0, "AXStaticText", "Packing list"), bundleID: Fixture.notes)
+        let ok = await act(DriverAct(kind: .click, x: 300, y: 300))
+        XCTAssertTrue(ok.ok)
+        XCTAssertEqual(desktop.calls.filter { if case .postClick = $0 { return true }; return false }, [.postClick(point, right: false)])
+    }
+
+    func test_coordinateClickCheckedAgainstFreshWindowAndDisplays() async {
+        await driving()
+        presenter.stepAnswer = .allowOnce
+        desktop.hit = DesktopHit(element: Fixture.el(0, "AXStaticText", "Packing list"), bundleID: Fixture.notes)
+        // The window shrank after the observation: the point is no longer in it.
+        desktop.trees[Fixture.notes]?.windowFrame = CGRect(x: 0, y: 0, width: 200, height: 200)
+        let shrunk = await act(DriverAct(kind: .click, x: 300, y: 300))
+        XCTAssertEqual(shrunk.error, .targetMoved)
+        XCTAssertTrue(presenter.cards.isEmpty, "no card for a click that can't land")
+        // Inside the window, but on no display.
+        desktop.trees[Fixture.notes]?.windowFrame = CGRect(x: 0, y: 0, width: 1200, height: 800)
+        desktop.displays = [CGRect(x: 0, y: 0, width: 200, height: 200)]
+        let offDisplay = await act(DriverAct(kind: .click, x: 300, y: 300))
+        XCTAssertEqual(offDisplay.error, .targetMoved)
+        // A window whose frame can't be read.
+        desktop.displays = [CGRect(x: 0, y: 0, width: 1440, height: 900)]
+        desktop.trees[Fixture.notes]?.windowFrame = .zero
+        let unknown = await act(DriverAct(kind: .click, x: 300, y: 300))
+        XCTAssertEqual(unknown.error, .targetMoved)
+        XCTAssertFalse(desktop.postedInput)
+    }
+
+    func test_coordinateClickRechecksWindowAndDisplaysAfterTheCard() async {
+        await driving()
+        presenter.stepAnswer = .allowOnce
+        desktop.hit = DesktopHit(element: Fixture.el(0, "AXStaticText", "Packing list"), bundleID: Fixture.notes)
+        presenter.whileCardOpen = { [desktop] in desktop!.trees[Fixture.notes]?.windowFrame = CGRect(x: 0, y: 0, width: 200, height: 200) }
+        let shrunk = await act(DriverAct(kind: .click, x: 300, y: 300))
+        XCTAssertEqual(presenter.cards.count, 1, "the card was shown first")
+        XCTAssertEqual(shrunk.error, .targetMoved)
+        XCTAssertFalse(desktop.postedInput)
+        desktop.trees[Fixture.notes]?.windowFrame = CGRect(x: 0, y: 0, width: 1200, height: 800)
+        presenter.whileCardOpen = { [desktop] in desktop!.displays = [CGRect(x: 0, y: 0, width: 200, height: 200)] }
+        let offDisplay = await act(DriverAct(kind: .click, x: 300, y: 300))
+        XCTAssertEqual(offDisplay.error, .targetMoved)
+        XCTAssertFalse(desktop.postedInput)
+    }
+
+    func test_hitOnAnotherProcessWithTheSameBundleIDIsRefused() async {
+        await driving()
+        presenter.stepAnswer = .allowOnce
+        desktop.pids[Fixture.notes] = 100
+        desktop.hit = DesktopHit(element: Fixture.el(0, "AXStaticText", "Packing list"), bundleID: Fixture.notes, pid: 999)
+        let coordinate = await act(DriverAct(kind: .click, x: 300, y: 300))
+        XCTAssertEqual(coordinate.error, .targetMoved)
+        desktop.hit = DesktopHit(element: Fixture.el(0, "AXButton", "Pin note"), bundleID: Fixture.notes, pid: 999)
+        let fallback = await act(DriverAct(kind: .click, element: 8))
+        XCTAssertEqual(fallback.error, .targetMoved)
+        XCTAssertFalse(desktop.postedInput)
+        desktop.hit = DesktopHit(element: Fixture.el(0, "AXStaticText", "Packing list"), bundleID: Fixture.notes, pid: 100)
+        let same = await act(DriverAct(kind: .click, x: 300, y: 300))
+        XCTAssertTrue(same.ok, "\(String(describing: same.error))")
+    }
+
+    func test_unknownPidFailsClosedWhenTheOtherPidIsKnown() async {
+        await driving()
+        presenter.stepAnswer = .allowOnce
+        desktop.pids[Fixture.notes] = 100
+        desktop.hit = DesktopHit(element: Fixture.el(0, "AXStaticText", "Packing list"), bundleID: Fixture.notes)
+        let missingHit = await act(DriverAct(kind: .click, x: 300, y: 300))
+        XCTAssertEqual(missingHit.error, .targetMoved, "the app's pid is known and the hit's is not")
+        desktop.hit = DesktopHit(element: Fixture.el(0, "AXButton", "Pin note"), bundleID: Fixture.notes)
+        let missingHitFallback = await act(DriverAct(kind: .click, element: 8))
+        XCTAssertEqual(missingHitFallback.error, .targetMoved)
+        desktop.pids[Fixture.notes] = nil
+        desktop.hit = DesktopHit(element: Fixture.el(0, "AXStaticText", "Packing list"), bundleID: Fixture.notes, pid: 100)
+        let missingApp = await act(DriverAct(kind: .click, x: 300, y: 300))
+        XCTAssertEqual(missingApp.error, .targetMoved, "the hit names a process and the app's pid cannot be told")
+        XCTAssertFalse(desktop.postedInput)
+    }
+
+    func test_coordinateClickStaysOnTheDedicatedDisplay() async {
+        let second = DisplayPolicy(bounds: CGRect(x: 1440, y: 0, width: 1920, height: 1080))
+        let desktop = FakeDesktop(Fixture.notesTree())
+        // 92% of the window is on Heron's display, so the window passes; its left edge is on the owner's.
+        desktop.trees[Fixture.notes]?.windowFrame = CGRect(x: 1340, y: 100, width: 1200, height: 800)
+        desktop.hit = DesktopHit(element: Fixture.el(0, "AXStaticText", "Packing list"), bundleID: Fixture.notes)
+        let presenter = FakePresenter()
+        let book = PermitBook()
+        var limits = DriverBridge.Limits()
+        limits.settle = .zero
+        let overlay = DedicatedDisplayOverlay(desktop: desktop, policy: second)
+        let bridge = DriverBridge(desktop: desktop, book: book, presenter: presenter, overlay: overlay,
+                                  policy: { AppPolicy(allowed: [Fixture.notes]) }, limits: limits)
+        _ = await bridge.handle(DriverRequest(id: "s", permit: nil, action: .start(goal: "g", apps: [Fixture.notes], allowTyping: true, maxSteps: 60, minutes: 20, tainted: false)))
+        guard let id = book.current?.permit.id else { return XCTFail("no permit") }
+        _ = await bridge.handle(DriverRequest(id: "o", permit: id, action: .observe(app: Fixture.notes)))
+        let ownerScreen = await bridge.handle(DriverRequest(id: "a", permit: id, action: .act(DriverAct(kind: .click, x: 1390, y: 300))))
+        XCTAssertEqual(ownerScreen.error, .targetMoved)
+        XCTAssertTrue(presenter.cards.isEmpty)
+        XCTAssertFalse(desktop.postedInput)
+        let heronScreen = await bridge.handle(DriverRequest(id: "b", permit: id, action: .act(DriverAct(kind: .click, x: 2000, y: 300))))
+        XCTAssertTrue(heronScreen.ok, "\(String(describing: heronScreen.error))")
+        XCTAssertTrue(desktop.calls.contains(.postClick(CGPoint(x: 2000, y: 300), right: false)))
     }
 
     func test_openAppDoesNotActivate() async {
@@ -511,6 +751,96 @@ final class ComputerUseTests: XCTestCase {
         XCTAssertLessThanOrEqual(capped.elements.count, 300)
         XCTAssertNotNil(capped.element(500), "the focused element is always kept")
         XCTAssertNil(capped.element(1), "off-screen elements go first")
+    }
+
+    // MARK: Card presenter
+
+    func test_stepCardWaitsWithoutHoldingTheMainActor() async {
+        let surface = await FakeCardSurface()
+        let presenter = CardPresenter(surface: surface)
+        let pending = Task { await presenter.askStep(StepCard(app: "Notes", window: "Packing list", reason: .irreversibleKey("return"), modelReason: nil)) }
+        guard let shown = await surface.waitForPrompt() else {
+            pending.cancel()
+            return XCTFail("the card was never shown")
+        }
+        XCTAssertEqual(shown.buttons, ["Allow once", "Skip", "Stop driving"])
+        // The card is open; other main-actor work (the pill, the stop shortcut) still runs.
+        let mainActorRan = await MainActor.run { true }
+        XCTAssertTrue(mainActorRan)
+        await surface.press(1)
+        let choice = await pending.value
+        XCTAssertEqual(choice, .skip)
+    }
+
+    func test_stopNowClosesAnOpenStepCard() async {
+        let surface = await FakeCardSurface()
+        let card = CardPresenter(surface: surface)
+        let bridge = DriverBridge(desktop: desktop, book: book, presenter: card, policy: { AppPolicy(allowed: [Fixture.notes]) },
+                                  limits: { var l = DriverBridge.Limits(); l.settle = .zero; return l }())
+        let started = Task { await bridge.handle(DriverRequest(id: "s", permit: nil, runID: "run1",
+            action: .start(goal: "pack", apps: [Fixture.notes], allowTyping: true, maxSteps: 60, minutes: 20, tainted: false))) }
+        guard await surface.waitForPrompt() != nil else { return XCTFail("no permit sheet") }
+        await surface.press(0)
+        _ = await started.value
+        let id = book.current?.permit.id ?? "none"
+        _ = await bridge.handle(DriverRequest(id: "o", permit: id, action: .observe(app: Fixture.notes)))
+        let acting = Task { await bridge.handle(DriverRequest(id: "a", permit: id, action: .act(DriverAct(kind: .click, element: 4)))) }
+        guard await surface.waitForPrompt() != nil else { return XCTFail("the card was never shown") }
+        let open = await surface.openCount
+        XCTAssertEqual(open, 1)
+        // The pill, the stop shortcut and the display frame all end the run through stopNow.
+        XCTAssertEqual(bridge.stopNow(), id)
+        let answer = await acting.value
+        XCTAssertEqual(answer.error, .ownerStopped)
+        let left = await surface.openCount
+        XCTAssertEqual(left, 0, "no card stays on screen")
+        XCTAssertFalse(desktop.calls.contains { if case .perform = $0 { return true }; return false })
+    }
+
+    func test_cardClosedWithoutAButtonCancelsOrStops() async {
+        let surface = await FakeCardSurface()
+        let presenter = CardPresenter(surface: surface)
+        let proposal = PermitProposal(goal: "pack", apps: [Fixture.notes], allowTyping: true, maxSteps: 10, minutes: 5, tainted: false)
+        let permit = Task { await presenter.askPermit(proposal) }
+        guard await surface.waitForPrompt() != nil else { return XCTFail("no sheet") }
+        await surface.press(nil)
+        let cancelled = await permit.value
+        XCTAssertNil(cancelled)
+        let pause = Task { await presenter.paused(.ownerInput) }
+        guard await surface.waitForPrompt() != nil else { return XCTFail("no pause") }
+        await surface.press(nil)
+        let stopped = await pause.value
+        XCTAssertEqual(stopped, .stop)
+        let step = Task { await presenter.askStep(StepCard(app: "Notes", window: "w", reason: .irreversibleKey("return"), modelReason: nil)) }
+        guard await surface.waitForPrompt() != nil else { return XCTFail("no card") }
+        presenter.cancelOpenPrompts()
+        let choice = await step.value
+        XCTAssertEqual(choice, .stop)
+    }
+
+    func test_cardAnswersMapToChoices() async {
+        let surface = await FakeCardSurface()
+        let presenter = CardPresenter(surface: surface)
+        let proposal = PermitProposal(goal: "pack", apps: [Fixture.notes], allowTyping: true, maxSteps: 10, minutes: 5, tainted: false)
+
+        let permit = Task { await presenter.askPermit(proposal) }
+        guard await surface.waitForPrompt() != nil else { return XCTFail("the permit sheet was never shown") }
+        await surface.press(0)
+        let started = await permit.value
+        XCTAssertEqual(started, proposal)
+
+        let pause = Task { await presenter.paused(.ownerInput) }
+        guard await surface.waitForPrompt() != nil else { return XCTFail("the pause was never shown") }
+        await surface.press(1)
+        let paused = await pause.value
+        XCTAssertEqual(paused, .stop)
+
+        let step = Task { await presenter.askStep(StepCard(app: "Notes", window: "w", reason: .bringToFront(app: "Notes"), modelReason: nil)) }
+        guard await surface.waitForPrompt() != nil else { return XCTFail("the card was never shown") }
+        // Closed without a button (the app stopped): the safe answer, and a second answer is ignored.
+        await surface.press(nil, twice: true)
+        let closed = await step.value
+        XCTAssertEqual(closed, .stop)
     }
 
     // MARK: Wire

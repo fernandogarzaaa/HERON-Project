@@ -1,0 +1,42 @@
+name: Identity models
+# Agent Link U10p: convert the pinned face and voice models to Core ML on Apple Silicon, check
+# parity against onnxruntime, compile them, and commit the compiled models with their pins back to
+# the branch. Runs only when the conversion itself changes, or by hand.
+on:
+  workflow_dispatch:
+  push:
+    branches: ["claude/**", "feat/**"]
+    paths:
+      - packaging/macos/convert-identity-models.sh
+      - packaging/macos/identity/convert.py
+      - packaging/macos/identity/requirements.txt
+      - .github/workflows/identity-models.yml
+permissions:
+  contents: write
+concurrency:
+  group: identity-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  convert:
+    runs-on: macos-15
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - name: Select Xcode 26.3
+        run: sudo xcode-select --switch /Applications/Xcode_26.3.app/Contents/Developer
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Convert, check parity, compile
+        run: bash packaging/macos/convert-identity-models.sh --work "$RUNNER_TEMP/identity"
+      - name: Commit the compiled models
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add packaging/macos/identity macos/HeronMac/Tests/HeronCoreTests/Fixtures/identity-reference.json
+          if git diff --cached --quiet; then
+            echo "Models unchanged."
+          else
+            git commit -m "chore(identity): compiled Core ML identity models from convert-identity-models.sh"
+            git push origin "HEAD:${GITHUB_REF_NAME}"
+          fi

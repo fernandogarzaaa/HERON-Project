@@ -52,6 +52,27 @@ public protocol DriverPresenter: AnyObject, Sendable {
     func askPermit(_ proposal: PermitProposal) async -> PermitProposal?
     func askStep(_ card: StepCard) async -> StepChoice
     func paused(_ reason: PauseReason) async -> PauseChoice
+    /// Closes every prompt still open, answering none of its buttons (the safe answer: Cancel or
+    /// Stop). Called when the owner stops the run, so no driver keeps waiting on a card.
+    func cancelOpenPrompts()
+}
+
+public extension DriverPresenter {
+    func cancelOpenPrompts() {}
+}
+
+/// A weak, lock-free-to-read reference the nonisolated stop path can reach.
+private final class WeakPresenter: @unchecked Sendable {
+    private let lock = NSLock()
+    private weak var value: DriverPresenter?
+
+    init(_ value: DriverPresenter?) { self.value = value }
+
+    var presenter: DriverPresenter? {
+        lock.lock()
+        defer { lock.unlock() }
+        return value
+    }
 }
 
 /// Hooks for the co-pilot overlays (ghost cursor, dedicated display). No-ops by default.
@@ -93,6 +114,7 @@ public actor DriverBridge {
     public nonisolated let book: PermitBook
     private let desktop: Desktop
     private weak var presenter: DriverPresenter?
+    private nonisolated let stopPresenter: WeakPresenter
     private weak var overlay: DriverOverlay?
     private let policy: @Sendable () -> AppPolicy
     private let limits: Limits
@@ -106,6 +128,7 @@ public actor DriverBridge {
         self.desktop = desktop
         self.book = book
         self.presenter = presenter
+        self.stopPresenter = WeakPresenter(presenter)
         self.overlay = overlay
         self.policy = policy
         self.limits = limits
@@ -292,14 +315,15 @@ public actor DriverBridge {
         let words = policy().extraWords
 
         // The window must still be where Heron may act (the dedicated display), then resolve the
-        // element (5) against a fresh read.
-        let fresh = desktop.observe(bundleID: bundle)
-        if let refusal = overlay?.refusal(forWindow: (fresh ?? seen).windowFrame, bundleID: bundle) {
+        // element (5) against a fresh read. Element numbers now refer to that read, so typing and
+        // keys check and act on its focus, not the last observation's.
+        guard let fresh = desktop.observe(bundleID: bundle) else { return .refused(r.id, .staleElement) }
+        if let refusal = overlay?.refusal(forWindow: fresh.windowFrame, bundleID: bundle) {
             return await outside(r, refusal, bundle: bundle)
         }
         var element: ElementInfo?
         if let n = a.element {
-            guard let old = seen.element(n), let fresh, let cur = fresh.element(n),
+            guard let old = seen.element(n), let cur = fresh.element(n),
                   cur.role == old.role, cur.label == old.label,
                   abs(cur.frame.midX - old.frame.midX) <= limits.staleTolerance, abs(cur.frame.midY - old.frame.midY) <= limits.staleTolerance
             else { return .refused(r.id, .staleElement) }
@@ -310,13 +334,9 @@ public actor DriverBridge {
 
         switch a.kind {
         case .type:
-            // 4. Typing rules. They hold before any card: no approval lifts them.
             let text = a.text ?? ""
-            guard live.permit.allowTyping else { return .refused(r.id, .typingNotAllowed) }
-            let target = element ?? seen.focused
-            if let target, Classifier.isSecure(target) { return .refused(r.id, .secureField) }
-            if desktop.secureInputOn() { return .refused(r.id, .secureInputOn) }
-            if Classifier.isCardNumber(text) || Classifier.containsCardNumber(text) { return .refused(r.id, .cardNumber) }
+            let target = element ?? fresh.focused
+            if let refusal = typingRefusal(text, into: target, live) { return .refused(r.id, refusal) }
             guard let field = target else { return .refused(r.id, .staleElement) }
             if text.contains(where: { $0 == "\n" || $0 == "\r" }) {
                 switch await card(seen, .irreversibleKey("a line break in typed text"), r) {
@@ -329,7 +349,11 @@ public actor DriverBridge {
             guard desktop.insertText(text, element: field.n, bundleID: bundle) else { return .refused(r.id, .actionFailed) }
         case .key:
             guard let chord = KeyChord.parse(a.keys ?? ""), KeyChords.allowed(chord) else { return .refused(r.id, .keyNotAllowed) }
-            let focused = seen.focused
+            let focused = fresh.focused
+            if KeyChords.pastes(chord) {
+                if let refusal = typingRefusal(desktop.pasteboardText() ?? "", into: focused, live) { return .refused(r.id, refusal) }
+                guard focused != nil else { return .refused(r.id, .staleElement) }
+            }
             let focusedClass = focused.map { Classifier.classify($0, extraWords: words) }
             if KeyChords.irreversible(chord, focusedClass: focusedClass, focusedRole: focused?.role) {
                 switch await card(seen, .irreversibleKey(chord.description), r) {
@@ -371,18 +395,32 @@ public actor DriverBridge {
                     case .skip: return .refused(r.id, .declined)
                     case .stop: return stopped(r)
                     }
-                    guard let hit = desktop.hitTest(e.center), hit.role == e.role, hit.label == e.label else { return .refused(r.id, .targetMoved) }
+                    guard let hit = desktop.hitTest(e.center), hit.bundleID == bundle, pidMatches(hit, bundle),
+                          hit.element.role == e.role, hit.element.label == e.label else { return .refused(r.id, .targetMoved) }
                     guard desktop.postClick(at: e.center, right: a.kind == .rightClick) else { return .refused(r.id, .actionFailed) }
                 }
             } else if let x = a.x, let y = a.y {
+                let point = CGPoint(x: x, y: y)
+                // Inside the window as read now, on a display, and on Heron's own display when it has
+                // one (a window counts as on it at 90%, so the point is checked too). An unknown
+                // (zero) window frame contains no point, so it refuses too.
+                func landsInside(_ window: CGRect) -> Bool {
+                    window.contains(point) && desktop.displayBounds().contains(where: { $0.contains(point) })
+                        && overlay?.refusal(forWindow: CGRect(origin: point, size: .zero), bundleID: bundle) == nil
+                }
+                guard landsInside(fresh.windowFrame) else { return .refused(r.id, .targetMoved) }
                 // CQ9: coordinates with no element always ask, and the click is posted.
                 switch await card(seen, .unresolvedTarget(x: x, y: y), r) {
                 case .allowOnce: break
                 case .skip: return .refused(r.id, .declined)
                 case .stop: return stopped(r)
                 }
-                let point = CGPoint(x: x, y: y)
-                guard seen.windowFrame == .zero || seen.windowFrame.contains(point) else { return .refused(r.id, .targetMoved) }
+                // The window and displays can change while the card is open: read them again, then
+                // check whatever is under the point now belongs to this app.
+                guard let after = desktop.observe(bundleID: bundle), landsInside(after.windowFrame) else { return .refused(r.id, .targetMoved) }
+                guard let hit = desktop.hitTest(point), let owner = hit.bundleID else { return .refused(r.id, .targetMoved) }
+                if AppPolicy.isDenied(owner, category: desktop.appInfo(bundleID: owner)?.category) { return .refused(r.id, .appDenied) }
+                guard owner == bundle, pidMatches(hit, bundle) else { return .refused(r.id, .targetMoved) }
                 await overlay?.willAct(on: CGRect(origin: point, size: .zero), bundleID: bundle)
                 guard desktop.postClick(at: point, right: a.kind == .rightClick) else { return .refused(r.id, .actionFailed) }
             } else {
@@ -400,6 +438,30 @@ public actor DriverBridge {
         lastActionAt = now()
         guard let tree = read(bundle) else { return .refused(r.id, .actionFailed) }
         return DriverAnswer(id: r.id, ok: true, observation: tree)
+    }
+
+    /// Two processes can share a bundle ID. A posted click lands only when the hit's process is the
+    /// app's. One side known and the other missing is not that proof, so the click is refused. Both
+    /// unknown means this desktop does not report pids; the bundle-id check still applies.
+    private func pidMatches(_ hit: DesktopHit, _ bundle: String) -> Bool {
+        switch (hit.pid, desktop.processID(bundleID: bundle)) {
+        case let (hitPid?, appPid?):
+            return hitPid == appPid
+        case (nil, nil):
+            return true
+        default:
+            // Exactly one pid is known. That is not proof the click lands on the app we observed.
+            return false
+        }
+    }
+
+    /// 4. Typing rules, for typed text and for a paste. They hold before any card: no approval lifts them.
+    private func typingRefusal(_ text: String, into target: ElementInfo?, _ live: PermitBook.Live) -> DriverError? {
+        guard live.permit.allowTyping else { return .typingNotAllowed }
+        if let target, Classifier.isSecure(target) { return .secureField }
+        if desktop.secureInputOn() { return .secureInputOn }
+        if Classifier.isCardNumber(text) || Classifier.containsCardNumber(text) { return .cardNumber }
+        return nil
     }
 
     /// D3: a driven window left Heron's display. The run pauses; on Resume the window is moved
@@ -479,6 +541,9 @@ public actor DriverBridge {
     /// answers the id of the permit it ended, if one was live, so the app can tell the core.
     @discardableResult
     public nonisolated func stopNow() -> String? {
-        book.endAny()
+        let ended = book.endAny()
+        // A card left open would keep the driver waiting on an answer nobody will give.
+        stopPresenter.presenter?.cancelOpenPrompts()
+        return ended
     }
 }

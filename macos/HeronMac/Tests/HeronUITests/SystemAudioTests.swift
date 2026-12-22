@@ -3,9 +3,14 @@ import HeronCore
 @testable import HeronUI
 
 /// The real audio path: `SharedAudioEngine` and `SystemVoiceRenderer`. They need a speaker and the Mac's voices, so a
-/// machine without them skips these tests rather than passing them. Nothing here opens the microphone.
+/// machine without them skips these tests rather than passing them, and they run only with HERON_AUDIBLE_TESTS=1.
+/// Nothing here opens the microphone.
 @MainActor
 final class SystemAudioTests: XCTestCase {
+    override func setUpWithError() throws {
+        try XCTSkipUnless(SystemSideEffects.audibleTestsAllowed(), "Plays real audio on the speakers: set \(SystemSideEffects.audibleVariable)=1 to run")
+    }
+
     private func startedEngine() throws -> SharedAudioEngine {
         let shared = SharedAudioEngine()
         do {

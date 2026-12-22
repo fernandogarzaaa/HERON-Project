@@ -29,15 +29,27 @@ struct ChatView: View {
                 if let error = chat.projectError { Text(error).font(.caption).foregroundStyle(.red) }
                 Text("Project context follows this conversation. Confirmed global memories remain shared.").font(.caption).foregroundStyle(.secondary)
             }.padding(12)
+            if model.organism.continuity.isVisible {
+                OrganismContinuityBar(store: model.organism)
+            }
             if chat.messages.isEmpty && !chat.isRunning {
                 firstConversation
             } else {
                 thread
             }
-            composer
+            if chat.readOnlyTranscript {
+                BannerView(kind: .info, text: ChatStore.scheduledTranscriptNote, actionTitle: "Continue in a new chat", action: { chat.continueInNewChat() })
+                    .frame(maxWidth: Spacing.chatColumn)
+                    .padding(.horizontal, Spacing.s4)
+                    .padding(.bottom, Spacing.s3)
+            } else {
+                composer
+            }
         }
         .task { await model.intelligence.load() }
-        .sheet(isPresented: $showsProjects) { IntelligenceProjectsView(store: model.intelligence) }
+        .sheet(isPresented: $showsProjects, onDismiss: { Task { await model.intelligence.load() } }) {
+            SheetStore(model: model) { IntelligenceProjectsView(store: $0) }
+        }
         .onExitCommand { Task { await chat.stop() } }
         .task(id: chat.answeredElsewhere) {
             guard chat.answeredElsewhere else { return }

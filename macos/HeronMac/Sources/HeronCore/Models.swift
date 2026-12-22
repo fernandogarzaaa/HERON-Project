@@ -154,16 +154,19 @@ public struct NamedAgent: Sendable, Equatable, Identifiable, Hashable {
     public var instructions: String
     public var modeCeiling: PermissionMode
     public var voice: AgentVoice
+    /// A model name on the configured provider. nil runs on Heron's own model.
+    public var model: String?
 
     public var isDefault: Bool { id == Self.defaultID }
 
-    public init(id: String, name: String, callNames: [String], instructions: String, modeCeiling: PermissionMode, voice: AgentVoice = .kokoroDefault) {
+    public init(id: String, name: String, callNames: [String], instructions: String, modeCeiling: PermissionMode, voice: AgentVoice = .kokoroDefault, model: String? = nil) {
         self.id = id
         self.name = name
         self.callNames = callNames
         self.instructions = instructions
         self.modeCeiling = modeCeiling
         self.voice = voice
+        self.model = model
     }
 
     /// The same id the core makes from a display name: lowercase letters, digits and single hyphens.
@@ -178,6 +181,13 @@ public struct NamedAgent: Sendable, Equatable, Identifiable, Hashable {
         }
         while id.hasSuffix("-") { id.removeLast() }
         return String(id.prefix(40))
+    }
+
+    /// The core's check on a model name: short, no spaces or control characters, no leading dash.
+    public static func isValidModelName(_ name: String) -> Bool {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        return !trimmed.isEmpty && trimmed.count <= 80 && !trimmed.hasPrefix("-")
+            && !trimmed.unicodeScalars.contains { $0.properties.isWhitespace || $0.properties.generalCategory == .control }
     }
 
     /// Names the core refuses for an agent or a call name.
@@ -263,6 +273,38 @@ public struct SessionSummary: Sendable, Equatable, Identifiable {
 
     /// Heard at the desk: a Talk or hands-free session. It is outside content, so it sits apart from the owner's own conversations.
     public var isHeardAtTheDesk: Bool { origin == "talk" || origin == "desk" }
+
+    /// A conversation a schedule or an automation wrote. The core leaves these out of the list unless asked.
+    public var isScheduledRun: Bool { origin == "schedule" || origin == "automation" }
+}
+
+/// One run of a schedule, from `GET /api/schedules/{id}/runs`: a plain job's `job_runs` row or an automation's `runs` row.
+public struct ScheduleRun: Sendable, Equatable, Identifiable {
+    public enum Source: String, Sendable, Equatable { case job, automation }
+    public var source: Source
+    public var startedAt: Date
+    /// Nil while the run is still going.
+    public var finishedAt: Date?
+    public var status: String
+    public var note: String
+    public var tokens: Int
+    /// The conversation the run wrote to. Nil for a run from before the link and after the conversation was deleted.
+    public var sessionID: String?
+
+    public var id: String { "\(source.rawValue)-\(Int(startedAt.timeIntervalSince1970))" }
+    public var canOpenTranscript: Bool { sessionID != nil }
+    /// The text of the transcript button, or of the line that stands in for it.
+    public var transcriptLabel: String { canOpenTranscript ? "Open transcript" : "Transcript deleted" }
+
+    public init(source: Source, startedAt: Date, finishedAt: Date?, status: String, note: String, tokens: Int, sessionID: String?) {
+        self.source = source
+        self.startedAt = startedAt
+        self.finishedAt = finishedAt
+        self.status = status
+        self.note = note
+        self.tokens = tokens
+        self.sessionID = sessionID
+    }
 }
 
 /// Where a spoken turn was heard. Siri is not one of these: it stays on `/api/ask`.
@@ -280,14 +322,18 @@ public struct SpokenUtterance: Sendable, Equatable {
     public var endMs: Int64
     public var heronSpeaking: Bool
     public var lastPlaybackEndMs: Int64?
+    /// Face and voice scores for this phrase, once the owner is enrolled. Numbers only.
+    public var evidence: UtteranceEvidence?
 
-    public init(text: String, source: UtteranceSource, startMs: Int64, endMs: Int64, heronSpeaking: Bool = false, lastPlaybackEndMs: Int64? = nil) {
+    public init(text: String, source: UtteranceSource, startMs: Int64, endMs: Int64, heronSpeaking: Bool = false, lastPlaybackEndMs: Int64? = nil,
+                evidence: UtteranceEvidence? = nil) {
         self.text = text
         self.source = source
         self.startMs = startMs
         self.endMs = endMs
         self.heronSpeaking = heronSpeaking
         self.lastPlaybackEndMs = lastPlaybackEndMs
+        self.evidence = evidence
     }
 }
 
@@ -312,8 +358,9 @@ public enum UtteranceOutcome: Sendable, Equatable {
     case started(verdict: SpokenVerdict, runID: String)
     /// A hands-free phrase that was not addressed to Heron. Nothing was stored.
     case dropped
-    /// A stop command ("stop", "not now"). Nothing was stored.
-    case stop
+    /// A stop command ("stop", "not now"). Nothing was stored. `mutedUntilMs` is when spoken alerts are muted until, on the
+    /// wall clock in milliseconds, after a "not now"; nil for a plain "stop".
+    case stop(mutedUntilMs: Int64?)
 }
 
 public struct ToolCallInfo: Sendable, Equatable, Identifiable {
@@ -359,15 +406,21 @@ public struct SessionDetail: Sendable, Equatable {
     public var interrupted: Bool
     /// The conversation has read outside content (the taint flag).
     public var tainted: Bool
+    /// Who started it. A core that does not say is an older one; typed is the default.
+    public var origin: String
 
-    public init(id: String, title: String, messages: [SessionMessage], busy: Bool, interrupted: Bool, tainted: Bool) {
+    public init(id: String, title: String, messages: [SessionMessage], busy: Bool, interrupted: Bool, tainted: Bool, origin: String = SessionSummary.typedOrigin) {
         self.id = id
         self.title = title
         self.messages = messages
         self.busy = busy
         self.interrupted = interrupted
         self.tainted = tainted
+        self.origin = origin
     }
+
+    /// A conversation a schedule or an automation wrote. Opening one is read-only.
+    public var isScheduledRun: Bool { origin == "schedule" || origin == "automation" }
 }
 
 // MARK: Approvals
@@ -533,18 +586,22 @@ public struct Suggestion: Sendable, Equatable, Identifiable {
     public var prompt: String
     /// new | prepared | done | failed | accepted | dismissed
     public var status: String
+    /// A suggestion card's class: `run` (approving starts its fixed brief in a conversation the core opens)
+    /// or `direct` (status only). nil for an older suggestion, which carries its own `prompt`.
+    public var cardClass: String?
 
-    public init(id: Int, timestamp: Date, title: String, why: String, prompt: String, status: String) {
+    public init(id: Int, timestamp: Date, title: String, why: String, prompt: String, status: String, cardClass: String? = nil) {
         self.id = id
         self.timestamp = timestamp
         self.title = title
         self.why = why
         self.prompt = prompt
         self.status = status
+        self.cardClass = cardClass
     }
 }
 
-public enum SuggestionAnswer: String, Sendable, Equatable { case accept, dismiss }
+public enum SuggestionAnswer: String, Sendable, Equatable { case accept, dismiss, approve }
 
 public struct Memory: Sendable, Equatable, Identifiable {
     public var id: Int
@@ -556,8 +613,10 @@ public struct Memory: Sendable, Equatable, Identifiable {
     public var confirmed: Bool
     public var uses: Int
     public var createdAt: Date
+    /// Whether the core counts `source` as outside content. The core decides; the app never classifies sources.
+    public var outside: Bool
 
-    public init(id: Int, kind: String, content: String, source: String, confirmed: Bool, uses: Int, createdAt: Date) {
+    public init(id: Int, kind: String, content: String, source: String, confirmed: Bool, uses: Int, createdAt: Date, outside: Bool = false) {
         self.id = id
         self.kind = kind
         self.content = content
@@ -565,6 +624,7 @@ public struct Memory: Sendable, Equatable, Identifiable {
         self.confirmed = confirmed
         self.uses = uses
         self.createdAt = createdAt
+        self.outside = outside
     }
 }
 
@@ -810,6 +870,35 @@ public struct RiskNotice: Sendable, Equatable {
 }
 
 /// `GET /api/providers`, one row per registry entry.
+/// How the core can install a missing CLI, from its own table (`install` in `GET /api/providers`).
+public enum InstallOffer: Sendable, Equatable {
+    /// `npm install -g pkg@version` or `brew install formula`: the exact command the sheet shows and Install runs.
+    /// `runsInstallScripts` is true when that command runs the package's lifecycle scripts.
+    case command(String, viaHomebrew: Bool, runsInstallScripts: Bool)
+    /// Nothing Heron may run: the vendor's own page.
+    case page(URL)
+    case none
+}
+
+/// One poll of an install (`GET /api/providers/{id}/install?from=N`).
+public struct InstallJobStatus: Sendable, Equatable {
+    public var lines: [String]
+    /// Pass this as `from` on the next poll.
+    public var next: Int
+    /// Lines before the core's 500-line buffer were asked for.
+    public var dropped: Bool
+    public var done: Bool
+    public var exitCode: Int?
+    public var error: String?
+    /// After a clean exit: whether the binary was found again.
+    public var installed: Bool?
+
+    public init(lines: [String], next: Int, dropped: Bool = false, done: Bool, exitCode: Int? = nil, error: String? = nil, installed: Bool? = nil) {
+        self.lines = lines; self.next = next; self.dropped = dropped; self.done = done
+        self.exitCode = exitCode; self.error = error; self.installed = installed
+    }
+}
+
 public struct ProviderStatus: Sendable, Equatable, Identifiable {
     public var id: String
     public var displayName: String
@@ -824,8 +913,10 @@ public struct ProviderStatus: Sendable, Equatable, Identifiable {
     public var loginCommand: String
     public var authKind: String
     public var isActive: Bool
+    public var install: InstallOffer
 
-    public init(id: String, displayName: String, installed: Bool, version: String?, testedRange: String?, inRange: Bool, loggedIn: Bool, experimental: Bool, versionAccepted: Bool, loginCommand: String, authKind: String, isActive: Bool) {
+    public init(id: String, displayName: String, installed: Bool, version: String?, testedRange: String?, inRange: Bool, loggedIn: Bool, experimental: Bool, versionAccepted: Bool, loginCommand: String, authKind: String, isActive: Bool, install: InstallOffer = .none) {
+        self.install = install
         self.id = id
         self.displayName = displayName
         self.installed = installed
@@ -1133,6 +1224,10 @@ public struct CoreSettings: Sendable, Equatable {
     public var espeakPath: String
     /// `read_replies_aloud`: also speak the replies of typed conversations. Off by default.
     public var readRepliesAloud: Bool
+    /// `agent_link`: the one switch behind the camera, the microphone and speaking first. Off by default.
+    public var agentLink: Bool
+    /// `urgent_senders`: addresses smart triage always treats as urgent (the core keeps them lowercase). Optional.
+    public var urgentSenders: [String]
     /// `[llm] provider`: `http` (an API-key endpoint) or a CLI provider id.
     public var provider: String
     /// `[llm] base_url` and `model`: the API-key endpoint and the model asked for there. Used when `provider` is `http`.
@@ -1140,15 +1235,32 @@ public struct CoreSettings: Sendable, Equatable {
     public var model: String
     /// Where the API key comes from: `saved` (Heron's secret store), `environment`, or `none`. The key itself is never sent.
     public var keySource: String
+    /// `conversations_expire_after_days`: 0 keeps every conversation, 7, 30 or 90 deletes the idle ones older than that.
+    public var conversationsExpireAfterDays: Int
+    /// `model_context_limit`: the context window used for handoff pressure. 0 uses the agent's token budget.
+    public var modelContextLimit: Int
+    /// `handoff_threshold`: fraction of that window that starts a session handoff.
+    public var handoffThreshold: Double
+    /// `organism_max_iterations`: how many feedback-loop passes one persistent run may take.
+    public var organismMaxIterations: Int
 
     public init(workspace: String, mode: PermissionMode, ruleNotices: [RuleNotice], allowSubscriptionUnattended: Bool, connections: [ConnectionInfo], awareness: Bool, phoneConnected: Bool,
                 cliModel: String = "", egress: String = "allowlist", egressAllow: [String] = [], denyLocalPorts: [Int] = [], maxRepeats: Int = 4,
                 voiceEngine: String = AgentVoice.kokoro, voiceID: String = AgentVoice.defaultVoiceID, espeakPath: String = "", readRepliesAloud: Bool = false,
-                provider: String = "", baseURL: String = "", model: String = "", keySource: String = "none") {
+                agentLink: Bool = false, urgentSenders: [String] = [],
+                provider: String = "", baseURL: String = "", model: String = "", keySource: String = "none",
+                conversationsExpireAfterDays: Int = 0,
+                modelContextLimit: Int = 0, handoffThreshold: Double = 0.82, organismMaxIterations: Int = 8) {
+        self.agentLink = agentLink
+        self.urgentSenders = urgentSenders
         self.provider = provider
         self.baseURL = baseURL
         self.model = model
         self.keySource = keySource
+        self.conversationsExpireAfterDays = conversationsExpireAfterDays
+        self.modelContextLimit = modelContextLimit
+        self.handoffThreshold = handoffThreshold
+        self.organismMaxIterations = organismMaxIterations
         self.voiceEngine = voiceEngine
         self.voiceID = voiceID
         self.espeakPath = espeakPath
@@ -1217,5 +1329,79 @@ public struct UsageReport: Sendable, Equatable {
     public init(days: [UsageDay], monthTokens: Int) {
         self.days = days
         self.monthTokens = monthTokens
+    }
+}
+
+// MARK: Browser handoff and saved logins
+
+/// What a run in the browser is waiting for the owner to do. Heron never does these itself.
+public enum BrowserWaitReason: String, Sendable, Equatable, CaseIterable {
+    case captcha
+    case twoFactor = "two_factor"
+    case passkey
+    case signIn = "sign_in"
+
+    /// "a CAPTCHA", "a two-factor code", …, as the core words it.
+    public var label: String {
+        switch self {
+        case .captcha: "a CAPTCHA"
+        case .twoFactor: "a two-factor code"
+        case .passkey: "a passkey or security key"
+        case .signIn: "a sign-in"
+        }
+    }
+}
+
+/// A run waiting for the owner in Heron's browser (`GET /api/browser/waiting`, the `browser_waiting` event).
+public struct BrowserWaiting: Sendable, Equatable {
+    public var sessionID: String
+    public var reason: BrowserWaitReason
+    /// The page's host, such as `github.com`. Empty when the page had none.
+    public var site: String
+    public var since: Int
+
+    public init(sessionID: String, reason: BrowserWaitReason, site: String, since: Int) {
+        self.sessionID = sessionID
+        self.reason = reason
+        self.site = site
+        self.since = since
+    }
+}
+
+/// Where a saved login's secret is kept. The app never sees the secret.
+public enum SavedLoginVault: Sendable, Equatable {
+    case keychain(service: String, account: String?)
+    case onePassword(item: String, vault: String?)
+
+    public var source: String {
+        switch self {
+        case .keychain: "Keychain"
+        case .onePassword: "1Password"
+        }
+    }
+
+    /// The item's name in its vault.
+    public var item: String {
+        switch self {
+        case .keychain(let service, _): service
+        case .onePassword(let item, _): item
+        }
+    }
+}
+
+/// A login the owner saved for one https site (`GET /api/logins`). Heron types it only on that site.
+public struct SavedLogin: Sendable, Equatable, Identifiable {
+    /// The id the model names, such as `work-github`.
+    public var id: String
+    public var label: String
+    /// `https://host[:port]`, from the wire's `site.origin`.
+    public var site: String
+    public var vault: SavedLoginVault
+
+    public init(id: String, label: String, site: String, vault: SavedLoginVault) {
+        self.id = id
+        self.label = label
+        self.site = site
+        self.vault = vault
     }
 }

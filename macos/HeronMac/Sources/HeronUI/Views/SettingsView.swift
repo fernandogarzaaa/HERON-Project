@@ -2,7 +2,7 @@ import SwiftUI
 import AppKit
 import HeronCore
 
-/// The standard Settings scene: eight tabs, 720 pt wide.
+/// The standard Settings scene: the settings tabs, 720 pt wide.
 public struct SettingsView: View {
     @Bindable var model: AppModel
 
@@ -20,6 +20,7 @@ public struct SettingsView: View {
             .frame(width: 720, height: 560)
             .task { await model.settings.load(); await model.persona.load() }
         }
+        .environment(\.heronURLOpener, model.urlOpener)
     }
 }
 
@@ -41,6 +42,8 @@ struct SettingsTabContent: View {
                 case .connections: ConnectionsTab(model: model)
                 case .usage: UsageTab(model: model)
                 case .voice: VoiceTab(model: model)
+                case .agentLink: AgentLinkTab(model: model)
+                case .virtualMachine: VMSectionView(workspace: model.state?.workspace ?? "")
                 }
             }
             .padding(Spacing.s6)
@@ -73,6 +76,16 @@ private struct GeneralTab: View {
                 }
                 Toggle("Show Heron in the menu bar", isOn: Bindable(model.preferences).showMenuBarExtra)
                 Text("The menu bar item keeps Heron, and its schedules, running when you close the window.").font(HeronFont.callout).foregroundStyle(theme.ink2)
+            }
+            group("Conversations") {
+                Picker("Delete old conversations", selection: Binding(get: { model.settings.conversationExpiryDays },
+                                                                     set: { days in Task { await model.settings.setConversationExpiry(days: days) } })) {
+                    ForEach(SettingsStore.expiryChoices, id: \.days) { Text($0.label).tag($0.days) }
+                }
+                .frame(maxWidth: 320)
+                Text("Heron deletes conversations you have not touched for that long, once a day. Pinned conversations and ones still replying are kept.")
+                    .font(HeronFont.callout).foregroundStyle(theme.ink2)
+                if let error = model.settings.expiryError { Text(error).font(HeronFont.callout).foregroundStyle(theme.danger) }
             }
             group("Setup") {
                 Button("Run setup again…") {
@@ -200,7 +213,8 @@ private struct ModelTab: View {
                             Text(rowLine(p)).font(HeronFont.callout).foregroundStyle(theme.ink2).fixedSize(horizontal: false, vertical: true)
                         }
                         Spacer()
-                        if p.rowState == .untested { Button("Use anyway…") { Task { await store.acceptVersion(p) } }.buttonStyle(HButtonStyle(.secondary)) }
+                        if p.rowState == .notInstalled { installControls(p, store: store) }
+                        else if p.rowState == .untested { Button("Use anyway…") { Task { await store.acceptVersion(p) } }.buttonStyle(HButtonStyle(.secondary)) }
                         else if p.isSelectable && !p.isActive { Button("Use") { Task { await store.select(provider: p) } }.buttonStyle(HButtonStyle(.secondary)) }
                     }
                     .padding(.horizontal, Spacing.s4).padding(.vertical, 10)
@@ -219,6 +233,12 @@ private struct ModelTab: View {
                     .font(HeronFont.callout).foregroundStyle(theme.ink2)
             }
         }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            Task { await store.installer.appBecameActive() }
+        }
+        .sheet(isPresented: Binding(get: { store.installer.phase != .idle }, set: { if !$0 { store.installer.close() } })) {
+            InstallSheetView(store: store.installer)
+        }
     }
 
     private func rowLine(_ p: ProviderStatus) -> String {
@@ -226,6 +246,27 @@ private struct ModelTab: View {
         case .signedIn:
             p.signedInLine
         default: p.detailText
+        }
+    }
+
+    @ViewBuilder private func installControls(_ p: ProviderStatus, store: SettingsStore) -> some View {
+        let installer = store.installer!
+        switch p.install {
+        case .command:
+            Button("Install") { installer.begin(p) }.buttonStyle(HButtonStyle(.secondary))
+                .disabled(installer.isRunning)
+                .accessibilityLabel("Install \(p.displayName)")
+        case .page:
+            HStack(spacing: Spacing.s2) {
+                if installer.waitingForPage == p.id {
+                    Button("Check again") { Task { await installer.checkAgain() } }.buttonStyle(HButtonStyle(.secondary))
+                }
+                Button(installer.waitingForPage == p.id ? "Open page again" : "Install") { installer.begin(p) }
+                    .buttonStyle(HButtonStyle(installer.waitingForPage == p.id ? .link : .secondary))
+                    .accessibilityLabel("Open the install page for \(p.displayName)")
+            }
+        case .none:
+            EmptyView()
         }
     }
 }
@@ -287,6 +328,7 @@ private struct PermissionsTab: View {
                 }.pickerStyle(.segmented).labelsHidden().frame(maxWidth: 420)
                 Text(store.mode.sentence).font(HeronFont.callout).foregroundStyle(theme.ink2)
             }
+            SavedLoginsSection(store: model.savedLogins)
             VStack(alignment: .leading, spacing: Spacing.s2) {
                 SectionLabel("What you've allowed")
                 if store.grants.isEmpty {
@@ -369,5 +411,77 @@ private struct UsageTab: View {
                 SkeletonRows(count: 3)
             }
         }
+    }
+}
+
+/// Saved logins: each one is typed only on its https site, from the Keychain or 1Password, after an approval at this Mac.
+private struct SavedLoginsSection: View {
+    @Bindable var store: SavedLoginsStore
+    @Environment(\.heronTheme) private var theme
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: Spacing.s2) {
+            SectionLabel("Saved logins")
+            Text(SavedLoginCopy.intro).font(HeronFont.callout).foregroundStyle(theme.ink2).fixedSize(horizontal: false, vertical: true)
+            if store.logins.isEmpty {
+                Text("None yet. Without one, Heron hands you the browser to sign in yourself.").foregroundStyle(theme.ink2)
+            } else {
+                RowGroup {
+                    ForEach(Array(store.logins.enumerated()), id: \.element.id) { i, login in
+                        if i > 0 { RowDivider() }
+                        HStack {
+                            VStack(alignment: .leading, spacing: 1) {
+                                Text(login.label).foregroundStyle(theme.ink)
+                                Text(SavedLoginCopy.row(login)).font(HeronFont.callout).foregroundStyle(theme.ink2)
+                            }
+                            Spacer()
+                            Button("Remove") { store.askToRemove(login) }.buttonStyle(HButtonStyle(.secondary))
+                                .accessibilityLabel("Remove \(login.label)")
+                        }
+                    }
+                }
+            }
+            if let pending = store.pendingRemoval {
+                HStack(spacing: Spacing.s3) {
+                    Text(SavedLoginCopy.removalSentence(pending)).foregroundStyle(theme.ink).fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: 0)
+                    Button("Cancel") { store.cancelRemoval() }.buttonStyle(HButtonStyle(.secondary))
+                    Button("Remove") { Task { await store.confirmRemoval() } }.buttonStyle(HButtonStyle(.danger))
+                }
+            }
+            VStack(alignment: .leading, spacing: Spacing.s2) {
+                HStack(spacing: Spacing.s2) {
+                    TextField("Name, such as Work GitHub", text: $store.draftLabel).textFieldStyle(.roundedBorder)
+                    TextField("id, such as work-github", text: $store.draftID).textFieldStyle(.roundedBorder).frame(maxWidth: 180)
+                }
+                TextField("https://github.com", text: $store.draftSite).textFieldStyle(.roundedBorder)
+                HStack(spacing: Spacing.s2) {
+                    Picker("Kept in", selection: $store.draftUsesOnePassword) {
+                        Text("Keychain").tag(false)
+                        Text("1Password").tag(true)
+                    }.pickerStyle(.segmented).frame(maxWidth: 200)
+                    TextField(store.draftUsesOnePassword ? "1Password item" : "Keychain item name", text: $store.draftItem).textFieldStyle(.roundedBorder)
+                    TextField(store.draftUsesOnePassword ? "Vault (optional)" : "Account (optional)", text: $store.draftAccount).textFieldStyle(.roundedBorder).frame(maxWidth: 160)
+                }
+                HStack {
+                    Spacer()
+                    Button("Add login") { Task { await store.add() } }.buttonStyle(HButtonStyle(.primary)).disabled(store.isSaving)
+                }
+                if let error = store.error {
+                    Text(error).font(HeronFont.callout).foregroundStyle(theme.danger).fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            VStack(alignment: .leading, spacing: Spacing.s2) {
+                SectionLabel("Forget a site in Heron's browser")
+                HStack(spacing: Spacing.s2) {
+                    TextField("https://github.com", text: $store.forgetSite).textFieldStyle(.roundedBorder)
+                    Button("Forget site") { Task { await store.forget() } }.buttonStyle(HButtonStyle(.secondary))
+                }
+                if let note = store.forgetNote {
+                    Text(note).font(HeronFont.callout).foregroundStyle(theme.ink2)
+                }
+            }
+        }
+        .task { await store.load() }
     }
 }

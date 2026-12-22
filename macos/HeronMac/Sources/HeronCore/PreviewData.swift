@@ -179,6 +179,9 @@ struct PreviewData {
     var memoryHistories: [Int: [String]] = [:]
     var tasks: [TaskItem] = []
     var schedules: [ScheduleItem] = []
+    /// `GET /api/schedules/{id}/runs`, by schedule id.
+    var scheduleRuns: [Int: [ScheduleRun]] = [:]
+    var conversationsExpireAfterDays = 0
     var audit: [AuditEntry] = []
     var egressLog: [EgressEntry] = []
     /// Named agents other than Heron, who is always listed and is not stored here.
@@ -187,6 +190,8 @@ struct PreviewData {
     var lastSentAgent: String?
     var providers: [ProviderStatus] = []
     var grants: [Grant] = []
+    var browserWaiting: BrowserWaiting?
+    var savedLogins: [SavedLogin] = []
     var nevers: [NeverRule] = []
     /// When set, the next `removeNever` throws it (a test hook), so a screen can show a failed removal.
     var neverRemovalFailure: CoreError?
@@ -247,6 +252,23 @@ struct PreviewData {
     var speech = PreviewSpeech.pcm([Data(count: 4_800)])
     var speakRequests: [PreviewSpeakRequest] = []
     var playedReports: [PreviewPlayedReport] = []
+    /// Agent Link: the switch and the urgent senders (`GET`/`POST /api/settings`), and what the Mac posted about the desk.
+    var agentLink = false
+    var urgentSenders: [String] = []
+    var presenceReports: [PreviewPresenceReport] = []
+    /// While true, `postPresence` waits before it records anything, so a test can keep a post in flight.
+    var presencePostsHeld = false
+    var pauseRequests: [Bool] = []
+    var muteRequests: [Int] = []
+    /// `GET`/`POST`/`DELETE /api/link/enrollment`, as the core keeps it, and "Trust my verified voice".
+    var enrollment: LinkEnrollment?
+    var trustVerifiedVoice = false
+    var enrollmentCount = 0
+    /// Every frame posted to `/api/voice/look/{id}`, and the ids the core still takes.
+    var lookFrames: [(id: String, bytes: Int)] = []
+    var openLookIDs: Set<String> = []
+    /// When spoken alerts are muted until, on the wall clock in milliseconds. Nil when they are not.
+    var mutedUntilMs: Int64?
 
     /// The Mac's own voice always speaks. Kokoro is the default, and Pocket is an optional download this sample doesn't have.
     static let sampleVoices = VoiceListing(
@@ -299,7 +321,7 @@ struct PreviewData {
         d.memories = [
             Memory(id: 1, kind: "fact", content: "Works Tuesday to Saturday; Mondays are for rest.", source: "user", confirmed: true, uses: 41, createdAt: h(-500)),
             Memory(id: 2, kind: "person", content: "Maria Alvarez is the contact at Northwind.", source: "user", confirmed: true, uses: 12, createdAt: h(-300)),
-            Memory(id: 3, kind: "project", content: "The Northwind rollout starts on 1 December.", source: "email", confirmed: false, uses: 0, createdAt: h(-20)),
+            Memory(id: 3, kind: "project", content: "The Northwind rollout starts on 1 December.", source: "email", confirmed: false, uses: 0, createdAt: h(-20), outside: true),
             Memory(id: 4, kind: "preference", content: "Prefers short replies with the decision first.", source: "agent", confirmed: true, uses: 8, createdAt: h(-200)),
         ]
         d.tasks = [
@@ -345,7 +367,8 @@ struct PreviewData {
                            loginCommand: "gemini", authKind: "API key", isActive: false),
             ProviderStatus(id: "qwen-cli", displayName: "Qwen Code", installed: false, version: nil, testedRange: nil,
                            inRange: false, loggedIn: false, experimental: true, versionAccepted: false,
-                           loginCommand: "qwen", authKind: "subscription login", isActive: false),
+                           loginCommand: "qwen", authKind: "subscription login", isActive: false,
+                           install: .command("npm install -g --ignore-scripts @qwen-code/qwen-code@0.30.6", viaHomebrew: false, runsInstallScripts: false)),
         ]
         d.grants = [
             Grant(rule: "read:/Users/sam/Notes/**", kind: "read"),
@@ -375,6 +398,15 @@ struct PreviewData {
         s.append(role: "user", content: "Summarise the week for the team.", now: h(-5))
         s.append(role: "assistant", content: "Three things shipped and one is blocked on review.", now: h(-5))
         d.sessions[s.summary.id] = s
+        var briefing = PreviewSession(id: "s-briefing-run", title: "Morning briefing", now: h(-6))
+        briefing.append(role: "user", content: "Brief me on my day.", now: h(-6))
+        briefing.append(role: "assistant", content: "Two meetings today, and the Northwind reply is still a draft.", now: h(-6))
+        briefing.summary.origin = "schedule"
+        d.sessions[briefing.summary.id] = briefing
+        d.scheduleRuns[1] = [
+            ScheduleRun(source: .job, startedAt: h(-6), finishedAt: h(-6).addingTimeInterval(41), status: "ok", note: "Sent to your Inbox.", tokens: 0, sessionID: "s-briefing-run"),
+            ScheduleRun(source: .job, startedAt: h(-30), finishedAt: h(-30).addingTimeInterval(38), status: "ok", note: "Sent to your Inbox.", tokens: 0, sessionID: nil),
+        ]
         return d
     }
 }

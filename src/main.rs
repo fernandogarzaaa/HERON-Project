@@ -178,7 +178,8 @@ enum ChannelCmd {
 enum BotCmd {
     /// Each platform: connected, on or off, owner, and how many people and rooms are allowed
     Status,
-    /// Save a platform's tokens (read from standard input) and settings (--set key=value)
+    /// Save a platform's tokens (read from standard input) and settings. Asks for any setting the
+    /// platform cannot start without (Teams: app id and tenant id) unless you give it with --set key=value
     Connect {
         /// slack, discord, teams or email
         surface: String,
@@ -278,6 +279,9 @@ struct TerminalApprover;
 impl Approver for TerminalApprover {
     fn live(&self) -> bool {
         std::io::stdin().is_terminal()
+    }
+    fn approval_surface(&self) -> Option<&'static str> {
+        Some("desktop")
     }
     async fn approve(&self, req: &ApprovalRequest) -> Approval {
         if !std::io::stdin().is_terminal() {
@@ -541,7 +545,7 @@ async fn repl(app: Arc<App>, mut session: Session) -> Result<()> {
 }
 
 fn list_sessions(app: &App) -> Result<()> {
-    for s in app.store.list_sessions(20)?.iter().filter(|s| s.messages > 0) {
+    for s in app.store.list_sessions(20, true)?.iter().filter(|s| s.messages > 0) {
         println!("{}  {}  {:>3} msgs  {}", s.id, fmt_ts(s.updated_at), s.messages, s.title);
     }
     Ok(())
@@ -970,6 +974,16 @@ fn bot_cmd(app: &App, action: BotCmd) -> Result<()> {
                 let Some((key, value)) = pair.split_once('=') else { bail!("--set takes key=value") };
                 settings.push((key.trim().to_string(), value.trim().to_string()));
             }
+            for key in bot::missing_settings(store, surface, &settings) {
+                eprint!("{key}: ");
+                let mut line = String::new();
+                std::io::stdin().read_line(&mut line)?;
+                let value = line.trim().to_string();
+                if value.is_empty() {
+                    bail!("{key} is empty");
+                }
+                settings.push((key.to_string(), value));
+            }
             let mut secrets = vec![];
             for name in surface.secrets() {
                 eprint!("{name}: ");
@@ -979,6 +993,9 @@ fn bot_cmd(app: &App, action: BotCmd) -> Result<()> {
             }
             bot::connect(store, &cfg, surface, &secrets, &settings)?;
             println!("{} is connected and still off. Next: heron bot pair {0} (or allow), then heron bot on {0}", surface.name());
+            if surface == heron::bot_channel::Surface::Teams && bot::setting(store, surface, "teams_socket_mode_preview").is_none() {
+                println!("Teams socket mode is a Microsoft preview and is off: heron bot set teams teams_socket_mode_preview on");
+            }
         }
         BotCmd::Set { surface, key, value } => {
             let surface = bot_surface(&surface)?;
@@ -1298,7 +1315,7 @@ mod tests {
 
         restore(&cfg, &copy).unwrap();
         let store = Store::open(&cfg.db_path()).unwrap();
-        assert!(store.list_sessions(10).unwrap().iter().any(|s| s.title == "old"), "the copy's data came back");
+        assert!(store.list_sessions(10, true).unwrap().iter().any(|s| s.title == "old"), "the copy's data came back");
         assert_eq!(store.kv_get("deny_rules").as_deref(), Some(r#"["web_fetch:*"]"#));
         assert_eq!(store.kv_get("allow_rules").as_deref(), Some("[]"));
         drop(store);
@@ -1433,7 +1450,7 @@ mod tests {
         }
         run_standalone(&cfg, &Cmd::Restore { file: copy }).await.unwrap().unwrap();
         let store = Store::open(&cfg.db_path()).unwrap();
-        assert!(store.list_sessions(10).unwrap().iter().any(|s| s.title == "old"), "the copy's data came back");
+        assert!(store.list_sessions(10, true).unwrap().iter().any(|s| s.title == "old"), "the copy's data came back");
         assert_eq!(store.kv_get("deny_rules").as_deref(), Some(r#"["web_fetch:*"]"#));
         assert_eq!(store.kv_get("allow_rules").as_deref(), Some("[]"));
     }

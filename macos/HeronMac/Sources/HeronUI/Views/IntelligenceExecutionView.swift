@@ -1,6 +1,17 @@
 import SwiftUI
 import HeronCore
 
+/// Gives a sheet its own store, created once when the sheet opens.
+struct SheetStore<Content: View>: View {
+    @State private var store: IntelligenceStore
+    private let content: (IntelligenceStore) -> Content
+    init(model: AppModel, @ViewBuilder content: @escaping (IntelligenceStore) -> Content) {
+        _store = State(initialValue: model.makeIntelligenceStore())
+        self.content = content
+    }
+    var body: some View { content(store) }
+}
+
 struct IntelligenceExecutionView: View {
     @Bindable var store: IntelligenceStore
     var taskID: Int?
@@ -45,16 +56,23 @@ struct IntelligenceExecutionView: View {
                 }
             }
             if let error = store.error { Text(error).foregroundStyle(.red).textSelection(.enabled) }
+            if let warning = store.pollWarning { Text(warning).foregroundStyle(.orange) }
             if let notice = store.notice { Text(notice).foregroundStyle(.secondary) }
+            if let drafting = store.drafting {
+                HStack(spacing: 8) { ProgressView().controlSize(.small); Text(drafting.message).foregroundStyle(.secondary) }
+            }
             if store.busy { ProgressView().controlSize(.small) }
         }
         .textFieldStyle(.roundedBorder).padding(24).frame(width: 620, height: 550)
         .task { await store.load() }
-        .task(id: store.detail?.execution.id) {
+        .task(id: store.drafting?.task) { await store.pollDrafting() }
+        .onDisappear { store.stopDrafting() }
+        .task(id: store.liveExecutionID) {
+            guard let id = store.liveExecutionID else { return }
             while !Task.isCancelled {
                 try? await Task.sleep(for: .seconds(2))
                 guard !Task.isCancelled else { return }
-                if let id = store.detail?.execution.id { await store.openExecution(id: id) }
+                await store.refreshExecution(id: id)
             }
         }
         .confirmationDialog("Retry an action with unknown effects?", isPresented: $showsRetry) {

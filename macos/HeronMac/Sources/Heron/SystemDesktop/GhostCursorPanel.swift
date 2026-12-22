@@ -10,19 +10,7 @@ final class GhostCursorPanel: GhostCursorView, @unchecked Sendable {
 
     @MainActor
     static func apply(_ spec: OverlayPanelSpec, to panel: NSPanel) {
-        panel.ignoresMouseEvents = spec.ignoresMouseEvents
-        panel.hasShadow = spec.hasShadow
-        panel.isOpaque = spec.isOpaque
-        panel.backgroundColor = .clear
-        panel.sharingType = spec.excludedFromCapture ? .none : .readOnly
-        var behaviour: NSWindow.CollectionBehavior = []
-        if spec.joinsAllSpaces { behaviour.insert(.canJoinAllSpaces) }
-        if spec.stationary { behaviour.insert(.stationary) }
-        if spec.fullScreenAuxiliary { behaviour.insert(.fullScreenAuxiliary) }
-        if spec.ignoresCycle { behaviour.insert(.ignoresCycle) }
-        panel.collectionBehavior = behaviour
-        if spec.aboveEverything { panel.level = .screenSaver }
-        panel.hidesOnDeactivate = false
+        spec.apply(to: panel)
     }
 
     @MainActor
@@ -69,12 +57,6 @@ final class GhostCursorPanel: GhostCursorView, @unchecked Sendable {
     func hide() {
         Task { @MainActor in self.panel?.orderOut(nil) }
     }
-}
-
-/// A panel that can never become key or main, so it can't take focus even by accident.
-final class OverlayPanel: NSPanel {
-    override var canBecomeKey: Bool { false }
-    override var canBecomeMain: Bool { false }
 }
 
 /// A 22-point arrow in the accent colour with a soft halo, unlike the system pointer.

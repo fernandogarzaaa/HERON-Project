@@ -70,7 +70,34 @@ public enum CoreWire {
         if let sessionID { body["session_id"] = sessionID }
         if let agent = agent?.trimmingCharacters(in: .whitespacesAndNewlines), !agent.isEmpty { body["agent_id"] = agent }
         if let last = u.lastPlaybackEndMs { body["last_playback_end_ms"] = last }
+        if let evidence = u.evidence { body["evidence"] = evidence.wire }
         return body
+    }
+
+    /// `POST /api/link/enrollment`.
+    public static func enrollmentBody(face: [Float], voice: [Float], pins: IdentityModelPins) -> [String: Any] {
+        var models: [String: Any] = ["face": IdentityModelID.face, "voice": IdentityModelID.voice,
+                                     "face_sha256": pins.faceSHA256, "voice_sha256": pins.voiceSHA256]
+        if let mean = pins.voiceMeanSHA256 { models["voice_mean_sha256"] = mean }
+        return ["face": face.map { Double($0) }, "voice": voice.map { Double($0) }, "models": models]
+    }
+
+    /// `GET /api/link/enrollment`: `{enrolled: false, owner_verdict}` or the stored enrollment.
+    public static func enrollment(_ data: Data) throws -> (enrollment: LinkEnrollment?, trustVerifiedVoice: Bool) {
+        guard let o = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            throw DecodingError.dataCorrupted(.init(codingPath: [], debugDescription: "expected a JSON object"))
+        }
+        let trust = o["owner_verdict"] as? Bool ?? false
+        guard o["enrolled"] as? Bool == true else { return (nil, trust) }
+        let floats = { (key: String) -> [Float] in (o[key] as? [NSNumber])?.map(\.floatValue) ?? [] }
+        let models = o["models"] as? [String: Any] ?? [:]
+        let pins = IdentityModelPins(faceSHA256: models["face_sha256"] as? String ?? "", voiceSHA256: models["voice_sha256"] as? String ?? "",
+                                     voiceMeanSHA256: models["voice_mean_sha256"] as? String)
+        let enrollment = LinkEnrollment(version: o["enrollment_version"] as? String ?? "", stale: o["stale"] as? Bool ?? true,
+                                        faceThreshold: (o["face_threshold"] as? NSNumber)?.doubleValue ?? 1,
+                                        voiceThreshold: (o["voice_threshold"] as? NSNumber)?.doubleValue ?? 1,
+                                        face: floats("face"), voice: floats("voice"), pins: pins)
+        return (enrollment, trust)
     }
 
     /// The answer of a phrase that did not start a run: a JSON object with `dropped` or `stop` set.
@@ -79,7 +106,7 @@ public enum CoreWire {
             throw DecodingError.dataCorrupted(.init(codingPath: [], debugDescription: "expected a JSON object"))
         }
         if o["dropped"] as? Bool == true { return .dropped }
-        if o["stop"] as? Bool == true { return .stop }
+        if o["stop"] as? Bool == true { return .stop(mutedUntilMs: (o["muted_until_ms"] as? NSNumber)?.int64Value) }
         throw DecodingError.dataCorrupted(.init(codingPath: [], debugDescription: "an utterance answer is a stream, dropped or stop"))
     }
 
@@ -101,7 +128,7 @@ public enum CoreWire {
     public static func session(_ data: Data) throws -> SessionDetail {
         struct Call: Decodable { struct Fn: Decodable { var name: String; var arguments: String? }; var id: String; var function: Fn }
         struct Raw: Decodable { var role: String; var content: String?; var toolCalls: [Call]?; var toolCallId: String? }
-        struct DTO: Decodable { var id: String; var title: String; var messages: [Raw]; var busy: Bool; var interrupted: Bool; var tainted: Bool? }
+        struct DTO: Decodable { var id: String; var title: String; var messages: [Raw]; var busy: Bool; var interrupted: Bool; var tainted: Bool?; var origin: String? }
         let d = try decode(DTO.self, data)
 
         var out: [SessionMessage] = []
@@ -137,7 +164,7 @@ public enum CoreWire {
                 break
             }
         }
-        return SessionDetail(id: d.id, title: d.title, messages: out, busy: d.busy, interrupted: d.interrupted, tainted: d.tainted ?? false)
+        return SessionDetail(id: d.id, title: d.title, messages: out, busy: d.busy, interrupted: d.interrupted, tainted: d.tainted ?? false, origin: d.origin ?? SessionSummary.typedOrigin)
     }
 
     /// "write file · plan.md": the tool's name in words and its first argument, since the transcript has no summary.
@@ -226,8 +253,14 @@ public enum CoreWire {
     }
 
     public static func suggestions(_ data: Data) throws -> [Suggestion] {
-        struct DTO: Decodable { var id: Int; var ts: Int; var title: String; var why: String; var prompt: String; var status: String }
-        return try decode([DTO].self, data).map { Suggestion(id: $0.id, timestamp: date($0.ts), title: $0.title, why: $0.why, prompt: $0.prompt, status: $0.status) }
+        // A card has no `prompt`: the core keeps its brief and runs it itself on approval.
+        struct DTO: Decodable {
+            var id: Int; var ts: Int; var title: String; var why: String; var prompt: String?; var status: String
+            var `class`: String?
+        }
+        return try decode([DTO].self, data).map {
+            Suggestion(id: $0.id, timestamp: date($0.ts), title: $0.title, why: $0.why, prompt: $0.prompt ?? "", status: $0.status, cardClass: $0.`class`)
+        }
     }
 
     // MARK: Memory, tasks, schedules, audit
@@ -239,9 +272,9 @@ public enum CoreWire {
     }
 
     public static func memories(_ data: Data) throws -> [Memory] {
-        struct DTO: Decodable { var id: Int; var kind: String; var content: String; var source: String; var confirmed: Bool; var uses: Int; var createdAt: Int }
+        struct DTO: Decodable { var id: Int; var kind: String; var content: String; var source: String; var confirmed: Bool; var uses: Int; var createdAt: Int; var outside: Bool? }
         return try decode([DTO].self, data).map {
-            Memory(id: $0.id, kind: $0.kind, content: $0.content, source: $0.source, confirmed: $0.confirmed, uses: $0.uses, createdAt: date($0.createdAt))
+            Memory(id: $0.id, kind: $0.kind, content: $0.content, source: $0.source, confirmed: $0.confirmed, uses: $0.uses, createdAt: date($0.createdAt), outside: $0.outside ?? false)
         }
     }
 
@@ -294,6 +327,16 @@ public enum CoreWire {
             ScheduleItem(id: $0.id, name: $0.name, prompt: $0.prompt, trigger: triggerText(trigger: $0.trigger, cron: $0.cron, nextRun: $0.nextRun),
                          enabled: $0.enabled, nextRun: $0.nextRun.map(date), lastRun: $0.lastRun.map(date), lastResult: $0.lastResult,
                          tokens: $0.lastTokens, heldReason: nil, permissionsNote: permissionsNote(allow: $0.allow))
+        }
+    }
+
+    /// `GET /api/schedules/{id}/runs`. `finished_at` and `session_id` are null (or missing) for a run still going and for a
+    /// transcript that was deleted.
+    public static func scheduleRuns(_ data: Data) throws -> [ScheduleRun] {
+        struct DTO: Decodable { var source: String; var ts: Int; var finishedAt: Int?; var status: String; var note: String?; var tokens: Int?; var sessionId: String? }
+        return try decode([DTO].self, data).map {
+            ScheduleRun(source: ScheduleRun.Source(rawValue: $0.source) ?? .job, startedAt: date($0.ts), finishedAt: $0.finishedAt.map(date),
+                        status: $0.status, note: $0.note ?? "", tokens: $0.tokens ?? 0, sessionID: filled($0.sessionId))
         }
     }
 
@@ -367,12 +410,13 @@ public enum CoreWire {
         var instructions: String?
         var modeCeiling: String
         var voice: AgentVoiceDTO?
+        var model: String?
 
         func agent() throws -> NamedAgent {
             let voice = AgentVoice(engine: filled(voice?.engine) ?? AgentVoice.kokoro,
                                    voiceID: filled(voice?.voiceId) ?? AgentVoice.defaultVoiceID)
             return NamedAgent(id: id, name: name, callNames: callNames ?? [], instructions: instructions ?? "",
-                              modeCeiling: try CoreWire.mode(modeCeiling), voice: voice)
+                              modeCeiling: try CoreWire.mode(modeCeiling), voice: voice, model: filled(model))
         }
     }
 
@@ -407,7 +451,9 @@ public enum CoreWire {
         struct DTO: Decodable {
             var id: String; var displayName: String; var installed: Bool; var version: String?; var supported: String?
             var inRange: Bool?; var loggedIn: Bool?; var experimental: Bool; var versionAccepted: Bool
+            var install: InstallDTO?
         }
+        struct InstallDTO: Decodable { var kind: String; var command: String?; var url: String?; var scripts: Bool? }
         struct Info: Decodable { var id: String; var auth: String; var login: String }
         struct Settings: Decodable { var provider: String; var providers: [Info] }
         let rows = try decode([DTO].self, data)
@@ -419,8 +465,32 @@ public enum CoreWire {
             return ProviderStatus(id: r.id, displayName: r.displayName, installed: r.installed, version: r.version,
                                   testedRange: r.supported.flatMap(testedRange), inRange: r.inRange ?? false, loggedIn: r.loggedIn ?? true,
                                   experimental: r.experimental, versionAccepted: r.versionAccepted, loginCommand: info?.login ?? "",
-                                  authKind: info?.auth ?? "", isActive: s?.provider == r.id)
+                                  authKind: info?.auth ?? "", isActive: s?.provider == r.id, install: installOffer(r.install.map { ($0.kind, $0.command, $0.url, $0.scripts) }))
         }
+    }
+
+    /// The core's `install` object. A page must be an https URL: anything else is not offered.
+    static func installOffer(_ raw: (kind: String, command: String?, url: String?, scripts: Bool?)?) -> InstallOffer {
+        guard let raw else { return .none }
+        switch raw.kind {
+        case "npm", "brew":
+            guard let command = raw.command, !command.isEmpty else { return .none }
+            return .command(command, viaHomebrew: raw.kind == "brew", runsInstallScripts: raw.scripts ?? false)
+        case "page":
+            guard let text = raw.url, let url = URL(string: text), url.scheme == "https" else { return .none }
+            return .page(url)
+        default:
+            return .none
+        }
+    }
+
+    public static func installStatus(_ data: Data) throws -> InstallJobStatus {
+        struct DTO: Decodable {
+            var lines: [String]; var next: Int; var dropped: Bool; var done: Bool
+            var exitCode: Int?; var error: String?; var installed: Bool?
+        }
+        let r = try decode(DTO.self, data)
+        return InstallJobStatus(lines: r.lines, next: r.next, dropped: r.dropped, done: r.done, exitCode: r.exitCode, error: r.error, installed: r.installed)
     }
 
     /// ">=2.0.0 <3.0.0" → "2.0.0 to below 3.0.0".
@@ -433,6 +503,58 @@ public enum CoreWire {
     public static func grants(_ data: Data) throws -> [Grant] {
         struct DTO: Decodable { var kind: String; var rule: String }
         return try decode([DTO].self, data).map { Grant(rule: $0.rule, kind: $0.kind) }
+    }
+
+    /// `GET /api/browser/waiting`: `{"owner", "waiting": {session_id, reason, site, since} | null}`.
+    public static func browserWaiting(_ data: Data) throws -> BrowserWaiting? {
+        guard let o = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            throw DecodingError.dataCorrupted(.init(codingPath: [], debugDescription: "browser waiting needs a JSON object"))
+        }
+        return browserWaiting(object: o["waiting"] as? [String: Any])
+    }
+
+    /// One `waiting` object. An unknown reason is shown as a sign-in, so a newer core's reason still gets a card.
+    static func browserWaiting(object o: [String: Any]?) -> BrowserWaiting? {
+        guard let o, let session = o["session_id"] as? String else { return nil }
+        let reason = (o["reason"] as? String).flatMap(BrowserWaitReason.init(rawValue:)) ?? .signIn
+        return BrowserWaiting(sessionID: session, reason: reason, site: o["site"] as? String ?? "", since: o["since"] as? Int ?? 0)
+    }
+
+    /// `GET /api/logins` and the answers to adding or removing one: `{"logins": [{id, label, site: {origin}, vault: {kind, ...}}]}`.
+    /// An entry whose vault kind this app doesn't know is left out rather than shown wrongly.
+    public static func savedLogins(_ data: Data) throws -> [SavedLogin] {
+        struct Site: Decodable { var origin: String }
+        struct Vault: Decodable { var kind: String; var service: String?; var account: String?; var item: String?; var vault: String? }
+        struct Entry: Decodable { var id: String; var label: String; var site: Site; var vault: Vault }
+        struct DTO: Decodable { var logins: [Entry] }
+        return try decode(DTO.self, data).logins.compactMap { e in
+            let vault: SavedLoginVault
+            switch e.vault.kind {
+            case "keychain":
+                guard let service = e.vault.service else { return nil }
+                vault = .keychain(service: service, account: e.vault.account)
+            case "1password":
+                guard let item = e.vault.item else { return nil }
+                vault = .onePassword(item: item, vault: e.vault.vault)
+            default:
+                return nil
+            }
+            return SavedLogin(id: e.id, label: e.label, site: e.site.origin, vault: vault)
+        }
+    }
+
+    /// The body `POST /api/logins` takes for `login`.
+    public static func savedLoginBody(_ login: SavedLogin) -> [String: Any] {
+        var vault: [String: Any]
+        switch login.vault {
+        case .keychain(let service, let account):
+            vault = ["kind": "keychain", "service": service]
+            if let account, !account.isEmpty { vault["account"] = account }
+        case .onePassword(let item, let name):
+            vault = ["kind": "1password", "item": item]
+            if let name, !name.isEmpty { vault["vault"] = name }
+        }
+        return ["id": login.id, "label": login.label, "site": ["origin": login.site], "vault": vault]
     }
 
     /// `GET /api/nevers`: `[{"rule", "tool", "in_file"}]`.
@@ -456,7 +578,12 @@ public enum CoreWire {
             var cliModel: String?
             var egress: String?; var egressAllow: [String]?; var denyLocalPorts: [Int]?; var maxRepeats: Int?
             var voiceEngine: String?; var voiceId: String?; var espeakPath: String?; var readRepliesAloud: Bool?
+            var agentLink: Bool?; var urgentSenders: [String]?
             var provider: String?; var baseUrl: String?; var model: String?; var keySource: String?
+            var conversationsExpireAfterDays: Int?
+            var modelContextLimit: Int?
+            var handoffThreshold: Double?
+            var organismMaxIterations: Int?
         }
         let d = try decode(DTO.self, data)
         struct Awareness: Decodable { var enabled: Bool }
@@ -471,7 +598,31 @@ public enum CoreWire {
                             maxRepeats: d.maxRepeats ?? 4,
                             voiceEngine: filled(d.voiceEngine) ?? AgentVoice.kokoro, voiceID: filled(d.voiceId) ?? AgentVoice.defaultVoiceID,
                             espeakPath: d.espeakPath ?? "", readRepliesAloud: d.readRepliesAloud ?? false,
-                            provider: d.provider ?? "", baseURL: d.baseUrl ?? "", model: d.model ?? "", keySource: filled(d.keySource) ?? "none")
+                            agentLink: d.agentLink ?? false, urgentSenders: d.urgentSenders ?? [],
+                            provider: d.provider ?? "", baseURL: d.baseUrl ?? "", model: d.model ?? "", keySource: filled(d.keySource) ?? "none",
+                            conversationsExpireAfterDays: d.conversationsExpireAfterDays ?? 0,
+                            modelContextLimit: d.modelContextLimit ?? 0, handoffThreshold: d.handoffThreshold ?? 0.82,
+                            organismMaxIterations: d.organismMaxIterations ?? 8)
+    }
+
+    // MARK: Agent Link
+
+    /// The body of `POST /api/presence`: how many faces the camera saw, and nothing else. The score and the enrollment
+    /// version are null until the Mac can tell whose face it is, and the core decides who is present from them.
+    public static func presenceBody(faces: Int, faceScore: Double?, enrollmentVersion: String?) -> [String: Any] {
+        [
+            "faces": max(0, min(faces, 255)),
+            "face_score": faceScore.map { $0 as Any } ?? NSNull(),
+            "enrollment_version": enrollmentVersion.map { $0 as Any } ?? NSNull(),
+        ]
+    }
+
+    /// The answer of `POST /api/link/mute`: `{"muted_until_ms"}` on the wall clock, null once the mute is cleared.
+    public static func muteAnswer(_ data: Data) throws -> Int64? {
+        guard let o = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            throw DecodingError.dataCorrupted(.init(codingPath: [], debugDescription: "expected a JSON object"))
+        }
+        return (o["muted_until_ms"] as? NSNumber)?.int64Value
     }
 
     /// `GET /api/voices`: `{"engines":[{"id","available","reason"}],"voices":[{"engine","id","name"}]}`.
@@ -641,6 +792,8 @@ public enum CoreWire {
             guard let v = o[k] as? Int else { throw DecodingError.keyNotFound(AnyKey(k), .init(codingPath: [], debugDescription: "\(type) event has no \(k)")) }
             return v
         }
+        func optionalInt(_ k: String) -> Int? { o[k] as? Int ?? (o[k] as? NSNumber)?.intValue }
+        func number(_ k: String) -> Double { (o[k] as? NSNumber)?.doubleValue ?? (o[k] as? Double) ?? Double(o[k] as? Int ?? 0) }
         let seq = o["seq"] as? Int
         let sessionID = o["session_id"] as? String
         let runID = o["run_id"] as? String
@@ -664,7 +817,12 @@ public enum CoreWire {
         case "usage": return make(.usage(prompt: o["prompt"] as? Int ?? 0, completion: o["completion"] as? Int ?? 0))
         case "model": return make(.model(name: try str("name"), why: o["why"] as? String ?? ""))
         case "notice": return make(.notice(try str("text")))
-        case "notification": return make(.notification(title: try str("title"), body: o["body"] as? String ?? ""))
+        case "notification":
+            return make(.notification(title: try str("title"), body: o["body"] as? String ?? "",
+                                      kind: o["kind"] as? String ?? "other", priority: o["priority"] as? String ?? "normal"))
+        case "presence": return make(.presence(faces: try int("faces"), owner: o["owner"] as? Bool ?? false))
+        case "look_request": return make(.lookRequest(id: try str("id")))
+        case "speak": return make(.speak(kind: o["kind"] as? String ?? "other", key: o["key"] as? String ?? "", text: try str("text")))
         case "learned": return make(.learned(o["items"] as? [String] ?? []))
         case "verdict": return make(.verdict(isOwner: try str("verdict") == "owner", reason: o["reason"] as? String ?? ""))
         case "done": return make(.done(text: o["text"] as? String ?? "", title: o["title"] as? String))
@@ -672,6 +830,16 @@ public enum CoreWire {
         case "error":
             return make(.error(message: o["message"] as? String ?? "", code: o["code"] as? String, provider: o["provider"] as? String, version: o["version"] as? String, login: o["login"] as? String, hint: o["hint"] as? String))
         case "run_end": return make(.runEnd)
+        case "feedback_tick":
+            return make(.feedbackTick(iteration: optionalInt("iteration") ?? 0, verdict: o["verdict"] as? String ?? "", status: o["status"] as? String ?? ""))
+        case "context_pressure":
+            return make(.contextPressure(utilization: number("utilization"), threshold: number("threshold"),
+                                         estimatedTokens: optionalInt("estimated_tokens") ?? 0, contextLimit: optionalInt("context_limit") ?? 0))
+        case "session_handoff":
+            return make(.sessionHandoff(fromSession: o["from_session_id"] as? String ?? "", toSession: o["to_session_id"] as? String ?? "",
+                                        generation: optionalInt("generation") ?? 0, reason: o["reason"] as? String ?? "", tainted: o["tainted"] as? Bool ?? false))
+        case "browser_waiting":
+            return make(.browserWaiting(browserWaiting(object: o["waiting"] as? [String: Any])))
         case "resync": return Envelope(seq: nil, event: CoreEvent(seq: 0, kind: .resync(oldest: try int("oldest"))))
         default: return Envelope(seq: seq, event: nil)
         }

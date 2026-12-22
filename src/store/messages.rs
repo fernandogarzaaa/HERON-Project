@@ -1,0 +1,242 @@
+//! Conversations and their messages.
+
+use super::*;
+
+/// A mark the user puts on a conversation in the sidebar.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SessionFlag {
+    /// Listed first.
+    Pinned,
+    /// Left out of the list until unarchived.
+    Archived,
+}
+
+impl SessionFlag {
+    pub(super) fn key(self, id: &str) -> String {
+        match self {
+            SessionFlag::Pinned => format!("pinned:{id}"),
+            SessionFlag::Archived => format!("archived:{id}"),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct SessionInfo {
+    pub id: String,
+    pub title: String,
+    pub created_at: i64,
+    pub updated_at: i64,
+    pub messages: i64,
+    /// Where it came from (see [`Store::create_session`]); `talk` and `desk` are heard at the desk.
+    pub origin: String,
+}
+
+
+impl Store {
+
+    // ---------- sessions ----------
+
+    /// A new conversation. `origin` says where it came from: `user`, `telegram`, `schedule`,
+    /// `automation`, `proactive`, or `talk` and `desk` for words heard at the desk.
+    pub fn create_session(&self, title: &str, origin: &str) -> Result<String> {
+        let id = uuid::Uuid::new_v4().simple().to_string()[..12].to_string();
+        let now = now_ts();
+        self.db().execute("INSERT INTO sessions(id, title, created_at, updated_at, origin) VALUES (?,?,?,?,?)", params![id, title, now, now, origin])?;
+        Ok(id)
+    }
+
+
+    /// Where a conversation came from, or `None` for one that does not exist.
+    pub fn session_origin(&self, id: &str) -> Option<String> {
+        self.read().query_row("SELECT origin FROM sessions WHERE id=?", [id], |r| r.get(0)).optional().ok().flatten()
+    }
+
+
+    pub fn session_exists(&self, id: &str) -> bool {
+        self.read().query_row("SELECT 1 FROM sessions WHERE id=?", [id], |_| Ok(())).optional().ok().flatten().is_some()
+    }
+
+
+    /// Resolve a full id or unique prefix.
+    pub fn resolve_session(&self, prefix: &str) -> Result<String> {
+        let db = self.read();
+        let mut st = db.prepare("SELECT id FROM sessions WHERE id LIKE ? || '%' ORDER BY updated_at DESC LIMIT 2")?;
+        let ids: Vec<String> = st.query_map([prefix], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
+        match ids.len() {
+            0 => Err(anyhow!("no session matching '{prefix}'")),
+            1 => Ok(ids[0].clone()),
+            _ => Err(anyhow!("session prefix '{prefix}' is ambiguous")),
+        }
+    }
+
+
+    /// Mark a conversation active now, as a new message would.
+    pub fn touch_session(&self, session_id: &str) -> Result<()> {
+        self.db().execute("UPDATE sessions SET updated_at=? WHERE id=?", params![now_ts(), session_id])?;
+        Ok(())
+    }
+
+
+    pub fn append_message(&self, session_id: &str, msg: &Message) -> Result<()> {
+        let now = now_ts();
+        let db = self.db();
+        db.execute("INSERT INTO messages(session_id, json, created_at) VALUES (?,?,?)", params![session_id, self.seal_text(&serde_json::to_string(msg)?), now])?;
+        db.execute("UPDATE sessions SET updated_at=? WHERE id=?", params![now, session_id])?;
+        Ok(())
+    }
+
+
+    pub fn load_messages(&self, session_id: &str) -> Result<Vec<Message>> {
+        let db = self.read();
+        let mut st = db.prepare("SELECT json FROM messages WHERE session_id=? ORDER BY id")?;
+        let rows: Vec<String> = st.query_map([session_id], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
+        Ok(rows.iter().filter_map(|j| serde_json::from_str(&self.open_text(j)).ok()).collect())
+    }
+
+
+    /// Replace the whole transcript (used after compaction).
+    pub fn replace_messages(&self, session_id: &str, msgs: &[Message]) -> Result<()> {
+        let mut db = self.db();
+        let tx = db.transaction()?;
+        tx.execute("DELETE FROM messages WHERE session_id=?", [session_id])?;
+        for m in msgs {
+            tx.execute("INSERT INTO messages(session_id, json, created_at) VALUES (?,?,?)", params![session_id, self.seal_text(&serde_json::to_string(m)?), now_ts()])?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+
+    /// The most recently changed conversations. Without `include_runs`, the filter is in the query,
+    /// so the window holds only conversations the owner or a card started: sessions that a schedule
+    /// or an automation made cannot push them out.
+    pub fn list_sessions(&self, limit: usize, include_runs: bool) -> Result<Vec<SessionInfo>> {
+        let db = self.read();
+        let mut st = db.prepare(
+            "SELECT s.id, s.title, s.created_at, s.updated_at, (SELECT COUNT(*) FROM messages m WHERE m.session_id=s.id), s.origin
+             FROM sessions s WHERE (?2 = 1 OR s.origin NOT IN ('schedule', 'automation')) ORDER BY s.updated_at DESC LIMIT ?1",
+        )?;
+        let v = st
+            .query_map(params![limit as i64, include_runs as i64], |r| Ok(SessionInfo { id: r.get(0)?, title: r.get(1)?, created_at: r.get(2)?, updated_at: r.get(3)?, messages: r.get(4)?, origin: r.get(5)? }))?
+            .collect::<rusqlite::Result<_>>()?;
+        Ok(v)
+    }
+
+
+    /// Conversations that came from `origin`, most recently changed first, each with when it last
+    /// changed.
+    pub fn sessions_by_origin(&self, origin: &str) -> Result<Vec<(String, i64)>> {
+        let db = self.read();
+        let mut st = db.prepare("SELECT id, updated_at FROM sessions WHERE origin=? ORDER BY updated_at DESC, rowid DESC")?;
+        let v = st.query_map([origin], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<_>>()?;
+        Ok(v)
+    }
+
+
+    pub fn set_session_title(&self, id: &str, title: &str) -> Result<()> {
+        self.db().execute("UPDATE sessions SET title=? WHERE id=?", params![title, id])?;
+        Ok(())
+    }
+
+
+    pub fn session_title(&self, id: &str) -> String {
+        self.read().query_row("SELECT title FROM sessions WHERE id=?", [id], |r| r.get(0)).unwrap_or_default()
+    }
+
+
+    pub fn set_session_summary(&self, id: &str, summary: &str) -> Result<()> {
+        self.db().execute("UPDATE sessions SET summary=? WHERE id=?", params![summary, id])?;
+        Ok(())
+    }
+
+
+    pub fn session_summary(&self, id: &str) -> Option<String> {
+        self.read().query_row("SELECT summary FROM sessions WHERE id=?", [id], |r| r.get(0)).ok().flatten()
+    }
+
+
+    /// Sessions whose local summary contains `query`. `%` and `_` in the query are matched literally.
+    /// The taint flag is the session's own mark.
+    pub fn search_session_summaries(&self, query: &str, limit: usize) -> Result<Vec<(String, String, String, bool)>> {
+        let pattern = like_contains(query);
+        let db = self.read();
+        let mut st = db.prepare(
+            "SELECT s.id, s.title, COALESCE(s.summary,''), CASE WHEN k.v='1' THEN 1 ELSE 0 END
+             FROM sessions s LEFT JOIN kv k ON k.k = 'tainted:' || s.id
+             WHERE COALESCE(s.summary,'') LIKE ?1 ESCAPE '\\'
+             ORDER BY s.updated_at DESC LIMIT ?2",
+        )?;
+        let v = st.query_map(params![pattern, limit as i64], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get::<_, i64>(3)? != 0)))?.collect::<rusqlite::Result<_>>()?;
+        Ok(v)
+    }
+
+
+    pub fn delete_session(&self, id: &str) -> Result<()> {
+        let home = self.directory().map(std::path::Path::to_path_buf);
+        {
+            let mut db = self.db();
+            let tx = db.transaction()?;
+            Self::delete_session_in(&tx, id)?;
+            tx.commit()?;
+        }
+        // Tool-output files live beside the database and end with the conversation.
+        if let Some(home) = home {
+            crate::context_arch::remove_session_outputs(&home, id);
+        }
+        Ok(())
+    }
+
+
+    /// Deletes conversations that last changed before `cutoff_unix` (seconds), except those in
+    /// `keep`. Each goes through [`Store::delete_session`], so a deletion cleans up exactly as the
+    /// user's own does. Archived ones are not exempt. The number deleted.
+    pub fn expire_sessions(&self, cutoff_unix: i64, keep: &std::collections::HashSet<String>) -> Result<usize> {
+        let old = self.sessions_older_than(cutoff_unix)?;
+        let mut deleted = 0;
+        for id in old.iter().filter(|id| !keep.contains(*id)) {
+            self.delete_session(id)?;
+            deleted += 1;
+        }
+        Ok(deleted)
+    }
+
+
+    /// Ids of conversations that last changed before `cutoff_unix` (seconds).
+    pub fn sessions_older_than(&self, cutoff_unix: i64) -> Result<Vec<String>> {
+        let db = self.read();
+        let mut st = db.prepare("SELECT id FROM sessions WHERE updated_at < ?")?;
+        let ids = st.query_map([cutoff_unix], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
+        Ok(ids)
+    }
+
+
+    /// Conversations with a request waiting for an answer, or approved and being carried out.
+    pub fn sessions_with_open_approvals(&self) -> Result<std::collections::HashSet<String>> {
+        let db = self.read();
+        let mut st = db.prepare("SELECT DISTINCT session_id FROM approvals WHERE status IN ('new', 'running')")?;
+        let ids = st.query_map([], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
+        Ok(ids)
+    }
+
+
+    /// Turns a conversation's pin or archive mark on or off. Kept in `kv`, so it needs no new column.
+    pub fn set_session_flag(&self, id: &str, flag: SessionFlag, on: bool) -> Result<()> {
+        if on { self.kv_set(&flag.key(id), "1") } else { self.kv_delete(&flag.key(id)) }
+    }
+
+
+    /// Every conversation id that has `flag` on.
+    pub fn sessions_with_flag(&self, flag: SessionFlag) -> Result<std::collections::HashSet<String>> {
+        let prefix = flag.key("");
+        let db = self.read();
+        let mut st = db.prepare("SELECT k FROM kv WHERE substr(k, 1, ?) = ?")?;
+        let keys = st.query_map(params![prefix.len() as i64, prefix], |r| r.get::<_, String>(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(keys.into_iter().map(|k| k[prefix.len()..].to_string()).collect())
+    }
+
+
+    /// The conversation the user last said something in (empty ones, opened and closed, do not count).
+    pub fn last_conversation(&self) -> Option<String> {
+        self.read().query_row("SELECT s.id FROM sessions s WHERE EXISTS (SELECT 1 FROM messages m WHERE m.session_id=s.id) ORDER BY s.updated_at DESC LIMIT 1", [], |r| r.get(0)).ok()
+    }
+}

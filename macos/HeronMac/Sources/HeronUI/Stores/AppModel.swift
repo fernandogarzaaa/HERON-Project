@@ -3,7 +3,7 @@ import Observation
 import HeronCore
 
 public enum Destination: String, CaseIterable, Sendable, Identifiable, Hashable {
-    case today, chat, inbox, memory, tasks, schedules, activity, agents, runs
+    case today, chat, inbox, memory, tasks, schedules, activity, agents, runs, evolution
     public var id: String { rawValue }
     public var title: String { rawValue.capitalized }
     public var symbol: String {
@@ -17,15 +17,22 @@ public enum Destination: String, CaseIterable, Sendable, Identifiable, Hashable 
         case .activity: "list.bullet.rectangle"
         case .agents: "person.2"
         case .runs: "list.bullet.indent"
+        case .evolution: "arrow.triangle.2.circlepath"
         }
     }
-    /// ⌘1 to ⌘9.
-    public var shortcutDigit: Int { (Self.allCases.firstIndex(of: self) ?? 0) + 1 }
+    /// ⌘1 to ⌘9 for the first nine pages. Evolution is reached from the sidebar.
+    public var shortcutDigit: Int? {
+        guard self != .evolution else { return nil }
+        let numbered = Self.allCases.filter { $0 != .evolution }
+        return (numbered.firstIndex(of: self) ?? 0) + 1
+    }
 }
 
 /// What `CoreProcess` (U4b) reports. U4a only renders it.
 public enum CoreStatus: Equatable, Sendable {
     case starting, running
+    /// The core is alive but slow to start, probably backing up and migrating the data after an update: shows "Starting Heron… (this can take a while after an update)".
+    case upgrading
     /// The core exited once and was restarted: shows a dismissable banner.
     case restarted
     /// The core stopped twice within a minute: shows the "Heron's core stopped" card.
@@ -38,8 +45,11 @@ public enum CoreStatus: Equatable, Sendable {
 @Observable
 public final class AppModel {
     public let client: any CoreClientProtocol
+    /// Opens pages and System Settings panes. The default only records; the app target gives it `NSWorkspace`.
+    public let urlOpener: URLOpener
     public let preferences: DisplayPreferences
     public let avatar: AvatarModel
+    /// Feeds the project picker. Sheets take their own from `makeIntelligenceStore()`.
     public let intelligence: IntelligenceStore
     public let chat: ChatStore
     public let approvals: ApprovalsStore
@@ -57,10 +67,20 @@ public final class AppModel {
     /// The Schedules screen's recipe sheet.
     public let recipes: RecipesStore
     public let runs: RunsStore
+    /// Self-evolution: sensed limitations and owner-accepted upgrades.
+    public let evolution: EvolutionStore
+    /// Persistent-run continuity: context pressure, handoffs, and the feedback loop.
+    public let organism: OrganismStore
     public let voice: VoiceStore
     /// Heron's voice: what is said aloud, and the one place that stops it.
     public let audio: AudioOut
+    /// Agent Link: the switch, Pause, "Not now", presence and hands-free listening, and the alerts Heron says on its own.
+    public let link: AgentLinkStore
     public let settings: SettingsStore
+    /// "Heron needs you in the browser": a run waiting for the owner on a CAPTCHA, a code, a passkey or a sign-in.
+    public let browserHandoff: BrowserHandoffStore
+    /// Settings › Permissions › Saved logins.
+    public let savedLogins: SavedLoginsStore
     public let persona: PersonaStore
     public let firstRun: FirstRunStore
 
@@ -97,13 +117,18 @@ public final class AppModel {
     @ObservationIgnored private var spokenRuns: Set<String> = []
     @ObservationIgnored private var finishedReplies: [(runID: String, text: String)] = []
     @ObservationIgnored private var readRuns: Set<String> = []
+    /// The runs among `spokenRuns` that a phrase heard at the desk started.
+    @ObservationIgnored private var deskRuns: Set<String> = []
 
     /// - Parameters:
     ///   - audio: Heron's voice. The app builds one on the shared audio engine; tests pass one with a fake engine.
     ///   - capture: what Talk listens with. Without one, Talk listens on the same engine Heron speaks on.
+    ///   - link: Agent Link. Without one, the app builds it on the real camera, microphone and lock watcher, none of which
+    ///     does anything until the switch is on.
     public init(client: any CoreClientProtocol, preferences: DisplayPreferences? = nil,
                 userFirstName: String? = nil, notifier: (any NotificationPosting)? = nil,
-                audio: AudioOut? = nil, capture: (any TalkCapture)? = nil,
+                audio: AudioOut? = nil, capture: (any TalkCapture)? = nil, link: AgentLinkStore? = nil,
+                urlOpener: URLOpener = URLOpener(),
                 now: @escaping () -> Date = Date.init) {
         self.client = client
         self.notifier = notifier
@@ -124,20 +149,44 @@ public final class AppModel {
         memoryReview = MemoryReviewStore(client: client)
         recipes = RecipesStore(client: client)
         runs = RunsStore(client: client)
+        evolution = EvolutionStore(client: client, poster: notifier)
+        organism = OrganismStore()
         // One engine for Heron's voice and for Talk: the echo canceller needs to know what is playing.
         let shared = SharedAudioEngine()
         let voiceOut = audio ?? AudioOut(client: client, engine: SystemPlaybackEngine(shared: shared), system: SystemVoiceRenderer())
         self.audio = voiceOut
+        self.link = link ?? AgentLinkStore.system(client: client, audio: voiceOut, shared: shared)
         voice = VoiceStore(capture: capture ?? SystemTalkCapture(shared: shared))
+        self.urlOpener = urlOpener
         settings = SettingsStore(client: client)
+        browserHandoff = BrowserHandoffStore(client: client)
+        savedLogins = SavedLoginsStore(client: client)
+        settings.installer.openURL = { [urlOpener] in urlOpener.open($0) }
         persona = PersonaStore(client: client)
         firstRun = FirstRunStore(client: client)
         chat.onOtherApproval = { [weak self] event in self?.addToFeed(event) }
+        organism.onFollow = { [weak self] session in Task { await self?.chat.open(id: session) } }
+        organism.onCommand = { [weak self] command in
+            Task { [weak self] in
+                guard let self else { return }
+                switch command {
+                case .pause(let id): try? await self.client.setOrganismPaused(id, true)
+                case .resume(let id): try? await self.client.setOrganismPaused(id, false)
+                }
+            }
+        }
         voice.playback = voiceOut
+        chat.spokenEvidence = { [weak self] phrase in await self?.link.identity.evidence(for: phrase) }
         // A Talk press or a stop command ends Heron's speech at once.
         voice.onTalkPress = { [weak voiceOut] in voiceOut?.stop() }
         voice.onStop = { [weak voiceOut] in voiceOut?.stop() }
         voice.onReplyStarted = { [weak self] runID in self?.replyIsSpoken(runID: runID) }
+        // Hands-free listening gives the microphone to Talk while it is open, and a "not now" heard in Talk mutes alerts too.
+        voice.onOpenChanged = { [weak self] open in self?.link.talkOpened(open) }
+        voice.onMuted = { [weak self] untilMs in self?.link.muted(untilMs: untilMs) }
+        // What the desk listener hears starts runs like Talk does: its replies are read aloud, and the risk notice comes first.
+        self.link.listener.onReplyStarted = { [weak self] runID in self?.replyIsSpoken(runID: runID, fromDesk: true) }
+        self.link.listener.onRiskNotice = { [weak self] in self?.chat.requestRiskNotice() }
         voice.onUtterance = { [weak self] phrase in
             guard let self else { return }
             await self.voice.apply(phrase.words, chat: self.chat, approvalWaiting: !self.approvals.live.isEmpty, startedAtMs: phrase.startMs)
@@ -175,6 +224,9 @@ public final class AppModel {
     }
 
     // MARK: Start
+
+    /// A store for one sheet, so an error or an open plan in one sheet never shows in another.
+    public func makeIntelligenceStore() -> IntelligenceStore { IntelligenceStore(client: client) }
 
     public func bootstrap() async {
         // First, so nothing the core publishes while the screens load is missed: its scheduler runs
@@ -233,6 +285,7 @@ public final class AppModel {
         _ = await (a, b, c, d, e, f, g, h)
         await carryVoiceToCore()
         await settings.loadVoice()
+        await link.load()
         await settings.refreshLocalCalendarIfConnected()
         await settings.refreshLocalMailIfConnected()
     }
@@ -260,6 +313,8 @@ public final class AppModel {
 
     public func startEvents() {
         guard eventTask == nil else { return }
+        // A wait that began before this window connected has no event on the way.
+        Task { [weak self] in await self?.browserHandoff.refresh() }
         let stream = client.events(since: nil)
         eventTask = Task { [weak self] in
             for await event in stream {
@@ -274,10 +329,31 @@ public final class AppModel {
     /// Sends one event to the avatar and the stores. Public so tests and U4b's replay can drive it directly.
     public func route(_ event: CoreEvent) {
         activity.observe(event)
-        if case .notification(let title, let body) = event.kind {
+        if case .notification(let title, let body, _, _) = event.kind {
             postNotification(seq: event.seq, title: title, body: body)
             return
         }
+        // What the core says about the desk, and what Heron should say unasked, belong to no conversation and no avatar state.
+        if case .speak(_, _, let text) = event.kind {
+            link.speak(text, seq: event.seq)
+            return
+        }
+        if case .presence(let faces, let owner) = event.kind {
+            link.presenceChanged(faces: faces, owner: owner)
+            return
+        }
+        // "Look at this": one camera frame, once, only for an id the core just made (U11).
+        if case .lookRequest(let id) = event.kind {
+            let identity = link.identity
+            Task { await identity.lookRequested(id: id) }
+            return
+        }
+        // The browser card belongs to no conversation and no avatar state. The core also sends a notification.
+        if case .browserWaiting(let waiting) = event.kind {
+            browserHandoff.apply(waiting)
+            return
+        }
+        organism.apply(event, openSession: chat.currentSessionID)
         avatar.handle(event)
         if case .done(let text, _) = event.kind { replyFinished(event, text: text) }
         switch event.kind {
@@ -291,6 +367,7 @@ public final class AppModel {
         case .resync:
             lastNotifiedSeq = 0
             notificationGeneration += 1
+            link.resynchronized()
             Task { await resynchronize() }
         case .runEnd, .approvalParked:
             chat.handle(event)
@@ -304,9 +381,14 @@ public final class AppModel {
 
     // MARK: Speech
 
-    /// A spoken turn started a run: its reply is read aloud, whichever conversation it lands in.
-    public func replyIsSpoken(runID: String) {
+    /// A spoken turn started a run: its reply is read aloud, whichever conversation it lands in. `fromDesk` is a hands-free
+    /// phrase heard at the desk, which Pause, a locked screen and switching Agent Link off all silence (agent-link.md §5).
+    public func replyIsSpoken(runID: String, fromDesk: Bool = false) {
         spokenRuns.insert(runID)
+        if fromDesk {
+            deskRuns.insert(runID)
+            if deskRuns.count > 64 { deskRuns = [runID] }
+        }
         if let done = finishedReplies.first(where: { $0.runID == runID }) { read(runID: runID, text: done.text) }
     }
 
@@ -324,10 +406,25 @@ public final class AppModel {
         }
     }
 
+    /// Whether Agent Link's controls let this reply be spoken now (agent-link.md §5, "Controls"). A locked screen answers
+    /// nothing. While Agent Link is paused or off, only what the owner said to Talk is answered: a phrase heard at the desk
+    /// is dropped, as it may have been heard before the owner paused it.
+    private func mayRead(runID: String) -> Bool {
+        if link.isLocked { return false }
+        guard deskRuns.contains(runID) else { return true }
+        return link.isOn && !link.isPaused
+    }
+
     private func read(runID: String, text: String) {
+        guard mayRead(runID: runID) else {
+            spokenRuns.remove(runID)
+            deskRuns.remove(runID)
+            return
+        }
         guard readRuns.insert(runID).inserted else { return }
         if readRuns.count > 64 { readRuns = [runID] }
         spokenRuns.remove(runID)
+        deskRuns.remove(runID)
         audio.enqueue(text, agent: chat.agent(ofRun: runID) ?? chat.selectedAgentID)
     }
 
@@ -377,6 +474,7 @@ public final class AppModel {
         case .activity: await activity.load()
         case .agents: await agents.load()
         case .runs: await runs.load()
+        case .evolution: await evolution.load()
         }
     }
 
@@ -396,6 +494,14 @@ public final class AppModel {
     public func openConversation(_ id: String) async {
         selection = .chat
         await chat.open(id: id)
+    }
+
+    /// Schedules › History › Open transcript. A run whose conversation was deleted has nothing to open.
+    /// The transcript is read-only: a message typed here would mix into the job's history.
+    public func openTranscript(of run: ScheduleRun) async {
+        guard let id = run.sessionID else { return }
+        selection = .chat
+        await chat.open(id: id, readOnly: true)
     }
 
     /// "Prep my day": a new conversation titled "Prep · Tue 18 Nov" that sends the D6 prompt.

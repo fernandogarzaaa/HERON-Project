@@ -210,7 +210,7 @@ pub struct ComputerBridge {
     turns: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
 }
 
-fn now_secs() -> u64 {
+pub(crate) fn now_secs() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
 }
 
@@ -295,15 +295,29 @@ impl ComputerBridge {
 
     // ---- the driver ----
 
-    /// An event subscription with `?driver=<id>` opened. A new id replaces the old driver.
+    /// An event subscription with `?driver=<id>` opened. A new id replaces the old driver, and a
+    /// relaunched app holds none of the old one's permits, so they end.
     pub fn stream_opened(self: &Arc<Self>, id: &str) -> StreamGuard {
-        let mut inner = self.lock();
-        match inner.driver.as_mut() {
-            Some(d) if d.id == id => {
-                d.streams += 1;
-                d.gone_since = None;
+        let replaced = {
+            let mut inner = self.lock();
+            match inner.driver.as_mut() {
+                Some(d) if d.id == id => {
+                    d.streams += 1;
+                    d.gone_since = None;
+                    false
+                }
+                old => {
+                    let replaced = old.is_some();
+                    inner.driver = Some(Driver { id: id.to_string(), streams: 1, gone_since: None, ready: false });
+                    replaced
+                }
             }
-            _ => inner.driver = Some(Driver { id: id.to_string(), streams: 1, gone_since: None, ready: false }),
+        };
+        if replaced {
+            let sessions: Vec<String> = self.lock().permits.keys().cloned().collect();
+            for s in sessions {
+                self.end_permit(&s, "app_disconnected");
+            }
         }
         StreamGuard { bridge: self.clone(), id: id.to_string() }
     }
@@ -382,24 +396,33 @@ impl ComputerBridge {
 
     // ---- turns ----
 
-    /// Offer the computer tools to this session's turn, if the app is connected.
+    /// Offer the computer tools to this session's turn, if the app is connected. An earlier turn's
+    /// offer still standing (its guard drops after the session is freed) is withdrawn first, so its
+    /// permit, observation and sheet never carry into this turn.
     pub fn offer(self: &Arc<Self>, session: &str, run: &str) -> Option<OfferGuard> {
         if !self.driver_ready() {
             return None;
+        }
+        if let Some(old) = self.offered(session).filter(|old| old != run) {
+            self.withdraw(session, &old, "turn_ended");
         }
         self.lock().offers.insert(session.to_string(), run.to_string());
         Some(OfferGuard { bridge: self.clone(), session: session.to_string(), run: run.to_string(), finished: false })
     }
 
     fn withdraw(&self, session: &str, run: &str, reason: &str) {
-        if !self.lock().offers.get(session).is_some_and(|r| r == run) {
-            return;
+        {
+            let mut inner = self.lock();
+            inner.declined.remove(run);
+            if !inner.offers.get(session).is_some_and(|r| r == run) {
+                return;
+            }
         }
         // Ended while the offer still names the run, so `permit_ended` carries the run id.
         self.end_permit(session, reason);
         let mut inner = self.lock();
         inner.offers.remove(session);
-        inner.declined.remove(run);
+        inner.observations.remove(session);
         inner.sheet_open.remove(session);
         // A sheet still open for this turn can't be answered any more.
         let ids: Vec<String> = inner.pending.iter().filter(|(_, p)| p.session == session).map(|(id, _)| id.clone()).collect();
@@ -657,6 +680,54 @@ mod tests {
     }
 
     #[test]
+    fn a_new_turn_ends_the_previous_turns_permit() {
+        let b = bridge();
+        let _g = connected(&b);
+        let mut sub = b.events.subscribe(None);
+        let first = b.offer("s", "r1").unwrap();
+        b.set_permit("s", permit("p1", 60));
+        b.set_observation("s", Observation { app: "Notes".into(), bundle_id: "com.apple.Notes".into(), window: "w".into(), window_count: 1, elements: vec![] });
+        let second = b.offer("s", "r2").unwrap();
+        assert_eq!(b.permit("s"), None, "a permit never carries into the next turn");
+        assert_eq!(b.observation("s"), None, "nor does the last turn's observation");
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let ended = rt.block_on(sub.next()).unwrap().json();
+        assert_eq!(ended["type"], "permit_ended");
+        assert_eq!(ended["run_id"], "r1", "the event names the turn that held the permit");
+        b.set_permit("s", permit("p2", 60));
+        drop(first);
+        assert_eq!(b.offered("s").as_deref(), Some("r2"), "the old turn's guard leaves the new offer alone");
+        assert!(b.permit("s").is_some(), "and the new turn's permit");
+        second.finish();
+        assert_eq!(b.permit("s"), None);
+    }
+
+    #[test]
+    fn withdraw_clears_a_replaced_offers_turn() {
+        let b = bridge();
+        let _g = connected(&b);
+        let first = b.offer("s", "r1").unwrap();
+        b.sheet_opened("s");
+        b.sheet_closed("s", "r1", true);
+        let _second = b.offer("s", "r2").unwrap();
+        drop(first);
+        assert_eq!(b.offered("s").as_deref(), Some("r2"), "the replaced turn is no longer offered the tools");
+        assert_eq!(b.start_allowed("s", "r1"), Ok(()), "a decline in the replaced turn leaves nothing behind");
+    }
+
+    #[test]
+    fn a_relaunched_app_drops_the_old_permit() {
+        let b = bridge();
+        let _g = connected(&b);
+        let mut sub = b.events.subscribe(None);
+        b.set_permit("s", permit("p1", 60));
+        let _g2 = b.stream_opened("d2");
+        assert_eq!(b.permit("s"), None, "a new driver id is a new app, with no permits");
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        assert_eq!(rt.block_on(sub.next()).unwrap().json()["reason"], "app_disconnected");
+    }
+
+    #[test]
     fn only_one_sheet_at_a_time_and_one_permit_per_desktop() {
         let b = bridge();
         assert_eq!(b.start_allowed("s", "r"), Ok(()));
@@ -763,3 +834,7 @@ mod tests {
         assert!(!ErrorCode::Declined.ends_permit(), "a skipped step keeps the permit");
     }
 }
+
+#[cfg(test)]
+#[path = "../bug_props/computer_bridge.rs"]
+mod bug_properties;

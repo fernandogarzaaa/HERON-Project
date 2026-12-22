@@ -3,15 +3,15 @@ use crate::intelligence::{ContextEntry, ContextKind, Project, Provenance, Execut
 use serde::{de::DeserializeOwned, Serialize};
 
 pub(super) fn migrate(db: &Connection) -> Result<()> {
-    db.execute_batch("CREATE TABLE projects(id INTEGER PRIMARY KEY, payload TEXT NOT NULL);
-CREATE TABLE project_context(id INTEGER PRIMARY KEY, project_id INTEGER NOT NULL REFERENCES projects(id), payload TEXT NOT NULL);
-CREATE INDEX project_context_project ON project_context(project_id,id);
-CREATE TABLE session_projects(session_id TEXT PRIMARY KEY REFERENCES sessions(id), project_id INTEGER NOT NULL REFERENCES projects(id));
-CREATE TABLE executions(id TEXT PRIMARY KEY, task_id INTEGER NOT NULL REFERENCES tasks(id), project_id INTEGER REFERENCES projects(id), phase TEXT NOT NULL, owner_proc TEXT, payload TEXT NOT NULL, checkpoint TEXT, cancel_requested INTEGER NOT NULL DEFAULT 0);
-CREATE INDEX executions_task ON executions(task_id,id);
-CREATE TABLE execution_steps(execution_id TEXT NOT NULL REFERENCES executions(id), address TEXT NOT NULL, payload TEXT NOT NULL, PRIMARY KEY(execution_id,address));
-CREATE TABLE execution_checks(execution_id TEXT NOT NULL REFERENCES executions(id), criterion_id TEXT NOT NULL, payload TEXT NOT NULL, PRIMARY KEY(execution_id,criterion_id));
-CREATE TABLE trigger_receipts(trigger_id INTEGER NOT NULL REFERENCES schedules(id), event_key TEXT NOT NULL, execution_id TEXT NOT NULL REFERENCES executions(id), PRIMARY KEY(trigger_id,event_key));")?;
+    db.execute_batch("CREATE TABLE IF NOT EXISTS projects(id INTEGER PRIMARY KEY, payload TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS project_context(id INTEGER PRIMARY KEY, project_id INTEGER NOT NULL REFERENCES projects(id), payload TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS project_context_project ON project_context(project_id,id);
+CREATE TABLE IF NOT EXISTS session_projects(session_id TEXT PRIMARY KEY REFERENCES sessions(id), project_id INTEGER NOT NULL REFERENCES projects(id));
+CREATE TABLE IF NOT EXISTS executions(id TEXT PRIMARY KEY, task_id INTEGER NOT NULL REFERENCES tasks(id), project_id INTEGER REFERENCES projects(id), phase TEXT NOT NULL, owner_proc TEXT, payload TEXT NOT NULL, checkpoint TEXT, cancel_requested INTEGER NOT NULL DEFAULT 0);
+CREATE INDEX IF NOT EXISTS executions_task ON executions(task_id,id);
+CREATE TABLE IF NOT EXISTS execution_steps(execution_id TEXT NOT NULL REFERENCES executions(id), address TEXT NOT NULL, payload TEXT NOT NULL, PRIMARY KEY(execution_id,address));
+CREATE TABLE IF NOT EXISTS execution_checks(execution_id TEXT NOT NULL REFERENCES executions(id), criterion_id TEXT NOT NULL, payload TEXT NOT NULL, PRIMARY KEY(execution_id,criterion_id));
+CREATE TABLE IF NOT EXISTS trigger_receipts(trigger_id INTEGER NOT NULL REFERENCES schedules(id), event_key TEXT NOT NULL, execution_id TEXT NOT NULL REFERENCES executions(id), PRIMARY KEY(trigger_id,event_key));")?;
     Ok(())
 }
 
@@ -54,19 +54,19 @@ impl Store {
     }
 
     pub fn execution(&self, id: &str) -> Result<Option<Execution>> {
-        let raw: Option<String> = self.db().query_row("SELECT payload FROM executions WHERE id=?", [id], |r| r.get(0)).optional()?;
+        let raw: Option<String> = self.read().query_row("SELECT payload FROM executions WHERE id=?", [id], |r| r.get(0)).optional()?;
         raw.map(|r| self.open_intelligence(&r)).transpose()
     }
 
     pub fn executions(&self, project_id: Option<i64>, task_id: Option<i64>) -> Result<Vec<Execution>> {
-        let db = self.db();
+        let db = self.read();
         let mut query = db.prepare("SELECT payload FROM executions WHERE (? IS NULL OR project_id=?) AND (? IS NULL OR task_id=?) ORDER BY rowid DESC LIMIT 100")?;
         let rows = query.query_map(params![project_id,project_id,task_id,task_id], |r| r.get::<_,String>(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
         rows.iter().map(|r| self.open_intelligence(r)).collect()
     }
 
     pub fn execution_detail(&self, id: &str) -> Result<Option<ExecutionDetail>> {
-        let mut guard = self.db();
+        let mut guard = self.read();
         let db = guard.transaction()?;
         let raw: Option<String> = db.query_row("SELECT payload FROM executions WHERE id=?",[id],|r|r.get(0)).optional()?;
         let Some(raw) = raw else { return Ok(None) };
@@ -106,21 +106,45 @@ impl Store {
         Ok(execution)
     }
 
-    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn execution_cancelled(&self, id: &str) -> Result<bool> {
-        Ok(self.db().query_row("SELECT cancel_requested FROM executions WHERE id=?", [id], |r| r.get(0))?)
+        Ok(self.read().query_row("SELECT cancel_requested FROM executions WHERE id=?", [id], |r| r.get(0))?)
+    }
+
+    /// A cancelled run stopped a step that had started and recorded no answer: its effect is unknown.
+    pub(crate) fn abandon_cancelled_steps(&self, id: &str) -> Result<()> {
+        let mut db = self.db();
+        let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let rows = {
+            let mut st = tx.prepare("SELECT address,payload FROM execution_steps WHERE execution_id=?")?;
+            let rows = st.query_map([id], |r| Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?)))?.collect::<rusqlite::Result<Vec<_>>>()?;
+            rows
+        };
+        for (address, raw) in rows {
+            let mut step: Checkpoint = self.open_intelligence(&raw)?;
+            if step.phase == crate::intelligence::StepPhase::Running {
+                step.phase = crate::intelligence::StepPhase::Uncertain;
+                tx.execute("UPDATE execution_steps SET payload=? WHERE execution_id=? AND address=?", params![self.seal_intelligence(&step)?,id,address])?;
+            }
+        }
+        tx.commit()?;
+        Ok(())
     }
 
     pub fn cancel_execution(&self, id: &str) -> Result<()> {
         let mut db = self.db();
         let tx = db.transaction()?;
+        self.cancel_execution_in(&tx, id)?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub(super) fn cancel_execution_in(&self, tx: &rusqlite::Transaction, id: &str) -> Result<()> {
         let raw: String = tx.query_row("SELECT payload FROM executions WHERE id=?", [id], |r| r.get(0))?;
         let mut execution: Execution = self.open_intelligence(&raw)?;
         if matches!(execution.phase, ExecutionPhase::Verified | ExecutionPhase::Completed | ExecutionPhase::Cancelled) { bail!(Immutable); }
         execution.phase = ExecutionPhase::Cancelled;
         execution.updated_at = now_ts();
         tx.execute("UPDATE executions SET cancel_requested=1,phase='cancelled',payload=? WHERE id=?", params![self.seal_intelligence(&execution)?,id])?;
-        tx.commit()?;
         Ok(())
     }
 
@@ -153,7 +177,7 @@ impl Store {
     }
 
     pub(crate) fn execution_checkpoint(&self, id: &str) -> Result<Option<serde_json::Value>> {
-        let raw: Option<String> = self.db().query_row("SELECT checkpoint FROM executions WHERE id=?", [id], |r| r.get(0))?;
+        let raw: Option<String> = self.read().query_row("SELECT checkpoint FROM executions WHERE id=?", [id], |r| r.get(0))?;
         raw.map(|r| self.open_intelligence(&r)).transpose()
     }
 
@@ -204,7 +228,7 @@ impl Store {
     }
 
     pub fn session_project(&self, session_id: &str) -> Result<Option<i64>> {
-        Ok(self.db().query_row("SELECT project_id FROM session_projects WHERE session_id=?", [session_id], |r| r.get(0)).optional()?)
+        Ok(self.read().query_row("SELECT project_id FROM session_projects WHERE session_id=?", [session_id], |r| r.get(0)).optional()?)
     }
 
     pub fn update_project(&self, id: i64, name: &str, summary: &str, archived: bool) -> Result<Project> {
@@ -243,12 +267,12 @@ impl Store {
     }
 
     pub fn project(&self, id: i64) -> Result<Option<Project>> {
-        let raw: Option<String> = self.db().query_row("SELECT payload FROM projects WHERE id=?", [id], |r| r.get(0)).optional()?;
+        let raw: Option<String> = self.read().query_row("SELECT payload FROM projects WHERE id=?", [id], |r| r.get(0)).optional()?;
         raw.map(|r| self.open_intelligence(&r)).transpose()
     }
 
     pub fn projects(&self) -> Result<Vec<Project>> {
-        let db = self.db();
+        let db = self.read();
         let mut stmt = db.prepare("SELECT payload FROM projects ORDER BY id DESC LIMIT 100")?;
         let raw = stmt.query_map([], |r| r.get::<_, String>(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
         raw.iter().map(|r| self.open_intelligence(r)).collect()
@@ -271,7 +295,7 @@ impl Store {
     }
 
     pub fn project_context(&self, project_id: i64) -> Result<Vec<ContextEntry>> {
-        let db = self.db();
+        let db = self.read();
         let mut stmt = db.prepare("SELECT payload FROM project_context WHERE project_id=? ORDER BY id LIMIT 100")?;
         let raw = stmt.query_map([project_id], |r| r.get::<_, String>(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
         raw.iter().map(|r| self.open_intelligence(r)).collect()
@@ -375,7 +399,7 @@ impl Store {
 
     /// Every trigger (enabled or not), for the Triggers list.
     pub fn all_triggers(&self) -> Result<Vec<super::Schedule>> {
-        let db = self.db();
+        let db = self.read();
         let mut st = db.prepare(&format!("SELECT {SCHED_COLS} FROM schedules WHERE cron LIKE '@%' ORDER BY id"))?;
         let v = st.query_map([], row_to_schedule)?.collect::<rusqlite::Result<_>>()?;
         Ok(v)
@@ -409,7 +433,7 @@ impl Store {
 
     /// Admitted executions of a trigger that have not been started yet (including after a restart).
     pub(crate) fn admitted_ready(&self, trigger_id: i64) -> Result<Vec<String>> {
-        let db = self.db();
+        let db = self.read();
         let mut st = db.prepare("SELECT e.id FROM trigger_receipts r JOIN executions e ON e.id=r.execution_id WHERE r.trigger_id=? AND e.phase='ready' AND e.cancel_requested=0 ORDER BY e.rowid")?;
         let v = st.query_map([trigger_id], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
         Ok(v)
@@ -417,12 +441,12 @@ impl Store {
 
     /// How many events a trigger has admitted, for evidence and tests.
     pub fn trigger_receipt_count(&self, trigger_id: i64) -> Result<i64> {
-        Ok(self.db().query_row("SELECT COUNT(*) FROM trigger_receipts WHERE trigger_id=?", [trigger_id], |r| r.get(0))?)
+        Ok(self.read().query_row("SELECT COUNT(*) FROM trigger_receipts WHERE trigger_id=?", [trigger_id], |r| r.get(0))?)
     }
 
     /// Executions left running by a process that has exited.
     pub(crate) fn running_execution_ids(&self) -> Result<Vec<String>> {
-        let db = self.db();
+        let db = self.read();
         let mut st = db.prepare("SELECT id FROM executions WHERE phase='running'")?;
         let v = st.query_map([], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
         Ok(v)
@@ -438,6 +462,14 @@ impl std::fmt::Display for Immutable {
     }
 }
 impl std::error::Error for Immutable {}
+
+/// A task cannot be deleted while work plans or triggers still depend on it (HTTP 409).
+#[derive(Debug)]
+pub struct TaskBusy(pub String);
+impl std::fmt::Display for TaskBusy {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { f.write_str(&self.0) }
+}
+impl std::error::Error for TaskBusy {}
 
 pub(crate) fn phase_name(phase: ExecutionPhase) -> String {
     serde_json::to_value(phase).ok().and_then(|v| v.as_str().map(String::from)).unwrap_or_default()
@@ -578,6 +610,113 @@ mod tests {
         assert_eq!(copy.projects().unwrap()[0].name, "New context");
     }
 
+    fn count(store: &Store, sql: &str) -> i64 {
+        store.db().query_row(sql, [], |r| r.get(0)).unwrap()
+    }
+
+    #[test]
+    fn deleting_a_conversation_started_in_a_project_leaves_no_binding() {
+        let store = Store::in_memory().unwrap();
+        let project = store.create_project("Proof", "").unwrap();
+        let session = store.create_session("In a project", "user").unwrap();
+        store.bind_session_project(&session, Some(project.id)).unwrap();
+        store.delete_session(&session).unwrap();
+        assert_eq!(count(&store, "SELECT COUNT(*) FROM session_projects"), 0);
+        assert!(!store.list_sessions(100, true).unwrap().iter().any(|s| s.id == session));
+    }
+
+    #[test]
+    fn deleting_a_task_that_had_a_plan_removes_the_plan_and_its_rows() {
+        let store = Store::in_memory().unwrap();
+        let execution = plan(&store);
+        let keep = plan(&store);
+        store.db().execute("INSERT INTO execution_steps(execution_id,address,payload) VALUES (?,'a','{}')", [&execution.id]).unwrap();
+        store.db().execute("INSERT INTO execution_checks(execution_id,criterion_id,payload) VALUES (?,'c','{}')", [&execution.id]).unwrap();
+        assert_eq!(store.delete_task(execution.task_id).unwrap(), Some(1));
+        assert!(store.execution(&execution.id).unwrap().is_none());
+        assert_eq!(count(&store, "SELECT COUNT(*) FROM execution_steps"), 0);
+        assert_eq!(count(&store, "SELECT COUNT(*) FROM execution_checks"), 0);
+        assert!(store.execution(&keep.id).unwrap().is_some());
+    }
+
+    #[test]
+    fn removing_a_trigger_that_fired_removes_its_receipts() {
+        let store = Store::in_memory().unwrap();
+        let task = store.add_task("Proof", "", 1, None).unwrap();
+        let trigger = store.add_schedule("watch", "@inbox", "automation", 0, "").unwrap();
+        let workflow = crate::workflow::Workflow { steps: vec![] };
+        store.admit_trigger_event(trigger, "event-1", "cursor", "1", task, &workflow, serde_json::json!({}), &[]).unwrap().unwrap();
+        assert_eq!(store.trigger_receipt_count(trigger).unwrap(), 1);
+        assert!(store.remove_schedule(trigger).unwrap());
+        assert_eq!(store.trigger_receipt_count(trigger).unwrap(), 0);
+    }
+
+    fn set_phase(store: &Store, id: &str, phase: &str) {
+        store.db().execute("UPDATE executions SET phase=? WHERE id=?", params![phase, id]).unwrap();
+    }
+
+    #[test]
+    fn a_task_with_a_running_plan_cannot_be_deleted() {
+        let store = Store::in_memory().unwrap();
+        let execution = plan(&store);
+        set_phase(&store, &execution.id, "running");
+        let err = store.delete_task(execution.task_id).unwrap_err();
+        assert!(err.chain().any(|c| c.downcast_ref::<TaskBusy>().is_some()), "{err:#}");
+        assert!(store.execution(&execution.id).unwrap().is_some());
+        assert_eq!(count(&store, "SELECT COUNT(*) FROM tasks"), 1);
+    }
+
+    #[test]
+    fn a_task_with_a_ready_plan_cannot_be_deleted() {
+        let store = Store::in_memory().unwrap();
+        let execution = plan(&store);
+        set_phase(&store, &execution.id, "ready");
+        assert!(store.delete_task(execution.task_id).is_err());
+        assert!(store.execution(&execution.id).unwrap().is_some());
+    }
+
+    #[test]
+    fn deleting_a_task_keeps_a_triggers_deduplication() {
+        let store = Store::in_memory().unwrap();
+        let task = store.add_task("Proof", "", 1, None).unwrap();
+        let trigger = store.add_schedule("watch", "@inbox", "automation", 0, "").unwrap();
+        let workflow = crate::workflow::Workflow { steps: vec![] };
+        let admitted = store.admit_trigger_event(trigger, "event-1", "cursor", "1", task, &workflow, serde_json::json!({}), &[]).unwrap().unwrap();
+        set_phase(&store, &admitted.id, "completed");
+        assert!(store.delete_task(task).is_err());
+        assert_eq!(store.trigger_receipt_count(trigger).unwrap(), 1);
+        assert!(store.admit_trigger_event(trigger, "event-1", "cursor", "1", task, &workflow, serde_json::json!({}), &[]).unwrap().is_none());
+    }
+
+    #[test]
+    fn removing_a_trigger_closes_its_ready_executions() {
+        let store = Store::in_memory().unwrap();
+        let task = store.add_task("Proof", "", 1, None).unwrap();
+        let trigger = store.add_schedule("watch", "@inbox", "automation", 0, "").unwrap();
+        let workflow = crate::workflow::Workflow { steps: vec![] };
+        let admitted = store.admit_trigger_event(trigger, "event-1", "cursor", "1", task, &workflow, serde_json::json!({}), &[]).unwrap().unwrap();
+        assert!(store.remove_schedule(trigger).unwrap());
+        assert_eq!(count(&store, "SELECT COUNT(*) FROM executions WHERE phase='ready'"), 0);
+        assert_eq!(store.execution(&admitted.id).unwrap().unwrap().phase, ExecutionPhase::Cancelled);
+        assert!(store.delete_task(task).is_ok());
+    }
+
+    #[test]
+    fn deleting_a_task_removes_its_work_plan_conversations_unless_pinned() {
+        let store = Store::in_memory().unwrap();
+        let project = store.create_project("Proof", "").unwrap();
+        let task = store.add_task("Proof", "", 1, None).unwrap();
+        let wf = || crate::workflow::Workflow { steps: vec![] };
+        let gone = store.create_execution(task, Some(project.id), wf(), serde_json::json!({}), vec![]).unwrap();
+        let kept = store.create_execution(task, Some(project.id), wf(), serde_json::json!({}), vec![]).unwrap();
+        store.set_session_flag(&kept.session_id, SessionFlag::Pinned, true).unwrap();
+        assert_eq!(store.delete_task(task).unwrap(), Some(2));
+        let sessions = store.list_sessions(100, true).unwrap();
+        assert!(!sessions.iter().any(|s| s.id == gone.session_id));
+        assert!(sessions.iter().any(|s| s.id == kept.session_id));
+        assert_eq!(count(&store, "SELECT COUNT(*) FROM session_projects"), 1);
+    }
+
     #[test]
     fn invalid_project_input_creates_nothing() {
         let store = Store::in_memory().unwrap();
@@ -586,3 +725,7 @@ mod tests {
         assert!(store.projects().unwrap().is_empty());
     }
 }
+
+#[cfg(test)]
+#[path = "../bug_props/store_intelligence.rs"]
+mod bug_properties;

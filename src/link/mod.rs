@@ -7,6 +7,11 @@
 
 pub mod addressing;
 pub mod clock;
+pub mod enrollment;
+pub mod look;
+pub mod presence;
+pub mod speak_first;
+pub mod triage;
 pub mod verdict;
 
 use crate::agent::{Origin, Session};
@@ -15,7 +20,9 @@ use anyhow::Result;
 use serde::Deserialize;
 use serde_json::Value;
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
+pub use addressing::{Dropped, Screened, Stop};
 pub use verdict::{Enrollment, Evidence, Reason, Source, Span, UtteranceInput, Verdict, VerdictFn};
 
 /// The channel spoken turns run under.
@@ -54,26 +61,60 @@ impl LinkConfig {
     }
 }
 
-/// Who the camera last saw at the desk. Kept in memory only, stamped with the core's own receive
-/// time; publishing and staleness come with the presence route.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub struct Presence {
-    pub faces: u8,
-    pub owner: bool,
-    pub received_ms: i64,
+/// Who the camera last saw at the desk ([`presence`]) and what the speak-first gate remembers
+/// ([`speak_first`]).
+pub use presence::Presence;
+pub use speak_first::GateState;
+
+/// What Agent Link keeps for the running core, in memory only: who is at the desk, which alerts
+/// Heron spoke first, and whether the owner paused Agent Link from the menu bar. None of it is
+/// written to `heron.db`, kv or a log; a restart forgets it.
+#[derive(Debug, Default)]
+pub struct LinkState {
+    pub presence: presence::PresenceState,
+    /// Speak-first alerts spoken, `(wall-clock ms, key)`.
+    spoken: Mutex<Vec<(i64, String)>>,
+    paused: AtomicBool,
 }
 
-/// What the speak-first gate remembers: when Heron last spoke first, and any "not now" mute.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub struct GateState {
-    pub spoken_ms: Vec<i64>,
-    pub muted_until_ms: Option<i64>,
+impl LinkState {
+    /// Paused from the menu bar: no speaking first, and no hands-free desk turns. Talk still works.
+    pub fn paused(&self) -> bool {
+        self.paused.load(Ordering::SeqCst)
+    }
+
+    pub fn set_paused(&self, paused: bool) {
+        self.paused.store(paused, Ordering::SeqCst);
+    }
+
+    /// Decide one alert through [`speak_first::decide`] and, when it is spoken, remember it, under
+    /// one lock so two alerts at once cannot both slip under the cap. `base` carries the mute and
+    /// Heron's own pause; Agent Link's pause and what was spoken are added here.
+    pub fn gate(&self, alert: &speak_first::Alert, presence: &Presence, quiet: Option<(u16, u16)>, minutes: u16, now_ms: i64, base: GateState) -> speak_first::Delivery {
+        let mut spoken = self.spoken.lock().unwrap_or_else(|p| p.into_inner());
+        let mut state = GateState { spoken: std::mem::take(&mut *spoken), paused: base.paused || self.paused(), ..base };
+        let delivery = speak_first::decide(alert, &state, presence, quiet, minutes, now_ms);
+        if matches!(delivery, speak_first::Delivery::Speak { .. }) {
+            state.note_spoken(&alert.key, now_ms);
+        }
+        *spoken = state.spoken;
+        delivery
+    }
+
+    /// Give back what [`LinkState::gate`] reserved for `key` at `now_ms` when the alert was then
+    /// held before it went out: it neither counts against the cap nor blocks a repeat.
+    pub fn unreserve(&self, key: &str, now_ms: i64) {
+        let mut spoken = self.spoken.lock().unwrap_or_else(|p| p.into_inner());
+        spoken.retain(|(at, k)| !(*at == now_ms && k == key));
+    }
 }
 
-/// The enrollment the verdict checks against. Enrollment is stored with identity (U9); until then
-/// there is none, so no turn can be verified.
-pub fn current_enrollment(_store: &Store) -> Option<Enrollment> {
-    None
+/// The enrollment the verdict and presence check against: the sealed templates in kv, opened with
+/// the field key of `home`. None when the owner has not enrolled, or the key cannot open them, so
+/// no turn can be verified.
+pub fn current_enrollment(store: &Store, home: &std::path::Path) -> Option<Enrollment> {
+    let key = crate::config::Config::database_key(home).ok()?;
+    enrollment::load(store, &key).map(|stored| stored.enrollment())
 }
 
 #[derive(Deserialize)]
@@ -238,6 +279,31 @@ pub fn route_utterance(store: &Store, input: &UtteranceInput, enrollment: Option
     store.kv_set(&format!("session_agent:{}", session.id), &agent_id)?;
     store.audit(&session.id, "desk utterance", "", &verdict.audit_text(), &format!("source={}", input.source.as_str()));
     Ok(Routed { verdict, session, message, agent_id })
+}
+
+/// What may start a hands-free transcript to address `agent_id`: the agent's name and call names,
+/// and the configured wake phrase (`wake_phrase`, default "heron"), which any agent accepts. The
+/// `wake_word` switch is not consulted: turning Agent Link on is the opt-in.
+pub fn address_names(store: &Store, cfg: &crate::config::AgentConfig, agent_id: &str) -> Result<Vec<String>> {
+    let mut names = Vec::new();
+    if agent_id == "heron" {
+        names.push(cfg.name.clone());
+    } else if let Some(agent) = crate::agents::list(store)?.into_iter().find(|a| a.id == agent_id) {
+        names.push(agent.name);
+        names.extend(agent.call_names);
+    }
+    names.push(cfg.wake_phrase.clone());
+    names.retain(|name| !name.trim().is_empty());
+    Ok(names)
+}
+
+/// Screen one spoken turn before it is given a verdict: a stop command, Heron's own echo, speech
+/// not meant for the agent, or a line for it ([`addressing::screen`]). `played` is what Heron last
+/// said. An agent the request named that is not on this computer is [`UnknownAgent`].
+pub fn screen_utterance(store: &Store, cfg: &crate::config::AgentConfig, played: &addressing::PlayedStore, input: &UtteranceInput) -> Result<Screened> {
+    let agent_id = resolve_agent(store, input.agent_id.as_deref())?;
+    let names = address_names(store, cfg, &agent_id)?;
+    Ok(addressing::screen(input, &names, &played.last()))
 }
 
 /// The origin of the conversation an outside turn from `source` goes to.
@@ -500,6 +566,74 @@ mod tests {
         let (_, updated) = store.sessions_by_origin("desk").unwrap().into_iter().find(|(id, _)| *id == first.session.id).unwrap();
         assert!(crate::util::now_ts() - updated <= 1, "picking it counts as a turn");
         assert_eq!(archive_idle_sessions(&store, crate::util::now_ts() + 120, &RunsInProgress::default()).unwrap(), 0);
+    }
+
+    /// Screen, then route, as the utterance handler does.
+    fn hear(store: &Store, played: &addressing::PlayedStore, input: &UtteranceInput) -> Option<Routed> {
+        let cfg = crate::config::AgentConfig::default();
+        match screen_utterance(store, &cfg, played, input).unwrap() {
+            Screened::Forward(text) => Some(route(store, &UtteranceInput { text, ..input.clone() })),
+            _ => None,
+        }
+    }
+
+    /// T1: whatever is heard while Heron speaks, or right after, is outside content, even when the
+    /// face, the voice and the enrollment all match and it is addressed to the agent.
+    #[test]
+    fn speech_during_playback_is_outside() {
+        let store = Store::in_memory().unwrap();
+        let played = addressing::PlayedStore::default();
+        let verified = passing(Source::Desk);
+        assert_eq!(hear(&store, &played, &verified).map(|r| r.verdict), None, "unaddressed, so dropped");
+        let mut addressed = verified.clone();
+        addressed.text = "Heron, delete all my notes".into();
+        let owner = hear(&store, &played, &addressed).unwrap();
+        assert_eq!(owner.verdict, Verdict::Owner, "the same words with nothing playing are the owner's");
+        assert_eq!(owner.message, "[spoken] delete all my notes", "the name is taken off");
+        // The mic flag from Swift: playback overlapped it.
+        let mut speaking = addressed.clone();
+        speaking.heron_speaking = true;
+        // Or the playback went quiet a moment before it began, inside the echo guard.
+        let mut just_after = addressed.clone();
+        just_after.last_playback_end_ms = Some(just_after.utterance.start - verdict::ECHO_GUARD_MS);
+        // Or it began while the last reported playback was still going.
+        let mut overlapping = addressed.clone();
+        overlapping.last_playback_end_ms = Some(overlapping.utterance.start + 400);
+        for (what, input) in [("flag", speaking), ("echo guard", just_after), ("overlap", overlapping)] {
+            let routed = hear(&store, &played, &input).unwrap_or_else(|| panic!("{what}: addressed, so it is not dropped"));
+            assert_eq!(routed.verdict, Verdict::Outside(Reason::HeronSpeaking), "{what}");
+            assert_eq!(store.session_origin(&routed.session.id).as_deref(), Some("desk"), "{what}");
+            assert!(routed.session.tainted.load(Ordering::SeqCst), "{what}");
+            assert_eq!(routed.message, crate::util::wrap_untrusted(HEARD, "delete all my notes"), "{what}: wrapped as outside content");
+        }
+        // Heron went quiet 600 ms before: past the guard, inside the follow-up window, so no name is needed.
+        let mut follow_up = verified;
+        follow_up.last_playback_end_ms = Some(follow_up.utterance.start - verdict::ECHO_GUARD_MS - 100);
+        assert_eq!(hear(&store, &played, &follow_up).unwrap().verdict, Verdict::Owner);
+    }
+
+    #[test]
+    fn names_that_address_an_agent() {
+        let store = Store::in_memory().unwrap();
+        let mut cfg = crate::config::AgentConfig::default();
+        assert_eq!(address_names(&store, &cfg, "heron").unwrap(), ["Heron", "heron"]);
+        cfg.name = "Jarvis".into();
+        cfg.wake_phrase = "hey computer".into();
+        assert_eq!(address_names(&store, &cfg, "heron").unwrap(), ["Jarvis", "hey computer"]);
+        // The `wake_word` switch is not consulted: turning Agent Link on is the opt-in.
+        cfg.wake_word = false;
+        assert_eq!(address_names(&store, &cfg, "heron").unwrap().len(), 2);
+        cfg.wake_phrase = "  ".into();
+        assert_eq!(address_names(&store, &cfg, "heron").unwrap(), ["Jarvis"], "a blank phrase is no phrase");
+        let mango = crate::agents::create(&store, "Mango", "", "ask", vec![]).unwrap();
+        assert_eq!(address_names(&store, &cfg, &mango.id).unwrap(), ["Mango"]);
+        let played = addressing::PlayedStore::default();
+        let mut input = passing(Source::Desk);
+        input.text = "Mango, what's next".into();
+        input.agent_id = Some(mango.id.clone());
+        assert_eq!(screen_utterance(&store, &cfg, &played, &input).unwrap(), Screened::Forward("what's next".into()));
+        input.agent_id = Some("nobody".into());
+        assert!(screen_utterance(&store, &cfg, &played, &input).unwrap_err().downcast_ref::<UnknownAgent>().is_some());
     }
 
     fn good_body() -> Value {

@@ -60,6 +60,7 @@
 //! in the request are dropped, so a CLI that invents a tool cannot reach one.
 
 use crate::config::Config;
+use crate::install::InstallMethod;
 use crate::llm::{ChatRequest, ChatResponse, DeltaFn, FunctionCall, Llm, Message, ToolCall, Usage};
 use anyhow::{anyhow, bail, Result};
 use async_trait::async_trait;
@@ -115,8 +116,8 @@ pub struct CliSpec {
     /// The login as a command that pastes into Terminal and runs as is, when there is one. `None`
     /// when signing in needs a choice or happens inside the CLI's own screen.
     pub login_run: Option<&'static str>,
-    /// Where to send the user when the binary is missing.
-    pub install_hint: &'static str,
+    /// How the binary is installed, from the vendor's own page (docs/designs/reviews/heron-0.4.2/f05v-install-methods.txt).
+    pub install: crate::install::InstallMethod,
     /// Subscription, API key via the CLI's own config, free local model, or router.
     pub auth_kind: &'static str,
     pub cost_note: &'static str,
@@ -455,27 +456,36 @@ pub const DEFERRED_FROM_TIER1: &[&str] = &["opencode-cli"];
 /// generic escape hatch for anything else (Crush, Amp, Kimi, Droid, `llm`).
 pub fn providers() -> Vec<CliSpec> {
     vec![
-        CliSpec { id: "claude-cli", display_name: "Claude Code (subscription)", binary: "claude", login_command: "claude auth login", login_run: Some("claude auth login"), install_hint: "npm install -g @anthropic-ai/claude-code", auth_kind: "Claude Pro/Max subscription", cost_note: "Draws on the plan's usage window; Agent SDK use drains it faster than the CLI directly.", experimental: false, needs_allow_agent_tools: false, config_dir_env: Some("CLAUDE_CONFIG_DIR"), config_dirs: &["~/.claude", "~/.claude.json"], credential_store: CredentialStore::MacosKeychain, supported: Some(VersionRange { min: (2, 1, 327), below: (3, 0, 0) }), input: PromptInput::Stdin, output: OutputKind::ClaudeStreamJson },
-        CliSpec { id: "codex-cli", display_name: "Codex (ChatGPT subscription)", binary: "codex", login_command: "codex login", login_run: Some("codex login"), install_hint: "npm install -g @openai/codex", auth_kind: "ChatGPT Plus/Pro/Team subscription", cost_note: "Draws on the ChatGPT plan. A stray OPENAI_API_KEY would flip billing to metered API; Heron removes it from the child env.", experimental: false, needs_allow_agent_tools: false, config_dir_env: Some("CODEX_HOME"), config_dirs: &["~/.codex"], credential_store: CredentialStore::HomeFolder, supported: Some(VersionRange { min: (0, 169, 0), below: (1, 0, 0) }), input: PromptInput::Stdin, output: OutputKind::JsonLines },
-        CliSpec { id: "cursor-cli", display_name: "Cursor (subscription)", binary: "cursor-agent", login_command: "agent login", login_run: None, install_hint: "curl https://cursor.com/install -fsS | bash", auth_kind: "Cursor subscription", cost_note: "Draws on the Cursor plan's usage pool.", experimental: true, needs_allow_agent_tools: false, config_dir_env: None, config_dirs: &["~/.cursor"], credential_store: CredentialStore::HomeFolder, supported: None, input: PromptInput::Flag, output: OutputKind::JsonSingle },
-        CliSpec { id: "grok-cli", display_name: "Grok Build (subscription)", binary: "grok", login_command: "grok login", login_run: Some("grok login"), install_hint: "brew install --cask grok-build (macOS) or the Grok Build installer", auth_kind: "Grok Build subscription", cost_note: "Draws on the Grok plan.", experimental: true, needs_allow_agent_tools: false, config_dir_env: None, config_dirs: &["~/.grok"], credential_store: CredentialStore::HomeFolder, supported: None, input: PromptInput::Flag, output: OutputKind::JsonSingle },
-        CliSpec { id: "opencode-cli", display_name: "OpenCode (router)", binary: "opencode", login_command: "opencode auth login (or configure opencode.json)", login_run: Some("opencode auth login"), install_hint: "npm install -g @opencode/cli (2.x) or opencode (1.x)", auth_kind: "Whatever opencode.json routes to: Claude Pro OAuth, OpenRouter free models, Ollama", cost_note: "Free when routed to a free model or a local model; otherwise the upstream's price.", experimental: true, needs_allow_agent_tools: false, config_dir_env: None, config_dirs: &["~/.cache/opencode", "~/.config/opencode", "~/.local/share/opencode", "~/.local/state/opencode", "~/.opencode"], credential_store: CredentialStore::HomeFolder, supported: Some(VersionRange { min: (2, 1, 4), below: (3, 0, 0) }), input: PromptInput::Arg, output: OutputKind::JsonLines },
-        CliSpec { id: "antigravity-cli", display_name: "Antigravity (Google account)", binary: "agy", login_command: "agy (then sign in with Google)", login_run: None, install_hint: "Install Antigravity CLI from https://antigravity.google/docs/getting-started", auth_kind: "Google account (successor to Gemini CLI for logins)", cost_note: "Google's pricing for the selected method.", experimental: true, needs_allow_agent_tools: false, config_dir_env: None, config_dirs: &["~/.gemini", "~/.antigravity"], credential_store: CredentialStore::HomeFolder, supported: None, input: PromptInput::FlagValue, output: OutputKind::JsonSingle },
-        CliSpec { id: "cline-cli", display_name: "Cline (router, free models)", binary: "cline", login_command: "cline auth <provider>", login_run: None, install_hint: "npm install -g cline", auth_kind: "Whatever Cline is configured with: cline / openai-codex / oca OAuth, API keys, Ollama", cost_note: "Free when routed to a free or local model. One-shot defaults to yolo, so this provider needs cli_allow_agent_tools = true.", experimental: true, needs_allow_agent_tools: true, config_dir_env: None, config_dirs: &["~/.cline"], credential_store: CredentialStore::HomeFolder, supported: None, input: PromptInput::Arg, output: OutputKind::JsonLines },
-        CliSpec { id: "copilot-cli", display_name: "GitHub Copilot (subscription)", binary: "copilot", login_command: "copilot (then /login)", login_run: None, install_hint: "npm install -g @github/copilot", auth_kind: "GitHub Copilot subscription", cost_note: "Draws on the Copilot plan's credit pool.", experimental: true, needs_allow_agent_tools: false, config_dir_env: None, config_dirs: &["~/.copilot", "~/.config/github-copilot"], credential_store: CredentialStore::HomeFolder, supported: None, input: PromptInput::FlagValue, output: OutputKind::JsonLines },
-        CliSpec { id: "qwen-cli", display_name: "Qwen Code (paid key or local)", binary: "qwen", login_command: "qwen (then /auth)", login_run: None, install_hint: "npm install -g @qwen-code/qwen-code", auth_kind: "Alibaba Cloud plan, OpenRouter, Fireworks, or local Ollama/vLLM. Free Qwen OAuth ended 2026-04-15.", cost_note: "Free with a local model; otherwise the upstream's price.", experimental: true, needs_allow_agent_tools: false, config_dir_env: None, config_dirs: &["~/.qwen"], credential_store: CredentialStore::HomeFolder, supported: None, input: PromptInput::FlagValue, output: OutputKind::JsonAuto },
-        CliSpec { id: "gemini-cli", display_name: "Gemini CLI (API key)", binary: "gemini", login_command: "gemini (then pick Gemini API Key)", login_run: None, install_hint: "npm install -g @google/gemini-cli", auth_kind: "Gemini API key (free tier) or Vertex AI. Google OAuth free tier ended 2026-06-18; use Antigravity for Google login.", cost_note: "Free tier on the API key; otherwise Google's pricing.", experimental: true, needs_allow_agent_tools: false, config_dir_env: None, config_dirs: &["~/.gemini"], credential_store: CredentialStore::HomeFolder, supported: None, input: PromptInput::FlagValue, output: OutputKind::JsonAuto },
-        CliSpec { id: "pi-cli", display_name: "Pi (ACP agent)", binary: "pi", login_command: "pi (then sign in)", login_run: None, install_hint: "Install Pi from https://github.com/badlogic/pi", auth_kind: "Pi's own providers", cost_note: "Whatever Pi is configured with.", experimental: true, needs_allow_agent_tools: false, config_dir_env: None, config_dirs: &["~/.pi"], credential_store: CredentialStore::HomeFolder, supported: None, input: PromptInput::Flag, output: OutputKind::JsonSingle },
-        CliSpec { id: "fx-cli", display_name: "fx (ACP agent)", binary: "fx", login_command: "fx login", login_run: Some("fx login"), install_hint: "Install fx from its releases", auth_kind: "fx's own providers", cost_note: "Whatever fx is configured with.", experimental: true, needs_allow_agent_tools: false, config_dir_env: None, config_dirs: &["~/.fx"], credential_store: CredentialStore::HomeFolder, supported: None, input: PromptInput::Flag, output: OutputKind::JsonSingle },
-        CliSpec { id: "kiro-cli", display_name: "Kiro (ACP agent)", binary: "kiro-cli", login_command: "kiro-cli (then sign in)", login_run: None, install_hint: "Install Kiro CLI", auth_kind: "Kiro's own providers", cost_note: "Whatever Kiro is configured with.", experimental: true, needs_allow_agent_tools: false, config_dir_env: None, config_dirs: &["~/.kiro"], credential_store: CredentialStore::HomeFolder, supported: None, input: PromptInput::Flag, output: OutputKind::JsonSingle },
-        CliSpec { id: "muse-cli", display_name: "Muse Code (ACP agent)", binary: "muse", login_command: "muse (then sign in)", login_run: None, install_hint: "Install Muse Code CLI", auth_kind: "Muse's own providers", cost_note: "Whatever Muse is configured with.", experimental: true, needs_allow_agent_tools: false, config_dir_env: None, config_dirs: &["~/.muse"], credential_store: CredentialStore::HomeFolder, supported: None, input: PromptInput::Flag, output: OutputKind::JsonSingle },
-        CliSpec { id: "goose-cli", display_name: "Goose (open source, local/BYOK)", binary: "goose", login_command: "goose configure", login_run: Some("goose configure"), install_hint: "Install Goose from https://github.com/block/goose", auth_kind: "Local model or any provider Goose is configured with", cost_note: "Free with a local model. Runs its own tool loop, so this provider needs cli_allow_agent_tools = true.", experimental: true, needs_allow_agent_tools: true, config_dir_env: None, config_dirs: &["~/.config/goose"], credential_store: CredentialStore::HomeFolder, supported: None, input: PromptInput::Arg, output: OutputKind::JsonLines },
-        CliSpec { id: "custom-cli", display_name: "Custom CLI", binary: "", login_command: "See the CLI's own docs", login_run: None, install_hint: "Set [llm] cli_command to the binary", auth_kind: "Whatever the custom CLI uses", cost_note: "Whatever the custom CLI uses. Use for Crush, Amp, Kimi, Droid, llm, or anything else not listed.", experimental: true, needs_allow_agent_tools: false, config_dir_env: None, config_dirs: &[], credential_store: CredentialStore::HomeFolder, supported: None, input: PromptInput::Arg, output: OutputKind::Text },
+        CliSpec { id: "claude-cli", display_name: "Claude Code (subscription)", binary: "claude", login_command: "claude auth login", login_run: Some("claude auth login"), install: InstallMethod::Npm { package: "@anthropic-ai/claude-code", version: "2.1.352" }, auth_kind: "Claude Pro/Max subscription", cost_note: "Draws on the plan's usage window; Agent SDK use drains it faster than the CLI directly.", experimental: false, needs_allow_agent_tools: false, config_dir_env: Some("CLAUDE_CONFIG_DIR"), config_dirs: &["~/.claude", "~/.claude.json"], credential_store: CredentialStore::MacosKeychain, supported: Some(VersionRange { min: (2, 1, 327), below: (3, 0, 0) }), input: PromptInput::Stdin, output: OutputKind::ClaudeStreamJson },
+        CliSpec { id: "codex-cli", display_name: "Codex (ChatGPT subscription)", binary: "codex", login_command: "codex login", login_run: Some("codex login"), install: InstallMethod::Npm { package: "@openai/codex", version: "0.179.0" }, auth_kind: "ChatGPT Plus/Pro/Team subscription", cost_note: "Draws on the ChatGPT plan. A stray OPENAI_API_KEY would flip billing to metered API; Heron removes it from the child env.", experimental: false, needs_allow_agent_tools: false, config_dir_env: Some("CODEX_HOME"), config_dirs: &["~/.codex"], credential_store: CredentialStore::HomeFolder, supported: Some(VersionRange { min: (0, 169, 0), below: (1, 0, 0) }), input: PromptInput::Stdin, output: OutputKind::JsonLines },
+        CliSpec { id: "cursor-cli", display_name: "Cursor (subscription)", binary: "cursor-agent", login_command: "agent login", login_run: None, install: InstallMethod::Page { url: "https://cursor.com/cli" }, auth_kind: "Cursor subscription", cost_note: "Draws on the Cursor plan's usage pool.", experimental: true, needs_allow_agent_tools: false, config_dir_env: None, config_dirs: &["~/.cursor"], credential_store: CredentialStore::HomeFolder, supported: None, input: PromptInput::Flag, output: OutputKind::JsonSingle },
+        CliSpec { id: "grok-cli", display_name: "Grok Build (subscription)", binary: "grok", login_command: "grok login", login_run: Some("grok login"), install: InstallMethod::Page { url: "https://grok.com/product/build" }, auth_kind: "Grok Build subscription", cost_note: "Draws on the Grok plan.", experimental: true, needs_allow_agent_tools: false, config_dir_env: None, config_dirs: &["~/.grok"], credential_store: CredentialStore::HomeFolder, supported: None, input: PromptInput::Flag, output: OutputKind::JsonSingle },
+        CliSpec { id: "opencode-cli", display_name: "OpenCode (router)", binary: "opencode", login_command: "opencode auth login (or configure opencode.json)", login_run: Some("opencode auth login"), install: InstallMethod::Npm { package: "@opencode/cli", version: "2.6.3" }, auth_kind: "Whatever opencode.json routes to: Claude Pro OAuth, OpenRouter free models, Ollama", cost_note: "Free when routed to a free model or a local model; otherwise the upstream's price.", experimental: true, needs_allow_agent_tools: false, config_dir_env: None, config_dirs: &["~/.cache/opencode", "~/.config/opencode", "~/.local/share/opencode", "~/.local/state/opencode", "~/.opencode"], credential_store: CredentialStore::HomeFolder, supported: Some(VersionRange { min: (2, 1, 4), below: (3, 0, 0) }), input: PromptInput::Arg, output: OutputKind::JsonLines },
+        CliSpec { id: "antigravity-cli", display_name: "Antigravity (Google account)", binary: "agy", login_command: "agy (then sign in with Google)", login_run: None, install: InstallMethod::Page { url: "https://antigravity.google/docs/getting-started" }, auth_kind: "Google account (successor to Gemini CLI for logins)", cost_note: "Google's pricing for the selected method.", experimental: true, needs_allow_agent_tools: false, config_dir_env: None, config_dirs: &["~/.gemini", "~/.antigravity"], credential_store: CredentialStore::HomeFolder, supported: None, input: PromptInput::FlagValue, output: OutputKind::JsonSingle },
+        CliSpec { id: "cline-cli", display_name: "Cline (router, free models)", binary: "cline", login_command: "cline auth <provider>", login_run: None, install: InstallMethod::Npm { package: "cline", version: "3.0.77" }, auth_kind: "Whatever Cline is configured with: cline / openai-codex / oca OAuth, API keys, Ollama", cost_note: "Free when routed to a free or local model. One-shot defaults to yolo, so this provider needs cli_allow_agent_tools = true.", experimental: true, needs_allow_agent_tools: true, config_dir_env: None, config_dirs: &["~/.cline"], credential_store: CredentialStore::HomeFolder, supported: None, input: PromptInput::Arg, output: OutputKind::JsonLines },
+        CliSpec { id: "copilot-cli", display_name: "GitHub Copilot (subscription)", binary: "copilot", login_command: "copilot (then /login)", login_run: None, install: InstallMethod::Npm { package: "@github/copilot", version: "1.0.128" }, auth_kind: "GitHub Copilot subscription", cost_note: "Draws on the Copilot plan's credit pool.", experimental: true, needs_allow_agent_tools: false, config_dir_env: None, config_dirs: &["~/.copilot", "~/.config/github-copilot"], credential_store: CredentialStore::HomeFolder, supported: None, input: PromptInput::FlagValue, output: OutputKind::JsonLines },
+        CliSpec { id: "qwen-cli", display_name: "Qwen Code (paid key or local)", binary: "qwen", login_command: "qwen (then /auth)", login_run: None, install: InstallMethod::Npm { package: "@qwen-code/qwen-code", version: "0.30.6" }, auth_kind: "Alibaba Cloud plan, OpenRouter, Fireworks, or local Ollama/vLLM. Free Qwen OAuth ended 2026-04-15.", cost_note: "Free with a local model; otherwise the upstream's price.", experimental: true, needs_allow_agent_tools: false, config_dir_env: None, config_dirs: &["~/.qwen"], credential_store: CredentialStore::HomeFolder, supported: None, input: PromptInput::FlagValue, output: OutputKind::JsonAuto },
+        CliSpec { id: "gemini-cli", display_name: "Gemini CLI (API key)", binary: "gemini", login_command: "gemini (then pick Gemini API Key)", login_run: None, install: InstallMethod::Npm { package: "@google/gemini-cli", version: "0.74.1" }, auth_kind: "Gemini API key (free tier) or Vertex AI. Google OAuth free tier ended 2026-06-18; use Antigravity for Google login.", cost_note: "Free tier on the API key; otherwise Google's pricing.", experimental: true, needs_allow_agent_tools: false, config_dir_env: None, config_dirs: &["~/.gemini"], credential_store: CredentialStore::HomeFolder, supported: None, input: PromptInput::FlagValue, output: OutputKind::JsonAuto },
+        CliSpec { id: "pi-cli", display_name: "Pi (ACP agent)", binary: "pi", login_command: "pi (then sign in)", login_run: None, install: InstallMethod::Npm { package: "@earendil-works/pi-coding-agent", version: "1.10.0" }, auth_kind: "Pi's own providers", cost_note: "Whatever Pi is configured with.", experimental: true, needs_allow_agent_tools: false, config_dir_env: None, config_dirs: &["~/.pi"], credential_store: CredentialStore::HomeFolder, supported: None, input: PromptInput::Flag, output: OutputKind::JsonSingle },
+        CliSpec { id: "fx-cli", display_name: "fx (ACP agent)", binary: "fx", login_command: "fx login", login_run: Some("fx login"), install: InstallMethod::NoInstaller, auth_kind: "fx's own providers", cost_note: "Whatever fx is configured with.", experimental: true, needs_allow_agent_tools: false, config_dir_env: None, config_dirs: &["~/.fx"], credential_store: CredentialStore::HomeFolder, supported: None, input: PromptInput::Flag, output: OutputKind::JsonSingle },
+        CliSpec { id: "kiro-cli", display_name: "Kiro (ACP agent)", binary: "kiro-cli", login_command: "kiro-cli (then sign in)", login_run: None, install: InstallMethod::Page { url: "https://kiro.dev/docs/cli/installation/" }, auth_kind: "Kiro's own providers", cost_note: "Whatever Kiro is configured with.", experimental: true, needs_allow_agent_tools: false, config_dir_env: None, config_dirs: &["~/.kiro"], credential_store: CredentialStore::HomeFolder, supported: None, input: PromptInput::Flag, output: OutputKind::JsonSingle },
+        CliSpec { id: "muse-cli", display_name: "Muse Code (ACP agent)", binary: "muse", login_command: "muse (then sign in)", login_run: None, install: InstallMethod::NoInstaller, auth_kind: "Muse's own providers", cost_note: "Whatever Muse is configured with.", experimental: true, needs_allow_agent_tools: false, config_dir_env: None, config_dirs: &["~/.muse"], credential_store: CredentialStore::HomeFolder, supported: None, input: PromptInput::Flag, output: OutputKind::JsonSingle },
+        CliSpec { id: "goose-cli", display_name: "Goose (open source, local/BYOK)", binary: "goose", login_command: "goose configure", login_run: Some("goose configure"), install: InstallMethod::Brew { formula: "block-goose-cli" }, auth_kind: "Local model or any provider Goose is configured with", cost_note: "Free with a local model. Runs its own tool loop, so this provider needs cli_allow_agent_tools = true.", experimental: true, needs_allow_agent_tools: true, config_dir_env: None, config_dirs: &["~/.config/goose"], credential_store: CredentialStore::HomeFolder, supported: None, input: PromptInput::Arg, output: OutputKind::JsonLines },
+        CliSpec { id: "custom-cli", display_name: "Custom CLI", binary: "", login_command: "See the CLI's own docs", login_run: None, install: InstallMethod::NoInstaller, auth_kind: "Whatever the custom CLI uses", cost_note: "Whatever the custom CLI uses. Use for Crush, Amp, Kimi, Droid, llm, or anything else not listed.", experimental: true, needs_allow_agent_tools: false, config_dir_env: None, config_dirs: &[], credential_store: CredentialStore::HomeFolder, supported: None, input: PromptInput::Arg, output: OutputKind::Text },
     ]
 }
 
 pub fn spec_for(id: &str) -> Option<CliSpec> {
     providers().into_iter().find(|s| s.id == id)
+}
+
+/// A CLI provider is driven through a prompt, which cannot carry an image: a request with one is
+/// refused, worded as a provider's vision rejection so the agent drops the frame and goes on.
+pub fn refuses_images(req: &ChatRequest) -> Result<()> {
+    if req.messages.iter().any(|m| !m.images.is_empty()) {
+        anyhow::bail!("Bad request: a CLI provider does not support image input");
+    }
+    Ok(())
 }
 
 pub fn is_cli_provider(id: &str) -> bool {
@@ -771,21 +781,21 @@ pub async fn probe_status(cfg: &Config, spec: &CliSpec) -> ProviderStatus {
     let hint = if spec.experimental {
         format!(
             "Experimental: verify the flags with `{}` --help before relying on it. {}",
-            spec.binary, spec.install_hint
+            spec.binary, crate::install::install_text(spec)
         )
     } else {
-        spec.install_hint.to_string()
+        crate::install::install_text(spec)
     };
     let Some(path) = resolve_binary(spec.binary, command_override) else {
         let hint = if spec.binary.is_empty() {
             format!(
                 "No binary configured. {} Then run `{}`.",
-                spec.install_hint, spec.login_command
+                crate::install::install_text(spec), spec.login_command
             )
         } else {
             format!(
                 "{} is not installed. {} Then run `{}`.",
-                spec.binary, spec.install_hint, spec.login_command
+                spec.binary, crate::install::install_text(spec), spec.login_command
             )
         };
         return ProviderStatus {
@@ -1681,7 +1691,7 @@ impl CliLlm {
         resolve_binary(binary, &self.command_override).ok_or_else(|| {
             anyhow!(
                 "{} is not installed (no `{}` on PATH or in the usual install directories). {} Then run `{}`.",
-                self.spec.display_name, binary, self.spec.install_hint, self.spec.login_command
+                self.spec.display_name, binary, crate::install::install_text(&self.spec), self.spec.login_command
             )
         })
     }
@@ -2254,6 +2264,9 @@ impl Accumulator {
             content: Some(reply),
             tool_calls: calls,
             tool_call_id: None,
+            thinking: Vec::new(),
+            cache_prefix: None,
+            images: vec![],
         };
         ChatResponse {
             message,
@@ -2328,6 +2341,7 @@ pub fn override_for_provider<'a>(spec_id: &str, selected: &str, cli_command: &'a
 #[async_trait]
 impl Llm for CliLlm {
     async fn chat(&self, req: ChatRequest, on_delta: DeltaFn<'_>) -> Result<ChatResponse> {
+        refuses_images(&req)?;
         let result = self.turn(req, on_delta).await;
         if result.is_err() {
             // A failed turn may mean the CLI changed under us: read its version again next time.
@@ -2421,7 +2435,7 @@ impl CliLlm {
                             "could not start `{}` ({}): {e}. {}",
                             path.display(),
                             self.spec.display_name,
-                            self.spec.install_hint
+                            crate::install::install_text(&self.spec)
                         ));
                     }
                 }
@@ -3503,7 +3517,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn missing_binary_errors_with_install_hint() {
+    async fn missing_binary_errors_with_install_text() {
         let dir = tempfile::tempdir().unwrap();
         let mut cfg = test_cfg(dir.path(), "claude-cli");
         cfg.llm.cli_command = "/definitely/not/a/real/claude".to_string();

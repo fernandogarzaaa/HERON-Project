@@ -16,6 +16,9 @@ public final class AgentsStore {
     public var draftInstructions = ""
     public var draftCeiling: PermissionMode = .ask
     public var draftVoice: AgentVoice = .kokoroDefault
+    /// False is "Same as Heron". True runs the agent on `draftModel`.
+    public var draftOwnModel = false
+    public var draftModel = ""
 
     public init(client: any CoreClientProtocol) { self.client = client }
 
@@ -52,7 +55,14 @@ public final class AgentsStore {
         draftInstructions = agent.instructions
         draftCeiling = agent.modeCeiling.clamped(to: desktop)
         draftVoice = VoiceCatalog.normalized(agent.voice)
+        draftOwnModel = agent.model != nil
+        draftModel = agent.model ?? ""
         saveError = nil
+    }
+
+    /// The model line the list shows for one agent.
+    public static func modelLine(for agent: NamedAgent) -> String {
+        "Model: \(agent.model ?? "same as Heron")"
     }
 
     public func cancelEdit() {
@@ -71,8 +81,13 @@ public final class AgentsStore {
                 : "That voice isn't available. Kokoro's af_heart is the default. Pocket is optional."
             return
         }
+        let model = draftOwnModel ? draftModel.trimmingCharacters(in: .whitespacesAndNewlines) : ""
+        if draftOwnModel, model.isEmpty {
+            saveError = "Name a model, or choose Same as Heron."
+            return
+        }
         do {
-            _ = try await client.editAgent(id: id, instructions: draftInstructions, ceiling: ceiling, voice: draftVoice)
+            _ = try await client.editAgent(id: id, instructions: draftInstructions, ceiling: ceiling, voice: draftVoice, model: model)
             editingID = nil
             saveError = nil
             await load()

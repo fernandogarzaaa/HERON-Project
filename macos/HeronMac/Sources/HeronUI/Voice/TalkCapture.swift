@@ -103,6 +103,11 @@ public final class VoiceStore {
     public var onTalkPress: (@MainActor () -> Void)?
     /// The core took a phrase as a stop command ("stop", "not now"): playback ends.
     public var onStop: (@MainActor () -> Void)?
+    /// A "not now" was heard: spoken alerts are muted until this wall-clock time, in milliseconds since 1970.
+    public var onMuted: (@MainActor (_ untilMs: Int64) -> Void)?
+    /// Talk is about to open (true) or has closed (false). Hands-free listening shares the microphone, so it steps aside
+    /// before Talk takes it, and comes back once Talk lets go (also when Talk failed to open).
+    public var onOpenChanged: (@MainActor (_ isOpen: Bool) -> Void)?
     /// A spoken turn started a run; its reply is read aloud when it arrives.
     public var onReplyStarted: (@MainActor (_ runID: String) -> Void)?
 
@@ -128,6 +133,7 @@ public final class VoiceStore {
             end()
             return
         }
+        onOpenChanged?(true)
         switch await capture.prepare() {
         case .ready:
             do {
@@ -188,8 +194,9 @@ public final class VoiceStore {
             case .started(let verdict, let runID):
                 lastVerdict = verdict
                 onReplyStarted?(runID)
-            case .stop:
+            case .stop(let mutedUntilMs):
                 onStop?()
+                if let mutedUntilMs { onMuted?(mutedUntilMs) }
             case .dropped:
                 break
             }
@@ -208,6 +215,7 @@ public final class VoiceStore {
         heardUntilMs = nil
         lastVerdict = nil
         echoProblem = nil
+        onOpenChanged?(false)
     }
 }
 

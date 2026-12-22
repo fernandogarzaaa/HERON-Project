@@ -1,4 +1,5 @@
 import Foundation
+import Darwin
 
 /// Runs the bundled core: `Contents/MacOS/heron-cli serve --no-open --port 0 --print-endpoint` (heron-v1.md item 40).
 ///
@@ -53,6 +54,9 @@ public final class CoreProcess: @unchecked Sendable {
 
     public enum Status: Sendable, Equatable {
         case starting
+        /// The core is alive but has not printed its endpoint within `endpointTimeout`: it is backing up and
+        /// migrating the data after an update. It is waited for, not restarted.
+        case upgrading
         case running(CoreEndpoint)
         /// The core exited once and is running again, at a new endpoint.
         case restarted(CoreEndpoint)
@@ -62,7 +66,7 @@ public final class CoreProcess: @unchecked Sendable {
         public var endpoint: CoreEndpoint? {
             switch self {
             case .running(let e), .restarted(let e): e
-            case .starting, .stopped: nil
+            case .starting, .upgrading, .stopped: nil
             }
         }
     }
@@ -73,13 +77,72 @@ public final class CoreProcess: @unchecked Sendable {
         var generation: Int
         var isRestart: Bool
         var gotEndpoint = false
+        /// The last time the core said anything on stderr before its endpoint line. The start ceiling counts from here.
+        var lastProgress = DispatchTime.now()
         var outputClosed = false
         var exit: (status: Int32, reason: Process.TerminationReason)?
     }
 
+    /// The core this app launched last time, remembered in a file so the next launch can stop it first.
+    ///
+    /// After an update the old app is replaced while its core may still be running. A new core upgrades the data
+    /// format when it starts, and an older core still writing to the same database would write rows in the old
+    /// shape into the new tables. So a new launch stops the previous core before it starts one of its own. The
+    /// record is `pid`, then the process's start time, so a process number that was reused since is never signalled.
+    public enum PreviousCore {
+        public static func record(pid: Int32, at file: URL) {
+            guard let started = startTime(of: pid) else { return }
+            try? FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try? "\(pid) \(started.sec) \(started.usec)\n".write(to: file, atomically: true, encoding: .utf8)
+        }
+
+        public static func read(at file: URL) -> Int32? {
+            guard let text = try? String(contentsOf: file, encoding: .utf8) else { return nil }
+            let parts = text.split(whereSeparator: \.isWhitespace).compactMap { Int64($0) }
+            guard parts.count == 3, let pid = Int32(exactly: parts[0]), pid > 1,
+                  let started = startTime(of: pid), started.sec == parts[1], started.usec == parts[2] else { return nil }
+            return pid
+        }
+
+        public static func forget(at file: URL) { try? FileManager.default.removeItem(at: file) }
+
+        /// Stops the recorded core if it is still the same process: SIGTERM, then SIGKILL after `grace`.
+        /// Returns whether one was running. The record is removed either way.
+        @discardableResult
+        public static func stop(at file: URL, grace: TimeInterval = 3) -> Bool {
+            defer { forget(at: file) }
+            guard let pid = read(at: file) else { return false }
+            kill(pid, SIGTERM)
+            let deadline = Date().addingTimeInterval(grace)
+            while alive(pid) && Date() < deadline { usleep(20_000) }
+            if alive(pid) {
+                kill(pid, SIGKILL)
+                let hard = Date().addingTimeInterval(1)
+                while alive(pid) && Date() < hard { usleep(20_000) }
+            }
+            return true
+        }
+
+        private static func alive(_ pid: Int32) -> Bool {
+            // A child that has exited but was not reaped still answers `kill(pid, 0)`; its start time stays readable too.
+            var info = proc_bsdinfo()
+            let size = proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, Int32(MemoryLayout<proc_bsdinfo>.size))
+            return size > 0 && info.pbi_status != UInt32(SZOMB)
+        }
+
+        private static func startTime(of pid: Int32) -> (sec: Int64, usec: Int64)? {
+            var info = proc_bsdinfo()
+            let size = proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, Int32(MemoryLayout<proc_bsdinfo>.size))
+            guard size > 0 else { return nil }
+            return (Int64(info.pbi_start_tvsec), Int64(info.pbi_start_tvusec))
+        }
+    }
+
     private let launch: Launch
+    private let pidFile: URL?
     private let restartWindow: TimeInterval
     private let endpointTimeout: TimeInterval
+    private let startCeiling: TimeInterval
     private let now: @Sendable () -> Date
 
     private let lock = NSLock()
@@ -91,11 +154,13 @@ public final class CoreProcess: @unchecked Sendable {
     private var state: Status = .starting
     private var observers: [UUID: AsyncStream<Status>.Continuation] = [:]
 
-    public init(launch: Launch, restartWindow: TimeInterval = 60, endpointTimeout: TimeInterval = 20,
-                now: @escaping @Sendable () -> Date = Date.init) {
+    public init(launch: Launch, pidFile: URL? = nil, restartWindow: TimeInterval = 60, endpointTimeout: TimeInterval = 20,
+                startCeiling: TimeInterval = 600, now: @escaping @Sendable () -> Date = Date.init) {
         self.launch = launch
+        self.pidFile = pidFile
         self.restartWindow = restartWindow
         self.endpointTimeout = endpointTimeout
+        self.startCeiling = startCeiling
         self.now = now
     }
 
@@ -161,11 +226,15 @@ public final class CoreProcess: @unchecked Sendable {
         let deadline = Date().addingTimeInterval(grace)
         while running.process.isRunning && Date() < deadline { usleep(20_000) }
         if running.process.isRunning { running.process.terminate() }
+        if let pidFile { PreviousCore.forget(at: pidFile) }
     }
 
     // MARK: Launch (call with the lock held)
 
     private func spawn(isRestart: Bool) {
+        // The previous launch's core (one this instance does not know, left over from before an update) goes first.
+        // A core of this instance that exited is already gone, so this only ever finds a stranger.
+        if let pidFile { PreviousCore.stop(at: pidFile) }
         generation += 1
         let gen = generation
         let process = Process()
@@ -187,14 +256,16 @@ public final class CoreProcess: @unchecked Sendable {
             return
         }
         current = Running(process: process, stdin: stdin.fileHandleForWriting, generation: gen, isRestart: isRestart)
+        if let pidFile { PreviousCore.record(pid: process.processIdentifier, at: pidFile) }
         // Both pipes are read until the core closes them. After the endpoint line the core goes on writing logs,
         // and a pipe nobody reads fills up and blocks the core.
         read(stdout.fileHandleForReading, generation: gen, isOutput: true)
         read(stderr.fileHandleForReading, generation: gen, isOutput: false)
         let timeout = endpointTimeout
         DispatchQueue.global().asyncAfter(deadline: .now() + timeout) { [weak self] in
-            self?.endpointTimedOut(generation: gen)
+            self?.endpointIsLate(generation: gen)
         }
+        scheduleCeilingCheck(generation: gen, after: startCeiling)
     }
 
     private func read(_ handle: FileHandle, generation gen: Int, isOutput: Bool) {
@@ -220,6 +291,10 @@ public final class CoreProcess: @unchecked Sendable {
             // The endpoint line carries the token that opens the core's API: it never goes into the tail, which
             // the "Heron's core stopped" card shows and copies.
             guard isOutput, let endpoint = try? CoreWire.endpoint(line: line) else {
+                if !isOutput, gen == generation, var running = current, !running.gotEndpoint {
+                    running.lastProgress = .now()
+                    current = running
+                }
                 tail.append(line)
                 if tail.count > 20 { tail.removeFirst(tail.count - 20) }
                 return
@@ -231,13 +306,36 @@ public final class CoreProcess: @unchecked Sendable {
         }
     }
 
-    private func endpointTimedOut(generation gen: Int) {
-        let process: Process? = lock.withLock {
-            guard gen == generation, let running = current, !running.gotEndpoint else { return nil }
-            tail.append("No endpoint line within \(Int(endpointTimeout)) seconds.")
-            return running.process
+    /// Backup and migration run before the endpoint line, so a first start after an update can be slow. A core that
+    /// is still alive is not killed at `endpointTimeout`: the app says the start is slow and keeps waiting. A core
+    /// that dies meanwhile is handled by `exited`. The wait has a ceiling (`scheduleCeilingCheck`).
+    private func endpointIsLate(generation gen: Int) {
+        lock.withLock {
+            guard gen == generation, let running = current, !running.gotEndpoint, running.exit == nil else { return }
+            publish(.upgrading)
         }
-        process?.terminate()
+    }
+
+    /// A core that prints no endpoint line and no stderr line for `startCeiling` is hung. It is terminated, which
+    /// takes the same path as any exit: the first one restarts it, a second within the window stops it for good.
+    /// Any stderr line before the endpoint moves the ceiling out again.
+    private func scheduleCeilingCheck(generation gen: Int, after delay: TimeInterval) {
+        DispatchQueue.global().asyncAfter(deadline: .now() + max(delay, 0.01)) { [weak self] in
+            guard let self else { return }
+            enum Verdict { case done, wait(TimeInterval), hung(Process) }
+            let verdict: Verdict = self.lock.withLock {
+                guard gen == self.generation, let running = self.current, !running.gotEndpoint, running.exit == nil else { return .done }
+                let idle = Double(DispatchTime.now().uptimeNanoseconds &- running.lastProgress.uptimeNanoseconds) / 1e9
+                if idle < self.startCeiling { return .wait(self.startCeiling - idle) }
+                self.tail.append("No endpoint line within \(Int(self.startCeiling)) seconds.")
+                return .hung(running.process)
+            }
+            switch verdict {
+            case .done: break
+            case .wait(let remaining): self.scheduleCeilingCheck(generation: gen, after: remaining)
+            case .hung(let process): process.terminate()
+            }
+        }
     }
 
     /// The process ended. Its last words may still be in the pipe (the endpoint line of a core that exits at

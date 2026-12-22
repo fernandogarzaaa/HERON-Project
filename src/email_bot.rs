@@ -29,8 +29,23 @@ use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader
 const BODY_BYTES: usize = 8000;
 /// A reply body Heron will send.
 const MAX_CHARS: usize = 20_000;
-/// RFC 2177: re-issue IDLE at least every 29 minutes.
-const IDLE_SECS: u64 = 25 * 60;
+/// RFC 2177 asks for a new IDLE every 29 minutes at most; a half-open socket (sleep, a dropped
+/// route) shows nothing until Heron sends DONE and waits, so a short round finds it within about
+/// this plus `SERVER_WAIT`.
+const IDLE_SECS: u64 = 5 * 60;
+/// How long one mail server answer, or one connection, may take. A half-open connection (after
+/// sleep, or a route that dropped) never errors by itself, so without these the bot waits forever.
+const SERVER_WAIT: Duration = Duration::from_secs(60);
+/// Reading new mail fetches up to a few messages in one go.
+const FETCH_WAIT: Duration = Duration::from_secs(120);
+/// Sending one reply: connection, TLS, sign-in and the message.
+const SEND_WAIT: Duration = Duration::from_secs(120);
+
+/// Give up on `work` when the mail server stops answering. The session ends with an error and the
+/// supervisor connects again, since the state of a cut-off conversation is not known.
+async fn within<T>(wait: Duration, work: impl std::future::Future<Output = Result<T>>) -> Result<T> {
+    tokio::time::timeout(wait, work).await.map_err(|_| anyhow!("the mail server did not answer in time"))?
+}
 
 /// Start the email supervisor. It does nothing (and reads no secret) until the owner connects the
 /// mailbox and turns email on.
@@ -78,11 +93,14 @@ async fn connect(app: Arc<App>) -> Result<()> {
 
 /// TLS to a mail server, or plain TCP to this computer (tests only).
 async fn mail_stream(host: &str, port: u16) -> Result<Box<dyn bot_channel::Io>> {
-    if host == "127.0.0.1" {
-        let tcp = tokio::net::TcpStream::connect((host, port)).await.with_context(|| format!("could not reach {host}:{port}"))?;
-        return Ok(Box::new(tcp));
-    }
-    bot_channel::tls_stream(host, port).await
+    within(SERVER_WAIT, async {
+        if host == "127.0.0.1" {
+            let tcp = tokio::net::TcpStream::connect((host, port)).await.with_context(|| format!("could not reach {host}:{port}"))?;
+            return Ok(Box::new(tcp) as Box<dyn bot_channel::Io>);
+        }
+        bot_channel::tls_stream(host, port).await
+    })
+    .await
 }
 
 // ---------------- reading ----------------
@@ -218,15 +236,19 @@ enum Woke {
 
 /// RFC 2177 IDLE: wait for `EXISTS`, a timeout, or the gateway to stop, then `DONE`.
 async fn idle<S: AsyncRead + AsyncWrite + Unpin>(c: &mut Conn<S>, gateway: &Gateway) -> Result<Woke> {
+    idle_for(c, gateway, Duration::from_secs(IDLE_SECS), SERVER_WAIT).await
+}
+
+async fn idle_for<S: AsyncRead + AsyncWrite + Unpin>(c: &mut Conn<S>, gateway: &Gateway, idle_wait: Duration, server_wait: Duration) -> Result<Woke> {
     c.tag += 1;
     let tag = format!("k{}", c.tag);
     c.stream.get_mut().write_all(format!("{tag} IDLE\r\n").as_bytes()).await?;
     c.stream.get_mut().flush().await?;
-    let first = c.line().await?;
+    let first = within(server_wait, c.line()).await?;
     if !first.starts_with('+') {
         bail!("the mail server would not IDLE");
     }
-    let until = tokio::time::Instant::now() + Duration::from_secs(IDLE_SECS);
+    let until = tokio::time::Instant::now() + idle_wait;
     let woke = loop {
         if gateway.superseded() {
             break Woke::Stop;
@@ -239,6 +261,7 @@ async fn idle<S: AsyncRead + AsyncWrite + Unpin>(c: &mut Conn<S>, gateway: &Gate
             Err(_) => continue,
             Ok(Ok(0)) | Ok(Err(_)) => bail!("the mail server closed the connection"),
             Ok(Ok(_)) => {
+                gateway.touch();
                 let line = String::from_utf8_lossy(&buf).to_ascii_uppercase();
                 if line.contains(" EXISTS") {
                     break Woke::NewMail;
@@ -248,12 +271,15 @@ async fn idle<S: AsyncRead + AsyncWrite + Unpin>(c: &mut Conn<S>, gateway: &Gate
     };
     c.stream.get_mut().write_all(b"DONE\r\n").await?;
     c.stream.get_mut().flush().await?;
-    loop {
-        let line = c.line().await?;
-        if line.starts_with(&format!("{tag} ")) {
-            break;
+    within(server_wait, async {
+        loop {
+            let line = c.line().await?;
+            if line.starts_with(&format!("{tag} ")) {
+                return Ok(());
+            }
         }
-    }
+    })
+    .await?;
     Ok(woke)
 }
 
@@ -287,7 +313,9 @@ async fn read_new<S: AsyncRead + AsyncWrite + Unpin>(c: &mut Conn<S>, gateway: &
         let headers = item.literals.iter().find(|(l, _)| l.to_ascii_uppercase().contains("BODY[HEADER]")).map(|(_, d)| String::from_utf8_lossy(d).to_string()).unwrap_or_default();
         let body = item.literals.iter().find(|(l, _)| l.to_ascii_uppercase().contains("BODY[TEXT]")).map(|(_, d)| d.clone()).unwrap_or_default();
         if let Some((heard, reply)) = heard_from(&headers, &body, me) {
-            if let Some(thread) = &heard.thread_id {
+            // What a reply needs is kept only for mail Heron may answer: a stranger's mail, or a
+            // forged one from an allowed address, must not write to (or overwrite) the store.
+            if let Some(thread) = heard.thread_id.as_ref().filter(|_| bot_channel::is_answerable(store, &heard)) {
                 let _ = store.kv_set(&reply_key(thread), &serde_json::to_string(&reply)?);
             }
             gateway.hear(heard).await;
@@ -300,15 +328,16 @@ async fn read_new<S: AsyncRead + AsyncWrite + Unpin>(c: &mut Conn<S>, gateway: &
 async fn imap_session(gateway: &Arc<Gateway>, mailbox: &Mailbox, password: &str) -> Result<()> {
     let stream = mail_stream(&mailbox.imap_host, mailbox.imap_port).await?;
     let mut c = Conn::new(stream);
-    let greeting = c.line().await?;
+    let greeting = within(SERVER_WAIT, c.line()).await?;
     if !greeting.starts_with("* OK") {
         bail!("unexpected greeting from the mail server");
     }
-    c.command(&format!("LOGIN {} {}", quote(&mailbox.address), quote(password))).await.map_err(|_| anyhow!("the mail server refused Heron's sign-in; check the address and the app password"))?;
-    let caps = c.command("CAPABILITY").await?;
+    within(SERVER_WAIT, c.command(&format!("LOGIN {} {}", quote(&mailbox.address), quote(password)))).await.map_err(|_| anyhow!("the mail server refused Heron's sign-in or did not answer; check the address and the app password"))?;
+    let caps = within(SERVER_WAIT, c.command("CAPABILITY")).await?;
     let can_idle = caps.iter().any(|u| u.text.to_ascii_uppercase().split_whitespace().any(|w| w == "IDLE"));
     loop {
-        read_new(&mut c, gateway, &mailbox.address).await?;
+        within(FETCH_WAIT, read_new(&mut c, gateway, &mailbox.address)).await?;
+        gateway.touch();
         if can_idle {
             match idle(&mut c, gateway).await? {
                 Woke::Stop => break,
@@ -317,14 +346,14 @@ async fn imap_session(gateway: &Arc<Gateway>, mailbox: &Mailbox, password: &str)
         } else {
             for _ in 0..60 {
                 if gateway.superseded() {
-                    let _ = c.command("LOGOUT").await;
+                    let _ = within(SERVER_WAIT, c.command("LOGOUT")).await;
                     return Ok(());
                 }
                 tokio::time::sleep(Duration::from_secs(1)).await;
             }
         }
     }
-    let _ = c.command("LOGOUT").await;
+    let _ = within(SERVER_WAIT, c.command("LOGOUT")).await;
     Ok(())
 }
 
@@ -338,16 +367,23 @@ struct Smtp {
 
 /// One SMTP reply: its code and whether it was the last line.
 async fn smtp_reply<S: AsyncRead + Unpin>(reader: &mut BufReader<S>) -> Result<u16> {
-    loop {
-        let mut line = String::new();
-        if reader.read_line(&mut line).await? == 0 {
-            bail!("the mail server closed the connection");
+    smtp_reply_within(reader, SERVER_WAIT).await
+}
+
+async fn smtp_reply_within<S: AsyncRead + Unpin>(reader: &mut BufReader<S>, wait: Duration) -> Result<u16> {
+    within(wait, async {
+        loop {
+            let mut line = String::new();
+            if reader.read_line(&mut line).await? == 0 {
+                bail!("the mail server closed the connection");
+            }
+            let code = line.get(..3).and_then(|c| c.parse::<u16>().ok()).ok_or_else(|| anyhow!("the mail server sent an unreadable reply"))?;
+            if line.as_bytes().get(3) != Some(&b'-') {
+                return Ok(code);
+            }
         }
-        let code = line.get(..3).and_then(|c| c.parse::<u16>().ok()).ok_or_else(|| anyhow!("the mail server sent an unreadable reply"))?;
-        if line.as_bytes().get(3) != Some(&b'-') {
-            return Ok(code);
-        }
-    }
+    })
+    .await
 }
 
 async fn smtp_step<S: AsyncRead + AsyncWrite + Unpin>(reader: &mut BufReader<S>, line: &str, want: u16) -> Result<u16> {
@@ -390,7 +426,10 @@ fn encode_subject(subject: &str) -> String {
 fn compose(from: &str, to: &str, reply: &ReplyTo, text: &str) -> String {
     let subject = header_safe(&reply.subject);
     let subject = if subject.to_ascii_lowercase().starts_with("re:") { subject } else { format!("Re: {subject}") };
-    let id = format!("<{}@{}>", uuid::Uuid::new_v4().simple(), domain(from));
+    // Fixed by what is sent: a retry after a timeout that followed DATA is the same mail to the
+    // receiving server, which drops the copy, so the reply neither goes missing nor arrives twice.
+    let digest = Sha256::digest(format!("{to}\n{}\n{text}", reply.message_id).as_bytes());
+    let id = format!("<{}@{}>", digest.iter().take(16).map(|b| format!("{b:02x}")).collect::<String>(), domain(from));
     let body = base64::engine::general_purpose::STANDARD.encode(text.as_bytes());
     let wrapped: Vec<String> = body.as_bytes().chunks(76).map(|c| String::from_utf8_lossy(c).to_string()).collect();
     let mut message = String::new();
@@ -461,7 +500,7 @@ impl Transport for Smtp {
     async fn post(&self, chat_id: &str, thread_id: Option<&str>, text: &str) -> Delivery {
         let reply: ReplyTo = thread_id.and_then(|t| self.store.kv_get(&reply_key(t))).and_then(|v| serde_json::from_str(&v).ok()).unwrap_or_default();
         let message = compose(&self.mailbox.address, chat_id, &reply, text);
-        match self.send(chat_id, &message).await {
+        match within(SEND_WAIT, self.send(chat_id, &message)).await {
             Ok(()) => Delivery::Sent(None),
             Err(err) => match err.downcast_ref::<SmtpRefused>() {
                 Some(SmtpRefused(code)) if *code >= 500 => Delivery::Refused,
@@ -496,6 +535,8 @@ mod tests {
     use crate::bot_channel::{allow, turn_on, Who};
     use crate::llm::Message;
     use std::sync::Mutex;
+
+    const _: () = assert!(IDLE_SECS <= 5 * 60, "a half-open socket is found within minutes, not half an hour");
 
     const ME: &str = "heron@example.com";
 
@@ -542,6 +583,93 @@ mod tests {
         assert!(!message.contains("\r\nBcc:"), "{message}");
         assert!(message.contains("Subject: Re: Release?  Bcc: victim@example.com\r\n"));
         assert_eq!(encode_subject("Café"), "=?UTF-8?B?Q2Fmw6k=?=");
+    }
+
+    #[tokio::test]
+    async fn only_mail_from_an_allowed_sender_leaves_a_reply_record_in_the_store() {
+        let (_dir, app, _llm) = app_with(vec![Message::assistant("Friday.")]).await;
+        turn_on(&app.store, Some(Surface::Email)).unwrap();
+        allow(&app.store, Surface::Email, Who::Person, "sam@example.org").unwrap();
+        app.store.kv_set("bot:email:cursor", "42:5").unwrap();
+        let (client, server) = tokio::io::duplex(1 << 16);
+        tokio::spawn(async move {
+            let mut s = BufReader::new(server);
+            loop {
+                let mut line = String::new();
+                if s.read_line(&mut line).await.unwrap_or(0) == 0 {
+                    break;
+                }
+                let line = line.trim_end().to_string();
+                let (tag, cmd) = line.split_once(' ').unwrap();
+                let reply = if cmd.starts_with("EXAMINE") {
+                    format!("* 8 EXISTS\r\n* OK [UIDVALIDITY 42] ok\r\n* OK [UIDNEXT 9] ok\r\n{tag} OK [READ-ONLY] done\r\n")
+                } else if cmd.starts_with("UID FETCH") {
+                    let mut out = String::new();
+                    // A stranger, a forged mail from the allowed sender's address, and the allowed sender.
+                    for (uid, from, id, auth) in [(6, "stranger@example.org", "<s@example.org>", "dmarc=pass header.from=example.org"), (7, "sam@example.org", "<forged@example.org>", "dmarc=fail header.from=example.org; dkim=none"), (8, "sam@example.org", "<m8@example.org>", "dmarc=pass header.from=example.org")] {
+                        let h = format!("Authentication-Results: mx.example.com; {auth}\r\nFrom: <{from}>\r\nTo: {ME}\r\nSubject: Release?\r\nMessage-ID: {id}\r\nContent-Type: text/plain\r\n\r\n");
+                        let b = "When is the release?\r\n";
+                        out.push_str(&format!("* {uid} FETCH (UID {uid} BODY[HEADER] {{{}}}\r\n{h} BODY[TEXT]<0> {{{}}}\r\n{b})\r\n", h.len(), b.len()));
+                    }
+                    format!("{out}{tag} OK fetch done\r\n")
+                } else {
+                    format!("{tag} OK\r\n")
+                };
+                s.get_mut().write_all(reply.as_bytes()).await.unwrap();
+            }
+        });
+        let gateway = Gateway::new(app.clone(), Surface::Email, ME, Arc::new(crate::bot_channel::tests::Recorder::default())).unwrap();
+        read_new(&mut Conn::new(client), &gateway, ME).await.unwrap();
+        assert!(app.store.kv_get(&reply_key(&short("<s@example.org>"))).is_none(), "a stranger's mail leaves nothing");
+        assert!(app.store.kv_get(&reply_key(&short("<forged@example.org>"))).is_none(), "an unauthenticated mail cannot overwrite a thread's record");
+        assert!(app.store.kv_get(&reply_key(&short("<m8@example.org>"))).is_some(), "the allowed sender's thread keeps what a reply needs");
+    }
+
+    #[tokio::test]
+    async fn a_reply_sent_again_after_a_lost_acknowledgement_carries_the_same_message_id() {
+        let messages = Arc::new(Mutex::new(vec![]));
+        let mailbox = Mailbox { address: ME.into(), imap_host: "127.0.0.1".into(), imap_port: 1, smtp_host: "127.0.0.1".into(), smtp_port: fake_smtp(messages.clone()).await };
+        let smtp = Smtp { mailbox, password: "P".into(), store: crate::store::Store::in_memory().unwrap() };
+        for text in ["Friday.", "Friday.", "Monday."] {
+            assert!(matches!(smtp.post("sam@example.org", Some("t1"), text).await, Delivery::Sent(_)));
+        }
+        let ids: Vec<String> = messages.lock().unwrap().iter().map(|m| header_value(m, "Message-ID")).collect();
+        assert_eq!(ids[0], ids[1], "the retry of one reply is the same mail to the receiving server, which drops the second");
+        assert_ne!(ids[0], ids[2], "a different reply is a different mail");
+    }
+
+    #[tokio::test]
+    async fn a_server_that_goes_silent_during_idle_ends_the_session_within_the_bound() {
+        let (_dir, app, _llm) = app_with(vec![]).await;
+        turn_on(&app.store, Some(Surface::Email)).unwrap();
+        let gateway = Gateway::new(app, Surface::Email, ME, Arc::new(crate::bot_channel::tests::Recorder::default())).unwrap();
+        let (client, server) = tokio::io::duplex(4096);
+        let quiet = tokio::spawn(async move {
+            let mut s = BufReader::new(server);
+            let mut line = String::new();
+            s.read_line(&mut line).await.unwrap();
+            s.get_mut().write_all(b"+ idling\r\n").await.unwrap();
+            tokio::time::sleep(Duration::from_secs(30)).await;
+        });
+        let mut conn = Conn::new(client);
+        let started = std::time::Instant::now();
+        let outcome = idle_for(&mut conn, &gateway, Duration::from_millis(200), Duration::from_millis(200)).await;
+        assert!(outcome.is_err(), "a dead socket is an error, so the supervisor reconnects");
+        assert!(started.elapsed() < Duration::from_secs(2), "bounded by the idle wait plus one server wait");
+        quiet.abort();
+    }
+
+    #[tokio::test]
+    async fn a_mail_server_that_goes_quiet_ends_the_wait_instead_of_hanging() {
+        // The peer is connected and never writes: a half-open connection after sleep or a dropped route.
+        let (client, _quiet) = tokio::io::duplex(1024);
+        let err = smtp_reply_within(&mut BufReader::new(client), Duration::from_millis(50)).await.unwrap_err();
+        assert!(format!("{err:#}").contains("did not answer in time"), "{err:#}");
+        let (client, _quiet) = tokio::io::duplex(1024);
+        let mut imap = Conn::new(client);
+        let err = within(Duration::from_millis(50), imap.line()).await.unwrap_err();
+        assert!(format!("{err:#}").contains("did not answer in time"), "{err:#}");
+        assert!(within(Duration::from_millis(50), async { Ok(7) }).await.is_ok_and(|n| n == 7));
     }
 
     /// A scripted IMAP server: one message already there, then one new message during IDLE.
@@ -670,7 +798,13 @@ mod tests {
         let commands = seen.lock().unwrap().clone();
         assert!(commands.iter().any(|c| c.starts_with("EXAMINE")) && !commands.iter().any(|c| c.starts_with("SELECT") || c.contains("STORE")), "read-only: {commands:?}");
         assert_eq!(cursor(&app.store), Some((42, 7)));
+        assert!(app.store.kv_get(&reply_key(&short("<s@example.org>"))).is_none(), "mail from a stranger leaves nothing in the store");
+        assert!(app.store.kv_get(&reply_key(&short("<m7@example.org>"))).is_some(), "the allowed sender's thread keeps what a reply needs");
         crate::bot_channel::turn_off(&app.store, Some(Surface::Email)).unwrap();
         tokio::time::timeout(Duration::from_secs(5), task).await.expect("the gateway stops once email is off").unwrap().unwrap();
     }
 }
+
+#[cfg(test)]
+#[path = "bug_props/email_bot.rs"]
+mod bug_properties;
