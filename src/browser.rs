@@ -195,6 +195,16 @@ fn scrub(text: &str) -> String {
     typed_secrets().lock().unwrap_or_else(|e| e.into_inner()).redact(text)
 }
 
+/// An address as it may be shown: a form sent with GET carries what was typed in its query.
+fn scrub_url(url: &str) -> String {
+    typed_secrets().lock().unwrap_or_else(|e| e.into_inner()).redact_url(url)
+}
+
+/// Redact, then cut. Cutting first could leave part of a secret that no longer matches.
+fn scrub_short(text: &str, max: usize) -> String {
+    scrub(text).split_whitespace().collect::<Vec<_>>().join(" ").chars().take(max).collect()
+}
+
 fn live() -> &'static tokio::sync::Mutex<Option<Live>> {
     static LIVE: OnceLock<tokio::sync::Mutex<Option<Live>>> = OnceLock::new();
     LIVE.get_or_init(Default::default)
@@ -599,13 +609,23 @@ const LOOK: &str = r#"(() => {
     const tag = el.tagName.toLowerCase();
     const kind = tag === 'a' ? 'link' : tag === 'input' ? (['submit', 'button', 'reset', 'image'].includes(el.type) ? 'button' : el.type === 'checkbox' || el.type === 'radio' ? el.type : 'field') : tag === 'textarea' ? 'field' : tag === 'select' ? 'choice' : el.isContentEditable ? 'field' : el.getAttribute('role') === 'link' ? 'button' : 'button';
     const secret = el.type === 'password';
-    const text = (el.innerText || (kind === 'button' ? el.value : '') || el.getAttribute('aria-label') || el.placeholder || el.name || el.title || el.alt || '').trim().replace(/\s+/g, ' ').slice(0, 80);
-    const value = secret || el.hasAttribute('data-heron-filled') ? '' : kind === 'field' ? (el.value || '').slice(0, 60) : kind === 'choice' ? ((el.selectedOptions[0] || {}).text || '') : (kind === 'checkbox' || kind === 'radio') ? (el.checked ? 'on' : 'off') : '';
+    const text = (el.innerText || (kind === 'button' ? el.value : '') || el.getAttribute('aria-label') || el.placeholder || el.name || el.title || el.alt || '').trim().slice(0, 4000);
+    const value = secret || el.hasAttribute('data-heron-filled') ? '' : kind === 'field' ? (el.value || '').slice(0, 4000) : kind === 'choice' ? ((el.selectedOptions[0] || {}).text || '') : (kind === 'checkbox' || kind === 'radio') ? (el.checked ? 'on' : 'off') : '';
     const auto = (el.getAttribute('autocomplete') || '').slice(0, 64);
     out.push({ id: n, kind: secret ? 'password field' : kind, label: text, href: tag === 'a' ? el.href : '', value, auto });
   }
   return JSON.stringify({ title: document.title, url: location.href, text: document.body ? document.body.innerText : '', elements: out, more });
 })()"#;
+
+/// A link's address, or nothing when it carries a typed secret: such a link is clicked like a
+/// button, and its address never reaches an approval.
+fn link_shown(href: &str) -> String {
+    if scrub_url(href) == href {
+        href.to_string()
+    } else {
+        String::new()
+    }
+}
 
 async fn look(b: &mut Live, max_chars: usize) -> Result<String> {
     let raw = b.conn.eval(&LOOK.replace("LIMIT", &MAX_ELEMENTS.to_string())).await?;
@@ -614,14 +634,14 @@ async fn look(b: &mut Live, max_chars: usize) -> Result<String> {
     let mut lines = vec![];
     let mut login_fields = false;
     for e in page["elements"].as_array().cloned().unwrap_or_default() {
-        let el = Element { id: e["id"].as_i64().unwrap_or(0), kind: e["kind"].as_str().unwrap_or("").to_string(), label: scrub(e["label"].as_str().unwrap_or("")), href: e["href"].as_str().unwrap_or("").to_string(), auto: e["auto"].as_str().unwrap_or("").to_string() };
+        let el = Element { id: e["id"].as_i64().unwrap_or(0), kind: e["kind"].as_str().unwrap_or("").to_string(), label: scrub_short(e["label"].as_str().unwrap_or(""), 80), href: link_shown(e["href"].as_str().unwrap_or("")), auto: e["auto"].as_str().unwrap_or("").to_string() };
         login_fields |= el.kind == "password field";
         let mut line = format!("[{}] {} \"{}\"", el.id, el.kind, el.label);
         if el.kind == "link" && !el.href.is_empty() {
             line.push_str(&format!(" -> {}", el.href));
         }
         if let Some(v) = e["value"].as_str().filter(|v| !v.is_empty()) {
-            line.push_str(&format!(" (now: {})", scrub(v)));
+            line.push_str(&format!(" (now: {})", scrub_short(v, 60)));
         }
         lines.push(line);
         seen.push(el);
@@ -636,7 +656,7 @@ async fn look(b: &mut Live, max_chars: usize) -> Result<String> {
     Ok(format!(
         "Page: {}\nAddress: {}\n\n{}\n\nOn this page you can use (by number, with browser_click or browser_type):\n{}{}{}{}",
         scrub(page["title"].as_str().unwrap_or("")),
-        address,
+        scrub_url(address),
         if text.is_empty() { "(the page shows no text)".to_string() } else { crate::util::truncate_middle(&text, max_chars) },
         if lines.is_empty() { "(nothing)".to_string() } else { lines.join("\n") },
         if more > 0 { format!("\n({more} more are not listed)") } else { String::new() },
@@ -782,7 +802,7 @@ async fn type_text(permit: crate::capability_gate::Permit, id: i64, text: &str, 
                 "ready" => {
                     b.conn.call("Input.insertText", json!({"text": text})).await?;
                 }
-                other => bail!("{other}"),
+                other => bail!("{}", scrub(other)),
             }
             if submit {
                 let enter = json!({"key": "Enter", "code": "Enter", "windowsVirtualKeyCode": 13, "nativeVirtualKeyCode": 13});
@@ -945,7 +965,7 @@ fn fill_detail(a: &Value, home: &Path) -> String {
 }
 
 /// How long a run waits for the owner before it stops waiting (the window stays with them).
-const OWNER_WAIT: Duration = Duration::from_secs(15 * 60);
+pub(crate) const OWNER_WAIT: Duration = Duration::from_secs(15 * 60);
 
 /// Hand the window to the owner and wait, in this run only, until they hand it back or the page
 /// moves on past the challenge. No global pause; other runs carry on. Resuming approves nothing and
@@ -973,7 +993,7 @@ async fn handoff_tool(args: &Value, ctx: &ToolCtx) -> Result<String> {
     let _end = EndWait(&ctx.session_id);
     let start = if start.url.is_empty() { wait::Signals { url: address.clone(), ..Default::default() } } else { start };
     let resumed = wait::wait(&start, owner_has_window, peek_signals, Duration::from_secs(1), OWNER_WAIT).await;
-    let shown = crate::util::preview(&address, 120);
+    let shown = crate::util::preview(&scrub_url(&address), 120);
     match resumed {
         Resume::TimedOut => Ok(format!("The owner has not finished {} on {site} yet. Heron stopped waiting; the window stays with the owner and Heron does not drive it until they hand it back.\nAddress: {shown}", reason.label())),
         Resume::HandedBack | Resume::MovedOn => {
@@ -1221,6 +1241,56 @@ mod tests {
         assert_eq!(super::scrub(&page), "Show password: [redacted]");
         let note = crate::login_fill::filled_note("Work GitHub", "https://github.com", crate::login_fill::LoginField::Password, &super::scrub(&page), secret.expose());
         assert!(!note.contains(CANARY), "{note}");
+    }
+
+    /// A real page that echoes a typed secret every way `look` reports: a GET form's address, a link,
+    /// a label and a field cut mid-secret. Runs only when HERON_TEST_BROWSER names a browser.
+    #[tokio::test(flavor = "multi_thread")]
+    #[allow(clippy::await_holding_lock)] // the page list is process-wide; the test holds it throughout
+    async fn a_page_that_echoes_a_typed_secret_shows_none_of_it() {
+        let Ok(which) = std::env::var("HERON_TEST_BROWSER") else { return };
+        const ECHO: &str = "canary p&ss+w%rd/\u{e9}-9f3a7c";
+        let _page = hold_page();
+        super::typed_secrets().lock().unwrap().remember(&crate::login_broker::Secret::new(ECHO.into()));
+        let router = axum::Router::new().route(
+            "/",
+            axum::routing::get(|| async {
+                axum::response::Html(
+                    r##"<!doctype html><meta charset="utf-8"><title>Echo</title><form><input name="pw"></form><a id="l" href="#">Again</a><button id="b">b</button><input id="v"><p id="t"></p>
+                    <script>const q = new URLSearchParams(location.search).get('pw') || '';
+                    document.getElementById('l').href = '/next?u=' + encodeURIComponent('/?pw=' + encodeURIComponent(q));
+                    document.getElementById('b').textContent = 'x'.repeat(70) + ' ' + q;
+                    document.getElementById('v').value = 'y'.repeat(50) + ' ' + q;
+                    document.getElementById('t').textContent = 'You typed ' + q;</script>"##,
+                )
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        let dir = tempfile::tempdir().unwrap();
+        let mut cfg = crate::config::Config { home: dir.path().join("home"), ..Default::default() };
+        if which != "1" {
+            cfg.agent.browser = which;
+        }
+        let mut b = super::start(&cfg).await.unwrap();
+        b.conn.call("Page.navigate", serde_json::json!({"url": format!("{base}/")})).await.unwrap();
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+        let send = format!("document.forms[0].pw.value = {}; document.forms[0].submit(); 'sent'", serde_json::to_string(ECHO).unwrap());
+        b.conn.eval(&send).await.unwrap();
+        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+        let raw = b.conn.eval("location.href + document.body.innerText").await.unwrap();
+        assert!(raw.as_str().unwrap().contains("?pw=canary+p") && raw.as_str().unwrap().contains(ECHO), "the page did echo it: {raw}");
+        let page = super::look(&mut b, 6000).await.unwrap();
+        for part in ["canary", "p&ss", "p%26ss", "9f3a7c"] {
+            assert!(!page.contains(part), "{part} is shown: {page}");
+        }
+        assert!(page.contains(&format!("Address: {base}/[redacted]")) && page.contains("You typed [redacted]"), "{page}");
+        // The link's address is not kept either, so an approval to follow it cannot show it.
+        assert!(super::last_seen().lock().unwrap().iter().all(|e| !e.href.contains("canary")));
+        if let Some(mut child) = b.child.take() {
+            let _ = child.kill().await;
+        }
     }
 
     #[test]
