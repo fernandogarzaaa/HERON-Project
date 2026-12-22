@@ -297,9 +297,9 @@ fn start_waiting(st: &Arc<super::ServerState>, sid: &str, take: impl FnOnce(&cra
     // Read before the message is taken, so a conversation that cannot be read loses nothing.
     let session = Session::load(&st.app.store, sid)?;
     let Some(next) = take(&st.app.store)? else { return Ok(None) };
+    // Ahead of everything the run says, so a client shows the message above its answer.
     let taken = json!({"type": "message_taken", "id": next.id, "text": next.text});
-    let run_id = begin(st, &mut running, session, next.text, Turn::Typed, None);
-    st.app.events.publish(sid, &run_id, taken);
+    let run_id = begin(st, &mut running, session, next.text, Turn::Typed, Some(taken));
     publish_waiting(st, sid, &run_id);
     Ok(Some(run_id))
 }
