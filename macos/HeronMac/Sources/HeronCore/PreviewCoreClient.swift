@@ -84,6 +84,7 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
     private var teamsHook: (@Sendable (TeamRequest) async throws -> Data?)?
     private var callsHook: (@Sendable (CallRequest) async throws -> Data?)?
     private var inheritHook: (@Sendable (InheritRequest) async throws -> Data?)?
+    private var copiesHook: (@Sendable (CopyRequest) async throws -> Data?)?
     private var slowProposal = false
     private var slowDrafts: [Int: IntelligenceExecution] = [:]
     private var slowPending: Set<Int> = []
@@ -328,6 +329,11 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
         lock.withLock { inheritHook = hook }
     }
 
+    /// Tests: answers project-copy requests before the preview does. Returning nil falls through to it.
+    public func interceptCopies(_ hook: (@Sendable (CopyRequest) async throws -> Data?)?) {
+        lock.withLock { copiesHook = hook }
+    }
+
     /// Tests and proofs: a model proposal answers 202 like a core whose model is slow, and the draft only
     /// appears in the task's executions after `finishSlowProposal()`.
     public func setSlowProposal(_ on: Bool) { lock.withLock { slowProposal = on } }
@@ -402,6 +408,12 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
         if let hook = lock.withLock({ inheritHook }), let data = try await hook(request) { return data }
         guard request == .sessions else { throw CoreError.failed("The preview has no sessions from other tools.") }
         return Data(#"{"enabled":false,"days":14,"on_limit":"auto","tools":[],"sessions":[]}"#.utf8)
+    }
+
+    public func copies(_ request: CopyRequest) async throws -> Data {
+        if let hook = lock.withLock({ copiesHook }), let data = try await hook(request) { return data }
+        guard request == .list else { throw CoreError.failed("The preview has no project copies.") }
+        return Data(#"{"copies":[]}"#.utf8)
     }
 
     public func evolution(_ request: EvolutionRequest) async throws -> Data {

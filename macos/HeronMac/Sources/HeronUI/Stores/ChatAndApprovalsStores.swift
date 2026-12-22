@@ -205,6 +205,9 @@ public final class ChatStore {
     @ObservationIgnored private var stepStarts: [String: Date] = [:]
     @ObservationIgnored private var locallyAnswered: Set<String> = []
 
+    /// Makes the conversation a first typed message goes to, when it should have its own copy of a project. Nil: an ordinary one.
+    @ObservationIgnored public var startInCopy: (@MainActor (_ words: String) async throws -> String?)?
+
     public init(client: any CoreClientProtocol, now: @escaping () -> Date = Date.init) {
         self.client = client
         self.now = now
@@ -578,6 +581,10 @@ public final class ChatStore {
                 projectError = nil
             }
             guard projectBindingKnown else { throw CoreError.failed("Reload this conversation to check its project before sending.") }
+            if text == nil, currentSessionID == nil, let id = try await startInCopy?(Self.said(body, shared)) {
+                currentSessionID = id
+                if let projectID { _ = try await client.intelligence(.bindProject(id, projectID)) }
+            }
             if currentSessionID == nil, let projectID {
                 currentSessionID = try await IntelligenceStore(client: client).newConversation(project: projectID)
             }

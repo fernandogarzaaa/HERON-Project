@@ -80,6 +80,8 @@ public final class AppModel {
     public let office: OfficeStore
     /// Sessions other AI tools left unfinished on this Mac.
     public let inherit: InheritStore
+    /// Conversations with their own copy of a project.
+    public let copies: CopiesStore
     /// "Always ask" rules, opened from the Activity screen.
     public let askRules: AskRulesStore
     /// The Memory screen's review sheet.
@@ -177,6 +179,7 @@ public final class AppModel {
         calls = CallsStore(client: client)
         office = OfficeStore(client: client)
         inherit = InheritStore(client: client)
+        copies = CopiesStore(client: client)
         askRules = AskRulesStore(client: client)
         memoryReview = MemoryReviewStore(client: client)
         recipes = RecipesStore(client: client)
@@ -198,6 +201,7 @@ public final class AppModel {
         firstRun = FirstRunStore(client: client)
         watch.onSwitched = { [weak self] in Task { await self?.offers.load() } }
         watch.isHeronPaused = { [weak self] in self?.paused ?? false }
+        chat.startInCopy = { [weak self] words in try await self?.copies.startIfAsked(for: words) }
         chat.onOtherApproval = { [weak self] event in self?.addToFeed(event) }
         organism.onFollow = { [weak self] session in Task { await self?.chat.open(id: session) } }
         organism.onCommand = { [weak self] command in
@@ -643,7 +647,7 @@ public final class AppModel {
         await chat.open(id: id)
     }
 
-    /// Opens a team's chat, with what one of its bots may be waiting on: that event came before this chat was open.
+    /// Opens a chat that has been working on its own (a team's, one in a copy), with what it may be waiting on: that event came before this chat was open.
     public func openTeam(_ id: String) async {
         await openConversation(id)
         await sortLiveApprovals()

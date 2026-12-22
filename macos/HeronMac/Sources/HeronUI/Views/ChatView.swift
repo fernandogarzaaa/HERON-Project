@@ -10,6 +10,8 @@ struct ChatView: View {
     var expandSteps = false
     @State private var showsProjects = false
     @State private var picksFiles = false
+    @State private var showsCopies = false
+    @State private var reviewsCopy = false
     @State private var isDropTarget = false
     @Environment(\.heronTheme) private var theme
     @Environment(\.heronTextScale) private var scale
@@ -26,6 +28,7 @@ struct ChatView: View {
                         ForEach(model.intelligence.projects) { Text($0.name + ($0.archived ? " · Archived" : "")).tag(Optional($0.id)) }
                     }.disabled(chat.isRunning || !chat.messages.isEmpty)
                     Button("Projects…") { showsProjects = true }
+                    if !model.copies.copies.isEmpty { Button("Copies (\(model.copies.copies.count))") { showsCopies = true } }
                     if !chat.messages.isEmpty { Button("New conversation") { chat.startNewConversation() } }
                 }
                 if let error = chat.projectError { Text(error).font(.caption).foregroundStyle(.red) }
@@ -35,6 +38,9 @@ struct ChatView: View {
                 OrganismContinuityBar(store: model.organism)
             }
             if let team = chat.team { TeamBar(team: team, waiting: chat.liveApproval != nil).padding(.horizontal, Spacing.s6) }
+            if let copy = model.copies.copy(of: chat.currentSessionID) {
+                CopyBar(copy: copy, store: model.copies) { reviewsCopy = true }.padding(.horizontal, Spacing.s6)
+            }
             if chat.messages.isEmpty && !chat.isRunning {
                 firstConversation
             } else {
@@ -50,6 +56,16 @@ struct ChatView: View {
             }
         }
         .task { await model.intelligence.load() }
+        .task(id: chat.currentSessionID) {
+            await model.copies.load()
+            await model.copies.look(at: chat.currentSessionID)
+        }
+        .onChange(of: chat.isRunning) { _, _ in
+            guard !model.copies.copies.isEmpty else { return }
+            Task { await model.copies.refresh() }
+        }
+        .sheet(isPresented: $showsCopies) { CopiesView(model: model) }
+        .sheet(isPresented: $reviewsCopy) { CopyReviewView(model: model) }
         .sheet(isPresented: $showsProjects, onDismiss: { Task { await model.intelligence.load() } }) {
             SheetStore(model: model) { IntelligenceProjectsView(store: $0) }
         }
@@ -67,14 +83,19 @@ struct ChatView: View {
         VStack(spacing: Spacing.s5) {
             EmptyStateView(title: "What should we get done?",
                            text: "Heron works in \(model.state?.workspace ?? "~/Work"). It can read and write files there, run commands, search the web and remember what matters to you.")
+            if chat.currentSessionID == nil { NewCopyChoice(store: model.copies, workspace: model.state?.workspace ?? "~/Work") }
             HStack(spacing: Spacing.s2) {
                 starter("Prep my day") { Task { await model.prepMyDay() } }
                 starter("Tidy my Downloads folder") { Task { await chat.send("Tidy my Downloads folder.") } }
                 starter("Draft a reply to my latest email") { Task { await chat.send("Draft a reply to my latest email.") } }
             }
+            .opacity(startsInCopy ? 0 : 1).disabled(startsInCopy).accessibilityHidden(startsInCopy)
             .padding(.bottom, Spacing.s8)
         }
     }
+
+    /// The starters are not about a project, so they give way to the choice of one.
+    private var startsInCopy: Bool { chat.currentSessionID == nil && model.copies.startsInCopy }
 
     private func starter(_ title: String, action: @escaping () -> Void) -> some View {
         Button(title, action: action).buttonStyle(HButtonStyle(.secondary))
