@@ -3,7 +3,7 @@ import Observation
 import HeronCore
 
 public enum Destination: String, CaseIterable, Sendable, Identifiable, Hashable {
-    case today, chat, inbox, memory, tasks, schedules, activity, agents, runs, evolution
+    case today, chat, inbox, memory, tasks, schedules, activity, agents, runs, evolution, calls
     public var id: String { rawValue }
     public var title: String { rawValue.capitalized }
     public var symbol: String {
@@ -18,12 +18,14 @@ public enum Destination: String, CaseIterable, Sendable, Identifiable, Hashable 
         case .agents: "person.2"
         case .runs: "list.bullet.indent"
         case .evolution: "arrow.triangle.2.circlepath"
+        case .calls: "video"
         }
     }
-    /// ⌘1 to ⌘9 for the first nine pages. Evolution is reached from the sidebar.
+    /// ⌘1 to ⌘9 for the first nine pages. Evolution and Calls are reached from the sidebar.
     public var shortcutDigit: Int? {
-        guard self != .evolution else { return nil }
-        let numbered = Self.allCases.filter { $0 != .evolution }
+        let unnumbered: [Destination] = [.evolution, .calls]
+        guard !unnumbered.contains(self) else { return nil }
+        let numbered = Self.allCases.filter { !unnumbered.contains($0) }
         return (numbered.firstIndex(of: self) ?? 0) + 1
     }
 }
@@ -61,6 +63,8 @@ public final class AppModel {
     public let activity: ActivityStore
     public let agents: AgentsStore
     public let teams: TeamsStore
+    /// Agents in video calls.
+    public let calls: CallsStore
     /// "Always ask" rules, opened from the Activity screen.
     public let askRules: AskRulesStore
     /// The Memory screen's review sheet.
@@ -143,6 +147,7 @@ public final class AppModel {
         activity = ActivityStore(client: client)
         agents = AgentsStore(client: client)
         teams = TeamsStore(client: client)
+        calls = CallsStore(client: client)
         askRules = AskRulesStore(client: client)
         memoryReview = MemoryReviewStore(client: client)
         recipes = RecipesStore(client: client)
@@ -464,6 +469,7 @@ public final class AppModel {
             await teams.load()
         case .runs: await runs.load()
         case .evolution: await evolution.load()
+        case .calls: await calls.load()
         }
     }
 

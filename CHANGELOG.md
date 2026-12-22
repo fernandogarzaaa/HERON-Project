@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Agents can join video calls. On the new Calls screen (web and Mac), or by asking in chat, send an agent to a Google Meet, Microsoft Teams or Zoom call. Everyone there sees that it is an AI and that it is listening. It answers when someone says its name, and leaves notes and suggested tasks. Calls go through Attendee, a meeting server on your own computer, set up with one command ([docs/features/calls.md](docs/features/calls.md)).
 - The legacy Slint desktop window (`heron-desktop`) is removed. The command-line tool, the daemon, the Mac app, and the phone package are unchanged. Windows and Linux packages ship that command-line tool.
 
 ## 0.4.1 — 2026-12-18

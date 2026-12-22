@@ -1025,6 +1025,27 @@ use super::voice::MAX_SPEAK_CHARS;
     }
 
     #[tokio::test]
+    async fn calls_never_give_the_meeting_servers_key_back() {
+        let h = harness(scripted(vec![]), true, |_| {}).await;
+        let empty = h.json("GET", "/calls", Value::Null).await;
+        assert_eq!((&empty["calls"], &empty["server"]["has_key"]), (&json!([]), &json!(false)));
+        // Without a server nobody is sent anywhere, and the owner reads why.
+        let refused = h.send("POST", "/calls", json!({"link": "https://meet.google.com/abc-defg-hij", "agent_id": "heron", "brief": ""})).await;
+        assert_eq!(refused.status, 400);
+        assert_eq!(h.json("GET", "/calls", Value::Null).await["calls"], json!([]));
+
+        assert_eq!(h.send("POST", "/calls/server", json!({"address": "http://example.com", "key": "sekret-key"})).await.status, 400, "a key does not travel unencrypted");
+        let saved = h.json("POST", "/calls/server", json!({"address": "http://localhost:1", "key": "sekret-key"})).await;
+        assert_eq!(saved, json!({"address": "http://localhost:1", "has_key": true}));
+        let check = h.json("POST", "/calls/server/check", json!({})).await;
+        assert_eq!(check["ready"], false);
+        let list = h.json("GET", "/calls", Value::Null).await;
+        assert!(!format!("{saved}{check}{list}").contains("sekret"));
+        assert!(h.json("POST", "/calls/server/setup", json!({})).await["command"].as_str().unwrap().contains("meeting-server"));
+        assert_eq!(h.send("GET", "/calls/none", Value::Null).await.status, 404);
+    }
+
+    #[tokio::test]
     async fn a_bot_at_its_limit_carries_on_with_another_account() {
         let h = harness(scripted(vec![Message::assistant("Done here.\n```team\n{\"finish\": true}\n```")]), true, |_| {}).await;
         let [a, b] = team_accounts(&h, Arc::new(FailingLlm("429: You have hit your usage limit. Try again in 3 hours.")), scripted(vec![])).await;

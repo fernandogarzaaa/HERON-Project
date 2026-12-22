@@ -81,7 +81,7 @@ struct Bits {
 impl Bits {
     fn put(&mut self, value: u32, count: usize) {
         for bit in (0..count).rev() {
-            if self.used % 8 == 0 {
+            if self.used.is_multiple_of(8) {
                 self.out.push(0);
             }
             if value >> bit & 1 == 1 {
@@ -119,9 +119,9 @@ fn allocate(peaks: &[f64; BANDS]) -> [usize; BANDS] {
     }
 }
 
-fn frame(samples: &[[f64; 12]; BANDS], out: &mut Vec<u8>) {
+fn frame(samples: &[[f64; BANDS]; 12], out: &mut Vec<u8>) {
     let scale = &tables().scale;
-    let peaks: [f64; BANDS] = std::array::from_fn(|k| samples[k].iter().fold(0.0, |m, s| f64::max(m, s.abs())));
+    let peaks: [f64; BANDS] = std::array::from_fn(|k| samples.iter().fold(0.0, |m, bands| f64::max(m, bands[k].abs())));
     let bits = allocate(&peaks);
     let factors: [usize; BANDS] = std::array::from_fn(|k| scale_for(peaks[k], scale));
     let mut w = Bits { out: Vec::with_capacity(FRAME_BYTES), used: 0 };
@@ -136,12 +136,12 @@ fn frame(samples: &[[f64; 12]; BANDS], out: &mut Vec<u8>) {
             w.put(factors[band] as u32, 6);
         }
     }
-    for t in 0..12 {
+    for bands in samples {
         for band in 0..BANDS {
             if bits[band] > 0 {
                 // Heights are odd in number, so silence is exact. The code of all ones is not used.
                 let steps = (1u32 << bits[band]) - 1;
-                let x = samples[band][t] / scale[factors[band]];
+                let x = bands[band] / scale[factors[band]];
                 let code = ((x + 1.0) * f64::from(steps) / 2.0).floor().clamp(0.0, f64::from(steps - 1));
                 w.put(code as u32, bits[band]);
             }
@@ -160,15 +160,15 @@ pub fn encode(pcm: &[f32]) -> Vec<u8> {
     let mut recent = [0.0f64; 512];
     let mut input = pcm.iter().map(|s| if s.is_finite() { f64::from(s.clamp(-1.0, 1.0)) } else { 0.0 });
     for _ in 0..frames {
-        let mut samples = [[0.0; 12]; BANDS];
-        for step in 0..12 {
+        let mut samples = [[0.0; BANDS]; 12];
+        for bands in &mut samples {
             recent.copy_within(0..BANDS * 15, BANDS);
             for slot in recent[..BANDS].iter_mut().rev() {
                 *slot = input.next().unwrap_or(0.0);
             }
             let folded: [f64; 64] = std::array::from_fn(|i| (0..8).map(|j| recent[i + 64 * j] * t.window[i + 64 * j]).sum());
             for (band, row) in t.matrix.iter().enumerate() {
-                samples[band][step] = row.iter().zip(&folded).map(|(c, y)| c * y).sum();
+                bands[band] = row.iter().zip(&folded).map(|(c, y)| c * y).sum();
             }
         }
         frame(&samples, &mut out);
@@ -214,8 +214,8 @@ mod tests {
                     (2.0 * f64::from(code) + 1.0 - steps) / steps * factors[k]
                 });
                 v.copy_within(0..960, 64);
-                for i in 0..64 {
-                    v[i] = (0..BANDS).map(|k| ((16 + i) as f64 * (2 * k + 1) as f64 * PI / 64.0).cos() * s[k]).sum();
+                for (i, slot) in v[..64].iter_mut().enumerate() {
+                    *slot = (0..BANDS).map(|k| ((16 + i) as f64 * (2 * k + 1) as f64 * PI / 64.0).cos() * s[k]).sum();
                 }
                 for j in 0..32 {
                     let mut sum = 0.0;
@@ -283,7 +283,7 @@ mod tests {
         std::fs::write(&path, encode(&pcm)).unwrap();
         let Ok(out) = std::process::Command::new("ffmpeg").args(["-v", "error", "-f", "mp3", "-i"]).arg(&path).args(["-f", "f32le", "-ac", "1", "-ar", "24000", "-"]).output() else { return };
         assert!(out.status.success() && out.stderr.is_empty(), "{}", String::from_utf8_lossy(&out.stderr));
-        let decoded: Vec<f32> = out.stdout.chunks_exact(4).map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]])).collect();
+        let decoded: Vec<f32> = out.stdout.as_chunks().0.iter().map(|b| f32::from_le_bytes(*b)).collect();
         let db = quality_db(&pcm, &decoded);
         assert!(db > 40.0, "{db:.1} dB, {} samples", decoded.len());
     }
