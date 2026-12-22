@@ -273,6 +273,31 @@ pub struct AuditEntryWire {
     pub tainted: bool,
 }
 
+/// `GET /api/browser/waiting` `waiting`, and the `browser_waiting` event's `waiting`.
+#[derive(Serialize, JsonSchema)]
+pub struct BrowserWaitingWire {
+    pub session_id: String,
+    /// `captcha`, `two_factor`, `passkey` or `sign_in`.
+    pub reason: String,
+    pub site: String,
+    pub since: i64,
+}
+
+#[derive(Serialize, JsonSchema)]
+pub struct SavedLoginSiteWire {
+    pub origin: String,
+}
+
+/// One entry of `GET /api/logins` `logins`. `vault` is `{kind: "keychain", service, account?}` or
+/// `{kind: "1password", item, vault?}`. There is no secret on the wire.
+#[derive(Serialize, JsonSchema)]
+pub struct SavedLoginWire {
+    pub id: String,
+    pub label: String,
+    pub site: SavedLoginSiteWire,
+    pub vault: Value,
+}
+
 #[derive(Serialize, JsonSchema)]
 pub struct AuditLogWire {
     pub entries: Vec<AuditEntryWire>,
@@ -507,6 +532,8 @@ pub fn wire_fields() -> BTreeMap<&'static str, BTreeMap<String, ()>> {
     add!("TaskItem", TaskItemWire);
     add!("ScheduleItem", ScheduleItemWire);
     add!("AuditEntry", AuditEntryWire);
+    add!("BrowserWaiting", BrowserWaitingWire);
+    add!("SavedLogin", SavedLoginWire);
     add!("AuditLog", AuditLogWire);
     add!("EgressEntry", EgressEntryWire);
     add!("Persona", PersonaWire);
@@ -563,6 +590,8 @@ pub fn openapi_json() -> String {
     put!("TaskItem", TaskItemWire);
     put!("ScheduleItem", ScheduleItemWire);
     put!("AuditEntry", AuditEntryWire);
+    put!("BrowserWaiting", BrowserWaitingWire);
+    put!("SavedLogin", SavedLoginWire);
     put!("AuditLog", AuditLogWire);
     put!("EgressEntry", EgressEntryWire);
     put!("Persona", PersonaWire);

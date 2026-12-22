@@ -190,6 +190,8 @@ struct PreviewData {
     var lastSentAgent: String?
     var providers: [ProviderStatus] = []
     var grants: [Grant] = []
+    var browserWaiting: BrowserWaiting?
+    var savedLogins: [SavedLogin] = []
     var nevers: [NeverRule] = []
     /// When set, the next `removeNever` throws it (a test hook), so a screen can show a failed removal.
     var neverRemovalFailure: CoreError?

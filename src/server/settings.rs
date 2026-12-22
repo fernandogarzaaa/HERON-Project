@@ -68,6 +68,7 @@ pub(super) async fn get_settings(State(st): super::S) -> super::ApiResult {
         "rule_notices": st.app.policy.rule_notices().into_iter().map(|(rule, notice)| json!({"rule": rule, "notice": notice})).collect::<Vec<_>>(),
         "mcp": st.app.mcp_status, "mcp_changed": st.app.mcp_pending.keys().collect::<Vec<_>>(),
     });
+    settings["browser_minimized"] = json!(cfg.agent.browser_minimized);
     settings["model_context_limit"] = json!(cfg.agent.model_context_limit);
     settings["handoff_threshold"] = json!(cfg.agent.handoff_threshold);
     settings["organism_max_iterations"] = json!(cfg.agent.organism_max_iterations);
@@ -118,7 +119,8 @@ pub(crate) fn save_settings(app: &App, body: &Value) -> std::result::Result<bool
     let chosen: &[&str] = if mode.is_some() { &["permissions.mode"] } else { &[] };
     let mut restart_browser = false;
     app.update_config_choosing(ConfigChange::try_edit(|cfg| {
-        restart_browser = body.get("browser_visible").and_then(|v| v.as_bool()).is_some_and(|v| v != cfg.agent.browser_visible);
+        restart_browser = body.get("browser_visible").and_then(|v| v.as_bool()).is_some_and(|v| v != cfg.agent.browser_visible)
+            || body.get("browser_minimized").and_then(|v| v.as_bool()).is_some_and(|v| v != cfg.agent.browser_minimized);
         apply_settings(body, cfg).map_err(|e| anyhow::anyhow!(e.1))?;
         // Checked again under the config lock, against the settings as they are now: two requests
         // that each passed on their own copy (one picking the cloned voice, one turning Agent Link
@@ -248,6 +250,9 @@ pub(super) fn apply_settings(body: &Value, cfg: &mut Config) -> std::result::Res
     }
     if let Some(v) = body.get("browser_visible").and_then(|v| v.as_bool()) {
         cfg.agent.browser_visible = v;
+    }
+    if let Some(v) = body.get("browser_minimized").and_then(|v| v.as_bool()) {
+        cfg.agent.browser_minimized = v;
     }
     if let Some(v) = body.get("neural_memory").and_then(|v| v.as_bool()) {
         cfg.agent.neural_memory = v && crate::embed::neural_built_in();

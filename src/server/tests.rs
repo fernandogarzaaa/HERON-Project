@@ -2537,6 +2537,53 @@ use super::voice::MAX_SPEAK_CHARS;
         }
     }
 
+    #[tokio::test]
+    async fn handing_the_browser_back_does_not_pause_or_unpause_heron() {
+        let h = harness(scripted(vec![]), true, |_| {}).await;
+        let waiting = h.send("GET", "/browser/waiting", Value::Null).await.json().await;
+        assert_eq!(waiting["owner"], false);
+        assert!(waiting.get("waiting").is_some());
+        assert!(!h.app.paused());
+        let back = h.send("POST", "/browser/release", Value::Null).await.json().await;
+        assert_eq!(back["paused"], false, "a hand-back does not start a pause");
+        // A pause the owner set themselves is not lifted by handing the browser back.
+        h.app.set_paused(true);
+        let back = h.send("POST", "/browser/release", Value::Null).await.json().await;
+        assert_eq!(back["paused"], true);
+        h.app.set_paused(false);
+        assert!(!super::auth::another_device_may_call(&axum::http::Method::POST, "/api/browser/release"));
+        assert!(!super::auth::another_device_may_call(&axum::http::Method::GET, "/api/browser/waiting"));
+    }
+
+    #[tokio::test]
+    async fn the_owner_manages_saved_logins_at_this_computer_only() {
+        let h = harness(scripted(vec![]), true, |_| {}).await;
+        let empty = h.send("GET", "/logins", Value::Null).await.json().await;
+        assert_eq!(empty["logins"], json!([]));
+        let entry = json!({"id": "work-github", "label": "Work GitHub", "site": {"origin": "https://GitHub.com/login"}, "vault": {"kind": "keychain", "service": "github.com"}});
+        let saved = h.send("POST", "/logins", entry).await.json().await;
+        assert_eq!(saved["logins"][0]["site"]["origin"], "https://github.com");
+        assert_eq!(saved["logins"][0]["vault"]["kind"], "keychain");
+        let op = json!({"id": "bank", "label": "Bank", "site": {"origin": "https://bank.example"}, "vault": {"kind": "1password", "item": "Bank", "vault": "Private"}});
+        assert_eq!(h.send("POST", "/logins", op).await.status, 200);
+        for bad in [
+            json!({"id": "plain", "label": "Plain", "site": {"origin": "http://plain.example"}, "vault": {"kind": "keychain", "service": "plain"}}),
+            json!({"id": "Not An Id", "label": "x", "site": {"origin": "https://x.example"}, "vault": {"kind": "keychain", "service": "x"}}),
+            json!({"id": "flag", "label": "x", "site": {"origin": "https://x.example"}, "vault": {"kind": "keychain", "service": "-x"}}),
+        ] {
+            assert_eq!(h.send("POST", "/logins", bad).await.status, 400);
+        }
+        assert!(h.dir.path().join("home/logins.json").exists());
+        assert_eq!(h.send("DELETE", "/logins/bank", Value::Null).await.status, 200);
+        assert_eq!(h.send("DELETE", "/logins/bank", Value::Null).await.status, 404);
+        let left = h.send("GET", "/logins", Value::Null).await.json().await;
+        assert_eq!(left["logins"].as_array().unwrap().len(), 1);
+        use axum::http::Method;
+        for (method, path) in [(Method::GET, "/api/logins"), (Method::POST, "/api/logins"), (Method::DELETE, "/api/logins/work-github")] {
+            assert!(!super::auth::another_device_may_call(&method, path), "{method} {path}");
+        }
+    }
+
     #[test]
     fn this_computer_and_the_phone_allowlist() {
         for (addr, local) in [("127.0.0.1:1", true), ("[::1]:1", true), ("[::ffff:127.0.0.1]:1", true), ("192.168.1.5:1", false), ("[::ffff:192.168.1.5]:1", false)] {
