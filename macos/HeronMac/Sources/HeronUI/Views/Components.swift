@@ -94,9 +94,11 @@ public struct HButtonStyle: ButtonStyle {
         let kind: HButtonKind
         @Environment(\.heronTheme) private var theme
         @Environment(\.isEnabled) private var enabled
+        @State private var hovering = false
 
         var body: some View {
             let pressed = configuration.isPressed
+            let hovered = hovering && enabled
             configuration.label
                 .font(.body.weight(kind == .link ? .regular : .medium))
                 .foregroundStyle(foreground)
@@ -109,12 +111,16 @@ public struct HButtonStyle: ButtonStyle {
                 }
                 .overlay {
                     if kind == .secondary {
-                        RoundedRectangle(cornerRadius: Radius.control, style: .continuous).stroke(theme.hairline, lineWidth: 1)
+                        RoundedRectangle(cornerRadius: Radius.control, style: .continuous).stroke(hovered ? theme.ink3 : theme.hairline, lineWidth: 1)
                     }
                 }
+                .brightness(hovered && (kind == .primary || kind == .danger) ? 0.05 : 0)
+                .underline(hovered && kind == .link)
                 .opacity(enabled ? 1 : 0.45)
                 .animation(Motion.fast, value: pressed)
+                .animation(Motion.fast, value: hovering)
                 .contentShape(Rectangle())
+                .onHover { hovering = $0 }
         }
 
         private var fill: Color {

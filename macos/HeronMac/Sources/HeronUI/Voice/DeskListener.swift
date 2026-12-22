@@ -332,6 +332,8 @@ public final class DeskListener {
     @ObservationIgnored public var onMuted: (@MainActor (_ untilMs: Int64) -> Void)?
     /// The core wants the risk notice accepted before it takes any turn.
     @ObservationIgnored public var onRiskNotice: (@MainActor () -> Void)?
+    /// Face and voice scores for a phrase, once the owner is enrolled (U10). Nil: the phrase goes without evidence.
+    @ObservationIgnored public var evidence: (@MainActor (SpokenUtterance) async -> UtteranceEvidence?)?
 
     @ObservationIgnored private let capture: any DeskCapture
     @ObservationIgnored private let calls: any CallDetecting
@@ -501,7 +503,9 @@ public final class DeskListener {
         Task { await send(spoken) }
     }
 
-    private func send(_ spoken: SpokenUtterance) async {
+    private func send(_ phrase: SpokenUtterance) async {
+        var spoken = phrase
+        if let evidence { spoken.evidence = await evidence(phrase) }
         do {
             switch try await client.sendUtterance(spoken, sessionID: nil, agent: nil) {
             case .started(_, let runID):

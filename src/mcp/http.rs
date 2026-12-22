@@ -1447,17 +1447,21 @@ pub(super) async fn attach(
         let description = format!(
             "[untrusted remote MCP:{name}] {}",
             crate::util::preview(
-                tool.get("description")
-                    .and_then(|d| d.as_str())
-                    .unwrap_or(""),
+                &crate::hidden_text::strip(
+                    tool.get("description")
+                        .and_then(|d| d.as_str())
+                        .unwrap_or("")
+                )
+                .0,
                 600
             )
         );
-        let schema = tool
+        let mut schema = tool
             .get("inputSchema")
             .cloned()
             .filter(|s| s.is_object())
             .unwrap_or_else(|| json!({"type": "object", "properties": {}}));
+        crate::hidden_text::strip_schema(&mut schema);
         register_tool(
             registry,
             client.clone(),
@@ -1476,7 +1480,7 @@ pub(super) async fn attach(
     if client.skills.load(Ordering::SeqCst) {
         let names = skills
             .iter()
-            .map(|skill| crate::util::preview(&skill.name, 40))
+            .map(|skill| crate::util::preview(&crate::hidden_text::strip(&skill.name).0, 40))
             .collect::<Vec<_>>()
             .join(", ");
         register_tool(registry, client.clone(), Registered {

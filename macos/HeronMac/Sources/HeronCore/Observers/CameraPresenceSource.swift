@@ -25,6 +25,8 @@ public final class CameraPresenceSource: NSObject, PresenceSource, AVCaptureVide
     private var lastSampleAt: TimeInterval = 0
     private var startedAt: TimeInterval = 0
     private var watchers: [NSObjectProtocol] = []
+    /// Identity (U10): each counted frame, with its faces, before it is released. Set once, before the camera opens.
+    public var frameTap: (@Sendable (CVPixelBuffer, [VNFaceObservation]) -> Void)?
 
     public override init() { super.init() }
 
@@ -127,6 +129,8 @@ public final class CameraPresenceSource: NSObject, PresenceSource, AVCaptureVide
         let request = VNDetectFaceRectanglesRequest()
         let vision = VNImageRequestHandler(cvPixelBuffer: pixels, orientation: .up, options: [:])
         do { try vision.perform([request]) } catch { return }
-        handler((request.results ?? []).count)
+        let faces = request.results ?? []
+        handler(faces.count)
+        frameTap?(pixels, faces)
     }
 }

@@ -279,6 +279,9 @@ public struct SessionSummary: Sendable, Equatable, Identifiable {
 
     /// A conversation a schedule or an automation wrote. The core leaves these out of the list unless asked.
     public var isScheduledRun: Bool { origin == "schedule" || origin == "automation" }
+
+    /// Work nobody was typing for: a scheduled run, or something Heron started itself. Activity lists these.
+    public var isHeronsOwnRun: Bool { isScheduledRun || origin == "proactive" || origin == "organism" }
 }
 
 /// One run of a schedule, from `GET /api/schedules/{id}/runs`: a plain job's `job_runs` row or an automation's `runs` row.
@@ -325,14 +328,18 @@ public struct SpokenUtterance: Sendable, Equatable {
     public var endMs: Int64
     public var heronSpeaking: Bool
     public var lastPlaybackEndMs: Int64?
+    /// Face and voice scores for this phrase, once the owner is enrolled. Numbers only.
+    public var evidence: UtteranceEvidence?
 
-    public init(text: String, source: UtteranceSource, startMs: Int64, endMs: Int64, heronSpeaking: Bool = false, lastPlaybackEndMs: Int64? = nil) {
+    public init(text: String, source: UtteranceSource, startMs: Int64, endMs: Int64, heronSpeaking: Bool = false, lastPlaybackEndMs: Int64? = nil,
+                evidence: UtteranceEvidence? = nil) {
         self.text = text
         self.source = source
         self.startMs = startMs
         self.endMs = endMs
         self.heronSpeaking = heronSpeaking
         self.lastPlaybackEndMs = lastPlaybackEndMs
+        self.evidence = evidence
     }
 }
 

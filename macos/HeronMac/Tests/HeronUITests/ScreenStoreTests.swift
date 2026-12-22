@@ -1468,6 +1468,7 @@ final class ScreenStoreTests: XCTestCase {
         XCTAssertEqual(model.inbox.selection, .parked(1))
         XCTAssertEqual(Destination.allCases.compactMap(\.shortcutDigit), [1, 2, 3, 4, 5, 6, 7, 8, 9])
         XCTAssertNil(Destination.calls.shortcutDigit)
+        XCTAssertEqual(Destination.everyday + Destination.behindTheScenes, Destination.allCases, "the sidebar shows every page once, in shortcut order")
         XCTAssertEqual(Destination.runs.title, "Runs")
         XCTAssertEqual(Destination.runs.symbol, "list.bullet.indent")
         XCTAssertEqual(Destination.agents.symbol, "person.2")

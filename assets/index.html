@@ -4,98 +4,167 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Heron</title>
-<meta name="theme-color" content="#EDF1F4" media="(prefers-color-scheme: light)">
-<meta name="theme-color" content="#10181F" media="(prefers-color-scheme: dark)">
-<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%232F6690'/%3E%3Cpath d='M4 13c5-1 8 0 12 4 4-4 7-5 12-4-3 2-6 4-8 8l-4 5-4-5c-2-4-5-6-8-8z' fill='%23fff'/%3E%3C/svg%3E">
+<meta name="theme-color" content="#EEE9E5" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#1C1714" media="(prefers-color-scheme: dark)">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Cg fill='none' stroke='%230A64D8' stroke-width='2.4'%3E%3Ccircle cx='16' cy='16' r='14'/%3E%3Ccircle cx='16' cy='16' r='9' opacity='.7'/%3E%3C/g%3E%3Ccircle cx='16' cy='16' r='4.5' fill='%230A64D8'/%3E%3C/svg%3E">
 <style>
 :root{
-  --paper:#EDF1F4; --surface:#F9FBFC; --ink:#16212B; --muted:#566878; --line:#D2DAE1;
-  --slate:#2F6690; --slate-ink:#fff; --slate-soft:#DCE7EF;
-  --talon:#C98F00; --talon-soft:#FBF0CC; --talon-ink:#4A3600;
-  --danger:#B3362B; --danger-soft:#F8E1DE; --danger-ink:#fff; --ok:#2B7A57;
-  --serif:"Iowan Old Style","Sitka Display","Sitka Text",Constantia,Charter,Georgia,serif;
-  --sans:"Avenir Next","Segoe UI Variable Text","Segoe UI",system-ui,-apple-system,"Helvetica Neue",sans-serif;
+  /* The Dusk theme from docs/designs/heron-mac-visual/tokens.json, so the browser and the Mac app look like one
+     product. Gold (--talon) means "waiting for you" and violet (--outside) means "outside content is involved":
+     nothing else uses either colour. */
+  --paper:#FFFFFF; --side:#EEE9E5; --surface:#FFFFFF; --raised:#F4F0EC; --ink:#221C19; --ink2:#58504A; --muted:#6A615B; --line:#E2DBD5;
+  --slate:#0A64D8; --slate-ink:#fff; --slate-soft:#E0ECFB;
+  --talon:#C98F00; --talon-soft:#FBEFCF; --talon-ink:#7A5500;
+  --outside:#5E4B8B; --outside-soft:#ECE7F5;
+  --danger:#A8261D; --danger-soft:#FBE3E0; --danger-ink:#fff; --ok:#24704F; --ok-soft:#DFF1E8;
+  --hover:rgba(34,28,25,.06); --press:rgba(34,28,25,.1); --shadow:0 1px 2px rgba(34,28,25,.06),0 8px 24px rgba(34,28,25,.08);
+  --serif:ui-serif,"New York","Iowan Old Style","Sitka Display","Sitka Text",Constantia,Charter,"Bitstream Charter",Georgia,serif;
+  --sans:system-ui,-apple-system,"Segoe UI Variable Text","Segoe UI","Helvetica Neue",Inter,sans-serif;
   --mono:ui-monospace,"SF Mono","Cascadia Code",Consolas,"Liberation Mono",monospace;
+  --ease:cubic-bezier(.2,.8,.2,1);
   color-scheme:light dark;
 }
 @media (prefers-color-scheme:dark){:root{
-  --paper:#10181F; --surface:#17212A; --ink:#E3EAF0; --muted:#93A4B3; --line:#293642;
-  --slate:#7DB3D8; --slate-ink:#0D1B26; --slate-soft:#1D3040;
-  --talon:#EDB92B; --talon-soft:#352C0F; --talon-ink:#F6E3A6;
-  --danger:#EC7A6F; --danger-soft:#3A1D1A; --danger-ink:#1A0B09; --ok:#6EC49C;
+  --paper:#1E1916; --side:#1C1714; --surface:#1E1916; --raised:#28211D; --ink:#EEE8E3; --ink2:#B9AEA6; --muted:#958A82; --line:#3A302A;
+  --slate:#4FA3FF; --slate-ink:#071A33; --slate-soft:#14294A;
+  --talon:#EDB92B; --talon-soft:#33290C; --talon-ink:#EDB92B;
+  --outside:#BBA8E6; --outside-soft:#271F38;
+  --danger:#F08A80; --danger-soft:#3B1D1A; --danger-ink:#1A0B09; --ok:#6EC49C; --ok-soft:#15301F;
+  --hover:rgba(238,232,227,.07); --press:rgba(238,232,227,.12); --shadow:0 1px 2px rgba(0,0,0,.3),0 8px 24px rgba(0,0,0,.3);
 }}
 *{box-sizing:border-box}
 [hidden]{display:none!important}
 html,body{height:100%;margin:0}
-body{font:16px/1.55 var(--sans);color:var(--ink);background:var(--paper);display:grid;grid-template-columns:264px minmax(0,1fr);-webkit-font-smoothing:antialiased}
+body{font:15px/1.5 var(--sans);color:var(--ink);background:var(--paper);display:grid;grid-template-columns:248px minmax(0,1fr);-webkit-font-smoothing:antialiased}
 button,input,textarea,select{font:inherit;color:inherit}
 button{cursor:pointer}
 ::placeholder{color:var(--muted);opacity:1}
-:focus-visible{outline:2px solid var(--slate);outline-offset:2px;border-radius:4px}
-h1,h2,h3{font-family:var(--serif);font-weight:600;letter-spacing:-.01em;margin:0}
+:focus-visible{outline:3px solid color-mix(in srgb,var(--slate) 55%,transparent);outline-offset:1px;border-radius:6px}
+h1,h2,h3{font-family:var(--sans);font-weight:600;letter-spacing:-.005em;margin:0}
 .sr{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
 
 /* ---------- rail ---------- */
-.rail{display:flex;flex-direction:column;border-right:1px solid var(--line);min-height:0;height:100vh;padding:18px 12px 12px}
-.brand{display:flex;align-items:center;gap:10px;padding:0 8px 16px}
-.brand svg{width:26px;height:26px;flex:none}
-.brand span{font:600 21px/1 var(--serif);letter-spacing:-.01em}
-.new{width:100%;padding:9px 12px;border:1px solid var(--slate);background:var(--slate);color:var(--slate-ink);border-radius:8px;font-weight:600;text-align:left}
-.new:hover{filter:brightness(1.08)}
-nav{display:flex;flex-direction:column;gap:1px;margin:14px 0 6px}
-nav button{display:flex;justify-content:space-between;align-items:center;padding:7px 10px;border:0;background:none;border-radius:6px;text-align:left}
-nav button:hover{background:var(--slate-soft)}
-nav button[aria-current="page"]{background:var(--slate-soft);font-weight:600}
-.count{font-size:12px;font-weight:700;background:var(--talon);color:#201700;border-radius:9px;padding:0 7px;line-height:18px}
-.rail .rail-h{margin:0;font:600 13px/1 var(--sans);color:var(--muted);padding:14px 10px 6px;letter-spacing:0}
+.rail{display:flex;flex-direction:column;background:var(--side);border-right:1px solid var(--line);min-height:0;height:100vh;height:100dvh;padding:16px 8px 10px}
+.brand{display:flex;align-items:center;gap:11px;padding:0 8px 14px}
+.brand b{display:block;font-weight:600;font-size:16px;line-height:1.25}
+.brand span{display:block;font-size:12.5px;line-height:1.35;color:var(--ink2)}
+/* Heron's avatar: the state shows without reading, by colour and motion */
+.av{width:36px;height:36px;flex:none;color:var(--slate);overflow:visible}
+.av circle{transform-origin:50% 50%;transform-box:fill-box}
+.av .r1{animation:breathe 6s var(--ease) infinite}
+body[data-heron="thinking"] .brand .av .r1,body[data-heron="thinking"] .brand .av .r2{animation:ripple 1.6s linear infinite}
+body[data-heron="thinking"] .brand .av .r2{animation-delay:-.8s}
+body[data-heron="waiting"] .brand .av{color:var(--talon)}
+body[data-heron="waiting"] .brand span{color:var(--talon-ink);font-weight:600}
+@keyframes breathe{0%,100%{transform:scale(1)}50%{transform:scale(1.06)}}
+@keyframes ripple{0%{transform:scale(.45);opacity:.9}100%{transform:scale(1.12);opacity:0}}
+nav button::before,.new::before,.menu::before{content:"";width:17px;height:17px;flex:none;background:var(--slate);-webkit-mask:var(--i) center/contain no-repeat;mask:var(--i) center/contain no-repeat}
+.new{--i:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M12 4H5a1 1 0 0 0-1 1v14a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-7'/%3E%3Cpath d='M17 3l4 4-9 9H8v-4z'/%3E%3C/svg%3E");display:flex;align-items:center;gap:10px;margin:0 0 10px;padding:7px 10px;border:1px solid var(--line);background:var(--surface);border-radius:8px;font-weight:500;text-align:left}
+.new:hover{border-color:var(--muted)}
+nav{display:flex;flex-direction:column;gap:1px;margin:0 0 4px}
+nav button{display:flex;gap:10px;align-items:center;padding:6px 10px;border:0;background:none;border-radius:6px;text-align:left}
+nav button:hover{background:var(--hover)}
+nav button[aria-current="page"]{background:var(--press);font-weight:600}
+nav [data-view="chat"]{--i:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M4 5h16v11H9l-5 4z'/%3E%3C/svg%3E")}
+nav [data-view="agents"]{--i:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Ccircle cx='9' cy='8' r='3.2'/%3E%3Cpath d='M3 19a6 6 0 0 1 12 0M16 5.2a3.2 3.2 0 0 1 0 5.8M17.5 13.6A6 6 0 0 1 21 19'/%3E%3C/svg%3E")}
+nav [data-view="calls"]{--i:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Crect x='3' y='6' width='12' height='12' rx='2'/%3E%3Cpath d='M15 11l6-3.5v9L15 13'/%3E%3C/svg%3E")}
+nav [data-view="onboarding"]{--i:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Ccircle cx='12' cy='12' r='9'/%3E%3Ccircle cx='12' cy='10' r='3'/%3E%3Cpath d='M6.5 18a6 6 0 0 1 11 0'/%3E%3C/svg%3E")}
+nav [data-view="awareness"]{--i:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12z'/%3E%3Ccircle cx='12' cy='12' r='3'/%3E%3C/svg%3E")}
+nav [data-view="memory"]{--i:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M9 4a3 3 0 0 0-3 3 3 3 0 0 0-2 5 3 3 0 0 0 2 5 3 3 0 0 0 6 1V5a2 2 0 0 0-3-1zM15 4a3 3 0 0 1 3 3 3 3 0 0 1 2 5 3 3 0 0 1-2 5 3 3 0 0 1-6 1'/%3E%3C/svg%3E")}
+nav [data-view="tasks"]{--i:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M4 6l1.5 1.5L8 5M4 12l1.5 1.5L8 11M4 18l1.5 1.5L8 17M11 6h9M11 12h9M11 18h9'/%3E%3C/svg%3E")}
+nav [data-view="reminders"]{--i:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Ccircle cx='12' cy='12' r='9'/%3E%3Cpath d='M12 7v5l3 2'/%3E%3C/svg%3E")}
+nav [data-view="usage"]{--i:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M5 20V12M10 20V6M15 20v-9M20 20V4'/%3E%3C/svg%3E")}
+nav [data-view="activity"]{--i:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Crect x='3' y='4' width='18' height='16' rx='2'/%3E%3Cpath d='M7 9h.01M7 13h.01M7 17h.01M10 9h7M10 13h7M10 17h7'/%3E%3C/svg%3E")}
+nav [data-view="settings"]{--i:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M4 7h9M17 7h3M4 17h3M11 17h9'/%3E%3Ccircle cx='15' cy='7' r='2'/%3E%3Ccircle cx='9' cy='17' r='2'/%3E%3C/svg%3E")}
+/* looking back and setting up sit apart from the day's work */
+nav [data-view="usage"]{margin-top:12px}
+.count{margin-left:auto;font-size:12.5px;font-weight:500;color:var(--ink2);font-variant-numeric:tabular-nums}
+#wait-n{font-weight:600;background:var(--talon-soft);color:var(--talon-ink);border-radius:9px;padding:0 7px;line-height:18px}
+.rail .rail-h{margin:0;font:600 12.5px/1 var(--sans);color:var(--muted);padding:14px 10px 6px}
 .sessions{flex:1;overflow:auto;min-height:0;display:flex;flex-direction:column;gap:1px}
-.sessions button{display:block;width:100%;border:0;background:none;padding:6px 10px;border-radius:6px;text-align:left;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-size:14.5px}
-.sessions button:hover{background:var(--slate-soft)}
-.sessions button[aria-current="true"]{background:var(--surface);box-shadow:inset 2px 0 0 var(--slate)}
-.sessions p{color:var(--muted);font-size:14px;padding:4px 10px;margin:0}
-.rail footer{font-size:12.5px;color:var(--muted);padding:10px 10px 0;border-top:1px solid var(--line);margin-top:8px;overflow-wrap:anywhere}
+.sessions button{display:block;width:100%;flex:none;border:0;background:none;padding:5px 10px;border-radius:6px;text-align:left;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-size:14px;color:var(--ink2)}
+.sessions button:hover{background:var(--hover);color:var(--ink)}
+.sessions button[aria-current="true"]{background:var(--press);color:var(--ink);font-weight:500}
+#ro{display:flex;gap:12px;align-items:center;justify-content:space-between;flex-wrap:wrap;max-width:720px;margin:0 auto;color:var(--ink2);font-size:14px}
+.runs{list-style:none;margin:0 0 8px;padding:0;border:1px solid var(--line);border-radius:10px;background:var(--surface);overflow:hidden}
+.runs li+li{border-top:1px solid var(--line)}
+.runs button{display:flex;gap:12px;align-items:baseline;width:100%;min-height:42px;padding:9px 14px;border:0;background:none;text-align:left;color:var(--ink)}
+.runs button:hover{background:var(--hover)}
+.runs b{flex:1;min-width:0;font-weight:500;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.runs span,.runs time{flex:none;font-size:13px;color:var(--muted);font-variant-numeric:tabular-nums}
+.sessions p{color:var(--muted);font-size:13.5px;padding:4px 10px;margin:0}
+.rail footer{font-size:12.5px;color:var(--ink2);padding:10px 10px 0;border-top:1px solid var(--line);margin-top:8px;overflow-wrap:anywhere}
 
 /* ---------- main ---------- */
-main{display:flex;flex-direction:column;min-width:0;height:100vh}
-.bar{display:flex;align-items:center;gap:12px;padding:10px 24px;border-bottom:1px solid var(--line);min-height:54px;flex-wrap:wrap}
-.bar h1{font-size:18px;flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.menu{display:none;border:1px solid var(--line);background:var(--surface);border-radius:6px;padding:5px 10px}
-.modes{display:flex;border:1px solid var(--line);border-radius:8px;overflow:hidden;background:var(--surface)}
-.modes button{border:0;background:none;padding:5px 11px;font-size:13.5px;border-right:1px solid var(--line)}
-.modes button:last-child{border-right:0}
-.modes button[aria-pressed="true"]{background:var(--slate);color:var(--slate-ink);font-weight:600}
+main{display:flex;flex-direction:column;min-width:0;height:100vh;height:100dvh}
+.bar{display:flex;align-items:center;gap:12px;padding:8px 20px;border-bottom:1px solid var(--line);min-height:52px;flex-wrap:wrap}
+.bar h1{font-size:15px;flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.menu{--i:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M4 7h16M4 12h16M4 17h16'/%3E%3C/svg%3E");display:none;border:0;background:none;border-radius:8px;width:40px;height:40px;margin-left:-10px;place-items:center}
+.menu::before{background:var(--ink)}
+.modes{display:flex;gap:2px;padding:2px;border-radius:8px;background:var(--press)}
+.modes button{border:0;background:none;padding:4px 11px;border-radius:6px;font-size:13px;color:var(--ink2)}
+.modes button:hover{color:var(--ink)}
+.modes button[aria-pressed="true"]{background:var(--surface);color:var(--ink);font-weight:600;box-shadow:0 1px 2px rgba(0,0,0,.16)}
+@media (prefers-color-scheme:dark){.modes button[aria-pressed="true"]{background:#463B34}}
 .modes button[data-mode="yolo"][aria-pressed="true"]{background:var(--danger);color:var(--danger-ink)}
-.ghost{border:1px solid var(--line);background:var(--surface);border-radius:8px;padding:5px 11px;font-size:13.5px}
-.ghost:hover{border-color:var(--slate)}
+.ghost{border:1px solid var(--line);background:var(--surface);border-radius:8px;padding:4px 11px;font-size:13px}
+.ghost:hover{border-color:var(--muted)}
 .view{flex:1;overflow:auto;min-height:0}
 .view[hidden]{display:none}
-.col{max-width:780px;margin:0 auto;padding:28px 24px 40px}
+.col{max-width:768px;margin:0 auto;padding:28px 24px 40px}
 
 /* ---------- conversation ---------- */
-.empty{padding-top:9vh}
-.empty h2{font-size:clamp(30px,4.4vw,44px);line-height:1.08;max-width:14ch}
-.empty p{color:var(--muted);max-width:52ch;margin:14px 0 26px}
-.starters{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;max-width:640px}
-.starters button{border:1px solid var(--line);background:var(--surface);border-radius:8px;padding:11px 13px;text-align:left;line-height:1.35}
-.starters button:hover{border-color:var(--slate)}
-.connect{border:1px solid var(--talon);background:var(--talon-soft);color:var(--talon-ink);border-radius:10px;padding:14px 16px;margin-bottom:26px;display:flex;gap:14px;align-items:center;flex-wrap:wrap}
-.connect p{margin:0;flex:1;min-width:220px;color:inherit}
-.offer{border:1px solid var(--line);border-left:3px solid var(--slate);background:var(--surface);border-radius:8px;padding:12px 14px;margin:0 0 10px;max-width:70ch}
-.offer h3{font:600 16px/1.35 var(--sans);margin:0}
-.offer .why{color:var(--muted);font-size:14px;margin:3px 0 10px}
+.col:has(>.empty){max-width:944px}
+.empty h2{font:600 32px/1.15 var(--serif);letter-spacing:-.01em}
+.empty>p{color:var(--ink2);margin:4px 0 22px}
+.home-grid{display:grid;grid-template-columns:1.15fr 1fr;gap:16px;align-items:start;margin:0 0 16px}
+.panel{border:1px solid var(--line);background:var(--surface);border-radius:10px;padding:14px 16px;min-width:0}
+.panel h3{font-size:13.5px;color:var(--ink2);margin:0 0 8px}
+.panel ul{list-style:none;margin:0;padding:0}
+.panel li{display:flex;gap:11px;align-items:flex-start;padding:8px 0;border-top:1px solid var(--line);overflow-wrap:anywhere}
+.panel li:first-child{border-top:0}
+.panel li>span:first-of-type{flex:1;min-width:0}
+.panel li small{display:block;color:var(--muted);font-size:13px}
+.panel li time{flex:none;width:9.5em;color:var(--ink2);font-size:13.5px;line-height:1.7;font-variant-numeric:tabular-nums}
+.panel p{margin:0;color:var(--ink2);font-size:14px}
+.panel p+.link{margin-top:4px}
+.link{border:0;background:none;padding:0;color:var(--slate);font-size:14px;text-align:left}
+.link:hover{text-decoration:underline}
+.check{appearance:none;-webkit-appearance:none;width:18px;height:18px;margin:2px 0 0;border:1.5px solid var(--muted);border-radius:5px;flex:none;cursor:pointer;background:var(--surface)}
+.check:hover{border-color:var(--slate)}
+.check:checked{border-color:var(--slate);background:var(--slate) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='%23fff' stroke-width='2.4' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M3.5 8.5l3 3 6-7'/%3E%3C/svg%3E") center/14px no-repeat}
+@media (prefers-color-scheme:dark){.check:checked{background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='%23071A33' stroke-width='2.4' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M3.5 8.5l3 3 6-7'/%3E%3C/svg%3E")}}
+.tag{flex:none;font-size:12.5px;font-weight:500;line-height:20px;padding:0 7px;border-radius:5px;background:var(--raised);color:var(--ink2);white-space:nowrap}
+.tag.late{background:var(--danger-soft);color:var(--danger)}
+.tag.good{background:var(--ok-soft);color:var(--ok)}
+.empty>div>.offer:last-child{margin-bottom:16px}
+.prep{display:flex;gap:16px;align-items:center;background:var(--slate-soft);border-radius:10px;padding:16px 20px;margin:0 0 16px}
+.prep .av{width:42px;height:42px}
+.prep div{flex:1;min-width:0}
+.prep h3{font-size:15px}
+.prep p{margin:2px 0 0;color:var(--ink2);font-size:14px;max-width:62ch}
+.starters{display:flex;flex-wrap:wrap;gap:8px;margin:0 0 10px}
+.starters button{border:1px solid var(--line);background:var(--surface);border-radius:999px;padding:6px 14px;text-align:left;font-size:14px;color:var(--ink2)}
+.starters button:hover{border-color:var(--muted);color:var(--ink)}
+.connect{background:var(--raised);border-radius:10px;padding:10px 10px 10px 16px;margin:0 0 16px;display:flex;gap:10px 14px;align-items:center;flex-wrap:wrap}
+.connect p{margin:0;flex:1;min-width:220px;color:var(--ink2);font-size:14px}
+.offer{border:1px solid var(--line);background:var(--surface);border-radius:10px;padding:14px 16px;margin:0 0 10px}
+.offer h3{font:600 15px/1.35 var(--sans);margin:0}
+.offer .why{color:var(--ink2);font-size:14px;margin:3px 0 10px;max-width:72ch}
+.offer .row+.why{margin:0}
 .offer .prose{font-size:14.5px;border-top:1px solid var(--line);padding-top:10px;margin-bottom:10px;max-height:240px;overflow:auto}
 .offer .row{display:flex;gap:8px;flex-wrap:wrap}
 .offer .btn{padding:5px 12px;font-size:14px}
 .steps{list-style:none;margin:0;padding:0;counter-reset:step}
 .steps>li{counter-increment:step;position:relative;padding:0 0 30px 46px;border-left:2px solid var(--line);margin-left:15px}
 .steps>li:last-child{border-left-color:transparent;padding-bottom:0}
-.steps>li::before{content:counter(step);position:absolute;left:-16px;top:-3px;width:30px;height:30px;border-radius:50%;background:var(--paper);border:2px solid var(--slate);color:var(--slate);font:600 15px/26px var(--sans);text-align:center}
+.steps>li::before{content:counter(step);position:absolute;left:-15px;top:-3px;width:28px;height:28px;border-radius:50%;background:var(--paper);border:1.5px solid var(--slate);color:var(--slate);font:600 14px/25px var(--sans);text-align:center}
 .steps>li.ok::before{background:var(--slate);color:var(--slate-ink)}
-.steps h3{font:600 19px/1.3 var(--serif);margin:0 0 4px}
+.steps h3{font:600 20px/1.3 var(--serif);margin:0 0 4px}
 .steps>li>p{color:var(--muted);margin:0 0 14px;max-width:60ch}
 .src{border:1px solid var(--line);background:var(--surface);border-radius:10px;padding:14px 16px;margin:0 0 10px}
-.src.on{border-left:3px solid var(--slate)}
-.src h4{font:600 16px/1.3 var(--sans);margin:0}
+.src.on{border-color:var(--ok)}
+.src h4{font:600 15px/1.3 var(--sans);margin:0}
 .src .st{color:var(--muted);font-size:14px;margin:2px 0 10px}
 .src .st b{color:var(--ok);font-weight:600}
 .src .inline{margin-bottom:8px}
@@ -106,15 +175,12 @@ main{display:flex;flex-direction:column;min-width:0;height:100vh}
 .src .fail{margin:10px 0 0;font-size:14px}
 .grid2{display:grid;grid-template-columns:1fr 1fr;gap:0 14px}
 @media (max-width:760px){.grid2{grid-template-columns:1fr}.steps>li{padding-left:30px}}
-.offers-h{font:600 15px/1.3 var(--sans);color:var(--muted);margin:0 0 10px}
-.offer.wait{border-left-color:var(--talon)}
-.offer pre{margin:0 0 10px;padding:8px 10px;background:var(--paper);border:1px solid var(--line);border-radius:6px;font:12.5px/1.5 var(--mono);white-space:pre-wrap;overflow-wrap:anywhere;max-height:180px;overflow:auto}
-.today{border-top:1px solid var(--line);border-bottom:1px solid var(--line);padding:14px 0;margin:0 0 30px;max-width:70ch}
-.today ul{list-style:none;margin:0 0 12px;padding:0}
-.today li{padding:2px 0}
-.today li b{font-weight:600}
-.today .late{color:var(--danger)}
-.paused{border:1px solid var(--line);background:var(--surface);border-radius:10px;padding:12px 16px;margin-bottom:22px;display:flex;gap:14px;align-items:center;flex-wrap:wrap}
+.offers-h{font:600 13.5px/1.3 var(--sans);color:var(--ink2);margin:20px 0 8px}
+.empty>div>.offers-h:first-child{margin-top:4px}
+.page .offer h3{margin:0}
+.offer.wait{border-color:var(--talon)}
+.offer pre{margin:0 0 10px;padding:8px 11px;background:var(--raised);border-radius:6px;font:13px/1.5 var(--mono);white-space:pre-wrap;overflow-wrap:anywhere;max-height:180px;overflow:auto}
+.paused{background:var(--raised);border-radius:10px;padding:12px 18px;margin-bottom:16px;display:flex;gap:14px;align-items:center;flex-wrap:wrap}
 .paused p{margin:0;flex:1;min-width:220px}
 td select{padding:4px 8px;border:1px solid var(--line);border-radius:6px;background:var(--surface)}
 #s-persona{width:100%;min-height:260px;padding:10px 12px;border:1px solid var(--line);border-radius:8px;background:var(--surface);font:13.5px/1.55 var(--mono);resize:vertical}
@@ -155,87 +221,108 @@ td select{padding:4px 8px;border:1px solid var(--line);border-radius:6px;backgro
 .src h4+.grid2{margin-top:10px}
 .page h3.part{font:600 20px/1.3 var(--serif);margin:34px 0 6px}
 .empty .offer:last-child{margin-bottom:34px}
-.you{margin:26px 0 14px auto;max-width:62ch;width:fit-content;background:var(--slate-soft);border-radius:12px 12px 3px 12px;padding:9px 14px;white-space:pre-wrap;overflow-wrap:anywhere}
-.turn{margin:0 0 8px}
+.you{margin:26px 0 18px auto;max-width:62ch;width:fit-content;background:var(--raised);border-radius:12px 12px 4px 12px;padding:9px 14px;white-space:pre-wrap;overflow-wrap:anywhere}
+.turn{position:relative;margin:0 0 8px;padding-left:42px}
+.turn:not(:empty)::before{content:"";position:absolute;left:0;top:-1px;width:27px;height:27px;border-radius:50%;background:radial-gradient(circle,var(--slate) 0 3.2px,transparent 3.8px 6.9px,color-mix(in srgb,var(--slate) 75%,transparent) 7.4px 8.4px,transparent 9px 12px,color-mix(in srgb,var(--slate) 45%,transparent) 12.4px 13.2px,transparent 13.6px)}
+.turn:has(.ask)::before{filter:none;background:radial-gradient(circle,var(--talon) 0 3.2px,transparent 3.8px 6.9px,var(--talon) 7.4px 8.4px,transparent 9px 12px,var(--talon) 12.4px 13.2px,transparent 13.6px)}
 .prose{max-width:70ch;overflow-wrap:anywhere}
 .prose p{margin:0 0 .8em}
-.prose h3{font-size:19px;margin:1.1em 0 .4em}
+.prose h3{font-size:16.5px;margin:1.2em 0 .4em}
 .prose ul,.prose ol{margin:0 0 .8em;padding-left:1.3em}
 .prose li{margin:.15em 0}
 .prose a{color:var(--slate)}
-.prose code{font:.88em var(--mono);background:var(--slate-soft);padding:1px 5px;border-radius:4px}
-.prose pre{background:var(--surface);border:1px solid var(--line);border-radius:8px;padding:12px 14px;overflow:auto;margin:0 0 .9em}
+.prose code{font:.88em var(--mono);background:var(--raised);padding:1px 5px;border-radius:4px}
+.prose pre{background:var(--raised);border-radius:8px;padding:12px 14px;overflow:auto;margin:0 0 .9em}
 .prose pre code{background:none;padding:0;font-size:13.5px;line-height:1.5}
 .prose blockquote{margin:0 0 .8em;padding-left:12px;border-left:3px solid var(--line);color:var(--muted)}
 /* the flight track: one tick per action the agent takes */
-.track{list-style:none;margin:4px 0 12px 5px;padding:0;border-left:2px solid var(--line)}
+.track{list-style:none;margin:4px 0 14px 5px;padding:0;border-left:1.5px solid var(--line)}
 .step{position:relative;padding:3px 0 3px 18px;font-size:14px;color:var(--muted);line-height:1.45}
-.step::before{content:"";position:absolute;left:-6px;top:9px;width:10px;height:10px;border-radius:50%;background:var(--paper);border:2px solid var(--slate)}
-.step.ok::before{background:var(--slate)}
+.step::before{content:"";position:absolute;left:-5.25px;top:9px;width:9px;height:9px;border-radius:50%;background:var(--paper);border:1.5px solid var(--slate)}
+.step.ok::before{border-color:var(--ok);background:var(--ok)}
 .step.err::before{border-color:var(--danger);background:var(--danger)}
-.step.run::before{border-color:var(--talon);background:var(--talon);animation:hover 1.1s ease-in-out infinite}
+.step.run::before{border-color:var(--slate);background:var(--slate);animation:hover 1.1s ease-in-out infinite}
 /* a step whose run ended (stopped, failed or disconnected) before its result arrived */
 .step.stopped::before{border-style:dashed;border-color:var(--muted);background:var(--paper)}
 @keyframes hover{0%,100%{transform:translateY(-2px)}50%{transform:translateY(2px)}}
 .step button{all:unset;cursor:pointer;display:block;width:100%}
 .step button:focus-visible{outline:2px solid var(--slate);outline-offset:2px;border-radius:4px}
-.step b{font-weight:600;color:var(--ink)}
+.step b{font-weight:500;color:var(--ink)}
 .step .what{font-family:var(--mono);font-size:12.5px;overflow-wrap:anywhere}
-.step .res{display:none;margin:4px 0 6px;padding:8px 10px;background:var(--surface);border:1px solid var(--line);border-radius:6px;font:12.5px/1.5 var(--mono);white-space:pre-wrap;overflow-wrap:anywhere;color:var(--ink)}
+.step .res{display:none;margin:4px 0 6px;padding:8px 11px;background:var(--raised);border-radius:6px;font:13px/1.5 var(--mono);white-space:pre-wrap;overflow-wrap:anywhere;color:var(--ink)}
 .step.open .res{display:block}
-.step.err .res{display:block;color:var(--danger);border-color:var(--danger-soft);background:var(--danger-soft)}
+.step.err .res{display:block;color:var(--danger);background:var(--danger-soft)}
 .note{font-size:13.5px;color:var(--muted);margin:4px 0 10px}
 .track .note{margin:2px 0;padding-left:18px}
-.ask{position:relative;margin:8px 0 10px -7px;padding:14px 16px;border:1px solid var(--talon);background:var(--talon-soft);color:var(--talon-ink);border-radius:10px;max-width:70ch}
-.ask.danger{border-color:var(--danger);background:var(--danger-soft);color:var(--ink)}
-.ask h3{font:600 16px/1.3 var(--sans)}
+.ask{position:relative;margin:8px 0 14px;padding:18px 20px;border:1px solid var(--talon);background:var(--surface);color:var(--ink);border-radius:14px;box-shadow:var(--shadow)}
+.track .ask{margin-left:18px}
+.ask.danger{border-color:var(--danger)}
+.ask h3{font:600 17px/1.3 var(--sans)}
+.ask .why{margin:4px 0 0;color:var(--ink2);font-size:14px}
+.ask .outside{margin:10px 0 0;padding:8px 11px;border-radius:6px;background:var(--outside-soft);color:var(--outside);font-size:14px}
 .ask .warn{color:var(--danger);font-weight:600;font-size:14px;margin:4px 0 0}
-.ask pre{margin:10px 0 12px;padding:9px 11px;background:var(--surface);color:var(--ink);border:1px solid var(--line);border-radius:6px;font:13px/1.5 var(--mono);white-space:pre-wrap;overflow-wrap:anywhere;max-height:220px;overflow:auto}
+.ask pre{margin:12px 0 14px;padding:10px 12px;background:var(--raised);color:var(--ink);border-radius:6px;font:13px/1.5 var(--mono);white-space:pre-wrap;overflow-wrap:anywhere;max-height:260px;overflow:auto}
 .ask .row{display:flex;gap:8px;flex-wrap:wrap}
-.btn{border:1px solid var(--slate);background:var(--slate);color:var(--slate-ink);border-radius:8px;padding:7px 14px;font-weight:600}
+.ask .wider{display:flex;flex-wrap:wrap;gap:4px 18px;margin-top:12px;padding-top:12px;border-top:1px solid var(--line)}
+.btn{border:1px solid var(--slate);background:var(--slate);color:var(--slate-ink);border-radius:8px;padding:6px 14px;font-weight:600;font-size:14.5px}
+.btn:hover:not(:disabled){filter:brightness(1.07)}
 .btn.quiet{background:var(--surface);color:var(--ink);border-color:var(--line);font-weight:500}
-.btn.quiet:hover{border-color:var(--slate)}
+.btn.quiet:hover:not(:disabled){border-color:var(--muted);filter:none}
 .btn:disabled{opacity:.55;cursor:default}
-.fail{border:1px solid var(--danger);background:var(--danger-soft);border-radius:10px;padding:12px 14px;margin:8px 0;max-width:70ch;overflow-wrap:anywhere}
+.fail{background:var(--danger-soft);border-radius:10px;padding:12px 14px;margin:8px 0;max-width:70ch;overflow-wrap:anywhere}
 .fail b{color:var(--danger)}
-.composer{border-top:1px solid var(--line);padding:14px 24px 16px;background:var(--paper)}
-.composer form{max-width:780px;margin:0 auto;display:flex;gap:10px;align-items:flex-end}
-.composer textarea{flex:1;resize:none;max-height:38vh;min-height:46px;padding:11px 13px;border:1px solid var(--line);border-radius:10px;background:var(--surface);line-height:1.45}
-.composer textarea:focus{outline:2px solid var(--slate);outline-offset:0;border-color:var(--slate)}
-.composer small{display:block;max-width:780px;margin:6px auto 0;color:var(--muted);font-size:12.5px}
+.composer{position:relative;padding:0 24px 14px;background:var(--paper)}
+.composer::before{content:"";position:absolute;inset:auto 0 100%;height:20px;background:linear-gradient(transparent,var(--paper));pointer-events:none}
+.composer form{max-width:720px;margin:0 auto;display:flex;gap:8px;align-items:flex-end;border:1px solid var(--line);border-radius:14px;background:var(--surface);box-shadow:var(--shadow);padding:7px;transition:border-color .12s ease-out}
+.composer form:focus-within{border-color:var(--slate)}
+.composer textarea{flex:1;min-width:0;resize:none;max-height:38vh;min-height:38px;padding:8px 9px;border:0;background:none;line-height:1.45;outline:none}
+.composer .btn{min-height:38px;padding:0 16px;border-radius:9px}
+.composer small{display:block;max-width:720px;margin:8px auto 0;padding:0 10px;color:var(--muted);font-size:12.5px}
 .stop{background:var(--surface);color:var(--danger);border-color:var(--danger)}
 
 /* ---------- pages ---------- */
-.page h2{font-size:30px;margin-bottom:6px}
-.page>p{color:var(--muted);margin:0 0 22px;max-width:60ch}
+.page h2{font-size:23px;margin-bottom:4px}
+.page h2+p{color:var(--ink2);margin:0 0 20px;max-width:68ch}
 .field{display:block;margin:0 0 16px}
-.field span{display:block;font-weight:600;font-size:14.5px;margin-bottom:5px}
+.field span{display:block;font-weight:500;font-size:14px;margin-bottom:5px}
 .field small{display:block;color:var(--muted);font-size:13px;margin-top:4px}
-.field input,.field select,.inline input,.inline select{width:100%;padding:8px 11px;border:1px solid var(--line);border-radius:8px;background:var(--surface)}
+.field input,.field select,.inline input,.inline select{width:100%;padding:7px 11px;border:1px solid var(--line);border-radius:8px;background:var(--surface)}
+.field textarea{width:100%;padding:8px 11px;border:1px solid var(--line);border-radius:8px;background:var(--surface);resize:vertical}
 .inline{display:flex;gap:8px;margin-bottom:18px;flex-wrap:wrap}
 .inline input{flex:1;min-width:180px}
 .inline select{width:auto}
-.list{list-style:none;margin:0;padding:0;border-top:1px solid var(--line)}
-.list li{display:flex;gap:12px;align-items:flex-start;padding:10px 2px;border-bottom:1px solid var(--line)}
+.list{list-style:none;margin:0;padding:0;border:1px solid var(--line);border-radius:10px;background:var(--surface);overflow:hidden}
+.list li{display:flex;gap:12px;align-items:flex-start;padding:11px 16px;border-bottom:1px solid var(--line)}
+.list li:last-child{border-bottom:0}
 .list .body{flex:1;min-width:0;overflow-wrap:anywhere}
 .list .meta{display:block;color:var(--muted);font-size:13px;margin-top:2px}
 .list .x{border:0;background:none;color:var(--muted);padding:2px 6px;border-radius:5px;font-size:13.5px;flex:none}
 .list .x:hover{color:var(--danger);background:var(--danger-soft)}
-.list input[type=checkbox]{width:18px;height:18px;margin:3px 0 0;accent-color:var(--slate);flex:none}
+.list .tag{margin-top:1px}
 .list .done .body{color:var(--muted);text-decoration:line-through}
-.kind{display:inline-block;font-size:12.5px;color:var(--slate);border:1px solid var(--slate);border-radius:5px;padding:0 6px;margin-right:6px;line-height:18px}
-.blank{color:var(--muted);padding:18px 2px}
-.page h3{font:600 17px/1.3 var(--sans);margin:30px 0 10px}
-.choices{display:grid;gap:8px;margin-bottom:18px}
-.choices label{display:flex;gap:10px;padding:10px 12px;border:1px solid var(--line);border-radius:8px;background:var(--surface);cursor:pointer}
-.choices label:has(input:checked){border-color:var(--slate);box-shadow:inset 0 0 0 1px var(--slate)}
+.kind{display:inline-block;font-size:12.5px;color:var(--ink2);background:var(--raised);border-radius:5px;padding:0 7px;margin-right:8px;line-height:20px}
+.blank{color:var(--ink2);padding:18px 16px;list-style:none}
+div>.blank{padding-left:0}
+.page h3{font:600 15px/1.3 var(--sans);margin:28px 0 10px}
+.choices{display:grid;margin-bottom:18px;border:1px solid var(--line);border-radius:10px;background:var(--surface);overflow:hidden}
+.choices label{display:flex;gap:11px;padding:11px 16px;border-top:1px solid var(--line);cursor:pointer}
+.choices label:first-child{border-top:0}
+.choices label:hover{background:var(--hover)}
+.choices label:has(input[type=radio]:checked){background:var(--slate-soft)}
 .choices input{margin-top:4px;accent-color:var(--slate)}
-.choices b{display:block}
+.choices b{display:block;font-weight:500}
 .choices span{color:var(--muted);font-size:14px}
 .presets{display:flex;gap:6px;flex-wrap:wrap;margin:-8px 0 16px}
 .presets button{font-size:13px;padding:3px 10px}
-.saved{color:var(--ok);font-weight:600;margin-left:10px}
+.saved{color:var(--ok);font-weight:500;margin-left:10px}
 table{width:100%;border-collapse:collapse;font-size:14px}
+#audit table{min-width:640px}
+#audit tr:last-child td{border-bottom:0}
+#audit td:not(.m){white-space:nowrap}
+#audit td{padding-right:18px}
+#audit pre{margin:6px 0 2px;font:12.5px/1.5 var(--mono);white-space:pre-wrap;overflow-wrap:anywhere;color:var(--ink2)}
+#audit summary{font-weight:400}
+#audit .scroll{overflow-x:auto;border:1px solid var(--line);border-radius:10px;padding:0 16px}
 th{text-align:left;font-weight:600;color:var(--muted);padding:6px 8px 6px 0;border-bottom:1px solid var(--line)}
 td{padding:7px 8px 7px 0;border-bottom:1px solid var(--line);vertical-align:top;overflow-wrap:anywhere}
 td.m{font:12.5px/1.5 var(--mono)}
@@ -243,17 +330,30 @@ td.m{font:12.5px/1.5 var(--mono)}
 
 @media (max-width:760px){
   body{grid-template-columns:1fr}
-  .rail{position:fixed;inset:0 20% 0 0;z-index:5;background:var(--paper);transform:translateX(-102%);visibility:hidden;transition:transform .18s ease-out,visibility 0s .18s;box-shadow:0 0 0 100vmax rgba(0,0,0,0)}
+  .rail{position:fixed;inset:0 20% 0 0;z-index:5;transform:translateX(-102%);visibility:hidden;transition:transform .22s var(--ease),visibility 0s .22s;box-shadow:0 0 0 100vmax rgba(0,0,0,0)}
   body.nav-open .rail{transform:none;visibility:visible;transition-delay:0s;box-shadow:0 0 0 100vmax rgba(0,0,0,.35)}
-  .menu{display:block}
-  .bar,.composer{padding-left:16px;padding-right:16px}
+  .rail nav button,.sessions button,.new{min-height:42px}
+  .runs button{flex-wrap:wrap;gap:2px 12px}.runs b{flex:1 0 100%}
+  .menu{display:grid}
+  .bar{padding:6px 16px 8px;gap:4px 8px}
+  .modes{flex:1 1 100%}
+  .modes button{flex:1;padding:7px 4px}
+  .composer{padding-left:12px;padding-right:12px}
+  .composer textarea,.field input,.field select,.field textarea,.inline input,.inline select{font-size:16px}
   .col{padding:20px 16px 32px}
-  .starters{grid-template-columns:1fr}
-  .modes button{padding:5px 8px;font-size:12.5px}
+  .empty h2{font-size:28px}
+  .home-grid{grid-template-columns:1fr}
+  .prep{flex-wrap:wrap}
+  .prep .btn{width:100%;min-height:42px}
+  .turn{padding-left:0}
+  .turn:not(:empty)::before{display:none}
+  .btn{min-height:40px}
 }
+@media (max-width:960px){.home-grid{grid-template-columns:1fr}}
+@media (min-width:761px){main:not(:has(#v-chat:not([hidden]))) .bar{display:none}}
 /* usage */
 .tiles{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:12px;margin:14px 0 22px}
-.tile{background:var(--surface);border:1px solid var(--line);border-radius:12px;padding:14px 16px;min-width:0}
+.tile{background:var(--surface);border:1px solid var(--line);border-radius:10px;padding:14px 16px;min-width:0}
 .tile h4{margin:0 0 6px;font-size:13px;font-weight:600;color:var(--muted)}
 .tile b{display:block;font-size:24px;line-height:1.15;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
 .tile small{display:block;color:var(--muted);font-size:13px;margin-top:4px;font-variant-numeric:tabular-nums}
@@ -261,10 +361,24 @@ td.m{font:12.5px/1.5 var(--mono)}
 .meter i{display:block;height:100%;border-radius:999px;background:var(--slate);transition:width .3s ease}
 .meter.low i{background:var(--talon)}.meter.out i{background:var(--danger)}
 .spark{display:flex;align-items:flex-end;gap:3px;height:96px;padding:8px 0 0;border-bottom:1px solid var(--line)}
-.spark i{flex:1;min-width:2px;background:var(--slate);border-radius:3px 3px 0 0;opacity:.85}
-.spark i.today{background:var(--talon)}
-.spark i:hover{opacity:1}
+.spark i{flex:1;min-width:2px;background:var(--slate);border-radius:3px 3px 0 0;opacity:.4}
+.spark i.today{opacity:1}
+.spark i:hover{opacity:.8}
 td.n{white-space:nowrap;overflow-wrap:normal}
+/* a group of settings, and the way to jump between them */
+.jump{display:flex;gap:4px;flex-wrap:wrap;margin:0 0 6px -10px}
+.jump button{border:0;background:none;border-radius:6px;padding:5px 10px;font-size:13.5px;color:var(--slate)}
+.jump button:hover{background:var(--hover)}
+.sec{border:1px solid var(--line);border-radius:10px;padding:16px 18px 4px;margin:14px 0 0;background:var(--surface);scroll-margin-top:12px}
+.page .sec>h3{font-size:16px;margin:0 0 12px}
+.sec>p:last-child,.sec>.inline:last-child{margin-bottom:14px}
+.sec details{margin:0 0 14px}
+summary{cursor:pointer;font-weight:500}
+summary:hover{color:var(--slate)}
+.sec summary+*{margin-top:12px}
+details.sec{padding-bottom:16px}
+.savebar{position:sticky;bottom:0;display:flex;align-items:center;gap:4px 12px;flex-wrap:wrap;margin:16px 0 0;padding:12px 0;background:linear-gradient(transparent,var(--paper) 14px)}
+.savebar .fail{margin:0;flex:1 1 100%}
 /* small things that make it feel right */
 html{-webkit-text-size-adjust:100%}
 body{touch-action:manipulation;-webkit-tap-highlight-color:transparent}
@@ -301,8 +415,8 @@ td,.meta,.note,#hint,.usage{font-variant-numeric:tabular-nums}
 <body>
 <aside class="rail" id="rail">
   <div class="brand">
-    <svg viewBox="0 0 32 32" aria-hidden="true"><rect width="32" height="32" rx="7" fill="var(--slate)"/><path d="M4 13c5-1 8 0 12 4 4-4 7-5 12-4-3 2-6 4-8 8l-4 5-4-5c-2-4-5-6-8-8z" fill="var(--slate-ink)"/></svg>
-    <span>Heron</span>
+    <svg class="av" viewBox="0 0 36 36" fill="none" stroke="currentColor" aria-hidden="true"><circle class="r1" cx="18" cy="18" r="16.5" stroke-width="1.5" opacity=".5"/><circle class="r2" cx="18" cy="18" r="10.5" stroke-width="1.5" opacity=".75"/><circle cx="18" cy="18" r="4.5" fill="currentColor" stroke="none"/></svg>
+    <div><b id="agent-name">Heron</b><span id="agent-state" role="status">Ready</span></div>
   </div>
   <button class="new" id="new">New conversation</button>
   <nav aria-label="Sections">
@@ -325,7 +439,7 @@ td,.meta,.note,#hint,.usage{font-variant-numeric:tabular-nums}
 
 <main>
   <header class="bar">
-    <button class="menu" id="menu" aria-controls="rail" aria-expanded="false">Menu</button>
+    <button class="menu" id="menu" aria-controls="rail" aria-expanded="false" aria-label="Menu"></button>
     <h1 id="title">New conversation</h1>
     <button class="ghost" id="undo" hidden title="Restore the last file Heron changed in this conversation">Undo<span class="long"> last file change</span></button>
     <div class="modes" id="modes" role="group" aria-label="How much Heron may do without asking">
@@ -484,6 +598,9 @@ td,.meta,.note,#hint,.usage{font-variant-numeric:tabular-nums}
   <section class="view page" id="v-reminders" hidden><div class="col">
     <h2>Reminders</h2>
     <p>Things Heron does on a schedule, or when something happens, while the app is open. For a job with fixed steps, ask Heron in a conversation to “automate” it: it builds the steps, shows them to you, and from then on they run without the AI model unless a step needs it. Scheduled runs can read and search but not change anything, unless you allow more in Settings.</p>
+    <h3>Scheduled</h3>
+    <ul class="list" id="rem-list"></ul>
+    <details class="sec" id="rem-new"><summary>New reminder</summary>
     <form id="rem-add">
       <label class="field"><span>What should Heron do?</span><input id="rem-what" placeholder="e.g. Summarize today's top technology news in five bullet points"></label>
       <label class="field"><span>When?</span><input id="rem-when" placeholder="tomorrow 9:00"><small>A time: “in 30m”, “tomorrow 9:00”, “daily 08:00”, “every 2h”. Or an event: “when notes/*.md changes”, “when a file changes in Drafts”, “when an email arrives from Maria”.</small></label>
@@ -492,8 +609,7 @@ td,.meta,.note,#hint,.usage{font-variant-numeric:tabular-nums}
       <button class="btn">Schedule it</button> <button type="button" class="btn quiet" id="rem-brief">Fill in a daily briefing</button> <button type="button" class="btn quiet" id="rem-watch">Fill in an inbox watch</button>
       <div class="fail" id="rem-err" hidden></div>
     </form>
-    <h3>Scheduled</h3>
-    <ul class="list" id="rem-list"></ul>
+    </details>
     <h3>Delivered</h3>
     <ul class="list" id="inbox-list"></ul>
   </div></section>
@@ -523,33 +639,44 @@ td,.meta,.note,#hint,.usage{font-variant-numeric:tabular-nums}
 
   <section class="view page" id="v-activity" hidden><div class="col" style="max-width:980px">
     <h2>Activity log</h2>
-    <p>Every action Heron took or was refused, newest first. Passwords and keys are blanked out before anything is logged.</p>
+    <h3>Heron's own runs</h3>
+    <p>Scheduled jobs, automations and work Heron started by itself. Open one to read the whole conversation.</p>
+    <ul class="runs" id="runs"></ul>
+    <button class="btn quiet" id="runs-more" type="button" hidden></button>
+    <h3>Every action</h3>
+    <p>Everything Heron did or was refused, newest first. Passwords and keys are blanked out before anything is logged.</p>
     <div id="audit"></div>
   </div></section>
 
   <section class="view page" id="v-settings" hidden><div class="col">
     <h2>Settings</h2>
     <p>Heron runs on this computer. The only thing that leaves it is what you send to the AI model you choose here.</p>
+    <div class="jump" id="set-jump" role="group" aria-label="Jump to a section"><button data-to="model">AI model</button><button data-to="persona">Personality</button><button data-to="mode">Permissions</button><button data-to="tools">Abilities</button><button data-to="apps">Apps</button><button data-to="phone">Phone</button><button data-to="memory">Memory and files</button></div>
     <form id="settings">
+      <section class="sec" id="set-model">
       <h3>AI model</h3>
-      <label class="field"><span>Service address</span><input id="s-base" inputmode="url"></label>
-      <div class="presets" id="presets">
+      <label class="field"><span>How Heron reaches a model</span><select id="s-provider"><option value="http">API key, or a model on this computer</option></select><small>Or run on a subscription you already pay for, through that CLI. Heron never reads the CLI's login; sign in in the CLI itself first. Run <code>heron providers</code> to check install and login status.</small></label>
+      <label class="field" data-for="http"><span>Service address</span><input id="s-base" inputmode="url"></label>
+      <div class="presets" id="presets" data-for="http">
         <button type="button" class="ghost" data-url="https://openrouter.ai/api/v1" data-model="anthropic/claude-sonnet-5.5">OpenRouter</button>
         <button type="button" class="ghost" data-url="https://api.openai.com/v1" data-model="gpt-5.5">OpenAI</button>
         <button type="button" class="ghost" data-url="http://localhost:11434/v1" data-model="llama3.3">Ollama on this computer</button>
         <button type="button" class="ghost" data-url="demo" data-model="demo">Demo, no key needed</button>
       </div>
-      <label class="field"><span>Model</span><input id="s-model"></label>
-      <label class="field"><span>Provider</span><select id="s-provider"><option value="http">API key (endpoint above)</option></select><small>Or run on a subscription you already pay for, through that CLI. Heron never reads the CLI's login; sign in in the CLI itself first. Run <code>heron providers</code> to check install and login status.</small></label>
-      <label class="field"><span>CLI command</span><input id="s-cli-command" placeholder="empty = resolve the provider's binary"><small>Only for a CLI provider. A path if the binary lives elsewhere.</small></label>
-      <label class="field"><span>CLI model</span><input id="s-cli-model" placeholder="empty = the CLI's subscription default"><small>Only for a CLI provider. For Claude, sonnet / haiku / opus / fable, or a full model id.</small></label>
-      <label class="field"><span>API key</span><input id="s-key" type="password" autocomplete="off"><small id="s-keynote"></small></label>
-      <label class="field"><span>Backup models</span><input id="s-fallback" placeholder="none"><small>Used in order if the main model is unavailable. Separate with commas.</small></label>
+      <label class="field" data-for="http"><span>Model</span><input id="s-model"></label>
+      <label class="field" data-for="cli"><span>CLI command</span><input id="s-cli-command" placeholder="empty = resolve the provider's binary"><small>A path if the binary lives elsewhere.</small></label>
+      <label class="field" data-for="cli"><span>CLI model</span><input id="s-cli-model" placeholder="empty = the CLI's subscription default"><small>For Claude, sonnet / haiku / opus / fable, or a full model id.</small></label>
+      <label class="field" data-for="http"><span>API key</span><input id="s-key" type="password" autocomplete="off"><small id="s-keynote"></small></label>
+      <label class="field" data-for="http"><span>Backup models</span><input id="s-fallback" placeholder="none"><small>Used in order if the main model is unavailable. Separate with commas.</small></label>
       <label class="field"><span>Model for background work</span><input id="s-fast" placeholder="same as main model"><small>A cheaper model for summaries and learning about you.</small></label>
+      </section>
+      <section class="sec" id="set-persona">
       <h3>Personality</h3>
       <label class="field"><span>What to call it</span><input id="s-name" maxlength="40"></label>
       <label class="field"><span>Character</span><textarea id="s-persona" spellcheck="true"></textarea><small id="s-persona-note">This is how Heron behaves and speaks. Edit it here, or just tell Heron in a conversation (“be more casual”, “shorter answers”) and it will propose the change for you to approve.</small></label>
       <p><button type="button" class="btn quiet" id="s-persona-save">Save personality</button> <button type="button" class="btn quiet" id="s-persona-reset">Reset to the original</button><span class="saved" id="s-persona-saved" role="status"></span></p>
+      </section>
+      <section class="sec" id="set-mode">
       <h3>What Heron may do without asking</h3>
       <div class="choices" id="s-mode">
         <label><input type="radio" name="mode" value="readonly"><div><b>Read only</b><span>Look, search and read. Never change anything.</span></div></label>
@@ -560,16 +687,24 @@ td,.meta,.note,#hint,.usage{font-variant-numeric:tabular-nums}
       <label class="field"><span>During scheduled reminders</span><select id="s-daemon"><option value="readonly">Read only</option><option value="auto">Auto (risky actions are refused)</option></select><small>Nobody is there to approve things, so anything that would need your OK is refused.</small></label>
       <p class="note" id="s-sandbox"></p>
       <label class="field" id="s-browser-row" style="display:flex;gap:10px;align-items:flex-start"><input id="s-browser" type="checkbox" style="width:18px;height:18px;margin-top:3px;accent-color:var(--slate)"><div><span style="margin:0">Show the browser while Heron uses it</span><small id="s-browser-note"></small></div></label>
+      </section>
+      <section class="sec" id="set-tools">
       <h3>Each ability, one by one</h3>
       <p class="note">“Ask as usual” follows the choice above. “Never ask” lets Heron use it freely, though risky uses still ask. “Never allow” switches it off.</p>
-      <div id="s-tools"></div>
+      <details><summary>Show every ability</summary><div id="s-tools"></div></details>
+      </section>
+      <section class="sec" id="set-apps">
       <h3>Connected apps</h3>
       <div id="s-apps"></div>
+      </section>
+      <section class="sec" id="set-phone">
       <h3>Use Heron from your phone</h3>
       <p class="note" id="tg-status"></p>
       <div class="inline" id="tg-form"><input id="tg-token" type="password" autocomplete="off" aria-label="Telegram bot token" placeholder="Bot token from @BotFather"><button type="button" class="btn quiet" id="tg-save">Connect Telegram</button></div>
       <button type="button" class="btn quiet" id="tg-confirm" hidden>Confirm this phone</button>
       <button type="button" class="btn quiet" id="tg-remove" hidden>Disconnect phone</button>
+      </section>
+      <section class="sec" id="set-memory">
       <h3>Memory and files</h3>
       <label class="field" style="display:flex;gap:10px;align-items:flex-start"><input id="s-auto" type="checkbox" style="width:18px;height:18px;margin-top:3px;accent-color:var(--slate)"><div><span style="margin:0">Learn about me from conversations</span><small>After each reply, Heron saves lasting facts it noticed. You can review them under Memory.</small></div></label>
       <label class="field" id="s-neural-row" style="display:flex;gap:10px;align-items:flex-start"><input id="s-neural" type="checkbox" style="width:18px;height:18px;margin-top:3px;accent-color:var(--slate)"><div><span style="margin:0">Understand meaning when searching memory</span><small>Finds “what is her job” even when the memory says “landscape architect”. Runs a small model on this computer; it is downloaded once (about 23 MB) the first time. Applies after restarting Heron.</small></div></label>
@@ -577,12 +712,13 @@ td,.meta,.note,#hint,.usage{font-variant-numeric:tabular-nums}
       <p class="note" id="s-home"></p>
       <p><button type="button" class="btn quiet" id="s-backup">Save a copy of my data</button><span class="saved" id="s-backup-saved" role="status"></span></p>
       <p class="note">A copy holds your conversations, memory, tasks, reminders, automations and activity log. Heron also saves one by itself before it upgrades your data. To go back to a copy, close Heron and run <code>heron restore</code> with the file’s name.</p>
-      <button class="btn">Save settings</button><span class="saved" id="s-saved" role="status"></span>
-      <div class="fail" id="s-err" hidden></div>
+      </section>
+      <div class="savebar"><div class="fail" id="s-err" role="alert" hidden></div><button class="btn">Save settings</button><span class="saved" id="s-saved" role="status"></span></div>
     </form>
   </div></section>
 
   <div class="composer" id="composer">
+    <div id="ro" hidden><span>This is a scheduled run, so it is read-only.</span><button class="btn quiet" id="ro-new" type="button">Start a new chat</button></div>
     <form id="send">
       <label class="sr" for="input">Message Heron</label>
       <textarea id="input" rows="1" placeholder="Ask Heron to do something"></textarea>
@@ -688,41 +824,60 @@ async function refreshState() {
   const o = $('#offers-n'); o.hidden = !state.suggestions; o.textContent = state.suggestions || '';
   const w = $('#wait-n'); w.hidden = !state.waiting; w.textContent = state.waiting || '';
   const used = (state.usage.prompt_tokens || 0) + (state.usage.completion_tokens || 0);
-  $('#foot').textContent = `${state.demo ? 'Demo mode' : state.model}${used ? ` — ${used.toLocaleString()} tokens this session` : ''}`;
+  $('#foot').textContent = `${state.demo ? 'Demo mode' : state.model_label || state.model}${used ? `, ${used.toLocaleString()} tokens this session` : ''}`;
+  $('#agent-name').textContent = state.name || 'Heron'; presence();
 }
+// What Heron is doing, in the sidebar: the avatar's colour and motion say it, and so do the words beside it.
+function presence() {
+  const now = $('.ask', thread) ? 'waiting' : busy ? 'thinking' : 'idle'; document.body.dataset.heron = now;
+  const text = { waiting: 'Waiting for your answer', thinking: 'Working…', idle: state.paused ? 'Paused' : 'Ready' }[now], out = $('#agent-state'); if (out.textContent !== text) out.textContent = text;
+}
+new MutationObserver(presence).observe($('#go'), { attributes: true, attributeFilter: ['class'] });
 async function refreshSessions() {
-  const list = await api('/sessions'); const box = $('#sessions'); box.replaceChildren();
-  const shown = list.filter(s => s.messages > 0);
+  // Only the owner's own chats. What Heron ran by itself is in the activity log.
+  const list = await api('/sessions'), box = $('#sessions'); box.replaceChildren(); const shown = list.filter(s => s.messages > 0 && !OWN_RUN[s.origin]);
   if (!shown.length) box.append(el('p', '', 'Conversations you start appear here.'));
   for (const s of shown) { const b = el('button', '', s.title || 'Untitled'); b.title = fmtTime(s.updated_at); if (s.id === current) b.setAttribute('aria-current', 'true'); b.onclick = () => openSession(s.id); box.append(b); }
 }
+// Conversations nobody was typing in, and what the activity log calls them.
+const OWN_RUN = { schedule: 'Scheduled', automation: 'Automation', proactive: 'Started by Heron', organism: 'Started by Heron' }; let allRuns = false;
+async function renderRuns() {
+  const runs = (await api('/sessions?include_scheduled=true')).filter(s => s.messages > 0 && OWN_RUN[s.origin]), box = $('#runs'), more = $('#runs-more'); box.replaceChildren();
+  if (!runs.length) box.append(el('li', 'blank', 'Nothing yet. Scheduled jobs and work Heron starts by itself appear here.'));
+  for (const s of allRuns ? runs : runs.slice(0, 5)) {
+    const li = el('li'), b = el('button'), title = (s.title || 'Untitled').replace(/^[⏰⚙✦]\uFE0F?\s*/u, '');
+    b.append(el('b', '', title), el('span', '', OWN_RUN[s.origin]), el('time', '', fmtTime(s.updated_at))); b.onclick = () => openSession(s.id); li.append(b); box.append(li);
+  }
+  more.hidden = runs.length <= 5; more.textContent = allRuns ? 'Show fewer' : `Show all ${runs.length} runs`; more.onclick = () => { allRuns = !allRuns; renderRuns(); };
+}
 
 // ----- rendering a conversation -----
+const AVATAR = $('.brand .av');
+// The first thing you see: the day, what is waiting for you, and a place to start.
 function showEmpty() {
   thread.replaceChildren();
-  const box = el('div', 'empty');
-  if (!state.has_key) {
-    const c = el('div', 'connect'); c.append(el('p', '', 'Heron needs an AI model before it can reply. Add an API key, or point it at a model running on this computer.'));
-    const b = el('button', 'btn', 'Connect a model'); b.onclick = () => show('settings');
+  const box = el('div', 'empty'), hour = new Date().getHours();
+  const hello = el('h2', '', hour < 12 ? 'Good morning.' : hour < 18 ? 'Good afternoon.' : 'Good evening.'), sum = el('p', '', new Date().toLocaleDateString([], { weekday: 'long', day: 'numeric', month: 'long' }));
+  box.append(hello, sum);
+  api('/profile').then(p => { const name = (p.text || '').match(/^The user's name is ([^\s.,]+)/m)?.[1]; if (name) hello.textContent = hello.textContent.replace(/\.$/, `, ${name}.`); }).catch(() => {});
+  const banner = (text, ...buttons) => { const c = el('div', 'connect'); c.append(el('p', '', text), ...buttons); box.append(c); };
+  const connect = cls => { const b = el('button', cls, 'Connect a model'); b.onclick = () => show('settings'); return b; };
+  if (state.demo) banner('Demo mode: replies are canned, but the actions are real, so you can try approvals, memory and reminders. Connect a model for real answers.', connect('btn quiet'));
+  else if (!(state.model_ready ?? state.has_key)) {
     const d = el('button', 'btn quiet', 'Try the demo first'); d.onclick = async () => { await api('/settings', { method: 'POST', body: { base_url: 'demo' } }); await refreshState(); showEmpty(); input.focus(); };
-    c.append(b, d); box.append(c);
-  } else if (state.demo) {
-    const c = el('div', 'connect'); c.append(el('p', '', 'Demo mode: replies are canned, but the actions are real, so you can try approvals, memory and reminders. Connect a model for real answers.'));
-    const b = el('button', 'btn quiet', 'Connect a model'); b.onclick = () => show('settings'); c.append(b); box.append(c);
+    banner('Heron needs an AI model before it can reply. Add an API key, or point it at a model running on this computer.', connect('btn'), d);
   }
   if (state.paused) { const c = el('div', 'paused'); c.append(el('p', '', 'Heron is paused: it starts nothing on its own until you resume it. You can still ask it for things here.')); const b = el('button', 'btn quiet', 'Resume'); b.onclick = async () => { await api('/pause', { method: 'POST', body: { paused: false } }); await refreshState(); showEmpty(); }; c.append(b); box.append(c); }
   const waiting = el('div'); box.append(waiting); renderWaiting(waiting);
+  const today = el('div'); box.append(today); renderToday(today, sum);
   const offers = el('div'); box.append(offers); renderOffers(offers, true);
-  const today = el('div'); box.append(today); renderToday(today);
-  box.append(el('h2', '', 'What should we get done?'));
   // The folder's own name is what people recognise; the full location is there on hover.
-  const where = el('p'), full = state.workspace || '', parts = full.split(/[\\/]/).filter(Boolean);
+  const where = el('p', 'offers-h'), full = state.workspace || '', parts = full.split(/[\\/]/).filter(Boolean);
   const short = el('span', 'path', parts.length > 2 ? '…/' + parts.slice(-2).join('/') : (full || 'your folder')); short.title = full;
-  where.append('Heron works in ', short, '. It can read and write files there, run commands, search the web, remember what matters to you, and remind you of things.');
-  box.append(where);
+  where.append('Things to try. Heron works in ', short);
   const st = el('div', 'starters');
   for (const s of ['Look through this folder and tell me what is in it', 'Remind me tomorrow at 9:00 to call the dentist', 'Research the best way to learn Rust in a month and save a plan as plan.md', 'What do you remember about me?']) { const b = el('button', '', s); b.onclick = () => { input.value = s; input.focus(); grow(); }; st.append(b); }
-  box.append(st); thread.append(box);
+  box.append(where, st); thread.append(box);
 }
 function addUser(text) { $('.empty', thread)?.remove(); const d = el('div', 'you', text); thread.append(d); return d; }
 function newTurn() {
@@ -761,17 +916,17 @@ function newTurn() {
       else if (ev.risk === 'sensitive') box.append(el('p', 'warn', 'This reads something that may hold passwords, keys or other secrets, and would show it to your AI model.'));
       else if (ev.risk === 'external') box.append(el('p', 'why', 'This acts on a website or another app. Heron cannot undo it.'));
       else if (ev.risk === 'egress') box.append(el('p', 'why', 'This sends text Heron wrote to somewhere outside your computer. Check that nothing private is in it.'));
-      if (ev.tainted) box.append(el('p', 'warn', 'Heron has read content from outside (a web page, an email or a connected app) in this conversation. Check that this is something you asked for.'));
+      if (ev.tainted) box.append(el('p', 'outside', 'Heron has read content from outside (a web page, an email or a connected app) in this conversation. Check that this is something you asked for.'));
       box.append(el('pre', '', ev.detail || ev.summary));
-      const row = el('div', 'row');
-      const answer = async (decision, said) => { row.querySelectorAll('button').forEach(b => b.disabled = true); try { await api('/approve', { method: 'POST', body: { id: ev.id, decision } }); } catch (e) { said = e.message; } box.replaceWith(el('p', 'note', said)); scroll(); };
+      const row = el('div', 'row'), wider = el('div', 'wider');
+      const answer = async (decision, said) => { box.querySelectorAll('button').forEach(b => b.disabled = true); try { await api('/approve', { method: 'POST', body: { id: ev.id, decision } }); } catch (e) { said = e.message; } box.replaceWith(el('p', 'note', said)); scroll(); };
       const yes = el('button', 'btn', 'Allow once'); yes.onclick = () => answer('once', 'You allowed this.');
       row.append(yes);
       // A middle choice between "every single time" and "forever": for the rest of this conversation.
-      if (ev.can_session ?? ev.can_always) { const here = el('button', 'btn quiet', ev.tool === 'web_search' ? 'Allow searches for this conversation' : 'Allow for this conversation'); here.onclick = () => answer('session', ev.tool === 'shell' ? 'You allowed this, and the same command for the rest of this conversation.' : 'You allowed this, and the same kind of action for the rest of this conversation.'); row.append(here); }
-      if (ev.can_always) { const al = el('button', 'btn quiet', ev.tool === 'shell' ? `Always allow “${ev.always_rule.replace(/^shell:/, '').replace(/ \*$/, '')}” commands` : 'Always allow this kind of action'); al.onclick = () => answer('always', 'You allowed this, and similar actions from now on.'); row.append(al); }
+      if (ev.can_session ?? ev.can_always) { const here = el('button', 'link', ev.tool === 'web_search' ? 'Allow searches for this conversation' : 'Allow for this conversation'); here.onclick = () => answer('session', ev.tool === 'shell' ? 'You allowed this, and the same command for the rest of this conversation.' : 'You allowed this, and the same kind of action for the rest of this conversation.'); wider.append(here); }
+      if (ev.can_always) { const al = el('button', 'link', ev.tool === 'shell' ? `Always allow “${ev.always_rule.replace(/^shell:/, '').replace(/ \*$/, '')}” commands` : 'Always allow this kind of action'); al.onclick = () => answer('always', 'You allowed this, and similar actions from now on.'); wider.append(al); }
       const no = el('button', 'btn quiet', "Don't allow"); no.onclick = () => answer('deny', "You didn't allow this.");
-      row.append(no); box.append(row); track().append(box); yes.focus();
+      row.append(no); box.append(row); if (wider.childElementCount) box.append(wider); track().append(box); yes.focus();
     },
     fail(msg) { const f = el('div', 'fail'); f.append(el('b', '', 'Heron could not finish. '), document.createTextNode(msg)); if (/key|401|403/i.test(msg)) { const b = el('button', 'btn quiet', 'Open settings'); b.style.marginLeft = '10px'; b.onclick = () => show('settings'); f.append(b); } turn.append(f); },
   };
@@ -794,7 +949,7 @@ const nearEnd = v => v.scrollHeight - v.scrollTop - v.clientHeight < 240;
 // Whether the reader is following is decided when they scroll, not after new content lands: one
 // large chunk can add more than the threshold and would otherwise look like they had scrolled away.
 let following = true;
-function scroll(force) { const v = $('#v-chat'); if (force || following) { following = true; v.scrollTop = v.scrollHeight; $('#latest').hidden = true; } else if (busy) $('#latest').hidden = false; }
+function scroll(force) { presence(); const v = $('#v-chat'); if (force || following) { following = true; v.scrollTop = v.scrollHeight; $('#latest').hidden = true; } else if (busy) $('#latest').hidden = false; }
 $('#v-chat').addEventListener('scroll', () => { following = nearEnd($('#v-chat')); if (following) $('#latest').hidden = true; }, { passive: true });
 $('#latest').onclick = () => scroll(true);
 
@@ -802,14 +957,22 @@ $('#latest').onclick = () => scroll(true);
 function leave() { if (busy && !team) return false; if (busy) { abortCtl?.abort(); abortCtl = null; setBusy(false); } team = null; renderTeam(); return true; }
 async function openSession(id) {
   if (!leave()) return;
-  current = id; show('chat');
+  show('chat'); current = id;
   try { const s = await api('/sessions/' + id); if (current !== id) return;
-    if (s.team) { await loadTeam(id); setTitle(s.title || 'Team'); renderHistory(s.messages); show('chat'); if (s.busy) follow(id); refreshSessions(); return; } setTitle(s.title || 'Conversation'); renderHistory(s.messages); $('#undo').hidden = false;
-    if (s.interrupted) { const t = newTurn(); t.note('This reply was cut short before Heron finished.'); const b = el('button', 'btn quiet', 'Continue from here'); b.onclick = () => { t.el.remove(); send('Continue from where you left off.'); }; t.el.append(b); scroll(true); } }
-  catch (e) { current = null; showEmpty(); }
-  refreshSessions(); document.body.classList.remove('nav-open'); input.focus();
+    if (s.team) { await loadTeam(id); setReadOnly(false); setTitle(s.title || 'Team'); $('#undo').hidden = false; renderHistory(s.messages); show('chat'); if (s.busy) follow(id); refreshSessions(); document.body.classList.remove('nav-open'); return; }
+    setTitle(s.title || 'Conversation'); $('#undo').hidden = false;
+    // The brief Heron adds in front of a job is for the model; the job's own words are what the owner wants to read.
+    if (OWN_RUN[s.origin]) { const m = s.messages.find(m => m.role === 'user'), end = m && /^\[(Scheduled job|You are)/.test(m.content || '') ? m.content.indexOf(']\n\n') : -1; if (end > 0) m.content = m.content.slice(end + 3); }
+    renderHistory(s.messages); setReadOnly(s.origin === 'schedule' || s.origin === 'automation');
+    if (s.interrupted && !readOnly) { const t = newTurn(); t.note('This reply was cut short before Heron finished.'); const b = el('button', 'btn quiet', 'Continue from here'); b.onclick = () => { t.el.remove(); send('Continue from where you left off.'); }; t.el.append(b); scroll(true); } }
+  catch (e) { current = null; setReadOnly(false); showEmpty(); }
+  refreshSessions(); document.body.classList.remove('nav-open'); (readOnly ? $('#ro-new') : input).focus();
 }
-function startNew() { if (!leave()) return; current = null; setTitle('New conversation'); $('#undo').hidden = true; show('chat'); showEmpty(); refreshSessions(); refreshState().catch(() => {}); document.body.classList.remove('nav-open'); input.focus(); }
+// A scheduled run's conversation can be read but not added to, as in the Mac app, so a message never mixes into the job's history.
+let readOnly = false;
+function setReadOnly(on) { readOnly = on; $('#send').hidden = on; $('#hint').hidden = on; $('#ro').hidden = !on; }
+$('#ro-new').onclick = () => startNew();
+function startNew() { if (!leave()) return; current = null; setReadOnly(false); setTitle('New conversation'); $('#undo').hidden = true; show('chat'); showEmpty(); refreshSessions(); refreshState().catch(() => {}); document.body.classList.remove('nav-open'); input.focus(); }
 
 // ----- sending -----
 function setBusy(b) { busy = b; const go = $('#go'); go.textContent = b ? 'Stop' : 'Send'; go.classList.toggle('stop', b); $('#hint').textContent = b ? (team ? 'The team is working. Enter sends them a message. Press Esc or Stop to halt them.' : 'Heron is working. Press Esc or Stop to halt it.') : 'Enter to send, Shift+Enter for a new line'; if (!b) $('#latest').hidden = true; }
@@ -1198,21 +1361,39 @@ async function renderWaiting(box) {
   }
 }
 // What deserves attention today. Put together on this computer, no AI model involved.
-async function renderToday(box) {
+async function renderToday(box, sum) {
   let t; try { t = await api('/today'); } catch (e) { return; }
   box.replaceChildren();
-  const lines = [];
-  for (const e of t.events) lines.push(['Calendar', e]);
-  for (const d of t.due_tasks) lines.push([d.overdue ? 'Overdue' : 'Due today', d.title, d.overdue]);
-  if (t.new_mail) lines.push(['Email', `${t.new_mail} new message${t.new_mail === 1 ? '' : 's'} since yesterday`]);
-  if (t.heron_tasks) lines.push(['Heron', `is handling ${t.heron_tasks} task${t.heron_tasks === 1 ? '' : 's'} for you`]);
-  if (t.unconfirmed) lines.push(['Memory', `${t.unconfirmed} thing${t.unconfirmed === 1 ? '' : 's'} Heron picked up and would like you to confirm`]);
-  if (t.unread) lines.push(['Reminders', `${t.unread} new result${t.unread === 1 ? '' : 's'}`]);
-  if (!lines.length) return;
-  const wrap = el('div', 'today'); wrap.append(el('p', 'offers-h', 'Today')); const ul = el('ul');
-  for (const [k, v, late] of lines) { const li = el('li', late ? 'late' : ''); li.append(el('b', '', k + ' '), document.createTextNode(v)); ul.append(li); }
-  const go = el('button', 'btn quiet', 'Prep my day'); go.onclick = () => send('Prep my day. Look at my calendar, my open tasks, recent email and what I have been working on, then give me a short plan: what needs my attention first, what can wait, and anything you can take off my hands.');
-  wrap.append(ul, go); box.append(wrap);
+  const n = (count, one, many) => `${count} ${count === 1 ? one : many}`;
+  const parts = [t.events.length && n(t.events.length, 'event', 'events'), t.due_tasks.length && n(t.due_tasks.length, 'task due', 'tasks due'), t.waiting && n(t.waiting, 'thing', 'things') + ' waiting for you'].filter(Boolean);
+  if (sum) sum.textContent = new Date().toLocaleDateString([], { weekday: 'long', day: 'numeric', month: 'long' }) + '. ' + (parts.length ? parts.join(', ').replace(/, ([^,]*)$/, ' and $1') + '.' : 'Nothing is waiting for you.');
+  const prep = el('div', 'prep'), words = el('div'), go = el('button', 'btn', 'Prep my day');
+  words.append(el('h3', '', 'Start with a plan'), el('p', '', 'Heron reads your calendar, open tasks and recent email, then suggests what to do first and what can wait.'));
+  go.onclick = () => send('Prep my day. Look at my calendar, my open tasks, recent email and what I have been working on, then give me a short plan: what needs my attention first, what can wait, and anything you can take off my hands.');
+  prep.append(AVATAR.cloneNode(true), words, go); box.append(prep);
+  const panel = title => { const p = el('section', 'panel'); p.append(el('h3', '', title)); return p; };
+  const link = (text, view) => { const b = el('button', 'link', text); b.onclick = () => show(view); return b; };
+  const grid = el('div', 'home-grid'), cal = panel('Next 24 hours'), due = panel('Due');
+  if (t.events.length) { const ul = el('ul'); for (const e of t.events) { const at = e.lastIndexOf(' — '), invite = e.startsWith('(invite) '), li = el('li'); if (at > 0) li.append(el('time', '', e.slice(at + 3))); li.append(el('span', '', e.slice(invite ? 9 : 0, at > 0 ? at : undefined))); if (invite) li.append(el('span', 'tag', 'Invite')); ul.append(li); } cal.append(ul); }
+  else cal.append(el('p', '', 'Nothing on your calendar.'), link('Connect or check your calendar', 'onboarding'));
+  if (t.due_tasks.length) { const ul = el('ul');
+    for (const d of t.due_tasks) { const li = el('li'), cb = el('input', 'check'); cb.type = 'checkbox'; cb.setAttribute('aria-label', 'Done: ' + d.title);
+      cb.onchange = async () => { cb.disabled = true; try { await api('/tasks/' + d.id, { method: 'POST', body: { status: 'done' } }); } catch (e) { alert(e.message); } renderToday(box, sum); };
+      li.append(cb, el('span', '', d.title), dueTag(d.due)); ul.append(li); }
+    due.append(ul); }
+  else due.append(el('p', '', t.open_tasks ? `Nothing is due. ${n(t.open_tasks, 'task is', 'tasks are')} open.` : 'Nothing is due.'), link(t.open_tasks ? 'See your tasks' : 'Add a task', 'tasks'));
+  grid.append(cal, due); box.append(grid);
+  // Smaller things worth a look, each with the page it lives on.
+  const more = [t.new_mail && [`${n(t.new_mail, 'new message', 'new messages')} since yesterday`], t.heron_tasks && [`Heron is handling ${n(t.heron_tasks, 'task', 'tasks')} for you`, 'See tasks', 'tasks'],
+    t.unconfirmed && [`Heron picked up ${n(t.unconfirmed, 'thing', 'things')} it would like you to confirm`, 'Check memory', 'memory'], t.unread && [`${n(t.unread, 'new result', 'new results')} from your reminders`, 'Read', 'reminders']].filter(Boolean);
+  if (more.length) { const p = panel('Also today'), ul = el('ul'); p.style.marginBottom = '16px'; for (const [text, act, view] of more) { const li = el('li'); li.append(el('span', '', text)); if (act) li.append(link(act, view)); ul.append(li); } p.append(ul); box.append(p); }
+}
+// A due date as people say it; only a late one is red. Anything that is not a date is shown as written.
+function dueTag(due) {
+  const m = (due || '').match(/^(\d{4})-(\d\d)-(\d\d)/); if (!m) return el('span', 'tag', due);
+  const day = new Date(+m[1], m[2] - 1, +m[3]), now = new Date(), days = Math.round((day - new Date(now.getFullYear(), now.getMonth(), now.getDate())) / 864e5);
+  const tag = el('span', 'tag' + (days < 0 ? ' late' : ''), days < -1 ? `${-days} days late` : days === -1 ? '1 day late' : days === 0 ? 'Today' : days === 1 ? 'Tomorrow' : day.toLocaleDateString([], days < 7 ? { weekday: 'long' } : { month: 'short', day: 'numeric' }));
+  tag.title = 'Due ' + due; return tag;
 }
 async function renderOffers(box, compact) {
   let items = []; try { items = await api('/suggestions'); } catch (e) {}
@@ -1276,19 +1457,19 @@ let memTimer; $('#mem-q').oninput = () => { clearTimeout(memTimer); memTimer = s
 async function loadTasks() {
   const items = await api('/tasks'); const list = $('#task-list'); list.replaceChildren();
   if (!items.length) blank(list, 'No tasks yet. Add one above, or ask Heron to.');
-  for (const t of items) { const li = row(t.title, [t.owner === 'heron' && 'Heron is handling this', t.due && 'Due ' + t.due, t.notes].filter(Boolean).join(' — '), async () => { await api('/tasks/' + t.id, { method: 'DELETE' }); loadTasks(); });
+  for (const t of items) { const li = row(t.title, [t.owner === 'heron' && 'Heron is handling this', t.notes].filter(Boolean).join('. '), async () => { await api('/tasks/' + t.id, { method: 'DELETE' }); loadTasks(); });
     const cb = el('input'); cb.type = 'checkbox'; cb.checked = t.status === 'done'; cb.setAttribute('aria-label', 'Done: ' + t.title); cb.onchange = async () => { await api('/tasks/' + t.id, { method: 'POST', body: { status: cb.checked ? 'done' : 'open' } }); loadTasks(); };
-    li.prepend(cb); if (cb.checked) li.classList.add('done'); list.append(li); }
+    cb.className = 'check'; li.prepend(cb); if (cb.checked) li.classList.add('done'); if (t.due) $('.body', li).after(cb.checked ? el('span', 'tag', 'Due ' + t.due) : dueTag(t.due)); list.append(li); }
 }
 $('#task-add').onsubmit = async e => { e.preventDefault(); const v = $('#task-new').value.trim(); if (!v) return $('#task-new').focus(); await api('/tasks', { method: 'POST', body: { title: v } }); $('#task-new').value = ''; loadTasks(); };
 
 async function loadReminders() {
   const [items, inbox] = await Promise.all([api('/schedules'), api('/inbox')]); const list = $('#rem-list'); list.replaceChildren();
-  const live = items.filter(s => s.enabled);
+  const live = items.filter(s => s.enabled); if (!live.length) $('#rem-new').open = true;
   if (!live.length) blank(list, 'Nothing scheduled.');
-  for (const s of live) { const li = row(s.outline ? s.name : s.prompt, `${s.trigger ? s.trigger : (s.cron ? cronText(s.cron) + '. Next: ' : 'Once, ') + fmtTime(s.next_run)} — ${mayText(s.allow)}${s.quiet ? ', speaks up only when needed' : ''}${s.last_run ? `. Last ran ${fmtTime(s.last_run)}${s.last_tokens ? ', used ' + s.last_tokens.toLocaleString() + ' tokens' : ''}${s.quiet && s.last_result ? ': ' + s.last_result : ''}` : ''}`, async () => { await api('/schedules/' + s.id, { method: 'DELETE' }); loadReminders(); }, 'Cancel');
+  for (const s of live) { const li = row(s.outline ? s.name : s.prompt, `${s.trigger ? s.trigger : (s.cron ? cronText(s.cron) + '. Next: ' : 'Once, ') + fmtTime(s.next_run)}. ${mayText(s.allow)}${s.quiet ? ', speaks up only when needed' : ''}${s.last_run ? `. Last ran ${fmtTime(s.last_run)}${s.last_tokens ? ', used ' + s.last_tokens.toLocaleString() + ' tokens' : ''}${s.quiet && s.last_result ? ': ' + s.last_result : ''}` : ''}`, async () => { await api('/schedules/' + s.id, { method: 'DELETE' }); loadReminders(); }, 'Cancel');
     const body = $('.body', li);
-    if (s.outline) { body.insertBefore(el('span', 'kind', s.uses_model ? 'Automation, uses the AI model' : 'Automation, no AI model needed'), body.firstChild); const pre = el('pre', '', s.outline); pre.style.cssText = 'margin:8px 0 4px;padding:8px 10px;background:var(--surface);border:1px solid var(--line);border-radius:6px;font:12.5px/1.5 var(--mono);white-space:pre-wrap;overflow-wrap:anywhere'; body.append(pre); }
+    if (s.outline) { body.insertBefore(el('span', 'kind', s.uses_model ? 'Automation, uses the AI model' : 'Automation, no AI model needed'), body.firstChild); const pre = el('pre', '', s.outline); pre.style.cssText = 'margin:8px 0 4px;padding:8px 10px;background:var(--raised);border-radius:6px;font:13px/1.5 var(--mono);white-space:pre-wrap;overflow-wrap:anywhere'; body.append(pre); }
     const tools = el('div', 'row'); tools.style.cssText = 'display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-top:8px';
     const run = el('button', 'btn quiet', 'Run now'); run.style.cssText = 'padding:3px 10px;font-size:13px'; const out = el('span', 'meta'); out.style.margin = '0';
     run.onclick = async () => { run.disabled = true; out.textContent = 'Running…'; await api(`/schedules/${s.id}/run`, { method: 'POST' }); const before = s.last_run || 0;
@@ -1302,6 +1483,7 @@ async function loadReminders() {
         for (const st of r.record.steps || []) { const item = el('li', '', `${label(st.what)} — ${({ ok: 'done', failed: 'failed', waiting: 'waiting for you' })[st.status] || st.status}${st.output ? ': ' + st.output.slice(0, 160) : ''}`); if (st.status !== 'ok') item.style.color = 'var(--danger)'; ol.append(item); }
         if (r.record.error) { const e = el('li', '', r.record.error); e.style.color = 'var(--danger)'; ol.append(e); }
         hist.replaceWith(ol); }; tools.append(hist); }
+    if (!s.outline && s.last_run) { const open = el('button', 'btn quiet', 'Open last run'); open.style.cssText = 'padding:3px 10px;font-size:13px'; open.onclick = async () => { const last = (await api(`/schedules/${s.id}/runs`)).find(r => r.session_id); if (last) openSession(last.session_id); else out.textContent = 'That run has no saved conversation.'; }; tools.append(open); }
     tools.append(out); body.append(tools); list.append(li); }
   const il = $('#inbox-list'); il.replaceChildren();
   if (!inbox.length) blank(il, 'Results of scheduled runs appear here.');
@@ -1309,12 +1491,12 @@ async function loadReminders() {
   if (inbox.some(m => !m.read)) { await api('/inbox/read', { method: 'POST' }); refreshState(); }
 }
 $('#rem-add').onsubmit = async e => { e.preventDefault(); const err = $('#rem-err'); err.hidden = true;
-  try { await api('/schedules', { method: 'POST', body: { prompt: $('#rem-what').value, when: $('#rem-when').value, may: $('#rem-may').value, quiet: $('#rem-quiet').checked } }); $('#rem-what').value = ''; $('#rem-when').value = ''; $('#rem-may').value = 'read'; $('#rem-quiet').checked = false; loadReminders(); }
+  try { await api('/schedules', { method: 'POST', body: { prompt: $('#rem-what').value, when: $('#rem-when').value, may: $('#rem-may').value, quiet: $('#rem-quiet').checked } }); $('#rem-what').value = ''; $('#rem-when').value = ''; $('#rem-may').value = 'read'; $('#rem-quiet').checked = false; $('#rem-new').open = false; loadReminders(); }
   catch (er) { err.textContent = er.message; err.hidden = false; } };
 
 $('#rem-brief').onclick = () => { $('#rem-what').value = 'Give me a short morning briefing: my open tasks by priority, anything due today, and what I was working on most recently in my folder.'; $('#rem-when').value = 'daily 08:00'; $('#rem-what').focus(); };
 $('#rem-watch').onclick = () => { $('#rem-what').value = 'Look at the new email. If it needs a reply from me today, tell me who it is from, what they need and a suggested reply. Do not reply yourself.'; $('#rem-when').value = 'when an email arrives'; $('#rem-quiet').checked = true; $('#rem-what').focus(); };
-const mayText = a => !a ? 'read only' : a.includes('shell') ? 'may edit files and run commands' : 'may edit files';
+const mayText = a => !a ? 'Read only' : a.includes('shell') ? 'May edit files and run commands' : 'May edit files';
 
 const tok = n => n >= 1e6 ? (n / 1e6).toFixed(n >= 1e7 ? 0 : 1).replace(/\.0$/, '') + 'M' : n >= 1e4 ? Math.round(n / 1e3) + 'k' : Number(n).toLocaleString();
 async function loadUsage() {
@@ -1358,21 +1540,31 @@ $('#u-save').onclick = async () => {
   catch (e) { alert(e.message); }
 };
 
+// What an action was about, in one line, with everything that was logged a click away.
+function details(args) {
+  const td = el('td', 'm'), short = argSummary(args), line = short.split('\n')[0]; if (!short || !args) { td.textContent = args; return td; }
+  const d = el('details'); d.append(el('summary', '', line), el('pre', '', args)); td.append(d); return td;
+}
 async function loadActivity() {
+  await renderRuns();
   const log = await api('/audit'); const items = log.entries; const box = $('#audit'); box.replaceChildren();
   if (!items.length) return box.append(el('p', 'blank', 'Nothing yet. Actions appear here as Heron works.'));
   const seal = el('p', 'note', log.intact ? `The log is intact: ${log.checked.toLocaleString()} entries checked, none altered or removed.` : 'Warning: this log has been altered outside Heron. Entries may have been changed or removed.'); if (!log.intact) seal.style.color = 'var(--danger)'; box.append(seal);
   const t = el('table'); t.innerHTML = '<thead><tr><th>When</th><th>Action</th><th>Details</th><th>Outcome</th></tr></thead>'; const tb = el('tbody');
-  for (const a of items) { const tr = el('tr'); tr.append(el('td', '', fmtTime(a.ts)), el('td', '', label(a.tool)), el('td', 'm', a.args));
-    const d = el('td', a.decision.startsWith('denied') ? 'd-denied' : '', { allowed: 'Done', approved: 'You allowed', 'approved-always': 'You allowed (always)', 'denied-by-user': "You didn't allow", 'denied-by-policy': 'Blocked' }[a.decision] || a.decision); tr.append(d); tb.append(tr); }
-  t.append(tb); box.append(t);
+  for (const a of items) { const tr = el('tr'); tr.append(el('td', '', fmtTime(a.ts)), el('td', '', label(a.tool)), details(a.args));
+    const d = el('td', a.decision.startsWith('denied') ? 'd-denied' : '', { allowed: 'Done', approved: 'You allowed', 'approved-always': 'You allowed (always)', 'approved-for-conversation': 'You allowed (this conversation)', 'approved-later': 'You allowed (later)', 'approved-via-phone': 'You allowed (on your phone)', 'approved-at-mac': 'You allowed (on the Mac)', 'approved-credential': 'You allowed', 'allowed-credential': 'Done', 'allowed-mcp': 'Done', 'denied-credential': "You didn't allow", 'denied-by-user': "You didn't allow", 'denied-by-policy': 'Blocked' }[a.decision] || a.decision); tr.append(d); tb.append(tr); }
+  t.append(tb); const wide = el('div', 'scroll'); wide.tabIndex = 0; wide.setAttribute('role', 'region'); wide.setAttribute('aria-label', 'Activity'); wide.append(t); box.append(wide);
 }
 
+$('#set-jump').onclick = e => { const to = e.target.dataset.to; if (to) $('#set-' + to).scrollIntoView({ block: 'start' }); };
+// Only the fields the chosen way of reaching a model uses.
+function providerFields() { const cli = $('#s-provider').value !== 'http'; document.querySelectorAll('#settings [data-for]').forEach(f => { f.hidden = (f.dataset.for === 'cli') !== cli; }); }
+$('#s-provider').onchange = providerFields;
 async function loadSettings() {
   const s = await api('/settings');
   $('#s-base').value = s.base_url; $('#s-model').value = s.model; $('#s-fallback').value = s.fallback_models; $('#s-fast').value = s.fast_model; $('#s-key').value = '';
   const prov = $('#s-provider'); if (prov.options.length === 1 && s.providers) { for (const p of s.providers) { const o = document.createElement('option'); o.value = p.id; o.textContent = `${p.name} — ${p.auth}`; prov.append(o); } }
-  prov.value = s.provider || 'http'; $('#s-cli-command').value = s.cli_command || ''; $('#s-cli-model').value = s.cli_model || '';
+  prov.value = s.provider || 'http'; $('#s-cli-command').value = s.cli_command || ''; $('#s-cli-model').value = s.cli_model || ''; providerFields();
   $('#s-key').placeholder = s.key_source === 'none' ? 'Paste your key' : 'Leave empty to keep the current key';
   const where = s.secret_storage;
   $('#s-keynote').textContent = s.base_url === 'demo' ? 'Demo mode needs no key.' : { environment: 'A key is already set through an environment variable on this computer.', saved: `A key is saved in ${where}. It is never shown again or sent anywhere except to the service above.`, none: `Kept in ${where}. Not needed for models running locally, like Ollama.` }[s.key_source];
