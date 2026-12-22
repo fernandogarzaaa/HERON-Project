@@ -92,6 +92,8 @@ public final class InboxStore {
     public let approvals: ApprovalsStore
     public private(set) var items: [InboxItem] = []
     public private(set) var suggestions: [Suggestion] = []
+    /// Why the last answer to a suggestion did not go through.
+    public private(set) var answerError: String?
     public var filter: Filter = .all
     public var selection: Selection?
     public private(set) var loadState: LoadState = .idle
@@ -121,12 +123,28 @@ public final class InboxStore {
         items = items.map { var i = $0; i.read = true; return i }
     }
 
-    /// Accepting returns the tainted conversation the core opened for the suggestion, or nil.
+    /// Accepting returns the tainted conversation the core opened for the suggestion, or nil. A suggestion whose
+    /// answer did not go through stays in the list, with the reason; one that is gone or already answered leaves it.
     @discardableResult
     public func answer(_ s: Suggestion, _ answer: SuggestionAnswer) async -> String? {
-        let session = (try? await client.answerSuggestion(id: s.id, answer: answer)) ?? nil
-        suggestions.removeAll { $0.id == s.id }
-        return session
+        do {
+            let session = try await client.answerSuggestion(id: s.id, answer: answer)
+            answerError = nil
+            // A "don't suggest this again" may take others down with it.
+            if answer == .neverSource || answer == .neverKind { await loadSuggestions() }
+            suggestions.removeAll { $0.id == s.id }
+            return session
+        } catch {
+            answerError = describe(error)
+            await loadSuggestions()
+            return nil
+        }
+    }
+
+    /// The suggestions alone: a new one was announced, or an answer changed more than one.
+    public func loadSuggestions() async {
+        guard let all = try? await client.suggestions() else { return }
+        suggestions = all.filter { $0.status == "new" || $0.status == "prepared" }
     }
 }
 

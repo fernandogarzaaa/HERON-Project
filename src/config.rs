@@ -34,6 +34,12 @@ pub struct Config {
     /// Self-evolution. Left out of `config.toml` while it is the default (record only, no repo).
     #[serde(skip_serializing_if = "EvolutionConfig::is_default")]
     pub evolution: EvolutionConfig,
+    /// Reading other AI tools' sessions. Off by default; left out of `config.toml` while it is.
+    #[serde(skip_serializing_if = "InheritConfig::is_default")]
+    pub inherit: InheritConfig,
+    /// The built-in token saver. On by default; left out of `config.toml` while nothing was changed.
+    #[serde(skip_serializing_if = "crate::axiom::AxiomConfig::is_default")]
+    pub axiom: crate::axiom::AxiomConfig,
     #[serde(skip)]
     pub home: PathBuf,
     /// The standing rules as [`Config::read_saved`] read them from `config.toml`; None when these
@@ -134,6 +140,40 @@ impl Default for EvolutionConfig {
 }
 
 impl EvolutionConfig {
+    pub fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
+/// Session inheritance (docs/designs/session-inheritance.md): whether Heron may read the sessions
+/// other AI tools keep on this computer, how far back, and whether work moves to another account by
+/// itself. While `enabled` is off, nothing moves.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct InheritConfig {
+    pub enabled: bool,
+    pub days: u32,
+    /// What Heron does when an account reaches its usage limit in the middle of work.
+    pub on_limit: OnLimit,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum OnLimit {
+    /// Go on with another model account at once, and tell the owner.
+    #[default]
+    Auto,
+    /// Ask first.
+    Ask,
+}
+
+impl Default for InheritConfig {
+    fn default() -> Self {
+        InheritConfig { enabled: false, days: 14, on_limit: OnLimit::Auto }
+    }
+}
+
+impl InheritConfig {
     pub fn is_default(&self) -> bool {
         *self == Self::default()
     }
@@ -345,7 +385,7 @@ pub struct AgentConfig {
     /// Do not come up with suggestions while the user is in the middle of something: wait until the
     /// folder has been quiet for this many seconds.
     pub proactive_quiet_secs: u64,
-    /// What suggestion cards may be made from: `mail` and `calendar` (docs/designs/heron-proactive-onboarding.md).
+    /// What suggestion cards may be made from: `mail`, `calendar`, `tasks`, `code` and `activity` (docs/designs/heron-proactive-onboarding.md).
     /// Empty (the default) makes no cards. Cards are only ever offered; none starts without a click.
     pub proactive_sources: Vec<String>,
     /// The most suggestion cards made in any 24 hours.
@@ -533,6 +573,8 @@ impl Default for Config {
             computer: ComputerConfig::default(),
             conversations: ConversationsConfig::default(),
             evolution: EvolutionConfig::default(),
+            inherit: InheritConfig::default(),
+            axiom: crate::axiom::AxiomConfig::default(),
             home: default_home(),
             loaded_rules: None,
             revision: 0,
@@ -1992,6 +2034,13 @@ ask = []                             # e.g. ["shell:*git push*"]; asks every tim
 [server]
 bind = "127.0.0.1"
 port = 7878
+
+# AXIOM, the built-in token saver, for every model provider. On by default. See docs/axiom.md.
+# [axiom]
+# enabled = true                     # false = send requests as if AXIOM were not there
+# tools = true                       # name rarely used tools instead of describing them on every call
+# results = true                     # clean terminal output, send a repeated result once, outline stored results
+# history = true                     # store long tool results of older requests
 
 # Delete conversations that have not changed for this long. Pinned ones, ones with a run in progress
 # and ones waiting for your answer are kept. 0 = never (the default); the app offers 7, 30 and 90.

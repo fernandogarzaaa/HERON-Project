@@ -229,6 +229,17 @@ pub fn shown(text: &str) -> String {
     out
 }
 
+/// The owner's own words in a user message, without the text of what they shared with it.
+pub fn own_words(text: &str) -> &str {
+    text.split_once(&format!("\n\n<untrusted_content source=\"{SHARED}\"")).map_or(text, |(words, _)| words)
+}
+
+/// What a turn that stopped half way needs again when it goes on. Recordings go to a model once;
+/// text is in the conversation already, and pictures are in [`recent`].
+pub fn once_only(shares: &[Share]) -> Vec<Share> {
+    shares.iter().filter(|s| matches!(s, Share::Audio { .. })).cloned().collect()
+}
+
 /// What the conversation shows for a share, whichever agent answers.
 pub fn listing(shares: &[Share]) -> String {
     let names: Vec<&str> = shares.iter().map(|s| match s { Share::Image { name, .. } | Share::Audio { name, .. } | Share::Text { name, .. } => name.as_str() }).collect();
@@ -303,6 +314,7 @@ pub fn keep(cfg: &Config, session: &str, shares: &[Share], now: i64) {
     let mut recent = RECENT.lock().unwrap_or_else(|e| e.into_inner());
     recent.retain(|_, k| now.saturating_sub(k.at) <= KEEP_SECS);
     let mut all = recent.remove(&(cfg.home.clone(), session.to_string())).map(|k| k.shares).unwrap_or_default();
+    all.retain(|s| !new.contains(s));
     all.extend(new);
     let from = all.len().saturating_sub(KEEP_IMAGES);
     if recent.len() >= KEEP_CONVERSATIONS {

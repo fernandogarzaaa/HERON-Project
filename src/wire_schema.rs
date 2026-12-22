@@ -201,6 +201,8 @@ pub struct SuggestionWire {
     pub status: String,
     #[serde(rename = "class")]
     pub class_name: Option<String>,
+    /// What a card was made from. An older suggestion has none.
+    pub evidence: Option<Value>,
 }
 
 #[derive(Serialize, JsonSchema)]

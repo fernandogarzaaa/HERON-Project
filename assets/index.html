@@ -595,6 +595,8 @@ td,.meta,.note,#hint,.usage{font-variant-numeric:tabular-nums}
     <h3>Choosing a model</h3>
     <label class="field"><span>Cheaper model for simple requests</span><input id="u-fast" autocomplete="off" spellcheck="false" placeholder="e.g. openai/gpt-4o-mini"><small id="u-fast-note"></small></label>
     <label class="field" style="display:flex;gap:10px;align-items:flex-start"><input id="u-route" type="checkbox" style="width:18px;height:18px;margin-top:3px;accent-color:var(--slate)"><div><span style="margin:0">Send short, simple requests to the cheaper model</span><small>A greeting, a reminder or a quick question does not need the large model. If a request turns out to need real work, Heron moves it to the main model part-way through.</small></div></label>
+    <h3>Saving tokens</h3>
+    <label class="field" style="display:flex;gap:10px;align-items:flex-start"><input id="u-axiom" type="checkbox" style="width:18px;height:18px;margin-top:3px;accent-color:var(--slate)"><div><span style="margin:0">Use AXIOM to send fewer tokens</span><small>Works with every model provider. Heron describes rarely used tools only when they are needed, and does not send the same tool output twice. Everything left out can still be read back.</small></div></label>
     <button class="btn" id="u-save">Save limits</button><span class="saved" id="u-saved" hidden>Saved</span>
   </div></section>
 
@@ -1441,6 +1443,7 @@ async function loadUsage() {
   tile('Heading for', tok(b.projected_month), b.month.limit ? (b.limit_reached_on ? `Limit reached around ${new Date(b.limit_reached_on + 'T12:00').toLocaleDateString([], { month: 'short', day: 'numeric' })}` : 'Within your monthly limit') : 'by the end of this month, at the recent pace');
   if (u.provider && u.provider.credits_bought > 0) tile(u.provider.name + ' credit', '$' + u.provider.credits_left.toFixed(2), `left of $${u.provider.credits_bought.toFixed(2)} bought`, { used: u.provider.credits_used, limit: u.provider.credits_bought, left: u.provider.credits_left });
   else if (u.provider) tile(u.provider.name + ' credit', 'None', 'No credit bought on this account, so only free models will answer.');
+  if (u.axiom) { $('#u-axiom').checked = u.axiom.enabled; if (u.axiom.enabled || u.axiom.saved_month > 0) tile('Saved by AXIOM', tok(Math.max(0, u.axiom.saved_month)), `this month, about ${tok(Math.max(0, u.axiom.saved_today))} today (estimate)`); }
   $('#u-level').textContent = u.demo ? 'Demo mode uses no tokens. Connect a model to see real figures.' : b.level === 'normal' ? '' : ({ careful: 'Economy mode is on: a quarter or less of your allowance is left, so Heron is taking fewer steps, keeping answers short and doing nothing on its own.', minimal: 'Strict economy is on: your allowance is almost used up. Heron is using its cheapest model and the least work that answers you.', spent: 'Your allowance is used up. Heron still answers you, as cheaply as it can, and has stopped everything it does on its own. Raise the limit below to lift this.' })[b.level];
   const days = $('#u-days'), max = Math.max(1, ...u.days.map(d => d[1])); days.replaceChildren();
   u.days.forEach(([day, n], i) => { const bar = el('i', i === u.days.length - 1 ? 'today' : ''); bar.style.height = Math.max(n ? 3 : 0, Math.round(n / max * 100)) + '%'; bar.title = `${new Date(day + 'T12:00').toLocaleDateString([], { month: 'short', day: 'numeric' })}: ${Number(n).toLocaleString()} tokens`; days.append(bar); });
@@ -1466,7 +1469,7 @@ async function loadUsage() {
 $('#u-save').onclick = async () => {
   const num = id => { const v = $(id).value.replace(/[^0-9]/g, ''); return v ? Number(v) : 0; };
   const fast = $('#u-fast').value.trim();
-  try { await api('/usage', { method: 'POST', body: { daily_token_limit: num('#u-day'), monthly_token_limit: num('#u-month'), background_tokens_per_day: num('#u-bg'), fast_model: fast, routing: fast ? ($('#u-route').disabled ? true : $('#u-route').checked) : false } });
+  try { await api('/usage', { method: 'POST', body: { daily_token_limit: num('#u-day'), monthly_token_limit: num('#u-month'), background_tokens_per_day: num('#u-bg'), fast_model: fast, axiom: $('#u-axiom').checked, routing: fast ? ($('#u-route').disabled ? true : $('#u-route').checked) : false } });
     $('#u-saved').hidden = false; setTimeout(() => { $('#u-saved').hidden = true; }, 1800); await loadUsage(); refreshState().catch(() => {}); }
   catch (e) { alert(e.message); }
 };

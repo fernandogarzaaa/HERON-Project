@@ -286,6 +286,7 @@ async fn take_turn(
     let chat = team.session.clone();
     let mut input = brief;
     let mut retried = false;
+    let mut shared = vec![];
     team.turn = who;
     team.turn_after = st.app.events.last_seq();
     crate::team::save(store, team)?;
@@ -303,7 +304,8 @@ async fn take_turn(
         let mut session = Session::load(store, &me.session)?;
         session.tainted = tainted.clone();
         session.seen_urls = seen_urls.clone();
-        session.shared = st.shared.lock().unwrap_or_else(|e| e.into_inner()).remove(&me.session).unwrap_or_default();
+        shared.extend(st.shared.lock().unwrap_or_else(|e| e.into_inner()).remove(&me.session).unwrap_or_default());
+        session.shared = shared.clone();
         let (events, flush) = bot_sink(sink, crate::team::heading(&me, &model));
         let result = agent.run_turn(&mut session, &input, &events).await;
         flush();
@@ -328,8 +330,9 @@ async fn take_turn(
             retried = true;
         }
         // What the bot did before the error is in its own conversation, so it does not start over.
-        if session.messages.iter().any(|m| m.role == "user" && m.text() == input) {
+        if session.messages.iter().any(|m| m.role == "user" && crate::senses::own_words(m.text()) == crate::senses::own_words(&input)) {
             input = "The connection to your model was cut. Carry on with your turn from where you were. Check what is already done before you repeat a step.".into();
+            shared = crate::senses::once_only(&shared);
         }
     }
 }

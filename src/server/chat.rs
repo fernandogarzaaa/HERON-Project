@@ -122,6 +122,31 @@ pub(super) struct WebApprover {
     pub(super) bot: Option<String>,
 }
 
+impl WebApprover {
+    /// Show the request and wait for the answer. None: nobody answered in time.
+    pub(super) async fn wait(&self, id: &str, req: &ApprovalRequest) -> Option<Approval> {
+        let app = &self.state.app;
+        let (tx, mut rx) = oneshot::channel();
+        let event = json!({"type": "approval", "id": id, "tool": req.tool, "summary": req.summary, "risk": req.risk.label(), "detail": req.detail,
+            "always_rule": req.always_rule, "can_always": req.can_always(), "can_session": req.can_session(), "tainted": req.tainted, "bot": self.bot});
+        self.state.approvals.lock().unwrap().insert(id.to_string(), super::PendingApproval { session_id: self.session_id.clone(), run_id: self.run_id.clone(), event: event.clone(), tx });
+        // The approval waits on the bus, not on one connection: any client can answer it.
+        app.events.publish(&self.session_id, &self.run_id, event);
+        let wait = Duration::from_secs(app.cfg().server.approval_timeout_secs);
+        match tokio::time::timeout(wait, &mut rx).await {
+            Ok(Ok(answer)) => return Some(answer),
+            // Cancelled: `cancel` cleared it and published `approval_resolved`.
+            Ok(Err(_)) => return Some(Approval::Deny(Some("the reply was stopped".into()))),
+            Err(_) => {}
+        }
+        // Nobody answered in time. If an answer or a cancel took the entry at this very moment, it wins.
+        if self.state.approvals.lock().unwrap().remove(id).is_none() {
+            return Some(rx.await.unwrap_or(Approval::Deny(Some("the reply was stopped".into()))));
+        }
+        None
+    }
+}
+
 #[async_trait]
 impl Approver for WebApprover {
     fn live(&self) -> bool {
@@ -133,22 +158,8 @@ impl Approver for WebApprover {
     async fn approve(&self, req: &ApprovalRequest) -> Approval {
         let app = &self.state.app;
         let id = uuid::Uuid::new_v4().simple().to_string();
-        let (tx, mut rx) = oneshot::channel();
-        let event = json!({"type": "approval", "id": id, "tool": req.tool, "summary": req.summary, "risk": req.risk.label(), "detail": req.detail,
-            "always_rule": req.always_rule, "can_always": req.can_always(), "can_session": req.can_session(), "tainted": req.tainted, "bot": self.bot});
-        self.state.approvals.lock().unwrap().insert(id.clone(), super::PendingApproval { session_id: self.session_id.clone(), run_id: self.run_id.clone(), event: event.clone(), tx });
-        // The approval waits on the bus, not on one connection: any client can answer it.
-        app.events.publish(&self.session_id, &self.run_id, event);
-        let wait = Duration::from_secs(app.cfg().server.approval_timeout_secs);
-        match tokio::time::timeout(wait, &mut rx).await {
-            Ok(Ok(answer)) => return answer,
-            // Cancelled: `cancel` cleared it and published `approval_resolved`.
-            Ok(Err(_)) => return Approval::Deny(Some("the reply was stopped".into())),
-            Err(_) => {}
-        }
-        // Nobody answered in time. If an answer or a cancel took the entry at this very moment, it wins.
-        if self.state.approvals.lock().unwrap().remove(&id).is_none() {
-            return rx.await.unwrap_or(Approval::Deny(Some("the reply was stopped".into())));
+        if let Some(answer) = self.wait(&id, req).await {
+            return answer;
         }
         // Park it with today's deny-and-carry-on: the user can still approve it later, from the list
         // of waiting approvals. The UUID is never reused.
@@ -233,7 +244,7 @@ pub(super) fn launch_run(st: &Arc<super::ServerState>, session: Session, message
             st.app.events.publish(&sid, &run_id, first);
         }
         st.app.publish_run_start(&sid, &run_id);
-        let handle = tokio::spawn(run_chat(st.clone(), session, message, run_id.clone(), spoken));
+        let handle = tokio::spawn(run_chat(st.clone(), session, message, run_id.clone(), if spoken { Turn::Spoken } else { Turn::Typed }));
         running.insert(sid, (run_id.clone(), handle));
     }
     // Dropping this response, or its falling behind, ends only the response: the run goes on, and a
@@ -278,18 +289,29 @@ pub(super) enum RunStage {
     Ended,
 }
 
-pub(super) async fn run_chat(st: Arc<super::ServerState>, session: Session, message: String, run_id: String, spoken: bool) {
+/// Who is behind a turn.
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum Turn {
+    /// The owner typed it, or approved the work.
+    Typed,
+    /// Runs under the `room` policy.
+    Spoken,
+    /// Heron started it by itself: `App::self_started_policy` and a token allowance apply.
+    SelfStarted,
+}
+
+pub(super) async fn run_chat(st: Arc<super::ServerState>, session: Session, message: String, run_id: String, turn: Turn) {
     use futures_util::FutureExt;
     let sid = session.id.clone();
     // Dropped when this task ends, aborted by a stop or not, so the idle archiver can close it again.
     let _running = st.app.runs.hold(&sid);
     // Computer use: a typed turn from a client may drive while the Mac app is connected. Dropping the
     // guard (the turn ended or was aborted) ends the session's permit.
-    let offer = if spoken { None } else { crate::computer::bridge::for_home(&st.app.cfg().home).and_then(|b| b.offer(&sid, &run_id)) };
+    let offer = if turn != Turn::Typed { None } else { crate::computer::bridge::for_home(&st.app.cfg().home).and_then(|b| b.offer(&sid, &run_id)) };
     let stage = Arc::new(Mutex::new(RunStage::Running));
     // A panic in the turn must still free the conversation and end its stream, or every new
     // message to it is refused as busy until Heron restarts.
-    let finished = std::panic::AssertUnwindSafe(run_chat_turn(st.clone(), session, message, run_id.clone(), stage.clone(), spoken)).catch_unwind().await;
+    let finished = std::panic::AssertUnwindSafe(run_chat_turn(st.clone(), session, message, run_id.clone(), stage.clone(), turn)).catch_unwind().await;
     if finished.is_ok() {
         if let Some(offer) = offer {
             offer.finish();
@@ -318,8 +340,9 @@ pub(super) async fn run_chat(st: Arc<super::ServerState>, session: Session, mess
     }
 }
 
-/// `spoken` runs the turn under the `room` policy, built here after the rules are reloaded.
-pub(super) async fn run_chat_turn(st: Arc<super::ServerState>, mut session: Session, message: String, run_id: String, stage: Arc<Mutex<RunStage>>, spoken: bool) {
+/// The turn's policy is built here, after the rules are reloaded.
+pub(super) async fn run_chat_turn(st: Arc<super::ServerState>, mut session: Session, message: String, run_id: String, stage: Arc<Mutex<RunStage>>, turn: Turn) {
+    let spoken = turn == Turn::Spoken;
     let sid = session.id.clone();
     // Rules another Heron on this home revoked or added since this one last looked apply from here.
     st.app.reload_rules();
@@ -327,11 +350,16 @@ pub(super) async fn run_chat_turn(st: Arc<super::ServerState>, mut session: Sess
     if spoken {
         agent.policy = st.app.channel_policy(crate::link::ROOM);
     }
+    if turn == Turn::SelfStarted {
+        agent.policy = st.app.self_started_policy();
+        agent.token_limit = Some(crate::team::MAX_TOKENS);
+    }
     // The frame ends before the outcome is published, so a protected-file notice reaches the stream.
     let sink = st.app.sink_for(&sid, &run_id);
     let frame = crate::agent::RunFrame::new(crate::agent::turn_run_id(&run_id), st.app.workspace.clone(), st.app.store.clone(), sink.clone());
     st.app.snapshot_run(&run_id);
-    let outcome = crate::agent::in_run(frame, agent.run_turn(&mut session, &message, &sink)).await;
+    let turned = super::inherit::run_turn(&st, &agent, &mut session, &message, &sink, &run_id, turn != Turn::SelfStarted);
+    let outcome = crate::agent::in_run(frame, turned).await;
     // Free the conversation before the (slower) background learning step.
     if !st.finish(&sid, &run_id) {
         return;

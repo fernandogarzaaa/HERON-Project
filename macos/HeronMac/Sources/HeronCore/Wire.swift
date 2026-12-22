@@ -15,7 +15,7 @@ public enum CoreWire {
         return d
     }
 
-    private static func decode<T: Decodable>(_ type: T.Type, _ data: Data) throws -> T {
+    static func decode<T: Decodable>(_ type: T.Type, _ data: Data) throws -> T {
         try decoder().decode(type, from: data)
     }
 
@@ -24,7 +24,7 @@ public enum CoreWire {
     public static func recipePreview(_ data: Data) throws -> RecipePreview { try decode(RecipePreview.self, data) }
     public static func recipeDryRun(_ data: Data) throws -> RecipeDryRun { try decode(RecipeDryRun.self, data) }
 
-    private static func date(_ unix: Int) -> Date { Date(timeIntervalSince1970: TimeInterval(unix)) }
+    static func date(_ unix: Int) -> Date { Date(timeIntervalSince1970: TimeInterval(unix)) }
 
     // MARK: Endpoint line
 
@@ -261,9 +261,18 @@ public enum CoreWire {
         struct DTO: Decodable {
             var id: Int; var ts: Int; var title: String; var why: String; var prompt: String?; var status: String
             var `class`: String?
+            var evidence: [Evidence]?; var params: Params?
         }
+        // The label is only for show: an entry in another shape has none, and never takes the whole list down.
+        struct Evidence: Decodable {
+            var label: String?
+            enum CodingKeys: String, CodingKey { case label }
+            init(from decoder: Decoder) throws { label = try? decoder.container(keyedBy: CodingKeys.self).decode(String.self, forKey: .label) }
+        }
+        struct Params: Decodable { var brief: String? }
         return try decode([DTO].self, data).map {
-            Suggestion(id: $0.id, timestamp: date($0.ts), title: $0.title, why: $0.why, prompt: $0.prompt ?? "", status: $0.status, cardClass: $0.`class`)
+            Suggestion(id: $0.id, timestamp: date($0.ts), title: $0.title, why: $0.why, prompt: $0.prompt ?? "", status: $0.status, cardClass: $0.`class`,
+                       evidence: ($0.evidence ?? []).compactMap(\.label), brief: $0.params?.brief)
         }
     }
 
@@ -828,7 +837,7 @@ public enum CoreWire {
         case "notice": return make(.notice(try str("text")))
         case "notification":
             return make(.notification(title: try str("title"), body: o["body"] as? String ?? "",
-                                      kind: o["kind"] as? String ?? "other", priority: o["priority"] as? String ?? "normal"))
+                                      kind: o["kind"] as? String ?? "other", priority: o["priority"] as? String ?? "normal", suggestion: o["suggestion_id"] as? Int))
         case "presence": return make(.presence(faces: try int("faces"), owner: o["owner"] as? Bool ?? false))
         case "look_request": return make(.lookRequest(id: try str("id")))
         case "speak": return make(.speak(kind: o["kind"] as? String ?? "other", key: o["key"] as? String ?? "", text: try str("text")))
