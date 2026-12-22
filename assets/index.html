@@ -1149,7 +1149,7 @@ async function openApp(id, fresh) {
   if (a.state === 'sign_in') s.add(el('p', '', `${a.name} no longer accepts Heron’s sign-in.`), button('Sign in again', false, () => connectApp(a)));
   if (d.pin) { const f = el('div', 'offer wait'); f.append(el('h3', '', 'Its tools changed since you connected it'), el('p', 'why', 'The new ones are marked below. Until you accept them, every use asks you, look-ups too.'));
     const ok = button('Accept these tools', false, () => working(s, ok, 'Saving…', async () => { await api(`/apps/${id}/accept`, { method: 'POST', body: { pin: d.pin } }); openApp(id); })); f.append(ok); s.add(f); }
-  if (a.lookups_offered && a.lookup_count) s.add(toggle('Look things up without asking', `Agents may search and read in ${a.name} on their own. Sending or changing anything there still asks you.`, a.lookups, on => save({ lookups: on })));
+  if (a.lookups_offered && a.lookup_count) s.add(toggle('Look things up without asking', `Agents may search and read in ${a.name} on their own. Sending or changing anything there still asks you.`, a.lookups, async on => { await save({ lookups: on }); if (s.live()) await openApp(id); $('#sheet .switch input')?.focus(); }));
   s.add(toggle('Agents may use this app', 'Switch it off to keep the sign-in and stop every agent from using it.', a.state !== 'off', async on => { await save({ enabled: on }); }));
   for (const [title, list] of [['Looks things up', d.tools.filter(t => t.looks_only)], ['Sends or changes things', d.tools.filter(t => !t.looks_only)]]) {
     if (!list.length) continue; const ul = el('ul', 'list'); s.add(el('h3', '', title), ul);
