@@ -325,21 +325,23 @@ public struct SkillCheck: Sendable, Equatable, Decodable {
     }
 }
 
+// At file level: Swift allows no types inside a protocol extension's methods.
+private struct TeamListAnswer: Decodable { var teams: [TeamInfo] }
+private struct TeamStartAnswer: Decodable { var sessionId: String }
+
 public extension CoreClientProtocol {
     private func teams<T: Decodable>(_ request: TeamRequest, as type: T.Type) async throws -> T {
         try CoreWire.decoder().decode(type, from: try await teams(request))
     }
 
     func teamList() async throws -> [TeamInfo] {
-        struct Answer: Decodable { var teams: [TeamInfo] }
-        return try await teams(.teams, as: Answer.self).teams
+        try await teams(.teams, as: TeamListAnswer.self).teams
     }
     func team(id: String) async throws -> TeamInfo { try await teams(.team(id), as: TeamInfo.self) }
     func planTeam(_ picks: [TeamPick]) async throws -> TeamPlan { try await teams(.plan(picks), as: TeamPlan.self) }
     /// Returns the team chat's id. The run's events arrive on `events(since:)`.
     func startTeam(goal: String, picks: [TeamPick], roles: TeamRoles?) async throws -> String {
-        struct Answer: Decodable { var sessionId: String }
-        return try await teams(.start(goal: goal, picks, roles), as: Answer.self).sessionId
+        try await teams(.start(goal: goal, picks, roles), as: TeamStartAnswer.self).sessionId
     }
     func modelAccounts() async throws -> ModelAccounts { try await teams(.accounts, as: ModelAccounts.self) }
     func checkModelAccount(id: String) async throws -> ModelAccountCheck { try await teams(.checkAccount(id), as: ModelAccountCheck.self) }
