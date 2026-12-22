@@ -75,7 +75,11 @@ impl App {
         } else {
             vec![]
         };
-        let (local, shown) = evidence::gather_local(&self.store, &cfg.agent.proactive_sources, &unfinished, &recent, now, &ruleset);
+        let observed = {
+            let (store, home, sources) = (self.store.clone(), cfg.home.clone(), cfg.agent.proactive_sources.clone());
+            tokio::task::spawn_blocking(move || crate::observe::evidence(&store, &home, &sources, now)).await.unwrap_or_default()
+        };
+        let (local, shown) = evidence::gather_local(&self.store, &cfg.agent.proactive_sources, &unfinished, observed, &recent, now, &ruleset);
         let fresh = !local.is_empty() || items.iter().any(|e| e.source == evidence::Source::Mail || !recent.iter().any(|c| c.evidence.to_string().contains(&format!("\"{}\"", e.reference))));
         items.extend(local);
         evidence::number(&mut items);

@@ -58,7 +58,7 @@ pub fn prompt(input: &PassInput) -> String {
     let topics: Vec<String> = input.rules.iter().filter(|r| r.source == "*" && r.key != "*").map(|r| format!("- {}", r.key)).collect();
     format!(
         "You are the proactive side of a personal assistant. Below are new emails, meetings about to start, \
-         open tasks and code branches the owner left unfinished. \
+         open tasks, code branches the owner left unfinished, what the owner is working on and routines they repeat. \
          Offer the owner at most {MAX_PER_PASS} pieces of work from them, as cards the owner approves or declines. \
          Choose only from these kinds:\n{catalog}\n\n\
          Saying nothing is a good outcome: newsletters, notifications, receipts and anything that needs nothing from \

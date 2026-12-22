@@ -2443,6 +2443,29 @@ use super::voice::MAX_SPEAK_CHARS;
     }
 
     #[tokio::test]
+    async fn watching_is_off_until_switched_on_and_can_be_paused_and_forgotten() {
+        let h = harness(scripted(vec![]), true, |_| {}).await;
+        let now = crate::util::now_ts();
+        let visits = json!({"visits": [{"start": now - 600, "end": now - 300, "app": "Numbers", "bundle": "com.apple.Numbers", "title": "Invoices"}]});
+        let off = h.json("GET", "/observe", Value::Null).await;
+        assert_eq!((&off["apps"], &off["screen"], &off["held"]), (&json!(false), &json!(false), &json!(0)));
+        assert_eq!(h.json("POST", "/observe/visits", visits.clone()).await["kept"], 0);
+
+        h.json("POST", "/observe", json!({"apps": true})).await;
+        assert!(h.json("GET", "/awareness", Value::Null).await["sources"].as_array().unwrap().contains(&json!("activity")), "what is watched becomes a source of offers");
+        assert_eq!(h.json("POST", "/observe/visits", visits.clone()).await["kept"], 1);
+
+        let paused = h.json("POST", "/observe", json!({"pause_minutes": null})).await;
+        assert_eq!((&paused["paused"], &paused["paused_until"]), (&json!(true), &Value::Null));
+        assert_eq!(h.json("POST", "/observe/visits", visits.clone()).await["kept"], 0);
+        assert_eq!(h.json("POST", "/observe", json!({"pause_minutes": 0})).await["paused"], false);
+
+        let gone = h.json("DELETE", "/observe", Value::Null).await;
+        assert_eq!((&gone["apps"], &gone["held"]), (&json!(false), &json!(0)));
+        assert_eq!(h.send("POST", "/observe/visits", json!({"visits": "x"})).await.status, 400);
+    }
+
+    #[tokio::test]
     async fn awareness_takes_card_sources() {
         let h = harness(scripted(vec![]), true, |_| {}).await;
         let v = h.json("POST", "/awareness", json!({"proactive": "suggest", "sources": ["mail", "calendar", "mail"]})).await;
