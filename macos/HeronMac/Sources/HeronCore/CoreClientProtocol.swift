@@ -8,6 +8,8 @@ public protocol CoreClientProtocol: Sendable {
     func evolution(_ request: EvolutionRequest) async throws -> Data
     /// Bot teams and the model accounts they run on (`TeamRequest` names the routes).
     func teams(_ request: TeamRequest) async throws -> Data
+    /// The agents' office and their looks.
+    func office(_ request: OfficeRequest) async throws -> Data
     /// What the endpoint line said. `backgroundOwner == false` shows the "another Heron" banner.
     var endpoint: CoreEndpoint { get }
 
@@ -130,6 +132,14 @@ public protocol CoreClientProtocol: Sendable {
     /// Deletes the saved API key (`{"remove_api_key": true}`).
     func removeAPIKey() async throws                                         // POST /api/settings
     func setAwareness(_ enabled: Bool) async throws                          // POST /api/awareness
+    /// What Heron watches on this Mac.
+    func watching() async throws -> WatchSettings                            // GET /api/observe
+    func setWatching(_ change: WatchChange) async throws -> WatchSettings    // POST /api/observe
+    func forgetWatched() async throws -> WatchSettings                       // DELETE /api/observe
+    func sendVisits(_ visits: [WatchVisit]) async throws                     // POST /api/observe/visits
+    /// The tasks Heron offers: on or off, and from what.
+    func proactivity() async throws -> ProactivitySettings                   // GET /api/awareness
+    func setProactivity(level: String, sources: [OfferSource]) async throws -> ProactivitySettings  // POST /api/awareness
     func grants() async throws -> [Grant]                                    // GET /api/grants
     func revokeGrant(rule: String) async throws                              // DELETE /api/grants
     func nevers() async throws -> [NeverRule]                                // GET /api/nevers
@@ -278,6 +288,10 @@ public extension CoreClientProtocol {
     }
 
     func agentStarters() async throws -> [AgentStarter] { [] }
+
+    func office(_ request: OfficeRequest) async throws -> Data {
+        throw CoreError.failed("This client does not have an office.")
+    }
 
     func teams(_ request: TeamRequest) async throws -> Data {
         throw CoreError.failed("This client does not support bot teams.")

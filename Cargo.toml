@@ -43,6 +43,8 @@ rusqlite = { version = "0.43", default-features = false, features = ["bundled", 
 # Field encryption for conversation and audit text. The database file stays
 # ordinary SQLite so backup, restore, migrations, and FTS keep working.
 aes-gcm = "0.10"
+# Codex compresses its older session files (src/inherit). A decoder only, in pure Rust.
+ruzstd = { version = "0.9", default-features = false, features = ["std", "hash"] }
 rustyline = "15"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

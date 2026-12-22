@@ -1275,6 +1275,11 @@ impl App {
         Ok(())
     }
 
+    /// The folder a conversation's work happens in: its own copy of a project, or Heron's folder.
+    pub fn folder_for(&self, session_id: &str) -> Result<PathBuf> {
+        Ok(crate::project_copy::folder(&self.store, session_id)?.unwrap_or_else(|| self.workspace.clone()))
+    }
+
     pub fn agent(&self, approver: Arc<dyn Approver>) -> Agent {
         Agent {
             cfg: self.cfg(),
@@ -1312,6 +1317,14 @@ impl App {
         ask.extend(crate::agents::LATER_WORK.iter().map(|t| format!("{t}:*")));
         let policy = Policy::new(mode, &self.policy.allow_rules(), &self.policy.deny_rules()).with_ask(&ask).with_review(self.cfg().agent.local_reviewer);
         Arc::new(if spoken { policy.spoken() } else { policy })
+    }
+
+    /// The policy for work Heron starts by itself in a conversation: at most ask, only the standing
+    /// grants the owner gave to such work, and no connected apps.
+    pub(crate) fn self_started_policy(&self) -> Arc<Policy> {
+        let cfg = self.cfg();
+        let mode = crate::permissions::cap_mode(self.policy.mode(), Mode::Ask);
+        Arc::new(Policy::new(mode, &cfg.agent.proactive_allow, &proactive_deny_rules(&self.policy.deny_rules())).with_ask(&self.policy.ask_rules()).with_review(cfg.agent.local_reviewer))
     }
 
     /// A sink that publishes a run's events on the bus.
@@ -2051,7 +2064,8 @@ impl App {
 
     /// The user approved something that was parked while they were away: do exactly that one action now.
     pub async fn run_parked(&self, id: i64) -> Result<String> {
-        let frame = crate::agent::RunFrame::new(crate::journal::parked_run_id(id), self.workspace.clone(), self.store.clone(), crate::agent::null_sink());
+        let folder = self.store.get_approval(id).and_then(|a| self.folder_for(&a.session_id).ok()).unwrap_or_else(|| self.workspace.clone());
+        let frame = crate::agent::RunFrame::new(crate::journal::parked_run_id(id), folder, self.store.clone(), crate::agent::null_sink());
         crate::agent::in_run(frame, self.carry_out_parked(id)).await
     }
 
@@ -2091,13 +2105,18 @@ impl App {
                 return Err(e);
             }
         };
+        // A step asked for in a conversation's own copy is done there, or not at all.
+        let folder = match self.folder_for(&parked.session_id) {
+            Ok(f) => f,
+            Err(e) => return block(format!("{e:#}")),
+        };
         if let Some(then) = &asked_in {
-            let same = matches!((std::fs::canonicalize(then), std::fs::canonicalize(&self.workspace)), (Ok(a), Ok(b)) if a == b);
+            let same = matches!((std::fs::canonicalize(then), std::fs::canonicalize(&folder)), (Ok(a), Ok(b)) if a == b);
             if !same {
-                return block(format!("This ran in {}, and Heron is now working in {}.", then.display(), self.workspace.display()));
+                return block(format!("This ran in {}, and Heron is now working in {}.", then.display(), folder.display()));
             }
         }
-        let agent = self.agent(Arc::new(DenyAll));
+        let agent = Agent { workspace: folder.clone(), ..self.agent(Arc::new(DenyAll)) };
         let mut ctx = agent.tool_ctx(&parked.session_id);
         // The call keeps the taint it was parked with: a `remember` parked from a conversation that
         // had read outside content is still saved as unconfirmed (M-7). A shell call or a walk
@@ -2136,7 +2155,7 @@ impl App {
                 session_id: parked.session_id.clone(),
                 run_id: crate::journal::parked_run_id(id),
                 origin: parked.origin.clone(),
-                workspace: self.workspace.clone(),
+                workspace: folder.clone(),
                 label: None,
             };
             match crate::journal::guarded(&self.store, &self.cfg().home, intent, limit, crate::egress::with_approval(id, crate::capability_gate::invoke(capability, tool.call(&args, &ctx)))).await {
@@ -2243,6 +2262,9 @@ impl App {
 
     /// One minute's worth of background awareness.
     pub(crate) async fn observer_tick(&self) {
+        // Before the switches are looked at: what was recorded is deleted on time whatever is on or paused.
+        let home = self.cfg().home.clone();
+        let _ = tokio::task::spawn_blocking(move || crate::observe::Log::existing(&home).map(|l| l.prune(crate::util::now_ts()))).await;
         // Another Heron on this home (the app and a terminal `heron serve`) does this work; doing it
         // here too would run every trigger and proactive message twice.
         // Suggestion cards read mail and calendar, which sync here too, so they run with Awareness off.
@@ -2253,6 +2275,7 @@ impl App {
         if !self.cfg().agent.ambient_context {
             crate::sources::sync_due(self).await;
             let _ = self.card_tick().await;
+            let _ = self.announce_cards();
             return;
         }
         let (store, ws, cfg) = (self.store.clone(), self.workspace.clone(), self.cfg());
@@ -2265,6 +2288,7 @@ impl App {
         if cards {
             let _ = self.card_tick().await;
         }
+        let _ = self.announce_cards();
     }
 
     /// Turn observations into lasting insights with the fast model. Opt-in, at most every six hours,
@@ -5423,6 +5447,7 @@ mod tests {
             model: None,
             account: None,
             identity: Default::default(),
+            look: None,
         };
         crate::agents::save(&app.store, &agent).unwrap();
         app.store.kv_set(&format!("session_agent:{}", session.id), "mango").unwrap();

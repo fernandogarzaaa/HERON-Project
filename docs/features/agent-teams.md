@@ -30,6 +30,8 @@ Each named agent can run on its own account and model. With none chosen it runs
 on the provider and model in Settings. An account an agent uses cannot be
 removed until the agent uses another.
 
+Each agent also has a look, and you can watch them all work in [the office](office.md).
+
 ## Teams
 
 Pick two to four bots (agents, accounts, or the model in Settings), say what they

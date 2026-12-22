@@ -615,8 +615,13 @@ public struct Suggestion: Sendable, Equatable, Identifiable {
     /// A suggestion card's class: `run` (approving starts its fixed brief in a conversation the core opens)
     /// or `direct` (status only). nil for an older suggestion, which carries its own `prompt`.
     public var cardClass: String?
+    /// What the card was made from, in the core's words: "An email from ana@example.com, today 09:41".
+    public var evidence: [String]
+    /// The whole brief of work a bot offered. nil for every other card, whose brief is Heron's own.
+    public var brief: String?
 
-    public init(id: Int, timestamp: Date, title: String, why: String, prompt: String, status: String, cardClass: String? = nil) {
+    public init(id: Int, timestamp: Date, title: String, why: String, prompt: String, status: String, cardClass: String? = nil,
+                evidence: [String] = [], brief: String? = nil) {
         self.id = id
         self.timestamp = timestamp
         self.title = title
@@ -624,10 +629,26 @@ public struct Suggestion: Sendable, Equatable, Identifiable {
         self.prompt = prompt
         self.status = status
         self.cardClass = cardClass
+        self.evidence = evidence
+        self.brief = brief
     }
 }
 
-public enum SuggestionAnswer: String, Sendable, Equatable { case accept, dismiss, approve }
+public enum SuggestionAnswer: String, Sendable, Equatable {
+    case accept, dismiss, approve
+    /// Not now: says nothing about whether it was useful.
+    case snooze
+    /// "Don't suggest this again": from this sender, meeting, task, checkout or bot; or any work of this kind.
+    case neverSource, neverKind
+
+    var body: [String: Any] {
+        switch self {
+        case .neverSource: ["action": "never", "scope": "source"]
+        case .neverKind: ["action": "never", "scope": "kind"]
+        default: ["action": rawValue]
+        }
+    }
+}
 
 public struct Memory: Sendable, Equatable, Identifiable {
     public var id: Int

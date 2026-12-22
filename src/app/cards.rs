@@ -4,13 +4,15 @@
 
 use super::App;
 use crate::llm::Llm;
-use crate::proactive::{evidence, parse};
+use crate::proactive::{code, evidence, offer, parse};
 use anyhow::Result;
 
 /// kv keys this pass owns.
 const LAST: &str = "proactive_cards_last";
 const CURSOR: &str = "proactive_cards_cursor";
 const RECORD: &str = "proactive_cards_last_pass";
+/// The newest card the owner was told about.
+const ANNOUNCED: &str = "proactive_cards_announced";
 /// "<cursor>:<count>": consecutive model failures on the mail after that cursor value.
 const FAILS: &str = "proactive_cards_failures";
 /// After this many failures in a row at one cursor value, the mail is skipped.
@@ -20,7 +22,7 @@ impl App {
     /// Whether suggestion cards are on: a proactivity level other than off, and at least one card source.
     pub fn cards_enabled(&self) -> bool {
         let cfg = self.cfg();
-        matches!(cfg.agent.proactive.as_str(), "suggest" | "prepare" | "takeover") && cfg.agent.proactive_sources.iter().any(|s| s == "mail" || s == "calendar")
+        matches!(cfg.agent.proactive.as_str(), "suggest" | "prepare" | "takeover") && cfg.agent.proactive_sources.iter().any(|s| evidence::Source::SETTINGS.contains(&s.as_str()))
     }
 
     /// One pass of the card proposer. Returns the ids of new cards. Cards are only ever offered:
@@ -50,17 +52,14 @@ impl App {
             self.record_card_pass(now, reason, 0, 0);
             return Ok(vec![]);
         }
-        self.store.expire_cards(now)?;
-        let open = self.store.list_cards(true, 100)?.len();
-        let today = self.store.cards_since(now - 86_400)?.len();
-        let room = (cfg.agent.proactive_open_cap as usize).saturating_sub(open).min((cfg.agent.proactive_daily_cap as usize).saturating_sub(today));
+        let room = offer::room(&self.store, &cfg, now)?;
         if room == 0 {
             self.record_card_pass(now, "capped", 0, 0);
             return Ok(vec![]);
         }
         let ruleset = self.store.suggestion_rules()?;
         let cursor: i64 = self.store.kv_get(CURSOR).and_then(|v| v.parse().ok()).unwrap_or(0);
-        let (items, mail_cursor) = evidence::gather(&self.store, &cfg.agent.proactive_sources, cursor, now, &ruleset);
+        let (mut items, mail_cursor) = evidence::gather(&self.store, &cfg.agent.proactive_sources, cursor, now, &ruleset);
         // Only a finished pass has read this mail: after a model error it is offered again.
         let advance = || -> Result<()> {
             if let Some(id) = mail_cursor {
@@ -70,7 +69,21 @@ impl App {
         };
         // A meeting in the window is evidence on every pass until it starts; the card key stops repeats.
         let recent = self.store.cards_since(now - parse::REPEAT_WINDOW_SECS)?;
-        let fresh = items.iter().any(|e| e.source == evidence::Source::Mail || !recent.iter().any(|c| c.evidence.to_string().contains(&format!("\"knowledge:{}\"", e.reference))));
+        let unfinished = if cfg.agent.proactive_sources.iter().any(|s| s == evidence::Source::Code.as_str()) {
+            let ws = self.workspace.clone();
+            let copies = crate::project_copy::all(&self.store)?.into_iter().map(|c| c.branch).collect();
+            tokio::task::spawn_blocking(move || code::unfinished(&ws, &copies, now)).await.unwrap_or_default()
+        } else {
+            vec![]
+        };
+        let observed = {
+            let (store, home, sources) = (self.store.clone(), cfg.home.clone(), cfg.agent.proactive_sources.clone());
+            tokio::task::spawn_blocking(move || crate::observe::evidence(&store, &home, &sources, now)).await.unwrap_or_default()
+        };
+        let (local, shown) = evidence::gather_local(&self.store, &cfg.agent.proactive_sources, &unfinished, observed, &recent, now, &ruleset);
+        let fresh = !local.is_empty() || items.iter().any(|e| e.source == evidence::Source::Mail || !recent.iter().any(|c| c.evidence.to_string().contains(&format!("\"{}\"", e.reference))));
+        items.extend(local);
+        evidence::number(&mut items);
         if items.is_empty() || !fresh {
             advance()?;
             self.record_card_pass(now, "no_new_evidence", items.len(), 0);
@@ -89,6 +102,7 @@ impl App {
                 let fails = if refused { 0 } else { self.count_failure(cursor) };
                 if fails >= MAX_FAILS {
                     advance()?;
+                    code::mark_seen(&self.store, shown.into_iter(), now);
                     let _ = self.store.kv_set(FAILS, "");
                     self.record_card_pass(now, "skipped_after_failures", items.len(), 0);
                 } else {
@@ -105,6 +119,7 @@ impl App {
             ids.push(self.store.add_card(card)?);
         }
         advance()?;
+        code::mark_seen(&self.store, shown.into_iter(), now);
         let status = if !ids.is_empty() {
             "suggestions_created"
         } else if drops.capped > 0 {
@@ -116,6 +131,32 @@ impl App {
         };
         self.record_card_pass(now, status, items.len(), ids.len());
         Ok(ids)
+    }
+
+    /// Tell the owner about open cards they have not been told about, whoever made them. One card is
+    /// its own notification, which the Mac app can answer from; several are one summary.
+    pub(crate) fn announce_cards(&self) -> Result<usize> {
+        let cfg = self.cfg();
+        if self.paused() || cfg.agent.proactive == "off" {
+            return Ok(0);
+        }
+        let last: i64 = self.store.kv_get(ANNOUNCED).and_then(|v| v.parse().ok()).unwrap_or(0);
+        let now = crate::util::now_ts();
+        let cards: Vec<_> = self.store.list_cards(true, 100)?.into_iter().filter(|c| c.id > last && c.expires_at.is_none_or(|t| t > now)).collect();
+        let Some(newest) = cards.iter().map(|c| c.id).max() else { return Ok(0) };
+        self.store.kv_set(ANNOUNCED, &newest.to_string())?;
+        let (title, body, card) = match cards.as_slice() {
+            [one] => (one.title.clone(), one.why.clone(), Some(one.id)),
+            many => (format!("{} things Heron can do for you", many.len()), many.iter().map(|c| c.title.as_str()).collect::<Vec<_>>().join("\n"), None),
+        };
+        match self.delivery(&cfg) {
+            super::Delivery::Command => super::notify_with_command(&cfg.agent.notify_command, &title, &body),
+            super::Delivery::NativeApp => {
+                self.events.publish("", "", serde_json::json!({"type": "notification", "title": title, "body": super::notification_body(&body), "kind": "suggestion", "priority": "normal", "suggestion_id": card}));
+            }
+            super::Delivery::InboxOnly => {}
+        }
+        Ok(cards.len())
     }
 
     /// Counts a model failure against the mail after `cursor`; a different cursor value starts over.
@@ -307,6 +348,77 @@ mod tests {
         // The same mail is not read again.
         assert!(app.card_tick().await.unwrap().is_empty());
         assert!(app.store.kv_get("proactive_cards_last_pass").unwrap().contains("no_new_evidence"));
+    }
+
+    /// Open tasks and an unfinished branch become cards; what the model passed over is not paid for again.
+    #[tokio::test]
+    async fn tasks_and_unfinished_code_become_cards_and_are_not_reread_until_they_change() {
+        let reply = json!([{"kind": "finish_code", "evidence": ["E2"], "title": "Finish the login form", "why": "You left it yesterday with a commit that was never pushed.", "confidence": 0.9}]);
+        let (_d, app, llm) = app_with(vec![Message::assistant(reply.to_string()), Message::assistant("[]")], |c| {
+            on(c);
+            c.agent.proactive_sources = vec!["tasks".into(), "code".into()];
+        })
+        .await;
+        let now = crate::util::now_ts();
+        app.store.add_task("Renew the domain", "", 2, None).unwrap();
+        let repo = app.workspace.join("site");
+        crate::proactive::code::tests::checkout(&repo, now - 3 * 86_400);
+        crate::proactive::code::tests::run(&repo, &["checkout", "-q", "-b", "feat/login"], now);
+        crate::proactive::code::tests::run(&repo, &["commit", "-q", "--allow-empty", "-m", "wip: login form"], now - 86_400);
+        let ids = app.card_tick().await.unwrap();
+        assert_eq!(ids.len(), 1);
+        let card = app.store.get_card(ids[0]).unwrap();
+        assert_eq!((card.kind.as_str(), card.evidence[0]["ref"].as_str()), ("finish_code", Some("code:site#feat/login")));
+        assert!(card.prompt.contains("Do not push") && card.prompt.contains("feat/login"));
+        assert!(app.card_tick().await.unwrap().is_empty());
+        assert_eq!(llm.requests.lock().unwrap().len(), 1, "nothing changed: no second model call");
+        app.store.add_task("Book the room", "", 2, None).unwrap();
+        app.card_tick().await.unwrap();
+        let second = prompt_of(&llm, 1);
+        assert!(second.contains("Book the room") && !second.contains("Renew the domain"), "only what is new");
+    }
+
+    /// Work in a conversation's own copy of a project belongs to that conversation, so it is not offered again.
+    #[tokio::test]
+    async fn a_conversations_copy_of_a_project_is_not_offered_as_unfinished_work() {
+        use crate::proactive::code::{
+            self,
+            tests::{checkout, run},
+        };
+        let (d, app, llm) = app_with(vec![], |c| {
+            on(c);
+            c.agent.proactive_sources = vec!["code".into()];
+        })
+        .await;
+        let now = crate::util::now_ts();
+        let repo = app.workspace.join("site");
+        checkout(&repo, now - 3 * 86_400);
+        let mut cfg = (*app.cfg()).clone();
+        cfg.agent.copies_dir = d.path().join("copies").display().to_string();
+        let chat = app.store.create_session("Fix the menu", "user").unwrap();
+        let (copy, _) = crate::project_copy::create(&app.store, &cfg, &chat, &repo, "Fix the menu").unwrap();
+        run(&copy.path, &["commit", "-q", "--allow-empty", "-m", "the menu"], now - 86_400);
+        assert_eq!(code::unfinished(&app.workspace, &Default::default(), now).len(), 1, "the branch alone looks unfinished");
+        assert!(app.card_tick().await.unwrap().is_empty());
+        assert!(llm.requests.lock().unwrap().is_empty(), "nothing to ask a model about");
+    }
+
+    #[tokio::test]
+    async fn new_cards_are_announced_once_and_one_card_can_be_answered_from_its_notification() {
+        let (_d, app, _llm) = app_with(vec![], on).await;
+        app.native_app.store(true, std::sync::atomic::Ordering::SeqCst);
+        let offer = |t: &str| crate::proactive::offer::save(&app.store, &app.cfg(), "s1", t, "It is ready.", "Do the thing that is ready.", crate::util::now_ts()).unwrap();
+        let mut events = app.events.subscribe(None);
+        let id = offer("Tidy the changelog");
+        assert_eq!(app.announce_cards().unwrap(), 1);
+        assert_eq!(app.announce_cards().unwrap(), 0, "told once");
+        let one = events.next().await.unwrap().json();
+        assert_eq!((one["kind"].as_str(), one["title"].as_str(), one["suggestion_id"].as_i64()), (Some("suggestion"), Some("Tidy the changelog"), Some(id)));
+        offer("Fix the tests");
+        offer("Write the notes");
+        assert_eq!(app.announce_cards().unwrap(), 2);
+        let two = events.next().await.unwrap().json();
+        assert_eq!((two["title"].as_str(), two["suggestion_id"].is_null()), (Some("2 things Heron can do for you"), true));
     }
 
     /// CUJ P-2: a meeting in the prep window gets one card, which expires at its start.

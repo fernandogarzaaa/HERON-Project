@@ -661,9 +661,18 @@ impl Agent {
         // not where the owner keeps files, how Heron is set to ask, or what skills the owner wrote.
         let shared_room = self.store.session_origin(&session.id).as_deref() == Some(Origin::Channel.as_str());
         let workspace_line = if shared_room { String::new() } else { format!("- Workspace (default directory for files and commands): {}\n", self.workspace.display()) };
+        let copy_line = match crate::project_copy::working_in(&self.store, &session.id) {
+            Ok(Some(c)) if !shared_room => format!(
+                "- That folder is this conversation's own copy of the project at {}, on branch {}. Work only in the copy. The user looks at the changes, then saves them and brings them into the project, so do not commit, switch branch or edit the project itself. Files git ignores (installed packages, .env) are not in the copy: install what a build needs.{}\n",
+                c.project.display(),
+                c.branch,
+                if c.conflicts.is_empty() { String::new() } else { format!(" The project's newer work was just brought in and these files have conflict marks to settle: {}.", c.conflicts.join(", ")) }
+            ),
+            _ => String::new(),
+        };
         let mode_line = if shared_room { String::new() } else { format!("- Permission mode: {}\n", self.policy.mode_narrowed(crate::agents::narrowing_for_session(&self.store, &session.id).as_ref()).name()) };
         let mut turn_context = Some(format!(
-            "\n# Current context\n# Environment\n- Now: {} ({})\n- OS: {} (the shell tool runs {})\n{workspace_line}{mode_line}\n",
+            "\n# Current context\n# Environment\n- Now: {} ({})\n- OS: {} (the shell tool runs {})\n{workspace_line}{copy_line}{mode_line}\n",
             now.format("%A, %Y-%m-%d %H:%M"),
             now.format("UTC%:z"),
             std::env::consts::OS,
@@ -877,6 +886,14 @@ impl Agent {
     }
 
     async fn run_turn_here(&self, session: &mut Session, input: &str, sink: &EventSink) -> Result<String> {
+        // A conversation with its own copy of a project works there, whichever surface asked. When
+        // that copy is gone this is an error: it never falls back to the project itself.
+        if let Some(folder) = crate::project_copy::folder(&self.store, &session.id)? {
+            if folder != self.workspace {
+                let there = Agent { workspace: folder, ..self.clone() };
+                return Box::pin(there.run_turn_here(session, input, sink)).await;
+            }
+        }
         let result = if self.depth == 0 && current_run().is_none() {
             let frame = RunFrame::new(turn_run_id(&crate::events::new_run_id()), self.workspace.clone(), self.store.clone(), sink.clone());
             in_run(frame, self.turn(session, input, sink)).await
@@ -935,6 +952,7 @@ impl Agent {
         if let Some(run) = current_run() {
             let _ = crate::runs::identify(&self.store, &run.run_id, &session.id);
         }
+        let mut saved = crate::axiom::ledger::Saved { history: self.axiom_trim_history(session).await, ..Default::default() };
         self.push(session, Message::user(input));
         if self.depth == 0 && session.persist && self.cfg.agent.ambient_context {
             self.store.observe("chat", &session.id, crate::util::now_ts()); // when the user is active, not what they said
@@ -981,6 +999,7 @@ impl Agent {
             messages.push(Self::system_message(system.clone(), cache_prefix));
             messages.extend(session.messages.iter().cloned());
 
+            let offered = if self.cfg.axiom.tools_on() { crate::axiom::tools::select(&tools, &session.messages) } else { crate::axiom::tools::Selection { tools: tools.clone(), saved: 0 } };
             let s = sink.clone();
             // A request sent to the cheaper model moves to the main one once it proves to need real work.
             let model = if let Some(pin) = &pin {
@@ -997,7 +1016,7 @@ impl Agent {
                 sink(Event::Model { name: self.cfg.llm.model.clone(), why: "this turned out to need more work".into() });
             }
             let has_images = messages.iter().any(|m| !m.images.is_empty());
-            let request = ChatRequest { messages, tools: tools.clone(), model, max_tokens: budget.reply_tokens(self.cfg.llm.max_tokens) };
+            let request = ChatRequest { messages, tools: offered.tools.clone(), model, max_tokens: budget.reply_tokens(self.cfg.llm.max_tokens) };
             let on_delta = move |t: &str| s(Event::Text(t.to_string()));
             let resp = match self.llm.chat(if has_images { request.clone() } else { request }, &on_delta).await {
                 Ok(resp) => resp,
@@ -1011,7 +1030,7 @@ impl Agent {
                     messages.push(Self::system_message(system.clone(), cache_prefix));
                     messages.extend(session.messages.iter().cloned());
                     let model = if let Some(pin) = &pin { Some(pin.clone()) } else { route.model.clone().filter(|_| route.escalate_after.map(|n| step < n).unwrap_or(true)) };
-                    self.llm.chat(ChatRequest { messages, tools: tools.clone(), model, max_tokens: budget.reply_tokens(self.cfg.llm.max_tokens) }, &on_delta).await?
+                    self.llm.chat(ChatRequest { messages, tools: offered.tools, model, max_tokens: budget.reply_tokens(self.cfg.llm.max_tokens) }, &on_delta).await?
                 }
                 Err(e) => return Err(e),
             };
@@ -1024,6 +1043,13 @@ impl Agent {
                 sink(Event::Usage(u.clone()));
             }
             let calls = resp.message.tool_calls.clone();
+            // A step spent only on loading tools is what AXIOM cost, not work the user asked for.
+            let loading = !calls.is_empty() && self.cfg.axiom.tools_on() && calls.iter().all(|c| c.function.name == crate::axiom::tools::LOAD_TOOLS);
+            saved.tools += offered.saved - if loading { (resp.usage.prompt_tokens + resp.usage.completion_tokens) as i64 } else { 0 };
+            if resp.model != "demo" {
+                crate::axiom::ledger::record(&self.store, &crate::usage::day_key(chrono::Local::now().date_naive()), &saved);
+            }
+            saved = Default::default();
             let text = resp.message.text().to_string();
             self.push(session, resp.message);
             if calls.is_empty() {
@@ -1051,6 +1077,12 @@ impl Agent {
                 let input: Value = serde_json::from_str(&call.function.arguments).unwrap_or(Value::Null);
                 let found = repeats.observe(max_repeats, name, &input, !crate::repeat::is_failure(name, &result), &result);
                 stop = stop.or(found);
+                if self.cfg.axiom.results_on() {
+                    if let Some(note) = crate::axiom::results::duplicate_note(&session.messages, name, &result) {
+                        saved.results += (result.len() as i64 - note.len() as i64) / 4;
+                        result = note;
+                    }
+                }
                 if repeats.same_call_count() >= 3 {
                     result.push_str("\n\n[You have made this exact call several times in a row with the same result. Stop repeating it: try a different approach or tell the user what is blocking you.]");
                 }
@@ -1100,7 +1132,7 @@ impl Agent {
     /// the refusal or error, told apart by how the call ended and never by its text.
     pub async fn call_tool(&self, ctx: &ToolCtx, name: &str, args: &Value) -> std::result::Result<String, crate::workflow::ToolError> {
         let call = ToolCall { id: format!("auto_{}", uuid::Uuid::new_v4().simple()), kind: "function".into(), function: crate::llm::FunctionCall { name: name.to_string(), arguments: args.to_string() } };
-        let done = self.execute_typed(&call, ctx, &null_sink()).await;
+        let done = crate::axiom::verbatim(self.execute_typed(&call, ctx, &null_sink())).await;
         match done.settled {
             // The model saw a preview when the result was stored. An automation still gets the
             // tool's own text, capped as before.
@@ -1197,6 +1229,13 @@ impl Agent {
             // Computer use's tool lock: while this session's driving permit is live, only the permit's tools run.
             if let Some(refusal) = crate::computer::bridge::lock_refusal(&ctx.cfg.home, &ctx.session_id, name) {
                 return Done::clean(refusal, Settled::Failed);
+            }
+            // AXIOM: the described tools change with the next request, which reads this call.
+            if name == crate::axiom::tools::LOAD_TOOLS && self.cfg.axiom.tools_on() && self.tools.get(name).is_none() {
+                return match crate::axiom::tools::load_reply(&self.tool_schemas(), &args) {
+                    Ok(text) => Done::clean(text, Settled::Ran),
+                    Err(text) => Done::clean(text, Settled::Failed),
+                };
             }
             if name == DELEGATE {
                 let text = self.delegate(&args, ctx, &call.id, sink).await;
@@ -1463,18 +1502,96 @@ impl Agent {
             return truncate_middle(text, max_chars);
         }
         let threshold = self.cfg.agent.tool_output_offload_bytes;
+        let axiom = self.cfg.axiom.results_on() && !crate::axiom::is_verbatim();
+        if axiom && crate::axiom::results::is_terminal(tool) {
+            let tidy = crate::axiom::results::tidy(text);
+            // Only when it then fits. A stored result keeps the tool's own text.
+            if tidy.len() < text.len() && (threshold == 0 || tidy.len() <= threshold) {
+                return truncate_middle(&tidy, max_chars);
+            }
+        }
         if threshold > 0 && text.len() > threshold {
+            let store = if axiom { crate::context_arch::offload_outlined } else { crate::context_arch::offload_tool_output };
             let home = ctx.cfg.home.clone();
             let session_id = ctx.session_id.clone();
             let tool = tool.to_string();
             let body = text.to_string();
             let preview_lines = self.cfg.agent.tool_output_preview_lines;
-            let stored = tokio::task::spawn_blocking(move || crate::context_arch::offload_tool_output(&home, &session_id, &tool, &body, file_tainted, preview_lines)).await;
+            let stored = tokio::task::spawn_blocking(move || store(&home, &session_id, &tool, &body, file_tainted, preview_lines)).await;
             if let Ok(Ok(done)) = stored {
                 return done.preview;
             }
         }
         truncate_middle(text, max_chars)
+    }
+
+    /// AXIOM: when a new request starts, move long tool results of older requests to the store and
+    /// leave their previews. Returns the tokens removed.
+    ///
+    /// Only here, and never between the steps of a request: the system prompt carries the time and
+    /// the memories that fit the new request, so a provider's cache of the conversation is stale at
+    /// this point anyway, and changing older messages costs nothing extra. The last request's results stay
+    /// as they are, because a follow-up is usually about them.
+    async fn axiom_trim_history(&self, session: &mut Session) -> i64 {
+        /// Less than this is not worth a possible re-read.
+        const WORTH_TOKENS: usize = 1_500;
+        if !self.cfg.axiom.history_on() || self.cfg.agent.tool_output_offload_bytes == 0 {
+            return 0;
+        }
+        let Some(last_request) = session.messages.iter().rposition(|m| m.role == "user") else { return 0 };
+        let long = |m: &Message| m.role == "tool" && m.text().len() > crate::context_arch::COMPACTION_INLINE_BYTES && !m.text().contains(crate::context_arch::PREVIEW_HEADER);
+        let bytes: usize = session.messages[..last_request].iter().filter(|m| long(m)).map(|m| m.text().len()).sum();
+        if bytes / 4 < WORTH_TOKENS {
+            return 0;
+        }
+        let before = session.tokens();
+        if self.store_old_results(session, last_request).await && session.persist {
+            let _ = self.store.replace_messages(&session.id, &session.messages);
+        }
+        before as i64 - session.tokens() as i64
+    }
+
+    /// Replace long tool results before message `end` with previews of the stored text. True when
+    /// anything changed.
+    async fn store_old_results(&self, session: &mut Session, end: usize) -> bool {
+        let mut jobs = Vec::new();
+        for (index, m) in session.messages.iter().take(end).enumerate() {
+            if m.role == "tool" && m.text().len() > crate::context_arch::COMPACTION_INLINE_BYTES && !m.text().contains(crate::context_arch::PREVIEW_HEADER) {
+                jobs.push((index, crate::context_arch::tool_name_at(&session.messages, index), m.text().to_string(), crate::context_arch::text_is_outside(m.text())));
+            }
+        }
+        if jobs.is_empty() {
+            return false;
+        }
+        let home = self.cfg.home.clone();
+        let session_id = session.id.clone();
+        let preview_lines = self.cfg.agent.tool_output_preview_lines;
+        let axiom = self.cfg.axiom.enabled;
+        let replaced = tokio::task::spawn_blocking(move || {
+            jobs.into_iter()
+                .map(|(index, tool, body, tainted)| {
+                    // Lines read back from the store are still there: name them, do not store them twice.
+                    if let Some(note) = crate::context_arch::reread_note(&tool, &body).filter(|_| axiom) {
+                        return (index, seal_untrusted_preview(&tool, &body, note, tainted));
+                    }
+                    let preview = crate::context_arch::offload_tool_output(&home, &session_id, &tool, &body, tainted, preview_lines)
+                        .map(|done| done.preview)
+                        .unwrap_or_else(|_| format!("{}\n[older tool output trimmed to save context]", truncate_middle(&body, 600)));
+                    (index, seal_untrusted_preview(&tool, &body, preview, tainted))
+                })
+                .collect::<Vec<_>>()
+        })
+        .await
+        .unwrap_or_default();
+        let mut changed = false;
+        for (index, preview) in replaced {
+            // A preview is not always shorter than a result just over the limit.
+            if !axiom || preview.len() < session.messages[index].text().len() {
+                session.messages[index].content = Some(preview);
+                changed = true;
+            }
+        }
+        changed
     }
 
     /// Keep the transcript inside the context budget. Bulky tool results are stored, then the
@@ -1489,34 +1606,8 @@ impl Agent {
         }
         let mut changed = false;
         if self.cfg.agent.tool_output_offload_bytes > 0 {
-            let n = session.messages.len();
-            let mut jobs = Vec::new();
-            for (index, m) in session.messages.iter().take(n.saturating_sub(6)).enumerate() {
-                if m.role == "tool" && m.text().len() > crate::context_arch::COMPACTION_INLINE_BYTES && !m.text().contains(crate::context_arch::PREVIEW_HEADER) {
-                    jobs.push((index, crate::context_arch::tool_name_at(&session.messages, index), m.text().to_string(), crate::context_arch::text_is_outside(m.text())));
-                }
-            }
-            if !jobs.is_empty() {
-                let home = self.cfg.home.clone();
-                let session_id = session.id.clone();
-                let preview_lines = self.cfg.agent.tool_output_preview_lines;
-                let replaced = tokio::task::spawn_blocking(move || {
-                    jobs.into_iter()
-                        .map(|(index, tool, body, tainted)| {
-                            let preview = crate::context_arch::offload_tool_output(&home, &session_id, &tool, &body, tainted, preview_lines)
-                                .map(|done| done.preview)
-                                .unwrap_or_else(|_| format!("{}\n[older tool output trimmed to save context]", truncate_middle(&body, 600)));
-                            (index, seal_untrusted_preview(&tool, &body, preview, tainted))
-                        })
-                        .collect::<Vec<_>>()
-                })
-                .await
-                .unwrap_or_default();
-                for (index, preview) in replaced {
-                    session.messages[index].content = Some(preview);
-                    changed = true;
-                }
-            }
+            let old = session.messages.len().saturating_sub(6);
+            changed |= self.store_old_results(session, old).await;
         } else {
             let n = session.messages.len();
             for m in session.messages.iter_mut().take(n.saturating_sub(6)) {
@@ -1990,6 +2081,7 @@ pub(crate) mod tests {
             ("recent_activity", json!({}), LocalRead),
             ("forget", json!({"id": 1}), LocalStateWrite),
             ("task_add", json!({"title": "x"}), LocalStateWrite),
+            ("offer_work", json!({"title": "Tidy the notes", "why": "w", "brief": "b"}), LocalRead),
             ("task_list", json!({}), LocalRead),
             ("page_watch", json!({"key": "k", "phrase": "p", "page": "x"}), LocalRead),
             ("task_update", json!({"id": 1, "status": "done"}), LocalStateWrite),
@@ -3456,6 +3548,7 @@ pub(crate) mod tests {
             model: None,
             account: None,
             identity: Default::default(),
+            look: None,
         };
         crate::agents::save(store, &agent).unwrap();
         store.kv_set(&format!("session_agent:{}", session.id), "mango").unwrap();
@@ -3983,7 +4076,10 @@ pub(crate) mod tests {
         task.abort();
         assert!(task.await.unwrap_err().is_cancelled());
         let deadline = std::time::Instant::now() + Duration::from_secs(20);
-        while protect_rows(&store).is_empty() {
+        // The comparison writes from another task, and a shared in-memory database answers a read during a write
+        // with "locked" at once, whatever the busy timeout: that is "not yet", and so is a row without its note.
+        let done = || store.audit_log(100).is_ok_and(|rows| rows.iter().any(|r| r.tool == "protect")) && store.inbox(false, 10).is_ok_and(|i| !i.is_empty());
+        while !done() {
             assert!(std::time::Instant::now() < deadline, "the stopped run was never compared");
             tokio::time::sleep(Duration::from_millis(20)).await;
         }

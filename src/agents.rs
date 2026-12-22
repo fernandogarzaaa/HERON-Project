@@ -127,6 +127,15 @@ pub struct NamedAgent {
     pub account: Option<String>,
     #[serde(default)]
     pub identity: Identity,
+    /// How it looks in the office. None: a look worked out from its id.
+    #[serde(default)]
+    pub look: Option<crate::looks::Look>,
+}
+
+impl NamedAgent {
+    pub fn look(&self) -> crate::looks::Look {
+        self.look.clone().unwrap_or_else(|| crate::looks::Look::from_seed(&self.id))
+    }
 }
 
 pub fn validate(agent: &NamedAgent) -> Result<()> {
@@ -216,7 +225,7 @@ pub fn create(store: &Store, name: &str, instructions: &str, mode_ceiling: &str,
     if load(store)?.iter().any(|a| a.id == id) {
         bail!("name_taken");
     }
-    let agent = NamedAgent { id, name: name.trim().to_string(), call_names, instructions: instructions.to_string(), mode_ceiling: mode_ceiling.to_string(), rules: vec![], voice: crate::voices::AgentVoice::default(), model: None, account: None, identity: Identity::default() };
+    let agent = NamedAgent { id, name: name.trim().to_string(), call_names, instructions: instructions.to_string(), mode_ceiling: mode_ceiling.to_string(), rules: vec![], voice: crate::voices::AgentVoice::default(), model: None, account: None, identity: Identity::default(), look: None };
     save(store, &agent)?;
     Ok(agent)
 }
@@ -229,7 +238,7 @@ pub fn update(store: &Store, id: &str, name: &str, instructions: Option<&str>, m
     let existing = load(store)?.into_iter().find(|agent| agent.id == id).ok_or_else(|| anyhow::anyhow!("unknown_agent"))?;
     let name = if name.trim().is_empty() { existing.name } else { name.trim().to_string() };
     let call_names = if call_names.is_empty() { existing.call_names } else { call_names };
-    let agent = NamedAgent { id: id.to_string(), name, call_names, instructions: instructions.map_or(existing.instructions, str::to_string), mode_ceiling: mode_ceiling.map_or(existing.mode_ceiling, str::to_string), rules: existing.rules, voice: existing.voice, model: existing.model, account: existing.account, identity: existing.identity };
+    let agent = NamedAgent { id: id.to_string(), name, call_names, instructions: instructions.map_or(existing.instructions, str::to_string), mode_ceiling: mode_ceiling.map_or(existing.mode_ceiling, str::to_string), rules: existing.rules, voice: existing.voice, model: existing.model, account: existing.account, identity: existing.identity, look: existing.look };
     save(store, &agent)?;
     Ok(agent)
 }
@@ -307,6 +316,22 @@ pub fn set_account(store: &Store, id: &str, account: &str) -> Result<NamedAgent>
         agent.model = None;
     }
     agent.account = chosen;
+    let saved = agent.clone();
+    store_all(store, &agents)?;
+    Ok(saved)
+}
+
+/// Dress one saved agent. None puts back the look worked out from its id.
+pub fn set_look(store: &Store, id: &str, look: Option<crate::looks::Look>) -> Result<NamedAgent> {
+    if id == "heron" {
+        bail!("default_agent");
+    }
+    if let Some(look) = &look {
+        look.validate()?;
+    }
+    let mut agents = load(store)?;
+    let Some(agent) = agents.iter_mut().find(|agent| agent.id == id) else { bail!("unknown_agent") };
+    agent.look = look;
     let saved = agent.clone();
     store_all(store, &agents)?;
     Ok(saved)
@@ -597,6 +622,7 @@ mod tests {
             model: None,
             account: None,
             identity: Identity::default(),
+            look: None,
         }
     }
 

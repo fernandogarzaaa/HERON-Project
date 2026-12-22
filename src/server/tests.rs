@@ -1071,6 +1071,93 @@ use super::voice::MAX_SPEAK_CHARS;
         assert_eq!(h.send("DELETE", &format!("/sessions/{}", team.members[0].session), Value::Null).await.status, 400);
     }
 
+    fn in_office(office: &Value, id: &str) -> Value {
+        office["agents"].as_array().unwrap().iter().find(|a| a["id"] == id).cloned().unwrap_or(Value::Null)
+    }
+
+    #[tokio::test]
+    async fn an_agents_look_is_saved_shown_and_checked() {
+        let h = harness(scripted(vec![]), true, |_| {}).await;
+        h.json("POST", "/agents", json!({"name": "Mango"})).await;
+        let first = in_office(&h.json("GET", "/office", Value::Null).await, "mango");
+        assert_eq!((first["state"].as_str(), &first["look"]), (Some("idle"), &h.json("GET", "/agents", Value::Null).await[1]["look"]));
+        let look = json!({"body": "cat", "color": "rose", "outfit": "sky", "skin": "s2", "hat": "party", "glasses": "round", "desk": "duck"});
+        assert_eq!(h.json("POST", "/agents/mango", json!({"look": look})).await["look"], look);
+        assert_eq!(h.json("POST", "/agents/mango", json!({"instructions": "Hi"})).await["look"], look, "an edit that does not mention the look keeps it");
+        for bad in [json!({"look": {"body": "dragon"}}), json!({"look": "cat"}), json!({"look": {"hat": 3}})] {
+            assert_eq!(h.send("POST", "/agents/mango", bad).await.status, 400);
+        }
+        assert_eq!(in_office(&h.json("GET", "/office", Value::Null).await, "mango")["look"], look);
+        assert_eq!(h.json("POST", "/agents/mango", json!({"look": null})).await["look"], first["look"]);
+        // Heron can be dressed here, and nothing else about it can be changed here.
+        h.json("POST", "/agents/heron", json!({"look": {"hat": "tophat"}})).await;
+        assert_eq!(h.send("POST", "/agents/heron", json!({"look": {"hat": "cap"}, "instructions": "x"})).await.status, 409);
+        assert_eq!(h.json("GET", "/agents", Value::Null).await[0]["look"]["hat"], "tophat");
+        let scene = h.send("GET", "/office/scene.js", Value::Null).await;
+        assert_eq!(scene.status, 200);
+    }
+
+    #[tokio::test]
+    async fn the_office_shows_what_a_team_is_really_doing() {
+        let h = harness(scripted(vec![]), true, |_| {}).await;
+        let gpt = scripted(vec![Message { content: Some("Writing it.".into()), ..write("a.txt", "a") }, Message::assistant("Saved.\n```team\n{\"finish\": true}\n```")]);
+        let [a, b] = team_accounts(&h, gpt, scripted(vec![])).await;
+        h.json("POST", "/agents", json!({"name": "Mango", "account": b})).await;
+        let made = h.json("POST", "/teams", json!({"goal": "Go", "members": [{"account": a}, {"agent": "mango"}], "roles": {"lead": 0, "builder": 0, "reviewer": 1, "researcher": 1}})).await;
+        let chat = made["session_id"].as_str().unwrap();
+        let mut live = json!([]);
+        while live == json!([]) {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+            live = h.json("GET", "/approvals/live", Value::Null).await;
+        }
+        h.app.store.kv_set(&format!("tainted:{chat}"), "1").unwrap();
+        let office = h.json("GET", "/office", Value::Null).await;
+        let guest = in_office(&office, &format!("account:{a}"));
+        assert_eq!((guest["name"].as_str(), guest["state"].as_str(), guest["tool"].as_str(), guest["session_id"].as_str()), (Some("ChatGPT"), Some("waiting"), Some("write_file"), Some(chat)), "{office}");
+        assert_eq!((guest["saved"].as_bool(), guest["outside"].as_bool()), (Some(false), Some(true)));
+        let mango = in_office(&office, "mango");
+        assert_eq!((mango["state"].as_str(), mango["team"].as_bool()), (Some("listening"), Some(true)));
+        assert_eq!(in_office(&office, "heron")["state"], "idle");
+        assert_eq!((office["board"]["title"].as_str(), office["board"]["busy"].as_bool()), (Some("Go"), Some(true)));
+        h.json("POST", "/approve", json!({"id": live[0]["id"], "decision": "once"})).await;
+        team_run(&h, chat).await;
+        // `busy` ends just before the outcome is published.
+        let mut done = Value::Null;
+        for _ in 0..100 {
+            done = in_office(&h.json("GET", "/office", Value::Null).await, "mango")["state"].clone();
+            if done == "done" {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert_eq!(done, "done");
+    }
+
+    #[tokio::test]
+    async fn the_office_shows_a_chat_that_waits_a_failure_and_a_parked_request() {
+        let h = harness(scripted(vec![write("a.txt", "a"), Message::assistant("Done.")]), true, |_| {}).await;
+        let mut chat = h.chat(json!({"message": "Write it"})).await;
+        let ask = loop {
+            let e = chat.next().await.unwrap();
+            if e["type"] == "approval" {
+                break e;
+            }
+        };
+        let heron = in_office(&h.json("GET", "/office", Value::Null).await, "heron");
+        assert_eq!((heron["state"].as_str(), heron["tool"].as_str(), &heron["session_id"]), (Some("waiting"), Some("write_file"), &ask["session_id"]));
+        h.json("POST", "/approve", json!({"id": ask["id"], "decision": "once"})).await;
+        chat.all().await;
+        assert_eq!(in_office(&h.json("GET", "/office", Value::Null).await, "heron")["state"], "done");
+        let broken = harness(Arc::new(FailingLlm("401: bad key")), true, |_| {}).await;
+        broken.chat(json!({"message": "Hi"})).await.all().await;
+        assert_eq!(in_office(&broken.json("GET", "/office", Value::Null).await, "heron")["state"], "error");
+        let sid = h.app.store.create_session("", "user").unwrap();
+        h.app.store.kv_set(&format!("session_agent:{sid}"), "someone-removed").unwrap();
+        h.app.store.park_approval(&sid, "shell", "{}", "ls", "ls", "write", false, "user").unwrap();
+        let heron = in_office(&h.json("GET", "/office", Value::Null).await, "heron");
+        assert_eq!((heron["state"].as_str(), heron["tool"].as_str()), (Some("waiting"), Some("shell")), "a removed agent's conversation is Heron's");
+    }
+
     #[tokio::test]
     async fn the_skill_check_runs_when_asked_and_counts_towards_roles() {
         let h = harness(scripted(vec![]), true, |_| {}).await;
@@ -2178,6 +2265,40 @@ use super::voice::MAX_SPEAK_CHARS;
         assert_eq!(again.next().await.unwrap()["id"], sid.as_str());
     }
 
+    #[tokio::test]
+    async fn a_conversation_with_its_own_copy_is_worked_reviewed_and_thrown_away_over_the_api() {
+        let copies = tempfile::tempdir().unwrap();
+        let dir = copies.path().display().to_string();
+        let h = harness(scripted(vec![write("a.txt", "a"), Message::assistant("Done.")]), true, move |cfg| cfg.agent.copies_dir = dir).await;
+        // The working folder is no git project yet: refused, and no empty conversation is left.
+        let before = h.app.store.list_sessions(100, true).unwrap().len();
+        assert_eq!(h.send("POST", "/copies", json!({"name": "x"})).await.json().await["error"], "refused");
+        assert_eq!(h.app.store.list_sessions(100, true).unwrap().len(), before);
+        for args in [vec!["init", "-q"], vec!["-c", "user.name=T", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false", "commit", "-q", "--allow-empty", "-m", "start"]] {
+            assert!(std::process::Command::new("git").arg("-C").arg(&h.app.workspace).args(args).status().unwrap().success());
+        }
+        let made = h.json("POST", "/copies", json!({"name": "Add a file"})).await;
+        let sid = made["session_id"].as_str().unwrap().to_string();
+        let mut run = h.chat(json!({"session_id": sid, "message": "write a"})).await;
+        let ask = run.until("approval").await.pop().unwrap();
+        assert_eq!(h.json("GET", "/copies", Value::Null).await["copies"][0]["doing"], "waiting");
+        for (method, path) in [("DELETE", format!("/copies/{sid}?sure=true")), ("POST", format!("/copies/{sid}/update"))] {
+            assert_eq!(h.send(method, &path, Value::Null).await.json().await["error"], "session_busy", "{path}");
+        }
+        h.json("POST", "/approve", json!({"id": ask["id"], "decision": "once"})).await;
+        run.all().await;
+        let seen = h.json("GET", &format!("/copies/{sid}"), Value::Null).await;
+        assert_eq!(seen["files"][0]["path"], "a.txt");
+        assert!(!h.app.workspace.join("a.txt").exists());
+        assert_eq!(h.send("POST", &format!("/copies/{sid}/save"), json!({"tree": "0000", "message": "m"})).await.json().await["error"], "changed");
+        assert_eq!(h.send("DELETE", &format!("/sessions/{sid}"), Value::Null).await.status, 409);
+        assert_eq!(h.send("DELETE", &format!("/copies/{sid}"), Value::Null).await.json().await["error"], "has_work");
+        assert_eq!(h.send("DELETE", &format!("/copies/{sid}?sure=true"), Value::Null).await.status, 200);
+        assert_eq!(h.json("GET", "/copies", Value::Null).await["copies"], json!([]));
+        assert_eq!(h.send("DELETE", &format!("/sessions/{sid}"), Value::Null).await.status, 200);
+        assert!(!super::auth::another_device_may_call(&axum::http::Method::POST, "/api/copies"));
+    }
+
     /// A model step that panics, as a slicing bug on odd output would.
     struct Panics;
 
@@ -2655,6 +2776,199 @@ use super::voice::MAX_SPEAK_CHARS;
         }
     }
 
+    /// A home with one Codex session that hit its limit, in folders of its own.
+    async fn inherit_harness(llm: Arc<dyn Llm>, end: Value) -> Harness {
+        let h = harness(llm, true, |c| {
+            c.inherit.enabled = true;
+            c.permissions.mode = "yolo".into();
+        })
+        .await;
+        let root = h.dir.path().join("codex");
+        let day = root.join("sessions/2026/12/22");
+        std::fs::create_dir_all(&day).unwrap();
+        let none = h.dir.path().join("none");
+        std::fs::write(h.app.cfg().home.join(crate::inherit::directive::OVERRIDE_FILE), format!("[[source]]\nid = \"codex\"\nroots = [{:?}]\n[[source]]\nid = \"claude\"\nroots = [{:?}]\n", root.to_string_lossy(), none.to_string_lossy())).unwrap();
+        let file = day.join("rollout-2026-12-22T09-00-00-s1.jsonl");
+        let records = [
+            json!({"type": "session_meta", "payload": {"id": "s1", "cwd": "/work/shop", "source": "cli"}}),
+            json!({"type": "event_msg", "payload": {"type": "task_started"}}),
+            json!({"type": "event_msg", "payload": {"type": "item_completed", "item": {"type": "UserMessage", "content": [{"type": "text", "text": "Add a cart page"}]}}}),
+            json!({"type": "event_msg", "payload": end}),
+        ];
+        std::fs::write(&file, records.iter().map(|r| format!("{r}\n")).collect::<String>()).unwrap();
+        h
+    }
+
+    fn at_the_limit() -> Value {
+        json!({"type": "task_complete", "error": {"message": "Limit", "codex_error_info": "usage_limit_exceeded"}})
+    }
+
+    #[tokio::test]
+    async fn an_unfinished_session_is_listed_and_continued_once() {
+        let h = inherit_harness(scripted(vec![]), at_the_limit()).await;
+        let listed = h.json("GET", "/inherit", Value::Null).await;
+        assert_eq!((listed["sessions"][0]["key"].as_str(), listed["sessions"][0]["stop"]["why"].as_str(), listed["on_limit"].as_str()), (Some("codex:s1"), Some("limited"), Some("auto")));
+        assert_eq!(h.send("POST", "/inherit/continue", json!({"key": "codex:s1"})).await.status, 409, "no account can take over");
+        assert_eq!(h.send("POST", "/inherit/continue", json!({"key": "codex:s1", "account": "nope"})).await.status, 404);
+
+        let gemini = Arc::new(ScriptedLlm::new(vec![Message::assistant("Two steps are left.")]));
+        team_accounts(&h, scripted(vec![]), gemini.clone()).await;
+        let first = h.json("POST", "/inherit/continue", json!({"key": "codex:s1"})).await;
+        assert_eq!(first["account"], "Gemini", "Codex ran out, so another company's model comes first");
+        let sid = first["session_id"].as_str().unwrap().to_string();
+        assert!(first["run_id"].is_string());
+        assert_eq!(h.app.store.kv_get(&format!("tainted:{sid}")).as_deref(), Some("1"), "the old session is outside content");
+        let again = h.json("POST", "/inherit/continue", json!({"key": "codex:s1"})).await;
+        assert_eq!((again["session_id"].as_str(), again["run_id"].is_null()), (Some(sid.as_str()), true), "a second click starts nothing");
+        asked(&gemini, 1).await;
+        assert!(gemini.requests.lock().unwrap()[0].messages.iter().any(|m| m.text().contains("Add a cart page")), "the model gets the old request");
+    }
+
+    async fn asked(llm: &ScriptedLlm, times: usize) {
+        for _ in 0..500 {
+            if llm.requests.lock().unwrap().len() >= times {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        panic!("the model was not asked {times} times");
+    }
+
+    const USED_UP: &str = "429: You have hit your usage limit. Try again in 3 hours.";
+
+    #[tokio::test]
+    async fn a_conversation_at_its_limit_moves_to_another_account_and_back() {
+        let main = Arc::new(ScriptedLlm::new(vec![]));
+        let h = harness(main.clone(), true, |c| c.inherit.enabled = true).await;
+        let gemini = Arc::new(ScriptedLlm::new(vec![Message::assistant("Hello from Gemini.")]));
+        let [gpt, gem] = team_accounts(&h, Arc::new(FailingLlm(USED_UP)), gemini.clone()).await;
+        let s = Session::create(&h.app.store, "").unwrap();
+        crate::accounts::bind_session(&h.app.store, &s.id, &gpt).unwrap();
+        let events = h.chat(json!({"session_id": s.id, "message": "hi"})).await.all().await;
+        assert!(events.iter().any(|e| e["type"] == "notice" && e.to_string().contains("ChatGPT has reached its usage limit, so Gemini goes on")), "{events:?}");
+        assert_eq!(chat_texts(&h, &s.id), ["hi", "Hello from Gemini."], "the request is there once");
+        assert_eq!(crate::accounts::session_account(&h.app.store, &s.id).unwrap(), Some(gem));
+        assert!(main.requests.lock().unwrap().is_empty());
+
+        crate::accounts::clear_limit(&h.app.store, &gpt).unwrap();
+        crate::accounts::test_clients::set(&gpt, scripted(vec![Message::assistant("Back.")]));
+        h.chat(json!({"session_id": s.id, "message": "still there?"})).await.all().await;
+        assert_eq!(chat_texts(&h, &s.id).last().unwrap(), "Back.");
+    }
+
+    /// Fails at its limit after one finished tool call.
+    struct OneStep(std::sync::atomic::AtomicBool);
+
+    #[async_trait]
+    impl Llm for OneStep {
+        async fn chat(&self, _: crate::llm::ChatRequest, _: crate::llm::DeltaFn<'_>) -> anyhow::Result<crate::llm::ChatResponse> {
+            if self.0.swap(true, std::sync::atomic::Ordering::SeqCst) {
+                anyhow::bail!("{USED_UP}");
+            }
+            Ok(crate::llm::ChatResponse { message: write("one.txt", "1"), usage: Default::default(), model: String::new() })
+        }
+        fn audit_identity(&self) -> (String, String) {
+            ("test".into(), String::new())
+        }
+    }
+
+    #[tokio::test]
+    async fn the_next_account_sees_the_steps_already_done() {
+        let h = harness(scripted(vec![]), true, |c| {
+            c.inherit.enabled = true;
+            c.permissions.mode = "yolo".into();
+        })
+        .await;
+        let gemini = Arc::new(ScriptedLlm::new(vec![Message::assistant("Done.")]));
+        let [gpt, _] = team_accounts(&h, Arc::new(OneStep(std::sync::atomic::AtomicBool::new(false))), gemini.clone()).await;
+        let s = Session::create(&h.app.store, "").unwrap();
+        crate::accounts::bind_session(&h.app.store, &s.id, &gpt).unwrap();
+        h.chat(json!({"session_id": s.id, "message": "write one"})).await.all().await;
+        let requests = gemini.requests.lock().unwrap();
+        let seen: Vec<&str> = requests[0].messages.iter().map(|m| m.role.as_str()).collect();
+        assert_eq!(&seen[1..], ["user", "assistant", "tool", "user"]);
+        assert!(requests[0].messages.last().unwrap().text().starts_with("[system notice]"));
+    }
+
+    #[tokio::test]
+    async fn nothing_moves_when_the_owner_says_no_or_has_it_off() {
+        for (enabled, answer) in [(true, "deny"), (true, "once"), (false, "")] {
+            let h = harness(scripted(vec![]), true, |c| {
+                c.inherit.enabled = enabled;
+                c.inherit.on_limit = crate::config::OnLimit::Ask;
+            })
+            .await;
+            let gemini = Arc::new(ScriptedLlm::new(vec![Message::assistant("Here.")]));
+            let [gpt, _] = team_accounts(&h, Arc::new(FailingLlm(USED_UP)), gemini.clone()).await;
+            let s = Session::create(&h.app.store, "").unwrap();
+            crate::accounts::bind_session(&h.app.store, &s.id, &gpt).unwrap();
+            let mut stream = h.chat(json!({"session_id": s.id, "message": "hi"})).await;
+            if enabled {
+                let ask = stream.until("approval").await.pop().unwrap();
+                assert_eq!((ask["summary"].as_str(), ask["can_always"].as_bool(), ask["can_session"].as_bool()), (Some("Go on with Gemini"), Some(false), Some(false)));
+                h.json("POST", "/approve", json!({"id": ask["id"], "decision": answer})).await;
+            }
+            stream.all().await;
+            assert_eq!(gemini.requests.lock().unwrap().len(), usize::from(answer == "once"), "{enabled} {answer}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_new_limit_in_another_tool_is_picked_up_once_and_its_changes_wait() {
+        let h = inherit_harness(scripted(vec![]), at_the_limit()).await;
+        let gemini = Arc::new(ScriptedLlm::new(vec![write("cart.html", "x"), Message::assistant("Waiting.")]));
+        team_accounts(&h, scripted(vec![]), gemini.clone()).await;
+        let st = ServerState::new(h.app.clone(), "t".into(), true, crate::oauth::ProviderHttp::Live);
+        let watching = "inherit:watching_since";
+        assert_eq!(super::inherit::watch_now(&st).await, None, "the first look only notes the time");
+        h.app.store.kv_set(watching, &(crate::util::now_ts() + 60).to_string()).unwrap();
+        assert_eq!(super::inherit::watch_now(&st).await, None, "a limit from before is left alone");
+        h.app.store.kv_set(watching, "1").unwrap();
+        h.app.set_paused(true);
+        assert_eq!(super::inherit::watch_now(&st).await, None, "paused");
+        h.app.set_paused(false);
+        let sid = super::inherit::watch_now(&st).await.expect("picked up");
+        assert_eq!(super::inherit::watch_now(&st).await, None, "once");
+        assert_eq!(h.app.store.kv_get(&format!("tainted:{sid}")).as_deref(), Some("1"));
+        asked(&gemini, 1).await;
+        for _ in 0..500 {
+            if !st.approvals.lock().unwrap().is_empty() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert_eq!(st.approvals.lock().unwrap().values().next().map(|p| p.event["tool"].clone()), Some(json!("write_file")), "it asks even though the owner's mode does not");
+        assert!(!h.app.workspace.join("cart.html").exists());
+
+        h.json("POST", "/inherit", json!({"on_limit": "ask"})).await;
+        assert_eq!(super::inherit::watch_now(&st).await, None);
+        assert_eq!(h.app.store.kv_get(watching), None);
+    }
+
+    #[tokio::test]
+    async fn sessions_are_read_only_while_the_owner_allows_it() {
+        let h = inherit_harness(Arc::new(ScriptedLlm::new(vec![])), at_the_limit()).await;
+        h.json("POST", "/inherit", json!({"enabled": false})).await;
+        let off = h.json("GET", "/inherit", Value::Null).await;
+        assert_eq!((off["enabled"].as_bool(), off["sessions"].as_array().unwrap().len()), (Some(false), 0));
+        assert_eq!(h.send("POST", "/inherit/continue", json!({"key": "codex:s1"})).await.status, 400);
+        h.json("POST", "/inherit", json!({"enabled": true})).await;
+        assert_eq!(h.json("GET", "/inherit", Value::Null).await["sessions"][0]["key"], "codex:s1");
+    }
+
+    #[tokio::test]
+    async fn a_finished_or_declined_session_is_not_continued() {
+        for end in [json!({"type": "task_complete"}), json!({"type": "task_complete", "error": {"message": "no", "codex_error_info": "cyber_policy"}})] {
+            let llm = Arc::new(ScriptedLlm::new(vec![]));
+            let h = inherit_harness(llm.clone(), end).await;
+            assert!(h.json("GET", "/inherit", Value::Null).await["sessions"].as_array().unwrap().is_empty());
+            assert_eq!(h.send("POST", "/inherit/continue", json!({"key": "codex:s1"})).await.status, 409);
+            assert!(llm.requests.lock().unwrap().is_empty());
+        }
+        let h = inherit_harness(Arc::new(ScriptedLlm::new(vec![])), at_the_limit()).await;
+        assert_eq!(h.send("POST", "/inherit/continue", json!({"key": "codex:gone"})).await.status, 404);
+    }
+
     /// CUJ P-4: approving a card built on an injected email starts Heron's fixed draft brief in a
     /// new tainted conversation, and a write the run then tries still waits for the owner.
     #[tokio::test]
@@ -2690,6 +3004,28 @@ use super::voice::MAX_SPEAK_CHARS;
         let again = h.json("POST", &format!("/suggestions/{id}"), json!({"action": "approve"})).await;
         assert_eq!(again["session_id"].as_str(), Some(sid.as_str()));
         assert_eq!(again["run_id"], Value::Null);
+    }
+
+    /// A bot's offer is shown with its whole brief, and the bot that made it does the work once approved.
+    #[tokio::test]
+    async fn an_approved_offer_runs_as_the_bot_that_made_it() {
+        let h = harness(scripted(vec![Message::assistant("Done."), Message::assistant("Done.")]), true, |c| c.agent.proactive = "suggest".into()).await;
+        let bot = crate::agents::create(&h.app.store, "Mango", "Keep the notes tidy.", "ask", vec![]).unwrap();
+        let offer = |session: &str, title: &str| crate::proactive::offer::save(&h.app.store, &h.app.cfg(), session, title, "The notes are out of order.", "Sort the notes by date.", crate::util::now_ts()).unwrap();
+        h.app.store.kv_set("session_agent:s1", &bot.id).unwrap();
+        h.app.store.kv_set("session_agent:s2", "long-gone").unwrap();
+        let (mine, orphan) = (offer("s1", "Tidy the notes"), offer("s2", "Sort the notes"));
+        let listed = h.json("GET", "/suggestions?catalog=1", Value::Null).await;
+        assert_eq!((listed[1]["kind"].as_str(), listed[1]["params"]["brief"].as_str()), (Some("bot_offer"), Some("Sort the notes by date.")));
+        for (card, agent) in [(mine, bot.id.as_str()), (orphan, "heron")] {
+            let approved = h.json("POST", &format!("/suggestions/{card}"), json!({"action": "approve"})).await;
+            let sid = approved["session_id"].as_str().unwrap();
+            assert_eq!(crate::agents::session_agent(&h.app.store, sid), agent);
+            assert_eq!(h.app.store.kv_get(&format!("tainted:{sid}")).as_deref(), Some("1"));
+        }
+        let sources = h.json("POST", "/awareness", json!({"proactive": "suggest", "sources": ["mail", "calendar", "tasks", "code"]})).await;
+        assert_eq!(sources["sources"], json!(["mail", "calendar", "tasks", "code"]));
+        assert_eq!(h.send("POST", "/awareness", json!({"sources": ["bot"]})).await.status, 400, "a bot's offers are not a source to switch on");
     }
 
     #[tokio::test]
@@ -2737,6 +3073,29 @@ use super::voice::MAX_SPEAK_CHARS;
         h.json("DELETE", &format!("/suggestions/rules/{}", topic["id"]), Value::Null).await;
         assert_eq!(h.send("DELETE", &format!("/suggestions/rules/{}", topic["id"]), Value::Null).await.status, 404);
         assert_eq!(h.send("POST", &format!("/suggestions/{other}"), json!({"action": "never", "scope": "everything"})).await.status, 400);
+    }
+
+    #[tokio::test]
+    async fn watching_is_off_until_switched_on_and_can_be_paused_and_forgotten() {
+        let h = harness(scripted(vec![]), true, |_| {}).await;
+        let now = crate::util::now_ts();
+        let visits = json!({"visits": [{"start": now - 600, "end": now - 300, "app": "Numbers", "bundle": "com.apple.Numbers", "title": "Invoices"}]});
+        let off = h.json("GET", "/observe", Value::Null).await;
+        assert_eq!((&off["apps"], &off["screen"], &off["held"]), (&json!(false), &json!(false), &json!(0)));
+        assert_eq!(h.json("POST", "/observe/visits", visits.clone()).await["kept"], 0);
+
+        h.json("POST", "/observe", json!({"apps": true})).await;
+        assert!(h.json("GET", "/awareness", Value::Null).await["sources"].as_array().unwrap().contains(&json!("activity")), "what is watched becomes a source of offers");
+        assert_eq!(h.json("POST", "/observe/visits", visits.clone()).await["kept"], 1);
+
+        let paused = h.json("POST", "/observe", json!({"pause_minutes": null})).await;
+        assert_eq!((&paused["paused"], &paused["paused_until"]), (&json!(true), &Value::Null));
+        assert_eq!(h.json("POST", "/observe/visits", visits.clone()).await["kept"], 0);
+        assert_eq!(h.json("POST", "/observe", json!({"pause_minutes": 0})).await["paused"], false);
+
+        let gone = h.json("DELETE", "/observe", Value::Null).await;
+        assert_eq!((&gone["apps"], &gone["held"]), (&json!(false), &json!(0)));
+        assert_eq!(h.send("POST", "/observe/visits", json!({"visits": "x"})).await.status, 400);
     }
 
     #[tokio::test]

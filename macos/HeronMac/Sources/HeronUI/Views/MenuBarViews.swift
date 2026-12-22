@@ -5,9 +5,9 @@ import HeronCore
 /// The menu bar icon: a template image of the `ripple` avatar, drawn in code. While something waits for
 /// you it gets a small dot at the top right. While Agent Link runs it gets a state dot at the bottom right: a ring while
 /// the camera is watching, filled while Heron listens or speaks, none while it is paused or the screen is locked.
-/// It never animates.
+/// While Heron watches the apps or the screen of this Mac there is a dot at the bottom left. It never animates.
 public enum MenuBarIcon {
-    public static func image(waiting: Bool, link: AgentLinkStore.Status = .off) -> NSImage {
+    public static func image(waiting: Bool, link: AgentLinkStore.Status = .off, watching: Bool = false) -> NSImage {
         let size = NSSize(width: 18, height: 18)
         let image = NSImage(size: size, flipped: false) { rect in
             NSColor.black.setStroke()
@@ -40,6 +40,13 @@ public enum MenuBarIcon {
                     NSBezierPath(ovalIn: dot).fill()
                 }
             }
+            if watching {
+                let dot = NSRect(x: rect.minX, y: rect.minY, width: 5, height: 5)
+                NSGraphicsContext.current?.compositingOperation = .clear
+                NSBezierPath(ovalIn: dot.insetBy(dx: -1.4, dy: -1.4)).fill()
+                NSGraphicsContext.current?.compositingOperation = .sourceOver
+                NSBezierPath(ovalIn: dot).fill()
+            }
             return true
         }
         image.isTemplate = true
@@ -50,7 +57,7 @@ public enum MenuBarIcon {
         case .speaking: linkWords = ", Agent Link speaking"
         case .off, .paused, .locked: linkWords = ""
         }
-        image.accessibilityDescription = (waiting ? "Heron, waiting for you" : "Heron") + linkWords
+        image.accessibilityDescription = (waiting ? "Heron, waiting for you" : "Heron") + linkWords + (watching ? ", watching this Mac" : "")
         return image
     }
 }
@@ -137,6 +144,13 @@ private struct Panel: View {
             }
             RowDivider()
             VStack(alignment: .leading, spacing: Spacing.s1) {
+                if model.watch.isOn {
+                    if model.watch.isPaused {
+                        action("Resume watching this Mac", symbol: "eye") { Task { await model.watch.pause(.resume) } }
+                    } else {
+                        action("Pause watching for an hour", symbol: "eye.slash") { Task { await model.watch.pause(.minutes(60)) } }
+                    }
+                }
                 if model.link.isOn { agentLinkActions }
                 action("Prep my day", symbol: "sun.max") { Task { await model.prepMyDay() }; openMain() }
                 action("New conversation", symbol: "square.and.pencil", shortcut: "⌘N") { model.newConversation(); openMain() }
