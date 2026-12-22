@@ -255,6 +255,7 @@ struct DestinationView: View {
         case .office: OfficeView(model: model)
         case .runs: RunsView(model: model)
         case .evolution: EvolutionView(model: model)
+        case .calls: CallsView(model: model)
         }
     }
 }

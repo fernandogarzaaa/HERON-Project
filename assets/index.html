@@ -67,6 +67,7 @@ nav button:hover{background:var(--hover)}
 nav button[aria-current="page"]{background:var(--press);font-weight:600}
 nav [data-view="chat"]{--i:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M4 5h16v11H9l-5 4z'/%3E%3C/svg%3E")}
 nav [data-view="agents"]{--i:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Ccircle cx='9' cy='8' r='3.2'/%3E%3Cpath d='M3 19a6 6 0 0 1 12 0M16 5.2a3.2 3.2 0 0 1 0 5.8M17.5 13.6A6 6 0 0 1 21 19'/%3E%3C/svg%3E")}
+nav [data-view="calls"]{--i:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Crect x='3' y='6' width='12' height='12' rx='2'/%3E%3Cpath d='M15 11l6-3.5v9L15 13'/%3E%3C/svg%3E")}
 nav [data-view="office"]{--i:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M4 20V5a1 1 0 0 1 1-1h8a1 1 0 0 1 1 1v15M14 9h5a1 1 0 0 1 1 1v10M2.5 20h19M8 8h2M8 12h2M8 16h2M17 13h.01M17 16.5h.01'/%3E%3C/svg%3E")}
 nav [data-view="onboarding"]{--i:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Ccircle cx='12' cy='12' r='9'/%3E%3Ccircle cx='12' cy='10' r='3'/%3E%3Cpath d='M6.5 18a6 6 0 0 1 11 0'/%3E%3C/svg%3E")}
 nav [data-view="awareness"]{--i:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12z'/%3E%3Ccircle cx='12' cy='12' r='3'/%3E%3C/svg%3E")}
@@ -207,6 +208,14 @@ td select{padding:4px 8px;border:1px solid var(--line);border-radius:6px;backgro
 #team:not([hidden]){padding-top:0;padding-bottom:0;position:sticky;top:0;z-index:2;background:var(--paper)}
 #team:not([hidden])+#thread{padding-top:0}
 @media (max-width:760px){#team:not([hidden]){position:static}}
+.heard{list-style:none!important;margin:10px 0!important;padding:0 0 0 12px!important;border-left:2px solid var(--outside,var(--line));max-height:320px;overflow:auto;overscroll-behavior:contain}
+.heard li{padding:3px 0;overflow-wrap:anywhere}
+.heard b{font-weight:600}
+.heard .own{color:var(--slate)}
+.src .inline{margin-bottom:0}
+.src pre.cmd{margin:8px 0;padding:9px 11px;background:var(--paper);border:1px solid var(--line);border-radius:6px;font:13px/1.5 var(--mono);white-space:pre-wrap;overflow-wrap:anywhere;user-select:all}
+.src summary{cursor:pointer;font-weight:600}
+.src .notes{white-space:pre-wrap;overflow-wrap:anywhere;margin:8px 0}
 .src textarea,#t-goal{width:100%;padding:8px 11px;border:1px solid var(--line);border-radius:8px;background:var(--surface);resize:vertical}
 .src .field{margin-bottom:10px}
 .page #t-new{margin-top:20px}
@@ -434,6 +443,7 @@ td,.meta,.note,#hint,.usage{font-variant-numeric:tabular-nums}
   <nav aria-label="Sections">
     <button data-view="chat" aria-current="page">Conversation <span class="count" id="wait-n" hidden></span></button>
     <button data-view="agents">Agents</button>
+    <button data-view="calls">Calls</button>
     <button data-view="office">Office</button>
     <button data-view="onboarding">Getting to know you</button>
     <button data-view="awareness">Awareness <span class="count" id="offers-n" hidden></span></button>
@@ -501,6 +511,40 @@ td,.meta,.note,#hint,.usage{font-variant-numeric:tabular-nums}
     </form>
   </div></section>
 
+  <section class="view page" id="v-calls" hidden><div class="col">
+    <h2>Calls</h2>
+    <p>Send an agent to a Google Meet, Microsoft Teams or Zoom call. Everyone there sees that it is an AI and that it is listening. It answers when someone says its name, and brings you notes.</p>
+    <div id="c-live" aria-live="off"></div>
+    <form class="src" id="c-join">
+      <h4>Send an agent to a call</h4>
+      <div class="grid2">
+        <label class="field"><span>Call link</span><input id="c-link" type="url" placeholder="https://meet.google.com/…" autocomplete="off"></label>
+        <label class="field"><span>Agent</span><select id="c-agent"></select></label>
+      </div>
+      <label class="field"><span>What it should know or do there</span><textarea id="c-brief" rows="3" placeholder="e.g. Listen for the launch date. If they ask, we can deliver in March."></textarea><small>It may repeat this to the people in the call. It takes nothing else of yours with it: no memory, files or chats. The AI model it runs on reads what is said.</small></label>
+      <button class="btn" id="c-go">Join the call</button>
+      <div class="fail" id="c-err" role="alert" hidden></div>
+    </form>
+    <h3 class="part">Past calls</h3>
+    <div id="c-past"></div>
+    <h3 class="part" id="c-server-h">Your meeting server</h3>
+    <form class="src" id="c-server">
+      <p class="st" id="c-status" role="status"></p>
+      <div id="c-how">
+        <p>Agents join through Attendee, a program that runs on your own computer with Docker, so there is no meeting service to pay or to trust. Setting it up takes one command, and up to half an hour the first time.</p>
+        <button type="button" class="btn quiet" id="c-setup">Show the command</button>
+        <div id="c-cmd" hidden><p>Open Docker Desktop, then paste this in Terminal. When it says it is ready, press Connect.</p><pre class="cmd"></pre><button type="button" class="btn quiet">Copy</button></div>
+      </div>
+      <details id="c-manual"><summary>It runs on another computer</summary>
+        <div class="grid2" style="margin-top:10px">
+          <label class="field"><span>Address</span><input id="c-address" type="url" autocomplete="off"></label>
+          <label class="field"><span>Key</span><input id="c-key" type="password" autocomplete="off" placeholder="Leave empty to keep the saved one"></label>
+        </div>
+      </details>
+      <button class="btn" style="margin-top:12px">Connect</button>
+      <div class="fail" id="c-server-err" role="alert" hidden></div>
+    </form>
+  </div></section>
   <section class="view" id="v-office" hidden>
     <div id="o-room"><p class="o-note" id="o-note" role="status"></p></div>
     <aside id="o-side" aria-label="The chosen agent" hidden>
@@ -1104,7 +1148,7 @@ $('#undo').onclick = () => undoLast(false);
 $('#modes').onclick = async e => { const m = e.target.dataset.mode; if (!m) return; if (m === 'yolo' && !confirm('Unrestricted means Heron changes files and runs commands without asking. Continue?')) return; await api('/mode', { method: 'POST', body: { mode: m } }); refreshState(); };
 
 // ----- views -----
-const loaders = { agents: loadAgents, office: loadOffice, onboarding: loadOnboarding, awareness: loadAwareness, memory: loadMemory, tasks: loadTasks, reminders: loadReminders, activity: loadActivity, settings: loadSettings, usage: loadUsage };
+const loaders = { agents: loadAgents, office: loadOffice, calls: loadCalls, onboarding: loadOnboarding, awareness: loadAwareness, memory: loadMemory, tasks: loadTasks, reminders: loadReminders, activity: loadActivity, settings: loadSettings, usage: loadUsage };
 function show(name) {
   if (name !== 'office') closeOffice();
   document.querySelectorAll('.view').forEach(v => v.hidden = v.id !== 'v-' + name);
@@ -1252,6 +1296,69 @@ $('#m-kind').onchange = kindChanged;
 $('#m-add').onsubmit = async e => { e.preventDefault(); const err = $('#m-err'); say(err, ''); const [kind, id] = $('#m-kind').value.split(':'), p = ag.presets.find(x => x.id === id) || { provider: 'http' };
   const body = { name: $('#m-name').value.trim() || $('#m-kind').selectedOptions[0].textContent.replace(/ \(.*/, ''), provider: kind === 'cli' ? id : p.provider, model: $('#m-model').value.trim(), base_url: kind === 'cli' ? '' : $('#m-url').value.trim(), separate_login: $('#m-separate').checked, ...(kind === 'key' && $('#m-key').value ? { key: $('#m-key').value } : {}) };
   try { await api('/accounts', { method: 'POST', body }); for (const f of ['name', 'model', 'key']) $('#m-' + f).value = ''; ag.picked = null; await loadAgents(); } catch (er) { say(err, er.message); } };
+
+// ----- calls -----
+const cl = { cards: new Map(), past: '', timer: null, address: '' };
+const phases = { joining: 'On its way in', listening: 'In the call, listening', leaving: 'Leaving', finishing: 'Writing the notes' };
+async function loadCalls(again) {
+  clearTimeout(cl.timer);
+  const [d, a] = await Promise.all([api('/calls'), again ? null : api('/agents')]);
+  if (a) { const sel = $('#c-agent'), was = sel.value; sel.replaceChildren(...a.map(x => option(x.id, x.name, was))); }
+  const live = d.calls.filter(c => !['done', 'failed'].includes(c.phase));
+  for (const [id, card] of cl.cards) if (!live.some(c => c.id === id)) { card.box.remove(); cl.cards.delete(id); }
+  for (const c of live) showCall(c);
+  const past = d.calls.filter(c => ['done', 'failed'].includes(c.phase)), mark = JSON.stringify(past);
+  if (mark !== cl.past) { cl.past = mark; const box = $('#c-past'); box.replaceChildren(...past.map(pastCall)); if (!past.length) box.append(el('p', 'blank', 'No calls yet. Notes and suggested tasks appear here after each one.')); }
+  if (d.server.address !== cl.address) { cl.address = d.server.address; $('#c-address').value = d.server.address; }
+  // The server comes first until there is one, and last after that. Moving it only on a change keeps the focus.
+  const place = d.server.has_key ? 'last' : 'first'; if (cl.place !== place) { cl.place = place; const parts = [$('#c-server-h'), $('#c-server')]; place === 'first' ? $('#c-live').after(...parts) : $('#c-past').after(...parts); }
+  $('#c-how').hidden = d.server.has_key; if (!cl.checked) say($('#c-status'), d.server.has_key ? `Connected to ${d.server.address}.` : 'Not set up yet.');
+  // Look again only while there is something to follow and the screen is open.
+  if (live.length && !$('#v-calls').hidden) cl.timer = setTimeout(() => { if (!$('#v-calls').hidden) loadCalls(true).catch(lookAgain); }, 2500);
+}
+// Heron did not answer: try once more a little later.
+function lookAgain() { cl.timer = setTimeout(() => { if (!$('#v-calls').hidden) loadCalls(true).catch(lookAgain); }, 5000); }
+function heard(l) { const li = el('li', l.own ? 'own' : ''); li.append(el('b', '', l.speaker + (l.how === 'written' ? ' (chat)' : '') + ': '), l.text); return li; }
+function showCall(c) {
+  let card = cl.cards.get(c.id);
+  if (!card) {
+    const box = el('div', 'src on'), st = el('p', 'st'), note = el('p', 'st'), lines = el('ul', 'heard'), form = el('form', 'inline'), text = el('input'), err = el('div', 'fail'), off = el('button', 'btn quiet stop', 'Leave the call');
+    box.setAttribute('role', 'group'); box.setAttribute('aria-label', `${c.agent_name} in a ${c.place} call`); lines.tabIndex = 0; lines.setAttribute('aria-label', 'What is said in the call'); err.hidden = true; err.setAttribute('role', 'alert');
+    text.placeholder = `Have ${c.agent_name} say something`; text.setAttribute('aria-label', text.placeholder); text.maxLength = 1000; off.type = 'button';
+    form.append(text, el('button', 'btn', 'Say it'), off); box.append(el('h4', '', `${c.agent_name} · ${c.place}`), st, note, lines, form, err); $('#c-live').append(box);
+    form.onsubmit = async e => { e.preventDefault(); const words = text.value.trim(); if (!words) return; say(err, ''); const b = form.querySelector('.btn'); b.disabled = true; try { await api(`/calls/${c.id}/say`, { method: 'POST', body: { text: words } }); text.value = ''; await loadCalls(); } catch (er) { say(err, er.message); } b.disabled = false; };
+    off.onclick = async () => { off.disabled = true; say(err, ''); try { await api(`/calls/${c.id}/leave`, { method: 'POST', body: {} }); await loadCalls(); } catch (er) { say(err, er.message); off.disabled = false; } };
+    card = { box, st, note, lines, form, off, seen: '' }; cl.cards.set(c.id, card);
+  }
+  card.st.textContent = `${phases[c.phase]}. Shown there as “${c.shown_name}”.`; say(card.note, c.note); card.off.disabled = !['joining', 'listening'].includes(c.phase);
+  card.form.querySelector('.btn').disabled = c.phase !== 'listening';
+  const mark = JSON.stringify(c.lines); if (mark === card.seen) return; card.seen = mark; card.lines.hidden = !c.lines.length;
+  const end = card.lines.scrollHeight - card.lines.scrollTop - card.lines.clientHeight < 40; card.lines.replaceChildren(...c.lines.map(heard)); if (end) card.lines.scrollTop = card.lines.scrollHeight;
+}
+function pastCall(c) {
+  const box = el('div', 'src'), err = el('div', 'fail'); err.hidden = true; err.setAttribute('role', 'alert');
+  const act = (b, path) => { b.onclick = async () => { b.disabled = true; say(err, ''); try { await api(`/calls/${c.id}/${path}`, { method: 'POST', body: {} }); await loadCalls(); } catch (er) { say(err, er.message); b.disabled = false; } }; return b; };
+  box.append(el('h4', '', `${c.agent_name} · ${c.place}`), el('p', 'st', `${fmtTime(c.started_at)}${c.phase === 'failed' ? '. It did not take part.' : ''}${c.note ? ' ' + c.note : ''}`));
+  if (c.notes) box.append(el('p', 'notes', c.notes));
+  if (c.suggestions.length) { const ul = el('ul', 'list'); ul.style.paddingLeft = 0; c.suggestions.forEach((s, i) => { const li = el('li'); li.append(el('div', 'body', s.text)); if (s.task != null) li.append(el('span', 'meta', 'On your list')); else { const b = act(el('button', 'btn quiet', 'Add task'), 'tasks/' + i); b.setAttribute('aria-label', `Add task: ${s.text}`); li.append(b); } ul.append(li); }); box.append(el('b', '', 'Suggested tasks'), ul); }
+  if (c.meeting_id) {
+    const d = el('details'), ul = el('ul', 'heard'); d.append(el('summary', '', 'What was said'), ul); d.ontoggle = async () => { if (!d.open || ul.childElementCount) return; try { ul.replaceChildren(...(await api('/calls/' + c.id)).lines.map(heard)); } catch (er) { say(err, er.message); } }; box.append(d);
+    if (!c.notes) box.append(act(el('button', 'btn quiet', 'Write the notes again'), 'notes'));
+    if (!c.server_copy_deleted) box.append(el('small', '', 'Your meeting server still has its own copy of this call.'));
+  }
+  box.append(err); return box;
+}
+$('#c-join').onsubmit = async e => { e.preventDefault(); const err = $('#c-err'), go = $('#c-go'); say(err, ''); go.disabled = true;
+  try { await api('/calls', { method: 'POST', body: { link: $('#c-link').value.trim(), agent_id: $('#c-agent').value, brief: $('#c-brief').value.trim() } }); $('#c-link').value = $('#c-brief').value = ''; } catch (er) { say(err, er.message); }
+  go.disabled = false; loadCalls().catch(() => {}); };
+$('#c-setup').onclick = async () => { try { const { command } = await api('/calls/server/setup', { method: 'POST', body: {} }); $('#c-cmd').hidden = false; $('#c-cmd pre').textContent = command; } catch (er) { say($('#c-server-err'), er.message); } };
+$('#c-cmd button').onclick = async e => { try { await navigator.clipboard.writeText($('#c-cmd pre').textContent); e.target.textContent = 'Copied'; } catch (er) { getSelection().selectAllChildren($('#c-cmd pre')); } };
+$('#c-server').onsubmit = async e => { e.preventDefault(); const err = $('#c-server-err'), st = $('#c-status'); say(err, ''); say(st, 'Checking…');
+  try {
+    if ($('#c-manual').open) await api('/calls/server', { method: 'POST', body: { address: $('#c-address').value.trim(), ...($('#c-key').value ? { key: $('#c-key').value.trim() } : {}) } });
+    const r = await api('/calls/server/check', { method: 'POST', body: {} }); $('#c-key').value = ''; cl.checked = true; say(st, r.ready ? `Connected to ${r.server.address}. It answers.` : 'Not connected.'); say(err, r.note);
+  } catch (er) { say(st, 'Not connected.'); say(err, er.message); }
+  loadCalls().catch(() => {}); };
 
 // ----- onboarding -----
 const SOURCES = {

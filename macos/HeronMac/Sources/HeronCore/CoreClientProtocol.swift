@@ -8,6 +8,8 @@ public protocol CoreClientProtocol: Sendable {
     func evolution(_ request: EvolutionRequest) async throws -> Data
     /// Bot teams and the model accounts they run on (`TeamRequest` names the routes).
     func teams(_ request: TeamRequest) async throws -> Data
+    /// Agents in video calls (`CallRequest` names the routes).
+    func calls(_ request: CallRequest) async throws -> Data
     /// The agents' office and their looks.
     func office(_ request: OfficeRequest) async throws -> Data
     /// What the endpoint line said. `backgroundOwner == false` shows the "another Heron" banner.
@@ -298,5 +300,9 @@ public extension CoreClientProtocol {
 
     func teams(_ request: TeamRequest) async throws -> Data {
         throw CoreError.failed("This client does not support bot teams.")
+    }
+
+    func calls(_ request: CallRequest) async throws -> Data {
+        throw CoreError.failed("This client does not support video calls.")
     }
 }
