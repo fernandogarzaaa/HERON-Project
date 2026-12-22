@@ -76,6 +76,10 @@ pub struct ThinkingBlock {
     pub data: String,
 }
 
+/// The kind of a [`ThinkingBlock`] that holds the signature Gemini put on a tool call. `data` is the
+/// tool call's id. Gemini refuses the next step of a tool loop when the signature is missing.
+pub(crate) const GEMINI_SIGNATURE: &str = "gemini_signature";
+
 fn thinking_kind() -> String {
     "thinking".into()
 }
@@ -83,6 +87,10 @@ fn thinking_kind() -> String {
 impl ThinkingBlock {
     pub fn thinking(text: impl Into<String>, signature: impl Into<String>) -> Self {
         ThinkingBlock { kind: "thinking".into(), thinking: text.into(), signature: signature.into(), data: String::new() }
+    }
+
+    pub(crate) fn gemini(call_id: impl Into<String>, signature: impl Into<String>) -> Self {
+        ThinkingBlock { kind: GEMINI_SIGNATURE.into(), thinking: String::new(), signature: signature.into(), data: call_id.into() }
     }
 
     pub fn redacted(data: impl Into<String>) -> Self {

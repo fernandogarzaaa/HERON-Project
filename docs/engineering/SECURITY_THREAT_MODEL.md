@@ -130,6 +130,7 @@ not replace per-client rate limits or a complete denial-of-service analysis.
 | T10 | Installers are unsigned. | A user cannot verify who built them. |
 | T12 | A channel turn runs at the stricter of the desktop mode and that channel's ceiling (ask by default, never yolo). | A paired phone cannot inherit a yolo desktop. High-risk actions and anything after outside content are still approved at the computer. |
 | T11 | Undo replaces by atomic exchange and verifies what was displaced (D-13). Removing a file still has only the narrowed check-then-remove gap: the check is repeated at the last moment, after the old version is ready on disk, but the check and the removal are still two steps. | A save from another program that lands in the instant between the removal check and the removal is deleted without a copy. No operating-system primitive closes that one. |
+| T13 | Hidden characters are removed from outside content and spelled out on approval cards (`src/hidden_text.rs`), but look-alike letters (a Cyrillic `а` in a Latin word) are not detected, and files read from the working folder are not cleaned, because `edit_file` needs their exact text. | A look-alike address or file name can still pass for another on an approval card. |
 
 ## Harness safety
 

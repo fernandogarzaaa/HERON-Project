@@ -4,7 +4,10 @@ In the v1 research preview, the main way to connect a model is a CLI you are
 already logged in to, on your own Mac, with your own subscription. Heron can
 also use an API key against an OpenAI-compatible endpoint (`[llm] base_url`).
 Heron never reads, copies, or prints a CLI token. You log in inside the CLI
-itself, before Heron ever starts it.
+itself, or press Sign in next to a model account on the Agents screen: Heron
+then starts the CLI's own login command, shows you its sign-in page, and passes
+on the code you paste. The CLI keeps the login. See
+[Agents, model accounts and teams](features/agent-teams.md).
 
 Check what is installed and logged in:
 
@@ -392,7 +395,7 @@ gives a working 200K session rather than a broken 1M one.
 - `<CLI> is logged out: run <login command>`, for example
   "Claude Code (subscription) is logged out: run `claude auth login`": run
   that command in Terminal, as the same user Heron runs as, then try again.
-  Heron never logs in for you.
+  Heron never starts a login unless you press Sign in on a model account.
 - `... reports version x.y.z, which Heron has not been tested with`: see
   [Version checks](#version-checks).
 - `the sandbox is off, so Heron won't run <CLI>`: turn the sandbox back on

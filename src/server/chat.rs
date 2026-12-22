@@ -7,18 +7,19 @@ use super::*;
 #[derive(Deserialize)]
 pub(super) struct SessionsQuery {
     archived: Option<bool>,
-    /// `true` or `1`: also list the conversations that schedules and automations made.
+    /// `true` or `1`: also list Heron's own runs.
     include_scheduled: Option<String>,
 }
 
 /// The sidebar's conversations, pinned ones first, then the most recent. A session with no saved
 /// message is left out: there is nothing in it to open. `?archived=true` lists the archived ones instead.
-/// Conversations that a schedule or an automation made are left out unless `?include_scheduled=true`;
-/// they are reached from the schedule's history.
+/// Heron's own runs (schedules, automations and work it started itself) are left out unless
+/// `?include_scheduled=true`, before the limit, so they never push out the owner's chats. The activity
+/// log shows them. The archived list holds whatever was archived, runs included.
 pub(super) async fn list_sessions(State(st): super::S, Query(q): Query<SessionsQuery>) -> super::ApiResult {
     use crate::store::SessionFlag;
     let want_archived = q.archived.unwrap_or(false);
-    let include_runs = matches!(q.include_scheduled.as_deref(), Some("true" | "1"));
+    let include_runs = want_archived || matches!(q.include_scheduled.as_deref(), Some("true" | "1"));
     let pinned = st.app.store.sessions_with_flag(SessionFlag::Pinned)?;
     let archived = st.app.store.sessions_with_flag(SessionFlag::Archived)?;
     let mut out: Vec<Value> = st
@@ -96,10 +97,13 @@ pub(super) async fn get_session(State(st): super::S, Path(id): Path<String>) -> 
     let origin = st.app.store.session_origin(&id).unwrap_or_else(|| "user".into());
     // Reasoning stays in the sealed transcript for the next model call. Clients see the answer only.
     let messages: Vec<Value> = messages.iter().map(crate::llm::Message::client_json).collect();
-    Ok(Json(json!({"id": id, "title": st.app.store.session_title(&id), "messages": messages, "busy": busy, "interrupted": interrupted, "origin": origin})))
+    Ok(Json(json!({"id": id, "title": st.app.store.session_title(&id), "messages": messages, "busy": busy, "interrupted": interrupted, "origin": origin, "team": crate::team::is_team(&st.app.store, &id)})))
 }
 
 pub(super) async fn delete_session(State(st): super::S, Path(id): Path<String>) -> super::ApiResult {
+    if crate::team::is_member(&st.app.store, &id) {
+        return Err(super::bad("This belongs to a team. Delete the team's chat instead."));
+    }
     if st.running.lock().unwrap().contains_key(&id) {
         return Err(super::ApiError(StatusCode::CONFLICT, "Stop the running reply before deleting this conversation.".into()));
     }
@@ -110,9 +114,11 @@ pub(super) async fn delete_session(State(st): super::S, Path(id): Path<String>) 
 // ---------- chat ----------
 
 pub(super) struct WebApprover {
-    state: Arc<super::ServerState>,
-    session_id: String,
-    run_id: String,
+    pub(super) state: Arc<super::ServerState>,
+    pub(super) session_id: String,
+    pub(super) run_id: String,
+    /// The bot that asks, in a team chat.
+    pub(super) bot: Option<String>,
 }
 
 #[async_trait]
@@ -128,7 +134,7 @@ impl Approver for WebApprover {
         let id = uuid::Uuid::new_v4().simple().to_string();
         let (tx, mut rx) = oneshot::channel();
         let event = json!({"type": "approval", "id": id, "tool": req.tool, "summary": req.summary, "risk": req.risk.label(), "detail": req.detail,
-            "always_rule": req.always_rule, "can_always": req.can_always(), "can_session": req.can_session(), "tainted": req.tainted});
+            "always_rule": req.always_rule, "can_always": req.can_always(), "can_session": req.can_session(), "tainted": req.tainted, "bot": self.bot});
         self.state.approvals.lock().unwrap().insert(id.clone(), super::PendingApproval { session_id: self.session_id.clone(), run_id: self.run_id.clone(), event: event.clone(), tx });
         // The approval waits on the bus, not on one connection: any client can answer it.
         app.events.publish(&self.session_id, &self.run_id, event);
@@ -180,6 +186,9 @@ pub(super) async fn chat(State(st): super::S, Json(body): Json<ChatBody>) -> std
     // Checked before anything starts: once the SSE response begins, its status can no longer change.
     if crate::risk_notice::blocks(&st.app.store) {
         return Err(super::ApiError(StatusCode::PRECONDITION_REQUIRED, "risk_notice_not_accepted".into()));
+    }
+    if let Some(id) = body.session_id.as_deref().filter(|id| crate::team::is_team(&st.app.store, id)) {
+        return super::team::message(&st, id, &message);
     }
     let route = crate::agents::route_chat(&st.app.store, body.session_id.as_deref(), &message, body.agent.as_deref()).map_err(|e| {
         let msg = e.to_string();
@@ -304,7 +313,7 @@ pub(super) async fn run_chat_turn(st: Arc<super::ServerState>, mut session: Sess
     let sid = session.id.clone();
     // Rules another Heron on this home revoked or added since this one last looked apply from here.
     st.app.reload_rules();
-    let mut agent = st.app.agent(Arc::new(WebApprover { state: st.clone(), session_id: sid.clone(), run_id: run_id.clone() }));
+    let mut agent = st.app.agent(Arc::new(WebApprover { state: st.clone(), session_id: sid.clone(), run_id: run_id.clone(), bot: None }));
     if spoken {
         agent.policy = st.app.channel_policy(crate::link::ROOM);
     }
