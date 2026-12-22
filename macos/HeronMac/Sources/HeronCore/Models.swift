@@ -1355,10 +1355,27 @@ public struct UsageDay: Sendable, Equatable, Identifiable {
 public struct UsageReport: Sendable, Equatable {
     public var days: [UsageDay]
     public var monthTokens: Int
+    /// AXIOM, the built-in token saver. nil from a core that came before it.
+    public var axiom: TokenSaver?
 
-    public init(days: [UsageDay], monthTokens: Int) {
+    public init(days: [UsageDay], monthTokens: Int, axiom: TokenSaver? = nil) {
         self.days = days
         self.monthTokens = monthTokens
+        self.axiom = axiom
+    }
+}
+
+/// Whether AXIOM is on, and the core's estimate of the tokens it kept out of requests. An estimate can be below zero:
+/// loading a tool the request turned out to need costs a step.
+public struct TokenSaver: Sendable, Equatable, Decodable {
+    public var enabled: Bool
+    public var savedToday: Int
+    public var savedMonth: Int
+
+    public init(enabled: Bool, savedToday: Int, savedMonth: Int) {
+        self.enabled = enabled
+        self.savedToday = savedToday
+        self.savedMonth = savedMonth
     }
 }
 

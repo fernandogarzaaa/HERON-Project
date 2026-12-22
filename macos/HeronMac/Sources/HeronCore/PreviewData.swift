@@ -195,6 +195,8 @@ struct PreviewData {
     var nevers: [NeverRule] = []
     /// When set, the next `removeNever` throws it (a test hook), so a screen can show a failed removal.
     var neverRemovalFailure: CoreError?
+    /// When set, the next `setAxiom` throws it (a test hook).
+    var axiomFailure: CoreError?
     /// `GET /api/ask-rules`. Empty in the sample, as on a fresh install.
     var askRules: [AskRule] = []
     /// When set, the next `connectSource` or `disconnectSource` throws it (a test hook).
@@ -396,7 +398,7 @@ struct PreviewData {
         d.usage = UsageReport(days: [
             UsageDay(day: "2026-11-18", model: "Claude Code", promptTokens: 18_400, completionTokens: 3_100),
             UsageDay(day: "2026-11-17", model: "Claude Code", promptTokens: 22_900, completionTokens: 4_800),
-        ], monthTokens: 412_000)
+        ], monthTokens: 412_000, axiom: TokenSaver(enabled: true, savedToday: 9_600, savedMonth: 143_000))
         var s = PreviewSession(id: "s-friday", title: "Friday summary", now: h(-5))
         s.append(role: "user", content: "Summarise the week for the team.", now: h(-5))
         s.append(role: "assistant", content: "Three things shipped and one is blocked on review.", now: h(-5))

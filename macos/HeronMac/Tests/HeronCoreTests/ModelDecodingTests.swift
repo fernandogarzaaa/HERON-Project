@@ -729,6 +729,10 @@ final class ModelDecodingTests: XCTestCase {
         let usage = try CoreWire.usage(Data(json.utf8))
         XCTAssertEqual(usage.monthTokens, 1234)
         XCTAssertEqual(usage.days, [UsageDay(day: "This month", model: "anthropic/claude-sonnet-5.5", promptTokens: 1000, completionTokens: 234)])
+        XCTAssertNil(usage.axiom, "a core from before the token saver")
+        let saver = #","axiom":{"enabled":true,"saved_today":900,"saved_month":-40,"month":{"tools":-60,"results":20,"history":0}}}"#
+        let with = try CoreWire.usage(Data((json.dropLast() + saver).utf8))
+        XCTAssertEqual(with.axiom, TokenSaver(enabled: true, savedToday: 900, savedMonth: -40))
     }
 
     func testSettingsJoinTheConnectionsAwarenessAndPhoneRoutes() throws {

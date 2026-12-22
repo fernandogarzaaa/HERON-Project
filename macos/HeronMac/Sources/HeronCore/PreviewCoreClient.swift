@@ -206,6 +206,9 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
     /// Makes the next `removeNever` fail with `error`, as a core that can't write `config.toml` would.
     public func failNextNeverRemoval(with error: CoreError) { with { $0.neverRemovalFailure = error } }
 
+    /// Makes the next `setAxiom` fail with `error`.
+    public func failNextAxiomChange(with error: CoreError) { with { $0.axiomFailure = error } }
+
     /// Makes the next `connectSource` or `disconnectSource` fail with `error`, as a core that can't reach a mail server would.
     public func failNextSourceChange(with error: CoreError) { with { $0.sourceFailure = error } }
     /// The next `settings()` read fails (the rows can't be refreshed after a connect).
@@ -1224,6 +1227,13 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
     }
 
     public func usage() async throws -> UsageReport { with { $0.usage } }
+    public func setAxiom(_ enabled: Bool) async throws -> UsageReport {
+        try with { d in
+            if let failure = d.axiomFailure { d.axiomFailure = nil; throw failure }
+            d.usage.axiom?.enabled = enabled
+            return d.usage
+        }
+    }
 
     // MARK: Sandbox
 

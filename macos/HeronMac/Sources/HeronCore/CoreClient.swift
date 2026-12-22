@@ -599,6 +599,7 @@ public final class CoreClient: CoreClientProtocol, Sendable {
     public func disconnectSource(id: String) async throws { try await send("DELETE", "/sources/\(segment(id))") }
 
     public func usage() async throws -> UsageReport { try CoreWire.usage(try await send("GET", "/usage")) }
+    public func setAxiom(_ enabled: Bool) async throws -> UsageReport { try CoreWire.usage(try await send("POST", "/usage", body: ["axiom": enabled])) }
 
     // MARK: Sandbox
 
