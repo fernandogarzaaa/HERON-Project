@@ -2213,6 +2213,7 @@ impl App {
         if !self.cfg().agent.ambient_context {
             crate::sources::sync_due(self).await;
             let _ = self.card_tick().await;
+            let _ = self.announce_cards();
             return;
         }
         let (store, ws, cfg) = (self.store.clone(), self.workspace.clone(), self.cfg());
@@ -2225,6 +2226,7 @@ impl App {
         if cards {
             let _ = self.card_tick().await;
         }
+        let _ = self.announce_cards();
     }
 
     /// Turn observations into lasting insights with the fast model. Opt-in, at most every six hours,

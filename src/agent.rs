@@ -1679,6 +1679,7 @@ pub(crate) mod tests {
             ("recent_activity", json!({}), LocalRead),
             ("forget", json!({"id": 1}), LocalStateWrite),
             ("task_add", json!({"title": "x"}), LocalStateWrite),
+            ("offer_work", json!({"title": "Tidy the notes", "why": "w", "brief": "b"}), LocalRead),
             ("task_list", json!({}), LocalRead),
             ("page_watch", json!({"key": "k", "phrase": "p", "page": "x"}), LocalRead),
             ("task_update", json!({"id": 1, "status": "done"}), LocalStateWrite),
