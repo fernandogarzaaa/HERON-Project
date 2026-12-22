@@ -196,6 +196,13 @@ public final class ManagedCoreClient: CoreClientProtocol, @unchecked Sendable {
     }
     public func removeAPIKey() async throws { try await current().removeAPIKey() }
     public func setAwareness(_ enabled: Bool) async throws { try await current().setAwareness(enabled) }
+    public func browserWaiting() async throws -> BrowserWaiting? { try await current().browserWaiting() }
+    public func handBrowserBack() async throws { try await current().handBrowserBack() }
+    @discardableResult
+    public func forgetBrowserSite(_ site: String) async throws -> Int { try await current().forgetBrowserSite(site) }
+    public func savedLogins() async throws -> [SavedLogin] { try await current().savedLogins() }
+    public func saveLogin(_ login: SavedLogin) async throws -> [SavedLogin] { try await current().saveLogin(login) }
+    public func deleteLogin(id: String) async throws -> [SavedLogin] { try await current().deleteLogin(id: id) }
     public func grants() async throws -> [Grant] { try await current().grants() }
     public func revokeGrant(rule: String) async throws { try await current().revokeGrant(rule: rule) }
     public func recipes() async throws -> [RecipeSummary] { try await current().recipes() }
@@ -244,6 +251,13 @@ public final class ManagedCoreClient: CoreClientProtocol, @unchecked Sendable {
         try await current().postPresence(faces: faces, faceScore: faceScore, enrollmentVersion: enrollmentVersion)
     }
     public func setLinkPaused(_ paused: Bool) async throws { try await current().setLinkPaused(paused) }
+    public func linkEnrollment() async throws -> (enrollment: LinkEnrollment?, trustVerifiedVoice: Bool) { try await current().linkEnrollment() }
+    public func enroll(face: [Float], voice: [Float], pins: IdentityModelPins) async throws -> String {
+        try await current().enroll(face: face, voice: voice, pins: pins)
+    }
+    public func deleteEnrollment() async throws { try await current().deleteEnrollment() }
+    public func setTrustVerifiedVoice(_ on: Bool) async throws { try await current().setTrustVerifiedVoice(on) }
+    public func postLookFrame(id: String, jpeg: Data) async throws { try await current().postLookFrame(id: id, jpeg: jpeg) }
     @discardableResult
     public func muteSpokenAlerts(minutes: Int) async throws -> Int64? { try await current().muteSpokenAlerts(minutes: minutes) }
 }

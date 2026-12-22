@@ -296,6 +296,9 @@ public struct SessionSummary: Sendable, Equatable, Identifiable {
 
     /// A conversation a schedule or an automation wrote. The core leaves these out of the list unless asked.
     public var isScheduledRun: Bool { origin == "schedule" || origin == "automation" }
+
+    /// Work nobody was typing for: a scheduled run, or something Heron started itself. Activity lists these.
+    public var isHeronsOwnRun: Bool { isScheduledRun || origin == "proactive" || origin == "organism" }
 }
 
 /// One run of a schedule, from `GET /api/schedules/{id}/runs`: a plain job's `job_runs` row or an automation's `runs` row.
@@ -342,14 +345,18 @@ public struct SpokenUtterance: Sendable, Equatable {
     public var endMs: Int64
     public var heronSpeaking: Bool
     public var lastPlaybackEndMs: Int64?
+    /// Face and voice scores for this phrase, once the owner is enrolled. Numbers only.
+    public var evidence: UtteranceEvidence?
 
-    public init(text: String, source: UtteranceSource, startMs: Int64, endMs: Int64, heronSpeaking: Bool = false, lastPlaybackEndMs: Int64? = nil) {
+    public init(text: String, source: UtteranceSource, startMs: Int64, endMs: Int64, heronSpeaking: Bool = false, lastPlaybackEndMs: Int64? = nil,
+                evidence: UtteranceEvidence? = nil) {
         self.text = text
         self.source = source
         self.startMs = startMs
         self.endMs = endMs
         self.heronSpeaking = heronSpeaking
         self.lastPlaybackEndMs = lastPlaybackEndMs
+        self.evidence = evidence
     }
 }
 
@@ -1348,5 +1355,79 @@ public struct UsageReport: Sendable, Equatable {
     public init(days: [UsageDay], monthTokens: Int) {
         self.days = days
         self.monthTokens = monthTokens
+    }
+}
+
+// MARK: Browser handoff and saved logins
+
+/// What a run in the browser is waiting for the owner to do. Heron never does these itself.
+public enum BrowserWaitReason: String, Sendable, Equatable, CaseIterable {
+    case captcha
+    case twoFactor = "two_factor"
+    case passkey
+    case signIn = "sign_in"
+
+    /// "a CAPTCHA", "a two-factor code", …, as the core words it.
+    public var label: String {
+        switch self {
+        case .captcha: "a CAPTCHA"
+        case .twoFactor: "a two-factor code"
+        case .passkey: "a passkey or security key"
+        case .signIn: "a sign-in"
+        }
+    }
+}
+
+/// A run waiting for the owner in Heron's browser (`GET /api/browser/waiting`, the `browser_waiting` event).
+public struct BrowserWaiting: Sendable, Equatable {
+    public var sessionID: String
+    public var reason: BrowserWaitReason
+    /// The page's host, such as `github.com`. Empty when the page had none.
+    public var site: String
+    public var since: Int
+
+    public init(sessionID: String, reason: BrowserWaitReason, site: String, since: Int) {
+        self.sessionID = sessionID
+        self.reason = reason
+        self.site = site
+        self.since = since
+    }
+}
+
+/// Where a saved login's secret is kept. The app never sees the secret.
+public enum SavedLoginVault: Sendable, Equatable {
+    case keychain(service: String, account: String?)
+    case onePassword(item: String, vault: String?)
+
+    public var source: String {
+        switch self {
+        case .keychain: "Keychain"
+        case .onePassword: "1Password"
+        }
+    }
+
+    /// The item's name in its vault.
+    public var item: String {
+        switch self {
+        case .keychain(let service, _): service
+        case .onePassword(let item, _): item
+        }
+    }
+}
+
+/// A login the owner saved for one https site (`GET /api/logins`). Heron types it only on that site.
+public struct SavedLogin: Sendable, Equatable, Identifiable {
+    /// The id the model names, such as `work-github`.
+    public var id: String
+    public var label: String
+    /// `https://host[:port]`, from the wire's `site.origin`.
+    public var site: String
+    public var vault: SavedLoginVault
+
+    public init(id: String, label: String, site: String, vault: SavedLoginVault) {
+        self.id = id
+        self.label = label
+        self.site = site
+        self.vault = vault
     }
 }

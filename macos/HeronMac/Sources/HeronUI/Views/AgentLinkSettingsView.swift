@@ -20,9 +20,7 @@ struct AgentLinkTab: View {
             switchRow
             if link.isOn {
                 stateRow
-                Text(AgentLinkStore.notEnrolledLine)
-                    .font(HeronFont.callout).foregroundStyle(theme.outside)
-                    .fixedSize(horizontal: false, vertical: true)
+                identityRow
             }
             if !link.missingPermissions.isEmpty { missingRow }
             if link.isOn && link.screenRecordingOff { meetRuleRow }
@@ -74,6 +72,61 @@ struct AgentLinkTab: View {
             }
         }
     }
+
+    private var identity: IdentityStore { link.identity }
+
+    /// Enrollment (agent-link.md §7): enroll, re-enroll when stale, delete, and "Trust my verified voice".
+    private var identityRow: some View {
+        VStack(alignment: .leading, spacing: Spacing.s2) {
+            Text(identity.statusLine)
+                .font(HeronFont.callout)
+                .foregroundStyle(identity.isEnrolled && !identity.needsReenroll ? theme.ink2 : theme.outside)
+                .fixedSize(horizontal: false, vertical: true)
+            switch identity.step {
+            case .idle:
+                EmptyView()
+            case .face(let collected):
+                Text("Look at the camera… (\(collected) of \(EnrollmentSession.minimumFaces))")
+                    .font(HeronFont.callout).foregroundStyle(theme.ink)
+            case .sentence(let index, let text):
+                VStack(alignment: .leading, spacing: Spacing.s1) {
+                    Text("Read aloud (\(index + 1) of \(EnrollmentSession.sentences.count)):").font(HeronFont.callout).foregroundStyle(theme.ink2)
+                    Text("“\(text)”").foregroundStyle(theme.ink).fixedSize(horizontal: false, vertical: true)
+                    Button("Done reading") { Task { await identity.finishSentence() } }.buttonStyle(HButtonStyle(.secondary))
+                }
+            case .saving:
+                Text("Saving…").font(HeronFont.callout).foregroundStyle(theme.ink2)
+            case .failed(let reason):
+                Text(reason).font(HeronFont.callout).foregroundStyle(theme.danger).fixedSize(horizontal: false, vertical: true)
+            }
+            if identity.unavailable == nil {
+                HStack(spacing: Spacing.s2) {
+                    if identity.step == .idle || isFailed {
+                        Button(identity.isEnrolled ? "Re-enroll" : "Enroll my face and voice") { identity.beginEnrollment() }
+                            .buttonStyle(HButtonStyle(identity.needsReenroll || !identity.isEnrolled ? .primary : .secondary))
+                    } else {
+                        Button("Cancel") { identity.cancelEnrollment() }.buttonStyle(HButtonStyle(.secondary))
+                    }
+                    if identity.isEnrolled {
+                        Button("Delete my face and voice data") { Task { await identity.deleteEnrollment() } }
+                            .buttonStyle(HButtonStyle(.link))
+                    }
+                }
+            }
+            if identity.isEnrolled {
+                Toggle("Trust my verified voice", isOn: Binding(get: { identity.trustVerifiedVoice },
+                                                                 set: { on in Task { await identity.setTrustVerifiedVoice(on) } }))
+                    .disabled(!identity.canTrustVerifiedVoice && !identity.trustVerifiedVoice)
+                Text(identity.measuredRates ?? "Off until this Mac's false-accept and false-reject rates have been measured.")
+                    .font(HeronFont.foot).foregroundStyle(theme.ink2).fixedSize(horizontal: false, vertical: true)
+            }
+            if let error = identity.error {
+                Text(error).font(HeronFont.callout).foregroundStyle(theme.danger).fixedSize(horizontal: false, vertical: true)
+            }
+        }
+    }
+
+    private var isFailed: Bool { if case .failed = identity.step { true } else { false } }
 
     private var missingRow: some View {
         VStack(alignment: .leading, spacing: Spacing.s2) {

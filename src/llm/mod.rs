@@ -35,6 +35,32 @@ pub struct Message {
     /// Not stored and not sent on the OpenAI wire.
     #[serde(skip)]
     pub cache_prefix: Option<usize>,
+    /// Images sent with this message (one camera frame, [`crate::link::look`]). Never serialized, so
+    /// a frame is never written to `heron.db`, a backup or a compaction summary.
+    #[serde(skip)]
+    pub images: Vec<ImagePart>,
+}
+
+/// One image for the model, in memory only.
+#[derive(Clone, PartialEq, Default)]
+pub struct ImagePart {
+    pub mime: String,
+    pub data: Vec<u8>,
+}
+
+impl std::fmt::Debug for ImagePart {
+    /// The bytes are never printed, so a frame cannot reach a log through `{:?}`.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "ImagePart({}, {} bytes)", self.mime, self.data.len())
+    }
+}
+
+impl ImagePart {
+    /// `data:<mime>;base64,...`, as the OpenAI-compatible wire takes it.
+    pub fn data_url(&self) -> String {
+        use base64::Engine;
+        format!("data:{};base64,{}", self.mime, base64::engine::general_purpose::STANDARD.encode(&self.data))
+    }
 }
 
 /// One Anthropic thinking block, either plain (with the signature required to replay it) or redacted.
@@ -92,16 +118,16 @@ pub struct FunctionCall {
 
 impl Message {
     pub fn system(s: impl Into<String>) -> Self {
-        Message { role: "system".into(), content: Some(s.into()), tool_calls: vec![], tool_call_id: None, thinking: vec![], cache_prefix: None }
+        Message { role: "system".into(), content: Some(s.into()), tool_calls: vec![], tool_call_id: None, thinking: vec![], cache_prefix: None, images: vec![] }
     }
     pub fn user(s: impl Into<String>) -> Self {
-        Message { role: "user".into(), content: Some(s.into()), tool_calls: vec![], tool_call_id: None, thinking: vec![], cache_prefix: None }
+        Message { role: "user".into(), content: Some(s.into()), tool_calls: vec![], tool_call_id: None, thinking: vec![], cache_prefix: None, images: vec![] }
     }
     pub fn assistant(s: impl Into<String>) -> Self {
-        Message { role: "assistant".into(), content: Some(s.into()), tool_calls: vec![], tool_call_id: None, thinking: vec![], cache_prefix: None }
+        Message { role: "assistant".into(), content: Some(s.into()), tool_calls: vec![], tool_call_id: None, thinking: vec![], cache_prefix: None, images: vec![] }
     }
     pub fn tool(id: impl Into<String>, s: impl Into<String>) -> Self {
-        Message { role: "tool".into(), content: Some(s.into()), tool_calls: vec![], tool_call_id: Some(id.into()), thinking: vec![], cache_prefix: None }
+        Message { role: "tool".into(), content: Some(s.into()), tool_calls: vec![], tool_call_id: Some(id.into()), thinking: vec![], cache_prefix: None, images: vec![] }
     }
     pub fn text(&self) -> &str {
         self.content.as_deref().unwrap_or("")
@@ -496,7 +522,7 @@ impl Llm for DemoLlm {
 
 /// Deterministic scripted model for tests and offline demos.
 pub struct ScriptedLlm {
-    responses: std::sync::Mutex<std::collections::VecDeque<Message>>,
+    pub(crate) responses: std::sync::Mutex<std::collections::VecDeque<Message>>,
     pub requests: std::sync::Mutex<Vec<ChatRequest>>,
 }
 
@@ -513,6 +539,7 @@ impl ScriptedLlm {
             tool_call_id: None,
             thinking: vec![],
             cache_prefix: None,
+            images: vec![],
         }
     }
 }
