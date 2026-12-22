@@ -62,3 +62,10 @@ read it. The whole run is one entry to undo.
 **Limits.** When an account reaches its usage limit, another account on the
 computer stands in, the chat says so, and the bot returns to its own account once
 the limit is over.
+
+**Its own copy of the project.** `POST /api/teams` with `"copy": true` gives the whole
+team one [copy of the project](project-copies.md), so several teams can work at once
+and your files stay as they are. The copy belongs to the team chat: look at the
+changes and bring them in with `heron copy`, using the chat's id. It starts from the
+last commit, and Heron says in the chat when files you have not committed are missing.
+If a copy can't be made, the team does not start and you are told why.
