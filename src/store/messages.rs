@@ -115,7 +115,7 @@ impl Store {
         let db = self.read();
         let mut st = db.prepare(
             "SELECT s.id, s.title, s.created_at, s.updated_at, (SELECT COUNT(*) FROM messages m WHERE m.session_id=s.id), s.origin
-             FROM sessions s WHERE s.origin <> 'team' AND (?2 = 1 OR s.origin NOT IN ('schedule', 'automation')) ORDER BY s.updated_at DESC LIMIT ?1",
+             FROM sessions s WHERE s.origin <> 'team' AND (?2 = 1 OR s.origin NOT IN ('schedule', 'automation', 'proactive', 'organism')) ORDER BY s.updated_at DESC LIMIT ?1",
         )?;
         let v = st
             .query_map(params![limit as i64, include_runs as i64], |r| Ok(SessionInfo { id: r.get(0)?, title: r.get(1)?, created_at: r.get(2)?, updated_at: r.get(3)?, messages: r.get(4)?, origin: r.get(5)? }))?

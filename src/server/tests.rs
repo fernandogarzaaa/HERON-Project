@@ -5111,15 +5111,17 @@ use super::voice::MAX_SPEAK_CHARS;
     }
 
     #[tokio::test]
-    async fn sidebar_hides_scheduled_sessions() {
+    async fn sidebar_hides_herons_own_runs() {
         let h = harness(scripted(vec![]), true, |_| {}).await;
         let chat = saved_session(&h, "Prep my day");
         let card = run_session(&h, "proactive", "Do it from a card");
+        run_session(&h, "organism", "Tidy the notes");
         run_session(&h, "schedule", "⏰ Morning digest");
         run_session(&h, "automation", "⚙ Inbox sweep");
-        let listed = ids(&h.json("GET", "/sessions", Value::Null).await);
-        assert_eq!(listed.len(), 2, "{listed:?}");
-        assert!(listed.contains(&chat) && listed.contains(&card), "the owner's chats and cards they started stay: {listed:?}");
+        assert_eq!(ids(&h.json("GET", "/sessions", Value::Null).await), vec![chat], "chat history holds only the owner's chats");
+        assert_eq!(ids(&h.json("GET", "/sessions?include_scheduled=true", Value::Null).await).len(), 5);
+        h.app.store.set_session_flag(&card, crate::store::SessionFlag::Archived, true).unwrap();
+        assert_eq!(ids(&h.json("GET", "/sessions?archived=true", Value::Null).await), vec![card], "an archived run can still be found");
     }
 
     #[tokio::test]
@@ -5128,7 +5130,8 @@ use super::voice::MAX_SPEAK_CHARS;
         let chat = saved_session(&h, "Prep my day");
         h.app.store.with_conn(|c| Ok(c.execute("UPDATE sessions SET updated_at = updated_at - 1000 WHERE id=?", [&chat])?)).unwrap();
         for n in 0..600 {
-            h.app.store.create_session(&format!("⏰ run {n}"), "schedule").unwrap();
+            let origin = ["schedule", "automation", "proactive", "organism"][n % 4];
+            h.app.store.create_session(&format!("run {n}"), origin).unwrap();
         }
         assert_eq!(ids(&h.json("GET", "/sessions", Value::Null).await), vec![chat]);
     }

@@ -141,8 +141,6 @@ public final class ChatStore {
     /// Shown under "Archived" in the sidebar once opened.
     public private(set) var archivedSessions: [SessionSummary] = []
     public private(set) var showsArchived = false
-    /// "Show scheduled runs": lists the conversations that schedules and automations made, which the core leaves out by default.
-    public private(set) var showsScheduled = false
     /// Select mode in the sidebar: rows toggle in and out of `selectedIDs` instead of opening.
     public private(set) var isSelecting = false
     public private(set) var selectedIDs: Set<String> = []
@@ -203,10 +201,16 @@ public final class ChatStore {
         self.now = now
     }
 
-    public var title: String { sessions.first { $0.id == currentSessionID }?.title ?? "New conversation" }
+    public var title: String {
+        if let listed = sessions.first(where: { $0.id == currentSessionID }) { return listed.title }
+        // A scheduled run is not in the list, so its name comes from the conversation itself.
+        if let opened, opened.id == currentSessionID, !opened.title.isEmpty { return opened.title }
+        return "New conversation"
+    }
+    @ObservationIgnored private var opened: (id: String, title: String)?
 
-    /// The owner's own conversations: everything that was not heard at the desk.
-    public var conversations: [SessionSummary] { sessions.filter { !$0.isHeardAtTheDesk } }
+    /// The owner's own conversations: not heard at the desk, and not a run of Heron's own (Activity lists those).
+    public var conversations: [SessionSummary] { sessions.filter { !$0.isHeardAtTheDesk && !$0.isHeronsOwnRun } }
     /// Talk and hands-free sessions. They are outside content and stay out of the owner's conversations.
     public var heardAtDesk: [SessionSummary] { sessions.filter(\.isHeardAtTheDesk) }
     public var canSend: Bool { !readOnlyTranscript && !composer.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && (!isRunning || team != nil) && liveApproval == nil }
@@ -242,7 +246,7 @@ public final class ChatStore {
     }
 
     public func loadSessions() async {
-        do { sessions = try await client.sessions(includeScheduled: showsScheduled) } catch { loadState = .failed(describe(error)) }
+        do { sessions = try await client.sessions(includeScheduled: false) } catch { loadState = .failed(describe(error)) }
     }
 
     // MARK: Sidebar actions
@@ -250,11 +254,6 @@ public final class ChatStore {
     public func toggleArchived() async {
         showsArchived.toggle()
         if showsArchived { await loadArchived() }
-    }
-
-    public func toggleScheduled() async {
-        showsScheduled.toggle()
-        await loadSessions()
     }
 
     // MARK: Select mode and bulk delete
@@ -396,6 +395,7 @@ public final class ChatStore {
                 projectBindingKnown = true
                 projectError = nil
             } catch { projectError = describe(error) }
+            opened = (id, detail.title)
             currentSessionID = id
             currentRunID = nil
             readOnlyTranscript = detail.isScheduledRun || readOnly == true
