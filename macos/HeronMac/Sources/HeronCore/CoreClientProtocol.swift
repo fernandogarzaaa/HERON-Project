@@ -8,6 +8,8 @@ public protocol CoreClientProtocol: Sendable {
     func evolution(_ request: EvolutionRequest) async throws -> Data
     /// Bot teams and the model accounts they run on (`TeamRequest` names the routes).
     func teams(_ request: TeamRequest) async throws -> Data
+    /// The agents' office and their looks.
+    func office(_ request: OfficeRequest) async throws -> Data
     /// What the endpoint line said. `backgroundOwner == false` shows the "another Heron" banner.
     var endpoint: CoreEndpoint { get }
 
@@ -234,6 +236,10 @@ public extension CoreClientProtocol {
     /// An edit that leaves the agent on the model account it has.
     func editAgent(id: String, instructions: String, ceiling: PermissionMode, voice: AgentVoice?, model: String?) async throws -> NamedAgent {
         try await editAgent(id: id, instructions: instructions, ceiling: ceiling, voice: voice, model: model, account: nil)
+    }
+
+    func office(_ request: OfficeRequest) async throws -> Data {
+        throw CoreError.failed("This client does not have an office.")
     }
 
     func teams(_ request: TeamRequest) async throws -> Data {

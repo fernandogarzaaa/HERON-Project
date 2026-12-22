@@ -1,0 +1,35 @@
+# Temporary: builds the Mac office quickly and keeps pictures of it. Removed before this branch merges.
+name: Office pictures
+on:
+  push:
+    branches: [claude/project-thread-yhf5jg]
+    paths: ["macos/HeronMac/**", ".github/workflows/office-pictures.yml"]
+permissions:
+  contents: read
+concurrency:
+  group: office-pictures
+  cancel-in-progress: true
+jobs:
+  pictures:
+    runs-on: macos-15
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo xcode-select --switch /Applications/Xcode_26.3.app/Contents/Developer
+      - name: Build
+        run: |
+          set -o pipefail
+          swift build --build-tests --package-path macos/HeronMac 2>&1 | tee build.log | grep -E "error|warning: (var|unused|imm)|Compiling|Build" | tail -60
+      - name: Errors
+        if: failure()
+        run: grep -E "error:" build.log | sort -u | head -80
+      - name: Test and photograph
+        env:
+          HERON_PROOF_DIR: ${{ github.workspace }}/pictures
+        run: swift test --skip-build --package-path macos/HeronMac --filter "OfficeTests|ScreenStoreTests"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: office-pictures
+          path: pictures
+          if-no-files-found: ignore

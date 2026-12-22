@@ -1,0 +1,507 @@
+import SceneKit
+import simd
+import HeronCore
+
+/// The whole scene: the room, the agents in it and the camera. It is told what each agent is doing and never decides that
+/// itself. `frame` moves everything on by a moment; nothing happens between calls.
+@MainActor
+final class OfficeStage {
+    static let most = 12
+    private static let size: Float = 1.22
+
+    /// A name over a head, measured from the top left of the view.
+    struct Tag: Equatable {
+        var id: String
+        var name: String
+        var says: String
+        var state: OfficeNow.State
+        var outside: Bool
+        var chosen: Bool
+        /// Above the head. nil while it is out of view.
+        var point: CGPoint?
+        /// Greater is nearer.
+        var near: Float
+    }
+
+    let scene = SCNScene()
+    let camera = SCNNode()
+    private(set) var room: OfficeRoom
+    private(set) var picked: String?
+    private(set) var night: Bool
+    var still: Bool { didSet { stale = true } }
+    /// Something changed that has not been drawn.
+    private(set) var stale = true
+
+    private var rows = 2
+    private var now = OfficeNow()
+    private var people: [Person] = []
+    private var time: Float = 0
+    private var view = View(), aim = View()
+    private var size = CGSize(width: 1, height: 1)
+    private var base: Float = 24
+    private let sun = SCNNode()
+    private var confetti: [Bit] = []
+
+    private struct View {
+        var yaw: Float = 0.5, pitch: Float = 0.62, zoom: Float = 1
+        var at = SIMD3<Float>(0, 0.55, 0)
+        /// How far the middle moves left to make room for the card, as a share of the width.
+        var shift: Float = 0
+    }
+
+    private struct Bit {
+        var node: SCNNode
+        var life: Float
+        var speed: SIMD3<Float>
+        var turn: SIMD3<Float>
+    }
+
+    private final class Person {
+        let id: String
+        var agent: OfficeNow.Agent
+        var body: OfficeCharacter
+        let halo: SCNNode
+        var things = SCNNode()
+        var lid = SCNNode()
+        var desk = 0
+        var dressed: AgentLook
+        var spot: OfficeSpot?
+        var path: [SIMD2<Float>] = []
+        var at = SIMD2<Float>()
+        var yaw: Float = 0
+        var since: Float = 0
+        var movesAt: Float = 0
+        var walks = false
+        /// Showing off a new look until then.
+        var showsOffUntil: Float = 0
+
+        init(agent: OfficeNow.Agent, body: OfficeCharacter, halo: SCNNode) {
+            id = agent.id
+            self.agent = agent
+            self.body = body
+            self.halo = halo
+            dressed = agent.look
+        }
+    }
+
+    init(night: Bool, still: Bool) {
+        self.night = night
+        self.still = still
+        room = OfficeRoom(rows: 2, night: night)
+        let lens = SCNCamera()
+        lens.projectionDirection = .vertical
+        lens.fieldOfView = 26
+        lens.zNear = 0.5
+        lens.zFar = 90
+        camera.camera = lens
+        scene.rootNode.addChildNode(camera)
+        let light = SCNLight()
+        light.type = .directional
+        light.castsShadow = true
+        light.shadowMode = .forward
+        light.shadowMapSize = CGSize(width: 2048, height: 2048)
+        light.shadowRadius = 3
+        light.shadowSampleCount = 16
+        light.shadowBias = 2
+        light.shadowColor = NSColor.black
+        light.automaticallyAdjustsShadowProjection = false
+        light.orthographicScale = 12
+        light.zNear = 1
+        light.zFar = 40
+        sun.light = light
+        scene.rootNode.addChildNode(sun)
+        settle()
+        view = aim
+        if !still { view.zoom = 0.72; view.yaw = 0.95 }
+    }
+
+    // MARK: The room
+
+    private func settle() {
+        scene.rootNode.addChildNode(room.node)
+        sun.light?.color = OfficeColor(night ? 0xB9CCF2 : 0xFFF3DF).nsColor
+        sun.light?.intensity = CGFloat((night ? 0.9 : 1.75) / Float.pi * 1000)
+        let middle = SIMD3<Float>(0, 0, (OfficeRoom.back + room.front) / 2)
+        sun.simdPosition = SIMD3(5.5, 12, room.front + 3)
+        sun.simdLook(at: middle)
+        room.show(now.board)
+        fit()
+    }
+
+    private func rebuild() {
+        room.node.removeFromParentNode()
+        room = OfficeRoom(rows: rows, night: night)
+        settle()
+        for p in people {
+            p.spot = nil
+            p.path = []
+            p.body.root.removeFromParentNode()
+            p.body = makeBody(p.agent.look, id: p.id)
+            furnish(p)
+            place(p)
+        }
+    }
+
+    func setNight(_ night: Bool) {
+        guard night != self.night else { return }
+        self.night = night
+        rebuild()
+    }
+
+    // MARK: Who is here
+
+    func update(_ next: OfficeNow) {
+        now = next
+        let shown = Array(next.agents.prefix(Self.most))
+        let needed = max(2, (shown.count + OfficeRoom.deskColumns.count - 1) / OfficeRoom.deskColumns.count)
+        if needed != rows {
+            rows = needed
+            rebuild()
+        }
+        for p in people where !shown.contains(where: { $0.id == p.id }) {
+            for node in [p.body.root, p.halo, p.things] { node.removeFromParentNode() }
+        }
+        people.removeAll { p in !shown.contains { $0.id == p.id } }
+        for agent in shown {
+            let p: Person
+            if let known = people.first(where: { $0.id == agent.id }) {
+                p = known
+                let before = p.agent.state
+                p.agent = agent
+                if before != agent.state {
+                    p.since = time
+                    if agent.state == .done && before != .idle { celebrate(p) }
+                }
+                if p.dressed != agent.look {
+                    p.dressed = agent.look
+                    p.body.root.removeFromParentNode()
+                    p.body = makeBody(agent.look, id: agent.id)
+                    furnish(p)
+                    p.showsOffUntil = time + 1.4
+                }
+            } else {
+                let halo = OfficeRoom.disc(inner: 0.36, outer: 0.43, .chosen)
+                halo.isHidden = true
+                scene.rootNode.addChildNode(halo)
+                p = Person(agent: agent, body: makeBody(agent.look, id: agent.id), halo: halo)
+                p.desk = (0..<room.desks.count).first { i in !people.contains { $0.desk == i } } ?? 0
+                people.append(p)
+                furnish(p)
+            }
+            place(p)
+        }
+        if let picked, !people.contains(where: { $0.id == picked }) { select(nil) }
+        room.show(next.board)
+        stale = true
+    }
+
+    private func makeBody(_ look: AgentLook, id: String) -> OfficeCharacter {
+        let body = OfficeCharacter(look, night: night)
+        body.root.name = "agent:" + id
+        body.root.simdScale = SIMD3(repeating: Self.size)
+        scene.rootNode.addChildNode(body.root)
+        return body
+    }
+
+    /// The agent's own thing on its desk, and the light of its screen.
+    private func furnish(_ p: Person) {
+        p.things.removeFromParentNode()
+        p.things = SCNNode()
+        let desk = room.desks[p.desk], own = OfficeCharacter.trinket(p.agent.look.desk, night: night)
+        own.simdPosition = desk.item
+        p.lid = OfficeRoom.disc(inner: 0, outer: 0.05, OfficeColor(0x7FD6EE))
+        p.lid.simdPosition = SIMD3(desk.screen.x, 0.87, desk.screen.y + 0.132)
+        p.lid.simdOrientation = simd_quatf(angle: 0.25, axis: SIMD3(1, 0, 0))
+        p.lid.isHidden = true
+        p.things.addChildNode(own)
+        p.things.addChildNode(p.lid)
+        scene.rootNode.addChildNode(p.things)
+    }
+
+    // MARK: Where everyone goes
+
+    private func isAtDeskWork(_ state: OfficeNow.State) -> Bool { [.working, .thinking, .talking, .error].contains(state) }
+
+    private func free(_ spots: [OfficeSpot], for p: Person) -> [OfficeSpot] {
+        spots.filter { spot in !people.contains { $0 !== p && $0.spot == spot } }
+    }
+
+    private func place(_ p: Person) {
+        let state = p.agent.state, desk = room.desks[p.desk].spot
+        if state == .waiting {
+            if !stands(p, in: room.waits) { send(p, to: free(room.waits, for: p).first ?? desk) }
+        } else if p.agent.team, [.working, .thinking, .talking, .listening].contains(state) {
+            if !stands(p, in: room.seats) { send(p, to: free(room.seats, for: p).first ?? desk) }
+        } else if isAtDeskWork(state) {
+            send(p, to: desk)
+        } else if state == .done, p.spot != nil {
+            p.movesAt = time + 6
+        } else if !stands(p, in: room.rests) {
+            rest(p)
+        }
+    }
+
+    private func stands(_ p: Person, in spots: [OfficeSpot]) -> Bool {
+        guard let spot = p.spot else { return false }
+        return spots.contains(spot)
+    }
+
+    private func rest(_ p: Person) {
+        let open = free(room.rests, for: p).filter { $0 != p.spot }
+        p.movesAt = time + Float.random(in: 22...62)
+        guard !open.isEmpty else { return send(p, to: room.desks[p.desk].spot) }
+        // The first place is always the same for the same agent.
+        send(p, to: p.spot == nil ? open[OfficeHash.of(p.id) % open.count] : open.randomElement() ?? open[0])
+    }
+
+    private func send(_ p: Person, to spot: OfficeSpot) {
+        guard p.spot != spot else { return }
+        let left = p.spot
+        p.spot = spot
+        if left == nil || still {
+            p.at = spot.at
+            p.yaw = spot.yaw
+            p.path = []
+            return
+        }
+        var path: [SIMD2<Float>] = [], start = p.at
+        if let left, left.sits, p.path.isEmpty {
+            start = left.from
+            path.append(start)
+        }
+        path += room.paths.way(from: start, to: spot.from)
+        if spot.sits { path.append(spot.from) }
+        path.append(spot.at)
+        p.path = path
+    }
+
+    // MARK: Choosing, and the camera
+
+    /// `card` is the share of the view's width the open card covers.
+    func select(_ id: String?, card: CGFloat = 0) {
+        picked = people.contains { $0.id == id } ? id : nil
+        if picked == nil {
+            aim.at = home
+            aim.zoom = 1
+            aim.shift = 0
+        } else {
+            aim.zoom = max(aim.zoom, min(2.1, base / 12))
+            aim.shift = Float(card) / 2
+        }
+        stale = true
+    }
+
+    private var home: SIMD3<Float> { SIMD3(0, 0.55, (OfficeRoom.back + room.front) / 2) }
+
+    func turn(yaw: Float, pitch: Float) {
+        aim.yaw = min(1.35, max(-0.15, aim.yaw - yaw))
+        aim.pitch = min(1.15, max(0.3, aim.pitch + pitch))
+        stale = true
+    }
+
+    func zoom(by factor: Float) {
+        aim.zoom = min(3.2, max(1, aim.zoom * factor))
+        stale = true
+    }
+
+    func resize(_ size: CGSize) {
+        guard size.width > 1, size.height > 1, size != self.size else { return }
+        self.size = size
+        fit()
+    }
+
+    /// Steps back until the whole room is in view.
+    private func fit() {
+        var v = View()
+        v.at = home
+        var corners: [SIMD3<Float>] = []
+        for x in [OfficeRoom.left, OfficeRoom.right] {
+            for z in [OfficeRoom.back, room.front] {
+                corners.append(SIMD3(x, -0.3, z))
+                corners.append(SIMD3(x, x == OfficeRoom.left || z == OfficeRoom.back ? OfficeRoom.height : 0, z))
+            }
+        }
+        base = 12
+        while base < 80 {
+            let lens = Lens(v, distance: base, aspect: aspect)
+            let all = corners.allSatisfy { corner in
+                let p = lens.project(corner)
+                return abs(p.x) <= 0.96 && p.y <= 0.93 && p.y >= -0.95
+            }
+            if all { break }
+            base += 0.5
+        }
+        if picked == nil { aim.at = home }
+        stale = true
+    }
+
+    private var aspect: Float { Float(size.width / max(1, size.height)) }
+
+    /// The camera as numbers, so names can be placed without asking the renderer.
+    private struct Lens {
+        let eye: SIMD3<Float>, right: SIMD3<Float>, up: SIMD3<Float>, back: SIMD3<Float>
+        let tall: Float, aspect: Float
+
+        init(_ v: View, distance: Float, aspect: Float) {
+            back = SIMD3(sin(v.yaw) * cos(v.pitch), sin(v.pitch), cos(v.yaw) * cos(v.pitch))
+            right = simd_normalize(simd_cross(SIMD3(0, 1, 0), back))
+            up = simd_cross(back, right)
+            tall = tan(26 * Float.pi / 360)
+            self.aspect = aspect
+            let sideways = right * (v.shift * 2 * tall * aspect * distance)
+            eye = v.at + sideways + back * distance
+        }
+
+        var transform: simd_float4x4 {
+            simd_float4x4(SIMD4(right, 0), SIMD4(up, 0), SIMD4(back, 0), SIMD4(eye, 1))
+        }
+
+        /// x and y from -1 to 1 inside the view; z is the distance.
+        func project(_ p: SIMD3<Float>) -> SIMD3<Float> {
+            let d = p - eye, away = max(0.01, -simd_dot(d, back))
+            return SIMD3(simd_dot(d, right) / (away * tall * aspect), simd_dot(d, up) / (away * tall), away)
+        }
+    }
+
+    // MARK: Time
+
+    /// True while someone walks or the view moves, when it should be drawn as often as possible.
+    var isBusy: Bool {
+        let moving = abs(view.zoom - aim.zoom) + abs(view.yaw - aim.yaw) + simd_distance(view.at, aim.at)
+        return moving > 0.01 || !confetti.isEmpty || people.contains { $0.walks }
+    }
+
+    func frame(_ dt: Float, date: Date = Date()) {
+        time += dt
+        SCNTransaction.begin()
+        SCNTransaction.animationDuration = 0
+        let speaker = people.first { $0.agent.team && [.working, .thinking, .talking].contains($0.agent.state) }
+        for p in people { live(p, dt, speaker) }
+        if let picked, let p = people.first(where: { $0.id == picked }) { aim.at = SIMD3(p.at.x, 0.75, p.at.y) }
+        let k: Float = still ? 1 : 1 - exp(-5 * dt)
+        view.yaw += (aim.yaw - view.yaw) * k
+        view.pitch += (aim.pitch - view.pitch) * k
+        view.zoom += (aim.zoom - view.zoom) * k
+        view.shift += (aim.shift - view.shift) * k
+        view.at += (aim.at - view.at) * k
+        camera.simdTransform = Lens(view, distance: base / view.zoom, aspect: aspect).transform
+        room.step(time: time, waiting: people.contains { $0.agent.state == .waiting }, still: still, date: date)
+        fly(dt)
+        SCNTransaction.commit()
+        stale = false
+    }
+
+    private func pose(_ p: Person) -> OfficePose {
+        switch p.agent.state {
+        case .working: .type
+        case .thinking: .think
+        case .talking: .talk
+        case .listening: .listen
+        case .waiting: .wave
+        case .error: .slump
+        case .done: time - p.since > 4 ? .stand : .cheer
+        case .idle: p.spot?.pose ?? .stand
+        }
+    }
+
+    private func live(_ p: Person, _ dt: Float, _ speaker: Person?) {
+        let state = p.agent.state, free = state == .idle || state == .done
+        if free && !still && p.path.isEmpty && time > p.movesAt && p.id != picked { rest(p) }
+        guard let spot = p.spot else { return }
+        var target = spot.yaw, walking = false
+        var left = dt * (state == .waiting ? 2.3 : 1.55)
+        while let next = p.path.first, left > 0 {
+            let way = next - p.at, far = simd_length(way)
+            walking = true
+            if far > 0.02 { target = atan2(way.x, way.y) }
+            if far <= left {
+                p.at = next
+                left -= far
+                p.path.removeFirst()
+            } else {
+                p.at += way / far * left
+                left = 0
+            }
+        }
+        var pose = self.pose(p)
+        if !walking {
+            if state == .listening, let speaker, speaker !== p { target = atan2(speaker.at.x - p.at.x, speaker.at.y - p.at.y) }
+            else if pose == .talk && p.agent.team { target = spot.yaw + sin(time * 0.6) * 0.35 }
+            else if free && p.id == picked && !spot.sits { target = view.yaw }
+            if pose == .type && !spot.sits { pose = .stand }
+            if time < p.showsOffUntil && free { pose = .cheer }
+        } else {
+            pose = .walk
+        }
+        p.walks = walking
+        if still {
+            p.yaw = target
+        } else {
+            let apart = atan2(sin(target - p.yaw), cos(target - p.yaw))
+            p.yaw += apart * (1 - exp(-9 * dt))
+        }
+        p.body.root.simdPosition = SIMD3(p.at.x, 0.02, p.at.y)
+        p.body.root.simdOrientation = simd_quatf(angle: p.yaw, axis: SIMD3(0, 1, 0))
+        p.body.step(pose, seated: !walking && spot.sits && pose != .cheer, time: time, dt: dt, still: still)
+        p.lid.isHidden = walking || state == .error || !isAtDeskWork(state) || spot != room.desks[p.desk].spot
+        let ring: OfficeColor? = state == .waiting ? .gold : state == .error ? .red
+            : p.agent.outside && state != .idle ? .violet : p.id == picked ? .chosen : nil
+        p.halo.isHidden = ring == nil
+        p.halo.simdPosition = SIMD3(p.at.x, 0.055, p.at.y)
+        if let ring { p.halo.geometry?.firstMaterial?.diffuse.contents = ring.nsColor }
+    }
+
+    // MARK: Confetti
+
+    private func celebrate(_ p: Person) {
+        guard !still else { return }
+        let paint: [OfficeColor] = [.slate, .sky, .lagoon, .reed, .rose, .clay]
+        for i in 0..<30 where confetti.count < 90 {
+            let plane = SCNPlane(width: 0.07, height: 0.1)
+            plane.materials = [OfficeLight.flat(paint[i % paint.count])]
+            let node = SCNNode(geometry: plane)
+            node.castsShadow = false
+            node.simdPosition = SIMD3(p.at.x, 1.25, p.at.y)
+            scene.rootNode.addChildNode(node)
+            let a = Float.random(in: 0...(2 * .pi)), v = Float.random(in: 0.6...1.9)
+            confetti.append(Bit(node: node, life: .random(in: 1.7...2.3), speed: SIMD3(cos(a) * v, .random(in: 2.4...4.1), sin(a) * v),
+                                turn: SIMD3(.random(in: 0...9), .random(in: 0...9), .random(in: 0...9))))
+        }
+    }
+
+    private func fly(_ dt: Float) {
+        for i in confetti.indices {
+            confetti[i].life -= dt
+            confetti[i].speed.y -= 5.2 * dt
+            confetti[i].speed *= max(0, 1 - 0.9 * dt)
+            let bit = confetti[i]
+            var at = bit.node.simdPosition + bit.speed * dt
+            if at.y < 0.06 {
+                at.y = 0.06
+                confetti[i].speed = SIMD3()
+            }
+            bit.node.simdPosition = at
+            bit.node.simdOrientation = OfficeShape.rotation(bit.turn.x + bit.life * 7, bit.turn.y + bit.life * 5, bit.turn.z)
+            if bit.life <= 0 { bit.node.removeFromParentNode() }
+        }
+        confetti.removeAll { $0.life <= 0 }
+    }
+
+    // MARK: Names
+
+    func tags() -> [Tag] {
+        let lens = Lens(view, distance: base / view.zoom, aspect: aspect)
+        return people.map { p in
+            let at = lens.project(SIMD3(p.at.x, 1.85, p.at.y))
+            let point = CGPoint(x: CGFloat((at.x + 1) / 2) * size.width, y: CGFloat((1 - at.y) / 2) * size.height)
+            let seen = point.x >= 0 && point.x <= size.width && point.y >= 0 && point.y <= size.height + 40
+            return Tag(id: p.id, name: p.agent.name, says: OfficeWords.tag(p.agent), state: p.agent.state, outside: p.agent.outside,
+                       chosen: p.id == picked, point: seen ? point : nil, near: -at.z)
+        }
+    }
+
+    /// Tests: where someone stands, and whether they are still on their way.
+    func whereabouts(of id: String) -> (at: SIMD2<Float>, spot: OfficeSpot?, walks: Bool)? {
+        people.first { $0.id == id }.map { ($0.at, $0.spot, !$0.path.isEmpty) }
+    }
+}
