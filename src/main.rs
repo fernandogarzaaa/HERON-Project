@@ -1216,6 +1216,8 @@ async fn real_main() -> Result<()> {
             }
             println!("{:<12} {}", "Effort", r.level_label);
             println!("{:<12} {}", "Routing", if r.routing { format!("simple requests go to {}, the rest to {}", r.fast_model, r.main_model) } else { format!("everything goes to {}", r.main_model) });
+            let saved = |v: i64| format!("{}{}", if v < 0 { "-" } else { "" }, n(v.unsigned_abs()));
+            println!("{:<12} {}", "AXIOM", if r.axiom.enabled { format!("about {} tokens not sent today, {} this month", saved(r.axiom.saved_today), saved(r.axiom.saved_month)) } else { "off".into() });
             if !r.models.is_empty() {
                 println!("\nThis month by model:");
                 for (model, tin, tout, calls) in &r.models {

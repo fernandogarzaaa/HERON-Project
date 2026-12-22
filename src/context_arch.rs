@@ -30,6 +30,9 @@ pub const READ_TOOL: &str = "read_tool_output";
 /// First line of every preview. A transcript that contains it already points at a stored result.
 pub const PREVIEW_HEADER: &str = "[offloaded tool output]";
 
+/// Starts the part of a preview that lists the lines worth reading.
+const OUTLINE_HEADER: &str = "outline of the rest:";
+
 pub const SLOT_HEADERS: [&str; 5] = [
     "## 1. User goal & constraints",
     "## 2. Verified facts & key decisions",
@@ -61,23 +64,48 @@ struct Record {
     tainted: bool,
     bytes: usize,
     lines: usize,
+    /// `"json"`: line numbers count the body laid out one value per line. Empty: the body's own lines.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    view: String,
     body: String,
 }
+
+impl Record {
+    fn text(&self) -> std::borrow::Cow<'_, str> {
+        let laid = if self.view == JSON_VIEW { crate::axiom::results::json_lines(&self.body) } else { None };
+        laid.map_or(std::borrow::Cow::Borrowed(self.body.as_str()), std::borrow::Cow::Owned)
+    }
+}
+
+const JSON_VIEW: &str = "json";
 
 /// Store `body` for `session_id` and return the preview the model should see.
 ///
 /// `tainted` is the session's outside-content mark for this result. An untrusted tool passes
 /// `true`, and the file keeps that mark. This function does not clear a session's taint.
 pub fn offload_tool_output(home: &Path, session_id: &str, tool: &str, body: &str, tainted: bool, preview_lines: usize) -> Result<OffloadResult> {
+    store_output(home, session_id, tool, body, tainted, preview_lines, false)
+}
+
+/// [`offload_tool_output`] with AXIOM's reading aids: JSON on one long line is numbered one value per
+/// line, and the preview ends with an outline of the lines it leaves out. The stored body is the same.
+pub fn offload_outlined(home: &Path, session_id: &str, tool: &str, body: &str, tainted: bool, preview_lines: usize) -> Result<OffloadResult> {
+    store_output(home, session_id, tool, body, tainted, preview_lines, true)
+}
+
+fn store_output(home: &Path, session_id: &str, tool: &str, body: &str, tainted: bool, preview_lines: usize, outlined: bool) -> Result<OffloadResult> {
     let dir = session_dir(home, session_id)?;
     let handle = new_handle();
     let tool = checked_tool(tool);
-    let lines = split_lines(body);
-    let record = Record { v: 1, handle: handle.clone(), tool: tool.clone(), tainted, bytes: body.len(), lines: lines.len(), body: body.to_string() };
+    let laid = if outlined { crate::axiom::results::json_lines(body) } else { None };
+    let view = if laid.is_some() { JSON_VIEW } else { "" };
+    let shown = laid.as_deref().unwrap_or(body);
+    let lines = split_lines(shown);
+    let record = Record { v: 1, handle: handle.clone(), tool: tool.clone(), tainted, bytes: body.len(), lines: lines.len(), view: view.into(), body: body.to_string() };
     let key = crate::config::Config::database_key(home).context("no key for tool output")?;
     let sealed = crate::fieldcrypt::seal(&key, &serde_json::to_string(&record)?).map_err(|_| anyhow!("could not seal tool output"))?;
     write_sealed(&dir, &handle, &sealed)?;
-    let preview = format_preview(&handle, &tool, tainted, body, preview_lines);
+    let preview = format_preview(&handle, &tool, tainted, body, &lines, preview_lines, outlined);
     Ok(OffloadResult { handle, bytes: body.len(), lines: lines.len(), tainted, preview })
 }
 
@@ -94,7 +122,8 @@ pub fn output_is_tainted(home: &Path, session_id: &str, handle: &str) -> bool {
 /// Lines `start_line`..=`end_line` (1-based, inclusive). `end_line == 0` means a default window.
 pub fn read_tool_output(home: &Path, session_id: &str, handle: &str, start_line: usize, end_line: usize) -> Result<String> {
     let record = load(home, session_id, handle)?;
-    let lines = split_lines(&record.body);
+    let text = record.text();
+    let lines = split_lines(&text);
     let word = if record.tainted { "yes" } else { "no" };
     if lines.is_empty() {
         return Ok(format!("[tool output handle={handle} lines 0 of 0 bytes={} tainted={word}]\n(empty)\n", record.bytes));
@@ -157,6 +186,15 @@ pub fn preview_handle(text: &str) -> Option<&str> {
         }
     }
     None
+}
+
+/// What to leave of an older `read_tool_output` result: which lines of which stored result it was.
+pub(crate) fn reread_note(tool: &str, text: &str) -> Option<String> {
+    let head = crate::util::unwrap_untrusted(text).lines().next()?;
+    if tool != READ_TOOL || !head.starts_with("[tool output handle=") || head.len() > 300 {
+        return None;
+    }
+    Some(format!("{head}\n[These lines were shown earlier and are left out now. Read them again with {READ_TOOL} if you need them.]"))
 }
 
 /// Source name on a tool result Heron wrapped as outside content.
@@ -523,6 +561,8 @@ fn preview_info(text: &str) -> Option<PreviewInfo<'_>> {
             if lines.is_empty() {
                 lines = bounded_count(rest)?;
             }
+        } else if line == OUTLINE_HEADER {
+            break; // preview lines start with their number, so a result cannot write this line
         } else if line == "preview:" {
             in_preview = true;
         } else if in_preview {
@@ -566,8 +606,7 @@ fn one_line(text: &str, max: usize) -> String {
     }
 }
 
-fn format_preview(handle: &str, tool: &str, tainted: bool, body: &str, head_lines: usize) -> String {
-    let lines = split_lines(body);
+fn format_preview(handle: &str, tool: &str, tainted: bool, body: &str, lines: &[&str], head_lines: usize, outlined: bool) -> String {
     let head_n = head_lines.max(1);
     let tail_n = (head_n / 2).max(1);
     let word = if tainted { "yes" } else { "no" };
@@ -589,6 +628,16 @@ fn format_preview(handle: &str, tool: &str, tainted: bool, body: &str, head_line
         out.push_str(&format!("[... {omitted} lines omitted; call read_tool_output handle=\"{handle}\" start_line={} end_line={} ...]\n", head_n + 1, tail_start));
         for (offset, line) in lines.iter().skip(tail_start).enumerate() {
             out.push_str(&format!("{:>5}|{}\n", tail_start + offset + 1, clip_chars(line, LINE_WIDTH)));
+        }
+    }
+    let outline = if outlined { crate::axiom::results::outline(body, lines, head_n, tail_n) } else { Vec::new() };
+    if !outline.is_empty() {
+        out.push_str(OUTLINE_HEADER);
+        out.push('\n');
+        for entry in outline {
+            out.push_str("- ");
+            out.push_str(entry.trim_start());
+            out.push('\n');
         }
     }
     out.push_str(&format!("Read a line range with read_tool_output handle=\"{handle}\" (start_line, end_line; 1-based, at most {MAX_REREAD_LINES} lines).\n"));
