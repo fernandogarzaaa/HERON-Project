@@ -783,8 +783,8 @@ async function watch(open, only) {
   try {
     const res = await open(requestCtl.signal);
     // It may have ended between reading the conversation and listening to it.
-    if (only && !(await loadTeam(only))?.busy) { requestCtl.abort(); waiting.remove(); if (abortCtl === requestCtl) { abortCtl = null; setBusy(false); } renderHistory((await api('/sessions/' + only)).messages); return; }
-    if (only) { const m = team.members[team.turn]; if (m) { m.state = 'working'; $('span', waiting).textContent = `${m.name} is working…`; renderTeam(); }
+    if (only && !(await loadTeam(only, true))?.busy) { requestCtl.abort(); waiting.remove(); if (abortCtl === requestCtl) { abortCtl = null; setBusy(false); } renderHistory((await api('/sessions/' + only)).messages); return; }
+    if (only) { const m = team.members[team.turn]; if (m) { m.state = 'working'; if (team.turn_text) turn.text(team.turn_text, true); $('span', waiting).textContent = `${m.name} is working…`; renderTeam(); }
       for (const a of (await api('/approvals/live')).filter(a => a.session_id === only)) { asked.add(a.id); waiting.remove(); turn.ask(a); teamWaits(a.bot, true); } }
     if (!res.ok) { const d = await res.json().catch(() => ({})); throw new Error(d.error || `Request failed (${res.status})`); }
     const reader = res.body.getReader(), dec = new TextDecoder(); let buf = '';
@@ -798,7 +798,7 @@ async function watch(open, only) {
         if (i > maxSseFrameChars) throw new Error('Heron sent an oversized chat event.');
         const chunk = buf.slice(0, i); buf = buf.slice(i + 2);
         const data = chunk.split('\n').filter(l => l.startsWith('data:')).map(l => l.slice(5).trim()).join(''); if (!data) continue;
-        const ev = JSON.parse(data); if (only && ev.session_id !== only) continue; waiting.remove();
+        const ev = JSON.parse(data); if (only && (ev.session_id !== only || ev.seq <= team?.joined)) continue; waiting.remove();
         // Between steps the model is reading results and deciding what to do next: say so, rather than
         // leaving the page looking finished.
         const between = { session: 'Thinking…', tool_end: 'Working out the next step…', notice: 'Thinking…' }[ev.type];
@@ -887,7 +887,7 @@ const blank = (list, text) => { const li = el('li', 'blank', text); list.append(
 
 // ----- the team in a team chat -----
 const roleNames = r => r.join(' and ');
-async function loadTeam(id) { try { const t = await api('/teams/' + id); if (current !== id) return null; team = t; } catch (e) { return null; } renderTeam(); return team; }
+async function loadTeam(id, from) { try { const joined = team?.joined; const t = await api('/teams/' + id); if (current !== id) return null; team = t; if (from) team.joined = t.seq; else team.joined = joined; } catch (e) { return null; } renderTeam(); return team; }
 function renderTeam() {
   const box = $('#team'); box.hidden = !team; box.replaceChildren(); input.placeholder = team ? 'Message the team, or @name' : 'Ask Heron to do something'; if (!team) return;
   const wrap = el('div', 'team'), bots = el('ul', 'bots'); bots.setAttribute('aria-label', 'The team');

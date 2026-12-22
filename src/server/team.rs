@@ -272,6 +272,7 @@ async fn take_turn(
     let mut input = brief;
     let mut retried = false;
     team.turn = who;
+    team.turn_after = st.app.events.last_seq();
     crate::team::save(store, team)?;
     loop {
         let me = team.members[who].clone();
@@ -371,6 +372,7 @@ fn team_json(st: &super::ServerState, mut team: Team) -> Value {
         team.status = Status::Stopped;
     }
     let (cfg, store) = (st.app.cfg(), &st.app.store);
+    let so_far = busy.then(|| st.app.events.text_since(&team.session, team.turn_after));
     let members: Vec<Value> = team
         .members
         .iter()
@@ -379,7 +381,8 @@ fn team_json(st: &super::ServerState, mut team: Team) -> Value {
                 "account_name": crate::team::account_name(store, m.current_account()), "standing_in": m.covering.is_some()})
         })
         .collect();
-    json!({"session_id": team.session, "title": store.session_title(&team.session), "status": team.status, "busy": busy, "turn": busy.then_some(team.turn), "members": members, "tasks": team.tasks})
+    json!({"session_id": team.session, "title": store.session_title(&team.session), "status": team.status, "busy": busy, "turn": busy.then_some(team.turn),
+        "turn_text": so_far.as_ref().map(|s| &s.0), "seq": so_far.as_ref().map(|s| s.1), "members": members, "tasks": team.tasks})
 }
 
 async fn get_team(State(st): super::S, Path(id): Path<String>) -> super::ApiResult {

@@ -116,6 +116,9 @@ pub struct Team {
     /// Whose turn it is while the team works, as a position in `members`.
     #[serde(default)]
     pub turn: usize,
+    /// The bus's last event before that turn.
+    #[serde(default)]
+    pub turn_after: u64,
 }
 
 /// Who the owner picks: a named agent, or a model account on its own.
@@ -252,7 +255,7 @@ pub fn create(cfg: &Config, store: &Store, goal: &str, picks: &[Pick], roles: Op
         let roles = ROLES.iter().zip(pick).filter(|(_, m)| *m == i).map(|(r, _)| *r).collect();
         members.push(Member { name, agent: bot.agent, account: bot.account, roles, session, covering: None, seen: 0 });
     }
-    let team = Team { session: chat.id, members, tasks: vec![], status: Status::Working, answered: 0, turn: 0 };
+    let team = Team { session: chat.id, members, tasks: vec![], status: Status::Working, answered: 0, turn: 0, turn_after: 0 };
     save(store, &team)?;
     Ok(team)
 }
@@ -691,6 +694,7 @@ mod tests {
             status: Status::Working,
             answered: 0,
             turn: 0,
+            turn_after: 0,
         }
     }
 

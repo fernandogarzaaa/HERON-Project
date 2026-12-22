@@ -72,6 +72,20 @@ final class TeamsStoreTests: XCTestCase {
         XCTAssertNil(store.agents.first { $0.id == "mango" }?.account)
     }
 
+    func test_aTeamChatOpenedMidTurnShowsTheTurnFromItsStart() async throws {
+        let client = makeClient()
+        client.interceptTeams { _ in
+            Data(#"{"session_id":"t","title":"Team","status":"working","busy":true,"turn":0,"turn_text":"**Maker** · builder\n\nI will","seq":7,"members":[],"tasks":[]}"#.utf8)
+        }
+        client.seedTeamChat(id: "t")
+        let chat = ChatStore(client: client)
+        await chat.open(id: "t")
+        XCTAssertEqual(chat.messages.last?.text, "**Maker** · builder\n\nI will")
+        chat.handle(CoreEvent(seq: 8, sessionID: "t", runID: "r", kind: .text(" start.")))
+        XCTAssertEqual(chat.messages.last?.text, "**Maker** · builder\n\nI will start.")
+        XCTAssertTrue(chat.isRunning)
+    }
+
     func test_eachBotsTurnIsAMessageOfItsOwn() async {
         let client = makeClient()
         client.seedSession(id: "t", title: "Team", origin: "user")

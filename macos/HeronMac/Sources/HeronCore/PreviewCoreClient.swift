@@ -181,6 +181,13 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
         }
     }
 
+    /// Tests: a team chat whose bots are at work.
+    public func seedTeamChat(id: String) {
+        seedSession(id: id, title: "Team", origin: SessionSummary.typedOrigin, messages: 1)
+        with { $0.sessions[id]?.detail.isTeam = true }
+        lock.withLock { _ = activeRuns.insert(id) }
+    }
+
     /// Sets what `/api/state` serves as `model` and `model_label` (`servesLabel: false` omits the label, as an older core does).
     public func setModel(_ model: String, label: String?, servesLabel: Bool = true) {
         with { $0.activeModel = model; $0.modelLabel = label; $0.servesModelLabel = servesLabel }

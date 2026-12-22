@@ -419,8 +419,8 @@ public final class ChatStore {
             messages = loaded
             sentToTeam = []
             team = nil
-            if detail.isTeam { await loadTeam() }
             isRunning = detail.busy
+            if detail.isTeam { await joinTeam() }
             isOutsideContent = detail.tainted
             outsideSource = nil
             liveApproval = nil
@@ -541,6 +541,21 @@ public final class ChatStore {
         mutateAssistant { $0.finished = true }
         messages.append(ChatMessage(id: "u-\(messages.count)", role: .user, text: words, steps: [], finished: true, error: nil))
         messages.append(ChatMessage(id: "a-\(messages.count)", role: .assistant, text: "", steps: [], finished: false, error: nil))
+    }
+
+    /// Reads the open team chat, with what the turn under way has said so far. Its events are held meanwhile,
+    /// and those that text already covers are dropped.
+    private func joinTeam() async {
+        awaitingStart = true
+        await loadTeam()
+        if let text = team?.turnText, let seq = team?.seq {
+            mutateAssistant { if !$0.finished { $0.text = text } }
+            heldEvents.removeAll { event in
+                if case .text = event.kind { return event.seq <= seq }
+                return false
+            }
+        }
+        replayHeldEvents()
     }
 
     /// Reads the open team chat's bots and tasks.

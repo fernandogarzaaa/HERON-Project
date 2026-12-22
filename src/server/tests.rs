@@ -999,7 +999,7 @@ use super::voice::MAX_SPEAK_CHARS;
     #[tokio::test]
     async fn a_message_to_a_working_team_joins_its_run() {
         let h = harness(scripted(vec![]), true, |_| {}).await;
-        let gpt = scripted(vec![write("a.txt", "a"), Message::assistant("Saved.\n```team\n{\"finish\": true}\n```"), Message::assistant("Noted.\n```team\n{\"finish\": true}\n```")]);
+        let gpt = scripted(vec![Message { content: Some("Writing it.".into()), ..write("a.txt", "a") }, Message::assistant("Saved.\n```team\n{\"finish\": true}\n```"), Message::assistant("Noted.\n```team\n{\"finish\": true}\n```")]);
         let [a, b] = team_accounts(&h, gpt, scripted(vec![])).await;
         let made = h.json("POST", "/teams", json!({"goal": "Go", "members": [{"account": a}, {"account": b}], "roles": {"lead": 0, "builder": 0, "reviewer": 1, "researcher": 1}})).await;
         let chat = made["session_id"].as_str().unwrap();
@@ -1009,7 +1009,11 @@ use super::voice::MAX_SPEAK_CHARS;
             live = h.json("GET", "/approvals/live", Value::Null).await;
         }
         assert_eq!((live[0]["session_id"].as_str(), live[0]["bot"].as_str()), (Some(chat), Some("ChatGPT")));
-        assert_eq!(h.json("GET", &format!("/teams/{chat}"), Value::Null).await["turn"], 0);
+        let team = h.json("GET", &format!("/teams/{chat}"), Value::Null).await;
+        assert_eq!(team["turn"], 0);
+        // A page that opens the chat now shows the turn from its first word, and goes on after `seq`.
+        assert!(team["turn_text"].as_str().unwrap().starts_with("**ChatGPT** · lead and builder"), "{team}");
+        assert!(team["seq"].as_u64().unwrap() > 0);
         let mut joined = h.chat(json!({"session_id": chat, "message": "Keep it short."})).await;
         let first = joined.next().await.unwrap();
         assert_eq!((first["type"].as_str(), first["id"].as_str(), &first["run_id"]), (Some("session"), Some(chat), &made["run_id"]));

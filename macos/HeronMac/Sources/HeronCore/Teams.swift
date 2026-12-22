@@ -190,6 +190,9 @@ public struct TeamInfo: Sendable, Equatable, Decodable, Identifiable {
     public var busy: Bool
     /// Whose turn it is, as a position in `members`, while the team works.
     public var turn: Int?
+    /// What that turn has said so far, up to the event `seq`.
+    public var turnText: String?
+    public var seq: Int?
     public var members: [Member]
     public var tasks: [Item]
     public var id: String { sessionId }
