@@ -140,6 +140,9 @@ mod tests {
         let mut cfg = Config { home: dir.path().into(), ..Default::default() };
         cfg.llm.provider = "http".into();
         cfg.llm.base_url = "http://localhost:9/v1".into();
+        // Keys go to the test vault, not this computer's own key store.
+        cfg.ensure_home().unwrap();
+        cfg.enroll_test_vault();
         (dir, cfg, Store::in_memory().unwrap())
     }
 
