@@ -1,0 +1,154 @@
+//! The directive: which tools keep sessions where. Built in from `directive.toml`, changed by the
+//! owner in `session_sources.toml` in Heron's home.
+
+use anyhow::{bail, Context, Result};
+use serde::Deserialize;
+use std::path::{Path, PathBuf};
+
+const BUILT_IN: &str = include_str!("directive.toml");
+/// The owner's changes, in Heron's home.
+pub const OVERRIDE_FILE: &str = "session_sources.toml";
+
+/// How a session file is read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Format {
+    Codex,
+    Claude,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Source {
+    pub id: String,
+    pub name: String,
+    /// The folders that hold sessions, with `~` and the tool's variable resolved.
+    pub sessions: Vec<PathBuf>,
+    pub depth: usize,
+    pub prefix: String,
+    pub suffixes: Vec<String>,
+    /// None: the place is known, but there is no reader.
+    pub format: Option<Format>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Entry {
+    id: String,
+    name: Option<String>,
+    env: Option<String>,
+    roots: Option<Vec<String>>,
+    sessions: Option<String>,
+    depth: Option<usize>,
+    prefix: Option<String>,
+    suffixes: Option<Vec<String>>,
+    format: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct File {
+    #[serde(default)]
+    source: Vec<Entry>,
+}
+
+/// The directive for this computer, with the owner's changes from `heron_home` applied.
+pub fn load(heron_home: &Path) -> Result<Vec<Source>> {
+    let changes = match std::fs::read_to_string(heron_home.join(OVERRIDE_FILE)) {
+        Ok(text) => Some(text),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => return Err(e).with_context(|| format!("reading {OVERRIDE_FILE}")),
+    };
+    let user_home = dirs::home_dir().context("no home folder")?;
+    resolve(changes.as_deref(), &user_home, |name| std::env::var(name).ok())
+}
+
+fn resolve(changes: Option<&str>, user_home: &Path, env: impl Fn(&str) -> Option<String>) -> Result<Vec<Source>> {
+    let mut entries = toml::from_str::<File>(BUILT_IN).context("the built-in session directive")?.source;
+    if let Some(text) = changes {
+        for change in toml::from_str::<File>(text).with_context(|| format!("{OVERRIDE_FILE} is not valid"))?.source {
+            match entries.iter_mut().find(|e| e.id == change.id) {
+                Some(entry) => {
+                    // A root the owner names replaces the default, so the tool's variable goes with it.
+                    entry.env = change.env.or(if change.roots.is_some() { None } else { entry.env.take() });
+                    entry.name = change.name.or(entry.name.take());
+                    entry.roots = change.roots.or(entry.roots.take());
+                    entry.sessions = change.sessions.or(entry.sessions.take());
+                    entry.depth = change.depth.or(entry.depth);
+                    entry.prefix = change.prefix.or(entry.prefix.take());
+                    entry.suffixes = change.suffixes.or(entry.suffixes.take());
+                    entry.format = change.format.or(entry.format.take());
+                }
+                None => entries.push(change),
+            }
+        }
+    }
+    entries.into_iter().map(|e| source(e, user_home, &env)).collect()
+}
+
+fn source(e: Entry, user_home: &Path, env: &impl Fn(&str) -> Option<String>) -> Result<Source> {
+    if e.id.is_empty() || !e.id.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-') {
+        bail!("session source id {:?} may only use a-z, 0-9 and -", e.id);
+    }
+    let format = match e.format.as_deref() {
+        None | Some("") => None,
+        Some("codex") => Some(Format::Codex),
+        Some("claude") => Some(Format::Claude),
+        Some(other) => bail!("session source {}: there is no reader called {other:?}", e.id),
+    };
+    let below = e.sessions.unwrap_or_default();
+    let moved = e.env.as_deref().and_then(env).filter(|v| !v.trim().is_empty());
+    let mut sessions: Vec<PathBuf> = vec![];
+    for root in moved.into_iter().chain(e.roots.unwrap_or_default()) {
+        let root = root.trim();
+        let root = match root.strip_prefix("~/") {
+            Some(rest) => user_home.join(rest),
+            None => PathBuf::from(root),
+        };
+        if !root.is_absolute() {
+            bail!("session source {}: {} is not a full path", e.id, root.display());
+        }
+        let folder = if below.is_empty() { root } else { root.join(&below) };
+        if !sessions.contains(&folder) {
+            sessions.push(folder);
+        }
+    }
+    Ok(Source { name: e.name.unwrap_or_else(|| e.id.clone()), id: e.id, sessions, depth: e.depth.unwrap_or(1).clamp(1, 6), prefix: e.prefix.unwrap_or_default(), suffixes: e.suffixes.unwrap_or_default(), format })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn find<'a>(all: &'a [Source], id: &str) -> &'a Source {
+        all.iter().find(|s| s.id == id).unwrap()
+    }
+
+    #[test]
+    fn the_built_in_directive_resolves_home_and_the_tool_s_variable() {
+        let all = resolve(None, Path::new("/u/me"), |n| (n == "CODEX_HOME").then(|| "/data/codex".into())).unwrap();
+        assert_eq!(find(&all, "codex").sessions, [PathBuf::from("/data/codex/sessions"), PathBuf::from("/u/me/.codex/sessions")]);
+        assert_eq!(find(&all, "claude").sessions, [PathBuf::from("/u/me/.claude/projects")]);
+        assert_eq!(find(&all, "opencode").format, None, "known, with no reader yet");
+    }
+
+    #[test]
+    fn the_owner_can_move_a_source_and_add_one() {
+        let changes = "[[source]]\nid = \"codex\"\nroots = [\"/elsewhere\"]\n[[source]]\nid = \"claude-work\"\nroots = [\"~/.claude-work\"]\nsessions = \"projects\"\ndepth = 2\nsuffixes = [\".jsonl\"]\nformat = \"claude\"\n";
+        let all = resolve(Some(changes), Path::new("/u/me"), |_| Some("/from/env".into())).unwrap();
+        assert_eq!(find(&all, "codex").sessions, [PathBuf::from("/elsewhere/sessions")], "the variable no longer applies");
+        assert_eq!(find(&all, "codex").format, Some(Format::Codex), "fields the change leaves out stay");
+        assert_eq!((find(&all, "claude-work").name.as_str(), find(&all, "claude-work").depth), ("claude-work", 2));
+    }
+
+    #[test]
+    fn a_bad_change_is_refused_with_its_reason() {
+        for (text, why) in [
+            ("[[source]]\nid = \"a:b\"", "may only use"),
+            ("[[source]]\nid = \"x\"\nformat = \"sqlite\"", "no reader"),
+            ("[[source]]\nid = \"x\"\nroots = [\"relative\"]", "not a full path"),
+            ("[[source]]\nid = \"x\"\nrootz = []", "not valid"),
+        ] {
+            let err = format!("{:#}", resolve(Some(text), Path::new("/u"), |_| None).unwrap_err());
+            assert!(err.contains(why), "{text}: {err}");
+        }
+    }
+}

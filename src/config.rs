@@ -34,6 +34,9 @@ pub struct Config {
     /// Self-evolution. Left out of `config.toml` while it is the default (record only, no repo).
     #[serde(skip_serializing_if = "EvolutionConfig::is_default")]
     pub evolution: EvolutionConfig,
+    /// Reading other AI tools' sessions. Off by default; left out of `config.toml` while it is.
+    #[serde(skip_serializing_if = "InheritConfig::is_default")]
+    pub inherit: InheritConfig,
     #[serde(skip)]
     pub home: PathBuf,
     /// The standing rules as [`Config::read_saved`] read them from `config.toml`; None when these
@@ -134,6 +137,27 @@ impl Default for EvolutionConfig {
 }
 
 impl EvolutionConfig {
+    pub fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
+/// Session inheritance (docs/designs/session-inheritance.md): whether Heron may read the sessions
+/// other AI tools keep on this computer, and how far back.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct InheritConfig {
+    pub enabled: bool,
+    pub days: u32,
+}
+
+impl Default for InheritConfig {
+    fn default() -> Self {
+        InheritConfig { enabled: false, days: 14 }
+    }
+}
+
+impl InheritConfig {
     pub fn is_default(&self) -> bool {
         *self == Self::default()
     }
@@ -521,6 +545,7 @@ impl Default for Config {
             computer: ComputerConfig::default(),
             conversations: ConversationsConfig::default(),
             evolution: EvolutionConfig::default(),
+            inherit: InheritConfig::default(),
             home: default_home(),
             loaded_rules: None,
             revision: 0,

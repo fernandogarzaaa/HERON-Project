@@ -14,6 +14,7 @@ mod connectors;
 mod channels;
 mod organism;
 mod evolution;
+mod inherit;
 mod providers;
 mod watchers;
 mod vm;
@@ -162,6 +163,7 @@ fn build_router_with_installs(app: Arc<App>, token: String, loopback_only: bool,
         .merge(vm::routes())
         .merge(organism::routes())
         .merge(evolution::routes())
+        .merge(inherit::routes())
         .route("/self", get(persona_api::get_self))
         .merge(intelligence_api::routes())
         .layer(middleware::from_fn_with_state(state.clone(), auth::auth));

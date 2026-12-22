@@ -2336,6 +2336,77 @@ use super::voice::MAX_SPEAK_CHARS;
         }
     }
 
+    /// A home with one Codex session that hit its limit, in folders of its own.
+    async fn inherit_harness(llm: Arc<dyn Llm>, end: Value) -> Harness {
+        let h = harness(llm, true, |c| c.inherit.enabled = true).await;
+        let root = h.dir.path().join("codex");
+        let day = root.join("sessions/2026/12/22");
+        std::fs::create_dir_all(&day).unwrap();
+        let none = h.dir.path().join("none");
+        std::fs::write(h.app.cfg().home.join(crate::inherit::directive::OVERRIDE_FILE), format!("[[source]]\nid = \"codex\"\nroots = [{:?}]\n[[source]]\nid = \"claude\"\nroots = [{:?}]\n", root.to_string_lossy(), none.to_string_lossy())).unwrap();
+        let file = day.join("rollout-2026-12-22T09-00-00-s1.jsonl");
+        let records = [
+            json!({"type": "session_meta", "payload": {"id": "s1", "cwd": "/work/shop", "source": "cli"}}),
+            json!({"type": "event_msg", "payload": {"type": "task_started"}}),
+            json!({"type": "event_msg", "payload": {"type": "item_completed", "item": {"type": "UserMessage", "content": [{"type": "text", "text": "Add a cart page"}]}}}),
+            json!({"type": "event_msg", "payload": end}),
+        ];
+        std::fs::write(&file, records.iter().map(|r| format!("{r}\n")).collect::<String>()).unwrap();
+        h
+    }
+
+    fn at_the_limit() -> Value {
+        json!({"type": "task_complete", "error": {"message": "Limit", "codex_error_info": "usage_limit_exceeded"}})
+    }
+
+    #[tokio::test]
+    async fn an_unfinished_session_is_listed_and_continued_once() {
+        let llm = Arc::new(ScriptedLlm::new(vec![Message::assistant("Two steps are left.")]));
+        let h = inherit_harness(llm.clone(), at_the_limit()).await;
+        let listed = h.json("GET", "/inherit", Value::Null).await;
+        assert_eq!(listed["sessions"][0]["key"], "codex:s1");
+        assert_eq!(listed["sessions"][0]["stop"]["why"], "limited");
+
+        let first = h.json("POST", "/inherit/continue", json!({"key": "codex:s1"})).await;
+        let sid = first["session_id"].as_str().unwrap().to_string();
+        assert!(first["run_id"].is_string());
+        assert_eq!(h.app.store.kv_get(&format!("tainted:{sid}")).as_deref(), Some("1"), "the old session is outside content");
+        let again = h.json("POST", "/inherit/continue", json!({"key": "codex:s1"})).await;
+        assert_eq!((again["session_id"].as_str(), again["run_id"].is_null()), (Some(sid.as_str()), true), "a second click starts nothing");
+        for _ in 0..200 {
+            if !llm.requests.lock().unwrap().is_empty() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let requests = llm.requests.lock().unwrap();
+        assert!(requests[0].messages.iter().any(|m| m.text().contains("Add a cart page")), "the model gets the old request");
+    }
+
+    #[tokio::test]
+    async fn sessions_are_read_only_while_the_owner_allows_it() {
+        let h = inherit_harness(Arc::new(ScriptedLlm::new(vec![])), at_the_limit()).await;
+        h.json("POST", "/inherit", json!({"enabled": false})).await;
+        let off = h.json("GET", "/inherit", Value::Null).await;
+        assert_eq!((off["enabled"].as_bool(), off["sessions"].as_array().unwrap().len()), (Some(false), 0));
+        assert_eq!(h.send("POST", "/inherit/continue", json!({"key": "codex:s1"})).await.status, 400);
+        h.json("POST", "/inherit", json!({"enabled": true})).await;
+        assert_eq!(h.json("GET", "/inherit", Value::Null).await["sessions"][0]["key"], "codex:s1");
+    }
+
+    #[tokio::test]
+    async fn a_finished_or_declined_session_is_not_continued() {
+        for end in [json!({"type": "task_complete"}), json!({"type": "task_complete", "error": {"message": "no", "codex_error_info": "cyber_policy"}})] {
+            let llm = Arc::new(ScriptedLlm::new(vec![]));
+            let h = inherit_harness(llm.clone(), end).await;
+            assert!(h.json("GET", "/inherit", Value::Null).await["sessions"].as_array().unwrap().is_empty());
+            assert_eq!(h.send("POST", "/inherit/continue", json!({"key": "codex:s1"})).await.status, 409);
+            assert!(llm.requests.lock().unwrap().is_empty());
+        }
+        let h = inherit_harness(Arc::new(ScriptedLlm::new(vec![])), at_the_limit()).await;
+        assert_eq!(h.send("POST", "/inherit/continue", json!({"key": "codex:gone"})).await.status, 404);
+    }
+
     /// CUJ P-4: approving a card built on an injected email starts Heron's fixed draft brief in a
     /// new tainted conversation, and a write the run then tries still waits for the owner.
     #[tokio::test]

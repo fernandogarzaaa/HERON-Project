@@ -26,7 +26,7 @@ pub(super) fn list_cards(st: &ServerState) -> ApiResult {
 
 /// Start a conversation's run in the background, as `/chat` does, without streaming it here: the
 /// app follows it on `/api/events`. None when the conversation is already busy.
-fn start_run(st: &Arc<ServerState>, session: Session, message: String) -> Option<String> {
+pub(super) fn start_run(st: &Arc<ServerState>, session: Session, message: String) -> Option<String> {
     let sid = session.id.clone();
     let run_id = crate::events::new_run_id();
     let mut running = st.running.lock().unwrap();

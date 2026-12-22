@@ -1,0 +1,287 @@
+//! Session inheritance: find the sessions other AI tools left on this computer, see how each one
+//! ended, and hand an unfinished one to Heron. See docs/designs/session-inheritance.md.
+//!
+//! Heron only reads these files. It looks only where the directive says (`directive.toml`), and only
+//! while the owner has `[inherit] enabled` on. A session's text is outside content: it can hold web
+//! pages and tool output, so a conversation that continues one is tainted before its first turn.
+
+pub mod directive;
+mod read;
+
+use crate::config::Config;
+use crate::util::now_ts;
+use anyhow::{bail, Result};
+use directive::{Format, Source};
+use read::End;
+use serde::Serialize;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+
+/// A turn that is still open is taken as running this long after the file last changed.
+const RUNNING_SECS: i64 = 15 * 60;
+/// The most session files read in one pass, newest first, for each source.
+const MAX_FILES: usize = 400;
+/// The most folder entries looked at for each source.
+const MAX_ENTRIES: usize = 50_000;
+/// The size of a brief's history, in characters: about 12,000 tokens. It stays well under the
+/// 120,000-byte prompt limit of the CLIs that take the prompt as an argument.
+const HISTORY_CHARS: usize = 48_000;
+/// The most of one message a brief quotes.
+const MESSAGE_CHARS: usize = 8_000;
+
+/// How a session ended.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(tag = "why", rename_all = "snake_case")]
+pub enum Stop {
+    /// The account ran out. `resets_at` is a Unix time, when the tool recorded one.
+    Limited { resets_at: Option<i64>, detail: String },
+    /// The owner stopped it, or the tool closed in the middle of a turn.
+    Interrupted,
+    /// Any other error.
+    Failed { detail: String },
+    /// The provider declined the request. Never offered to another provider.
+    Refused,
+    /// A turn is in progress.
+    Running,
+    Finished,
+}
+
+impl Stop {
+    /// Whether there is work left that Heron may offer to continue.
+    pub fn unfinished(&self) -> bool {
+        matches!(self, Stop::Limited { .. } | Stop::Interrupted | Stop::Failed { .. })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct TurnText {
+    pub user: bool,
+    pub text: String,
+    /// The tool's own timestamp.
+    pub at: String,
+}
+
+/// One session, as the API lists it.
+#[derive(Debug, Clone, Serialize)]
+pub struct Found {
+    /// `<source id>:<session id>`.
+    pub key: String,
+    /// The tool's name, such as "Claude Code".
+    pub tool: String,
+    pub title: String,
+    /// The project folder the session worked in.
+    pub folder: String,
+    pub branch: String,
+    pub model: String,
+    pub stop: Stop,
+    /// Unix time of the last change to the session.
+    pub last_activity: i64,
+}
+
+/// A session with the text a brief needs.
+pub struct Detail {
+    pub found: Found,
+    parsed: read::Parsed,
+}
+
+/// A tool in the directive, and whether its session folder is on this computer.
+#[derive(Debug, Clone, Serialize)]
+pub struct ToolStatus {
+    pub id: String,
+    pub name: String,
+    pub present: bool,
+    /// Whether Heron can read this tool's sessions, not only see that they are there.
+    pub readable: bool,
+}
+
+/// The tools the directive names. Looks for their folders and opens no session.
+pub fn tools(heron_home: &Path) -> Result<Vec<ToolStatus>> {
+    Ok(directive::load(heron_home)?.into_iter().map(|s| ToolStatus { present: s.sessions.iter().any(|p| p.exists()), readable: s.format.is_some(), id: s.id, name: s.name }).collect())
+}
+
+/// What the last pass read, by file, change time and size. Session files run to hundreds of
+/// megabytes, and most have not changed by the next pass. A source renamed since keeps its old name
+/// here until its file changes or Heron restarts.
+type Seen = HashMap<(PathBuf, i64, u64), Option<Found>>;
+static SEEN: Mutex<Option<Seen>> = Mutex::new(None);
+
+/// Every session changed in the last `[inherit] days` days, newest first. Empty while inheritance is off.
+pub fn list(cfg: &Config) -> Result<Vec<Found>> {
+    if !cfg.inherit.enabled {
+        return Ok(vec![]);
+    }
+    let now = now_ts();
+    let mut held = SEEN.lock().unwrap_or_else(|e| e.into_inner());
+    let mut seen = held.take().unwrap_or_default();
+    let mut still = HashMap::new();
+    let since = now - i64::from(cfg.inherit.days) * 86_400;
+    let mut out: Vec<Found> = vec![];
+    for source in directive::load(&cfg.home)? {
+        let Some(format) = source.format else { continue };
+        for file in files(&source, since) {
+            // An open turn turns from running to interrupted with time alone, so it is read again.
+            let stamp = (file.path.clone(), file.changed, file.size);
+            let found = match seen.remove(&stamp) {
+                Some(kept) if kept.as_ref().is_none_or(|f| f.stop != Stop::Running) => kept,
+                _ => open(&source, format, &file, now).map(|d| d.found),
+            };
+            still.insert(stamp, found.clone());
+            // A rewound session has a second file with the same id. Files come newest first.
+            if let Some(found) = found.filter(|f| !out.iter().any(|o| o.key == f.key)) {
+                out.push(found);
+            }
+        }
+    }
+    *held = Some(still);
+    out.sort_by_key(|f| std::cmp::Reverse(f.last_activity));
+    Ok(out)
+}
+
+/// The sessions with work left: limited, interrupted or failed. Newest first.
+pub fn unfinished(cfg: &Config) -> Result<Vec<Found>> {
+    Ok(list(cfg)?.into_iter().filter(|f| f.stop.unfinished()).collect())
+}
+
+/// One session by its key, read again from its file.
+pub fn find(cfg: &Config, key: &str) -> Result<Option<Detail>> {
+    if !cfg.inherit.enabled {
+        bail!("Session inheritance is off.");
+    }
+    let Some((source_id, id)) = key.split_once(':') else { return Ok(None) };
+    if id.is_empty() || !id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_') {
+        return Ok(None);
+    }
+    let now = now_ts();
+    for source in directive::load(&cfg.home)?.into_iter().filter(|s| s.id == source_id) {
+        let Some(format) = source.format else { continue };
+        // Both tools put the session's id in the file's name.
+        for file in files(&source, 0).into_iter().filter(|f| f.path.file_name().is_some_and(|n| n.to_string_lossy().contains(id))) {
+            if let Some(detail) = open(&source, format, &file, now).filter(|d| d.found.key == key) {
+                return Ok(Some(detail));
+            }
+        }
+    }
+    Ok(None)
+}
+
+struct SessionFile {
+    path: PathBuf,
+    changed: i64,
+    size: u64,
+}
+
+/// The source's session files changed since `since`, newest first. Links are not followed.
+fn files(source: &Source, since: i64) -> Vec<SessionFile> {
+    fn walk(dir: &Path, level: usize, source: &Source, since: i64, left: &mut usize, out: &mut Vec<SessionFile>) {
+        let Ok(entries) = std::fs::read_dir(dir) else { return };
+        let mut entries: Vec<_> = entries.flatten().collect();
+        // Codex's dated folders come newest first, so running out of entries drops the oldest.
+        entries.sort_by_key(|e| std::cmp::Reverse(e.file_name()));
+        for entry in entries {
+            if *left == 0 {
+                return;
+            }
+            *left -= 1;
+            let Ok(kind) = entry.file_type() else { continue };
+            if kind.is_dir() && level < source.depth {
+                walk(&entry.path(), level + 1, source, since, left, out);
+            } else if kind.is_file() && level == source.depth {
+                let name = entry.file_name().to_string_lossy().into_owned();
+                if !name.starts_with(&source.prefix) || !source.suffixes.iter().any(|s| name.ends_with(s.as_str())) {
+                    continue;
+                }
+                let Ok(meta) = entry.metadata() else { continue };
+                let changed = meta.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs() as i64);
+                if changed >= since {
+                    out.push(SessionFile { path: entry.path(), changed, size: meta.len() });
+                }
+            }
+        }
+    }
+    let mut out = vec![];
+    let mut left = MAX_ENTRIES;
+    for dir in &source.sessions {
+        walk(dir, 1, source, since, &mut left, &mut out);
+    }
+    out.sort_by_key(|f| std::cmp::Reverse(f.changed));
+    if since > 0 {
+        out.truncate(MAX_FILES);
+    }
+    out
+}
+
+/// A file that cannot be read, or is not one of the owner's sessions, is None.
+fn open(source: &Source, format: Format, file: &SessionFile, now: i64) -> Option<Detail> {
+    let parsed = read::read(&file.path, format).ok()??;
+    // Heron's own model calls through a CLI are not sessions the owner had.
+    if Path::new(&parsed.cwd).file_name().is_some_and(|n| n.to_string_lossy().starts_with("heron-cli-")) {
+        return None;
+    }
+    let stop = match &parsed.end {
+        End::Empty => return None,
+        End::Open if now - file.changed < RUNNING_SECS => Stop::Running,
+        End::Open => Stop::Interrupted,
+        End::Ended(stop) => stop.clone(),
+    };
+    let found = Found { key: format!("{}:{}", source.id, parsed.id), tool: source.name.clone(), title: parsed.title.clone(), folder: parsed.cwd.clone(), branch: parsed.branch.clone(), model: parsed.model.clone(), stop, last_activity: file.changed };
+    Some(Detail { found, parsed })
+}
+
+/// The first message of the conversation that continues a session: Heron's fixed words, then the
+/// session as quoted outside content, with anything that looks like a credential removed.
+pub fn brief(d: &Detail) -> String {
+    let f = &d.found;
+    let mut facts = vec![format!("Title: {}", f.title), format!("Project folder: {}", f.folder)];
+    if !f.branch.is_empty() {
+        facts.push(format!("Git branch: {}", f.branch));
+    }
+    facts.push(match &f.stop {
+        Stop::Limited { detail, .. } => format!("It stopped at a usage limit: {detail}"),
+        Stop::Failed { detail } => format!("It stopped on an error: {detail}"),
+        _ => "It was interrupted in the middle of a turn.".to_string(),
+    });
+    if !d.parsed.files.is_empty() {
+        facts.push(format!("Files it changed, latest last:\n{}", d.parsed.files.iter().map(|p| format!("- {p}")).collect::<Vec<_>>().join("\n")));
+    }
+    let (history, omitted) = history(&d.parsed);
+    if omitted > 0 {
+        facts.push(format!("{omitted} earlier messages are left out."));
+    }
+    let record = crate::util::redact_secrets(&format!("{}\n\n{history}", facts.join("\n")));
+    format!(
+        "I started a session in another AI tool and it stopped before the work was done. Continue it from where it ended.\n\
+         1. Look at the project folder as it is now. Files may have changed since.\n\
+         2. Tell me in a few lines what was done and what is left.\n\
+         3. Go on with what is left of my last request. Don't repeat finished steps.\n\
+         The record of that session is below. My requests in it are marked \"Me\".\n\n{}",
+        crate::util::wrap_untrusted("another AI session", &record)
+    )
+}
+
+/// The messages that fit, in order, and how many were left out. The last request, the last answer and
+/// the first request go in before anything else; the rest is filled from the newest back.
+fn history(p: &read::Parsed) -> (String, usize) {
+    let mut all: Vec<&TurnText> = p.turns.iter().collect();
+    if let Some(first) = p.first_request.as_ref().filter(|f| !p.turns.contains(f)) {
+        all.insert(0, first);
+    }
+    let lines: Vec<String> = all.iter().map(|t| format!("[{}{}]\n{}", if t.user { "Me" } else { "Assistant" }, if t.at.is_empty() { String::new() } else { format!(", {}", t.at) }, crate::util::truncate_middle(&t.text, MESSAGE_CHARS))).collect();
+    let mut order: Vec<usize> = [all.iter().rposition(|t| t.user), all.iter().rposition(|t| !t.user), all.iter().position(|t| t.user)].into_iter().flatten().collect();
+    order.extend((0..all.len()).rev());
+    let mut keep = vec![false; all.len()];
+    let mut left = HISTORY_CHARS;
+    for i in order {
+        let cost = lines[i].chars().count() + 2;
+        if !keep[i] && cost <= left {
+            keep[i] = true;
+            left -= cost;
+        }
+    }
+    let kept: Vec<&str> = lines.iter().zip(&keep).filter(|(_, k)| **k).map(|(l, _)| l.as_str()).collect();
+    let omitted = lines.len() - kept.len();
+    (kept.join("\n\n"), omitted)
+}
+
+#[cfg(test)]
+mod tests;
