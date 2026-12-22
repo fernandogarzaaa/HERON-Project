@@ -41,6 +41,8 @@ heron copy bring-in 3f2a                # put them in the project
 - Permissions, approvals and the sandbox work as everywhere else, with the copy as the working folder. A step you approve later happens in the copy too.
 - If a copy is missing or was thrown away, its conversation stops. It never goes on in the project instead.
 - Heron never follows a `.git` the agent wrote in the copy, and never enters a repository inside it. Both could name a program to run outside the sandbox.
+- Heron runs no git filter for a copy except Git LFS, because the conversation could change the script a filter names. A project whose files go through another filter (git-crypt, say) can't be copied, and Heron refuses such a file later too.
+- In a copy, Git LFS uses the files this computer already has and does not go online. A file it lacks stays a pointer until you run `git lfs pull` there. Publishing does not upload new LFS files.
 - Another device cannot use any of this. It is for this computer only.
 
 ## API
