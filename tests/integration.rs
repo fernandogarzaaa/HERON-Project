@@ -1824,6 +1824,34 @@ async fn api_audit_marks_steps_taken_after_outside_content() {
     assert_eq!(mark(&outside), vec![json!(true)], "{audit}");
 }
 
+/// Each home gets a database key. In a throwaway home it must be the `db.key` file, never an entry in
+/// the Keychain or Credential Manager: those outlive the folder, one for every run.
+#[test]
+fn a_throwaway_home_leaves_nothing_in_the_credential_store() {
+    let dir = tempfile::tempdir().unwrap();
+    // This test binary, which is recognized as a test run.
+    let own = dir.path().join("own");
+    std::fs::create_dir_all(&own).unwrap();
+    drop(Store::open(&own.join("heron.db")).unwrap());
+    let cfg = Config { home: own.clone(), ..Default::default() };
+    cfg.store_secret("api_key", "sk-test").unwrap();
+    assert_eq!(cfg.secret("api_key").as_deref(), Some("sk-test"));
+    assert!(std::fs::read_to_string(own.join("secrets.json")).unwrap().contains("sk-test"));
+
+    // A plain `heron`, as a script starts it: only the temporary home says so. The second run reads
+    // back what the first one wrote.
+    let plain = dir.path().join("plain");
+    for _ in 0..2 {
+        let out = std::process::Command::new(env!("CARGO_BIN_EXE_heron")).arg("tasks").env("HERON_HOME", &plain).env("HERON_BASE_URL", "demo").env_remove("HERON_TEST_ISOLATION").output().unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    }
+
+    for home in [own, plain] {
+        let key = std::fs::read_to_string(home.join("db.key")).unwrap_or_else(|e| panic!("{} has no key file: {e}", home.display()));
+        assert_eq!(key.trim().len(), 64);
+    }
+}
+
 fn bot_connect(home: &Path, args: &[&str], stdin: &str) -> std::process::Output {
     use std::io::Write;
     let mut child = std::process::Command::new(env!("CARGO_BIN_EXE_heron"))

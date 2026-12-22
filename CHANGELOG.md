@@ -4,6 +4,7 @@
 
 - A slow scheduled job no longer holds up everything else. Up to three due jobs run at once, so a reminder arrives on time while a long report is still being written, and the morning brief, the watchers and the health notes keep going. A job never overlaps its own last run, and a job that reads another's result waits for it. The "Stuck job" note now arrives while the job is stuck; before, the stuck job held up the check that sends it. A job that hits an error inside Heron is closed as failed and reported instead of stopping the scheduler.
 - After Heron's core restarts, the app reloads what it shows. Before, if the new core had already sent more events than the app had seen, the app carried on from its old place and silently missed the first ones.
+- Test runs no longer leave entries in the Mac's Keychain (or Windows Credential Manager). Every HERON home gets its own database key, and each temporary home a test or script made left one behind for good. A test run now adds nothing there, and a home in the system's temporary folder keeps its key in a file that goes when the folder does. A normal home is unchanged.
 - The legacy Slint desktop window (`heron-desktop`) is removed. The command-line tool, the daemon, the Mac app, and the phone package are unchanged. Windows and Linux packages ship that command-line tool.
 
 ## 0.4.1 — 2026-12-18
