@@ -527,11 +527,16 @@ fn assert_cache_loop(requests: &[ChatRequest], workspace: &Path) {
             "the last tool is the tool breakpoint"
         );
         if index > 0 {
-            assert_eq!(
-                tools,
-                bodies[0]["tools"].as_array().unwrap(),
-                "tool breakpoint changed"
-            );
+            // A new request may describe more tools (AXIOM). The steps of one request may not, unless
+            // the model asked with `load_tools`, which this script never does.
+            let plain = |body: &Value| strip_cache(&body["tools"]).as_array().unwrap().clone();
+            let (before, now) = (plain(&bodies[index - 1]), plain(body));
+            let asked = |at: usize| requests[at].messages.iter().filter(|m| m.role == "user").count();
+            if asked(index) == asked(index - 1) {
+                assert_eq!(now, before, "tool breakpoint changed between steps");
+            } else {
+                assert_eq!(now[..before.len()], before[..], "described tools moved");
+            }
         }
         let messages = body["messages"].as_array().unwrap();
         let marks = cache_controls(body);

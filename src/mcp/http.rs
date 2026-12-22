@@ -527,7 +527,8 @@ fn present(text: &str, ctx: &ToolCtx, tool: &str) -> String {
     let threshold = ctx.cfg.agent.tool_output_offload_bytes;
     if threshold > 0 && text.len() > threshold {
         let lines = ctx.cfg.agent.tool_output_preview_lines;
-        if let Ok(done) = crate::context_arch::offload_tool_output(
+        let store = if ctx.cfg.axiom.results_on() { crate::context_arch::offload_outlined } else { crate::context_arch::offload_tool_output };
+        if let Ok(done) = store(
             &ctx.cfg.home,
             &ctx.session_id,
             tool,

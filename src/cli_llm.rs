@@ -1482,6 +1482,8 @@ fn truncate_str(s: &str, max: usize) -> &str {
 }
 
 fn valid_tool_names(req: &ChatRequest) -> Vec<String> {
+    // Tools AXIOM named but did not describe can be called too.
+    let named = req.tools.iter().flat_map(crate::axiom::tools::offered_names);
     req.tools
         .iter()
         .filter_map(|t| {
@@ -1490,6 +1492,7 @@ fn valid_tool_names(req: &ChatRequest) -> Vec<String> {
                 .and_then(|n| n.as_str())
                 .map(|s| s.to_string())
         })
+        .chain(named)
         .collect()
 }
 

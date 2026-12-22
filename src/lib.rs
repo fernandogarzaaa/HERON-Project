@@ -3,6 +3,7 @@ pub mod agent;
 pub mod alerts;
 pub mod ask_rules;
 pub mod audit_head;
+pub mod axiom;
 pub mod agents;
 pub mod ambient;
 pub mod app;

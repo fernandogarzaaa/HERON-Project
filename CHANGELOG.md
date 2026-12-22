@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- AXIOM, a token saver, is built in and on by default for every model provider. Rarely used tools are named and described only when needed, repeated tool results are sent once, and long results of older requests move to the store. In scripted runs of the real agent loop it sent 23% to 45% fewer tokens. The Usage page shows the estimate and has the switch (docs/axiom.md).
 - The legacy Slint desktop window (`heron-desktop`) is removed. The command-line tool, the daemon, the Mac app, and the phone package are unchanged. Windows and Linux packages ship that command-line tool.
 
 ## 0.4.1 — 2026-12-18

@@ -567,6 +567,9 @@ pub(super) async fn set_usage(State(st): super::S, Json(b): Json<Value>) -> supe
         if let Some(v) = b.get("fast_model").and_then(|v| v.as_str()) {
             cfg.llm.fast_model = v.trim().to_string();
         }
+        if let Some(v) = b.get("axiom").and_then(|v| v.as_bool()) {
+            cfg.axiom.enabled = v;
+        }
     }))?;
     get_usage(State(st)).await
 }
