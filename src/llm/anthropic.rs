@@ -114,7 +114,8 @@ fn anthropic_tool(tool: &Value, cache: bool) -> Value {
 fn assistant_content(message: &Message, include_thinking: bool) -> Vec<Value> {
     let mut content = Vec::new();
     if include_thinking {
-        for block in &message.thinking {
+        // A Gemini signature belongs to another provider's reply and is not Anthropic thinking.
+        for block in message.thinking.iter().filter(|b| b.kind != super::GEMINI_SIGNATURE) {
             if block.kind == "redacted_thinking" {
                 content.push(json!({"type": "redacted_thinking", "data": block.data}));
             } else {

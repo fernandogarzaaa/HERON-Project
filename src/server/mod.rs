@@ -1,6 +1,7 @@
 //! Local HTTP server behind the desktop app and web UI.
 //! Loopback-only by default; every API call requires the per-launch token.
 
+mod accounts;
 mod auth;
 mod chat;
 mod memory;
@@ -71,10 +72,12 @@ pub struct ServerState {
     running: Mutex<HashMap<String, (String, tokio::task::JoinHandle<()>)>>,
     /// The one CLI install job (owner routes only).
     installs: crate::install::Installs,
+    /// The one CLI sign-in (owner routes only).
+    logins: crate::cli_login::Logins,
 }
 impl ServerState {
     fn new(app: Arc<App>, token: String, loopback_only: bool, oauth_http: crate::oauth::ProviderHttp) -> Arc<ServerState> {
-        Arc::new(ServerState { app, token, loopback_only, approvals: Default::default(), oauth_pending: Default::default(), oauth_transition: Default::default(), oauth_http, running: Default::default(), installs: crate::install::Installs::real() })
+        Arc::new(ServerState { app, token, loopback_only, approvals: Default::default(), oauth_pending: Default::default(), oauth_transition: Default::default(), oauth_http, running: Default::default(), installs: crate::install::Installs::real(), logins: Default::default() })
     }
 
     /// The run is over: clear its entry. False when a cancel got there first, in which case the
@@ -151,6 +154,7 @@ fn build_router_with_installs(app: Arc<App>, token: String, loopback_only: bool,
         .merge(chat::routes())
         .merge(memory::routes())
         .merge(agents::routes())
+        .merge(accounts::routes())
         .merge(schedules::routes())
         .merge(watchers::routes())
         .merge(connectors::routes())

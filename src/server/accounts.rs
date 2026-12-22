@@ -1,0 +1,135 @@
+//! Model accounts, and signing in to the CLIs behind them. Owner only: every change needs Heron's own
+//! local server, and no tool calls these routes. A key goes in and never comes back out.
+
+use super::*;
+use crate::accounts::{Account, Draft};
+
+fn failed(e: anyhow::Error) -> super::ApiError {
+    let msg = format!("{e:#}");
+    if msg == "unknown_account" {
+        super::ApiError(StatusCode::NOT_FOUND, "That account is not on this computer.".into())
+    } else if msg == "name_taken" {
+        super::ApiError(StatusCode::CONFLICT, "Another account already uses that name.".into())
+    } else if let Some(names) = msg.strip_prefix("in_use: ") {
+        super::ApiError(StatusCode::CONFLICT, format!("Still used by {names}. Give them another account first."))
+    } else {
+        super::bad(&msg)
+    }
+}
+
+pub(super) fn account_json(st: &super::ServerState, a: &Account) -> Value {
+    let spec = crate::cli_llm::spec_for(&a.provider);
+    let kind = match (&spec, a.provider.as_str()) {
+        (Some(s), _) => s.display_name.to_string(),
+        (None, _) => crate::accounts::PRESETS.iter().find(|p| p.base_url == a.base_url).map_or_else(|| a.base_url.clone(), |p| p.name.to_string()),
+    };
+    json!({
+        "id": a.id, "name": a.name, "provider": a.provider, "provider_name": kind, "model": a.model, "base_url": a.base_url,
+        "separate_login": a.separate_login, "has_key": a.has_key, "cli": spec.is_some(),
+        "blocked": crate::accounts::blocker(a), "limited_until": crate::accounts::limited_until(&st.app.store, &a.id),
+    })
+}
+
+/// The accounts, and what a new one can be: API-key providers, and CLIs with their ways to sign in.
+pub(super) async fn list_accounts(State(st): super::S) -> super::ApiResult {
+    let accounts: Vec<Value> = crate::accounts::list(&st.app.store)?.iter().map(|a| account_json(&st, a)).collect();
+    let presets: Vec<Value> = crate::accounts::PRESETS.iter().map(|p| json!({"id": p.id, "name": p.name, "provider": p.provider, "base_url": p.base_url, "key_page": p.key_page})).collect();
+    let clis: Vec<Value> = crate::cli_llm::providers()
+        .iter()
+        .filter(|s| s.id != "custom-cli" && !s.needs_allow_agent_tools)
+        .map(|s| {
+            let methods: Vec<Value> = crate::cli_login::methods(s.id).iter().map(|m| json!({"id": m.id, "label": m.label})).collect();
+            json!({"id": s.id, "name": s.display_name, "installed": crate::cli_llm::resolve_binary(s.binary, "").is_some(), "experimental": s.experimental,
+                "separate_login": s.config_dir_env.is_some(), "sign_in": methods, "login_command": s.login_command})
+        })
+        .collect();
+    Ok(Json(json!({"accounts": accounts, "presets": presets, "clis": clis})))
+}
+
+async fn add(State(st): super::S, headers: HeaderMap, Json(d): Json<Draft>) -> super::ApiResult {
+    super::connectors::local_connector_admin(&st, &headers)?;
+    let a = crate::accounts::create(&st.app.cfg(), &st.app.store, &d).map_err(failed)?;
+    st.app.store.audit("accounts", "account.add", &a.id, "user-local", &format!("{} ({})", a.name, a.provider));
+    Ok(Json(account_json(&st, &a)))
+}
+
+async fn edit(State(st): super::S, Path(id): Path<String>, headers: HeaderMap, Json(d): Json<Draft>) -> super::ApiResult {
+    super::connectors::local_connector_admin(&st, &headers)?;
+    let a = crate::accounts::update(&st.app.cfg(), &st.app.store, &id, &d).map_err(failed)?;
+    st.app.store.audit("accounts", "account.change", &a.id, "user-local", &format!("{} ({})", a.name, a.provider));
+    Ok(Json(account_json(&st, &a)))
+}
+
+async fn drop_account(State(st): super::S, Path(id): Path<String>, headers: HeaderMap) -> super::ApiResult {
+    super::connectors::local_connector_admin(&st, &headers)?;
+    st.logins.cancel(&id);
+    crate::accounts::remove(&st.app.cfg(), &st.app.store, &id).map_err(failed)?;
+    st.app.store.audit("accounts", "account.remove", &id, "user-local", "");
+    Ok(Json(json!({"deleted": true})))
+}
+
+/// Is the account ready? A CLI is asked whether it is signed in; a key account is asked for its models.
+async fn check(State(st): super::S, Path(id): Path<String>, headers: HeaderMap) -> super::ApiResult {
+    super::connectors::local_connector_admin(&st, &headers)?;
+    let a = crate::accounts::get(&st.app.store, &id).map_err(failed)?;
+    let cfg = st.app.cfg();
+    if let Some(s) = crate::accounts::probe(&cfg, &a).await {
+        return Ok(Json(json!({"ready": s.installed && s.logged_in != Some(false), "installed": s.installed, "signed_in": s.logged_in, "plan": s.plan, "models": [], "note": s.hint})));
+    }
+    Ok(Json(match crate::accounts::models(&cfg, &a).await {
+        Ok(models) => json!({"ready": true, "installed": true, "signed_in": true, "plan": null, "models": models, "note": ""}),
+        Err(e) => json!({"ready": false, "installed": true, "signed_in": false, "plan": null, "models": [], "note": format!("{e:#}")}),
+    }))
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct LoginBody {
+    method: String,
+}
+
+async fn start_login(State(st): super::S, Path(id): Path<String>, headers: HeaderMap, Json(b): Json<LoginBody>) -> std::result::Result<(StatusCode, Json<Value>), super::ApiError> {
+    use crate::cli_login::StartError;
+    super::connectors::local_connector_admin(&st, &headers)?;
+    let a = crate::accounts::get(&st.app.store, &id).map_err(failed)?;
+    match st.logins.start(st.app.cfg(), a, &b.method) {
+        Ok(()) => {
+            st.app.store.audit("accounts", "account.sign_in", &id, "user-local", &b.method);
+            Ok((StatusCode::ACCEPTED, Json(json!(st.logins.status(&id)))))
+        }
+        Err(StartError::NoMethod) => Err(super::bad("Heron cannot start this sign-in. Use the provider's own login command in Terminal.")),
+        Err(StartError::NotInstalled(why)) => Err(super::ApiError(StatusCode::CONFLICT, why)),
+        Err(StartError::Busy) => Err(super::ApiError(StatusCode::CONFLICT, "Another sign-in is open. Finish or cancel it first.".into())),
+        Err(StartError::Spawn(e)) => Err(super::ApiError(StatusCode::INTERNAL_SERVER_ERROR, format!("The sign-in could not start: {e}"))),
+    }
+}
+
+async fn login_status(State(st): super::S, Path(id): Path<String>, headers: HeaderMap) -> super::ApiResult {
+    super::connectors::local_connector_admin(&st, &headers)?;
+    st.logins.status(&id).map(|s| Json(json!(s))).ok_or_else(|| super::ApiError(StatusCode::NOT_FOUND, "No sign-in for this account.".into()))
+}
+
+#[derive(Deserialize)]
+struct CodeBody {
+    code: String,
+}
+
+async fn login_code(State(st): super::S, Path(id): Path<String>, headers: HeaderMap, Json(b): Json<CodeBody>) -> super::ApiResult {
+    super::connectors::local_connector_admin(&st, &headers)?;
+    st.logins.submit(&id, &b.code).map_err(super::bad)?;
+    Ok(Json(json!({"ok": true})))
+}
+
+async fn cancel_login(State(st): super::S, Path(id): Path<String>, headers: HeaderMap) -> super::ApiResult {
+    super::connectors::local_connector_admin(&st, &headers)?;
+    Ok(Json(json!({"cancelled": st.logins.cancel(&id)})))
+}
+
+pub(super) fn routes() -> Router<Arc<super::ServerState>> {
+    Router::new()
+        .route("/accounts", get(list_accounts).post(add))
+        .route("/accounts/{id}", post(edit).delete(drop_account))
+        .route("/accounts/{id}/check", post(check))
+        .route("/accounts/{id}/login", post(start_login).get(login_status).delete(cancel_login))
+        .route("/accounts/{id}/login/code", post(login_code))
+}

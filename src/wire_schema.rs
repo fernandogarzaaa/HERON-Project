@@ -59,6 +59,7 @@ pub struct NamedAgentWire {
     pub mode_ceiling: String,
     pub voice: AgentVoiceWire,
     pub model: Option<String>,
+    pub account: Option<String>,
 }
 
 #[derive(Serialize, JsonSchema)]

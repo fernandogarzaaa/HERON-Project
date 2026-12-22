@@ -877,6 +877,29 @@ use super::voice::MAX_SPEAK_CHARS;
     }
 
     #[tokio::test]
+    async fn accounts_are_added_bound_and_removed_without_showing_a_key() {
+        let h = harness(scripted(vec![]), true, |_| {}).await;
+        let new = json!({"name": "ChatGPT", "provider": "http", "model": "gpt-6.3-astra", "base_url": "https://api.openai.com/v1", "key": "sk-never-shown"});
+        let made = h.json("POST", "/accounts", new.clone()).await;
+        assert_eq!((made["has_key"].as_bool(), made["blocked"].clone()), (Some(true), Value::Null));
+        assert_eq!(h.send("POST", "/accounts", new).await.status, 409, "the name is taken");
+        let id = made["id"].as_str().unwrap().to_string();
+        h.json("POST", "/agents", json!({"name": "Ada", "account": id, "model": "gpt-6-luna"})).await;
+        let ada = h.json("GET", "/agents", Value::Null).await[1].clone();
+        assert_eq!((ada["account"].as_str(), ada["model"].as_str()), (Some(id.as_str()), Some("gpt-6-luna")));
+        assert_eq!(h.send("POST", "/agents/ada", json!({"account": "nope"})).await.status, 404);
+        assert_eq!(h.send("DELETE", &format!("/accounts/{id}"), Value::Null).await.status, 409, "Ada still uses it");
+        let ada = h.json("POST", "/agents/ada", json!({"account": ""})).await;
+        assert_eq!((ada["account"].clone(), ada["model"].clone()), (Value::Null, Value::Null), "the model was the account's");
+        let listed = h.json("GET", "/accounts", Value::Null).await;
+        assert!(!listed.to_string().contains("sk-never-shown") && !h.json("GET", "/audit", Value::Null).await.to_string().contains("sk-never-shown"));
+        assert!(listed["clis"].as_array().unwrap().iter().any(|c| c["id"] == "claude-cli" && c["sign_in"][0]["id"] == "subscription"));
+        assert_eq!(h.send("POST", &format!("/accounts/{id}/login"), json!({})).await.status, 400, "a key account has no sign-in");
+        h.json("DELETE", &format!("/accounts/{id}"), Value::Null).await;
+        assert_eq!(h.send("GET", &format!("/accounts/{id}/login"), Value::Null).await.status, 404);
+    }
+
+    #[tokio::test]
     async fn agents_screen_lists_adds_and_archives() {
         let h = harness(scripted(vec![]), true, |_| {}).await;
         let listed = h.json("GET", "/agents", Value::Null).await;
