@@ -1087,11 +1087,13 @@ async fn main() {
         let said = info.payload().downcast_ref::<String>().map(String::as_str).or_else(|| info.payload().downcast_ref::<&str>().copied()).unwrap_or("");
         if is_broken_pipe_print(said) {
             heron::browser::kill_now();
+            heron::tools::dev_server::kill_all();
             std::process::exit(0);
         }
         usual(info);
     }));
     let outcome = real_main().await;
+    heron::tools::dev_server::kill_all();
     heron::browser::shutdown().await; // never leave a browser running behind us
     if let Err(e) = outcome {
         eprintln!("{}", style().red(&format!("error: {e:#}")));

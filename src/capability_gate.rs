@@ -67,7 +67,7 @@ impl ActionKind {
             "shell" => Some(ActionKind::Shell),
             "write_file" | "edit_file" | "create_document" | "create_slides" => Some(ActionKind::FsWrite),
             "web_fetch" | "web_search" => Some(ActionKind::WebFetch),
-            "browser_open" | "browser_click" | "browser_type" | "browser_handoff" => Some(ActionKind::Browser),
+            "browser_open" | "browser_click" | "browser_type" | "browser_handoff" | "page_check" => Some(ActionKind::Browser),
             "browser_fill_login" => Some(ActionKind::Login),
             "draft_email" => Some(ActionKind::Mail),
             "computer_start" | "computer_act" | "computer_open_app" | "computer_stop" => Some(ActionKind::ComputerUse),

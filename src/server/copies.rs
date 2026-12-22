@@ -149,6 +149,7 @@ async fn discard(State(st): super::S, Path(id): Path<String>, Query(q): Query<Di
     if let Some(r) = still_replying(&st, &id) {
         return r;
     }
+    crate::tools::dev_server::stop_session(&id).await; // its files are about to go
     git(st, move |st| Ok(json!({"kept": pc::discard(&st.app.store, &id, q.sure)?}))).await
 }
 

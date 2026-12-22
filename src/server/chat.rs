@@ -113,6 +113,7 @@ pub(super) async fn delete_session(State(st): super::S, Path(id): Path<String>) 
     }
     st.app.store.delete_session(&id)?;
     crate::senses::forget(&st.app.cfg(), &id);
+    crate::tools::dev_server::stop_session(&id).await;
     Ok(Json(json!({"ok": true})))
 }
 

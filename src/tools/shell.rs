@@ -28,8 +28,27 @@ fn spawn_with_capability(permit: &crate::capability_gate::Permit, cmd: &mut toki
     cmd.spawn()
 }
 
+/// Run before a server's command. Its input is a pipe that only Heron holds, so it closes when Heron
+/// is gone, a crash included, and the whole process group ends then.
+const END_WITH_HERON: &str = "exec 3<&0 </dev/null; ( read -r _ <&3; kill -KILL 0 ) & exec 3<&-";
+
+/// A command that has been started, with what must stay alive while it runs.
+pub(super) struct Started {
+    pub(super) child: tokio::process::Child,
+    /// The command's network filter. It stops with this value.
+    pub(super) proxy: Option<crate::egress::EgressProxy>,
+    in_sandbox: bool,
+    sandboxed: bool,
+    scan_cut: bool,
+    toolchain: crate::toolchain::ToolchainState,
+    user_home: std::path::PathBuf,
+}
+
 async fn run(args: &Value, ctx: &ToolCtx) -> Result<String> {
     let command = arg_str(args, "command")?;
+    if super::opt_bool(args, "keep_running") {
+        return super::dev_server::start(command, opt_i64(args, "timeout_secs"), ctx).await;
+    }
     let timeout = opt_i64(args, "timeout_secs").unwrap_or(ctx.cfg.agent.tool_timeout_secs as i64).clamp(1, 1800) as u64;
     match ctx.cfg.agent.shell_target() {
         "vm" => {
@@ -39,98 +58,7 @@ async fn run(args: &Value, ctx: &ToolCtx) -> Result<String> {
         "host" => {}
         _ => anyhow::bail!("shell_backend must be \"host\" or \"vm\", so Heron will not run this on the host"),
     }
-    // Windows: PowerShell, falling back to cmd.exe on systems without it. Elsewhere: bash, falling back to sh.
-    #[cfg(windows)]
-    let candidates: [(&str, &[&str]); 2] = [("powershell.exe", &["-NoProfile", "-NonInteractive", "-Command"]), ("cmd.exe", &["/C"])];
-    #[cfg(not(windows))]
-    let candidates: [(&str, &[&str]); 2] = [("/bin/bash", &["-c"]), ("sh", &["-c"])];
-    let chosen = std::env::var("HERON_SHELL").ok().filter(|s| !s.is_empty()).unwrap_or_else(|| ctx.cfg.agent.shell.clone());
-    // Decide by the program's own name, so a full path (C:\Windows\System32\cmd.exe, /usr/bin/pwsh) works too.
-    let chosen_name = chosen.rsplit(['/', '\\']).next().unwrap_or("").to_lowercase();
-    let chosen_flags: &[&str] = match chosen_name.trim_end_matches(".exe") {
-        "cmd" => &["/C"],
-        "powershell" | "pwsh" => &["-NoProfile", "-NonInteractive", "-Command"],
-        _ => &["-c"],
-    };
-    let candidates: Vec<(&str, &[&str])> = if chosen.is_empty() { candidates.to_vec() } else { vec![(chosen.as_str(), chosen_flags)] };
-    let grants = sandbox_grants(ctx);
-    let script_only = ctx.store.kv_get(&format!("script_only:{}", ctx.session_id)).as_deref() == Some("1");
-    let forced = if script_only {
-        let mut cfg = (*ctx.cfg).clone();
-        cfg.agent.sandbox = "auto".into();
-        if crate::sandbox::active(&cfg) == crate::sandbox::Kind::None {
-            anyhow::bail!("this script-only job only runs inside the operating-system sandbox, which is not available here");
-        }
-        Some(cfg)
-    } else {
-        None
-    };
-    let sandbox_cfg = forced.as_ref().unwrap_or(ctx.cfg.as_ref());
-    let sandboxed = crate::sandbox::active(sandbox_cfg) != crate::sandbox::Kind::None;
-    let seatbelt = crate::sandbox::active(sandbox_cfg) == crate::sandbox::Kind::Seatbelt;
-    let user_home = crate::toolchain::user_home();
-    let toolchain = if sandboxed { toolchain_state(ctx, &user_home).await } else { Default::default() };
-    if crate::toolchain::names_rust_tool(command) {
-        if let Some(refusal) = crate::toolchain::refusal(&toolchain) {
-            anyhow::bail!("{refusal}");
-        }
-    }
-    let proxy = if seatbelt && ctx.cfg.agent.egress != "open" {
-        Some(start_proxy(ctx.cfg.agent.egress_allow.clone()).await.map_err(|_| anyhow::anyhow!(PROXY_FAILED))?)
-    } else {
-        None
-    };
-    let protect = if seatbelt { scan_workspace(&ctx.workspace).await } else { Default::default() };
-    let scan_cut = protect.truncated;
-    let egress = proxy.as_ref().map(|p| crate::sandbox::EgressRules { deny_ports: denied_ports(&ctx.cfg, p.port) });
-    let sandbox = crate::sandbox::wrap(sandbox_cfg, &ctx.workspace, &crate::sandbox::Profile::Shell { grants, protect, egress, toolchain: toolchain.clone() });
-    // The classifier cannot see what a command reads at run time, so it cannot stand in for the
-    // sandbox: on macOS, no sandbox means no shell.
-    if sandbox.is_none() && crate::sandbox::required() {
-        anyhow::bail!("the sandbox is off, so Heron won't run shell commands");
-    }
-    let permit = crate::capability_gate::take(crate::capability_gate::ActionKind::Shell, command, ctx)?;
-    let mut spawned = None;
-    let mut last_err = None;
-    for (shell, flags) in candidates {
-        let mut cmd = match &sandbox {
-            Some((program, prefix)) => {
-                let mut c = tokio::process::Command::new(program);
-                c.args(prefix).arg(shell);
-                c
-            }
-            None => tokio::process::Command::new(shell),
-        };
-        cmd.args(flags).arg(command).current_dir(&ctx.workspace).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
-        // Start from nothing and hand over only what is on the list: a command should not be able to
-        // read (or send away) every token and key that happens to be in the user's environment.
-        cmd.env_clear();
-        for (name, value) in std::env::vars_os() {
-            if env_allowed(&name.to_string_lossy(), &value.to_string_lossy(), &ctx.cfg.agent.shell_env, &ctx.cfg.llm.api_key_env) {
-                cmd.env(name, value);
-            }
-        }
-        if crate::sandbox::active(&ctx.cfg) == crate::sandbox::Kind::Seatbelt {
-            let tmp = crate::sandbox::shell_tmpdir();
-            cmd.env("TMPDIR", &tmp).env("TMP", &tmp).env("TEMP", &tmp);
-        }
-        if let Some(proxy) = &proxy {
-            cmd.envs(crate::egress::proxy_env(proxy.port));
-        }
-        #[cfg(unix)]
-        cmd.process_group(0); // so a timeout kills the whole process tree, not just the shell
-        match spawn_with_capability(&permit, &mut cmd) {
-            Ok(child) => {
-                spawned = Some(child);
-                break;
-            }
-            Err(e) => last_err = Some(e),
-        }
-    }
-    let mut child = match spawned {
-        Some(c) => c,
-        None => return Err(last_err.map(anyhow::Error::from).unwrap_or_else(|| anyhow::anyhow!("no shell available"))).context("could not start a shell"),
-    };
+    let Started { mut child, proxy, in_sandbox, sandboxed, scan_cut, toolchain, user_home } = start(command, ctx, None).await?;
     let pid = child.id();
     #[cfg(unix)]
     let mut group = GroupGuard(pid.and_then(|p| i32::try_from(p).ok()));
@@ -194,7 +122,7 @@ async fn run(args: &Value, ctx: &ToolCtx) -> Result<String> {
     let code = status.code().unwrap_or(-1);
     if code != 0 {
         text.push_str(&format!("\n[exit code {code}]"));
-        if sandbox.is_some() && crate::sandbox::looks_denied(&text) {
+        if in_sandbox && crate::sandbox::looks_denied(&text) {
             text.push('\n');
             text.push_str(crate::sandbox::DENIED_HINT);
         }
@@ -209,6 +137,112 @@ async fn run(args: &Value, ctx: &ToolCtx) -> Result<String> {
     }
     push_note(&mut text, sandbox_note(proxy.as_ref(), scan_cut));
     Ok(text)
+}
+
+/// Start `command` in the working folder, inside the sandbox and with the environment every command
+/// gets. `port` is for a server that keeps running: it is told its port, and it ends with Heron.
+pub(super) async fn start(command: &str, ctx: &ToolCtx, port: Option<u16>) -> Result<Started> {
+    // Windows: PowerShell, falling back to cmd.exe on systems without it. Elsewhere: bash, falling back to sh.
+    #[cfg(windows)]
+    let candidates: [(&str, &[&str]); 2] = [("powershell.exe", &["-NoProfile", "-NonInteractive", "-Command"]), ("cmd.exe", &["/C"])];
+    #[cfg(not(windows))]
+    let candidates: [(&str, &[&str]); 2] = [("/bin/bash", &["-c"]), ("sh", &["-c"])];
+    let chosen = std::env::var("HERON_SHELL").ok().filter(|s| !s.is_empty()).unwrap_or_else(|| ctx.cfg.agent.shell.clone());
+    // Decide by the program's own name, so a full path (C:\Windows\System32\cmd.exe, /usr/bin/pwsh) works too.
+    let chosen_name = chosen.rsplit(['/', '\\']).next().unwrap_or("").to_lowercase();
+    let chosen_flags: &[&str] = match chosen_name.trim_end_matches(".exe") {
+        "cmd" => &["/C"],
+        "powershell" | "pwsh" => &["-NoProfile", "-NonInteractive", "-Command"],
+        _ => &["-c"],
+    };
+    let candidates: Vec<(&str, &[&str])> = if chosen.is_empty() { candidates.to_vec() } else { vec![(chosen.as_str(), chosen_flags)] };
+    let grants = sandbox_grants(ctx);
+    let script_only = ctx.store.kv_get(&format!("script_only:{}", ctx.session_id)).as_deref() == Some("1");
+    let forced = if script_only {
+        let mut cfg = (*ctx.cfg).clone();
+        cfg.agent.sandbox = "auto".into();
+        if crate::sandbox::active(&cfg) == crate::sandbox::Kind::None {
+            anyhow::bail!("this script-only job only runs inside the operating-system sandbox, which is not available here");
+        }
+        Some(cfg)
+    } else {
+        None
+    };
+    let sandbox_cfg = forced.as_ref().unwrap_or(ctx.cfg.as_ref());
+    let sandboxed = crate::sandbox::active(sandbox_cfg) != crate::sandbox::Kind::None;
+    let seatbelt = crate::sandbox::active(sandbox_cfg) == crate::sandbox::Kind::Seatbelt;
+    let user_home = crate::toolchain::user_home();
+    let toolchain = if sandboxed { toolchain_state(ctx, &user_home).await } else { Default::default() };
+    if crate::toolchain::names_rust_tool(command) {
+        if let Some(refusal) = crate::toolchain::refusal(&toolchain) {
+            anyhow::bail!("{refusal}");
+        }
+    }
+    let proxy = if seatbelt && ctx.cfg.agent.egress != "open" {
+        Some(start_proxy(ctx.cfg.agent.egress_allow.clone()).await.map_err(|_| anyhow::anyhow!(PROXY_FAILED))?)
+    } else {
+        None
+    };
+    let protect = if seatbelt { scan_workspace(&ctx.workspace).await } else { Default::default() };
+    let scan_cut = protect.truncated;
+    let egress = proxy.as_ref().map(|p| crate::sandbox::EgressRules { deny_ports: denied_ports(&ctx.cfg, p.port) });
+    let sandbox = crate::sandbox::wrap(sandbox_cfg, &ctx.workspace, &crate::sandbox::Profile::Shell { grants, protect, egress, toolchain: toolchain.clone() });
+    // The classifier cannot see what a command reads at run time, so it cannot stand in for the
+    // sandbox: on macOS, no sandbox means no shell.
+    if sandbox.is_none() && crate::sandbox::required() {
+        anyhow::bail!("the sandbox is off, so Heron won't run shell commands");
+    }
+    let permit = crate::capability_gate::take(crate::capability_gate::ActionKind::Shell, command, ctx)?;
+    let mut spawned = None;
+    let mut last_err = None;
+    for (shell, flags) in candidates {
+        let mut cmd = match &sandbox {
+            Some((program, prefix)) => {
+                let mut c = tokio::process::Command::new(program);
+                c.args(prefix).arg(shell);
+                c
+            }
+            None => tokio::process::Command::new(shell),
+        };
+        let name = shell.rsplit(['/', '\\']).next().unwrap_or("");
+        let (line, stdin) = match port {
+            Some(_) if matches!(name, "bash" | "sh" | "zsh" | "dash") => (std::borrow::Cow::Owned(format!("{END_WITH_HERON}\n{command}")), Stdio::piped()),
+            _ => (std::borrow::Cow::Borrowed(command), Stdio::null()),
+        };
+        cmd.args(flags).arg(line.as_ref()).current_dir(&ctx.workspace).stdin(stdin).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
+        // Start from nothing and hand over only what is on the list: a command should not be able to
+        // read (or send away) every token and key that happens to be in the user's environment.
+        cmd.env_clear();
+        for (name, value) in std::env::vars_os() {
+            if env_allowed(&name.to_string_lossy(), &value.to_string_lossy(), &ctx.cfg.agent.shell_env, &ctx.cfg.llm.api_key_env) {
+                cmd.env(name, value);
+            }
+        }
+        if crate::sandbox::active(&ctx.cfg) == crate::sandbox::Kind::Seatbelt {
+            let tmp = crate::sandbox::shell_tmpdir();
+            cmd.env("TMPDIR", &tmp).env("TMP", &tmp).env("TEMP", &tmp);
+        }
+        if let Some(proxy) = &proxy {
+            cmd.envs(crate::egress::proxy_env(proxy.port));
+        }
+        if let Some(port) = port {
+            cmd.env("PORT", port.to_string()).env("BROWSER", "none");
+        }
+        #[cfg(unix)]
+        cmd.process_group(0); // so a timeout kills the whole process tree, not just the shell
+        match spawn_with_capability(&permit, &mut cmd) {
+            Ok(child) => {
+                spawned = Some(child);
+                break;
+            }
+            Err(e) => last_err = Some(e),
+        }
+    }
+    let child = match spawned {
+        Some(c) => c,
+        None => return Err(last_err.map(anyhow::Error::from).unwrap_or_else(|| anyhow::anyhow!("no shell available"))).context("could not start a shell"),
+    };
+    Ok(Started { child, proxy, in_sandbox: sandbox.is_some(), sandboxed, scan_cut, toolchain, user_home })
 }
 
 /// Shown when the egress proxy can't start: the command is refused rather than run unfiltered.
@@ -357,10 +391,16 @@ pub fn tools() -> Vec<FnTool> {
     vec![FnTool {
         name: "shell",
         description: if cfg!(windows) { "Run a PowerShell command in the workspace directory and return its output and exit code. Use for builds, tests, git, scripts, and system tasks. Commands are non-interactive (no stdin)." } else { "Run a bash command in the workspace directory and return its output and exit code. Use for builds, tests, git, scripts, and system tasks. Commands are non-interactive (no stdin)." },
-        parameters: schema(json!({"command": {"type": "string"}, "timeout_secs": {"type": "integer", "description": "Default 120, max 1800"}}), &["command"]),
+        parameters: schema(json!({"command": {"type": "string"}, "timeout_secs": {"type": "integer", "description": "Default 120, max 1800"}, "keep_running": {"type": "boolean", "description": "For a development server: start it, wait until it answers, and leave it running. Heron puts a free port in the PORT variable; pass it on if the program does not read it (npm run dev -- --port $PORT). Then look at it with page_check"}}), &["command"]),
         summary,
         risk,
-        detail: None,
+        detail: Some(|a, _| {
+            let command = summary(a);
+            if super::opt_bool(a, "keep_running") {
+                return format!("{command}\n\nThis keeps running after the reply, until it is stopped or has not been used for 30 minutes.");
+            }
+            command
+        }),
         untrusted: false,
         target: None,
         run: |a, c| Box::pin(run(a, c)),
