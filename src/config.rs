@@ -236,6 +236,14 @@ pub struct LlmConfig {
     /// Per CLI provider: is it a subscription login? A provider that is missing counts as one. Set
     /// `false` for a CLI that routes to an API key or a local model. (Last, because it is a table.)
     pub cli_subscription: BTreeMap<String, bool>,
+    /// The model account a turn runs on (`accounts.rs`). Set in memory only: the settings file never
+    /// holds it. While set, only that account's own key is used, never a key from the environment.
+    #[serde(skip)]
+    pub account: String,
+    /// CLI login folders that belong to Heron's other models. They stay refused to the tools of a
+    /// turn that runs on an account. In memory only.
+    #[serde(skip)]
+    pub other_config_dirs: Vec<String>,
 }
 
 /// `[llm] cli_allow_api_key`: `true`, `false`, or a list of provider ids. Kept in the form it was
@@ -574,6 +582,8 @@ impl Default for LlmConfig {
             allow_unattended_subscription: false,
             cli_args: vec![],
             thinking: "adaptive".into(),
+            account: String::new(),
+            other_config_dirs: vec![],
         }
     }
 }
@@ -989,6 +999,9 @@ impl Config {
     }
 
     pub fn api_key(&self) -> Option<String> {
+        if !self.llm.account.is_empty() {
+            return crate::accounts::key_for(self);
+        }
         // An empty or blank value counts as unset, so it cannot hide the next source
         // or be reported as a key the HTTP client can send.
         let usable = |k: String| {

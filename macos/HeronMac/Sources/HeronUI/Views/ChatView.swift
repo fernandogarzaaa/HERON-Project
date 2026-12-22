@@ -32,6 +32,7 @@ struct ChatView: View {
             if model.organism.continuity.isVisible {
                 OrganismContinuityBar(store: model.organism)
             }
+            if let team = chat.team { TeamBar(team: team, waiting: chat.liveApproval != nil).padding(.horizontal, Spacing.s6) }
             if chat.messages.isEmpty && !chat.isRunning {
                 firstConversation
             } else {
@@ -120,7 +121,7 @@ struct ChatView: View {
                 ErrorCardView(card: error, model: model).frame(maxWidth: Spacing.chatColumn)
             }
             HStack(alignment: .bottom, spacing: Spacing.s2) {
-                agentChip
+                if chat.team == nil { agentChip }
                 TextField(chat.composerPlaceholder, text: Bindable(chat).composer, axis: .vertical)
                     .textFieldStyle(.plain).lineLimit(1...6)
                     .disabled(chat.liveApproval != nil)
@@ -131,7 +132,8 @@ struct ChatView: View {
                         .buttonStyle(.plain).foregroundStyle(chat.isStopping ? theme.ink3 : theme.accent)
                         .disabled(chat.isStopping)
                         .accessibilityLabel(chat.isStopping ? "Stopping Heron" : "Stop Heron").help(chat.isStopping ? "Stopping…" : "Stop (Esc)")
-                } else {
+                }
+                if !chat.isRunning || chat.team != nil {
                     Button { Task { await chat.send() } } label: { Image(systemName: "arrow.up.circle.fill").font(.title2) }
                         .buttonStyle(.plain).foregroundStyle(chat.canSend ? theme.accent : theme.ink3)
                         .disabled(!chat.canSend)
@@ -242,7 +244,9 @@ private struct MessageRow: View {
                            image: model.preferences.avatarStyle == .image ? NSImage(contentsOf: DisplayPreferences.avatarImageURL) : nil)
                 VStack(alignment: .leading, spacing: Spacing.s2) {
                     if !message.steps.isEmpty { ActivityTrack(steps: message.steps, finished: message.finished, startsExpanded: expandSteps) }
-                    if !message.text.isEmpty {
+                    if !message.text.isEmpty, model.chat.team != nil {
+                        MarkdownText(markdown: message.text, font: HeronFont.reading(scale: scale))
+                    } else if !message.text.isEmpty {
                         Text(message.text).font(HeronFont.reading(scale: scale)).foregroundStyle(theme.ink)
                             .fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
                     }

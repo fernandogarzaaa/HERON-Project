@@ -7,6 +7,8 @@
 
 ## Overview
 
+The browser app (`assets/index.html`) uses the same Dusk tokens, avatar and reserved colours. Its values are copied by hand from `tokens.json`, so change both together.
+
 U4 builds Heron's SwiftUI Mac app. §4 of the v1 doc fixes what the app does. It leaves some visual and product choices to the U4 agent (M24): the navigation, the theme list, the `avatarStyle` and `accentColor` values, what "Prep my day" sends, and the menu bar extra's contents. This doc makes those choices ahead of the build, so U4 builds one direction that the owner has already seen instead of guessing.
 
 The direction in one line: **a calm Mac app that looks like it ships with macOS, with one personal touch, the avatar, and one clear signal colour for "Heron is waiting for you".**

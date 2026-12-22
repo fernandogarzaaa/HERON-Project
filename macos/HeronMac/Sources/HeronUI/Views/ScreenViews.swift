@@ -96,7 +96,10 @@ struct TodayView: View {
             Spacer(minLength: Spacing.s4)
             Button("Prep my day") { Task { await model.prepMyDay() } }.buttonStyle(HButtonStyle(.primary))
         }
-        .heronCard()
+        .padding(.horizontal, Spacing.s5).padding(.vertical, Spacing.s4)
+        // The tinted card of the approved Today design: the one thing on the page that invites a click.
+        .background(RoundedRectangle(cornerRadius: Radius.card, style: .continuous).fill(theme.accentSoft))
+        .overlay { if theme.increasedContrast { RoundedRectangle(cornerRadius: Radius.card, style: .continuous).stroke(theme.cardBorder, lineWidth: theme.cardBorderWidth) } }
     }
 
     private var eventsPanel: some View {
@@ -750,7 +753,7 @@ struct ActivityView: View {
             HStack {
                 Picker("Filter", selection: Bindable(activity).filter) {
                     ForEach(ActivityStore.Filter.allCases, id: \.self) { Text($0.rawValue).tag($0) }
-                }.pickerStyle(.segmented).labelsHidden().frame(maxWidth: 340)
+                }.pickerStyle(.segmented).labelsHidden().frame(maxWidth: 440)
                 Spacer()
                 Button("Executions…") { showsExecutions = true }
                     .sheet(isPresented: $showsExecutions) { SheetStore(model: model) { IntelligenceExecutionView(store: $0) } }
@@ -768,6 +771,13 @@ struct ActivityView: View {
                     if activity.filter == .network {
                         ForEach(activity.egress) { connectionRow($0) }
                     } else {
+                        if !activity.visibleRuns.isEmpty {
+                            SectionLabel("Heron's own runs").padding(.horizontal, Spacing.s4).padding(.top, Spacing.s3).padding(.bottom, Spacing.s1)
+                            ForEach(activity.visibleRuns) { runRow($0) }
+                        }
+                        if activity.filter == .all, !activity.visibleRuns.isEmpty, !activity.entries.isEmpty {
+                            SectionLabel("Every action").padding(.horizontal, Spacing.s4).padding(.top, Spacing.s4).padding(.bottom, Spacing.s1)
+                        }
                         ForEach(Array(activity.entries.enumerated()), id: \.element.id) { index, entry in
                             timelineRow(entry, last: index == activity.entries.count - 1)
                         }
@@ -782,9 +792,28 @@ struct ActivityView: View {
     }
 
     private var emptyState: EmptyStateView {
-        activity.filter == .network
-            ? EmptyStateView(title: "No connections yet", text: "Every site Heron's tools reach, or are stopped from reaching, is listed here.")
-            : EmptyStateView(title: "No activity yet", text: "Every action Heron takes is listed here, with the agent and who allowed it.")
+        switch activity.filter {
+        case .network: EmptyStateView(title: "No connections yet", text: "Every site Heron's tools reach, or are stopped from reaching, is listed here.")
+        case .runs: EmptyStateView(title: "No runs yet", text: "Scheduled jobs, automations and work Heron starts by itself are listed here.")
+        case .all, .changes, .refused: EmptyStateView(title: "No activity yet", text: "Every action Heron takes is listed here, with the agent and who allowed it.")
+        }
+    }
+
+    /// One run nobody typed for. Opens its whole conversation.
+    private func runRow(_ run: SessionSummary) -> some View {
+        Button { Task { await model.openConversation(run.id) } } label: {
+            HStack(spacing: Spacing.s3) {
+                Text(Fmt.format("d MMM HH:mm", run.updatedAt)).monospacedDigit().foregroundStyle(theme.ink3)
+                Text(ActivityStore.runTitle(run)).foregroundStyle(theme.ink).lineLimit(1)
+                Spacer(minLength: Spacing.s2)
+                HTag(ActivityStore.runKind(run), tone: .neutral)
+                Image(systemName: "chevron.right").font(HeronFont.sub).foregroundStyle(theme.ink3).accessibilityHidden(true)
+            }
+            .padding(.horizontal, Spacing.s4).padding(.vertical, 8)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityHint("Opens the conversation")
     }
 
     private func connectionRow(_ e: EgressEntry) -> some View {

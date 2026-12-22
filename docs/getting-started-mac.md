@@ -143,6 +143,8 @@ reading outside the working folder.
 ## Next steps
 
 - Name the agent, pick an avatar and a theme in Settings.
+- Read [Agents, model accounts and teams](features/agent-teams.md) to put
+  several AI models on one task.
 - Read [CLI providers](cli-providers.md) to switch to Codex, or to
   use a second account.
 - Read the [accepted risks](ACCEPTED_RISKS.md) again before pairing Telegram.

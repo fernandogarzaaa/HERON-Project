@@ -156,10 +156,12 @@ public struct NamedAgent: Sendable, Equatable, Identifiable, Hashable {
     public var voice: AgentVoice
     /// A model name on the configured provider. nil runs on Heron's own model.
     public var model: String?
+    /// The model account it runs on. nil is the provider Heron is set to.
+    public var account: String?
 
     public var isDefault: Bool { id == Self.defaultID }
 
-    public init(id: String, name: String, callNames: [String], instructions: String, modeCeiling: PermissionMode, voice: AgentVoice = .kokoroDefault, model: String? = nil) {
+    public init(id: String, name: String, callNames: [String], instructions: String, modeCeiling: PermissionMode, voice: AgentVoice = .kokoroDefault, model: String? = nil, account: String? = nil) {
         self.id = id
         self.name = name
         self.callNames = callNames
@@ -167,6 +169,7 @@ public struct NamedAgent: Sendable, Equatable, Identifiable, Hashable {
         self.modeCeiling = modeCeiling
         self.voice = voice
         self.model = model
+        self.account = account
     }
 
     /// The same id the core makes from a display name: lowercase letters, digits and single hyphens.
@@ -276,6 +279,9 @@ public struct SessionSummary: Sendable, Equatable, Identifiable {
 
     /// A conversation a schedule or an automation wrote. The core leaves these out of the list unless asked.
     public var isScheduledRun: Bool { origin == "schedule" || origin == "automation" }
+
+    /// Work nobody was typing for: a scheduled run, or something Heron started itself. Activity lists these.
+    public var isHeronsOwnRun: Bool { isScheduledRun || origin == "proactive" || origin == "organism" }
 }
 
 /// One run of a schedule, from `GET /api/schedules/{id}/runs`: a plain job's `job_runs` row or an automation's `runs` row.
@@ -408,8 +414,10 @@ public struct SessionDetail: Sendable, Equatable {
     public var tainted: Bool
     /// Who started it. A core that does not say is an older one; typed is the default.
     public var origin: String
+    /// The chat a team of bots works in.
+    public var isTeam: Bool
 
-    public init(id: String, title: String, messages: [SessionMessage], busy: Bool, interrupted: Bool, tainted: Bool, origin: String = SessionSummary.typedOrigin) {
+    public init(id: String, title: String, messages: [SessionMessage], busy: Bool, interrupted: Bool, tainted: Bool, origin: String = SessionSummary.typedOrigin, isTeam: Bool = false) {
         self.id = id
         self.title = title
         self.messages = messages
@@ -417,6 +425,7 @@ public struct SessionDetail: Sendable, Equatable {
         self.interrupted = interrupted
         self.tainted = tainted
         self.origin = origin
+        self.isTeam = isTeam
     }
 
     /// A conversation a schedule or an automation wrote. Opening one is read-only.

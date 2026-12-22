@@ -3,7 +3,7 @@
 use super::*;
 
 pub(super) fn agent_json(agent: &crate::agents::NamedAgent) -> Value {
-    json!({"id": agent.id, "name": agent.name, "call_names": agent.call_names, "instructions": agent.instructions, "mode_ceiling": agent.mode_ceiling, "voice": {"engine": agent.voice.engine, "voice_id": agent.voice.voice_id}, "model": agent.model})
+    json!({"id": agent.id, "name": agent.name, "call_names": agent.call_names, "instructions": agent.instructions, "mode_ceiling": agent.mode_ceiling, "voice": {"engine": agent.voice.engine, "voice_id": agent.voice.voice_id}, "model": agent.model, "account": agent.account})
 }
 
 /// The `model` a request sets, checked before anything is saved. None: not mentioned. Some(""): clear it.
@@ -17,8 +17,30 @@ pub(super) fn agent_model_field(b: &Value) -> std::result::Result<Option<String>
     Ok(Some(model.to_string()))
 }
 
+/// The `account` a request sets. None: not mentioned. Some(""): back to the model in Settings.
+fn agent_account_field(st: &super::ServerState, b: &Value) -> std::result::Result<Option<String>, super::ApiError> {
+    let Some(account) = b.get("account") else { return Ok(None) };
+    let Some(id) = account.as_str().or(if account.is_null() { Some("") } else { None }) else { return Err(super::bad("The account is an id.")) };
+    if !id.is_empty() && crate::accounts::get(&st.app.store, id).is_err() {
+        return Err(super::ApiError(StatusCode::NOT_FOUND, "That account is not on this computer.".into()));
+    }
+    Ok(Some(id.to_string()))
+}
+
+/// Save the account first, then the model: changing the account clears the old one's model.
+fn save_model_choice(st: &super::ServerState, agent: crate::agents::NamedAgent, account: Option<String>, model: Option<String>) -> super::ApiResult {
+    let mut agent = agent;
+    if let Some(account) = account {
+        agent = crate::agents::set_account(&st.app.store, &agent.id, &account)?;
+    }
+    if let Some(model) = model {
+        agent = crate::agents::set_model(&st.app.store, &agent.id, &model).map_err(|_| super::bad("That agent could not be saved."))?;
+    }
+    Ok(Json(agent_json(&agent)))
+}
+
 pub(super) async fn list_named_agents(State(st): super::S) -> super::ApiResult {
-    let mut rows = vec![json!({"id": "heron", "name": "Heron", "call_names": ["heron"], "instructions": "", "mode_ceiling": st.app.policy.mode().name(), "model": null})];
+    let mut rows = vec![json!({"id": "heron", "name": "Heron", "call_names": ["heron"], "instructions": "", "mode_ceiling": st.app.policy.mode().name(), "model": null, "account": null})];
     for agent in crate::agents::list(&st.app.store)? {
         rows.push(agent_json(&agent));
     }
@@ -27,18 +49,13 @@ pub(super) async fn list_named_agents(State(st): super::S) -> super::ApiResult {
 
 pub(super) async fn add_named_agent(State(st): super::S, Json(b): Json<Value>) -> super::ApiResult {
     let model = agent_model_field(&b)?;
+    let account = agent_account_field(&st, &b)?;
     let name = b.get("name").and_then(|v| v.as_str()).unwrap_or("");
     let instructions = b.get("instructions").and_then(|v| v.as_str()).unwrap_or("");
     let ceiling = b.get("mode_ceiling").and_then(|v| v.as_str()).filter(|s| !s.is_empty()).unwrap_or("ask");
     let call_names = b.get("call_names").and_then(|v| v.as_array()).map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_string)).collect()).unwrap_or_else(|| vec![name.trim().to_string()]);
     match crate::agents::create(&st.app.store, name, instructions, ceiling, call_names) {
-        Ok(agent) => match model.filter(|m| !m.is_empty()) {
-            Some(model) => match crate::agents::set_model(&st.app.store, &agent.id, &model) {
-                Ok(agent) => Ok(Json(agent_json(&agent))),
-                Err(_) => Err(super::bad("That agent could not be saved.")),
-            },
-            None => Ok(Json(agent_json(&agent))),
-        },
+        Ok(agent) => save_model_choice(&st, agent, account, model),
         Err(e) => {
             let msg = e.to_string();
             if msg.contains("name_taken") {
@@ -62,6 +79,7 @@ pub(super) fn voice_error(msg: &str) -> super::ApiError {
 
 pub(super) async fn edit_named_agent(State(st): super::S, Path(id): Path<String>, Json(b): Json<Value>) -> super::ApiResult {
     let model = agent_model_field(&b)?;
+    let account = agent_account_field(&st, &b)?;
     let name = b.get("name").and_then(|v| v.as_str()).unwrap_or("");
     let instructions = b.get("instructions").and_then(|v| v.as_str());
     let ceiling = b.get("mode_ceiling").and_then(|v| v.as_str()).filter(|s| !s.is_empty());
@@ -73,13 +91,7 @@ pub(super) async fn edit_named_agent(State(st): super::S, Path(id): Path<String>
         st.app.with_settings_locked(|cfg| crate::agents::set_voice(&st.app.store, &id, voice, cfg.agent.agent_link)).map_err(|e| voice_error(&e.to_string()))?;
     }
     match crate::agents::update(&st.app.store, &id, name, instructions, ceiling, call_names) {
-        Ok(agent) => match model {
-            Some(model) => match crate::agents::set_model(&st.app.store, &agent.id, &model) {
-                Ok(agent) => Ok(Json(agent_json(&agent))),
-                Err(_) => Err(super::bad("That agent could not be saved.")),
-            },
-            None => Ok(Json(agent_json(&agent))),
-        },
+        Ok(agent) => save_model_choice(&st, agent, account, model),
         Err(e) => {
             let msg = e.to_string();
             if msg.contains("unknown_agent") {

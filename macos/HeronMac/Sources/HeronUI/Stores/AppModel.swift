@@ -20,6 +20,9 @@ public enum Destination: String, CaseIterable, Sendable, Identifiable, Hashable 
         case .evolution: "arrow.triangle.2.circlepath"
         }
     }
+    /// The sidebar's two groups, in the order of `allCases`, so the ⌘ digits still count down the sidebar.
+    public static let everyday: [Destination] = [.today, .chat, .inbox, .memory, .tasks, .schedules]
+    public static let behindTheScenes: [Destination] = allCases.filter { !everyday.contains($0) }
     /// ⌘1 to ⌘9 for the first nine pages. Evolution is reached from the sidebar.
     public var shortcutDigit: Int? {
         guard self != .evolution else { return nil }
@@ -66,6 +69,7 @@ public final class AppModel {
     /// Offers approved without leaving the screen, newest first, so their conversations can be opened.
     public private(set) var startedOffers: [StartedOffer] = []
     public let agents: AgentsStore
+    public let teams: TeamsStore
     /// "Always ask" rules, opened from the Activity screen.
     public let askRules: AskRulesStore
     /// The Memory screen's review sheet.
@@ -153,6 +157,7 @@ public final class AppModel {
         schedules = SchedulesStore(client: client)
         activity = ActivityStore(client: client)
         agents = AgentsStore(client: client)
+        teams = TeamsStore(client: client)
         askRules = AskRulesStore(client: client)
         memoryReview = MemoryReviewStore(client: client)
         recipes = RecipesStore(client: client)
@@ -461,6 +466,11 @@ public final class AppModel {
     public func resynchronize() async {
         if let id = chat.currentSessionID { await chat.open(id: id) }
         await approvals.load()
+        await sortLiveApprovals()
+    }
+
+    /// Shows what the open conversation waits on as its sheet, and the rest in the feed.
+    private func sortLiveApprovals() async {
         guard let live = try? await client.liveApprovals() else { return }
         var others: [ApprovalRequest] = []
         for request in live {
@@ -485,7 +495,9 @@ public final class AppModel {
         case .tasks: await tasks.load()
         case .schedules: await schedules.load()
         case .activity: await activity.load()
-        case .agents: await agents.load()
+        case .agents:
+            await agents.load()
+            await teams.load()
         case .runs: await runs.load()
         case .evolution: await evolution.load()
         }
@@ -507,6 +519,12 @@ public final class AppModel {
     public func openConversation(_ id: String) async {
         selection = .chat
         await chat.open(id: id)
+    }
+
+    /// Opens a team's chat, with what one of its bots may be waiting on: that event came before this chat was open.
+    public func openTeam(_ id: String) async {
+        await openConversation(id)
+        await sortLiveApprovals()
     }
 
     /// Schedules › History › Open transcript. A run whose conversation was deleted has nothing to open.

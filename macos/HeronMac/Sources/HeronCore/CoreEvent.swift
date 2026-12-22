@@ -52,6 +52,12 @@ public struct CoreEvent: Sendable, Equatable {
         /// and `hint`, how to sign in, in words), `risk_notice_not_accepted`, `workspace_refused`, or nil.
         case error(message: String, code: String?, provider: String?, version: String?, login: String? = nil, hint: String? = nil)
         case runEnd
+        /// In a team chat: another bot takes its turn. Its text follows.
+        case teamTurn(bot: String)
+        /// The owner wrote in a team chat while the team was at work.
+        case teamMessage(String)
+        /// The team's task list changed.
+        case teamTasks
         /// One pass of a persistent run's verify loop.
         case feedbackTick(iteration: Int, verdict: String, status: String)
         /// How full the session's context window is.
