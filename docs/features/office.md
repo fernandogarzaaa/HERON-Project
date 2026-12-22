@@ -3,9 +3,8 @@
 The office is a small 3D room where your agents are characters. Each one shows
 what that agent is really doing, and you can change how each one looks.
 
-- In the browser: **Office** in the sidebar.
-- In the Mac app: the building button in the toolbar. Going to another page
-  closes the office.
+Open **Office** in the sidebar, in the Mac app or the browser. The Mac app draws
+the room itself and needs no browser.
 
 ## What you see
 
@@ -52,5 +51,8 @@ stand still and the picture changes only when something happens.
   no model or picture files. It uses [three.js](https://threejs.org) (MIT), in
   `assets/office/three.min.js`, which `scripts/build-office-three.sh` rebuilds.
   Both are part of the program, so the office works offline.
-- The Mac app shows the same page (`/?view=office`) in a web view that cannot
-  leave the core's own address.
+- The Mac app draws the same room with SceneKit, in
+  `macos/HeronMac/Sources/HeronUI/Office/`. It has the same measurements, poses
+  and states as the web scene, so change both together.
+- Set `HERON_PROOF_DIR` to a folder and run `swift test --filter OfficeTests` to
+  get pictures of the Mac office.

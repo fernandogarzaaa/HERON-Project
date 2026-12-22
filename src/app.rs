@@ -2192,6 +2192,20 @@ impl App {
     }
 
     /// Background awareness: watch the folder once a minute, and occasionally reflect on what was seen.
+    /// Tell the owner when a run needs them in the browser, and the app when that ends.
+    pub async fn browser_wait_loop(self: Arc<Self>) {
+        let mut changes = crate::browser_wait::subscribe();
+        while changes.changed().await.is_ok() {
+            let now = changes.borrow_and_update().clone();
+            self.events.publish(now.as_ref().map(|w| w.session_id.as_str()).unwrap_or(""), "", serde_json::json!({"type": "browser_waiting", "waiting": now}));
+            if let Some(w) = now {
+                let site = if w.site.is_empty() { "a page".to_string() } else { w.site.clone() };
+                let body = format!("{site} needs {}. Finish it in the browser window, then hand it back to Heron.", w.reason.label());
+                self.notify(&self.cfg(), "Heron needs you in the browser", &body, crate::brief::NoticeKind::Urgent, crate::alerts::priority_of("Heron needs you in the browser"));
+            }
+        }
+    }
+
     pub async fn observer_loop(self: Arc<Self>) {
         loop {
             self.observer_tick().await;

@@ -295,7 +295,6 @@ td,.meta,.note,#hint,.usage{font-variant-numeric:tabular-nums}
 #o-side .why{color:var(--muted);margin:0 0 12px;overflow-wrap:anywhere}
 #o-side .track{border-left:0;margin-left:0}#o-side .ask{margin-left:0}
 #o-turn{height:230px;margin:8px -18px 12px;background:var(--paper)}
-.only-office{display:block}.only-office .rail,.only-office .bar{display:none}
 @media (max-width:760px){#v-office:not([hidden]){flex-direction:column}#o-side{width:auto;height:55%;border-left:0;border-top:1px solid var(--line)}}
 /* back to the newest message */
 #latest{position:sticky;bottom:12px;left:50%;transform:translateX(-50%);width:max-content;display:block;margin:0 0 -44px;border:1px solid var(--line);background:var(--surface);color:var(--ink);border-radius:999px;padding:7px 14px;font-size:13.5px;box-shadow:0 1px 2px rgba(0,0,0,.06),0 6px 16px rgba(0,0,0,.10);z-index:2}
@@ -587,7 +586,6 @@ const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls)
 const params = new URLSearchParams(location.search);
 let token = params.get('token');
 // The Mac app shows the office alone, in a view of its own, and opens chats itself.
-const onlyOffice = params.get('view') === 'office';
 try { if (token) { sessionStorage.setItem('heron-token', token); history.replaceState(null, '', location.pathname); } else token = sessionStorage.getItem('heron-token'); } catch (e) {}
 
 async function api(path, opts = {}) {
@@ -1421,17 +1419,15 @@ function wearLook(look) {
   // One save at a time, in order, so the last choice is the one that stays.
   oSave = (oSave || Promise.resolve()).then(() => api('/agents/' + encodeURIComponent(a.id), { method: 'POST', body: { look } })).then(r => { if (!look) { a.look = r.look; if (oPicked === a.id) { oEdit.set(r.look); oTurn.set(r.look); } drawOffice(); } }, e => { if (oPicked === a.id) $('#o-err').textContent = 'The look was not saved. ' + e.message; });
 }
-const toMac = m => globalThis.webkit?.messageHandlers?.heron?.postMessage(m);
 $('#o-close').onclick = () => pickAgent(null);
 $('#o-mix').onclick = () => { const l = HeronOffice.shuffle(); oEdit.set(l); wearLook(l); };
 $('#o-first').onclick = () => wearLook(null);
-$('#o-open').onclick = () => { const a = oAgent(); if (onlyOffice) toMac({ open: a.session_id, team: oData.board?.session_id === a.session_id || a.team }); else if (busy && !team) $('#o-err').textContent = 'Heron is still replying in another conversation. Stop it first, or wait.'; else openSession(a.session_id); };
-$('#o-talk').onclick = () => { const a = oAgent(); if (onlyOffice) return toMac({ talk: a.id }); startNew(); if (!current && a.id !== 'heron') { input.value = `@${a.name} `; grow(); } };
+$('#o-open').onclick = () => { const a = oAgent(); if (busy && !team) $('#o-err').textContent = 'Heron is still replying in another conversation. Stop it first, or wait.'; else openSession(a.session_id); };
+$('#o-talk').onclick = () => { const a = oAgent(); startNew(); if (!current && a.id !== 'heron') { input.value = `@${a.name} `; grow(); } };
 
 // ----- start -----
 (async () => {
   try { await refreshState(); } catch (e) { thread.replaceChildren(); const f = el('div', 'fail'); f.append(el('b', '', 'Heron is not connected. '), document.createTextNode('Open it again from the Heron app or the link it printed at startup.')); thread.append(f); $('#composer').hidden = true; return; }
-  if (onlyOffice) { document.body.classList.add('only-office'); show('office'); return; }
   showEmpty(); refreshSessions();
   if (!state.onboarded) show('onboarding'); else input.focus();
   setInterval(() => { if (!busy) refreshState().catch(() => {}); }, 30000);
