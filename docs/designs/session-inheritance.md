@@ -1,7 +1,7 @@
 # Heron: session inheritance
 
 *   **Author:** fernandogarzaaa (drafted with Claude)
-*   **Status:** The first part (find sessions and continue one) is built with this document. Routing to another account is designed here and not built.
+*   **Status:** The first part (find sessions and continue one) is built with this document. Moving to another account builds on model accounts.
 *   **Date:** 2026-12-22
 
 ## The problem
@@ -17,7 +17,7 @@ Read at commit `8e08b98` of [pingdotgg/t3code](https://github.com/pingdotgg/t3co
 | Where does it look? | Fixed folders for Claude Code, Codex and Pi, moved by `CLAUDE_CONFIG_DIR` and `CODEX_HOME` (`AgentSessionScanner.ts`). It never searches the disk. | The same idea, as a file the owner can edit: the directive. |
 | What does it import? | User and assistant text of the last 30 days: the first request and the newest 200 messages. | The same limits on messages, 14 days by default. |
 | Does it know how a session ended? | Not for an imported session. It records limits only for turns that ran inside T3 Code. | Yes, read from the last turn's records. This is the part Heron adds. |
-| What happens at a limit? | If the owner chose it, the thread resumes **on the same account** when the limit resets (`usageLimitRecovery.ts`). | Offer another account. |
+| What happens at a limit? | If the owner chose it, the thread resumes **on the same account** when the limit resets (`usageLimitRecovery.ts`). | Go on with another account, or ask first. |
 | How does context move between providers? | A budget of 16,000 tokens. The last request, last answer and first request go in first, then the rest from the newest back (`handoffBudget.ts`). Tool state and reasoning do not move. | The same order, about 12,000 tokens. |
 
 ## The directive
@@ -64,14 +64,33 @@ The first message holds Heron's fixed words, then the old session inside an outs
 2.  **Read-only.** Heron never writes to another tool's folder. Links are not followed, and a key is matched against ids, never used as a path.
 3.  **Tainted from the start.** An old session can hold web pages and tool output. Changes and sends ask first, as in any conversation that read outside content.
 4.  **Credentials removed.** Text that looks like a key, token or password is redacted before it reaches a model. This is pattern matching and can miss one.
-5.  **Another provider sees the text.** Continuing a Claude session on ChatGPT sends that session's text to OpenAI. The owner's approval of the handoff covers it.
+5.  **Another provider sees the text.** Continuing a Claude session on ChatGPT sends that session's text to OpenAI. The owner agrees to it by turning inheritance on, or by each approval with `on_limit = "ask"`.
 
-## Next: another account
+## Moving to another account
 
-Built on model accounts (`src/accounts.rs`, branch `claude/project-thread-2gh5ki`), once they land:
+Built on model accounts (`src/accounts.rs`). Nothing here happens while `[inherit] enabled` is off.
 
-1.  `continue` takes an account and binds the conversation with `accounts::bind_session`.
-2.  Without one, Heron picks the first of `accounts::available` whose provider is not the one that ran out.
-3.  A limit read from a session is recorded with `accounts::note_limited` when the session's login is that account's login.
-4.  A Heron conversation that reaches its own limit moves the same way.
-5.  `[inherit] on_limit` is `ask` (a card with the chosen account, the default) or `auto`, which the owner turns on.
+`[inherit] on_limit` says what Heron does at a usage limit:
+
+*   `auto` (the default once inheritance is on): go on with another account at once and tell the owner, in the conversation, the inbox and a notification.
+*   `ask`: ask in the conversation first. No answer is a no. Heron starts nothing by itself.
+
+Set it with `heron inherit on-limit auto|ask` or `POST /api/inherit {"on_limit": "ask"}`.
+
+**Which account** (`src/inherit/route.rs`). Every account on the login that ran out is out too. Of the rest, another company's come first; within those, the model in Settings, then the owner's order. `continue` also takes an `account`.
+
+**A Heron conversation at its limit** goes on in the same conversation. If nothing was done yet, the same request is asked again. Otherwise the next model sees the finished steps and is told to check before repeating one. One turn moves at most four times. When the first account has room again, the conversation goes back to it at the next turn, unless the owner chose another account since. Teams have their own handover (`src/server/team.rs`).
+
+**A session in Codex or Claude Code at its limit** is noticed within about a minute and continued in a new Heron conversation, under these rules:
+
+1.  Only a limit reached after the owner turned this on, less than two hours old, and not yet reset.
+2.  Each session once, and at most one new conversation a minute.
+3.  Not while Heron is paused, or when the daily allowance runs low.
+4.  It never runs looser than `ask`, uses only the standing grants given to self-started work, uses no connected apps, and has a token allowance. A request nobody answers waits in the approvals list.
+5.  It uses a subscription login only if the owner set `llm.allow_unattended_subscription`. **Without that, a ChatGPT subscription is used only when the owner approves the handover.** An API key account needs no such setting.
+
+## Not built
+
+*   A screen for this in the Mac app.
+*   Readers for the tools the directive only knows by place.
+*   The move in Telegram, Slack and other channels, schedules, and the command line. They report the limit as before.

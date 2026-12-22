@@ -3,6 +3,7 @@
 ## Unreleased
 
 - Heron can pick up work you started in Codex or Claude Code. Once you turn it on (`heron inherit on`), Heron reads the sessions those tools keep on this computer, shows which ones hit a usage limit, failed or were interrupted (`heron inherit`), and can continue one in a new conversation (`POST /api/inherit/continue`). It looks only in the folders named in its directive, which you can change in `~/.heron/session_sources.toml`. Text from an old session is treated as outside content, so changes and sends ask first. See docs/designs/session-inheritance.md.
+- With session inheritance on, work no longer stops at a usage limit. When a conversation's model account runs out, Heron goes on in the same conversation with another of your model accounts, says so, and goes back once the first has room. It also picks up a Codex or Claude Code session that reaches its limit. To be asked first, run `heron inherit on-limit ask`. Work Heron picks up by itself uses a subscription login only if `llm.allow_unattended_subscription` is on.
 - The legacy Slint desktop window (`heron-desktop`) is removed. The command-line tool, the daemon, the Mac app, and the phone package are unchanged. Windows and Linux packages ship that command-line tool.
 
 ## 0.4.1 — 2026-12-18

@@ -1307,6 +1307,14 @@ impl App {
         Arc::new(if spoken { policy.spoken() } else { policy })
     }
 
+    /// The policy for work Heron starts by itself in a conversation: at most ask, only the standing
+    /// grants the owner gave to such work, and no connected apps.
+    pub(crate) fn self_started_policy(&self) -> Arc<Policy> {
+        let cfg = self.cfg();
+        let mode = crate::permissions::cap_mode(self.policy.mode(), Mode::Ask);
+        Arc::new(Policy::new(mode, &cfg.agent.proactive_allow, &proactive_deny_rules(&self.policy.deny_rules())).with_ask(&self.policy.ask_rules()).with_review(cfg.agent.local_reviewer))
+    }
+
     /// A sink that publishes a run's events on the bus.
     pub fn sink_for(&self, session_id: &str, run_id: &str) -> EventSink {
         let (bus, sid, rid) = (self.events.clone(), session_id.to_string(), run_id.to_string());

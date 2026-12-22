@@ -162,6 +162,14 @@ enum InheritCmd {
     On,
     /// Stop reading them
     Off,
+    /// At a usage limit, go on with another account at once (auto) or ask first (ask)
+    OnLimit { choice: LimitChoice },
+}
+
+#[derive(Clone, Copy, clap::ValueEnum)]
+enum LimitChoice {
+    Auto,
+    Ask,
 }
 
 #[derive(Subcommand)]
@@ -572,7 +580,13 @@ fn inherit_cmd(app: &App, action: InheritCmd) -> Result<()> {
         InheritCmd::On | InheritCmd::Off => {
             let on = matches!(action, InheritCmd::On);
             app.update_config(heron::app::ConfigChange::edit(|c| c.inherit.enabled = on))?;
-            println!("{}", if on { "Heron can now read the sessions of your other AI tools. See them with `heron inherit`." } else { "Heron no longer reads the sessions of your other AI tools." });
+            println!("{}", if on { "Heron can now read the sessions of your other AI tools. See them with `heron inherit`.\nWhen an account reaches its usage limit, Heron sends the conversation to another of your model accounts and goes on there. To be asked first: `heron inherit on-limit ask`." } else { "Heron no longer reads the sessions of your other AI tools." });
+        }
+        InheritCmd::OnLimit { choice } => {
+            use heron::config::OnLimit;
+            let on_limit = if matches!(choice, LimitChoice::Auto) { OnLimit::Auto } else { OnLimit::Ask };
+            app.update_config(heron::app::ConfigChange::edit(|c| c.inherit.on_limit = on_limit))?;
+            println!("{}", if on_limit == OnLimit::Auto { "At a usage limit, Heron goes on with another model account by itself." } else { "At a usage limit, Heron asks before it goes on with another model account." });
         }
         InheritCmd::Tools => {
             for t in inherit::tools(&cfg.home)?.iter().filter(|t| t.present) {

@@ -2520,7 +2520,11 @@ use super::voice::MAX_SPEAK_CHARS;
 
     /// A home with one Codex session that hit its limit, in folders of its own.
     async fn inherit_harness(llm: Arc<dyn Llm>, end: Value) -> Harness {
-        let h = harness(llm, true, |c| c.inherit.enabled = true).await;
+        let h = harness(llm, true, |c| {
+            c.inherit.enabled = true;
+            c.permissions.mode = "yolo".into();
+        })
+        .await;
         let root = h.dir.path().join("codex");
         let day = root.join("sessions/2026/12/22");
         std::fs::create_dir_all(&day).unwrap();
@@ -2543,26 +2547,144 @@ use super::voice::MAX_SPEAK_CHARS;
 
     #[tokio::test]
     async fn an_unfinished_session_is_listed_and_continued_once() {
-        let llm = Arc::new(ScriptedLlm::new(vec![Message::assistant("Two steps are left.")]));
-        let h = inherit_harness(llm.clone(), at_the_limit()).await;
+        let h = inherit_harness(scripted(vec![]), at_the_limit()).await;
         let listed = h.json("GET", "/inherit", Value::Null).await;
-        assert_eq!(listed["sessions"][0]["key"], "codex:s1");
-        assert_eq!(listed["sessions"][0]["stop"]["why"], "limited");
+        assert_eq!((listed["sessions"][0]["key"].as_str(), listed["sessions"][0]["stop"]["why"].as_str(), listed["on_limit"].as_str()), (Some("codex:s1"), Some("limited"), Some("auto")));
+        assert_eq!(h.send("POST", "/inherit/continue", json!({"key": "codex:s1"})).await.status, 409, "no account can take over");
+        assert_eq!(h.send("POST", "/inherit/continue", json!({"key": "codex:s1", "account": "nope"})).await.status, 404);
 
+        let gemini = Arc::new(ScriptedLlm::new(vec![Message::assistant("Two steps are left.")]));
+        team_accounts(&h, scripted(vec![]), gemini.clone()).await;
         let first = h.json("POST", "/inherit/continue", json!({"key": "codex:s1"})).await;
+        assert_eq!(first["account"], "Gemini", "Codex ran out, so another company's model comes first");
         let sid = first["session_id"].as_str().unwrap().to_string();
         assert!(first["run_id"].is_string());
         assert_eq!(h.app.store.kv_get(&format!("tainted:{sid}")).as_deref(), Some("1"), "the old session is outside content");
         let again = h.json("POST", "/inherit/continue", json!({"key": "codex:s1"})).await;
         assert_eq!((again["session_id"].as_str(), again["run_id"].is_null()), (Some(sid.as_str()), true), "a second click starts nothing");
-        for _ in 0..200 {
-            if !llm.requests.lock().unwrap().is_empty() {
+        asked(&gemini, 1).await;
+        assert!(gemini.requests.lock().unwrap()[0].messages.iter().any(|m| m.text().contains("Add a cart page")), "the model gets the old request");
+    }
+
+    async fn asked(llm: &ScriptedLlm, times: usize) {
+        for _ in 0..500 {
+            if llm.requests.lock().unwrap().len() >= times {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        panic!("the model was not asked {times} times");
+    }
+
+    const USED_UP: &str = "429: You have hit your usage limit. Try again in 3 hours.";
+
+    #[tokio::test]
+    async fn a_conversation_at_its_limit_moves_to_another_account_and_back() {
+        let main = Arc::new(ScriptedLlm::new(vec![]));
+        let h = harness(main.clone(), true, |c| c.inherit.enabled = true).await;
+        let gemini = Arc::new(ScriptedLlm::new(vec![Message::assistant("Hello from Gemini.")]));
+        let [gpt, gem] = team_accounts(&h, Arc::new(FailingLlm(USED_UP)), gemini.clone()).await;
+        let s = Session::create(&h.app.store, "").unwrap();
+        crate::accounts::bind_session(&h.app.store, &s.id, &gpt).unwrap();
+        let events = h.chat(json!({"session_id": s.id, "message": "hi"})).await.all().await;
+        assert!(events.iter().any(|e| e["type"] == "notice" && e.to_string().contains("ChatGPT has reached its usage limit, so Gemini goes on")), "{events:?}");
+        assert_eq!(chat_texts(&h, &s.id), ["hi", "Hello from Gemini."], "the request is there once");
+        assert_eq!(crate::accounts::session_account(&h.app.store, &s.id).unwrap(), Some(gem));
+        assert!(main.requests.lock().unwrap().is_empty());
+
+        crate::accounts::clear_limit(&h.app.store, &gpt).unwrap();
+        crate::accounts::test_clients::set(&gpt, scripted(vec![Message::assistant("Back.")]));
+        h.chat(json!({"session_id": s.id, "message": "still there?"})).await.all().await;
+        assert_eq!(chat_texts(&h, &s.id).last().unwrap(), "Back.");
+    }
+
+    /// Fails at its limit after one finished tool call.
+    struct OneStep(std::sync::atomic::AtomicBool);
+
+    #[async_trait]
+    impl Llm for OneStep {
+        async fn chat(&self, _: crate::llm::ChatRequest, _: crate::llm::DeltaFn<'_>) -> anyhow::Result<crate::llm::ChatResponse> {
+            if self.0.swap(true, std::sync::atomic::Ordering::SeqCst) {
+                anyhow::bail!("{USED_UP}");
+            }
+            Ok(crate::llm::ChatResponse { message: write("one.txt", "1"), usage: Default::default(), model: String::new() })
+        }
+        fn audit_identity(&self) -> (String, String) {
+            ("test".into(), String::new())
+        }
+    }
+
+    #[tokio::test]
+    async fn the_next_account_sees_the_steps_already_done() {
+        let h = harness(scripted(vec![]), true, |c| {
+            c.inherit.enabled = true;
+            c.permissions.mode = "yolo".into();
+        })
+        .await;
+        let gemini = Arc::new(ScriptedLlm::new(vec![Message::assistant("Done.")]));
+        let [gpt, _] = team_accounts(&h, Arc::new(OneStep(std::sync::atomic::AtomicBool::new(false))), gemini.clone()).await;
+        let s = Session::create(&h.app.store, "").unwrap();
+        crate::accounts::bind_session(&h.app.store, &s.id, &gpt).unwrap();
+        h.chat(json!({"session_id": s.id, "message": "write one"})).await.all().await;
+        let requests = gemini.requests.lock().unwrap();
+        let seen: Vec<&str> = requests[0].messages.iter().map(|m| m.role.as_str()).collect();
+        assert_eq!(&seen[1..], ["user", "assistant", "tool", "user"]);
+        assert!(requests[0].messages.last().unwrap().text().starts_with("[system notice]"));
+    }
+
+    #[tokio::test]
+    async fn nothing_moves_when_the_owner_says_no_or_has_it_off() {
+        for (enabled, answer) in [(true, "deny"), (true, "once"), (false, "")] {
+            let h = harness(scripted(vec![]), true, |c| {
+                c.inherit.enabled = enabled;
+                c.inherit.on_limit = crate::config::OnLimit::Ask;
+            })
+            .await;
+            let gemini = Arc::new(ScriptedLlm::new(vec![Message::assistant("Here.")]));
+            let [gpt, _] = team_accounts(&h, Arc::new(FailingLlm(USED_UP)), gemini.clone()).await;
+            let s = Session::create(&h.app.store, "").unwrap();
+            crate::accounts::bind_session(&h.app.store, &s.id, &gpt).unwrap();
+            let mut stream = h.chat(json!({"session_id": s.id, "message": "hi"})).await;
+            if enabled {
+                let ask = stream.until("approval").await.pop().unwrap();
+                assert_eq!((ask["summary"].as_str(), ask["can_always"].as_bool(), ask["can_session"].as_bool()), (Some("Go on with Gemini"), Some(false), Some(false)));
+                h.json("POST", "/approve", json!({"id": ask["id"], "decision": answer})).await;
+            }
+            stream.all().await;
+            assert_eq!(gemini.requests.lock().unwrap().len(), usize::from(answer == "once"), "{enabled} {answer}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_new_limit_in_another_tool_is_picked_up_once_and_its_changes_wait() {
+        let h = inherit_harness(scripted(vec![]), at_the_limit()).await;
+        let gemini = Arc::new(ScriptedLlm::new(vec![write("cart.html", "x"), Message::assistant("Waiting.")]));
+        team_accounts(&h, scripted(vec![]), gemini.clone()).await;
+        let st = ServerState::new(h.app.clone(), "t".into(), true, crate::oauth::ProviderHttp::Live);
+        let watching = "inherit:watching_since";
+        assert_eq!(super::inherit::watch_now(&st).await, None, "the first look only notes the time");
+        h.app.store.kv_set(watching, &(crate::util::now_ts() + 60).to_string()).unwrap();
+        assert_eq!(super::inherit::watch_now(&st).await, None, "a limit from before is left alone");
+        h.app.store.kv_set(watching, "1").unwrap();
+        h.app.set_paused(true);
+        assert_eq!(super::inherit::watch_now(&st).await, None, "paused");
+        h.app.set_paused(false);
+        let sid = super::inherit::watch_now(&st).await.expect("picked up");
+        assert_eq!(super::inherit::watch_now(&st).await, None, "once");
+        assert_eq!(h.app.store.kv_get(&format!("tainted:{sid}")).as_deref(), Some("1"));
+        asked(&gemini, 1).await;
+        for _ in 0..500 {
+            if !st.approvals.lock().unwrap().is_empty() {
                 break;
             }
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
-        let requests = llm.requests.lock().unwrap();
-        assert!(requests[0].messages.iter().any(|m| m.text().contains("Add a cart page")), "the model gets the old request");
+        assert_eq!(st.approvals.lock().unwrap().values().next().map(|p| p.event["tool"].clone()), Some(json!("write_file")), "it asks even though the owner's mode does not");
+        assert!(!h.app.workspace.join("cart.html").exists());
+
+        h.json("POST", "/inherit", json!({"on_limit": "ask"})).await;
+        assert_eq!(super::inherit::watch_now(&st).await, None);
+        assert_eq!(h.app.store.kv_get(watching), None);
     }
 
     #[tokio::test]

@@ -143,17 +143,30 @@ impl EvolutionConfig {
 }
 
 /// Session inheritance (docs/designs/session-inheritance.md): whether Heron may read the sessions
-/// other AI tools keep on this computer, and how far back.
+/// other AI tools keep on this computer, how far back, and whether work moves to another account by
+/// itself. While `enabled` is off, nothing moves.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct InheritConfig {
     pub enabled: bool,
     pub days: u32,
+    /// What Heron does when an account reaches its usage limit in the middle of work.
+    pub on_limit: OnLimit,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum OnLimit {
+    /// Go on with another model account at once, and tell the owner.
+    #[default]
+    Auto,
+    /// Ask first.
+    Ask,
 }
 
 impl Default for InheritConfig {
     fn default() -> Self {
-        InheritConfig { enabled: false, days: 14 }
+        InheritConfig { enabled: false, days: 14, on_limit: OnLimit::Auto }
     }
 }
 

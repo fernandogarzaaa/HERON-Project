@@ -7,6 +7,7 @@
 
 pub mod directive;
 mod read;
+pub mod route;
 
 use crate::config::Config;
 use crate::util::now_ts;
@@ -69,6 +70,8 @@ pub struct Found {
     pub key: String,
     /// The tool's name, such as "Claude Code".
     pub tool: String,
+    /// The CLI provider whose login the tool uses, such as `claude-cli`.
+    pub provider: &'static str,
     pub title: String,
     /// The project folder the session worked in.
     pub folder: String,
@@ -224,7 +227,7 @@ fn open(source: &Source, format: Format, file: &SessionFile, now: i64) -> Option
         End::Open => Stop::Interrupted,
         End::Ended(stop) => stop.clone(),
     };
-    let found = Found { key: format!("{}:{}", source.id, parsed.id), tool: source.name.clone(), title: parsed.title.clone(), folder: parsed.cwd.clone(), branch: parsed.branch.clone(), model: parsed.model.clone(), stop, last_activity: file.changed };
+    let found = Found { key: format!("{}:{}", source.id, parsed.id), tool: source.name.clone(), provider: format.provider(), title: parsed.title.clone(), folder: parsed.cwd.clone(), branch: parsed.branch.clone(), model: parsed.model.clone(), stop, last_activity: file.changed };
     Some(Detail { found, parsed })
 }
 

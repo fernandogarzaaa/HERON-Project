@@ -16,6 +16,16 @@ pub enum Format {
     Claude,
 }
 
+impl Format {
+    /// The CLI provider (`cli_llm`) that runs on the same login as the tool.
+    pub fn provider(self) -> &'static str {
+        match self {
+            Format::Codex => "codex-cli",
+            Format::Claude => "claude-cli",
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Source {
     pub id: String,
@@ -122,19 +132,24 @@ mod tests {
         all.iter().find(|s| s.id == id).unwrap()
     }
 
+    /// A full path on this system: Windows wants a drive.
+    fn full(path: &str) -> PathBuf {
+        PathBuf::from(format!("{}{path}", if cfg!(windows) { "C:" } else { "" }))
+    }
+
     #[test]
     fn the_built_in_directive_resolves_home_and_the_tool_s_variable() {
-        let all = resolve(None, Path::new("/u/me"), |n| (n == "CODEX_HOME").then(|| "/data/codex".into())).unwrap();
-        assert_eq!(find(&all, "codex").sessions, [PathBuf::from("/data/codex/sessions"), PathBuf::from("/u/me/.codex/sessions")]);
-        assert_eq!(find(&all, "claude").sessions, [PathBuf::from("/u/me/.claude/projects")]);
+        let all = resolve(None, &full("/u/me"), |n| (n == "CODEX_HOME").then(|| full("/data/codex").display().to_string())).unwrap();
+        assert_eq!(find(&all, "codex").sessions, [full("/data/codex/sessions"), full("/u/me/.codex/sessions")]);
+        assert_eq!(find(&all, "claude").sessions, [full("/u/me/.claude/projects")]);
         assert_eq!(find(&all, "opencode").format, None, "known, with no reader yet");
     }
 
     #[test]
     fn the_owner_can_move_a_source_and_add_one() {
-        let changes = "[[source]]\nid = \"codex\"\nroots = [\"/elsewhere\"]\n[[source]]\nid = \"claude-work\"\nroots = [\"~/.claude-work\"]\nsessions = \"projects\"\ndepth = 2\nsuffixes = [\".jsonl\"]\nformat = \"claude\"\n";
-        let all = resolve(Some(changes), Path::new("/u/me"), |_| Some("/from/env".into())).unwrap();
-        assert_eq!(find(&all, "codex").sessions, [PathBuf::from("/elsewhere/sessions")], "the variable no longer applies");
+        let changes = format!("[[source]]\nid = \"codex\"\nroots = [{:?}]\n[[source]]\nid = \"claude-work\"\nroots = [\"~/.claude-work\"]\nsessions = \"projects\"\ndepth = 2\nsuffixes = [\".jsonl\"]\nformat = \"claude\"\n", full("/elsewhere"));
+        let all = resolve(Some(&changes), &full("/u/me"), |_| Some(full("/from/env").display().to_string())).unwrap();
+        assert_eq!(find(&all, "codex").sessions, [full("/elsewhere/sessions")], "the variable no longer applies");
         assert_eq!(find(&all, "codex").format, Some(Format::Codex), "fields the change leaves out stay");
         assert_eq!((find(&all, "claude-work").name.as_str(), find(&all, "claude-work").depth), ("claude-work", 2));
     }
@@ -147,7 +162,7 @@ mod tests {
             ("[[source]]\nid = \"x\"\nroots = [\"relative\"]", "not a full path"),
             ("[[source]]\nid = \"x\"\nrootz = []", "not valid"),
         ] {
-            let err = format!("{:#}", resolve(Some(text), Path::new("/u"), |_| None).unwrap_err());
+            let err = format!("{:#}", resolve(Some(text), &full("/u"), |_| None).unwrap_err());
             assert!(err.contains(why), "{text}: {err}");
         }
     }
