@@ -1281,6 +1281,125 @@ use super::voice::MAX_SPEAK_CHARS;
         assert_eq!(h.send("POST", "/voice/utterance", utterance("desk", "Heron, again", None)).await.status, 409);
     }
 
+    const PNG: &[u8] = &[0x89, b'P', b'N', b'G', 1, 2, 3];
+
+    fn shared_png(name: &str) -> Value {
+        use base64::Engine;
+        json!({"name": name, "data": base64::engine::general_purpose::STANDARD.encode(PNG)})
+    }
+
+    /// A model of its own that the scripted client stands in for, on a provider that can see.
+    fn seeing(cfg: &mut crate::config::Config) {
+        cfg.llm.provider = "anthropic".into();
+    }
+
+    #[tokio::test]
+    async fn a_shared_picture_reaches_the_model_and_taints_the_conversation() {
+        let llm = Arc::new(ScriptedLlm::new(vec![Message::assistant("A tidy desk."), Message::assistant("A lamp.")]));
+        let h = harness(llm.clone(), true, seeing).await;
+        let events = h.chat(json!({"message": "", "attachments": [shared_png("desk.png"), {"name": "plan.md", "text": "Buy a lamp."}]})).await.all().await;
+        assert_eq!(find(&events, "done")["text"], "A tidy desk.", "{events:?}");
+        let sid = find(&events, "session")["id"].as_str().unwrap().to_string();
+        assert_eq!(h.app.store.kv_get(&format!("tainted:{sid}")).as_deref(), Some("1"));
+        let sent = |n: usize| llm.requests.lock().unwrap()[n].messages.iter().rfind(|m| m.role == "user").unwrap().clone();
+        let first = sent(0);
+        assert_eq!(first.images.iter().map(|i| (i.mime.as_str(), i.data.as_slice())).collect::<Vec<_>>(), [("image/png", PNG)]);
+        assert!(first.text().starts_with("Look at this.") && first.text().contains("Buy a lamp."), "{}", first.text());
+        // The next question can still be about the picture.
+        h.chat(json!({"session_id": sid, "message": "What is on the left?"})).await.all().await;
+        assert_eq!(sent(1).images.len(), 1);
+        // People read names, not the wrapping, and the picture itself is not saved.
+        let shown = h.json("GET", &format!("/sessions/{sid}"), Value::Null).await.to_string();
+        assert!(shown.contains("[Shared: desk.png]") && shown.contains("[Shared: plan.md]") && !shown.contains("untrusted_content"), "{shown}");
+        assert!(!format!("{:?}", h.app.store.load_messages(&sid).unwrap()).contains("137, 80, 78"), "no bytes on disk");
+    }
+
+    #[tokio::test]
+    async fn an_agent_that_cannot_see_says_so_and_bad_files_are_refused() {
+        let llm = Arc::new(ScriptedLlm::new(vec![Message::assistant("I can't see it.")]));
+        let h = harness(llm.clone(), true, |cfg| cfg.llm.provider = "antigravity-cli".into()).await;
+        for bad in [json!([{"name": "a.zip", "data": "UEsDBP8A"}]), json!([{"name": "x"}]), json!(vec![json!({"name": "n", "text": "t"}); crate::senses::MAX_SHARES + 1])] {
+            assert_eq!(h.send("POST", "/chat", json!({"message": "look", "attachments": bad})).await.status, 400);
+        }
+        assert!(llm.requests.lock().unwrap().is_empty());
+        let events = h.chat(json!({"message": "What is this?", "attachments": [shared_png("desk.png")]})).await.all().await;
+        assert!(find(&events, "notice")["text"].as_str().unwrap().contains("desk.png"), "{events:?}");
+        let requests = llm.requests.lock().unwrap();
+        assert!(requests[0].messages.iter().all(|m| m.images.is_empty()));
+        assert!(requests[0].messages.iter().any(|m| m.text().contains("cannot see pictures")));
+    }
+
+    #[tokio::test]
+    async fn saying_a_name_talks_to_that_agent() {
+        let llm = Arc::new(ScriptedLlm::new(vec![Message::assistant("Watered."), Message::assistant("Tomorrow too.")]));
+        let h = harness(llm.clone(), true, seeing).await;
+        h.json("POST", "/agents", json!({"name": "Mango", "instructions": "You look after the garden."})).await;
+        let mut said = utterance("talk", "Mango, are the beds watered?", None);
+        said["attachments"] = json!([shared_png("beds.png")]);
+        let events = h.send("POST", "/voice/utterance", said).await.events().all().await;
+        assert_eq!((events[0]["type"].as_str(), events[0]["agent_id"].as_str()), (Some("verdict"), Some("mango")), "{events:?}");
+        // It goes on with Mango, without the name.
+        let events = h.send("POST", "/voice/utterance", utterance("talk", "And tomorrow?", None)).await.events().all().await;
+        assert_eq!(events[0]["agent_id"], "mango");
+        let requests = llm.requests.lock().unwrap();
+        for r in requests.iter() {
+            let all = r.messages.iter().map(|m| m.text()).collect::<String>();
+            assert!(all.contains("You look after the garden.") && all.contains("# Speaking"), "{all}");
+        }
+        assert_eq!(requests[0].messages.iter().flat_map(|m| &m.images).count(), 1);
+    }
+
+    #[tokio::test]
+    async fn everyone_can_see_who_is_speaking() {
+        let h = harness(scripted(vec![]), true, |_| {}).await;
+        h.json("POST", "/agents", json!({"name": "Mango"})).await;
+        let mut events = h.app.events.subscribe(None);
+        assert_eq!(h.send("POST", "/voice/activity", json!({"agent_id": "mango", "state": "speaking"})).await.status, 204);
+        assert_eq!(h.send("POST", "/voice/activity", json!({"state": "idle"})).await.status, 204);
+        assert_eq!(h.send("POST", "/voice/activity", json!({"agent_id": "nobody", "state": "speaking"})).await.status, 404);
+        assert_eq!(h.send("POST", "/voice/activity", json!({"state": "singing"})).await.status, 400);
+        let seen: Vec<_> = bus_events(&mut events, "agent_voice").await.into_iter().map(|e| (e["type"].clone(), e["agent_id"].clone(), e["state"].clone())).collect();
+        assert_eq!(seen, [(json!("agent_voice"), json!("mango"), json!("speaking")), (json!("agent_voice"), json!("heron"), json!("idle"))]);
+    }
+
+    #[tokio::test]
+    async fn each_agent_sounds_different_and_lists_its_senses() {
+        let h = harness(scripted(vec![]), true, seeing).await;
+        for name in ["Ada", "Bo", "Cy"] {
+            h.json("POST", "/agents", json!({"name": name})).await;
+        }
+        let id = h.json("POST", "/accounts", json!({"name": "Gemini", "provider": "http", "model": "gemini-4-carbon", "base_url": "https://generativelanguage.googleapis.com/v1beta/openai", "key": "k"})).await["id"].clone();
+        h.json("POST", "/agents", json!({"name": "Di", "account": id})).await;
+        let agents = h.json("GET", "/agents", Value::Null).await;
+        assert_eq!(agents[0]["senses"], json!({"see": "yes", "hear": "no"}), "{agents}");
+        assert_eq!(agents[4]["senses"], json!({"see": "yes", "hear": "yes"}));
+        let voices: std::collections::HashSet<String> = agents.as_array().unwrap()[1..].iter().map(|a| a["voice"].to_string()).collect();
+        assert_eq!(voices.len(), if cfg!(feature = "kokoro") { 4 } else { 1 }, "a build without Kokoro has only the Mac's voice: {agents}");
+    }
+
+    #[tokio::test]
+    async fn a_team_gets_what_is_shared_and_says_who_spoke() {
+        let h = harness(scripted(vec![]), true, |_| {}).await;
+        let gpt = Arc::new(ScriptedLlm::new(vec![Message::assistant("Hello.\n```team\n{\"finish\": true}\n```"), Message::assistant("A lamp.\n```team\n{\"finish\": true}\n```")]));
+        let [a, b] = team_accounts(&h, gpt.clone(), scripted(vec![])).await;
+        let made = h.json("POST", "/teams", json!({"goal": "Go", "members": [{"account": a}, {"account": b}], "roles": {"lead": 0, "builder": 0, "reviewer": 1, "researcher": 1}})).await;
+        let chat = made["session_id"].as_str().unwrap();
+        team_run(&h, chat).await;
+        let events = h.chat(json!({"session_id": chat, "message": "@ChatGPT what is this?", "attachments": [shared_png("lamp.png")]})).await.all().await;
+        let said = find(&events, "team_said");
+        assert_eq!((said["bot"].as_str(), said["text"].as_str(), said["speaker"].as_str().unwrap()), (Some("ChatGPT"), Some("A lamp."), format!("account:{a}").as_str()));
+        assert!(chat_texts(&h, chat).contains(&"@ChatGPT what is this?\n\n[Shared: lamp.png]".to_string()));
+        assert_eq!(gpt.requests.lock().unwrap().last().unwrap().messages.iter().flat_map(|m| &m.images).count(), 1);
+        assert_eq!(h.app.store.kv_get(&format!("tainted:{chat}")).as_deref(), Some("1"), "the whole team has it");
+        // Words said in a team chat come back to be read before they are sent.
+        let before = chat_texts(&h, chat).len();
+        assert_eq!(h.json("POST", "/voice/utterance", utterance("talk", "ship it", Some(chat))).await, json!({"draft": "ship it"}));
+        assert_eq!(chat_texts(&h, chat).len(), before);
+        // Each bot has a voice.
+        assert_eq!(h.send("POST", "/voice/activity", json!({"agent_id": format!("account:{b}"), "state": "speaking"})).await.status, 204);
+        assert_eq!(h.send("POST", "/voice/activity", json!({"agent_id": "account:gone", "state": "speaking"})).await.status, 404);
+    }
+
     /// An enrollment body as the Mac app posts it: averaged embeddings of the pinned models.
     fn enrollment_body() -> Value {
         use crate::link::enrollment::*;
@@ -2291,6 +2410,9 @@ use super::voice::MAX_SPEAK_CHARS;
         assert_eq!(kept.status, 202);
         assert_eq!(kept.json().await["waiting"]["when"], "now");
         assert_eq!(said(&h, &sid), ["write a"], "it is not in the transcript before it is read");
+        let file = json!([{"name": "a.txt", "text": "words"}]);
+        let refused = h.send("POST", "/chat", json!({"session_id": sid, "message": "read this", "while_busy": "now", "attachments": file})).await;
+        assert_eq!(refused.status, 409, "only the words could wait, so the file is not dropped without a word");
         h.json("POST", "/approve", json!({"id": ask, "decision": "once"})).await;
         let events = run.all().await;
         assert_eq!(find(&events, "message_taken")["text"], "in French please");
@@ -2971,6 +3093,25 @@ use super::voice::MAX_SPEAK_CHARS;
         crate::accounts::test_clients::set(&gpt, scripted(vec![Message::assistant("Back.")]));
         h.chat(json!({"session_id": s.id, "message": "still there?"})).await.all().await;
         assert_eq!(chat_texts(&h, &s.id).last().unwrap(), "Back.");
+    }
+
+    #[tokio::test]
+    async fn what_was_shared_goes_along_to_the_next_account() {
+        use base64::Engine;
+        let h = harness(scripted(vec![]), true, |c| c.inherit.enabled = true).await;
+        let gemini = Arc::new(ScriptedLlm::new(vec![Message::assistant("A red desk.")]));
+        let [gpt, _] = team_accounts(&h, Arc::new(FailingLlm(USED_UP)), gemini.clone()).await;
+        let s = Session::create(&h.app.store, "").unwrap();
+        crate::accounts::bind_session(&h.app.store, &s.id, &gpt).unwrap();
+        let b64 = |d: &[u8]| base64::engine::general_purpose::STANDARD.encode(d);
+        let shared = json!([{"name": "desk.png", "data": b64(b"\x89PNG\r\n\x1a\n1")}, {"name": "note.wav", "data": b64(b"RIFF\x24\0\0\0WAVEfmt "), "text": "hello there"}]);
+        h.chat(json!({"session_id": s.id, "message": "what is this?", "attachments": shared})).await.all().await;
+        let requests = gemini.requests.lock().unwrap();
+        let asked: Vec<&Message> = requests[0].messages.iter().filter(|m| m.role == "user").collect();
+        assert_eq!(asked.len(), 1, "the request is there once: {asked:?}");
+        assert!(asked[0].text().contains("desk.png") && asked[0].text().contains("hello there"));
+        assert_eq!(asked[0].images.iter().filter(|i| i.mime == "image/png").count(), 1, "the picture goes once");
+        assert_eq!(asked[0].images.iter().filter(|i| i.mime == "audio/wav").count(), 1, "Gemini hears the recording");
     }
 
     /// Fails at its limit after one finished tool call.

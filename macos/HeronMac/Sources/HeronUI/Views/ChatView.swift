@@ -9,6 +9,8 @@ struct ChatView: View {
     /// Open every reply's steps, as if "N steps" had been clicked. Snapshots use it to show tool output.
     var expandSteps = false
     @State private var showsProjects = false
+    @State private var picksFiles = false
+    @State private var isDropTarget = false
     @Environment(\.heronTheme) private var theme
     @Environment(\.heronTextScale) private var scale
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -120,7 +122,14 @@ struct ChatView: View {
             if let error = chat.composerError {
                 ErrorCardView(card: error, model: model).frame(maxWidth: Spacing.chatColumn)
             }
+            if !chat.attachments.isEmpty || chat.readingAttachments > 0 { attachmentChips }
+            if let error = chat.attachmentError {
+                Label(error, systemImage: "exclamationmark.triangle")
+                    .font(HeronFont.sub).foregroundStyle(theme.danger)
+                    .frame(maxWidth: Spacing.chatColumn, alignment: .leading)
+            }
             HStack(alignment: .bottom, spacing: Spacing.s2) {
+                attachMenu
                 if chat.team == nil { agentChip }
                 TextField(chat.composerPlaceholder, text: Bindable(chat).composer, axis: .vertical)
                     .textFieldStyle(.plain).lineLimit(1...6)
@@ -142,7 +151,7 @@ struct ChatView: View {
             }
             .padding(Spacing.s3)
             .background(RoundedRectangle(cornerRadius: Radius.card, style: .continuous).fill(theme.raised))
-            .overlay(RoundedRectangle(cornerRadius: Radius.card, style: .continuous).stroke(theme.cardBorder, lineWidth: theme.cardBorderWidth))
+            .overlay(RoundedRectangle(cornerRadius: Radius.card, style: .continuous).stroke(isDropTarget ? theme.accent : theme.cardBorder, lineWidth: isDropTarget ? 2 : theme.cardBorderWidth))
             .frame(maxWidth: Spacing.chatColumn)
             if model.voice.microphoneIsOn {
                 Label("Microphone on", systemImage: "mic.fill")
@@ -186,8 +195,69 @@ struct ChatView: View {
         }
         .padding(Spacing.s4)
         .frame(maxWidth: .infinity)
+        .dropDestination(for: URL.self) { urls, _ in
+            let files = urls.filter(\.isFileURL)
+            guard !files.isEmpty else { return false }
+            Task { await chat.attach(files) }
+            return true
+        } isTargeted: { isDropTarget = $0 }
+        .fileImporter(isPresented: $picksFiles, allowedContentTypes: [.item], allowsMultipleSelection: true) { result in
+            if case .success(let files) = result { Task { await chat.attach(files) } }
+        }
         .task { await model.agents.load() }
         .onChange(of: model.agents.agents) { _, agents in chat.keepSelection(among: agents) }
+    }
+
+    /// Pictures, recordings and documents for the next message. Files can also be dropped on the box.
+    private var attachMenu: some View {
+        Menu {
+            Button("Choose files…") { picksFiles = true }
+            Button("Paste picture or files") { Task { await chat.attachClipboard() } }
+                .keyboardShortcut("v", modifiers: [.command, .shift])
+        } label: {
+            Image(systemName: "paperclip").foregroundStyle(theme.ink2)
+        }
+        .menuStyle(.borderlessButton)
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .disabled(chat.liveApproval != nil)
+        .help("Share a picture, a recording or a document")
+        .accessibilityLabel("Attach")
+    }
+
+    private var attachmentChips: some View {
+        HStack(spacing: Spacing.s2) {
+            ForEach(chat.attachments) { item in
+                HStack(spacing: 4) {
+                    Image(systemName: Self.symbol(for: item.kind))
+                    Text(item.name).lineLimit(1).truncationMode(.middle)
+                    Button { chat.removeAttachment(item.id) } label: { Image(systemName: "xmark.circle.fill") }
+                        .buttonStyle(.plain).foregroundStyle(theme.ink3)
+                        .accessibilityLabel("Remove \(item.name)")
+                }
+                .font(HeronFont.sub).foregroundStyle(theme.ink)
+                .padding(.horizontal, Spacing.s2).padding(.vertical, 4)
+                .background(Capsule().fill(theme.raised))
+            }
+            if chat.readingAttachments > 0 { ProgressView().controlSize(.small).accessibilityLabel("Reading the file") }
+        }
+        .frame(maxWidth: Spacing.chatColumn, alignment: .leading)
+    }
+
+    private static func symbol(for voice: AgentVoiceState?) -> String {
+        switch voice {
+        case .speaking: "waveform"
+        case .listening: "ear"
+        case .idle, nil: "person.crop.circle"
+        }
+    }
+
+    private static func symbol(for kind: SharedItem.Kind) -> String {
+        switch kind {
+        case .picture: "photo"
+        case .recording: "waveform"
+        case .document: "doc.text"
+        }
     }
 
     /// Who the next message is for. Heron is always one of the choices.
@@ -200,7 +270,7 @@ struct ChatView: View {
             }
         } label: {
             HStack(spacing: 4) {
-                Image(systemName: "person.crop.circle")
+                Image(systemName: Self.symbol(for: model.agents.voices[chat.selectedAgentID]))
                 Text(chat.selectedAgentName).lineLimit(1)
             }
             .font(HeronFont.callout)

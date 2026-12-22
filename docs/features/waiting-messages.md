@@ -31,5 +31,7 @@ message, and it means the message has left the list.
   Heron. A held message stays in the list and is never sent on its own: you send it or remove it.
 - A message changes nothing about permissions. An approval that is on the screen still waits for your
   answer, and the message is read after it.
+- A message with a picture, a recording or a document does not wait: it is refused as busy, so send it
+  after the reply.
 - Up to 20 messages wait in one conversation. They are encrypted on disk like the conversation, and
   are deleted with it.

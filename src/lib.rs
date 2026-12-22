@@ -75,6 +75,7 @@ pub mod risk_notice;
 pub mod sandbox;
 pub mod self_model;
 pub mod schedule;
+pub mod senses;
 pub mod service;
 pub mod server;
 pub mod session_search;
