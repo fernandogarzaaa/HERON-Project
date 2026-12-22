@@ -8,6 +8,8 @@ public protocol CoreClientProtocol: Sendable {
     func evolution(_ request: EvolutionRequest) async throws -> Data
     /// Bot teams and the model accounts they run on (`TeamRequest` names the routes).
     func teams(_ request: TeamRequest) async throws -> Data
+    /// Sessions other AI tools keep on this Mac (`InheritRequest` names the routes).
+    func inherit(_ request: InheritRequest) async throws -> Data
     /// What the endpoint line said. `backgroundOwner == false` shows the "another Heron" banner.
     var endpoint: CoreEndpoint { get }
 
@@ -284,5 +286,9 @@ public extension CoreClientProtocol {
 
     func teams(_ request: TeamRequest) async throws -> Data {
         throw CoreError.failed("This client does not support bot teams.")
+    }
+
+    func inherit(_ request: InheritRequest) async throws -> Data {
+        throw CoreError.failed("This client can't read sessions from other AI tools.")
     }
 }

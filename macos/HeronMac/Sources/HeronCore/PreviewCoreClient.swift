@@ -81,6 +81,7 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
     private var projectLookupFailure: CoreError?
     private var intelligenceHook: (@Sendable (IntelligenceRequest) async throws -> Data?)?
     private var teamsHook: (@Sendable (TeamRequest) async throws -> Data?)?
+    private var inheritHook: (@Sendable (InheritRequest) async throws -> Data?)?
     private var slowProposal = false
     private var slowDrafts: [Int: IntelligenceExecution] = [:]
     private var slowPending: Set<Int> = []
@@ -301,6 +302,11 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
         lock.withLock { teamsHook = hook }
     }
 
+    /// Tests: answers session-inheritance requests before the preview does. Returning nil falls through to it.
+    public func interceptInherit(_ hook: (@Sendable (InheritRequest) async throws -> Data?)?) {
+        lock.withLock { inheritHook = hook }
+    }
+
     /// Tests and proofs: a model proposal answers 202 like a core whose model is slow, and the draft only
     /// appears in the task's executions after `finishSlowProposal()`.
     public func setSlowProposal(_ on: Bool) { lock.withLock { slowProposal = on } }
@@ -358,6 +364,12 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
         case .accounts: return Data(#"{"accounts":[],"presets":[],"clis":[]}"#.utf8)
         default: throw CoreError.failed("The preview has no teams.")
         }
+    }
+
+    public func inherit(_ request: InheritRequest) async throws -> Data {
+        if let hook = lock.withLock({ inheritHook }), let data = try await hook(request) { return data }
+        guard request == .sessions else { throw CoreError.failed("The preview has no sessions from other tools.") }
+        return Data(#"{"enabled":false,"days":14,"on_limit":"auto","tools":[],"sessions":[]}"#.utf8)
     }
 
     public func evolution(_ request: EvolutionRequest) async throws -> Data {
