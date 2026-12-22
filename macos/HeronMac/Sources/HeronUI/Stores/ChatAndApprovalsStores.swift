@@ -754,7 +754,7 @@ public final class ChatStore {
             if let sent = sentToTeam.firstIndex(of: words) { sentToTeam.remove(at: sent) } else { beginTurn(after: words) }
         case .teamTasks:
             Task { await loadTeam() }
-        case .usage, .model, .notice, .notification, .presence, .speak, .learned, .verdict, .resync, .feedbackTick, .contextPressure, .sessionHandoff:
+        case .usage, .model, .notice, .notification, .presence, .speak, .learned, .verdict, .resync, .feedbackTick, .contextPressure, .sessionHandoff, .browserWaiting:
             break
         }
     }

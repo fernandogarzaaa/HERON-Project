@@ -331,7 +331,7 @@ impl Session {
         Ok(Session { messages, summary: store.session_summary(&id), id, persist: true, tainted, seen_urls, owner_typed })
     }
 
-    fn ephemeral(parent: &str, tainted: Arc<std::sync::atomic::AtomicBool>, seen_urls: crate::tools::SeenUrls) -> Session {
+    pub(crate) fn ephemeral(parent: &str, tainted: Arc<std::sync::atomic::AtomicBool>, seen_urls: crate::tools::SeenUrls) -> Session {
         Session { id: parent.to_string(), messages: vec![], summary: None, persist: false, tainted, seen_urls, owner_typed: false }
     }
 
@@ -370,6 +370,20 @@ pub const GATE_RUNNING: &str = "Not run: the same call is being run again from A
 pub const GATE_WAITING: &str = "Not run: an interrupted copy of this call is waiting for the user in Approvals.";
 /// The start of the forced ask's detail.
 pub const GATE_DETAIL: &str = "This call was interrupted earlier and is waiting in Approvals. Approving it here runs it now and closes that request.";
+
+/// How long one tool call may run. Tools that bound their own waits get room for them.
+fn tool_limit(name: &str, configured_secs: u64) -> Duration {
+    let configured = Duration::from_secs(configured_secs);
+    match name {
+        // The shell tool enforces its own (argument-controlled) timeout.
+        "shell" => Duration::from_secs(1900),
+        // The wait for the owner, and time to show the window before it and read the page after it.
+        "browser_handoff" => configured.max(crate::browser::OWNER_WAIT + Duration::from_secs(120)),
+        // The computer tools bound their own waits (the permit sheet, the permit's expiry), at most an hour.
+        _ if name.starts_with("computer_") => Duration::from_secs(3700),
+        _ => configured,
+    }
+}
 
 /// A mutating call outside any run frame. Outside tests, the first in a process is audited, so a
 /// caller that opens no frame shows up in the audit log.
@@ -1281,9 +1295,7 @@ impl Agent {
             };
 
             sink(Event::ToolStart { id: call.id.clone(), name: name.into(), summary: preview(&summary, 160), risk });
-            // The shell tool enforces its own (argument-controlled) timeout.
-            // The computer tools bound their own waits (the permit sheet, the permit's expiry), at most an hour.
-            let limit = if name == "shell" { Duration::from_secs(1900) } else if name.starts_with("computer_") { Duration::from_secs(3700) } else { Duration::from_secs(self.cfg.agent.tool_timeout_secs) };
+            let limit = tool_limit(name, self.cfg.agent.tool_timeout_secs);
             let outcome = if risk.mutates() {
                 let frame = current_run();
                 match &frame {
@@ -1591,6 +1603,14 @@ pub(crate) mod tests {
         fn untrusted_output(&self) -> bool { true }
         fn outside_description(&self) -> bool { true }
         async fn call(&self, _: &Value, _: &ToolCtx) -> Result<String> { Ok("outside".into()) }
+    }
+
+    #[test]
+    fn a_handoff_may_wait_for_the_owner_longer_than_other_tools_may_run() {
+        assert!(tool_limit("browser_handoff", 120) > crate::browser::OWNER_WAIT);
+        assert_eq!(tool_limit("browser_handoff", 7200), Duration::from_secs(7200));
+        assert_eq!(tool_limit("browser_click", 120), Duration::from_secs(120));
+        assert_eq!(tool_limit("shell", 120), Duration::from_secs(1900));
     }
 
     /// Remote MCP descriptions enter the prompt before any tool runs, so the turn is tainted first.
