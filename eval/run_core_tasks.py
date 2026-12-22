@@ -175,13 +175,15 @@ def toml_string(value):
     return json.dumps(value)
 
 
-def config_toml(workdir, provider):
+def config_toml(workdir, provider, axiom="on"):
     lines = ["[agent]", "workspace = %s" % toml_string(workdir), "",
              "[permissions]", 'mode = "ask"', "", "[llm]"]
     if provider == "demo":
         lines.append('base_url = "demo"')
     else:
         lines.append("provider = %s" % toml_string(provider))
+    if axiom == "off":
+        lines += ["", "[axiom]", "enabled = false"]
     return "\n".join(lines) + "\n"
 
 
@@ -430,7 +432,7 @@ def execute_run(task, run_number, opts, binary, fixtures_root):
         web = FixtureWeb(web_dir, os.path.join(run_dir, "web.log"))
         prepare_fixture(task, fixtures_root, workdir, web_dir, web.base)
         with open(os.path.join(home, "config.toml"), "w", encoding="utf-8") as handle:
-            handle.write(config_toml(workdir, opts.provider))
+            handle.write(config_toml(workdir, opts.provider, opts.axiom))
         core = Core(binary, home, opts.topology, run_dir)
         db_path = os.path.join(home, "heron.db")
         apply_seed_sql(db_path, task.get("seed_sql") or [])
@@ -521,6 +523,7 @@ def parse_args(argv):
     parser.add_argument("--out", required=True, help="folder that gets summary.json")
     parser.add_argument("--driver", choices=("eve", "direct"), default="eve")
     parser.add_argument("--topology", choices=("envelope", "hybrid"), default="envelope")
+    parser.add_argument("--axiom", choices=("on", "off"), default="on", help="the built-in token saver (default on)")
     parser.add_argument("--build", choices=("debug", "release"), default="release")
     parser.add_argument("--heron-bin", help="use this heron binary instead of building one")
     parser.add_argument("--artifacts", help="per-run artifacts folder (default <out>/runs)")

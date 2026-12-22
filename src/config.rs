@@ -34,6 +34,9 @@ pub struct Config {
     /// Self-evolution. Left out of `config.toml` while it is the default (record only, no repo).
     #[serde(skip_serializing_if = "EvolutionConfig::is_default")]
     pub evolution: EvolutionConfig,
+    /// The built-in token saver. On by default; left out of `config.toml` while nothing was changed.
+    #[serde(skip_serializing_if = "crate::axiom::AxiomConfig::is_default")]
+    pub axiom: crate::axiom::AxiomConfig,
     #[serde(skip)]
     pub home: PathBuf,
     /// The standing rules as [`Config::read_saved`] read them from `config.toml`; None when these
@@ -533,6 +536,7 @@ impl Default for Config {
             computer: ComputerConfig::default(),
             conversations: ConversationsConfig::default(),
             evolution: EvolutionConfig::default(),
+            axiom: crate::axiom::AxiomConfig::default(),
             home: default_home(),
             loaded_rules: None,
             revision: 0,
@@ -1992,6 +1996,13 @@ ask = []                             # e.g. ["shell:*git push*"]; asks every tim
 [server]
 bind = "127.0.0.1"
 port = 7878
+
+# AXIOM, the built-in token saver, for every model provider. On by default. See docs/axiom.md.
+# [axiom]
+# enabled = true                     # false = send requests as if AXIOM were not there
+# tools = true                       # name rarely used tools instead of describing them on every call
+# results = true                     # clean terminal output, send a repeated result once, outline stored results
+# history = true                     # store long tool results of older requests
 
 # Delete conversations that have not changed for this long. Pinned ones, ones with a run in progress
 # and ones waiting for your answer are kept. 0 = never (the default); the app offers 7, 30 and 90.
