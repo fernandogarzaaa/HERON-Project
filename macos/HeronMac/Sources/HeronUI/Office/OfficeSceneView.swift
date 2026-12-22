@@ -142,6 +142,11 @@ final class OfficeCanvas: NSView {
             }
             let size = view.fittingSize
             var box = CGRect(x: point.x - size.width / 2, y: point.y - size.height, width: size.width, height: size.height)
+            // A name under the open card would show as a cut-off piece beside it.
+            if pickedID != nil, tag.id != pickedID, box.maxX > bounds.width - cardWidth {
+                view.isHidden = true
+                continue
+            }
             for _ in 0..<6 {
                 guard let hit = taken.first(where: { $0.insetBy(dx: -3, dy: -3).intersects(box) }) else { break }
                 box.origin.y = hit.minY - size.height - 4
