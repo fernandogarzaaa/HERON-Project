@@ -129,6 +129,14 @@ struct MainView: View {
                     if let url = block.settingsURL { opener.open(url) }
                 }, onDismiss: { model.voice.dismissBlock() })
             }
+            if let waiting = model.browserHandoff.waiting {
+                BannerView(kind: .warning,
+                           text: "\(BrowserHandoffCopy.title). \(BrowserHandoffCopy.body(waiting))"
+                               + (model.browserHandoff.error.map { " \($0)" } ?? ""),
+                           actionTitle: model.browserHandoff.isHandingBack ? nil : BrowserHandoffCopy.handBack,
+                           action: { Task { await model.browserHandoff.handBack() } })
+                    .accessibilityIdentifier("browser-handoff-card")
+            }
             if model.paused {
                 BannerView(kind: .warning,
                            text: "Heron is paused. It starts nothing on its own until you resume it. You can still ask it for things.",

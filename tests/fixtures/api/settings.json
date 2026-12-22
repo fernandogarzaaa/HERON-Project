@@ -7,6 +7,7 @@
   "auto_memory": false,
   "base_url": "demo",
   "browser": "Google Chrome",
+  "browser_minimized": false,
   "browser_visible": false,
   "channel_ceilings": {
     "phone-call": "ask",

@@ -198,6 +198,7 @@ async fn run_server(app: Arc<App>, listener: tokio::net::TcpListener, router: Ro
     tokio::spawn(app.clone().scheduler_loop());
     tokio::spawn(app.clone().observer_loop());
     crate::calls::attach(&app).resume();
+    tokio::spawn(app.clone().browser_wait_loop());
     crate::telegram::spawn_if_configured(&app);
     crate::teams_bot::spawn_if_configured(&app);
     crate::discord_bot::spawn_if_configured(&app);
