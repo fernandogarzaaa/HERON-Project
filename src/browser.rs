@@ -965,7 +965,7 @@ fn fill_detail(a: &Value, home: &Path) -> String {
 }
 
 /// How long a run waits for the owner before it stops waiting (the window stays with them).
-const OWNER_WAIT: Duration = Duration::from_secs(15 * 60);
+pub(crate) const OWNER_WAIT: Duration = Duration::from_secs(15 * 60);
 
 /// Hand the window to the owner and wait, in this run only, until they hand it back or the page
 /// moves on past the challenge. No global pause; other runs carry on. Resuming approves nothing and
@@ -993,7 +993,7 @@ async fn handoff_tool(args: &Value, ctx: &ToolCtx) -> Result<String> {
     let _end = EndWait(&ctx.session_id);
     let start = if start.url.is_empty() { wait::Signals { url: address.clone(), ..Default::default() } } else { start };
     let resumed = wait::wait(&start, owner_has_window, peek_signals, Duration::from_secs(1), OWNER_WAIT).await;
-    let shown = crate::util::preview(&address, 120);
+    let shown = crate::util::preview(&scrub_url(&address), 120);
     match resumed {
         Resume::TimedOut => Ok(format!("The owner has not finished {} on {site} yet. Heron stopped waiting; the window stays with the owner and Heron does not drive it until they hand it back.\nAddress: {shown}", reason.label())),
         Resume::HandedBack | Resume::MovedOn => {
