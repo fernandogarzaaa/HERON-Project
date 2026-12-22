@@ -456,10 +456,12 @@ private struct SavedLoginsSection: View {
                 }
                 TextField("https://github.com", text: $store.draftSite).textFieldStyle(.roundedBorder)
                 HStack(spacing: Spacing.s2) {
+                    // The label sits outside the picker: inside its 200 pt it was squeezed and broke mid-word.
+                    Text("Kept in").foregroundStyle(theme.ink).lineLimit(1).fixedSize().accessibilityHidden(true)
                     Picker("Kept in", selection: $store.draftUsesOnePassword) {
                         Text("Keychain").tag(false)
                         Text("1Password").tag(true)
-                    }.pickerStyle(.segmented).frame(maxWidth: 200)
+                    }.pickerStyle(.segmented).labelsHidden().frame(maxWidth: 200)
                     TextField(store.draftUsesOnePassword ? "1Password item" : "Keychain item name", text: $store.draftItem).textFieldStyle(.roundedBorder)
                     TextField(store.draftUsesOnePassword ? "Vault (optional)" : "Account (optional)", text: $store.draftAccount).textFieldStyle(.roundedBorder).frame(maxWidth: 160)
                 }
