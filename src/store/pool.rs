@@ -171,7 +171,10 @@ pub(super) fn open_memory_readers(uri: &str, writer: &Connection) -> Vec<Connect
     let mut readers = Vec::with_capacity(READER_POOL_SIZE);
     for _ in 0..READER_POOL_SIZE {
         let Ok(conn) = open_shared_memory(uri, false) else { break };
-        if configure_reader(&conn).is_err() || !reader_attached(writer, &conn) {
+        // Shared-cache connections lock whole tables, and a held table answers SQLITE_LOCKED at once:
+        // busy_timeout only covers SQLITE_BUSY. Reading uncommitted takes no table locks, so a read
+        // during a write neither fails nor blocks the writer. Only in-memory stores (tests, evals) do this.
+        if conn.execute_batch("PRAGMA read_uncommitted=ON;").is_err() || configure_reader(&conn).is_err() || !reader_attached(writer, &conn) {
             break;
         }
         readers.push(conn);

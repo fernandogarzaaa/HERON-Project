@@ -35,6 +35,9 @@ public struct CoreEvent: Sendable, Equatable {
         /// Who is at the desk, as the core decides it (`{type: "presence", faces, owner}`). No score, no time, no frame.
         /// `owner` is false until the Mac can tell whose face it is.
         case presence(faces: Int, owner: Bool)
+        /// The owner allowed one camera frame (`camera_look`): post the next frame, as a JPEG, to `/api/voice/look/{id}` within
+        /// 5 seconds. The id is single use.
+        case lookRequest(id: String)
         /// Something Heron should say out loud now, unasked: the morning brief, a meeting in 5 minutes, urgent mail.
         /// `kind` is `brief`, `meeting` or `urgent`; `key` names the alert, so one is never said twice.
         case speak(kind: String, key: String, text: String)

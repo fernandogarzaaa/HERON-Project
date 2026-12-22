@@ -205,6 +205,19 @@ public protocol CoreClientProtocol: Sendable {
     @discardableResult
     func muteSpokenAlerts(minutes: Int) async throws -> Int64?
 
+    // Agent Link identity (agent-link.md §7, §8)
+    /// `GET /api/link/enrollment`: the owner's templates and thresholds, or nil before enrollment. `trustVerifiedVoice` is the
+    /// core's `link_owner_verdict`.
+    func linkEnrollment() async throws -> (enrollment: LinkEnrollment?, trustVerifiedVoice: Bool)
+    /// `POST /api/link/enrollment`: the averaged templates. Returns the enrollment version evidence must carry.
+    func enroll(face: [Float], voice: [Float], pins: IdentityModelPins) async throws -> String
+    /// `DELETE /api/link/enrollment`: "Delete my face and voice data".
+    func deleteEnrollment() async throws
+    /// `POST /api/settings {link_owner_verdict}`: "Trust my verified voice".
+    func setTrustVerifiedVoice(_ on: Bool) async throws
+    /// `POST /api/voice/look/{id}`: the one JPEG a `look_request` asked for. Throws for an expired or used id.
+    func postLookFrame(id: String, jpeg: Data) async throws
+
     // MARK: Browser handoff and saved logins
 
     /// `GET /api/browser/waiting`: the run waiting for the owner in the browser, if one is.
