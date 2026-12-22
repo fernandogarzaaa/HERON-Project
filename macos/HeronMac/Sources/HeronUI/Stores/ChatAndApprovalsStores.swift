@@ -508,12 +508,18 @@ public final class ChatStore {
         replayHeldEvents()
     }
 
+    /// Face and voice scores for a Talk phrase, once the owner is enrolled (U10).
+    @ObservationIgnored public var spokenEvidence: (@MainActor (SpokenUtterance) async -> UtteranceEvidence?)?
+
     /// Sends one spoken turn to the utterance route. The core decides whose words they are and where they go.
     /// Words that are not provably the owner's run in a Talk session of their own, and the open conversation does
     /// not change. Only a turn the core puts in the open conversation (the owner's verified words, or Talk heard
     /// again while a Talk session is open) shows here, as `send` shows a typed message. The open conversation's
     /// events are held meanwhile, as in `send`, so a fast reply cannot land before its messages exist.
-    public func sendSpoken(_ utterance: SpokenUtterance) async throws -> UtteranceOutcome {
+
+    public func sendSpoken(_ phrase: SpokenUtterance) async throws -> UtteranceOutcome {
+        var utterance = phrase
+        if let spokenEvidence { utterance.evidence = await spokenEvidence(phrase) }
         // A Talk session is not the owner's conversation, so it is never named as the one a verified turn joins.
         let owners = sessions.first { $0.id == currentSessionID }?.isHeardAtTheDesk == true ? nil : currentSessionID
         awaitingStart = true
@@ -754,7 +760,7 @@ public final class ChatStore {
             if let sent = sentToTeam.firstIndex(of: words) { sentToTeam.remove(at: sent) } else { beginTurn(after: words) }
         case .teamTasks:
             Task { await loadTeam() }
-        case .usage, .model, .notice, .notification, .presence, .speak, .learned, .verdict, .resync, .feedbackTick, .contextPressure, .sessionHandoff:
+        case .usage, .model, .notice, .notification, .presence, .speak, .lookRequest, .learned, .verdict, .resync, .feedbackTick, .contextPressure, .sessionHandoff, .browserWaiting:
             break
         }
     }

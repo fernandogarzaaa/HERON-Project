@@ -848,7 +848,14 @@ impl App {
         // Tool calls read their standing `read:` rules from this live policy (see `ToolCtx::read_grants`).
         store.set_live_policy(&policy);
         let config_seen = Mutex::new(ConfigSeen { allow: config_rules.allow, nevers, ..Default::default() });
-        Ok(App { cfg: RwLock::new(Arc::new(cfg)), store, llm, memory, tools: Arc::new(registry), policy, workspace, mcp_status, mcp_pending, usage: Default::default(), telegram_task: Default::default(), phone_waits: Default::default(), background: Default::default(), events: EventBus::new(), native_app: AtomicBool::new(false), played: Default::default(), link: Default::default(), rules_seen: Mutex::new(saved), config_seen, runs: Default::default(), #[cfg(test)] test_hooks: Default::default() })
+        let home = cfg.home.clone();
+        let app = App { cfg: RwLock::new(Arc::new(cfg)), store, llm, memory, tools: Arc::new(registry), policy, workspace, mcp_status, mcp_pending, usage: Default::default(), telegram_task: Default::default(), phone_waits: Default::default(), background: Default::default(), events: EventBus::new(), native_app: AtomicBool::new(false), played: Default::default(), link: Default::default(), rules_seen: Mutex::new(saved), config_seen, runs: Default::default(), #[cfg(test)] test_hooks: Default::default() };
+        // "Look at this": the look broker asks the Mac app for a frame through this core's event bus.
+        let bus = app.events.clone();
+        crate::link::look::broker(&home).set_publisher(move |event| {
+            bus.publish("", "", event);
+        });
+        Ok(app)
     }
 
     pub fn cfg(&self) -> Arc<Config> {
@@ -2192,6 +2199,20 @@ impl App {
     }
 
     /// Background awareness: watch the folder once a minute, and occasionally reflect on what was seen.
+    /// Tell the owner when a run needs them in the browser, and the app when that ends.
+    pub async fn browser_wait_loop(self: Arc<Self>) {
+        let mut changes = crate::browser_wait::subscribe();
+        while changes.changed().await.is_ok() {
+            let now = changes.borrow_and_update().clone();
+            self.events.publish(now.as_ref().map(|w| w.session_id.as_str()).unwrap_or(""), "", serde_json::json!({"type": "browser_waiting", "waiting": now}));
+            if let Some(w) = now {
+                let site = if w.site.is_empty() { "a page".to_string() } else { w.site.clone() };
+                let body = format!("{site} needs {}. Finish it in the browser window, then hand it back to Heron.", w.reason.label());
+                self.notify(&self.cfg(), "Heron needs you in the browser", &body, crate::brief::NoticeKind::Urgent, crate::alerts::priority_of("Heron needs you in the browser"));
+            }
+        }
+    }
+
     pub async fn observer_loop(self: Arc<Self>) {
         loop {
             self.observer_tick().await;
@@ -2596,8 +2617,9 @@ impl App {
     }
 
     pub(crate) fn record_presence_at(&self, report: &crate::link::presence::Report, host_ms: i64, clock: &crate::brief::Clock) {
-        let presence = crate::link::Presence::decide(report, crate::link::current_enrollment(&self.store).as_ref(), host_ms);
+        let presence = crate::link::Presence::decide(report, crate::link::current_enrollment(&self.store, &self.cfg().home).as_ref(), host_ms);
         let change = self.link.presence.record(presence, host_ms);
+        crate::link::look::broker(&self.cfg().home).note_presence(presence.owner, host_ms);
         self.publish_presence(host_ms);
         if change.arrived() {
             self.speak_brief(&presence, clock);

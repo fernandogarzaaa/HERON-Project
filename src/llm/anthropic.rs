@@ -190,11 +190,13 @@ fn conversation(messages: &[Message], include_thinking: bool) -> Vec<Value> {
             vec![json!({"type": "tool_result", "tool_use_id": message.tool_call_id.clone().unwrap_or_default(), "content": message.text()})]
         } else {
             let text = message.text();
-            if text.is_empty() {
-                Vec::new()
-            } else {
-                vec![json!({"type": "text", "text": text})]
+            let mut blocks = if text.is_empty() { Vec::new() } else { vec![json!({"type": "text", "text": text})] };
+            // A camera frame rides as a base64 image block after its text.
+            for image in &message.images {
+                use base64::Engine;
+                blocks.push(json!({"type": "image", "source": {"type": "base64", "media_type": image.mime, "data": base64::engine::general_purpose::STANDARD.encode(&image.data)}}));
             }
+            blocks
         };
         append_user(&mut out, blocks);
     }
@@ -658,7 +660,7 @@ impl AnthropicAccumulator {
         }
         let model = if self.model.is_empty() { requested_model.to_string() } else { self.model };
         ChatResponse {
-            message: Message { role: "assistant".into(), content: if content.is_empty() { None } else { Some(content) }, tool_calls: calls, tool_call_id: None, thinking, cache_prefix: None },
+            message: Message { role: "assistant".into(), content: if content.is_empty() { None } else { Some(content) }, tool_calls: calls, tool_call_id: None, thinking, cache_prefix: None, images: vec![] },
             usage: self.usage.finish(),
             model,
         }
@@ -727,6 +729,17 @@ mod tests {
         Message::user(text)
     }
 
+    #[test]
+    fn a_camera_frame_is_an_image_block_after_its_text() {
+        let frame = crate::llm::ImagePart { mime: "image/jpeg".into(), data: vec![0xff, 0xd8, 0xff, 0xe0] };
+        let out = conversation(&[user("look"), crate::link::look::frame_message("anthropic", frame)], false);
+        // Both user turns merge into one, as Anthropic requires; the image follows the frame's label.
+        let blocks = out[0]["content"].as_array().unwrap();
+        assert_eq!(blocks.last().unwrap()["type"], "image");
+        assert_eq!(blocks.last().unwrap()["source"], json!({"type": "base64", "media_type": "image/jpeg", "data": "/9j/4A=="}));
+        assert!(blocks.iter().any(|b| b["text"].as_str().is_some_and(|t| t.contains("[camera frame sent to anthropic]"))));
+    }
+
     fn tool_result(id: &str, text: &str) -> Message {
         Message::tool(id, text)
     }
@@ -739,6 +752,7 @@ mod tests {
             tool_call_id: None,
             thinking: vec![ThinkingBlock::thinking(thinking, signature)],
             cache_prefix: None,
+            images: vec![],
         }
     }
 
@@ -850,6 +864,7 @@ mod tests {
             tool_call_id: None,
             thinking: vec![],
             cache_prefix: None,
+            images: vec![],
         };
         assistant.tool_calls[0].id = "a".into();
         let req = ChatRequest { messages: vec![user("go"), assistant, tool_result("a", "one"), tool_result("b", "two")], ..Default::default() };

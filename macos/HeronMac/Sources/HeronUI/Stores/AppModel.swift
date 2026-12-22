@@ -78,6 +78,10 @@ public final class AppModel {
     /// Agent Link: the switch, Pause, "Not now", presence and hands-free listening, and the alerts Heron says on its own.
     public let link: AgentLinkStore
     public let settings: SettingsStore
+    /// "Heron needs you in the browser": a run waiting for the owner on a CAPTCHA, a code, a passkey or a sign-in.
+    public let browserHandoff: BrowserHandoffStore
+    /// Settings › Permissions › Saved logins.
+    public let savedLogins: SavedLoginsStore
     public let persona: PersonaStore
     public let firstRun: FirstRunStore
 
@@ -157,6 +161,8 @@ public final class AppModel {
         voice = VoiceStore(capture: capture ?? SystemTalkCapture(shared: shared))
         self.urlOpener = urlOpener
         settings = SettingsStore(client: client)
+        browserHandoff = BrowserHandoffStore(client: client)
+        savedLogins = SavedLoginsStore(client: client)
         settings.installer.openURL = { [urlOpener] in urlOpener.open($0) }
         persona = PersonaStore(client: client)
         firstRun = FirstRunStore(client: client)
@@ -172,6 +178,7 @@ public final class AppModel {
             }
         }
         voice.playback = voiceOut
+        chat.spokenEvidence = { [weak self] phrase in await self?.link.identity.evidence(for: phrase) }
         // A Talk press or a stop command ends Heron's speech at once.
         voice.onTalkPress = { [weak voiceOut] in voiceOut?.stop() }
         voice.onStop = { [weak voiceOut] in voiceOut?.stop() }
@@ -308,6 +315,8 @@ public final class AppModel {
 
     public func startEvents() {
         guard eventTask == nil else { return }
+        // A wait that began before this window connected has no event on the way.
+        Task { [weak self] in await self?.browserHandoff.refresh() }
         let stream = client.events(since: nil)
         eventTask = Task { [weak self] in
             for await event in stream {
@@ -333,6 +342,17 @@ public final class AppModel {
         }
         if case .presence(let faces, let owner) = event.kind {
             link.presenceChanged(faces: faces, owner: owner)
+            return
+        }
+        // "Look at this": one camera frame, once, only for an id the core just made (U11).
+        if case .lookRequest(let id) = event.kind {
+            let identity = link.identity
+            Task { await identity.lookRequested(id: id) }
+            return
+        }
+        // The browser card belongs to no conversation and no avatar state. The core also sends a notification.
+        if case .browserWaiting(let waiting) = event.kind {
+            browserHandoff.apply(waiting)
             return
         }
         organism.apply(event, openSession: chat.currentSessionID)

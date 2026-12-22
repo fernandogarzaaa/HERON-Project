@@ -32,6 +32,8 @@ pub enum ActionKind {
     FsDelete,
     WebFetch,
     Browser,
+    /// Typing a saved login. Bound to the site and the login id, never to a page's say-so.
+    Login,
     Mail,
     ComputerUse,
     McpTool,
@@ -49,6 +51,7 @@ impl ActionKind {
             ActionKind::FsDelete => "fs-delete",
             ActionKind::WebFetch => "web",
             ActionKind::Browser => "browser",
+            ActionKind::Login => "login",
             ActionKind::Mail => "mail",
             ActionKind::ComputerUse => "computer",
             ActionKind::McpTool => "mcp",
@@ -64,7 +67,8 @@ impl ActionKind {
             "shell" => Some(ActionKind::Shell),
             "write_file" | "edit_file" | "create_document" | "create_slides" => Some(ActionKind::FsWrite),
             "web_fetch" | "web_search" => Some(ActionKind::WebFetch),
-            "browser_open" | "browser_click" | "browser_type" | "browser_fill_login" | "browser_handoff" => Some(ActionKind::Browser),
+            "browser_open" | "browser_click" | "browser_type" | "browser_handoff" => Some(ActionKind::Browser),
+            "browser_fill_login" => Some(ActionKind::Login),
             "draft_email" => Some(ActionKind::Mail),
             "computer_start" | "computer_act" | "computer_open_app" | "computer_stop" => Some(ActionKind::ComputerUse),
             "vm_exec" | "vm_gui" | "vm_task" => Some(ActionKind::VmExec),
@@ -243,6 +247,7 @@ pub fn target_of(name: &str, args: &Value) -> String {
         "web_fetch" | "browser_open" => text(args, "url"),
         "web_search" => text(args, "query"),
         "request_evolution" => text(args, "capability"),
+        "browser_fill_login" => crate::login_broker::login_target(args),
         _ => format!("{name}\n{}", crate::journal::args_hash(args)),
     }
 }
@@ -628,6 +633,69 @@ mod tests {
         note_approval_surface(&ctx.session_id, "desktop");
         let mac = token_for_execution(&policy, None, &call, &args, &ctx, "approved", None);
         assert!(mac.is_ok(), "{mac:?}");
+    }
+
+    #[test]
+    fn a_login_fill_is_approved_only_at_the_mac_bound_to_its_site_and_inside_the_agent_ceiling() {
+        use crate::agent::{Origin, Session};
+        let args = serde_json::json!({"id": 4, "login": "work-github", "site": "https://github.com"});
+        let call = call("browser_fill_login", "fill the password for saved login work-github on github.com", Effect::SensitiveWrite);
+        let policy = Policy::new(Mode::Yolo, &["*".into(), "browser_fill_login:*".into()], &[]);
+        assert_eq!(ActionKind::for_tool("browser_fill_login"), Some(ActionKind::Login));
+        assert_eq!(target_of("browser_fill_login", &args), "login\nhttps://github.com\nwork-github");
+
+        // Remote, scheduled, automated, proactive, channel, origin-less and MCP runs: an approval
+        // given there does not mint, and neither does policy on its own.
+        let mut others = vec![];
+        for origin in [Origin::Telegram, Origin::Phone, Origin::Schedule, Origin::Automation, Origin::Proactive, Origin::Channel, Origin::Talk] {
+            let mut ctx = test_ctx(false);
+            ctx.session_id = Session::create_with_origin(&ctx.store, "", origin).unwrap().id;
+            others.push(ctx);
+        }
+        others.push(test_ctx(false)); // no recorded origin
+        let mut mcp = test_ctx(false);
+        mcp.session_id = "mcp-client".into();
+        others.push(mcp);
+        for ctx in &others {
+            let surface = session_surface(ctx);
+            assert_ne!(surface, "desktop");
+            note_approval_surface(&ctx.session_id, &surface);
+            let there = token_for_execution(&policy, None, &call, &args, ctx, "approved", None);
+            assert!(matches!(there, Err(GateError::DesktopOnly)), "{surface}: {there:?}");
+            let auto = token_for_execution(&policy, None, &call, &args, ctx, "allowed", None);
+            assert!(auto.is_err(), "{surface}: {auto:?}");
+        }
+        // A delegate runs in its parent's conversation, so a phone parent's delegate is still not the Mac.
+        let delegate = {
+            let mut ctx = test_ctx(false);
+            let parent = Session::create_with_origin(&ctx.store, "", Origin::Telegram).unwrap();
+            ctx.session_id = Session::ephemeral(&parent.id, ctx.tainted.clone(), ctx.seen_urls.clone()).id;
+            ctx
+        };
+        note_approval_surface(&delegate.session_id, "telegram");
+        assert!(matches!(token_for_execution(&policy, None, &call, &args, &delegate, "approved", None), Err(GateError::DesktopOnly)));
+
+        // At the Mac: never by policy alone, and a tainted run never by itself.
+        let mut desk = test_ctx(false);
+        desk.session_id = Session::create(&desk.store, "desk").unwrap().id;
+        assert!(matches!(token_for_execution(&policy, None, &call, &args, &desk, "allowed", None), Err(GateError::NeedsApproval)));
+        desk.tainted.store(true, Ordering::SeqCst);
+        assert!(matches!(token_for_execution(&policy, None, &call, &args, &desk, "allowed", None), Err(GateError::TaintedAuto)));
+        // A named agent's read-only ceiling refuses it even with the owner's approval.
+        note_approval_surface(&desk.session_id, "desktop");
+        let ceiling = crate::permissions::Narrowing::read_only();
+        assert!(matches!(token_for_execution(&policy, Some(&ceiling), &call, &args, &desk, "approved", None), Err(GateError::Denied(_))));
+        // Approved at the Mac, the token is for this site only, keeps the taint, and is spent once.
+        note_approval_surface(&desk.session_id, "desktop");
+        let token = token_for_execution(&policy, None, &call, &args, &desk, "approved", None).unwrap().unwrap();
+        assert!(token.scope.tainted);
+        let elsewhere = target_of("browser_fill_login", &serde_json::json!({"id": 4, "login": "work-github", "site": "https://evil.example"}));
+        assert!(matches!(token.issue(ActionKind::Login, &elsewhere, &desk), Err(GateError::Target)));
+        assert!(matches!(token.issue(ActionKind::Browser, &target_of("browser_fill_login", &args), &desk), Err(GateError::Kind)));
+        let permit = token.issue(ActionKind::Login, &target_of("browser_fill_login", &args), &desk).unwrap();
+        assert!(permit.ensure(ActionKind::Login).is_ok());
+        assert!(matches!(permit.ensure(ActionKind::Browser), Err(GateError::Kind)));
+        assert!(matches!(token.issue(ActionKind::Login, &target_of("browser_fill_login", &args), &desk), Err(GateError::Spent)));
     }
 
     #[test]

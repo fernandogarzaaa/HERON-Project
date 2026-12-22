@@ -1,0 +1,75 @@
+[
+  {
+    "metadataOutputVersion" : "3.0",
+    "shortDescription" : "WeSpeaker ResNet34 VoxCeleb speaker embedding (Heron Agent Link). Input: [1, T, 80] mean-normalised Kaldi fbank.",
+    "outputSchema" : [
+      {
+        "hasShapeFlexibility" : "0",
+        "isOptional" : "0",
+        "dataType" : "Float32",
+        "formattedType" : "MultiArray (Float32 1 × 256)",
+        "shortDescription" : "",
+        "shape" : "[1, 256]",
+        "name" : "embedding",
+        "type" : "MultiArray"
+      }
+    ],
+    "storagePrecision" : "Float32",
+    "modelParameters" : [
+
+    ],
+    "specificationVersion" : 7,
+    "mlProgramOperationTypeHistogram" : {
+      "Concat" : 1,
+      "Ios16.mul" : 3,
+      "Ios16.sub" : 1,
+      "Transpose" : 1,
+      "Ios16.sqrt" : 1,
+      "Ios16.linear" : 1,
+      "Ios16.add" : 17,
+      "Ios16.relu" : 33,
+      "Ios16.reduceMean" : 3,
+      "Ios16.conv" : 36,
+      "ExpandDims" : 1,
+      "Ios16.reshape" : 2
+    },
+    "computePrecision" : "Mixed (Float32, Int32)",
+    "isUpdatable" : "0",
+    "stateSchema" : [
+
+    ],
+    "availability" : {
+      "macOS" : "13.0",
+      "tvOS" : "16.0",
+      "visionOS" : "1.0",
+      "watchOS" : "9.0",
+      "iOS" : "16.0",
+      "macCatalyst" : "16.0"
+    },
+    "modelType" : {
+      "name" : "MLModelType_mlProgram"
+    },
+    "inputSchema" : [
+      {
+        "dataType" : "Float32",
+        "hasShapeFlexibility" : "1",
+        "isOptional" : "0",
+        "shapeFlexibility" : "1 × 50...3000 × 80",
+        "shapeRange" : "[[1, 1], [50, 3000], [80, 80]]",
+        "formattedType" : "MultiArray (Float32 1 × 200 × 80)",
+        "type" : "MultiArray",
+        "shape" : "[1, 200, 80]",
+        "name" : "feats",
+        "shortDescription" : ""
+      }
+    ],
+    "userDefinedMetadata" : {
+      "com.github.apple.coremltools.conversion_date" : "2026-12-21",
+      "com.github.apple.coremltools.source" : "torch==2.8.0",
+      "com.github.apple.coremltools.version" : "9.0",
+      "com.github.apple.coremltools.source_dialect" : "TorchScript"
+    },
+    "generatedClassName" : "voice",
+    "method" : "predict"
+  }
+]

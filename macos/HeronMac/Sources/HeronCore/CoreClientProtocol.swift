@@ -198,6 +198,35 @@ public protocol CoreClientProtocol: Sendable {
     /// milliseconds since 1970, or nil once cleared.
     @discardableResult
     func muteSpokenAlerts(minutes: Int) async throws -> Int64?
+
+    // Agent Link identity (agent-link.md §7, §8)
+    /// `GET /api/link/enrollment`: the owner's templates and thresholds, or nil before enrollment. `trustVerifiedVoice` is the
+    /// core's `link_owner_verdict`.
+    func linkEnrollment() async throws -> (enrollment: LinkEnrollment?, trustVerifiedVoice: Bool)
+    /// `POST /api/link/enrollment`: the averaged templates. Returns the enrollment version evidence must carry.
+    func enroll(face: [Float], voice: [Float], pins: IdentityModelPins) async throws -> String
+    /// `DELETE /api/link/enrollment`: "Delete my face and voice data".
+    func deleteEnrollment() async throws
+    /// `POST /api/settings {link_owner_verdict}`: "Trust my verified voice".
+    func setTrustVerifiedVoice(_ on: Bool) async throws
+    /// `POST /api/voice/look/{id}`: the one JPEG a `look_request` asked for. Throws for an expired or used id.
+    func postLookFrame(id: String, jpeg: Data) async throws
+
+    // MARK: Browser handoff and saved logins
+
+    /// `GET /api/browser/waiting`: the run waiting for the owner in the browser, if one is.
+    func browserWaiting() async throws -> BrowserWaiting?
+    /// `POST /api/browser/release`: "Hand back to Heron". It approves nothing and clears no taint.
+    func handBrowserBack() async throws
+    /// `POST /api/browser/forget`: clear one site's cookies and data in Heron's browser. Returns the cookies removed.
+    @discardableResult
+    func forgetBrowserSite(_ site: String) async throws -> Int
+    /// `GET /api/logins`.
+    func savedLogins() async throws -> [SavedLogin]
+    /// `POST /api/logins`: add or replace by id. Returns the list as it is now.
+    func saveLogin(_ login: SavedLogin) async throws -> [SavedLogin]
+    /// `DELETE /api/logins/{id}`. Returns the list as it is now.
+    func deleteLogin(id: String) async throws -> [SavedLogin]
 }
 
 /// The `session` event that starts a run.
@@ -214,6 +243,15 @@ public extension CoreClientProtocol {
     func evolution(_ request: EvolutionRequest) async throws -> Data {
         throw CoreError.failed("This client does not support evolution.")
     }
+
+    // A client that doesn't know the browser handoff or saved logins: nobody is waiting, and there are none.
+    func browserWaiting() async throws -> BrowserWaiting? { nil }
+    func handBrowserBack() async throws {}
+    @discardableResult
+    func forgetBrowserSite(_ site: String) async throws -> Int { throw CoreError.failed("This client does not support forgetting a site.") }
+    func savedLogins() async throws -> [SavedLogin] { [] }
+    func saveLogin(_ login: SavedLogin) async throws -> [SavedLogin] { throw CoreError.failed("This client does not support saved logins.") }
+    func deleteLogin(id: String) async throws -> [SavedLogin] { throw CoreError.failed("This client does not support saved logins.") }
 
     /// The owner's conversations, without the ones a schedule made.
     func sessions() async throws -> [SessionSummary] { try await sessions(includeScheduled: false) }
