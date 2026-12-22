@@ -177,6 +177,28 @@ struct Live {
     child: Option<tokio::process::Child>,
     used: Instant,
     opened: bool,
+    /// Heron's home folder, where the owner's saved login list is.
+    home: PathBuf,
+}
+
+/// Fingerprints of secrets the broker has typed, so a page that shows one again has it redacted.
+fn typed_secrets() -> &'static Mutex<crate::login_broker::Fingerprints> {
+    static TYPED: OnceLock<Mutex<crate::login_broker::Fingerprints>> = OnceLock::new();
+    TYPED.get_or_init(Default::default)
+}
+
+fn scrub(text: &str) -> String {
+    typed_secrets().lock().unwrap_or_else(|e| e.into_inner()).redact(text)
+}
+
+/// An address as it may be shown: a form sent with GET carries what was typed in its query.
+fn scrub_url(url: &str) -> String {
+    typed_secrets().lock().unwrap_or_else(|e| e.into_inner()).redact_url(url)
+}
+
+/// Redact, then cut. Cutting first could leave part of a secret that no longer matches.
+fn scrub_short(text: &str, max: usize) -> String {
+    scrub(text).split_whitespace().collect::<Vec<_>>().join(" ").chars().take(max).collect()
 }
 
 fn live() -> &'static tokio::sync::Mutex<Option<Live>> {
@@ -221,7 +243,7 @@ async fn start(cfg: &Config) -> Result<Live> {
     // one). Use it rather than fail; if it has gone, its leftover note is removed.
     if let Some(url) = listening(&profile) {
         if let Ok(conn) = Conn::connect(&url).await {
-            return attach(conn, None).await;
+            return attach(conn, None, cfg.home.clone()).await;
         }
         let _ = std::fs::remove_file(profile.join("DevToolsActivePort"));
     }
@@ -258,7 +280,7 @@ async fn start(cfg: &Config) -> Result<Live> {
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
     };
-    attach(conn, Some(child)).await
+    attach(conn, Some(child), cfg.home.clone()).await
 }
 
 #[cfg(unix)]
@@ -266,7 +288,7 @@ fn is_root() -> bool {
     unsafe { libc::geteuid() == 0 }
 }
 
-async fn attach(conn: Arc<Conn>, child: Option<tokio::process::Child>) -> Result<Live> {
+async fn attach(conn: Arc<Conn>, child: Option<tokio::process::Child>, home: PathBuf) -> Result<Live> {
     let target = conn.call("Target.createTarget", json!({"url": "about:blank"})).await?;
     let target_id = target["targetId"].as_str().ok_or_else(|| anyhow!("the browser did not open a page"))?;
     let attached = conn.call("Target.attachToTarget", json!({"targetId": target_id, "flatten": true})).await?;
@@ -275,7 +297,7 @@ async fn attach(conn: Arc<Conn>, child: Option<tokio::process::Child>) -> Result
     conn.call("Runtime.enable", json!({})).await?;
     // Nothing is saved to disk on a page's say-so.
     let _ = conn.call("Browser.setDownloadBehavior", json!({"behavior": "deny"})).await;
-    Ok(Live { conn, child, used: Instant::now(), opened: false })
+    Ok(Live { conn, child, used: Instant::now(), opened: false, home })
 }
 
 /// Close the browser (when Heron exits, or after it has been idle).
@@ -439,43 +461,69 @@ const LOOK: &str = r#"(() => {
     const tag = el.tagName.toLowerCase();
     const kind = tag === 'a' ? 'link' : tag === 'input' ? (['submit', 'button', 'reset', 'image'].includes(el.type) ? 'button' : el.type === 'checkbox' || el.type === 'radio' ? el.type : 'field') : tag === 'textarea' ? 'field' : tag === 'select' ? 'choice' : el.isContentEditable ? 'field' : el.getAttribute('role') === 'link' ? 'button' : 'button';
     const secret = el.type === 'password';
-    const text = (el.innerText || (kind === 'button' ? el.value : '') || el.getAttribute('aria-label') || el.placeholder || el.name || el.title || el.alt || '').trim().replace(/\s+/g, ' ').slice(0, 80);
-    const value = secret ? '' : kind === 'field' ? (el.value || '').slice(0, 60) : kind === 'choice' ? ((el.selectedOptions[0] || {}).text || '') : (kind === 'checkbox' || kind === 'radio') ? (el.checked ? 'on' : 'off') : '';
+    const text = (el.innerText || (kind === 'button' ? el.value : '') || el.getAttribute('aria-label') || el.placeholder || el.name || el.title || el.alt || '').trim().slice(0, 4000);
+    const value = secret || el.hasAttribute('data-heron-filled') ? '' : kind === 'field' ? (el.value || '').slice(0, 4000) : kind === 'choice' ? ((el.selectedOptions[0] || {}).text || '') : (kind === 'checkbox' || kind === 'radio') ? (el.checked ? 'on' : 'off') : '';
     const auto = (el.getAttribute('autocomplete') || '').slice(0, 64);
     out.push({ id: n, kind: secret ? 'password field' : kind, label: text, href: tag === 'a' ? el.href : '', value, auto });
   }
   return JSON.stringify({ title: document.title, url: location.href, text: document.body ? document.body.innerText : '', elements: out, more });
 })()"#;
 
+/// A link's address, or nothing when it carries a typed secret: such a link is clicked like a
+/// button, and its address never reaches an approval.
+fn link_shown(href: &str) -> String {
+    if scrub_url(href) == href {
+        href.to_string()
+    } else {
+        String::new()
+    }
+}
+
 async fn look(b: &mut Live, max_chars: usize) -> Result<String> {
     let raw = b.conn.eval(&LOOK.replace("LIMIT", &MAX_ELEMENTS.to_string())).await?;
     let page: Value = serde_json::from_str(raw.as_str().unwrap_or("{}")).unwrap_or_default();
     let mut seen = vec![];
     let mut lines = vec![];
+    let mut login_fields = false;
     for e in page["elements"].as_array().cloned().unwrap_or_default() {
-        let el = Element { id: e["id"].as_i64().unwrap_or(0), kind: e["kind"].as_str().unwrap_or("").to_string(), label: e["label"].as_str().unwrap_or("").to_string(), href: e["href"].as_str().unwrap_or("").to_string(), auto: e["auto"].as_str().unwrap_or("").to_string() };
+        let el = Element { id: e["id"].as_i64().unwrap_or(0), kind: e["kind"].as_str().unwrap_or("").to_string(), label: scrub_short(e["label"].as_str().unwrap_or(""), 80), href: link_shown(e["href"].as_str().unwrap_or("")), auto: e["auto"].as_str().unwrap_or("").to_string() };
+        login_fields |= el.kind == "password field";
         let mut line = format!("[{}] {} \"{}\"", el.id, el.kind, el.label);
         if el.kind == "link" && !el.href.is_empty() {
             line.push_str(&format!(" -> {}", el.href));
         }
         if let Some(v) = e["value"].as_str().filter(|v| !v.is_empty()) {
-            line.push_str(&format!(" (now: {v})"));
+            line.push_str(&format!(" (now: {})", scrub_short(v, 60)));
         }
         lines.push(line);
         seen.push(el);
     }
     *last_seen().lock().unwrap() = seen;
     let more = page["more"].as_i64().unwrap_or(0);
-    let text = page["text"].as_str().unwrap_or("").trim();
+    // A secret the broker typed is redacted before the text is cut, so no part of one survives.
+    let text = scrub(page["text"].as_str().unwrap_or("").trim());
     let text: String = text.lines().map(str::trim_end).filter(|l| !l.trim().is_empty()).collect::<Vec<_>>().join("\n");
+    let address = page["url"].as_str().unwrap_or("");
     Ok(format!(
-        "Page: {}\nAddress: {}\n\n{}\n\nOn this page you can use (by number, with browser_click or browser_type):\n{}{}",
-        page["title"].as_str().unwrap_or(""),
-        page["url"].as_str().unwrap_or(""),
+        "Page: {}\nAddress: {}\n\n{}\n\nOn this page you can use (by number, with browser_click or browser_type):\n{}{}{}",
+        scrub(page["title"].as_str().unwrap_or("")),
+        scrub_url(address),
         if text.is_empty() { "(the page shows no text)".to_string() } else { crate::util::truncate_middle(&text, max_chars) },
         if lines.is_empty() { "(nothing)".to_string() } else { lines.join("\n") },
         if more > 0 { format!("\n({more} more are not listed)") } else { String::new() },
+        if login_fields { saved_logins_note(&b.home, address) } else { String::new() },
     ))
+}
+
+/// The saved logins the owner bound to this page's site, by id. No vault names, no secrets.
+fn saved_logins_note(home: &Path, address: &str) -> String {
+    let Ok(site) = crate::login_broker::Origin::parse(address) else { return String::new() };
+    let Ok(registry) = crate::login_broker::Registry::load(home) else { return String::new() };
+    let ids: Vec<String> = registry.for_origin(&site).map(|e| format!("\"{}\" ({})", e.id.as_str(), e.label)).collect();
+    if ids.is_empty() {
+        return format!("\n\nNo saved login is set up for {site}. The owner can sign in themselves (browser_handoff) or add one in Heron's settings.");
+    }
+    format!("\n\nSaved logins for {site} (use browser_fill_login with login and site \"{site}\"): {}", ids.join(", "))
 }
 
 fn max_chars(args: &Value) -> usize {
@@ -563,7 +611,7 @@ async fn type_into(args: &Value, ctx: &ToolCtx) -> Result<String> {
     type_text(permit, id, &text, submit, ctx, max_chars(args)).await
 }
 
-/// Type `text` into field `id`. The caller redacts `text` from whatever this returns.
+/// Type `text` into field `id`.
 async fn type_text(permit: crate::capability_gate::Permit, id: i64, text: &str, submit: bool, ctx: &ToolCtx, limit: usize) -> Result<String> {
     let text = text.to_string();
     with_browser(ctx, |b| {
@@ -589,7 +637,7 @@ async fn type_text(permit: crate::capability_gate::Permit, id: i64, text: &str, 
                 "ready" => {
                     b.conn.call("Input.insertText", json!({"text": text})).await?;
                 }
-                other => bail!("{other}"),
+                other => bail!("{}", scrub(other)),
             }
             if submit {
                 let enter = json!({"key": "Enter", "code": "Enter", "windowsVirtualKeyCode": 13, "nativeVirtualKeyCode": 13});
@@ -693,11 +741,14 @@ pub fn tools() -> Vec<FnTool> {
         },
         FnTool {
             name: "browser_fill_login",
-            description: "Fill a username or password field from the macOS Keychain or the 1Password CLI. Pass the field number from browser_read and the account name (a site or item title). Do not pass the secret. Card fields are refused. Heron asks before typing.",
-            parameters: schema(json!({"id": {"type": "integer"}, "account": {"type": "string", "description": "Keychain service or 1Password item title. Not the secret."}, "field": {"type": "string", "enum": ["username", "password"]}}), &["id", "account"]),
-            summary: |a| format!("fill {} for {}", a.get("field").and_then(|v| v.as_str()).unwrap_or("password"), crate::login_fill::account_label(a.get("account").and_then(|v| v.as_str()).unwrap_or(""))),
+            description: "Fill a username or password field with a login the owner saved for this site. Pass the field number from browser_read, the saved login id and the site (both are listed under the page when a login is set up for it). Heron checks that the page is still on that https site, then reads the secret from the Keychain or 1Password on this computer and types it. Do not pass the secret. Card fields are refused. Heron asks at this computer before typing.",
+            parameters: schema(
+                json!({"id": {"type": "integer"}, "login": {"type": "string", "description": "The saved login id, such as work-github. Not a vault item and not the secret."}, "site": {"type": "string", "description": "The https site the login is for, such as https://github.com."}, "field": {"type": "string", "enum": ["username", "password"]}}),
+                &["id", "login", "site"],
+            ),
+            summary: |a| format!("fill the {} for saved login {} on {}", login_field_arg(a), login_arg(a), site_arg(a)),
             risk: |_, _| Effect::SensitiveWrite,
-            detail: Some(|a, _| format!("Fill the {} for {} from the Keychain or 1Password. The secret is not shown.", a.get("field").and_then(|v| v.as_str()).unwrap_or("password"), crate::login_fill::account_label(a.get("account").and_then(|v| v.as_str()).unwrap_or("")))),
+            detail: Some(|a, c| fill_detail(a, &c.cfg.home)),
             untrusted: true,
             target: None,
             run: |a, c| Box::pin(fill_login(a, c)),
@@ -716,6 +767,35 @@ pub fn tools() -> Vec<FnTool> {
     ]
 }
 
+fn login_field_arg(a: &Value) -> &'static str {
+    crate::login_fill::login_field(a.get("field").and_then(|v| v.as_str())).map(crate::login_fill::field_name).unwrap_or("password")
+}
+
+fn login_arg(a: &Value) -> String {
+    a.get("login").and_then(|v| v.as_str()).and_then(|v| crate::login_broker::LoginRef::parse(v).ok()).map(|l| l.as_str().to_string()).unwrap_or_else(|| "(not a saved login id)".into())
+}
+
+fn site_arg(a: &Value) -> String {
+    a.get("site").and_then(|v| v.as_str()).and_then(|v| crate::login_broker::Origin::parse(v).ok()).map(|o| o.host().to_string()).unwrap_or_else(|| "(not an https site)".into())
+}
+
+/// The approval: the site, the owner's label for the login and where it is kept. Never the secret.
+fn fill_detail(a: &Value, home: &Path) -> String {
+    let field = login_field_arg(a);
+    let site = site_arg(a);
+    let entry = a.get("login").and_then(|v| v.as_str()).and_then(|v| crate::login_broker::LoginRef::parse(v).ok()).and_then(|id| crate::login_broker::Registry::load(home).ok()?.get(&id).cloned());
+    match entry {
+        Some(e) if e.site.origin.host() == site => format!(
+            "Sign in to {site} with \u{201c}{}\u{201d}. Heron types the {field} from {} into the field on {site}, only if the page is still on {}. The secret is not shown.",
+            e.label,
+            e.vault.source(),
+            e.site.origin
+        ),
+        Some(e) => format!("Refuse: the saved login \u{201c}{}\u{201d} is for {}, not {site}. Nothing will be read or typed.", e.label, e.site.origin.host()),
+        None => format!("Refuse: there is no saved login {} for {site}. Nothing will be read or typed.", login_arg(a)),
+    }
+}
+
 async fn handoff_tool(args: &Value, ctx: &ToolCtx) -> Result<String> {
     let permit = crate::capability_gate::take(crate::capability_gate::ActionKind::Browser, &crate::capability_gate::target_of("browser_handoff", args), ctx)?;
     permit.ensure(crate::capability_gate::ActionKind::Browser)?;
@@ -728,27 +808,98 @@ async fn handoff_tool(args: &Value, ctx: &ToolCtx) -> Result<String> {
     Ok(format!("The owner has the browser window and Heron is paused. It is not driving the browser.\nAddress: {shown}"))
 }
 
+/// What the page says about the field, read just before the vault is.
+fn live_field_script(id: i64) -> String {
+    find_script(
+        id,
+        "const tag = el.tagName.toLowerCase(); \
+         const kind = el.type === 'password' ? 'password field' : ((tag === 'input' && !['submit', 'button', 'reset', 'image', 'checkbox', 'radio', 'hidden', 'file'].includes(el.type)) || tag === 'textarea' || el.isContentEditable) ? 'field' : tag; \
+         const doc = el.ownerDocument; \
+         const form = el.form; \
+         return JSON.stringify({ page: location.href, frame: doc && doc.location ? doc.location.href : '', top: window === window.top && doc === document, \
+           ancestors: location.ancestorOrigins ? location.ancestorOrigins.length : 0, kind, auto: el.getAttribute('autocomplete') || '', \
+           form_action: form && form.hasAttribute('action') ? form.action : '' });",
+    )
+}
+
+/// The vault the broker reads. Tests count reads on a fake one.
+fn vault() -> &'static dyn crate::login_broker::Vault {
+    #[cfg(test)]
+    {
+        &tests::FAKE_VAULT
+    }
+    #[cfg(not(test))]
+    {
+        &crate::login_broker::HostVault
+    }
+}
+
+/// Fill a saved login. The order is fixed: take the permit, check the live page and field against
+/// the owner's binding, read the vault, type. A refused step reads nothing and types nothing.
 async fn fill_login(args: &Value, ctx: &ToolCtx) -> Result<String> {
+    use crate::capability_gate::{take, target_of, ActionKind};
+    use crate::login_broker::{self as broker, LoginRef, Origin};
     crate::login_fill::reject_secret_args(args).map_err(|e| anyhow!(e))?;
     let id = args.get("id").and_then(|i| i.as_i64()).ok_or_else(|| anyhow!("'id' (the number shown next to the field) is required"))?;
-    let account = crate::login_fill::check_account(arg_str(args, "account")?).map_err(|e| anyhow!(e))?;
+    let login = LoginRef::parse(arg_str(args, "login")?).map_err(|e| anyhow!(e))?;
+    let site = Origin::parse(arg_str(args, "site")?).map_err(|e| anyhow!(e))?;
     let field = crate::login_fill::login_field(args.get("field").and_then(|v| v.as_str())).map_err(|e| anyhow!(e))?;
-    let Some(el) = element(args) else { bail!("That item is not on the latest page. Read the page again.") };
-    crate::login_fill::fill_allowed(&el.kind, &el.auto, field).map_err(|e| anyhow!(e))?;
-    let login = tokio::task::spawn_blocking({
-        let account = account.clone();
-        move || crate::login_fill::read_login(&account)
+    // 1. The permit, bound to this site and this login. Nothing has been looked up yet.
+    let permit = take(ActionKind::Login, &target_of("browser_fill_login", args), ctx)?;
+    permit.ensure(ActionKind::Login)?;
+    let entry = broker::Registry::load(&ctx.cfg.home)?.get(&login).cloned();
+    let label = entry.as_ref().map(|e| e.label.clone()).unwrap_or_else(|| login.as_str().to_string());
+    let limit = max_chars(args);
+    with_browser(ctx, move |b| {
+        Box::pin(async move {
+            permit.ensure(ActionKind::Login)?;
+            if !b.opened {
+                bail!("no page is open yet. Open one with browser_open first");
+            }
+            // 2. The live page, its frame, its form and the field, against the binding.
+            let raw = b.conn.eval(&live_field_script(id)).await?;
+            let raw = raw.as_str().unwrap_or("gone");
+            if raw == "gone" {
+                bail!("{GONE}");
+            }
+            let live: broker::LiveField = serde_json::from_str(raw).map_err(|_| anyhow!("the page did not describe the field"))?;
+            broker::admit(entry.as_ref(), &site, &live, field).map_err(|e| anyhow!("{e}"))?;
+            // 3. The vault, in this process, only now.
+            let secret = tokio::task::spawn_blocking({
+                let (site, live) = (site.clone(), live.clone());
+                move || broker::unlock(entry.as_ref(), &site, &live, field, vault())
+            })
+            .await
+            .map_err(|_| anyhow!("the login lookup stopped. Nothing was typed."))?
+            .map_err(|e| anyhow!(e))?;
+            typed_secrets().lock().unwrap_or_else(|e| e.into_inner()).remember(&secret);
+            // 4. Type, after one last check that the page has not moved since step 2.
+            let typed = type_secret(b, id, &site, &secret, limit).await;
+            typed.map_err(|e| anyhow!("{}", scrub(&broker::redact(&format!("{e:#}"), &secret))))
+                .map(|page| crate::login_fill::filled_note(&label, site.as_str(), field, &scrub(&page), secret.expose()))
+        })
     })
     .await
-    .map_err(|e| anyhow!("the login lookup stopped: {e}"))?
-    .map_err(|e| anyhow!(e))?;
-    let secret = crate::login_fill::value_for(&login, field).map_err(|e| anyhow!(e))?.to_string();
-    let permit = crate::capability_gate::take(crate::capability_gate::ActionKind::Browser, &crate::capability_gate::target_of("browser_fill_login", args), ctx)?;
-    let page = match type_text(permit, id, &secret, false, ctx, max_chars(args)).await {
-        Ok(page) => page,
-        Err(e) => bail!("{}", crate::login_fill::redact(&format!("{e:#}"), &secret)),
-    };
-    Ok(crate::login_fill::filled_note(&account, field, &page, &secret))
+}
+
+async fn type_secret(b: &mut Live, id: i64, site: &crate::login_broker::Origin, secret: &crate::login_broker::Secret, limit: usize) -> Result<String> {
+    let origin = serde_json::to_string(site.as_str())?;
+    let ready = b
+        .conn
+        .eval(&find_script(
+            id,
+            &format!("if (location.origin !== {origin} || window !== window.top) return 'moved'; el.setAttribute('data-heron-filled', '1'); el.scrollIntoView({{block: 'center'}}); el.focus(); if (el.select) el.select(); return document.activeElement === el ? 'ready' : 'unfocused';"),
+        ))
+        .await?;
+    match ready.as_str().unwrap_or("gone") {
+        "ready" => {}
+        "moved" => bail!("{}", crate::login_broker::Refusal::PageMoved),
+        "unfocused" => bail!("The field could not be selected, so nothing was typed."),
+        _ => bail!("{GONE}"),
+    }
+    b.conn.call("Input.insertText", json!({"text": secret.expose()})).await?;
+    settle(b).await?;
+    look(b, limit).await
 }
 
 #[cfg(test)]
@@ -799,17 +950,33 @@ mod tests {
         assert_eq!((click.risk)(&args, &clean), Effect::NetworkRead, "a known link is still reading before any outside content");
     }
 
+    pub(super) static FAKE_VAULT: crate::login_broker::fake::FakeVault = crate::login_broker::fake::FakeVault::new("ada@example.com", CANARY);
+    const CANARY: &str = "canary-Zq7!vault-secret-91";
+
+    /// A context whose home holds one saved login for https://github.com, with no browser.
+    fn login_ctx(dir: &std::path::Path) -> crate::tools::ToolCtx {
+        use crate::login_broker::*;
+        let mut reg = Registry::default();
+        reg.put(LoginEntry { id: LoginRef::parse("work-github").unwrap(), label: "Work GitHub".into(), site: SiteBinding { origin: Origin::parse("https://github.com").unwrap() }, vault: VaultItem::Keychain { service: "github.com".into(), account: None } }).unwrap();
+        reg.save(dir).unwrap();
+        let mut ctx = crate::permissions::test_ctx(false);
+        let mut cfg = crate::config::Config { home: dir.to_path_buf(), ..Default::default() };
+        cfg.agent.browser = "off".into();
+        ctx.cfg = std::sync::Arc::new(cfg);
+        ctx
+    }
+
     #[test]
-    fn a_saved_login_is_asked_about_and_the_secret_is_not_in_the_approval() {
+    fn a_saved_login_is_asked_about_and_the_approval_shows_the_site_not_the_secret() {
         use crate::permissions::{Call, Effect, Mode, Policy, Verdict};
         let _page = hold_page();
-        const SECRET: &str = "s3cret-from-the-vault";
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = login_ctx(dir.path());
         *super::last_seen().lock().unwrap() = vec![super::Element { id: 4, kind: "password field".into(), label: "Password".into(), href: String::new(), auto: "current-password".into() }];
         let typed = super::tools().into_iter().find(|t| t.name == "browser_type").unwrap();
         let fill = super::tools().into_iter().find(|t| t.name == "browser_fill_login").unwrap();
-        let typed_args = serde_json::json!({"id": 4, "text": SECRET});
-        let fill_args = serde_json::json!({"id": 4, "account": "example.com", "password": SECRET});
-        let ctx = crate::permissions::test_ctx(false);
+        let typed_args = serde_json::json!({"id": 4, "text": CANARY});
+        let fill_args = serde_json::json!({"id": 4, "login": "work-github", "site": "https://github.com", "password": CANARY});
         assert_eq!((typed.risk)(&typed_args, &ctx), Effect::SensitiveWrite);
         assert_eq!((fill.risk)(&fill_args, &ctx), Effect::SensitiveWrite);
         let typed_summary = (typed.summary)(&typed_args);
@@ -817,14 +984,112 @@ mod tests {
         let typed_detail = (typed.detail.unwrap())(&typed_args, &ctx);
         let fill_detail = (fill.detail.unwrap())(&fill_args, &ctx);
         for text in [typed_summary.as_str(), fill_summary.as_str(), typed_detail.as_str(), fill_detail.as_str()] {
-            assert!(!text.contains(SECRET), "{text}");
+            assert!(!text.contains(CANARY), "{text}");
         }
-        assert!(fill_summary.contains("example.com"));
+        assert!(fill_summary.contains("github.com") && fill_summary.contains("work-github"), "{fill_summary}");
+        assert!(fill_detail.contains("github.com") && fill_detail.contains("Work GitHub") && fill_detail.contains("Keychain"), "{fill_detail}");
+        assert!(!fill_detail.contains("Refuse"), "{fill_detail}");
+        // The approval for another site says it will be refused, and never names the vault item.
+        let elsewhere = (fill.detail.unwrap())(&serde_json::json!({"id": 4, "login": "work-github", "site": "https://evil.example"}), &ctx);
+        assert!(elsewhere.starts_with("Refuse") && elsewhere.contains("evil.example"), "{elsewhere}");
+        let unknown = (fill.detail.unwrap())(&serde_json::json!({"id": 4, "login": "github.com", "site": "https://github.com"}), &ctx);
+        assert!(unknown.starts_with("Refuse"), "{unknown}");
         for mode in [Mode::ReadOnly, Mode::Ask, Mode::Auto, Mode::Yolo] {
             let policy = Policy::new(mode, &["*".into(), "browser_fill_login:*".into()], &[]);
             let verdict = policy.decide(&Call { tool: "browser_fill_login", summary: &fill_summary, effect: Effect::SensitiveWrite, read_target: None }, &ctx);
             let expect = if mode == Mode::ReadOnly { Verdict::Deny("read-only mode: this action would change something. Switch mode to allow it.".into()) } else { Verdict::Ask };
             assert_eq!(verdict, expect, "{mode:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn an_unapproved_or_misbound_fill_reads_nothing_from_the_vault() {
+        use crate::capability_gate::{harness_token, scope};
+        use crate::permissions::Effect;
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = login_ctx(dir.path());
+        let before = FAKE_VAULT.reads();
+        let args_a = serde_json::json!({"id": 4, "login": "work-github", "site": "https://github.com"});
+        let args_b = serde_json::json!({"id": 4, "login": "work-github", "site": "https://evil.example"});
+
+        // No approval at all.
+        let err = super::fill_login(&args_a, &ctx).await.unwrap_err().to_string();
+        assert!(err.contains("no approved capability"), "{err}");
+        // An approval for site A, spent on site B.
+        let token = harness_token(&ctx, "browser_fill_login", &args_a, Effect::SensitiveWrite).unwrap();
+        let err = scope(token, super::fill_login(&args_b, &ctx)).await.unwrap_err().to_string();
+        assert!(err.contains("different target"), "{err}");
+        // An approval of the right call, with no browser to check the page: still nothing read.
+        let token = harness_token(&ctx, "browser_fill_login", &args_a, Effect::SensitiveWrite).unwrap();
+        let err = scope(token, super::fill_login(&args_a, &ctx)).await.unwrap_err().to_string();
+        assert!(!err.contains(CANARY), "{err}");
+        // An approval for a different kind of action does not unlock a login.
+        let token = harness_token(&ctx, "browser_type", &args_a, Effect::ExternalWrite).unwrap();
+        let err = scope(token, super::fill_login(&args_a, &ctx)).await.unwrap_err().to_string();
+        assert!(err.contains("different kind") || err.contains("different target"), "{err}");
+        // A secret in the arguments is refused before anything else, without being repeated.
+        let err = super::fill_login(&serde_json::json!({"id": 4, "login": "work-github", "site": "https://github.com", "password": CANARY}), &ctx).await.unwrap_err().to_string();
+        assert!(!err.contains(CANARY), "{err}");
+        assert_eq!(FAKE_VAULT.reads(), before, "a refused fill read the vault");
+    }
+
+    #[test]
+    fn a_typed_secret_is_redacted_from_later_pages() {
+        let secret = crate::login_broker::Secret::new(CANARY.into());
+        super::typed_secrets().lock().unwrap().remember(&secret);
+        let page = format!("Show password: {CANARY}");
+        assert_eq!(super::scrub(&page), "Show password: [redacted]");
+        let note = crate::login_fill::filled_note("Work GitHub", "https://github.com", crate::login_fill::LoginField::Password, &super::scrub(&page), secret.expose());
+        assert!(!note.contains(CANARY), "{note}");
+    }
+
+    /// A real page that echoes a typed secret every way `look` reports: a GET form's address, a link,
+    /// a label and a field cut mid-secret. Runs only when HERON_TEST_BROWSER names a browser.
+    #[tokio::test(flavor = "multi_thread")]
+    #[allow(clippy::await_holding_lock)] // the page list is process-wide; the test holds it throughout
+    async fn a_page_that_echoes_a_typed_secret_shows_none_of_it() {
+        let Ok(which) = std::env::var("HERON_TEST_BROWSER") else { return };
+        const ECHO: &str = "canary p&ss+w%rd/\u{e9}-9f3a7c";
+        let _page = hold_page();
+        super::typed_secrets().lock().unwrap().remember(&crate::login_broker::Secret::new(ECHO.into()));
+        let router = axum::Router::new().route(
+            "/",
+            axum::routing::get(|| async {
+                axum::response::Html(
+                    r##"<!doctype html><meta charset="utf-8"><title>Echo</title><form><input name="pw"></form><a id="l" href="#">Again</a><button id="b">b</button><input id="v"><p id="t"></p>
+                    <script>const q = new URLSearchParams(location.search).get('pw') || '';
+                    document.getElementById('l').href = '/next?u=' + encodeURIComponent('/?pw=' + encodeURIComponent(q));
+                    document.getElementById('b').textContent = 'x'.repeat(70) + ' ' + q;
+                    document.getElementById('v').value = 'y'.repeat(50) + ' ' + q;
+                    document.getElementById('t').textContent = 'You typed ' + q;</script>"##,
+                )
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        let dir = tempfile::tempdir().unwrap();
+        let mut cfg = crate::config::Config { home: dir.path().join("home"), ..Default::default() };
+        if which != "1" {
+            cfg.agent.browser = which;
+        }
+        let mut b = super::start(&cfg).await.unwrap();
+        b.conn.call("Page.navigate", serde_json::json!({"url": format!("{base}/")})).await.unwrap();
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+        let send = format!("document.forms[0].pw.value = {}; document.forms[0].submit(); 'sent'", serde_json::to_string(ECHO).unwrap());
+        b.conn.eval(&send).await.unwrap();
+        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+        let raw = b.conn.eval("location.href + document.body.innerText").await.unwrap();
+        assert!(raw.as_str().unwrap().contains("?pw=canary+p") && raw.as_str().unwrap().contains(ECHO), "the page did echo it: {raw}");
+        let page = super::look(&mut b, 6000).await.unwrap();
+        for part in ["canary", "p&ss", "p%26ss", "9f3a7c"] {
+            assert!(!page.contains(part), "{part} is shown: {page}");
+        }
+        assert!(page.contains(&format!("Address: {base}/[redacted]")) && page.contains("You typed [redacted]"), "{page}");
+        // The link's address is not kept either, so an approval to follow it cannot show it.
+        assert!(super::last_seen().lock().unwrap().iter().all(|e| !e.href.contains("canary")));
+        if let Some(mut child) = b.child.take() {
+            let _ = child.kill().await;
         }
     }
 

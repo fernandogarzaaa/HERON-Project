@@ -328,7 +328,7 @@ impl Session {
         Ok(Session { messages, summary: store.session_summary(&id), id, persist: true, tainted, seen_urls, owner_typed })
     }
 
-    fn ephemeral(parent: &str, tainted: Arc<std::sync::atomic::AtomicBool>, seen_urls: crate::tools::SeenUrls) -> Session {
+    pub(crate) fn ephemeral(parent: &str, tainted: Arc<std::sync::atomic::AtomicBool>, seen_urls: crate::tools::SeenUrls) -> Session {
         Session { id: parent.to_string(), messages: vec![], summary: None, persist: false, tainted, seen_urls, owner_typed: false }
     }
 
