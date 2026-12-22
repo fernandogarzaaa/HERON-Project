@@ -45,7 +45,7 @@ impl Presence {
     pub fn decide(report: &Report, enrollment: Option<&Enrollment>, received_ms: i64) -> Presence {
         let owner = report.faces > 0
             && match (enrollment, report.face_score, report.enrollment_version.as_deref()) {
-                (Some(e), Some(score), Some(version)) => version == e.version && score >= e.face_threshold,
+                (Some(e), Some(score), Some(version)) => !e.stale && version == e.version && score >= e.face_threshold,
                 _ => false,
             };
         Presence { faces: report.faces, owner, received_ms }
@@ -196,7 +196,7 @@ mod tests {
         assert!(!state.record(seen(0, 30), 30).arrived());
         assert!(state.record(seen(1, 40), 40).arrived());
         let report = Report { faces: 1, face_score: Some(0.9), enrollment_version: Some("v1".into()) };
-        let enrollment = Enrollment { version: "v1".into(), face_threshold: 0.8, voice_threshold: 0.7 };
+        let enrollment = Enrollment { version: "v1".into(), face_threshold: 0.8, voice_threshold: 0.7, stale: false };
         assert!(!Presence::decide(&report, None, 0).owner, "no enrollment, no owner");
         assert!(Presence::decide(&report, Some(&enrollment), 0).owner_alone());
         let low = Report { face_score: Some(0.79), ..report.clone() };

@@ -50,27 +50,70 @@ pub(super) async fn clear_awareness(State(st): super::S) -> super::ApiResult {
     Ok(Json(json!({"removed": removed})))
 }
 
-/// The owner takes the browser window. Heron pauses and stops driving it.
+/// The owner takes the browser window. Heron stops driving it; nothing else is paused.
 pub(super) async fn browser_handoff(State(st): super::S) -> super::ApiResult {
     let cfg = st.app.cfg();
     let address = crate::browser::hand_to_owner(&cfg).await?;
-    if !st.app.paused() {
-        st.app.set_paused(true);
-        let _ = st.app.store.kv_set("browser_handoff_paused", "1");
-    }
     st.app.store.audit("", "browser_handoff", "", "allowed", "the owner has the window");
-    Ok(Json(json!({"owner": true, "paused": st.app.paused(), "address": address})))
+    Ok(Json(json!({"owner": true, "paused": st.app.paused(), "address": address, "waiting": crate::browser_wait::current()})))
 }
 
-/// The owner hands the window back. Heron may drive it again, and a pause that the handoff set is lifted.
+/// "Hand back to Heron". A run waiting for the owner continues; this approves nothing and clears no taint.
 pub(super) async fn browser_release(State(st): super::S) -> super::ApiResult {
     crate::browser::return_from_owner().await;
+    // A pause set by an older Heron's handoff is lifted, as it was before.
     if st.app.store.kv_get("browser_handoff_paused").as_deref() == Some("1") {
         st.app.set_paused(false);
         let _ = st.app.store.kv_set("browser_handoff_paused", "0");
     }
     st.app.store.audit("", "browser_release", "", "allowed", "Heron may drive the window again");
     Ok(Json(json!({"owner": crate::browser::owner_has_window(), "paused": st.app.paused()})))
+}
+
+/// Whether a run is waiting for the owner in the browser, for the app's card.
+pub(super) async fn browser_waiting(State(_st): super::S) -> super::ApiResult {
+    Ok(Json(json!({"owner": crate::browser::owner_has_window(), "waiting": crate::browser_wait::current()})))
+}
+
+/// The owner's "forget this site": Heron's browser drops that site's cookies and stored data, so the
+/// next visit is signed out. It does not touch the owner's own browser or the saved login list.
+pub(super) async fn browser_forget(State(st): super::S, Json(b): Json<Value>) -> super::ApiResult {
+    let site = b.get("site").and_then(|v| v.as_str()).ok_or_else(|| super::bad("Name the site to forget."))?;
+    let parsed = url::Url::parse(site.trim()).map_err(|_| super::bad("That is not a web address."))?;
+    let host = parsed.host_str().unwrap_or("").to_string();
+    let removed = crate::browser::forget_site(&st.app.cfg(), site).await.map_err(|e| super::bad(&e.to_string()))?;
+    st.app.store.audit("", "browser_forget", &host, "allowed", &format!("{removed} cookies removed"));
+    Ok(Json(json!({"site": host, "cookies_removed": removed})))
+}
+
+/// The owner's saved logins: id, label, site and where the secret is kept. There is no secret here.
+pub(super) async fn list_logins(State(st): super::S) -> super::ApiResult {
+    let registry = crate::login_broker::Registry::load(&st.app.cfg().home).map_err(|e| super::bad(&e.to_string()))?;
+    Ok(Json(json!({"logins": registry.logins})))
+}
+
+/// Add or replace a saved login. Only this computer reaches this route (see `auth`).
+pub(super) async fn put_login(State(st): super::S, Json(b): Json<Value>) -> super::ApiResult {
+    let entry: crate::login_broker::LoginEntry = serde_json::from_value(b).map_err(|_| super::bad("A saved login needs an id, a label, an https:// site and a Keychain or 1Password item."))?;
+    let home = st.app.cfg().home.clone();
+    let mut registry = crate::login_broker::Registry::load(&home).map_err(|e| super::bad(&e.to_string()))?;
+    let (id, site) = (entry.id.as_str().to_string(), entry.site.origin.to_string());
+    registry.put(entry).map_err(super::bad)?;
+    registry.save(&home)?;
+    st.app.store.audit("", "login_saved", &id, "allowed", &format!("bound to {site}"));
+    Ok(Json(json!({"logins": registry.logins})))
+}
+
+pub(super) async fn delete_login(State(st): super::S, Path(id): Path<String>) -> super::ApiResult {
+    let id = crate::login_broker::LoginRef::parse(&id).map_err(super::bad)?;
+    let home = st.app.cfg().home.clone();
+    let mut registry = crate::login_broker::Registry::load(&home).map_err(|e| super::bad(&e.to_string()))?;
+    if !registry.remove(&id) {
+        return Err(super::ApiError(StatusCode::NOT_FOUND, "There is no saved login with that id.".into()));
+    }
+    registry.save(&home)?;
+    st.app.store.audit("", "login_removed", id.as_str(), "allowed", "");
+    Ok(Json(json!({"logins": registry.logins})))
 }
 
 /// What deserves the user's attention today, assembled locally without a model.
@@ -178,6 +221,10 @@ pub(super) fn routes() -> Router<Arc<super::ServerState>> {
         .route("/awareness", get(get_awareness).post(set_awareness).delete(clear_awareness))
         .route("/browser/handoff", post(browser_handoff))
         .route("/browser/release", post(browser_release))
+        .route("/browser/forget", post(browser_forget))
+        .route("/browser/waiting", get(browser_waiting))
+        .route("/logins", get(list_logins).post(put_login))
+        .route("/logins/{id}", delete(delete_login))
         .route("/today", get(get_today))
         .route("/suggestions", get(list_suggestions))
         .route("/suggestions/rules", get(super::cards::list_rules).post(super::cards::add_rule))
