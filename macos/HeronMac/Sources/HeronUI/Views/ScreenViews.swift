@@ -62,6 +62,11 @@ struct TodayView: View {
     @Bindable var model: AppModel
     @Environment(\.heronTheme) private var theme
     @Environment(\.openSettings) private var openSettings
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.heronSnapshotMode) private var snapshotMode
+    @State private var lake = LakeScene()
+    /// Due tasks just finished: crossed out while the heron catches its fish, then gone.
+    @State private var finished: Set<Int> = []
 
     private var today: TodayStore { model.today }
 
@@ -70,6 +75,7 @@ struct TodayView: View {
                        empty: EmptyStateView(title: "Nothing to show yet", text: "Today fills in once Heron has loaded your calendar and tasks.")) {
             let now = Date()
             VStack(alignment: .leading, spacing: Spacing.s5) {
+                LakeView(scene: lake, hour: snapshotMode ? 13 : Calendar.current.component(.hour, from: now), waiting: model.waitingCount > 0)
                 VStack(alignment: .leading, spacing: Spacing.s1) {
                     Text(today.greeting(now: now)).font(HeronFont.large).foregroundStyle(theme.ink).accessibilityAddTraits(.isHeader)
                     Text(today.subtitle(now: now)).foregroundStyle(theme.ink2)
@@ -172,15 +178,12 @@ struct TodayView: View {
                     ForEach(Array(due.enumerated()), id: \.element.id) { i, t in
                         if i > 0 { RowDivider() }
                         HStack {
-                            Text(t.title).foregroundStyle(theme.ink).lineLimit(1)
+                            Text(t.title).strikethrough(finished.contains(t.id)).foregroundStyle(finished.contains(t.id) ? theme.ink3 : theme.ink).lineLimit(1)
                             Spacer()
                             HTag(t.overdue ? "Overdue" : "Today", tone: t.overdue ? .danger : .neutral)
                             Button("Done") {
-                                Task {
-                                    if let task = model.tasks.tasks.first(where: { $0.id == t.id }) { await model.tasks.toggle(task) } else { await model.tasks.load() }
-                                    await model.today.load()
-                                }
-                            }.buttonStyle(HButtonStyle(.link))
+                                Task { await finish(t) }
+                            }.buttonStyle(HButtonStyle(.link)).disabled(finished.contains(t.id))
                         }
                         .padding(.horizontal, Spacing.s4).padding(.vertical, 10)
                     }
@@ -192,6 +195,17 @@ struct TodayView: View {
                 }
             }
         }
+    }
+
+    private func finish(_ task: DueTask) async {
+        guard await model.finishDueTask(task.id) else { await model.today.load(); return }
+        if !reduceMotion {
+            withAnimation(Motion.std) { _ = finished.insert(task.id) }
+            lake.catchFish()
+            try? await Task.sleep(for: .seconds(1))
+        }
+        await model.today.load()
+        finished.remove(task.id)
     }
 }
 

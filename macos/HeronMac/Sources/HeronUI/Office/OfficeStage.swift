@@ -166,11 +166,12 @@ final class OfficeStage {
             let p: Person
             if let known = people.first(where: { $0.id == agent.id }) {
                 p = known
-                let before = p.agent.state
+                let before = p.agent.state, wasHeard = p.agent.voice != nil
                 p.agent = agent
                 if before != agent.state {
                     p.since = time
-                    if agent.state == .done && before != .idle { celebrate(p) }
+                    // Going quiet after speaking is not a finished run.
+                    if agent.state == .done && before != .idle && !wasHeard { celebrate(p) }
                 }
                 if p.dressed != agent.look {
                     p.dressed = agent.look
@@ -230,6 +231,8 @@ final class OfficeStage {
         let state = p.agent.state, desk = room.desks[p.desk].spot
         if state == .waiting {
             if !stands(p, in: room.waits) { send(p, to: free(room.waits, for: p).first ?? desk) }
+        } else if p.agent.voice != nil, p.spot != nil {
+            // Speaks or listens where it already is.
         } else if p.agent.team, [.working, .thinking, .talking, .listening].contains(state) {
             if !stands(p, in: room.seats) { send(p, to: free(room.seats, for: p).first ?? desk) }
         } else if isAtDeskWork(state) {

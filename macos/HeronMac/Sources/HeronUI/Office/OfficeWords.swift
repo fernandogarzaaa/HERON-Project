@@ -9,10 +9,11 @@ enum OfficeWords {
         case .waiting: wants(a)
         case .working: busy(a.tool, a.detail)
         case .thinking: "Thinking…"
-        case .talking: "Writing a reply"
+        case .talking: a.voice == .speaking ? "Speaking" : "Writing a reply"
         case .done: "Done"
         case .error: "Stopped by a problem"
-        case .listening, .idle: ""
+        case .listening: a.voice == .listening ? "Listening to you" : ""
+        case .idle: ""
         }
     }
 
@@ -22,8 +23,8 @@ enum OfficeWords {
         case .waiting: wants(a) + "."
         case .working: busy(a.tool, a.detail) + "."
         case .thinking: "Thinking."
-        case .talking: "Writing a reply."
-        case .listening: "With the team, waiting for their turn."
+        case .talking: a.voice == .speaking ? "Speaking." : "Writing a reply."
+        case .listening: a.voice == .listening ? "Listening to you." : "With the team, waiting for their turn."
         case .done: "Just finished."
         case .error: "Stopped by a problem. The chat says what happened."
         case .idle: "Free right now."

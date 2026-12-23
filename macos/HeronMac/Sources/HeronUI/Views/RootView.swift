@@ -87,6 +87,8 @@ struct MainView: View {
             VStack(spacing: 0) {
                 banners
                 DestinationView(model: model)
+                    .modifier(Arriving())
+                    .id(model.selection)
             }
             .background(theme.surface)
             .navigationTitle(title)
@@ -260,6 +262,21 @@ struct DestinationView: View {
     }
 }
 
+/// A page fades in and settles as it opens. Under Reduce Motion it only fades.
+private struct Arriving: ViewModifier {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.heronSnapshotMode) private var snapshotMode
+    @State private var arrived = false
+
+    func body(content: Content) -> some View {
+        let shown = arrived || snapshotMode
+        content
+            .opacity(shown ? 1 : 0)
+            .offset(y: shown || reduceMotion ? 0 : 8)
+            .onAppear { withAnimation(Motion.animation(Motion.std, reduceMotion: reduceMotion)) { arrived = true } }
+    }
+}
+
 // MARK: Sidebar
 
 struct SidebarView: View {
@@ -267,6 +284,7 @@ struct SidebarView: View {
     @Environment(\.heronTheme) private var theme
     @Environment(\.openSettings) private var openSettings
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var renaming: SessionSummary?
     @State private var renameDraft = ""
     @State private var deleting: SessionSummary?
@@ -443,6 +461,8 @@ struct SidebarView: View {
         case .inbox:
             if model.waitingCount > 0 {
                 Text("\(model.waitingCount)").font(HeronFont.subLabel).monospacedDigit().foregroundStyle(theme.waiting)
+                    .contentTransition(.numericText())
+                    .animation(Motion.animation(Motion.std, reduceMotion: reduceMotion), value: model.waitingCount)
                     .padding(.horizontal, 6).padding(.vertical, 1)
                     .background(Capsule().fill(theme.waitingSoft))
             }
