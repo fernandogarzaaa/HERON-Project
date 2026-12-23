@@ -90,6 +90,8 @@ public struct OfficeNow: Sendable, Equatable, Decodable {
         public var detail: String?
         public var team: Bool
         public var outside: Bool
+        /// Set while the agent speaks out loud or is being spoken to. It comes from `agent_voice`, not from the office answer.
+        public var voice: AgentVoiceState?
 
         private enum CodingKeys: String, CodingKey { case id, name, look, saved, state, sessionID = "session_id", tool, detail, team, outside }
 
@@ -136,5 +138,17 @@ public struct OfficeNow: Sendable, Equatable, Decodable {
     public init(agents: [Agent] = [], board: Board? = nil) {
         self.agents = agents
         self.board = board
+    }
+
+    /// The same office, with who is speaking out loud or being spoken to. Waiting for the owner still comes first.
+    public func hearing(_ voices: [String: AgentVoiceState]) -> OfficeNow {
+        guard !voices.isEmpty else { return self }
+        var heard = self
+        for i in heard.agents.indices where heard.agents[i].state != .waiting {
+            guard let voice = voices[heard.agents[i].id], voice != .idle else { continue }
+            heard.agents[i].voice = voice
+            heard.agents[i].state = voice == .speaking ? .talking : .listening
+        }
+        return heard
     }
 }

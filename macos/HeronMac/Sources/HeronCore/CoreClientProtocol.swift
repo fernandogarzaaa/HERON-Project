@@ -170,6 +170,8 @@ public protocol CoreClientProtocol: Sendable {
     /// `DELETE /api/oauth/{provider}/accounts/{id}`: signs one account out and forgets what came from it.
     func disconnectOAuth(provider: OAuthProviderID, accountID: String) async throws -> DisconnectResult
     func usage() async throws -> UsageReport                                // GET /api/usage
+    /// Turns AXIOM, the token saver, on or off, and returns the report as the core now has it.
+    func setAxiom(_ enabled: Bool) async throws -> UsageReport              // POST /api/usage
 
     // Sandbox
     func toolchain() async throws -> ToolchainStatus                         // GET /api/toolchain
