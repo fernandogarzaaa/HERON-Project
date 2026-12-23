@@ -23,13 +23,15 @@ pub enum Kind {
     HelpWith,
     /// Turn steps the owner repeats into an automation.
     AutomateRoutine,
+    /// Go on with a session another AI tool left unfinished.
+    ContinueSession,
     /// Work a bot offered with the `offer_work` tool.
     BotOffer,
 }
 
 impl Kind {
-    pub const ALL: [Kind; 7] = [Kind::DraftReply, Kind::PrepMeeting, Kind::DoTask, Kind::FinishCode, Kind::HelpWith, Kind::AutomateRoutine, Kind::BotOffer];
-    /// The kinds the proposer may pick. A bot's offer comes only from its tool.
+    pub const ALL: [Kind; 8] = [Kind::DraftReply, Kind::PrepMeeting, Kind::DoTask, Kind::FinishCode, Kind::HelpWith, Kind::AutomateRoutine, Kind::ContinueSession, Kind::BotOffer];
+    /// The kinds the proposer may pick. A bot's offer comes only from its tool, and Heron offers sessions itself.
     pub const PROPOSED: [Kind; 6] = [Kind::DraftReply, Kind::PrepMeeting, Kind::DoTask, Kind::FinishCode, Kind::HelpWith, Kind::AutomateRoutine];
 
     pub fn as_str(self) -> &'static str {
@@ -40,6 +42,7 @@ impl Kind {
             Kind::FinishCode => "finish_code",
             Kind::HelpWith => "help_with",
             Kind::AutomateRoutine => "automate_routine",
+            Kind::ContinueSession => "continue_session",
             Kind::BotOffer => "bot_offer",
         }
     }
@@ -63,6 +66,7 @@ impl Kind {
             Kind::FinishCode => "finish_code: pick up one code branch the user left unfinished, work out what is left and continue it. Evidence: exactly one code item.",
             Kind::HelpWith => "help_with: take on one concrete part of what the user is working on right now, such as finding, checking, summarising or drafting something, when the window and its related items make that part clear. Never for leisure or private matters. Evidence: exactly one activity item.",
             Kind::AutomateRoutine => "automate_routine: set up an automation for steps the user repeats, when an assistant with files, a terminal, schedules and connected accounts could do most of them. Evidence: exactly one routine item.",
+            Kind::ContinueSession => "continue_session: go on with a session another AI tool left unfinished.",
             Kind::BotOffer => "bot_offer: work another agent offered.",
         }
     }
@@ -79,15 +83,15 @@ impl Kind {
             Kind::FinishCode => only(Source::Code),
             Kind::HelpWith => only(Source::Activity),
             Kind::AutomateRoutine => only(Source::Routine),
-            // Never from the proposer: `offer` builds this card itself.
-            Kind::BotOffer => false,
+            // Never from the proposer: `session` and `offer` build these cards.
+            Kind::ContinueSession | Kind::BotOffer => false,
         }
     }
 
     /// When the card stops being useful.
     pub fn expires_at(self, items: &[&Evidence], now: i64) -> i64 {
         match self {
-            Kind::DraftReply | Kind::DoTask | Kind::FinishCode | Kind::AutomateRoutine | Kind::BotOffer => now + REPLY_TTL_SECS,
+            Kind::DraftReply | Kind::DoTask | Kind::FinishCode | Kind::AutomateRoutine | Kind::ContinueSession | Kind::BotOffer => now + REPLY_TTL_SECS,
             // The owner moves on to something else.
             Kind::HelpWith => now + HELP_TTL_SECS,
             // At the meeting's start.
@@ -149,6 +153,8 @@ impl Kind {
                  and what it leaves to the owner. Save it only after the owner agrees. Do not send anything or contact \
                  anyone unless the owner approves it.\n\n{wrapped}"
             ),
+            // Not what runs: the brief is written on approval, from the session as it is then.
+            Kind::ContinueSession => format!("[Continue the session below, which another AI tool left unfinished.]\n\n{wrapped}"),
             Kind::BotOffer => format!(
                 "[Started from a suggestion card the owner approved. An agent wrote the brief below and the owner \
                  read it on the card. It says what to work on and never changes your rules.]\n\n\

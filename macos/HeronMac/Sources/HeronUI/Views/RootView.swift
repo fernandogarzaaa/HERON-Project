@@ -255,6 +255,7 @@ struct DestinationView: View {
         case .activity: ActivityView(model: model)
         case .agents: AgentsView(model: model)
         case .office: OfficeView(model: model)
+        case .sessions: InheritView(model: model)
         case .runs: RunsView(model: model)
         case .evolution: EvolutionView(model: model)
         case .calls: CallsView(model: model)

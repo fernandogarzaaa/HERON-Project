@@ -119,6 +119,7 @@ public final class ManagedCoreClient: CoreClientProtocol, @unchecked Sendable {
     public func office(_ request: OfficeRequest) async throws -> Data { try await current().office(request) }
     public func teams(_ request: TeamRequest) async throws -> Data { try await current().teams(request) }
     public func calls(_ request: CallRequest) async throws -> Data { try await current().calls(request) }
+    public func inherit(_ request: InheritRequest) async throws -> Data { try await current().inherit(request) }
 
     public func sendWhileBusy(sessionID: String, message: String, when: WaitingMessage.When) async throws -> BusySend {
         try await current().sendWhileBusy(sessionID: sessionID, message: message, when: when)

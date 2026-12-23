@@ -8,6 +8,8 @@ use crate::config::OnLimit;
 use crate::inherit::route::{self, Next, Out};
 use crate::inherit::{self, Stop};
 use crate::permissions::{Approval, ApprovalRequest, Effect};
+// Holds which conversation continues a session, and the session's last change when it began.
+use crate::proactive::session::record_key;
 
 /// The conversation that continues a session.
 pub(super) struct Continued {
@@ -24,11 +26,6 @@ const MAX_MOVES: usize = 4;
 const WATCH_EVERY: Duration = Duration::from_secs(60);
 /// A limit older than this is left for the owner to pick up.
 const FRESH_SECS: i64 = 2 * 3600;
-
-/// Which conversation continues a session, and the session's last change when it began.
-fn record_key(key: &str) -> String {
-    format!("inherit:{key}")
-}
 
 /// Two approvals of one session must not start two conversations.
 static STARTING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());

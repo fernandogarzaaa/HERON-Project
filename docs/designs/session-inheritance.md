@@ -91,8 +91,11 @@ Set it with `heron inherit on-limit auto|ask` or `POST /api/inherit {"on_limit":
 4.  It never runs looser than `ask`, uses only the standing grants given to self-started work, uses no connected apps, and has a token allowance. A request nobody answers waits in the approvals list.
 5.  It uses a subscription login only if the owner set `llm.allow_unattended_subscription`. **Without that, a ChatGPT subscription is used only when the owner approves the handover.** An API key account needs no such setting.
 
+## In the Mac app
+
+**AI sessions**, under "Heron's work" in the sidebar, is the place for all of this. Its first switch turns the feature on, after a sheet that says what is read and that a session's text can go to another provider. Two more switches ask before a move, and let Heron use a subscription login by itself (the same setting as in Settings, under Model). Below them is every unfinished session, with why it stopped. **Continue** lets Heron choose the account; **With…** lets the owner choose. Either one opens the new conversation.
+
 ## Not built
 
-*   A screen for this in the Mac app.
 *   Readers for the tools the directive only knows by place.
 *   The move in Telegram, Slack and other channels, schedules, and the command line. They report the limit as before.

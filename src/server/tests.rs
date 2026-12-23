@@ -3150,6 +3150,35 @@ use super::voice::MAX_SPEAK_CHARS;
         assert!(gemini.requests.lock().unwrap()[0].messages.iter().any(|m| m.text().contains("Add a cart page")), "the model gets the old request");
     }
 
+    /// The card for a session at its limit: made without a model call, and approved once.
+    #[tokio::test]
+    async fn an_unfinished_session_is_offered_as_a_card_and_continued_on_approval() {
+        let proposer = Arc::new(ScriptedLlm::new(vec![]));
+        let h = inherit_harness(proposer.clone(), at_the_limit()).await;
+        h.json("POST", "/inherit", json!({"on_limit": "ask"})).await;
+        h.json("POST", "/awareness", json!({"proactive": "suggest", "sources": ["mail"]})).await;
+        let gemini = Arc::new(ScriptedLlm::new(vec![Message::assistant("Two steps are left.")]));
+        team_accounts(&h, scripted(vec![]), gemini.clone()).await;
+        assert!(h.app.card_tick().await.unwrap().is_empty(), "this source is off");
+        h.json("POST", "/awareness", json!({"sources": ["sessions"]})).await;
+        let ids = h.app.card_tick().await.unwrap();
+        assert_eq!(ids.len(), 1);
+        assert!(h.app.card_tick().await.unwrap().is_empty(), "offered once");
+        let card = h.app.store.get_card(ids[0]).unwrap();
+        assert_eq!((card.kind.as_str(), card.title.as_str()), ("continue_session", "Continue \"Add a cart page\""));
+        assert!(h.app.store.kv_read("inherit:codex:s1").unwrap().is_none(), "nothing starts before the owner approves");
+
+        let done = h.json("POST", &format!("/suggestions/{}", card.id), json!({"action": "approve"})).await;
+        let sid = done["session_id"].as_str().unwrap().to_string();
+        assert!(done["run_id"].is_string());
+        assert_eq!(h.app.store.kv_get(&format!("tainted:{sid}")).as_deref(), Some("1"));
+        let again = h.json("POST", &format!("/suggestions/{}", card.id), json!({"action": "approve"})).await;
+        assert_eq!((again["session_id"].as_str(), again["run_id"].is_null()), (Some(sid.as_str()), true));
+        asked(&gemini, 1).await;
+        assert!(gemini.requests.lock().unwrap()[0].messages.iter().any(|m| m.text().contains("Add a cart page")));
+        assert!(proposer.requests.lock().unwrap().is_empty(), "the card cost no model call");
+    }
+
     async fn asked(llm: &ScriptedLlm, times: usize) {
         for _ in 0..500 {
             if llm.requests.lock().unwrap().len() >= times {
