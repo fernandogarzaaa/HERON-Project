@@ -18,6 +18,14 @@ A model account is a provider, a model, and a way to pay for it:
 
 ## Agents
 
+Each named agent has an identity of its own: who it is ("Careful code reviewer"),
+a personality, what it is good at, and how it works. Write your own or start from
+one of five ready-made ones and change what you like. The identity goes with the
+agent into every conversation. On a team, the other bots are told who it is and
+what it is good at, so the lead can hand out tasks to fit. An identity shapes how
+an agent works and speaks. It never changes what the agent may do: the permission
+ceiling does that.
+
 Each named agent can run on its own account and model. With none chosen it runs
 on the provider and model in Settings. An account an agent uses cannot be
 removed until the agent uses another.
@@ -60,3 +68,10 @@ read it. The whole run is one entry to undo.
 **Limits.** When an account reaches its usage limit, another account on the
 computer stands in, the chat says so, and the bot returns to its own account once
 the limit is over.
+
+**Its own copy of the project.** `POST /api/teams` with `"copy": true` gives the whole
+team one [copy of the project](project-copies.md), so several teams can work at once
+and your files stay as they are. The copy belongs to the team chat: look at the
+changes and bring them in with `heron copy`, using the chat's id. It starts from the
+last commit, and Heron says in the chat when files you have not committed are missing.
+If a copy can't be made, the team does not start and you are told why.

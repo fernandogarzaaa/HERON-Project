@@ -505,6 +505,19 @@ final class CoreClientTests: XCTestCase {
         XCTAssertNil(try body(StubProtocol.seen[2])["model"], "an edit that says nothing about the model keeps it")
     }
 
+    func test_whoAnAgentIsIsSentAndReadBack() async throws {
+        let one = #"{"id":"mango","name":"Mango","call_names":[],"instructions":"","mode_ceiling":"ask","identity":{"title":"Garden keeper","personality":"Patient.","expertise":["roses"]}}"#
+        let client = makeClient { _ in .init(200, json: one) }
+        let who = AgentIdentity(title: "Garden keeper", personality: "Patient.", expertise: ["roses"])
+        let edited = try await client.editAgent(id: "mango", instructions: "", ceiling: .ask, voice: nil, model: nil, account: nil, identity: who)
+        XCTAssertEqual(edited.identity, who)
+        let sent = try body(StubProtocol.seen[0])["identity"] as? [String: Any]
+        XCTAssertEqual(sent?["title"] as? String, "Garden keeper")
+        XCTAssertEqual(sent?["expertise"] as? [String], ["roses"])
+        _ = try await client.editAgent(id: "mango", instructions: "", ceiling: .ask)
+        XCTAssertNil(try body(StubProtocol.seen[1])["identity"], "an edit that says nothing about it keeps it")
+    }
+
     func test_anAgentWithoutAModelDecodesAsSameAsHeron() throws {
         let agents = try CoreWire.agents(Data(#"[{"id":"heron","name":"Heron","call_names":["heron"],"instructions":"","mode_ceiling":"ask","model":null},{"id":"mango","name":"Mango","call_names":[],"instructions":"","mode_ceiling":"ask"},{"id":"lux","name":"Lux","call_names":[],"instructions":"","mode_ceiling":"ask","model":""}]"#.utf8))
         XCTAssertEqual(agents.map(\.model), [nil, nil, nil])

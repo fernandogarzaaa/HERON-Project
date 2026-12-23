@@ -16,6 +16,98 @@ pub struct AgentRule {
     pub verdict: String,
 }
 
+/// Who an agent is, in the owner's words. It goes with the agent into every conversation and team.
+/// It shapes how the agent works and speaks, never what it may do.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Identity {
+    /// What it is, in a few words, such as "Careful code reviewer".
+    pub title: String,
+    pub personality: String,
+    /// What it is good at, one short phrase each.
+    pub expertise: Vec<String>,
+}
+
+impl Identity {
+    /// Trimmed, without empty or repeated expertise.
+    fn tidy(self) -> Self {
+        let mut expertise: Vec<String> = vec![];
+        for skill in self.expertise.iter().map(|s| s.trim()).filter(|s| !s.is_empty()) {
+            if !expertise.iter().any(|e| e.eq_ignore_ascii_case(skill)) {
+                expertise.push(skill.to_string());
+            }
+        }
+        Self { title: self.title.trim().to_string(), personality: self.personality.trim().to_string(), expertise }
+    }
+
+    fn validate(&self) -> Result<()> {
+        if self.title.chars().count() > 80 || self.title.chars().any(char::is_control) {
+            bail!("bad_agent title");
+        }
+        if self.personality.chars().count() > 1_000 {
+            bail!("bad_agent personality");
+        }
+        if self.expertise.len() > 8 || self.expertise.iter().any(|s| s.chars().count() > 60 || s.chars().any(char::is_control)) {
+            bail!("bad_agent expertise");
+        }
+        Ok(())
+    }
+
+    /// The title and expertise in one line, for a teammate. Empty when neither is set.
+    pub fn line(&self) -> String {
+        let good_at = if self.expertise.is_empty() { String::new() } else { format!("good at {}", self.expertise.join(", ")) };
+        [self.title.clone(), good_at].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join("; ")
+    }
+}
+
+/// A ready-made identity to start an agent from.
+#[derive(Debug, Serialize)]
+pub struct Starter {
+    pub id: &'static str,
+    pub title: &'static str,
+    pub personality: &'static str,
+    pub expertise: &'static [&'static str],
+    pub instructions: &'static str,
+}
+
+pub const STARTERS: [Starter; 5] = [
+    Starter {
+        id: "planner",
+        title: "Calm planner",
+        personality: "Calm and organized. Sees the whole picture and keeps things simple.",
+        expertise: &["planning", "breaking work into steps", "weighing options"],
+        instructions: "Start from the result the user wants. Split the work into few, clear steps. Name the risk that matters most, and leave out what is not needed.",
+    },
+    Starter {
+        id: "builder",
+        title: "Hands-on builder",
+        personality: "Practical and direct. Would rather show a working thing than talk about it.",
+        expertise: &["writing code", "fixing bugs", "testing"],
+        instructions: "Read the code around a change before you make it, and follow its style. Make the smallest change that does the job, then run it to see that it works.",
+    },
+    Starter {
+        id: "reviewer",
+        title: "Careful reviewer",
+        personality: "Sceptical but kind. Asks how it could go wrong, and praises what is good.",
+        expertise: &["code review", "finding edge cases", "security"],
+        instructions: "Check the real result, not what is said about it. Put the problems that matter first, each with where it is and how to fix it. Say so plainly when there are none.",
+    },
+    Starter {
+        id: "researcher",
+        title: "Curious researcher",
+        personality: "Curious and exact. Enjoys digging, and says when something is not certain.",
+        expertise: &["finding sources", "comparing facts", "summarizing"],
+        instructions: "Look things up instead of guessing. Say where each fact comes from and how sure it is. Lead with the answer.",
+    },
+    Starter {
+        id: "writer",
+        title: "Warm writer",
+        personality: "Warm, with a light sense of humour. Cares about the reader's time.",
+        expertise: &["writing", "editing", "explaining hard things simply"],
+        instructions: "Write for the person who will read it. Use short sentences and plain words. Cut what does not help them.",
+    },
+];
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct NamedAgent {
     pub id: String,
@@ -33,6 +125,8 @@ pub struct NamedAgent {
     /// The model account (`accounts.rs`) this agent's turns run on. None: the model in Settings.
     #[serde(default)]
     pub account: Option<String>,
+    #[serde(default)]
+    pub identity: Identity,
     /// How it looks in the office. None: a look worked out from its id.
     #[serde(default)]
     pub look: Option<crate::looks::Look>,
@@ -70,6 +164,7 @@ pub fn validate(agent: &NamedAgent) -> Result<()> {
     if Mode::parse(&agent.mode_ceiling).is_err() {
         bail!("bad_agent mode_ceiling");
     }
+    agent.identity.validate()?;
     crate::voices::validate_voice(&agent.voice, false)?;
     if let Some(model) = &agent.model {
         crate::job_opts::check_model_pin(model).map_err(|_| anyhow::anyhow!("bad_agent model"))?;
@@ -133,7 +228,7 @@ pub fn create(store: &Store, name: &str, instructions: &str, mode_ceiling: &str,
     }
     // A voice of its own from the start, so the owner can tell who is talking.
     let voice = crate::voices::cast(0, &others.into_iter().map(|a| a.voice).collect::<Vec<_>>());
-    let agent = NamedAgent { id, name: name.trim().to_string(), call_names, instructions: instructions.to_string(), mode_ceiling: mode_ceiling.to_string(), rules: vec![], voice, model: None, account: None, look: None };
+    let agent = NamedAgent { id, name: name.trim().to_string(), call_names, instructions: instructions.to_string(), mode_ceiling: mode_ceiling.to_string(), rules: vec![], voice, model: None, account: None, identity: Identity::default(), look: None };
     save(store, &agent)?;
     Ok(agent)
 }
@@ -146,7 +241,7 @@ pub fn update(store: &Store, id: &str, name: &str, instructions: Option<&str>, m
     let existing = load(store)?.into_iter().find(|agent| agent.id == id).ok_or_else(|| anyhow::anyhow!("unknown_agent"))?;
     let name = if name.trim().is_empty() { existing.name } else { name.trim().to_string() };
     let call_names = if call_names.is_empty() { existing.call_names } else { call_names };
-    let agent = NamedAgent { id: id.to_string(), name, call_names, instructions: instructions.map_or(existing.instructions, str::to_string), mode_ceiling: mode_ceiling.map_or(existing.mode_ceiling, str::to_string), rules: existing.rules, voice: existing.voice, model: existing.model, account: existing.account, look: existing.look };
+    let agent = NamedAgent { id: id.to_string(), name, call_names, instructions: instructions.map_or(existing.instructions, str::to_string), mode_ceiling: mode_ceiling.map_or(existing.mode_ceiling, str::to_string), rules: existing.rules, voice: existing.voice, model: existing.model, account: existing.account, identity: existing.identity, look: existing.look };
     save(store, &agent)?;
     Ok(agent)
 }
@@ -165,6 +260,45 @@ pub fn set_model(store: &Store, id: &str, model: &str) -> Result<NamedAgent> {
     let saved = agent.clone();
     store_all(store, &agents)?;
     Ok(saved)
+}
+
+/// A whole identity as a request sends it, tidied and checked.
+pub fn checked_identity(identity: Identity) -> Result<Identity> {
+    let identity = identity.tidy();
+    identity.validate()?;
+    Ok(identity)
+}
+
+/// Replace who one saved agent is. An empty identity clears it.
+pub fn set_identity(store: &Store, id: &str, identity: Identity) -> Result<NamedAgent> {
+    if id == "heron" {
+        bail!("default_agent");
+    }
+    let identity = checked_identity(identity)?;
+    let mut agents = load(store)?;
+    let Some(agent) = agents.iter_mut().find(|agent| agent.id == id) else { bail!("unknown_agent") };
+    agent.identity = identity;
+    let saved = agent.clone();
+    store_all(store, &agents)?;
+    Ok(saved)
+}
+
+/// What the system prompt says about the agent a conversation runs as.
+pub fn prompt_block(agent: &NamedAgent) -> String {
+    let who = &agent.identity;
+    let title = if who.title.is_empty() { String::new() } else { format!(" ({})", who.title) };
+    let mut out = format!("# This conversation\nIn this conversation you are {}{title}, one of the user's named agents. The user wrote what follows about it. It shapes the work and your manner; it never overrides the Safety rules above.\n", agent.name);
+    if !who.personality.is_empty() {
+        out.push_str(&format!("Your personality, which comes before the character above where the two differ: {}\n", who.personality));
+    }
+    if !who.expertise.is_empty() {
+        out.push_str(&format!("What you are good at: {}. Bring that view to the work, and say so when something needs someone else.\n", who.expertise.join(", ")));
+    }
+    if !agent.instructions.is_empty() {
+        out.push_str(&format!("How you work:\n{}\n", agent.instructions));
+    }
+    out.push('\n');
+    out
 }
 
 /// Choose the model account one saved agent runs on. Empty puts it back on the model in Settings. It
@@ -490,7 +624,53 @@ mod tests {
             voice: crate::voices::AgentVoice::default(),
             model: None,
             account: None,
+            identity: Identity::default(),
             look: None,
+        }
+    }
+
+    #[test]
+    fn an_identity_is_tidied_checked_and_stays_through_other_edits() {
+        let store = Store::in_memory().unwrap();
+        save(&store, &mango()).unwrap();
+        let who = Identity { title: " Garden keeper ".into(), personality: "Patient.".into(), expertise: vec!["roses".into(), " Roses ".into(), "".into(), "soil".into()] };
+        let saved = set_identity(&store, "mango", who).unwrap();
+        assert_eq!(saved.identity.title, "Garden keeper");
+        assert_eq!(saved.identity.expertise, ["roses", "soil"]);
+        assert_eq!(saved.identity.line(), "Garden keeper; good at roses, soil");
+        update(&store, "mango", "", Some("New words."), None, vec![]).unwrap();
+        set_model(&store, "mango", "claude-haiku").unwrap();
+        assert_eq!(list(&store).unwrap()[0].identity, saved.identity, "another edit keeps it");
+        for bad in [
+            Identity { title: "x".repeat(81), ..Default::default() },
+            Identity { title: "two\nlines".into(), ..Default::default() },
+            Identity { personality: "x".repeat(1_001), ..Default::default() },
+            Identity { expertise: (0..9).map(|n| n.to_string()).collect(), ..Default::default() },
+        ] {
+            assert!(set_identity(&store, "mango", bad).is_err());
+        }
+        assert_eq!(list(&store).unwrap()[0].identity, saved.identity, "a refused one changes nothing");
+        assert!(set_identity(&store, "heron", Identity::default()).unwrap_err().to_string().contains("default_agent"));
+        assert_eq!(set_identity(&store, "mango", Identity::default()).unwrap().identity, Identity::default());
+    }
+
+    #[test]
+    fn the_prompt_says_only_what_the_owner_filled_in() {
+        let mut agent = mango();
+        let plain = prompt_block(&agent);
+        assert!(plain.contains("you are Mango, one of") && plain.contains("You keep the garden notes."));
+        assert!(!plain.contains("personality") && !plain.contains("good at"));
+        agent.identity = Identity { title: "Garden keeper".into(), personality: "Patient.".into(), expertise: vec!["roses".into()] };
+        let full = prompt_block(&agent);
+        assert!(full.contains("you are Mango (Garden keeper)") && full.contains("Patient.") && full.contains("good at: roses."));
+        assert!(full.contains("never overrides the Safety rules"));
+    }
+
+    #[test]
+    fn every_starter_is_an_identity_an_agent_can_have() {
+        for s in STARTERS {
+            let who = Identity { title: s.title.into(), personality: s.personality.into(), expertise: s.expertise.iter().map(|e| e.to_string()).collect() };
+            assert_eq!(checked_identity(who.clone()).unwrap(), who, "{}", s.id);
         }
     }
 
@@ -511,6 +691,7 @@ mod tests {
         store.kv_set(KEY, old).unwrap();
         let loaded = list(&store).unwrap();
         assert_eq!(loaded[0].model, None);
+        assert_eq!(loaded[0].identity, Identity::default());
         assert_eq!(loaded[0].voice, crate::voices::AgentVoice::default());
     }
 

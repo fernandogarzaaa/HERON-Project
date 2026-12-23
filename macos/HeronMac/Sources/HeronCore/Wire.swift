@@ -425,6 +425,7 @@ public enum CoreWire {
         var voice: AgentVoiceDTO?
         var model: String?
         var account: String?
+        var identity: AgentIdentity?
         var senses: SensesDTO?
 
         struct SensesDTO: Decodable { var see: String; var hear: String }
@@ -434,6 +435,7 @@ public enum CoreWire {
                                    voiceID: filled(voice?.voiceId) ?? AgentVoice.defaultVoiceID)
             return NamedAgent(id: id, name: name, callNames: callNames ?? [], instructions: instructions ?? "",
                               modeCeiling: try CoreWire.mode(modeCeiling), voice: voice, model: filled(model), account: filled(account),
+                              identity: identity ?? AgentIdentity(),
                               senses: senses.map { AgentSenses(see: Sense(rawValue: $0.see) ?? .maybe, hear: Sense(rawValue: $0.hear) ?? .maybe) })
         }
     }

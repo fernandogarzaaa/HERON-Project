@@ -72,6 +72,23 @@ final class TeamsStoreTests: XCTestCase {
         XCTAssertNil(store.agents.first { $0.id == "mango" }?.account)
     }
 
+    func test_aStarterFillsTheEditorAndIsSavedOnlyWhenAsked() async throws {
+        let client = makeClient()
+        _ = try await client.addAgent(name: "Mango")
+        let store = AgentsStore(client: client)
+        await store.load()
+        store.beginEdit(try XCTUnwrap(store.agents.first { $0.id == "mango" }), desktop: .ask)
+        let starter = try JSONDecoder().decode(AgentStarter.self, from: Data(#"{"id":"r","title":"Careful reviewer","personality":"Kind.","expertise":["code review","security"],"instructions":"Check the result."}"#.utf8))
+        store.start(from: starter)
+        XCTAssertEqual(store.draftExpertise, "code review, security")
+        XCTAssertEqual(store.agents.first { $0.id == "mango" }?.identity, AgentIdentity())
+        store.draftExpertise = "code review, , security "
+        await store.saveEdit(desktop: .ask)
+        let saved = try XCTUnwrap(store.agents.first { $0.id == "mango" })
+        XCTAssertEqual(saved.identity, AgentIdentity(title: "Careful reviewer", personality: "Kind.", expertise: ["code review", "security"]))
+        XCTAssertEqual(saved.instructions, "Check the result.")
+    }
+
     func test_aTeamChatOpenedMidTurnShowsTheTurnFromItsStart() async throws {
         let client = makeClient()
         client.interceptTeams { _ in

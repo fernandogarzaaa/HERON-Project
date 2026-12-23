@@ -66,6 +66,13 @@ pub struct AgentSensesWire {
 }
 
 #[derive(Serialize, JsonSchema)]
+pub struct AgentIdentityWire {
+    pub title: String,
+    pub personality: String,
+    pub expertise: Vec<String>,
+}
+
+#[derive(Serialize, JsonSchema)]
 pub struct NamedAgentWire {
     pub id: String,
     pub name: String,
@@ -75,6 +82,7 @@ pub struct NamedAgentWire {
     pub voice: AgentVoiceWire,
     pub model: Option<String>,
     pub account: Option<String>,
+    pub identity: Option<AgentIdentityWire>,
     pub senses: Option<AgentSensesWire>,
 }
 
@@ -532,6 +540,7 @@ pub fn wire_fields() -> BTreeMap<&'static str, BTreeMap<String, ()>> {
     add!("CoreEndpoint", CoreEndpointWire);
     add!("TokenSaver", TokenSaverWire);
     add!("AgentVoice", AgentVoiceWire);
+    add!("AgentIdentity", AgentIdentityWire);
     add!("VoiceEngineStatus", VoiceEngineStatusWire);
     add!("VoiceChoice", VoiceChoiceWire);
     add!("VoiceListing", VoiceListingWire);
@@ -592,6 +601,7 @@ pub fn openapi_json() -> String {
     put!("CoreEndpoint", CoreEndpointWire);
     put!("TokenSaver", TokenSaverWire);
     put!("AgentVoice", AgentVoiceWire);
+    put!("AgentIdentity", AgentIdentityWire);
     put!("VoiceEngineStatus", VoiceEngineStatusWire);
     put!("VoiceChoice", VoiceChoiceWire);
     put!("VoiceListing", VoiceListingWire);

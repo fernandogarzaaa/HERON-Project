@@ -867,6 +867,16 @@ use super::voice::MAX_SPEAK_CHARS;
         assert_eq!(h.json("GET", "/agents", Value::Null).await.as_array().unwrap().len(), 2, "a refused create saves nothing");
         let kept = h.json("POST", "/agents/mango", json!({"instructions": "Keep notes."})).await;
         assert_eq!(kept["model"], "claude-haiku", "an edit that does not mention the model keeps it");
+        let who = json!({"title": "Garden keeper", "personality": "Patient.", "expertise": ["roses", "soil"]});
+        assert_eq!(h.json("POST", "/agents/mango", json!({"identity": who})).await["identity"], who);
+        assert_eq!(h.json("POST", "/agents/mango", json!({"instructions": "Keep notes."})).await["identity"], who, "an edit that leaves it out keeps it");
+        for bad in [json!("a gardener"), json!({"expertise": "roses"}), json!({"title": "x".repeat(81)})] {
+            assert_eq!(h.send("POST", "/agents/mango", json!({"instructions": "changed", "identity": bad})).await.status, 400);
+        }
+        assert_eq!(h.json("GET", "/agents", Value::Null).await[1]["instructions"], "Keep notes.", "a refused identity changes nothing");
+        assert_eq!(h.json("POST", "/agents/mango", json!({"identity": null})).await["identity"]["title"], "");
+        let starters = h.json("GET", "/agent-starters", Value::Null).await;
+        assert!(starters.as_array().unwrap().iter().all(|s| s["title"].is_string() && s["instructions"].is_string()));
         assert_eq!(h.send("POST", "/agents/mango", json!({"model": "-rf"})).await.status, 400);
         assert_eq!(h.json("GET", "/agents", Value::Null).await[1]["model"], "claude-haiku", "a refused edit changes nothing");
         let changed = h.json("POST", "/agents/mango", json!({"model": " claude-opus "})).await;
@@ -994,6 +1004,62 @@ use super::voice::MAX_SPEAK_CHARS;
         h.json("DELETE", &format!("/sessions/{chat}"), Value::Null).await;
         assert!(h.app.store.list_sessions(50, true).unwrap().is_empty());
         assert_eq!(h.send("GET", &format!("/teams/{chat}"), Value::Null).await.status, 404);
+    }
+
+    #[tokio::test]
+    async fn a_team_can_work_in_one_copy_that_its_chat_owns() {
+        let copies = tempfile::tempdir().unwrap();
+        let dir = copies.path().display().to_string();
+        let h = harness(scripted(vec![]), true, move |c| {
+            c.permissions.mode = "auto".into();
+            c.agent.copies_dir = dir;
+        })
+        .await;
+        let gpt = scripted(vec![
+            write("hello.txt", "hi"),
+            Message::assistant("Written.\n```team\n{\"done\": [1]}\n```"),
+        ]);
+        let gemini = Arc::new(ScriptedLlm::new(vec![
+            Message::assistant("```team\n{\"tasks\": [{\"title\": \"Write hello.txt\", \"owner\": \"ChatGPT\"}]}\n```"),
+            ScriptedLlm::tool_call("read_file", json!({"path": "hello.txt"})),
+            Message::assistant("Good.\n```team\n{\"approve\": [1]}\n```"),
+            Message::assistant("Ready.\n```team\n{\"finish\": true}\n```"),
+        ]));
+        let [a, b] = team_accounts(&h, gpt, gemini.clone()).await;
+        let body = json!({"goal": "Write hello.txt", "members": [{"account": a}, {"account": b}], "roles": {"lead": 1, "builder": 0, "reviewer": 1, "researcher": 1}, "copy": true});
+        // No git project yet: the owner is told, and neither a team nor a chat is left behind.
+        let refused = h.send("POST", "/teams", body.clone()).await;
+        assert_eq!(refused.status, 400);
+        assert!(refused.json().await["error"].as_str().unwrap().contains("not in a git project"));
+        let left: i64 = h.app.store.with_conn(|c| Ok(c.query_row("SELECT COUNT(*) FROM sessions", [], |r| r.get(0))?)).unwrap();
+        assert_eq!(left, 0);
+
+        for args in [vec!["init", "-q"], vec!["-c", "user.name=T", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false", "commit", "-q", "--allow-empty", "-m", "start"]] {
+            assert!(std::process::Command::new("git").arg("-C").arg(&h.app.workspace).args(args).status().unwrap().success());
+        }
+        std::fs::write(h.app.workspace.join("draft.txt"), "mine").unwrap();
+        let made = h.json("POST", "/teams", body).await;
+        let chat = made["session_id"].as_str().unwrap().to_string();
+        let team = team_run(&h, &chat).await;
+        assert_eq!((team["status"].as_str(), team["copy"]["state"].as_str()), (Some("done"), Some("open")), "{team}");
+        assert!(chat_texts(&h, &chat)[1].contains("1 changed file(s)"));
+        assert!(gemini.requests.lock().unwrap()[2].messages.iter().any(|m| m.role == "tool" && m.text().contains("hi")), "the reviewer reads the builder's file in the same copy");
+        assert!(!h.app.workspace.join("hello.txt").exists(), "the project stays as it is");
+
+        // The chat owns the copy: its changes are looked at and brought in there, not by a bot.
+        let seen = h.json("GET", &format!("/copies/{chat}"), Value::Null).await;
+        assert_eq!((seen["files"].as_array().unwrap().len(), seen["files"][0]["path"].as_str()), (1, Some("hello.txt")));
+        let members = crate::team::load(&h.app.store, &chat).unwrap().unwrap().members;
+        assert_eq!(h.send("GET", &format!("/copies/{}", members[0].session), Value::Null).await.status, 400);
+        assert_eq!(h.send("DELETE", &format!("/sessions/{chat}"), Value::Null).await.status, 409);
+
+        // Thrown away: the team stops and says so. It never goes on in the project.
+        assert_eq!(h.send("DELETE", &format!("/copies/{chat}?sure=true"), Value::Null).await.status, 200);
+        let events = h.chat(json!({"session_id": chat, "message": "Go on"})).await.all().await;
+        assert!(find(&events, "error").to_string().contains("thrown away"), "{events:?}");
+        assert_eq!(team_run(&h, &chat).await["status"], "stopped");
+        h.json("DELETE", &format!("/sessions/{chat}"), Value::Null).await;
+        assert!(crate::project_copy::attached(&h.app.store, &chat).unwrap().is_empty());
     }
 
     #[tokio::test]
