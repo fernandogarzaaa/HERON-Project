@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Give an agent an identity: who it is, its personality and what it is good at, on the Agents screen (web and Mac). Start from a planner, builder, reviewer, researcher or writer, or use your own words. It goes with the agent into every conversation, and the other bots of a team know who is good at what. It never changes what an agent may do ([docs/features/agent-teams.md](docs/features/agent-teams.md)).
+- A bot team can work in its own copy of the project (`"copy": true` on `POST /api/teams`), so your files stay as they are until you bring its changes in. The choice in the team form comes with the copies screen.
 - The Mac app moves. Today opens on a lake whose sky follows the hour: moving the pointer over the water makes ripples, and the heron catches a fish when you finish a due task. Pages settle in as they open, buttons give when pressed, and the waiting count rolls. Reduce Motion keeps the lake still.
 - Fixed: "Done" on a due task in Today did nothing the first time if Tasks had not been opened.
 - The browser app moves in the same way. Its home page opens on the same lake: touching the water makes ripples, and the heron catches a fish when you finish a task. The sidebar's marker glides to the page you open, main buttons ring where you press them, and an approval rings twice in gold when it arrives. With the system's reduced-motion setting on, nothing moves.

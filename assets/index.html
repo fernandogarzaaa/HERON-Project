@@ -255,6 +255,10 @@ td select{padding:4px 8px;border:1px solid var(--line);border-radius:6px;backgro
 .src .notes{white-space:pre-wrap;overflow-wrap:anywhere;margin:8px 0}
 .src textarea,#t-goal{width:100%;padding:8px 11px;border:1px solid var(--line);border-radius:8px;background:var(--surface);resize:vertical}
 .src .field{margin-bottom:10px}
+.agent summary{cursor:pointer}
+.agent summary h4{display:inline}
+.agent summary .st{margin:0 0 0 8px}
+.agent form{margin-top:12px}
 .page #t-new{margin-top:20px}
 .src h4+.grid2{margin-top:10px}
 .page h3.part{font:600 20px/1.3 var(--serif);margin:34px 0 6px}
@@ -1283,7 +1287,7 @@ async function tellTeam() { const text = input.value.trim(), shared = takeShares
 
 // ----- agents -----
 const HERON_MODEL = 'settings';
-let ag = { agents: [], accounts: [], clis: [], presets: [], roles: null };
+let ag = { agents: [], accounts: [], clis: [], presets: [], starters: [], roles: null };
 const say = (box, text) => { box.hidden = !text; box.textContent = text || ''; };
 const option = (value, text, chosen) => { const o = el('option', '', text); o.value = value; o.selected = value === chosen; return o; };
 const field = (label, control) => { const l = el('label', 'field'); l.append(el('span', '', label), control); return l; };
@@ -1294,8 +1298,8 @@ async function modelsOf(account) { const a = ag.accounts.find(x => x.id === acco
   return modelLists[account] ||= api(`/accounts/${account}/check`, { method: 'POST' }).then(r => r.models, () => []); }
 async function fillModels(list, account) { const names = await modelsOf(account); list.replaceChildren(...names.map(n => option(n, n))); }
 async function loadAgents() {
-  const [agents, acc, teams] = await Promise.all([api('/agents'), api('/accounts'), api('/teams')]);
-  Object.assign(ag, { agents: agents.filter(a => a.id !== 'heron'), accounts: acc.accounts, clis: acc.clis, presets: acc.presets });
+  const [agents, acc, teams, starters] = await Promise.all([api('/agents'), api('/accounts'), api('/teams'), api('/agent-starters')]);
+  Object.assign(ag, { agents: agents.filter(a => a.id !== 'heron'), accounts: acc.accounts, clis: acc.clis, presets: acc.presets, starters });
   const list = $('#t-list'); list.replaceChildren();
   for (const t of teams.teams) { const open = el('button', 'btn quiet', 'Open'); open.onclick = () => openSession(t.session_id);
     const li = row([el('b', '', t.title || 'Team')], `${{ working: 'Working', waiting: 'Waiting for you', done: 'Finished', stopped: 'Stopped' }[t.status]} · ${t.members.map(m => m.name).join(', ')}`); li.append(open); list.append(li); }
@@ -1338,17 +1342,21 @@ $('#t-new').onsubmit = async e => { e.preventDefault(); const goal = $('#t-goal'
   catch (er) { say(err, er.message === 'risk_notice_not_accepted' ? 'Accept Heron’s risk notice first.' : er.message); } finally { $('#t-go').disabled = false; } };
 const senses = a => a.senses && [{ yes: 'Sees pictures', no: 'Can’t see pictures', maybe: 'May see pictures' }[a.senses.see], a.senses.hear === 'yes' ? 'hears recordings' : 'reads what recordings say'].join(', ');
 function renderAgentRows() {
-  const box = $('#a-list'); box.replaceChildren(); if (!ag.agents.length) box.append(el('p', 'note', 'No agents yet. An agent has its own instructions, provider and model.'));
+  const box = $('#a-list'), open = new Set([...box.querySelectorAll('details[open]')].map(d => d.dataset.id)); box.replaceChildren(); if (!ag.agents.length) box.append(el('p', 'note', 'No agents yet. An agent has its own character, skills, provider and model.'));
   for (const a of ag.agents) {
-    const f = el('form', 'src'); f.append(el('h4', '', a.name)); if (senses(a)) f.append(el('p', 'note', senses(a))); const g = el('div', 'grid2');
+    const f = el('form'), card = el('details', 'src agent'); card.dataset.id = a.id; card.open = open.has(a.id) || !(a.identity && a.identity.title); const who = a.identity || {}, sub = el('span', 'st', who.title || ''), head = el('summary', '', ''); head.append(el('h4', '', a.name), sub); card.append(head, f); if (senses(a)) f.append(el('p', 'note', senses(a))); const g = el('div', 'grid2');
+    const title = el('input'), skills = el('input'), nature = el('textarea'), from = el('select'); title.value = who.title || ''; title.maxLength = 80; title.placeholder = 'e.g. Careful code reviewer'; skills.value = (who.expertise || []).join(', '); skills.placeholder = 'e.g. code review, security'; nature.rows = 2; nature.maxLength = 1000; nature.value = who.personality || ''; nature.placeholder = 'e.g. Sceptical but kind. Praises what is good.';
+    from.append(option('', 'Your own words', ''), ...ag.starters.map(s => option(s.id, s.title, '')));
+    from.onchange = () => { const s = ag.starters.find(s => s.id === from.value); if (!s) return; title.value = s.title; skills.value = s.expertise.join(', '); nature.value = s.personality; words.value = s.instructions; out.textContent = 'Not saved yet'; };
+    const id = el('div', 'grid2'); id.append(field('Start from', from), field('Who it is', title));
     const acc = el('select'); acc.append(option('', 'Heron’s provider', a.account || ''), ...ag.accounts.map(x => option(x.id, x.name, a.account || '')));
     const model = el('input'), list = el('datalist'); model.value = a.model || ''; model.placeholder = 'The account’s own model'; list.id = 'models-' + a.id; model.setAttribute('list', list.id); model.onfocus = () => fillModels(list, acc.value);
     acc.onchange = () => { model.value = ''; list.replaceChildren(); };
     g.append(field('AI provider', acc), field('Model', model), list); const words = el('textarea'); words.rows = 2; words.value = a.instructions; const out = el('span', 'saved'); out.setAttribute('role', 'status');
     const save = el('button', 'btn', 'Save'), no = el('button', 'btn quiet', 'Archive'); no.type = 'button';
     no.onclick = async () => { if (!confirm(`Archive ${a.name}? Conversations you already had stay.`)) return; try { await api('/agents/' + a.id, { method: 'DELETE' }); loadAgents(); } catch (e) { out.textContent = e.message; } };
-    f.onsubmit = async e => { e.preventDefault(); out.textContent = ''; try { Object.assign(a, await api('/agents/' + a.id, { method: 'POST', body: { instructions: words.value, account: acc.value, model: model.value.trim() } })); out.textContent = 'Saved'; renderPicks(); } catch (er) { out.textContent = er.message; } };
-    const r = el('div', 'row'); r.append(save, no, out); f.append(g, field('Instructions', words), r); box.append(f); }
+    f.onsubmit = async e => { e.preventDefault(); out.textContent = ''; try { Object.assign(a, await api('/agents/' + a.id, { method: 'POST', body: { instructions: words.value, identity: { title: title.value, personality: nature.value, expertise: skills.value.split(',') }, account: acc.value, model: model.value.trim() } })); sub.textContent = a.identity.title; out.textContent = 'Saved'; renderPicks(); } catch (er) { out.textContent = er.message; } };
+    const r = el('div', 'row'); r.append(save, no, out); f.append(id, field('Personality', nature), field('Good at', skills), field('How it works', words), g, r); box.append(card); }
 }
 $('#a-add').onsubmit = async e => { e.preventDefault(); const name = $('#a-name').value.trim(); if (!name) return; try { await api('/agents', { method: 'POST', body: { name } }); $('#a-name').value = ''; await loadAgents(); } catch (er) { alert(er.message); } };
 function renderAccounts() {

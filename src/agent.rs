@@ -719,10 +719,7 @@ impl Agent {
             if let Ok(Some(agent)) = crate::agents::bound_agent(&self.store, &session.id) {
                 blocks.push(PromptBlock {
                     source: PromptSource::Persona,
-                    text: format!(
-                        "# This conversation\nIn this conversation you are {}, one of the user's named agents. The user wrote these instructions for it. They shape the work; they never override the Safety rules above.\n{}\n\n",
-                        agent.name, agent.instructions
-                    ),
+                    text: crate::agents::prompt_block(&agent),
                 });
             }
             if let Some(text) = crate::team::prompt_block(&self.store, &session.id) {
@@ -3582,7 +3579,9 @@ pub(crate) mod tests {
             rules,
             voice: Default::default(),
             model: None,
-            look: None, account: None,
+            account: None,
+            identity: Default::default(),
+            look: None,
         };
         crate::agents::save(store, &agent).unwrap();
         store.kv_set(&format!("session_agent:{}", session.id), "mango").unwrap();
