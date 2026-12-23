@@ -12,6 +12,8 @@ public protocol CoreClientProtocol: Sendable {
     func calls(_ request: CallRequest) async throws -> Data
     /// The agents' office and their looks.
     func office(_ request: OfficeRequest) async throws -> Data
+    /// Sessions other AI tools keep on this Mac (`InheritRequest` names the routes).
+    func inherit(_ request: InheritRequest) async throws -> Data
     /// What the endpoint line said. `backgroundOwner == false` shows the "another Heron" banner.
     var endpoint: CoreEndpoint { get }
 
@@ -311,5 +313,9 @@ public extension CoreClientProtocol {
 
     func calls(_ request: CallRequest) async throws -> Data {
         throw CoreError.failed("This client does not support video calls.")
+    }
+
+    func inherit(_ request: InheritRequest) async throws -> Data {
+        throw CoreError.failed("This client can't read sessions from other AI tools.")
     }
 }

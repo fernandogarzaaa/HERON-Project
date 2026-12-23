@@ -35,11 +35,24 @@ final class OffersTests: XCTestCase {
         await model.offers.setOn(true)
         XCTAssertEqual(model.offers.settings?.sources, OfferSource.allCases)
         await model.offers.set(.mail, false)
-        XCTAssertEqual(model.offers.settings?.sources, [.calendar, .tasks, .code, .activity])
+        XCTAssertEqual(model.offers.settings?.sources, [.calendar, .tasks, .code, .sessions, .activity])
         await model.offers.setOn(false)
         XCTAssertFalse(model.offers.isOn)
         await model.offers.setOn(true)
-        XCTAssertEqual(model.offers.settings?.sources, [.calendar, .tasks, .code, .activity], "the owner's choice comes back")
+        XCTAssertEqual(model.offers.settings?.sources, [.calendar, .tasks, .code, .sessions, .activity], "the owner's choice comes back")
+    }
+
+    func testUnfinishedSessionsPointToTheirSwitchUntilItIsOn() async {
+        let (model, client) = await makeModel([], settings: ProactivitySettings(level: "suggest", sources: [.sessions]))
+        XCTAssertFalse(model.offersNeedSessions, "not known yet")
+        await model.inherit.load()
+        XCTAssertTrue(model.offersNeedSessions)
+        await model.offers.set(.sessions, false)
+        XCTAssertFalse(model.offersNeedSessions, "not a source, so nothing is missing")
+        await model.offers.set(.sessions, true)
+        client.interceptInherit { _ in Data(#"{"enabled":true,"days":14,"on_limit":"auto","tools":[],"sessions":[]}"#.utf8) }
+        await model.inherit.load()
+        XCTAssertFalse(model.offersNeedSessions)
     }
 
     func testAHeldSubscriptionIsExplained() async {

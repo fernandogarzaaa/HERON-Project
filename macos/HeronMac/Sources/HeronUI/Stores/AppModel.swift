@@ -3,9 +3,9 @@ import Observation
 import HeronCore
 
 public enum Destination: String, CaseIterable, Sendable, Identifiable, Hashable {
-    case today, chat, inbox, memory, tasks, schedules, activity, agents, office, runs, evolution, calls
+    case today, chat, inbox, memory, tasks, schedules, activity, agents, office, sessions, runs, evolution, calls
     public var id: String { rawValue }
-    public var title: String { rawValue.capitalized }
+    public var title: String { self == .sessions ? "AI sessions" : rawValue.capitalized }
     public var symbol: String {
         switch self {
         case .today: "sun.max"
@@ -17,6 +17,7 @@ public enum Destination: String, CaseIterable, Sendable, Identifiable, Hashable 
         case .activity: "list.bullet.rectangle"
         case .agents: "person.2"
         case .office: "building.2"
+        case .sessions: "rectangle.stack"
         case .runs: "list.bullet.indent"
         case .evolution: "arrow.triangle.2.circlepath"
         case .calls: "video"
@@ -25,11 +26,12 @@ public enum Destination: String, CaseIterable, Sendable, Identifiable, Hashable 
     /// The sidebar's two groups, in the order of `allCases`, so the ⌘ digits still count down the sidebar.
     public static let everyday: [Destination] = [.today, .chat, .inbox, .memory, .tasks, .schedules]
     public static let behindTheScenes: [Destination] = allCases.filter { !everyday.contains($0) }
-    /// ⌘1 to ⌘9 for nine of the pages. Evolution, Office and Calls are reached from the sidebar.
+    /// Pages reached from the sidebar and the Go menu only.
+    private static let unnumbered: Set<Destination> = [.office, .sessions, .evolution, .calls]
+    /// ⌘1 to ⌘9 for nine of the pages.
     public var shortcutDigit: Int? {
-        let unnumbered: [Destination] = [.evolution, .office, .calls]
-        guard !unnumbered.contains(self) else { return nil }
-        let numbered = Self.allCases.filter { !unnumbered.contains($0) }
+        guard !Self.unnumbered.contains(self) else { return nil }
+        let numbered = Self.allCases.filter { !Self.unnumbered.contains($0) }
         return (numbered.firstIndex(of: self) ?? 0) + 1
     }
 }
@@ -76,6 +78,8 @@ public final class AppModel {
     /// Agents in video calls.
     public let calls: CallsStore
     public let office: OfficeStore
+    /// Sessions other AI tools left unfinished on this Mac.
+    public let inherit: InheritStore
     /// "Always ask" rules, opened from the Activity screen.
     public let askRules: AskRulesStore
     /// The Memory screen's review sheet.
@@ -172,6 +176,7 @@ public final class AppModel {
         teams = TeamsStore(client: client)
         calls = CallsStore(client: client)
         office = OfficeStore(client: client)
+        inherit = InheritStore(client: client)
         askRules = AskRulesStore(client: client)
         memoryReview = MemoryReviewStore(client: client)
         recipes = RecipesStore(client: client)
@@ -613,6 +618,7 @@ public final class AppModel {
             // The page asks who is there itself. Requests that came before it opened are fetched here.
             await approvals.load()
             await sortLiveApprovals()
+        case .sessions: await inherit.load()
         case .runs: await runs.load()
         case .evolution: await evolution.load()
         case .calls: await calls.load()
@@ -639,6 +645,18 @@ public final class AppModel {
 
     /// Opens a team's chat, with what one of its bots may be waiting on: that event came before this chat was open.
     public func openTeam(_ id: String) async {
+        await openConversation(id)
+        await sortLiveApprovals()
+    }
+
+    /// Unfinished sessions are ticked as a source of offers, but Heron may not look for them yet.
+    public var offersNeedSessions: Bool {
+        (offers.settings?.sources.contains(.sessions) ?? false) && inherit.found?.enabled == false
+    }
+
+    /// AI sessions › Continue: goes on with the session in a new conversation and opens it.
+    public func continueInherited(_ session: InheritedSession, account: String? = nil) async {
+        guard let id = await inherit.resume(session, account: account) else { return }
         await openConversation(id)
         await sortLiveApprovals()
     }

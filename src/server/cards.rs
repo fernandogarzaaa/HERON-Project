@@ -76,6 +76,14 @@ pub(super) async fn answer(st: &Arc<ServerState>, card: Card, b: Value) -> ApiRe
             if crate::risk_notice::blocks(store) {
                 return Err(ApiError(StatusCode::PRECONDITION_REQUIRED, "risk_notice_not_accepted".into()));
             }
+            // The session's own route writes the brief and picks the account. It returns the same
+            // conversation when the session is already being continued.
+            if card.kind == Kind::ContinueSession.as_str() {
+                let key = crate::proactive::session::key_of(&card).ok_or_else(|| bad("This suggestion names no session."))?;
+                let c = super::inherit::continue_session(st, key, None).await?;
+                store.answer_card(card.id, "approved", None, Some(&c.session_id))?;
+                return Ok(Json(json!({"status": "approved", "session_id": c.session_id, "run_id": c.run_id})));
+            }
             // The owner may edit the brief. Their typing does not launder the evidence it points at,
             // so the conversation is tainted either way.
             let brief = match b.get("edit").and_then(|e| e.get("text")).and_then(|t| t.as_str()).map(str::trim) {
