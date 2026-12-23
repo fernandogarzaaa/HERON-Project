@@ -21,7 +21,8 @@
   --serif:ui-serif,"New York","Iowan Old Style","Sitka Display","Sitka Text",Constantia,Charter,"Bitstream Charter",Georgia,serif;
   --sans:system-ui,-apple-system,"Segoe UI Variable Text","Segoe UI","Helvetica Neue",Inter,sans-serif;
   --mono:ui-monospace,"SF Mono","Cascadia Code",Consolas,"Liberation Mono",monospace;
-  --ease:cubic-bezier(.2,.8,.2,1);
+  /* Motion, from the design doc: fast for hover and presses, std for things arriving and leaving, slow for a change of scene. */
+  --ease:cubic-bezier(.2,.8,.2,1); --fast:.12s; --std:.22s; --slow:.36s;
   color-scheme:light dark;
 }
 @media (prefers-color-scheme:dark){:root{
@@ -61,12 +62,15 @@ body[data-heron="waiting"] .brand span{color:var(--talon-ink);font-weight:600}
 nav button::before,.new::before,.menu::before{content:"";width:17px;height:17px;flex:none;background:var(--slate);-webkit-mask:var(--i) center/contain no-repeat;mask:var(--i) center/contain no-repeat}
 .new{--i:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M12 4H5a1 1 0 0 0-1 1v14a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-7'/%3E%3Cpath d='M17 3l4 4-9 9H8v-4z'/%3E%3C/svg%3E");display:flex;align-items:center;gap:10px;margin:0 0 10px;padding:7px 10px;border:1px solid var(--line);background:var(--surface);border-radius:8px;font-weight:500;text-align:left}
 .new:hover{border-color:var(--muted)}
-nav{display:flex;flex-direction:column;gap:1px;margin:0 0 4px}
-nav button{display:flex;gap:10px;align-items:center;padding:6px 10px;border:0;background:none;border-radius:6px;text-align:left}
+nav{position:relative;display:flex;flex-direction:column;gap:1px;margin:0 0 4px}
+/* the marker for the open page glides to the one you pick */
+nav::after{content:"";position:absolute;z-index:0;inset:0 0 auto;height:var(--h,0);transform:translateY(var(--y,0));background:var(--press);border-radius:6px;pointer-events:none;transition:transform var(--std) var(--ease),height var(--std) var(--ease)}
+nav button{position:relative;z-index:1;display:flex;gap:10px;align-items:center;padding:6px 10px;border:0;background:none;border-radius:6px;text-align:left}
 nav button:hover{background:var(--hover)}
-nav button[aria-current="page"]{background:var(--press);font-weight:600}
+nav button[aria-current="page"]{font-weight:600}
 nav [data-view="chat"]{--i:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M4 5h16v11H9l-5 4z'/%3E%3C/svg%3E")}
 nav [data-view="agents"]{--i:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Ccircle cx='9' cy='8' r='3.2'/%3E%3Cpath d='M3 19a6 6 0 0 1 12 0M16 5.2a3.2 3.2 0 0 1 0 5.8M17.5 13.6A6 6 0 0 1 21 19'/%3E%3C/svg%3E")}
+nav [data-view="calls"]{--i:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Crect x='3' y='6' width='12' height='12' rx='2'/%3E%3Cpath d='M15 11l6-3.5v9L15 13'/%3E%3C/svg%3E")}
 nav [data-view="office"]{--i:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M4 20V5a1 1 0 0 1 1-1h8a1 1 0 0 1 1 1v15M14 9h5a1 1 0 0 1 1 1v10M2.5 20h19M8 8h2M8 12h2M8 16h2M17 13h.01M17 16.5h.01'/%3E%3C/svg%3E")}
 nav [data-view="onboarding"]{--i:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Ccircle cx='12' cy='12' r='9'/%3E%3Ccircle cx='12' cy='10' r='3'/%3E%3Cpath d='M6.5 18a6 6 0 0 1 11 0'/%3E%3C/svg%3E")}
 nav [data-view="awareness"]{--i:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12z'/%3E%3Ccircle cx='12' cy='12' r='3'/%3E%3C/svg%3E")}
@@ -115,6 +119,36 @@ main{display:flex;flex-direction:column;min-width:0;height:100vh;height:100dvh}
 
 /* ---------- conversation ---------- */
 .col:has(>.empty){max-width:944px}
+/* The lake on the home page: the sky follows the hour, and touching the water makes ripples. Its colours stay clear of gold and violet. */
+.lake{position:relative;height:190px;margin:0 0 20px;border-radius:14px;overflow:hidden;isolation:isolate;--sky1:#A9CDEB;--sky2:#E6F1F8;--sun:#FFFFFF;--far:#9DB9C6;--near:#6E93A0;--w1:#8FBAD0;--w2:#4F86A6;--reed:#3F6650;--bird:#5E7486;--wing:#465B6D;--pale:#EEF3F6;--dark:#22303C}
+.lake[data-sky="dawn"]{--sky1:#8FB2D6;--sky2:#F8D5C6;--sun:#FFF3EC;--far:#B9A6A8;--near:#7B828F;--w1:#DDB9B0;--w2:#6C8CA8;--reed:#4A5F55;--bird:#5B6B7D;--wing:#435264}
+.lake[data-sky="dusk"]{--sky1:#2F4A73;--sky2:#E79A84;--sun:#FFDCCB;--far:#6F6478;--near:#3E4A60;--w1:#C08078;--w2:#2C4468;--reed:#22362F;--bird:#33445A;--wing:#243347;--pale:#C9D2DC;--dark:#131D29}
+.lake[data-sky="night"]{--sky1:#0B1830;--sky2:#24466B;--sun:#E9F1F8;--far:#1D3550;--near:#132740;--w1:#234768;--w2:#0C1C34;--reed:#0B1A22;--bird:#6E88A0;--wing:#4F6A84;--pale:#C5D4E1;--dark:#0A1420}
+.lake svg{display:block;width:100%;height:100%}
+.lake .surface{cursor:pointer}
+.lake .sun{animation:sunrise 1.4s var(--ease) both}
+.lake .cloud{animation:drift 90s linear infinite alternate}
+.lake .star{animation:twinkle 4s ease-in-out infinite}
+.lake .glint{stroke-dasharray:46 120;animation:glint 9s linear infinite}
+.lake .reeds{transform-box:fill-box;transform-origin:50% 100%;animation:sway 7s ease-in-out infinite alternate}
+.lake .breath{animation:bob 5s ease-in-out infinite alternate}
+.lake .hd{transform-origin:-9px -72px;transition:transform .38s var(--ease)}
+.lake.look .hd{transform:rotate(-9deg)}
+.lake.dip .hd{transform:rotate(-100deg) scaleY(1.22)}
+.lake .lid{opacity:0;animation:blink-eye 6s linear infinite}
+.lake .ring{fill:none;stroke:#fff;stroke-width:1.6;transform-box:fill-box;transform-origin:center;animation:ringout 1.9s ease-out both}
+.lake.wait .legs .ring{stroke:var(--talon)}
+.lake .fish{opacity:0;transform-origin:0 -13px}
+.lake.catch .fish{animation:caught 1.3s linear both}
+@keyframes sunrise{from{transform:translateY(46px);opacity:0}}
+@keyframes drift{to{transform:translateX(70px)}}
+@keyframes twinkle{50%{opacity:.25}}
+@keyframes glint{to{stroke-dashoffset:-332}}
+@keyframes sway{from{transform:rotate(-1.6deg)}to{transform:rotate(2.2deg)}}
+@keyframes bob{to{transform:translateY(-1.6px)}}
+@keyframes blink-eye{0%,95.9%,99%,100%{opacity:0}96.5%,98.4%{opacity:1}}
+@keyframes ringout{from{transform:scale(.12);opacity:.85}to{transform:scale(1);opacity:0}}
+@keyframes caught{0%,75%{opacity:1;transform:none}20%,50%{transform:rotate(16deg)}35%,65%{transform:rotate(-16deg)}100%{opacity:0;transform:translateX(22px) scale(.3)}}
 .empty h2{font:600 32px/1.15 var(--serif);letter-spacing:-.01em}
 .empty>p{color:var(--ink2);margin:4px 0 22px}
 .home-grid{display:grid;grid-template-columns:1.15fr 1fr;gap:16px;align-items:start;margin:0 0 16px}
@@ -126,6 +160,10 @@ main{display:flex;flex-direction:column;min-width:0;height:100vh;height:100dvh}
 .panel li>span:first-of-type{flex:1;min-width:0}
 .panel li small{display:block;color:var(--muted);font-size:13px}
 .panel li time{flex:none;width:9.5em;color:var(--ink2);font-size:13.5px;line-height:1.7;font-variant-numeric:tabular-nums}
+.panel li.ticked{color:var(--muted);transition:color var(--std)}
+.panel li.ticked>span:first-of-type{flex:0 1 auto;margin-right:auto}
+.panel li.ticked>span:first-of-type{background:linear-gradient(currentColor,currentColor) 0 55%/100% 1.5px no-repeat;animation:strike .3s var(--ease)}
+@keyframes strike{from{background-size:0 1.5px}}
 .panel p{margin:0;color:var(--ink2);font-size:14px}
 .panel p+.link{margin-top:4px}
 .link{border:0;background:none;padding:0;color:var(--slate);font-size:14px;text-align:left}
@@ -207,6 +245,14 @@ td select{padding:4px 8px;border:1px solid var(--line);border-radius:6px;backgro
 #team:not([hidden]){padding-top:0;padding-bottom:0;position:sticky;top:0;z-index:2;background:var(--paper)}
 #team:not([hidden])+#thread{padding-top:0}
 @media (max-width:760px){#team:not([hidden]){position:static}}
+.heard{list-style:none!important;margin:10px 0!important;padding:0 0 0 12px!important;border-left:2px solid var(--outside,var(--line));max-height:320px;overflow:auto;overscroll-behavior:contain}
+.heard li{padding:3px 0;overflow-wrap:anywhere}
+.heard b{font-weight:600}
+.heard .own{color:var(--slate)}
+.src .inline{margin-bottom:0}
+.src pre.cmd{margin:8px 0;padding:9px 11px;background:var(--paper);border:1px solid var(--line);border-radius:6px;font:13px/1.5 var(--mono);white-space:pre-wrap;overflow-wrap:anywhere;user-select:all}
+.src summary{cursor:pointer;font-weight:600}
+.src .notes{white-space:pre-wrap;overflow-wrap:anywhere;margin:8px 0}
 .src textarea,#t-goal{width:100%;padding:8px 11px;border:1px solid var(--line);border-radius:8px;background:var(--surface);resize:vertical}
 .src .field{margin-bottom:10px}
 .page #t-new{margin-top:20px}
@@ -350,6 +396,7 @@ td.m{font:12.5px/1.5 var(--mono)}
   .composer textarea,.field input,.field select,.field textarea,.inline input,.inline select{font-size:16px}
   .col{padding:20px 16px 32px}
   .empty h2{font-size:28px}
+  .lake{height:140px;margin-bottom:16px}
   .home-grid{grid-template-columns:1fr}
   .prep{flex-wrap:wrap}
   .prep .btn{width:100%;min-height:42px}
@@ -395,11 +442,24 @@ h1,h2,h3{text-wrap:balance}
 td,.meta,.note,#hint,.usage{font-variant-numeric:tabular-nums}
 .rail,#v-chat{overscroll-behavior:contain}
 .btn,.ghost,.modes button,.rail button,.starters button{transition:background-color .15s ease,border-color .15s ease,color .15s ease,transform .1s ease}
+/* pressing a main button drops a ring into it, like the avatar's */
+.btn{position:relative;overflow:hidden}
+.drop{position:absolute;width:10px;height:10px;margin:-5px 0 0 -5px;border-radius:50%;box-shadow:0 0 0 1.5px currentColor;pointer-events:none;animation:drop .6s ease-out both}
+@keyframes drop{from{transform:scale(0);opacity:.7}to{transform:scale(16);opacity:0}}
+.page>.col{animation:arrive var(--std) var(--ease)}
+@keyframes arrive{from{opacity:0;transform:translateY(var(--from,8px))}}
+.count.bump{animation:bump .42s var(--ease)}
+@keyframes bump{40%{transform:scale(1.35)}}
+.check:checked{animation:tick .28s var(--ease)}
+@keyframes tick{0%{transform:scale(.7)}60%{transform:scale(1.15)}}
 .btn:active:not(:disabled),.ghost:active,.starters button:active{transform:scale(.97)}
 .composer{padding-bottom:max(16px,env(safe-area-inset-bottom))}
 /* new things arrive gently instead of popping in */
 @keyframes rise{from{opacity:0;transform:translateY(6px)}to{opacity:1;transform:none}}
 .you,.prose,.step,.ask,.fail,.turn>.note,.acts{animation:rise .2s ease-out both}
+/* an approval rings twice when it arrives, then stays still while you read it */
+.ask{animation:rise .2s ease-out both,call 1.1s ease-out .2s 2}
+@keyframes call{from{box-shadow:0 0 0 0 color-mix(in srgb,var(--talon) 55%,transparent)}to{box-shadow:0 0 0 14px transparent}}
 /* waiting for the model */
 .thinking{display:flex;align-items:center;gap:8px;color:var(--muted);font-size:13.5px;margin:6px 0 10px;min-height:22px}
 .thinking i{width:6px;height:6px;border-radius:50%;background:var(--slate);opacity:.35;animation:pulse 1.2s ease-in-out infinite}
@@ -444,6 +504,7 @@ td,.meta,.note,#hint,.usage{font-variant-numeric:tabular-nums}
   <nav aria-label="Sections">
     <button data-view="chat" aria-current="page">Conversation <span class="count" id="wait-n" hidden></span></button>
     <button data-view="agents">Agents</button>
+    <button data-view="calls">Calls</button>
     <button data-view="office">Office</button>
     <button data-view="onboarding">Getting to know you</button>
     <button data-view="awareness">Awareness <span class="count" id="offers-n" hidden></span></button>
@@ -511,6 +572,40 @@ td,.meta,.note,#hint,.usage{font-variant-numeric:tabular-nums}
     </form>
   </div></section>
 
+  <section class="view page" id="v-calls" hidden><div class="col">
+    <h2>Calls</h2>
+    <p>Send an agent to a Google Meet, Microsoft Teams or Zoom call. Everyone there sees that it is an AI and that it is listening. It answers when someone says its name, and brings you notes.</p>
+    <div id="c-live" aria-live="off"></div>
+    <form class="src" id="c-join">
+      <h4>Send an agent to a call</h4>
+      <div class="grid2">
+        <label class="field"><span>Call link</span><input id="c-link" type="url" placeholder="https://meet.google.com/…" autocomplete="off"></label>
+        <label class="field"><span>Agent</span><select id="c-agent"></select></label>
+      </div>
+      <label class="field"><span>What it should know or do there</span><textarea id="c-brief" rows="3" placeholder="e.g. Listen for the launch date. If they ask, we can deliver in March."></textarea><small>It may repeat this to the people in the call. It takes nothing else of yours with it: no memory, files or chats. The AI model it runs on reads what is said.</small></label>
+      <button class="btn" id="c-go">Join the call</button>
+      <div class="fail" id="c-err" role="alert" hidden></div>
+    </form>
+    <h3 class="part">Past calls</h3>
+    <div id="c-past"></div>
+    <h3 class="part" id="c-server-h">Your meeting server</h3>
+    <form class="src" id="c-server">
+      <p class="st" id="c-status" role="status"></p>
+      <div id="c-how">
+        <p>Agents join through Attendee, a program that runs on your own computer with Docker, so there is no meeting service to pay or to trust. Setting it up takes one command, and up to half an hour the first time.</p>
+        <button type="button" class="btn quiet" id="c-setup">Show the command</button>
+        <div id="c-cmd" hidden><p>Open Docker Desktop, then paste this in Terminal. When it says it is ready, press Connect.</p><pre class="cmd"></pre><button type="button" class="btn quiet">Copy</button></div>
+      </div>
+      <details id="c-manual"><summary>It runs on another computer</summary>
+        <div class="grid2" style="margin-top:10px">
+          <label class="field"><span>Address</span><input id="c-address" type="url" autocomplete="off"></label>
+          <label class="field"><span>Key</span><input id="c-key" type="password" autocomplete="off" placeholder="Leave empty to keep the saved one"></label>
+        </div>
+      </details>
+      <button class="btn" style="margin-top:12px">Connect</button>
+      <div class="fail" id="c-server-err" role="alert" hidden></div>
+    </form>
+  </div></section>
   <section class="view" id="v-office" hidden>
     <div id="o-room"><p class="o-note" id="o-note" role="status"></p></div>
     <aside id="o-side" aria-label="The chosen agent" hidden>
@@ -862,12 +957,53 @@ async function renderRuns() {
 
 // ----- rendering a conversation -----
 const AVATAR = $('.brand .av');
+const still = matchMedia('(prefers-reduced-motion:reduce)');
+// The home page's picture: a heron on a lake. The sky follows the hour, the heron looks when the water moves,
+// and it catches a fish when you finish a task. It says nothing the page doesn't say in words, so it is hidden from screen readers.
+function lake(hour) {
+  const box = el('div', 'lake'); box.setAttribute('aria-hidden', 'true');
+  const sky = hour < 5 || hour >= 21 ? 'night' : hour < 9 ? 'dawn' : hour < 17 ? 'day' : 'dusk'; box.dataset.sky = sky;
+  const up = sky === 'night' ? [250, 66] : [140 + Math.max(0, hour - 5) * 26, 62 + Math.abs(hour - 13) * 5];
+  const stars = sky === 'night' ? [[60, 30], [130, 62], [190, 24], [340, 40], [402, 74], [470, 26], [548, 52], [720, 28], [792, 60], [860, 34]].map(([x, y], i) => `<circle class="star" cx="${x}" cy="${y}" r="${i % 3 ? 1.1 : 1.7}" fill="#fff" style="animation-delay:-${i * .7}s"/>`).join('') : '';
+  const reeds = (x, n, d) => `<g class="reeds" style="animation-delay:-${d}s">` + Array.from({ length: n }, (_, i) => { const h = 58 + (i * 37 % 46), bx = x + i * 9, tip = bx + (i % 2 ? 7 : -5); return `<path d="M${bx} 222Q${bx} ${222 - h / 2} ${tip} ${222 - h}" fill="none" stroke="var(--reed)" stroke-width="2.4" stroke-linecap="round"/>` + (i % 2 ? `<path d="M${tip} ${222 - h}v14" stroke="var(--reed)" stroke-width="6" stroke-linecap="round"/>` : ''); }).join('') + '</g>';
+  const bird = `<g class="breath"><path d="M26-49C40-46 52-38 60-30 44-32 30-36 22-42Z" fill="var(--wing)"/><path d="M-18-72C-16-88 8-90 25-77 39-66 49-54 55-42 38-41 14-41 1-46-11-51-19-60-18-72Z" fill="var(--bird)"/>
+    <path d="M-6-77C12-84 28-72 50-43 30-45 6-50-6-77Z" fill="var(--wing)"/><path d="M-16-66c0 9 3 16 8 22M-12-62c1 7 4 12 9 16" fill="none" stroke="var(--pale)" stroke-width="1.6" stroke-linecap="round"/>
+    <g class="hd"><path d="M-9-72C-27-80-30-93-17-102-5-110-8-124-21-127" fill="none" stroke="var(--pale)" stroke-width="8.5" stroke-linecap="round"/>
+      <path d="M-28-131.500C-24-137-13-136-9-129-12-122-24-121-29-125Z" fill="var(--pale)"/><path d="M-27-132C-20-138-8-135 14-123 2-126-8-127-18-129Z" fill="var(--dark)"/><path d="M-28-131-64-122.500-28-124.500Z" fill="#D98A5B"/><g transform="translate(-58 -122)"><path class="fish" d="M0-13Q-8-3 0 9L-6 17H6L0 9Q8-3 0-13Z" fill="var(--pale)" stroke="var(--wing)" stroke-width="1.2"/></g>
+      <circle cx="-23" cy="-128.500" r="1.7" fill="var(--dark)"/><circle class="lid" cx="-23" cy="-128.500" r="2.3" fill="var(--pale)"/></g></g>`;
+  box.innerHTML = `<svg viewBox="0 0 900 220" preserveAspectRatio="xMaxYMax slice"><defs><linearGradient id="lk-s" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="var(--sky1)"/><stop offset="1" stop-color="var(--sky2)"/></linearGradient><linearGradient id="lk-w" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="var(--w1)"/><stop offset="1" stop-color="var(--w2)"/></linearGradient></defs>
+    <rect width="900" height="150" fill="url(#lk-s)"/>${stars}<g class="sun"><circle cx="${up[0]}" cy="${up[1]}" r="34" fill="var(--sun)" opacity=".22"/><circle cx="${up[0]}" cy="${up[1]}" r="19" fill="var(--sun)"/></g>
+    ${sky === 'night' ? '' : '<g class="cloud" fill="#fff" opacity=".55"><path d="M300 62q10-18 30-10 12-16 32-4 22-4 24 14z"/><path d="M96 88q8-12 22-7 10-11 24-2 15-2 16 9z" opacity=".7"/></g>'}
+    <path d="M0 132Q90 92 190 122T400 112 610 124 900 100V152H0Z" fill="var(--far)"/><path d="M0 142Q120 118 260 138T560 136 900 126V152H0Z" fill="var(--near)"/>
+    <g class="surface"><rect y="148" width="900" height="72" fill="url(#lk-w)"/><g transform="translate(655 172) scale(1 -.42)" opacity=".2"><path d="M-18-72C-16-88 8-90 25-77 39-66 49-54 60-32L4-42V0H-2V-46C-14-52-19-60-18-72Z" fill="var(--dark)"/></g>
+      ${[[158, 0, .5], [170, 60, .35], [186, 20, .28], [204, 110, .2]].map(([y, o, a], i) => `<path class="glint" d="M-${o} ${y}H960" stroke="#fff" stroke-width="1.6" stroke-linecap="round" opacity="${a}" style="animation-duration:${11 + i * 4}s"/>`).join('')}</g>
+    <g class="rings" pointer-events="none"></g><g class="legs" pointer-events="none"></g>
+    <g transform="translate(655 172)" pointer-events="none"><path d="M-1 0 1-24-1-48M9 0 12-23 9-47" fill="none" stroke="var(--dark)" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/>${bird}</g>
+    <g pointer-events="none">${reeds(812, 9, 0)}${reeds(20, 6, 3)}</g></svg>`;
+  const svg = box.firstChild, ring = (x, y, w, where = '.rings') => { if (still.matches || document.hidden || !box.isConnected) return; const e = document.createElementNS('http://www.w3.org/2000/svg', 'ellipse'); for (const [k, v] of Object.entries({ class: 'ring', cx: x, cy: y, rx: w, ry: w * .24 })) e.setAttribute(k, v); e.onanimationend = () => e.remove(); $(where, box).append(e); };
+  const at = ev => { const m = svg.getScreenCTM(), q = new DOMPoint(ev.clientX, ev.clientY).matrixTransform(m.inverse()); return [q.x, q.y]; };
+  let last = 0, looking; const look = () => { box.classList.add('look'); clearTimeout(looking); looking = setTimeout(() => box.classList.remove('look'), 1400); };
+  $('.surface', box).onpointermove = ev => { if (ev.timeStamp - last < 140) return; last = ev.timeStamp; const [x, y] = at(ev); ring(x, y, 26); look(); };
+  $('.surface', box).onpointerdown = ev => { const [x, y] = at(ev); ring(x, y, 80); setTimeout(() => ring(x, y, 50), 220); look(); };
+  // Rings spread from the heron's legs now and then. They are gold while something is waiting for the owner.
+  const legs = setInterval(() => { if (!box.isConnected) return clearInterval(legs); box.classList.toggle('wait', !$('#wait-n').hidden); ring(659, 172, 44, '.legs'); }, 2600);
+  box.fish = () => { if (still.matches) return; box.classList.remove('dip', 'catch'); void box.offsetWidth; box.classList.add('dip');
+    setTimeout(() => { box.classList.add('catch'); ring(588, 173, 60); }, 300); setTimeout(() => { box.classList.remove('dip'); ring(588, 173, 90); }, 480); setTimeout(() => box.classList.remove('catch'), 1650); };
+  return box;
+}
+// A ring where a main button was pressed.
+document.addEventListener('pointerdown', e => {
+  const b = e.target.closest?.('.btn:not(.quiet):not(:disabled)'); if (!b || still.matches) return;
+  const r = b.getBoundingClientRect(), d = el('i', 'drop'); d.style.left = e.clientX - r.left + 'px'; d.style.top = e.clientY - r.top + 'px'; d.onanimationend = () => d.remove(); b.append(d);
+});
+// A count that goes up gives a small hop, so new work is noticed without a sound.
+document.querySelectorAll('.count').forEach(c => { let was = Number(c.textContent) || 0; c.onanimationend = () => c.classList.remove('bump'); new MutationObserver(() => { const now = c.hidden ? 0 : Number(c.textContent) || 0; if (now > was) c.classList.add('bump'); was = now; }).observe(c, { childList: true, characterData: true, subtree: true, attributes: true, attributeFilter: ['hidden'] }); });
 // The first thing you see: the day, what is waiting for you, and a place to start.
 function showEmpty() {
   thread.replaceChildren();
   const box = el('div', 'empty'), hour = new Date().getHours();
   const hello = el('h2', '', hour < 12 ? 'Good morning.' : hour < 18 ? 'Good afternoon.' : 'Good evening.'), sum = el('p', '', new Date().toLocaleDateString([], { weekday: 'long', day: 'numeric', month: 'long' }));
-  box.append(hello, sum);
+  box.append(lake(hour), hello, sum);
   api('/profile').then(p => { const name = (p.text || '').match(/^The user's name is ([^\s.,]+)/m)?.[1]; if (name) hello.textContent = hello.textContent.replace(/\.$/, `, ${name}.`); }).catch(() => {});
   const banner = (text, ...buttons) => { const c = el('div', 'connect'); c.append(el('p', '', text), ...buttons); box.append(c); };
   const connect = cls => { const b = el('button', cls, 'Connect a model'); b.onclick = () => show('settings'); return b; };
@@ -1162,16 +1298,21 @@ $('#undo').onclick = () => undoLast(false);
 $('#modes').onclick = async e => { const m = e.target.dataset.mode; if (!m) return; if (m === 'yolo' && !confirm('Unrestricted means Heron changes files and runs commands without asking. Continue?')) return; await api('/mode', { method: 'POST', body: { mode: m } }); refreshState(); };
 
 // ----- views -----
-const loaders = { agents: loadAgents, office: loadOffice, onboarding: loadOnboarding, awareness: loadAwareness, memory: loadMemory, tasks: loadTasks, reminders: loadReminders, activity: loadActivity, settings: loadSettings, usage: loadUsage };
+const loaders = { agents: loadAgents, office: loadOffice, calls: loadCalls, onboarding: loadOnboarding, awareness: loadAwareness, memory: loadMemory, tasks: loadTasks, reminders: loadReminders, activity: loadActivity, settings: loadSettings, usage: loadUsage };
 function show(name) {
   if (name !== 'office') closeOffice();
   document.querySelectorAll('.view').forEach(v => v.hidden = v.id !== 'v-' + name);
   const section = name === 'chat' && team ? 'agents' : name;
-  document.querySelectorAll('nav button').forEach(b => b.dataset.view === section ? b.setAttribute('aria-current', 'page') : b.removeAttribute('aria-current'));
+  const order = [...document.querySelectorAll('nav button')], was = order.findIndex(b => b.getAttribute('aria-current')), to = order.findIndex(b => b.dataset.view === section);
+  $('main').style.setProperty('--from', to < was ? '-8px' : '8px');
+  order.forEach(b => b.dataset.view === section ? b.setAttribute('aria-current', 'page') : b.removeAttribute('aria-current'));
   $('#composer').hidden = name !== 'chat'; $('#modes').hidden = name !== 'chat'; $('#undo').hidden = name !== 'chat' || !current;
   $('#title').textContent = name === 'chat' ? curTitle : '';
   document.body.classList.remove('nav-open'); loaders[name]?.().catch(e => alert(e.message));
 }
+// Keeps the gliding marker on the open page, also when a count or a new font size moves the rows.
+function marker() { const b = $('nav [aria-current]'), n = $('nav'); if (b) { n.style.setProperty('--y', b.offsetTop + 'px'); n.style.setProperty('--h', b.offsetHeight + 'px'); } }
+new ResizeObserver(marker).observe($('nav')); new MutationObserver(marker).observe($('nav'), { subtree: true, attributeFilter: ['aria-current', 'hidden'] });
 document.querySelector('nav').onclick = e => { const b = e.target.closest('button'); if (b) show(b.dataset.view); };
 const row = (body, meta, onDelete, delLabel) => { const li = el('li'); const b = el('div', 'body'); typeof body === 'string' ? b.append(body) : b.append(...body); if (meta) b.append(el('span', 'meta', meta)); li.append(b); if (onDelete) { const x = el('button', 'x', delLabel || 'Remove'); x.onclick = onDelete; li.append(x); } return li; };
 const blank = (list, text) => { const li = el('li', 'blank', text); list.append(li); };
@@ -1311,6 +1452,69 @@ $('#m-add').onsubmit = async e => { e.preventDefault(); const err = $('#m-err');
   const body = { name: $('#m-name').value.trim() || $('#m-kind').selectedOptions[0].textContent.replace(/ \(.*/, ''), provider: kind === 'cli' ? id : p.provider, model: $('#m-model').value.trim(), base_url: kind === 'cli' ? '' : $('#m-url').value.trim(), separate_login: $('#m-separate').checked, ...(kind === 'key' && $('#m-key').value ? { key: $('#m-key').value } : {}) };
   try { await api('/accounts', { method: 'POST', body }); for (const f of ['name', 'model', 'key']) $('#m-' + f).value = ''; ag.picked = null; await loadAgents(); } catch (er) { say(err, er.message); } };
 
+// ----- calls -----
+const cl = { cards: new Map(), past: '', timer: null, address: '' };
+const phases = { joining: 'On its way in', listening: 'In the call, listening', leaving: 'Leaving', finishing: 'Writing the notes' };
+async function loadCalls(again) {
+  clearTimeout(cl.timer);
+  const [d, a] = await Promise.all([api('/calls'), again ? null : api('/agents')]);
+  if (a) { const sel = $('#c-agent'), was = sel.value; sel.replaceChildren(...a.map(x => option(x.id, x.name, was))); }
+  const live = d.calls.filter(c => !['done', 'failed'].includes(c.phase));
+  for (const [id, card] of cl.cards) if (!live.some(c => c.id === id)) { card.box.remove(); cl.cards.delete(id); }
+  for (const c of live) showCall(c);
+  const past = d.calls.filter(c => ['done', 'failed'].includes(c.phase)), mark = JSON.stringify(past);
+  if (mark !== cl.past) { cl.past = mark; const box = $('#c-past'); box.replaceChildren(...past.map(pastCall)); if (!past.length) box.append(el('p', 'blank', 'No calls yet. Notes and suggested tasks appear here after each one.')); }
+  if (d.server.address !== cl.address) { cl.address = d.server.address; $('#c-address').value = d.server.address; }
+  // The server comes first until there is one, and last after that. Moving it only on a change keeps the focus.
+  const place = d.server.has_key ? 'last' : 'first'; if (cl.place !== place) { cl.place = place; const parts = [$('#c-server-h'), $('#c-server')]; place === 'first' ? $('#c-live').after(...parts) : $('#c-past').after(...parts); }
+  $('#c-how').hidden = d.server.has_key; if (!cl.checked) say($('#c-status'), d.server.has_key ? `Connected to ${d.server.address}.` : 'Not set up yet.');
+  // Look again only while there is something to follow and the screen is open.
+  if (live.length && !$('#v-calls').hidden) cl.timer = setTimeout(() => { if (!$('#v-calls').hidden) loadCalls(true).catch(lookAgain); }, 2500);
+}
+// Heron did not answer: try once more a little later.
+function lookAgain() { cl.timer = setTimeout(() => { if (!$('#v-calls').hidden) loadCalls(true).catch(lookAgain); }, 5000); }
+function heard(l) { const li = el('li', l.own ? 'own' : ''); li.append(el('b', '', l.speaker + (l.how === 'written' ? ' (chat)' : '') + ': '), l.text); return li; }
+function showCall(c) {
+  let card = cl.cards.get(c.id);
+  if (!card) {
+    const box = el('div', 'src on'), st = el('p', 'st'), note = el('p', 'st'), lines = el('ul', 'heard'), form = el('form', 'inline'), text = el('input'), err = el('div', 'fail'), off = el('button', 'btn quiet stop', 'Leave the call');
+    box.setAttribute('role', 'group'); box.setAttribute('aria-label', `${c.agent_name} in a ${c.place} call`); lines.tabIndex = 0; lines.setAttribute('aria-label', 'What is said in the call'); err.hidden = true; err.setAttribute('role', 'alert');
+    text.placeholder = `Have ${c.agent_name} say something`; text.setAttribute('aria-label', text.placeholder); text.maxLength = 1000; off.type = 'button';
+    form.append(text, el('button', 'btn', 'Say it'), off); box.append(el('h4', '', `${c.agent_name} · ${c.place}`), st, note, lines, form, err); $('#c-live').append(box);
+    form.onsubmit = async e => { e.preventDefault(); const words = text.value.trim(); if (!words) return; say(err, ''); const b = form.querySelector('.btn'); b.disabled = true; try { await api(`/calls/${c.id}/say`, { method: 'POST', body: { text: words } }); text.value = ''; await loadCalls(); } catch (er) { say(err, er.message); } b.disabled = false; };
+    off.onclick = async () => { off.disabled = true; say(err, ''); try { await api(`/calls/${c.id}/leave`, { method: 'POST', body: {} }); await loadCalls(); } catch (er) { say(err, er.message); off.disabled = false; } };
+    card = { box, st, note, lines, form, off, seen: '' }; cl.cards.set(c.id, card);
+  }
+  card.st.textContent = `${phases[c.phase]}. Shown there as “${c.shown_name}”.`; say(card.note, c.note); card.off.disabled = !['joining', 'listening'].includes(c.phase);
+  card.form.querySelector('.btn').disabled = c.phase !== 'listening';
+  const mark = JSON.stringify(c.lines); if (mark === card.seen) return; card.seen = mark; card.lines.hidden = !c.lines.length;
+  const end = card.lines.scrollHeight - card.lines.scrollTop - card.lines.clientHeight < 40; card.lines.replaceChildren(...c.lines.map(heard)); if (end) card.lines.scrollTop = card.lines.scrollHeight;
+}
+function pastCall(c) {
+  const box = el('div', 'src'), err = el('div', 'fail'); err.hidden = true; err.setAttribute('role', 'alert');
+  const act = (b, path) => { b.onclick = async () => { b.disabled = true; say(err, ''); try { await api(`/calls/${c.id}/${path}`, { method: 'POST', body: {} }); await loadCalls(); } catch (er) { say(err, er.message); b.disabled = false; } }; return b; };
+  box.append(el('h4', '', `${c.agent_name} · ${c.place}`), el('p', 'st', `${fmtTime(c.started_at)}${c.phase === 'failed' ? '. It did not take part.' : ''}${c.note ? ' ' + c.note : ''}`));
+  if (c.notes) box.append(el('p', 'notes', c.notes));
+  if (c.suggestions.length) { const ul = el('ul', 'list'); ul.style.paddingLeft = 0; c.suggestions.forEach((s, i) => { const li = el('li'); li.append(el('div', 'body', s.text)); if (s.task != null) li.append(el('span', 'meta', 'On your list')); else { const b = act(el('button', 'btn quiet', 'Add task'), 'tasks/' + i); b.setAttribute('aria-label', `Add task: ${s.text}`); li.append(b); } ul.append(li); }); box.append(el('b', '', 'Suggested tasks'), ul); }
+  if (c.meeting_id) {
+    const d = el('details'), ul = el('ul', 'heard'); d.append(el('summary', '', 'What was said'), ul); d.ontoggle = async () => { if (!d.open || ul.childElementCount) return; try { ul.replaceChildren(...(await api('/calls/' + c.id)).lines.map(heard)); } catch (er) { say(err, er.message); } }; box.append(d);
+    if (!c.notes) box.append(act(el('button', 'btn quiet', 'Write the notes again'), 'notes'));
+    if (!c.server_copy_deleted) box.append(el('small', '', 'Your meeting server still has its own copy of this call.'));
+  }
+  box.append(err); return box;
+}
+$('#c-join').onsubmit = async e => { e.preventDefault(); const err = $('#c-err'), go = $('#c-go'); say(err, ''); go.disabled = true;
+  try { await api('/calls', { method: 'POST', body: { link: $('#c-link').value.trim(), agent_id: $('#c-agent').value, brief: $('#c-brief').value.trim() } }); $('#c-link').value = $('#c-brief').value = ''; } catch (er) { say(err, er.message); }
+  go.disabled = false; loadCalls().catch(() => {}); };
+$('#c-setup').onclick = async () => { try { const { command } = await api('/calls/server/setup', { method: 'POST', body: {} }); $('#c-cmd').hidden = false; $('#c-cmd pre').textContent = command; } catch (er) { say($('#c-server-err'), er.message); } };
+$('#c-cmd button').onclick = async e => { try { await navigator.clipboard.writeText($('#c-cmd pre').textContent); e.target.textContent = 'Copied'; } catch (er) { getSelection().selectAllChildren($('#c-cmd pre')); } };
+$('#c-server').onsubmit = async e => { e.preventDefault(); const err = $('#c-server-err'), st = $('#c-status'); say(err, ''); say(st, 'Checking…');
+  try {
+    if ($('#c-manual').open) await api('/calls/server', { method: 'POST', body: { address: $('#c-address').value.trim(), ...($('#c-key').value ? { key: $('#c-key').value.trim() } : {}) } });
+    const r = await api('/calls/server/check', { method: 'POST', body: {} }); $('#c-key').value = ''; cl.checked = true; say(st, r.ready ? `Connected to ${r.server.address}. It answers.` : 'Not connected.'); say(err, r.note);
+  } catch (er) { say(st, 'Not connected.'); say(err, er.message); }
+  loadCalls().catch(() => {}); };
+
 // ----- onboarding -----
 const SOURCES = {
   computer: { title: 'This computer', off: 'Heron looks at your system, time zone, installed tools and the names of your folders. Nothing is opened.', action: 'Look around', fields: [] },
@@ -1400,7 +1604,9 @@ async function renderToday(box, sum) {
   else cal.append(el('p', '', 'Nothing on your calendar.'), link('Connect or check your calendar', 'onboarding'));
   if (t.due_tasks.length) { const ul = el('ul');
     for (const d of t.due_tasks) { const li = el('li'), cb = el('input', 'check'); cb.type = 'checkbox'; cb.setAttribute('aria-label', 'Done: ' + d.title);
-      cb.onchange = async () => { cb.disabled = true; try { await api('/tasks/' + d.id, { method: 'POST', body: { status: 'done' } }); } catch (e) { alert(e.message); } renderToday(box, sum); };
+      cb.onchange = async () => { cb.disabled = true;
+        try { await api('/tasks/' + d.id, { method: 'POST', body: { status: 'done' } }); if (!still.matches) { li.classList.add('ticked'); $('.lake', thread)?.fish(); await new Promise(r => setTimeout(r, 1000)); } } catch (e) { alert(e.message); }
+        if (box.isConnected) renderToday(box, sum); };
       li.append(cb, el('span', '', d.title), dueTag(d.due)); ul.append(li); }
     due.append(ul); }
   else due.append(el('p', '', t.open_tasks ? `Nothing is due. ${n(t.open_tasks, 'task is', 'tasks are')} open.` : 'Nothing is due.'), link(t.open_tasks ? 'See your tasks' : 'Add a task', 'tasks'));
@@ -1635,6 +1841,7 @@ $('#settings').onsubmit = async e => { e.preventDefault(); const err = $('#s-err
 // away again when the page changes, so it costs nothing the rest of the time.
 let office = null, oData = { agents: [], board: null }, oPicked = null, oTurn = null, oEdit = null, oStream = null, oTimer = null, oLast = 0, oLoading = null, oAsked = '', oVoice = {}, oSave = null;
 const oVerb = { shell: 'Running a command', read_file: 'Reading', write_file: 'Writing', edit_file: 'Editing', create_document: 'Writing', create_slides: 'Making slides', list_dir: 'Looking in', search_files: 'Searching files', find_files: 'Looking for files', web_fetch: 'Reading a web page', web_search: 'Searching the web', remember: 'Making a note', recall: 'Checking memory', delegate: 'Working with a helper', schedule_add: 'Setting a reminder', use_skill: 'Using a skill' };
+const heardAs = { speaking: 'Speaking', listening: 'Listening to you' };
 function officeDoing(a) {
   if (a.state === 'waiting') return a.tool ? askTitleOf(a.tool).replace(/^Heron wants/, 'Wants') : 'Has a question for you';
   if (a.state !== 'working') return '';
@@ -1683,12 +1890,12 @@ document.addEventListener('visibilitychange', () => { if (!office) return; if (d
 const oAgent = () => oData.agents.find(a => a.id === oPicked);
 function drawOffice() {
   if (!office) return;
-  office.update({ agents: oData.agents.map(a => { const v = oVoice[a.id], heard = v === 'speaking' ? 'talking' : v === 'listening' ? 'listening' : null; return { ...a, doing: heard ? (heard === 'talking' ? 'Speaking' : '') : officeDoing(a), state: a.state === 'waiting' ? 'waiting' : heard || a.state, team: a.team ? a.session_id : null }; }), board: oData.board });
+  office.update({ agents: oData.agents.map(a => { const v = oVoice[a.id], heard = v === 'speaking' ? 'talking' : v === 'listening' ? 'listening' : null; return { ...a, voice: a.state === 'waiting' ? null : heard && v, doing: a.state === 'waiting' || !heard ? officeDoing(a) : heardAs[v], state: a.state === 'waiting' ? 'waiting' : heard || a.state, team: a.team ? a.session_id : null }; }), board: oData.board });
   if (oPicked && !oAgent()) pickAgent(null); else if (oPicked) drawPicked();
 }
 function drawPicked() {
-  const a = oAgent(), said = { idle: 'Free right now.', listening: 'With the team, waiting for their turn.', thinking: 'Thinking.', talking: 'Writing a reply.', done: 'Just finished.', error: 'Stopped by a problem. The chat says what happened.' };
-  $('#o-doing').textContent = (said[a.state] || officeDoing(a) + '.') + (a.outside ? ' Has read content from outside, so check what it asks for.' : '');
+  const a = oAgent(), v = a.state !== 'waiting' && heardAs[oVoice[a.id]], said = { idle: 'Free right now.', listening: 'With the team, waiting for their turn.', thinking: 'Thinking.', talking: 'Writing a reply.', done: 'Just finished.', error: 'Stopped by a problem. The chat says what happened.' };
+  $('#o-doing').textContent = (v ? v + '.' : said[a.state] || officeDoing(a) + '.') + (a.outside ? ' Has read content from outside, so check what it asks for.' : '');
   $('#o-open').hidden = !a.session_id; drawAsk(a);
 }
 // The request itself, with the same card as in the chat: everything it would do is shown before the buttons.

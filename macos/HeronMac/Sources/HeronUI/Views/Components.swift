@@ -94,6 +94,7 @@ public struct HButtonStyle: ButtonStyle {
         let kind: HButtonKind
         @Environment(\.heronTheme) private var theme
         @Environment(\.isEnabled) private var enabled
+        @Environment(\.accessibilityReduceMotion) private var reduceMotion
         @State private var hovering = false
 
         var body: some View {
@@ -117,6 +118,7 @@ public struct HButtonStyle: ButtonStyle {
                 .brightness(hovered && (kind == .primary || kind == .danger) ? 0.05 : 0)
                 .underline(hovered && kind == .link)
                 .opacity(enabled ? 1 : 0.45)
+                .scaleEffect(pressed && kind != .link && !reduceMotion ? 0.97 : 1)
                 .animation(Motion.fast, value: pressed)
                 .animation(Motion.fast, value: hovering)
                 .contentShape(Rectangle())

@@ -8,6 +8,8 @@ public protocol CoreClientProtocol: Sendable {
     func evolution(_ request: EvolutionRequest) async throws -> Data
     /// Bot teams and the model accounts they run on (`TeamRequest` names the routes).
     func teams(_ request: TeamRequest) async throws -> Data
+    /// Agents in video calls (`CallRequest` names the routes).
+    func calls(_ request: CallRequest) async throws -> Data
     /// The agents' office and their looks.
     func office(_ request: OfficeRequest) async throws -> Data
     /// What the endpoint line said. `backgroundOwner == false` shows the "another Heron" banner.
@@ -172,6 +174,8 @@ public protocol CoreClientProtocol: Sendable {
     /// `DELETE /api/oauth/{provider}/accounts/{id}`: signs one account out and forgets what came from it.
     func disconnectOAuth(provider: OAuthProviderID, accountID: String) async throws -> DisconnectResult
     func usage() async throws -> UsageReport                                // GET /api/usage
+    /// Turns AXIOM, the token saver, on or off, and returns the report as the core now has it.
+    func setAxiom(_ enabled: Bool) async throws -> UsageReport              // POST /api/usage
 
     // Sandbox
     func toolchain() async throws -> ToolchainStatus                         // GET /api/toolchain
@@ -309,4 +313,8 @@ public extension CoreClientProtocol {
     func sendWhileBusy(sessionID: String, message: String, when: WaitingMessage.When) async throws -> BusySend { throw CoreError.sessionBusy }
     func releaseWaiting(sessionID: String, id: String, when: WaitingMessage.When) async throws { throw CoreError.notFound }
     func removeWaiting(sessionID: String, id: String) async throws -> String { throw CoreError.notFound }
+
+    func calls(_ request: CallRequest) async throws -> Data {
+        throw CoreError.failed("This client does not support video calls.")
+    }
 }

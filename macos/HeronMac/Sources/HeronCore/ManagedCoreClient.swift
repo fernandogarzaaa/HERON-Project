@@ -118,6 +118,7 @@ public final class ManagedCoreClient: CoreClientProtocol, @unchecked Sendable {
     public func evolution(_ request: EvolutionRequest) async throws -> Data { try await current().evolution(request) }
     public func office(_ request: OfficeRequest) async throws -> Data { try await current().office(request) }
     public func teams(_ request: TeamRequest) async throws -> Data { try await current().teams(request) }
+    public func calls(_ request: CallRequest) async throws -> Data { try await current().calls(request) }
 
     public func sendWhileBusy(sessionID: String, message: String, when: WaitingMessage.When) async throws -> BusySend {
         try await current().sendWhileBusy(sessionID: sessionID, message: message, when: when)
@@ -244,6 +245,7 @@ public final class ManagedCoreClient: CoreClientProtocol, @unchecked Sendable {
         try await current().disconnectOAuth(provider: provider, accountID: accountID)
     }
     public func usage() async throws -> UsageReport { try await current().usage() }
+    public func setAxiom(_ enabled: Bool) async throws -> UsageReport { try await current().setAxiom(enabled) }
     public func toolchain() async throws -> ToolchainStatus { try await current().toolchain() }
     public func trustToolchain(since: Int?) async throws -> ToolchainStatus { try await current().trustToolchain(since: since) }
     public func setSandbox(egress: String, hosts: [String], denyPorts: [Int], maxRepeats: Int) async throws {

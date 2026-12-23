@@ -686,6 +686,18 @@ final class CoreClientTests: XCTestCase {
         XCTAssertEqual(try body(seen[4])["version"] as? String, "2.3.0")
     }
 
+    func testTheTokenSaverPostsOnlyItsOwnKeyAndReadsTheReportBack() async throws {
+        let report = #"{"budget":{"month":{"used":5}},"models":[],"axiom":{"enabled":false,"saved_today":0,"saved_month":7}}"#
+        let client = makeClient { _ in .init(200, json: report) }
+        let usage = try await client.setAxiom(false)
+        XCTAssertEqual(usage.axiom, TokenSaver(enabled: false, savedToday: 0, savedMonth: 7))
+        let seen = try XCTUnwrap(StubProtocol.seen.last)
+        XCTAssertEqual(seen.method, "POST")
+        XCTAssertEqual(seen.path, "/api/usage")
+        XCTAssertEqual(try body(seen)["axiom"] as? Bool, false)
+        XCTAssertEqual(try body(seen).count, 1, "limits and routing stay as they are")
+    }
+
     func testProvidersJoinTheSettingsRoute() async throws {
         let providers = try Fixtures.text("providers.json")
         let settings = try Fixtures.text("settings.json")

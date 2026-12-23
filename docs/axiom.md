@@ -41,7 +41,8 @@ removed, although it would have been sent again on every later call.
 
 ## Turning it off
 
-Usage page, "Use AXIOM to send fewer tokens", or in `config.toml`:
+"Use AXIOM to send fewer tokens" is on the Usage page of the browser app and in Settings › Usage in the Mac
+app. In `config.toml`:
 
 ```toml
 [axiom]
