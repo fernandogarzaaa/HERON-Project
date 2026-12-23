@@ -75,20 +75,22 @@ struct InheritView: View {
 
     // MARK: Sessions
 
-    @ViewBuilder private var sessions: some View {
+    private var sessions: some View {
         let all = store.sessions
-        SectionLabel("Unfinished sessions")
-        if all.isEmpty {
-            Text("Nothing was left unfinished in the last \(store.found?.days ?? 0) days.").foregroundStyle(theme.ink2)
-        } else {
-            RowGroup {
-                ForEach(Array(all.prefix(showsAll ? all.count : Self.shortList).enumerated()), id: \.element.id) { index, session in
-                    if index > 0 { RowDivider() }
-                    row(session)
+        return VStack(alignment: .leading, spacing: Spacing.s2) {
+            SectionLabel("Unfinished sessions")
+            if all.isEmpty {
+                Text("Nothing was left unfinished in the last \(store.found?.days ?? 0) days.").foregroundStyle(theme.ink2)
+            } else {
+                RowGroup {
+                    ForEach(Array(all.prefix(showsAll ? all.count : Self.shortList).enumerated()), id: \.element.id) { index, session in
+                        if index > 0 { RowDivider() }
+                        row(session)
+                    }
                 }
-            }
-            if all.count > Self.shortList && !showsAll {
-                Button("Show all \(all.count)") { showsAll = true }.buttonStyle(HButtonStyle(.link))
+                if all.count > Self.shortList && !showsAll {
+                    Button("Show all \(all.count)") { showsAll = true }.buttonStyle(HButtonStyle(.link))
+                }
             }
         }
     }
