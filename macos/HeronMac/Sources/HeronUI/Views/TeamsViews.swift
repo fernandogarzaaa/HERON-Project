@@ -52,7 +52,9 @@ struct TeamBar: View {
             }
         }
         .padding(.horizontal, Spacing.s3).padding(.vertical, Spacing.s2)
-        .background(RoundedRectangle(cornerRadius: Radius.card, style: .continuous).fill(theme.raised))
+        .background(RoundedRectangle(cornerRadius: Radius.card, style: .continuous).fill(theme.surface))
+        .overlay(RoundedRectangle(cornerRadius: Radius.card, style: .continuous)
+            .stroke(state == .waiting ? theme.waitingMark : state == .working ? theme.accent : theme.cardBorder, lineWidth: theme.cardBorderWidth))
         .accessibilityElement(children: .combine)
     }
 
@@ -141,7 +143,8 @@ struct TeamsSection: View {
         HStack(spacing: Spacing.s3) {
             VStack(alignment: .leading, spacing: 2) {
                 Text(team.title ?? "Team").font(HeronFont.body.weight(.semibold)).foregroundStyle(theme.ink)
-                Text("\(team.statusTitle) · \(team.members.map(\.name).joined(separator: ", "))").font(HeronFont.callout).foregroundStyle(theme.ink2)
+                Text("\(team.statusTitle) · \(team.members.map(\.name).joined(separator: ", "))").font(HeronFont.callout)
+                    .foregroundStyle(team.status == "waiting" ? theme.waiting : theme.ink2)
             }
             Spacer(minLength: Spacing.s2)
             Button("Open") { Task { await model.openTeam(team.id) } }.buttonStyle(HButtonStyle(.secondary))
@@ -195,7 +198,7 @@ struct ModelAccountsSection: View {
             if let blocked = account.blocked { Text(blocked).font(HeronFont.callout).foregroundStyle(theme.danger) }
             if let until = account.limitedUntil {
                 Text("At its limit until \(Fmt.time(Date(timeIntervalSince1970: TimeInterval(until)))). Another account stands in for it.")
-                    .font(HeronFont.callout).foregroundStyle(theme.waiting)
+                    .font(HeronFont.callout).foregroundStyle(theme.ink2)
             }
             HStack(spacing: Spacing.s2) {
                 let methods = store.accounts.clis.first { account.cli && $0.id == account.provider }?.signIn ?? []
@@ -278,8 +281,7 @@ struct ModelAccountsSection: View {
             if let error = store.accountError { Text(error).font(HeronFont.callout).foregroundStyle(theme.danger) }
             Button("Add account") { Task { await store.addAccount() } }.buttonStyle(HButtonStyle(.primary))
         }
-        .padding(Spacing.s4)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(RoundedRectangle(cornerRadius: Radius.card, style: .continuous).fill(theme.raised))
+        .heronCard()
     }
 }

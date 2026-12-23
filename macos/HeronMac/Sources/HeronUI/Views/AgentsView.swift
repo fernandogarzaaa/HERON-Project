@@ -172,8 +172,7 @@ struct AgentsView: View {
         }
         .task(id: store.draftAccount) { offeredModels = await model.teams.models(for: store.draftAccount) }
         .onChange(of: desktop) { _, mode in store.draftCeiling = store.draftCeiling.clamped(to: mode) }
-        .padding(Spacing.s4)
-        .background(RoundedRectangle(cornerRadius: Radius.card, style: .continuous).fill(theme.raised))
+        .heronCard()
     }
 
     private func row(_ agent: NamedAgent) -> some View {

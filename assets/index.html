@@ -198,7 +198,6 @@ main{display:flex;flex-direction:column;min-width:0;height:100vh;height:100dvh}
 .steps>li:last-child{border-left-color:transparent;padding-bottom:0}
 .steps>li::before{content:counter(step);position:absolute;left:-15px;top:-3px;width:28px;height:28px;border-radius:50%;background:var(--paper);border:1.5px solid var(--slate);color:var(--slate);font:600 14px/25px var(--sans);text-align:center}
 .steps>li.ok::before{background:var(--slate);color:var(--slate-ink)}
-.steps h3{font:600 20px/1.3 var(--serif);margin:0 0 4px}
 .steps>li>p{color:var(--muted);margin:0 0 14px;max-width:60ch}
 .src{border:1px solid var(--line);background:var(--surface);border-radius:10px;padding:14px 16px;margin:0 0 10px}
 .src.on{border-color:var(--ok)}
@@ -251,7 +250,12 @@ td select{padding:4px 8px;border:1px solid var(--line);border-radius:6px;backgro
 .heard .own{color:var(--slate)}
 .src .inline{margin-bottom:0}
 .src pre.cmd{margin:8px 0;padding:9px 11px;background:var(--paper);border:1px solid var(--line);border-radius:6px;font:13px/1.5 var(--mono);white-space:pre-wrap;overflow-wrap:anywhere;user-select:all}
-.src summary{cursor:pointer;font-weight:600}
+.src summary{cursor:pointer;font-weight:500}
+.src details{margin:12px 0 0}
+.list li:has(>.btn){align-items:center}
+.list .meta.due{color:var(--talon-ink);font-weight:500}
+#u-models .blank{padding:0;color:var(--muted);font-size:14px}
+#c-how>p{color:var(--ink2);margin:0 0 12px;max-width:68ch}
 .src .notes{white-space:pre-wrap;overflow-wrap:anywhere;margin:8px 0}
 .src textarea,#t-goal{width:100%;padding:8px 11px;border:1px solid var(--line);border-radius:8px;background:var(--surface);resize:vertical}
 .src .field{margin-bottom:10px}
@@ -261,7 +265,8 @@ td select{padding:4px 8px;border:1px solid var(--line);border-radius:6px;backgro
 .agent form{margin-top:12px}
 .page #t-new{margin-top:20px}
 .src h4+.grid2{margin-top:10px}
-.page h3.part{font:600 20px/1.3 var(--serif);margin:34px 0 6px}
+.page h3.part{font-size:17px;margin:34px 0 8px}
+.page h3.part+p{color:var(--ink2);margin:0 0 12px;max-width:68ch}
 .empty .offer:last-child{margin-bottom:34px}
 .you{margin:26px 0 18px auto;max-width:62ch;width:fit-content;background:var(--raised);border-radius:12px 12px 4px 12px;padding:9px 14px;white-space:pre-wrap;overflow-wrap:anywhere}
 .turn{position:relative;margin:0 0 8px;padding-left:42px}
@@ -411,7 +416,7 @@ td.m{font:12.5px/1.5 var(--mono)}
 @media (max-width:960px){.home-grid{grid-template-columns:1fr}}
 @media (min-width:761px){main:not(:has(#v-chat:not([hidden]))) .bar{display:none}}
 /* usage */
-.tiles{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:12px;margin:14px 0 22px}
+.tiles{display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:12px;margin:14px 0 22px}
 .tile{background:var(--surface);border:1px solid var(--line);border-radius:10px;padding:14px 16px;min-width:0}
 .tile h4{margin:0 0 6px;font-size:13px;font-weight:600;color:var(--muted)}
 .tile b{display:block;font-size:24px;line-height:1.15;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
@@ -419,6 +424,7 @@ td.m{font:12.5px/1.5 var(--mono)}
 .meter{height:8px;border-radius:999px;background:var(--slate-soft);margin-top:10px;overflow:hidden}
 .meter i{display:block;height:100%;border-radius:999px;background:var(--slate);transition:width .3s ease}
 .meter.low i{background:var(--talon)}.meter.out i{background:var(--danger)}
+.spark[hidden]{display:none}
 .spark{display:flex;align-items:flex-end;gap:3px;height:96px;padding:8px 0 0;border-bottom:1px solid var(--line)}
 .spark i{flex:1;min-width:2px;background:var(--slate);border-radius:3px 3px 0 0;opacity:.4}
 .spark i.today{opacity:1}
@@ -673,7 +679,7 @@ td,.meta,.note,#hint,.usage{font-variant-numeric:tabular-nums}
     <div class="choices" id="aw-pro">
       <label><input type="radio" name="pro" value="off"><div><b>Only when I ask</b><span>Heron stays aware but waits for you.</span></div></label>
       <label><input type="radio" name="pro" value="suggest"><div><b>Suggest work</b><span>Heron offers to take things off your hands, based on what it sees you doing. It does nothing until you say so.</span></div></label>
-      <label><input type="radio" name="pro" value="prepare"><div><b>Prepare ahead</b><span>Heron also does the groundwork in advance — reading, researching, drafting — without changing anything, so the result is waiting for you.</span></div></label>
+      <label><input type="radio" name="pro" value="prepare"><div><b>Prepare ahead</b><span>Heron also does the groundwork in advance (reading, researching, drafting) without changing anything, so the result is waiting for you.</span></div></label>
       <label><input type="radio" name="pro" value="takeover"><div><b>Take over</b><span>Heron carries the work out itself: it may create and edit files in your working folder. It cannot run commands, touch anything outside the folder, or do anything risky, and every change can be undone from its conversation.</span></div></label>
     </div>
     <p class="note" id="aw-pro-note">Suggesting, preparing and taking over send what Heron noticed (file names, your tasks and what it knows about you) to your AI model about every half hour while there is new activity, which uses tokens.</p>
@@ -1360,7 +1366,7 @@ async function loadAgents() {
   Object.assign(ag, { agents: agents.filter(a => a.id !== 'heron'), accounts: acc.accounts, clis: acc.clis, presets: acc.presets, starters });
   const list = $('#t-list'); list.replaceChildren();
   for (const t of teams.teams) { const open = el('button', 'btn quiet', 'Open'); open.onclick = () => openSession(t.session_id);
-    const li = row([el('b', '', t.title || 'Team')], `${{ working: 'Working', waiting: 'Waiting for you', done: 'Finished', stopped: 'Stopped' }[t.status]} · ${t.members.map(m => m.name).join(', ')}`); li.append(open); list.append(li); }
+    const li = row([el('b', '', t.title || 'Team')], `${{ working: 'Working', waiting: 'Waiting for you', done: 'Finished', stopped: 'Stopped' }[t.status]} · ${t.members.map(m => m.name).join(', ')}`); if (t.status === 'waiting') li.querySelector('.meta').classList.add('due'); li.append(open); list.append(li); }
   if (!teams.teams.length) blank(list, 'No team chats yet. Start one below.');
   renderAgentRows(); renderAccounts(); renderKinds(); renderPicks();
 }
@@ -1703,7 +1709,7 @@ async function loadReminders() {
   const [items, inbox] = await Promise.all([api('/schedules'), api('/inbox')]); const list = $('#rem-list'); list.replaceChildren();
   const live = items.filter(s => s.enabled); if (!live.length) $('#rem-new').open = true;
   if (!live.length) blank(list, 'Nothing scheduled.');
-  for (const s of live) { const li = row(s.outline ? s.name : s.prompt, `${s.trigger ? s.trigger : (s.cron ? cronText(s.cron) + '. Next: ' : 'Once, ') + fmtTime(s.next_run)}. ${mayText(s.allow)}${s.quiet ? ', speaks up only when needed' : ''}${s.last_run ? `. Last ran ${fmtTime(s.last_run)}${s.last_tokens ? ', used ' + s.last_tokens.toLocaleString() + ' tokens' : ''}${s.quiet && s.last_result ? ': ' + s.last_result : ''}` : ''}`, async () => { await api('/schedules/' + s.id, { method: 'DELETE' }); loadReminders(); }, 'Cancel');
+  for (const s of live) { const li = row(s.outline ? s.name : s.prompt, `${s.trigger ? s.trigger : (s.cron ? cronText(s.cron) + '. Next: ' : 'Once, ') + fmtTime(s.next_run)}. ${mayText(s.allow)}${s.quiet ? ', speaks up only when needed' : ''}${s.last_run ? `. Last ran ${fmtTime(s.last_run)}${s.last_tokens ? ', used ' + s.last_tokens.toLocaleString() + ' tokens' : ''}${s.quiet && s.last_result ? ': ' + s.last_result.replace(/```\w*/g, ' ').replace(/\s+/g, ' ').trim() : ''}` : ''}`, async () => { await api('/schedules/' + s.id, { method: 'DELETE' }); loadReminders(); }, 'Cancel');
     const body = $('.body', li);
     if (s.outline) { body.insertBefore(el('span', 'kind', s.uses_model ? 'Automation, uses the AI model' : 'Automation, no AI model needed'), body.firstChild); const pre = el('pre', '', s.outline); pre.style.cssText = 'margin:8px 0 4px;padding:8px 10px;background:var(--raised);border-radius:6px;font:13px/1.5 var(--mono);white-space:pre-wrap;overflow-wrap:anywhere'; body.append(pre); }
     const tools = el('div', 'row'); tools.style.cssText = 'display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-top:8px';
@@ -1748,7 +1754,7 @@ async function loadUsage() {
   else if (u.provider) tile(u.provider.name + ' credit', 'None', 'No credit bought on this account, so only free models will answer.');
   if (u.axiom) { $('#u-axiom').checked = u.axiom.enabled; if (u.axiom.enabled || u.axiom.saved_month > 0) tile('Saved by AXIOM', tok(Math.max(0, u.axiom.saved_month)), `this month, about ${tok(Math.max(0, u.axiom.saved_today))} today (estimate)`); }
   $('#u-level').textContent = u.demo ? 'Demo mode uses no tokens. Connect a model to see real figures.' : b.level === 'normal' ? '' : ({ careful: 'Economy mode is on: a quarter or less of your allowance is left, so Heron is taking fewer steps, keeping answers short and doing nothing on its own.', minimal: 'Strict economy is on: your allowance is almost used up. Heron is using its cheapest model and the least work that answers you.', spent: 'Your allowance is used up. Heron still answers you, as cheaply as it can, and has stopped everything it does on its own. Raise the limit below to lift this.' })[b.level];
-  const days = $('#u-days'), max = Math.max(1, ...u.days.map(d => d[1])); days.replaceChildren();
+  const days = $('#u-days'), used = u.days.some(d => d[1]), max = Math.max(1, ...u.days.map(d => d[1])); days.replaceChildren(); days.hidden = !used;
   u.days.forEach(([day, n], i) => { const bar = el('i', i === u.days.length - 1 ? 'today' : ''); bar.style.height = Math.max(n ? 3 : 0, Math.round(n / max * 100)) + '%'; bar.title = `${new Date(day + 'T12:00').toLocaleDateString([], { month: 'short', day: 'numeric' })}: ${Number(n).toLocaleString()} tokens`; days.append(bar); });
   $('#u-pace').textContent = b.daily_average ? `About ${tok(b.daily_average)} tokens a day over the last week. Hover a bar for the day's figure; today is highlighted.` : 'Nothing used yet.';
   const models = $('#u-models'); models.replaceChildren();
@@ -1763,7 +1769,7 @@ async function loadUsage() {
   const daily = el('details'), dt = el('table'), db = el('tbody'); daily.append(el('summary', '', 'Daily figures'));
   dt.innerHTML = '<thead><tr><th>Day</th><th>Tokens</th></tr></thead>';
   for (const [day, n] of [...u.days].reverse()) { const tr = el('tr'); tr.append(el('td', '', new Date(day + 'T12:00').toLocaleDateString([], { month: 'short', day: 'numeric' })), el('td', 'n', Number(n).toLocaleString())); db.append(tr); }
-  dt.append(db); daily.append(dt); daily.id = 'u-daily'; $('#u-daily')?.remove(); $('#u-pace').after(daily);
+  dt.append(db); daily.append(dt); daily.id = 'u-daily'; $('#u-daily')?.remove(); if (used) $('#u-pace').after(daily);
   $('#u-day').value = show(b.today.limit); $('#u-month').value = show(b.month.limit); $('#u-bg').value = show(u.background_limit);
   $('#u-bg-note').textContent = `Suggestions, preparing ahead, taking over and reflection. ${Number(u.background_today).toLocaleString()} used today. Reminders you set up yourself always run.`;
   $('#u-fast').value = u.fast_model || ''; $('#u-route').checked = u.routing; $('#u-route').disabled = !u.fast_model || u.fast_model === u.main_model;
