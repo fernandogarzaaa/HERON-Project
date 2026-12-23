@@ -94,6 +94,28 @@ final class OfficeTests: XCTestCase {
         XCTAssertTrue(stage.room.seats.contains(try XCTUnwrap(stage.whereabouts(of: "mango")?.spot)))
     }
 
+    func test_whoSpeaksShowsItWhereTheyAreAndWaitingComesFirst() async throws {
+        let (_, model) = try await makeModel()
+        await model.office.load()
+        let stage = OfficeStage(night: false, still: false)
+        stage.update(model.office.now)
+        settle(stage, seconds: 1)
+        let couch = try XCTUnwrap(stage.whereabouts(of: "juno")?.spot)
+
+        model.route(CoreEvent(seq: 1, sessionID: "", kind: .agentVoice(agentID: "juno", state: .speaking)))
+        model.route(CoreEvent(seq: 2, sessionID: "", kind: .agentVoice(agentID: "ada", state: .listening)))
+        model.route(CoreEvent(seq: 3, sessionID: "", kind: .agentVoice(agentID: "mango", state: .speaking)))
+        let heard = model.office.now.hearing(model.agents.voices)
+        XCTAssertEqual(heard.agents.map(\.state), [.talking, .waiting, .listening, .talking, .idle])
+        XCTAssertEqual(heard.agents.map(OfficeWords.tag), ["Writing a reply", "Wants to write a file", "Listening to you", "Speaking", ""])
+        stage.update(heard)
+        settle(stage, seconds: 3)
+        XCTAssertEqual(try XCTUnwrap(stage.whereabouts(of: "juno")?.spot), couch, "nobody walks off to speak")
+
+        model.route(CoreEvent(seq: 4, sessionID: "", kind: .agentVoice(agentID: "juno", state: .idle)))
+        XCTAssertEqual(model.office.now.hearing(model.agents.voices).agents[3].state, .idle)
+    }
+
     func test_reducedMotionPutsEveryoneInPlaceAndThenStaysStill() async throws {
         let (_, model) = try await makeModel()
         await model.office.load()

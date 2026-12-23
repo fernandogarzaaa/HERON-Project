@@ -12,6 +12,7 @@ the room itself and needs no browser.
 | --- | --- |
 | at a desk, with the tool named above it | using a tool, such as writing a file |
 | at the team table | in a team chat |
+| marked "Speaking" or "Listening to you" | talking out loud with you |
 | on the gold mat, waving | waiting for your answer |
 | celebrating with confetti | just finished |
 | slumped, with "Stopped by a problem" | in a run that failed |

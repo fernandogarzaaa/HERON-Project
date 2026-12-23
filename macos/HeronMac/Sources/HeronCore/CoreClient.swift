@@ -39,6 +39,12 @@ public final class CoreClient: CoreClientProtocol, Sendable {
         return try await send(wire.method, wire.path, body: body)
     }
 
+    public func calls(_ request: CallRequest) async throws -> Data {
+        let wire = request.wire
+        let body = try wire.body.map { try JSONSerialization.jsonObject(with: JSONEncoder().encode($0)) as? [String: Any] } ?? nil
+        return try await send(wire.method, wire.path, body: body)
+    }
+
     public func office(_ request: OfficeRequest) async throws -> Data {
         let wire = request.wire
         let body = try wire.body.map { try JSONSerialization.jsonObject(with: JSONEncoder().encode($0)) as? [String: Any] } ?? nil
@@ -613,6 +619,7 @@ public final class CoreClient: CoreClientProtocol, Sendable {
     public func disconnectSource(id: String) async throws { try await send("DELETE", "/sources/\(segment(id))") }
 
     public func usage() async throws -> UsageReport { try CoreWire.usage(try await send("GET", "/usage")) }
+    public func setAxiom(_ enabled: Bool) async throws -> UsageReport { try CoreWire.usage(try await send("POST", "/usage", body: ["axiom": enabled])) }
 
     // MARK: Sandbox
 

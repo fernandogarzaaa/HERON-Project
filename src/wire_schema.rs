@@ -19,6 +19,14 @@ pub struct CoreEndpointWire {
     pub version: String,
 }
 
+/// `axiom` in `GET /api/usage`.
+#[derive(Serialize, JsonSchema)]
+pub struct TokenSaverWire {
+    pub enabled: bool,
+    pub saved_today: i64,
+    pub saved_month: i64,
+}
+
 #[derive(Serialize, JsonSchema)]
 pub struct AgentVoiceWire {
     pub engine: String,
@@ -530,6 +538,7 @@ pub fn wire_fields() -> BTreeMap<&'static str, BTreeMap<String, ()>> {
         }};
     }
     add!("CoreEndpoint", CoreEndpointWire);
+    add!("TokenSaver", TokenSaverWire);
     add!("AgentVoice", AgentVoiceWire);
     add!("AgentIdentity", AgentIdentityWire);
     add!("VoiceEngineStatus", VoiceEngineStatusWire);
@@ -590,6 +599,7 @@ pub fn openapi_json() -> String {
         };
     }
     put!("CoreEndpoint", CoreEndpointWire);
+    put!("TokenSaver", TokenSaverWire);
     put!("AgentVoice", AgentVoiceWire);
     put!("AgentIdentity", AgentIdentityWire);
     put!("VoiceEngineStatus", VoiceEngineStatusWire);

@@ -15,8 +15,8 @@ struct OfficeView: View {
 
     var body: some View {
         ZStack(alignment: .topTrailing) {
-            OfficeSceneView(now: store.now, picked: store.pickedID, cardWidth: store.picked == nil ? 0 : Self.cardWidth + Spacing.s4) { store.pickedID = $0 }
-            if let agent = store.picked {
+            OfficeSceneView(now: store.now.hearing(model.agents.voices), picked: store.pickedID, cardWidth: store.picked == nil ? 0 : Self.cardWidth + Spacing.s4) { store.pickedID = $0 }
+            if let agent = store.now.hearing(model.agents.voices).agents.first(where: { $0.id == store.pickedID }) {
                 card(agent)
                     .frame(width: Self.cardWidth)
                     .padding(Spacing.s4)

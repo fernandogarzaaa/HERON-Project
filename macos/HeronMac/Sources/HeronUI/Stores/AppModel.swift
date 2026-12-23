@@ -3,7 +3,7 @@ import Observation
 import HeronCore
 
 public enum Destination: String, CaseIterable, Sendable, Identifiable, Hashable {
-    case today, chat, inbox, memory, tasks, schedules, activity, agents, office, runs, evolution
+    case today, chat, inbox, memory, tasks, schedules, activity, agents, office, runs, evolution, calls
     public var id: String { rawValue }
     public var title: String { rawValue.capitalized }
     public var symbol: String {
@@ -19,15 +19,17 @@ public enum Destination: String, CaseIterable, Sendable, Identifiable, Hashable 
         case .office: "building.2"
         case .runs: "list.bullet.indent"
         case .evolution: "arrow.triangle.2.circlepath"
+        case .calls: "video"
         }
     }
     /// The sidebar's two groups, in the order of `allCases`, so the ⌘ digits still count down the sidebar.
     public static let everyday: [Destination] = [.today, .chat, .inbox, .memory, .tasks, .schedules]
     public static let behindTheScenes: [Destination] = allCases.filter { !everyday.contains($0) }
-    /// ⌘1 to ⌘9 for nine of the pages. Evolution and Office are reached from the sidebar.
+    /// ⌘1 to ⌘9 for nine of the pages. Evolution, Office and Calls are reached from the sidebar.
     public var shortcutDigit: Int? {
-        guard self != .evolution, self != .office else { return nil }
-        let numbered = Self.allCases.filter { $0 != .evolution && $0 != .office }
+        let unnumbered: [Destination] = [.evolution, .office, .calls]
+        guard !unnumbered.contains(self) else { return nil }
+        let numbered = Self.allCases.filter { !unnumbered.contains($0) }
         return (numbered.firstIndex(of: self) ?? 0) + 1
     }
 }
@@ -71,6 +73,8 @@ public final class AppModel {
     public private(set) var startedOffers: [StartedOffer] = []
     public let agents: AgentsStore
     public let teams: TeamsStore
+    /// Agents in video calls.
+    public let calls: CallsStore
     public let office: OfficeStore
     /// "Always ask" rules, opened from the Activity screen.
     public let askRules: AskRulesStore
@@ -166,6 +170,7 @@ public final class AppModel {
         activity = ActivityStore(client: client)
         agents = AgentsStore(client: client)
         teams = TeamsStore(client: client)
+        calls = CallsStore(client: client)
         office = OfficeStore(client: client)
         askRules = AskRulesStore(client: client)
         memoryReview = MemoryReviewStore(client: client)
@@ -610,6 +615,7 @@ public final class AppModel {
             await sortLiveApprovals()
         case .runs: await runs.load()
         case .evolution: await evolution.load()
+        case .calls: await calls.load()
         }
     }
 
@@ -643,6 +649,15 @@ public final class AppModel {
         guard let id = run.sessionID else { return }
         selection = .chat
         await chat.open(id: id, readOnly: true)
+    }
+
+    /// Today › Due › Done. Loads the tasks first when Tasks was never opened. False when the task is gone, already done,
+    /// or the core did not save it.
+    public func finishDueTask(_ id: Int) async -> Bool {
+        if !tasks.tasks.contains(where: { $0.id == id }) { await tasks.load() }
+        guard let task = tasks.tasks.first(where: { $0.id == id }), task.status != "done" else { return false }
+        await tasks.toggle(task)
+        return tasks.tasks.first { $0.id == id }?.status == "done"
     }
 
     /// "Prep my day": a new conversation titled "Prep · Tue 18 Nov" that sends the D6 prompt.
