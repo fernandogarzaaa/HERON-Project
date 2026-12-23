@@ -434,8 +434,8 @@ public final class ChatStore {
                     loaded.append(ChatMessage(id: "cut-\(loaded.count)", role: .assistant, text: "", steps: [], finished: true, error: .cutOff))
                 }
             }
-            // The turn under way streams into a message of its own.
-            if detail.isTeam && detail.busy { loaded.append(ChatMessage(id: "team-\(loaded.count)", role: .assistant, text: "", steps: [], finished: false, error: nil)) }
+            // The turn under way streams into a message of its own. A reply that already has steps goes on in that one.
+            if detail.busy && (detail.isTeam || loaded.last?.role != .assistant) { loaded.append(ChatMessage(id: "\(detail.isTeam ? "team" : "a")-\(loaded.count)", role: .assistant, text: "", steps: [], finished: false, error: nil)) }
             messages = loaded
             waiting = detail.waiting
             sentToTeam = []
