@@ -174,9 +174,10 @@ public final class ManagedCoreClient: CoreClientProtocol, @unchecked Sendable {
     }
     public func runDiff(id: String) async throws -> [RunFileDiff] { try await current().runDiff(id: id) }
     public func agents() async throws -> [NamedAgent] { try await current().agents() }
+    public func agentStarters() async throws -> [AgentStarter] { try await current().agentStarters() }
     public func addAgent(name: String) async throws -> NamedAgent { try await current().addAgent(name: name) }
-    public func editAgent(id: String, instructions: String, ceiling: PermissionMode, voice: AgentVoice?, model: String?, account: String?) async throws -> NamedAgent {
-        try await current().editAgent(id: id, instructions: instructions, ceiling: ceiling, voice: voice, model: model, account: account)
+    public func editAgent(id: String, instructions: String, ceiling: PermissionMode, voice: AgentVoice?, model: String?, account: String?, identity: AgentIdentity?) async throws -> NamedAgent {
+        try await current().editAgent(id: id, instructions: instructions, ceiling: ceiling, voice: voice, model: model, account: account, identity: identity)
     }
     public func archiveAgent(id: String) async throws { try await current().archiveAgent(id: id) }
     public func persona() async throws -> Persona { try await current().persona() }

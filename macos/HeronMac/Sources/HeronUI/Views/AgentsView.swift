@@ -86,15 +86,38 @@ struct AgentsView: View {
         return store.draftAccount.isEmpty ? "Runs on whichever model Heron uses." : "Runs on the model saved with the account."
     }
 
+    /// Who the agent is. It goes with the agent into every conversation and team.
+    private var identityFields: some View {
+        VStack(alignment: .leading, spacing: Spacing.s2) {
+            HStack(spacing: Spacing.s2) {
+                Text("Who it is").font(HeronFont.subLabel).foregroundStyle(theme.ink3)
+                Spacer(minLength: Spacing.s2)
+                if !store.starters.isEmpty {
+                    Menu("Start from") { ForEach(store.starters) { starter in Button(starter.title) { store.start(from: starter) } } }
+                        .fixedSize()
+                }
+            }
+            TextField("Such as Careful code reviewer", text: Bindable(store).draftTitle)
+                .textFieldStyle(.roundedBorder).accessibilityLabel("Who it is")
+            Text("Personality").font(HeronFont.subLabel).foregroundStyle(theme.ink3)
+            TextField("Such as Sceptical but kind", text: Bindable(store).draftPersonality, axis: .vertical)
+                .lineLimit(2...4).textFieldStyle(.roundedBorder).accessibilityLabel("Personality")
+            Text("Good at").font(HeronFont.subLabel).foregroundStyle(theme.ink3)
+            TextField("Such as code review, security", text: Bindable(store).draftExpertise)
+                .textFieldStyle(.roundedBorder).accessibilityLabel("Good at, with commas between")
+        }
+    }
+
     private var editor: some View {
         VStack(alignment: .leading, spacing: Spacing.s3) {
-            Text("Instructions").font(HeronFont.subLabel).foregroundStyle(theme.ink3)
+            identityFields
+            Text("How it works").font(HeronFont.subLabel).foregroundStyle(theme.ink3)
             TextEditor(text: Bindable(store).draftInstructions)
                 .font(HeronFont.body)
                 .frame(minHeight: 88, maxHeight: 160)
                 .padding(6)
                 .background(RoundedRectangle(cornerRadius: Radius.control, style: .continuous).fill(theme.raised))
-                .accessibilityLabel("Instructions")
+                .accessibilityLabel("How it works")
             VStack(alignment: .leading, spacing: Spacing.s1) {
                 Text("Permission ceiling").font(HeronFont.subLabel).foregroundStyle(theme.ink3)
                 Picker("Permission ceiling", selection: Bindable(store).draftCeiling) {
@@ -162,6 +185,9 @@ struct AgentsView: View {
                         Label(voice == .speaking ? "Speaking" : "Listening", systemImage: voice == .speaking ? "waveform" : "ear")
                             .font(HeronFont.sub).foregroundStyle(theme.accent)
                     }
+                }
+                if !agent.identity.title.isEmpty {
+                    Text(agent.identity.title).font(HeronFont.callout).foregroundStyle(theme.ink)
                 }
                 Text(detail(agent)).font(HeronFont.callout).foregroundStyle(theme.ink2)
                 if !agent.isDefault {
