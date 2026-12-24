@@ -1,5 +1,8 @@
 # Self-signed signing
 
+This is for builds without an Apple Developer account. Releases move to a Developer ID once its secrets are
+set: see [apple-signing.md](apple-signing.md).
+
 Releases used to be ad-hoc signed, so the code hash was the app's identity and every update looked like a
 new app to macOS (Keychain prompts, "Failed to match existing code requirement" for Calendar, Screen
 Recording and Full Disk Access). Every build is now signed with one stable self-signed certificate. The

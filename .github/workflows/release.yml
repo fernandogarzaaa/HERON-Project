@@ -1,9 +1,12 @@
 name: Release
 # A release is a pushed v* tag. (The one-time release/v0.3.0-publish trigger that
 # minted v0.3.0 from main was removed once that release was published.)
+# Run by hand ("Run workflow") it is a rehearsal: it builds the Mac app as a release would, signed and
+# notarized, and keeps it as a workflow artifact. It publishes nothing (docs/apple-signing.md).
 on:
   push:
     tags: ["v*"]
+  workflow_dispatch:
 permissions:
   contents: read
 
@@ -21,7 +24,10 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
+            tag=rehearsal
+            target="$GITHUB_SHA"
+          elif [[ "$GITHUB_REF" == refs/tags/v* ]]; then
             tag="$GITHUB_REF_NAME"
             target="$GITHUB_SHA"
           else
@@ -34,6 +40,7 @@ jobs:
         with:
           ref: ${{ steps.resolve.outputs.target }}
       - name: Validate package, lockfile and changelog versions
+        if: github.event_name == 'push'
         env:
           RELEASE_TAG: ${{ steps.resolve.outputs.tag }}
         shell: bash
@@ -44,6 +51,7 @@ jobs:
           grep -Fq "## $version " CHANGELOG.md || { echo "No changelog entry for $version"; exit 1; }
           awk '/^name = "heron"$/{found=1; next} found && /^version = /{print; exit}' Cargo.lock | grep -Fxq "version = \"$version\"" || { echo "Cargo.lock package version differs"; exit 1; }
       - name: Refuse an existing published release
+        if: github.event_name == 'push'
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ steps.resolve.outputs.tag }}
@@ -169,6 +177,7 @@ jobs:
       # Signs the update zip with Sparkle's EdDSA key. With no SPARKLE_ED_PRIVATE_KEY it warns and the
       # release publishes without an auto-update, so a missing secret never fails a release.
       - name: Sign the Sparkle update
+        if: github.event_name == 'push'
         id: sparkle
         env:
           SPARKLE_ED_PRIVATE_KEY: ${{ secrets.SPARKLE_ED_PRIVATE_KEY }}
@@ -183,6 +192,7 @@ jobs:
 
   windows:
     needs: source
+    if: github.event_name == 'push'
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -208,6 +218,7 @@ jobs:
 
   linux:
     needs: source
+    if: github.event_name == 'push'
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v4
@@ -227,6 +238,8 @@ jobs:
 
   publish:
     needs: [source, macos, windows, linux]
+    # Never from a rehearsal, whatever branch or tag it was started on.
+    if: github.event_name == 'push'
     runs-on: ubuntu-latest
     permissions:
       contents: write
