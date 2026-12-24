@@ -23,6 +23,9 @@ struct NeedCard: View {
                     Button("Allow once with \(Owner.face)") { allow(card) }.buttonStyle(WideButton())
                 } else if need.phoneMayAllow, !need.phoneMaySign, let way = Owner.way {
                     Button("Allow once with \(way)") { Task { await model.answer(need, allow: true) { await Owner.confirm("Allow this on your computer") } } }.buttonStyle(WideButton())
+                } else if model.isDemo {
+                    // Nothing real happens in the demo, so it also works on a phone without a passcode.
+                    Button("Allow once") { Task { await model.answer(need, allow: true) } }.buttonStyle(WideButton())
                 }
             }
         }
@@ -63,7 +66,7 @@ struct NeedCard: View {
                 Button(model.approving == .waiting ? "Show the six numbers" : "Allow things from this iPhone") { setsUp = true }.fontWeight(.semibold)
             }
             Label("Allow this at your computer. From the phone you can only say no.", systemImage: "laptopcomputer").font(.subheadline).foregroundStyle(Look.ink2)
-        } else if Owner.way == nil {
+        } else if Owner.way == nil, !model.isDemo {
             Text("Set a passcode on this phone to allow things from here.").font(.footnote).foregroundStyle(Look.ink2)
         }
     }

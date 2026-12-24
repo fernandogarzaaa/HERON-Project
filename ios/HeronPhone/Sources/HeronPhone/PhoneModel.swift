@@ -361,7 +361,7 @@ public final class PhoneModel {
             follow(event.approving ?? .off)
             await loadNeeds()
         case "error":
-            if id == openID { problem = event.message ?? "Heron could not finish this reply." }
+            if id == openID { problem = event.problem ?? "Heron could not finish this reply." }
         case "run_end":
             if id == openID { await load(id) }
             live[id] = nil
@@ -479,6 +479,13 @@ public final class PhoneModel {
         allowedAI = Self.allowed(chosen, settings)
         asksAI = false
         Task { await sendKept() }
+    }
+
+    /// Take the yes back. The next words ask again before they go anywhere.
+    public func stopAI() {
+        guard let chosen else { return }
+        allowedAI = []
+        settings.removeObject(forKey: Self.aiKey(chosen))
     }
 
     /// Whether words may go to the computer's AI. Asks when the owner has not said so.

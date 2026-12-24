@@ -151,6 +151,19 @@ final class PhoneModelTests: XCTestCase {
         XCTAssertTrue(after)
     }
 
+    func testTheYesToAnAICanBeTakenBack() async {
+        let model = await signing(SigningLink(), OpenSigner())
+        let unasked = await model.send("Hello")
+        XCTAssertFalse(unasked)
+        model.allowAI()
+        XCTAssertEqual(model.aiAllowed, ["Anthropic"])
+        model.stopAI()
+        XCTAssertTrue(model.aiAllowed.isEmpty)
+        let stopped = await model.send("Hello")
+        XCTAssertFalse(stopped, "nothing goes out after the yes was taken back")
+        XCTAssertTrue(model.asksAI)
+    }
+
     func testAFinishedJobIsCaughtOnceWithTheHatItEarned() async throws {
         let model = await demo()
         XCTAssertTrue(model.catches.isEmpty, "jobs from before the app opened are only in the book")

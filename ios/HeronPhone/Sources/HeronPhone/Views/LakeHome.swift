@@ -306,6 +306,8 @@ struct LakeHome: View {
 
     private var hud: some View {
         HStack {
+            // An iPad shows an iPhone app in a window, with the window's buttons over this corner.
+            if UIDevice.current.model.hasPrefix("iPad") { Color.clear.frame(width: 44, height: 1) }
             Button { panel = .book } label: {
                 HStack(spacing: 7) {
                     Image(systemName: "book.pages").foregroundStyle(Look.ok)
