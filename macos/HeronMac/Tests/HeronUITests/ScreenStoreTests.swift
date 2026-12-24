@@ -516,6 +516,31 @@ final class ScreenStoreTests: XCTestCase {
 
     // MARK: Schedules
 
+    func testADryRunOpensUnderItsScheduleAndRunsNothing() async throws {
+        let client = try await makeClient()
+        let check = try await client.dryRunRecipe(.bundled("ticket-watch"), values: ["url": "https://example.com", "phrase": "sold out"]).check
+        let id = try await client.importRecipe(.bundled("ticket-watch"), values: ["url": "https://example.com", "phrase": "sold out"], check: check)
+        let store = SchedulesStore(client: client)
+        await store.load()
+        let automation = try XCTUnwrap(store.schedules.first { $0.id == id })
+        XCTAssertTrue(automation.hasSteps)
+        await store.toggleDryRun(automation)
+        XCTAssertEqual(store.dryRunOpenID, id)
+        let report = try XCTUnwrap(store.dryRun)
+        XCTAssertTrue(SchedulesStore.dryRunSummary(report).hasPrefix("Goes no further than \u{201C}save\u{201D}."))
+        XCTAssertTrue(SchedulesStore.dryRunSummary(report).contains("1 step waits for your approval."))
+        XCTAssertNil(store.schedules.first { $0.id == id }?.lastRun)
+        await store.toggleDryRun(automation)
+        XCTAssertNil(store.dryRunOpenID)
+        XCTAssertNil(store.dryRun)
+
+        let plain = try XCTUnwrap(store.schedules.first { !$0.hasSteps })
+        await store.toggleDryRun(plain)
+        XCTAssertNotNil(store.dryRunError, "a plain request has no steps to list")
+        XCTAssertEqual(SchedulesStore.dryRunSummary(ScheduleDryRun(steps: [], usesModel: true)),
+                       "Every step could go ahead without asking you. A real run also calls the AI model.")
+    }
+
     func testSchedulesSplitActiveAndHeldAndRun() async throws {
         let client = try await makeClient()
         let store = SchedulesStore(client: client)
