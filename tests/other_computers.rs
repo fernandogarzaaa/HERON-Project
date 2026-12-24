@@ -104,6 +104,21 @@ async fn a_command_runs_there_with_its_input_and_its_exit_code() {
     assert!(b.offered().unwrap().contains("Computers: mini (starts in"));
 }
 
+/// About one command in ten did not start on a busy Mac.
+#[tokio::test]
+async fn every_command_starts_when_many_run_side_by_side() {
+    let b = bench(vec![]).await;
+    for _ in 0..8 {
+        let adding = (0..8).map(|n| computers::add(&b.app.store, ["a", "b", "c", "d", "e", "f", "g", "h"][n], "me@busy", b.there.to_str().unwrap()));
+        for added in futures_util::future::join_all(adding).await {
+            added.unwrap();
+        }
+        for name in ["a", "b", "c", "d", "e", "f", "g", "h"] {
+            computers::remove(&b.app.store, name).unwrap();
+        }
+    }
+}
+
 #[tokio::test]
 async fn it_asks_even_to_look_and_does_nothing_without_a_yes() {
     let b = bench(vec![json!({"computer": "mini", "command": "touch made"})]).await;
@@ -134,18 +149,45 @@ async fn only_an_added_computer_is_reached_and_a_name_never_changes_hands() {
     assert_eq!(computers::all(store).unwrap().len(), 1);
 }
 
+fn runs_there(b: &Bench, file: &str) -> Option<String> {
+    let pid = std::fs::read_to_string(b.there.join(file)).unwrap();
+    // One that has ended and was not collected yet shows as Z.
+    let state = std::process::Command::new("ps").args(["-o", "stat=", "-p", pid.trim()]).output().unwrap().stdout;
+    let state = String::from_utf8_lossy(&state).trim().to_string();
+    (!state.is_empty() && !state.starts_with('Z')).then_some(state)
+}
+
+/// Ends within `limit`, or says what still runs. A busy machine needs a moment.
+async fn ends_there(b: &Bench, limit: Duration) {
+    let until = std::time::Instant::now() + limit;
+    for file in ["pid", "pid2"] {
+        while let Some(state) = runs_there(b, file) {
+            assert!(std::time::Instant::now() < until, "{file} still runs there: {state}");
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    }
+}
+
+const TOO_LONG: &str = "echo $$ > pid; sleep 60 & echo $! > pid2; wait";
+
 #[tokio::test]
 async fn a_command_that_takes_too_long_ends_there_too() {
-    let b = bench(vec![json!({"computer": "mini", "command": "echo $$ > pid; sleep 60 & echo $! > pid2; wait", "timeout_secs": 2})]).await;
+    let b = bench(vec![json!({"computer": "mini", "command": TOO_LONG, "timeout_secs": 2})]).await;
     b.add().await;
     let got = b.turn(true).await;
     assert!(got[0].contains("still running after 2s"), "{}", got[0]);
-    tokio::time::sleep(Duration::from_millis(500)).await;
-    for f in ["pid", "pid2"] {
-        let pid = std::fs::read_to_string(b.there.join(f)).unwrap();
-        // One that has ended and was not collected yet shows as Z.
-        let state = std::process::Command::new("ps").args(["-o", "stat=", "-p", pid.trim()]).output().unwrap().stdout;
-        let state = String::from_utf8_lossy(&state).trim().to_string();
-        assert!(state.is_empty() || state.starts_with('Z'), "{f} still runs there: {state}");
-    }
+    ends_there(&b, Duration::from_secs(5)).await;
+}
+
+/// Now and then one kept running on a Mac after it was cut off.
+#[tokio::test]
+async fn every_command_cut_off_ends_there_when_many_run_side_by_side() {
+    let one = || async {
+        let b = bench(vec![json!({"computer": "mini", "command": TOO_LONG, "timeout_secs": 5})]).await;
+        b.add().await;
+        let got = b.turn(true).await;
+        assert!(got[0].contains("still running after 5s"), "{}", got[0]);
+        ends_there(&b, Duration::from_secs(10)).await;
+    };
+    futures_util::future::join_all((0..48).map(|_| one())).await;
 }
