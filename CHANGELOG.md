@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- The Mac app is signed with an Apple Developer ID and notarized, so it opens with a normal double-click. The owner's Mac signs it, so Apple's certificate and keys are never on GitHub, and a release stops instead of publishing an unsigned Mac app ([docs/apple-signing.md](docs/apple-signing.md)).
+- The Mac app is signed with an Apple Developer ID and notarized, so it opens with a normal double-click. The owner's Mac signs it, so Apple's certificate and keys are never on GitHub, and a release stops instead of publishing an unsigned Mac app. If you used an older version, macOS asks once for each key Heron saved in your Keychain: enter your Mac password and choose Always Allow ([docs/apple-signing.md](docs/apple-signing.md)).
 - Signing certificates and their keys (`.p8`, `.p12`, `.pfx` and Heron's signing folders) count as secrets, like SSH keys: Heron asks before it reads one, and commands in the sandbox can't.
 - Heron looks up every package before it installs one. If `npm install`, `pip install`, `cargo add` or a similar command names a package that does not exist, the command does not run, because models invent names and attackers register them. An install now asks every time, in every mode, and names the packages; a new, little-used or lookalike package is pointed out. Private registries, lockfiles and local paths are left alone. `heron slopguard <name>` checks one by hand (docs/slopguard.md).
 - Heron can work on your other computers over your own `ssh`. Add one with `heron computer add`, and Heron can run commands and change files there; nothing is installed on it. Each command asks and shows where it runs, and it ends when you stop the reply or Heron ends.

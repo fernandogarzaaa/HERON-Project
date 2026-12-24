@@ -55,8 +55,10 @@ Apple can hold a submission for a day or two, mostly for a new account. The buil
 ## What changes for people who have Heron
 
 - A new download opens with a normal double-click. There is no "Open Anyway" step.
-- Copies from 0.4.1 have no Apple signature. The first signed update is a new identity to macOS, so it asks
-  for its permissions and Keychain access once more. Later updates keep them.
+- Copies up to 0.4.1 were signed in other ways. The first signed copy is a new identity to macOS, so it asks for
+  its permissions once more, and asks once for each key Heron saved in the Keychain: the database key, a model
+  API key, and two or more for a Google sign-in. **Always Allow** settles each one for good. Later updates with the
+  same certificate don't ask, and neither does a first install, because the app reads only what it saved itself.
 - The Sparkle key must stay the same in the first signed update. Sparkle allows the Apple certificate or the
   Sparkle key to change in one update, not both.
 
