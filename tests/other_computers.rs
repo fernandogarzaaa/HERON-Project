@@ -104,6 +104,21 @@ async fn a_command_runs_there_with_its_input_and_its_exit_code() {
     assert!(b.offered().unwrap().contains("Computers: mini (starts in"));
 }
 
+/// About one command in ten did not start on a busy Mac.
+#[tokio::test]
+async fn every_command_starts_when_many_run_side_by_side() {
+    let b = bench(vec![]).await;
+    for _ in 0..8 {
+        let adding = (0..8).map(|n| computers::add(&b.app.store, ["a", "b", "c", "d", "e", "f", "g", "h"][n], "me@busy", b.there.to_str().unwrap()));
+        for added in futures_util::future::join_all(adding).await {
+            added.unwrap();
+        }
+        for name in ["a", "b", "c", "d", "e", "f", "g", "h"] {
+            computers::remove(&b.app.store, name).unwrap();
+        }
+    }
+}
+
 #[tokio::test]
 async fn it_asks_even_to_look_and_does_nothing_without_a_yes() {
     let b = bench(vec![json!({"computer": "mini", "command": "touch made"})]).await;

@@ -104,6 +104,9 @@ fn quoted(text: &str) -> String {
 /// What runs there. It is read whole before any of it runs. `sh` reads it, whatever the login shell
 /// is; the command itself runs in the login shell when that is a usual one, so that programs are
 /// found as in a terminal there.
+///
+/// The command's shell closes descriptor 3 itself. Closing it on the line that starts that shell makes
+/// the `sh` of macOS free the same memory twice now and then, and the command never starts.
 fn script(folder: &str, command: &str, input: Option<&str>) -> String {
     let folder = match folder {
         "" | "~" | "~/" => "\"$HOME\"".to_string(),
@@ -113,8 +116,8 @@ fn script(folder: &str, command: &str, input: Option<&str>) -> String {
     format!(
         "{{\ncd {folder} || exit 1\nexec 3<&0 </dev/null\n( read -r _ <&3; kill -KILL 0 ) >/dev/null 2>&1 &\nend=$!\n\
          case \"${{SHELL##*/}}\" in bash|zsh|ksh) with=$SHELL;; *) with=sh;; esac\n\
-         {feed}\"$with\" -l -c {} 3<&-\ncode=$?\nkill -KILL \"$end\" 2>/dev/null\nexit \"$code\"\n}}\n",
-        quoted(command)
+         {feed}\"$with\" -l -c {}\ncode=$?\nkill -KILL \"$end\" 2>/dev/null\nexit \"$code\"\n}}\n",
+        quoted(&format!("exec 3<&-\n{command}"))
     )
 }
 
