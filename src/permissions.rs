@@ -1150,6 +1150,9 @@ fn sensitive_path() -> &'static Regex {
             r"|(^|/)\.(bash|zsh|sh|python|node_repl|psql|mysql|sqlite)_history$|(^|/)\.lesshst$",
             r"|(^|/)\.zsh_sessions(/|$)|(^|/)\.local/share/fish/fish_history$",
             r"|(^|/)(Login Data|Login Data For Account|Cookies|Web Data)(-journal)?$",
+            // Password exports, as browsers and password managers name them.
+            r"|(^|/)[^/]*passwords?[^/]*\.csv$|(^|/)logins\.csv$|\.1pux$",
+            r"|(^|/)[^/]*(bitwarden|lastpass|dashlane|nordpass|proton ?pass|keepass|1password)[^/]*\.(csv|json|zip)$",
         ))
         .unwrap()
     })

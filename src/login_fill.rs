@@ -105,6 +105,7 @@ pub fn vault_command(item: &VaultItem) -> Result<VaultCommand, &'static str> {
             args.extend(["--format".to_string(), "json".into()]);
             Ok(VaultCommand { program: "op", args })
         }
+        VaultItem::Heron { .. } => Err("Heron's own vault is not read with a command."),
     }
 }
 

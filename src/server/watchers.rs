@@ -86,36 +86,6 @@ pub(super) async fn browser_forget(State(st): super::S, Json(b): Json<Value>) ->
     Ok(Json(json!({"site": host, "cookies_removed": removed})))
 }
 
-/// The owner's saved logins: id, label, site and where the secret is kept. There is no secret here.
-pub(super) async fn list_logins(State(st): super::S) -> super::ApiResult {
-    let registry = crate::login_broker::Registry::load(&st.app.cfg().home).map_err(|e| super::bad(&e.to_string()))?;
-    Ok(Json(json!({"logins": registry.logins})))
-}
-
-/// Add or replace a saved login. Only this computer reaches this route (see `auth`).
-pub(super) async fn put_login(State(st): super::S, Json(b): Json<Value>) -> super::ApiResult {
-    let entry: crate::login_broker::LoginEntry = serde_json::from_value(b).map_err(|_| super::bad("A saved login needs an id, a label, an https:// site and a Keychain or 1Password item."))?;
-    let home = st.app.cfg().home.clone();
-    let mut registry = crate::login_broker::Registry::load(&home).map_err(|e| super::bad(&e.to_string()))?;
-    let (id, site) = (entry.id.as_str().to_string(), entry.site.origin.to_string());
-    registry.put(entry).map_err(super::bad)?;
-    registry.save(&home)?;
-    st.app.store.audit("", "login_saved", &id, "allowed", &format!("bound to {site}"));
-    Ok(Json(json!({"logins": registry.logins})))
-}
-
-pub(super) async fn delete_login(State(st): super::S, Path(id): Path<String>) -> super::ApiResult {
-    let id = crate::login_broker::LoginRef::parse(&id).map_err(super::bad)?;
-    let home = st.app.cfg().home.clone();
-    let mut registry = crate::login_broker::Registry::load(&home).map_err(|e| super::bad(&e.to_string()))?;
-    if !registry.remove(&id) {
-        return Err(super::ApiError(StatusCode::NOT_FOUND, "There is no saved login with that id.".into()));
-    }
-    registry.save(&home)?;
-    st.app.store.audit("", "login_removed", id.as_str(), "allowed", "");
-    Ok(Json(json!({"logins": registry.logins})))
-}
-
 /// What deserves the user's attention today, assembled locally without a model.
 pub(super) async fn get_today(State(st): super::S) -> super::ApiResult {
     let store = &st.app.store;
@@ -223,8 +193,6 @@ pub(super) fn routes() -> Router<Arc<super::ServerState>> {
         .route("/browser/release", post(browser_release))
         .route("/browser/forget", post(browser_forget))
         .route("/browser/waiting", get(browser_waiting))
-        .route("/logins", get(list_logins).post(put_login))
-        .route("/logins/{id}", delete(delete_login))
         .route("/today", get(get_today))
         .route("/suggestions", get(list_suggestions))
         .route("/suggestions/rules", get(super::cards::list_rules).post(super::cards::add_rule))

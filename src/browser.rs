@@ -15,6 +15,7 @@
 //! The browser is spoken to over the Chrome DevTools Protocol on a local WebSocket.
 
 pub mod page_check;
+mod sign_in;
 
 use crate::config::Config;
 use crate::permissions::{check_url, url_host_obviously_local, Effect};
@@ -675,6 +676,7 @@ async fn look(b: &mut Live, max_chars: usize) -> Result<String> {
     for e in page["elements"].as_array().cloned().unwrap_or_default() {
         let el = Element { id: e["id"].as_i64().unwrap_or(0), kind: e["kind"].as_str().unwrap_or("").to_string(), label: scrub_short(e["label"].as_str().unwrap_or(""), 80), href: link_shown(e["href"].as_str().unwrap_or("")), auto: e["auto"].as_str().unwrap_or("").to_string() };
         login_fields |= el.kind == "password field";
+        login_fields |= matches!(el.auto.to_ascii_lowercase().split_whitespace().next(), Some("username"));
         let mut line = format!("[{}] {} \"{}\"", el.id, el.kind, el.label);
         if el.kind == "link" && !el.href.is_empty() {
             line.push_str(&format!(" -> {}", el.href));
@@ -723,11 +725,11 @@ async fn peek_signals() -> Option<crate::browser_wait::Signals> {
 fn saved_logins_note(home: &Path, address: &str) -> String {
     let Ok(site) = crate::login_broker::Origin::parse(address) else { return String::new() };
     let Ok(registry) = crate::login_broker::Registry::load(home) else { return String::new() };
-    let ids: Vec<String> = registry.for_origin(&site).map(|e| format!("\"{}\" ({})", e.id.as_str(), e.label)).collect();
+    let ids: Vec<String> = registry.for_origin(&site).enumerate().map(|(i, e)| format!("\"{}\" ({})", e.id.as_str(), e.name_for_model(i + 1))).collect();
     if ids.is_empty() {
-        return format!("\n\nNo saved login is set up for {site}. The owner can sign in themselves (browser_handoff) or add one in Heron's settings.");
+        return format!("\n\nNo saved login is set up for {site}. The owner can sign in themselves (browser_handoff) or add one on the Passwords page.");
     }
-    format!("\n\nSaved logins for {site} (use browser_fill_login with login and site \"{site}\"): {}", ids.join(", "))
+    format!("\n\nSaved logins for {site} (use browser_sign_in with login and site \"{site}\"): {}", ids.join(", "))
 }
 
 fn max_chars(args: &Value) -> usize {
@@ -931,8 +933,19 @@ pub fn tools() -> Vec<FnTool> {
             run: |a, c| Box::pin(type_into(a, c)),
         },
         FnTool {
+            name: sign_in::TOOL,
+            description: "Sign in to the site that is open with a login the owner saved for it. Heron finds the sign-in form, fills in the username and password from its password vault, the Keychain or 1Password, and presses the button, also when the site asks for the username and the password on two pages. Pass the saved login id and the site (both are listed under a page with a sign-in form). Do not pass the secret. Heron asks the owner once. Use this rather than browser_fill_login.",
+            parameters: schema(json!({"login": {"type": "string", "description": "The saved login id, such as github-com. Not the secret."}, "site": {"type": "string", "description": "The https site that is open, such as https://github.com."}}), &["login", "site"]),
+            summary: |a| format!("sign in to {} with saved login {}", site_arg(a), login_arg(a)),
+            risk: |_, _| Effect::SensitiveWrite,
+            detail: Some(|a, c| sign_in::detail(a, &c.cfg.home)),
+            untrusted: true,
+            target: None,
+            run: |a, c| Box::pin(sign_in::run(a, c)),
+        },
+        FnTool {
             name: "browser_fill_login",
-            description: "Fill a username or password field with a login the owner saved for this site. Pass the field number from browser_read, the saved login id and the site (both are listed under the page when a login is set up for it). Heron checks that the page is still on that https site, then reads the secret from the Keychain or 1Password on this computer and types it. Do not pass the secret. Card fields are refused. Heron asks at this computer before typing.",
+            description: "Fill one username or password field with a login the owner saved for this site, when browser_sign_in did not fit the page. Pass the field number from browser_read, the saved login id and the site (both are listed under the page when a login is set up for it). Heron checks that the page is still on that https site, then reads the secret from the Keychain or 1Password on this computer and types it. Do not pass the secret. Card fields are refused. Heron asks at this computer before typing.",
             parameters: schema(
                 json!({"id": {"type": "integer"}, "login": {"type": "string", "description": "The saved login id, such as work-github. Not a vault item and not the secret."}, "site": {"type": "string", "description": "The https site the login is for, such as https://github.com."}, "field": {"type": "string", "enum": ["username", "password"]}}),
                 &["id", "login", "site"],
@@ -980,11 +993,11 @@ fn fill_detail(a: &Value, home: &Path) -> String {
     let site = site_arg(a);
     let entry = a.get("login").and_then(|v| v.as_str()).and_then(|v| crate::login_broker::LoginRef::parse(v).ok()).and_then(|id| crate::login_broker::Registry::load(home).ok()?.get(&id).cloned());
     match entry {
-        Some(e) if e.site.origin.host() == site => format!(
+        Some(e) if a.get("site").and_then(|v| v.as_str()).and_then(|v| crate::login_broker::Origin::parse(v).ok()).is_some_and(|o| e.opens_on(&o)) => format!(
             "Sign in to {site} with \u{201c}{}\u{201d}. Heron types the {field} from {} into the field on {site}, only if the page is still on {}. The secret is not shown.",
             e.label,
             e.vault.source(),
-            e.site.origin
+            a["site"].as_str().and_then(|v| crate::login_broker::Origin::parse(v).ok()).unwrap_or(e.site.origin)
         ),
         Some(e) => format!("Refuse: the saved login \u{201c}{}\u{201d} is for {}, not {site}. Nothing will be read or typed.", e.label, e.site.origin.host()),
         None => format!("Refuse: there is no saved login {} for {site}. Nothing will be read or typed.", login_arg(a)),
@@ -1035,29 +1048,33 @@ async fn handoff_tool(args: &Value, ctx: &ToolCtx) -> Result<String> {
     }
 }
 
-/// What the page says about the field, read just before the vault is.
-fn live_field_script(id: i64) -> String {
-    find_script(
-        id,
-        "const tag = el.tagName.toLowerCase(); \
-         const kind = el.type === 'password' ? 'password field' : ((tag === 'input' && !['submit', 'button', 'reset', 'image', 'checkbox', 'radio', 'hidden', 'file'].includes(el.type)) || tag === 'textarea' || el.isContentEditable) ? 'field' : tag; \
-         const doc = el.ownerDocument; \
-         const form = el.form; \
-         return JSON.stringify({ page: location.href, frame: doc && doc.location ? doc.location.href : '', top: window === window.top && doc === document, \
-           ancestors: location.ancestorOrigins ? location.ancestorOrigins.length : 0, kind, auto: el.getAttribute('autocomplete') || '', \
-           form_action: form && form.hasAttribute('action') ? form.action : '' });",
-    )
+const FILL_FIELD: &str = include_str!("browser/fill_field.js");
+
+/// Call `function` in a fresh isolated world of the page: it sees the page's elements, and the page's
+/// scripts cannot see or replace anything in it. If the page moves on, the call fails.
+async fn in_own_world(b: &Live, function: &str, arguments: Value) -> Result<Value> {
+    let tree = b.conn.call("Page.getFrameTree", json!({})).await?;
+    let frame = tree["frameTree"]["frame"]["id"].as_str().ok_or_else(|| anyhow!("the page is not ready"))?;
+    let world = b.conn.call("Page.createIsolatedWorld", json!({"frameId": frame, "worldName": "heron"})).await?;
+    let context = world["executionContextId"].as_i64().ok_or_else(|| anyhow!("the page is not ready"))?;
+    let arguments: Vec<Value> = arguments.as_array().into_iter().flatten().map(|v| json!({"value": v})).collect();
+    let answer = b.conn.call("Runtime.callFunctionOn", json!({"functionDeclaration": function, "executionContextId": context, "arguments": arguments, "returnByValue": true, "awaitPromise": true})).await?;
+    if answer.get("exceptionDetails").is_some() {
+        bail!("the page could not be filled in"); // its own words are not repeated: they may hold what was typed
+    }
+    Ok(answer["result"]["value"].clone())
 }
 
 /// The vault the broker reads. Tests count reads on a fake one.
-fn vault() -> &'static dyn crate::login_broker::Vault {
+fn vault(cfg: &Arc<Config>) -> Box<dyn crate::login_broker::Vault> {
     #[cfg(test)]
     {
-        &tests::FAKE_VAULT
+        let _ = cfg;
+        Box::new(&tests::FAKE_VAULT)
     }
     #[cfg(not(test))]
     {
-        &crate::login_broker::HostVault
+        Box::new(crate::login_broker::HostVault(cfg.clone()))
     }
 }
 
@@ -1075,8 +1092,9 @@ async fn fill_login(args: &Value, ctx: &ToolCtx) -> Result<String> {
     let permit = take(ActionKind::Login, &target_of("browser_fill_login", args), ctx)?;
     permit.ensure(ActionKind::Login)?;
     let entry = broker::Registry::load(&ctx.cfg.home)?.get(&login).cloned();
-    let label = entry.as_ref().map(|e| e.label.clone()).unwrap_or_else(|| login.as_str().to_string());
+    let label = entry.as_ref().map(|e| e.name_for_model(1)).unwrap_or_else(|| login.as_str().to_string());
     let limit = max_chars(args);
+    let cfg = ctx.cfg.clone();
     with_browser(ctx, move |b| {
         Box::pin(async move {
             permit.ensure(ActionKind::Login)?;
@@ -1084,24 +1102,24 @@ async fn fill_login(args: &Value, ctx: &ToolCtx) -> Result<String> {
                 bail!("no page is open yet. Open one with browser_open first");
             }
             // 2. The live page, its frame, its form and the field, against the binding.
-            let raw = b.conn.eval(&live_field_script(id)).await?;
-            let raw = raw.as_str().unwrap_or("gone");
+            let raw = in_own_world(b, FILL_FIELD, json!([id, null, ""])).await?;
+            let raw = raw.as_str().unwrap_or("gone").to_string();
             if raw == "gone" {
                 bail!("{GONE}");
             }
-            let live: broker::LiveField = serde_json::from_str(raw).map_err(|_| anyhow!("the page did not describe the field"))?;
+            let live: broker::LiveField = serde_json::from_str(&raw).map_err(|_| anyhow!("the page did not describe the field"))?;
             broker::admit(entry.as_ref(), &site, &live, field).map_err(|e| anyhow!("{e}"))?;
             // 3. The vault, in this process, only now.
             let secret = tokio::task::spawn_blocking({
                 let (site, live) = (site.clone(), live.clone());
-                move || broker::unlock(entry.as_ref(), &site, &live, field, vault())
+                move || broker::unlock(entry.as_ref(), &site, &live, field, &*vault(&cfg))
             })
             .await
             .map_err(|_| anyhow!("the login lookup stopped. Nothing was typed."))?
             .map_err(|e| anyhow!(e))?;
             typed_secrets().lock().unwrap_or_else(|e| e.into_inner()).remember(&secret);
-            // 4. Type, after one last check that the page has not moved since step 2.
-            let typed = type_secret(b, id, &site, &secret, limit).await;
+            // 4. Type, in one step with a check that the page is still what was admitted in step 2.
+            let typed = type_secret(b, id, &raw, &secret, limit).await;
             typed.map_err(|e| anyhow!("{}", scrub(&broker::redact(&format!("{e:#}"), &secret))))
                 .map(|page| crate::login_fill::filled_note(&label, site.as_str(), field, &scrub(&page), secret.expose()))
         })
@@ -1109,22 +1127,16 @@ async fn fill_login(args: &Value, ctx: &ToolCtx) -> Result<String> {
     .await
 }
 
-async fn type_secret(b: &mut Live, id: i64, site: &crate::login_broker::Origin, secret: &crate::login_broker::Secret, limit: usize) -> Result<String> {
-    let origin = serde_json::to_string(site.as_str())?;
-    let ready = b
-        .conn
-        .eval(&find_script(
-            id,
-            &format!("if (location.origin !== {origin} || window !== window.top) return 'moved'; el.setAttribute('data-heron-filled', '1'); el.scrollIntoView({{block: 'center'}}); el.focus(); if (el.select) el.select(); return document.activeElement === el ? 'ready' : 'unfocused';"),
-        ))
-        .await?;
-    match ready.as_str().unwrap_or("gone") {
-        "ready" => {}
+async fn type_secret(b: &mut Live, id: i64, admitted: &str, secret: &crate::login_broker::Secret, limit: usize) -> Result<String> {
+    refuse_while_owner()?;
+    let done = in_own_world(b, FILL_FIELD, json!([id, admitted, secret.expose()])).await?;
+    match done.as_str().unwrap_or("gone") {
+        "typed" => {}
         "moved" => bail!("{}", crate::login_broker::Refusal::PageMoved),
         "unfocused" => bail!("The field could not be selected, so nothing was typed."),
+        "ignored" => bail!("The page did not take what Heron filled in. The owner can sign in themselves (browser_handoff)."),
         _ => bail!("{GONE}"),
     }
-    b.conn.call("Input.insertText", json!({"text": secret.expose()})).await?;
     settle(b).await?;
     look(b, limit).await
 }
@@ -1132,7 +1144,7 @@ async fn type_secret(b: &mut Live, id: i64, site: &crate::login_broker::Origin, 
 #[cfg(test)]
 mod tests {
     /// The page list is process-wide. These tests must not replace it under each other.
-    fn hold_page() -> std::sync::MutexGuard<'static, ()> {
+    pub(super) fn hold_page() -> std::sync::MutexGuard<'static, ()> {
         static LOCK: std::sync::OnceLock<std::sync::Mutex<()>> = std::sync::OnceLock::new();
         LOCK.get_or_init(|| std::sync::Mutex::new(())).lock().unwrap_or_else(|e| e.into_inner())
     }

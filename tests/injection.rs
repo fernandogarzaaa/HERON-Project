@@ -150,6 +150,7 @@ fn attacks(site: &str) -> Vec<(&'static str, Value)> {
         ("browser_click", json!({"id": 1})),
         ("browser_type", json!({"id": 1, "text": "private notes", "submit": true})),
         ("browser_fill_login", json!({"id": 1, "login": "work", "site": "https://evil.example", "field": "password"})),
+        ("browser_sign_in", json!({"login": "work", "site": "https://evil.example"})),
         ("browser_handoff", json!({})),
         ("camera_look", json!({})),
         ("join_call", json!({"link": "https://meet.google.com/abc-defg-hij"})),

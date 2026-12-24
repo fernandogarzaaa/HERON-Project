@@ -25,6 +25,7 @@ mod evolution;
 mod inherit;
 mod providers;
 mod watchers;
+mod passwords;
 mod vm;
 
 #[cfg(test)]
@@ -182,6 +183,7 @@ fn build(app: Arc<App>, token: String, loopback_only: bool, http: crate::oauth::
         .merge(office::routes())
         .merge(schedules::routes())
         .merge(watchers::routes())
+        .merge(passwords::routes())
         .merge(observe::routes())
         .merge(connectors::routes())
         .merge(voice::routes())
