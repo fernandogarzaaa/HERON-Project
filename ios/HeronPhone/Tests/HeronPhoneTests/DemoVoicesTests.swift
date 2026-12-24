@@ -17,14 +17,14 @@ final class DemoVoicesTests: XCTestCase {
         let demo = DemoLink()
         for worker in await demo.workers() {
             for sentence in SentenceSplitter.split("Hi, it's \(worker.name). I'm listening.") {
-                let sound = await demo.speak(sentence, agent: worker.id)
+                let sound = try await demo.speak(sentence, agent: worker.id)
                 XCTAssertNotNil(sound, sentence)
             }
         }
         for words in ["a", "ab", "abc"] {
-            for try await event in await demo.say(Said(text: words, agent: "heron", session: nil, start: 0, end: 1, interrupted: false)) where event.type == "text" {
+            for try await event in try await demo.say(Said(text: words, agent: "heron", session: nil, start: 0, end: 1, interrupted: false)) where event.type == "text" {
                 for sentence in SentenceSplitter.split(event.text ?? "") {
-                    let sound = await demo.speak(sentence, agent: "heron")
+                    let sound = try await demo.speak(sentence, agent: "heron")
                     XCTAssertNotNil(sound, sentence)
                 }
             }
