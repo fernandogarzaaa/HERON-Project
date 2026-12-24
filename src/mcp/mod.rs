@@ -9,7 +9,10 @@ mod budget;
 mod http;
 mod oauth;
 
-pub(crate) use http::{is_loopback, plain_line, public_client, unasked_key};
+pub(crate) use http::{is_loopback, plain_line, public_client};
+#[cfg(test)]
+pub(crate) use http::tool_name_ok;
+pub use http::AskedTurn;
 pub use http::{needs_client_id, needs_sign_in, AppRules, AppTools, HttpMcpClient, ToolNote};
 pub use oauth::Pending as SignIn;
 
@@ -406,7 +409,7 @@ impl Tool for McpTool {
         crate::util::preview(&args.to_string(), 160)
     }
     fn detail(&self, args: &Value, _ctx: &ToolCtx) -> String {
-        crate::tools::card::outside_tool(&self.full_name, args)
+        call_card(&format!("Server: {}", self.client.name), &self.tool_name, args)
     }
     fn risk(&self, _args: &Value, _ctx: &ToolCtx) -> Effect {
         // We cannot know what a third-party tool does, so it needs approval unless the user marked the server trusted.
@@ -431,6 +434,32 @@ impl Tool for McpTool {
         permit.ensure(crate::capability_gate::ActionKind::McpTool)?;
         self.client.call_tool(&self.tool_name, args, ctx.cfg.agent.tool_timeout_secs).await
     }
+}
+
+/// A call as the owner is asked about it: whose tool, which one, and everything it would be sent.
+/// Short values come first, so that who gets a message is not below the message. Nothing is left out,
+/// and a value cannot pass for a line of the card: its own lines are indented.
+pub(crate) fn call_card(whose: &str, tool: &str, args: &Value) -> String {
+    let mut lines = vec![plain_line(whose), format!("Tool: {}", plain_line(tool))];
+    let Some(fields) = args.as_object() else {
+        return format!("{}\n\n{args}", lines.join("\n"));
+    };
+    lines.push(String::new());
+    let mut shown: Vec<(&String, String)> = fields
+        .iter()
+        .map(|(name, value)| (name, value.as_str().map_or_else(|| serde_json::to_string_pretty(value).unwrap_or_default(), str::to_string)))
+        .collect();
+    shown.sort_by_key(|(_, value)| value.len());
+    for (name, value) in shown {
+        let name = plain_line(name);
+        if value.len() <= 200 && !value.contains(['\n', '\r', '\u{2028}', '\u{2029}']) {
+            lines.push(format!("{name}: {value}"));
+        } else {
+            lines.push(format!("{name} ({} characters):", value.chars().count()));
+            lines.extend(value.split(['\n', '\r', '\u{2028}', '\u{2029}']).map(|line| format!("    {line}")));
+        }
+    }
+    lines.join("\n")
 }
 
 pub(crate) fn sanitize(s: &str) -> String {
@@ -528,13 +557,17 @@ pub(crate) fn forget_app(cfg: &crate::config::Config, token_name: &str) -> Resul
 /// An app's saved sign-in or key, to put back when a new one is refused.
 pub(crate) struct Saved(Option<oauth::TokenSet>);
 
-pub(crate) fn saved_app(cfg: &crate::config::Config, token_name: &str) -> Result<Saved> {
-    Ok(Saved(oauth::load(cfg, token_name)?))
+fn origin_of(endpoint: &str) -> Result<String> {
+    Ok(http::endpoint_ok(endpoint)?.origin().ascii_serialization())
 }
 
-pub(crate) fn put_back(cfg: &crate::config::Config, token_name: &str, saved: Saved) -> Result<()> {
+pub(crate) fn saved_app(cfg: &crate::config::Config, token_name: &str, endpoint: &str) -> Result<Saved> {
+    Ok(Saved(oauth::load(cfg, token_name, &origin_of(endpoint)?)?))
+}
+
+pub(crate) fn put_back(cfg: &crate::config::Config, token_name: &str, endpoint: &str, saved: Saved) -> Result<()> {
     match saved.0 {
-        Some(token) => oauth::store(cfg, token_name, &token),
+        Some(token) => oauth::store(cfg, token_name, &origin_of(endpoint)?, &token),
         None => oauth::forget(cfg, token_name),
     }
 }
@@ -542,7 +575,7 @@ pub(crate) fn put_back(cfg: &crate::config::Config, token_name: &str, saved: Sav
 /// Whether an app has a sign-in or key saved.
 #[cfg(test)]
 pub(crate) fn app_has_token(cfg: &crate::config::Config, token_name: &str) -> bool {
-    oauth::load(cfg, token_name).is_ok_and(|token| token.is_some())
+    oauth::is_saved(cfg, token_name)
 }
 
 /// Tools Heron offers to other apps when acting as an MCP server.
