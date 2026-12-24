@@ -372,7 +372,7 @@ pub struct Agent {
     pub takes_messages: bool,
 }
 
-const DELEGATE: &str = "delegate";
+pub(crate) const DELEGATE: &str = "delegate";
 
 /// Why a call whose interrupted copy is being run again from Approvals is not run.
 pub const GATE_RUNNING: &str = "Not run: the same call is being run again from Approvals right now.";
