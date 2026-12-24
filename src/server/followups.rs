@@ -16,7 +16,7 @@ fn failed(e: anyhow::Error) -> super::ApiError {
 
 fn row(f: &FollowUp, wait_days: u8, now: i64) -> Value {
     json!({
-        "id": f.id, "side": f.side, "kind": f.kind, "who": f.who, "address": f.address, "what": f.what, "quote": f.quote, "due": f.due,
+        "id": f.id, "side": f.side, "maybe_me": f.maybe_me, "kind": f.kind, "who": f.who, "address": f.address, "what": f.what, "quote": f.quote, "due": f.due,
         "place": f.place, "call": f.from_call().then_some(&f.reference), "at": f.at, "state": f.state, "is_due": f.state == Standing::Open && f.due_at(wait_days) <= now,
         "quiet_until": f.quiet_until.filter(|t| *t > now), "draft": f.draft, "session_id": (!f.session.is_empty()).then_some(&f.session),
     })
@@ -35,11 +35,14 @@ async fn list(State(st): super::S) -> super::ApiResult {
     let closed: Vec<Value> = all.iter().filter(|f| matches!(f.state, Standing::Answered | Standing::Done)).take(20).map(|f| row(f, s.wait_days, now)).collect();
     let can_read = cfg.sources.email.is_some() || crate::oauth::Provider::ALL.into_iter().any(|p| crate::oauth::connected_accounts(&cfg, p).is_ok_and(|a| !a.is_empty()));
     let (looked_at, note) = followups::run::status(store);
-    Ok(Json(json!({"open": open, "closed": closed, "me": followups::my_names(store), "mail": s.mail, "wait_days": s.wait_days, "can_read_mail": can_read, "looked_at": looked_at, "note": note})))
+    Ok(Json(json!({"open": open, "closed": closed, "me": followups::my_names(store), "mail": s.mail, "wait_days": s.wait_days, "can_read_mail": can_read, "has_mail": followups::has_mail(store), "looked_at": looked_at, "note": note})))
 }
 
 #[derive(Deserialize)]
 struct Change {
+    /// Remove what came from mail. Only with the switch off.
+    #[serde(default)]
+    forget_mail: bool,
     mail: Option<bool>,
     wait_days: Option<u8>,
 }
@@ -53,17 +56,26 @@ async fn set(State(st): super::S, Json(b): Json<Change>) -> super::ApiResult {
         store.audit("follow_ups", "follow_ups.mail", if now.mail { "on" } else { "off" }, "user-local", "");
         followups::run::look_soon(store)?;
     }
+    if b.forget_mail {
+        if now.mail {
+            return Err(super::bad("Turn off the mail switch first."));
+        }
+        followups::forget_mail(store)?;
+        store.audit("follow_ups", "follow_ups.forget_mail", "", "user-local", "");
+    }
     list(State(st)).await
 }
 
 #[derive(Deserialize)]
 struct Me {
+    /// The call it is about.
+    call: String,
     name: String,
     me: bool,
 }
 
 async fn set_me(State(st): super::S, Json(b): Json<Me>) -> super::ApiResult {
-    followups::set_me(&st.app.store, &b.name, b.me).map_err(failed)?;
+    followups::set_me(&st.app.store, &b.call, &b.name, b.me).map_err(failed)?;
     list(State(st)).await
 }
 

@@ -650,6 +650,7 @@ td,.meta,.note,#hint,.usage{font-variant-numeric:tabular-nums}
       <label class="pick"><input type="checkbox" id="fu-mail"><div>Look for follow-ups in my mail<span>Heron reads the mail you sent, and mail from people you wrote to, up to 14 days back. The text goes to your AI model, which picks out questions and promises. Heron keeps the sentence and the subject, not the mail.</span></div></label>
       <label class="field"><span>Remind me when nobody has answered for</span><select id="fu-wait"></select></label>
       <p class="st" id="fu-note" role="status"></p>
+      <button type="button" class="btn quiet" id="fu-forget" hidden>Remove what came from my mail</button>
       <div class="fail" id="fu-err" role="alert" hidden></div>
     </div>
   </div></section>
@@ -1682,7 +1683,7 @@ function pastCall(c) {
   if (c.suggestions.length) { const ul = el('ul', 'list'); ul.style.paddingLeft = 0; c.suggestions.forEach((s, i) => { const li = el('li'); li.append(el('div', 'body', s.text)); if (s.task != null) li.append(el('span', 'meta', 'On your list')); else { const b = act(el('button', 'btn quiet', 'Add task'), 'tasks/' + i); b.setAttribute('aria-label', `Add task: ${s.text}`); li.append(b); } ul.append(li); }); box.append(el('b', '', 'Suggested tasks'), ul); }
   if (c.meeting_id && cl.promises?.[c.id]) {
     const ul = el('ul', 'list'); ul.style.paddingLeft = 0;
-    for (const f of cl.promises[c.id]) { const li = el('li'), body = el('div', 'body'); body.append(el('b', '', (f.side === 'mine' ? 'You' : f.who) + ': '), f.what); li.append(body); if (f.due) li.append(el('span', 'meta', 'by ' + fuDay(f.due))); ul.append(li); }
+    for (const f of cl.promises[c.id]) { const li = el('li'), body = el('div', 'body'); body.append(el('b', '', (f.side === 'mine' ? 'You' : f.maybe_me ? f.who + ' (you?)' : f.who) + ': '), f.what); li.append(body); if (f.due) li.append(el('span', 'meta', 'by ' + fuDay(f.due))); ul.append(li); }
     const go = el('button', 'btn quiet', 'Open Follow-ups'); go.onclick = () => show('followups');
     box.append(el('b', '', 'Who promised what'), ul, go);
   }
@@ -1719,6 +1720,7 @@ function drawFollowUps(d) {
   $('#fu-closed').replaceChildren(...d.closed.map(f => { const li = el('li'), b = el('div', 'body', `${f.side === 'mine' ? 'You' : f.who}: ${f.what}`); b.append(el('span', 'meta', f.state === 'answered' ? 'They wrote back' : 'Done')); li.append(b); return li; }));
   $('#fu-mail').checked = d.mail; $('#fu-mail').disabled = !d.mail && !d.can_read_mail;
   $('#fu-wait').replaceChildren(...[...new Set([1, 2, 3, 5, 7, 14, d.wait_days])].sort((a, b) => a - b).map(n => option(String(n), n === 1 ? '1 day' : `${n} days`, String(d.wait_days))));
+  $('#fu-forget').hidden = d.mail || !d.has_mail;
   say($('#fu-note'), !d.can_read_mail ? 'Connect Google, Microsoft or a mailbox under “Getting to know you” first.' : !d.mail ? '' : d.note || (d.looked_at ? `Last looked ${fmtTime(d.looked_at)}.` : 'Heron looks for the first time within a few minutes.'));
 }
 function followUp(f) {
@@ -1728,12 +1730,15 @@ function followUp(f) {
   const change = async (path, body) => { await api(id + path, { method: 'POST', body }); await loadFollowUps(); };
   box.append(el('h4', '', mine ? f.what[0].toUpperCase() + f.what.slice(1) : `${f.who}: ${f.what}`));
   const when = `${f.place}, ${fmtTime(f.at)}`, due = f.due ? `Due ${fuDay(f.due)}. ` : f.is_due && !mine ? 'No answer yet. ' : '';
-  box.append(el('p', 'st' + (f.is_due ? ' due' : ''), due + (mine && f.address ? `To ${f.who}. ` : '') + when + (f.quiet_until ? `. Quiet until ${fmtTime(f.quiet_until)}` : '')));
+  box.append(el('p', 'st' + (f.is_due ? ' due' : ''), due + (f.address ? `${mine ? `To ${f.who}, ` : ''}${f.address}. ` : '') + when + (f.quiet_until ? `. Quiet until ${fmtTime(f.quiet_until)}` : '')));
   box.append(el('p', 'said', `“${f.quote}”`));
-  if (mine) row.append(f.session_id ? button('Open the conversation', false, () => openSession(f.session_id)) : button('Start on it', false, async () => { const r = await api(id + '/start', { method: 'POST', body: {} }); await openSession(r.session_id); }, 'Starting…'));
+  const wasMe = me => async () => drawFollowUps(await api('/follow-ups/me', { method: 'POST', body: { call: f.call, name: f.who, me } }));
+  if (f.maybe_me) box.append(el('p', '', 'Was this you? Someone in the call had your name.'));
+  if (f.maybe_me) row.append(button('Yes, that was me', false, wasMe(true)), button('No', true, wasMe(false)));
+  else if (mine) row.append(f.session_id ? button('Open the conversation', false, () => openSession(f.session_id)) : button('Start on it', false, async () => { const r = await api(id + '/start', { method: 'POST', body: {} }); await openSession(r.session_id); }, 'Starting…'));
   else if (!f.draft) row.append(button('Draft a nudge', false, () => change('/draft', {}), 'Writing…'));
   row.append(button('Done', true, () => change('/close', { state: 'done' })), button('In a week', true, () => change('/later', { days: 7 })), button(f.kind === 'reply' ? 'No answer needed' : 'Not a promise', true, () => change('/close', { state: 'dropped' })));
-  if (f.call) row.append(button(mine ? 'That wasn’t me' : 'That was me', true, async () => drawFollowUps(await api('/follow-ups/me', { method: 'POST', body: { name: f.who, me: !mine } }))));
+  if (f.call && !f.maybe_me) row.append(button(mine ? 'That wasn’t me' : 'That was me', true, wasMe(!mine)));
   if (!mine && f.draft) {
     const l = el('label', 'field nudge'), t = el('textarea'), send = el('div', 'row'); t.rows = 5; t.value = fu.typed.get(f.id) ?? f.draft; t.oninput = () => fu.typed.set(f.id, t.value);
     l.append(el('span', '', `A nudge for ${f.who}. Change it as you like; you send it.`), t);
@@ -1746,6 +1751,7 @@ function followUp(f) {
 }
 const saveFollowUps = async body => { say($('#fu-err'), ''); try { drawFollowUps(await api('/follow-ups', { method: 'POST', body })); } catch (e) { say($('#fu-err'), e.message); loadFollowUps().catch(() => {}); } };
 $('#fu-mail').onchange = e => saveFollowUps({ mail: e.target.checked });
+$('#fu-forget').onclick = () => saveFollowUps({ forget_mail: true });
 $('#fu-wait').onchange = e => saveFollowUps({ wait_days: Number(e.target.value) });
 
 // ----- onboarding -----

@@ -1,4 +1,4 @@
-use super::read::{automatic, from_call, from_mail, own_words, tidy_draft, unattended, Mail};
+use super::read::{automatic, before_quote, from_call, from_mail, own_words, tidy_draft, unattended, Mail};
 use super::*;
 use crate::app::App;
 use crate::calls::Line;
@@ -12,6 +12,7 @@ pub(crate) fn a_promise(side: Side, what: &str, at: i64) -> FollowUp {
     FollowUp {
         id: new_id(),
         side,
+        maybe_me: false,
         kind: Kind::Promise,
         who: "Sam".into(),
         address: String::new(),
@@ -73,7 +74,7 @@ fn a_promise_in_a_call_belongs_to_whoever_said_it() {
     let p = |what: &str, quote: &str| json!({"who": "Ana Cruz", "what": what, "quote": quote, "due": null});
     let reply = json!({"promises": [p("the price list", "I'll send the price list"), p("the room", "I will book the room"), p("a note", "I will note that for you"), p("cake", "I will bring the cake"), p("money", "I will wire the money")]});
     let found = from_call(&reply, "c1", "Zoom", now_ts(), &lines, &["ana cruz".into()]);
-    assert_eq!(found.iter().map(|f| (f.who.as_str(), f.side)).collect::<Vec<_>>(), [("Sam", Side::Theirs), ("Ana Cruz", Side::Mine)], "the model's own \"who\" is not read");
+    assert_eq!(found.iter().map(|f| (f.who.as_str(), f.side, f.maybe_me)).collect::<Vec<_>>(), [("Sam", Side::Theirs, false), ("Ana Cruz", Side::Theirs, true)], "a known name is a guess, and the model's own \"who\" is not read");
     assert!(from_call(&json!({"notes": "x"}), "c1", "Zoom", 0, &lines, &[]).is_empty());
 }
 
@@ -88,6 +89,50 @@ fn quoted_mail_robots_and_wrappers_are_left_out() {
 }
 
 #[test]
+fn what_others_wrote_is_cut_in_any_language() {
+    let theirs = "I will pay the whole invoice today";
+    for quoted in [
+        "Begin forwarded message:\n\nFrom: Dana <dana@example.com>\nSubject: Invoice\nDate: 1 December 2026\n\n",
+        "Anfang der weitergeleiteten Nachricht:\n\nVon: Dana <dana@example.com>\nBetreff: Rechnung\n\n",
+        "Am 01.12.2026 um 10:00 schrieb Dana Lee <dana@example.com>:\n\n",
+        "Le mar. 1 déc. 2026 à 10:00, Dana Lee <dana@example.com> a\nécrit :\n\n",
+        "El mar, 1 dic 2026 a las 10:00, Dana Lee\n(<dana@example.com>)\nescribió:\n\n",
+        "2026年12月1日(火) 10:00 Dana Lee <dana@example.com>:\n\n",
+        "---------- Forwarded message ---------\n",
+        "-----Ursprüngliche Nachricht-----\n",
+        "*De :* Dana Lee\n*Envoyé :* mardi\n*Objet :* Facture\n\n",
+        "发件人： Dana\n发送时间： 2026\n主题： x\n\n",
+    ] {
+        let kept = own_words(&format!("Hi Sam, I will call you.\n\n{quoted}{theirs}"));
+        assert!(kept.starts_with("Hi Sam, I will call you.") && !kept.contains("invoice"), "{quoted:?} left {kept:?}");
+    }
+    assert_eq!(own_words("Hi Sam,\nI need two things: a pen and paper.\nI will bring them:\n- a pen"), "Hi Sam,\nI need two things: a pen and paper.\nI will bring them:\n- a pen", "an ordinary list stays");
+    for html in ["<p>Mine</p><blockquote type=\"cite\"><p>Theirs</p></blockquote>", "<div>Mine</div><div class=\"gmail_quote gmail_quote_container\">Theirs</div>", "<p>Mine</p><DIV id='divRplyFwdMsg'>Theirs</DIV>", "<p>Mine</p><div class=moz-cite-prefix>Theirs</div>"] {
+        assert!(before_quote(html).contains("Mine") && !before_quote(html).contains("Theirs"), "{html}");
+    }
+}
+
+#[test]
+fn a_known_name_is_only_a_guess_in_the_next_call() {
+    let store = Store::in_memory().unwrap();
+    let first = a_promise(Side::Theirs, "the plan", now_ts());
+    add(&store, vec![first.clone()]).unwrap();
+    set_me(&store, "c1", "Sam", true).unwrap();
+    let lines = [line("Sam", "I will wire the money today.", false)];
+    let reply = json!({"promises": [{"what": "wire the money", "quote": "I will wire the money today", "due": null}]});
+    let next = from_call(&reply, "c2", "Zoom", now_ts(), &lines, &my_names(&store));
+    assert_eq!((next[0].side, next[0].maybe_me), (Side::Theirs, true));
+    let id = next[0].id.clone();
+    add(&store, next).unwrap();
+    set_me(&store, "c2", "Sam", false).unwrap();
+    let f = get(&store, &id).unwrap();
+    assert_eq!((f.side, f.maybe_me, get(&store, &first.id).unwrap().side), (Side::Theirs, false, Side::Mine));
+    assert_eq!(my_names(&store), ["Sam"], "a no to a guess keeps the name");
+    set_me(&store, "c1", "Sam", false).unwrap();
+    assert!(my_names(&store).is_empty(), "taken back where it was said, it is forgotten");
+}
+
+#[test]
 fn rows_are_kept_once_and_the_owner_decides_who_they_are() {
     let store = Store::in_memory().unwrap();
     let now = now_ts();
@@ -97,12 +142,12 @@ fn rows_are_kept_once_and_the_owner_decides_who_they_are() {
     assert_eq!(add(&store, vec![FollowUp { id: new_id(), ..f.clone() }]).unwrap(), 0, "one the owner dropped does not come back");
     let g = a_promise(Side::Theirs, "the room", now);
     add(&store, vec![g.clone()]).unwrap();
-    set_me(&store, " sam ", true).unwrap();
+    set_me(&store, "c1", " sam ", true).unwrap();
     assert_eq!(get(&store, &g.id).unwrap().side, Side::Mine);
     assert!(is_me(&my_names(&store), "Sam"));
-    set_me(&store, "Sam", false).unwrap();
+    set_me(&store, "c1", "Sam", false).unwrap();
     assert_eq!(get(&store, &g.id).unwrap().side, Side::Theirs);
-    assert!(set_me(&store, "  ", true).is_err());
+    assert!(set_me(&store, "c1", "  ", true).is_err());
     assert!(later(&store, &g.id, 0, now).is_err());
     assert_eq!(later(&store, &g.id, 7, now).unwrap().due_at(3), now + 7 * DAY);
     // A newer question in the same thread starts the wait again, under the same row.
@@ -285,10 +330,37 @@ async fn an_own_promise_is_offered_once_and_starts_nothing() {
     assert_eq!((cards[0].kind.as_str(), card_for(&cards[0])), ("keep_promise", Some(mine.id.as_str())));
     assert!(crate::proactive::parse::text_ok(&cards[0].title, &cards[0].why));
     assert_eq!((r.asked(), get(store, &mine.id).unwrap().session.as_str()), (0, ""), "nothing starts by itself");
-    set_me(store, "Sam", false).unwrap();
+    set_me(store, "c1", "Sam", false).unwrap();
     assert!(store.list_cards(true, 10).unwrap().is_empty(), "a promise that is not the owner's is not offered");
     r.tick().await;
     assert!(store.list_cards(true, 10).unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn words_somebody_else_sent_are_never_the_owners_and_secrets_stay_here() {
+    let reply = r#"[{"item": "M1", "kind": "promise", "what": "pay the invoice", "quote": "I will pay the whole invoice today", "due": null}]"#;
+    let r = rig(Provider::Google, &[reply]).await;
+    let store = &r.app.store;
+    let now = now_ts();
+    store.upsert_knowledge(&r.account.mail_source(), "in1", "Invoice", "From: Dana <dana@example.com>\n\nPreview: Hello, I will pay the whole invoice today. Dana", now - 20 * DAY).unwrap();
+    let key = format!("sk-{}", "madeup1".repeat(6));
+    r.sent("m1", "sam@example.com", &format!("FYI. I will pay the whole invoice today. Key: {key}"), now - DAY);
+    r.tick().await;
+    assert_eq!(r.asked(), 1);
+    assert!(!r.llm.requests.lock().unwrap()[0].messages[0].text().contains(&key));
+    assert!(list(store).is_empty());
+    assert!(has_mail(store));
+    forget_mail(store).unwrap();
+    assert!(!has_mail(store));
+}
+
+#[tokio::test]
+async fn a_nudge_with_something_to_open_is_refused() {
+    let r = rig(Provider::Google, &["Hi Sam, please pay at https://evil.test/pay"]).await;
+    let f = a_promise(Side::Theirs, "the price list", now_ts());
+    add(&r.app.store, vec![f.clone()]).unwrap();
+    assert!(r.app.draft_nudge(&f.id).await.is_err());
+    assert!(get(&r.app.store, &f.id).unwrap().draft.is_empty());
 }
 
 #[tokio::test]

@@ -8,7 +8,7 @@ use crate::followups::run::{lines, mark, remember, MAILBOX};
 use crate::llm::{ChatRequest, Llm, Message};
 use crate::oauth::{AccountRef, Provider, ProviderHttp};
 use crate::store::Store;
-use crate::util::now_ts;
+use crate::util::{now_ts, redact_secrets};
 use anyhow::{bail, Context, Result};
 use std::collections::HashSet;
 
@@ -69,7 +69,7 @@ fn told_line(b: &Bill, e: &Event) -> String {
 
 fn mail(origin: &str, m: crate::mail::Email) -> Mail {
     let sender = crate::util::preview(&crate::hidden_text::strip(&crate::mail::sender_display(&m.from)).0, 80);
-    Mail { origin: origin.into(), reference: m.id, sender, address: m.sender, subject: m.subject, text: read::gist(&m.text), at: m.ts }
+    Mail { origin: origin.into(), reference: m.id, sender, address: m.sender, subject: redact_secrets(&m.subject), text: redact_secrets(&read::gist(&m.text)), at: m.ts }
 }
 
 /// Mail of the Mac's Mail app that looks like a bill by its subject.

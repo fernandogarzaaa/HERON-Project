@@ -2,7 +2,7 @@
 //! access the account already gave for reading mail.
 
 use super::*;
-use crate::followups::read::{automatic, own_words};
+use crate::followups::read::{automatic, before_quote, own_words};
 use crate::mail::recipients;
 
 const GMAIL_THREADS: &str = "https://gmail.googleapis.com/gmail/v1/users/me/threads";
@@ -68,10 +68,11 @@ pub(super) fn gmail_text(part: &Value, kind: &str, depth: usize) -> Option<Strin
     if part["mimeType"].as_str() == Some(kind) {
         let raw = part["body"]["data"].as_str()?.trim_end_matches('=');
         let bytes = URL_SAFE_NO_PAD.decode(raw).ok()?;
-        let text = if kind == "text/html" { crate::tools::web::html_to_text(&bytes) } else { String::from_utf8_lossy(&bytes).into_owned() };
+        let text = if kind == "text/html" { crate::tools::web::html_to_text(before_quote(&String::from_utf8_lossy(&bytes)).as_bytes()) } else { String::from_utf8_lossy(&bytes).into_owned() };
         return (!text.trim().is_empty()).then_some(text);
     }
-    if depth == 0 {
+    // A mail attached to this one is somebody else's.
+    if depth == 0 || part["mimeType"].as_str().is_some_and(|m| m.starts_with("message/")) {
         return None;
     }
     part["parts"].as_array().into_iter().flatten().find_map(|p| gmail_text(p, kind, depth - 1))
@@ -122,7 +123,7 @@ async fn microsoft_sent(http: &ProviderHttp, token: &str, known: impl Fn(&str) -
         });
         // The part this mail added, without the mail it answers.
         let whole = string(&item["uniqueBody"], "content");
-        let text = if item["uniqueBody"]["contentType"].as_str() == Some("html") { crate::tools::web::html_to_text(whole.as_bytes()) } else { whole };
+        let text = if item["uniqueBody"]["contentType"].as_str() == Some("html") { crate::tools::web::html_to_text(before_quote(&whole).as_bytes()) } else { whole };
         let text = if text.trim().is_empty() { string(item, "bodyPreview") } else { text };
         out.push(Sent { thread: string(item, "conversationId"), to: to.collect(), subject: preview(&string(item, "subject"), 250), text: own_words(&text), at: parse_time(&string(item, "sentDateTime")), id });
     }

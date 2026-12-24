@@ -4,7 +4,9 @@ use super::{day_name, new_id, plain, FollowUp, Kind, Side, State};
 use crate::calls::Line;
 use crate::proactive::parse::carries_target;
 use crate::util::wrap_untrusted;
+use regex::Regex;
 use serde_json::Value;
+use std::sync::OnceLock;
 
 /// Characters of one mail the model sees.
 pub const MAIL_TEXT: usize = 1500;
@@ -34,24 +36,75 @@ pub struct Mail {
     pub at: i64,
 }
 
-/// The writer's own words: everything before the mail it answers.
-pub fn own_words(text: &str) -> String {
-    let mut out: Vec<&str> = vec![];
-    let mut lines = text.lines().peekable();
-    while let Some(line) = lines.next() {
-        let t = line.trim();
-        // Mail programs wrap a long "On … wrote:" onto a second line.
-        let wraps = lines.peek().is_some_and(|next| next.trim().ends_with("wrote:"));
-        let answered = (t.starts_with("On ") && (t.ends_with("wrote:") || wraps)) || t.starts_with("-----Original Message") || t.starts_with("________________") || (t.starts_with("From: ") && !out.is_empty());
-        // The signature separator, with or without the space mail programs strip.
-        if answered || t == "--" {
-            break;
+/// The part of an HTML mail before the first thing it quotes. Mail programs put the older mail in a
+/// `blockquote`, or in a box they mark. Once the HTML is text, those marks are gone.
+pub fn before_quote(html: &str) -> &str {
+    static QUOTE: OnceLock<Regex> = OnceLock::new();
+    let quote = QUOTE.get_or_init(|| {
+        Regex::new(r#"(?is)<blockquote\b|<[a-z][^>]*\b(?:class|id|name|type)\s*=\s*["']?[^"'>]*(?:gmail_quote|gmail_attr|yahoo_quoted|moz-cite-prefix|moz-forward-container|protonmail_quote|zmail_extra|divRplyFwdMsg|appendonsend|mail-editor-reference|OutlookMessageHeader|_MailOriginal|\bcite\b)"#).unwrap()
+    });
+    quote.find(html).map_or(html, |m| &html[..m.start()])
+}
+
+/// "From: Dana", as the older mail begins in a forward, in any language.
+fn is_label(line: &str) -> bool {
+    static LABEL: OnceLock<Regex> = OnceLock::new();
+    LABEL.get_or_init(|| Regex::new(r"^[*_]{0,2}[\p{L}][\p{L}\p{M} .\-]{0,24}[*_]{0,2}\s?[:：][*_]{0,2}\s*\S").unwrap()).is_match(line)
+}
+
+/// An address, a date or a time.
+fn names_a_mail(line: &str) -> bool {
+    static NAMES: OnceLock<Regex> = OnceLock::new();
+    NAMES.get_or_init(|| Regex::new(r"\S@\S|\b(?:19|20)\d\d\b|(?:19|20)\d\d年|\b\d{1,2}[:.h]\d{2}\b|\b\d{1,2}[./-]\d{1,2}\b").unwrap()).is_match(line)
+}
+
+/// "On 1 December 2026, Dana <dana@example.com> wrote:", told by its shape and not by its words: it ends
+/// in a colon, and names an address, a date or a time.
+fn is_introduction(line: &str) -> bool {
+    let end = line.trim_end_matches(['*', '_', ' ']);
+    (end.ends_with([':', '：']) && names_a_mail(end)) || end.ends_with("wrote:") || end.to_lowercase().ends_with("forwarded message:")
+}
+
+/// Where the mail this one answers or passes on begins, as a line number.
+fn quote_starts(lines: &[&str]) -> usize {
+    for (i, line) in lines.iter().enumerate() {
+        // Rules drawn above the older mail, and the signature separator, with or without its space.
+        if *line == "--" || ["----", "____", "—— ", "=====", "**From:", "*From:"].iter().any(|m| line.starts_with(m)) {
+            return i;
         }
-        if !t.starts_with('>') {
-            out.push(line);
+        if is_label(line) {
+            let run: Vec<&&str> = lines[i..].iter().filter(|l| !l.is_empty()).take_while(|l| is_label(l)).take(3).collect();
+            if run.len() >= 3 || (run.len() == 2 && run.iter().any(|l| l.contains('@'))) || (line.starts_with("From: ") && i > 0) {
+                return i;
+            }
+        }
+        if is_introduction(line) {
+            // Its first half can stand on the line above.
+            return if i > 0 && names_a_mail(lines[i - 1]) { i - 1 } else { i };
+        }
+        // Mail programs wrap a long introduction onto a second and a third line.
+        for before in 1..=2 {
+            let Some(start) = i.checked_sub(before).filter(|s| lines[*s..i].iter().all(|l| !l.is_empty())) else { break };
+            if line.ends_with([':', '：']) && is_introduction(&lines[start..=i].join(" ")) {
+                return start;
+            }
         }
     }
-    out.join("\n").trim().chars().take(MAIL_TEXT).collect()
+    lines.len()
+}
+
+/// The writer's own words: everything before the mail it answers or passes on. Cutting too much loses a
+/// row; cutting too little would take somebody else's words for the writer's.
+pub fn own_words(text: &str) -> String {
+    let lines: Vec<&str> = text.lines().map(str::trim).collect();
+    let own = &lines[..quote_starts(&lines)];
+    let own = own.iter().filter(|l| !l.starts_with(['>', '|'])).copied().collect::<Vec<_>>().join("\n");
+    own.trim().chars().take(MAIL_TEXT).collect()
+}
+
+/// Whether a text holds these words.
+pub(super) fn holds(text: &str, quote: &str) -> bool {
+    stands_in(quote, text)
 }
 
 /// A program answered, or the mail came back: nobody has replied.
@@ -145,6 +198,7 @@ pub fn from_mail(reply: &str, mails: &[Mail]) -> Option<Vec<FollowUp>> {
         out.push(FollowUp {
             id: new_id(),
             side,
+            maybe_me: false,
             kind,
             who: mail.who.clone(),
             address: mail.address.clone(),
@@ -184,7 +238,9 @@ pub fn from_call(reply: &Value, call_id: &str, place: &str, at: i64, lines: &[Li
         }
         out.push(FollowUp {
             id: new_id(),
-            side: if super::is_me(me, &line.speaker) { Side::Mine } else { Side::Theirs },
+            // Anyone can join a call under any name, so a name Heron knows is only a guess.
+            side: Side::Theirs,
+            maybe_me: super::is_me(me, &line.speaker),
             kind: Kind::Promise,
             who: line.speaker.clone(),
             address: String::new(),

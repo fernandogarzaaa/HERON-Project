@@ -6,7 +6,8 @@ use crate::tools::{schema, FnTool};
 use serde_json::json;
 
 fn line(f: &FollowUp) -> String {
-    let who = if f.side == Side::Mine { "The user promised".to_string() } else { format!("{} owes", f.who) };
+    let asked = if f.maybe_me { " (perhaps the user themself: they have not said yet)" } else { "" };
+    let who = if f.side == Side::Mine { "The user promised".to_string() } else { format!("{}{}{asked} owes", f.who, if f.address.is_empty() { String::new() } else { format!(" <{}>", f.address) }) };
     let due = f.due.as_deref().map(|d| format!(", due {d}")).unwrap_or_default();
     format!("- {who}: {} ({}, {}{due}). Words: \"{}\"", f.what, f.place, super::day_name(f.at), f.quote)
 }

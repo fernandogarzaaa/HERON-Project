@@ -41,6 +41,8 @@ public final class FollowUpsStore {
     public func setMail(_ on: Bool) async { await save(.settings(mail: on, waitDays: nil)) }
     public func setWaitDays(_ days: Int) async { await save(.settings(mail: nil, waitDays: days)) }
 
+    public func forgetMail() async { await save(.forgetMail) }
+
     private func save(_ request: FollowUpRequest) async {
         do {
             list = try await client.followUpList(request)
@@ -57,7 +59,10 @@ public final class FollowUpsStore {
     public func later(_ item: FollowUp, days: Int) async { await ask(item) { _ = try await self.client.followUps(.later(item.id, days: days)) } }
     /// The owner sent the nudge, so the wait starts again.
     public func nudged(_ item: FollowUp) async { await later(item, days: list.waitDays) }
-    public func setMe(_ item: FollowUp, _ isMe: Bool) async { await ask(item) { _ = try await self.client.followUps(.me(name: item.who, isMe)) } }
+    public func setMe(_ item: FollowUp, _ isMe: Bool) async { 
+        guard let call = item.call else { return }
+        await ask(item) { _ = try await self.client.followUps(.me(call: call, name: item.who, isMe)) }
+     }
 
     public func writeNudge(_ item: FollowUp) async {
         await ask(item) {

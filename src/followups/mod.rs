@@ -56,6 +56,9 @@ pub enum State {
 pub struct FollowUp {
     pub id: String,
     pub side: Side,
+    /// In a call, the speaker has a name the owner goes by. Only the owner can say that it was them.
+    #[serde(default)]
+    pub maybe_me: bool,
     pub kind: Kind,
     /// Who owes it, or whom the owner promised it to when that is known.
     pub who: String,
@@ -271,35 +274,61 @@ pub fn is_me(names: &[String], speaker: &str) -> bool {
     names.iter().any(|n| plain(n) == plain(speaker) && !plain(n).is_empty())
 }
 
-/// The owner says which speaker they are, or are not. What that speaker promised changes side.
-pub fn set_me(store: &Store, speaker: &str, me: bool) -> Result<()> {
+/// The owner says that a speaker in one call was them, or was not. What that speaker promised there
+/// changes side; other calls stay as they are, because anyone can take that name in them.
+pub fn set_me(store: &Store, call: &str, speaker: &str, me: bool) -> Result<()> {
     let speaker = speaker.split_whitespace().collect::<Vec<_>>().join(" ");
     if plain(&speaker).is_empty() || speaker.chars().count() > 80 {
         bail!("That is not a name from a call.");
     }
-    store.kv_update(ME, |old| {
-        let mut names: Vec<String> = old.unwrap_or_default().lines().filter(|l| !l.is_empty() && plain(l) != plain(&speaker)).map(str::to_string).collect();
-        if me {
-            names.insert(0, speaker.clone());
-        }
-        names.truncate(KEEP_NAMES);
-        names.join("\n")
-    })?;
-    let mut left = vec![];
+    let (mut left, mut elsewhere, mut was_mine) = (vec![], false, false);
     edit(store, |items| {
         for f in items.iter_mut().filter(|f| f.from_call() && plain(&f.who) == plain(&speaker)) {
+            if f.reference != call {
+                elsewhere |= f.side == Side::Mine;
+                continue;
+            }
+            was_mine |= f.side == Side::Mine;
             f.side = if me { Side::Mine } else { Side::Theirs };
+            f.maybe_me = false;
             f.told = false;
             if !me {
                 left.push(f.id.clone());
             }
         }
     })?;
+    // Taken back in the only call it was said about, the name is forgotten. A "no" to a guess keeps it.
+    if me || (was_mine && !elsewhere) {
+        store.kv_update(ME, |old| {
+            let mut names: Vec<String> = old.unwrap_or_default().lines().filter(|l| !l.is_empty() && plain(l) != plain(&speaker)).map(str::to_string).collect();
+            if me {
+                names.insert(0, speaker.clone());
+            }
+            names.truncate(KEEP_NAMES);
+            names.join("\n")
+        })?;
+    }
     // A card offers work on the owner's own promises only.
     for id in left {
         retire_card(store, &id)?;
     }
     Ok(())
+}
+
+/// Whether anything that came from mail is kept.
+pub fn has_mail(store: &Store) -> bool {
+    list(store).iter().any(|f| !f.from_call()) || run::knows_people(store)
+}
+
+/// Remove everything that came from mail.
+pub fn forget_mail(store: &Store) -> Result<()> {
+    let mut origins: Vec<String> = list(store).into_iter().filter(|f| !f.from_call()).map(|f| f.origin).collect();
+    origins.sort();
+    origins.dedup();
+    for origin in origins {
+        forget_origin(store, &origin)?;
+    }
+    run::start_over(store)
 }
 
 /// Whether the background pass has anything to do.
