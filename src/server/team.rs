@@ -45,7 +45,7 @@ pub(crate) async fn start(st: &Arc<super::ServerState>, goal: &str, picks: Optio
     if let Some(note) = note {
         save_post(st, &team.session, &format!("**Heron**\n\n{note}"))?;
     }
-    let run_id = launch(st, &team.session).ok_or_else(|| anyhow::anyhow!("The team is already working."))?;
+    let run_id = launch(st, &team.session, None).ok_or_else(|| anyhow::anyhow!("The team is already working."))?;
     Ok((team.session, run_id))
 }
 
@@ -72,15 +72,16 @@ fn own_copy(st: &super::ServerState, team: &Team, goal: &str) -> Result<Option<S
     }
 }
 
-/// Start a run on the team's chat. None when one is going.
-fn launch(st: &Arc<super::ServerState>, chat: &str) -> Option<String> {
+/// Start a run on the team's chat. None when one is going. `away` is set when the team goes on by
+/// itself: how long the chat was then. Until the owner writes after that, the background mode applies.
+fn launch(st: &Arc<super::ServerState>, chat: &str, away: Option<usize>) -> Option<String> {
     let run_id = crate::events::new_run_id();
     let mut running = st.running.lock().unwrap();
     if running.contains_key(chat) {
         return None;
     }
     st.app.publish_run_start(chat, &run_id);
-    let handle = tokio::spawn(run(st.clone(), chat.to_string(), run_id.clone()));
+    let handle = tokio::spawn(run(st.clone(), chat.to_string(), run_id.clone(), away));
     running.insert(chat.to_string(), (run_id.clone(), handle));
     Some(run_id)
 }
@@ -114,7 +115,7 @@ pub(super) fn message(st: &Arc<super::ServerState>, chat: &str, text: &str, shar
             st.app.events.publish(chat, &run_id, json!({"type": "team_message", "text": said}));
             run_id
         }
-        None => match launch(st, chat) {
+        None => match launch(st, chat, None) {
             Some(run_id) => run_id,
             None => return Ok(super::chat::session_busy()),
         },
@@ -176,7 +177,7 @@ fn resume(st: &Arc<super::ServerState>, team: &Team) -> Result<()> {
     store.kv_set(&resumes_key(chat), &serde_json::to_string(&times)?)?;
     save_post(st, chat, "**Heron**\n\nHeron restarted while the team was working, so the team goes on from here. The last turn may be half done: check what is already there before you repeat a step.")?;
     store.audit(chat, "team.resume", "after a restart", "", "");
-    launch(st, chat);
+    launch(st, chat, Some(store.load_messages(chat)?.len()));
     Ok(())
 }
 
@@ -223,11 +224,11 @@ const MAX_WAKES: u32 = 20;
 
 /// The team's turns. With "Keep working while I'm away" on, an error that comes after the computer
 /// slept does not end them: the team waits for the network and goes on.
-async fn turns_through_sleep(st: &Arc<super::ServerState>, chat: &str, run_id: &str, sink: &EventSink) -> Result<String> {
+async fn turns_through_sleep(st: &Arc<super::ServerState>, chat: &str, run_id: &str, sink: &EventSink, mut away: Option<usize>) -> Result<String> {
     let mut since = Moment::now();
     let (mut wakes, mut tries) = (0, AFTER_SLEEP.len());
     loop {
-        let error = match turns(st, chat, run_id, sink).await {
+        let error = match turns(st, chat, run_id, sink, &mut away).await {
             Ok(last) => return Ok(last),
             Err(e) => e,
         };
@@ -237,6 +238,7 @@ async fn turns_through_sleep(st: &Arc<super::ServerState>, chat: &str, run_id: &
         if since.slept() && wakes < MAX_WAKES {
             (since, wakes, tries) = (Moment::now(), wakes + 1, 0);
             say(st, chat, sink, "This computer slept while the team was working, so the team paused. It goes on now. The last turn may be half done: check what is already there before you repeat a step.")?;
+            away = Some(st.app.store.load_messages(chat)?.len());
         }
         let Some(wait) = AFTER_SLEEP.get(tries) else { return Err(error) };
         tries += 1;
@@ -244,7 +246,7 @@ async fn turns_through_sleep(st: &Arc<super::ServerState>, chat: &str, run_id: &
     }
 }
 
-async fn run(st: Arc<super::ServerState>, chat: String, run_id: String) {
+async fn run(st: Arc<super::ServerState>, chat: String, run_id: String, away: Option<usize>) {
     use futures_util::FutureExt;
     let _running = st.app.runs.hold(&chat);
     st.app.reload_rules();
@@ -256,7 +258,7 @@ async fn run(st: Arc<super::ServerState>, chat: String, run_id: String) {
     st.app.snapshot_run(&run_id);
     // The whole team's work is one run, filed under the chat the owner sees.
     let _ = crate::runs::identify(&st.app.store, &crate::agent::turn_run_id(&run_id), &chat);
-    let turns = crate::agent::in_run(frame, turns_through_sleep(&st, &chat, &run_id, &sink));
+    let turns = crate::agent::in_run(frame, turns_through_sleep(&st, &chat, &run_id, &sink, away));
     let outcome = std::panic::AssertUnwindSafe(turns).catch_unwind().await.unwrap_or_else(|_| Err(anyhow::anyhow!("Heron hit an internal error while the team was working. Write a message to let it go on.")));
     // On success the run is already freed, under the lock that owner messages take.
     if outcome.is_err() {
@@ -322,7 +324,7 @@ fn bot_sink(sink: &EventSink, heading: String) -> (EventSink, Arc<dyn Fn() + Sen
     (events, Arc::new(move || end(None)))
 }
 
-async fn turns(st: &Arc<super::ServerState>, chat: &str, run_id: &str, sink: &EventSink) -> Result<String> {
+async fn turns(st: &Arc<super::ServerState>, chat: &str, run_id: &str, sink: &EventSink, away: &mut Option<usize>) -> Result<String> {
     let store = &st.app.store;
     let cfg = st.app.cfg();
     let mut team = crate::team::load(store, chat)?.ok_or_else(|| anyhow::anyhow!("This team is gone."))?;
@@ -351,6 +353,9 @@ async fn turns(st: &Arc<super::ServerState>, chat: &str, run_id: &str, sink: &Ev
         // The chat as saved: it holds the owner's newest words and the addresses they typed.
         let talk = Session::load(store, chat)?;
         let said = talk.messages.iter().skip(team.answered).rev().find(|m| m.role == "user").map(|m| m.text().to_string());
+        if away.is_some_and(|left| talk.messages.iter().skip(left).any(|m| m.role == "user")) {
+            *away = None;
+        }
         let (who, step) = team.next(said.as_deref());
         if said.is_some() {
             team.answered = talk.messages.len();
@@ -359,7 +364,7 @@ async fn turns(st: &Arc<super::ServerState>, chat: &str, run_id: &str, sink: &Ev
         let brief = team.brief(who, &step, &talk.messages, &std::mem::take(&mut refused[who]));
         team.members[who].seen = talk.messages.len();
         crate::team::save(store, &team)?;
-        let reply = take_turn(st, &mut team, who, &step, brief, run_id, sink, &usage, &tainted, &talk.seen_urls).await;
+        let reply = take_turn(st, &mut team, who, &step, brief, run_id, sink, &usage, &tainted, &talk.seen_urls, away.is_some()).await;
         mark(&tainted)?;
         let reply = reply?;
 
@@ -441,6 +446,7 @@ async fn take_turn(
     usage: &Arc<Mutex<crate::llm::Usage>>,
     tainted: &Arc<AtomicBool>,
     seen_urls: &crate::tools::SeenUrls,
+    away: bool,
 ) -> Result<String> {
     let store = &st.app.store;
     let chat = team.session.clone();
@@ -459,6 +465,9 @@ async fn take_turn(
         };
         st.app.events.publish(&chat, run_id, json!({"type": "team_turn", "bot": me.name, "roles": me.roles, "model": model, "account": me.current_account(), "task": task, "reviewing": matches!(step, Step::Review(_))}));
         let mut agent = st.app.agent(Arc::new(super::chat::WebApprover { state: st.clone(), session_id: chat.clone(), run_id: run_id.to_string(), bot: Some(me.name.clone()) }));
+        if away {
+            agent.policy = st.app.away_policy();
+        }
         agent.usage = usage.clone();
         agent.token_limit = Some(crate::team::MAX_TOKENS);
         let mut session = Session::load(store, &me.session)?;

@@ -1125,6 +1125,45 @@ use super::voice::MAX_SPEAK_CHARS;
         assert!(chat_texts(&h, &chat).last().unwrap().contains("ended 4 times in a day"));
     }
 
+    /// Left in auto mode, a team that goes on by itself is held to the background mode until the owner writes.
+    #[tokio::test]
+    async fn a_team_that_goes_on_by_itself_follows_the_background_mode() {
+        let h = harness(scripted(vec![]), true, |c| {
+            c.agent.keep_working = true;
+            c.permissions.mode = "auto".into();
+        })
+        .await;
+        let end = || Message::assistant("Done.\n```team\n{\"finish\": true}\n```");
+        let [a, b] = team_accounts(&h, scripted(vec![write("one.txt", "1"), end(), write("two.txt", "2"), write("three.txt", "3"), end()]), scripted(vec![])).await;
+        let made = h.json("POST", "/teams", json!({"goal": "Go", "members": [{"account": a}, {"account": b}], "roles": {"lead": 0, "builder": 0, "reviewer": 1, "researcher": 1}})).await;
+        let chat = made["session_id"].as_str().unwrap().to_string();
+        assert_eq!(team_run(&h, &chat).await["status"], "done");
+        assert!(h.app.workspace.join("one.txt").exists(), "auto mode writes without asking");
+
+        // The owner's last words from before the restart are still unanswered. They do not count as being back.
+        h.app.store.append_message(&chat, &Message::user("Go on")).unwrap();
+        let mut team = crate::team::load(&h.app.store, &chat).unwrap().unwrap();
+        team.status = crate::team::Status::Working;
+        crate::team::save(&h.app.store, &team).unwrap();
+        let state = restart_teams(&h).await;
+        let mut asked = 0;
+        for _ in 0..200 {
+            asked = state.approvals.lock().unwrap().len();
+            if asked > 0 || !state.running.lock().unwrap().contains_key(&chat) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert_eq!(asked, 1, "it asks");
+        assert!(!h.app.workspace.join("two.txt").exists());
+        let (_, handle) = state.running.lock().unwrap().remove(&chat).unwrap();
+        handle.abort();
+        let _ = handle.await;
+
+        assert!(!h.chat(json!({"session_id": chat, "message": "I'm back"})).await.all().await.is_empty());
+        assert!(h.app.workspace.join("three.txt").exists(), "the owner's own mode again");
+    }
+
     /// A model whose connection fails this many times, as after sleep, and then works.
     struct CutLlm(std::sync::atomic::AtomicUsize, ScriptedLlm);
 

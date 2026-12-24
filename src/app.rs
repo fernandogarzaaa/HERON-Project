@@ -1328,6 +1328,15 @@ impl App {
         Arc::new(Policy::new(mode, &cfg.agent.proactive_allow, &proactive_deny_rules(&self.policy.deny_rules())).with_ask(&self.policy.ask_rules()).with_review(cfg.agent.local_reviewer))
     }
 
+    /// The policy for the owner's own work that goes on while they are away: the background mode, and
+    /// never looser than the mode they left Heron in. What they allowed for one session has ended.
+    pub(crate) fn away_policy(&self) -> Arc<Policy> {
+        let cfg = self.cfg();
+        let mode = crate::permissions::cap_mode(self.policy.mode(), Mode::parse(&cfg.permissions.daemon_mode).unwrap_or(Mode::Ask));
+        let policy = Policy::new(mode, &cfg.permissions.allow, &self.policy.deny_rules()).with_standing(&cfg.permissions.allow);
+        Arc::new(policy.with_ask(&self.policy.ask_rules()).with_review(cfg.agent.local_reviewer))
+    }
+
     /// A sink that publishes a run's events on the bus.
     pub fn sink_for(&self, session_id: &str, run_id: &str) -> EventSink {
         let (bus, sid, rid) = (self.events.clone(), session_id.to_string(), run_id.to_string());
