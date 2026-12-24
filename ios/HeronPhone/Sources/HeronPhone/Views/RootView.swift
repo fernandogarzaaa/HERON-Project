@@ -1,4 +1,5 @@
 #if os(iOS)
+import HeronPush
 import LocalAuthentication
 import SwiftUI
 
@@ -7,13 +8,17 @@ public struct RootView: View {
     enum Tab { case heron, needs, working }
 
     @State private var model: PhoneModel
+    private let notifier: Notifier
     @State private var tab = Tab.heron
     /// A pairing link opened from outside the app. It is used only after the owner says yes.
     @State private var offered: PairLink?
     @State private var showsComputers = false
     @Environment(\.scenePhase) private var phase
 
-    public init(model: PhoneModel) { _model = State(initialValue: model) }
+    public init(model: PhoneModel, notifier: Notifier) {
+        _model = State(initialValue: model)
+        self.notifier = notifier
+    }
 
     public var body: some View {
         Group {
@@ -22,8 +27,22 @@ public struct RootView: View {
         .tint(Look.accent)
         .onChange(of: phase, initial: true) { _, now in
             if now == .active { model.resume() } else if now == .background { model.pause() }
+            notifier.onScreen = now == .active ? model.chosen : nil
         }
-        .onChange(of: model.chosen) { if phase == .active { model.resume() } }
+        // Asked once there is a computer that has something to say.
+        .task(id: model.pushRelay) { if model.pushRelay != nil { await notifier.turnOn() } }
+        .onChange(of: notifier.token, initial: true) { _, token in model.pushToken = token }
+        .onChange(of: notifier.tapped, initial: true) { _, target in
+            guard let target else { return }
+            notifier.tapped = nil
+            tab = target.kind == .needs ? .needs : .heron
+            Task { _ = await model.open(target) }
+        }
+        .onChange(of: model.chosen) {
+            guard phase == .active else { return }
+            model.resume()
+            notifier.onScreen = model.chosen
+        }
         .onOpenURL { offered = PairLink($0.absoluteString) }
         .confirmationDialog("Pair with a computer?", isPresented: Binding { offered != nil } set: { if !$0 { offered = nil } }, titleVisibility: .visible, presenting: offered) { link in
             Button("Pair") {

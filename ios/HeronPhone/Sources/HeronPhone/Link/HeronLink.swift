@@ -12,6 +12,8 @@ public protocol HeronLink: Sendable {
     /// Send a message and return the conversation it went to. Without `session` a new one starts.
     func send(_ text: String, session: String?, agent: String?) async throws -> String
     func stop(_ session: String) async throws
+    /// Say how to notify this phone, or with nil that it takes no notifications.
+    func notify(at address: PushAddress?) async throws
     /// Everything that happens on the computer from now on, or after `since`. It ends with an error
     /// when the computer can't be reached any more.
     func events(since: Int?) -> AsyncThrowingStream<HeronEvent, Error>
@@ -73,7 +75,7 @@ public actor ComputerLink: HeronLink {
 
     // MARK: Requests
 
-    static func request(_ host: String, _ port: Int, _ path: String, query: [URLQueryItem] = [], key: String, body: Data? = nil) -> URLRequest {
+    static func request(_ host: String, _ port: Int, _ path: String, query: [URLQueryItem] = [], method: String? = nil, key: String, body: Data? = nil) -> URLRequest {
         var parts = URLComponents()
         (parts.scheme, parts.host, parts.port, parts.path) = ("https", host, port, "/api" + path)
         if !query.isEmpty { parts.queryItems = query }
@@ -85,6 +87,7 @@ public actor ComputerLink: HeronLink {
             request.httpBody = body
             request.setValue("application/json", forHTTPHeaderField: "content-type")
         }
+        if let method { request.httpMethod = method }
         return request
     }
 
@@ -184,6 +187,14 @@ public actor ComputerLink: HeronLink {
     }
 
     public func stop(_ session: String) async throws { _ = try await call("/cancel", body: JSONEncoder().encode(["session_id": session])) }
+
+    public func notify(at address: PushAddress?) async throws {
+        if let address {
+            _ = try await call("/phone/push", body: JSONEncoder().encode(address))
+        } else {
+            _ = try await Self.fetch(Self.request(try await host(), computer.port, "/phone/push", method: "DELETE", key: computer.key), session)
+        }
+    }
 
     public nonisolated func events(since: Int?) -> AsyncThrowingStream<HeronEvent, Error> {
         AsyncThrowingStream { out in

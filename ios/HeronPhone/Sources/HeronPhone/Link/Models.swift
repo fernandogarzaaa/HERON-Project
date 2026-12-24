@@ -7,6 +7,8 @@ public struct Hello: Decodable, Equatable, Sendable {
     public var hosts: [String]
     /// False until the owner has read Heron's risk notice on the computer.
     public var ready: Bool
+    /// Where notifications go through. Nil when the computer sends none.
+    public var pushRelay: URL?
 }
 
 public struct Today: Decodable, Equatable, Sendable {

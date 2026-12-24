@@ -1,4 +1,5 @@
 import Foundation
+import HeronPush
 import Observation
 
 /// What the screens show: the paired computers, and what is going on at the chosen one.
@@ -40,8 +41,18 @@ public final class PhoneModel {
     @ObservationIgnored private var listening: Task<Void, Never>?
     @ObservationIgnored private var lastSeq: Int?
 
-    public init(vault: any ComputerVault = KeychainVault(), connect: @escaping @Sendable (Computer) -> any HeronLink = { ComputerLink($0) }) {
-        (self.vault, self.connect) = (vault, connect)
+    /// Where the chosen computer's notifications go through. Nil when it sends none.
+    public private(set) var pushRelay: URL?
+    /// This phone's push token, once the owner allowed notifications.
+    public var pushToken: String? { didSet { Task { await enrol() } } }
+    @ObservationIgnored private let pushKeys: any PushKeys
+    @ObservationIgnored private let register: @Sendable (URL, String) async throws -> String
+    /// The computers that know how to notify this phone, since the app started.
+    @ObservationIgnored private var enrolled: Set<String> = []
+
+    public init(vault: any ComputerVault = KeychainVault(), pushKeys: any PushKeys = KeychainPushKeys(), register: @escaping @Sendable (URL, String) async throws -> String = PushRelay.register,
+                connect: @escaping @Sendable (Computer) -> any HeronLink = { ComputerLink($0) }) {
+        (self.vault, self.pushKeys, self.register, self.connect) = (vault, pushKeys, register, connect)
         do { computers = try vault.load() } catch { problem = Self.describe(error) }
         if let first = computers.first { choose(first.id) }
     }
@@ -77,18 +88,23 @@ public final class PhoneModel {
         chosen = id
         link = id == Self.demoID ? DemoLink() : computers.first { $0.id == id }.map(connect)
         (status, today, workers, conversations, needs, answering) = (.connecting, Today(), [], [], [], [])
-        (openID, transcript, sending, live, lastSeq) = (nil, nil, nil, [:], nil)
+        (openID, transcript, sending, live, lastSeq, pushRelay) = (nil, nil, nil, [:], nil, nil)
     }
 
     /// Forget a computer here. The computer still lists this phone until it is removed there too.
     public func forget(_ id: String) {
         let left = computers.filter { $0.id != id }
+        let old = computers.first { $0.id == id }.map(connect)
         if id != Self.demoID {
             do { try vault.save(left) } catch {
                 problem = Self.describe(error)
                 return
             }
             computers = left
+            pushKeys.forget(id)
+            enrolled.remove(id)
+            // Without this it would go on sending what this phone can no longer read.
+            Task { try? await old?.notify(at: nil) }
         }
         guard chosen == id else { return }
         if let next = left.first { choose(next.id); resume() } else {
@@ -138,6 +154,8 @@ public final class PhoneModel {
             let events = link.events(since: lastSeq)
             await refresh()
             status = .awake
+            pushRelay = hello.pushRelay
+            Task { await enrol() }
             for try await event in events { await take(event) }
         } catch {
             if Task.isCancelled { return reached }
@@ -156,6 +174,24 @@ public final class PhoneModel {
         list[i].hosts = Array((hosts + list[i].hosts.filter { !hosts.contains($0) }).prefix(12))
         guard list != computers else { return }
         do { try vault.save(list); computers = list } catch { problem = Self.describe(error) }
+    }
+
+    /// Tell the chosen computer how to notify this phone. When it fails, the next connection tries again.
+    private func enrol() async {
+        guard let id = chosen, let link, let relay = pushRelay, let token = pushToken, enrolled.insert(id).inserted else { return }
+        do {
+            let key = try pushKeys.key(for: id)
+            try await link.notify(at: PushAddress(address: try await register(relay, token), key: key))
+        } catch { enrolled.remove(id) }
+    }
+
+    /// Go to what a tapped notification is about. False when its computer is no longer paired.
+    public func open(_ target: PushTarget) async -> Bool {
+        guard computers.contains(where: { $0.id == target.computer }) else { return false }
+        if chosen != target.computer { choose(target.computer) }
+        resume()
+        if let session = target.session { await open(session) }
+        return true
     }
 
     public func refresh() async {

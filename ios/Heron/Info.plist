@@ -15,27 +15,17 @@
 			</array>
 		</dict>
 	</array>
+	<key>HeronGroup</key>
+	<string>group.$(HERON_PHONE_ID)</string>
 	<key>ITSAppUsesNonExemptEncryption</key>
 	<false/>
+	<!-- The owner's computer may be at any address, and it makes its own certificate, which iOS would refuse.
+	     The app accepts only the one certificate whose fingerprint was in the scanned code (PinnedTrust), and
+	     never uses plain HTTP. -->
 	<key>NSAppTransportSecurity</key>
 	<dict>
-		<key>NSAllowsLocalNetworking</key>
+		<key>NSAllowsArbitraryLoads</key>
 		<true/>
-		<!-- Tailscale's addresses. Without this iOS refuses the computer's own certificate there, although
-		     the app accepts only the one certificate from the scanned code. The app never uses plain HTTP. -->
-		<key>NSExceptionDomains</key>
-		<dict>
-			<key>100.64.0.0/10</key>
-			<dict>
-				<key>NSExceptionAllowsInsecureHTTPLoads</key>
-				<true/>
-			</dict>
-			<key>fd7a:115c:a1e0::/48</key>
-			<dict>
-				<key>NSExceptionAllowsInsecureHTTPLoads</key>
-				<true/>
-			</dict>
-		</dict>
 	</dict>
 	<key>NSCameraUsageDescription</key>
 	<string>Heron uses the camera to scan the pairing code on your computer.</string>

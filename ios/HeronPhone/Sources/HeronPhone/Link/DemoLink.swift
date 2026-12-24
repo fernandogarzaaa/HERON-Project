@@ -20,6 +20,8 @@ public actor DemoLink: HeronLink {
 
     public func hello() -> Hello { Hello(computer: "Demo computer", hosts: [], ready: true) }
 
+    public func notify(at address: PushAddress?) {}
+
     public func today() -> Today {
         let ten = Calendar.current.date(bySettingHour: 10, minute: 0, second: 0, of: .now)
         return Today(events: [.init(title: "Design review", start: ten?.timeIntervalSince1970)], dueTasks: [.init(id: 1, title: "Send the invoice", overdue: false)], newMail: 3)
