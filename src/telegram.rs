@@ -442,7 +442,7 @@ impl Approver for TelegramApprover {
         });
         let prompt = format!(
             "Heron wants permission ({}):\n\n{}\n\nAllow once or Deny. Or Reply yes {challenge} or no {challenge}.",
-            req.tool, crate::util::truncate_middle(&req.detail, 900)
+            req.tool, req.detail
         );
         let markup = json!({"inline_keyboard": [[
             {"text": "Allow once", "callback_data": allow_data},
@@ -517,23 +517,21 @@ pub(crate) fn close_approved(app: &App, id: i64, req: &ApprovalRequest, surface:
 
 const PHONE_APPROVAL_SECS: i64 = 600;
 
-/// Local notes and files inside the working folder can be allowed from the phone.
-/// Anything high-risk, or a turn that already read outside content, stays on the Mac.
+/// The longest card a chat message carries whole. Telegram takes 4,096 characters, and the question
+/// around the card needs some of them.
+const PHONE_CARD_CHARS: usize = 3_500;
+
+/// Local notes and files inside the working folder can be allowed from the phone, when the message
+/// can show all of the change. Anything high-risk, or a turn that already read outside content,
+/// stays on the Mac.
 fn phone_approvable(req: &ApprovalRequest) -> bool {
-    remote_approvable(req.risk, req.tainted, &req.args)
+    // Telegram counts UTF-16 units.
+    req.detail.encode_utf16().count() <= PHONE_CARD_CHARS && remote_approvable(&req.tool, req.risk, req.tainted, &req.args)
 }
 
-/// What another device may allow once: a local note, or a file inside the working folder, from a
-/// run that read no outside content. Everything else is approved at the Mac.
-pub fn remote_approvable(risk: Effect, tainted: bool, args: &serde_json::Value) -> bool {
-    if tainted || risk.high() {
-        return false;
-    }
-    match risk {
-        Effect::LocalStateWrite => true,
-        Effect::WorkspaceWrite => args.get("path").and_then(|v| v.as_str()).is_none_or(|path| !path.split(['/', '\\']).any(|part| part == "..")),
-        _ => false,
-    }
+/// [`crate::capability_gate::remote_may_approve`]: the one rule for every other device.
+pub fn remote_approvable(tool: &str, risk: Effect, tainted: bool, args: &serde_json::Value) -> bool {
+    crate::capability_gate::remote_may_approve(tool, risk, tainted, args)
 }
 
 fn approval_id() -> String {

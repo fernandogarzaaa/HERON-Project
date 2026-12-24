@@ -180,7 +180,7 @@ impl AskedCall {
 /// (read-only, say) cannot be let through by a tap on the phone. Everything else a phone allows only
 /// with a signature ([`super::signed`]).
 pub(super) fn phone_may_allow(st: &super::ServerState, session_id: &str, asked: &AskedCall) -> bool {
-    crate::telegram::remote_approvable(asked.risk, asked.tainted, &asked.args) && {
+    !crate::tools::card::is_cut(&asked.detail) && crate::telegram::remote_approvable(&asked.tool, asked.risk, asked.tainted, &asked.args) && {
         let ctx = st.app.agent(Arc::new(crate::permissions::DenyAll)).tool_ctx(session_id);
         ctx.tainted.store(asked.tainted, std::sync::atomic::Ordering::SeqCst);
         let call = crate::permissions::Call { tool: &asked.tool, summary: &asked.summary, effect: asked.risk, read_target: None };
@@ -193,7 +193,7 @@ fn phone_may_allow_parked(st: &super::ServerState, id: i64) -> bool {
     let Some(p) = st.app.store.get_approval(id) else { return false };
     let Some(asked) = AskedCall::parked(&p) else { return false };
     let now = st.app.call_now(&p.session_id, &p.tool, &asked.args, st.app.taint_of_parked(&p)).ok().flatten();
-    now.is_some_and(|now| crate::telegram::remote_approvable(now.effect, now.tainted, &asked.args)) && phone_may_allow(st, &p.session_id, &asked)
+    now.is_some_and(|now| crate::telegram::remote_approvable(&asked.tool, now.effect, now.tainted, &asked.args)) && phone_may_allow(st, &p.session_id, &asked)
 }
 
 /// Where an answer to a parked call comes from.
@@ -252,6 +252,8 @@ pub(super) async fn answer(st: &Arc<super::ServerState>, from: From, id: i64, b:
         .unwrap_or_else(|e| Err(anyhow::anyhow!("the approved action stopped unexpectedly: {e}")))
         {
             Ok(result) => Ok(Json(json!({"result": result}))),
+            // It waits again, with a card that says what it would do now.
+            Err(e) if e.downcast_ref::<crate::app::ApprovalChanged>().is_some() => Err(super::ApiError(StatusCode::CONFLICT, e.to_string())),
             // As for `/api/chat` (Q15): the request stays waiting until the notice is accepted.
             Err(e) if e.downcast_ref::<crate::risk_notice::RiskNoticeNotAccepted>().is_some() => Err(super::ApiError(StatusCode::PRECONDITION_REQUIRED, "risk_notice_not_accepted".into())),
             Err(e) if e.downcast_ref::<crate::app::NotAsShown>().is_some() => Err(if signed { super::signed::changed() } else { super::auth::approve_at_the_mac() }),

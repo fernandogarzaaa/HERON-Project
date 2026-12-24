@@ -1018,66 +1018,11 @@ fn danger_patterns() -> &'static Vec<Regex> {
     )
 }
 
-const SAFE_COMMANDS: &[&str] = &[
-    "ls", "pwd", "cat", "head", "tail", "wc", "echo", "date", "whoami", "uname", "which", "file", "stat", "du", "df", "tree", "grep", "rg", "sort", "uniq",
-    "cut", "tr", "diff", "basename", "dirname", "realpath", "hostname", "uptime", "id", "cal", "true",
-    // PowerShell / cmd read-only equivalents
-    "dir", "type", "Get-ChildItem", "Get-Content", "Get-Location", "Get-Date", "Get-Item", "Select-String", "Measure-Object", "Test-Path", "Resolve-Path",
-];
-const SAFE_GIT: &[&str] = &["status", "log", "diff", "show", "branch", "remote", "blame", "ls-files", "rev-parse", "describe", "tag"];
-
-/// Is this one command (no pipes) something that can only read and print? A known command name is not
-/// enough: several "read-only" tools can write a file, start another program or print secrets depending
-/// on their arguments, so those arguments are checked too. Anything unsure is not safe.
-fn simple_command_is_readonly(part: &str) -> bool {
-    let words: Vec<&str> = part.split_whitespace().collect();
-    let Some((&name, args)) = words.split_first() else { return false };
-    let has_long = |prefixes: &[&str]| args.iter().any(|a| prefixes.iter().any(|p| a.starts_with(p)));
-    let has_short = |letter: char| args.iter().any(|a| a.starts_with('-') && !a.starts_with("--") && a.contains(letter));
-    let positional = || args.iter().filter(|a| !a.starts_with('-')).count();
-    if name == "git" {
-        let Some(at) = args.iter().position(|w| !w.starts_with('-')) else { return false };
-        let (sub, rest) = (args[at], &args[at + 1..]);
-        // Options before the subcommand (`-c`, `-C`, `--exec-path`) can change what git runs.
-        if at > 0 || !SAFE_GIT.contains(&sub) {
-            return false;
-        }
-        if rest.iter().any(|w| w.starts_with("--output") || w.starts_with("--ext-diff") || w.starts_with("--exec") || w.starts_with("--upload-pack") || w.starts_with("--textconv")) {
-            return false;
-        }
-        let named = rest.iter().filter(|w| !w.starts_with('-')).count();
-        let flags_within = |ok: &[&str]| rest.iter().filter(|w| w.starts_with('-')).all(|w| ok.contains(w));
-        return match sub {
-            // With a name these create, move or delete; only plain listing is read-only.
-            "branch" | "tag" => flags_within(&["-a", "-r", "-v", "-vv", "-l", "-n", "--list", "--all", "--remotes", "--show-current", "--verbose"]) && (named == 0 || rest.iter().any(|w| *w == "-l" || *w == "--list")),
-            "remote" => flags_within(&["-v", "--verbose"]) && rest.iter().find(|w| !w.starts_with('-')).map(|first| *first == "get-url").unwrap_or(true),
-            _ => true,
-        };
-    }
-    if !SAFE_COMMANDS.contains(&name) {
-        return false;
-    }
-    match name {
-        // `-o FILE` writes; `--compress-program` runs a program.
-        "sort" => !(has_short('o') || has_short('T') || has_long(&["--output", "--compress-program", "--temporary-directory", "--files0-from"])),
-        "tree" => !(has_short('o') || has_long(&["--output", "--fromfile"])),
-        // `--pre` runs a program on every file searched.
-        "rg" => !has_long(&["--pre", "--hostname-bin"]),
-        // The second file name is where the output goes.
-        "uniq" => positional() <= 1,
-        // Anything but a `+FORMAT` sets the clock.
-        "date" => !(has_short('s') || has_long(&["--set"])) && args.iter().all(|a| a.starts_with('-') || a.starts_with('+')),
-        // With a name, this renames the computer.
-        "hostname" => args.iter().all(|a| ["-f", "-s", "-i", "-I", "-d", "-A", "--fqdn", "--short", "--ip-address", "--all-ip-addresses", "--domain", "--long"].contains(a)),
-        "file" => !(has_short('C') || has_long(&["--compile"])),
-        _ => true,
-    }
-}
-
 /// A file name on the command line that should not be shown to the model without the user agreeing.
+/// Quotes are taken off as the shell does, wherever in the word they stand.
 fn names_sensitive_path(cmd: &str) -> bool {
-    cmd.split(|c: char| c.is_whitespace() || c == '|' || c == '=').any(|w| {
-        let w = w.trim_matches(['"', '\'']);
+    cmd.split(|c: char| c.is_whitespace() || matches!(c, '|' | '=' | ':' | ',')).any(|w| {
+        let w: String = w.chars().filter(|c| !matches!(c, '"' | '\'')).collect();
         if w.is_empty() || w.starts_with('-') || w == "/dev/null" {
             return false;
         }
@@ -1131,7 +1076,7 @@ pub fn classify_shell(cmd: &str) -> Effect {
     if c.contains(['>', '<', ';', '&', '`', '\n', '\r', '$', '{', '(', '%']) || c.to_lowercase().contains("env:") {
         return sensitive_or_exec(c);
     }
-    if !c.split('|').all(simple_command_is_readonly) {
+    if !crate::shell_read::pipeline(c).is_some_and(|commands| crate::shell_read::only_reads(&commands)) {
         return sensitive_or_exec(c);
     }
     // Keys, credentials, other programs' memory and devices: the same files `read_file` asks about.

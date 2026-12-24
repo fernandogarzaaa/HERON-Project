@@ -404,6 +404,9 @@ impl Tool for McpTool {
     fn summary(&self, args: &Value) -> String {
         crate::util::preview(&args.to_string(), 160)
     }
+    fn detail(&self, args: &Value, _ctx: &ToolCtx) -> String {
+        crate::tools::card::outside_tool(&self.full_name, args)
+    }
     fn risk(&self, _args: &Value, _ctx: &ToolCtx) -> Effect {
         // We cannot know what a third-party tool does, so it needs approval unless the user marked the server trusted.
         if self.changed {

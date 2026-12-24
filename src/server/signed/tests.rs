@@ -401,6 +401,7 @@ async fn a_signature_also_allows_deletes_and_later_work_in_a_phones_conversation
         let ask = phone.json("GET", "/approvals/live", Value::Null).await[0].clone();
         let shown = phone.json("POST", "/approvals/ask-yes", json!({"kind": "live", "id": ask["id"]})).await;
         assert!(!read(&shown).warnings.is_empty(), "{tool}");
+        assert_eq!(phone.send("POST", "/approve", json!({"id": ask["id"], "decision": "once"})).await.status(), 403, "{tool} needs the signature");
         assert_eq!(status(&phone, hand.yes(&shown)).await, 200, "{tool}");
     }
     while let Ok(Some(_)) = stream.chunk().await {}

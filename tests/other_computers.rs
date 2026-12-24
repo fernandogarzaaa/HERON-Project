@@ -95,9 +95,9 @@ async fn a_command_runs_there_with_its_input_and_its_exit_code() {
     b.add().await;
     let got = b.turn(true).await;
     assert_eq!(std::fs::read_to_string(b.there.join("a file.txt")).unwrap(), "it's\n$HOME `x`\n");
-    assert!(got[1].starts_with("[on mini]") && got[1].contains(&format!("{}\nit's\n$HOME `x`\n2 it's", b.there.display())), "{}", got[1]);
+    assert!(got[1].contains("source=\"other_computer\">\n[on mini]") && got[1].contains(&format!("{}\nit's\n$HOME `x`\n2 it's", b.there.display())), "{}", got[1]);
     assert!(got[2].contains("oops") && got[2].contains('3'), "{}", got[2]);
-    assert!(got[3].starts_with("[on mini]"), "{}", got[3]);
+    assert!(got[3].contains("[on mini]"), "{}", got[3]);
     let calls = std::fs::read_to_string(stand_in().join("calls")).unwrap();
     let call = calls.lines().find(|l| l.contains("me@mini")).unwrap();
     assert!(call.ends_with("-p 2222 -- me@mini exec sh") && call.contains("ForwardAgent=no") && call.contains("BatchMode=yes"), "{call}");

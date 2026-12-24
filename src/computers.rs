@@ -200,7 +200,7 @@ fn detail(args: &Value, ctx: &ToolCtx) -> String {
         Some(Ok(c)) => format!("On {} ({}), in {}", c.name, c.address, if c.folder.is_empty() { "the home folder" } else { &c.folder }),
         _ => "On a computer that was not added".into(),
     };
-    let input = opt_str(args, "input").map(|i| format!("\n\nIt is given this text:\n{}", crate::util::truncate_middle(i, 4_000))).unwrap_or_default();
+    let input = opt_str(args, "input").map(|i| format!("\n\nIt is given this text:\n{}", crate::tools::card::whole(i))).unwrap_or_default();
     format!("{at}, outside Heron's sandbox:\n\n{command}{input}")
 }
 
@@ -241,7 +241,8 @@ pub fn tool() -> FnTool {
         summary,
         risk,
         detail: Some(detail),
-        untrusted: false,
+        // What another computer prints is not known to be the owner's words.
+        untrusted: true,
         target: None,
         run: |a, c| Box::pin(call(a, c)),
     }

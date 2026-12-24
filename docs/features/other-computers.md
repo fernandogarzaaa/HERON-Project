@@ -26,6 +26,9 @@ conversation or for good, such as `cargo` on `mini`. That does not cover anythin
 Commands that delete, name a secret or need an administrator ask as they do here. The question shows
 the computer, its address, the whole command and the text it is given.
 
+What the other computer prints counts as outside content, as a web page does, so changes and sends after
+it ask first.
+
 ## Good to know
 
 - Heron does not accept a new computer's key for you. If it is not known yet, Heron gives you the command to connect once and compare it.
