@@ -25,6 +25,10 @@ public final class TeamsStore {
     public private(set) var picks: [TeamPick] = []
     public private(set) var plan: TeamPlan?
     public var roles: TeamRoles?
+    /// The next team gets a copy of a project to work in.
+    public var startsInCopy = false
+    /// The project it copies. Nil is Heron's working folder.
+    public var copyFolder: URL?
     public private(set) var teamError: String?
     public private(set) var isStarting = false
     @ObservationIgnored private var picksChosen = false
@@ -120,8 +124,10 @@ public final class TeamsStore {
         isStarting = true
         defer { isStarting = false }
         do {
-            let id = try await client.startTeam(goal: goal.trimmingCharacters(in: .whitespacesAndNewlines), picks: picks, roles: roles)
+            let id = try await client.startTeam(goal: goal.trimmingCharacters(in: .whitespacesAndNewlines), picks: picks, roles: roles,
+                                                copy: startsInCopy ? TeamCopy(folder: copyFolder?.path) : nil)
             goal = ""
+            startsInCopy = false
             teamError = nil
             return id
         } catch {
