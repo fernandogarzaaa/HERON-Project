@@ -9,12 +9,39 @@ These parts keep their own licenses. The [license](LICENSE) does not change them
 | [WeSpeaker](https://github.com/wenet-e2e/wespeaker) ResNet34 voice recognition model, trained on [VoxCeleb](https://mm.kaist.ac.kr/datasets/voxceleb/), converted to Core ML | `packaging/macos/identity/voice.mlmodelc` and `voice_mean.json`, Mac app | Apache 2.0 on its model card. WeSpeaker's documentation gives the license of the VoxCeleb data instead, [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) |
 | [Kokoro-82M](https://huggingface.co/hexgrad/Kokoro-82M) voice model and voices, in the [ONNX version](https://huggingface.co/onnx-community/Kokoro-82M-v1.0-ONNX) | Downloaded when the Mac app is built and put inside it; `src/kokoro_vocab.json` | Apache 2.0 |
 | [Sparkle](https://github.com/sparkle-project/Sparkle) 2.10.1, which updates the app | Mac app | MIT and the licenses below |
+| [ONNX Runtime](https://github.com/microsoft/onnxruntime), which runs the voice model | Built into the Mac app | MIT, below |
 | Rust libraries | Built into every version; the full list is in `Cargo.lock` | Each has its own license, mostly MIT or Apache 2.0. `option-ext` and `smartstring` are under the [Mozilla Public License 2.0](https://www.mozilla.org/MPL/2.0/) and used unchanged; their source code is on [crates.io](https://crates.io) |
 
 The text of the Apache License 2.0 is in [LICENSE-APACHE](LICENSE-APACHE).
 
 Attendee, the meeting server for video calls, is not part of Heron. The setup script downloads it
 to your computer, where its own license (Elastic License 2.0) applies.
+
+## ONNX Runtime
+
+```text
+MIT License
+
+Copyright (c) Microsoft Corporation
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
 
 ## Sparkle
 
