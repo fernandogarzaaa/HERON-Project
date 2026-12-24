@@ -45,6 +45,7 @@ pub struct VoiceChoiceWire {
     pub engine: String,
     pub id: String,
     pub name: String,
+    /// False when its files are not on this Mac.
     pub installed: bool,
 }
 
