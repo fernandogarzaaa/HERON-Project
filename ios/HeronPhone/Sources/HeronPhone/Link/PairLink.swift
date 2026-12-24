@@ -8,6 +8,8 @@ public struct PairLink: Equatable, Sendable {
     /// The certificate's SHA-256, as 64 uppercase hex digits.
     public var fingerprint: String
     public var code: String
+    /// Where to go when no address answers: `&r=<host>&m=<room>&j=<key>`. Older codes have none.
+    public var relay: Relay?
 
     /// Nil for anything that isn't a complete pairing link of a version this app knows.
     public init?(_ text: String) {
@@ -20,6 +22,8 @@ public struct PairLink: Equatable, Sendable {
         guard one("v") == "1", !hosts.isEmpty, let port = Int(one("p")), (1...65535).contains(port),
               fingerprint.count == 64, fingerprint.allSatisfy(\.isHexDigit), !one("c").isEmpty else { return nil }
         (self.hosts, self.port, self.fingerprint, code) = (hosts, port, fingerprint, one("c"))
+        let way = Relay(url: one("r"), room: one("m"), key: one("j"))
+        relay = way.isUsable ? way : nil
     }
 
     /// A name or an address and nothing more, so a link can't slip in a path, a user or another port.

@@ -1,4 +1,5 @@
 import Foundation
+import HeronAvatar
 
 /// Everything the phone asks of a computer.
 public protocol HeronLink: Sendable {
@@ -8,15 +9,31 @@ public protocol HeronLink: Sendable {
     func conversations() async throws -> [Conversation]
     func transcript(_ id: String) async throws -> Transcript
     func needs() async throws -> [Need]
-    func answer(_ need: Need, allow: Bool) async throws
+    /// `approval` is the secret that a yes needs. The Keychain gives it out for the owner's face only.
+    func answer(_ need: Need, allow: Bool, approval: String?) async throws
+    func finished() async throws -> Finished
+    /// How every agent looks, by id.
+    func looks() async throws -> [String: AgentLook]
+    func wear(_ look: AgentLook, agent: String) async throws
+    func describe(_ words: String, agent: String, from look: AgentLook) async throws -> Fitting
+    /// A sentence in the agent's own voice: 16-bit little-endian samples, mono, 24,000 a second. Nil when the computer can't speak it.
+    func speak(_ text: String, agent: String) async throws -> Data?
+    /// Say something to an agent on a call. The first event says who took it, the rest is the answer.
+    func say(_ said: Said) async throws -> AsyncThrowingStream<HeronEvent, Error>
     /// Send a message and return the conversation it went to. Without `session` a new one starts.
     func send(_ text: String, session: String?, agent: String?) async throws -> String
     func stop(_ session: String) async throws
     /// Say how to notify this phone, or with nil that it takes no notifications.
     func notify(at address: PushAddress?) async throws
+    /// The app goes out of sight: let go of what costs something to keep.
+    func rest() async
     /// Everything that happens on the computer from now on, or after `since`. It ends with an error
     /// when the computer can't be reached any more.
     func events(since: Int?) -> AsyncThrowingStream<HeronEvent, Error>
+}
+
+public extension HeronLink {
+    func rest() async {}
 }
 
 public enum LinkError: LocalizedError, Equatable {
@@ -28,7 +45,7 @@ public enum LinkError: LocalizedError, Equatable {
 
     public var errorDescription: String? {
         switch self {
-        case .unreachable: "Your computer doesn't answer. Check that it is awake and that Heron is open. Away from home, both need Tailscale."
+        case .unreachable: "Your computer doesn't answer. Check that it is awake and online, and that Heron is open there."
         case .notPaired(let why), .refused(let why): why
         case .busy: "Heron is still replying in this conversation. Stop it first, or wait."
         }
@@ -39,15 +56,22 @@ public enum LinkError: LocalizedError, Equatable {
 public actor ComputerLink: HeronLink {
     private let computer: Computer
     private let session: URLSession
+    private let tunnel: RelayTunnel?
     /// The address that answered last.
-    private var good: String?
+    private var good: Address?
+
+    struct Address: Equatable, Sendable { var host: String; var port: Int }
 
     public init(_ computer: Computer) {
         self.computer = computer
         session = Self.session(computer.fingerprint)
+        tunnel = computer.relay.flatMap { $0.isUsable ? RelayTunnel($0) : nil }
     }
 
-    deinit { session.invalidateAndCancel() }
+    deinit {
+        session.invalidateAndCancel()
+        tunnel?.close()
+    }
 
     private static func session(_ fingerprint: String) -> URLSession {
         let settings = URLSessionConfiguration.ephemeral
@@ -58,30 +82,34 @@ public actor ComputerLink: HeronLink {
 
     // MARK: Pairing
 
-    private struct Paired: Decodable { var id: String; var key: String; var computer: String }
+    private struct Paired: Decodable { var id: String; var key: String; var computer: String; var approveKey: String?; var relay: Relay? }
     private struct Refusal: Decodable { var error: String? }
 
-    /// Trade the scanned code for a key of this phone's own.
-    public static func pair(_ link: PairLink, phoneName: String) async throws -> Computer {
+    /// Trade the scanned code for two keys of this phone's own: one to talk to the computer, and one that a yes needs.
+    public static func pair(_ link: PairLink, phoneName: String) async throws -> (computer: Computer, approval: String?) {
         let session = session(link.fingerprint)
         defer { session.finishTasksAndInvalidate() }
         // The code works once, so it goes to one address that is known to answer.
-        guard let host = await firstToAnswer(link.hosts, port: link.port, session: session) else { throw LinkError.unreachable }
+        let tunnel = link.relay.map { RelayTunnel($0) }
+        defer { tunnel?.close() }
+        guard let host = await reach(link.hosts, port: link.port, tunnel: tunnel, session: session) else { throw LinkError.unreachable }
         let body = try JSONEncoder().encode(["code": link.code, "name": phoneName])
-        let data = try await fetch(request(host, link.port, "/pair", key: "", body: body), session)
+        let data = try await fetch(request(host, "/pair", key: "", body: body), session)
         let made = try Wire.decode(Paired.self, data)
-        return Computer(id: made.id, name: made.computer, hosts: link.hosts, port: link.port, fingerprint: link.fingerprint, key: made.key)
+        let computer = Computer(id: made.id, name: made.computer, hosts: link.hosts, port: link.port, fingerprint: link.fingerprint, key: made.key, relay: made.relay)
+        return (computer, made.approveKey)
     }
 
     // MARK: Requests
 
-    static func request(_ host: String, _ port: Int, _ path: String, query: [URLQueryItem] = [], method: String? = nil, key: String, body: Data? = nil) -> URLRequest {
+    static func request(_ address: Address, _ path: String, query: [URLQueryItem] = [], method: String? = nil, key: String, approval: String? = nil, body: Data? = nil) -> URLRequest {
         var parts = URLComponents()
-        (parts.scheme, parts.host, parts.port, parts.path) = ("https", host, port, "/api" + path)
+        (parts.scheme, parts.host, parts.port, parts.path) = ("https", address.host, address.port, "/api" + path)
         if !query.isEmpty { parts.queryItems = query }
         // Hosts are checked when a link is read and when the computer sends new ones.
         var request = URLRequest(url: parts.url ?? URL(string: "https://invalid.invalid")!)
         if !key.isEmpty { request.setValue(key, forHTTPHeaderField: "x-heron-token") }
+        if let approval { request.setValue(approval, forHTTPHeaderField: "x-heron-approve") }
         if let body {
             request.httpMethod = "POST"
             request.httpBody = body
@@ -92,11 +120,11 @@ public actor ComputerLink: HeronLink {
     }
 
     /// The first address behind which the pinned certificate answers. Nothing secret is sent to find out.
-    private static func firstToAnswer(_ hosts: [String], port: Int, session: URLSession) async -> String? {
-        await withTaskGroup(of: String?.self) { group in
-            for host in hosts {
+    private static func firstToAnswer(_ addresses: [Address], session: URLSession) async -> Address? {
+        await withTaskGroup(of: Address?.self) { group in
+            for host in addresses {
                 group.addTask {
-                    var probe = request(host, port, "/phone", key: "")
+                    var probe = request(host, "/phone", key: "")
                     probe.timeoutInterval = 8
                     return (try? await session.data(for: probe)) == nil ? nil : host
                 }
@@ -111,9 +139,16 @@ public actor ComputerLink: HeronLink {
         }
     }
 
-    private func host() async throws -> String {
+    /// Straight to the computer when it can be reached, and through the relay when it can't.
+    private static func reach(_ hosts: [String], port: Int, tunnel: RelayTunnel?, session: URLSession) async -> Address? {
+        if let found = await firstToAnswer(hosts.map { Address(host: $0, port: port) }, session: session) { return found }
+        guard let tunnel, let port = try? await tunnel.open() else { return nil }
+        return await firstToAnswer([Address(host: "127.0.0.1", port: port)], session: session)
+    }
+
+    private func address() async throws -> Address {
         if let good { return good }
-        guard let found = await Self.firstToAnswer(computer.hosts, port: computer.port, session: session) else { throw LinkError.unreachable }
+        guard let found = await Self.reach(computer.hosts, port: computer.port, tunnel: tunnel, session: session) else { throw LinkError.unreachable }
         good = found
         return found
     }
@@ -140,13 +175,13 @@ public actor ComputerLink: HeronLink {
         return data
     }
 
-    private func call(_ path: String, body: Data? = nil) async throws -> Data {
-        let request = Self.request(try await host(), computer.port, path, key: computer.key, body: body)
+    private func call(_ path: String, approval: String? = nil, body: Data? = nil) async throws -> Data {
+        let request = Self.request(try await address(), path, key: computer.key, approval: approval, body: body)
         do { return try await Self.fetch(request, session) } catch LinkError.unreachable {
             // The phone may have changed networks. Only a question is safe to ask twice.
             good = nil
             guard body == nil else { throw LinkError.unreachable }
-            return try await Self.fetch(Self.request(try await host(), computer.port, path, key: computer.key), session)
+            return try await Self.fetch(Self.request(try await address(), path, key: computer.key), session)
         }
     }
 
@@ -168,16 +203,16 @@ public actor ComputerLink: HeronLink {
         return try await live + parked
     }
 
-    public func answer(_ need: Need, allow: Bool) async throws {
+    public func answer(_ need: Need, allow: Bool, approval: String?) async throws {
         switch need.kind {
-        case .live(let id): _ = try await call("/approve", body: JSONEncoder().encode(["id": id, "decision": allow ? "once" : "deny"]))
-        case .parked(let id): _ = try await call("/approvals/\(id)", body: JSONEncoder().encode(["action": allow ? "approve" : "dismiss"]))
+        case .live(let id): _ = try await call("/approve", approval: approval, body: JSONEncoder().encode(["id": id, "decision": allow ? "once" : "deny"]))
+        case .parked(let id): _ = try await call("/approvals/\(id)", approval: approval, body: JSONEncoder().encode(["action": allow ? "approve" : "dismiss"]))
         }
     }
 
     public func send(_ text: String, session sid: String?, agent: String?) async throws -> String {
         let body = try JSONEncoder().encode(Message(message: text, session_id: sid, agent: agent))
-        let request = Self.request(try await host(), computer.port, "/chat", key: computer.key, body: body)
+        let request = Self.request(try await address(), "/chat", key: computer.key, body: body)
         // The answer is a stream of the reply. Its first event names the conversation; the rest comes
         // through `events`, and the reply goes on when this connection ends.
         for try await event in stream(request) {
@@ -186,13 +221,54 @@ public actor ComputerLink: HeronLink {
         throw LinkError.unreachable
     }
 
+    public func finished() async throws -> Finished { try await get(Finished.self, "/jobs/finished") }
+
+    public func looks() async throws -> [String: AgentLook] {
+        Dictionary(try await get(Wardrobe.self, "/looks").looks.map { ($0.id, $0.look) }) { first, _ in first }
+    }
+
+    public func wear(_ look: AgentLook, agent: String) async throws {
+        _ = try await call("/looks/\(agent)", body: JSONEncoder().encode(["look": look.fields]))
+    }
+
+    private struct Wish: Encodable { var words: String; var look: [String: String] }
+
+    public func describe(_ words: String, agent: String, from look: AgentLook) async throws -> Fitting {
+        var request = Self.request(try await address(), "/looks/\(agent)/describe", key: computer.key, body: try JSONEncoder().encode(Wish(words: words, look: look.fields)))
+        // A model thinks about it.
+        request.timeoutInterval = 130
+        return try Wire.decode(Fitting.self, try await Self.fetch(request, session))
+    }
+
+    public func speak(_ text: String, agent: String) async throws -> Data? {
+        let query = [URLQueryItem(name: "text", value: text), URLQueryItem(name: "agent_id", value: agent)]
+        let request = Self.request(try await address(), "/voice/speak", query: query, key: computer.key)
+        let (data, response) = try await session.data(for: request)
+        // 503: no voice is installed there, or the chosen one is the Mac's own.
+        return (response as? HTTPURLResponse)?.statusCode == 200 ? data : nil
+    }
+
+    private struct Utterance: Encodable {
+        struct Span: Encodable { var start_ms: Int64; var end_ms: Int64 }
+        var text: String; var source = "talk"; var agent_id: String; var session_id: String?
+        var utterance: Span; var heron_speaking = false; var call = true; var interrupted: Bool
+    }
+
+    public func say(_ said: Said) async throws -> AsyncThrowingStream<HeronEvent, Error> {
+        let body = Utterance(text: said.text, agent_id: said.agent, session_id: said.session, utterance: .init(start_ms: said.start, end_ms: said.end), interrupted: said.interrupted)
+        var request = Self.request(try await address(), "/voice/utterance", key: computer.key, body: try JSONEncoder().encode(body))
+        // An answer may take a while to begin. The computer keeps the connection alive meanwhile.
+        request.timeoutInterval = 120
+        return stream(request)
+    }
+
     public func stop(_ session: String) async throws { _ = try await call("/cancel", body: JSONEncoder().encode(["session_id": session])) }
 
     public func notify(at address: PushAddress?) async throws {
         if let address {
             _ = try await call("/phone/push", body: JSONEncoder().encode(address))
         } else {
-            _ = try await Self.fetch(Self.request(try await host(), computer.port, "/phone/push", method: "DELETE", key: computer.key), session)
+            _ = try await Self.fetch(Self.request(try await address(), "/phone/push", method: "DELETE", key: computer.key), session)
         }
     }
 
@@ -201,7 +277,7 @@ public actor ComputerLink: HeronLink {
             let task = Task {
                 do {
                     let query = since.map { [URLQueryItem(name: "since", value: "\($0)")] } ?? []
-                    var request = Self.request(try await host(), computer.port, "/events", query: query, key: computer.key)
+                    var request = Self.request(try await address(), "/events", query: query, key: computer.key)
                     // The computer says something at least every 15 seconds.
                     request.timeoutInterval = 45
                     for try await event in await stream(request) { out.yield(event) }
@@ -213,6 +289,12 @@ public actor ComputerLink: HeronLink {
     }
 
     private func forgetAddress() { good = nil }
+
+    public func rest() {
+        guard good?.host == "127.0.0.1" else { return }
+        tunnel?.close()
+        good = nil
+    }
 
     private func stream(_ request: URLRequest) -> AsyncThrowingStream<HeronEvent, Error> {
         AsyncThrowingStream { [session] out in
