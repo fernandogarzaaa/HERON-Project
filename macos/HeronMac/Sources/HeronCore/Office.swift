@@ -48,11 +48,14 @@ public struct AgentLooks: Sendable, Equatable, Decodable {
     public struct Row: Sendable, Equatable, Identifiable, Decodable {
         public var id: String
         public var name: String
+        /// Who it is, such as "Careful code reviewer". Older cores leave it out.
+        public var title: String?
         public var look: AgentLook
 
         public init(id: String, name: String, look: AgentLook) {
             self.id = id
             self.name = name
+            self.title = title
             self.look = look
         }
     }
@@ -107,10 +110,10 @@ public struct OfficeNow: Sendable, Equatable, Decodable {
         /// Set while the agent speaks out loud or is being spoken to. It comes from `agent_voice`, not from the office answer.
         public var voice: AgentVoiceState?
 
-        private enum CodingKeys: String, CodingKey { case id, name, look, saved, state, sessionID = "session_id", tool, detail, team, outside }
+        private enum CodingKeys: String, CodingKey { case id, name, title, look, saved, state, sessionID = "session_id", tool, detail, team, outside }
 
         public init(id: String, name: String, look: AgentLook = AgentLook(), saved: Bool = true, state: State = .idle, sessionID: String? = nil,
-                    tool: String? = nil, detail: String? = nil, team: Bool = false, outside: Bool = false) {
+                    tool: String? = nil, detail: String? = nil, team: Bool = false, outside: Bool = false, title: String? = nil) {
             self.id = id
             self.name = name
             self.look = look

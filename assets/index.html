@@ -523,6 +523,7 @@ td,.meta,.note,#hint,.usage{font-variant-numeric:tabular-nums}
 .o-note:empty{display:none}
 #o-side{width:340px;flex:none;overflow:auto;border-left:1px solid var(--line);background:var(--surface);padding:16px 18px 28px}
 #o-side h2{font-size:22px;flex:1;min-width:0;overflow-wrap:anywhere}
+#o-side h2 small{display:block;font:400 14px/1.4 var(--sans);color:var(--muted)}#o-side h2 small:empty{display:none}
 #o-side h3{font:600 15px/1.3 var(--sans);margin:18px 0 0}
 #o-side .row{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:10px}
 #o-side .why{color:var(--muted);margin:0 0 12px;overflow-wrap:anywhere}
@@ -655,7 +656,7 @@ td,.meta,.note,#hint,.usage{font-variant-numeric:tabular-nums}
   <section class="view" id="v-office" hidden>
     <div id="o-room"><p class="o-note" id="o-note" role="status"></p></div>
     <aside id="o-side" aria-label="The chosen agent" hidden>
-      <div class="row"><h2 id="o-name"></h2><button class="btn quiet" id="o-close">Close</button></div>
+      <div class="row"><h2><span id="o-name"></span><small id="o-title"></small></h2><button class="btn quiet" id="o-close">Close</button></div>
       <p class="why" id="o-doing"></p>
       <div class="row"><button class="btn" id="o-open" hidden>Open the chat</button><button class="btn quiet" id="o-talk">Talk to them</button></div>
       <div id="o-ask"></div>
@@ -2060,7 +2061,7 @@ function pickAgent(id) {
   untry();
   oPicked = id && oData.agents.some(a => a.id === id) ? id : null; oAsked = ''; $('#o-ask').replaceChildren(); $('#o-side').hidden = !oPicked; office?.select(oPicked);
   oTurn?.destroy(); oTurn = oEdit = null; $('#o-choices').replaceChildren(); $('#o-err').textContent = ''; $('#o-words').value = ''; if (!oPicked) return;
-  const a = oAgent(); $('#o-name').textContent = a.name; $('#o-dress').hidden = !a.saved; $('#o-guest').hidden = a.saved; $('#o-talk').hidden = !a.saved; $('#o-talk').textContent = `Talk to ${a.name}`;
+  const a = oAgent(); $('#o-name').textContent = a.name; $('#o-title').textContent = a.title || ''; $('#o-dress').hidden = !a.saved; $('#o-guest').hidden = a.saved; $('#o-talk').hidden = !a.saved; $('#o-talk').textContent = `Talk to ${a.name}`;
   if (a.saved) { oTurn = HeronOffice.preview($('#o-turn'), a.look); oEdit = HeronOffice.editor($('#o-choices'), a.look, wearLook); }
   drawPicked();
 }

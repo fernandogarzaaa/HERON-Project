@@ -1168,6 +1168,8 @@ use super::voice::MAX_SPEAK_CHARS;
         }
         assert_eq!(in_office(&h.json("GET", "/office", Value::Null).await, "mango")["look"], look);
         assert_eq!(h.json("POST", "/agents/mango", json!({"look": null})).await["look"], first["look"]);
+        h.json("POST", "/agents/mango", json!({"identity": {"title": "Gardener", "personality": "", "expertise": []}})).await;
+        assert_eq!(in_office(&h.json("GET", "/office", Value::Null).await, "mango")["title"], "Gardener");
         // Heron can be dressed here, and nothing else about it can be changed here.
         h.json("POST", "/agents/heron", json!({"look": {"hat": "tophat"}})).await;
         assert_eq!(h.send("POST", "/agents/heron", json!({"look": {"hat": "cap"}, "instructions": "x"})).await.status, 409);

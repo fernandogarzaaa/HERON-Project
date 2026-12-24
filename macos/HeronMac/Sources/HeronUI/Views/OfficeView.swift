@@ -62,6 +62,9 @@ struct OfficeView: View {
                     Button { store.pickedID = nil } label: { Image(systemName: "xmark").foregroundStyle(theme.ink2) }
                         .buttonStyle(.plain).help("Close").accessibilityLabel("Close")
                 }
+                if let title = agent.title, !title.isEmpty {
+                    Text(title).font(HeronFont.callout).foregroundStyle(theme.ink3).fixedSize(horizontal: false, vertical: true)
+                }
                 Text(OfficeWords.sentence(agent)).foregroundStyle(theme.ink2).fixedSize(horizontal: false, vertical: true)
                 if agent.state == .waiting { answer(agent) }
                 HStack(spacing: Spacing.s2) {
