@@ -187,6 +187,7 @@ impl Store {
         // Tool-output files live beside the database and end with the conversation.
         if let Some(home) = home {
             crate::context_arch::remove_session_outputs(&home, id);
+            crate::my_files::forget_session(&home, id);
         }
         Ok(())
     }

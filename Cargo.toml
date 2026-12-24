@@ -37,6 +37,10 @@ rhai = { version = "1.27", features = ["serde", "no_module"] }
 # deflate goes through zlib-rs, and no other compression method is built.
 pulldown-cmark = { version = "0.13", default-features = false }
 zip = { version = "9.9", default-features = false, features = ["deflate-flate2-zlib-rs"] }
+# Ask my files (src/my_files): the text of PDFs, spreadsheets and Office files. All MIT, pure Rust.
+pdf-extract = "0.12"
+calamine = "0.40"
+quick-xml = "0.42"
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-native-roots", "json", "stream", "gzip"] }
 # `bundled` compiles SQLite into the binary (FTS5 included). Default features
 # pull the wasm VFS, which this native build does not use.

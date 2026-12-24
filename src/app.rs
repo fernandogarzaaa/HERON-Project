@@ -32,7 +32,7 @@ impl Drop for BackgroundLock {
 }
 
 pub struct App {
-    cfg: RwLock<Arc<Config>>,
+    cfg: Arc<RwLock<Arc<Config>>>,
     pub store: Store,
     pub llm: Arc<SwappableLlm>,
     pub memory: Memory,
@@ -853,7 +853,7 @@ impl App {
         store.set_live_policy(&policy);
         let config_seen = Mutex::new(ConfigSeen { allow: config_rules.allow, nevers, ..Default::default() });
         let home = cfg.home.clone();
-        let app = App { cfg: RwLock::new(Arc::new(cfg)), store, llm, memory, tools: Arc::new(registry), policy, workspace, mcp_status, mcp_pending, usage: Default::default(), telegram_task: Default::default(), phone_waits: Default::default(), background: Default::default(), events: EventBus::for_process(), native_app: AtomicBool::new(false), played: Default::default(), link: Default::default(), rules_seen: Mutex::new(saved), config_seen, runs: Default::default(), #[cfg(test)] test_hooks: Default::default() };
+        let app = App { cfg: Arc::new(RwLock::new(Arc::new(cfg))), store, llm, memory, tools: Arc::new(registry), policy, workspace, mcp_status, mcp_pending, usage: Default::default(), telegram_task: Default::default(), phone_waits: Default::default(), background: Default::default(), events: EventBus::for_process(), native_app: AtomicBool::new(false), played: Default::default(), link: Default::default(), rules_seen: Mutex::new(saved), config_seen, runs: Default::default(), #[cfg(test)] test_hooks: Default::default() };
         // "Look at this": the look broker asks the Mac app for a frame through this core's event bus.
         let bus = app.events.clone();
         crate::link::look::broker(&home).set_publisher(move |event| {
@@ -864,6 +864,12 @@ impl App {
 
     pub fn cfg(&self) -> Arc<Config> {
         self.cfg.read().unwrap().clone()
+    }
+
+    /// The settings as they are each time it is called, for work that outlives a change to them.
+    pub fn config_reader(&self) -> impl Fn() -> Arc<Config> + Send + 'static {
+        let cfg = self.cfg.clone();
+        move || cfg.read().unwrap().clone()
     }
 
     /// When the owner has asked for it, snapshot this Mac at the start of a run.
@@ -1344,10 +1350,25 @@ impl App {
     /// separately, after anything the run still reports (`learned`).
     pub fn publish_outcome(&self, session_id: &str, run_id: &str, outcome: std::result::Result<&str, &anyhow::Error>) {
         let json = match outcome {
-            Ok(text) => serde_json::json!({"type": "done", "text": text, "title": self.store.session_title(session_id)}),
+            Ok(text) => {
+                let (text, sources) = self.with_sources(session_id, text);
+                serde_json::json!({"type": "done", "text": text, "sources": sources, "title": self.store.session_title(session_id)})
+            }
             Err(e) => crate::events::error_json(e),
         };
         self.events.publish(session_id, run_id, json);
+    }
+
+    /// A finished reply with the sources it cites from the owner's files. `run_turn` lists them below
+    /// the text for surfaces that show only text; the apps get them on their own.
+    fn with_sources(&self, session_id: &str, text: &str) -> (String, Vec<crate::my_files::Source>) {
+        let listed = text.contains(crate::my_files::cite::LIST_TITLE);
+        let saved = listed.then(|| self.store.load_messages(session_id).ok()).flatten().unwrap_or_default();
+        saved
+            .iter()
+            .rfind(|m| m.role == "assistant" && !m.text().is_empty())
+            .and_then(|m| crate::my_files::cited(&self.cfg().home, session_id, m.text()))
+            .unwrap_or_else(|| (text.to_string(), vec![]))
     }
 
     /// Publish the first event of a run: `session {id, run_id, agent}`.

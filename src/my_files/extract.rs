@@ -1,0 +1,549 @@
+//! The text of a document, in blocks that know where they stand in it.
+//!
+//! PDFs and Office files come from anywhere, and their parsers are large. They run in a process of
+//! their own ([`read_apart`]) that is given the bytes on stdin and has a time limit, so a file that
+//! hangs, crashes or fills its memory costs that file only.
+
+use serde::{Deserialize, Serialize};
+use std::io::{Cursor, Read, Write};
+use std::time::Duration;
+
+/// Raise this when a change here gives better text, so files already read are read again.
+pub const VERSION: i64 = 1;
+
+/// The hidden command that runs [`child_main`].
+pub const CHILD_COMMAND: &str = "read-document";
+
+/// The largest text file, and the largest PDF or Office file, in bytes.
+pub const MAX_TEXT_BYTES: u64 = 5_000_000;
+pub const MAX_DOCUMENT_BYTES: u64 = 40_000_000;
+/// The most text kept from one file, in characters.
+const MAX_CHARS: usize = 3_000_000;
+/// The most an Office file may unpack to. A small file can hold gigabytes of zeros.
+const MAX_UNPACKED: u64 = 300_000_000;
+const CHILD_LIMIT: Duration = Duration::from_secs(60);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    Text,
+    Markdown,
+    Csv,
+    Html,
+    Pdf,
+    Word,
+    OpenText,
+    Slides,
+    Sheet,
+}
+
+const KINDS: &[(&str, Kind)] = &[
+    ("txt", Kind::Text),
+    ("text", Kind::Text),
+    ("org", Kind::Text),
+    ("rst", Kind::Text),
+    ("tex", Kind::Text),
+    ("md", Kind::Markdown),
+    ("markdown", Kind::Markdown),
+    ("csv", Kind::Csv),
+    ("tsv", Kind::Csv),
+    ("html", Kind::Html),
+    ("htm", Kind::Html),
+    ("pdf", Kind::Pdf),
+    ("docx", Kind::Word),
+    ("odt", Kind::OpenText),
+    ("pptx", Kind::Slides),
+    ("xlsx", Kind::Sheet),
+    ("xls", Kind::Sheet),
+    ("ods", Kind::Sheet),
+];
+
+/// Documents Heron cannot read yet. They are named on the screen, so nobody waits for an answer
+/// from one.
+const UNREADABLE: &[&str] = &["pages", "numbers", "key", "doc", "ppt", "rtf", "rtfd", "epub", "odp"];
+
+impl Kind {
+    pub fn of(ext: &str) -> Option<Kind> {
+        KINDS.iter().find(|(e, _)| *e == ext).map(|(_, k)| *k)
+    }
+
+    pub fn is_unreadable(ext: &str) -> bool {
+        UNREADABLE.contains(&ext)
+    }
+
+    /// Whether the file is only text, which needs no parser.
+    pub fn is_plain(self) -> bool {
+        matches!(self, Kind::Text | Kind::Markdown | Kind::Csv)
+    }
+
+    pub fn max_bytes(self) -> u64 {
+        if self.is_plain() || self == Kind::Html { MAX_TEXT_BYTES } else { MAX_DOCUMENT_BYTES }
+    }
+}
+
+/// Where a block stands in its file.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum At {
+    Line(usize),
+    Page(usize),
+    Slide(usize),
+    Row(String, usize),
+    /// The format has no numbers a person could look up. The heading says where it is.
+    Nowhere,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Block {
+    pub at: At,
+    /// The heading it stands under. For a table, its first row.
+    pub heading: String,
+    pub text: String,
+}
+
+/// Why a file has no text. The words are shown to the owner.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Unread {
+    Locked,
+    NoText,
+    Damaged,
+}
+
+impl Unread {
+    pub fn words(self) -> &'static str {
+        match self {
+            Unread::Locked => "It is locked with a password",
+            Unread::NoText => "It has no text to read, such as a scan or a picture",
+            Unread::Damaged => "Heron couldn't open it",
+        }
+    }
+}
+
+type Read1 = Result<Vec<Block>, Unread>;
+
+/// Read a file's bytes in this process.
+pub fn read(kind: Kind, bytes: &[u8]) -> Read1 {
+    let blocks = match kind {
+        Kind::Text => lines(&decode(bytes)?, false),
+        Kind::Markdown => lines(&decode(bytes)?, true),
+        Kind::Csv => csv(&decode(bytes)?),
+        Kind::Html => html(bytes)?,
+        Kind::Pdf => pdf(bytes)?,
+        Kind::Word => word(bytes)?,
+        Kind::OpenText => open_text(bytes)?,
+        Kind::Slides => slides(bytes)?,
+        Kind::Sheet => sheet(bytes)?,
+    };
+    let mut room = MAX_CHARS;
+    let kept: Vec<Block> = blocks
+        .into_iter()
+        .filter(|b| !b.text.trim().is_empty())
+        .take_while(|b| {
+            let fits = room > 0;
+            room = room.saturating_sub(b.text.len());
+            fits
+        })
+        .collect();
+    if kept.iter().map(|b| b.text.chars().filter(|c| c.is_alphanumeric()).count()).sum::<usize>() < 3 {
+        return Err(Unread::NoText);
+    }
+    Ok(kept)
+}
+
+/// Read a file's bytes in a process of its own, unless it is plain text.
+pub fn read_apart(kind: Kind, ext: &str, bytes: Vec<u8>) -> Read1 {
+    if kind.is_plain() {
+        return read(kind, &bytes);
+    }
+    // A test program is not Heron and has no such command.
+    if cfg!(test) {
+        return std::panic::catch_unwind(|| read(kind, &bytes)).unwrap_or(Err(Unread::Damaged));
+    }
+    child(ext, bytes).unwrap_or(Err(Unread::Damaged))
+}
+
+fn child(ext: &str, bytes: Vec<u8>) -> Option<Read1> {
+    use std::process::{Command, Stdio};
+    let mut child = Command::new(std::env::current_exe().ok()?)
+        .args([CHILD_COMMAND, ext])
+        .env_clear()
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()?;
+    let mut input = child.stdin.take()?;
+    let mut output = child.stdout.take()?;
+    // Both pipes are served at once: the child may fill one while the other still waits.
+    let writer = std::thread::spawn(move || {
+        let _ = input.write_all(&bytes);
+    });
+    let (done, answer) = std::sync::mpsc::channel();
+    let reader = std::thread::spawn(move || {
+        let mut out = vec![];
+        let _ = output.by_ref().take(MAX_CHARS as u64 * 8).read_to_end(&mut out);
+        let _ = done.send(out);
+    });
+    let out = answer.recv_timeout(CHILD_LIMIT).ok();
+    // Finished or not, nothing more is wanted from it. Killing it also ends the two threads.
+    let _ = child.kill();
+    let _ = child.wait();
+    let _ = writer.join();
+    let _ = reader.join();
+    serde_json::from_slice(&out?).ok()
+}
+
+/// `heron read-document <extension>`: the document on stdin, its blocks as JSON on stdout. It reads
+/// no settings and opens no file.
+pub fn child_main(ext: &str) -> anyhow::Result<()> {
+    let kind = Kind::of(ext).ok_or_else(|| anyhow::anyhow!("unknown kind of document"))?;
+    let mut bytes = vec![];
+    std::io::stdin().take(MAX_DOCUMENT_BYTES + 1).read_to_end(&mut bytes)?;
+    let out = serde_json::to_vec(&read(kind, &bytes))?;
+    std::io::stdout().write_all(&out)?;
+    Ok(())
+}
+
+fn decode(bytes: &[u8]) -> Result<String, Unread> {
+    let text = match bytes {
+        [0xff, 0xfe, rest @ ..] => utf16(rest, u16::from_le_bytes),
+        [0xfe, 0xff, rest @ ..] => utf16(rest, u16::from_be_bytes),
+        _ => String::from_utf8_lossy(bytes).into_owned(),
+    };
+    // A binary file with a text name.
+    if text.contains('\0') {
+        return Err(Unread::Damaged);
+    }
+    Ok(text.trim_start_matches('\u{feff}').to_string())
+}
+
+fn utf16(bytes: &[u8], unit: fn([u8; 2]) -> u16) -> String {
+    let units: Vec<u16> = bytes.as_chunks::<2>().0.iter().map(|c| unit(*c)).collect();
+    String::from_utf16_lossy(&units)
+}
+
+fn lines(text: &str, markdown: bool) -> Vec<Block> {
+    let mut heading = String::new();
+    let mut fenced = false;
+    text.lines()
+        .enumerate()
+        .map(|(i, line)| {
+            if markdown {
+                fenced ^= line.trim_start().starts_with("```");
+                if let Some(title) = heading_of(line).filter(|_| !fenced) {
+                    heading = title;
+                }
+            }
+            Block { at: At::Line(i + 1), heading: heading.clone(), text: line.trim_end().to_string() }
+        })
+        .collect()
+}
+
+/// The words of a Markdown heading line.
+fn heading_of(line: &str) -> Option<String> {
+    let rest = line.trim_start_matches('#');
+    let level = line.len() - rest.len();
+    ((1..=6).contains(&level) && rest.starts_with(' ')).then(|| rest.trim().trim_end_matches('#').trim().to_string()).filter(|t| !t.is_empty())
+}
+
+fn csv(text: &str) -> Vec<Block> {
+    table("", text.lines().enumerate().map(|(i, l)| (i + 1, l.trim().to_string())))
+}
+
+/// Rows of a table. Each carries the first row, so a passage from the middle still says what its
+/// columns are.
+fn table(sheet: &str, rows: impl Iterator<Item = (usize, String)>) -> Vec<Block> {
+    let mut head = String::new();
+    let mut out = vec![];
+    for (n, text) in rows.filter(|(_, t)| !t.trim().is_empty()) {
+        if head.is_empty() {
+            head = crate::util::preview(&text, 400);
+        }
+        out.push(Block { at: At::Row(sheet.to_string(), n), heading: head.clone(), text });
+    }
+    out
+}
+
+fn html(bytes: &[u8]) -> Read1 {
+    let text = html2text::from_read(bytes, 10_000).map_err(|_| Unread::Damaged)?;
+    let mut blocks = lines(&text, true);
+    // Lines of the text made from a page are not lines of the page.
+    blocks.iter_mut().for_each(|b| b.at = At::Nowhere);
+    Ok(blocks)
+}
+
+fn pdf(bytes: &[u8]) -> Read1 {
+    use pdf_extract::{output_doc_page, Document, PlainTextOutput};
+    let mut doc = Document::load_mem(bytes).map_err(|_| Unread::Damaged)?;
+    // Many files are encrypted with an empty password, only to carry printing rules.
+    if doc.is_encrypted() && doc.decrypt("").is_err() {
+        return Err(Unread::Locked);
+    }
+    let mut out = vec![];
+    for number in doc.get_pages().into_keys() {
+        // One page the parser cannot take does not cost the others.
+        let page = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let mut text = String::new();
+            output_doc_page(&doc, &mut PlainTextOutput::new(&mut text), number).ok().map(|()| text)
+        }));
+        if let Ok(Some(text)) = page {
+            out.extend(paragraphs(&text).into_iter().map(|text| Block { at: At::Page(number as usize), heading: String::new(), text }));
+        }
+    }
+    Ok(out)
+}
+
+/// Text laid out in short lines, as paragraphs.
+fn paragraphs(text: &str) -> Vec<String> {
+    let mut out: Vec<String> = vec![];
+    let mut now = String::new();
+    for line in text.lines().map(str::trim).chain([""]) {
+        if line.is_empty() {
+            if !now.is_empty() {
+                out.push(std::mem::take(&mut now));
+            }
+            continue;
+        }
+        if !now.is_empty() {
+            now.push(' ');
+        }
+        now.extend(line.split_whitespace().flat_map(|w| [w, " "]));
+        now.truncate(now.trim_end().len());
+    }
+    out
+}
+
+type Zip<'a> = zip::ZipArchive<Cursor<&'a [u8]>>;
+
+/// An Office file is a zip archive. An encrypted one is not.
+fn unzip(bytes: &[u8]) -> Result<Zip<'_>, Unread> {
+    if bytes.starts_with(&[0xd0, 0xcf, 0x11, 0xe0]) {
+        return Err(Unread::Locked);
+    }
+    let mut zip = zip::ZipArchive::new(Cursor::new(bytes)).map_err(|_| Unread::Damaged)?;
+    let mut size = 0u64;
+    for i in 0..zip.len() {
+        size = size.saturating_add(zip.by_index_raw(i).map_err(|_| Unread::Damaged)?.size());
+    }
+    if size > MAX_UNPACKED { Err(Unread::Damaged) } else { Ok(zip) }
+}
+
+fn part(zip: &mut Zip, name: &str) -> Option<String> {
+    let mut text = String::new();
+    zip.by_name(name).ok()?.take(MAX_UNPACKED).read_to_string(&mut text).ok()?;
+    Some(text)
+}
+
+/// One paragraph of an XML document: its style, and its text.
+struct Paragraph {
+    style: String,
+    text: String,
+}
+
+/// The names one format uses.
+struct Names {
+    paragraph: &'static [&'static str],
+    /// Text counts only inside this element. Empty: anywhere in a paragraph.
+    run: &'static str,
+    cell: &'static str,
+    row: &'static str,
+    /// The element and attribute that name a paragraph's style.
+    style: (&'static str, &'static str),
+    /// What stands in the file but not on the page, such as text that was deleted with changes tracked.
+    skip: &'static [&'static str],
+}
+
+fn xml(text: &str, names: &Names) -> Result<Vec<Paragraph>, Unread> {
+    use quick_xml::events::Event;
+    let mut reader = quick_xml::Reader::from_str(text);
+    let mut out = vec![];
+    let (mut style, mut now) = (String::new(), String::new());
+    let (mut depth, mut runs, mut skipped, mut cells) = (0usize, 0usize, 0usize, 0usize);
+    let attribute = |e: &quick_xml::events::BytesStart, name: &str| e.attributes().flatten().find(|a| a.key.as_ref() == name).map(|a| a.value.to_string());
+    let mut flush = |style: &mut String, now: &mut String| {
+        let text = std::mem::take(now);
+        out.push(Paragraph { style: std::mem::take(style), text: text.split_whitespace().collect::<Vec<_>>().join(" ") });
+    };
+    loop {
+        let event = reader.read_event().map_err(|_| Unread::Damaged)?;
+        match &event {
+            Event::Eof => break,
+            Event::Start(e) | Event::Empty(e) => {
+                let opens = matches!(event, Event::Start(_));
+                let name = e.name();
+                let name = name.as_ref();
+                if opens && (skipped > 0 || names.skip.contains(&name)) {
+                    skipped += 1;
+                    continue;
+                }
+                if name == names.style.0 {
+                    if let Some(found) = attribute(e, names.style.1) {
+                        style = found;
+                    }
+                }
+                if matches!(name, "w:tab" | "w:br" | "a:br" | "text:tab" | "text:line-break" | "text:s") {
+                    now.push(' ');
+                }
+                if opens {
+                    depth += names.paragraph.contains(&name) as usize;
+                    runs += (name == names.run) as usize;
+                    cells += (name == names.cell) as usize;
+                }
+            }
+            Event::End(e) => {
+                let name = e.name();
+                let name = name.as_ref();
+                if skipped > 0 {
+                    skipped -= 1;
+                    continue;
+                }
+                runs -= (name == names.run && runs > 0) as usize;
+                if names.paragraph.contains(&name) {
+                    depth = depth.saturating_sub(1);
+                    // The cells of a row stay on one line.
+                    if cells == 0 { flush(&mut style, &mut now) } else { now.push(' ') }
+                }
+                if name == names.cell {
+                    cells = cells.saturating_sub(1);
+                    now.push_str("| ");
+                }
+                if name == names.row && cells == 0 {
+                    flush(&mut style, &mut now);
+                }
+            }
+            Event::Text(t) if skipped == 0 && depth > 0 && (names.run.is_empty() || runs > 0) => now.push_str(&t.xml10_content()),
+            Event::CData(t) if skipped == 0 && depth > 0 && (names.run.is_empty() || runs > 0) => now.push_str(&t.xml10_content()),
+            Event::GeneralRef(r) if skipped == 0 && depth > 0 && (names.run.is_empty() || runs > 0) => {
+                let name = r.xml10_content();
+                match r.resolve_char_ref() {
+                    Ok(Some(c)) => now.push(c),
+                    _ => now.push_str(quick_xml::escape::resolve_predefined_entity(&name).unwrap_or(" ")),
+                }
+            }
+            _ => {}
+        }
+    }
+    flush(&mut style, &mut now);
+    Ok(out)
+}
+
+/// Paragraphs under the heading they follow.
+fn under_headings(paragraphs: Vec<Paragraph>, is_heading: impl Fn(&str) -> bool) -> Vec<Block> {
+    let mut heading = String::new();
+    paragraphs
+        .into_iter()
+        .filter(|p| !p.text.is_empty())
+        .map(|p| {
+            if is_heading(&p.style) {
+                heading = crate::util::preview(&p.text, 160);
+            }
+            Block { at: At::Nowhere, heading: heading.clone(), text: p.text }
+        })
+        .collect()
+}
+
+const WORD: Names = Names {
+    paragraph: &["w:p"],
+    run: "w:t",
+    cell: "w:tc",
+    row: "w:tr",
+    style: ("w:pStyle", "w:val"),
+    // A drawing is stored twice, the second time for old programs.
+    skip: &["w:del", "w:moveFrom", "mc:Fallback"],
+};
+
+fn word(bytes: &[u8]) -> Read1 {
+    let mut zip = unzip(bytes)?;
+    let body = part(&mut zip, "word/document.xml").ok_or(Unread::Damaged)?;
+    let mut blocks = under_headings(xml(&body, &WORD)?, |s| s.to_ascii_lowercase().starts_with("heading") || s == "Title");
+    for (name, heading) in [("word/footnotes.xml", "Footnotes"), ("word/endnotes.xml", "Endnotes")] {
+        if let Some(notes) = part(&mut zip, name) {
+            blocks.extend(xml(&notes, &WORD)?.into_iter().filter(|p| !p.text.is_empty()).map(|p| Block { at: At::Nowhere, heading: heading.into(), text: p.text }));
+        }
+    }
+    Ok(blocks)
+}
+
+fn open_text(bytes: &[u8]) -> Read1 {
+    let mut zip = unzip(bytes)?;
+    let body = part(&mut zip, "content.xml").ok_or(Unread::Damaged)?;
+    let names = Names {
+        paragraph: &["text:p", "text:h"],
+        run: "",
+        cell: "table:table-cell",
+        row: "table:table-row",
+        style: ("text:h", "text:outline-level"),
+        skip: &["text:tracked-changes", "office:annotation"],
+    };
+    // The outline level is a number, and only a heading has one.
+    Ok(under_headings(xml(&body, &names)?, |s| !s.is_empty()))
+}
+
+fn slides(bytes: &[u8]) -> Read1 {
+    let mut zip = unzip(bytes)?;
+    let mut numbers: Vec<usize> = zip.file_names().filter_map(|n| n.ok()?.strip_prefix("ppt/slides/slide")?.strip_suffix(".xml")?.parse().ok()).collect();
+    numbers.sort_unstable();
+    let order = slide_order(&mut zip).filter(|o| o.len() == numbers.len()).unwrap_or(numbers);
+    let names = Names { paragraph: &["a:p"], run: "a:t", cell: "a:tc", row: "a:tr", style: ("", ""), skip: &["mc:Fallback"] };
+    let mut out = vec![];
+    for (i, number) in order.into_iter().enumerate() {
+        let Some(body) = part(&mut zip, &format!("ppt/slides/slide{number}.xml")) else { continue };
+        let lines: Vec<String> = xml(&body, &names)?.into_iter().map(|p| p.text).filter(|t| !t.is_empty()).collect();
+        let heading = lines.first().map(|l| crate::util::preview(l, 160)).unwrap_or_default();
+        out.extend(lines.into_iter().map(|text| Block { at: At::Slide(i + 1), heading: heading.clone(), text }));
+    }
+    Ok(out)
+}
+
+/// The slides' file numbers in the order they are shown. Moving a slide does not rename its file.
+fn slide_order(zip: &mut Zip) -> Option<Vec<usize>> {
+    use quick_xml::events::Event;
+    let elements = |text: &str, element: &str, keys: [&str; 2]| -> Vec<[String; 2]> {
+        let mut reader = quick_xml::Reader::from_str(text);
+        let mut out = vec![];
+        while let Ok(event) = reader.read_event() {
+            match event {
+                Event::Eof => break,
+                Event::Start(e) | Event::Empty(e) if e.name().as_ref() == element => {
+                    out.push(keys.map(|k| e.attributes().flatten().find(|a| a.key.as_ref() == k).map(|a| a.value.to_string()).unwrap_or_default()));
+                }
+                _ => {}
+            }
+        }
+        out
+    };
+    let files = elements(&part(zip, "ppt/_rels/presentation.xml.rels")?, "Relationship", ["Id", "Target"]);
+    elements(&part(zip, "ppt/presentation.xml")?, "p:sldId", ["r:id", "id"])
+        .into_iter()
+        .map(|[id, _]| files.iter().find(|f| f[0] == id)?[1].rsplit('/').next()?.strip_prefix("slide")?.strip_suffix(".xml")?.parse().ok())
+        .collect()
+}
+
+fn sheet(bytes: &[u8]) -> Read1 {
+    use calamine::{Data, Reader};
+    // An `.xls` file starts like an encrypted one, so only a zip is checked here.
+    if bytes.starts_with(b"PK") {
+        unzip(bytes)?;
+    }
+    let mut book = calamine::open_workbook_auto_from_rs(Cursor::new(bytes)).map_err(|e| if e.to_string().to_lowercase().contains("password") { Unread::Locked } else { Unread::Damaged })?;
+    let mut out = vec![];
+    for name in book.sheet_names() {
+        let Ok(range) = book.worksheet_range(&name) else { continue };
+        let first = range.start().map_or(0, |(row, _)| row as usize);
+        let cell = |c: &Data| match c {
+            Data::DateTime(d) if d.is_datetime() => {
+                let (y, mo, day, h, mi, ..) = d.to_ymd_hms_milli();
+                if (h, mi) == (0, 0) { format!("{y:04}-{mo:02}-{day:02}") } else { format!("{y:04}-{mo:02}-{day:02} {h:02}:{mi:02}") }
+            }
+            // A sum such as 0.1 + 0.2 is shown as a person would write it.
+            Data::Float(f) => format!("{}", (f * 1e6).round() / 1e6),
+            Data::Error(_) => String::new(),
+            other => other.to_string().split_whitespace().collect::<Vec<_>>().join(" "),
+        };
+        let rows = range.rows().enumerate().map(|(i, row)| {
+            let cells: Vec<String> = row.iter().map(cell).collect();
+            let used = cells.iter().rposition(|c| !c.is_empty()).map_or(0, |last| last + 1);
+            (first + i + 1, cells[..used].join(" | "))
+        });
+        out.extend(table(&name, rows));
+    }
+    Ok(out)
+}

@@ -57,6 +57,7 @@ pub mod mail;
 pub mod mcp;
 pub mod meeting;
 pub mod memory;
+pub mod my_files;
 pub mod oauth;
 pub mod observe;
 pub mod organism;

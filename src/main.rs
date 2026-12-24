@@ -105,6 +105,9 @@ enum Cmd {
     Schedules,
     /// Show results delivered by scheduled jobs
     Inbox,
+    /// Heron runs this itself: one document on stdin, its text on stdout
+    #[command(name = "read-document", hide = true)]
+    ReadDocument { kind: String },
     /// Show the audit log of tool actions
     Audit,
     /// Look up a package in its public registry before installing it
@@ -1420,6 +1423,10 @@ fn backup(cfg: &Config, to: Option<&std::path::Path>) -> Result<()> {
 
 async fn real_main() -> Result<()> {
     let cli = Cli::parse();
+    // Before the settings are read: it handles a file from anywhere and needs none of them.
+    if let Some(Cmd::ReadDocument { kind }) = &cli.command {
+        return heron::my_files::extract::child_main(kind);
+    }
     let mut cfg = Config::load()?.with_cli_overrides(cli.mode.as_deref(), cli.model.as_deref())?;
     let command = cli.command.unwrap_or(Cmd::Chat { cont: false, session: None });
 
@@ -1442,6 +1449,7 @@ async fn real_main() -> Result<()> {
     }
 
     match command {
+        Cmd::ReadDocument { .. } => unreachable!("handled before the settings are read"),
         Cmd::Chat { cont, session } => {
             let session = match (session, cont) {
                 (Some(id), _) => Session::load(&app.store, &id)?,

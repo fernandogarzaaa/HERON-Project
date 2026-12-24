@@ -1,0 +1,140 @@
+//! My files: the folders an agent may answer from, what was left out of them, and showing a source
+//! in its folder. This computer only, like every route the phone package is not given.
+
+use super::*;
+use crate::my_files::{sync, Index};
+
+/// The most left-out files listed. The count is always the full one.
+const LISTED: usize = 200;
+
+/// Add a folder to the settings. Nothing is read yet.
+pub(super) fn add_folder(app: &App, raw: &str) -> std::result::Result<(), super::ApiError> {
+    let folder = crate::permissions::resolve_path(&app.workspace, raw);
+    if let Some(why) = sync::refusal(&folder, &app.workspace, &app.cfg()) {
+        return Err(super::bad(why));
+    }
+    let Some(folder) = folder.to_str().map(str::to_string) else {
+        return Err(super::bad("Heron can't use a folder whose name isn't ordinary text. Rename it and try again."));
+    };
+    app.update_config(ConfigChange::edit(|c| {
+        if !c.sources.folders.contains(&folder) {
+            c.sources.folders.push(folder.clone());
+        }
+    }))?;
+    Ok(())
+}
+
+/// Bring the index up to date, whether or not anyone waits for it.
+pub(super) fn read_folders(app: &Arc<App>) -> tokio::task::JoinHandle<anyhow::Result<usize>> {
+    let app = app.clone();
+    tokio::spawn(async move {
+        let done = sync::run_for(&app).await;
+        if let Err(e) = &done {
+            eprintln!("HERON: reading your files stopped: {e:#}");
+        }
+        done
+    })
+}
+
+async fn view(st: &Arc<ServerState>) -> super::ApiResult {
+    let app = st.app.clone();
+    let shown = tokio::task::spawn_blocking(move || -> anyhow::Result<Value> {
+        let cfg = app.cfg();
+        let index = Index::existing(&cfg.home)?;
+        let mut folders = vec![];
+        let (mut files, mut left_out) = (0, 0);
+        for path in &cfg.sources.folders {
+            let counts = index.as_ref().map(|i| i.counts(path)).transpose()?.unwrap_or_default();
+            files += counts.files;
+            left_out += counts.left_out;
+            let name = std::path::Path::new(path).file_name().map_or_else(|| path.clone(), |n| n.to_string_lossy().into_owned());
+            folders.push(json!({"path": path, "name": name, "files": counts.files, "left_out": counts.left_out, "found": std::fs::read_dir(path).is_ok()}));
+        }
+        let listed = index.map(|i| i.left_out(LISTED)).transpose()?.unwrap_or_default();
+        let listed: Vec<Value> = listed.into_iter().map(|(folder, name, why)| json!({"folder": folder, "name": name, "why": why})).collect();
+        Ok(json!({
+            "folders": folders, "files": files, "left_out": left_out, "left_out_files": listed,
+            "reading": sync::progress(&cfg.home),
+            // Passages in an answer go to the model that writes it, unless that runs here.
+            "model": cfg.llm.model, "model_is_local": super::settings::is_local(&cfg.llm.base_url),
+        }))
+    })
+    .await??;
+    Ok(Json(shown))
+}
+
+async fn list(State(st): super::S) -> super::ApiResult {
+    view(&st).await
+}
+
+#[derive(Deserialize)]
+struct Folder {
+    path: String,
+}
+
+async fn add(State(st): super::S, Json(b): Json<Folder>) -> super::ApiResult {
+    if b.path.trim().is_empty() {
+        return Err(super::bad("Choose a folder first."));
+    }
+    add_folder(&st.app, &b.path)?;
+    let _ = tokio::time::timeout(Duration::from_millis(600), read_folders(&st.app)).await;
+    view(&st).await
+}
+
+/// Take a folder away, and with it its passages and what conversations quoted from it.
+async fn remove(State(st): super::S, Json(b): Json<Folder>) -> super::ApiResult {
+    if !st.app.cfg().sources.folders.contains(&b.path) {
+        return Err(super::ApiError(StatusCode::NOT_FOUND, "Heron isn't using that folder.".into()));
+    }
+    st.app.update_config(ConfigChange::edit(|c| c.sources.folders.retain(|f| *f != b.path)))?;
+    read_folders(&st.app).await??;
+    view(&st).await
+}
+
+async fn refresh(State(st): super::S) -> super::ApiResult {
+    let _ = tokio::time::timeout(Duration::from_millis(600), read_folders(&st.app)).await;
+    view(&st).await
+}
+
+#[derive(Deserialize)]
+struct Shown {
+    session_id: String,
+    mark: i64,
+}
+
+/// Show a source in its folder, for a client that cannot do that itself. It takes the mark, never a
+/// path, and only shows the file: opening one would let a document run what it holds.
+async fn reveal(State(st): super::S, Json(b): Json<Shown>) -> super::ApiResult {
+    let gone = || super::ApiError(StatusCode::NOT_FOUND, "That file has moved or is no longer one Heron uses.".into());
+    let home = st.app.cfg().home.clone();
+    let path = tokio::task::spawn_blocking(move || -> anyhow::Result<Option<String>> {
+        let Some(index) = Index::existing(&home)? else { return Ok(None) };
+        let Some(hit) = index.marked(&b.session_id, b.mark)? else { return Ok(None) };
+        Ok(index.is_ready(&hit.path)?.then_some(hit.path))
+    })
+    .await??
+    .filter(|p| std::path::Path::new(p).is_file())
+    .ok_or_else(gone)?;
+    #[cfg(not(test))]
+    show_in_folder(&path).map_err(|_| super::bad("Heron couldn't open the folder."))?;
+    Ok(Json(json!({"shown": path})))
+}
+
+#[cfg(not(test))]
+fn show_in_folder(path: &str) -> std::io::Result<()> {
+    #[cfg(target_os = "macos")]
+    return std::process::Command::new("/usr/bin/open").arg("-R").arg(path).status().map(|_| ());
+    #[cfg(windows)]
+    return std::process::Command::new("explorer").arg(format!("/select,{path}")).status().map(|_| ());
+    #[cfg(not(any(target_os = "macos", windows)))]
+    return open::that_detached(std::path::Path::new(path).parent().unwrap_or(std::path::Path::new("/")));
+}
+
+pub(super) fn routes() -> Router<Arc<super::ServerState>> {
+    Router::new()
+        .route("/files", get(list))
+        .route("/files/folders", post(add))
+        .route("/files/folders/remove", post(remove))
+        .route("/files/refresh", post(refresh))
+        .route("/files/reveal", post(reveal))
+}

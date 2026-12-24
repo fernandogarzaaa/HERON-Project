@@ -5,7 +5,6 @@
 use crate::app::App;
 use crate::llm::{ChatRequest, Llm, Message};
 use crate::memory::{tokenize, SaveOutcome, Saved, Standing, WAITING_NOTE};
-use crate::permissions::{classify_path, Effect};
 use crate::store::{KnowledgeItem, Store};
 use crate::util::{now_ts, preview, truncate_middle};
 use anyhow::{anyhow, bail, Result};
@@ -466,53 +465,9 @@ pub async fn sync_email(app: &App) -> Result<usize> {
 
 // ---------------- documents ----------------
 
-const DOC_EXTENSIONS: &[&str] = &["md", "markdown", "txt", "org", "rst", "tex"];
-
-/// Index the documents in one folder. Files Heron never reads (its own home, CLI logins, personal
-/// stores) and files that look like secrets are skipped, and a Refused folder is not entered.
-fn scan_folder(store: &Store, folder: &Path, cfg: &crate::config::Config) -> Result<usize> {
-    if !folder.is_dir() {
-        bail!("{} is not a folder Heron can open.", folder.display());
-    }
-    let mut changed = 0;
-    let roots = crate::permissions::ReadRoots::of(cfg);
-    let walk = ignore::WalkBuilder::new(folder).max_depth(Some(6)).hidden(true).filter_entry(move |e| roots.refused(e.path()).is_none()).build();
-    for entry in walk.flatten().filter(|e| e.file_type().map(|t| t.is_file()).unwrap_or(false)).take(20_000) {
-        let path = entry.path();
-        let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_lowercase();
-        if !DOC_EXTENSIONS.contains(&ext.as_str()) || matches!(classify_path(path, folder, cfg, false), Effect::Refused | Effect::SensitiveRead) {
-            continue;
-        }
-        let Ok(meta) = entry.metadata() else { continue };
-        if meta.len() > 2_000_000 {
-            continue;
-        }
-        let Ok(text) = std::fs::read_to_string(path) else { continue };
-        let ts = meta.modified().ok().and_then(|m| m.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_secs() as i64).unwrap_or(0);
-        let title = path.strip_prefix(folder).unwrap_or(path).to_string_lossy().replace('\\', "/");
-        let excerpt: String = text.chars().take(4000).collect();
-        if store.upsert_knowledge("documents", &path.to_string_lossy(), &title, &excerpt, ts)? {
-            changed += 1;
-        }
-        if changed >= 1500 {
-            break;
-        }
-    }
-    Ok(changed)
-}
-
+/// Bring the index of the owner's folders up to date (`crate::my_files`). Nothing is sent anywhere.
 pub async fn sync_documents(app: &App) -> Result<usize> {
-    let folders = app.cfg().sources.folders.clone();
-    let store = app.store.clone();
-    let cfg = app.cfg();
-    tokio::task::spawn_blocking(move || {
-        let mut n = 0;
-        for f in folders {
-            n += scan_folder(&store, Path::new(&f), &cfg)?;
-        }
-        Ok(n)
-    })
-    .await?
+    crate::my_files::sync::run_for(app).await
 }
 
 // ---------------- this computer ----------------
@@ -748,6 +703,10 @@ async fn learn_one(app: &App, source: &str) -> Result<Vec<String>> {
 
 /// Refresh email and calendar in the background (index only; nothing is sent anywhere). At most every 30 minutes.
 pub async fn sync_due(app: &App) {
+    // Folders picked before Heron kept an index of them are read at once.
+    if !app.cfg().sources.folders.is_empty() && !crate::my_files::Index::is_there(&app.cfg().home) {
+        let _ = sync_documents(app).await;
+    }
     let last: i64 = app.store.kv_get("sources_last").and_then(|v| v.parse().ok()).unwrap_or(0);
     if now_ts() - last < 1800 {
         return;
@@ -772,12 +731,16 @@ pub async fn sync_due(app: &App) {
             Err(e) => eprintln!("HERON: background sync skipped the {} accounts this time: {e:#}", provider.name()),
         }
     }
-    if !cfg.sources.folders.is_empty() {
+    if !cfg.sources.folders.is_empty() || crate::my_files::Index::is_there(&cfg.home) {
         let _ = sync_documents(app).await;
     }
 }
 
-/// Search connected sources. Returns formatted results for the agent.
+/// What a search says when it finds nothing.
+pub const NOTHING_FOUND: &str = "nothing found in the connected sources";
+
+/// Search connected sources, the owner's own files aside (`crate::my_files::search` has those).
+/// Returns formatted results for the agent.
 pub fn search(store: &Store, query: &str, source: Option<&str>, limit: usize) -> Result<String> {
     let tokens = tokenize(query);
     if tokens.is_empty() {
@@ -796,12 +759,14 @@ pub fn search(store: &Store, query: &str, source: Option<&str>, limit: usize) ->
         },
         None => &[],
     };
-    let mut hits = if families.is_empty() { store.search_knowledge(&expr, source, limit)? } else {
-        store.search_knowledge_families(&expr, families, limit)?
+    let mut hits = match source {
+        None => store.search_knowledge_except(&expr, crate::my_files::SOURCE, limit)?,
+        Some(_) if families.is_empty() => store.search_knowledge(&expr, source, limit)?,
+        Some(_) => store.search_knowledge_families(&expr, families, limit)?,
     };
     hits.sort_by_key(|h| std::cmp::Reverse(h.ts));
     if hits.is_empty() {
-        return Ok("nothing found in the connected sources".into());
+        return Ok(NOTHING_FOUND.into());
     }
     Ok(hits.iter().map(|k| format!("[{}] {} ({})\n{}", k.source, k.title, crate::util::fmt_ts(k.ts), truncate_middle(&k.body, 700))).collect::<Vec<_>>().join("\n---\n"))
 }
@@ -856,8 +821,9 @@ mod tests {
         std::fs::write(keys.join("notes.md"), "SECRET key notes").unwrap();
 
         let store = Store::in_memory().unwrap();
-        assert_eq!(scan_folder(&store, &folder, &cfg).unwrap(), 2, "only the two plain documents are indexed");
-        assert_eq!(scan_folder(&store, &keys, &cfg).unwrap(), 0, "nothing in a secret folder is indexed");
+        let index = |folder: &Path| crate::my_files::sync::run(&store, &cfg, &|| vec![folder.to_string_lossy().to_string()]).unwrap();
+        assert_eq!(index(&keys), 0, "nothing in a secret folder is indexed");
+        assert_eq!(index(&folder), 2, "only the two plain documents are indexed");
         for q in ["garden", "tomatoes"] {
             assert!(!search(&store, q, Some("documents"), 20).unwrap().starts_with("nothing found"), "{q}");
         }

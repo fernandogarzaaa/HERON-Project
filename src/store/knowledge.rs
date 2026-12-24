@@ -255,6 +255,27 @@ impl Store {
         snapshot(&db, path, "before-multi-account").map(Some)
     }
 
+    /// As `search_knowledge`, over every source but one.
+    pub fn search_knowledge_except(&self, match_expr: &str, source: &str, limit: usize) -> Result<Vec<KnowledgeItem>> {
+        self.knowledge_rows(
+            "SELECT k.id, k.source, k.ref, k.title, k.body, k.ts FROM knowledge_fts f JOIN knowledge k ON k.id=f.rowid
+             WHERE knowledge_fts MATCH ?1 AND k.source<>?2 ORDER BY bm25(knowledge_fts) LIMIT ?3",
+            &[&match_expr, &source, &(limit as i64)],
+        )
+    }
+
+    /// The references a source has.
+    pub fn knowledge_refs(&self, source: &str) -> Result<Vec<String>> {
+        let db = self.read();
+        let mut st = db.prepare("SELECT ref FROM knowledge WHERE source=?")?;
+        let refs = st.query_map([source], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
+        Ok(refs)
+    }
+
+    pub fn remove_knowledge(&self, source: &str, reference: &str) -> Result<()> {
+        self.db().execute("DELETE FROM knowledge WHERE source=? AND ref=?", params![source, reference])?;
+        Ok(())
+    }
 
     pub fn clear_knowledge(&self, source: &str) -> Result<usize> {
         Ok(self.db().execute("DELETE FROM knowledge WHERE source=?", [source])?)

@@ -850,6 +850,9 @@ impl Agent {
                 if connected.contains("calendar") {
                     text.push_str("For the user's schedule, call `upcoming_events`; search older or specific entries with `search_knowledge` (source \"calendar\").\n");
                 }
+                if connected.contains("documents") {
+                    text.push_str("Passages from the user's own files start with a mark such as [f3]. Put the mark right after each thing you take from that passage, and never write a mark you were not given: the user sees it as a link to the source. For a question about their files, answer only from the passages. Search again with other words before you give up, read on with `read_my_file` when a passage stops too early, and say so when the files don't have the answer.\n");
+                }
                 blocks.push(PromptBlock { source: PromptSource::ConnectedSources, text });
             }
             // Names only, which the owner chose. What a service says about itself stays out of the
@@ -946,7 +949,11 @@ impl Agent {
                 let _ = crate::accounts::note_limited(&self.store, if id.is_empty() { crate::accounts::SETTINGS } else { id }, until);
             }
         }
-        result
+        // A sub-agent hands its marks on, so the agent it works for can cite them too.
+        if self.depth > 0 {
+            return result;
+        }
+        result.map(|text| crate::my_files::plain(&self.cfg.home, &session.id, &text))
     }
 
     /// This agent on the model account the conversation is bound to, or else on the one its named
