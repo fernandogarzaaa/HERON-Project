@@ -8,16 +8,21 @@
 //!   the conversation. A conversation that uses no app pays nothing for it, in tokens or in trust.
 //! * Every call goes through the ordinary approval gate. The one switch is per app: its look-ups may
 //!   run without asking (the owner's decision, 2026-12-22), offered only where a look-up stays in the owner's own
-//!   account, and only for tools the service marks as read-only. It never applies in a conversation
-//!   that came from outside the desk or that holds a credential, nor in a job or anything else that
-//!   runs without the owner having just asked for it.
+//!   account, and only for the tools in `lookups`, each checked by hand. It never applies in a
+//!   conversation that came from outside the desk or that holds a credential, nor in a job or anything
+//!   else that runs without the owner having just asked for it, nor to a call that names a web address
+//!   the owner did not give.
+//! * An app has the owner sign in at its own site. Before a sign-in anywhere else, the owner is told
+//!   where it leads, and a sign-in at another listed service is refused.
 //! * The tools an app offered when it was connected are pinned. If they change, every call needs a
 //!   fresh approval and the switch stops working until the owner has looked at them.
 
 pub mod catalog;
 pub mod directory;
+mod lookups;
 #[cfg(test)]
 pub(crate) mod mock;
+pub(crate) mod site;
 pub mod tool;
 
 use crate::config::Config;
@@ -68,17 +73,39 @@ impl Default for Connection {
 }
 
 impl Connection {
-    /// Whether the look-ups switch may be offered: the service is one HERON knows, at the address
-    /// HERON knows, and a look-up there asks only the owner's own account.
+    /// The entry of the service this is: one HERON knows, at the address HERON knows.
+    pub fn listed(&self) -> Option<&'static catalog::Entry> {
+        catalog::find(&self.id).filter(|entry| entry.url == self.endpoint)
+    }
+
+    /// Whether the look-ups switch may be offered: a look-up there asks only the owner's own account,
+    /// and HERON knows which tools those are.
     pub fn may_offer_lookups(&self) -> bool {
-        catalog::find(&self.id).is_some_and(|entry| entry.own_account && entry.url == self.endpoint)
+        self.listed().is_some_and(catalog::Entry::offers_lookups)
+    }
+
+    /// Whether a tool only looks things up, as far as the owner is told. For a listed service that is
+    /// what was checked by hand; for any other, only the service's word, and it always asks.
+    pub fn looks_only(&self, tool: &ToolNote) -> bool {
+        tool.looks_only && (!self.may_offer_lookups() || lookups::of(&self.id).contains(&tool.name.as_str()))
+    }
+
+    /// Where the app is, as the owner is shown it.
+    pub fn host(&self) -> String {
+        url::Url::parse(&self.endpoint).map(|url| site::host(&url)).unwrap_or_default()
+    }
+
+    /// The name, with the address for a service HERON does not know: its name is only what someone
+    /// called it.
+    pub fn full_name(&self) -> String {
+        if self.listed().is_some() { self.name.clone() } else { format!("{} ({})", self.name, self.host()) }
     }
 
     fn free(&self) -> HashSet<String> {
         if !(self.lookups && self.may_offer_lookups()) {
             return HashSet::new();
         }
-        self.tools.iter().filter(|t| t.looks_only).map(|t| t.name.clone()).collect()
+        self.tools.iter().filter(|t| self.looks_only(t)).map(|t| t.name.clone()).collect()
     }
 }
 
@@ -141,11 +168,40 @@ pub struct Request {
     /// A key instead of a sign-in.
     pub key: String,
     pub client_id: String,
+    /// The other site the owner has agreed to sign in at, after HERON named it.
+    pub sign_in_at: String,
 }
+
+/// The sign-in leads to another site than the app's own, and the owner has not been told yet.
+#[derive(Debug)]
+struct OtherSite(String);
+
+impl std::fmt::Display for OtherSite {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "the sign-in is at {}", self.0)
+    }
+}
+
+impl std::error::Error for OtherSite {}
+
+/// The sign-in worked, and then the app did not. The page in the browser says no more than that,
+/// because the rest may be the service's own words.
+#[derive(Debug)]
+struct NotOpened { app: String, why: String }
+
+impl std::fmt::Display for NotOpened {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{} accepted the sign-in but could not be opened: {}", self.app, self.why)
+    }
+}
+
+impl std::error::Error for NotOpened {}
 
 pub enum Started {
     Connected(Box<Connection>),
     SignIn { url: String, attempt: String },
+    /// Ask the owner first, in these words. `site` goes back in `Request::sign_in_at`.
+    OtherSite { site: String, message: String },
 }
 
 struct Live {
@@ -228,10 +284,13 @@ impl Hub {
         self.list().unwrap_or_default().into_iter().filter(|app| app.enabled && !self.is_signed_out(&app.id)).collect()
     }
 
-    /// The connected app an agent means by `wanted`: its id, or its name in any case.
+    /// The connected app an agent means by `wanted`: its id, or its name in any case, with or without
+    /// its address. An id is one app's alone, so it goes first.
     pub fn named(&self, wanted: &str) -> Option<Connection> {
         let wanted = wanted.trim();
-        self.list().unwrap_or_default().into_iter().find(|app| app.id.eq_ignore_ascii_case(wanted) || app.name.eq_ignore_ascii_case(wanted))
+        let mut apps = self.list().unwrap_or_default();
+        let at = apps.iter().position(|app| app.id.eq_ignore_ascii_case(wanted)).or_else(|| apps.iter().position(|app| app.name.eq_ignore_ascii_case(wanted) || app.full_name().eq_ignore_ascii_case(wanted)))?;
+        Some(apps.swap_remove(at))
     }
 
     // ---- tools, for the registry ----
@@ -389,6 +448,12 @@ impl Hub {
             if let Some(entry) = catalog::CATALOG.iter().find(|entry| check_endpoint(entry.url).is_ok_and(|url| url == endpoint)) {
                 bail!("{} is already in the list. Connect it there.", entry.name);
             }
+            if let Some(entry) = catalog::named_like(&app.name) {
+                bail!("{} is the name of an app in Heron's list, which is at another address. If this is a different app, give it a name of its own.", entry.name);
+            }
+            if site::mixes_look_alikes(&app.name) {
+                bail!("That name mixes letters of different alphabets that look the same. Type it again.");
+            }
             if apps.iter().any(|a| a.endpoint == app.endpoint || a.name.eq_ignore_ascii_case(&app.name)) {
                 bail!("An app with that name or address is already connected.");
             }
@@ -400,6 +465,27 @@ impl Hub {
             bail!("Your settings file already connects a server called {}. Remove it there first.", app.id);
         }
         Ok(app)
+    }
+
+    /// Whether the owner may be sent to `page` to sign in to `app`. A service could otherwise have them
+    /// sign in to someone else's, and use what that returns.
+    fn check_sign_in(app: &Connection, page: &url::Url, agreed: &str) -> Result<()> {
+        let (own, there) = (site::of_url(&app.endpoint), site::of_url(page.as_str()));
+        let host = site::host(page);
+        let expected = match app.listed() {
+            Some(entry) => own == there || (!entry.sign_in_site.is_empty() && there.as_deref() == Some(entry.sign_in_site)),
+            None => host == app.host(),
+        };
+        if expected {
+            return Ok(());
+        }
+        if let Some(other) = page.host_str().and_then(catalog::at_site).filter(|other| own != there && other.id != app.id) {
+            bail!("{} asked you to sign in to {} instead of its own account, so Heron stopped.", app.name, other.name);
+        }
+        if host == agreed {
+            return Ok(());
+        }
+        Err(anyhow::Error::new(OtherSite(host)))
     }
 
     /// Connect an app, or begin the sign-in it asks for. `redirect` is this server's callback address.
@@ -422,7 +508,7 @@ impl Hub {
         let mut before = None;
         if !key.is_empty() {
             if known {
-                before = Some(crate::mcp::saved_app(&self.cfg(), &token_name(&app.id))?);
+                before = Some(crate::mcp::saved_app(&self.cfg(), &token_name(&app.id), &app.endpoint)?);
             }
             crate::mcp::store_app_key(&client, key)?;
         } else if !known {
@@ -435,7 +521,7 @@ impl Hub {
         };
         // A key that did not work does not cost the owner the sign-in that did.
         if let Some(before) = before {
-            crate::mcp::put_back(&self.cfg(), &token_name(&app.id), before)?;
+            crate::mcp::put_back(&self.cfg(), &token_name(&app.id), &app.endpoint, before)?;
         }
         match answer {
             err if crate::mcp::needs_sign_in(&err) => {
@@ -448,7 +534,16 @@ impl Hub {
                 if !self.cfg().vault_available() {
                     bail!("Heron keeps sign-ins in the Mac's keychain, and this computer has no such place, so it cannot connect {} here.", app.name);
                 }
-                let pending = client.begin_oauth(redirect).await?;
+                let pending = match client.begin_oauth(redirect, |page| Self::check_sign_in(&app, page, request.sign_in_at.trim())).await {
+                    Ok(pending) => pending,
+                    Err(err) => match err.downcast_ref::<OtherSite>() {
+                        Some(OtherSite(site)) => {
+                            let message = format!("{} ({}) wants you to sign in at {site}. It will then be able to use your {site} account.", app.name, app.host());
+                            return Ok(Started::OtherSite { site: site.clone(), message });
+                        }
+                        None => return Err(err),
+                    },
+                };
                 let url = pending.authorize_url().to_string();
                 let attempt = crate::server::new_token();
                 let mut attempts = self.attempts.lock().unwrap_or_else(|e| e.into_inner());
@@ -508,7 +603,13 @@ impl Hub {
         let mut attempts = self.attempts.lock().unwrap_or_else(|e| e.into_inner());
         let (phase, result) = match outcome {
             Ok(app) => (Phase::Done(app.id), Ok(name)),
-            Err(err) => (Phase::Failed(format!("{err:#}")), Err(format!("{err:#}"))),
+            Err(err) => {
+                let page = match err.downcast_ref::<NotOpened>() {
+                    Some(_) => format!("{name} accepted the sign-in, but Heron could not open it. Heron's window says why."),
+                    None => format!("{err:#}"),
+                };
+                (Phase::Failed(format!("{err:#}")), Err(page))
+            }
         };
         if let Some(a) = attempts.get_mut(&attempt) {
             a.phase = phase;
@@ -531,7 +632,7 @@ impl Hub {
         }
         let kept = match Self::fetch(&app, client).await {
             Ok(live) => self.keep(app.clone(), live),
-            Err(err) => Err(err),
+            Err(err) => Err(anyhow::Error::new(NotOpened { app: app.name.clone(), why: format!("{err:#}") })),
         };
         if kept.is_err() && !known {
             let _ = crate::mcp::forget_app(&self.cfg(), &token_name(&app.id));
@@ -566,7 +667,7 @@ impl Hub {
     pub fn set_lookups(&self, id: &str, on: bool) -> Result<Connection> {
         let app = self.edit(id, |app| {
             if on && !app.may_offer_lookups() {
-                bail!("Looking something up in {} sends it outside your own account, so Heron asks each time.", app.name);
+                bail!("Heron does not know which tools of {} only look things up in your own account, so it asks each time.", app.name);
             }
             app.lookups = on;
             Ok(())
@@ -608,6 +709,12 @@ impl Hub {
     /// Whether an open app's tools differ from the reviewed ones, and the name of what it offers now.
     pub fn changed(&self, id: &str) -> Option<String> {
         self.read_live().get(id).filter(|app| app.rules.changed.load(Ordering::SeqCst)).map(|app| app.fingerprint.clone())
+    }
+
+    /// Let one tool of an open app look things up unasked, as for a listed app.
+    #[cfg(test)]
+    pub(crate) fn free_for_test(&self, id: &str, tool: &str) {
+        self.read_live()[id].rules.free.write().unwrap().insert(tool.into());
     }
 
     pub fn is_signed_out(&self, id: &str) -> bool {

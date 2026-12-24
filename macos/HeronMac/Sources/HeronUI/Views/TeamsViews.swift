@@ -8,6 +8,7 @@ struct TeamBar: View {
     let waiting: Bool
     @State private var showsTasks = false
     @Environment(\.heronTheme) private var theme
+    @Environment(\.agentFaces) private var faces
 
     var body: some View {
         VStack(alignment: .leading, spacing: Spacing.s2) {
@@ -41,14 +42,17 @@ struct TeamBar: View {
     }
 
     private func chip(_ member: TeamInfo.Member, state: BotState) -> some View {
-        VStack(alignment: .leading, spacing: 2) {
-            Text(member.name).font(HeronFont.body.weight(.semibold)).foregroundStyle(theme.ink)
-            Text(member.line).font(HeronFont.callout).foregroundStyle(theme.ink2)
-            switch state {
-            case .working: Text("Working").font(HeronFont.callout.weight(.semibold)).foregroundStyle(theme.accent)
-            case .waiting: Text("Waiting for you").font(HeronFont.callout.weight(.semibold)).foregroundStyle(theme.waiting)
-            case .idle: Text("Idle").font(HeronFont.callout).foregroundStyle(theme.ink3)
-            case .stopped: Text("Stopped").font(HeronFont.callout).foregroundStyle(theme.ink3)
+        HStack(spacing: Spacing.s2) {
+            if let look = faces.look(named: member.name) { AgentPortrait(look: look, size: 36) }
+            VStack(alignment: .leading, spacing: 2) {
+                Text(member.name).font(HeronFont.body.weight(.semibold)).foregroundStyle(theme.ink)
+                Text(member.line).font(HeronFont.callout).foregroundStyle(theme.ink2)
+                switch state {
+                case .working: Text("Working").font(HeronFont.callout.weight(.semibold)).foregroundStyle(theme.accent)
+                case .waiting: Text("Waiting for you").font(HeronFont.callout.weight(.semibold)).foregroundStyle(theme.waiting)
+                case .idle: Text("Idle").font(HeronFont.callout).foregroundStyle(theme.ink3)
+                case .stopped: Text("Stopped").font(HeronFont.callout).foregroundStyle(theme.ink3)
+                }
             }
         }
         .padding(.horizontal, Spacing.s3).padding(.vertical, Spacing.s2)

@@ -2,12 +2,12 @@ import SceneKit
 import simd
 
 /// A colour in linear light, which is how SceneKit reads colours stored on a shape's points.
-struct OfficeColor: Equatable {
-    var rgb: SIMD3<Float>
+public struct OfficeColor: Equatable, Sendable {
+    public var rgb: SIMD3<Float>
 
-    init(rgb: SIMD3<Float>) { self.rgb = rgb }
+    public init(rgb: SIMD3<Float>) { self.rgb = rgb }
 
-    init(_ hex: UInt32) {
+    public init(_ hex: UInt32) {
         func linear(_ shift: UInt32) -> Float {
             let v = Float((hex >> shift) & 0xFF) / 255
             return v <= 0.04045 ? v / 12.92 : pow((v + 0.055) / 1.055, 2.4)
@@ -16,7 +16,7 @@ struct OfficeColor: Equatable {
     }
 
     /// The same hue, lighter or darker.
-    func shaded(_ by: Float) -> OfficeColor {
+    public func shaded(_ by: Float) -> OfficeColor {
         let high = rgb.max(), low = rgb.min(), light = (high + low) / 2, spread = high - low
         var hue: Float = 0, full: Float = 0
         if spread > 0 {
@@ -39,18 +39,23 @@ struct OfficeColor: Equatable {
         return OfficeColor(rgb: v3(part(hue + 1 / 3), part(hue), part(hue - 1 / 3)))
     }
 
-    var nsColor: NSColor {
+    /// Halfway between the strongest and the weakest part, in linear light.
+    var lightness: Float { (rgb.max() + rgb.min()) / 2 }
+
+    public var platformColor: PlatformColor {
         func gamma(_ v: Float) -> CGFloat { CGFloat(v <= 0.0031308 ? v * 12.92 : 1.055 * pow(v, 1 / 2.4) - 0.055) }
-        return NSColor(srgbRed: gamma(rgb.x), green: gamma(rgb.y), blue: gamma(rgb.z), alpha: 1)
+        return platformSRGB(gamma(rgb.x), gamma(rgb.y), gamma(rgb.z))
     }
 
-    static let slate = OfficeColor(0x3F7CAC), sky = OfficeColor(0x8FC1E3), lagoon = OfficeColor(0x2F9A93), reed = OfficeColor(0x74A552)
-    static let rose = OfficeColor(0xD66F94), clay = OfficeColor(0xCC7650), cream = OfficeColor(0xEFE4D2), night = OfficeColor(0x3A4656)
-    static let ink = OfficeColor(0x1E2731), white = OfficeColor(0xF7F5F0), beak = OfficeColor(0xD9743A)
-    static let gold = OfficeColor(0xE3A81C), violet = OfficeColor(0x8E78C8), red = OfficeColor(0xC8473B), chosen = OfficeColor(0x5A9BC8)
+    public static let slate = OfficeColor(0x3F7CAC), sky = OfficeColor(0x8FC1E3), lagoon = OfficeColor(0x2F9A93), reed = OfficeColor(0x74A552)
+    public static let rose = OfficeColor(0xD66F94), clay = OfficeColor(0xCC7650), cream = OfficeColor(0xEFE4D2), night = OfficeColor(0x3A4656)
+    public static let ink = OfficeColor(0x1E2731), white = OfficeColor(0xF7F5F0), beak = OfficeColor(0xD9743A)
+    public static let gold = OfficeColor(0xE3A81C), violet = OfficeColor(0x8E78C8), red = OfficeColor(0xC8473B), chosen = OfficeColor(0x5A9BC8)
 
-    static func named(_ name: String) -> OfficeColor {
-        switch name {
+    /// A colour of a look: one of the eight names, or `#rrggbb`. Anything else is the first one.
+    public static func named(_ name: String) -> OfficeColor {
+        if let hex = AgentLook.hex(name) { return OfficeColor(hex) }
+        return switch name {
         case "sky": .sky
         case "lagoon": .lagoon
         case "reed": .reed
@@ -62,7 +67,7 @@ struct OfficeColor: Equatable {
         }
     }
 
-    static func skin(_ name: String) -> OfficeColor {
+    public static func skin(_ name: String) -> OfficeColor {
         switch name {
         case "s1": OfficeColor(0xF6D7C0)
         case "s3": OfficeColor(0xC68B62)
@@ -75,13 +80,15 @@ struct OfficeColor: Equatable {
 
 /// Collects simple solids with their colours into one mesh, so a whole room is one thing to draw.
 /// The measurements are the web office's (`assets/office/office.js`), so both look the same.
-final class OfficeShape {
-    private(set) var points: [SIMD3<Float>] = []
-    private(set) var normals: [SIMD3<Float>] = []
+public final class OfficeShape {
+    public private(set) var points: [SIMD3<Float>] = []
+    public private(set) var normals: [SIMD3<Float>] = []
     private var colors: [SIMD4<Float>] = []
-    private(set) var indices: [UInt32] = []
+    public private(set) var indices: [UInt32] = []
 
-    private struct Solid {
+    public init() {}
+
+    struct Solid {
         var points: [SIMD3<Float>] = []
         var normals: [SIMD3<Float>] = []
         var indices: [UInt32] = []
@@ -89,6 +96,13 @@ final class OfficeShape {
         mutating func add(_ point: SIMD3<Float>, _ normal: SIMD3<Float>) {
             points.append(point)
             normals.append(normal)
+        }
+
+        /// Four corners in order around a flat face.
+        mutating func quad(_ a: SIMD3<Float>, _ b: SIMD3<Float>, _ c: SIMD3<Float>, _ d: SIMD3<Float>, _ normal: SIMD3<Float>) {
+            let start = UInt32(points.count)
+            for corner in [a, b, c, d] { add(corner, normal) }
+            indices += [start, start + 1, start + 2, start, start + 2, start + 3]
         }
 
         /// Joins the last `rows` × `columns` points into a sheet.
@@ -103,14 +117,14 @@ final class OfficeShape {
         }
     }
 
-    static func rotation(_ x: Float, _ y: Float, _ z: Float) -> simd_quatf {
+    public static func rotation(_ x: Float, _ y: Float, _ z: Float) -> simd_quatf {
         let qx = simd_quatf(angle: x, axis: v3(1, 0, 0))
         let qy = simd_quatf(angle: y, axis: v3(0, 1, 0))
         let qz = simd_quatf(angle: z, axis: v3(0, 0, 1))
         return qx * qy * qz
     }
 
-    private func add(_ solid: Solid, _ color: OfficeColor, _ at: SIMD3<Float>, _ turn: SIMD3<Float>, _ scale: SIMD3<Float>) {
+    func add(_ solid: Solid, _ color: OfficeColor, _ at: SIMD3<Float>, _ turn: SIMD3<Float>, _ scale: SIMD3<Float>) {
         let base = UInt32(points.count), q = Self.rotation(turn.x, turn.y, turn.z)
         for p in solid.points { points.append(at + q.act(p * scale)) }
         for n in solid.normals { normals.append(simd_normalize(q.act(n / scale))) }
@@ -133,7 +147,7 @@ final class OfficeShape {
 
     /// A box with soft edges.
     @discardableResult
-    func box(_ w: Float, _ h: Float, _ d: Float, _ color: OfficeColor, _ x: Float, _ y: Float, _ z: Float, _ radius: Float = 0.04,
+    public func box(_ w: Float, _ h: Float, _ d: Float, _ color: OfficeColor, _ x: Float, _ y: Float, _ z: Float, _ radius: Float = 0.04,
              rx: Float = 0, ry: Float = 0, rz: Float = 0) -> OfficeShape {
         let r = min(radius, w / 2.01, h / 2.01, d / 2.01)
         let half = v3(w / 2 - r, h / 2 - r, d / 2 - r)
@@ -160,7 +174,7 @@ final class OfficeShape {
     }
 
     @discardableResult
-    func cylinder(_ top: Float, _ bottom: Float, _ h: Float, _ color: OfficeColor, _ x: Float, _ y: Float, _ z: Float,
+    public func cylinder(_ top: Float, _ bottom: Float, _ h: Float, _ color: OfficeColor, _ x: Float, _ y: Float, _ z: Float,
                   rx: Float = 0, ry: Float = 0, rz: Float = 0, sides: Int = 24) -> OfficeShape {
         var solid = Solid()
         let slope = (bottom - top) / h
@@ -185,14 +199,14 @@ final class OfficeShape {
     }
 
     @discardableResult
-    func cone(_ radius: Float, _ h: Float, _ color: OfficeColor, _ x: Float, _ y: Float, _ z: Float,
+    public func cone(_ radius: Float, _ h: Float, _ color: OfficeColor, _ x: Float, _ y: Float, _ z: Float,
               rx: Float = 0, ry: Float = 0, rz: Float = 0) -> OfficeShape {
         cylinder(0, radius, h, color, x, y, z, rx: rx, ry: ry, rz: rz, sides: 20)
     }
 
     /// A ball, or the part of one down to the angle `cap` from its top.
     @discardableResult
-    func ball(_ radius: Float, _ color: OfficeColor, _ x: Float, _ y: Float, _ z: Float, scale: SIMD3<Float> = v3(1, 1, 1),
+    public func ball(_ radius: Float, _ color: OfficeColor, _ x: Float, _ y: Float, _ z: Float, scale: SIMD3<Float> = SIMD3<Float>(1, 1, 1),
               rx: Float = 0, ry: Float = 0, rz: Float = 0, cap: Float = .pi, sides: Int = 24, rows: Int = 16) -> OfficeShape {
         var solid = Solid()
         for r in 0...rows {
@@ -210,8 +224,8 @@ final class OfficeShape {
 
     /// A rounded stick, `length` long between its two half balls.
     @discardableResult
-    func pill(_ radius: Float, _ length: Float, _ color: OfficeColor, _ x: Float, _ y: Float, _ z: Float,
-              rx: Float = 0, rz: Float = 0, scale: SIMD3<Float> = v3(1, 1, 1)) -> OfficeShape {
+    public func pill(_ radius: Float, _ length: Float, _ color: OfficeColor, _ x: Float, _ y: Float, _ z: Float,
+              rx: Float = 0, rz: Float = 0, scale: SIMD3<Float> = SIMD3<Float>(1, 1, 1)) -> OfficeShape {
         var solid = Solid()
         let rows = 7, sides = 18
         for half in 0..<2 {
@@ -232,8 +246,8 @@ final class OfficeShape {
 
     /// A ring standing up, or an arch when `arc` is half a turn.
     @discardableResult
-    func ring(_ radius: Float, _ thick: Float, _ color: OfficeColor, _ x: Float, _ y: Float, _ z: Float,
-              rx: Float = 0, ry: Float = 0, arc: Float = 2 * .pi) -> OfficeShape {
+    public func ring(_ radius: Float, _ thick: Float, _ color: OfficeColor, _ x: Float, _ y: Float, _ z: Float,
+              rx: Float = 0, ry: Float = 0, rz: Float = 0, arc: Float = 2 * .pi, scale: SIMD3<Float> = SIMD3<Float>(1, 1, 1)) -> OfficeShape {
         var solid = Solid()
         let across = 10, along = 32
         for i in 0...across {
@@ -247,13 +261,13 @@ final class OfficeShape {
             }
         }
         solid.sheet(from: 0, rows: across + 1, columns: along + 1)
-        add(solid, color, v3(x, y, z), v3(rx, ry, 0), v3(1, 1, 1))
+        add(solid, color, v3(x, y, z), v3(rx, ry, rz), scale)
         return self
     }
 
     /// A bent tube through `path`, which lies in the plane x = 0.
     @discardableResult
-    func tube(_ path: [SIMD3<Float>], _ radius: Float, _ color: OfficeColor) -> OfficeShape {
+    public func tube(_ path: [SIMD3<Float>], _ radius: Float, _ color: OfficeColor) -> OfficeShape {
         var line: [SIMD3<Float>] = []
         for i in 0..<(path.count - 1) {
             let p0 = path[max(0, i - 1)], p1 = path[i], p2 = path[i + 1], p3 = path[min(path.count - 1, i + 2)]
@@ -289,7 +303,7 @@ final class OfficeShape {
         return self
     }
 
-    func geometry(_ material: SCNMaterial) -> SCNGeometry {
+    public func geometry(_ material: SCNMaterial) -> SCNGeometry {
         let places = SCNGeometrySource(vertices: points.map { SCNVector3($0.x, $0.y, $0.z) })
         let facing = SCNGeometrySource(normals: normals.map { SCNVector3($0.x, $0.y, $0.z) })
         let paint = colors.withUnsafeBufferPointer { Data(buffer: $0) }
@@ -301,7 +315,7 @@ final class OfficeShape {
         return geometry
     }
 
-    func node(_ material: SCNMaterial) -> SCNNode {
+    public func node(_ material: SCNMaterial) -> SCNNode {
         let node = SCNNode(geometry: geometry(material))
         node.castsShadow = true
         return node
@@ -309,27 +323,45 @@ final class OfficeShape {
 }
 
 /// How the room is lit. The sky lights what faces up and the floor what faces down, and one sun casts the shadows.
-enum OfficeLight {
-    static func clay(night: Bool) -> SCNMaterial {
+public enum OfficeLight {
+    /// `lamps` are the places of warm lamps that reach 6 around them. They are worked out here and are no lights of the scene,
+    /// because SceneKit would shine them on the characters too, and those would turn white.
+    public static func clay(night: Bool, lamps: [SIMD3<Float>] = []) -> SCNMaterial {
         let material = SCNMaterial()
         material.lightingModel = .lambert
-        material.diffuse.contents = NSColor.white
-        material.ambient.contents = NSColor.black
+        material.diffuse.contents = PlatformColor.white
+        material.ambient.contents = PlatformColor.black
         let sky = (night ? OfficeColor(0xC3D0E6) : OfficeColor(0xFFFFFF)).rgb * ((night ? 1.75 : 2.05) / Float.pi)
         let floor = (night ? OfficeColor(0x5A4E4C) : OfficeColor(0xE2D6C6)).rgb * ((night ? 1.75 : 2.05) / Float.pi)
         material.shaderModifiers = [.fragment: """
         float officeUp = (scn_frame.inverseViewTransform * float4(_surface.normal, 0.0)).y * 0.5 + 0.5;
         float3 officeSky = mix(float3(\(floor.x), \(floor.y), \(floor.z)), float3(\(sky.x), \(sky.y), \(sky.z)), officeUp);
         _output.color.rgb += _surface.diffuse.rgb * officeSky * _output.color.a;
+        \(lamps.isEmpty ? "" : lit(by: lamps))
         """]
         return material
     }
 
+    private static func lit(by lamps: [SIMD3<Float>]) -> String {
+        let warm = OfficeColor(0xFFC98A).rgb * 0.9
+        return """
+
+        float3 officeAt = (scn_frame.inverseViewTransform * float4(_surface.position, 1.0)).xyz;
+        float3 officeOut = normalize((scn_frame.inverseViewTransform * float4(_surface.normal, 0.0)).xyz);
+        float3 officeLamps[\(lamps.count)] = { \(lamps.map { "float3(\($0.x), \($0.y), \($0.z))" }.joined(separator: ", ")) };
+        for (int i = 0; i < \(lamps.count); i++) {
+            float3 officeWay = officeLamps[i] - officeAt;
+            float officeFar = length(officeWay), officeNear = saturate((6.0 - officeFar) / 5.6);
+            _output.color.rgb += _surface.diffuse.rgb * float3(\(warm.x), \(warm.y), \(warm.z)) * saturate(dot(officeOut, officeWay / officeFar)) * officeNear * officeNear * _output.color.a;
+        }
+        """
+    }
+
     /// A colour that is not lit.
-    static func flat(_ color: OfficeColor) -> SCNMaterial {
+    public static func flat(_ color: OfficeColor) -> SCNMaterial {
         let material = SCNMaterial()
         material.lightingModel = .constant
-        material.diffuse.contents = color.nsColor
+        material.diffuse.contents = color.platformColor
         material.isDoubleSided = true
         return material
     }
