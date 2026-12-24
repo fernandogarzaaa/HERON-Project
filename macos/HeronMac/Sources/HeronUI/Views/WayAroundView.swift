@@ -17,6 +17,7 @@ struct WayAroundView: View {
         case .tasks: "Your to-do list. Heron can add to it"
         case .schedules: "Jobs that run by themselves, like every Monday at 9"
         case .agents: "More bots besides Heron, each with a job of its own"
+        case .plugins: "Apps such as Notion and GitHub, and ready-made ways of working"
         default: nil
         }
     }
