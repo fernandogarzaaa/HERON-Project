@@ -421,7 +421,7 @@ public final class AppModel {
         case .toolStart, .approval: sayStream(event.runID, flush: true)
         case .teamSaid(_, let speaker, let text):
             if settings.readRepliesAloud, !link.isLocked, event.sessionID == chat.currentSessionID { audio.enqueue(text, agent: speaker) }
-        case .done(let text, _): replyFinished(event, text: text)
+        case .done(let text, _, _): replyFinished(event, text: text)
         default: break
         }
         switch event.kind {

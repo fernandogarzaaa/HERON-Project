@@ -306,6 +306,8 @@ public enum SpokenText {
         result = result.replacingOccurrences(of: #"(?s)```.*?(```|\z)"#, with: "", options: .regularExpression)
         result = result.replacingOccurrences(of: #"(?m)^\s*\|.*$"#, with: "", options: .regularExpression)
         // [words](address) is read as "words".
+        // Where a sentence came from ("[f3]", "[1]") is for the eye.
+        result = result.replacingOccurrences(of: #"[ \t]*\[[fF]?\d{1,6}(\s*[,;]\s*[fF]?\d{1,6})*\](?!\()"#, with: "", options: .regularExpression)
         result = result.replacingOccurrences(of: #"\[([^\]]*)\]\([^)]*\)"#, with: "$1", options: .regularExpression)
         result = result.replacingOccurrences(of: #"(?m)^\s{0,3}#{1,6}\s+"#, with: "", options: .regularExpression)
         result = result.replacingOccurrences(of: #"(?m)^\s*([-*•]|\d+[.)])\s+"#, with: "", options: .regularExpression)

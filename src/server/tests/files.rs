@@ -50,7 +50,7 @@ async fn a_reply_comes_with_the_passages_it_cites() {
     assert!(source["quote"].as_str().unwrap().contains("1,800"));
 
     // The model is told what the passages are, and gets them as outside content.
-    let asked = llm.requests.lock().unwrap();
+    let asked = std::mem::take(&mut *llm.requests.lock().unwrap());
     let seen = serde_json::to_string(&asked.last().unwrap().messages).unwrap();
     assert!(seen.contains("[f1] lease.md, lines 1–2") && seen.contains("mark such as [f3]"), "{seen}");
     drop(asked);

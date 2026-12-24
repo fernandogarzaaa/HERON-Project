@@ -18,6 +18,8 @@ public protocol CoreClientProtocol: Sendable {
     func copies(_ request: CopyRequest) async throws -> Data
     /// Connected apps and plugins (`/api/apps`, `/api/plugins`).
     func plugins(_ request: PluginsRequest) async throws -> Data
+    /// The folders Heron answers from (`/api/files`).
+    func files(_ request: FilesRequest) async throws -> Data
     /// What the endpoint line said. `backgroundOwner == false` shows the "another Heron" banner.
     var endpoint: CoreEndpoint { get }
 

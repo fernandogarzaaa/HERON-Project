@@ -129,6 +129,13 @@ public struct ChatMessage: Identifiable, Equatable, Sendable {
     public var steps: [ChatStep]
     public var finished: Bool
     public var error: ChatErrorCard?
+    /// The passages from the owner's files that the text cites as `[1]`, `[2]`.
+    public var sources: [FileSource] = []
+    /// How much of `text` came before the last step. What follows is the part that `done` gives again, with its sources.
+    var settledCharacters = 0
+
+    /// The text to show. While it is still being written, Heron's marks for sources are left out.
+    public var shownText: String { finished ? text : FileMarks.removed(from: text, live: true) }
 }
 
 @MainActor
@@ -426,7 +433,7 @@ public final class ChatStore {
                 ChatMessage(id: "m\(m.id)", role: m.role == "user" ? .user : .assistant, text: m.content,
                             steps: m.toolCalls.map { ChatStep(id: $0.id, name: $0.name, sentence: $0.summary,
                                                               status: $0.ok == false ? .failed : .done, durationMs: $0.durationMs, untrusted: $0.untrusted) },
-                            finished: true, error: nil)
+                            finished: true, error: nil, sources: m.sources)
             }
             // The core kept the reply's steps but no run is finishing it (stopped, a restart, a quit mid-reply): say so,
             // so the conversation doesn't look done or stuck.
@@ -862,7 +869,11 @@ public final class ChatStore {
             mutateAssistant { $0.text += chunk }
         case .toolStart(let id, let name, let summary, _):
             stepStarts[id] = now()
-            mutateAssistant { $0.steps.append(ChatStep(id: id, name: name, sentence: summary, status: .running, durationMs: nil, untrusted: false)) }
+            mutateAssistant { m in
+                m.text = FileMarks.removed(from: m.text)
+                m.settledCharacters = m.text.count
+                m.steps.append(ChatStep(id: id, name: name, sentence: summary, status: .running, durationMs: nil, untrusted: false))
+            }
         case .toolEnd(let id, _, let ok, let preview):
             let started = stepStarts.removeValue(forKey: id)
             let ms = started.map { Int(now().timeIntervalSince($0) * 1000) }
@@ -906,16 +917,22 @@ public final class ChatStore {
             }
         // `done`, `error` and `cancelled` come once the core has freed the conversation: it takes the next
         // message from here, even while it still learns from this exchange before `run_end`.
-        case .done(let text, _):
+        case .done(let text, _, let sources):
             mutateAssistant { m in
-                if m.text.isEmpty { m.text = text }
+                if m.text.isEmpty {
+                    m.text = text
+                } else if !sources.isEmpty {
+                    m.text = String(m.text.prefix(m.settledCharacters)) + text
+                }
+                m.sources = sources
             }
             endRun()
         case .cancelled:
+            mutateAssistant { $0.text = FileMarks.removed(from: $0.text, live: true) }
             endRun()
         case .error(let message, let code, let provider, let version, let login, let hint):
             let card = ChatErrorCard.from(message: message, code: code, provider: provider, version: version, login: login, hint: hint)
-            mutateAssistant { $0.error = card }
+            mutateAssistant { $0.text = FileMarks.removed(from: $0.text, live: true); $0.error = card }
             endRun()
             if code == "risk_notice_not_accepted" { needsRiskNotice = true }
         case .runEnd:

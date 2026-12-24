@@ -55,8 +55,10 @@ async fn view(st: &Arc<ServerState>) -> super::ApiResult {
         Ok(json!({
             "folders": folders, "files": files, "left_out": left_out, "left_out_files": listed,
             "reading": sync::progress(&cfg.home),
-            // Passages in an answer go to the model that writes it, unless that runs here.
-            "model": cfg.llm.model, "model_is_local": super::settings::is_local(&cfg.llm.base_url),
+            // Passages in an answer go to the model that writes it, unless that runs here. The address
+            // is left from another choice when a CLI provider is in use.
+            "model": super::settings::model_label(&cfg),
+            "model_is_local": cfg.llm.provider == "http" && crate::llm::endpoint_is_local(&cfg.llm.base_url),
         }))
     })
     .await??;

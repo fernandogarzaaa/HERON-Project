@@ -392,7 +392,7 @@ struct PreviewData {
         d.connections = [
             ConnectionInfo(id: "email", name: "iCloud Mail", connected: true, detail: "sam@northwind.example"),
             ConnectionInfo(id: "calendar", name: "Calendar link", connected: true, detail: "3 events today"),
-            ConnectionInfo(id: "documents", name: "Documents", connected: false, detail: "Not connected"),
+            ConnectionInfo(id: "documents", name: "Your files", connected: false, detail: "Not connected"),
             ConnectionInfo(id: "computer", name: "This Mac", connected: false, detail: "Not connected"),
             ConnectionInfo(id: "calendar_local", name: "Mac Calendar", connected: false, detail: "Not connected"),
             ConnectionInfo(id: "mail_local", name: "Mac Mail", connected: false, detail: "Not connected"),

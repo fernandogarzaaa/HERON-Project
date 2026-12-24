@@ -620,7 +620,8 @@ pub fn tools() -> Vec<FnTool> {
             name: crate::my_files::READ_TOOL,
             description: "Read on in one of the user's indexed files (PDF, Word). Use it when a passage from `search_knowledge` stops too early, or to go through a whole document. `file` is a passage's mark, such as f3, or a file name. It returns passages in order, from that one or from passage `from`, each with a mark to cite. Read-only, and only files in the folders the user picked.",
             parameters: schema(json!({"file": {"type": "string", "description": "a mark such as f3, or a file name"}, "from": {"type": "integer", "description": "passage number to start at"}}), &["file"]),
-            summary: |a| field("file")(a),
+            // A mark such as f3 means nothing to the person who sees this.
+            summary: |a| Some(field("file")(a)).filter(|f| !crate::my_files::cite::is_mark(f)).unwrap_or_else(|| "the passage it found".into()),
             risk: safe,
             detail: None,
             untrusted: true,

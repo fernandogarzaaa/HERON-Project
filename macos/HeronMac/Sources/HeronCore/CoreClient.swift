@@ -29,6 +29,12 @@ public final class CoreClient: CoreClientProtocol, Sendable {
         return try await send(wire.method, wire.path, query: wire.query, body: wire.body, timeout: 180)
     }
 
+    /// Removing a folder waits for a reading that is under way, so this gets longer than a local answer.
+    public func files(_ request: FilesRequest) async throws -> Data {
+        let wire = request.wire
+        return try await send(wire.method, wire.path, body: wire.body, timeout: 180)
+    }
+
     public func intelligence(_ request: IntelligenceRequest) async throws -> Data {
         let wire = request.wire
         let body = try wire.body.map { try JSONSerialization.jsonObject(with: JSONEncoder().encode($0)) as? [String: Any] } ?? nil

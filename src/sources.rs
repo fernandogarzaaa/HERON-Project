@@ -919,9 +919,10 @@ mod tests {
 
         assert_eq!(sync_documents(&app).await.unwrap(), 2);
         assert_eq!(sync_documents(&app).await.unwrap(), 0, "unchanged files are not re-indexed");
-        let found = search(&app.store, "Acme deadline", None, 5).unwrap();
-        assert!(found.contains("clients/acme.md") && found.contains("15 December"));
-        assert!(!search(&app.store, "TOKEN abc", None, 5).unwrap().contains("abc"));
+        let in_files = |words: &str| crate::my_files::search(&app.store, &app.cfg(), "s", words, 5).unwrap().unwrap_or_default();
+        let found = in_files("Acme deadline");
+        assert!(found.contains("acme.md") && found.contains("15 December"), "{found}");
+        assert!(!in_files("TOKEN abc").contains("abc"));
 
         let learned = learn(&app, "documents").await.unwrap();
         assert_eq!(learned.len(), 1);

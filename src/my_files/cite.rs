@@ -29,7 +29,12 @@ pub struct Source {
 
 impl Source {
     pub fn label(&self) -> String {
-        if self.place.is_empty() { self.name.clone() } else { format!("{}, {}", self.name, self.place) }
+        match (self.place.as_str(), self.heading.as_str()) {
+            ("", "") => self.name.clone(),
+            // A Word file has no fixed pages. Its heading says where to look.
+            ("", heading) => format!("{}, “{heading}”", self.name),
+            (place, _) => format!("{}, {place}", self.name),
+        }
     }
 }
 
@@ -37,6 +42,11 @@ impl Source {
 fn marks() -> &'static Regex {
     static MARKS: OnceLock<Regex> = OnceLock::new();
     MARKS.get_or_init(|| Regex::new(r"(?i)([ \t]*)\[(f\d{1,6}(?:\s*[,;]\s*f?\d{1,6})*)\]").unwrap())
+}
+
+/// Whether all of a text is one mark, in its brackets or without them.
+pub fn is_mark(text: &str) -> bool {
+    text.trim().trim_matches(['[', ']']).strip_prefix(['f', 'F']).is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
 }
 
 /// Text from a file, with anything that looks like a mark changed, so a document cannot pose as

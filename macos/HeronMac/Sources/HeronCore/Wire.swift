@@ -129,7 +129,7 @@ public enum CoreWire {
     /// message that called them, and an assistant turn split by tool calls reads as one message.
     public static func session(_ data: Data) throws -> SessionDetail {
         struct Call: Decodable { struct Fn: Decodable { var name: String; var arguments: String? }; var id: String; var function: Fn }
-        struct Raw: Decodable { var role: String; var content: String?; var toolCalls: [Call]?; var toolCallId: String? }
+        struct Raw: Decodable { var role: String; var content: String?; var toolCalls: [Call]?; var toolCallId: String?; var sources: [FileSource]? }
         struct DTO: Decodable { var id: String; var title: String; var messages: [Raw]; var busy: Bool; var interrupted: Bool; var tainted: Bool?; var origin: String?; var team: Bool?; var waiting: [WaitingMessage]? }
         let d = try decode(DTO.self, data)
         let isTeam = d.team ?? false
@@ -148,14 +148,17 @@ public enum CoreWire {
                     ToolCallInfo(id: $0.id, name: $0.function.name, summary: stepSentence(name: $0.function.name, arguments: $0.function.arguments),
                                  ok: nil, durationMs: nil, untrusted: false)
                 }
-                let text = raw.content ?? ""
+                var text = raw.content ?? ""
+                var sources = raw.sources ?? []
                 // In a team chat each message is another bot's.
                 if lastWasAssistant, !isTeam, var previous = out.popLast() {
+                    (text, sources) = FileSource.shifted(text, sources, by: previous.sources.count)
+                    previous.sources += sources
                     if !text.isEmpty { previous.content += previous.content.isEmpty ? text : "\n\n" + text }
                     previous.toolCalls += steps
                     out.append(previous)
                 } else {
-                    out.append(SessionMessage(id: index, role: "assistant", content: text, toolCalls: steps))
+                    out.append(SessionMessage(id: index, role: "assistant", content: text, toolCalls: steps, sources: sources))
                 }
                 let at = out.count - 1
                 for (n, step) in out[at].toolCalls.enumerated() { stepOf[step.id] = (at, n) }
@@ -699,7 +702,7 @@ public enum CoreWire {
                 other.name = "Mailbox (\(host))"
                 return other
             },
-            row("documents", "Documents") { "\(countPhrase(($0["folders"] as? [String])?.count ?? 0, "folder")), \(countPhrase($0["indexed"] as? Int ?? 0, "file")) indexed" },
+            row("documents", "Your files") { "\(countPhrase(($0["folders"] as? [String])?.count ?? 0, "folder")), \(countPhrase($0["indexed"] as? Int ?? 0, "file")) indexed" },
             row("computer", "This Mac"),
             row("calendar_local", "Mac Calendar") { "\(countPhrase($0["indexed"] as? Int ?? 0, "event")) indexed" },
             row("mail_local", "Mac Mail") { "\(countPhrase($0["indexed"] as? Int ?? 0, "message")) indexed" },
@@ -848,7 +851,7 @@ public enum CoreWire {
         case "agent_voice":
             guard let state = AgentVoiceState(rawValue: try str("state")) else { return Envelope(seq: seq, event: nil) }
             return make(.agentVoice(agentID: try str("agent_id"), state: state))
-        case "done": return make(.done(text: o["text"] as? String ?? "", title: o["title"] as? String))
+        case "done": return make(.done(text: o["text"] as? String ?? "", title: o["title"] as? String, sources: FileSource.list(o["sources"])))
         case "cancelled": return make(.cancelled)
         case "error":
             return make(.error(message: o["message"] as? String ?? "", code: o["code"] as? String, provider: o["provider"] as? String, version: o["version"] as? String, login: o["login"] as? String, hint: o["hint"] as? String))
