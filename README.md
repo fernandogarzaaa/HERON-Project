@@ -356,4 +356,8 @@ Platform verification: every push runs the test suite and builds the desktop app
 
 ## License
 
-Apache-2.0. See [LICENSE](LICENSE).
+Heron AI's source code is public so that anyone can read it, but it is no longer open source. The [Heron AI License](LICENSE) lets you read the code; using the app needs a purchase, a free trial, or a version that is marked free. Passing it on, or using its code in something else, needs written permission.
+
+- Heron AI is not on sale yet. Until it is, every version published here is free to use, and each of those versions stays free.
+- Versions already published under Apache 2.0, up to and including 0.4.1, stay under [Apache 2.0](LICENSE-APACHE).
+- Parts made by others keep their own licenses: [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
