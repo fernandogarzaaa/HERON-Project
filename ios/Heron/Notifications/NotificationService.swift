@@ -10,7 +10,7 @@ final class NotificationService: UNNotificationServiceExtension {
     override func didReceive(_ request: UNNotificationRequest, withContentHandler show: @escaping (UNNotificationContent) -> Void) {
         (self.show, plain) = (show, request.content)
         guard let box = PushNote.box(in: request.content.userInfo),
-              let note = PushNote.open(box, keys: KeychainPushKeys().all()),
+              let note = PushNote.open(box, keys: KeychainPushKeys().all()), note.isFresh(),
               let content = request.content.mutableCopy() as? UNMutableNotificationContent else { return show(request.content) }
         content.title = note.title
         content.body = note.body

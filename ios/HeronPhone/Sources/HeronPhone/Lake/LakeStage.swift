@@ -4,7 +4,8 @@ import SwiftUI
 
 /// The lake on the screen: the painted part, and the 3D part on it. Taps on someone or on the water come back.
 struct LakeStage: View {
-    let world: LakeWorld
+    /// Nil until the characters are made, a moment after the screen shows.
+    let world: LakeWorld?
     let sky: LakeSky
     let still: Bool
     /// Any change of it draws a new picture, also when everything stands still.
@@ -13,8 +14,8 @@ struct LakeStage: View {
 
     var body: some View {
         ZStack {
-            LakeBackdrop(sky: sky, still: still) { world.pan }
-            LakeCanvasHost(world: world, still: still, version: version, tapped: tapped).accessibilityHidden(true)
+            LakeBackdrop(sky: sky, still: still) { world?.pan ?? 0 }
+            if let world { LakeCanvasHost(world: world, still: still, version: version, tapped: tapped).accessibilityHidden(true) }
         }
         .ignoresSafeArea()
         .ignoresSafeArea(.keyboard)

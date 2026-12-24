@@ -26,12 +26,23 @@ final class LinkTests: XCTestCase {
         ] { XCTAssertNil(PairLink(bad), bad) }
     }
 
+    func testACodeSaysTheWayInFromOutsideAndEveryFarPlace() throws {
+        let base = "heron://pair?v=1&h=mac.local&h=192.168.1.4&h=100.64.0.7&h=mac.tail1.ts.net&p=7879&f=\(sha)&c=secret"
+        let own = try XCTUnwrap(PairLink(base + "&r=\(PairLink.ownRelay)&m=room-1&j=key"))
+        XCTAssertEqual(own.relay, Relay(url: PairLink.ownRelay, room: "room-1", key: "key"))
+        XCTAssertEqual(own.farHosts, [])
+        XCTAssertNil(try XCTUnwrap(PairLink(base + "&r=evil.example%2Fx&m=room-1&j=key")).relay, "a relay is a host and nothing more")
+        XCTAssertEqual(try XCTUnwrap(PairLink(base + "&h=evil.example&r=relay.example&m=r&j=k")).farHosts, ["evil.example", "relay.example"])
+        for far in ["8.8.8.8", "172.32.0.1", "100.128.0.1", "134744072", "0x08080808", "local.evil.example", "10.0.0.1.evil.example", "010.0.0.256"] { XCTAssertFalse(PairLink.isNear(far), far) }
+        for near in ["10.0.0.1", "172.16.0.1", "MAC.local", "mac"] { XCTAssertTrue(PairLink.isNear(near), near) }
+    }
+
     func testTheKeyIsAHeaderAndNeverPartOfTheAddress() {
-        let request = ComputerLink.request("100.64.0.7", 7879, "/chat", key: "phone-key", body: Data("{}".utf8))
+        let request = ComputerLink.request(.init(host: "100.64.0.7", port: 7879), "/chat", key: "phone-key", body: Data("{}".utf8))
         XCTAssertEqual(request.url?.absoluteString, "https://100.64.0.7:7879/api/chat")
         XCTAssertEqual(request.value(forHTTPHeaderField: "x-heron-token"), "phone-key")
         XCTAssertEqual(request.httpMethod, "POST")
-        XCTAssertNil(ComputerLink.request("mac.local", 1, "/phone", key: "").value(forHTTPHeaderField: "x-heron-token"))
+        XCTAssertNil(ComputerLink.request(.init(host: "mac.local", port: 1), "/phone", key: "").value(forHTTPHeaderField: "x-heron-token"))
     }
 
     func testOnlyThePinnedCertificateMatches() {

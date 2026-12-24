@@ -14,6 +14,8 @@ public struct PushNote: Codable, Equatable, Sendable {
     public var level: String
     /// This phone's id at the computer that sent it.
     public var computer: String
+    /// When it was sealed, in seconds. Nil from a computer too old to say.
+    public var at: Double?
 
     /// Open the box with the key of each paired computer. Nil when none of them sealed it.
     public static func open(_ box: String, keys: [String: Data]) -> PushNote? {
@@ -25,6 +27,9 @@ public struct PushNote: Codable, Equatable, Sendable {
         }
         return nil
     }
+
+    /// Whether it says something about now. An old one, sent again by someone in between, must not pass for news.
+    public func isFresh(at now: Date = .now) -> Bool { at.map { abs(now.timeIntervalSince1970 - $0) < 86_400 } ?? true }
 
     /// The box in a notification from the relay.
     public static func box(in payload: [AnyHashable: Any]) -> String? { (payload["heron"] as? [String: Any])?["box"] as? String }

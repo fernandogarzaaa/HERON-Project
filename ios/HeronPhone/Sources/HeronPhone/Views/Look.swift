@@ -1,4 +1,5 @@
 #if os(iOS)
+import HeronAvatar
 import SwiftUI
 
 /// Heron's colours, copied by hand from docs/designs/heron-mac-visual/tokens.json (Dusk). Gold is only for
@@ -24,6 +25,9 @@ enum Look {
     }
 
     static let title = Font.system(.largeTitle, design: .serif, weight: .semibold)
+    static let panelTitle = Font.system(.title, design: .serif, weight: .semibold)
+    static let paper = Color(hex: 0xFFFDF8)
+    static let pin = Color(hex: 0xCC7650)
 }
 
 extension Color {
@@ -32,21 +36,22 @@ extension Color {
     }
 }
 
-/// An agent's face. Rings in water for now; the 3D characters take this place.
-struct AvatarView: View {
-    let state: Worker.State
+/// The app's name as the owner sees it. It is set once, in Signing.xcconfig.
+enum AppName {
+    static let text = Bundle.main.object(forInfoDictionaryKey: "CFBundleDisplayName") as? String ?? "Heron Pro"
+}
+
+/// An agent's face, as a still picture.
+struct Face: View {
+    let look: AgentLook
     var size = 36.0
 
-    private var color: Color { state == .waiting ? Look.waitingMark : state == .idle ? Look.ink2 : Look.accent }
-
     var body: some View {
-        ZStack {
-            Circle().stroke(color.opacity(0.35), lineWidth: size / 24)
-            Circle().stroke(color.opacity(0.7), lineWidth: size / 20).padding(size * 0.16)
-            Circle().fill(color).padding(size * 0.34)
-        }
-        .frame(width: size, height: size)
-        .accessibilityHidden(true)
+        AvatarStill(look: look, framing: .portrait, pixels: Int(size * 3))
+            .frame(width: size, height: size)
+            .background(Look.raised, in: .circle)
+            .clipShape(.circle)
+            .accessibilityHidden(true)
     }
 }
 
@@ -88,6 +93,8 @@ struct ReplyText: View {
             }
         }
         .textSelection(.enabled)
+        // A link in a reply opens a web page and nothing else.
+        .environment(\.openURL, OpenURLAction { ["http", "https"].contains($0.scheme?.lowercased() ?? "") ? .systemAction : .discarded })
     }
 }
 

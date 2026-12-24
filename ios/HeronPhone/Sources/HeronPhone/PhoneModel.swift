@@ -101,7 +101,7 @@ public final class PhoneModel {
     }
 
     public var isDemo: Bool { chosen == Self.demoID }
-    public var computerName: String { isDemo ? "Demo computer" : computers.first { $0.id == chosen }?.name ?? "" }
+    public var computerName: String { isDemo ? "Demo computer" : computers.first { $0.id == chosen }.map(label) ?? "" }
     public var busy: Bool { workers.contains(where: \.isBusy) }
 
     /// What went wrong, in words for the owner.
@@ -183,6 +183,8 @@ public final class PhoneModel {
     public func pause() {
         listening?.cancel()
         listening = nil
+        // The relay's addresses end after some weeks, so each time the app opens a new one is sent.
+        if let chosen { enrolled.remove(chosen) }
         if let link { Task { await link.rest() } }
     }
 
@@ -424,6 +426,9 @@ public final class PhoneModel {
     /// The companies the owner has not been asked about, or has not said yes to.
     public var aiToAllow: [String] { isDemo ? [] : (ai ?? []).filter { !allowedAI.contains($0) } }
 
+    /// Those the owner has said yes to.
+    public var aiAllowed: [String] { (ai ?? []).filter(allowedAI.contains) }
+
     public func allowAI() {
         guard let chosen else { return }
         allowedAI.formUnion(ai ?? [])
@@ -535,6 +540,16 @@ public final class PhoneModel {
             if isCurrent(link) { needs.removeAll { $0.id == need.id } }
         } catch { if isCurrent(link) { problem = Self.describe(error) } }
         await loadNeeds()
+    }
+
+    public func name(of agent: String) -> String { workers.first { $0.id == agent }?.name ?? "Heron" }
+
+    /// Two computers with one name are told apart by where they are.
+    public func label(_ computer: Computer) -> String {
+        let twins = computers.filter { $0.name == computer.name }
+        guard twins.count > 1 else { return computer.name }
+        let host = computer.hosts.first { host in twins.allSatisfy { $0.id == computer.id || !$0.hosts.contains(host) } } ?? computer.hosts.first
+        return host.map { "\(computer.name) (\($0))" } ?? computer.name
     }
 
     /// The agent behind a need, by name.

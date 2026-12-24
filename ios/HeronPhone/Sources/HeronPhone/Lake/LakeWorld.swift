@@ -267,10 +267,16 @@ final class LakeWorld {
         mate.home.addChildNode(mate.body.root)
     }
 
+    /// Who stands on the lake.
+    var here: [String] { mates.map(\.bot.id) }
+
     private func body(_ id: String) -> LakeCharacter { mates.first { $0.bot.id == id }?.body ?? heron }
 
     func greet(_ id: String) { if !still { body(id).greet() } }
     func celebrate(_ id: String) { if !still { body(id).celebrate() } }
+
+    /// The page in Heron's beak goes to the book.
+    func letGo() { heron.holdsPage = false }
 
     /// Heron catches a finished job.
     func dive() { heron.dive(still: still) }

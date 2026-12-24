@@ -64,6 +64,11 @@ public struct ApprovalCard: Equatable, Sendable {
 
     public var title: String { Need(kind: .live(""), tool: tool, summary: "", phoneMayAllow: false).title(who: who) }
 
+    /// Whether the other card asks for the same thing in the same words.
+    func shows(_ other: ApprovalCard) -> Bool {
+        (tool, who, text, tainted, warnings) == (other.tool, other.who, other.text, other.tainted, other.warnings) && (folder, target) == (other.folder, other.target)
+    }
+
     /// What Face ID says it is for.
     var reason: String { title }
 }

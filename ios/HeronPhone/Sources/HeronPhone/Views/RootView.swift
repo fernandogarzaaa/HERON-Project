@@ -1,32 +1,38 @@
 #if os(iOS)
+import HeronAvatar
 import HeronPush
 import LocalAuthentication
 import SwiftUI
 
-/// The whole app: pairing until there is a computer, then three tabs.
+/// The whole app: pairing until there is a computer, then the lake.
 public struct RootView: View {
-    enum Tab { case heron, needs, working }
-
     @State private var model: PhoneModel
+    @State private var call: PhoneCall
     private let notifier: Notifier
-    @State private var tab = Tab.heron
+    @State private var page: LakeHome.Page?
+    @State private var showsNeeds = false
     /// A pairing link opened from outside the app. It is used only after the owner says yes.
     @State private var offered: PairLink?
-    @State private var showsComputers = false
+    @State private var offersFace = false
     @Environment(\.scenePhase) private var phase
 
     public init(model: PhoneModel, notifier: Notifier) {
         _model = State(initialValue: model)
+        _call = State(initialValue: PhoneCall(model))
         self.notifier = notifier
     }
 
     public var body: some View {
         Group {
-            if model.chosen == nil { PairView(model: model) } else { tabs }
+            if model.chosen == nil { PairView(model: model) } else { LakeHome(model: model, call: call, page: $page, showsNeeds: $showsNeeds).modifier(Around(model: model)) }
         }
         .tint(Look.accent)
         .onChange(of: phase, initial: true) { _, now in
-            if now == .active { model.resume() } else if now == .background { model.pause() }
+            if now == .active { model.resume() } else if now == .background {
+                // Nobody should be listened to who isn't looking.
+                call.end("Your call ended when you left \(AppName.text).")
+                model.pause()
+            }
             notifier.onScreen = now == .active ? model.chosen : nil
         }
         // Asked once there is a computer that has something to say.
@@ -35,37 +41,36 @@ public struct RootView: View {
         .onChange(of: notifier.tapped, initial: true) { _, target in
             guard let target else { return }
             notifier.tapped = nil
-            tab = target.kind == .needs ? .needs : .heron
-            Task { _ = await model.open(target) }
+            Task {
+                guard await model.open(target) else { return }
+                if target.kind == .needs {
+                    await model.refresh()
+                    showsNeeds = true
+                } else if target.session != nil { page = .conversation }
+            }
         }
         .onChange(of: model.chosen) {
+            call.end(nil)
             guard phase == .active else { return }
             model.resume()
             notifier.onScreen = model.chosen
         }
-        .onOpenURL { offered = PairLink($0.absoluteString) }
-        .confirmationDialog("Pair with a computer?", isPresented: Binding { offered != nil } set: { if !$0 { offered = nil } }, titleVisibility: .visible, presenting: offered) { link in
-            Button("Pair") {
-                Task { do { try await model.pair(link, phoneName: UIDevice.current.name) } catch { model.problem = PhoneModel.describe(error) } }
-            }
-        } message: { link in
-            Text("Only go on if you just showed this code on your own computer. It is at \(link.hosts[0]).")
+        .onChange(of: "\(model.status == .awake) \(model.asksAI) \(page == nil)") { offerFace() }
+        .onOpenURL { url in
+            page = nil
+            offered = PairLink(url.absoluteString)
         }
-        .alert("Heron", isPresented: Binding { model.problem != nil } set: { if !$0 { model.problem = nil } }, presenting: model.problem) { _ in
-            Button("OK") {}
-        } message: { Text($0) }
-        .sheet(isPresented: $showsComputers) { ComputersView(model: model) }
+        .modifier(PairQuestion(model: model, offered: $offered))
+        .sheet(isPresented: $offersFace) { ApproveSetup(model: model) }
     }
 
-    private var tabs: some View {
-        TabView(selection: $tab) {
-            HomeView(model: model, showsComputers: $showsComputers) { tab = .needs }
-                .tabItem { Label("Heron", systemImage: "bubble.left") }.tag(Tab.heron)
-            NeedsView(model: model)
-                .tabItem { Label("Needs you", systemImage: "exclamationmark.circle") }.badge(model.needs.count).tag(Tab.needs)
-            WorkingView(model: model) { tab = .heron }
-                .tabItem { Label("Working", systemImage: "person.2") }.tag(Tab.working)
-        }
+    /// Once for each computer, when nothing else is on screen.
+    private func offerFace() {
+        guard model.status == .awake, !model.asksAI, page == nil, model.canSign, model.approving == .off, let id = model.chosen else { return }
+        let asked = "face-offered-\(id)"
+        guard !UserDefaults.standard.bool(forKey: asked) else { return }
+        UserDefaults.standard.set(true, forKey: asked)
+        offersFace = true
     }
 }
 
@@ -75,6 +80,13 @@ enum Owner {
         let context = LAContext()
         guard context.canEvaluatePolicy(.deviceOwnerAuthentication, error: nil) else { return false }
         return (try? await context.evaluatePolicy(.deviceOwnerAuthentication, localizedReason: why)) ?? false
+    }
+
+    /// What a signed yes uses, which is never the passcode.
+    static var face: String {
+        let context = LAContext()
+        _ = context.canEvaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, error: nil)
+        return context.biometryType == .touchID ? "Touch ID" : "Face ID"
     }
 
     /// What the phone uses for it, for the button's words. Nil when the phone has no passcode at all.
@@ -94,21 +106,25 @@ enum Owner {
 struct StatusPill: View {
     let model: PhoneModel
 
-    private var words: (String, String) {
+    private var words: (String, Color) {
         switch model.status {
-        case .connecting: ("Connecting", "ellipsis")
-        case .awake: (model.computerName, "laptopcomputer")
-        case .away: ("Not reachable", "wifi.slash")
-        case .notPaired: ("Not paired", "xmark.circle")
+        case .connecting: ("Connecting", Look.ink2)
+        case .awake: (model.computerName, Look.ok)
+        case .away: ("Not reachable", Look.danger)
+        case .notPaired: ("Not paired", Look.danger)
         }
     }
 
     var body: some View {
-        Label(words.0, systemImage: words.1)
-            .font(.subheadline.weight(.medium)).lineLimit(1)
-            .padding(.horizontal, 12).padding(.vertical, 8)
-            .foregroundStyle(Look.ink)
-            .background(Look.window.opacity(0.92), in: .capsule)
+        HStack(spacing: 7) {
+            Circle().fill(words.1).frame(width: 9, height: 9)
+            Text(words.0).lineLimit(1)
+        }
+        .font(.subheadline.weight(.semibold))
+        .padding(.horizontal, 14).frame(minHeight: 44).frame(maxWidth: 210)
+        .fixedSize(horizontal: true, vertical: false)
+        .foregroundStyle(Look.ink)
+        .background(Look.window.opacity(0.92), in: .capsule)
     }
 }
 
