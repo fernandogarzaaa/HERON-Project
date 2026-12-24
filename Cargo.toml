@@ -64,6 +64,8 @@ dunce = "1.0.5"
 base64 = "0.22"
 tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
 rustls-native-certs = "0.8"
+# A self-signed certificate for a `[server] bind` beyond this computer, so a phone can reach Heron over HTTPS and pin it.
+rcgen = { version = "0.13", default-features = false, features = ["ring", "pem"] }
 sha2 = "0.10"
 zeroize = "1"
 hmac = "0.12"

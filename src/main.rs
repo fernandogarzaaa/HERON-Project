@@ -103,6 +103,11 @@ enum Cmd {
     Tasks,
     /// List reminders and scheduled jobs
     Schedules,
+    /// Show what each step of a saved automation would do, without doing it
+    DryRun {
+        /// The automation's number, from `heron schedules`
+        id: i64,
+    },
     /// Show results delivered by scheduled jobs
     Inbox,
     /// Show the audit log of tool actions
@@ -817,7 +822,10 @@ async fn repl(app: Arc<App>, mut session: Session) -> Result<()> {
             }
             continue;
         }
-        if let Err(e) = turn(&app, &agent, &mut session, input).await {
+        let asked = heron::mcp::AskedTurn::begin(&session.id);
+        let done = turn(&app, &agent, &mut session, input).await;
+        drop(asked);
+        if let Err(e) = done {
             println!("{}", st.red(&format!("error: {e:#}")));
         }
     }
@@ -1527,6 +1535,11 @@ async fn real_main() -> Result<()> {
         Cmd::Memory { action } => memory_cmd(&app, action.unwrap_or(MemoryCmd::List)).await,
         Cmd::Tasks => list_tasks(&app),
         Cmd::Schedules => list_schedules(&app),
+        Cmd::DryRun { id } => {
+            let job = app.store.get_schedule(id).ok_or_else(|| anyhow::anyhow!("there is no scheduled job #{id}"))?;
+            print!("{}", heron::dry_run::schedule(&app, &job)?.text());
+            Ok(())
+        }
         Cmd::Inbox => {
             let all = app.store.inbox(false, 20)?;
             if all.is_empty() {

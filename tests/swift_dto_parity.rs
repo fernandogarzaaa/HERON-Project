@@ -14,6 +14,10 @@ const ALIAS: &[(&str, &str, &str)] = &[
     ("Suggestion", "timestamp", "ts"),
     ("Suggestion", "cardClass", "class"),
     ("ScheduleItem", "tokens", "last_tokens"),
+    // Only an automation has an outline.
+    ("ScheduleItem", "hasSteps", "outline"),
+    ("ScheduleDryRunStep", "stepID", "id"),
+    ("ScheduleDryRunStep", "decision", "check"),
     ("AuditEntry", "timestamp", "ts"),
     ("EgressEntry", "timestamp", "ts"),
     ("Persona", "maxCharacters", "max"),
@@ -32,6 +36,7 @@ const CLIENT_ONLY: &[(&str, &str)] = &[
     ("TaskItem", "completedAt"),
     ("ScheduleItem", "heldReason"),
     ("ScheduleItem", "permissionsNote"),
+    ("ScheduleDryRunStep", "id"),
     ("AuditEntry", "id"),
     ("ProviderStatus", "loginCommand"),
     ("ProviderStatus", "authKind"),

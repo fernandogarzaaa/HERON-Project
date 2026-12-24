@@ -13,14 +13,24 @@ offers a remote MCP address over HTTPS, and Find an app also searches the public
 *   **The sign-in stays in the keychain.** The token is sealed in the operating system's vault. It never
     reaches the model, a log, a settings file or the activity log. Linux has no vault HERON can use, so
     only apps without a sign-in can be connected there.
+*   **You sign in at the app's own site.** If an app sends you to another site to sign in, HERON names
+    that site and asks before anything opens. It refuses when the site belongs to a different app in its
+    list, or when the parts of one sign-in are spread over different services. A saved sign-in or key is
+    only ever sent to the address it was made for.
+*   **A name is not proof.** An app you add by address cannot take the name of one in HERON's list, and
+    its address is shown beside its name wherever you or an agent choose or approve it.
 *   **Nothing loads until it is needed.** An agent sees one short tool, `open_connector`, that names
     your apps. An app's tools join the conversation only when an agent opens it.
     From then on they are described in full, and AXIOM does not leave them out.
-*   **Everything asks first.** You can also set any tool to Never.
+*   **Everything asks first.** The question names the app, its address and the tool, and shows all that
+    would be sent, short values first. You can also set any tool to Never.
 *   **Look-ups without asking.** Apps in HERON's list where a look-up stays in your own account have a
-    switch for this, off at first. It covers only tools the service marks as read-only. Sending or
-    changing anything still asks. It applies while you are talking with HERON or a team. Schedules,
-    automations and pull request fixes still ask, and so does a conversation from your phone or a room.
+    switch for this, off at first. It covers only the tools listed in
+    `src/connect/lookups.rs`, each checked by hand, and only while the service also marks them as
+    read-only. Any other tool still asks, and so does a look-up that contains a web address you did not
+    give. The switch applies while you are talking with HERON or a team. Schedules, automations,
+    shortcuts and pull request fixes still ask, and so does a conversation from your phone or a room.
+    Linear and Netlify publish no list of tools, so they have no switch yet.
 *   **Switching off counts at once.** An app you switch off or disconnect gets nothing more, not even a
     call that was already waiting for your approval.
 *   **Changed tools.** HERON remembers the tools an app had when you connected it. If they change, the
@@ -38,7 +48,8 @@ from a GitHub address, a folder or a zip file, in the format used by plugins for
 *   **You see it all first.** Before anything is added, HERON shows every skill in full, the apps the
     plugin suggests, and what it left out. What is saved is the text you saw. A plugin from GitHub is
     held at one exact commit and never updates by itself. If a collection names one exact commit for a
-    plugin, look in the collection again to find a newer one.
+    plugin, look in the collection again to find a newer one. Characters nobody can see are taken out, and
+    the review says so.
 *   **A plugin runs nothing.** Its programs, hooks and local servers are left out.
 *   **A plugin connects nothing.** You connect each suggested app yourself, or don't.
 *   **Its words are outside content.** When an agent loads a skill from a plugin HERON did not write,
@@ -48,7 +59,7 @@ from a GitHub address, a folder or a zip file, in the format used by plugins for
 
 | Part | Place |
 | --- | --- |
-| Connected apps, list of services, sign-in | `src/connect/`, `src/mcp/http.rs`, `src/mcp/oauth.rs` |
+| Connected apps, list of services and look-ups, sign-in | `src/connect/`, `src/mcp/http.rs`, `src/mcp/oauth.rs` |
 | Plugins | `src/plugins/` |
 | API, for this computer only | `src/server/apps_api.rs`, `src/server/plugins_api.rs` |
 | Mac app | `PluginsView.swift`, `PluginsStore.swift`, `Plugins.swift` |

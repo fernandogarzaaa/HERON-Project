@@ -12,10 +12,20 @@ public enum ApprovalCopy {
         case "draft_email": return "Open an email draft in your mail app?"
         case "read_file", "list_dir", "search_files", "find_files": return "Read outside your working folder?"
         case "web_search", "fetch_url": return "Look something up on the web?"
+        case let tool where tool.hasPrefix("mcp__"): return connected(r)
         default:
             let s = r.summary.trimmingCharacters(in: .whitespaces)
             return s.hasSuffix("?") ? s : (s.isEmpty ? "Allow \(r.tool)?" : s + "?")
         }
+    }
+
+    /// "Use delete_page in Notion (mcp.notion.com)?", from the two lines the core writes first.
+    private static func connected(_ r: ApprovalRequest) -> String {
+        let lines = r.detail.split(separator: "\n", maxSplits: 2, omittingEmptySubsequences: false)
+        guard lines.count >= 2, lines[1].hasPrefix("Tool: "), let label = ["App: ", "Server: "].first(where: { lines[0].hasPrefix($0) }) else {
+            return "Use \(r.tool)?"
+        }
+        return "Use \(lines[1].dropFirst(6)) in \(lines[0].dropFirst(label.count))?"
     }
 
     /// High-risk actions name the action ("Send", "Delete"), never just "Allow".
