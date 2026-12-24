@@ -184,6 +184,8 @@ pub const SEATBELT_SECRET_PATTERNS: &[&str] = &[
     r"^.*/\.zsh_sessions(/.*)?$",
     r"^.*/\.local/share/fish/fish_history$",
     r"^.*/(login data|login data for account|cookies|web data)(-journal)?$",
+    r"^.*\.(p8|p12|pfx)$",
+    r"^.*/\.?heron-signing(/.*)?$",
 ];
 
 /// Public CA bundles. The `.pem` secret pattern would deny them, and without them TLS fails before any
@@ -284,7 +286,7 @@ fn writable_extras(home: &Path) -> Vec<PathBuf> {
 
 /// Folders a command must not even read (the Linux sandbox).
 fn hidden(cfg: &Config, home: &Path, workspace: &Path) -> Vec<PathBuf> {
-    let mut v = existing([".ssh", ".aws", ".gnupg", ".kube", ".docker", ".config/gcloud", ".netrc", ".git-credentials"].iter().map(|d| home.join(d)).chain([cfg.home.clone()]));
+    let mut v = existing([".ssh", ".aws", ".gnupg", ".kube", ".docker", ".config/gcloud", ".netrc", ".git-credentials", ".heron-signing", "Documents/heron-signing"].iter().map(|d| home.join(d)).chain([cfg.home.clone()]));
     // Never hide the folder we are working in (or one of its parents).
     v.retain(|p| !workspace.starts_with(p));
     v
@@ -958,6 +960,8 @@ mod tests {
             "/Users/u/.ssh/id_rsa", "/Users/u/.ssh", "/Users/u/.SSH/config", "/Users/u/.aws/credentials", "/Users/u/.gnupg/x", "/Users/u/.kube/config", "/Users/u/.docker/config.json",
             "/Users/u/.config/gcloud/a", "/Users/u/p/.env", "/Users/u/p/.env.local", "/Users/u/p/.ENV", "/Users/u/p/.envrc", "/Users/u/p/.environment", "/Users/u/id_ed25519.pub", "/Users/u/id_ecdsa",
             "/Users/u/.netrc", "/Users/u/.npmrc", "/Users/u/.pypirc", "/Users/u/.git-credentials", "/Users/u/x/credentials", "/Users/u/x/credentials.json", "/Users/u/x/server.pem", "/Users/u/x/server.KEY",
+            "/Users/u/Downloads/AuthKey_ABC.p8", "/Users/u/x/id.P12", "/Users/u/x/id.pfx", "/Users/u/.heron-signing", "/Users/u/.heron-signing/keychain.password", "/Users/u/Documents/heron-signing/heron-signing.password",
+            "/Users/u/p/my.p12.txt", "/Users/u/p/heron-signing.md", "/Users/u/p/map8",
             "/Users/u/.heron/heron.db", "/Users/u/.heron/heron.db-wal", "/Users/u/.heron/secrets.json", "/Users/u/.config/gh/hosts.yml", "/Users/u/.config/git/credentials", "/Users/u/.cargo/credentials.toml",
             "/Users/u/.bash_history", "/Users/u/.zsh_history", "/Users/u/.python_history", "/Users/u/.lesshst", "/Users/u/.zsh_sessions/abc.history", "/Users/u/.local/share/fish/fish_history",
             "/Users/u/Library/Application Support/Google/Chrome/Default/Login Data", "/Users/u/Library/x/Cookies", "/Users/u/Library/x/Web Data-journal",

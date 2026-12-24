@@ -1095,6 +1095,8 @@ fn sensitive_path() -> &'static Regex {
             r"|(^|/)\.(bash|zsh|sh|python|node_repl|psql|mysql|sqlite)_history$|(^|/)\.lesshst$",
             r"|(^|/)\.zsh_sessions(/|$)|(^|/)\.local/share/fish/fish_history$",
             r"|(^|/)(Login Data|Login Data For Account|Cookies|Web Data)(-journal)?$",
+            // Signing certificates and their keys (packaging/macos/developer-id.sh, make-signing-cert.sh).
+            r"|\.(p8|p12|pfx)$|(^|/)\.?heron-signing(/|$)",
         ))
         .unwrap()
     })
@@ -1697,7 +1699,7 @@ mod tests {
             assert_ne!(classify_shell(c), Effect::LocalRead, "{c}");
         }
         // Files that hold secrets, other programs' memory, and devices need the user's say-so.
-        for c in ["cat /proc/self/environ", "head -c 100 /proc/1/environ", "cat /dev/zero", "cat ~/.npmrc", "cat deploy/credentials.json", "tail server.pem", "grep token ~/.git-credentials", "cat C:\\Users\\me\\.aws\\credentials"] {
+        for c in ["cat /proc/self/environ", "head -c 100 /proc/1/environ", "cat /dev/zero", "cat ~/.npmrc", "cat deploy/credentials.json", "tail server.pem", "cat ~/Downloads/AuthKey_ABC.p8", "cat ~/.heron-signing/keychain.password", "grep token ~/.git-credentials", "cat C:\\Users\\me\\.aws\\credentials"] {
             assert!(classify_shell(c).high(), "{c}");
         }
     }
