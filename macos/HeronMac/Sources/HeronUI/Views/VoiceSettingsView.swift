@@ -48,6 +48,12 @@ struct VoiceOptions: Equatable {
             ?? VoiceChoice(engine: voice.engine, id: voice.voiceID, name: voice.voiceID, installed: false)
     }
 
+    /// The saved Kokoro voice when Kokoro has no files here at all, so that they can be downloaded.
+    func withoutFiles(_ voice: AgentVoice) -> VoiceChoice? {
+        guard isUnavailable(voice), voice.engine == AgentVoice.kokoro else { return nil }
+        return listing?.voices(for: voice.engine).first { $0.id == voice.voiceID }
+    }
+
     /// Why this voice's engine can't speak, in the core's words. Nil when it can, or the core didn't say.
     func reason(for voice: AgentVoice) -> String? { listing?.reason(for: voice.engine) }
 
@@ -88,6 +94,8 @@ struct VoicePickers: View {
     /// Speaks "Hi, I'm <name>." in the chosen voice, saved or not. Nil leaves the preview button out.
     var onPreview: ((AgentVoice) -> Void)?
     var isSpeaking = false
+    /// Where a saved voice that is not on this Mac can be downloaded from.
+    var packs: VoicePackStore?
     @Environment(\.heronTheme) private var theme
 
     private var engine: VoiceEngine { VoiceEngine(rawValue: voice.engine) ?? .kokoro }
@@ -134,13 +142,9 @@ struct VoicePickers: View {
             Text(engineNote)
                 .font(HeronFont.callout)
                 .foregroundStyle(theme.ink2)
-            if options.missing(voice) != nil {
-                Text("This voice is not on this Mac, so the Mac's voice speaks instead. Choose another one.")
-                    .font(HeronFont.callout)
-                    .foregroundStyle(theme.ink2)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            if options.isUnavailable(voice) {
+            if let missing = options.missing(voice) ?? (packs?.listing?.available == true ? options.withoutFiles(voice) : nil) {
+                MissingVoiceNote(missing: missing, packs: packs)
+            } else if options.isUnavailable(voice) {
                 Text("Using the Mac's voice: \(options.reason(for: voice) ?? "this voice can't speak on this Mac").")
                     .font(HeronFont.callout)
                     .foregroundStyle(theme.ink2)
@@ -172,7 +176,8 @@ struct VoiceTab: View {
             VoicePickers(voice: Binding(get: { store.voice }, set: { next in Task { await store.setVoice(next) } }),
                          options: VoiceOptions(listing: store.voiceListing),
                          onPreview: { voice in Task { await model.audio.preview(agentName: model.agentName, voice: voice) } },
-                         isSpeaking: model.audio.isSpeaking)
+                         isSpeaking: model.audio.isSpeaking,
+                         packs: store.voicePacks)
             if let line = model.audio.voiceLine {
                 Text(line)
                     .font(HeronFont.callout)
@@ -183,6 +188,7 @@ struct VoiceTab: View {
                 .font(HeronFont.callout)
                 .foregroundStyle(theme.ink3)
                 .fixedSize(horizontal: false, vertical: true)
+            VoicePackList(store: store.voicePacks)
             Toggle("Read replies aloud", isOn: Binding(get: { store.readRepliesAloud }, set: { on in Task { await store.setReadRepliesAloud(on) } }))
             Text("Heron always speaks its answer to something you said. With this on, it also reads the replies of the conversation you have open.")
                 .font(HeronFont.callout)

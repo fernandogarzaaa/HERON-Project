@@ -195,6 +195,12 @@ public protocol CoreClientProtocol: Sendable {
     // Speech
     /// `GET /api/voices`: the engines (with whether each can speak and why not) and the voices to pick from.
     func voices() async throws -> VoiceListing
+    /// `GET /api/voices/packs`: what can be downloaded, by accent, and how the download is going.
+    func voicePacks() async throws -> VoicePackListing
+    /// `POST /api/voices/packs`: starts one. The core checks every file before it keeps it, and refuses a second download.
+    func downloadVoices(_ want: VoiceWant) async throws -> VoicePackListing
+    /// `DELETE /api/voices/packs`: voices that already arrived stay.
+    func cancelVoiceDownload() async throws
     /// `GET /api/voice/speak?text=&agent_id=`: `text` (at most 2,000 characters) as 16-bit signed little-endian mono PCM at
     /// 24 kHz, in chunks of whatever size the network gave. Throws `SpeechUnavailable` (503, with the core's reason) when the
     /// agent's engine can't speak, so the caller uses the Mac's voice. Ending the stream early closes the connection, and the

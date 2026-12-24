@@ -263,6 +263,71 @@ final class CallTests: XCTestCase {
         XCTAssertTrue(none.voices(for: .kokoro).isEmpty)
     }
 
+    /// The packs as the core says them, with a download of `want` in `state`.
+    private func packs(missing: Int, _ want: VoiceWant? = nil, _ state: VoiceDownload.State = .running, received: Int64 = 0, error: String? = nil) -> VoicePackListing {
+        VoicePackListing(available: true, packs: [VoicePack(id: "british", title: "British English", voices: 8, missing: missing, bytes: Int64(missing) * 100)],
+                         missing: missing, bytes: Int64(missing) * 100,
+                         download: want.map { VoiceDownload(want: $0, state: state, received: received, bytes: 300, error: error) })
+    }
+
+    func test_aMissingVoiceIsDownloadedAndCanBeUsedAtOnce() async throws {
+        let preview = PreviewCoreClient()
+        let store = SettingsStore(client: preview, sleep: { _ in await Task.yield() })
+        let lily = AgentVoice(engine: "kokoro", voiceID: "bf_lily")
+        func voices(installed: Bool) -> VoiceListing {
+            VoiceListing(engines: [VoiceEngineStatus(id: "system", available: true), VoiceEngineStatus(id: "kokoro", available: true)],
+                         voices: [VoiceChoice(engine: "kokoro", id: "af_heart", name: "Heart"), VoiceChoice(engine: "kokoro", id: "bf_lily", name: "Lily", installed: installed)])
+        }
+        preview.setVoiceListing(voices(installed: false))
+        preview.setVoicePacks([packs(missing: 3)])
+        await store.loadVoice()
+        XCTAssertNotNil(VoiceOptions(listing: store.voiceListing).missing(lily))
+        XCTAssertFalse(store.voicePacks.isBusy)
+
+        preview.setVoicePacks([packs(missing: 3, .voice("bf_lily")), packs(missing: 3, .voice("bf_lily"), received: 150), packs(missing: 2, .voice("bf_lily"), .done)])
+        preview.setVoiceListing(voices(installed: true))
+        await store.voicePacks.start(.voice("bf_lily"))
+        XCTAssertTrue(store.voicePacks.isBusy)
+        await store.voicePacks.start(.all)
+        XCTAssertEqual(preview.voiceWants, [.voice("bf_lily")], "one at a time")
+        await store.voicePacks.settled()
+        XCTAssertFalse(store.voicePacks.isBusy)
+        XCTAssertNil(VoiceOptions(listing: store.voiceListing).missing(lily), "the picker has it without opening Settings again")
+    }
+
+    func test_aFailedDownloadSaysWhyAndCanBeTriedAgain() async throws {
+        let preview = PreviewCoreClient()
+        let store = SettingsStore(client: preview, sleep: { _ in await Task.yield() })
+        preview.setVoicePacks([packs(missing: 3, .pack("british")), packs(missing: 3, .pack("british"), .failed, error: "No internet.")])
+        await store.voicePacks.start(.pack("british"))
+        await store.voicePacks.settled()
+        XCTAssertEqual(store.voicePacks.download(of: .pack("british"))?.error, "No internet.")
+        XCTAssertNil(store.voicePacks.download(of: .all), "only the row that failed says so")
+        preview.setVoicePacks([packs(missing: 0, .pack("british"), .done)])
+        await store.voicePacks.start(.pack("british"))
+        await store.voicePacks.settled()
+        XCTAssertEqual(store.voicePacks.listing?.missing, 0)
+        XCTAssertEqual(preview.voiceWants.count, 2)
+    }
+
+    func test_kokoroWithoutAnyFilesCanStillBeDownloaded() {
+        let options = VoiceOptions(listing: VoiceListing(engines: [VoiceEngineStatus(id: "system", available: true), VoiceEngineStatus(id: "kokoro", available: false, reason: "Kokoro isn't installed on this Mac.")],
+                                                         voices: [VoiceChoice(engine: "kokoro", id: "am_fenrir", name: "Fenrir", installed: false)]))
+        XCTAssertEqual(options.withoutFiles(AgentVoice(engine: "kokoro", voiceID: "am_fenrir"))?.name, "Fenrir")
+        XCTAssertNil(options.withoutFiles(AgentVoice(engine: "system", voiceID: "system")))
+    }
+
+    func test_thePacksWire() throws {
+        let json = #"{"available":true,"packs":[{"id":"french","title":"French","voices":1,"missing":1,"bytes":522240}],"missing":41,"bytes":21411840,"job":{"id":2,"pack":"all","voice_id":null,"files":41,"done_files":1,"received":600000,"bytes":21411840,"state":"running","error":null}}"#
+        let listing = try CoreWire.voicePacks(Data(json.utf8))
+        XCTAssertEqual(listing.packs, [VoicePack(id: "french", title: "French", voices: 1, missing: 1, bytes: 522_240)])
+        XCTAssertEqual(listing.download, VoiceDownload(want: .all, state: .running, received: 600_000, bytes: 21_411_840))
+        XCTAssertTrue(listing.isDownloading)
+        let one = try CoreWire.voicePacks(Data(#"{"available":false,"packs":[],"missing":0,"bytes":0,"job":{"id":1,"pack":null,"voice_id":"bf_lily","received":0,"bytes":1,"state":"failed","error":"Offline."}}"#.utf8))
+        XCTAssertEqual(one.download, VoiceDownload(want: .voice("bf_lily"), state: .failed, bytes: 1, error: "Offline."))
+        XCTAssertNil(try CoreWire.voicePacks(Data(#"{"available":true,"packs":[],"missing":0,"bytes":0,"job":null}"#.utf8)).download)
+    }
+
     func test_theCallGivesItsAgentAnotherVoice() async throws {
         let phone = try await phone()
         let mango = try await phone.preview.addAgent(name: "Mango")
@@ -308,6 +373,29 @@ final class CallTests: XCTestCase {
         await waitUntil("Mango's hello") { phone.model.audio.saying != nil }
         try write(CallView(model: phone.model), "3-call-agent-speaking", size: WindowMinimum.main, to: dir)
         phone.model.call.hangUp()
+    }
+
+    /// Settings › Voice before a download, during one and after one that failed, with a saved voice that is not here.
+    func test_renderTheVoicePacks() async throws {
+        guard let path = ProcessInfo.processInfo.environment["HERON_PROOF_DIR"], !path.isEmpty else { throw XCTSkip("HERON_PROOF_DIR is not set") }
+        let dir = URL(fileURLWithPath: path, isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let phone = try await phone()
+        let sample = try await phone.preview.voicePacks()
+        var voices = try await phone.preview.voices()
+        voices.voices = voices.voices.map { VoiceChoice(engine: $0.engine, id: $0.id, name: $0.id == "bf_lily" ? "Lily (British, female)" : $0.name, installed: $0.id != "bf_lily") }
+        phone.preview.setVoiceListing(voices)
+        try await phone.preview.setVoice(AgentVoice(engine: "kokoro", voiceID: "bf_lily"))
+        let states: [(String, VoiceDownload?)] = [("4-packs", nil), ("5-packs-downloading", VoiceDownload(want: .pack("spanish"), state: .running, received: 900_000, bytes: 1_566_720)),
+                                                  ("6-packs-failed", VoiceDownload(want: .voice("bf_lily"), state: .failed, error: "Heron could not reach huggingface.co. Check your internet connection, then try again."))]
+        for (name, download) in states {
+            var next = sample
+            next.download = download
+            phone.preview.setVoicePacks([next])
+            await phone.model.settings.loadVoice()
+            try write(VoiceTab(model: phone.model).padding(24), name, size: CGSize(width: 720, height: 1_000), to: dir)
+        }
+        phone.preview.setVoicePacks([sample])
     }
 
     private func write(_ view: some View, _ name: String, size: CGSize, to dir: URL) throws {

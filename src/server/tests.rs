@@ -2135,6 +2135,22 @@ use super::voice::MAX_SPEAK_CHARS;
     }
 
     #[tokio::test]
+    async fn voice_packs_are_listed_and_a_download_names_what_it_wants() {
+        let h = harness(scripted(vec![]), true, |_| {}).await;
+        let packs = h.json("GET", "/voices/packs", Value::Null).await;
+        assert_eq!((packs["packs"].as_array().unwrap().len(), packs["job"].clone()), (9, Value::Null));
+        assert_eq!(packs["packs"][1]["title"], "British English");
+        for body in [json!({}), json!({"pack": "all", "voice_id": "af_sky"})] {
+            assert_eq!(h.send("POST", "/voices/packs", body).await.status, 400);
+        }
+        assert_eq!(h.send("DELETE", "/voices/packs", Value::Null).await.status, 404, "nothing is downloading");
+        if !crate::voices::engine_linked("kokoro") {
+            assert_eq!(packs["available"], false);
+            assert_eq!(h.send("POST", "/voices/packs", json!({"pack": "all"})).await.status, 409);
+        }
+    }
+
+    #[tokio::test]
     async fn voice_settings_are_saved_and_checked() {
         let h = harness(scripted(vec![]), true, |_| {}).await;
         let settings = h.json("GET", "/settings", Value::Null).await;

@@ -34,8 +34,15 @@ in the conversation and go to the agent's model, as a typed message does.
 ## Voices
 
 Kokoro has 54 voices: American, British, Spanish, French, Hindi, Italian, Japanese, Portuguese and
-Chinese. All come with the Apple silicon app and speak without the internet. Pick Heron's in
-Settings › Voice and each agent's on the Agents screen; **Preview** says a line before you save.
+Chinese. The Apple silicon app comes with 13 of them: Heart, and the 12 that Heron gives to new
+agents. Pick Heron's in Settings › Voice and each agent's on the Agents screen; **Preview** says a line
+before you save.
+
+Get the rest under **Voice packs** in Settings › Voice: **Download** beside a language, or **Download
+all** (about 21 MB). You can use a voice as soon as it has arrived, and it speaks without the internet.
+If the voice you chose is not on this Mac, a Download button for it shows under the picker. The files
+come from Hugging Face, and Heron keeps one only if its checksum matches the one built into Heron. A
+download that fails or is cancelled can be started again, and keeps the voices that already arrived.
 
 They speak English. A voice from another language reads English with its accent, and words in other
 alphabets are left out. Heron knows how about 180,000 English words sound and works out the rest from
@@ -55,6 +62,11 @@ their spelling. espeak-ng (Settings › Voice) does better on names. Intel Macs 
 - The mouth comes from the sound: `SpeechMotion` in `shared/HeronAvatar` turns samples into how open,
   how wide and how stressed each 60th of a second is. `AvatarVoice` hands it to `AvatarFigure`.
 - `src/pronounce.rs` turns English into Kokoro's sounds (cargo feature `pronounce`, part of `kokoro`).
-  The voices and their checksums are in `packaging/macos/kokoro.sha256`.
+  The voices and their checksums are in `packaging/macos/kokoro.sha256`, and the ones that come with the
+  app in `packaging/macos/kokoro-starter.txt`.
+- `GET /api/voices/packs` lists the packs with what is missing, and `job` with `state` (`running`,
+  `done`, `failed`, `cancelled`), `received`, `bytes` and `error`. `POST` with `{"pack": "british"}`,
+  `{"pack": "all"}` or `{"voice_id": "bf_lily"}` starts a download (409 while one runs), and `DELETE`
+  cancels it (`src/voice_packs.rs`). Read `GET /api/voices` again when it ends.
 - Licences: Kokoro's weights and misaki's dictionaries are Apache-2.0, misaki-rs is MIT. The notice
   ships in the app beside the voices. espeak-ng is GPL-3.0 and is not included.
