@@ -11,9 +11,10 @@ final class PhonesTests: XCTestCase {
     private final class Core: @unchecked Sendable {
         var names: [String] = ["Old phone"]
         var asked: [PhoneRequest] = []
+        var until = 100
         func answer(_ request: PhoneRequest) -> Data {
             asked.append(request)
-            if request == .startPairing { return Data(#"{"link":"heron://pair?v=1","until":100}"#.utf8) }
+            if request == .startPairing { return Data(#"{"link":"heron://pair?v=1","until":\#(until)}"#.utf8) }
             let phones = names.map { #"{"id":"\#($0)","name":"\#($0)","added":1,"last_seen":2}"# }.joined(separator: ",")
             return Data(#"{"on":true,"port":7879,"fingerprint":"AB","hosts":["mac.local","100.101.2.3"],"pairing":true,"problem":null,"phones":[\#(phones)]}"#.utf8)
         }
@@ -70,6 +71,7 @@ final class PhonesTests: XCTestCase {
         let dir = URL(fileURLWithPath: path, isDirectory: true), size = CGSize(width: 780, height: 560)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         let core = Core(), client = PreviewCoreClient()
+        core.until = Int(Date.now.timeIntervalSince1970) + 300
         client.interceptPhones { core.answer($0) }
         let model = AppModel(client: client, preferences: DisplayPreferences(defaults: TestDefaults.make()), userFirstName: "Sam")
         await model.phones.load()
