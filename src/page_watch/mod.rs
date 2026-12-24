@@ -269,20 +269,26 @@ pub struct Page {
 }
 
 /// Read a downloaded page. Slow on a large page, and the page's author chose every byte of it, so
-/// callers run it off the async threads, where a panic ends only this look.
+/// callers run it off the async threads and wait only so long.
 pub fn read(ctype: &str, body: &[u8]) -> Result<Page> {
     let html = ctype.contains("html") || (ctype.is_empty() && body.trim_ascii_start().starts_with(b"<"));
     let source = String::from_utf8_lossy(body);
     let text = if html {
         // One line per block and no wrapping, so an edit moves no other line.
-        html2text::config::plain_no_decorate().raw_mode(true).link_footnotes(false).string_from_read(source.as_bytes(), 100_000).map_err(|e| anyhow::anyhow!("the page could not be read ({e})"))?
+        let layout = html2text::config::plain_no_decorate().raw_mode(true).link_footnotes(false);
+        let read = crate::tools::web::page_tree(source.as_bytes());
+        // How much is missing depends on how busy the computer was. That is not a change of the page.
+        if !read.whole {
+            bail!("the page takes too long to read");
+        }
+        layout.dom_to_render_tree(&read.tree).and_then(|tree| layout.render_to_string(tree, 100_000)).map_err(|e| anyhow::anyhow!("the page could not be read ({e})"))?
     } else if ctype.is_empty() || ctype.starts_with("text/") || ctype.contains("json") || ctype.contains("xml") {
         source.to_string()
     } else {
         bail!("it is not a web page but a file ({})", crate::util::preview(ctype, 60));
     };
     let (text, _) = crate::hidden_text::strip(&text);
-    let mut page = Page { title: if html { title_of(&source) } else { String::new() }, ..Default::default() };
+    let mut page = Page { title: if html { title_of(&source) } else { String::new() }, cut: body.len() >= crate::tools::web::MAX_BODY, ..Default::default() };
     let mut chars = 0;
     for line in text.lines() {
         // The marks the text form puts in front of headings, lists and quotes.
