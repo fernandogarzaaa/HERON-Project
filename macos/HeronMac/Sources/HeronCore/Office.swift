@@ -48,14 +48,11 @@ public struct AgentLooks: Sendable, Equatable, Decodable {
     public struct Row: Sendable, Equatable, Identifiable, Decodable {
         public var id: String
         public var name: String
-        /// Who it is, such as "Careful code reviewer". Older cores leave it out.
-        public var title: String?
         public var look: AgentLook
 
         public init(id: String, name: String, look: AgentLook) {
             self.id = id
             self.name = name
-            self.title = title
             self.look = look
         }
     }
@@ -98,6 +95,8 @@ public struct OfficeNow: Sendable, Equatable, Decodable {
     public struct Agent: Sendable, Equatable, Identifiable, Decodable {
         public var id: String
         public var name: String
+        /// Who it is, such as "Careful code reviewer". Older cores leave it out.
+        public var title: String?
         public var look: AgentLook
         /// A saved agent can be dressed. A bare model on a team can't.
         public var saved: Bool
@@ -116,6 +115,7 @@ public struct OfficeNow: Sendable, Equatable, Decodable {
                     tool: String? = nil, detail: String? = nil, team: Bool = false, outside: Bool = false, title: String? = nil) {
             self.id = id
             self.name = name
+            self.title = title
             self.look = look
             self.saved = saved
             self.state = state
