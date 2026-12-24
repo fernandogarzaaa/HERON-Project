@@ -191,7 +191,7 @@ public actor ComputerLink: HeronLink {
     private func get<T: Decodable>(_ type: T.Type, _ path: String) async throws -> T { try Wire.decode(type, try await call(path)) }
 
     private struct Message: Encodable {
-        struct Thing: Encodable { var name: String; var data: Data?; var text: String? }
+        struct Thing: Encodable { var name: String; var data: Data?; var text: String?; var link: URL? }
         var message: String; var session_id: String?; var agent: String?; var attachments: [Thing]?
     }
 
@@ -218,7 +218,7 @@ public actor ComputerLink: HeronLink {
 
     /// `Data` is base64 in JSON, which is what the computer reads.
     static func body(_ message: Outgoing) throws -> Data {
-        let things = message.things.map { Message.Thing(name: $0.name, data: $0.isPicture ? $0.data : nil, text: $0.text) }
+        let things = message.things.map { Message.Thing(name: $0.name, data: $0.isPicture ? $0.data : nil, text: $0.text, link: $0.link) }
         return try JSONEncoder().encode(Message(message: message.text, session_id: message.session, agent: message.agent, attachments: things.isEmpty ? nil : things))
     }
 

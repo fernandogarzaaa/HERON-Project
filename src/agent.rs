@@ -333,7 +333,7 @@ impl Session {
         let owner_typed = store.session_origin(&id).is_none_or(|o| o == Origin::User.as_str() || o == Origin::Telegram.as_str() || o == Origin::Phone.as_str());
         let seen_urls = crate::tools::SeenUrls::default();
         for m in messages.iter().filter(|m| owner_typed && typed_by_owner(m)) {
-            seen_urls.note(&crate::util::without_untrusted(m.text()));
+            note_owner_addresses(&seen_urls, m);
         }
         Ok(Session { messages, summary: store.session_summary(&id), id, persist: true, tainted, seen_urls, owner_typed, shared: vec![], manner: Default::default() })
     }
@@ -456,6 +456,13 @@ fn credential_decision(risk: Effect, decision: &str) -> &str {
 /// through a microphone, so an address in it is not one the owner gave.
 fn typed_by_owner(msg: &Message) -> bool {
     msg.role == "user" && !msg.text().starts_with(crate::link::SPOKEN_MARK)
+}
+
+/// The addresses the owner gave in a message: typed ones, and the pages shared with it. The words of a
+/// shared document give none.
+fn note_owner_addresses(seen: &crate::tools::SeenUrls, msg: &Message) {
+    seen.note(&crate::util::without_untrusted(msg.text()));
+    crate::senses::links(msg.text()).into_iter().for_each(|url| seen.add(url));
 }
 
 pub fn may_grant_for_conversation(tool: &str, effect: Effect, tainted: bool) -> bool {
@@ -912,7 +919,7 @@ impl Agent {
         // Only addresses the user gave count as theirs. One that arrived inside a web page, an email
         // or a tool's output was chosen by whoever wrote that, so it does not.
         if session.owner_typed && typed_by_owner(&msg) {
-            session.seen_urls.note(&crate::util::without_untrusted(msg.text()));
+            note_owner_addresses(&session.seen_urls, &msg);
         }
         if session.persist {
             let _ = self.store.append_message(&session.id, &msg);

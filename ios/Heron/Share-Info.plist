@@ -4,6 +4,8 @@
 <dict>
 	<key>CFBundleDisplayName</key>
 	<string>$(APP_NAME)</string>
+	<key>HeronComputers</key>
+	<string>$(AppIdentifierPrefix)$(HERON_PHONE_ID).computers</string>
 	<key>HeronGroup</key>
 	<string>group.$(HERON_PHONE_ID)</string>
 	<!-- As in the app's Info.plist: only the one certificate from the scanned code is accepted, and never plain HTTP. -->

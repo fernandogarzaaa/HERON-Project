@@ -33,8 +33,8 @@ pub(super) struct Door {
     /// The latest runs a phone asked for, and the latest approvals phones were told about.
     asked: Mutex<Latest>,
     told: Mutex<Latest>,
-    /// The latest messages phones sent with a name, and the conversation each went to.
-    sent: Mutex<std::collections::VecDeque<(String, String)>>,
+    /// Held while a message with a name starts, so of two that come at once only one does.
+    sending: Mutex<()>,
     /// What phones may sign now.
     pub(super) cards: Mutex<super::signed::Cards>,
 }
@@ -72,7 +72,7 @@ impl Door {
 
 impl Default for Door {
     fn default() -> Self {
-        Door { open: Default::default(), problem: Default::default(), gone: tokio::sync::broadcast::channel(16).0, asked: Default::default(), told: Default::default(), sent: Default::default(), cards: Default::default() }
+        Door { open: Default::default(), problem: Default::default(), gone: tokio::sync::broadcast::channel(16).0, asked: Default::default(), told: Default::default(), sending: Default::default(), cards: Default::default() }
     }
 }
 
@@ -351,22 +351,41 @@ async fn no_push(State(st): super::S, axum::Extension(phone): axum::Extension<Ph
 /// The phone's name for one message. A phone that didn't hear the answer sends the message again under
 /// the same name, and it is not done twice.
 const MESSAGE_NAME: &str = "idempotency-key";
+/// Where the names are kept, each with when it came and the conversation it went to.
+const SENT: &str = "phone-sent:";
+/// How long. The phone gives up on a message after a week.
+const SENT_SECS: i64 = 8 * 86_400;
+
+/// The conversation a message with this name went to.
+fn sent_to(store: &crate::store::Store, name: &str) -> Result<Option<String>> {
+    Ok(store.kv_read(name)?.and_then(|v| v.split_once(' ').map(|(_, sid)| sid.to_string())))
+}
+
+/// Keep a message's name, also over a restart, and let go of the old ones.
+fn note_sent(store: &crate::store::Store, name: &str, sid: &str, now: i64) -> Result<()> {
+    store.kv_set(name, &format!("{now} {sid}"))?;
+    for (old, v) in store.kv_with_prefix(SENT)? {
+        if v.split_once(' ').and_then(|(at, _)| at.parse().ok()).is_none_or(|at: i64| now.saturating_sub(at) > SENT_SECS) {
+            store.kv_delete(&old)?;
+        }
+    }
+    Ok(())
+}
 
 async fn chat(State(st): super::S, axum::Extension(phone): axum::Extension<Phone>, headers: HeaderMap, Json(body): Json<super::chat::ChatBody>) -> std::result::Result<Response, super::ApiError> {
-    let name = headers.get(MESSAGE_NAME).and_then(|v| v.to_str().ok()).filter(|n| !n.is_empty() && n.len() <= 64).map(|n| format!("{}:{n}", phone.id));
+    let name = headers.get(MESSAGE_NAME).and_then(|v| v.to_str().ok()).filter(|n| !n.is_empty() && n.len() <= 64).map(|n| format!("{SENT}{}:{n}", phone.id));
     let Some(name) = name else { return super::chat::send_message(&st, body, super::chat::Turn::Phone) };
-    // Held until the message has started, so of two that come at once only one does.
-    let mut sent = st.phones.sent.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some((_, sid)) = sent.iter().find(|(n, _)| *n == name) {
+    let _one = st.phones.sending.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(sid) = sent_to(&st.app.store, &name)? {
         let known = SseEvent::default().data(json!({"type": "session", "session_id": sid}).to_string());
         return Ok(Sse::new(futures_util::stream::iter([Ok::<_, std::convert::Infallible>(known)])).into_response());
     }
     let answer = super::chat::send_message(&st, body, super::chat::Turn::Phone)?;
     if let (true, Some(super::chat::InSession(sid))) = (answer.status().is_success(), answer.extensions().get()) {
-        if sent.len() >= 200 {
-            sent.pop_front();
+        // The message has started, so it is answered as such even when its name could not be kept.
+        if let Err(e) = note_sent(&st.app.store, &name, sid, crate::util::now_ts()) {
+            eprintln!("heron: the name of a phone's message was not kept: {e:#}");
         }
-        sent.push_back((name, sid.clone()));
     }
     Ok(answer)
 }
@@ -626,6 +645,15 @@ pub(super) mod tests {
         let mine: Vec<&str> = read["messages"].as_array().unwrap().iter().filter(|m| m["role"] == "user").filter_map(|m| m["content"].as_str()).collect();
         assert_eq!(mine.len(), 1, "{read}");
         assert!(mine[0].contains("[Shared: bill.png]"), "{mine:?}");
+        // The names are in the database, so a restart forgets none, and each leaves after its time.
+        let store = &mac.st.app.store;
+        let name = format!("{SENT}{}:m1", phone.id);
+        assert_eq!(sent_to(store, &name).unwrap(), Some(first));
+        let later = crate::util::now_ts() + SENT_SECS;
+        note_sent(store, "phone-sent:x:later", "s", later).unwrap();
+        assert!(sent_to(store, &name).unwrap().is_some());
+        note_sent(store, "phone-sent:x:later", "s", later + 60).unwrap();
+        assert_eq!(store.kv_with_prefix(SENT).unwrap().len(), 1);
     }
 
     /// The same address and the same key work after Heron restarts.

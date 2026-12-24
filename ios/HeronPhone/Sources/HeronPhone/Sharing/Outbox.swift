@@ -1,10 +1,24 @@
 import CryptoKit
 import Foundation
 
-/// Messages from the share sheet that wait until the computer answers. The app sends them the next time it is open.
+/// Messages from the share sheet that wait until the computer answers. The app sends new ones by itself and shows the
+/// owner the older ones, so that nothing starts long after it was forgotten.
 public struct Outbox: Sendable {
     /// The most that wait for one computer.
     static let most = 20
+    /// How long one may still go out by itself, in seconds.
+    static let soon = 3 * 3_600.0
+    /// How long one waits at all. The computer knows a message's name a little longer than this.
+    static let longest = 7 * 86_400.0
+
+    /// One that waits, without its pictures.
+    public struct Kept: Equatable, Identifiable, Sendable {
+        /// Its file.
+        public let id: URL
+        let since: Date
+        let text: String
+        let names: [String]
+    }
 
     private let folder: URL?
 
@@ -39,7 +53,22 @@ public struct Outbox: Sendable {
         return files.filter { $0.pathExtension == "json" }.sorted { $0.lastPathComponent < $1.lastPathComponent }
     }
 
-    func read(_ file: URL) -> Outgoing? { try? JSONDecoder().decode(Outgoing.self, from: Data(contentsOf: file)) }
+    func read(_ file: URL) -> Outgoing? {
+        // It can't be opened while the phone is locked, and is still good.
+        guard let data = try? Data(contentsOf: file) else { return nil }
+        let message = try? JSONDecoder().decode(Outgoing.self, from: data)
+        if message == nil { remove(file) }
+        return message
+    }
+
+    /// What waits, for the owner to see.
+    func list(for computer: String) -> [Kept] {
+        waiting(for: computer).compactMap { file in
+            autoreleasepool {
+                read(file).map { Kept(id: file, since: Date(timeIntervalSinceNow: -age(file)), text: $0.text, names: $0.things.map(\.name)) }
+            }
+        }
+    }
 
     func remove(_ file: URL) { try? FileManager.default.removeItem(at: file) }
 

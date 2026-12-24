@@ -77,7 +77,10 @@ public final class PhoneModel {
     @ObservationIgnored private let signer: any Signer
     @ObservationIgnored private let settings: UserDefaults
     @ObservationIgnored private let outbox: Outbox
-    @ObservationIgnored private var emptying = false
+    /// What the share sheet left here because the computer didn't answer.
+    public private(set) var kept: [Outbox.Kept] = []
+    /// Some of it is on its way.
+    public private(set) var emptying = false
     @ObservationIgnored private var knowsFinished = false
     /// Conversations started from the lake, and who works in them.
     @ObservationIgnored private var given: [String: String] = [:]
@@ -146,7 +149,7 @@ public final class PhoneModel {
         (openID, transcript, sending, live, lastSeq, pushRelay) = (nil, nil, nil, [:], nil, nil)
         (finished, knowsFinished, looks, steps, catches, reply, given) = (Finished(), false, [:], [:], [], nil, [:])
         (approving, digits) = (.off, nil)
-        (ai, asksAI, allowedAI) = (nil, false, Self.allowed(id, settings))
+        (ai, asksAI, allowedAI, kept) = (nil, false, Self.allowed(id, settings), [])
     }
 
     /// Forget a computer here. The computer still lists this phone until it is removed there too.
@@ -170,7 +173,7 @@ public final class PhoneModel {
         guard chosen == id else { return }
         if let next = left.first { choose(next.id); resume() } else {
             pause()
-            (chosen, link) = (nil, nil)
+            (chosen, link, kept) = (nil, nil, [])
         }
     }
 
@@ -179,6 +182,7 @@ public final class PhoneModel {
     /// Follow the computer while the app is open.
     public func resume() {
         guard listening == nil, let link else { return }
+        Task { await lookAtKept() }
         listening = Task { [weak self] in
             var wait = 1.0
             while !Task.isCancelled {
@@ -429,25 +433,54 @@ public final class PhoneModel {
         }
     }
 
-    /// What the share sheet could not send goes out now. Each has a name, so one that did arrive is not done twice.
+    /// What the share sheet could not send a moment ago goes out now. What has waited longer is the owner's to send.
+    /// Each has a name, so one that did arrive is not done twice.
     func sendKept() async {
         guard !emptying, let chosen, let link, !isDemo, aiToAllow.isEmpty else { return }
         emptying = true
-        defer { emptying = false }
-        for file in outbox.waiting(for: chosen) {
-            guard isCurrent(link) else { return }
-            guard let message = outbox.read(file) else {
+        for file in outbox.waiting(for: chosen) where isCurrent(link) {
+            let age = outbox.age(file)
+            if age > Outbox.longest {
                 outbox.remove(file)
-                continue
-            }
-            do { _ = try await link.send(message) } catch LinkError.refused(let why) {
-                // The owner may still do something about it at the computer. After a week nobody will.
-                let old = outbox.age(file) > 7 * 86_400
-                if isCurrent(link) { problem = "Something you shared \(old ? "was not sent" : "is still waiting"). \(why)" }
-                if !old { continue }
-            } catch { return }
-            outbox.remove(file)
+                problem = "Something you shared more than a week ago was never sent, and is gone now. Share it again if you still need it."
+            } else if age <= Outbox.soon, await !post(file, over: link) { break }
         }
+        emptying = false
+        await lookAtKept()
+    }
+
+    /// The owner sends one that waited.
+    func send(_ one: Outbox.Kept) async {
+        guard !emptying, let link, !isDemo, mayTalk() else { return }
+        emptying = true
+        if await !post(one.id, over: link), isCurrent(link) { problem = "Your computer doesn't answer. It still waits here." }
+        emptying = false
+        await lookAtKept()
+    }
+
+    func remove(_ one: Outbox.Kept) async {
+        outbox.remove(one.id)
+        await lookAtKept()
+    }
+
+    /// False when the computer didn't answer. One it refused stays, because the owner may do something about it there.
+    private func post(_ file: URL, over link: any HeronLink) async -> Bool {
+        guard let message = outbox.read(file) else { return true }
+        do {
+            _ = try await link.send(message)
+            outbox.remove(file)
+        } catch LinkError.refused(let why) {
+            if isCurrent(link) { problem = "Something you shared is still waiting. \(why)" }
+        } catch { return false }
+        return true
+    }
+
+    /// See again what waits.
+    func lookAtKept() async {
+        guard let asked = chosen, !isDemo else { return }
+        // They hold pictures, so reading them takes a moment.
+        let found = await Task.detached { [outbox] in outbox.list(for: asked) }.value
+        if chosen == asked { kept = found }
     }
 
     public func stop() async {

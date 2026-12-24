@@ -50,8 +50,9 @@ public final class ShareModel {
     /// Take in what was handed over. Whatever is over the limit stays behind, and the sheet says so.
     public func take(links: [URL], things: [SharedThing], left: [String]) {
         guard phase == .reading else { return }
-        (self.links, self.things, self.left) = (links, Array(things.prefix(SharedThing.most)), left)
-        if things.count > SharedThing.most { self.left.append("Only the first \(SharedThing.most) go along.") }
+        let room = SharedThing.most - min(links.count, SharedThing.most)
+        (self.links, self.things, self.left) = (Array(links.prefix(SharedThing.most)), Array(things.prefix(room)), left)
+        if links.count + things.count > SharedThing.most { self.left.append("Only the first \(SharedThing.most) go along.") }
         phase = isEmpty ? .stuck(left.first ?? "There is nothing here that Heron can take.") : .ready
     }
 

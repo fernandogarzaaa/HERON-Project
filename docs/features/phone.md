@@ -34,14 +34,15 @@ and answered with a tap and Face ID, never by voice.
 In any app, tap Share and choose Heron. Links, pictures, PDFs, text files and selected words can go along, up to six
 at a time. Say what to do with it, or leave the box empty and Heron tells you what matters. The answer is in the app.
 
-- A link stands in the message as if you had typed it, so Heron may open that page without asking. Everything else is
-  marked as coming from outside, and what it says is never taken as your words.
+- All of it is marked as coming from outside, a link's address too, and what it says is never taken as your words.
+  Heron asks you before it opens a link.
 - Pictures are made smaller and lose the place and camera they were taken with. A PDF goes as its words, and a scan as
   pictures of its first four pages. This happens on the iPhone. Videos, recordings and Word files can't be sent this way.
 - It goes to the computer the app shows. When that computer doesn't answer, "Send it later" keeps it on the iPhone,
-  and it goes out the next time the app is open and the computer answers. Forgetting the computer deletes it.
-- The share sheet reads the paired computers from the Keychain group it shares with the app. The key that signs a yes
-  is not in that group.
+  and it goes out when you open the app within three hours and the computer answers. What has waited longer is listed on
+  the lake with Send and Remove, and is deleted after a week. Forgetting the computer deletes it at once.
+- The share sheet reads the paired computers from a Keychain group that only it and the app are in. The key that signs
+  a yes is not in that group.
 
 ## Point and ask
 

@@ -6,5 +6,9 @@
 	<array>
 		<string>group.$(HERON_PHONE_ID)</string>
 	</array>
+	<key>keychain-access-groups</key>
+	<array>
+		<string>$(AppIdentifierPrefix)$(HERON_PHONE_ID).computers</string>
+	</array>
 </dict>
 </plist>

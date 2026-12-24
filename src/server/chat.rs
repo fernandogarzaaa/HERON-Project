@@ -209,7 +209,7 @@ pub(super) struct ChatBody {
     #[serde(default)]
     while_busy: Option<When>,
     /// Pictures, recordings and documents shared with the message: `{name, data, text}`, `data` in
-    /// base64 ([`crate::senses::parse`]).
+    /// base64, and web pages: `{link}` ([`crate::senses::parse`]).
     #[serde(default)]
     attachments: Vec<Value>,
 }

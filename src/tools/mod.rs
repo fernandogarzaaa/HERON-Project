@@ -98,6 +98,14 @@ impl SeenUrls {
         }
     }
 
+    /// Record one address, exactly as it is.
+    pub fn add(&self, raw: &str) {
+        let mut seen = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(k) = Self::key(raw).filter(|_| seen.len() < Self::MAX) {
+            seen.insert(k);
+        }
+    }
+
     pub fn contains(&self, raw: &str) -> bool {
         Self::key(raw).map(|k| self.0.lock().unwrap_or_else(|e| e.into_inner()).contains(&k)).unwrap_or(false)
     }

@@ -62,7 +62,7 @@ public struct ShareView: View {
             Button("Allow and send") { Task { await model.allowAI() } }.buttonStyle(WideButton())
             Button("Not now") { model.back() }.buttonStyle(WideButton(quiet: true))
         case .away:
-            words("\(name) doesn't answer", "It may be asleep or offline. This can wait on your iPhone, and goes out the next time you open \(AppName.text) and your computer answers.")
+            words("\(name) doesn't answer", "It may be asleep or offline. This can wait on your iPhone. Open \(AppName.text) in the next few hours and it goes out by itself. After that \(AppName.text) asks you first.")
             Button("Send it later") { model.keep() }.buttonStyle(WideButton())
             Button("Try again") { Task { await model.send() } }.buttonStyle(WideButton(quiet: true))
         case .sent: end("checkmark.circle.fill", Look.ok, "Heron has it", "The answer will be in \(AppName.text).")
@@ -76,6 +76,7 @@ public struct ShareView: View {
     @ViewBuilder
     private var compose: some View {
         ThingsRow(links: model.links, things: model.things)
+        if !model.links.isEmpty { Text("Heron asks you before it opens a link from another app.").font(.footnote).foregroundStyle(Look.ink2) }
         ForEach(model.left, id: \.self) { Text($0).font(.footnote).foregroundStyle(Look.ink2) }
         TextField("What should Heron do with it?", text: $model.note, axis: .vertical)
             .lineLimit(2...6).focused($typing)

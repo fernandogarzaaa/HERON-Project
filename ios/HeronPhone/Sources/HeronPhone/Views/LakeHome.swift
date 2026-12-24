@@ -8,7 +8,7 @@ struct LakeHome: View {
     enum Panel: Equatable { case bot(String), ask(String), outfits(String), caught(PhoneModel.Catch), hat(PhoneModel.Catch), book, everyone }
     /// What opens over the lake.
     enum Page: String, Identifiable {
-        case conversation, settings, point
+        case conversation, settings, point, kept
         var id: String { rawValue }
     }
 
@@ -103,6 +103,7 @@ struct LakeHome: View {
             switch page {
             case .conversation: ConversationView(model: model)
             case .settings: SettingsView(model: model, read: read)
+            case .kept: KeptView(model: model)
             case .point:
                 let id = focus ?? "heron"
                 PointView(model: model, agent: id) {
@@ -403,7 +404,11 @@ struct LakeHome: View {
                 PanelView(model: model, panel: panel, act: act).id(focus ?? "none")
                     .transition(still ? .opacity : .move(edge: .bottom).combined(with: .opacity))
             } else if model.status != .awake, model.status != .connecting {
-                AwayNote(model: model).padding(.horizontal, 14).padding(.bottom, 10)
+                VStack(alignment: .leading, spacing: 9) {
+                    if !model.kept.isEmpty { keptQuest }
+                    AwayNote(model: model)
+                }
+                .padding(.horizontal, 14).padding(.bottom, 10)
             } else if !typing { quests }
             writing
         }
@@ -446,6 +451,7 @@ struct LakeHome: View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 9) {
                 ForEach(waiting, id: \.id) { one in quest("\(one.name) has a question", one.about) { openAsk(one.id) } }
+                if !model.kept.isEmpty { keptQuest }
                 if let heron = model.workers.first(where: { $0.id == "heron" }), heron.isBusy, model.needs(of: "heron").isEmpty {
                     quest(model.title(of: heron.sessionId) ?? heron.detail ?? "Working", "Heron is on it") { visit("heron") }
                 }
@@ -463,6 +469,10 @@ struct LakeHome: View {
             .padding(.horizontal, 14).padding(.bottom, 8)
         }
         .scrollClipDisabled()
+    }
+
+    private var keptQuest: some View {
+        quest(model.kept.count == 1 ? "1 thing you shared waits" : "\(model.kept.count) things you shared wait", "Send or remove") { page = .kept }
     }
 
     private var waiting: [(id: String, name: String, about: String)] {
