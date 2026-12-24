@@ -97,7 +97,7 @@ struct MainView: View {
         }
         .frame(minWidth: WindowMinimum.main.width, minHeight: WindowMinimum.main.height)
         .sheet(item: Binding(get: { model.chat.liveApproval }, set: { _ in })) { request in
-            ApprovalSheetView(request: request, avatarStyle: model.preferences.avatarStyle, agentName: model.agentName) { decision in
+            ApprovalSheetView(request: request, avatarStyle: model.preferences.avatarStyle, agentName: model.agentName, passwords: model.passwords) { decision in
                 Task { await model.chat.answer(decision) }
             }
             .interactiveDismissDisabled(true)
@@ -259,6 +259,7 @@ struct DestinationView: View {
         case .runs: RunsView(model: model)
         case .evolution: EvolutionView(model: model)
         case .calls: CallsView(model: model)
+        case .passwords: PasswordsView(model: model)
         case .plugins: PluginsView(model: model)
         }
     }

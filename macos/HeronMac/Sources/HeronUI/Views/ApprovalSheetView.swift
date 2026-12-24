@@ -10,6 +10,7 @@ public enum ApprovalCopy {
         case "shell", "run_command": return "Run a command on this Mac?"
         case "send_email": return "Send an email?"
         case "draft_email": return "Open an email draft in your mail app?"
+        case "browser_sign_in" where PasswordsCopy.signIn(r) != nil: return "Sign in to \(PasswordsCopy.signIn(r)?.site ?? "")?"
         case "read_file", "list_dir", "search_files", "find_files": return "Read outside your working folder?"
         case "web_search", "fetch_url": return "Look something up on the web?"
         default:
@@ -22,6 +23,7 @@ public enum ApprovalCopy {
     public static func primaryTitle(_ r: ApprovalRequest) -> String {
         // A draft is only opened: the owner presses Send in the mail app, never Heron.
         if r.tool == "draft_email" { return "Open draft" }
+        if r.tool == "browser_sign_in" { return "Sign in" }
         guard r.isHighRisk else { return "Allow" }
         let t = r.tool.lowercased()
         if t.contains("send") || t.contains("email") || t.contains("post") { return "Send" }
@@ -37,6 +39,10 @@ public enum ApprovalCopy {
         if r.tool == "draft_email" {
             return [Impact(symbol: "envelope", text: "Opens a draft in your mail app. Heron doesn't send it."),
                     Impact(symbol: "hand.tap", text: "Nothing is sent until you press Send there. Close the draft to throw it away.")]
+        }
+        if let asked = PasswordsCopy.signIn(r) {
+            return [Impact(symbol: "key", text: "Types your saved login on \(asked.site) and signs in. The AI model doesn't see the password."),
+                    Impact(symbol: "1.circle", text: "Covers this sign-in only. Heron asks again next time.")]
         }
         switch r.risk {
         case "write", "state":
@@ -57,8 +63,8 @@ public enum ApprovalCopy {
         }
     }
 
-    /// Whether the sheet warns "Can't be undone". A draft can: it is closed without sending.
-    public static func cannotBeUndone(_ r: ApprovalRequest) -> Bool { r.isHighRisk && r.tool != "draft_email" }
+    /// Whether the sheet warns "Can't be undone". A draft can: it is closed without sending. So can a sign-in: by signing out.
+    public static func cannotBeUndone(_ r: ApprovalRequest) -> Bool { r.isHighRisk && r.tool != "draft_email" && r.tool != "browser_sign_in" }
 
     /// The violet line for a conversation that has read outside content.
     public static func taintedLine(_ r: ApprovalRequest) -> String {
@@ -85,6 +91,8 @@ public struct ApprovalSheetView: View {
     let request: ApprovalRequest
     let avatarStyle: AvatarStyle
     let agentName: String
+    /// Names the account of a sign-in.
+    let passwords: PasswordsStore?
     let onAnswer: (ApprovalDecision) -> Void
 
     @Environment(\.heronTheme) private var theme
@@ -96,11 +104,12 @@ public struct ApprovalSheetView: View {
 
     /// - Parameter showDetails: whether "Show details" starts open.
     public init(request: ApprovalRequest, avatarStyle: AvatarStyle = .ripple, agentName: String = "Heron",
-                showDetails: Bool = false,
+                showDetails: Bool = false, passwords: PasswordsStore? = nil,
                 onAnswer: @escaping (ApprovalDecision) -> Void) {
         self.request = request
         self.avatarStyle = avatarStyle
         self.agentName = agentName
+        self.passwords = passwords
         self._showDetails = State(initialValue: showDetails)
         self.onAnswer = onAnswer
     }
@@ -137,6 +146,7 @@ public struct ApprovalSheetView: View {
         // High risk: Return is "Don't allow" (the default button), so Esc can't be its cancel shortcut too.
         // Esc still denies, as it does on a normal-risk sheet through "Don't allow"'s cancel shortcut.
         .onExitCommand(perform: escapeAction)
+        .task(id: request.id) { if PasswordsCopy.signIn(request) != nil { await passwords?.load() } }
     }
 
     private var header: some View {
@@ -171,6 +181,13 @@ public struct ApprovalSheetView: View {
                     Image(systemName: line.symbol).foregroundStyle(theme.ink2).frame(width: 18)
                     Text(line.text).foregroundStyle(theme.ink)
                 }
+            }
+            if let account = passwords?.account(for: request) {
+                HStack(alignment: .firstTextBaseline, spacing: Spacing.s2) {
+                    Image(systemName: "person.crop.circle").foregroundStyle(theme.ink2).frame(width: 18)
+                    Text("As \(account)").foregroundStyle(theme.ink)
+                }
+                .accessibilityElement(children: .combine)
             }
             if request.tainted {
                 HStack(alignment: .firstTextBaseline, spacing: Spacing.s2) {

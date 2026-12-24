@@ -83,6 +83,7 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
     private var intelligenceHook: (@Sendable (IntelligenceRequest) async throws -> Data?)?
     private var officeHook: (@Sendable (OfficeRequest) async throws -> Data?)?
     private var teamsHook: (@Sendable (TeamRequest) async throws -> Data?)?
+    private var passwordsHook: (@Sendable (PasswordRequest) async throws -> Data?)?
     private var callsHook: (@Sendable (CallRequest) async throws -> Data?)?
     private var inheritHook: (@Sendable (InheritRequest) async throws -> Data?)?
     private var copiesHook: (@Sendable (CopyRequest) async throws -> Data?)?
@@ -320,6 +321,11 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
         lock.withLock { teamsHook = hook }
     }
 
+    /// Tests: answers password requests before the preview does. Returning nil falls through to it.
+    public func interceptPasswords(_ hook: (@Sendable (PasswordRequest) async throws -> Data?)?) {
+        lock.withLock { passwordsHook = hook }
+    }
+
     /// Tests: answers call requests before the preview does. Returning nil falls through to it.
     public func interceptCalls(_ hook: (@Sendable (CallRequest) async throws -> Data?)?) {
         lock.withLock { callsHook = hook }
@@ -397,6 +403,12 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
         case .accounts: return Data(#"{"accounts":[],"presets":[],"clis":[]}"#.utf8)
         default: throw CoreError.failed("The preview has no teams.")
         }
+    }
+
+    public func passwords(_ request: PasswordRequest) async throws -> Data {
+        if let hook = lock.withLock({ passwordsHook }), let data = try await hook(request) { return data }
+        guard request == .list else { throw CoreError.failed("The preview keeps no passwords.") }
+        return Data(#"{"logins":[],"vault":{"available":true,"problem":null}}"#.utf8)
     }
 
     public func calls(_ request: CallRequest) async throws -> Data {

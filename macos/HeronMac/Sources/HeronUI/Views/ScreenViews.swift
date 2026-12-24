@@ -300,7 +300,7 @@ struct InboxView: View {
             if let p = inbox.approvals.parked.first(where: { $0.id == id }) { HScroll { parkedDetail(p) } } else { placeholder }
         case .live(let id):
             if let r = inbox.approvals.live.first(where: { $0.id == id }) {
-                ApprovalSheetView(request: r, avatarStyle: model.preferences.avatarStyle, agentName: model.agentName) { decision in
+                ApprovalSheetView(request: r, avatarStyle: model.preferences.avatarStyle, agentName: model.agentName, passwords: model.passwords) { decision in
                     Task { await inbox.approvals.answer(r, decision) }
                 }.padding(Spacing.s6)
             } else { placeholder }

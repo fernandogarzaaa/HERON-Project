@@ -35,7 +35,7 @@ struct OfficeView: View {
         .onExitCommand { store.pickedID = nil }
         .task { await store.watch() }
         .sheet(item: $answering) { request in
-            ApprovalSheetView(request: request, avatarStyle: model.preferences.avatarStyle, agentName: store.picked?.name ?? model.agentName) { decision in
+            ApprovalSheetView(request: request, avatarStyle: model.preferences.avatarStyle, agentName: store.picked?.name ?? model.agentName, passwords: model.passwords) { decision in
                 answering = nil
                 Task {
                     await model.approvals.answer(request, decision)

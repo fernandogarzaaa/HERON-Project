@@ -10,6 +10,8 @@ public protocol CoreClientProtocol: Sendable {
     func teams(_ request: TeamRequest) async throws -> Data
     /// Agents in video calls (`CallRequest` names the routes).
     func calls(_ request: CallRequest) async throws -> Data
+    /// The Passwords page (`PasswordRequest` names the routes).
+    func passwords(_ request: PasswordRequest) async throws -> Data
     /// The agents' office and their looks.
     func office(_ request: OfficeRequest) async throws -> Data
     /// Sessions other AI tools keep on this Mac (`InheritRequest` names the routes).
@@ -324,6 +326,10 @@ public extension CoreClientProtocol {
     func sendWhileBusy(sessionID: String, message: String, when: WaitingMessage.When) async throws -> BusySend { throw CoreError.sessionBusy }
     func releaseWaiting(sessionID: String, id: String, when: WaitingMessage.When) async throws { throw CoreError.notFound }
     func removeWaiting(sessionID: String, id: String) async throws -> String { throw CoreError.notFound }
+
+    func passwords(_ request: PasswordRequest) async throws -> Data {
+        throw CoreError.failed("This client does not support saved passwords.")
+    }
 
     func calls(_ request: CallRequest) async throws -> Data {
         throw CoreError.failed("This client does not support video calls.")
