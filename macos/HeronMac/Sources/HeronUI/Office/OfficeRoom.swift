@@ -145,6 +145,7 @@ final class OfficeRoom {
             light.attenuationStartDistance = 0.4
             light.attenuationEndDistance = 6
             light.attenuationFalloffExponent = 2
+            light.categoryBitMask = ~AvatarCharacter.category
             let bulb = SCNSphere(radius: 0.12)
             bulb.materials = [OfficeLight.flat(OfficeColor(0xFFE3B5))]
             let glow = SCNNode(geometry: bulb)

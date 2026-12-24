@@ -168,7 +168,7 @@ const HeronCharacters = (() => {
     const hinge = V(0, y, z + .02), B = rgb(base), Q = rgb(tip), P = rgb(pit), k = M.light ? .5 : 1; M.bone('jawTop', 'head', hinge); M.bone('jaw', 'head', hinge);
     for (const up of [true, false]) { const pts = []; for (let i = 0; i <= 10; i++) { const t = i / 10, q = R * pow(1 - t * .985, .82) * (up ? 1 : .74); pts.push([y + (up ? .016 : -.022) * (1 - t * .7) - len * (up ? drop : drop * .75) * t * t + (up ? .012 * sin(t * Math.PI) : 0), z + t * len * (up ? 1 : .93), q * (up ? 1 : .9), q * (up ? .82 : .62)]); }
       M.put(up ? 'jawTop' : 'jaw', 'horn', skin(pts, { along: round(40 * k), around: round(28 * k) }), { color: (p) => { const t = (p[2] - z) / len; return blend(blend(P, B, smooth(.02, .3, t)), Q, smooth(.62, 1, t) * .85); } }); }
-    const inside = (bone, c, w, h, l, dy, dz) => M.put(bone, 'wet', ball(20, 12), { at: add(hinge, V(0, dy * R, dz * len)), size: [w * R, h * R, l * len], color: rgb(c) }); inside('jaw', '#7E2A2C', .52, .11, .32, -.06, .27); inside('jawTop', '#7E2A2C', .46, .06, .30, 0, .25); M.bone('tongue', 'jaw', hinge); inside('tongue', '#E5808A', .32, .12, .26, .02, .28);
+    const inside = (bone, c, w, h, l, dy, dz) => M.put(bone, 'mouth', ball(20, 12), { at: add(hinge, V(0, dy * R, dz * len)), size: [w * R, h * R, l * len], color: rgb(c) }); inside('jaw', '#7E2A2C', .52, .11, .32, -.06, .27); inside('jawTop', '#7E2A2C', .46, .06, .30, 0, .25); M.bone('tongue', 'jaw', hinge); inside('tongue', '#E5808A', .32, .12, .26, .02, .28);
     for (const s of [-1, 1]) M.put('jawTop', 'soft', ball(12, 8), { at: V(s * R * .73, y + .016 + R * .33, z + len * .30), turn: qy(-s * .18), size: [.005 * R / .07, .005 * R / .07, .021 * R / .07], color: rgb('#4A2413') });
   }
 

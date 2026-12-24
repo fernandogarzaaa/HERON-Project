@@ -86,7 +86,7 @@ enum CharacterSurface {
         """
     }
 
-    static func material(_ name: String, bends: Bool, film: Bool) -> SCNMaterial {
+    static func material(_ name: String, bends: Bool, film: Bool, cuts: Bool) -> SCNMaterial {
         let kind = kinds[name] ?? Kind(), m = SCNMaterial()
         m.lightingModel = kind.lit ? .physicallyBased : .constant
         m.diffuse.contents = kind.map.flatMap(picture) ?? PlatformColor.white
@@ -113,7 +113,7 @@ enum CharacterSurface {
         }
         var steps: [SCNShaderModifierEntryPoint: String] = [.fragment: finish(film: film)]
         if bends { steps[.geometry] = bending }
-        if let alpha = kind.alpha.flatMap(picture) {
+        if cuts, let alpha = kind.alpha.flatMap(picture) {
             steps[.surface] = cutting
             let cut = SCNMaterialProperty(contents: alpha)
             cut.mipFilter = .linear

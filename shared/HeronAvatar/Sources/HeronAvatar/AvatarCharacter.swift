@@ -42,6 +42,10 @@ public final class AvatarCharacter {
     /// The browser's characters have this size in the office too.
     nonisolated static let tall: Float = 0.76
 
+    /// The category of its shapes. Lamps made for a room can be far too strong for a character: give those lights a
+    /// `categoryBitMask` without this one.
+    public static let category = 1 << 1
+
     public let node = SCNNode()
     public var state: State = .idle
     /// A new look is built away from the main thread and then changes places with the old one, with a small pop.
@@ -114,7 +118,7 @@ public final class AvatarCharacter {
         inner.simdScale = model.stretch * Self.tall
         for (part, shape) in zip(model.parts, CharacterShapes.of(model, look: look, light: light)) {
             guard let bone = named[part.bone], let own = shape.copy() as? SCNGeometry else { continue }
-            let bends = part.bone == "body", material = CharacterSurface.material(part.material, bends: bends, film: film)
+            let bends = part.bone == "body", material = CharacterSurface.material(part.material, bends: bends, film: film, cuts: !light)
             if bends {
                 material.setValue(NSValue(scnVector4: SCNVector4(model.low, model.high, model.chest, 0)), forKey: "heronNeck")
                 bending.append(material)
@@ -122,6 +126,7 @@ public final class AvatarCharacter {
             materials.append(material)
             own.materials = [material]
             let node = SCNNode(geometry: own)
+            node.categoryBitMask = Self.category
             node.castsShadow = CharacterSurface.castsShadow(part.material)
             if bends {
                 // The bend moves points outside the box that SceneKit measured, and it would leave them out at the edge of a view.
