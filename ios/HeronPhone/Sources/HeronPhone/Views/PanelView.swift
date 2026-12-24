@@ -240,7 +240,7 @@ private struct Outfits: View {
                         VStack(spacing: 5) {
                             AvatarStill(look: look.with(hat: hat.id), framing: .portrait, pixels: 240)
                                 .aspectRatio(1, contentMode: .fit)
-                                .colorMultiply(earned ? .white : .black).opacity(earned ? 1 : 0.35)
+                                .saturation(earned ? 1 : 0).opacity(earned ? 1 : 0.3)
                                 .background(Look.raised, in: .rect(cornerRadius: 18))
                                 .overlay { if on { RoundedRectangle(cornerRadius: 18).stroke(Look.accent, lineWidth: 2.5) } }
                             Text(earned ? hat.name : "At \(hat.jobs) jobs").font(.footnote).foregroundStyle(Look.ink2).multilineTextAlignment(.center)

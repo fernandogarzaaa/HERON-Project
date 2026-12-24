@@ -209,7 +209,7 @@ public actor ComputerLink: HeronLink {
     public func answer(_ need: Need, allow: Bool) async throws {
         switch need.kind {
         case .live(let id): _ = try await call("/approve", body: JSONEncoder().encode(["id": id, "decision": allow ? "once" : "deny"]))
-        case .parked(let id): _ = try await call("/approvals/\(id)", body: JSONEncoder().encode(["action": allow ? "approve" : "dismiss"]))
+        case .parked(let id): _ = try await call("/approvals/\(id)", body: JSONEncoder().encode(["action": allow ? "approve" : "dismiss", "card": need.card]))
         }
     }
 
@@ -292,7 +292,7 @@ public actor ComputerLink: HeronLink {
         if let address {
             _ = try await call("/phone/push", body: JSONEncoder().encode(address))
         } else {
-            _ = try await Self.fetch(Self.request(try await address(), "/phone/push", method: "DELETE", key: computer.key), session)
+            _ = try await Self.fetch(Self.request(try await self.address(), "/phone/push", method: "DELETE", key: computer.key), session)
         }
     }
 

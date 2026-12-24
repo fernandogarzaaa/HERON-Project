@@ -62,7 +62,7 @@ struct WideButton: ButtonStyle {
 
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .font(.body.weight(.semibold))
+            .font(.body.weight(.semibold)).multilineTextAlignment(.center)
             .frame(maxWidth: .infinity, minHeight: 50)
             .padding(.horizontal, 12)
             .foregroundStyle(quiet ? Look.ink : Look.onAccent)
@@ -75,6 +75,7 @@ struct WideButton: ButtonStyle {
 /// Text with the simple marks a reply uses. Blocks of code stand apart.
 struct ReplyText: View {
     let text: String
+    @State private var link: URL?
 
     var body: some View {
         // Every second piece between ``` marks is code; its first line may name the language.
@@ -93,8 +94,15 @@ struct ReplyText: View {
             }
         }
         .textSelection(.enabled)
-        // A link in a reply opens a web page and nothing else.
-        .environment(\.openURL, OpenURLAction { ["http", "https"].contains($0.scheme?.lowercased() ?? "") ? .systemAction : .discarded })
+        // A link in a reply opens a web page and nothing else, and only after the owner saw which site it is.
+        .environment(\.openURL, OpenURLAction { url in
+            if ["http", "https"].contains(url.scheme?.lowercased() ?? ""), url.host() != nil { link = url }
+            return .handled
+        })
+        .alert("Open this website?", isPresented: Binding { link != nil } set: { if !$0 { link = nil } }, presenting: link) { url in
+            Button("Open \(url.host() ?? "")") { UIApplication.shared.open(url) }
+            Button("Cancel", role: .cancel) {}
+        } message: { url in Text(url.absoluteString.prefix(300)) }
     }
 }
 

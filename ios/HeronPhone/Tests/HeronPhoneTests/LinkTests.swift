@@ -62,7 +62,8 @@ final class LinkTests: XCTestCase {
 
     /// The shapes the core sends (`parked_calls_say_whether_the_phone_may_allow_them` and the fixtures in tests/fixtures/api).
     func testNeedsAndTranscriptsDecode() throws {
-        let needs = try Wire.decode([Need].self, Data(#"[{"id":4,"tool":"shell","summary":"make","detail":"","tainted":true,"session_id":"s","risk":"execute","ts":1,"phone_may_allow":false},{"type":"approval","id":"a-1","tool":"write_file","summary":"plan.md","risk":"write","detail":"Create plan.md","tainted":false,"bot":null,"session_id":"s","run_id":"r","phone_may_allow":true}]"#.utf8))
+        let needs = try Wire.decode([Need].self, Data(#"[{"id":4,"tool":"shell","summary":"make","detail":"","tainted":true,"session_id":"s","risk":"execute","ts":1,"phone_may_allow":false,"card":"c1"},{"type":"approval","id":"a-1","tool":"write_file","summary":"plan.md","risk":"write","detail":"Create plan.md","tainted":false,"bot":null,"session_id":"s","run_id":"r","phone_may_allow":true}]"#.utf8))
+        XCTAssertEqual(needs.map(\.card), ["c1", ""], "a yes says which card it is for")
         XCTAssertEqual(needs.map(\.kind), [.parked(4), .live("a-1")])
         XCTAssertEqual(needs.map(\.phoneMayAllow), [false, true])
         XCTAssertEqual(needs[0].title(who: "Willow"), "Willow wants to run a command")
