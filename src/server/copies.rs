@@ -90,8 +90,19 @@ async fn start(State(st): super::S, Json(b): Json<Start>) -> Response {
     .await
 }
 
+/// The changes, with each file's own lines of the patch.
 async fn changes(State(st): super::S, Path(id): Path<String>) -> Response {
-    git(st, move |st| Ok(json!(pc::changes(&st.app.store, &id)?))).await
+    git(st, move |st| {
+        let seen = pc::changes(&st.app.store, &id)?;
+        let files: Vec<Value> = seen
+            .files
+            .iter()
+            .zip(seen.lines_by_file())
+            .map(|(f, (lines, truncated))| json!({"path": f.path, "status": f.status, "added": f.added, "removed": f.removed, "lines": lines, "truncated": truncated}))
+            .collect();
+        Ok(json!({"tree": seen.tree, "files": files, "unsaved": seen.unsaved, "behind": seen.behind, "skipped": seen.skipped}))
+    })
+    .await
 }
 
 #[derive(Deserialize)]

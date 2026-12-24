@@ -2615,6 +2615,7 @@ use super::voice::MAX_SPEAK_CHARS;
         run.all().await;
         let seen = h.json("GET", &format!("/copies/{sid}"), Value::Null).await;
         assert_eq!(seen["files"][0]["path"], "a.txt");
+        assert_eq!(seen["files"][0]["lines"], json!(["@@ -0,0 +1 @@", "+a", "\\ No newline at end of file"]));
         assert!(!h.app.workspace.join("a.txt").exists());
         assert_eq!(h.send("POST", &format!("/copies/{sid}/save"), json!({"tree": "0000", "message": "m"})).await.json().await["error"], "changed");
         assert_eq!(h.send("DELETE", &format!("/sessions/{sid}"), Value::Null).await.status, 409);

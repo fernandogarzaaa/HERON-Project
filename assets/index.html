@@ -242,7 +242,7 @@ td select{padding:4px 8px;border:1px solid var(--line);border-radius:6px;backgro
 .signin a{color:inherit;font-weight:600}
 .roles a,#m-key-page a{color:var(--slate)}
 #team:not([hidden]){padding-top:0;padding-bottom:0;position:sticky;top:0;z-index:2;background:var(--paper)}
-#team:not([hidden])+#thread{padding-top:0}
+#team:not([hidden])~#thread{padding-top:0}
 @media (max-width:760px){#team:not([hidden]){position:static}}
 .heard{list-style:none!important;margin:10px 0!important;padding:0 0 0 12px!important;border-left:2px solid var(--outside,var(--line));max-height:320px;overflow:auto;overscroll-behavior:contain}
 .heard li{padding:3px 0;overflow-wrap:anywhere}
@@ -257,6 +257,28 @@ td select{padding:4px 8px;border:1px solid var(--line);border-radius:6px;backgro
 #u-models .blank{padding:0;color:var(--muted);font-size:14px}
 #c-how>p{color:var(--ink2);margin:0 0 12px;max-width:68ch}
 .src .notes{white-space:pre-wrap;overflow-wrap:anywhere;margin:8px 0}
+.copy{border:1px solid var(--line);border-radius:10px;background:var(--surface);padding:10px 14px;font-size:14.5px}
+.copy .row{display:flex;align-items:center;gap:8px 12px;flex-wrap:wrap}
+.copy .row>div{flex:1 1 140px;min-width:0}
+.copy b{display:block;overflow-wrap:anywhere}
+.copy .row span{color:var(--muted);font-size:13.5px;overflow-wrap:anywhere}
+.copy p{margin:10px 0 0;overflow-wrap:anywhere}
+.copy .bad{color:var(--danger)}.copy .good{color:var(--ok)}
+.copy .field{margin:14px 0 0}
+.copy .last{justify-content:flex-end;margin-top:12px}.copy .last .link{margin-right:auto}
+.copy .btn:disabled,.copy .link:disabled{opacity:.5;cursor:default}
+.files{margin:12px 0 0;border:1px solid var(--line);border-radius:8px;overflow:hidden}
+.files details+details{border-top:1px solid var(--line)}
+.files summary{padding:7px 11px;cursor:pointer;font:13px/1.5 var(--mono);overflow-wrap:anywhere}
+.files pre{margin:0;padding:6px 0;max-height:46vh;overflow:auto;border-top:1px solid var(--line);background:var(--paper);font:12.5px/1.55 var(--mono)}
+.files pre span{display:block;width:max-content;min-width:100%;padding:0 11px;white-space:pre}
+.files .add{background:var(--ok-soft)}.files .del{background:var(--danger-soft)}.files .at{color:var(--muted)}
+#copy:not([hidden]){padding-top:10px;padding-bottom:0;background:var(--paper)}
+#team[hidden]+#copy:not([hidden]):not(.open){position:sticky;top:0;z-index:2}
+.owncopy{margin:18px 0 0}
+.owncopy .field{max-width:560px}
+.owncopy .list b{display:block}.owncopy .list div span{color:var(--muted);font-size:13.5px}
+.owncopy input[type=text]{width:100%}
 .src textarea,#t-goal{width:100%;padding:8px 11px;border:1px solid var(--line);border-radius:8px;background:var(--surface);resize:vertical}
 .src .field{margin-bottom:10px}
 .agent summary{cursor:pointer}
@@ -545,6 +567,7 @@ td,.meta,.note,#hint,.usage{font-variant-numeric:tabular-nums}
 
   <section class="view" id="v-chat">
     <div class="col" id="team" hidden></div>
+    <div class="col" id="copy" hidden></div>
     <div class="col" id="thread"></div>
     <button id="latest" hidden>↓ Newest message</button>
   </section>
@@ -855,7 +878,7 @@ try { if (token) { sessionStorage.setItem('heron-token', token); history.replace
 async function api(path, opts = {}) {
   const res = await fetch('/api' + path, { ...opts, headers: { 'x-heron-token': token || '', ...(opts.body ? { 'content-type': 'application/json' } : {}) }, body: opts.body ? JSON.stringify(opts.body) : undefined });
   const data = await res.json().catch(() => ({}));
-  if (!res.ok) throw new Error(data.error || `Request failed (${res.status})`);
+  if (!res.ok) throw new Error(data.message || data.error || `Request failed (${res.status})`);
   return data;
 }
 
@@ -1032,7 +1055,8 @@ function showEmpty() {
   where.append('Things to try. Heron works in ', short);
   const st = el('div', 'starters');
   for (const s of ['Look through this folder and tell me what is in it', 'Remind me tomorrow at 9:00 to call the dentist', 'Research the best way to learn Rust in a month and save a plan as plan.md', 'What do you remember about me?']) { const b = el('button', '', s); b.onclick = () => { input.value = s; input.focus(); grow(); }; st.append(b); }
-  box.append(where, st); thread.append(box);
+  const own = el('div', 'owncopy'); own.hidden = true; renderOwnCopy(own);
+  box.append(where, st, own); thread.append(box);
 }
 function addUser(text) { $('.empty', thread)?.remove(); const d = el('div', 'you', text); thread.append(d); return d; }
 function newTurn(into = thread) {
@@ -1109,16 +1133,16 @@ $('#v-chat').addEventListener('scroll', () => { following = nearEnd($('#v-chat')
 $('#latest').onclick = () => scroll(true);
 
 // A team works on without being watched: leaving its chat only closes this page's view of it.
-function leave() { if (busy && !team) return false; if (busy) { abortCtl?.abort(); abortCtl = null; setBusy(false); } team = null; renderTeam(); waits = []; renderWaits(); return true; }
+function leave() { if (busy && !team) return false; if (busy) { abortCtl?.abort(); abortCtl = null; setBusy(false); } team = null; renderTeam(); waits = []; renderWaits(); copy = null; renderCopy(); return true; }
 async function openSession(id) {
   if (!leave()) return;
   show('chat'); current = id;
   try { const s = await api('/sessions/' + id); if (current !== id) return;
-    if (s.team) { await loadTeam(id); setReadOnly(false); setTitle(s.title || 'Team'); $('#undo').hidden = false; renderHistory(s.messages); show('chat'); if (s.busy) follow(id); refreshSessions(); document.body.classList.remove('nav-open'); return; }
+    if (s.team) { await loadTeam(id); setReadOnly(false); setTitle(s.title || 'Team'); $('#undo').hidden = false; renderHistory(s.messages); show('chat'); loadCopy(); if (s.busy) follow(id); refreshSessions(); document.body.classList.remove('nav-open'); return; }
     setTitle(s.title || 'Conversation'); $('#undo').hidden = false;
     // The brief Heron adds in front of a job is for the model; the job's own words are what the owner wants to read.
     if (OWN_RUN[s.origin]) { const m = s.messages.find(m => m.role === 'user'), end = m && /^\[(Scheduled job|You are)/.test(m.content || '') ? m.content.indexOf(']\n\n') : -1; if (end > 0) m.content = m.content.slice(end + 3); }
-    waits = s.waiting || []; renderWaits();
+    waits = s.waiting || []; renderWaits(); loadCopy();
     renderHistory(s.messages); setReadOnly(s.origin === 'schedule' || s.origin === 'automation');
     if (s.interrupted && !readOnly) { const t = newTurn(); t.note('This reply was cut short before Heron finished.'); const b = el('button', 'btn quiet', 'Continue from here'); b.onclick = () => { t.el.remove(); send('Continue from where you left off.'); }; t.el.append(b); scroll(true); } }
   catch (e) { current = null; setReadOnly(false); showEmpty(); }
@@ -1131,9 +1155,10 @@ $('#ro-new').onclick = () => startNew();
 function startNew() { if (!leave()) return; current = null; setReadOnly(false); setTitle('New conversation'); takeShares(); $('#undo').hidden = true; show('chat'); showEmpty(); refreshSessions(); refreshState().catch(() => {}); document.body.classList.remove('nav-open'); input.focus(); }
 
 // ----- sending -----
-function setBusy(b) { busy = b; const go = $('#go'); go.textContent = b ? 'Stop' : 'Send'; go.classList.toggle('stop', b); $('#hint').textContent = b ? (team ? 'The team is working. Enter sends them a message. Press Esc or Stop to halt them.' : 'Heron is working. Enter adds to this reply. Press Esc or Stop to halt it.') : 'Enter to send, Shift+Enter for a new line'; if (!b) $('#latest').hidden = true; offerAdd(); }
+function setBusy(b) { busy = b; const go = $('#go'); go.textContent = b ? 'Stop' : 'Send'; go.classList.toggle('stop', b); $('#hint').textContent = b ? (team ? 'The team is working. Enter sends them a message. Press Esc or Stop to halt them.' : 'Heron is working. Enter adds to this reply. Press Esc or Stop to halt it.') : 'Enter to send, Shift+Enter for a new line'; if (!b) $('#latest').hidden = true; offerAdd(); renderCopy(); }
 function thinking(label) { const t = el('div', 'thinking'); t.setAttribute('role', 'status'); t.append(el('i'), el('i'), el('i'), el('span', '', label || 'Thinking…')); return t; }
 async function send(text, shared = []) {
+  if (!current && copyNext.on) try { await startCopy(text); } catch (e) { input.value = text; grow(); shares = shared; renderShares(); $('#hint').textContent = e.message; return; }
   addUser([text, shared.map(s => `[Shared: ${s.name}]`).join('\n')].filter(Boolean).join('\n\n'));
   await watch(signal => fetch('/api/chat', { method: 'POST', signal, headers: { 'content-type': 'application/json', 'x-heron-token': token || '' }, body: JSON.stringify({ session_id: current, message: text, attachments: shared }) })
     .then(r => { if (!r.ok) { shares = shared; renderShares(); } return r; }));
@@ -1173,6 +1198,79 @@ async function add(when) {
 const taken = new Set();
 $('#add').onclick = () => { add('now'); input.focus(); };
 $('#later').onclick = () => { add('next'); input.focus(); };
+
+// ----- a conversation's own copy of a project -----
+// `seen` is what the copy changed. Every button acts on exactly that: Heron refuses when the files changed since.
+let copy = null; const copyNext = { on: false, folder: '' };
+const count = (n, one, many) => n === 1 ? `1 ${one}` : `${n} ${many}`, projectName = c => c.project.split(/[\\/]/).filter(Boolean).pop() || c.project;
+function renderOwnCopy(box) {
+  api('/copies').then(({ copies }) => {
+    const pick = el('label', 'pick'), on = el('input'), words = el('div', '', 'Work in its own copy of a project'), folder = el('input'), field = el('label', 'field');
+    on.type = 'checkbox'; on.checked = copyNext.on; words.append(el('span', '', 'The project stays as it is until you bring the changes in, and several conversations can work on it at once.')); pick.append(on, words);
+    folder.type = 'text'; folder.placeholder = state.workspace || ''; folder.value = copyNext.folder; folder.oninput = () => { copyNext.folder = folder.value; }; field.append(el('span', '', 'Folder of a git project'), folder); field.hidden = !on.checked;
+    on.onchange = () => { copyNext.on = on.checked; field.hidden = !on.checked; if (on.checked) folder.focus(); }; box.append(pick, field);
+    if (copies.length) {
+      const list = el('ul', 'list'), order = { waiting: 0, working: 1, idle: 2 }; list.setAttribute('aria-label', 'Conversations with a copy');
+      for (const c of copies.sort((a, b) => order[a.doing] - order[b.doing])) { const li = el('li'), what = el('div'), open = el('button', 'btn quiet', 'Open'); what.style.flex = '1'; what.append(el('b', '', c.title || 'New conversation'), el('span', '', `${projectName(c)}, ${fmtTime(c.created_at)}`)); what.title = c.path;
+        open.onclick = () => openSession(c.session_id); li.append(what); if (c.doing !== 'idle') li.append(el('span', 'tag', c.doing === 'waiting' ? 'Waiting for you' : 'Working')); li.append(open); list.append(li); }
+      box.append(el('p', 'offers-h', 'Working in a copy'), list);
+    }
+    box.hidden = false;
+  }, () => {});  // Copies are for this computer only: another device is not offered one.
+}
+async function startCopy(words) {
+  const made = await api('/copies', { method: 'POST', body: { folder: copyNext.folder.trim() || null, name: words } }); copyNext.on = false; current = made.session_id; setTitle(made.title || 'Conversation'); $('#undo').hidden = false;
+  await loadCopy(); if (copy && made.uncommitted) { copy.note = `${count(made.uncommitted, 'file in the project was', 'files in the project were')} not committed, so ${made.uncommitted === 1 ? 'it is' : 'they are'} not in this copy.`; renderCopy(); }
+}
+// Reads the copy of the open conversation again; words about the last action stay.
+async function loadCopy() {
+  const id = current; if (!id) return; const r = await api('/copies').catch(() => null); if (current !== id || !r) return;
+  const info = r.copies.find(c => c.session_id === id); if (!info) { copy = null; renderCopy(); return; }
+  copy = { message: info.title, open: new Set(), ...copy, info }; renderCopy();
+  try { const seen = await api('/copies/' + id); if (current === id && copy) copy.seen = seen; } catch (e) { if (current === id && copy) copy.error ||= e.message; }
+  if (current === id) renderCopy();
+}
+async function copyAct(label, fn) {
+  if (copy.work) return; const c = copy, id = current; c.work = label; c.error = c.done = c.url = c.note = null; renderCopy();
+  try { await fn('/copies/' + id, { tree: c.seen.tree, message: c.message }); } catch (e) { c.error = e.message; }
+  c.work = null; if (current === id) await loadCopy();
+}
+function renderCopy() {
+  const box = $('#copy'); box.hidden = !copy; box.classList.toggle('open', !!copy?.show); if (!copy) { box.replaceChildren(); return; }
+  const c = copy, seen = c.seen, held = !!(busy || c.work || c.info.doing === 'working'), add = f => seen.files.reduce((n, x) => n + (x[f] || 0), 0);
+  const button = (cls, text, off, fn) => { const b = el('button', cls, text); b.type = 'button'; b.disabled = off; b.onclick = fn; return b; };
+  const post = (path, body) => api(path, { method: 'POST', body }), saveFirst = (path, body) => seen.unsaved ? post(path + '/save', body) : null;
+  const card = el('div', 'copy'), row = el('div', 'row'), what = el('div'), changed = seen?.files.length;
+  what.append(el('b', '', `Own copy of ${projectName(c.info)}`), el('span', '', c.work || (c.info.conflicts.length ? `${count(c.info.conflicts.length, 'file has', 'files have')} conflicts to settle` : !seen ? c.error || 'Looking at the changes…' : changed ? `${count(changed, 'file', 'files')} changed, +${add('added')} −${add('removed')}` : c.done ? 'Nothing here that the project lacks' : 'No changes yet'))); what.title = `${c.info.path}\nBranch ${c.info.branch}`;
+  const look = button('btn quiet', c.show ? 'Hide changes' : 'Look at changes', false, () => { c.show = !c.show; renderCopy(); if (c.show) { following = false; $('#v-chat').scrollTop = 0; } $('#copy .row .btn').focus(); }); look.setAttribute('aria-expanded', !!c.show); row.append(what, look); card.append(row);
+  const say = (cls, text) => { const p = el('p', cls, text); if (cls) p.setAttribute('role', 'status'); card.append(p); return p; };
+  if (c.note) say('', c.note);
+  if (c.error && seen) say('bad', c.error);
+  if (c.done) { const p = say('good', c.done); if (c.url) { const a = el('a', '', 'Open the pull request'); a.href = c.url; a.target = '_blank'; a.rel = 'noopener noreferrer'; p.append(' ', a); } }
+  if (c.show && seen) {
+    if (busy || c.info.doing === 'working') say('', 'Heron is still working here. You can act on the changes when the reply is done.');
+    if (c.info.conflicts.length) { const names = c.info.conflicts.join(', '); say('', `The project and this copy changed the same lines in ${names}. Settle them, then save.`);
+      card.append(button('btn quiet', 'Ask Heron to settle them', held, () => { c.show = false; send(`The project changed the same lines as you in: ${names}. Those files have conflict marks now. Settle them so that both changes keep working, take the marks out, and tell me what you chose.`); })); }
+    else if (seen.behind) { say('', `The project has ${count(seen.behind, 'newer commit', 'newer commits')}. `).append(button('link', 'Update the copy', held, () => copyAct('Updating the copy…', async (at, body) => { await saveFirst(at, body); const r = await post(at + '/update'); if (!r.conflicts.length) c.done = 'The copy has the project’s newest commits.'; }))); }
+    if (changed) { const files = el('div', 'files');
+      for (const f of seen.files) { const d = el('details'), pre = el('pre'); d.append(el('summary', '', `${f.path}  +${f.added || 0} −${f.removed || 0}`)); d.open = c.open.has(f.path);
+        const fill = () => { if (!pre.childElementCount) { pre.append(...f.lines.map(l => el('span', l[0] === '+' ? 'add' : l[0] === '-' ? 'del' : l[0] === '@' ? 'at' : '', l))); if (f.truncated || !f.lines.length) pre.append(el('span', 'at', f.truncated ? 'The rest is too long to show here.' : 'Nothing to show as text.')); } };
+        if (d.open) fill(); d.ontoggle = () => { d.open ? c.open.add(f.path) : c.open.delete(f.path); if (d.open) fill(); }; d.append(pre); files.append(d); } card.append(files); }
+    if (seen.skipped.length) say('', `Left out, because they are git projects of their own: ${seen.skipped.join(', ')}.`);
+    const field = el('label', 'field'), words = el('input'); words.type = 'text'; words.value = c.message; field.hidden = !changed && !seen.unsaved; field.append(el('span', '', 'What changed'), words); card.append(field);
+    const last = el('div', 'row last'), acts = [
+      [button('btn quiet', 'Save on the branch', true, () => copyAct('Saving…', async (at, body) => { c.done = (await post(at + '/save', body)).commit ? 'Saved on the copy’s branch.' : 'Everything was saved already.'; })), () => seen.unsaved],
+      [button('btn quiet', 'Publish…', true, () => { if (!confirm(`Publish this branch and open a pull request?\n\nHeron pushes ${c.info.branch} to the project’s remote with your own git sign-in. Everyone who can see that repository can see the changes.`)) return;
+        copyAct('Publishing…', async (at, body) => { await saveFirst(at, body); const r = await post(at + '/publish', body); c.url = /^https:\/\//.test(r.url || '') ? r.url : null; c.done = r.note || (c.url ? 'Published, with a pull request.' : `Published ${r.branch}.`); }); }), () => changed && !c.info.conflicts.length],
+      [button('btn', 'Bring into the project', true, () => copyAct('Bringing the changes in…', async (at, body) => { c.done = `The project has these changes now, on ${(await post(at + '/bring-in', body)).branch}.`; })), () => changed && !c.info.conflicts.length]];
+    const able = () => acts.forEach(([b, can]) => { b.disabled = held || !c.message.trim() || !can(); }); words.oninput = () => { c.message = words.value; able(); }; able();
+    last.append(button('link', 'Throw away…', held, () => { if (!confirm(`Throw this copy away?\n\n“${c.info.title}” can’t go on after this. The project does not change, so what it lacks goes with the copy. git still keeps those changes, but getting them back takes a command in Terminal.`)) return;
+      const id = current; copyAct('Throwing the copy away…', async at => { await api(at + '?sure=true', { method: 'DELETE' }); if (current === id) startNew(); }); }), ...(field.hidden ? [] : acts.map(a => a[0]))); card.append(last);
+  }
+  // Typing in the box survives a refresh of what is around it.
+  const typing = box.contains(document.activeElement) && document.activeElement.matches('.field input'), at = typing && document.activeElement.selectionStart;
+  box.replaceChildren(card); if (typing) { const i = $('.field input', box); i?.focus(); i?.setSelectionRange(at, at); }
+}
 
 // ----- sharing pictures, recordings and text with a message -----
 let shares = [];
@@ -1275,7 +1373,7 @@ async function watch(open, only, next) {
     if (!turn.el.childElementCount) turn.el.remove();
     // Heron goes on by itself with the next message that waits, unless this reply was stopped or failed.
     if (!team && current && begun && !stopped && seq && waits.some(w => !w.held)) return watch(signal => listen(signal, seq), null, current);
-    await loadWaits();
+    await loadWaits(); await loadCopy();
   }
 }
 async function stop() { if (current) await api('/cancel', { method: 'POST', body: { session_id: current } }).catch(() => {}); else abortCtl?.abort(); }

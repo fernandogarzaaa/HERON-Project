@@ -51,6 +51,17 @@ public final class CoreClient: CoreClientProtocol, Sendable {
         return try await send(wire.method, wire.path, body: body)
     }
 
+    /// git can take minutes on a large project or a slow network.
+    public func copies(_ request: CopyRequest) async throws -> Data {
+        let wire = request.wire
+        let (data, response) = try await transport(try urlRequest(wire.method, wire.path, query: wire.query, body: wire.body, timeout: 600))
+        guard (200..<300).contains(response.statusCode) else {
+            if let refusal = CopyRefusal(body: data) { throw refusal }
+            throw Self.error(status: response.statusCode, body: data)
+        }
+        return data
+    }
+
     public func office(_ request: OfficeRequest) async throws -> Data {
         let wire = request.wire
         let body = try wire.body.map { try JSONSerialization.jsonObject(with: JSONEncoder().encode($0)) as? [String: Any] } ?? nil

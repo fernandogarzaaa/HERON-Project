@@ -113,6 +113,36 @@ pub struct Changes {
     pub skipped: Vec<String>,
 }
 
+impl Changes {
+    /// Each file's own lines of the patch, in the order of `files`, and whether some are missing.
+    pub fn lines_by_file(&self) -> Vec<(Vec<&str>, bool)> {
+        let mut out: Vec<(Vec<&str>, bool)> = vec![];
+        let (mut header, mut in_text) = ("", false);
+        for line in self.patch.lines() {
+            // A line of a file always starts with a space, a plus, a minus or a backslash.
+            if line.starts_with("diff --git ") {
+                // A file that became a link has two parts under one name.
+                if line != header {
+                    out.push((vec![], false));
+                }
+                (header, in_text) = (line, false);
+            } else if let Some((lines, _)) = out.last_mut() {
+                in_text |= line.starts_with("@@");
+                if in_text {
+                    lines.push(line);
+                }
+            }
+        }
+        if self.patch_cut {
+            if let Some(last) = out.last_mut() {
+                last.1 = true;
+            }
+        }
+        out.resize(self.files.len(), (vec![], self.patch_cut));
+        out
+    }
+}
+
 // ---------------- records ----------------
 
 /// The copy a conversation owns, if it has one.
@@ -734,3 +764,29 @@ pub fn discard(store: &Store, session_id: &str, sure: bool) -> Result<Option<Str
     Ok(kept)
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_patch_is_split_into_its_files() {
+        let file = |path: &str| ChangedFile { path: path.into(), status: "changed", added: Some(1), removed: Some(0) };
+        let patch = "diff --git a/a.txt b/a.txt\nindex 1..2 100644\n--- a/a.txt\n+++ b/a.txt\n@@ -1 +1,2 @@\n one\n+diff --git a/x b/x\n\
+                     diff --git a/link b/link\ndeleted file mode 100644\n--- a/link\n+++ /dev/null\n@@ -1 +0,0 @@\n-text\n\
+                     diff --git a/link b/link\nnew file mode 120000\n--- /dev/null\n+++ b/link\n@@ -0,0 +1 @@\n+a.txt\n\
+                     diff --git a/p.png b/p.png\nBinary files a/p.png and b/p.png differ\n";
+        let mut seen = Changes { tree: String::new(), files: ["a.txt", "link", "p.png"].map(file).into(), patch: patch.into(), patch_cut: false, unsaved: true, behind: 0, skipped: vec![] };
+        assert_eq!(
+            seen.lines_by_file(),
+            [
+                (vec!["@@ -1 +1,2 @@", " one", "+diff --git a/x b/x"], false),
+                (vec!["@@ -1 +0,0 @@", "-text", "@@ -0,0 +1 @@", "+a.txt"], false),
+                (vec![], false),
+            ]
+        );
+        // A patch that was too long says so for the file it stops in and for every file after it.
+        seen.patch.truncate(patch.find("+diff").unwrap());
+        seen.patch_cut = true;
+        assert_eq!(seen.lines_by_file().iter().map(|(lines, cut)| (lines.len(), *cut)).collect::<Vec<_>>(), [(2, true), (0, true), (0, true)]);
+    }
+}
