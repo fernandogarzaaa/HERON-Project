@@ -72,8 +72,12 @@ jobs:
     # Draft releases are only visible with write access. This job runs nothing from the repository.
     permissions:
       contents: write
+    outputs:
+      # The later jobs compare their copies with this, so what is published is what was checked.
+      sha256: ${{ steps.fetch.outputs.sha256 }}
     steps:
       - name: Fetch the signed Mac app from the draft release
+        id: fetch
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
@@ -94,6 +98,7 @@ jobs:
           for file in Heron-macos-universal.dmg Heron-macos-universal.zip; do
             [[ "$(sha256sum "$file")" == "$(grep -F "  $file" macos-build.txt)" ]] || { echo "::error::$file is not the file that was built"; exit 1; }
           done
+          { echo "sha256<<END"; sha256sum Heron-macos-universal.dmg Heron-macos-universal.zip; echo END; } >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@v4
         with:
           name: macos
@@ -102,6 +107,7 @@ jobs:
             mac/Heron-macos-universal.zip
           if-no-files-found: error
 
+  # Holds the key that installed copies trust, so it builds and tests nothing: no other people's code runs here.
   macos:
     needs: [source, mac-files]
     runs-on: macos-latest
@@ -117,14 +123,14 @@ jobs:
         with:
           name: macos
           path: dist
+      - name: Require the files that were fetched
+        env:
+          MAC_SHA256: ${{ needs.mac-files.outputs.sha256 }}
+        run: cd dist && test -n "$MAC_SHA256" && shasum -a 256 -c <<< "$MAC_SHA256"
       - name: Verify the Developer ID signature and Apple's notarization
         env:
           RELEASE_TAG: ${{ needs.source.outputs.tag }}
         run: bash packaging/macos/verify-release.sh dist "${RELEASE_TAG#v}"
-      - run: rustup update stable && rustup default stable
-      - run: cargo test --locked
-        env:
-          HERON_REQUIRE_SEATBELT: "1"
       # Signs the update zip with Sparkle's EdDSA key. With no SPARKLE_ED_PRIVATE_KEY it warns and the
       # release publishes without an auto-update, so a missing secret never fails a release.
       - name: Sign the Sparkle update
@@ -132,6 +138,18 @@ jobs:
         env:
           SPARKLE_ED_PRIVATE_KEY: ${{ secrets.SPARKLE_ED_PRIVATE_KEY }}
         run: bash packaging/macos/sparkle-sign.sh dist/Heron-macos-universal.zip dist/Heron.app
+
+  macos-tests:
+    needs: source
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.source.outputs.target }}
+      - run: rustup update stable && rustup default stable
+      - run: cargo test --locked
+        env:
+          HERON_REQUIRE_SEATBELT: "1"
 
   windows:
     needs: source
@@ -178,7 +196,7 @@ jobs:
           if-no-files-found: error
 
   publish:
-    needs: [source, macos, windows, linux]
+    needs: [source, mac-files, macos, macos-tests, windows, linux]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -197,6 +215,10 @@ jobs:
           for file in Heron-macos-universal.dmg Heron-macos-universal.zip Heron-windows-x64.zip Heron-Setup-windows-x64.exe Heron-linux-x64.tar.gz; do
             test -s "release-files/$file" || { echo "Missing release artifact: $file"; exit 1; }
           done
+      - name: Require the Mac files that were verified
+        env:
+          MAC_SHA256: ${{ needs.mac-files.outputs.sha256 }}
+        run: cd release-files && test -n "$MAC_SHA256" && sha256sum -c <<< "$MAC_SHA256"
       - name: Generate SHA256 checksums
         run: cd release-files && sha256sum Heron-* > SHA256SUMS.txt && cat SHA256SUMS.txt
       # The Sparkle feed. Installed copies read it from the appcast branch (SUFeedURL in
