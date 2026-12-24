@@ -217,13 +217,14 @@ async fn turns(st: &Arc<super::ServerState>, chat: &str, run_id: &str, sink: &Ev
         was_tainted |= store.kv_read(&taint(sid))?.is_some();
     }
     let tainted = Arc::new(AtomicBool::new(was_tainted));
+    // A credential one bot read counts for all of them too: its post may repeat it.
     let mark = |tainted: &AtomicBool| -> Result<()> {
         if tainted.load(Ordering::SeqCst) {
             for sid in &sessions {
                 store.kv_set(&taint(sid), "1")?;
             }
         }
-        Ok(())
+        crate::egress::gate::share_secret(store, &sessions)
     };
     mark(&tainted)?;
     loop {

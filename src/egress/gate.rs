@@ -53,6 +53,20 @@ pub fn note_secret(ctx: &ToolCtx) {
     }
 }
 
+/// Conversations that read each other's words: a credential one of them holds counts for all.
+pub fn share_secret(store: &crate::store::Store, sessions: &[String]) -> anyhow::Result<()> {
+    let mut held = false;
+    for sid in sessions {
+        held |= store.kv_read(&key(sid))?.is_some();
+    }
+    if held {
+        for sid in sessions {
+            store.kv_set(&key(sid), "1")?;
+        }
+    }
+    Ok(())
+}
+
 /// Effects that can carry data the model holds to somewhere outside this computer.
 pub fn carries_out(effect: Effect) -> bool {
     matches!(effect, Effect::NetworkRead | Effect::NetworkEgress | Effect::ExternalWrite | Effect::ProcessExec)
