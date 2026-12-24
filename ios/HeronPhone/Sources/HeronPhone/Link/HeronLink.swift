@@ -48,10 +48,6 @@ public enum LinkError: LocalizedError, Equatable {
     case busy
     case refused(String)
 
-    /// Said when Heron is not bought. The computer's own sentence names a price, and Apple's rule 3.1.3 allows no
-    /// word in the app about buying anywhere else.
-    static let notNow = "Your computer can't start this now. Open Heron there to go on."
-
     public var errorDescription: String? {
         switch self {
         case .unreachable: "Your computer doesn't answer. Check that it is awake and online, and that Heron is open there."
@@ -148,9 +144,24 @@ public actor ComputerLink: HeronLink {
 
     /// Straight to the computer when it can be reached, and through the relay when it can't.
     private static func reach(_ hosts: [String], port: Int, tunnel: RelayTunnel?, session: URLSession) async -> Address? {
-        if let found = await firstToAnswer(hosts.map { Address(host: $0, port: port) }, session: session) { return found }
-        guard let tunnel, let port = try? await tunnel.open() else { return nil }
-        return await firstToAnswer([Address(host: "127.0.0.1", port: port)], session: session)
+        await withTaskGroup(of: Address?.self) { group in
+            group.addTask { await firstToAnswer(hosts.map { Address(host: $0, port: port) }, session: session) }
+            if let tunnel {
+                group.addTask {
+                    // At home the computer answers well within this. Elsewhere its addresses stay silent for long.
+                    try? await Task.sleep(for: .seconds(1))
+                    guard !Task.isCancelled, let port = try? await tunnel.open() else { return nil }
+                    return await firstToAnswer([Address(host: "127.0.0.1", port: port)], session: session)
+                }
+            }
+            for await found in group {
+                if let found {
+                    group.cancelAll()
+                    return found
+                }
+            }
+            return nil
+        }
     }
 
     private func address() async throws -> Address {
@@ -160,13 +171,12 @@ public actor ComputerLink: HeronLink {
         return found
     }
 
-    static func check(_ response: URLResponse, _ body: Data) throws {
+    private static func check(_ response: URLResponse, _ body: Data) throws {
         let status = (response as? HTTPURLResponse)?.statusCode ?? 0
         guard !(200..<300).contains(status) else { return }
         let why = (try? Wire.decode(Refusal.self, body))?.error
         switch status {
         case 401: throw LinkError.notPaired(why ?? "This phone is not paired with this computer.")
-        case 402: throw LinkError.refused(LinkError.notNow)
         case 409: throw response.url?.path == "/api/chat" ? LinkError.busy : LinkError.refused(why ?? "This changed. Look at it again.")
         case 428: throw LinkError.refused("Open Heron on your computer and read its notice first.")
         default: throw LinkError.refused(why ?? "Your computer answered with an error (\(status)).")

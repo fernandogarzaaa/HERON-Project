@@ -41,7 +41,7 @@ enum AppName {
     static let text = Bundle.main.object(forInfoDictionaryKey: "CFBundleDisplayName") as? String ?? "Heron Pro"
 }
 
-/// The pages Apple wants within reach in the app. Neither may show a price or a way to buy (rule 3.1.3).
+/// The pages Apple wants within reach in the app.
 enum Web {
     static let privacy = URL(string: "https://fernandogarzaaa.github.io/HERON-Project/privacy.html")!
     static let help = URL(string: "https://fernandogarzaaa.github.io/HERON-Project/support.html")!

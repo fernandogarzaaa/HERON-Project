@@ -1552,7 +1552,7 @@ async function loadAgents() {
   for (const t of teams.teams) { const open = el('button', 'btn quiet', 'Open'); open.onclick = () => openSession(t.session_id);
     const li = row([el('b', '', t.title || 'Team')], `${{ working: 'Working', waiting: 'Waiting for you', done: 'Finished', stopped: 'Stopped' }[t.status]} · ${t.members.map(m => m.name).join(', ')}`); if (t.status === 'waiting') li.querySelector('.meta').classList.add('due'); li.append(open); list.append(li); }
   if (!teams.teams.length) blank(list, 'No team chats yet. Start one below.');
-  renderAgentRows(); renderAccounts(); renderKinds(); renderPicks(); loadLooks(); renderTeamCopy();
+  renderAgentRows(); renderAccounts(); renderKinds(); renderPicks(); renderTeamCopy(); loadLooks();
 }
 const candidates = () => [...ag.agents.map(a => ({ key: 'agent:' + a.id, pick: { agent: a.id }, name: a.name, note: `${a.model || ag.accounts.find(x => x.id === a.account)?.model || 'its default model'} · ${ag.accounts.find(x => x.id === a.account)?.name || 'Heron’s provider'}` })),
   { key: 'account:' + HERON_MODEL, pick: { account: HERON_MODEL }, name: 'Heron’s model', note: state.model || '' },
@@ -1999,8 +1999,29 @@ async function working(s, btn, text, fn) {
 function labelled(label, note, type) { const l = el('label', 'field'), i = el('input'); i.type = type || 'text'; i.autocomplete = 'off'; i.spellcheck = false; l.append(el('span', '', label), i); if (note) l.append(el('small', '', note)); return [l, i]; }
 const link = (text, url) => { const a = el('a', '', text); a.href = url; a.target = '_blank'; a.rel = 'noopener noreferrer'; return a; };
 
+function otherSite(app, r, clientId) {
+  const s = sheet('Sign in somewhere else?', 'Go on only if you know why these two belong together.');
+  s.add(el('p', '', r.message));
+  const go = button(`Sign in at ${r.site}`, true, () => working(s, go, 'Connecting…', () => beginConnecting(s, app, { client_id: clientId, sign_in_at: r.site }, true)));
+  s.end(go);
+}
+async function beginConnecting(s, app, more, opens) {
+  const body = { ...(app.id ? { id: app.id } : { name: app.name, url: app.url }), ...more };
+  // Opened now, while this is still the click: a browser blocks a window that opens later.
+  const page = opens ? window.open('', '_blank') : null;
+  try {
+    const r = await api('/apps/connect', { method: 'POST', body });
+    if (r.status !== 'sign_in') page?.close();
+    if (!s.live()) { page?.close(); refreshPlugins(); return; }
+    if (r.status === 'connected') return openApp(r.app.id, true);
+    if (r.status === 'needs_key') { connectApp(app, true); return; }
+    if (r.status === 'other_site') { otherSite(app, r, body.client_id); return; }
+    if (page) { page.opener = null; page.location = r.url; }
+    await waitForSignIn(app, r);
+  } catch (e) { page?.close(); throw e; }
+}
 function connectApp(app, needsKey) {
-  const custom = !app.id, key = app.sign_in === 'key' || needsKey;
+  const key = app.sign_in === 'key' || needsKey;
   const s = sheet(`Connect ${app.name}`, app.about);
   s.add(el('p', '', key ? `Heron needs a key you make in ${app.name}. It is kept in this computer’s keychain, and no agent ever sees it.` : app.sign_in === 'open' ? 'There is nothing to sign in to. What agents look up there is sent to that service.' : `${app.name} opens in your browser and asks you to allow Heron. The sign-in is kept in this computer’s keychain, and no agent ever sees it.`));
   s.add(el('p', 'note', 'Agents can then use it when a task calls for it. Each use asks you first.'));
@@ -2008,23 +2029,12 @@ function connectApp(app, needsKey) {
   if (key) { let l; [l, keyField] = labelled('Key', '', 'password'); if (app.key_url) l.append(link(`Make a key in ${app.name}`, app.key_url)); s.add(l); }
   if (needsKey) { let l; [l, clientField] = labelled('Or a client ID', `Only if ${app.name} gave you one for apps like Heron.`); s.add(l); }
   const go = button('Connect', false, () => working(s, go, 'Connecting…', async () => {
-    const body = { ...(custom ? { name: app.name, url: app.url } : { id: app.id }), key: keyField?.value || '', client_id: clientField?.value || '' };
-    // Opened now, while this is still the click: a browser blocks a window that opens later.
-    const page = key && keyField.value ? null : window.open('', '_blank');
-    try {
-      const r = await api('/apps/connect', { method: 'POST', body });
-      if (r.status !== 'sign_in') page?.close();
-      if (!s.live()) { page?.close(); refreshPlugins(); return; }
-      if (r.status === 'connected') return openApp(r.app.id, true);
-      if (r.status === 'needs_key') { connectApp(app, true); return; }
-      if (page) { page.opener = null; page.location = r.url; }
-      await waitForSignIn(app, r);
-    } catch (e) { page?.close(); throw e; }
+    await beginConnecting(s, app, { key: keyField?.value || '', client_id: clientField?.value || '' }, !(key && keyField.value));
   }));
   s.end(go); (keyField || go).focus();
 }
 async function waitForSignIn(app, r) {
-  const s = sheet(`Finish in your browser`, `Allow Heron in the ${app.name} window that opened. This page goes on by itself.`);
+  const s = sheet(`Finish in your browser`, `Allow Heron in the ${app.name} window that opened. This page goes on by itself. If the page that asks you belongs to another service, close it instead.`);
   const p = el('p'); p.append(link(`Open ${app.name} again`, r.url)); s.add(p); s.end();
   while (s.live()) {
     await new Promise(done => setTimeout(done, 1500));
@@ -2056,7 +2066,7 @@ async function openApp(id, fresh) {
   s.add(toggle('Agents may use this app', 'Switch it off to keep the sign-in and stop every agent from using it.', a.state !== 'off', async on => { await save({ enabled: on }); }));
   for (const [title, list] of [['Looks things up', d.tools.filter(t => t.looks_only)], ['Sends or changes things', d.tools.filter(t => !t.looks_only)]]) {
     if (!list.length) continue; const ul = el('ul', 'list'); s.add(el('h3', '', title), ul);
-    for (const t of list) { const li = el('li'), b = el('div', 'body'), sel = el('select'); b.append(el('b', '', t.title)); if (t.changed) b.append(' ', el('span', 'kind', 'New or changed')); if (t.about) b.append(el('span', 'meta', t.about.length > 200 && !t.changed ? t.about.slice(0, 199) + '…' : t.about));
+    for (const t of list) { const li = el('li'), b = el('div', 'body'), sel = el('select'); b.append(el('b', '', t.title)); if (t.title !== t.name) b.append(' ', el('code', '', t.name)); if (t.changed) b.append(' ', el('span', 'kind', 'New or changed')); if (t.about) b.append(el('span', 'meta', t.about.length > 200 && !t.changed ? t.about.slice(0, 199) + '…' : t.about));
       for (const [v, text] of [['ask', t.looks_only && a.lookups && !d.pin ? 'Allowed' : 'Asks you'], ['never', 'Never']]) { const o = el('option', '', text); o.value = v; sel.append(o); }
       sel.value = t.setting; sel.setAttribute('aria-label', `When agents want to use ${t.title}`); sel.onchange = async () => { s.fail(''); try { await api(`/apps/${id}/tools`, { method: 'POST', body: { tool: t.name, setting: sel.value } }); t.setting = sel.value; } catch (e) { sel.value = t.setting; s.fail(e.message); } };
       li.append(b, sel); ul.append(li); }

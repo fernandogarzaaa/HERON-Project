@@ -11,14 +11,6 @@ final class LinkTests: XCTestCase {
         XCTAssertEqual([link.fingerprint, link.code, "\(link.port)"], [sha, "secret", "7879"])
     }
 
-    func testNothingOnThePhoneNamesAPrice() throws {
-        let said = Data(#"{"error": "Heron Pro costs $50. Buy it.", "code": "license_needed"}"#.utf8)
-        let answer = try XCTUnwrap(HTTPURLResponse(url: XCTUnwrap(URL(string: "https://mac.local/api/chat")), statusCode: 402, httpVersion: nil, headerFields: nil))
-        XCTAssertThrowsError(try ComputerLink.check(answer, said)) { XCTAssertEqual($0 as? LinkError, .refused(LinkError.notNow)) }
-        let event = try Wire.decode(HeronEvent.self, Data(#"{"type": "error", "message": "Heron Pro costs $50. Buy it.", "code": "license_needed"}"#.utf8))
-        XCTAssertEqual(event.problem, LinkError.notNow)
-    }
-
     func testAnythingElseIsNotACode() {
         let good = "v=1&h=mac.local&p=7879&f=\(sha)&c=secret"
         XCTAssertNotNil(PairLink("heron://pair?\(good)"))
@@ -59,6 +51,17 @@ final class LinkTests: XCTestCase {
         XCTAssertTrue(PinnedTrust.matches(certificateDER: der, fingerprint: real))
         XCTAssertFalse(PinnedTrust.matches(certificateDER: der, fingerprint: sha))
         XCTAssertFalse(PinnedTrust.matches(certificateDER: der, fingerprint: ""))
+    }
+
+    /// As `get_today` in src/server/watchers.rs answers.
+    func testTodayIsReadWithItsMeetings() throws {
+        let today = try Wire.decode(Today.self, Data("""
+        {"events":["(invite) [Google Calendar] Design review — Thu 14:00","[Draft] Lunch — 12:30","Walk"],"due_tasks":[{"id":3,"title":"Write the invoice","due":"2026-12-24","overdue":false}],
+        "open_tasks":1,"heron_tasks":0,"waiting":0,"unconfirmed":0,"new_mail":2,"unread":0,"paused":false}
+        """.utf8))
+        XCTAssertEqual(today.events.map(\.title), ["Design review", "[Draft] Lunch", "Walk"])
+        XCTAssertEqual(today.dueTasks.map(\.title), ["Write the invoice"])
+        XCTAssertEqual(today.newMail, 2)
     }
 
     func testAnEventStreamIsSplitOnlyAtNewLines() {

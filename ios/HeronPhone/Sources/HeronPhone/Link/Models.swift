@@ -102,7 +102,21 @@ public struct Said: Equatable, Sendable {
 }
 
 public struct Today: Decodable, Equatable, Sendable {
-    public struct Event: Decodable, Equatable, Sendable { public var title: String; public var start: Double? }
+    public struct Event: Decodable, Equatable, Sendable {
+        public var title: String
+        public var start: Double?
+
+        public init(title: String, start: Double? = nil) { (self.title, self.start) = (title, start) }
+
+        /// The computer sends a line, such as "(invite) [Google Calendar] Design review — Thu 14:00".
+        public init(from decoder: Decoder) throws {
+            var line = Substring(try decoder.singleValueContainer().decode(String.self))
+            if line.hasPrefix("(invite) ") { line = line.dropFirst(9) }
+            if line.hasPrefix("["), let end = line.range(of: "Calendar] ") { line = line[end.upperBound...] }
+            if let dash = line.range(of: " — ", options: .backwards) { line = line[..<dash.lowerBound] }
+            self.init(title: String(line))
+        }
+    }
     public struct Due: Decodable, Equatable, Sendable { public var id: Int; public var title: String; public var overdue: Bool }
     public var events: [Event]
     public var dueTasks: [Due]
@@ -256,11 +270,6 @@ public struct HeronEvent: Decodable, Equatable, Sendable {
     public var agentId: String?
     public var ok: Bool?
     public var approving: Approving?
-    /// What kind of error it is.
-    public var code: String?
-
-    /// What went wrong, in words this app may show.
-    public var problem: String? { code == "license_needed" ? LinkError.notNow : message }
 
     public init(_ type: String, seq: Int? = nil, session: String? = nil, text: String? = nil, name: String? = nil, summary: String? = nil) {
         (self.type, self.seq, sessionId, self.text, self.name, self.summary) = (type, seq, session, text, name, summary)

@@ -103,7 +103,7 @@ The iPhone makes a key in its Secure Enclave that works only after Face ID and n
 are taken from that key, this computer's certificate and the phone's id, so typing them at the Mac says that this
 key is yours. They wait five minutes and take three tries.
 
-For each question Heron draws up a card with the whole call: every argument, the folder, the file it would touch,
+For each question Heron draws up a card with the whole call: what Heron says it does, every argument, the folder, the file it would touch,
 who asked, and a plain sentence for what came from outside and for what it deletes, installs or sends. The
 iPhone shows that card and signs exactly its bytes. A card is for one call and one phone, is good once, for two
 minutes, and not after a restart. Heron checks the call against the card again just before it runs. If anything

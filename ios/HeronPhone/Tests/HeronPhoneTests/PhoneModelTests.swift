@@ -227,7 +227,7 @@ private actor SigningLink: HeronLink {
 
     func offer(_ key: SigningKey) { (self.key, digits) = (key.publicKey, SigningKey.digits(publicKey: key.publicKey, computer: me)) }
     func card(for need: Need) throws -> ApprovalCard {
-        let said: [String: Any] = ["v": 1, "computer": me.fingerprint, "phone": me.id, "kind": "parked", "id": "4", "nonce": "bm9uY2U=", "until": 9_999_999_999, "tool": "shell", "tainted": false, "who": "Heron", "text": "command: rm old.txt", "warnings": ["This deletes or throws away: rm old.txt"]]
+        let said: [String: Any] = ["v": 2, "computer": me.fingerprint, "phone": me.id, "kind": "parked", "id": "4", "nonce": "bm9uY2U=", "until": 9_999_999_999, "tool": "shell", "tainted": false, "who": "Heron", "text": "command: rm old.txt", "warnings": ["This deletes or throws away: rm old.txt"]]
         return try ApprovalCard(JSONSerialization.data(withJSONObject: said), for: need, computer: me.fingerprint, phone: me.id)
     }
     func allow(_ card: ApprovalCard, signature: Data) throws {

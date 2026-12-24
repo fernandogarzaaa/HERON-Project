@@ -8,6 +8,8 @@ struct ConversationView: View {
     @FocusState private var typing: Bool
     @Environment(\.dismiss) private var dismiss
 
+    @State private var atEnd = true
+
     private var working: Bool { model.transcript?.busy == true || model.sending != nil }
     private var worker: Worker? { model.workers.first { $0.sessionId == model.openID } }
 
@@ -17,10 +19,14 @@ struct ConversationView: View {
                 ScrollView {
                     talk
                     Color.clear.frame(height: 1).id("end")
+                        // Somebody who scrolled up to read is left there while the answer comes in.
+                        .onGeometryChange(for: Bool.self) { end in
+                            end.bounds(of: .scrollView).map { $0.maxY > -160 } ?? true
+                        } action: { atEnd = $0 }
                 }
                 .defaultScrollAnchor(.bottom)
                 .scrollDismissesKeyboard(.interactively)
-                .onChange(of: model.incoming) { reader.scrollTo("end", anchor: .bottom) }
+                .onChange(of: model.incoming) { if atEnd { reader.scrollTo("end", anchor: .bottom) } }
                 .onChange(of: model.transcript?.messages.count) { withAnimation { reader.scrollTo("end", anchor: .bottom) } }
             }
             .background(Look.window)

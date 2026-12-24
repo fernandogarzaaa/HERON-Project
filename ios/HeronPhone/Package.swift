@@ -17,7 +17,7 @@ let package = Package(
     targets: [
         .target(name: "HeronPush"),
         .target(name: "HeronGlance"),
-        .target(name: "HeronPhone", dependencies: ["HeronPush", "HeronGlance", .product(name: "HeronAvatar", package: "HeronAvatar")]),
+        .target(name: "HeronPhone", dependencies: ["HeronPush", "HeronGlance", .product(name: "HeronAvatar", package: "HeronAvatar")], resources: [.copy("Voices")]),
         .testTarget(name: "HeronPhoneTests", dependencies: ["HeronPhone", "HeronPush", "HeronGlance"]),
     ]
 )

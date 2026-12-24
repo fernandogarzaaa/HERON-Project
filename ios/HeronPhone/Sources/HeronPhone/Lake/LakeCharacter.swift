@@ -20,6 +20,8 @@ final class LakeCharacter {
     private var since: Float = 0, time: Float = 0
     /// The water breaks under the dive.
     var onSplash: (() -> Void)?
+    /// Its shapes are there, at first or after a new look.
+    var onReady: (() -> Void)?
 
     /// `rich` draws every feather, for the one closest to the camera.
     init(_ look: AgentLook, rich: Bool) {
@@ -28,6 +30,7 @@ final class LakeCharacter {
         page.isHidden = true
         page.simdPosition = SIMD3(0, 0.55, 0.42)
         root.addChildNode(page)
+        body.whenReady = { [weak self] in self?.onReady?() }
         body.onMoment = { [weak self] moment in
             guard let self, moment == .splash else { return }
             self.page.isHidden = false

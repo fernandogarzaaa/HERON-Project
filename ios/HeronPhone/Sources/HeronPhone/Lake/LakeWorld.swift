@@ -1,6 +1,7 @@
 #if os(iOS)
 import HeronAvatar
 import HeronGlance
+import Observation
 import SceneKit
 import UIKit
 
@@ -29,10 +30,16 @@ final class LakeWorld {
         var x: Float = 0, y: Float = 1.95, z: Float = 0
         /// How much of the world fits in the part of the screen that is free.
         var tall: Float = 5.85
+        /// How much must fit from side to side.
+        var wide: Float = 2.7
         var turn: Float = 0
         /// How much of the screen is free, from the top. Nil is all of it.
         var free: Float?
     }
+
+    /// Says when the camera is on its way, for the views that must keep up with it. It changes only at both ends of a move.
+    @Observable
+    final class Pace { fileprivate(set) var isMoving = false }
 
     private struct Mate {
         var bot: LakeBot
@@ -62,8 +69,12 @@ final class LakeWorld {
     private var heronMood = LakeMood.idle
     private(set) var time: Float = 0
 
-    private var aim = Aim(), now = Aim()
+    private var aim = Aim() { didSet { isStale = true } }
+    private var now = Aim()
     private var nowFree: Float = 0
+    /// How fast each number of the camera changes, in the order of `moveCamera`.
+    private var speed = SIMD8<Float>.zero
+    let pace = Pace()
     private var size = CGSize(width: 390, height: 844)
     private var eye = SIMD3<Float>(0, 3, 10), forward = SIMD3<Float>(0, 0, -1), right = SIMD3<Float>(1, 0, 0), up = SIMD3<Float>(0, 1, 0)
 
@@ -78,6 +89,12 @@ final class LakeWorld {
     private var leap: (at: Float, x: Float, z: Float, way: Float)?
 
     var still = false
+    /// Something changed that must be drawn, also when everything stands still.
+    var isStale = true
+    /// A page is over the lake, so nobody would see it move.
+    var isCovered = false
+    /// Gets someone new ready for the graphics chip before they are seen, so nothing stops when they are.
+    var warm: ((SCNNode) -> Void)?
     /// Whose legs the gold ring is around.
     var waiting: String?
     /// Whose sound the mouth follows on a call, and who speaks.
@@ -196,7 +213,16 @@ final class LakeWorld {
             self.splash(-0.6, 0.5, 30, 1.15)
             self.onSplash?()
         }
+        ready(heron)
         scene.rootNode.addChildNode(heron.root)
+    }
+
+    private func ready(_ one: LakeCharacter) {
+        one.onReady = { [weak self, weak one] in
+            guard let self, let one else { return }
+            self.isStale = true
+            self.warm?(one.root)
+        }
     }
 
     private func light() {
@@ -247,8 +273,10 @@ final class LakeWorld {
                 }
             } else if let slot = Self.slots.indices.first(where: { n in !mates.contains { $0.slot == n } }) {
                 let mate = Mate(bot: bot, slot: slot, home: home(slot, night: night), body: LakeCharacter(bot.look, rich: false))
+                ready(mate.body)
                 stand(mate)
                 mates.append(mate)
+                warm?(mate.home)
             }
         }
     }
@@ -288,12 +316,12 @@ final class LakeWorld {
 
     /// At one character, in the top `free` points of the screen.
     func look(at id: String, free: CGFloat) {
-        if let at = place(id) { aim = Aim(x: at.x, y: 1.24, z: at.y, tall: 2.9, turn: at.x < 0 ? -0.2 : 0.08, free: Float(free)) } else { aim = Aim(x: 0, y: 1.2, z: 0, tall: 3.5, turn: -0.06, free: Float(free)) }
+        if let at = place(id) { aim = Aim(x: at.x, y: 1.24, z: at.y, tall: 2.9, wide: 1.5, turn: at.x < 0 ? -0.2 : 0.08, free: Float(free)) } else { aim = Aim(x: 0, y: 1.2, z: 0, tall: 3.5, wide: 1.5, turn: -0.06, free: Float(free)) }
     }
 
     /// Face to face, for a call.
     func face(_ id: String, free: CGFloat) {
-        if let at = place(id) { aim = Aim(x: at.x, y: 1.16, z: at.y, tall: 1.9, turn: 0, free: Float(free)) } else { aim = Aim(x: 0, y: 1.16, z: 0, tall: 2.3, turn: 0.08, free: Float(free)) }
+        if let at = place(id) { aim = Aim(x: at.x, y: 1.16, z: at.y, tall: 1.9, wide: 1.5, turn: 0, free: Float(free)) } else { aim = Aim(x: 0, y: 1.16, z: 0, tall: 2.3, wide: 1.5, turn: 0.08, free: Float(free)) }
     }
 
     private func place(_ id: String) -> SIMD2<Float>? {
@@ -312,7 +340,7 @@ final class LakeWorld {
 
     private func point() {
         let h = Float(size.height), w = Float(size.width), free = max(80, nowFree)
-        let tall = max(now.tall * h / free, (now.tall > 4 ? 2.7 : 1.5) * h / w)
+        let tall = max(now.tall * h / free, now.wide * h / w)
         let far = tall / 2 / tan(LakeLens.half), y = now.y - (h - free) / 2 / h * tall
         let target = SIMD3<Float>(now.x, y, now.z)
         let level = cos(LakeLens.lift) * far
@@ -330,10 +358,19 @@ final class LakeWorld {
         return CGPoint(x: size.width / 2 + CGFloat(simd_dot(d, right) * k), y: size.height / 2 - CGFloat(simd_dot(d, up) * k))
     }
 
+    /// Worked out here and not read from the scene, which is being drawn on another thread meanwhile.
+    private func feet(_ mate: Mate) -> SIMD3<Float> {
+        let place = Self.slots[mate.slot]
+        return SIMD3(place.at.x + place.stand.x, bob(place) + 0.075, place.at.y + place.stand.y)
+    }
+
+    /// How high a home floats now.
+    private func bob(_ place: Slot) -> Float { Self.water + (still ? 0 : 0.014 * sin((time + place.at.x * 3) * 1.25)) }
+
     /// Where someone is on the screen, `up` above their feet.
     func spot(_ id: String, up: Float) -> CGPoint {
         guard let mate = mates.first(where: { $0.bot.id == id }) else { return project(SIMD3(0, up, 0)) }
-        return project(mate.body.root.simdWorldPosition + SIMD3(0, up, 0))
+        return project(feet(mate) + SIMD3(0, up, 0))
     }
 
     /// Who is under a finger.
@@ -415,15 +452,23 @@ final class LakeWorld {
 
     private func toward(_ k: Float, _ dt: Float) -> Float { still ? 1 : 1 - exp(-k * dt) }
 
+    /// The camera starts gently, and keeps its speed when it is sent elsewhere on the way: a spring that never swings over.
     private func moveCamera(_ dt: Float) {
-        let k = toward(4.6, dt)
-        now.x += (aim.x - now.x) * k
-        now.y += (aim.y - now.y) * k
-        now.z += (aim.z - now.z) * k
-        now.tall += (aim.tall - now.tall) * k
-        now.turn += (aim.turn - now.turn) * k
-        if nowFree == 0 { nowFree = Float(size.height) }
-        nowFree += ((aim.free ?? Float(size.height)) - nowFree) * k
+        let whole = Float(size.height)
+        if nowFree == 0 { nowFree = whole }
+        let goal = SIMD8<Float>(aim.x, aim.y, aim.z, aim.tall, aim.turn, aim.free ?? whole, aim.wide, 0)
+        var at = SIMD8<Float>(now.x, now.y, now.z, now.tall, now.turn, nowFree, now.wide, 0)
+        if still { (at, speed) = (goal, .zero) } else {
+            let k: Float = 7.5, off = at - goal, push = (speed + off * k) * dt, left = exp(-k * dt)
+            at = goal + (off + push) * left
+            speed = (speed - push * k) * left
+        }
+        (now.x, now.y, now.z, now.tall, now.turn, nowFree, now.wide) = (at[0], at[1], at[2], at[3], at[4], at[5], at[6])
+        // The free part is in points, the rest in metres.
+        var off = at - goal
+        off[5] /= max(1, whole)
+        let moves = (off * off).sum() > 0.0001
+        if pace.isMoving != moves { pace.isMoving = moves }
         point()
     }
 
@@ -433,7 +478,7 @@ final class LakeWorld {
         for i in mates.indices {
             let place = Self.slots[mates[i].slot], b = still ? 0 : time + place.at.x * 3
             let home = mates[i].home, body = mates[i].body
-            home.simdPosition = SIMD3(place.at.x, Self.water + 0.014 * sin(b * 1.25), place.at.y)
+            home.simdPosition = SIMD3(place.at.x, bob(place), place.at.y)
             home.simdEulerAngles = SIMD3(0.010 * sin(b * 0.9), 0, 0.012 * sin(b * 1.25))
             let from = SIMD2(eye.x - place.at.x, eye.z - place.at.y)
             body.show(mates[i].bot.mood)
@@ -491,7 +536,7 @@ final class LakeWorld {
         gold.opacity += ((waiting == nil ? 0 : 0.95) - gold.opacity) * CGFloat(toward(6, dt))
         guard let waiting else { return }
         if let mate = mates.first(where: { $0.bot.id == waiting }) {
-            gold.simdPosition = mate.body.root.simdWorldPosition + SIMD3(0, 0.012, 0.02)
+            gold.simdPosition = feet(mate) + SIMD3(0, 0.012, 0.02)
         } else {
             gold.simdPosition = SIMD3(0, Self.water + 0.008, 0)
         }

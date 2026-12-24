@@ -9,6 +9,8 @@ struct NeedCard: View {
     @State private var card: ApprovalCard?
     @State private var cardAt = Date.distantPast
     @State private var changed = false
+    /// The computer didn't send the card.
+    @State private var failed = false
     @State private var setsUp = false
     @State private var signing = false
 
@@ -45,6 +47,11 @@ struct NeedCard: View {
                 .frame(maxWidth: .infinity, alignment: .leading).padding(12)
                 .background(Look.dangerSoft, in: .rect(cornerRadius: 12))
         }
+        if let says = card.says {
+            Text("What Heron says this does").font(.subheadline.weight(.medium))
+            CodeBox(text: says, wraps: true)
+            Text("Exactly what it asks for").font(.subheadline.weight(.medium))
+        }
         CodeBox(text: card.text, wraps: true)
         VStack(alignment: .leading, spacing: 3) {
             Text("Tool: \(card.tool)")
@@ -59,7 +66,10 @@ struct NeedCard: View {
         Text(need.summary).font(need.tool == "shell" ? .callout.monospaced() : .callout)
         if !need.detail.isEmpty && need.detail != need.summary { CodeBox(text: need.detail, wraps: true) }
         if need.tainted { outside }
-        if need.phoneMaySign {
+        if need.phoneMaySign, failed {
+            Text("Your computer didn't send all of it.").font(.subheadline).foregroundStyle(Look.ink2)
+            Button("Try again") { Task { await draw() } }.fontWeight(.semibold)
+        } else if need.phoneMaySign {
             HStack(spacing: 10) { ProgressView(); Text("Asking your computer for all of it").foregroundStyle(Look.ink2) }.font(.subheadline)
         } else if !need.phoneMayAllow {
             if model.canSign, model.approving != .on {
@@ -89,8 +99,9 @@ struct NeedCard: View {
     }
 
     private func draw() async {
+        failed = false
         guard let new = await model.card(for: need) else {
-            card = nil
+            (card, failed) = (nil, true)
             return
         }
         if let card, !card.shows(new) { changed = true }
