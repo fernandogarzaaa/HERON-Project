@@ -72,6 +72,38 @@ final class FirstRunGuideTests: XCTestCase {
         XCTAssertTrue(onboarded, "closing the window now is fine")
     }
 
+    // MARK: An API key
+
+    private static func answerKeys(_ client: PreviewCoreClient, main: Bool = true) {
+        client.interceptTeams { request in
+            switch request {
+            case .accounts:
+                Data(#"{"accounts":[],"presets":[{"id":"openai","name":"OpenAI","provider":"http","base_url":"https://api.openai.com/v1","key_page":"https://platform.openai.com/api-keys","key_starts":["sk-proj-"]}],"clis":[]}"#.utf8)
+            case .connectKey("sk-proj-1", provider: "openai", model: ""):
+                Data(#"{"account":{"id":"n","name":"ChatGPT","provider":"http","provider_name":"OpenAI","model":"two","has_key":true,"cli":false},"models":["two"],"main":\#(main)}"#.utf8)
+            default: throw CoreError.failed("That does not look like an API key.")
+            }
+        }
+    }
+
+    func testAKeyThatWorksOpensTheWayToTheFirstJob() async throws {
+        for main in [true, false] {
+            let (model, client, _) = try await makeModel()
+            Self.answerKeys(client, main: main)
+            await model.teams.load()
+            XCTAssertFalse(model.hasWorkingKey)
+            model.teams.key = "wrong"
+            await model.teams.connectKey()
+            XCTAssertFalse(model.hasWorkingKey)
+            XCTAssertNotNil(model.teams.keyError)
+            model.teams.key = "sk-proj-1"
+            await model.teams.connectKey()
+            XCTAssertTrue(model.hasWorkingKey, "also when Heron goes on with an app it already uses")
+            model.firstRun.continueWithKey()
+            XCTAssertEqual(model.firstRun.step, .job)
+        }
+    }
+
     // MARK: The first job
 
     func testAJobThatSavesAFileIsTheFirstCatch() async throws {
@@ -241,6 +273,13 @@ final class FirstRunGuideTests: XCTestCase {
         try draw("2-risks")
         model.firstRun.step = .model
         try draw("3-ai")
+        model.firstRun.useAPIKeyInstead()
+        Self.answerKeys(client)
+        await model.teams.load()
+        try draw("3-key")
+        model.teams.key = "sk-proj-1"
+        await model.teams.connectKey()
+        try draw("3-key-works")
         model.firstRun.step = .job
         try draw("4-jobs")
         model.firstJob.pick(.week)

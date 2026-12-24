@@ -115,8 +115,6 @@ public final class AppModel {
 
     public var selection: Destination = .today
     public var settingsTab: SettingsTab = .general
-    /// Set by the guide's "Use an API key instead": the API key field takes the focus when it appears.
-    public var focusAPIKeySection = false
     public private(set) var state: CoreState?
     /// True until the first bootstrap says the user is onboarded.
     public private(set) var needsFirstRun = true
@@ -428,6 +426,14 @@ public final class AppModel {
         } catch {
             // The core may be busy starting. The keys stay, and the next launch tries again.
         }
+    }
+
+    /// A key was just connected, or Heron already thinks with one. A key connected beside an AI app stays an extra
+    /// account, and Heron goes on with the app.
+    var hasWorkingKey: Bool {
+        if teams.keyNote != nil { return true }
+        guard let s = settings.settings else { return false }
+        return ["http", "anthropic"].contains(s.provider) && s.keySource != "none"
     }
 
     public func refreshState() async {

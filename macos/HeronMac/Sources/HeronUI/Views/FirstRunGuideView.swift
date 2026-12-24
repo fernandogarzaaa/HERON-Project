@@ -196,11 +196,7 @@ public struct FirstRunView: View {
                          installer: model.settings.installer)
         }
         HStack {
-            Button("Use an API key instead") {
-                model.focusAPIKeySection = true
-                store.useAPIKeyInstead()
-            }
-            .buttonStyle(HButtonStyle(.link))
+            Button("Use an API key instead") { store.useAPIKeyInstead() }.buttonStyle(HButtonStyle(.link))
             Button("Check again") { Task { await store.checkAgain() } }.buttonStyle(HButtonStyle(.link))
             Spacer()
             if store.selectedProviderID == nil {
@@ -212,18 +208,22 @@ public struct FirstRunView: View {
     }
 
     @ViewBuilder private var apiKey: some View {
-        heading("Use an API key", "Paste a key from the company's own page and choose Save, then Use. You pay that company for what Heron uses.")
-        APIKeyModelSection(model: model)
+        heading("Use an API key", "Paste a key from the company's own page. I check it and pick a good model. You pay that company for what Heron uses.")
+        if let failure = model.teams.loadError { problem(failure) }
+        KeyConnectForm(store: model.teams, mainModelChanged: {
+            await model.settings.load()
+            await model.refreshState()
+        }, titled: false)
+        .task { await model.teams.load() }
+        if model.hasWorkingKey {
+            Text("You can limit what Heron spends in Settings › Usage.").font(HeronFont.callout).foregroundStyle(theme.ink2)
+                .fixedSize(horizontal: false, vertical: true)
+        }
         HStack {
             Button("Back") { store.useAnAppInstead() }.buttonStyle(HButtonStyle(.secondary))
             Spacer()
-            Button("Continue") { store.continueWithKey() }.buttonStyle(HButtonStyle(.primary)).disabled(!keyInUse)
+            Button("Continue") { store.continueWithKey() }.buttonStyle(HButtonStyle(.primary)).disabled(!model.hasWorkingKey)
         }
-    }
-
-    private var keyInUse: Bool {
-        guard let s = model.settings.settings else { return false }
-        return s.provider == "http" && s.keySource != "none"
     }
 
     // MARK: The first job

@@ -72,7 +72,8 @@ The first time Heron opens, it takes you through five short steps.
    again. In a terminal, `heron` shows the same notice and asks y/n.
 3. **Connect an AI.** Heron finds the logged-in Claude Code or Codex on its own
    and checks its version. An app that is missing can be installed from here.
-   You can also use an API key instead.
+   You can also paste an API key instead: Heron checks it and picks a model.
+   Limit what it may spend in Settings › Usage.
 4. **Your first job.** Pick one, or type your own: plan your week, make sense of
    a folder, or write a first draft. Heron shows what it does and asks before it
    saves the result as a file in your working folder. You can skip this.
