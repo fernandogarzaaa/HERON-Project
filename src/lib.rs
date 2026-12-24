@@ -80,6 +80,7 @@ pub mod review;
 pub mod runs;
 pub mod run_diff;
 pub mod run_undo;
+pub mod license;
 pub mod risk_notice;
 pub mod sandbox;
 pub mod self_model;

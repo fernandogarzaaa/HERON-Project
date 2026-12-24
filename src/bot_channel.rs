@@ -1047,7 +1047,7 @@ impl Gateway {
             let reply = match outcome {
                 Ok(text) if text.trim().is_empty() => "(done)".to_string(),
                 Ok(text) => text,
-                Err(err) if err.chain().any(|c| c.downcast_ref::<crate::risk_notice::RiskNoticeNotAccepted>().is_some()) => "Heron isn't set up to answer yet.".to_string(),
+                Err(err) if err.chain().any(|c| c.downcast_ref::<crate::risk_notice::RiskNoticeNotAccepted>().is_some() || c.downcast_ref::<crate::license::LicenseNeeded>().is_some()) => "Heron isn't set up to answer yet.".to_string(),
                 Err(err) => {
                     // The detail can name local paths: it stays on the Mac.
                     eprintln!("HERON {}: a reply failed: {err:#}", gateway.surface.label());

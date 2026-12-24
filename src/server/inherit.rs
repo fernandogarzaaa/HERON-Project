@@ -38,9 +38,7 @@ pub(super) async fn continue_session(st: &Arc<ServerState>, key: &str, account: 
 }
 
 async fn begin(st: &Arc<ServerState>, key: &str, account: Option<&str>, turn: Turn) -> std::result::Result<Continued, ApiError> {
-    if crate::risk_notice::blocks(&st.app.store) {
-        return Err(ApiError(StatusCode::PRECONDITION_REQUIRED, "risk_notice_not_accepted".into()));
-    }
+    super::may_start(&st.app.store)?;
     let _one = STARTING.lock().await;
     let (cfg, wanted) = (st.app.cfg(), key.to_string());
     let detail = tokio::task::spawn_blocking(move || inherit::find(&cfg, &wanted)).await.map_err(anyhow::Error::from)??;
@@ -187,7 +185,7 @@ async fn watch_once(st: &Arc<ServerState>) -> Result<Option<String>> {
         store.kv_set(SINCE, &now.to_string())?;
         return Ok(None);
     };
-    if !st.app.own_background_work() || st.app.paused() || crate::risk_notice::blocks(store) || !crate::usage::Budget::now(store, &cfg).background_allowed() {
+    if !st.app.own_background_work() || st.app.paused() || crate::risk_notice::blocks(store) || crate::license::blocks(store) || !crate::usage::Budget::now(store, &cfg).background_allowed() {
         return Ok(None);
     }
     let read = cfg.clone();

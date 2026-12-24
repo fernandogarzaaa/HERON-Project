@@ -68,9 +68,7 @@ pub(super) async fn answer(st: &Arc<ServerState>, card: Card, b: Value) -> ApiRe
             if Kind::parse(&card.kind).is_none() || card.class != "run" {
                 return Err(bad("This kind of suggestion can't be approved here."));
             }
-            if crate::risk_notice::blocks(store) {
-                return Err(ApiError(StatusCode::PRECONDITION_REQUIRED, "risk_notice_not_accepted".into()));
-            }
+            super::may_start(store)?;
             // The session's own route writes the brief and picks the account. It returns the same
             // conversation when the session is already being continued.
             if card.kind == Kind::ContinueSession.as_str() {
