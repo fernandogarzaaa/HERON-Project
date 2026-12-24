@@ -423,7 +423,9 @@ async fn start_team(State(st): super::S, Json(b): Json<TeamBody>) -> std::result
     if goal.is_empty() {
         return Err(super::bad("Say what the team should do."));
     }
-    super::may_start(&st.app.store)?;
+    if crate::risk_notice::blocks(&st.app.store) {
+        return Err(super::ApiError(StatusCode::PRECONDITION_REQUIRED, "risk_notice_not_accepted".into()));
+    }
     let copy = b.copy.then(|| b.folder.as_deref().map(str::trim).filter(|f| !f.is_empty()).map(crate::permissions::expand_tilde).unwrap_or_else(|| st.app.workspace.clone()));
     let (session_id, run_id) = start(&st, goal, Some(b.members), b.roles.map(Into::into), true, copy).await.map_err(failed)?;
     Ok((StatusCode::CREATED, Json(json!({"session_id": session_id, "run_id": run_id}))))

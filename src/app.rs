@@ -1679,12 +1679,6 @@ impl App {
         if self.refuse_before_notice(job) {
             return None;
         }
-        // The same while Heron waits to be bought, except for automations: their steps that need no
-        // model still run.
-        if crate::license::blocks(&self.store) && !crate::job_opts::runs_as_automation(&job.workflow) {
-            let _ = self.store.set_schedule_result(job.id, crate::license::JOB_WAITING);
-            return None;
-        }
         let next = crate::schedule::next_run(&job.cron, chrono::Local::now());
         if crate::job_opts::JobOpts::from_stored(&job.workflow).skip_missed(job.next_run, crate::util::now_ts()) {
             let _ = self.store.advance_schedule(job.id, next);
@@ -1740,11 +1734,7 @@ impl App {
     /// Unattended work must not call the model. A subscription CLI is held. A live HTTP client is
     /// also held when the configured provider is a CLI (it must not fall through to OpenRouter) or
     /// when that HTTP endpoint has no usable API key.
-    /// While Heron waits to be bought, attended work is held too.
     pub fn blocks_unattended_model(&self, attended: bool) -> bool {
-        if crate::license::blocks(&self.store) {
-            return true;
-        }
         if attended {
             return false;
         }
@@ -1767,10 +1757,6 @@ impl App {
 
     /// What an unattended job leaves when it is held: the run says so, and the inbox has a note.
     fn note_held(&self, job: &crate::store::Schedule) -> String {
-        // The inbox is not told each time: the job says so itself.
-        if crate::license::blocks(&self.store) {
-            return crate::license::JOB_WAITING.into();
-        }
         let cfg = self.cfg();
         let provider = cfg.llm.provider.trim();
         let msg = if self.model_held(false) {
@@ -2035,9 +2021,6 @@ impl App {
 
     async fn start_job(&self, id: i64, event: Option<String>, attended: bool) -> Result<()> {
         let job = self.store.get_schedule(id).ok_or_else(|| anyhow::anyhow!("That job no longer exists."))?;
-        if !crate::job_opts::runs_as_automation(&job.workflow) {
-            crate::license::check(&self.store)?;
-        }
         if self.run_job(&job, None, event, attended).await == RunStatus::RiskNoticeNotAccepted {
             return Err(crate::risk_notice::RiskNoticeNotAccepted.into());
         }
@@ -2074,12 +2057,7 @@ impl App {
         }
         let now = crate::util::now_ts();
         let mut fired = 0;
-        let held = crate::license::blocks(&self.store);
         for job in self.store.triggers().unwrap_or_default() {
-            // Likewise while Heron waits to be bought, unless the job can work without a model.
-            if held && !crate::job_opts::runs_as_automation(&job.workflow) {
-                continue;
-            }
             if crate::intelligence::runner::trigger_task(&job).is_some() {
                 fired += crate::intelligence::runner::run_trigger(self, &job).await;
                 continue;
@@ -2723,8 +2701,6 @@ impl App {
                 if let Err(e) = self.store.maintain() {
                     eprintln!("heron: database housekeeping failed: {e:#}");
                 }
-                let store = self.store.clone();
-                tokio::spawn(async move { crate::license::refresh(&store).await });
             }
             ticks += 1;
             if !self.scheduler_tick(&mut jobs).await && !said {
@@ -2765,10 +2741,6 @@ impl App {
         for note in crate::alerts::health_notices(&self.store, crate::util::now_ts(), gap, self.paused()) {
             let _ = self.store.add_inbox(&note.title, &note.body);
             self.notify(&self.cfg(), &note.title, &note.body, note.kind, crate::alerts::priority_of(&note.title));
-        }
-        if let Some((title, body)) = crate::license::note_when_ended(&self.store) {
-            let _ = self.store.add_inbox(&title, &body);
-            self.notify_other(&self.cfg(), &title, &body);
         }
         crate::alerts::finish_tick(&self.store, crate::util::now_ts());
         true
@@ -3871,32 +3843,6 @@ mod tests {
             assert_eq!(kinds.iter().filter(|k| **k == "run_end").count(), 1, "{kinds:?}");
             assert!(mine.iter().all(|e| e.session_id == mine[0].session_id));
         }
-    }
-
-    #[tokio::test]
-    async fn jobs_wait_unclaimed_while_heron_waits_to_be_bought() {
-        let dir = tempfile::tempdir().unwrap();
-        let mut cfg = Config { home: dir.path().join("home"), ..Default::default() };
-        cfg.agent.auto_memory = false;
-        let llm = Arc::new(ScriptedLlm::new(vec![Message::assistant("Time to stretch.")]));
-        let app = Arc::new(App::assemble(cfg, dir.path().join("ws"), Store::in_memory().unwrap(), llm.clone()).await.unwrap());
-        crate::risk_notice::accept_current(&app.store).unwrap();
-        let id = app.store.add_schedule("stretch", "", "remind me to stretch", 1, "").unwrap();
-        let steps = r#"{"steps":[{"notify":{"title":"Water","text":"Drink"}}]}"#;
-        assert!(crate::job_opts::runs_as_automation(steps));
-        app.store.kv_set("test_shop", "http://127.0.0.1:1").unwrap();
-
-        assert_eq!(app.run_due_schedules().await, 0);
-        let job = app.store.get_schedule(id).unwrap();
-        assert_eq!(job.last_result.as_deref(), Some(crate::license::JOB_WAITING));
-        let err = app.run_now(id).await.unwrap_err();
-        assert!(err.downcast_ref::<crate::license::LicenseNeeded>().is_some(), "{err:#}");
-        assert!(app.blocks_unattended_model(true) && app.blocks_unattended_model(false));
-        assert!(app.store.list_sessions(10, true).unwrap().is_empty());
-
-        // Bought: the job is still due, and runs.
-        crate::license::apple_purchase(&app.store, &serde_json::from_value(json!({"transaction": "2000001"})).unwrap()).unwrap();
-        assert_eq!(app.run_due_schedules().await, 1);
     }
 
     #[tokio::test]

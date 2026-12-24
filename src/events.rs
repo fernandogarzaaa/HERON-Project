@@ -288,10 +288,6 @@ pub fn error_json(e: &anyhow::Error) -> Value {
             v["code"] = json!("risk_notice_not_accepted");
             break;
         }
-        if cause.downcast_ref::<crate::license::LicenseNeeded>().is_some() {
-            v["code"] = json!("license_needed");
-            break;
-        }
         if cause.downcast_ref::<crate::permissions::WorkspaceRefused>().is_some() {
             v["code"] = json!("workspace_refused");
             break;

@@ -109,9 +109,6 @@ fn fix(st: &Arc<ServerState>, copy: &pc::ProjectCopy, w: &Watch, base: &str, fai
     if copies::busy(st, sid) {
         return note_down(st, sid, "There is something to fix. Heron starts when this conversation is free.", false);
     }
-    if crate::license::blocks(store) {
-        return note_down(st, sid, "There is something to fix. Heron starts once it is bought.", true);
-    }
     if crate::risk_notice::blocks(store) || st.app.blocks_unattended_model(false) {
         return note_down(st, sid, "There is something to fix, but Heron may not use your model on its own. Settings has the switch for that.", true);
     }

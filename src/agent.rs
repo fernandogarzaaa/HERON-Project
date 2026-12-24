@@ -1051,10 +1051,6 @@ impl Agent {
         crate::permissions::check_workspace(&self.workspace, &self.cfg)?;
         // Before anything is written: no turn runs until the risk notice is accepted (B2).
         crate::risk_notice::check(&self.store)?;
-        // A helper works on a turn that was already let through.
-        if self.depth == 0 {
-            crate::license::check(&self.store)?;
-        }
         let before = session.messages.len();
         repair_transcript(&mut session.messages);
         if session.persist && session.messages.len() != before {

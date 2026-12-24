@@ -140,12 +140,6 @@ impl Store {
     }
 
 
-    /// When the oldest conversation still here was started.
-    pub fn first_conversation_at(&self) -> Result<Option<i64>> {
-        Ok(self.read().query_row("SELECT MIN(created_at) FROM sessions", [], |r| r.get(0))?)
-    }
-
-
     pub fn session_title(&self, id: &str) -> String {
         self.read().query_row("SELECT title FROM sessions WHERE id=?", [id], |r| r.get(0)).unwrap_or_default()
     }

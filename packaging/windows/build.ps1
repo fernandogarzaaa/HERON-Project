@@ -16,8 +16,6 @@ Copy-Item "target\release\heron.exe" "$out\heron-cli.exe"
 Copy-Item "LICENSE" "$out\LICENSE.txt"
 Copy-Item "LICENSE-APACHE" "$out\LICENSE-APACHE.txt"
 Copy-Item "THIRD_PARTY_NOTICES.md" "$out\THIRD_PARTY_NOTICES.md"
-python packaging\rust-licenses.py "$out\RUST-LICENSES.txt" x86_64-pc-windows-msvc
-if ($LASTEXITCODE -ne 0) { throw "the licenses of the Rust libraries could not be written" }
 Compress-Archive -Path "$out\*" -DestinationPath "dist\Heron-windows-x64.zip"
 Write-Host "Built dist\Heron-windows-x64.zip"
 
