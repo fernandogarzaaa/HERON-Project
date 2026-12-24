@@ -84,6 +84,7 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
     private var teamsHook: (@Sendable (TeamRequest) async throws -> Data?)?
     private var callsHook: (@Sendable (CallRequest) async throws -> Data?)?
     private var inheritHook: (@Sendable (InheritRequest) async throws -> Data?)?
+    private var showHook: (@Sendable (ShowRequest) async throws -> Data?)?
     private var copiesHook: (@Sendable (CopyRequest) async throws -> Data?)?
     private var slowProposal = false
     private var slowDrafts: [Int: IntelligenceExecution] = [:]
@@ -324,6 +325,11 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
         lock.withLock { callsHook = hook }
     }
 
+    /// Tests: answers requests about shown tasks before the preview does. Returning nil falls through to it.
+    public func interceptShow(_ hook: (@Sendable (ShowRequest) async throws -> Data?)?) {
+        lock.withLock { showHook = hook }
+    }
+
     /// Tests: answers session-inheritance requests before the preview does. Returning nil falls through to it.
     public func interceptInherit(_ hook: (@Sendable (InheritRequest) async throws -> Data?)?) {
         lock.withLock { inheritHook = hook }
@@ -408,6 +414,12 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
         if let hook = lock.withLock({ inheritHook }), let data = try await hook(request) { return data }
         guard request == .sessions else { throw CoreError.failed("The preview has no sessions from other tools.") }
         return Data(#"{"enabled":false,"days":14,"on_limit":"auto","tools":[],"sessions":[]}"#.utf8)
+    }
+
+    public func show(_ request: ShowRequest) async throws -> Data {
+        if let hook = lock.withLock({ showHook }), let data = try await hook(request) { return data }
+        guard request == .state else { throw CoreError.failed("The preview can't be shown a task.") }
+        return Data(#"{"recording":null,"learned":[],"max_minutes":10}"#.utf8)
     }
 
     public func copies(_ request: CopyRequest) async throws -> Data {

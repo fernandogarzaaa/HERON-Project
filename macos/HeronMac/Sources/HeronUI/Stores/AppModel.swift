@@ -3,9 +3,15 @@ import Observation
 import HeronCore
 
 public enum Destination: String, CaseIterable, Sendable, Identifiable, Hashable {
-    case today, chat, inbox, memory, tasks, schedules, activity, agents, office, sessions, runs, evolution, calls
+    case today, chat, inbox, memory, tasks, schedules, activity, agents, office, sessions, shown, runs, evolution, calls
     public var id: String { rawValue }
-    public var title: String { self == .sessions ? "AI sessions" : rawValue.capitalized }
+    public var title: String {
+        switch self {
+        case .sessions: "AI sessions"
+        case .shown: "Show Heron"
+        default: rawValue.capitalized
+        }
+    }
     public var symbol: String {
         switch self {
         case .today: "sun.max"
@@ -18,6 +24,7 @@ public enum Destination: String, CaseIterable, Sendable, Identifiable, Hashable 
         case .agents: "person.2"
         case .office: "building.2"
         case .sessions: "rectangle.stack"
+        case .shown: "hand.point.up.left"
         case .runs: "list.bullet.indent"
         case .evolution: "arrow.triangle.2.circlepath"
         case .calls: "video"
@@ -27,7 +34,7 @@ public enum Destination: String, CaseIterable, Sendable, Identifiable, Hashable 
     public static let everyday: [Destination] = [.today, .chat, .inbox, .memory, .tasks, .schedules]
     public static let behindTheScenes: [Destination] = allCases.filter { !everyday.contains($0) }
     /// Pages reached from the sidebar and the Go menu only.
-    private static let unnumbered: Set<Destination> = [.office, .sessions, .evolution, .calls]
+    private static let unnumbered: Set<Destination> = [.office, .sessions, .shown, .evolution, .calls]
     /// ⌘1 to ⌘9 for nine of the pages.
     public var shortcutDigit: Int? {
         guard !Self.unnumbered.contains(self) else { return nil }
@@ -80,6 +87,8 @@ public final class AppModel {
     public let office: OfficeStore
     /// Sessions other AI tools left unfinished on this Mac.
     public let inherit: InheritStore
+    /// Tasks the owner shows Heron once.
+    public let show: ShowStore
     /// Conversations with their own copy of a project.
     public let copies: CopiesStore
     /// "Always ask" rules, opened from the Activity screen.
@@ -154,7 +163,7 @@ public final class AppModel {
     ///   - link: Agent Link. Without one, the app builds it on the real camera, microphone and lock watcher, none of which
     ///     does anything until the switch is on.
     public init(client: any CoreClientProtocol, preferences: DisplayPreferences? = nil,
-                userFirstName: String? = nil, notifier: (any NotificationPosting)? = nil, watchProbe: (any WatchProbe)? = nil,
+                userFirstName: String? = nil, notifier: (any NotificationPosting)? = nil, watchProbe: (any WatchProbe)? = nil, showProbe: (any ShowProbe)? = nil,
                 audio: AudioOut? = nil, capture: (any TalkCapture)? = nil, link: AgentLinkStore? = nil,
                 urlOpener: URLOpener = URLOpener(),
                 now: @escaping () -> Date = Date.init) {
@@ -179,6 +188,7 @@ public final class AppModel {
         calls = CallsStore(client: client)
         office = OfficeStore(client: client)
         inherit = InheritStore(client: client)
+        show = ShowStore(client: client, probe: showProbe)
         copies = CopiesStore(client: client)
         askRules = AskRulesStore(client: client)
         memoryReview = MemoryReviewStore(client: client)
@@ -623,6 +633,7 @@ public final class AppModel {
             await approvals.load()
             await sortLiveApprovals()
         case .sessions: await inherit.load()
+        case .shown: await show.load()
         case .runs: await runs.load()
         case .evolution: await evolution.load()
         case .calls: await calls.load()
@@ -663,6 +674,31 @@ public final class AppModel {
         guard let id = await inherit.resume(session, account: account) else { return }
         await openConversation(id)
         await sortLiveApprovals()
+    }
+
+    /// Show Heron › Try it while I watch: opens the conversation the practice run is in.
+    public func practiseShown() async {
+        guard let id = await show.practise() else { return }
+        await openTeam(id)
+    }
+
+    /// The open conversation is the practice run of the steps being checked, and it has stopped.
+    public var asksAboutPractice: Bool {
+        selection == .chat && !chat.isRunning && chat.liveApproval == nil && show.recording?.practiceSession != nil
+            && chat.currentSessionID == show.recording?.practiceSession
+    }
+
+    /// "It worked, save it", in the practice conversation or on the page. What came of it is on the page.
+    public func saveShown() async {
+        await show.load()
+        _ = await show.save()
+        selection = .shown
+    }
+
+    /// Show Heron › Do it again.
+    public func repeatShown(_ task: LearnedTask, values: [String: String] = [:]) async {
+        guard let id = await show.run(task, values: values) else { return }
+        await openTeam(id)
     }
 
     /// Schedules › History › Open transcript. A run whose conversation was deleted has nothing to open.

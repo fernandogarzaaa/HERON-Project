@@ -14,6 +14,8 @@ public protocol CoreClientProtocol: Sendable {
     func office(_ request: OfficeRequest) async throws -> Data
     /// Sessions other AI tools keep on this Mac (`InheritRequest` names the routes).
     func inherit(_ request: InheritRequest) async throws -> Data
+    /// Showing Heron a task once (`ShowRequest` names the routes).
+    func show(_ request: ShowRequest) async throws -> Data
     /// Conversations with their own copy of a project (`CopyRequest` names the routes). Throws `CopyRefusal` when the core refuses.
     func copies(_ request: CopyRequest) async throws -> Data
     /// What the endpoint line said. `backgroundOwner == false` shows the "another Heron" banner.
@@ -329,6 +331,10 @@ public extension CoreClientProtocol {
 
     func inherit(_ request: InheritRequest) async throws -> Data {
         throw CoreError.failed("This client can't read sessions from other AI tools.")
+    }
+
+    func show(_ request: ShowRequest) async throws -> Data {
+        throw CoreError.failed("This client can't be shown a task.")
     }
 
     func copies(_ request: CopyRequest) async throws -> Data {

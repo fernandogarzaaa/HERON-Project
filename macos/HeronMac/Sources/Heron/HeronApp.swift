@@ -70,17 +70,19 @@ struct HeronApp: App {
     @State private var model: AppModel
     /// Sparkle, when this build carries a public update key (AppUpdates.swift).
     private let updates: AppUpdates?
+    private let showPill: ShowPillPanel
 
     init() {
         let runtime = Runtime()
         let poster = UserNotificationPoster()
-        let model = AppModel(client: runtime.client, notifier: poster, watchProbe: SystemWatchProbe(),
+        let model = AppModel(client: runtime.client, notifier: poster, watchProbe: SystemWatchProbe(), showProbe: SystemShowProbe(),
                              urlOpener: URLOpener { NSWorkspace.shared.open($0) })
         poster?.onOffer = { id, answer in Task { await model.answerNotification(suggestion: id, answer) } }
         runtime.start(model: model)
         TalkHotKeyInstaller.install { Task { await model.voice.toggle() } }
         _model = State(initialValue: model)
         updates = AppUpdates.startIfConfigured()
+        showPill = ShowPillPanel(store: model.show)
     }
 
     var body: some Scene {
@@ -100,7 +102,7 @@ struct HeronApp: App {
         MenuBarExtra(isInserted: Bindable(model.preferences).showMenuBarExtra) {
             MenuBarContent(model: model)
         } label: {
-            Image(nsImage: MenuBarIcon.image(waiting: model.waitingCount > 0, link: model.link.status, watching: model.watch.isWatching))
+            Image(nsImage: MenuBarIcon.image(waiting: model.waitingCount > 0, link: model.link.status, watching: model.watch.isWatching, showing: model.show.isShowing))
         }
         .menuBarExtraStyle(.window)
     }
