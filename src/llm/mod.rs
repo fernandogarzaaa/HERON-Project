@@ -4,6 +4,7 @@
 //! speaks the native Anthropic Messages API, with prompt-cache breakpoints and adaptive thinking.
 //! Streaming, tool calls, retries with backoff, and model fallback are shared.
 
+pub mod explain;
 mod anthropic;
 mod openai;
 mod retry;

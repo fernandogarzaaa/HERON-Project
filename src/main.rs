@@ -823,7 +823,7 @@ async fn repl(app: Arc<App>, mut session: Session) -> Result<()> {
             continue;
         }
         if let Err(e) = turn(&app, &agent, &mut session, input).await {
-            println!("{}", st.red(&format!("error: {e:#}")));
+            println!("{}", st.red(&format!("error: {}", heron::llm::explain::for_user(&format!("{e:#}")))));
         }
     }
     let _ = rl.save_history(&history);
@@ -1189,7 +1189,7 @@ async fn main() {
     heron::tools::dev_server::kill_all();
     heron::browser::shutdown().await; // never leave a browser running behind us
     if let Err(e) = outcome {
-        eprintln!("{}", style().red(&format!("error: {e:#}")));
+        eprintln!("{}", style().red(&format!("error: {}", heron::llm::explain::for_user(&format!("{e:#}")))));
         std::process::exit(1);
     }
 }
