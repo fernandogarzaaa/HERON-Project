@@ -167,9 +167,11 @@ struct LookEditor: View {
 }
 
 /// Any other colour. The colour panel sends a stream of colours while it is dragged; only the one it rests on is worn.
-private struct OwnColour: View {
+struct OwnColour: View {
     let title: String
     let value: String
+    /// What a named colour looks like.
+    var paint: (String) -> OfficeColor = { OfficeColor.named($0) }
     let onPick: (String) -> Void
     @State private var resting: Task<Void, Never>?
     @State private var dragged: Color?
@@ -183,7 +185,7 @@ private struct OwnColour: View {
             .onDisappear { resting?.cancel() }
     }
 
-    private var shown: Color { Color(nsColor: OfficeColor.named(value).platformColor) }
+    private var shown: Color { Color(nsColor: paint(value).platformColor) }
 
     private func choose(_ color: Color) {
         dragged = color

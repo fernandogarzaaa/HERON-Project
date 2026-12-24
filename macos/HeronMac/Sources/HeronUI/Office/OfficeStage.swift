@@ -29,11 +29,14 @@ final class OfficeStage {
     private(set) var room: OfficeRoom
     private(set) var picked: String?
     private(set) var night: Bool
+    /// The room as its owner arranged it.
+    private(set) var plan: OfficePlan
     var still: Bool { didSet { stale = true } }
     /// Something changed that has not been drawn.
     private(set) var stale = true
 
-    private var rows = 2
+    private(set) var rows = 2
+    private let marker = SCNNode()
     private var now = OfficeNow()
     private var people: [Person] = []
     private var time: Float = 0
@@ -88,11 +91,13 @@ final class OfficeStage {
     /// Bodies are there at once, for a still picture. Otherwise they are built away from the main thread and appear when ready.
     private let drawsAtOnce: Bool
 
-    init(night: Bool, still: Bool, drawsAtOnce: Bool = false) {
+    init(night: Bool, still: Bool, plan: OfficePlan? = nil, drawsAtOnce: Bool = false) {
         self.night = night
         self.drawsAtOnce = drawsAtOnce
         self.still = still
-        room = OfficeRoom(rows: 2, night: night)
+        let plan = plan ?? OfficePlanner.shared.first
+        self.plan = plan
+        room = Self.made(plan, rows: 2, night: night)
         let lens = SCNCamera()
         lens.projectionDirection = .vertical
         lens.fieldOfView = 26
@@ -116,6 +121,7 @@ final class OfficeStage {
         sun.light = light
         scene.rootNode.addChildNode(sun)
         AvatarCharacter.light(scene)
+        addMarker()
         settle()
         view = aim
         if !still { view.zoom = 0.72; view.yaw = 0.95 }
@@ -123,12 +129,20 @@ final class OfficeStage {
 
     // MARK: The room
 
+    private static func made(_ plan: OfficePlan, rows: Int, night: Bool) -> OfficeRoom {
+        if let built = OfficePlanner.shared.build(plan, rows: rows, night: night) { return OfficeRoom(built, night: night) }
+        // The first room can always be built: the script is part of the app.
+        let first = OfficePlanner.shared.first
+        guard let built = OfficePlanner.shared.build(first, rows: rows, night: night) else { fatalError("the office's own script does not run") }
+        return OfficeRoom(built, night: night)
+    }
+
     private func settle() {
         scene.rootNode.addChildNode(room.node)
         sun.light?.color = OfficeColor(night ? 0xB9CCF2 : 0xFFF3DF).platformColor
         sun.light?.intensity = CGFloat((night ? 0.9 : 1.75) / Float.pi * 1000)
-        let middle = v3(0, 0, (OfficeRoom.back + room.front) / 2)
-        sun.simdPosition = v3(5.5, 12, room.front + 3)
+        let middle = v3(0, 0, (room.bounds.z0 + room.bounds.z1) / 2)
+        sun.simdPosition = v3(5.5, 12, room.bounds.z1 + 3)
         sun.simdLook(at: middle)
         room.show(now.board)
         fit()
@@ -136,16 +150,40 @@ final class OfficeStage {
 
     private func rebuild() {
         room.node.removeFromParentNode()
-        room = OfficeRoom(rows: rows, night: night)
+        room = Self.made(plan, rows: rows, night: night)
         settle()
         for p in people {
+            let was = p.spot
+            if p.desk >= room.desks.count { p.desk = room.desks.indices.first { i in !people.contains { $0.desk == i } } ?? 0 }
             p.spot = nil
             p.path = []
-            p.body.root.removeFromParentNode()
-            p.body = makeBody(p.agent.look, id: p.id)
             furnish(p)
-            place(p)
+            // Whoever sits or stands somewhere that is still there stays, and moves along with the furniture.
+            if let was, let same = spots(for: p).first(where: { $0.key == was.key }), !people.contains(where: { $0 !== p && $0.spot == same }) {
+                p.spot = same
+                p.at = same.at
+                p.yaw = same.yaw
+            } else {
+                place(p)
+            }
         }
+        stale = true
+    }
+
+    /// Every spot that suits what an agent does now.
+    private func spots(for p: Person) -> [OfficeSpot] {
+        switch p.agent.state {
+        case .waiting: room.waits
+        case .idle, .done, .listening: room.rests + room.seats + room.desks.map(\.spot)
+        default: p.agent.team ? room.seats + [room.desks[p.desk].spot] : [room.desks[p.desk].spot]
+        }
+    }
+
+    /// Shows the room as it is arranged now.
+    func arrange(_ plan: OfficePlan) {
+        guard plan != self.plan else { return }
+        self.plan = plan
+        rebuild()
     }
 
     func setNight(_ night: Bool) {
@@ -154,12 +192,15 @@ final class OfficeStage {
         rebuild()
     }
 
+    /// How many rows of desks this many agents need.
+    static func rows(for now: OfficeNow) -> Int { max(2, (min(most, now.agents.count) + OfficeRoom.desksInARow - 1) / OfficeRoom.desksInARow) }
+
     // MARK: Who is here
 
     func update(_ next: OfficeNow) {
         now = next
         let shown = Array(next.agents.prefix(Self.most))
-        let needed = max(2, (shown.count + OfficeRoom.deskColumns.count - 1) / OfficeRoom.deskColumns.count)
+        let needed = Self.rows(for: next)
         if needed != rows {
             rows = needed
             rebuild()
@@ -218,8 +259,10 @@ final class OfficeStage {
         let desk = room.desks[p.desk], own = OfficeCharacter.trinket(p.agent.look.desk, night: night)
         own.simdPosition = desk.item
         p.lid = OfficeRoom.disc(inner: 0, outer: 0.05, OfficeColor(0x7FD6EE))
-        p.lid.simdPosition = v3(desk.screen.x, 0.87, desk.screen.y + 0.132)
-        p.lid.simdOrientation = simd_quatf(angle: 0.25, axis: v3(1, 0, 0))
+        let turn = simd_quatf(angle: desk.turn, axis: v3(0, 1, 0))
+        own.simdOrientation = turn
+        p.lid.simdPosition = desk.screen
+        p.lid.simdOrientation = turn * simd_quatf(angle: 0.25, axis: v3(1, 0, 0))
         p.lid.isHidden = true
         p.things.addChildNode(own)
         p.things.addChildNode(p.lid)
@@ -301,7 +344,7 @@ final class OfficeStage {
         stale = true
     }
 
-    private var home: SIMD3<Float> { v3(0, 0.55, (OfficeRoom.back + room.front) / 2) }
+    private var home: SIMD3<Float> { v3(0, 0.55, (room.bounds.z0 + room.bounds.z1) / 2) }
 
     func turn(yaw: Float, pitch: Float) {
         aim.yaw = min(1.35, max(-0.15, aim.yaw - yaw))
@@ -325,10 +368,11 @@ final class OfficeStage {
         var v = View()
         v.at = home
         var corners: [SIMD3<Float>] = []
-        for x in [OfficeRoom.left, OfficeRoom.right] {
-            for z in [OfficeRoom.back, room.front] {
+        let b = room.bounds
+        for x in [b.x0, b.x1] {
+            for z in [b.z0, b.z1] {
                 corners.append(v3(x, -0.3, z))
-                corners.append(v3(x, x == OfficeRoom.left || z == OfficeRoom.back ? OfficeRoom.height : 0, z))
+                corners.append(v3(x, x == b.x0 || z == b.z0 ? b.h : 0, z))
             }
         }
         base = 12
@@ -362,6 +406,11 @@ final class OfficeStage {
             eye = v.at + sideways + back * distance
         }
 
+        /// Which way something lies that is seen at x and y, from -1 to 1 inside the view.
+        func ray(_ x: Float, _ y: Float) -> SIMD3<Float> {
+            simd_normalize(right * (x * tall * aspect) + up * (y * tall) - back)
+        }
+
         var transform: simd_float4x4 {
             simd_float4x4(SIMD4(right, 0), SIMD4(up, 0), SIMD4(back, 0), SIMD4(eye, 1))
         }
@@ -371,6 +420,83 @@ final class OfficeStage {
             let d = p - eye, away = max(0.01, -simd_dot(d, back))
             return v3(simd_dot(d, right) / (away * tall * aspect), simd_dot(d, up) / (away * tall), away)
         }
+    }
+
+    // MARK: Furniture
+
+    /// A line from the eye through a point of the view, measured from its top left.
+    private func ray(through point: CGPoint) -> (eye: SIMD3<Float>, way: SIMD3<Float>) {
+        let lens = Lens(view, distance: base / view.zoom, aspect: aspect)
+        return (lens.eye, lens.ray(Float(point.x / size.width) * 2 - 1, 1 - Float(point.y / size.height) * 2))
+    }
+
+    /// The piece of furniture under a point of the view.
+    func piece(at point: CGPoint) -> String? {
+        let (eye, way) = ray(through: point), end = eye + way * 80
+        let hits = room.node.hitTestWithSegment(from: SCNVector3(eye.x, eye.y, eye.z), to: SCNVector3(end.x, end.y, end.z),
+                                                options: [SCNHitTestOption.searchMode.rawValue: SCNHitTestSearchMode.closest.rawValue])
+        var node = hits.first?.node
+        while let here = node {
+            if let name = here.name, name.hasPrefix("piece:") { return String(name.dropFirst(6)) }
+            node = here.parent
+        }
+        return nil
+    }
+
+    /// Where a point of the view is in the room: on the floor, or on the wall it points at for what hangs there.
+    func ground(at point: CGPoint, hanging: Bool) -> (place: SIMD3<Float>, wall: String?)? {
+        let (eye, way) = ray(through: point), b = room.bounds
+        func meets(_ axis: Int, _ value: Float) -> SIMD3<Float>? {
+            let far = (value - eye[axis]) / way[axis]
+            return far.isFinite && far > 0 ? eye + way * far : nil
+        }
+        if !hanging {
+            guard let floor = meets(1, 0) else { return nil }
+            return (floor, nil)
+        }
+        let left = meets(0, b.x0)
+        if let back = meets(2, b.z0), left == nil || back.x >= b.x0 { return (back, "back") }
+        guard let left else { return nil }
+        return (left, "left")
+    }
+
+    private func addMarker() {
+        let plane = SCNPlane(width: 1, height: 1), paint = OfficeLight.flat(.chosen)
+        paint.writesToDepthBuffer = false
+        paint.readsFromDepthBuffer = false
+        plane.materials = [paint]
+        marker.geometry = plane
+        marker.castsShadow = false
+        marker.opacity = 0.34
+        marker.renderingOrder = 5
+        marker.isHidden = true
+        scene.rootNode.addChildNode(marker)
+    }
+
+    /// Marks the floor or the wall a piece takes up, in red where it may not stand. nil marks nothing.
+    func mark(_ ground: [Float]?, wall: String?, refused: Bool) {
+        stale = true
+        marker.isHidden = ground?.count != 4
+        guard let g = ground, g.count == 4 else { return }
+        marker.geometry?.firstMaterial?.diffuse.contents = (refused ? OfficeColor.red : .chosen).platformColor
+        marker.simdScale = v3(g[1] - g[0], g[3] - g[2], 1)
+        let u = (g[0] + g[1]) / 2, v = (g[2] + g[3]) / 2, b = room.bounds
+        switch wall {
+        case nil:
+            marker.simdOrientation = simd_quatf(angle: -.pi / 2, axis: v3(1, 0, 0))
+            marker.simdPosition = v3(u, 0.06, v)
+        case "back"?:
+            marker.simdOrientation = simd_quatf(angle: 0, axis: v3(0, 1, 0))
+            marker.simdPosition = v3(u, v, b.z0 + 0.14)
+        default:
+            marker.simdOrientation = simd_quatf(angle: .pi / 2, axis: v3(0, 1, 0))
+            marker.simdPosition = v3(b.x0 + 0.14, v, u)
+        }
+    }
+
+    func hold(_ id: String, at place: SIMD3<Float>?, wall: String?) {
+        room.hold(id, at: place, wall: wall)
+        stale = true
     }
 
     // MARK: Time

@@ -1,4 +1,5 @@
 import SwiftUI
+import HeronAvatar
 import HeronCore
 
 /// The Office page: the agents as characters in their room, each one doing what it is really doing. A chosen agent gets a
@@ -12,11 +13,48 @@ struct OfficeView: View {
     private static let cardWidth: CGFloat = 330
 
     private var store: OfficeStore { model.office }
+    private var room: OfficeRoomStore { model.office.room }
+    private var cardWidth: CGFloat { store.picked != nil || room.isEditing ? Self.cardWidth + Spacing.s4 : 0 }
+
+    /// Set while the room is being changed: the furniture then answers to the pointer and the keys.
+    private var hands: OfficeHands? {
+        guard room.isEditing else { return nil }
+        return OfficeHands(picked: room.picked, onPick: { room.pick($0) }, onMove: { id, place, wall in
+            room.move(id, x: Double(place.x), z: Double(place.z), y: wall == nil ? nil : Double(place.y), wall: wall)
+        }, onKey: { key in
+            switch key {
+            case .left: room.nudge(-1, 0)
+            case .right: room.nudge(1, 0)
+            case .up: room.nudge(0, -1)
+            case .down: room.nudge(0, 1)
+            case .turn: room.turn()
+            case .remove: room.remove()
+            case .done: room.pick(nil)
+            }
+        })
+    }
 
     var body: some View {
         ZStack(alignment: .topTrailing) {
-            OfficeSceneView(now: store.shown.hearing(model.agents.voices), picked: store.pickedID, cardWidth: store.picked == nil ? 0 : Self.cardWidth + Spacing.s4) { store.pickedID = $0 }
-            if let agent = store.shown.hearing(model.agents.voices).agents.first(where: { $0.id == store.pickedID }) {
+            OfficeSceneView(now: store.shown.hearing(model.agents.voices), picked: store.pickedID, cardWidth: cardWidth, plan: room.plan, hands: hands) { store.pickedID = $0 }
+            if room.isEditing {
+                OfficeDecorator(room: room)
+                    .frame(width: Self.cardWidth)
+                    .padding(Spacing.s4)
+                    .transition(reduceMotion ? .opacity : .opacity.combined(with: .offset(x: 12)))
+                if let piece = room.pickedPiece {
+                    OfficePieceBar(room: room, piece: piece)
+                        .frame(maxWidth: 460)
+                        .padding(Spacing.s4)
+                        .padding(.trailing, cardWidth)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
+                }
+            } else if room.plan != nil, store.pickedID == nil {
+                Button("Change the room") { room.edit() }
+                    .buttonStyle(HButtonStyle(.secondary))
+                    .padding(Spacing.s4)
+            }
+            if !room.isEditing, let agent = store.shown.hearing(model.agents.voices).agents.first(where: { $0.id == store.pickedID }) {
                 card(agent)
                     .frame(width: Self.cardWidth)
                     .padding(Spacing.s4)
@@ -32,7 +70,8 @@ struct OfficeView: View {
             }
         }
         .animation(Motion.animation(Motion.std, reduceMotion: reduceMotion), value: store.pickedID)
-        .onExitCommand { store.pickedID = nil }
+        .animation(Motion.animation(Motion.std, reduceMotion: reduceMotion), value: room.isEditing)
+        .onExitCommand(perform: stepBack)
         .task { await store.watch() }
         // A description belongs to the agent it was written for.
         .onChange(of: store.pickedID) { store.looks.undo() }
@@ -49,6 +88,11 @@ struct OfficeView: View {
         .onChange(of: model.approvals.live) { _, live in
             if let request = answering, !live.contains(where: { $0.id == request.id }) { answering = nil }
         }
+    }
+
+    /// Escape closes one thing at a time: the chosen piece, then the panel, or the agent's card.
+    private func stepBack() {
+        if room.picked != nil { room.pick(nil) } else if room.isEditing { room.finish() } else { store.pickedID = nil }
     }
 
     // MARK: The card
