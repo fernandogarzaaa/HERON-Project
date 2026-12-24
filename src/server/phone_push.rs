@@ -138,7 +138,12 @@ async fn send(st: Arc<super::ServerState>, web: reqwest::Client, relay: url::Url
 /// Tell every phone that takes notifications.
 fn tell(st: &Arc<super::ServerState>, web: &reqwest::Client, note: Note) {
     let Some(relay) = relay(&st.app.cfg()) else { return };
-    for phone in phones::list(&st.app.store).unwrap_or_default() {
+    let all = phones::list(&st.app.store).unwrap_or_default();
+    for phone in all.clone() {
+        // Two phones of one name can't be told apart here, so then both hear it.
+        if super::signed::is_its_own_yes(&phone, &note.title, &note.body) && all.iter().filter(|p| p.name == phone.name).count() == 1 {
+            continue;
+        }
         if let Some(to) = phone.push.clone() {
             tokio::spawn(send(st.clone(), web.clone(), relay.clone(), phone, to, note.clone()));
         }
