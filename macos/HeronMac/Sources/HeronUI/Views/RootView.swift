@@ -276,7 +276,7 @@ private struct Arriving: ViewModifier {
         content
             .opacity(shown ? 1 : 0)
             .offset(y: shown || reduceMotion ? 0 : 8)
-            .onAppear { withAnimation(Motion.animation(Motion.std, reduceMotion: reduceMotion)) { arrived = true } }
+            .onAppear { withAnimation(Motion.animation(Motion.spring, reduceMotion: reduceMotion)) { arrived = true } }
     }
 }
 
@@ -465,7 +465,7 @@ struct SidebarView: View {
             if model.waitingCount > 0 {
                 Text("\(model.waitingCount)").font(HeronFont.subLabel).monospacedDigit().foregroundStyle(theme.waiting)
                     .contentTransition(.numericText())
-                    .animation(Motion.animation(Motion.std, reduceMotion: reduceMotion), value: model.waitingCount)
+                    .animation(Motion.animation(Motion.spring, reduceMotion: reduceMotion), value: model.waitingCount)
                     .padding(.horizontal, 6).padding(.vertical, 1)
                     .background(Capsule().fill(theme.waitingSoft))
             }
