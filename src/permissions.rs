@@ -621,9 +621,9 @@ impl Policy {
         if self.spoken_turn_asks(effect) {
             return Verdict::Ask;
         }
-        // 4d. A conversation that repeats a task the owner showed Heron: commands, sends and anything hard to undo ask in
-        //     every mode, once only, as 4b is. Its steps were written from words on the screen.
-        if crate::show::holds(effect, &ctx.store, &ctx.session_id) {
+        // 4d. A conversation that repeats a task the owner showed Heron: commands, sends, work set up for later and
+        //     anything hard to undo ask in every mode, once only, as 4b is. Its steps were written from words on the screen.
+        if crate::show::holds(tool, effect, &ctx.store, &ctx.session_id) {
             return Verdict::Ask;
         }
         // 5. Secrets are shown only with the user's say-so, each time. That covers

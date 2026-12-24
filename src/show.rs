@@ -10,7 +10,7 @@
 //! - there is one recording at a time. It is sealed with the key of `heron.db`, in a folder that Heron's own backups leave
 //!   out, and is deleted when the task is saved or discarded, or after a day;
 //! - saving gives no permission. A practice run counts as outside content, so every change in it asks. A conversation that
-//!   repeats a task asks before commands, sends and anything hard to undo, in every mode ([`asks_first`]).
+//!   repeats a task asks before commands, sends, later work and anything hard to undo, in every mode ([`asks_first`]).
 
 use crate::observe::{clean, Settings};
 use crate::permissions::Effect;
@@ -488,9 +488,33 @@ pub fn asks_first(store: &Store, session: &str) -> bool {
     store.kv_read(&asks_key(session)).map_or(true, |v| v.is_some())
 }
 
-/// Whether this effect asks each time here: a command, a send, or anything hard to undo, in a repeat of a learned task.
-pub fn holds(effect: Effect, store: &Store, session: &str) -> bool {
-    (effect.high() || effect.sends_out() || effect == Effect::ProcessExec) && asks_first(store, session)
+/// Work that moves to another conversation keeps the mark. An unreadable mark is an error, never a clean start.
+pub fn carry(store: &Store, from: &str, to: &str) -> Result<()> {
+    if store.kv_read(&asks_key(from))?.is_some() {
+        ask_first(store, to)?;
+    }
+    Ok(())
+}
+
+/// Conversations that work as one, such as a team's, share the mark: once one has it, all do.
+pub fn share(store: &Store, sessions: &[String]) -> Result<()> {
+    let mut marked = false;
+    for sid in sessions {
+        marked |= store.kv_read(&asks_key(sid))?.is_some();
+    }
+    if marked {
+        for sid in sessions {
+            ask_first(store, sid)?;
+        }
+    }
+    Ok(())
+}
+
+/// Whether this call asks each time here: a command, a send, anything hard to undo, or work set up for later, in a
+/// repeat of a learned task.
+pub fn holds(tool: &str, effect: Effect, store: &Store, session: &str) -> bool {
+    let asks = effect.high() || effect.sends_out() || effect == Effect::ProcessExec || crate::agents::LATER_WORK.contains(&tool);
+    asks && asks_first(store, session)
 }
 
 /// A skill is about to be read. If it is a learned task, the conversation asks from here on.

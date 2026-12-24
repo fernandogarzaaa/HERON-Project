@@ -22,7 +22,8 @@ final class SystemShowProbe: ShowProbe, @unchecked Sendable {
     /// Fields that were password fields earlier in this showing. "Show password" turns them into ordinary ones.
     private var secrets: [AXUIElement] = []
     /// The site of the element looked up last: finding it takes many questions, and most keys land where the last one did.
-    private var lastHost: (of: AXUIElement, host: String)?
+    /// Used for a second at most and under the same window title, because a page can change around an element.
+    private var lastHost: (of: AXUIElement, title: String, at: TimeInterval, host: String)?
 
     private let system: AXUIElement = {
         let el = AXUIElementCreateSystemWide()
@@ -248,7 +249,8 @@ final class SystemShowProbe: ShowProbe, @unchecked Sendable {
     /// The site of the web page around an element. Empty outside a browser, and for the browser's own fields.
     private func host(of element: AXUIElement, in window: FrontWindow) -> String {
         guard ShowLimits.isBrowser(window.bundle) else { return "" }
-        if let last = lock.withLock({ lastHost }), CFEqual(last.of, element) { return last.host }
+        let now = Self.now()
+        if let last = lock.withLock({ lastHost }), CFEqual(last.of, element), last.title == window.title, now - last.at < 1 { return last.host }
         var next: AXUIElement? = element
         var hosts: [String] = []
         for _ in 0..<40 {
@@ -262,7 +264,7 @@ final class SystemShowProbe: ShowProbe, @unchecked Sendable {
             next = Self.element(here, "AXParent")
         }
         let host = hosts.joined(separator: " ")
-        lock.withLock { lastHost = (element, host) }
+        lock.withLock { lastHost = (element, window.title, now, host) }
         return host
     }
 

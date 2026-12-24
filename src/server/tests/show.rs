@@ -31,6 +31,7 @@ async fn a_shown_task_is_checked_practised_saved_repeated_and_forgotten() {
         ScriptedLlm::tool_call("write_file", json!({"path": "costs.txt", "content": "90"})),
         Message::assistant("Step 1 is done."),
         ScriptedLlm::tool_call("shell", json!({"command": "touch paid"})),
+        ScriptedLlm::tool_call("schedule_add", json!({"when": "daily 09:00", "prompt": "Pay the bill"})),
         Message::assistant("Stopped."),
         ScriptedLlm::tool_call("use_skill", json!({"name": "file-the-power-bill"})),
         ScriptedLlm::tool_call("shell", json!({"command": "touch paid"})),
@@ -76,6 +77,11 @@ async fn a_shown_task_is_checked_practised_saved_repeated_and_forgotten() {
     let ask = live(&h).await;
     assert_eq!((ask["session_id"].as_str(), ask["tool"].as_str()), (Some(sid), Some("shell")));
     h.json("POST", "/approve", json!({"id": ask["id"], "decision": "deny"})).await;
+    // Work set up for later asks too, once only.
+    let ask = live(&h).await;
+    assert_eq!((ask["session_id"].as_str(), ask["tool"].as_str()), (Some(sid), Some("schedule_add")), "{ask}");
+    assert!(ask["always_rule"].is_null(), "{ask}");
+    h.json("POST", "/approve", json!({"id": ask["id"], "decision": "deny"})).await;
     idle(&h, sid).await;
     assert!(said(&h, sid)[0].contains("- amount: 91.10"));
     // The same when the task is asked for by name in another conversation.
@@ -103,4 +109,44 @@ async fn a_recording_can_be_discarded_and_bad_ones_are_refused() {
     assert_eq!(h.json("GET", "/show", Value::Null).await["recording"]["lines"].as_array().unwrap().len(), 2);
     assert_eq!(h.json("DELETE", "/show", Value::Null).await["recording"], Value::Null);
     assert_eq!(h.send("POST", "/show/steps", json!({"keep": [1]})).await.status, 404);
+}
+
+#[tokio::test]
+async fn a_repeat_still_asks_after_it_moves_to_another_agent() {
+    let h = harness(scripted(vec![ScriptedLlm::tool_call("shell", json!({"command": "touch paid"})), Message::assistant("Stopped.")]), true, |_| {}).await;
+    h.app.policy.set_mode(Mode::Yolo);
+    h.json("POST", "/agents", json!({"name": "Mango"})).await;
+    let first = Session::create(&h.app.store, "").unwrap().id;
+    crate::show::ask_first(&h.app.store, &first).unwrap();
+    let mut chat = h.chat(json!({"session_id": first, "message": "@Mango carry on"})).await;
+    let ask = chat.until("approval").await.pop().unwrap();
+    assert_eq!(ask["tool"], "shell");
+    let now = live(&h).await["session_id"].as_str().unwrap().to_string();
+    assert_ne!(now, first);
+    h.json("POST", "/approve", json!({"id": ask["id"], "decision": "deny"})).await;
+    chat.all().await;
+}
+
+#[tokio::test]
+async fn a_repeat_by_one_bot_asks_for_the_whole_team() {
+    let h = harness(scripted(vec![]), true, |_| {}).await;
+    h.app.policy.set_mode(Mode::Yolo);
+    let gemini = Arc::new(ScriptedLlm::new(vec![
+        Message::assistant("```team\n{\"ask\": \"Which bill?\"}\n```"),
+        ScriptedLlm::tool_call("shell", json!({"command": "touch paid"})),
+        Message::assistant("Stopped.\n```team\n{\"finish\": true}\n```"),
+    ]));
+    let [a, b] = team_accounts(&h, scripted(vec![]), gemini).await;
+    let made = h.json("POST", "/teams", json!({"goal": "Pay", "members": [{"account": a}, {"account": b}], "roles": {"lead": 1, "builder": 0, "reviewer": 1, "researcher": 1}})).await;
+    let chat = made["session_id"].as_str().unwrap();
+    assert_eq!(team_run(&h, chat).await["status"], "waiting");
+    // The other bot repeats a learned task.
+    let team = crate::team::load(&h.app.store, chat).unwrap().unwrap();
+    crate::show::ask_first(&h.app.store, &team.members[0].session).unwrap();
+    let mut run = h.chat(json!({"session_id": chat, "message": "Power"})).await;
+    let ask = run.until("approval").await.pop().unwrap();
+    assert_eq!(ask["tool"], "shell");
+    assert!([chat, &team.members[1].session].iter().all(|s| crate::show::asks_first(&h.app.store, s)));
+    h.json("POST", "/approve", json!({"id": ask["id"], "decision": "deny"})).await;
+    run.all().await;
 }
