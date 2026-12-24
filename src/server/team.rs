@@ -123,6 +123,127 @@ pub(super) fn message(st: &Arc<super::ServerState>, chat: &str, text: &str, shar
     Ok(Sse::new(futures_util::stream::iter(opening).chain(stream)).keep_alive(KeepAlive::new().interval(Duration::from_secs(15))).into_response())
 }
 
+/// How often a team may go on by itself in a day. A team whose work brings Heron down would
+/// otherwise start over, and spend, for ever.
+const RESUMES_A_DAY: usize = 3;
+
+fn resumes_key(chat: &str) -> String {
+    format!("team_resumes:{chat}")
+}
+
+/// After the owner stopped a team's run: the chat must not still say that it works.
+pub(super) fn note_stopped(st: &super::ServerState, chat: &str) {
+    // Under the lock, so a run the owner has started since is left alone.
+    let running = st.running.lock().unwrap();
+    if !running.contains_key(chat) && matches!(crate::team::load(&st.app.store, chat), Ok(Some(t)) if t.status == Status::Working) {
+        set_status(st, chat, Status::Stopped);
+    }
+}
+
+/// With "Keep working while I'm away" on, teams that were at work when Heron ended (a restart, an
+/// update, a power cut) go on. Called once, when this Heron starts and owns background work.
+pub(super) async fn resume_cut_off(st: Arc<super::ServerState>) {
+    if !st.app.cfg().agent.keep_working || st.app.paused() || crate::risk_notice::blocks(&st.app.store) {
+        return;
+    }
+    for (_, raw) in st.app.store.kv_with_prefix(crate::team::KEY).unwrap_or_default() {
+        let Ok(team) = serde_json::from_str::<Team>(&raw) else { continue };
+        if team.status != Status::Working || st.running.lock().unwrap().contains_key(&team.session) {
+            continue;
+        }
+        if let Err(e) = resume(&st, &team) {
+            eprintln!("heron: a team could not go on after the restart: {e:#}");
+        }
+    }
+}
+
+fn resume(st: &Arc<super::ServerState>, team: &Team) -> Result<()> {
+    let (store, chat) = (&st.app.store, team.session.as_str());
+    let now = crate::util::now_ts();
+    let mut times: Vec<i64> = store.kv_read(&resumes_key(chat))?.and_then(|raw| serde_json::from_str(&raw).ok()).unwrap_or_default();
+    times.retain(|t| now - t < 24 * 3600);
+    let held = team.members.iter().find(|m| held(st, m));
+    let refusal = if times.len() >= RESUMES_A_DAY {
+        Some(format!("Heron ended {} times in a day while this team was working, so the team stopped. Write a message to let it go on.", times.len() + 1))
+    } else {
+        held.map(|m| format!("Heron restarted while the team was working. {} runs on a subscription, and those wait for you unless Settings lets background work use them. Write a message to let the team go on.", m.name))
+    };
+    if let Some(why) = refusal {
+        set_status(st, chat, Status::Stopped);
+        return save_post(st, chat, &format!("**Heron**\n\n{why}"));
+    }
+    times.push(now);
+    store.kv_set(&resumes_key(chat), &serde_json::to_string(&times)?)?;
+    save_post(st, chat, "**Heron**\n\nHeron restarted while the team was working, so the team goes on from here. The last turn may be half done: check what is already there before you repeat a step.")?;
+    store.audit(chat, "team.resume", "after a restart", "", "");
+    launch(st, chat);
+    Ok(())
+}
+
+/// Whether a bot's model is a subscription login that work without the owner must not use.
+fn held(st: &super::ServerState, member: &crate::team::Member) -> bool {
+    let cfg = st.app.cfg();
+    match member.current_account() {
+        SETTINGS => crate::accounts::subscription_held(&cfg),
+        id => crate::accounts::get(&st.app.store, id).is_ok_and(|a| crate::accounts::subscription_held(&crate::accounts::config_for(&cfg, &a, None))),
+    }
+}
+
+/// A moment on two clocks. The computer's sleep moves the calendar on and not the running time.
+struct Moment {
+    running: std::time::Instant,
+    calendar: std::time::SystemTime,
+}
+
+impl Moment {
+    fn now() -> Self {
+        Moment { running: std::time::Instant::now(), calendar: std::time::SystemTime::now() }
+    }
+
+    /// Whether the computer has slept since, long enough to cut a model's connection.
+    fn slept(&self) -> bool {
+        #[cfg(test)]
+        if TEST_SLEPT.take() {
+            return true;
+        }
+        self.calendar.elapsed().unwrap_or_default().saturating_sub(self.running.elapsed()) > Duration::from_secs(60)
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// The next failed run of a team counts as cut off by sleep.
+    pub(super) static TEST_SLEPT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Waits before each new try after the computer woke: its network can take a while to come back.
+const AFTER_SLEEP: [u64; 3] = [15, 60, 180];
+/// How often one run may go on after sleep. A laptop can wake for a moment many times in a night.
+const MAX_WAKES: u32 = 20;
+
+/// The team's turns. With "Keep working while I'm away" on, an error that comes after the computer
+/// slept does not end them: the team waits for the network and goes on.
+async fn turns_through_sleep(st: &Arc<super::ServerState>, chat: &str, run_id: &str, sink: &EventSink) -> Result<String> {
+    let mut since = Moment::now();
+    let (mut wakes, mut tries) = (0, AFTER_SLEEP.len());
+    loop {
+        let error = match turns(st, chat, run_id, sink).await {
+            Ok(last) => return Ok(last),
+            Err(e) => e,
+        };
+        if !st.app.cfg().agent.keep_working || st.app.paused() {
+            return Err(error);
+        }
+        if since.slept() && wakes < MAX_WAKES {
+            (since, wakes, tries) = (Moment::now(), wakes + 1, 0);
+            say(st, chat, sink, "This computer slept while the team was working, so the team paused. It goes on now. The last turn may be half done: check what is already there before you repeat a step.")?;
+        }
+        let Some(wait) = AFTER_SLEEP.get(tries) else { return Err(error) };
+        tries += 1;
+        tokio::time::sleep(Duration::from_secs(if cfg!(test) { 0 } else { *wait })).await;
+    }
+}
+
 async fn run(st: Arc<super::ServerState>, chat: String, run_id: String) {
     use futures_util::FutureExt;
     let _running = st.app.runs.hold(&chat);
@@ -135,7 +256,7 @@ async fn run(st: Arc<super::ServerState>, chat: String, run_id: String) {
     st.app.snapshot_run(&run_id);
     // The whole team's work is one run, filed under the chat the owner sees.
     let _ = crate::runs::identify(&st.app.store, &crate::agent::turn_run_id(&run_id), &chat);
-    let turns = crate::agent::in_run(frame, turns(&st, &chat, &run_id, &sink));
+    let turns = crate::agent::in_run(frame, turns_through_sleep(&st, &chat, &run_id, &sink));
     let outcome = std::panic::AssertUnwindSafe(turns).catch_unwind().await.unwrap_or_else(|_| Err(anyhow::anyhow!("Heron hit an internal error while the team was working. Write a message to let it go on.")));
     // On success the run is already freed, under the lock that owner messages take.
     if outcome.is_err() {

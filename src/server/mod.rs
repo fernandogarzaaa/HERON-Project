@@ -311,6 +311,10 @@ async fn start_on(app: Arc<App>, listener: tokio::net::TcpListener, token: Strin
         eprintln!("heron: upgrade health check could not finish: {err:#}");
     }
     let (router, state) = build(app.clone(), token.clone(), addr.ip().is_loopback(), crate::oauth::ProviderHttp::Live, crate::install::Installs::real());
+    // Only the Heron that owns background work: another one here may be running that team now.
+    if background_owner {
+        tokio::spawn(team::resume_cut_off(state.clone()));
+    }
     tokio::spawn(inherit::watch(state));
     let task = tokio::spawn(run_server(app, listener, router));
     Ok(Started { url, port: addr.port(), token, background_owner, task })

@@ -72,6 +72,7 @@ pub(super) async fn get_settings(State(st): super::S) -> super::ApiResult {
     settings["model_context_limit"] = json!(cfg.agent.model_context_limit);
     settings["handoff_threshold"] = json!(cfg.agent.handoff_threshold);
     settings["organism_max_iterations"] = json!(cfg.agent.organism_max_iterations);
+    settings["keep_working"] = json!(cfg.agent.keep_working);
     settings["local_reviewer"] = json!(cfg.agent.local_reviewer);
     settings["wake_word"] = json!(cfg.agent.wake_word);
     settings["wake_phrase"] = json!(cfg.agent.wake_phrase);
@@ -325,6 +326,9 @@ pub(super) fn apply_settings(body: &Value, cfg: &mut Config) -> std::result::Res
             return Err(super::bad("quiet_hours must be empty or HH:MM-HH:MM, such as 22:00-07:00."));
         }
         cfg.agent.quiet_hours = v;
+    }
+    if let Some(v) = body.get("keep_working").and_then(|v| v.as_bool()) {
+        cfg.agent.keep_working = v;
     }
     if let Some(v) = body.get("local_reviewer").and_then(|v| v.as_bool()) {
         cfg.agent.local_reviewer = v;

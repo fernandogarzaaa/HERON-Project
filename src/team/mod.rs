@@ -134,8 +134,11 @@ pub struct Pick {
     pub account: Option<String>,
 }
 
+/// Where teams are kept: this, then the team chat's id.
+pub(crate) const KEY: &str = "team:";
+
 fn key(session: &str) -> String {
-    format!("team:{session}")
+    format!("{KEY}{session}")
 }
 
 /// What names a bot's voice when it is a model account and no named agent: this, then the account's id.

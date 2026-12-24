@@ -619,6 +619,8 @@ pub(super) async fn cancel(State(st): super::S, Json(b): Json<SessionBody>) -> s
     // while it waits cannot leave the run without `run_end`.
     let ended = tokio::spawn(async move {
         let _ = handle.await;
+        // A team the owner stopped must not count as one a restart cut off.
+        super::team::note_stopped(&st, &b.session_id);
         // An approval that step registered after the ones above were cleared goes too.
         let late: Vec<(String, super::PendingApproval)> = {
             let mut approvals = st.approvals.lock().unwrap();

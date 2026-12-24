@@ -108,6 +108,9 @@ private struct Panel: View {
                     if let line = model.voice.outsideLine {
                         Text(line).font(HeronFont.sub).foregroundStyle(theme.outside)
                     }
+                    if model.keepWorking.isHoldingAwake {
+                        Text("Keeping this Mac awake").font(HeronFont.sub).foregroundStyle(theme.ink2)
+                    }
                     if model.link.isOn {
                         Text("Agent Link · \(model.link.statusText)").font(HeronFont.sub).foregroundStyle(theme.ink2)
                         if let muted = model.link.mutedLine {

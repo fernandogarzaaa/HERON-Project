@@ -99,6 +99,8 @@ public final class AppModel {
     /// Agent Link: the switch, Pause, "Not now", presence and hands-free listening, and the alerts Heron says on its own.
     public let link: AgentLinkStore
     public let settings: SettingsStore
+    /// "Keep working while I'm away" (Settings › General).
+    public let keepWorking: KeepWorkingStore
     /// "Heron needs you in the browser": a run waiting for the owner on a CAPTCHA, a code, a passkey or a sign-in.
     public let browserHandoff: BrowserHandoffStore
     /// Settings › Permissions › Saved logins.
@@ -156,7 +158,7 @@ public final class AppModel {
     public init(client: any CoreClientProtocol, preferences: DisplayPreferences? = nil,
                 userFirstName: String? = nil, notifier: (any NotificationPosting)? = nil, watchProbe: (any WatchProbe)? = nil,
                 audio: AudioOut? = nil, capture: (any TalkCapture)? = nil, link: AgentLinkStore? = nil,
-                urlOpener: URLOpener = URLOpener(),
+                urlOpener: URLOpener = URLOpener(), keepWorkingSystem: (any KeepWorkingSystem)? = nil,
                 now: @escaping () -> Date = Date.init) {
         self.client = client
         self.notifier = notifier
@@ -194,6 +196,7 @@ public final class AppModel {
         voice = VoiceStore(capture: capture ?? SystemTalkCapture(shared: shared))
         self.urlOpener = urlOpener
         settings = SettingsStore(client: client)
+        keepWorking = KeepWorkingStore(client: client, system: keepWorkingSystem)
         browserHandoff = BrowserHandoffStore(client: client)
         savedLogins = SavedLoginsStore(client: client)
         settings.installer.openURL = { [urlOpener] in urlOpener.open($0) }
@@ -290,6 +293,7 @@ public final class AppModel {
         }
         await loadedPersona
         hasBootstrapped = true
+        await keepWorking.load()
         if needsFirstRun { await firstRun.load() } else { await loadAll() }
     }
 

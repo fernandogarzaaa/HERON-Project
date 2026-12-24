@@ -1,5 +1,7 @@
 # Bots that work while your computer is off
 
+If you have a Mac that can stay on, you do not need a server: see [Keep working while you are away](keep-working.md).
+
 Heron can run on a Linux server you rent or own. It is a Heron of its own, with its own agents, bot
 teams, chats and memory. It is not a copy of the one on your Mac, and the two do not share anything
 by themselves.

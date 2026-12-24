@@ -430,6 +430,9 @@ pub struct AgentConfig {
     /// Local quiet hours for the phone, `HH:MM-HH:MM`. Empty means the phone is not held.
     /// A high alert is still sent. The window may cross midnight (`22:00-07:00`).
     pub quiet_hours: String,
+    /// Keep working while the owner is away: a team that a restart or sleep cut off goes on by itself. In the
+    /// Mac app the same switch keeps the Mac awake. Off until the owner turns it on.
+    pub keep_working: bool,
     /// A local reviewer that can turn an Allow into an Ask, and cannot do the reverse.
     /// Off until the owner turns it on. It does not call a model.
     pub local_reviewer: bool,
@@ -678,6 +681,7 @@ impl Default for AgentConfig {
             watch_calendar_conflicts: false,
             watch_urgent_mail: false,
             quiet_hours: String::new(),
+            keep_working: false,
             local_reviewer: false,
             wake_word: false,
             wake_phrase: "heron".into(),
@@ -2029,6 +2033,7 @@ watch_next_meeting = false           # a note before the next event; calendar te
 watch_calendar_conflicts = false
 watch_urgent_mail = false            # a note when the subject says urgent; the message is not opened
 quiet_hours = ""                     # phone hold, HH:MM-HH:MM, may cross midnight; empty = off. High alerts still send
+keep_working = false                 # when true, a bot team that a restart or sleep cut off goes on by itself
 local_reviewer = false               # when true, an allowed change or send becomes an ask. It cannot allow more
 wake_word = false                    # opt-in. The phrase is matched on this computer and never approves
 wake_phrase = "heron"
