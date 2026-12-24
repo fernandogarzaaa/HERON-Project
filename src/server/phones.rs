@@ -309,7 +309,8 @@ async fn pair(State(st): super::S, Json(b): Json<PairBody>) -> super::ApiResult 
 
 /// Who the phone reached, and every address it may use next time.
 async fn hello(State(st): super::S, axum::Extension(phone): axum::Extension<Phone>) -> super::ApiResult {
-    Ok(Json(json!({"computer": phones::computer_name(), "version": env!("CARGO_PKG_VERSION"), "hosts": hosts(&st), "phone": phone_json(&phone), "ready": !crate::risk_notice::blocks(&st.app.store), "push_relay": super::phone_push::relay(&st.app.cfg()).map(String::from)})))
+    Ok(Json(json!({"computer": phones::computer_name(), "version": env!("CARGO_PKG_VERSION"), "hosts": hosts(&st), "phone": phone_json(&phone), "ready": !crate::risk_notice::blocks(&st.app.store), "push_relay": super::phone_push::relay(&st.app.cfg()).map(String::from),
+        "ai": crate::accounts::companies(&st.app.store, &st.app.cfg())?})))
 }
 
 /// Where this phone takes notifications: its address at the relay, and the key to seal them with.
