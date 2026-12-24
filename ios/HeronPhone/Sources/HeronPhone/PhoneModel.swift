@@ -566,6 +566,37 @@ public final class PhoneModel {
         }
     }
 
+    /// The models set up on the computer. An older Heron there has no such list, which `quietly` keeps to itself.
+    public func models(quietly: Bool = false) async -> ModelMenu? {
+        guard let link else { return nil }
+        do { return try await link.models() } catch {
+            if !quietly, isCurrent(link) { problem = Self.describe(error) }
+            return nil
+        }
+    }
+
+    /// Every model one account offers, or nil when it could not be asked.
+    public func models(of account: String) async -> [String]? {
+        guard let link else { return nil }
+        do { return try await link.models(of: account) } catch {
+            if isCurrent(link), !(error is CancellationError) { problem = Self.describe(error) }
+            return nil
+        }
+    }
+
+    /// Let a bot answer with another model. True when the computer changed it.
+    @discardableResult
+    public func switchModel(of bot: String, to pick: ModelPick) async -> Bool {
+        guard let link else { return false }
+        do {
+            try await link.switchModel(of: bot, to: pick)
+            return true
+        } catch {
+            if isCurrent(link) { problem = Self.describe(error) }
+            return false
+        }
+    }
+
     /// What a call talks to.
     var line: (any HeronLink)? { link }
 

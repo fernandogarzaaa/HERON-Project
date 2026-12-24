@@ -16,10 +16,32 @@ what it is really doing: at work, waiting for you, or at rest. Tap one to see it
 
 - **Catches.** When a job finishes, the one who did it brings it out of the water and it goes into the catch book.
   Only jobs that ran to their end count, and jobs from before are in the book without a show.
-- **Outfits.** Hats are earned at counts of finished jobs. You can also describe a new look, see it, and then
-  choose it. A look is the same at the Mac.
+- **Looks.** Open anyone and choose Change look: pick a body, colours, clothes and glasses, roll the dice, or
+  describe a look in your own words. You see it before you keep it. Hats are earned at counts of finished jobs.
+  A look is the same at the Mac.
 - Allowing or refusing something earns nothing, and a day without jobs loses nothing.
 - Vibration can be switched off in Settings, and with Reduce Motion the lake is calm.
+
+## Another place
+
+The mountain button moves everyone somewhere else: a beach, snow, a forest or a few more. Choose the time of day,
+the weather, the colours and up to three things to put there, or describe a place in your own words. A described
+place is put together from drawn parts, so once made it works without a connection. The place is kept at your
+computer. A model is asked only when you describe something.
+
+## Someone new on the team
+
+Choose Add someone, then say who you need or start from a ready-made helper. You can change everything about them
+before you add them. A bot added from the phone always asks before it changes anything, has no rules of its own, and
+can't be given more freedom from the phone. Only the Mac can do that, and only the Mac can remove a bot.
+
+## Which model answers
+
+Each bot's panel says which model it answers with. You can move a bot, or a new one, to any model that is already set
+up at your computer. Heron itself keeps the model in Settings there. The phone is sent a short name for each account,
+the names of its models and whether it is ready. It is never sent a key, an address or anything about a login, and
+it can't add an account, change one or sign in. Do that in Heron on your computer, and the phone shows it after that.
+Moving a bot changes nothing about what it may do.
 
 ## Calls
 

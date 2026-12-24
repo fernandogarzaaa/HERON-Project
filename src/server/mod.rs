@@ -15,6 +15,7 @@ mod memory;
 mod approvals;
 mod phone_push;
 mod phones;
+mod phone_models;
 mod phone_team;
 mod places;
 mod signed;

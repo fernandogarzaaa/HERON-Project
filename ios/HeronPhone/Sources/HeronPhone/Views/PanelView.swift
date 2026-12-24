@@ -7,7 +7,7 @@ import SwiftUI
 struct PanelView: View {
     enum Act {
         case close, show(LakeHome.Panel), call(String), read(String), keep(PhoneModel.Catch), readCatch(PhoneModel.Catch), wear(AgentLook, String)
-        case tryOn(AgentLook, String), keepLook(AgentLook, String), tryPlace(HeronPlace), keepPlace(HeronPlace), hire(BotDraft)
+        case tryOn(AgentLook, String), keepLook(AgentLook, String), tryPlace(HeronPlace), keepPlace(HeronPlace), hire(BotDraft, ModelPick)
     }
 
     let model: PhoneModel
@@ -43,7 +43,8 @@ struct PanelView: View {
         case .book: book
         case .everyone: everyone
         case .place: PlacePanel(model: model, show: { act(.tryPlace($0)) }, keep: { act(.keepPlace($0)) })
-        case .newBot: NewBot(model: model) { act(.hire($0)) }
+        case .newBot: NewBot(model: model) { act(.hire($0, $1)) }
+        case .mind(let id): ModelPanel(model: model, agent: id) { act(.show(.bot(id))) }
         }
     }
 
@@ -71,6 +72,7 @@ struct PanelView: View {
             }
         }
         meter(id)
+        ModelLine(model: model, agent: id) { act(.show(.mind(id))) }
         HStack(spacing: 10) {
             Button { act(.call(id)) } label: { Label("Call", systemImage: "phone") }.buttonStyle(WideButton()).disabled(model.status != .awake)
             Button { act(.show(.outfits(id))) } label: { Label("Change look", systemImage: "tshirt") }.buttonStyle(WideButton(quiet: true)).disabled(model.status != .awake)
