@@ -306,7 +306,11 @@ struct ChatView: View {
             }
         } label: {
             HStack(spacing: 4) {
-                Image(systemName: Self.symbol(for: model.agents.voices[chat.selectedAgentID]))
+                if model.agents.voices[chat.selectedAgentID] ?? .idle == .idle, let look = model.looks.look(of: chat.selectedAgentID) {
+                    AgentPortrait(look: look, size: 18)
+                } else {
+                    Image(systemName: Self.symbol(for: model.agents.voices[chat.selectedAgentID]))
+                }
                 Text(chat.selectedAgentName).lineLimit(1)
             }
             .font(HeronFont.callout)

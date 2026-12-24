@@ -490,8 +490,7 @@ pub(super) async fn run_chat_turn(st: Arc<super::ServerState>, mut session: Sess
         agent.token_limit = Some(crate::team::MAX_TOKENS);
     }
     // Connected apps' look-ups run without asking only in a turn the owner typed (`AppRules::may_look`).
-    let unasked = crate::mcp::unasked_key(&sid);
-    let _ = if turn == Turn::Typed { st.app.store.kv_delete(&unasked) } else { st.app.store.kv_set(&unasked, "1") };
+    let asked = (turn == Turn::Typed).then(|| crate::mcp::AskedTurn::begin(&sid));
     agent.takes_messages = true;
     // The frame ends before the outcome is published, so a protected-file notice reaches the stream.
     let sink = st.app.sink_for(&sid, &run_id);
@@ -499,6 +498,7 @@ pub(super) async fn run_chat_turn(st: Arc<super::ServerState>, mut session: Sess
     st.app.snapshot_run(&run_id);
     let turned = super::inherit::run_turn(&st, &agent, &mut session, &message, &sink, &run_id, matches!(turn, Turn::Typed | Turn::Spoken));
     let outcome = crate::agent::in_run(frame, turned).await;
+    drop(asked);
     if turn == Turn::PullRequest {
         // Before the conversation is free, so nothing written after this can go out with the fix.
         super::look_after::after_fix(&st, &sid, outcome.is_ok()).await;

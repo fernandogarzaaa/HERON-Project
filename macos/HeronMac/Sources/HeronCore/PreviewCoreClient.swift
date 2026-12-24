@@ -393,7 +393,14 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
 
     public func office(_ request: OfficeRequest) async throws -> Data {
         if let hook = lock.withLock({ officeHook }), let data = try await hook(request) { return data }
-        return Data(#"{"agents":[{"id":"heron","name":"Heron","look":{},"saved":true,"state":"idle","team":false,"outside":false}],"board":null}"#.utf8)
+        switch request {
+        case .now: return Data(#"{"agents":[{"id":"heron","name":"Heron","look":{},"saved":true,"state":"idle","team":false,"outside":false}],"board":null}"#.utf8)
+        case .looks: return Data(#"{"looks":[{"id":"heron","name":"Heron","look":{}}]}"#.utf8)
+        case .describe: throw CoreError.failed("The preview has no model to ask.")
+        case let .wear(agent, look):
+            let row: IntelligenceJSON = .object(["id": .string(agent), "name": .string(agent), "look": (look ?? AgentLook()).json])
+            return try JSONEncoder().encode(row)
+        }
     }
 
     public func teams(_ request: TeamRequest) async throws -> Data {
