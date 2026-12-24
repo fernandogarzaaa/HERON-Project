@@ -104,7 +104,12 @@ const TEXT_WAIT: Duration = Duration::from_secs(10);
 /// async code that reads whole pages calls [`page_text`].
 pub fn html_to_text(html: &[u8]) -> String {
     let layout = html2text::config::plain();
-    layout.dom_to_render_tree(&page_tree(html)).and_then(|tree| layout.render_to_string(tree, 100)).unwrap_or_else(|_| String::from_utf8_lossy(html).to_string())
+    let page = page_tree(html);
+    let mut text = layout.dom_to_render_tree(&page.tree).and_then(|tree| layout.render_to_string(tree, 100)).unwrap_or_else(|_| String::from_utf8_lossy(html).to_string());
+    if !page.whole {
+        text.push_str("\n[The rest of this page took too long to read and is left out.]\n");
+    }
+    text
 }
 
 /// [`html_to_text`] away from the threads that serve everything else, and with an end.
@@ -116,10 +121,18 @@ pub async fn page_text(html: Vec<u8>) -> Result<String> {
     }
 }
 
-/// A web page read in, for laying out with html2text. Every use of html2text goes through this: what is
+/// A web page read in, for laying out with html2text.
+pub struct Page {
+    pub tree: html2text::RcDom,
+    /// False when reading took too long and the end is missing. How much is missing depends on how busy
+    /// the computer was, so two such pages must not be compared.
+    pub whole: bool,
+}
+
+/// Reads a web page in. Every use of html2text goes through this: what is
 /// nested deeper than [`DEEPEST`] keeps its words, one line for each element, and loses its layout.
-pub fn page_tree(html: &[u8]) -> html2text::RcDom {
-    let tree = parse(html);
+pub fn page_tree(html: &[u8]) -> Page {
+    let (tree, whole) = parse(html, PARSE_FOR);
     let mut line_break = None;
     let mut todo = vec![(tree.document.clone(), 0)];
     while let Some((node, depth)) = todo.pop() {
@@ -146,25 +159,27 @@ pub fn page_tree(html: &[u8]) -> html2text::RcDom {
         }
         *node.children.borrow_mut() = kept;
     }
-    tree
+    Page { tree, whole }
 }
 
-fn parse(html: &[u8]) -> html2text::RcDom {
+/// The page, and whether all of it was read within `time`.
+fn parse(html: &[u8], time: Duration) -> (html2text::RcDom, bool) {
     use html5ever::tendril::TendrilSink;
     let since = Instant::now();
     let mut parser = html5ever::parse_document(html2text::RcDom::default(), Default::default()).from_utf8();
-    for part in html.chunks(4096) {
+    let mut parts = html.chunks(4096);
+    for part in parts.by_ref() {
         parser.process(part.into());
-        if since.elapsed() > PARSE_FOR {
+        if since.elapsed() > time {
             break;
         }
     }
-    parser.finish()
+    (parser.finish(), parts.next().is_none())
 }
 
 fn a_line_break() -> Option<html2text::Handle> {
     // Kept until the end: a node that is dropped empties everything below it.
-    let tree = parse(b"<br>");
+    let (tree, _) = parse(b"<br>", PARSE_FOR);
     let mut todo = vec![tree.document.clone()];
     while let Some(node) = todo.pop() {
         if matches!(&node.data, html2text::Element { name, .. } if &*name.local == "br") {
@@ -364,6 +379,15 @@ mod tests {
     }
 
     /// Runs where the stack is as small as on Heron's own threads. Running out of it would end the test program.
+    #[test]
+    fn a_page_says_when_its_end_is_missing() {
+        let page = format!("<p>first</p>{}", "<p>word</p>".repeat(2000));
+        assert!(page_tree(page.as_bytes()).whole);
+        assert!(!html_to_text(page.as_bytes()).contains("left out"));
+        assert!(!parse(page.as_bytes(), Duration::ZERO).1);
+        assert!(parse(b"<p>short</p>", Duration::ZERO).1, "nothing was left to read");
+    }
+
     #[tokio::test]
     async fn deeply_nested_pages_become_text_soon_and_safely() {
         let deep = |open: &str, close: &str| format!("<h1>Top</h1>{}bottom{}<p>After</p>", format!("{open}word ").repeat(50_000), close.repeat(50_000));
