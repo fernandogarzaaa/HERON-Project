@@ -435,9 +435,6 @@ public final class AppModel {
         }
     }
 
-    /// The first job waits until Heron is bought. Nil and "works" never hold anything: no screen may ask for money by mistake.
-    var firstJobNeedsPurchase: Bool { license.license.map { !$0.works && $0.canBuy } ?? false }
-
     /// A key was just connected, or Heron already thinks with one. A key connected beside an AI app stays an extra
     /// account, and Heron goes on with the app.
     var hasWorkingKey: Bool {
