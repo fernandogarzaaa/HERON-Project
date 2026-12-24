@@ -4,7 +4,7 @@ import Foundation
 public enum TeamRequest: Sendable, Equatable {
     case teams, team(String)
     case plan([TeamPick])
-    case start(goal: String, [TeamPick], TeamRoles?)
+    case start(goal: String, [TeamPick], TeamRoles?, copy: TeamCopy? = nil)
     case accounts, addAccount(ModelAccountDraft), removeAccount(String), checkAccount(String)
     case signIn(String, method: String), signInStatus(String), signInCode(String, String), cancelSignIn(String)
     case startSkillCheck(String), skillCheck(String)
@@ -19,9 +19,13 @@ public enum TeamRequest: Sendable, Equatable {
         case .teams: return ("GET", "/teams", nil)
         case .team(let id): return ("GET", team(id), nil)
         case .plan(let picks): return ("POST", "/teams/plan", .object(["members": .array(picks.map(\.json))]))
-        case let .start(goal, picks, roles):
+        case let .start(goal, picks, roles, copy):
             var body: [String: IntelligenceJSON] = ["goal": .string(goal), "members": .array(picks.map(\.json))]
             if let roles { body["roles"] = roles.json }
+            if let copy {
+                body["copy"] = .bool(true)
+                if let folder = copy.folder { body["folder"] = .string(folder) }
+            }
             return ("POST", "/teams", .object(body))
         case .accounts: return ("GET", "/accounts", nil)
         case .addAccount(let draft): return ("POST", "/accounts", draft.json)
@@ -35,6 +39,14 @@ public enum TeamRequest: Sendable, Equatable {
         case .skillCheck(let id): return ("GET", account(id, "/skill-check"), nil)
         }
     }
+}
+
+/// A team that works in its own copy of a project, which stays as it is until the owner brings the changes in.
+public struct TeamCopy: Sendable, Equatable {
+    /// A folder in the git project. Nil is Heron's working folder.
+    public var folder: String?
+
+    public init(folder: String? = nil) { self.folder = folder }
 }
 
 /// Who the owner puts on a team: a named agent, or a model account on its own.
@@ -340,8 +352,8 @@ public extension CoreClientProtocol {
     func team(id: String) async throws -> TeamInfo { try await teams(.team(id), as: TeamInfo.self) }
     func planTeam(_ picks: [TeamPick]) async throws -> TeamPlan { try await teams(.plan(picks), as: TeamPlan.self) }
     /// Returns the team chat's id. The run's events arrive on `events(since:)`.
-    func startTeam(goal: String, picks: [TeamPick], roles: TeamRoles?) async throws -> String {
-        try await teams(.start(goal: goal, picks, roles), as: TeamStartAnswer.self).sessionId
+    func startTeam(goal: String, picks: [TeamPick], roles: TeamRoles?, copy: TeamCopy? = nil) async throws -> String {
+        try await teams(.start(goal: goal, picks, roles, copy: copy), as: TeamStartAnswer.self).sessionId
     }
     func modelAccounts() async throws -> ModelAccounts { try await teams(.accounts, as: ModelAccounts.self) }
     func checkModelAccount(id: String) async throws -> ModelAccountCheck { try await teams(.checkAccount(id), as: ModelAccountCheck.self) }
