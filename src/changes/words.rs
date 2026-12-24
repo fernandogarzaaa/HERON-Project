@@ -1,0 +1,122 @@
+//! What the timeline says: what kind of change a call was, one plain sentence for it, and, for a
+//! change Heron can't take back, the honest reason.
+
+/// The kind of thing a tool changes. The screens pick an icon by it.
+pub fn kind_of(tool: &str) -> &'static str {
+    match tool {
+        "write_file" | "edit_file" | "create_document" | "create_slides" => "file",
+        "remember" | "forget" => "memory",
+        "task_add" | "task_update" => "task",
+        "schedule_add" | "schedule_remove" | "save_automation" => "reminder",
+        "save_skill" => "skill",
+        "update_persona" => "character",
+        "save_meeting_notes" => "notes",
+        "draft_email" => "message",
+        "shell" | "dev_server" | "vm_exec" | "vm_task" | "vm_gui" => "command",
+        crate::computers::TOOL => "command",
+        t if t.starts_with("browser_") => "web",
+        t if t.starts_with("computer_") => "app",
+        t if t.starts_with("mcp__") => "connected",
+        _ => "other",
+    }
+}
+
+/// Tools whose every real change leaves an undo record. A row of one of these without a record
+/// changed nothing (a memory that already said it, a task that was not there), or failed before it
+/// wrote, so the timeline leaves it out. `forget` is not here: it changes something and keeps no copy.
+pub fn always_recorded(tool: &str) -> bool {
+    matches!(
+        tool,
+        "write_file" | "edit_file" | "create_document" | "create_slides" | "remember" | "task_add" | "task_update" | "schedule_add" | "schedule_remove" | "save_automation" | "save_skill" | "update_persona" | "save_meeting_notes"
+    )
+}
+
+/// The app name inside `mcp__<app>__<tool>`.
+fn connected_app(tool: &str) -> Option<(&str, &str)> {
+    tool.strip_prefix("mcp__")?.split_once("__")
+}
+
+fn sends(action: &str) -> bool {
+    let a = action.to_lowercase();
+    // A saved draft was not sent.
+    !a.contains("draft") && ["send", "reply", "forward", "post_message", "publish"].iter().any(|w| a.contains(w))
+}
+
+/// Why this change can't be taken back.
+pub fn cannot(tool: &str) -> String {
+    match tool {
+        "forget" => "Heron keeps no copy of something it was asked to forget.".into(),
+        "draft_email" => "Heron opened a draft and didn't send it. Close the draft in your mail app.".into(),
+        "shell" => "Heron keeps no copy of what a command changes.".into(),
+        crate::computers::TOOL => "This ran on another computer, and Heron keeps no copy of what it changed.".into(),
+        "dev_server" => "This started or stopped a program. There is nothing to put back.".into(),
+        "vm_exec" | "vm_task" | "vm_gui" => "This happened inside the virtual machine, not on your Mac.".into(),
+        t if t.starts_with("browser_") => "This happened on a website, so it can only be reversed there.".into(),
+        t if t.starts_with("computer_") => "This happened in another app. That app's own Undo may still work.".into(),
+        t => match connected_app(t) {
+            Some((_, action)) if sends(action) => "Already sent. Heron can't unsend it.".into(),
+            Some((app, _)) => format!("This was done in {}, so it can only be reversed there.", app_name(app)),
+            None => "Heron can't take this back.".into(),
+        },
+    }
+}
+
+fn app_name(app: &str) -> String {
+    let words = app.replace(['_', '-'], " ");
+    let mut chars = words.trim().chars();
+    chars.next().map(|c| c.to_uppercase().collect::<String>() + chars.as_str()).unwrap_or_else(|| "the connected app".into())
+}
+
+fn file_name(path: &str) -> &str {
+    path.rsplit(['/', '\\']).find(|s| !s.is_empty()).unwrap_or(path)
+}
+
+/// The sentence for a file: whether Heron made it or changed it.
+pub fn file_title(path: &str, existed: bool) -> String {
+    format!("{} {}", if existed { "Changed" } else { "Created" }, file_name(path))
+}
+
+/// The sentence for a change with no saved copy, from the call's own one-line summary.
+pub fn title(tool: &str, summary: &str) -> String {
+    let what = summary.trim();
+    let with = |lead: &str, alone: &str| if what.is_empty() { alone.to_string() } else { format!("{lead} {what}") };
+    match tool {
+        "forget" => "Forgot a memory".into(),
+        "draft_email" => with("Drafted an email:", "Drafted an email"),
+        "shell" | "vm_exec" => with("Ran", "Ran a command"),
+        crate::computers::TOOL => with("On another computer:", "Worked on another computer"),
+        "dev_server" => with("Project server:", "Started or stopped the project's server"),
+        "browser_click" => with("Clicked on a website:", "Clicked on a website"),
+        "browser_type" => with("Typed on a website:", "Typed on a website"),
+        "browser_fill_login" => "Signed in on a website".into(),
+        t if t.starts_with("browser_") => with("On a website:", "Used a website"),
+        t if t.starts_with("computer_") => with("In another app:", "Used another app"),
+        t => match connected_app(t) {
+            Some((app, action)) => format!("{}: {}", app_name(app), action.replace(['_', '-'], " ")),
+            None => with(&format!("{}:", t.replace('_', " ")), &t.replace('_', " ")),
+        },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_sent_message_says_it_was_sent_and_a_draft_does_not() {
+        assert_eq!(cannot("mcp__gmail__send_email"), "Already sent. Heron can't unsend it.");
+        assert_eq!(cannot("mcp__gmail__create_draft_reply"), "This was done in Gmail, so it can only be reversed there.");
+        assert!(cannot("draft_email").contains("didn't send it"));
+        assert_eq!(title("mcp__gmail__send_email", ""), "Gmail: send email");
+    }
+
+    #[test]
+    fn every_tool_that_changes_something_has_a_reason_or_a_record() {
+        for tool in crate::tools::ToolRegistry::builtin().names() {
+            if !always_recorded(&tool) {
+                assert!(!cannot(&tool).is_empty(), "{tool}");
+            }
+            assert!(!title(&tool, "x").is_empty(), "{tool}");
+        }
+    }
+}

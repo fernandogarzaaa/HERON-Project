@@ -493,6 +493,7 @@ pub(crate) fn write_with_checkpoint(permit: &crate::capability_gate::Permit, ctx
     if let Some(run) = crate::agent::current_run() {
         run.note_checkpoint(&ctx.session_id, id)?;
     }
+    crate::changes::note_file(&ctx.store, id);
     Ok(())
 }
 
