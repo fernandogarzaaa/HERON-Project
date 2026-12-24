@@ -105,6 +105,7 @@ public final class VoiceStore {
     public private(set) var isMuted = false
 
     private let capture: any TalkCapture
+    private let watcher: any SessionWatching
     private let utterances = UtteranceBox()
     private let clock: @Sendable () -> Int64
     /// Host time Talk last heard a phrase end, or when it opened: the earliest the next phrase can have started.
@@ -138,8 +139,13 @@ public final class VoiceStore {
     /// A spoken turn started a run; its reply is read aloud when it arrives.
     public var onReplyStarted: (@MainActor (_ runID: String) -> Void)?
 
-    public init(capture: any TalkCapture = SystemTalkCapture(), clock: @escaping @Sendable () -> Int64 = { HostClock.nowMs() }) {
+    /// The screen locked, slept, or went to another user while the microphone was open. It closes right after.
+    public var onLocked: (@MainActor () -> Void)?
+
+    public init(capture: any TalkCapture = SystemTalkCapture(), watcher: (any SessionWatching)? = nil,
+                clock: @escaping @Sendable () -> Int64 = { HostClock.nowMs() }) {
         self.capture = capture
+        self.watcher = watcher ?? SystemSessionWatcher()
         self.clock = clock
     }
 
@@ -204,6 +210,11 @@ public final class VoiceStore {
                 heardUntilMs = clock()
                 echoProblem = capture.echoCancellationProblem
                 block = nil
+                watcher.start { [weak self] locked in
+                    guard let self, locked, self.microphoneIsOn else { return }
+                    self.onLocked?()
+                    if self.microphoneIsOn { self.end() }
+                }
             } catch {
                 end()
                 block = .speechUnavailable
@@ -270,6 +281,7 @@ public final class VoiceStore {
     }
 
     private func end() {
+        watcher.stop()
         capture.stop()
         if session.isOpen { _ = session.toggle() }
         microphoneIsOn = false

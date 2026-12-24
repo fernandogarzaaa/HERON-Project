@@ -1544,6 +1544,21 @@ use super::voice::MAX_SPEAK_CHARS;
     }
 
     #[tokio::test]
+    async fn a_call_leaves_typed_work_in_its_conversation_alone() {
+        let llm = Arc::new(TalksOn(ScriptedLlm::new(vec![Message::assistant("Hello.")]), Default::default()));
+        let h = harness(llm.clone(), true, |_| {}).await;
+        let sid = Session::create_talk(&h.app.store, "").unwrap().id;
+        let mut typed = h.send("POST", "/chat", json!({"message": "Tidy the notes", "session_id": sid})).await.events();
+        typed.until("text").await;
+        let mut said = utterance("talk", "How is the garden?", None);
+        said["call"] = json!(true);
+        said["session_id"] = json!(sid);
+        assert_eq!(h.send("POST", "/voice/utterance", said).await.status, 409);
+        assert!(h.app.runs.contains(&sid), "the typed work goes on");
+        assert_eq!(h.json("POST", "/cancel", json!({"session_id": sid})).await["cancelled"], json!(true));
+    }
+
+    #[tokio::test]
     async fn everyone_can_see_who_is_speaking() {
         let h = harness(scripted(vec![]), true, |_| {}).await;
         h.json("POST", "/agents", json!({"name": "Mango"})).await;

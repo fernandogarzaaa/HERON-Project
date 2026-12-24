@@ -190,6 +190,58 @@ final class CallTests: XCTestCase {
         XCTAssertNil(call.ownerLevel)
     }
 
+    func test_aCallEndsWhenTheScreenLocksAndSoDoesTalk() async throws {
+        let phone = try await phone()
+        await phone.model.startCall()
+        phone.model.call.screenLocked()
+        XCTAssertFalse(phone.model.call.isOn)
+        XCTAssertFalse(phone.capture.started, "the microphone is closed")
+        XCTAssertFalse(phone.model.audio.isSpeaking)
+        XCTAssertNotNil(phone.model.call.endedNote)
+        await phone.model.startCall()
+        XCTAssertNil(phone.model.call.endedNote)
+
+        let watcher = FakeSessionWatcher(), capture = FakeTalkCapture()
+        let voice = VoiceStore(capture: capture, watcher: watcher)
+        var locks = 0
+        voice.onLocked = { locks += 1 }
+        XCTAssertFalse(watcher.isWatching, "nothing to watch for")
+        await voice.toggle()
+        watcher.fire(locked: false)
+        XCTAssertTrue(voice.microphoneIsOn)
+        watcher.fire(locked: true)
+        XCTAssertFalse(voice.microphoneIsOn)
+        XCTAssertFalse(capture.started)
+        XCTAssertEqual(locks, 1)
+        XCTAssertFalse(watcher.isWatching)
+    }
+
+    func test_aForgottenCallHangsUp() async throws {
+        let capture = FakeTalkCapture()
+        let preview = PreviewCoreClient(endpoint: CoreEndpoint(port: 1, token: "t", backgroundOwner: true, version: "test"), now: now)
+        let audio = AudioOut(client: preview, engine: FakePlaybackEngine(), system: FakeSystemVoice())
+        var time = now
+        let call = CallStore(voice: VoiceStore(capture: capture, watcher: FakeSessionWatcher()), audio: audio, client: preview, now: { time })
+        await call.start(agent: NamedAgent.defaultID, name: "Heron")
+        await waitUntil("the hello") { preview.speakRequests.count == 2 && !audio.isSpeaking }
+        time += CallStore.quietSeconds - 1
+        call.hangUpIfQuiet()
+        XCTAssertTrue(call.isOn)
+        call.hears("Are you there")
+        time += CallStore.quietSeconds - 1
+        call.hangUpIfQuiet()
+        XCTAssertTrue(call.isOn, "somebody spoke")
+        call.answering(run: "r1", session: "talk", agent: nil)
+        time += CallStore.quietSeconds * 2
+        call.hangUpIfQuiet()
+        XCTAssertTrue(call.isOn, "the agent is still working")
+        call.ended(run: "r1")
+        time += CallStore.quietSeconds
+        call.hangUpIfQuiet()
+        XCTAssertFalse(capture.started)
+        XCTAssertNotNil(call.endedNote)
+    }
+
     // MARK: Voices
 
     func test_aVoiceIsHeardBeforeItIsSavedAndMissingOnesAreNotOffered() async throws {

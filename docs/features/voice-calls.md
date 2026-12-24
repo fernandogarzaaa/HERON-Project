@@ -12,6 +12,8 @@ out loud in its own voice, and you can cut in at any time.
 - **Mute** closes your side. **Voice** changes how the agent sounds and lets you hear it at once.
 - Escape shrinks the call to a bar, so you can use the rest of Heron. "Goodbye" or **Hang up** ends it.
   Work you asked for goes on.
+- A call also ends when the screen locks or sleeps, when another user takes over the Mac, and after
+  five minutes in which nobody speaks. Talk ends when the screen locks too.
 
 A call looks like a video call. The agent is there as its 3D character: it looks at you while you
 talk, thinks, waves when something needs your click, and its beak or mouth follows its voice. Change

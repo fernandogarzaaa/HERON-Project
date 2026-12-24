@@ -225,6 +225,7 @@ public final class AppModel {
         chat.spokenEvidence = { [weak self] phrase in await self?.link.identity.evidence(for: phrase) }
         // A Talk press or a stop command ends Heron's speech at once.
         voice.onTalkPress = { [weak voiceOut] in voiceOut?.stop() }
+        voice.onLocked = { [weak self] in self?.call.screenLocked() }
         voice.onStop = { [weak self, weak voiceOut] in
             voiceOut?.stop()
             self?.call.stopHeard()

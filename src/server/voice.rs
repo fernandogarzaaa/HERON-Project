@@ -307,14 +307,10 @@ pub(super) async fn voice_utterance(State(st): super::S, Json(body): Json<Value>
     let enrollment = crate::link::current_enrollment(&st.app.store, &st.app.cfg().home);
     let mut routed = crate::link::route_utterance(&st.app.store, &input, enrollment.as_ref(), now, link, crate::link::verdict::verdict).map_err(utterance_error)?;
     st.app.link.talked(now);
-    // On a call a new turn takes the place of the answer still being given. Only of a spoken one:
-    // work the owner typed in that conversation goes on, and this turn is told it is busy.
-    if input.manner.call {
-        let sid = routed.session.id.clone();
-        let last = routed.session.messages.iter().rfind(|m| m.role == "user").map(|m| m.text().to_string()).unwrap_or_default();
-        if crate::link::is_spoken(&st.app.store, &sid, &last) && super::chat::stop_run(&st, &sid, true).await {
-            routed.session = crate::agent::Session::load(&st.app.store, &sid)?;
-        }
+    // On a call a new turn takes the place of the spoken answer still being given. Work typed in that
+    // conversation goes on, and this turn is told it is busy.
+    if input.manner.call && super::chat::stop_run(&st, &routed.session.id, true).await {
+        routed.session = crate::agent::Session::load(&st.app.store, &routed.session.id)?;
     }
     routed.session.shared = shared;
     routed.session.manner = input.manner;
