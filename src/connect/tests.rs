@@ -149,10 +149,14 @@ async fn a_key_is_used_where_there_is_no_sign_in_and_a_wrong_one_is_forgotten() 
 #[tokio::test]
 async fn without_a_vault_only_an_app_with_no_sign_in_can_be_connected() {
     let desk = desk(false);
-    let locked = start(Options { auth: true, register: true, ..Default::default() }).await;
-    let err = desk.hub.connect(&custom(&locked), BACK).await.err().unwrap().to_string();
-    assert!(err.contains("keychain"), "{err}");
-    assert!(locked.seen.lock().unwrap().registered.is_empty());
+    // macOS and Windows always have a vault, so only Linux can refuse the app that needs one.
+    #[cfg(not(any(target_os = "macos", windows)))]
+    {
+        let locked = start(Options { auth: true, register: true, ..Default::default() }).await;
+        let err = desk.hub.connect(&custom(&locked), BACK).await.err().unwrap().to_string();
+        assert!(err.contains("keychain"), "{err}");
+        assert!(locked.seen.lock().unwrap().registered.is_empty());
+    }
     let open = start(Options::default()).await;
     assert_eq!(connected(&desk, &custom(&open)).await.id, "team-wiki");
 }

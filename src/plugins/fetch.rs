@@ -276,8 +276,10 @@ mod tests {
             assert_eq!(Place::parse(raw).unwrap(), gh("", ""), "{raw}");
         }
         assert_eq!(Place::parse("https://github.com/acme/tools/tree/main/plugins/sales").unwrap(), gh("plugins/sales", "main"));
-        assert!(matches!(Place::parse("/tmp/x.plugin").unwrap(), Place::Zip(_)));
-        assert!(matches!(Place::parse("/tmp/x").unwrap(), Place::Folder(_)));
+        // An absolute path is written differently on Windows.
+        let here = std::env::temp_dir();
+        assert!(matches!(Place::parse(here.join("x.plugin").to_str().unwrap()).unwrap(), Place::Zip(_)));
+        assert!(matches!(Place::parse(here.join("x").to_str().unwrap()).unwrap(), Place::Folder(_)));
         for bad in ["", "acme", "https://evil.example/acme/tools", "https://github.com/acme/tools/tree/main/../../x", "acme/..", "acme/tools/settings", "https://github.com/ac me/tools"] {
             assert!(Place::parse(bad).is_err(), "{bad}");
         }
