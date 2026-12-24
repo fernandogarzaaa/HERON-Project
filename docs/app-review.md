@@ -38,5 +38,5 @@ October 16, 2026. Read them again when that date on Apple's page changes.
 > Network: NSAllowsArbitraryLoads is set because the user's Mac can be at any address and makes its own certificate.
 > The app uses only HTTPS, and accepts only the certificate whose fingerprint was in the scanned code.
 >
-> Permissions: the camera scans the pairing code. The microphone and speech recognition are used on calls, and
+> Permissions: the camera scans the pairing code and takes pictures the user sends to their agents. The microphone and speech recognition are used on calls, and
 > speech is recognized on the phone. Face ID confirms approvals. Notifications are optional.
