@@ -1179,9 +1179,11 @@ use super::voice::MAX_SPEAK_CHARS;
         // One bot read something from outside: from the next turn that holds for all, and for the chat.
         let team = crate::team::load(&h.app.store, chat).unwrap().unwrap();
         h.app.store.kv_set(&format!("tainted:{}", team.members[0].session), "1").unwrap();
+        h.app.store.kv_set(&format!("egress-gate:secret-read:{}", team.members[0].session), "1").unwrap();
         h.chat(json!({"session_id": chat, "message": "Blue"})).await.all().await;
         assert_eq!(team_run(&h, chat).await["status"], "done");
         assert!([chat, &team.members[1].session].iter().all(|s| h.app.store.kv_get(&format!("tainted:{s}")).is_some()));
+        assert!([chat, &team.members[1].session].iter().all(|s| h.app.store.kv_get(&format!("egress-gate:secret-read:{s}")).is_some()), "and a credential one bot read");
         assert_eq!(h.send("DELETE", &format!("/sessions/{}", team.members[0].session), Value::Null).await.status, 400);
     }
 

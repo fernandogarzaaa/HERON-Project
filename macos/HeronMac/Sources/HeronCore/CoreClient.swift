@@ -662,6 +662,7 @@ public final class CoreClient: CoreClientProtocol, Sendable {
 
     public func usage() async throws -> UsageReport { try CoreWire.usage(try await send("GET", "/usage")) }
     public func setAxiom(_ enabled: Bool) async throws -> UsageReport { try CoreWire.usage(try await send("POST", "/usage", body: ["axiom": enabled])) }
+    public func setSpending(_ change: SpendingChange) async throws -> UsageReport { try CoreWire.usage(try await send("POST", "/usage/spending", body: change.body)) }
 
     // MARK: Sandbox
 

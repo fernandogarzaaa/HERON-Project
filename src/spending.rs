@@ -188,10 +188,10 @@ fn gauges(store: &Store, bot: &str, today: NaiveDate) -> Result<Vec<Gauge>> {
         out.push(Gauge { key: format!("{bot}:{month}"), whose: format!("{}'s", name_of(store, bot)), period: "this month", spent: store.spent(&month, Some(bot))?, limit });
     }
     if let Some(limit) = limits.day {
-        out.push(Gauge { key: format!("day:{day}"), whose: "Your total".into(), period: "today", spent: store.spent(&day, None)?, limit });
+        out.push(Gauge { key: format!("day:{day}"), whose: "your total".into(), period: "today", spent: store.spent(&day, None)?, limit });
     }
     if let Some(limit) = limits.month {
-        out.push(Gauge { key: format!("month:{month}"), whose: "Your total".into(), period: "this month", spent: store.spent(&month, None)?, limit });
+        out.push(Gauge { key: format!("month:{month}"), whose: "your total".into(), period: "this month", spent: store.spent(&month, None)?, limit });
     }
     Ok(out)
 }
@@ -246,7 +246,7 @@ fn news_on(store: &Store, bot: &str, today: NaiveDate) -> Vec<String> {
         if g.limit <= 0.0 || g.spent < g.limit * WARN_AT || store.kv_get(&key).is_some() {
             continue;
         }
-        let text = format!("{} of {} spending limit of {} for {} is used. Heron stops when it is all used.", dollars(g.spent), if g.whose == "Your total" { "your total" } else { &g.whose }, dollars(g.limit), g.period);
+        let text = format!("{} of {} spending limit of {} for {} is used. Heron stops when it is all used.", dollars(g.spent), g.whose, dollars(g.limit), g.period);
         if store.kv_set(&key, "1").is_ok() {
             let _ = store.add_inbox("Spending limit nearly used", &text);
             out.push(text);

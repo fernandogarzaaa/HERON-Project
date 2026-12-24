@@ -183,6 +183,8 @@ public protocol CoreClientProtocol: Sendable {
     func usage() async throws -> UsageReport                                // GET /api/usage
     /// Turns AXIOM, the token saver, on or off, and returns the report as the core now has it.
     func setAxiom(_ enabled: Bool) async throws -> UsageReport              // POST /api/usage
+    /// Saves the spending limits and the owner's own prices, and returns the report as the core now has it.
+    func setSpending(_ change: SpendingChange) async throws -> UsageReport  // POST /api/usage/spending
 
     // Sandbox
     func toolchain() async throws -> ToolchainStatus                         // GET /api/toolchain
@@ -313,6 +315,10 @@ public extension CoreClientProtocol {
 
     func office(_ request: OfficeRequest) async throws -> Data {
         throw CoreError.failed("This client does not have an office.")
+    }
+
+    func setSpending(_ change: SpendingChange) async throws -> UsageReport {
+        throw CoreError.failed("This client does not keep spending limits.")
     }
 
     func teams(_ request: TeamRequest) async throws -> Data {
