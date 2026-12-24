@@ -223,7 +223,7 @@ async fn turns(st: &Arc<super::ServerState>, chat: &str, run_id: &str, sink: &Ev
                 store.kv_set(&taint(sid), "1")?;
             }
         }
-        Ok(())
+        crate::egress::gate::share_secret_mark(store, &sessions)
     };
     mark(&tainted)?;
     loop {
@@ -346,6 +346,8 @@ async fn take_turn(
         session.seen_urls = seen_urls.clone();
         shared.extend(st.shared.lock().unwrap_or_else(|e| e.into_inner()).remove(&me.session).unwrap_or_default());
         session.shared = shared.clone();
+        // The owner's own team does what they asked. One HERON proposed does not count as that.
+        let _asked = (store.session_origin(&chat).as_deref() == Some("user")).then(|| crate::mcp::AskedTurn::begin(&me.session));
         let (events, flush) = bot_sink(sink, crate::team::heading(&me, &model));
         let result = agent.run_turn(&mut session, &input, &events).await;
         flush();
