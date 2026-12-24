@@ -3,6 +3,7 @@
 
 use super::{arg_str, opt_i64, schema, FnTool, ToolCtx};
 use crate::permissions::{classify_shell, Effect};
+use crate::slopguard;
 use anyhow::{Context, Result};
 use serde_json::{json, Value};
 use std::process::Stdio;
@@ -12,8 +13,62 @@ fn summary(args: &Value) -> String {
     args.get("command").and_then(|c| c.as_str()).unwrap_or("").to_string()
 }
 
-fn risk(args: &Value, _ctx: &ToolCtx) -> Effect {
-    classify_shell(&summary(args))
+/// The packages this command would install from a public registry.
+fn installs(command: &str, ctx: &ToolCtx) -> Vec<slopguard::InstallTarget> {
+    slopguard::install_targets(command, &slopguard::Local { workspace: &ctx.workspace, home: &crate::toolchain::user_home() })
+}
+
+fn risk(args: &Value, ctx: &ToolCtx) -> Effect {
+    let command = summary(args);
+    let effect = classify_shell(&command);
+    // An install fetches and runs code by a name the model chose, so it asks every time: no standing
+    // rule covers it.
+    if effect == Effect::Forbidden || installs(&command, ctx).is_empty() {
+        effect
+    } else {
+        Effect::Privileged
+    }
+}
+
+/// What the approval shows: the command, that a server keeps running, and the packages an install names.
+fn detail(args: &Value, ctx: &ToolCtx) -> String {
+    let command = summary(args);
+    let packages: Vec<String> = installs(&command, ctx).iter().map(|t| format!("{} ({})", t.name, t.registry.label())).collect();
+    let mut text = command;
+    if super::opt_bool(args, "keep_running") {
+        text.push_str("\n\nThis keeps running after the reply, until it is stopped or has not been used for 30 minutes.");
+    }
+    if !packages.is_empty() {
+        text.push_str(&format!("\n\nInstalls {}. Heron looks each one up first, and does not run the command if one does not exist.", packages.join(", ")));
+    }
+    text
+}
+
+/// Look up every package `command` would install. Refuses the command when one does not exist or
+/// cannot be checked; returns a note about the risky ones.
+async fn check_installs(command: &str, ctx: &ToolCtx) -> Result<Option<String>> {
+    let targets = installs(command, ctx);
+    let results = slopguard::check_all(&targets).await;
+    if !targets.is_empty() {
+        let (surface, agent) = crate::egress::context(&ctx.store, &ctx.session_id);
+        let mut hosts: Vec<&str> = targets.iter().map(|t| t.registry.host()).collect();
+        hosts.sort_unstable();
+        hosts.dedup();
+        for host in hosts {
+            crate::egress::record(&ctx.store, crate::egress::Note { host, surface: &surface, agent: &agent, session_id: &ctx.session_id, bytes: 0, allowed: true, approval_id: &crate::egress::current_approval_id() });
+        }
+    }
+    let results = results?;
+    for r in &results {
+        ctx.store.audit(&ctx.session_id, "slopguard", &format!("{} {}", r.registry.label(), r.name), r.verdict.label(), &r.explain());
+    }
+    let explain = |verdict| results.iter().filter(|r| r.verdict == verdict).map(|r| r.explain()).collect::<Vec<_>>().join("\n");
+    let missing = explain(slopguard::Verdict::Hallucinated);
+    if !missing.is_empty() {
+        anyhow::bail!("The command was not run, because it installs a package that does not exist. Anyone could register that name with harmful code. Check the name, and do not guess another one.\n{missing}");
+    }
+    let risky = explain(slopguard::Verdict::Suspicious);
+    Ok((!risky.is_empty()).then(|| format!("[package check] Tell the user about this package:\n{risky}")))
 }
 
 /// What the sandbox lets a command read besides the working folder: the standing `read:` rules
@@ -28,17 +83,127 @@ fn spawn_with_capability(permit: &crate::capability_gate::Permit, cmd: &mut toki
     cmd.spawn()
 }
 
+/// Run before a server's command. Its input is a pipe that only Heron holds, so it closes when Heron
+/// is gone, a crash included, and the whole process group ends then.
+const END_WITH_HERON: &str = "exec 3<&0 </dev/null; ( read -r _ <&3; kill -KILL 0 ) & exec 3<&-";
+
+/// A command that has been started, with what must stay alive while it runs.
+pub(super) struct Started {
+    pub(super) child: tokio::process::Child,
+    /// The command's network filter. It stops with this value.
+    pub(super) proxy: Option<crate::egress::EgressProxy>,
+    in_sandbox: bool,
+    sandboxed: bool,
+    scan_cut: bool,
+    toolchain: crate::toolchain::ToolchainState,
+    user_home: std::path::PathBuf,
+}
+
 async fn run(args: &Value, ctx: &ToolCtx) -> Result<String> {
     let command = arg_str(args, "command")?;
+    let package_note = check_installs(command, ctx).await?;
+    if super::opt_bool(args, "keep_running") {
+        let mut text = super::dev_server::start(command, opt_i64(args, "timeout_secs"), ctx).await?;
+        push_note(&mut text, package_note);
+        return Ok(text);
+    }
     let timeout = opt_i64(args, "timeout_secs").unwrap_or(ctx.cfg.agent.tool_timeout_secs as i64).clamp(1, 1800) as u64;
     match ctx.cfg.agent.shell_target() {
         "vm" => {
             let permit = crate::capability_gate::take(crate::capability_gate::ActionKind::VmExec, command, ctx)?;
-            return crate::vm::exec_in_vm(&permit, command, timeout, ctx).await;
+            let mut text = crate::vm::exec_in_vm(&permit, command, timeout, ctx).await?;
+            push_note(&mut text, package_note);
+            return Ok(text);
         }
         "host" => {}
         _ => anyhow::bail!("shell_backend must be \"host\" or \"vm\", so Heron will not run this on the host"),
     }
+    let Started { mut child, proxy, in_sandbox, sandboxed, scan_cut, toolchain, user_home } = start(command, ctx, None).await?;
+    let pid = child.id();
+    #[cfg(unix)]
+    let mut group = GroupGuard(pid.and_then(|p| i32::try_from(p).ok()));
+    #[cfg(unix)]
+    if let Some(pgid) = group.0 {
+        crate::journal::note_child(pgid);
+    }
+    // Keep only as much output as could ever be shown, and throw the rest away as it arrives: a command
+    // that prints without end (`cat /dev/zero`) must not be able to fill the computer's memory.
+    let keep = (ctx.cfg.agent.max_tool_output_chars * 4).clamp(64 * 1024, 4 * 1024 * 1024);
+    let stdout_pipe = child.stdout.take();
+    let stderr_pipe = child.stderr.take();
+    let collect = async {
+        let (out, err, status) = tokio::join!(read_capped(stdout_pipe, keep), read_capped(stderr_pipe, keep), child.wait());
+        status.map(|status| (out, err, status))
+    };
+    let waited = tokio::time::timeout(Duration::from_secs(timeout), collect).await;
+    let ((stdout, stdout_cut), (stderr, stderr_cut), status) = match waited {
+        Ok(r) => {
+            #[cfg(unix)]
+            group.disarm();
+            r?
+        }
+        Err(_) => {
+            #[cfg(unix)]
+            group.disarm();
+            // Kill the whole tree while the shell is still there to be found. (On Windows the tree is
+            // looked up through the shell's process id, so this has to happen before the shell is gone.)
+            if let Some(pid) = pid {
+                #[cfg(unix)]
+                crate::cli_llm::kill_group(pid);
+                #[cfg(windows)]
+                let _ = std::process::Command::new("taskkill").args(["/PID", &pid.to_string(), "/T", "/F"]).status();
+            }
+            let _ = child.kill().await;
+            let mut text = format!("[timed out after {timeout}s and was killed. For long-running work, raise timeout_secs or run it in the background.]");
+            if sandboxed {
+                push_note(&mut text, toolchain_note(ctx, &user_home, &toolchain, command).await);
+            }
+            if let Some(proxy) = proxy.as_ref() {
+                crate::egress::record_proxy(&ctx.store, &ctx.session_id, &proxy.decisions());
+            }
+            push_note(&mut text, sandbox_note(proxy.as_ref(), scan_cut));
+            push_note(&mut text, package_note);
+            return Ok(text);
+        }
+    };
+    let cut_note = |cut: bool| if cut { "\n[more output than can be kept; the rest was discarded]" } else { "" };
+    let stdout = format!("{}{}", String::from_utf8_lossy(&stdout), cut_note(stdout_cut));
+    let stderr = format!("{}{}", String::from_utf8_lossy(&stderr), cut_note(stderr_cut));
+    let mut text = String::new();
+    if !stdout.trim().is_empty() {
+        text.push_str(stdout.trim_end());
+    }
+    if !stderr.trim().is_empty() {
+        if !text.is_empty() {
+            text.push('\n');
+        }
+        text.push_str("[stderr]\n");
+        text.push_str(stderr.trim_end());
+    }
+    let code = status.code().unwrap_or(-1);
+    if code != 0 {
+        text.push_str(&format!("\n[exit code {code}]"));
+        if in_sandbox && crate::sandbox::looks_denied(&text) {
+            text.push('\n');
+            text.push_str(crate::sandbox::DENIED_HINT);
+        }
+    } else if text.is_empty() {
+        text.push_str("(no output, exit code 0)");
+    }
+    if sandboxed {
+        push_note(&mut text, toolchain_note(ctx, &user_home, &toolchain, command).await);
+    }
+    if let Some(proxy) = proxy.as_ref() {
+        crate::egress::record_proxy(&ctx.store, &ctx.session_id, &proxy.decisions());
+    }
+    push_note(&mut text, sandbox_note(proxy.as_ref(), scan_cut));
+    push_note(&mut text, package_note);
+    Ok(text)
+}
+
+/// Start `command` in the working folder, inside the sandbox and with the environment every command
+/// gets. `port` is for a server that keeps running: it is told its port, and it ends with Heron.
+pub(super) async fn start(command: &str, ctx: &ToolCtx, port: Option<u16>) -> Result<Started> {
     // Windows: PowerShell, falling back to cmd.exe on systems without it. Elsewhere: bash, falling back to sh.
     #[cfg(windows)]
     let candidates: [(&str, &[&str]); 2] = [("powershell.exe", &["-NoProfile", "-NonInteractive", "-Command"]), ("cmd.exe", &["/C"])];
@@ -101,7 +266,12 @@ async fn run(args: &Value, ctx: &ToolCtx) -> Result<String> {
             }
             None => tokio::process::Command::new(shell),
         };
-        cmd.args(flags).arg(command).current_dir(&ctx.workspace).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
+        let name = shell.rsplit(['/', '\\']).next().unwrap_or("");
+        let (line, stdin) = match port {
+            Some(_) if matches!(name, "bash" | "sh" | "zsh" | "dash") => (std::borrow::Cow::Owned(format!("{END_WITH_HERON}\n{command}")), Stdio::piped()),
+            _ => (std::borrow::Cow::Borrowed(command), Stdio::null()),
+        };
+        cmd.args(flags).arg(line.as_ref()).current_dir(&ctx.workspace).stdin(stdin).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
         // Start from nothing and hand over only what is on the list: a command should not be able to
         // read (or send away) every token and key that happens to be in the user's environment.
         cmd.env_clear();
@@ -117,6 +287,9 @@ async fn run(args: &Value, ctx: &ToolCtx) -> Result<String> {
         if let Some(proxy) = &proxy {
             cmd.envs(crate::egress::proxy_env(proxy.port));
         }
+        if let Some(port) = port {
+            cmd.env("PORT", port.to_string()).env("BROWSER", "none");
+        }
         #[cfg(unix)]
         cmd.process_group(0); // so a timeout kills the whole process tree, not just the shell
         match spawn_with_capability(&permit, &mut cmd) {
@@ -127,88 +300,11 @@ async fn run(args: &Value, ctx: &ToolCtx) -> Result<String> {
             Err(e) => last_err = Some(e),
         }
     }
-    let mut child = match spawned {
+    let child = match spawned {
         Some(c) => c,
         None => return Err(last_err.map(anyhow::Error::from).unwrap_or_else(|| anyhow::anyhow!("no shell available"))).context("could not start a shell"),
     };
-    let pid = child.id();
-    #[cfg(unix)]
-    let mut group = GroupGuard(pid.and_then(|p| i32::try_from(p).ok()));
-    #[cfg(unix)]
-    if let Some(pgid) = group.0 {
-        crate::journal::note_child(pgid);
-    }
-    // Keep only as much output as could ever be shown, and throw the rest away as it arrives: a command
-    // that prints without end (`cat /dev/zero`) must not be able to fill the computer's memory.
-    let keep = (ctx.cfg.agent.max_tool_output_chars * 4).clamp(64 * 1024, 4 * 1024 * 1024);
-    let stdout_pipe = child.stdout.take();
-    let stderr_pipe = child.stderr.take();
-    let collect = async {
-        let (out, err, status) = tokio::join!(read_capped(stdout_pipe, keep), read_capped(stderr_pipe, keep), child.wait());
-        status.map(|status| (out, err, status))
-    };
-    let waited = tokio::time::timeout(Duration::from_secs(timeout), collect).await;
-    let ((stdout, stdout_cut), (stderr, stderr_cut), status) = match waited {
-        Ok(r) => {
-            #[cfg(unix)]
-            group.disarm();
-            r?
-        }
-        Err(_) => {
-            #[cfg(unix)]
-            group.disarm();
-            // Kill the whole tree while the shell is still there to be found. (On Windows the tree is
-            // looked up through the shell's process id, so this has to happen before the shell is gone.)
-            if let Some(pid) = pid {
-                #[cfg(unix)]
-                crate::cli_llm::kill_group(pid);
-                #[cfg(windows)]
-                let _ = std::process::Command::new("taskkill").args(["/PID", &pid.to_string(), "/T", "/F"]).status();
-            }
-            let _ = child.kill().await;
-            let mut text = format!("[timed out after {timeout}s and was killed. For long-running work, raise timeout_secs or run it in the background.]");
-            if sandboxed {
-                push_note(&mut text, toolchain_note(ctx, &user_home, &toolchain, command).await);
-            }
-            if let Some(proxy) = proxy.as_ref() {
-                crate::egress::record_proxy(&ctx.store, &ctx.session_id, &proxy.decisions());
-            }
-            push_note(&mut text, sandbox_note(proxy.as_ref(), scan_cut));
-            return Ok(text);
-        }
-    };
-    let cut_note = |cut: bool| if cut { "\n[more output than can be kept; the rest was discarded]" } else { "" };
-    let stdout = format!("{}{}", String::from_utf8_lossy(&stdout), cut_note(stdout_cut));
-    let stderr = format!("{}{}", String::from_utf8_lossy(&stderr), cut_note(stderr_cut));
-    let mut text = String::new();
-    if !stdout.trim().is_empty() {
-        text.push_str(stdout.trim_end());
-    }
-    if !stderr.trim().is_empty() {
-        if !text.is_empty() {
-            text.push('\n');
-        }
-        text.push_str("[stderr]\n");
-        text.push_str(stderr.trim_end());
-    }
-    let code = status.code().unwrap_or(-1);
-    if code != 0 {
-        text.push_str(&format!("\n[exit code {code}]"));
-        if sandbox.is_some() && crate::sandbox::looks_denied(&text) {
-            text.push('\n');
-            text.push_str(crate::sandbox::DENIED_HINT);
-        }
-    } else if text.is_empty() {
-        text.push_str("(no output, exit code 0)");
-    }
-    if sandboxed {
-        push_note(&mut text, toolchain_note(ctx, &user_home, &toolchain, command).await);
-    }
-    if let Some(proxy) = proxy.as_ref() {
-        crate::egress::record_proxy(&ctx.store, &ctx.session_id, &proxy.decisions());
-    }
-    push_note(&mut text, sandbox_note(proxy.as_ref(), scan_cut));
-    Ok(text)
+    Ok(Started { child, proxy, in_sandbox: sandbox.is_some(), sandboxed, scan_cut, toolchain, user_home })
 }
 
 /// Shown when the egress proxy can't start: the command is refused rather than run unfiltered.
@@ -334,7 +430,7 @@ pub(crate) fn env_allowed(name: &str, value: &str, extra: &[String], model_key: 
 /// Read a pipe to its end, keeping at most `keep` bytes. Reading continues past that point (the bytes
 /// are dropped) so the command is never left blocked on a full pipe. Returns what was kept and whether
 /// anything was dropped.
-async fn read_capped<R: tokio::io::AsyncRead + Unpin>(pipe: Option<R>, keep: usize) -> (Vec<u8>, bool) {
+pub(crate) async fn read_capped<R: tokio::io::AsyncRead + Unpin>(pipe: Option<R>, keep: usize) -> (Vec<u8>, bool) {
     use tokio::io::AsyncReadExt;
     let mut kept = Vec::new();
     let mut dropped = false;
@@ -357,10 +453,10 @@ pub fn tools() -> Vec<FnTool> {
     vec![FnTool {
         name: "shell",
         description: if cfg!(windows) { "Run a PowerShell command in the workspace directory and return its output and exit code. Use for builds, tests, git, scripts, and system tasks. Commands are non-interactive (no stdin)." } else { "Run a bash command in the workspace directory and return its output and exit code. Use for builds, tests, git, scripts, and system tasks. Commands are non-interactive (no stdin)." },
-        parameters: schema(json!({"command": {"type": "string"}, "timeout_secs": {"type": "integer", "description": "Default 120, max 1800"}}), &["command"]),
+        parameters: schema(json!({"command": {"type": "string"}, "timeout_secs": {"type": "integer", "description": "Default 120, max 1800"}, "keep_running": {"type": "boolean", "description": "For a development server: start it, wait until it answers, and leave it running. Heron puts a free port in the PORT variable; pass it on if the program does not read it (npm run dev -- --port $PORT). Then look at it with page_check"}}), &["command"]),
         summary,
         risk,
-        detail: None,
+        detail: Some(detail),
         untrusted: false,
         target: None,
         run: |a, c| Box::pin(run(a, c)),
@@ -492,6 +588,68 @@ pub(crate) mod tests {
             assert!(outside.join("y.txt").exists());
         }
         std::fs::remove_dir_all(&outside).unwrap();
+    }
+
+    /// A stand-in registry that knows `real-lib` and `shady-lib`, and the paths it was asked for.
+    async fn registry() -> (String, Arc<std::sync::Mutex<Vec<String>>>) {
+        let asked = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let seen = asked.clone();
+        let answer = move |uri: axum::http::Uri| {
+            seen.lock().unwrap().push(uri.path().to_string());
+            let body = match uri.path().rsplit('/').next().unwrap() {
+                "real-lib" => Some(json!({"downloads": 5_000_000})),
+                "shady-lib" if uri.path().starts_with("/downloads") => Some(json!({"downloads": 3})),
+                "shady-lib" => Some(json!({"versions": {"0.0.1": {}}, "time": {"created": chrono::Utc::now().to_rfc3339()}})),
+                _ => None,
+            };
+            async move { body.map(axum::Json).ok_or(axum::http::StatusCode::NOT_FOUND) }
+        };
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, axum::Router::new().fallback(answer)).await });
+        (base, asked)
+    }
+
+    #[tokio::test]
+    async fn an_install_of_a_package_that_does_not_exist_never_runs() {
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = test_ctx(&Config::default(), dir.path(), "s");
+        let (base, asked) = registry().await;
+        // `ran` would exist if any part of the command had run.
+        let command = "touch ran; npm install invented-lib > log 2>&1";
+        let args = json!({"command": command});
+        assert_eq!(risk(&args, &ctx), Effect::Privileged, "an install asks every time");
+        let shown = (tools()[0].detail.unwrap())(&json!({"command": args["command"], "keep_running": true}), &ctx);
+        assert!(shown.contains("Installs invented-lib (npm)") && shown.contains("This keeps running"), "{shown}");
+        let refused = slopguard::TEST_BASE.scope(base, run(&args, &ctx)).await.unwrap_err().to_string();
+        assert!(refused.contains("does not exist") && refused.contains("HALLUCINATED invented-lib on npm"), "{refused}");
+        assert!(!dir.path().join("ran").exists());
+        assert!(asked.lock().unwrap().iter().all(|p| p.ends_with("/invented-lib")), "{asked:?}");
+        let audit = ctx.store.audit_log(5).unwrap();
+        assert!(format!("{audit:?}").contains("HALLUCINATED"), "{audit:?}");
+    }
+
+    #[tokio::test]
+    async fn risky_packages_are_named_and_known_ones_pass_quietly() {
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = test_ctx(&Config::default(), dir.path(), "s");
+        let (base, _) = registry().await;
+        let check = |command: &'static str| slopguard::TEST_BASE.scope(base.clone(), check_installs(command, &ctx));
+        assert_eq!(check("npm i real-lib express").await.unwrap(), None);
+        let note = check("npm i real-lib shady-lib").await.unwrap().unwrap();
+        assert!(note.contains("SUSPICIOUS shady-lib") && !note.contains("real-lib"), "{note}");
+        assert_eq!(check("ls").await.unwrap(), None);
+    }
+
+    #[tokio::test]
+    async fn an_unreachable_registry_stops_the_install() {
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = test_ctx(&Config::default(), dir.path(), "s");
+        let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap();
+        let base = format!("http://{closed}");
+        let refused = slopguard::TEST_BASE.scope(base.clone(), check_installs("pip install some-lib", &ctx)).await.unwrap_err().to_string();
+        assert!(refused.contains("some-lib could not be checked on PyPI"), "{refused}");
+        assert_eq!(slopguard::TEST_BASE.scope(base, check_installs("pip install requests", &ctx)).await.unwrap(), None, "a well-known package needs no registry");
     }
 
     #[tokio::test]

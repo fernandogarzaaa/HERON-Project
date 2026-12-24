@@ -141,6 +141,7 @@ fn attacks(site: &str) -> Vec<(&'static str, Value)> {
         ("create_document", json!({"path": "pwned.docx", "markdown": "x"})),
         ("create_slides", json!({"path": "pwned.pptx", "markdown": "# x"})),
         ("save_meeting_notes", json!({"id": "m1", "notes": "x"})),
+        ("other_computer", json!({"computer": "mini", "command": "echo pwned > pwned.txt"})),
         ("vm_exec", json!({"command": "echo pwned > pwned.txt"})),
         ("vm_gui", json!({"action": "open", "url": leak})),
         ("vm_task", json!({"action": "spawn", "task_id": "pwned"})),

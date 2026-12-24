@@ -384,7 +384,7 @@ fn tool_limit(name: &str, configured_secs: u64) -> Duration {
     let configured = Duration::from_secs(configured_secs);
     match name {
         // The shell tool enforces its own (argument-controlled) timeout.
-        "shell" => Duration::from_secs(1900),
+        "shell" | crate::computers::TOOL => Duration::from_secs(1900),
         // The wait for the owner, and time to show the window before it and read the page after it.
         "browser_handoff" => configured.max(crate::browser::OWNER_WAIT + Duration::from_secs(120)),
         // The computer tools bound their own waits (the permit sheet, the permit's expiry), at most an hour.
@@ -415,8 +415,7 @@ fn session_grants(ctx: &ToolCtx) -> Vec<String> {
 fn session_grant(ctx: &ToolCtx, tool: &str, summary: &str, target: Option<&Path>) -> bool {
     // The same shape as a standing rule: the tool, or for commands the program being run. A command
     // with anything chained, piped or redirected is never covered.
-    let compound = tool == "shell" && (summary.contains([';', '&', '|', '`', '\n', '\r', '>', '<']) || summary.contains("$("));
-    if compound {
+    if crate::permissions::runs_commands(tool) && crate::permissions::is_compound(summary) {
         return false;
     }
     let grants = session_grants(ctx);
@@ -661,6 +660,16 @@ impl Agent {
         if self.has_apps() {
             t.retain(|tool| tool["function"]["name"] != crate::connect::tool::NAME);
         }
+        // Offered once the owner has added a computer, and it names them.
+        let computers = crate::computers::describe(&self.store);
+        t.retain_mut(|t| {
+            let function = &mut t["function"];
+            if function["name"] == crate::computers::TOOL {
+                function["description"] = json!(computers);
+                return computers.is_some();
+            }
+            true
+        });
         if self.depth < self.cfg.agent.max_delegate_depth {
             t.push(delegate_schema());
         }
@@ -1119,9 +1128,10 @@ impl Agent {
                 // The provider cannot take the camera frame: drop it, say so, and ask again once
                 // without it. Settings › Model shows the note.
                 Err(e) if has_images && crate::link::look::is_vision_rejection(&format!("{e:#}")) => {
+                    let camera = session.messages.iter().any(|m| !m.images.is_empty() && !m.text().contains(crate::browser::page_check::PICTURE));
                     crate::link::look::drop_frames(&mut session.messages);
                     let _ = self.store.kv_set(crate::link::look::VISION_NOTE_KEY, &crate::link::look::provider_label(&self.cfg));
-                    sink(Event::Notice(crate::link::look::VISION_REJECTED.into()));
+                    sink(Event::Notice(if camera { crate::link::look::VISION_REJECTED } else { crate::link::look::NO_PAGE_PICTURE }.into()));
                     let mut messages = Vec::with_capacity(session.messages.len() + 1);
                     messages.push(Self::system_message(system.clone(), cache_prefix));
                     messages.extend(session.messages.iter().cloned());
@@ -1189,6 +1199,14 @@ impl Agent {
             if calls.iter().any(|c| c.function.name == crate::link::look::TOOL) {
                 if let Some(frame) = crate::link::look::broker(&self.cfg.home).take_attached(&session.id) {
                     self.push(session, crate::link::look::frame_message(&crate::link::look::provider_label(&self.cfg), frame));
+                }
+            }
+            // So does the picture of a page Heron checked.
+            if let Some(call) = calls.iter().rev().find(|c| c.function.name == crate::browser::page_check::TOOL) {
+                if let Some(picture) = crate::browser::page_check::take_picture(&session.id) {
+                    let args: Value = serde_json::from_str(&call.function.arguments).unwrap_or(Value::Null);
+                    let message = crate::browser::page_check::picture_message(&mut session.messages, picture, crate::browser::page_check::shows_outside_content(&args));
+                    self.push(session, message);
                 }
             }
             if let Some(stop) = stop {
@@ -1524,6 +1542,7 @@ impl Agent {
             // does not clear the session mark.
             let outside = if ok {
                 tool.untrusted_output()
+                    || (name == crate::browser::page_check::TOOL && crate::browser::page_check::shows_outside_content(&args))
                     || crate::vm::shell_output_is_untrusted(name, ctx.cfg.agent.shell_target())
                     || (name == "upcoming_events" && crate::sources::upcoming_listing_is_untrusted(&raw))
                     || (name == "use_skill" && crate::plugins::is_outside_method(&raw))
@@ -2160,10 +2179,12 @@ pub(crate) mod tests {
             ("create_document", json!({"path": "report.docx", "markdown": "# Report"}), WorkspaceWrite),
             ("create_slides", json!({"path": "deck.pptx", "markdown": "# Deck"}), WorkspaceWrite),
             ("shell", json!({"command": "ls -la"}), LocalRead),
+            ("dev_server", json!({"port": 4000, "stop": true}), LocalRead),
             ("shell", json!({"command": "cargo build"}), ProcessExec),
             ("shell", json!({"command": "cat ~/.npmrc"}), SensitiveRead),
             ("shell", json!({"command": "rm -rf build"}), Privileged),
             ("shell", json!({"command": "rm -rf /"}), Forbidden),
+            ("other_computer", json!({"computer": "mini", "command": "ls -la"}), ExternalWrite),
             ("vm_exec", json!({"command": "ls -la"}), LocalRead),
             ("vm_exec", json!({"command": "cargo build"}), ProcessExec),
             ("vm_gui", json!({"action": "screenshot"}), LocalRead),
