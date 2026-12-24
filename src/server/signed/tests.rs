@@ -268,7 +268,7 @@ async fn a_parked_call_that_changed_after_the_card_goes_on_waiting() {
     // The run itself looks once more.
     let mut now = mac.st.app.call_now(&sid, "shell", &json!({"command": "echo hi >> made.txt"}), true).unwrap().unwrap();
     now.tainted = false;
-    let err = mac.st.app.run_parked_by(command, crate::app::By::Signed(now)).await.unwrap_err();
+    let err = mac.st.app.run_parked_as_shown(command, None, crate::app::By::Signed(now)).await.unwrap_err();
     assert!(err.is::<crate::app::NotAsShown>() && waits(&mac, command) && lines(&mac, "made.txt") == 0, "{err:#}");
     // Looked at again, it says where it comes from, and runs.
     let shown = card(&phone, command).await;

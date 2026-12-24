@@ -763,7 +763,7 @@ pub(super) mod tests {
         std::os::unix::fs::symlink(&elsewhere, mac.st.app.workspace.join("out")).unwrap();
         assert_eq!(phone.send("POST", &format!("/approvals/{id}"), json!({"action": "approve"})).await.status(), 403);
         // Also when it changes between the look at the door and the run.
-        let err = mac.st.app.run_parked_by(id, crate::app::By::Phone).await.unwrap_err();
+        let err = mac.st.app.run_parked_as_shown(id, None, crate::app::By::Phone).await.unwrap_err();
         assert!(err.downcast_ref::<crate::app::NotAsShown>().is_some(), "{err:#}");
         assert!(!elsewhere.join("x.txt").exists());
         assert_eq!(mac.st.app.store.get_approval(id).unwrap().status, "new", "it goes on waiting");
@@ -832,7 +832,9 @@ pub(super) mod tests {
         for id in [outside, command] {
             assert_eq!(phone.send("POST", &format!("/approvals/{id}"), json!({"action": "approve"})).await.status(), 403);
         }
-        phone.json("POST", &format!("/approvals/{file}"), json!({"action": "approve"})).await;
+        let card = mac.st.app.store.get_approval(file).unwrap().card;
+        assert_eq!(phone.send("POST", &format!("/approvals/{file}"), json!({"action": "approve"})).await.status(), 409, "it must say which card");
+        phone.json("POST", &format!("/approvals/{file}"), json!({"action": "approve", "card": card})).await;
         assert!(mac.st.app.workspace.join("later.txt").exists());
         assert_eq!(phone.json("POST", &format!("/approvals/{command}"), json!({"action": "dismiss"})).await["dismissed"], true);
     }

@@ -65,6 +65,8 @@ struct Open {
     phone: String,
     about: About,
     now: CallNow,
+    /// [`Drawn::row`] when it was shown.
+    row: String,
     until: i64,
 }
 
@@ -244,6 +246,8 @@ fn rules_let_it(st: &super::ServerState, call: &AskedCall, now: &CallNow) -> boo
 struct Drawn {
     call: AskedCall,
     now: CallNow,
+    /// The store's name for what a parked request says ([`crate::store::ParkedApproval::card`]).
+    row: String,
     folder: String,
     target: Option<String>,
     who: String,
@@ -254,12 +258,12 @@ struct Drawn {
 fn draw(st: &super::ServerState, about: &About) -> std::result::Result<Drawn, super::ApiError> {
     st.app.reload_rules();
     let store = &st.app.store;
-    let (call, tainted, bot, again) = match about {
+    let (call, tainted, bot, again, row) = match about {
         About::Live(id) => {
             let (call, bot) = st.approvals.lock().unwrap().get(id).map(|p| (p.call.clone(), p.event["bot"].as_str().map(String::from))).ok_or_else(changed)?;
             let tainted = call.tainted || st.app.session_tainted(&call.session_id);
             let again = call.detail.starts_with(crate::agent::GATE_DETAIL);
-            (call, tainted, bot, again)
+            (call, tainted, bot, again, String::new())
         }
         About::Parked(id) => {
             let row = store.get_approval(*id).filter(|p| p.status == "new").ok_or_else(changed)?;
@@ -268,7 +272,7 @@ fn draw(st: &super::ServerState, about: &About) -> std::result::Result<Drawn, su
                 return Err(at_the_mac("The phone can't show all of this."));
             }
             let call = AskedCall::parked(&row).ok_or_else(changed)?;
-            (call, st.app.taint_of_parked(&row), None, crate::journal::workspace_for(store, *id).is_some())
+            (call, st.app.taint_of_parked(&row), None, crate::journal::workspace_for(store, *id).is_some(), row.card)
         }
     };
     let now = match st.app.call_now(&call.session_id, &call.tool, &call.args, tainted)? {
@@ -297,7 +301,7 @@ fn draw(st: &super::ServerState, about: &About) -> std::result::Result<Drawn, su
         return Err(at_the_mac("The phone can't show all of this."));
     }
     let warnings = warnings(&call, &now, again);
-    Ok(Drawn { call, now, folder, target: target.flatten(), who, text, warnings })
+    Ok(Drawn { call, now, row, folder, target: target.flatten(), who, text, warnings })
 }
 
 /// Whether a person sees every character of this, in the order it is written.
@@ -473,7 +477,7 @@ pub(super) async fn ask_yes(State(st): super::S, axum::Extension(phone): axum::E
     let answer = json!({"card": BASE64.encode(&bytes)});
     let mut cards = cards(&st);
     cards.open.retain(|_, c| now < c.until && (c.phone != phone.id || c.about != about));
-    cards.open.insert(nonce, Open { bytes, phone: phone.id, about, now: drawn.now, until });
+    cards.open.insert(nonce, Open { bytes, phone: phone.id, about, now: drawn.now, row: drawn.row, until });
     Ok(Json(answer))
 }
 
@@ -506,7 +510,7 @@ pub(super) async fn yes(State(st): super::S, axum::Extension(phone): axum::Exten
         return Err(super::ApiError(StatusCode::FORBIDDEN, "This yes was not signed by the key of this phone.".into()));
     }
     let drawn = draw(&st, &card.about)?;
-    if drawn.now != card.now {
+    if drawn.now != card.now || drawn.row != card.row {
         return Err(changed());
     }
     if !cards(&st).count(&phone.id, now) {
@@ -521,7 +525,7 @@ pub(super) async fn yes(State(st): super::S, axum::Extension(phone): axum::Exten
         }
         About::Parked(id) => {
             note(&st, &phone, &card, &drawn.call, &b.signature);
-            super::approvals::answer(&st, super::approvals::From::Signed(card.now), id, &json!({"action": "approve"})).await
+            super::approvals::answer(&st, super::approvals::From::Signed(card.now), id, &json!({"action": "approve", "card": card.row})).await
         }
     }
 }

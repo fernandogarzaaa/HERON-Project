@@ -196,6 +196,8 @@ public struct Need: Decodable, Equatable, Identifiable, Sendable {
     public var phoneMayAllow: Bool
     /// The computer takes a yes that the owner signed with their face.
     public var phoneMaySign = false
+    /// The computer's name for what a parked question says now. A yes sends it back, so it counts for no other.
+    public var card = ""
 
     public var id: String {
         switch kind {
@@ -204,7 +206,7 @@ public struct Need: Decodable, Equatable, Identifiable, Sendable {
         }
     }
 
-    enum CodingKeys: String, CodingKey { case id, tool, summary, detail, tainted, sessionId, phoneMayAllow, phoneMaySign }
+    enum CodingKeys: String, CodingKey { case id, tool, summary, detail, tainted, sessionId, phoneMayAllow, phoneMaySign, card }
 
     public init(kind: Kind, tool: String, summary: String, detail: String = "", tainted: Bool = false, sessionId: String = "", phoneMayAllow: Bool, phoneMaySign: Bool = false) {
         (self.kind, self.tool, self.summary, self.detail) = (kind, tool, summary, detail)
@@ -221,6 +223,7 @@ public struct Need: Decodable, Equatable, Identifiable, Sendable {
         sessionId = try c.decodeIfPresent(String.self, forKey: .sessionId) ?? ""
         phoneMayAllow = try c.decodeIfPresent(Bool.self, forKey: .phoneMayAllow) ?? false
         phoneMaySign = try c.decodeIfPresent(Bool.self, forKey: .phoneMaySign) ?? false
+        card = try c.decodeIfPresent(String.self, forKey: .card) ?? ""
     }
 
     /// What is asked, in plain words. `who` is the agent that asks.
