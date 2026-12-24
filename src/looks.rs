@@ -172,7 +172,7 @@ fn allowed(name: &str, known: &[&str], value: &str) -> Option<String> {
 
 /// Any `#rrggbb`, in lower case. Gold and violet mean something in Heron, so a colour that close to
 /// either becomes the nearest yellow or plum.
-fn own_color(value: &str) -> Option<String> {
+pub(crate) fn own_color(value: &str) -> Option<String> {
     let digits = value.strip_prefix('#').filter(|d| d.len() == 6 && d.bytes().all(|b| b.is_ascii_hexdigit()))?;
     let part = |i: usize| f64::from(u8::from_str_radix(&digits[i..i + 2], 16).unwrap_or(0)) / 255.0;
     let (r, g, b) = (part(0), part(2), part(4));
@@ -320,11 +320,12 @@ mod tests {
     #[test]
     fn every_app_draws_the_same_characters() {
         let script = include_str!("../shared/HeronAvatar/Characters/characters.js");
+        let room = include_str!("../shared/HeronAvatar/Characters/room.js");
         let pictures = include_str!("../shared/HeronAvatar/Characters/pictures.json");
         // Git may check text out with other line ends on Windows.
         let plain = |text: &str| text.replace("\r\n", "\n");
         let swift = plain(include_str!("../shared/HeronAvatar/Sources/HeronAvatar/CharacterFiles.swift"));
-        assert!(swift.contains(&plain(script)) && swift.contains(&plain(pictures)), "run scripts/embed-characters.sh");
+        assert!(swift.contains(&plain(script)) && swift.contains(&plain(room)) && swift.contains(&plain(pictures)), "run scripts/embed-characters.sh");
         for (name, known) in [("hat", HATS), ("glasses", GLASSES), ("face", FACES), ("wear", WEAR), ("hair", HAIR)] {
             for choice in known.iter().filter(|c| !["none", "short"].contains(c)) {
                 assert!(script.contains(&format!("'{choice}'")), "{name}: {choice} is not drawn");

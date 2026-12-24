@@ -1187,6 +1187,36 @@ use super::voice::MAX_SPEAK_CHARS;
     }
 
     #[tokio::test]
+    async fn the_owner_arranges_the_office_and_can_say_what_they_want() {
+        let llm = Arc::new(ScriptedLlm::new(vec![
+            Message::assistant(r#"{"change": {"wallColor": "sky", "add": [{"kind": "piano"}, {"kind": "throne"}]}, "note": ""}"#),
+            Message::assistant("I would rather not."),
+        ]));
+        let h = harness(llm.clone(), true, |_| {}).await;
+        assert_eq!(h.json("GET", "/office/room", Value::Null).await, json!({"plan": {"style": "lakeside"}}));
+        let mine = json!({"plan": {"style": "cabin", "wood": "walnut", "things": [{"id": "t1", "kind": "sofa", "x": 1.0, "z": 2.0, "turn": 0}]}});
+        assert_eq!(h.json("POST", "/office/room", mine.clone()).await, mine);
+        // A phone may change only the style. The sofa stays, the walnut goes with the cabin.
+        let beach = h.json("POST", "/office/room", json!({"style": "seaside"})).await;
+        assert_eq!(beach, json!({"plan": {"style": "seaside", "things": mine["plan"]["things"]}}));
+        for bad in [json!({}), json!({"style": "castle"}), json!({"plan": {"style": "castle"}}), json!({"plan": "cabin"})] {
+            assert_eq!(h.send("POST", "/office/room", bad).await.status, 400);
+        }
+
+        let got = h.json("POST", "/office/room/describe", json!({"words": "blue walls and a piano"})).await;
+        assert_eq!(got, json!({"change": {"wallColor": "sky", "add": [{"kind": "piano", "count": 1}]}, "note": "Heron could not do this part: throne."}));
+        assert_eq!(h.json("GET", "/office/room", Value::Null).await, beach, "words alone save nothing");
+        assert_eq!(h.send("POST", "/office/room/describe", json!({"words": "x", "plan": {"style": "space"}})).await.status, 502);
+        for bad in [json!({"words": " "}), json!({"words": "x".repeat(401)}), json!({"words": "x", "plan": {"style": "castle"}})] {
+            assert_eq!(h.send("POST", "/office/room/describe", bad).await.status, 400);
+        }
+        let requests = llm.requests.lock().unwrap();
+        assert_eq!(requests.len(), 2, "a refused request never reaches the model");
+        assert!(requests[0].tools.is_empty() && requests[0].messages[0].text().contains("blue walls and a piano") && requests[0].messages[0].text().contains("Furniture in it: sofa."));
+        assert!(requests[1].messages[0].text().contains(r#""style":"space""#));
+    }
+
+    #[tokio::test]
     async fn a_look_can_be_described_in_words_and_is_only_saved_when_kept() {
         let answer = |text: &str| Message::assistant(text);
         let llm = Arc::new(ScriptedLlm::new(vec![

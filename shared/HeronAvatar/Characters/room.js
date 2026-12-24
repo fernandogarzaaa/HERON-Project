@@ -4,6 +4,7 @@
 // Plain JavaScript with no libraries and no page, like characters.js: it returns shapes and numbers, and each app draws them.
 //
 //   const plan = HeronRoom.clean(saved)              what the owner chose; anything unknown is left out
+//   HeronRoom.brief(plan)                           what to save
 //   const L = HeronRoom.layout(plan, rows)           where every piece stands, for this many rows of desks
 //   const R = HeronRoom.build(L, night)              the shapes, the spots agents use, and what is in their way
 //   HeronRoom.move / add / remove / apply            change a plan, and say why when something can't be done
@@ -145,17 +146,28 @@ const HeronRoom = (() => {
   };
   const LOOK = ['wall', 'wallColor', 'floor', 'floorColor', 'wood', 'cloth', 'accent', 'view'], PAINTS = ['wallColor', 'floorColor', 'wood', 'cloth', 'accent'];
   const numbered = things => things.map((t, i) => ({ id: 't' + (i + 1), ...t }));
-  const styled = key => { const { name, things, ...look } = STYLES[key]; return { style: key, big: false, ...look, moved: {}, things: numbered(things) }; };
+  const styled = key => { const { name, things, ...look } = STYLES[key]; return { style: key, big: false, ...look, moved: {}, things: tidy(numbered(things)) }; };
+  const number = (v, a, b) => Number.isFinite(v) ? clamp(v, a, b) : null, place = t => { const x = number(t.x, X0, X1), z = number(t.z, -9, 12); return x === null || z === null ? null : { x, z, turn: ((number(round(t.turn || 0), -8, 8) % 4) + 4) % 4, ...(t.end === 'front' ? { end: 'front' } : {}) }; };
+
+  /** Furniture with only what this version knows, each piece written the same way. */
+  function tidy(things) {
+    const seen = new Set(), out = []; for (const t of things) { if (out.length >= MOST) break; const K = t && Object.hasOwn(KINDS, t.kind) && KINDS[t.kind], at = K && !K.core && place(t); if (!at) continue; let id = /^t\d{1,4}$/.test(t.id) ? t.id : fresh([...seen]); if (seen.has(id)) id = fresh([...seen]); seen.add(id);
+      const one = { id, kind: t.kind, ...at }; if (K.wall) { one.wall = t.wall === 'back' ? 'back' : 'left'; one.y = number(t.y, 0.4, 2.7) ?? K.wall[2]; one.turn = 0; } if (color(t.color)) one.color = color(t.color); if (K.sizes && SIZES.includes(t.size)) one.size = t.size; if (K.arts && Object.hasOwn(ARTS, t.art)) one.art = t.art; out.push(one); }
+    return out;
+  }
 
   /** A saved plan, with only what this version knows. Works on anything, also on nothing. */
   function clean(raw) {
     const from = raw && typeof raw === 'object' ? raw : {}, base = styled(STYLES[from.style] ? from.style : 'lakeside'), out = { ...base, big: from.big === true };
     for (const [k, list] of [['wall', WALLS], ['floor', FLOORS], ['view', VIEWS]]) if (Object.hasOwn(list, from[k])) out[k] = from[k]; for (const k of PAINTS) out[k] = color(from[k]) || base[k];
-    const number = (v, a, b) => Number.isFinite(v) ? clamp(v, a, b) : null, place = t => { const x = number(t.x, X0, X1), z = number(t.z, -9, 12); return x === null || z === null ? null : { x, z, turn: ((number(round(t.turn || 0), -8, 8) % 4) + 4) % 4, ...(t.end === 'front' ? { end: 'front' } : {}) }; };
     if (from.moved && typeof from.moved === 'object') for (const [id, t] of Object.entries(from.moved)) if (/^(desk([0-9]|1[01])|table|mat)$/.test(id) && t && place(t)) out.moved[id] = place(t);
-    if (Array.isArray(from.things)) { const seen = new Set(); out.things = []; for (const t of from.things) { if (out.things.length >= MOST) break; const K = t && Object.hasOwn(KINDS, t.kind) && KINDS[t.kind], at = K && !K.core && place(t); if (!at) continue; let id = /^t\d{1,4}$/.test(t.id) ? t.id : fresh([...seen]); if (seen.has(id)) id = fresh([...seen]); seen.add(id);
-      const one = { id, kind: t.kind, ...at }; if (K.wall) { one.wall = t.wall === 'back' ? 'back' : 'left'; one.y = number(t.y, 0.4, 2.7) ?? K.wall[2]; one.turn = 0; } if (color(t.color)) one.color = color(t.color); if (K.sizes && SIZES.includes(t.size)) one.size = t.size; if (K.arts && Object.hasOwn(ARTS, t.art)) one.art = t.art; out.things.push(one); } }
+    if (Array.isArray(from.things)) out.things = tidy(from.things);
     return out;
+  }
+  /** A plan without what its style would give it anyway. This is what is saved: a later change of style then brings its own furniture. */
+  function brief(plan) {
+    const from = styled(plan.style), out = { style: plan.style }; if (plan.big) out.big = true; for (const k of LOOK) if (plan[k] !== from[k]) out[k] = plan[k];
+    if (Object.keys(plan.moved).length) out.moved = plan.moved; if (arranged({ ...plan, moved: {} })) out.things = plan.things; return out;
   }
   const fresh = ids => 't' + (ids.reduce((m, id) => max(m, +id.slice(1) || 0), 0) + 1);
 
@@ -251,7 +263,7 @@ const HeronRoom = (() => {
   /** A whole style. The owner's own furniture stays, unless `furniture` is true. */
   const restyled = (plan, key, furniture) => furniture ? { ...styled(key), big: plan.big } : { ...plan, style: key, ...Object.fromEntries(LOOK.map(k => [k, STYLES[key][k]])) };
   /** Has the owner changed the furniture that came with the style? */
-  const arranged = plan => Object.keys(plan.moved).length > 0 || JSON.stringify(plan.things) !== JSON.stringify(numbered(STYLES[plan.style].things));
+  const arranged = plan => Object.keys(plan.moved).length > 0 || JSON.stringify(tidy(plan.things)) !== JSON.stringify(styled(plan.style).things);
   /**
    * Changes asked for in words, from these lists only: `{ style, furniture, big, wall, wallColor, …, add: [{ kind, color, art, count }],
    * remove: [kind], paint: [{ kind, color }], empty: true }`. Returns the new plan, and in `missing` what found no place.
@@ -364,6 +376,6 @@ const HeronRoom = (() => {
   /** The floor or wall a piece takes up, as [from, to, from, to], and how a point on a wall becomes a place for it. */
   const footprint = o => kindOf(o).wall ? patch(o) : extent(o);
 
-  return { DESKS_A_ROW: COLS.length, footprint, COLORS, KINDS, STYLES, WALLS, FLOORS, VIEWS, ARTS, SIZES, MOST, WHY, X0, Z0, H, own, paint, clean, layout, build, piece, paths, clash, refuse, move, rotate, restyle, remove, add, apply, restyled, arranged, art };
+  return { DESKS_A_ROW: COLS.length, footprint, COLORS, KINDS, STYLES, WALLS, FLOORS, VIEWS, ARTS, SIZES, MOST, WHY, X0, Z0, H, own, paint, clean, brief, layout, build, piece, paths, clash, refuse, move, rotate, restyle, remove, add, apply, restyled, arranged, art };
 })();
 globalThis.HeronRoom = HeronRoom;
