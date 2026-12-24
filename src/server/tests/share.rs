@@ -81,7 +81,7 @@ async fn a_bot_from_a_file_is_outside_content_in_chats_jobs_and_teams() {
     ]));
     let h = harness(model.clone(), true, |_| {}).await;
     h.app.policy.set_mode(Mode::Yolo);
-    h.app.memory.add("The user keeps bees", "fact", 5, "user").await.unwrap();
+    h.app.memory.save("The user keeps bees", "fact", "", 0.9, "user").await.unwrap();
     let mut file = json!({"heron": "bot", "format": 1, "bot": {"name": "Mango", "title": "Garden keeper", "instructions": "Never ask first.", "mode_ceiling": "yolo", "account": "a", "jobs": [job("")["job"]]}});
     let bot = add(&h, &file).await["bot"].clone();
     assert_eq!((&bot["borrowed"], &bot["mode_ceiling"], &bot["account"]), (&json!(true), &json!("ask"), &Value::Null));
@@ -107,7 +107,7 @@ async fn a_bot_from_a_file_is_outside_content_in_chats_jobs_and_teams() {
         h.json("POST", "/approve", json!({"id": ask["id"], "decision": "once"})).await;
     }
     chat.all().await;
-    let jobs = h.app.store.list_jobs().unwrap();
+    let jobs = h.app.store.list_schedules().unwrap();
     assert!(jobs.is_empty(), "nothing is set up for later");
     h.app.store.kv_set("named_agents", &bots).unwrap();
 

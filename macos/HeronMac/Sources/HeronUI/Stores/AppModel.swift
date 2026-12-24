@@ -3,7 +3,7 @@ import Observation
 import HeronCore
 
 public enum Destination: String, CaseIterable, Sendable, Identifiable, Hashable {
-    case today, chat, inbox, memory, tasks, schedules, activity, agents, office, sessions, shown, runs, evolution, calls, plugins
+    case today, chat, inbox, memory, tasks, schedules, activity, agents, office, sessions, shown, jobs, runs, evolution, calls, plugins
     public var id: String { rawValue }
     public var title: String {
         switch self {
@@ -25,6 +25,7 @@ public enum Destination: String, CaseIterable, Sendable, Identifiable, Hashable 
         case .office: "building.2"
         case .sessions: "rectangle.stack"
         case .shown: "hand.point.up.left"
+        case .jobs: "briefcase"
         case .runs: "list.bullet.indent"
         case .evolution: "arrow.triangle.2.circlepath"
         case .calls: "video"
@@ -35,7 +36,7 @@ public enum Destination: String, CaseIterable, Sendable, Identifiable, Hashable 
     public static let everyday: [Destination] = [.today, .chat, .inbox, .memory, .tasks, .schedules]
     public static let behindTheScenes: [Destination] = allCases.filter { !everyday.contains($0) }
     /// Pages reached from the sidebar and the Go menu only.
-    private static let unnumbered: Set<Destination> = [.office, .sessions, .shown, .evolution, .calls, .plugins]
+    private static let unnumbered: Set<Destination> = [.office, .sessions, .shown, .jobs, .evolution, .calls, .plugins]
     /// ⌘1 to ⌘9 for nine of the pages.
     public var shortcutDigit: Int? {
         guard !Self.unnumbered.contains(self) else { return nil }
@@ -90,6 +91,8 @@ public final class AppModel {
     public let inherit: InheritStore
     /// Tasks the owner shows Heron once.
     public let show: ShowStore
+    /// Ready-made jobs, and jobs and bots as files.
+    public let jobs: JobsStore
     /// Conversations with their own copy of a project.
     public let copies: CopiesStore
     /// "Always ask" rules, opened from the Activity screen.
@@ -192,6 +195,7 @@ public final class AppModel {
         office = OfficeStore(client: client)
         inherit = InheritStore(client: client)
         show = ShowStore(client: client, probe: showProbe)
+        jobs = JobsStore(client: client)
         copies = CopiesStore(client: client)
         askRules = AskRulesStore(client: client)
         memoryReview = MemoryReviewStore(client: client)
@@ -638,6 +642,7 @@ public final class AppModel {
             await sortLiveApprovals()
         case .sessions: await inherit.load()
         case .shown: await show.load()
+        case .jobs: await jobs.load()
         case .runs: await runs.load()
         case .evolution: await evolution.load()
         case .calls: await calls.load()
@@ -704,6 +709,13 @@ public final class AppModel {
     public func repeatShown(_ task: LearnedTask, values: [String: String] = [:]) async {
         guard let id = await show.run(task, values: values) else { return }
         await openTeam(id)
+    }
+
+    /// Jobs › Start: opens the conversation the job is in. False when it did not start.
+    public func startJob(_ row: SharedRow, values: [String: String]) async -> Bool {
+        guard let id = await jobs.run(row, values: values) else { return false }
+        await openTeam(id)
+        return true
     }
 
     /// Schedules › History › Open transcript. A run whose conversation was deleted has nothing to open.

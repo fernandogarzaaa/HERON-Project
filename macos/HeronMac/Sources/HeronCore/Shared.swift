@@ -1,0 +1,212 @@
+import Foundation
+
+// Ready-made jobs, and jobs and bots as files to share (docs/features/share.md, `src/share.rs`).
+
+/// A request about jobs and shared files, with the route it takes.
+public enum SharedRequest: Sendable, Equatable {
+    case list
+    case run(key: String, values: [String: String])
+    /// What would go in a file for a job. Nothing is written.
+    case draftJob(key: String)
+    /// The same for a bot, with these jobs of the owner's.
+    case draftBot(id: String, jobs: [String])
+    /// The file, from what the owner left of the draft.
+    case pack(SharedThing)
+    /// Everything in a file from someone else. Nothing is kept.
+    case read(text: String)
+    /// Keeps it. `check` is the one `read` answered, so what is added is what was shown.
+    case add(text: String, check: String, name: String?)
+    case remove(id: String)
+
+    var wire: (method: String, path: String, body: IntelligenceJSON?) {
+        switch self {
+        case .list: return ("GET", "/shared", nil)
+        case let .run(key, values): return ("POST", "/shared/run", .object(["key": .string(key), "values": .object(values.mapValues { .string($0) })]))
+        case let .draftJob(key): return ("POST", "/shared/draft", .object(["job": .string(key)]))
+        case let .draftBot(id, jobs): return ("POST", "/shared/draft", .object(["bot": .string(id), "jobs": .array(jobs.map { .string($0) })]))
+        case let .pack(thing): return ("POST", "/shared/pack", .object(["file": thing.json]))
+        case let .read(text): return ("POST", "/shared/read", .object(["text": .string(text)]))
+        case let .add(text, check, name):
+            var body: [String: IntelligenceJSON] = ["text": .string(text), "check": .string(check)]
+            if let name { body["name"] = .string(name) }
+            return ("POST", "/shared/add", .object(body))
+        case let .remove(id): return ("DELETE", "/shared/jobs/\(id)", nil)
+        }
+    }
+}
+
+/// A job: steps Heron follows, with the values it needs.
+public struct SharedJob: Sendable, Equatable, Decodable {
+    public var name: String
+    public var about: String
+    public var steps: [ShownStep]
+    /// One that `changes` is asked for each time and may stay empty. Any other is asked once and remembered.
+    public var inputs: [ShownInput]
+    public var rules: String
+
+    public init(name: String, about: String = "", steps: [ShownStep], inputs: [ShownInput] = [], rules: String = "") {
+        self.name = name
+        self.about = about
+        self.steps = steps
+        self.inputs = inputs
+        self.rules = rules
+    }
+
+    var json: IntelligenceJSON {
+        guard case .object(var all) = ShownPlan(steps: steps, inputs: inputs, rules: rules).json else { return .null }
+        all["name"] = .string(name)
+        all["about"] = .string(about)
+        return .object(all)
+    }
+}
+
+/// A bot as a file carries it: its character, look and voice, and the jobs sent with it. Never its account, model,
+/// permissions or memories.
+public struct SharedBot: Sendable, Equatable, Decodable {
+    public var name: String
+    public var title: String
+    public var personality: String
+    public var expertise: [String]
+    public var instructions: String
+    /// Kept as they came, so a hat this app doesn't know survives.
+    public var look: IntelligenceJSON
+    public var voice: IntelligenceJSON?
+    public var jobs: [SharedJob]
+
+    var json: IntelligenceJSON {
+        .object([
+            "name": .string(name), "title": .string(title), "personality": .string(personality),
+            "expertise": .array(expertise.map { .string($0) }), "instructions": .string(instructions),
+            "look": look, "voice": voice ?? .null, "jobs": .array(jobs.map(\.json)),
+        ])
+    }
+}
+
+/// What one file holds.
+public struct SharedThing: Sendable, Equatable, Decodable {
+    public enum Kind: Sendable, Equatable { case job(SharedJob), bot(SharedBot) }
+
+    public var kind: Kind
+    var format: Int
+
+    public init(_ kind: Kind, format: Int = 1) {
+        self.kind = kind
+        self.format = format
+    }
+
+    private enum CodingKeys: String, CodingKey { case heron, format, job, bot }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        format = try c.decode(Int.self, forKey: .format)
+        switch try c.decode(String.self, forKey: .heron) {
+        case "job": kind = .job(try c.decode(SharedJob.self, forKey: .job))
+        case "bot": kind = .bot(try c.decode(SharedBot.self, forKey: .bot))
+        default: throw DecodingError.dataCorruptedError(forKey: .heron, in: c, debugDescription: "neither a job nor a bot")
+        }
+    }
+
+    var json: IntelligenceJSON {
+        switch kind {
+        case let .job(job): .object(["heron": .string("job"), "format": .number(Double(format)), "job": job.json])
+        case let .bot(bot): .object(["heron": .string("bot"), "format": .number(Double(format)), "bot": bot.json])
+        }
+    }
+
+    public var name: String {
+        switch kind {
+        case let .job(job): job.name
+        case let .bot(bot): bot.name
+        }
+    }
+
+    public var isBot: Bool { if case .bot = kind { true } else { false } }
+
+    public var job: SharedJob? {
+        get { if case let .job(job) = kind { job } else { nil } }
+        set { if let newValue { kind = .job(newValue) } }
+    }
+
+    public var bot: SharedBot? {
+        get { if case let .bot(bot) = kind { bot } else { nil } }
+        set { if let newValue { kind = .bot(newValue) } }
+    }
+}
+
+/// A job on this computer. The key says where it is from.
+public struct SharedRow: Sendable, Equatable, Decodable, Identifiable {
+    public struct Bot: Sendable, Equatable, Decodable { public var id: String; public var name: String }
+
+    static let filePrefix = "file:"
+
+    public var key: String
+    public var job: SharedJob
+    /// The bot it came with, which does it.
+    public var bot: Bot?
+    public var id: String { key }
+    public var isBorrowed: Bool { key.hasPrefix(Self.filePrefix) }
+    /// Its id for removing it. Nil for a job that did not come from a file.
+    public var fileID: String? { isBorrowed ? String(key.dropFirst(Self.filePrefix.count)) : nil }
+}
+
+public struct SharedJobs: Sendable, Equatable, Decodable {
+    public var ready: [SharedRow]
+    /// From files someone else made.
+    public var files: [SharedRow]
+    /// Tasks the owner showed Heron.
+    public var shown: [SharedRow]
+}
+
+/// What would go in a file, and what was taken out of it.
+public struct SharedDraft: Sendable, Equatable, Decodable {
+    public struct Removed: Sendable, Equatable, Decodable { public var what: String; public var count: Int }
+
+    public var file: SharedThing
+    public var removed: [Removed]
+    /// Names and quoted words only the owner can judge. A packed file doesn't list them.
+    public var lookAt: [String]?
+}
+
+/// A file ready to be saved.
+public struct SharedFile: Sendable, Equatable, Decodable {
+    public var name: String
+    public var text: String
+    public var file: SharedThing
+    public var removed: [SharedDraft.Removed]
+    /// Something more was taken out, so the owner has to see it again before it is saved.
+    public var changed: Bool
+}
+
+/// What is in a file from someone else.
+public struct SharedArrival: Sendable, Equatable, Decodable {
+    public var file: SharedThing
+    public var check: String
+    /// Web and email addresses it names.
+    public var addresses: [String]
+    /// How many hidden characters were taken out.
+    public var hidden: Int
+}
+
+public enum SharedReading: Sendable, Equatable {
+    case arrival(SharedArrival)
+    /// An automation, which has its own page.
+    case automation(String)
+}
+
+private struct SharedRun: Decodable { var sessionId: String }
+private struct SharedAutomation: Decodable { var automation: String? }
+
+public extension CoreClientProtocol {
+    func sharedJobs(_ request: SharedRequest = .list) async throws -> SharedJobs { try CoreWire.decode(SharedJobs.self, try await shared(request)) }
+    /// The conversation the job runs in.
+    func startJob(key: String, values: [String: String]) async throws -> String {
+        try CoreWire.decode(SharedRun.self, try await shared(.run(key: key, values: values))).sessionId
+    }
+    func sharedDraft(_ request: SharedRequest) async throws -> SharedDraft { try CoreWire.decode(SharedDraft.self, try await shared(request)) }
+    func packShared(_ thing: SharedThing) async throws -> SharedFile { try CoreWire.decode(SharedFile.self, try await shared(.pack(thing))) }
+    func readShared(_ text: String) async throws -> SharedReading {
+        let data = try await shared(.read(text: text))
+        if let name = try CoreWire.decode(SharedAutomation.self, data).automation { return .automation(name) }
+        return .arrival(try CoreWire.decode(SharedArrival.self, data))
+    }
+}

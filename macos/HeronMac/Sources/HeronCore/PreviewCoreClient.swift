@@ -85,6 +85,7 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
     private var teamsHook: (@Sendable (TeamRequest) async throws -> Data?)?
     private var callsHook: (@Sendable (CallRequest) async throws -> Data?)?
     private var inheritHook: (@Sendable (InheritRequest) async throws -> Data?)?
+    private var sharedHook: (@Sendable (SharedRequest) async throws -> Data?)?
     private var showHook: (@Sendable (ShowRequest) async throws -> Data?)?
     private var copiesHook: (@Sendable (CopyRequest) async throws -> Data?)?
     private var slowProposal = false
@@ -326,6 +327,11 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
         lock.withLock { callsHook = hook }
     }
 
+    /// Tests: answers requests about jobs before the preview does. Returning nil falls through to it.
+    public func interceptShared(_ hook: (@Sendable (SharedRequest) async throws -> Data?)?) {
+        lock.withLock { sharedHook = hook }
+    }
+
     /// Tests: answers requests about shown tasks before the preview does. Returning nil falls through to it.
     public func interceptShow(_ hook: (@Sendable (ShowRequest) async throws -> Data?)?) {
         lock.withLock { showHook = hook }
@@ -415,6 +421,12 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
         if let hook = lock.withLock({ inheritHook }), let data = try await hook(request) { return data }
         guard request == .sessions else { throw CoreError.failed("The preview has no sessions from other tools.") }
         return Data(#"{"enabled":false,"days":14,"on_limit":"auto","tools":[],"sessions":[]}"#.utf8)
+    }
+
+    public func shared(_ request: SharedRequest) async throws -> Data {
+        if let hook = lock.withLock({ sharedHook }), let data = try await hook(request) { return data }
+        guard request == .list else { throw CoreError.failed("The preview can't start or share a job.") }
+        return Data(#"{"ready":[{"key":"ready:tidy","job":{"name":"Tidy a folder","about":"Sorts the files in a folder.","steps":[{"text":"Look through [[folder]]","how":"files","asks":false}],"inputs":[{"name":"folder","value":"","changes":true}],"rules":""}}],"files":[],"shown":[]}"#.utf8)
     }
 
     public func show(_ request: ShowRequest) async throws -> Data {

@@ -98,7 +98,7 @@ pub(super) async fn get_session(State(st): super::S, Path(id): Path<String>) -> 
     let origin = st.app.store.session_origin(&id).unwrap_or_else(|| "user".into());
     // Reasoning stays in the sealed transcript for the next model call. Clients see the answer only.
     let messages: Vec<Value> = messages.iter().map(crate::llm::Message::client_json).collect();
-    Ok(Json(json!({"id": id, "title": st.app.store.session_title(&id), "messages": messages, "busy": busy, "waiting": st.app.store.waiting(&id)?, "interrupted": interrupted, "origin": origin, "team": crate::team::is_team(&st.app.store, &id)})))
+    Ok(Json(json!({"id": id, "title": st.app.store.session_title(&id), "messages": messages, "busy": busy, "waiting": st.app.store.waiting(&id)?, "interrupted": interrupted, "origin": origin, "borrowed": crate::show::borrowed(&st.app.store, &id), "team": crate::team::is_team(&st.app.store, &id)})))
 }
 
 pub(super) async fn delete_session(State(st): super::S, Path(id): Path<String>) -> super::ApiResult {

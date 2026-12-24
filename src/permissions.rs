@@ -611,6 +611,10 @@ impl Policy {
         if effect == Effect::Refused {
             return Verdict::Deny(format!("Heron never reads or changes {summary}: it holds Heron's own data, a CLI login or a personal store, so no mode or approval opens it."));
         }
+        // 4a. A conversation that follows words someone else wrote sets up nothing for later and changes nothing in Heron.
+        if let Some(why) = crate::share::refused(tool, ctx) {
+            return Verdict::Deny(why);
+        }
         // 4b. An ask rule asks in every mode, Yolo included. It is once only: a conversation
         //     grant does not satisfy it (see [`Policy::once_only`]). A never rule above still wins.
         if self.once_only_narrowed(tool, summary, narrowing) {
@@ -626,8 +630,7 @@ impl Policy {
         if crate::show::holds(tool, effect, &ctx.store, &ctx.session_id) {
             return Verdict::Ask;
         }
-        // 4e. A conversation that follows words someone else wrote: work for later is refused, every command asks, and
-        //     so does the first look at the owner's memories, mail, conversations and other folders.
+        // 4e. In such a conversation every command asks, and so does the first look at the owner's memories, mail, conversations and other folders.
         if let Some(verdict) = crate::share::verdict(call, ctx) {
             return verdict;
         }

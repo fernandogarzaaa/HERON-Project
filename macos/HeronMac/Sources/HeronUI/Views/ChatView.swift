@@ -37,6 +37,7 @@ struct ChatView: View {
             if model.organism.continuity.isVisible {
                 OrganismContinuityBar(store: model.organism)
             }
+            if chat.isBorrowed { BorrowedBar() }
             if let team = chat.team { TeamBar(team: team, waiting: chat.liveApproval != nil).padding(.horizontal, Spacing.s6) }
             if let copy = model.copies.copy(of: chat.currentSessionID) {
                 CopyBar(copy: copy, store: model.copies) { reviewsCopy = true }.padding(.horizontal, Spacing.s6)

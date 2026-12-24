@@ -2,7 +2,7 @@
 //! routes (`auth.rs`).
 //!
 //! * `GET /api/shared`: the jobs here, `{ready, files, shown}`, each `{key, job}`.
-//! * `POST /api/shared/run {key, values}`: start one in its own conversation, `{session_id, run_id}`.
+//! * `POST /api/shared/run {key, values}`: start one in its own conversation, `{session_id, run_id, said, since}`. `since` is where its events start.
 //! * `POST /api/shared/draft {job}` or `{bot, jobs}`: what would go in a file, `{file, removed}`. Nothing is written.
 //! * `POST /api/shared/pack {file}`: the file from what the owner left of it, `{name, text, file, removed}`.
 //! * `POST /api/shared/read {text}`: everything in a file, `{file, check, addresses, hidden}`, or `{automation}`.
@@ -55,8 +55,10 @@ async fn run(State(st): super::S, Json(b): Json<Value>) -> ApiResult {
     if let Some(bot) = &found.bot {
         store.kv_set(&format!("session_agent:{sid}"), bot)?;
     }
+    let said = brief.strip_prefix(share::MARK).unwrap_or(&brief).trim_start().to_string();
+    let since = st.app.events.last_seq();
     let run_id = super::cards::start_run_as(&st, session, brief, if found.borrowed { Turn::Borrowed } else { Turn::Typed });
-    Ok(Json(json!({"session_id": sid, "run_id": run_id})))
+    Ok(Json(json!({"session_id": sid, "run_id": run_id, "said": said, "since": since})))
 }
 
 async fn draft(State(st): super::S, Json(b): Json<Value>) -> ApiResult {

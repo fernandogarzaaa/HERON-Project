@@ -123,13 +123,16 @@ fn opened(store: &Store, session: &str) -> Vec<String> {
     store.kv_get(&format!("opened_here:{session}")).and_then(|v| serde_json::from_str(&v).ok()).unwrap_or_default()
 }
 
+/// Why a tool is refused here in every mode, before any rule that would ask (permissions step 4a).
+pub fn refused(tool: &str, ctx: &ToolCtx) -> Option<String> {
+    (KEPT_OUT.contains(&tool) && show::borrowed(&ctx.store, &ctx.session_id))
+        .then(|| "someone else wrote what this conversation follows, so it can't set up later work or change Heron. The user can do that in a conversation of their own".into())
+}
+
 /// What the permissions add here (step 4e). None: the usual steps decide.
 pub fn verdict(call: &Call, ctx: &ToolCtx) -> Option<Verdict> {
     if !show::borrowed(&ctx.store, &ctx.session_id) {
         return None;
-    }
-    if KEPT_OUT.contains(&call.tool) {
-        return Some(Verdict::Deny("someone else wrote what this conversation follows, so it can't set up later work or change Heron. The user can do that in a conversation of their own".into()));
     }
     if crate::permissions::runs_commands(call.tool) {
         return Some(Verdict::Ask);
@@ -241,15 +244,15 @@ impl Thing {
             Some("bot") => Thing::Bot(Box::new(serde_json::from_value(v["bot"].clone()).map_err(broken)?)),
             _ => bail!("this file holds something this Heron does not know. Update Heron to open it"),
         }
-        .from_file()
+        .cleared()
         .tidy()
     }
 
     /// A file has no say in which steps ask: that is worked out here and in `show::checked`, and is a yes for any that
     /// leaves this computer. Nor does it fill in a value: the owner does.
-    fn from_file(mut self) -> Thing {
+    fn cleared(mut self) -> Thing {
         for job in self.jobs() {
-            job.steps.iter_mut().for_each(|s| s.asks = !matches!(s.how, How::Files | How::Heron));
+            job.steps.iter_mut().for_each(|s| s.asks = matches!(s.how, How::Connected | How::Browser));
             job.inputs.iter_mut().for_each(|i| i.value.clear());
         }
         self
@@ -472,7 +475,7 @@ pub fn draft(store: &Store, cfg: &crate::config::Config, job: Option<&str>, bot:
         _ => bail!("choose one job or one bot"),
     };
     let (thing, removed) = outgoing(thing, owner_name().as_deref())?;
-    let thing = thing.from_file().tidy()?;
+    let thing = thing.cleared().tidy()?;
     let mut names = BTreeSet::new();
     look_at(&thing.json(), &mut names);
     Ok(json!({"file": thing.json(), "removed": removed, "look_at": names}))
