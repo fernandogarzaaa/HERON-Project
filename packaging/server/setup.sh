@@ -64,7 +64,8 @@ install_heron() {
 
   id heron >/dev/null 2>&1 || useradd --system --create-home --home-dir "$DATA" --shell /usr/sbin/nologin heron
   chmod 700 "$DATA"
-  install -d -o heron -g heron -m 700 "$DATA/.heron" "$DATA/work"
+  # Below $DATA everything belongs to the heron account, so that account makes it, not root.
+  runuser -u heron -- mkdir -p -m 700 "$DATA/.heron" "$DATA/work"
 
   sandbox_works || allow_bubblewrap
   sandbox_works || die "The sandbox (bubblewrap) does not work on this server, and Heron does not run without it."

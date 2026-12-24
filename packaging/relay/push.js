@@ -8,7 +8,7 @@
 // is sealed by Heron and opened on the phone; neither this relay nor Apple can read it. What the relay
 // does learn is that some Heron sent something to some phone, when, and how long it was.
 
-import { Refused, fromBase64, reply, toBase64Url, within } from "./common.js";
+import { Refused, fromBase64, reply, sender, toBase64Url, within } from "./common.js";
 
 const MAX_BODY = 8 * 1024;
 /** Leaves room in Apple's 4,096 bytes for the rest of the payload. */
@@ -21,6 +21,8 @@ const KINDS = {
 };
 /** Apple wants the signed token changed at most every 20 minutes and at least every 60. */
 const TOKEN_SECS = 40 * 60;
+/** An address ends after this long. The phone registers each time it is opened, so it has a newer one by then. */
+const ADDRESS_SECS = 60 * 24 * 3600;
 const AAD = new TextEncoder().encode("heron-push-address-v1");
 
 async function readJson(request) {
@@ -48,6 +50,8 @@ async function readJson(request) {
   return body;
 }
 
+const now = () => Math.floor(Date.now() / 1000);
+
 const addressKey = (env) => {
   const raw = fromBase64(env.ADDRESS_KEY);
   if (raw.length !== 32) throw new Error("ADDRESS_KEY is not 32 bytes");
@@ -65,13 +69,16 @@ async function sealAddress(env, phone) {
 
 async function openAddress(env, address) {
   const key = await addressKey(env);
+  let phone;
   try {
     const bytes = fromBase64(address);
     const plain = await crypto.subtle.decrypt({ name: "AES-GCM", iv: bytes.subarray(0, 12), additionalData: AAD }, key, bytes.subarray(12));
-    return JSON.parse(new TextDecoder().decode(plain));
+    phone = JSON.parse(new TextDecoder().decode(plain));
   } catch {
     throw new Refused(400, "This is not an address from this relay. Register the phone again.");
   }
+  if (!(now() - phone.at < ADDRESS_SECS)) throw new Refused(410, "This address is too old. Open Heron on the phone for a new one.");
+  return phone;
 }
 
 let signed = null;
@@ -90,13 +97,25 @@ async function providerToken(env) {
 }
 
 export async function register(request, env) {
-  await within(env.REGISTER_LIMIT, request.headers.get("cf-connecting-ip") ?? "unknown");
-  const { token, kind = "alert", sandbox = false } = await readJson(request);
+  await within(env.REGISTER_LIMIT, sender(request));
+  const { token, kind = "alert", sandbox = false, phone } = await readJson(request);
   // Apple says not to assume a length, so this only bounds it.
   if (typeof token !== "string" || !/^(?:[0-9a-f]{2}){16,200}$/i.test(token)) throw new Refused(400, "token must be the phone's push token in hex.");
   if (typeof sandbox !== "boolean") throw new Refused(400, "sandbox must be true or false.");
   if (!Object.hasOwn(KINDS, kind)) throw new Refused(400, `kind must be one of ${Object.keys(KINDS).join(", ")}.`);
-  return reply(200, { address: await sealAddress(env, { token: token.toLowerCase(), kind, sandbox }) });
+  const asked = { token: token.toLowerCase(), kind, sandbox };
+  await within(env.APPLE_LIMIT, "register");
+  if (kind === "alert") {
+    // An empty notification that shows nothing: Apple takes it only for a real phone with this app.
+    await toApple(env, asked, { "apns-push-type": "background", "apns-priority": "5", "apns-expiration": "0" }, { aps: { "content-available": 1 } });
+  } else {
+    // Apple has no harmless way to ask about these two, so a phone it knows vouches for them.
+    if (typeof phone !== "string") throw new Refused(400, "phone must be this phone's address for alerts.");
+    const known = await openAddress(env, phone);
+    if (known.kind !== "alert" || known.sandbox !== sandbox) throw new Refused(400, "phone must be this phone's address for alerts.");
+    await within(env.REGISTER_LIMIT, known.token);
+  }
+  return reply(200, { address: await sealAddress(env, { ...asked, at: now() }) });
 }
 
 const isTime = (value) => Number.isSafeInteger(value) && value >= 0;
@@ -120,19 +139,25 @@ export async function push(request, env) {
   if (typeof urgent !== "boolean") throw new Refused(400, "urgent must be true or false.");
   if (collapse !== undefined && (typeof collapse !== "string" || !/^[A-Za-z0-9._-]{1,64}$/.test(collapse))) throw new Refused(400, "collapse must be 1 to 64 letters, digits, dots, dashes or underscores.");
   if (expires !== undefined && !isTime(expires)) throw new Refused(400, "expires must be a time in seconds.");
+  await within(env.SENDER_LIMIT, sender(request));
   const phone = await openAddress(env, address);
   const message = payload(phone.kind, box, body);
   // By phone, not by address: registering again must not reset the count.
   await within(env.PUSH_LIMIT, phone.token);
 
   const headers = {
-    authorization: `bearer ${await providerToken(env)}`,
-    "apns-topic": env.APNS_TOPIC + KINDS[phone.kind].suffix,
     "apns-push-type": KINDS[phone.kind].type,
     "apns-priority": urgent || phone.kind === "call" ? "10" : "5",
   };
   if (collapse !== undefined) headers["apns-collapse-id"] = collapse;
   if (expires !== undefined) headers["apns-expiration"] = String(expires);
+  await toApple(env, phone, headers, message);
+  return reply(200, { sent: true });
+}
+
+/** Hand one message to Apple. Returns when Apple took it, and says why not otherwise. */
+async function toApple(env, phone, extra, message) {
+  const headers = { authorization: `bearer ${await providerToken(env)}`, "apns-topic": env.APNS_TOPIC + KINDS[phone.kind].suffix, ...extra };
   const host = phone.sandbox ? "api.sandbox.push.apple.com" : "api.push.apple.com";
   let answer;
   try {
@@ -140,7 +165,7 @@ export async function push(request, env) {
   } catch {
     throw new Refused(502, "Apple could not be reached. Try again.");
   }
-  if (answer.ok) return reply(200, { sent: true });
+  if (answer.ok) return;
   const { reason = "" } = await answer.json().catch(() => ({}));
   if (answer.status === 410 || reason === "BadDeviceToken" || reason === "DeviceTokenNotForTopic") throw new Refused(410, "This phone no longer takes notifications here. Forget the address.");
   if (answer.status === 429 && reason === "TooManyRequests") throw new Refused(429, "Too many notifications for this phone. Try again later.");

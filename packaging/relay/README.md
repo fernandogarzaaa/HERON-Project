@@ -21,7 +21,7 @@ It writes an error line without addresses when something fails.
   encrypted, as an "address" only the relay can open.
 - While they pass, the relay and Cloudflare do see internet addresses, times and sizes. For each connected
   computer the relay holds, in memory, the hashes of its phones' keys. Cloudflare counts requests per internet
-  address or phone for a minute, to slow down abuse.
+  connection or phone for a minute, to slow down abuse.
 
 ## Connect
 
@@ -54,6 +54,9 @@ then both sides send binary messages of 32 KB at most. After every 128 KB a side
 | 4003 | A message that is not allowed |
 | 4004 | The connection carried 1 GB. Open a new one |
 
+The free plan stops for the day when its share is used up, and never costs anything. The paid plan has no
+such stop: before moving to it, limit what one connection may use and set a billing alert.
+
 A room sleeps while nothing is said, and a sleeping room costs nothing. Keep a connection alive with
 WebSocket pings, never with messages, which wake it.
 
@@ -66,8 +69,13 @@ WebSocket pings, never with messages, which wake it.
 | `token` | The phone's push token, in hex |
 | `kind` | `alert` (default), `activity` for a Live Activity, or `call` |
 | `sandbox` | `true` for a development build |
+| `phone` | For `activity` and `call` only: this phone's own address for alerts |
 
-Answers `{"address": "..."}`. The phone gives it to its Heron.
+Answers `{"address": "..."}`. The phone gives it to its Heron. An address works for 60 days, so the phone
+registers again each time it is opened.
+
+Before it gives an address, the relay sends the phone an empty notification that shows nothing. Apple takes
+that only for a real phone with this app, so a made-up one gets 410 and no address.
 
 `POST /v1/push`, from Heron:
 
@@ -84,8 +92,8 @@ Answers `{"address": "..."}`. The phone gives it to its Heron.
 | --- | --- |
 | 200 | Apple took it |
 | 400 | A field is wrong, or the address is not from this relay |
-| 410 | The phone is gone. Forget the address |
-| 429 | Slow down |
+| 410 | The phone is gone or the address is too old. Forget it |
+| 429 | Slow down: 10 registrations or 60 notifications a minute from one connection, 30 notifications a minute to one phone |
 | 502 | Apple could not be reached or refused the relay. Try again later |
 
 The phone finds the box in `heron.box`, or in the activity's `content-state`. If it cannot open a

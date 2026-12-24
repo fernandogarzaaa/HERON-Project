@@ -16,6 +16,9 @@
   "ratelimits": [
     { "name": "REGISTER_LIMIT", "namespace_id": "4101", "simple": { "limit": 10, "period": 60 } },
     { "name": "PUSH_LIMIT", "namespace_id": "4102", "simple": { "limit": 30, "period": 60 } },
-    { "name": "CONNECT_LIMIT", "namespace_id": "4103", "simple": { "limit": 300, "period": 60 } }
+    { "name": "CONNECT_LIMIT", "namespace_id": "4103", "simple": { "limit": 300, "period": 60 } },
+    { "name": "SENDER_LIMIT", "namespace_id": "4104", "simple": { "limit": 60, "period": 60 } },
+    // All registrations together: better to make new phones wait than to have Apple cut everyone off.
+    { "name": "APPLE_LIMIT", "namespace_id": "4105", "simple": { "limit": 120, "period": 60 } }
   ]
 }

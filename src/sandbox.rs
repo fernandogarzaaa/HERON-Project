@@ -104,6 +104,22 @@ pub fn active(cfg: &Config) -> Kind {
     if off { Kind::None } else { available() }
 }
 
+/// Whether this account and this bubblewrap give a server's commands a sandbox of full strength. It
+/// comes from a user namespace, which bubblewrap makes only for an ordinary account it runs as itself.
+#[cfg(target_os = "linux")]
+pub fn fit_for_server() -> anyhow::Result<()> {
+    use std::os::unix::fs::MetadataExt;
+    // SAFETY: geteuid has no preconditions and cannot fail.
+    if unsafe { libc::geteuid() } == 0 {
+        anyhow::bail!("Heron does not run as a server from the root account. Give it an account of its own (packaging/server/setup.sh does this).");
+    }
+    let program = &probed().program;
+    if std::fs::metadata(program)?.mode() & 0o4000 != 0 {
+        anyhow::bail!("{} is set to run as root, which weakens the sandbox. Turn that off with: sudo chmod u-s {}", program.display(), program.display());
+    }
+    Ok(())
+}
+
 /// Must commands and CLIs run inside the sandbox? True on macOS: with the sandbox off there, the shell
 /// and CLI providers are refused instead of run unsandboxed (Q11). Elsewhere they run as before.
 pub fn required() -> bool {

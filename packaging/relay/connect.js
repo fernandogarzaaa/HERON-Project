@@ -9,7 +9,7 @@
 // nothing about it has to be saved here. The computer says which phones may knock, by the SHA-256 of
 // each one's key.
 
-import { Refused, fromBase64, toBase64Url, within } from "./common.js";
+import { Refused, fromBase64, sender, toBase64Url, within } from "./common.js";
 
 /** The largest message passed on. Both sides send at most half of it. */
 const MAX_MESSAGE = 64 * 1024;
@@ -36,7 +36,7 @@ function secret(request) {
 /** Checks who knocks, before a room is woken for it. */
 export async function connect(request, env, { side, room, id = "" }) {
   if (request.headers.get("upgrade")?.toLowerCase() !== "websocket") throw new Refused(426, "Connect with a WebSocket.");
-  await within(env.CONNECT_LIMIT, request.headers.get("cf-connecting-ip") ?? "unknown");
+  await within(env.CONNECT_LIMIT, sender(request));
   if (side === "phone" && id) throw new Refused(404, "Nothing here.");
   const key = secret(request);
   if (side === "host" && toBase64Url(await sha256(ROOM, key)) !== room) throw new Refused(401, "This is not your room.");

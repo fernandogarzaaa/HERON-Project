@@ -54,7 +54,8 @@ face and voice data.
 
 - It listens only inside the server. The way in is your `ssh`. No port is opened.
 - It runs as an account of its own, which can write only in `/var/lib/heron`.
-- Agents' commands run in a sandbox (bubblewrap) that hides Heron's data and its key. Heron does not start as a server without it. The sandbox does not limit which websites a command can reach.
+- Agents' commands run in a sandbox (bubblewrap) that hides Heron's data and its key. Heron does not start as a server without it, or from the root account. The sandbox does not limit which websites a command can reach, and a command can read what other programs keep for the heron account.
+- Commands can't reach the address where cloud providers hand out a server's credentials. Give the server no role or secrets of its own in the provider's settings all the same. Google Cloud is not tried: it uses that address to look up names, too.
 - The company you rent from controls the machine. The encrypted vault protects a stolen backup or copied folder, not a server someone else has taken over, because Heron must be able to read its own key.
 
 ## Not there yet

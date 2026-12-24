@@ -1,6 +1,7 @@
 // node --test packaging/relay/push.test.mjs
 import assert from "node:assert/strict";
 import { beforeEach, test } from "node:test";
+import { sender } from "./common.js";
 import relay from "./worker.js";
 
 const TOKEN = "ab".repeat(32);
@@ -22,6 +23,8 @@ beforeEach(() => {
     ADDRESS_KEY: Buffer.alloc(32, 1).toString("base64"),
     REGISTER_LIMIT: limiter("register"),
     PUSH_LIMIT: limiter("push"),
+    SENDER_LIMIT: limiter("sender"),
+    APPLE_LIMIT: limiter("apple"),
   };
   globalThis.fetch = async (url, init) => (sent.push({ url, ...init }), answer());
 });
@@ -30,7 +33,12 @@ const call = async (path, body, init = {}) => {
   const response = await relay.fetch(new Request(`https://relay.test${path}`, { method: "POST", body: typeof body === "string" ? body : JSON.stringify(body), ...init }), env);
   return { status: response.status, ...(await response.json()) };
 };
-const address = async (extra = {}) => (await call("/v1/register", { token: TOKEN, ...extra })).address;
+/** Registers a phone, and forgets what that sent to Apple. */
+const address = async (extra = {}) => {
+  const made = (await call("/v1/register", { token: TOKEN, ...extra })).address;
+  sent.length = 0;
+  return made;
+};
 
 test("a registered phone gets the sealed message, and nothing readable goes to Apple", async () => {
   const to = await address();
@@ -66,7 +74,8 @@ test("a phone on a development build goes to Apple's sandbox, at normal priority
 });
 
 test("a Live Activity and a call go to their own topics, with only the box inside", async () => {
-  const live = await address({ kind: "activity" });
+  const phone = await address();
+  const live = await address({ kind: "activity", phone });
   const ok = await call("/v1/push", { address: live, box: BOX, event: "end", timestamp: 1798200000, stale: 1798200600 });
   assert.equal(ok.status, 200);
   assert.equal(sent[0].headers["apns-topic"], "app.heron.phone.push-type.liveactivity");
@@ -74,11 +83,12 @@ test("a Live Activity and a call go to their own topics, with only the box insid
   assert.deepEqual(JSON.parse(sent[0].body), { aps: { timestamp: 1798200000, event: "end", "content-state": { v: 1, box: BOX }, "stale-date": 1798200600 } });
   for (const bad of [{}, { timestamp: "now" }, { timestamp: 1, event: "start" }, { timestamp: 1, stale: -1 }]) assert.equal((await call("/v1/push", { address: live, box: BOX, ...bad })).status, 400, JSON.stringify(bad));
 
-  assert.equal((await call("/v1/push", { address: await address({ kind: "call" }), box: BOX })).status, 200);
-  assert.equal(sent[1].headers["apns-topic"], "app.heron.phone.voip");
-  assert.equal(sent[1].headers["apns-push-type"], "voip");
-  assert.equal(sent[1].headers["apns-priority"], "10");
-  assert.deepEqual(JSON.parse(sent[1].body), { heron: { v: 1, box: BOX } });
+  const ring = await address({ kind: "call", phone });
+  assert.equal((await call("/v1/push", { address: ring, box: BOX })).status, 200);
+  assert.equal(sent[0].headers["apns-topic"], "app.heron.phone.voip");
+  assert.equal(sent[0].headers["apns-push-type"], "voip");
+  assert.equal(sent[0].headers["apns-priority"], "10");
+  assert.deepEqual(JSON.parse(sent[0].body), { heron: { v: 1, box: BOX } });
   assert.equal((await call("/v1/register", { token: TOKEN, kind: "toString" })).status, 400);
 });
 
@@ -129,10 +139,42 @@ test("a phone that is gone says so, and our own faults do not", async () => {
 test("limits count a phone, however often it registers", async () => {
   await call("/v1/push", { address: await address(), box: BOX });
   await call("/v1/push", { address: await address(), box: BOX });
+  sent.length = 0;
   assert.deepEqual(limited.filter(([name]) => name === "push").map(([, key]) => key), [TOKEN, TOKEN]);
   env.PUSH_LIMIT = env.REGISTER_LIMIT = { limit: async () => ({ success: false }) };
   assert.equal((await call("/v1/register", { token: TOKEN })).status, 429);
-  assert.equal(sent.length, 2);
+  assert.equal(sent.length, 0);
+});
+
+test("only a phone Apple knows gets an address", async () => {
+  assert.equal((await call("/v1/register", { token: TOKEN })).status, 200);
+  assert.equal(sent[0].headers["apns-push-type"], "background");
+  assert.deepEqual(JSON.parse(sent[0].body), { aps: { "content-available": 1 } }, "it shows nothing on the phone");
+  const phone = await address();
+  assert.equal((await call("/v1/register", { token: TOKEN, kind: "call" })).status, 400);
+  assert.equal((await call("/v1/register", { token: TOKEN, kind: "call", phone: "made up" })).status, 400);
+  assert.equal((await call("/v1/register", { token: TOKEN, kind: "call", phone, sandbox: true })).status, 400);
+  assert.equal(sent.length, 0, "Apple is not asked about those");
+  answer = () => new Response(JSON.stringify({ reason: "BadDeviceToken" }), { status: 400 });
+  const made = await call("/v1/register", { token: "cd".repeat(32) });
+  assert.deepEqual([made.status, made.address], [410, undefined]);
+});
+
+test("an address ends after 60 days", async (t) => {
+  const to = await address();
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() + 59 * 24 * 3600 * 1000 });
+  assert.equal((await call("/v1/push", { address: to, box: BOX })).status, 200);
+  t.mock.timers.tick(2 * 24 * 3600 * 1000);
+  assert.equal((await call("/v1/push", { address: to, box: BOX })).status, 410);
+});
+
+test("one connection counts as one sender, whatever address it uses", () => {
+  const from = (ip) => sender(new Request("https://relay.test", { headers: { "cf-connecting-ip": ip } }));
+  assert.equal(from("192.0.2.7"), "192.0.2.7");
+  assert.equal(from("2001:db8:1:2::1"), "2001:db8:1:2");
+  assert.equal(from("2001:0DB8:1:2:aaaa:bbbb:cccc:dddd"), "2001:db8:1:2");
+  assert.equal(from("2001:db8::1"), "2001:db8:0:0");
+  assert.notEqual(from("2001:db8:1:3::1"), from("2001:db8:1:2::1"));
 });
 
 test("other paths, methods and bodies", async () => {

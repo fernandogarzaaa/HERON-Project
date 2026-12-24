@@ -1421,6 +1421,8 @@ fn ready_for_server(cfg: &Config) -> Result<()> {
     if sandbox::active(cfg) == sandbox::Kind::None {
         bail!("Heron does not run as a server without a sandbox for its commands. On Debian or Ubuntu, install bubblewrap (packaging/server/setup.sh does this), and do not set the sandbox to off.");
     }
+    #[cfg(target_os = "linux")]
+    sandbox::fit_for_server()?;
     if cfg!(target_os = "linux") {
         let Some(key) = file_vault::key_file() else {
             bail!("Heron does not run as a server without an encrypted vault for its keys. Set {} (packaging/server/setup.sh does this).", file_vault::KEY_FILE_ENV);

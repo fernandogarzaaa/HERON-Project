@@ -29,6 +29,8 @@ PrivateDevices=yes
 ProtectClock=yes
 ProtectKernelModules=yes
 UMask=0077
+# Where cloud providers hand a server its own credentials. Nothing Heron runs needs it.
+IPAddressDeny=169.254.169.254 fd00:ec2::254
 # One runaway command must not take the server down with it.
 MemoryMax=85%
 TasksMax=2048
