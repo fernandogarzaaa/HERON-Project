@@ -35,11 +35,14 @@ request() {
     "$OPENSSL" req -new -newkey rsa:2048 -nodes -sha256 -keyout "$KEY" -out "$CSR" \
       -subj "/CN=Heron Developer ID" 2>/dev/null
   fi
-  echo "Upload this file to Apple: $CSR"
+  # A browser's file picker hides ~/.heron-signing. The request holds no secret.
+  local upload=$CSR
+  if cp "$CSR" "$HOME/Downloads/" 2>/dev/null; then upload=$HOME/Downloads/$(basename "$CSR"); fi
+  echo "Upload this file to Apple: $upload"
 }
 
 finish() {
-  local cer=$1 work subject identity password
+  local cer=$1 work subject identity password sha1
   [ -s "$cer" ] || die "$cer is missing or empty"
   [ -s "$KEY" ] || die "No private key in $DIR. Run '$0 request' first."
   need_gh
@@ -63,13 +66,15 @@ finish() {
   "$OPENSSL" x509 -inform DER -in "$work/ca.cer" -out "$work/ca.pem"
   [ "$("$OPENSSL" x509 -in "$work/leaf.pem" -noout -issuer_hash)" = "$("$OPENSSL" x509 -in "$work/ca.pem" -noout -subject_hash)" ] \
     || die "This certificate comes from Apple's older 'Previous Sub-CA'. Make it again and choose 'G2 Sub-CA'."
+  # Name the certificate by fingerprint: a person's name can have letters that tools encode differently.
+  sha1=$("$OPENSSL" x509 -in "$work/leaf.pem" -noout -fingerprint -sha1 | cut -d= -f2 | tr -d ':')
   password=$("$OPENSSL" rand -hex 24)
   P12_PASSWORD=$password "$OPENSSL" pkcs12 -export -inkey "$KEY" -in "$work/leaf.pem" -certfile "$work/ca.pem" \
     -name "$identity" -passout env:P12_PASSWORD -out "$P12"
   printf '%s' "$password" > "$DIR/developer-id.password"
   base64 < "$P12" | tr -d '\n' | gh secret set MACOS_CERT_P12 --repo "$REPO"
   printf '%s' "$password" | gh secret set MACOS_CERT_PASSWORD --repo "$REPO"
-  printf '%s' "$identity" | gh secret set MACOS_CODESIGN_IDENTITY --repo "$REPO"
+  printf '%s' "$sha1" | gh secret set MACOS_CODESIGN_IDENTITY --repo "$REPO"
   echo "Saved the signing certificate for: $identity"
   echo "Back up $DIR somewhere private."
 }

@@ -117,7 +117,6 @@ check_gate: G7 <passed|FAILED> (<passes> of <runs> runs)
 
 - [ ] Rehearse the signed Mac build and try it on a Mac first
   ([apple-signing.md](apple-signing.md#rehearse-before-a-release)).
-
 - [ ] On `main`, at the merged version-bump commit:
 
   ```sh
