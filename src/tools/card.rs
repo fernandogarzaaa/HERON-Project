@@ -77,26 +77,35 @@ pub fn version(path: &Path) -> Option<String> {
     let stamp = || format!("{} {:?}", meta.len(), meta.modified().ok());
     // A secret's content is not described, not even by a hash.
     let seen = if meta.len() > MAX_HASHED || is_secret_path(path) { stamp().into_bytes() } else { std::fs::read(path).unwrap_or_else(|_| stamp().into_bytes()) };
-    Some(crate::util::sha256_hex(&seen)[..8].to_string())
+    Some(crate::util::sha256_hex(&seen)[..16].to_string())
 }
 
 /// The files of the working folder that `command` names, each with its [`version`]. A script can be
 /// rewritten between the question and the answer.
 pub fn files_named(command: &str, ctx: &ToolCtx) -> Option<String> {
+    let inside = |path: &Path| path.starts_with(&ctx.workspace) || dunce::canonicalize(&ctx.workspace).is_ok_and(|w| path.starts_with(w));
+    let words: Vec<&str> = command.split(|c: char| c.is_whitespace() || "|;&<>()`=,".contains(c)).map(|w| w.trim_matches(['"', '\''])).filter(|w| !w.is_empty() && !w.starts_with('-')).collect();
+    // `cd sub && ./run.sh` names a file of `sub`.
+    let mut folders = vec![ctx.workspace.clone()];
+    for pair in words.windows(2).filter(|pair| pair[0] == "cd") {
+        let folder = resolve_path(folders.last().unwrap_or(&ctx.workspace), pair[1]);
+        if folder.is_dir() && inside(&folder) {
+            folders.push(folder);
+        }
+    }
     let mut found: Vec<String> = vec![];
-    let words = command.split(|c: char| c.is_whitespace() || "|;&<>()`=,".contains(c));
-    for word in words.map(|w| w.trim_matches(['"', '\''])).filter(|w| !w.is_empty() && !w.starts_with('-')) {
-        let path = resolve_path(&ctx.workspace, word);
-        if !path.starts_with(&ctx.workspace) && !dunce::canonicalize(&ctx.workspace).is_ok_and(|w| path.starts_with(w)) {
-            continue;
-        }
-        let Some(version) = version(&path) else { continue };
-        let line = format!("{} ({version})", reveal(word));
-        if !found.contains(&line) {
+    for word in words {
+        for path in folders.iter().map(|folder| resolve_path(folder, word)).filter(|path| inside(path)) {
+            let Some(version) = version(&path) else { continue };
+            let line = format!("{} ({version})", reveal(word));
+            if found.contains(&line) {
+                continue;
+            }
+            if found.len() == MAX_FILES {
+                found.push("and more, which are not followed".into());
+                return Some(format!("It uses these files as they are now: {}", found.join(", ")));
+            }
             found.push(line);
-        }
-        if found.len() == MAX_FILES {
-            break;
         }
     }
     (!found.is_empty()).then(|| format!("It uses these files as they are now: {}", found.join(", ")))
@@ -156,5 +165,23 @@ mod tests {
         let write = tools.get("write_file").unwrap().detail(&json!({"path": "b.txt", "content": long("new")}), &ctx);
         assert!(write.contains("new END") && !is_cut(&write), "{}", &write[write.len() - 300..]);
         assert!(edit.contains("new END") && edit.contains("old END") && !is_cut(&edit), "{}", &edit[edit.len() - 300..]);
+    }
+
+    #[test]
+    fn a_script_in_the_folder_a_command_goes_to_is_followed() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = crate::store::Store::in_memory().unwrap();
+        let ctx = ToolCtx { workspace: dunce::canonicalize(dir.path()).unwrap(), memory: crate::memory::Memory::new(store.clone(), None), store, session_id: "t".into(), cfg: Default::default(), tainted: Default::default(), seen_urls: Default::default() };
+        std::fs::create_dir_all(dir.path().join("sub")).unwrap();
+        std::fs::write(dir.path().join("sub/run.sh"), "echo one").unwrap();
+        let before = files_named("cd sub && ./run.sh", &ctx).unwrap();
+        assert!(before.contains("run.sh"), "{before}");
+        std::fs::write(dir.path().join("sub/run.sh"), "echo two").unwrap();
+        assert_ne!(files_named("cd sub && ./run.sh", &ctx).unwrap(), before);
+        let many: Vec<String> = (0..=MAX_FILES).map(|n| format!("f{n}")).collect();
+        for name in &many {
+            std::fs::write(dir.path().join(name), "x").unwrap();
+        }
+        assert!(files_named(&format!("cat {}", many.join(" ")), &ctx).unwrap().contains("and more"));
     }
 }

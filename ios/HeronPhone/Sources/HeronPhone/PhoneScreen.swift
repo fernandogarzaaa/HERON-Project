@@ -93,7 +93,7 @@ public struct PhoneScreen: View {
 
     private func answer(_ item: ParkedAction, allow: Bool) async {
         let present = await OwnerPresence.confirm()
-        guard let request = link()?.answer(id: item.id, allow: allow, ownerIsPresent: present) else {
+        guard let request = link()?.answer(id: item.id, card: item.card, allow: allow, ownerIsPresent: present) else {
             note = present ? "That action cannot be sent." : "Confirm it is you before allowing or dismissing."
             return
         }

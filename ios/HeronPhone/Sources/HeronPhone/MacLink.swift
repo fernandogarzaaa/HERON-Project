@@ -48,10 +48,10 @@ public struct MacLink: Equatable, Sendable {
     }
 
     /// Allow or dismiss one parked action. Nothing is sent until the owner is present.
-    public func answer(id: Int, allow: Bool, ownerIsPresent: Bool) -> URLRequest? {
+    public func answer(id: Int, card: String, allow: Bool, ownerIsPresent: Bool) -> URLRequest? {
         guard ownerIsPresent, id > 0 else { return nil }
         let action = allow ? "approve" : "dismiss"
-        return call(path: "approvals/\(id)", method: "POST", json: #"{"action":"\#(action)"}"#)
+        return call(path: "approvals/\(id)", method: "POST", json: #"{"action":"\#(action)","card":\#(jsonString(card))}"#)
     }
 }
 
@@ -91,6 +91,8 @@ public struct ParkedAction: Decodable, Equatable, Identifiable {
     public var tool: String
     public var risk: String
     public var tainted: Bool
+    /// The Mac's name for what this card says; a yes sends it back.
+    public var card: String
 }
 
 public enum PhoneDecode {

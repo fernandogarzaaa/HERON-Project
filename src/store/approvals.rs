@@ -18,6 +18,16 @@ pub struct ParkedApproval {
     pub origin: String,
     pub status: String,
     pub result: Option<String>,
+    /// A name for what the card says now. A yes carries it, so that it counts for the card that was
+    /// on the screen and no other.
+    pub card: String,
+}
+
+impl ParkedApproval {
+    pub(super) fn name_card(&mut self) {
+        let said = serde_json::json!([self.tool, self.risk, self.tainted, self.summary, self.detail]).to_string();
+        self.card = crate::util::sha256_hex(said.as_bytes())[..32].to_string();
+    }
 }
 
 

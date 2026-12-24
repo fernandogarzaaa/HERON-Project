@@ -170,6 +170,12 @@ pub(super) async fn answer_approval(State(st): super::S, peer: Option<axum::Exte
                     return Err(super::auth::approve_at_the_mac());
                 }
             }
+            // The yes names the card it was given to. Another window may still show an older one.
+            let card = b.get("card").and_then(|c| c.as_str()).unwrap_or_default().to_string();
+            if st.app.store.get_approval(id).is_some_and(|p| p.status == "new" && p.card != card) {
+                let why = if card.is_empty() { "Heron can't tell which question this answers. Load the list again, then allow or dismiss it.".into() } else { crate::app::ApprovalChanged.to_string() };
+                return Err(super::ApiError(StatusCode::CONFLICT, why));
+            }
             if let Some(tx) = crate::telegram::take_phone_turn(&st.app, id) {
                 // The turn was stopped (`stop`, `off`) and its task is gone: nobody is waiting, so
                 // nothing will run. Say so, and close the ask instead of leaving it waiting.
@@ -189,7 +195,7 @@ pub(super) async fn answer_approval(State(st): super::S, peer: Option<axum::Exte
             }
             match tokio::spawn({
             let app = st.app.clone();
-            async move { app.run_parked(id).await }
+            async move { app.run_parked_as_shown(id, Some(&card)).await }
         })
         .await
         .unwrap_or_else(|e| Err(anyhow::anyhow!("the approved action stopped unexpectedly: {e}")))

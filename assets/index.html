@@ -1734,7 +1734,7 @@ async function renderWaiting(box) {
     c.append(el('p', 'why', `While working on “${a.origin}”, ${fmtTime(a.ts)}. It has not been done.${a.tainted ? ' Heron had read outside content (such as an email) at the time, so check this is something you want.' : ''}`));
     c.append(el('pre', '', a.detail || a.summary));
     const row = el('div', 'row'); const msg = el('p', 'why');
-    const yes = el('button', 'btn', 'Do it now'); yes.onclick = async () => { yes.disabled = true; yes.textContent = 'Working…'; try { await api('/approvals/' + a.id, { method: 'POST', body: { action: 'approve' } }); renderWaiting(box); refreshState(); } catch (e) { msg.textContent = e.message; yes.remove(); } };
+    const yes = el('button', 'btn', 'Do it now'); yes.onclick = async () => { yes.disabled = true; yes.textContent = 'Working…'; try { await api('/approvals/' + a.id, { method: 'POST', body: { action: 'approve', card: a.card } }); renderWaiting(box); refreshState(); } catch (e) { await renderWaiting(box); box.prepend(el('p', 'fail', e.message)); } };
     const no = el('button', 'btn quiet', "Don't do it"); no.onclick = async () => { await api('/approvals/' + a.id, { method: 'POST', body: { action: 'dismiss' } }); renderWaiting(box); refreshState(); };
     row.append(yes, no); c.append(row, msg); box.append(c);
   }

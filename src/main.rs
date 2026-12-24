@@ -433,8 +433,12 @@ impl Approver for TerminalApprover {
             if req.tainted {
                 eprintln!("  {}", st.yellow("Content from outside (a web page, email or connected app) is in this conversation and may have influenced this request."));
             }
-            for line in req.detail.lines().take(30) {
+            for line in req.detail.lines() {
                 eprintln!("  {line}");
+            }
+            let lines = req.detail.lines().count();
+            if lines > 30 {
+                eprintln!("  {}", st.yellow(&format!("That was {} in {lines} lines. Scroll up to read all of it before you answer.", req.tool)));
             }
             let can_always = req.can_always();
             loop {

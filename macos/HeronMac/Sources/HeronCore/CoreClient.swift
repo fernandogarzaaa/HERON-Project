@@ -341,9 +341,9 @@ public final class CoreClient: CoreClientProtocol, Sendable {
 
     public func liveApprovals() async throws -> [ApprovalRequest] { try CoreWire.liveApprovals(try await send("GET", "/approvals/live")) }
 
-    public func answerParked(id: Int, action: ParkedAction) async throws {
+    public func answerParked(id: Int, card: String, action: ParkedAction) async throws {
         // The core answers once the approved action has run, and a build or a test run takes minutes.
-        try await send("POST", "/approvals/\(id)", body: ["action": action.rawValue], timeout: Self.approvedActionTimeout)
+        try await send("POST", "/approvals/\(id)", body: ["action": action.rawValue, "card": card], timeout: Self.approvedActionTimeout)
     }
 
     // MARK: Mode and pause
