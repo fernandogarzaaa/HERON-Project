@@ -244,7 +244,7 @@ public final class SystemVoiceRenderer: SystemVoiceRendering, @unchecked Sendabl
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<[Float], Error>) in
                 collector.begin(continuation)
-                DispatchQueue.main.async { collector.speak(text) }
+                DispatchQueue.main.async { collector.speak(text, with: AVSpeechSynthesizer()) }
             }
         } onCancel: {
             collector.cancel()

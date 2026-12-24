@@ -207,6 +207,17 @@ fn tell_state(st: &super::ServerState, id: &str) {
     st.app.events.publish("", "", json!({"type": "phone_approving", "id": id, "approving": state}));
 }
 
+const ALLOWED: &str = "Allowed on your iPhone";
+
+fn said_yes(phone: &Phone) -> String {
+    format!("{} said yes to ", phone.name)
+}
+
+/// Whether a notice only tells this phone what its owner just did on it. The Mac and the other phones still get it.
+pub(super) fn is_its_own_yes(phone: &Phone, title: &str, body: &str) -> bool {
+    title == ALLOWED && body.starts_with(&said_yes(phone))
+}
+
 fn notice(st: &super::ServerState, title: &str, body: &str) {
     let _ = st.app.store.add_inbox(title, body);
     st.app.notify(&st.app.cfg(), title, body, crate::brief::NoticeKind::Other, crate::alerts::priority_of(title));
@@ -542,7 +553,7 @@ fn note(st: &super::ServerState, phone: &Phone, card: &Open, call: &AskedCall, s
         tainted: card.now.tainted,
         ..Default::default()
     });
-    notice(st, "Allowed on your iPhone", &format!("{} said yes to {}: {summary}", phone.name, call.tool));
+    notice(st, ALLOWED, &format!("{}{}: {summary}", said_yes(phone), call.tool));
 }
 
 #[cfg(test)]

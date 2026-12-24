@@ -1,4 +1,5 @@
 import Foundation
+import OSLog
 import HeronAvatar
 import HeronPush
 import Observation
@@ -105,7 +106,12 @@ public final class PhoneModel {
     public var busy: Bool { workers.contains(where: \.isBusy) }
 
     /// What went wrong, in words for the owner.
-    static func describe(_ error: Error) -> String { (error as? LocalizedError)?.errorDescription ?? "Something went wrong. Try again." }
+    static func describe(_ error: Error) -> String {
+        if let words = (error as? LocalizedError)?.errorDescription { return words }
+        let what = error as NSError
+        Logger(subsystem: "app.heron.phone", category: "problem").error("\(what.domain, privacy: .public) \(what.code)")
+        return "Something went wrong. Try again."
+    }
 
     // MARK: Computers
 
