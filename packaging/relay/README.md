@@ -7,8 +7,7 @@ One small Cloudflare Worker with two jobs that need a fixed place on the interne
 - **Notify** (`push.js`): hands notifications to Apple, which takes them only from the holder of the app's
   push key. That key cannot ship inside a Mac app.
 
-It is not running anywhere yet. It has been tried in Cloudflare's runtime on one computer, not on
-Cloudflare or against Apple.
+It runs at `https://heron-relay.heronpro.workers.dev`. Anyone may run their own.
 
 ## What it can see
 
@@ -108,11 +107,11 @@ It needs a Cloudflare account, and from Apple's developer site a push key (`.p8`
 
 ```bash
 cd packaging/relay
-npx wrangler secret put APNS_KEY        # the whole .p8 file
-npx wrangler secret put APNS_KEY_ID
-npx wrangler secret put APNS_TEAM_ID
-openssl rand -base64 32 | npx wrangler secret put ADDRESS_KEY
-npx wrangler deploy
+npx wrangler@4 deploy
+npx wrangler@4 secret put APNS_KEY < AuthKey.p8
+npx wrangler@4 secret put APNS_KEY_ID
+npx wrangler@4 secret put APNS_TEAM_ID
+openssl rand -base64 32 | npx wrangler@4 secret put ADDRESS_KEY
 ```
 
 Changing `ADDRESS_KEY` makes every phone register again. `connect.js` needs none of these secrets.

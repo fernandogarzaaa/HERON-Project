@@ -5,6 +5,9 @@
   // No request is logged: the privacy policy says the relay keeps nothing.
   "observability": { "enabled": false },
   "logpush": false,
+  // One public address only, not one for every version.
+  "workers_dev": true,
+  "preview_urls": false,
   "vars": {
     "APNS_TOPIC": "app.heron.phone"
   },
