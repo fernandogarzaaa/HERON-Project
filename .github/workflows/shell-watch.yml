@@ -1,0 +1,14 @@
+# Temporary: removed before this branch merges.
+name: Shell watch probe
+on:
+  pull_request:
+    paths: [".github/shell-watch.py"]
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: macos-15
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 .github/shell-watch.py
