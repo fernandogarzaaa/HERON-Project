@@ -9,7 +9,7 @@ struct PairView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            LakeView(waiting: false).frame(height: 280).ignoresSafeArea(edges: .top)
+            LakeView(waiting: false).frame(height: 300).ignoresSafeArea(edges: .top)
             VStack(alignment: .leading, spacing: 14) {
                 Text("Hello, I'm Heron.").font(Look.title)
                 Text("I work on your computer. Pair this phone with it, and you can talk to me and give me things to do from anywhere.")

@@ -19,7 +19,7 @@ struct WorkingView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
-                LakeView(waiting: !model.needs.isEmpty).frame(height: 220)
+                LakeView(waiting: !model.needs.isEmpty).frame(height: 300)
                 VStack(alignment: .leading, spacing: 18) {
                     VStack(alignment: .leading, spacing: 4) {
                         Text(headline).font(Look.title)
