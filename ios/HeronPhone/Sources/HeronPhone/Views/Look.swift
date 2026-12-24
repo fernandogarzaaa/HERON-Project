@@ -76,6 +76,8 @@ struct WideButton: ButtonStyle {
 struct ReplyText: View {
     let text: String
     @State private var link: URL?
+    /// The one from outside this view, which really opens. Not `UIApplication.shared`: the share sheet links this code, and may not use it.
+    @Environment(\.openURL) private var browser
 
     var body: some View {
         // Every second piece between ``` marks is code; its first line may name the language.
@@ -100,7 +102,7 @@ struct ReplyText: View {
             return .handled
         })
         .alert("Open this website?", isPresented: Binding { link != nil } set: { if !$0 { link = nil } }, presenting: link) { url in
-            Button("Open \(url.host() ?? "")") { UIApplication.shared.open(url) }
+            Button("Open \(url.host() ?? "")") { browser(url) }
             Button("Cancel", role: .cancel) {}
         } message: { url in Text(url.absoluteString.prefix(300)) }
     }

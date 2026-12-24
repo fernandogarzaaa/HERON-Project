@@ -33,6 +33,8 @@ pub(super) struct Door {
     /// The latest runs a phone asked for, and the latest approvals phones were told about.
     asked: Mutex<Latest>,
     told: Mutex<Latest>,
+    /// The latest messages phones sent with a name, and the conversation each went to.
+    sent: Mutex<std::collections::VecDeque<(String, String)>>,
     /// What phones may sign now.
     pub(super) cards: Mutex<super::signed::Cards>,
 }
@@ -70,7 +72,7 @@ impl Door {
 
 impl Default for Door {
     fn default() -> Self {
-        Door { open: Default::default(), problem: Default::default(), gone: tokio::sync::broadcast::channel(16).0, asked: Default::default(), told: Default::default(), cards: Default::default() }
+        Door { open: Default::default(), problem: Default::default(), gone: tokio::sync::broadcast::channel(16).0, asked: Default::default(), told: Default::default(), sent: Default::default(), cards: Default::default() }
     }
 }
 
@@ -346,8 +348,27 @@ async fn no_push(State(st): super::S, axum::Extension(phone): axum::Extension<Ph
     Ok(Json(json!({"ok": true})))
 }
 
-async fn chat(State(st): super::S, Json(body): Json<super::chat::ChatBody>) -> std::result::Result<Response, super::ApiError> {
-    super::chat::send_message(&st, body, super::chat::Turn::Phone)
+/// The phone's name for one message. A phone that didn't hear the answer sends the message again under
+/// the same name, and it is not done twice.
+const MESSAGE_NAME: &str = "idempotency-key";
+
+async fn chat(State(st): super::S, axum::Extension(phone): axum::Extension<Phone>, headers: HeaderMap, Json(body): Json<super::chat::ChatBody>) -> std::result::Result<Response, super::ApiError> {
+    let name = headers.get(MESSAGE_NAME).and_then(|v| v.to_str().ok()).filter(|n| !n.is_empty() && n.len() <= 64).map(|n| format!("{}:{n}", phone.id));
+    let Some(name) = name else { return super::chat::send_message(&st, body, super::chat::Turn::Phone) };
+    // Held until the message has started, so of two that come at once only one does.
+    let mut sent = st.phones.sent.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((_, sid)) = sent.iter().find(|(n, _)| *n == name) {
+        let known = SseEvent::default().data(json!({"type": "session", "session_id": sid}).to_string());
+        return Ok(Sse::new(futures_util::stream::iter([Ok::<_, std::convert::Infallible>(known)])).into_response());
+    }
+    let answer = super::chat::send_message(&st, body, super::chat::Turn::Phone)?;
+    if let (true, Some(super::chat::InSession(sid))) = (answer.status().is_success(), answer.extensions().get()) {
+        if sent.len() >= 200 {
+            sent.pop_front();
+        }
+        sent.push_back((name, sid.clone()));
+    }
+    Ok(answer)
 }
 
 /// One phrase of a call held on the phone. The microphone is the phone's, so it is never the desk's.
@@ -578,6 +599,33 @@ pub(super) mod tests {
         assert!(remove_phone(State(mac.st.clone()), Path(two.id.clone())).await.is_ok());
         assert!(mac.st.phones.open.lock().await.is_none());
         assert!(remove_phone(State(mac.st.clone()), Path(two.id.clone())).await.is_err());
+    }
+
+    /// A phone that lost the connection sends its message again under the same name.
+    #[tokio::test]
+    async fn a_message_sent_again_is_not_done_twice() {
+        let mac = mac(vec![Message::assistant("one"), Message::assistant("two"), Message::assistant("three")], |_| {}).await;
+        let (phone, other) = (mac.pair().await, mac.pair().await);
+        let send = |key: &str, name: &str| {
+            let picture = json!({"name": "bill.png", "data": "iVBORw0KGgo="});
+            mac.web.post(format!("{}/chat", mac.base)).header("x-heron-token", key).header(MESSAGE_NAME, name).json(&json!({"message": "what is this?", "attachments": [picture]})).send()
+        };
+        async fn session(answer: reqwest::Response) -> String {
+            assert_eq!(answer.status(), 200);
+            let text = answer.text().await.unwrap();
+            let first = text.lines().find_map(|l| l.strip_prefix("data:")).unwrap();
+            serde_json::from_str::<Value>(first.trim()).unwrap()["session_id"].as_str().unwrap().to_string()
+        }
+        let (a, b) = tokio::join!(send(&phone.key, "m1"), send(&phone.key, "m1"));
+        let first = session(a.unwrap()).await;
+        assert_eq!(first, session(b.unwrap()).await);
+        assert_eq!(first, session(send(&phone.key, "m1").await.unwrap()).await, "also after the reply has ended");
+        assert_ne!(first, session(send(&phone.key, "m2").await.unwrap()).await);
+        assert_ne!(first, session(send(&other.key, "m1").await.unwrap()).await, "a name is the phone's own");
+        let read = phone.json("GET", &format!("/sessions/{first}"), Value::Null).await;
+        let mine: Vec<&str> = read["messages"].as_array().unwrap().iter().filter(|m| m["role"] == "user").filter_map(|m| m["content"].as_str()).collect();
+        assert_eq!(mine.len(), 1, "{read}");
+        assert!(mine[0].contains("[Shared: bill.png]"), "{mine:?}");
     }
 
     /// The same address and the same key work after Heron restarts.

@@ -31,7 +31,10 @@ public struct KeychainVault: ComputerVault {
     }
 
     private var item: [CFString: Any] {
-        [kSecClass: kSecClassGenericPassword, kSecAttrService: "app.heron.phone.computers", kSecAttrAccount: "paired", kSecUseDataProtectionKeychain: true]
+        var item: [CFString: Any] = [kSecClass: kSecClassGenericPassword, kSecAttrService: "app.heron.phone.computers", kSecAttrAccount: "paired", kSecUseDataProtectionKeychain: true]
+        // The share sheet sends by itself, so it reads them too. The key a yes is signed with stays with the app.
+        if !AppGroup.id.isEmpty { item[kSecAttrAccessGroup] = AppGroup.id }
+        return item
     }
 
     public init() {}

@@ -25,8 +25,8 @@ public protocol HeronLink: Sendable {
     func speak(_ text: String, agent: String) async throws -> Data?
     /// Say something to an agent on a call. The first event says who took it, the rest is the answer.
     func say(_ said: Said) async throws -> AsyncThrowingStream<HeronEvent, Error>
-    /// Send a message and return the conversation it went to. Without `session` a new one starts.
-    func send(_ text: String, session: String?, agent: String?) async throws -> String
+    /// Send a message and return the conversation it went to.
+    func send(_ message: Outgoing) async throws -> String
     func stop(_ session: String) async throws
     /// Say how to notify this phone, or with nil that it takes no notifications.
     func notify(at address: PushAddress?) async throws
@@ -190,7 +190,10 @@ public actor ComputerLink: HeronLink {
 
     private func get<T: Decodable>(_ type: T.Type, _ path: String) async throws -> T { try Wire.decode(type, try await call(path)) }
 
-    private struct Message: Encodable { var message: String; var session_id: String?; var agent: String? }
+    private struct Message: Encodable {
+        struct Thing: Encodable { var name: String; var data: Data?; var text: String? }
+        var message: String; var session_id: String?; var agent: String?; var attachments: [Thing]?
+    }
 
     // MARK: HeronLink
 
@@ -213,9 +216,17 @@ public actor ComputerLink: HeronLink {
         }
     }
 
-    public func send(_ text: String, session sid: String?, agent: String?) async throws -> String {
-        let body = try JSONEncoder().encode(Message(message: text, session_id: sid, agent: agent))
-        let request = Self.request(try await address(), "/chat", key: computer.key, body: body)
+    /// `Data` is base64 in JSON, which is what the computer reads.
+    static func body(_ message: Outgoing) throws -> Data {
+        let things = message.things.map { Message.Thing(name: $0.name, data: $0.isPicture ? $0.data : nil, text: $0.text) }
+        return try JSONEncoder().encode(Message(message: message.text, session_id: message.session, agent: message.agent, attachments: things.isEmpty ? nil : things))
+    }
+
+    public func send(_ message: Outgoing) async throws -> String {
+        var request = Self.request(try await address(), "/chat", key: computer.key, body: try Self.body(message))
+        request.setValue(message.id, forHTTPHeaderField: "idempotency-key")
+        // Pictures take a while on a slow line.
+        if !message.things.isEmpty { request.timeoutInterval = 90 }
         // The answer is a stream of the reply. Its first event names the conversation; the rest comes
         // through `events`, and the reply goes on when this connection ends.
         for try await event in stream(request) {

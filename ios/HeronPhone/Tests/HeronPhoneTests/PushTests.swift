@@ -25,7 +25,7 @@ private actor NotifyingLink: HeronLink {
     func transcript(_ id: String) async throws -> Transcript { try await demo.transcript(id) }
     func needs() async -> [Need] { await demo.needs() }
     func answer(_ need: Need, allow: Bool) async { await demo.answer(need, allow: allow) }
-    func send(_ text: String, session: String?, agent: String?) async -> String { await demo.send(text, session: session, agent: agent) }
+    func send(_ message: Outgoing) async -> String { await demo.send(message) }
     func stop(_ session: String) async { await demo.stop(session) }
     func notify(at address: PushAddress?) { kept.hear(address) }
     nonisolated func events(since: Int?) -> AsyncThrowingStream<HeronEvent, Error> { demo.events(since: since) }

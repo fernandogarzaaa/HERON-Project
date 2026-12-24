@@ -88,9 +88,10 @@ public actor DemoLink: HeronLink {
         Task { await work(id, ["Shrinking the pictures", "Checking the pages"], "The pictures are smaller now. The website loads 6 MB less.") }
     }
 
-    public func send(_ text: String, session: String?, agent: String?) -> String {
-        let id = session ?? "demo-\(UUID().uuidString)"
-        if !chats.contains(where: { $0.id == id }) { chats.insert(Transcript(id: id, title: text, messages: [], busy: true, team: false), at: 0) }
+    public func send(_ message: Outgoing) -> String {
+        let agent = message.agent, text = ([message.text] + message.things.map { "[Shared: \($0.name)]" }).joined(separator: "\n")
+        let id = message.session ?? "demo-\(UUID().uuidString)"
+        if !chats.contains(where: { $0.id == id }) { chats.insert(Transcript(id: id, title: message.text, messages: [], busy: true, team: false), at: 0) }
         change(id) { $0.messages.append(.init(role: "user", content: text)); $0.busy = true }
         working[id] = (agent ?? "heron", "Getting ready")
         Task { await work(id, ["Reading your notes", "Writing it down"], "This is the demo, so I made this page up. With your own computer paired, I would really do it, and bring you what I made.") }

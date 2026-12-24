@@ -8,7 +8,7 @@ struct LakeHome: View {
     enum Panel: Equatable { case bot(String), ask(String), outfits(String), caught(PhoneModel.Catch), hat(PhoneModel.Catch), book, everyone }
     /// What opens over the lake.
     enum Page: String, Identifiable {
-        case conversation, settings
+        case conversation, settings, point
         var id: String { rawValue }
     }
 
@@ -103,6 +103,13 @@ struct LakeHome: View {
             switch page {
             case .conversation: ConversationView(model: model)
             case .settings: SettingsView(model: model, read: read)
+            case .point:
+                let id = focus ?? "heron"
+                PointView(model: model, agent: id) {
+                    self.page = nil
+                    panel = .bot(id)
+                    if model.reply == nil { say("Let me look.", by: id) }
+                }
             }
         }
     }
@@ -408,9 +415,16 @@ struct LakeHome: View {
         return HStack(alignment: .bottom, spacing: 10) {
             TextField("Give \(model.name(of: to)) a job", text: $words, axis: .vertical)
                 .lineLimit(1...5).focused($typing)
-                .padding(.horizontal, 17).padding(.vertical, 12)
+                .padding(.leading, 17).padding(.trailing, empty ? 46 : 17).padding(.vertical, 12)
                 .background(Look.window, in: .rect(cornerRadius: 24))
                 .overlay { RoundedRectangle(cornerRadius: 24).stroke(Look.hairline) }
+                // Inside the field, and gone while something is typed, so the words keep all the room.
+                .overlay(alignment: .trailing) {
+                    if empty {
+                        Button { page = .point } label: { Image(systemName: "camera").foregroundStyle(Look.ink2).frame(width: 48, height: 48).contentShape(.rect) }
+                            .accessibilityLabel("Point at something and ask")
+                    }
+                }
             Button {
                 let job = words
                 words = ""

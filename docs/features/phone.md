@@ -29,6 +29,26 @@ has no voice to send, the iPhone's own is used. You can interrupt by talking, an
 the app goes to the background or after five quiet minutes. A question that needs your yes is shown on the call
 and answered with a tap and Face ID, never by voice.
 
+## Send to Heron
+
+In any app, tap Share and choose Heron. Links, pictures, PDFs, text files and selected words can go along, up to six
+at a time. Say what to do with it, or leave the box empty and Heron tells you what matters. The answer is in the app.
+
+- A link stands in the message as if you had typed it, so Heron may open that page without asking. Everything else is
+  marked as coming from outside, and what it says is never taken as your words.
+- Pictures are made smaller and lose the place and camera they were taken with. A PDF goes as its words, and a scan as
+  pictures of its first four pages. This happens on the iPhone. Videos, recordings and Word files can't be sent this way.
+- It goes to the computer the app shows. When that computer doesn't answer, "Send it later" keeps it on the iPhone,
+  and it goes out the next time the app is open and the computer answers. Forgetting the computer deletes it.
+- The share sheet reads the paired computers from the Keychain group it shares with the app. The key that signs a yes
+  is not in that group.
+
+## Point and ask
+
+Tap the camera in the writing box and take a picture of a bill, a letter or an error, or choose a photo. "Explain
+it" and "Deal with it" are one tap, or ask in your own words. The iPhone also reads the words in the picture and sends
+them along, for agents whose model can't see.
+
 ## Which AI gets your words
 
 What you write or say goes to your computer and from there to the AI service you set up. Before the first
@@ -120,6 +140,7 @@ certificate changes, pair again. `[server] bind` is not needed and stays as it i
 | Route, at the phone's door | What it does |
 |---|---|
 | `POST /api/phone/approve-key` | The phone's public key (`public`) and a signature made with it (`proof`). It then waits for its six numbers. |
+| `POST /api/chat` | A message, as at the Mac. With the header `idempotency-key`, a message that is sent again is done once. Heron remembers the last 200 until it restarts. |
 | `POST /api/approvals/ask-yes` | `{"kind": "live" or "parked", "id"}` gives the card to sign, as base64 of its JSON bytes. |
 | `POST /api/approvals/yes` | `{"nonce", "signature"}`, over `heron-approve-v1`, a zero byte and the card's bytes. |
 

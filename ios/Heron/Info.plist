@@ -28,7 +28,7 @@
 		<true/>
 	</dict>
 	<key>NSCameraUsageDescription</key>
-	<string>$(APP_NAME) uses the camera to scan the pairing code on your computer.</string>
+	<string>$(APP_NAME) uses the camera to scan the pairing code on your computer, and to take the pictures you send to your agents.</string>
 	<key>NSFaceIDUsageDescription</key>
 	<string>$(APP_NAME) checks that it is you before you allow something on your computer.</string>
 	<key>NSLocalNetworkUsageDescription</key>
