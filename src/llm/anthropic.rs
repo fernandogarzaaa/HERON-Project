@@ -678,6 +678,12 @@ fn provider_error(v: &Value) -> Option<String> {
 #[async_trait]
 impl super::Llm for AnthropicLlm {
     async fn chat(&self, req: ChatRequest, on_delta: DeltaFn<'_>) -> Result<ChatResponse> {
+        // With no key this provider can only refuse: say so now, not after the retries.
+        if self.key().is_none() {
+            if let Some(said) = super::explain::no_key(&self.base_url) {
+                return Err(anyhow!(said));
+            }
+        }
         let models: Vec<String> = match &req.model {
             Some(m) => std::iter::once(m.clone()).chain(self.models.iter().filter(|x| *x != m).cloned()).collect(),
             None => self.models.clone(),
