@@ -24,13 +24,15 @@ try() { # name, times, side by side, env, script
 }
 B=/bin/bash
 try 'as it is, one at a time' 15 1 '' -l '3<&-' $B
-try 'as it is, 4 side by side' 80 4 '' -l '3<&-' $B
-try 'not a login shell' 80 4 '' '' '3<&-' $B
-try 'fd 3 left open' 80 4 '' -l '' $B
-try 'LANG set' 80 4 LANG=en_US.UTF-8 -l '3<&-' $B
-try 'LC_ALL=C' 80 4 LC_ALL=C -l '3<&-' $B
-try 'no session of its own' 80 4 NOSID=1 -l '3<&-' $B
-try 'zsh' 80 4 '' -l '3<&-' /bin/zsh
-sleep 5
+try 'as it is, 8 side by side' 160 8 '' -l '3<&-' $B
+try 'not a login shell' 160 8 '' '' '3<&-' $B
+try 'fd 3 left open' 160 8 '' -l '' $B
+try 'LANG set' 160 8 LANG=en_US.UTF-8 -l '3<&-' $B
+try 'LC_ALL=C' 160 8 LC_ALL=C -l '3<&-' $B
+try 'no session of its own' 160 8 NOSID=1 -l '3<&-' $B
+try 'SHELL set' 160 8 SHELL=/bin/bash -l '3<&-' $B
+try 'zsh' 160 8 '' -l '3<&-' /bin/zsh
+try 'as it is, again' 160 8 '' -l '3<&-' $B
+sleep 8
 ls -t ~/Library/Logs/DiagnosticReports /Library/Logs/DiagnosticReports | head -20
-f=$(ls -t ~/Library/Logs/DiagnosticReports/*.ips | head -1); head -c 9000 "$f"
+for f in $(grep -lE '"procName" ?: ?"(bash|sh|zsh)"' ~/Library/Logs/DiagnosticReports/*.ips | head -2); do echo "=== $f"; head -c 9000 "$f"; echo; done
