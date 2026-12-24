@@ -1,42 +1,38 @@
 Heron Pro License
-Version 1.0, 24 December 2026
+Version 2.0, 24 December 2026
 
 Copyright (c) 2026 Fernando Garza. All rights reserved.
 
 "Heron" means the programs in this repository, their source code, their
-documentation, and the apps built from them. It is sold as Heron Pro. "I" and
-"me" mean the copyright holder named above. "You" means the person or company
-using Heron.
+documentation, and the apps built from them. The app is called Heron Pro. "I"
+and "me" mean the copyright holder named above. "You" means the person or
+company using Heron.
 
-This source code is public so that anyone can read it. It is not open source.
+Heron is free to use, and its source code is public so that anyone can read
+it. It is not open source.
 
-1. Reading
+1. Using
+
+You may use Heron free of charge, on as many computers and phones as you like,
+for yourself or for your work. Each version published under this license stays
+free to use in that version.
+
+2. Reading and building
 
 You may read this source code, and copy it to your own computer to read it,
-search it, or check what it does and how safe it is. This needs no purchase.
-
-2. Using
-
-You may run Heron only if one of these is true:
-
-  a. you bought it, from me or from a store that I sell it through;
-  b. I say that your copy is free to use, in the app, in the documentation in
-     this repository, or in writing. A copy that was free to use when I
-     published it stays free to use in that version.
-
-A purchase lets you use Heron on as many computers and phones as it says
-when you buy it. If you may run Heron, you may also build it from this
-source code, unchanged, for your own use.
+search it, or check what it does and how safe it is. You may build Heron from
+it, and change it, for your own use.
 
 3. What you may not do
 
 Unless I agree in writing, or the law where you live allows it whatever this
 license says, you may not:
 
-  a. give, sell, rent, lend or publish Heron or any part of it, changed or
-     not, or offer it to others as a service;
-  b. make a changed version of it or use its code in another program;
-  c. remove or get around its purchase check, or help someone else do that;
+  a. sell, rent or lend Heron or any part of it, or offer it to others as a
+     service;
+  b. publish Heron or any part of it, or pass it on to others, changed or not.
+     Give people a link to where I publish it instead;
+  c. use its code in another program that you sell, publish or pass on;
   d. remove copyright or license notices.
 
 The GitHub Terms of Service give other GitHub users a right to view and fork
@@ -45,16 +41,19 @@ adds nothing to it.
 
 4. Your own work
 
-What you make with Heron, and everything you keep in it, is yours. If this
-license ends, you may still open, read, export and delete your own data with
-Heron.
+What you make with Heron, and everything you keep in it, is yours, and you may
+sell it. If this license ends, you may still open, read, export and delete
+your own data with Heron.
 
-5. Earlier versions
+5. Other versions
 
 Every version of this source code that I published under the Apache License,
 Version 2.0, and every app released from one, stays under that license. That
 license is in LICENSE-APACHE. It covers those versions as they were published.
 It does not cover what was added or changed afterwards.
+
+Version 1.0 of this license asked for a purchase. No app was ever released or
+sold under it. What it covered is now under this version.
 
 6. Parts made by others
 
