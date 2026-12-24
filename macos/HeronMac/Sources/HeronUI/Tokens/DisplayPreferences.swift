@@ -15,6 +15,7 @@ public final class DisplayPreferences {
         public static let appearance = "appearance"
         public static let textSize = "textSize"
         public static let showMenuBarExtra = "showMenuBarExtra"
+        public static let quickShortcut = "quickShortcut"
     }
 
     /// Where an older build kept Heron's voice. It lives in the core's settings now (`voice_engine`, `voice_id`);
@@ -32,6 +33,8 @@ public final class DisplayPreferences {
     public var appearance: AppearanceChoice { didSet { defaults.set(appearance.rawValue, forKey: Key.appearance) } }
     public var textSize: TextSizeChoice { didSet { defaults.set(textSize.rawValue, forKey: Key.textSize) } }
     public var showMenuBarExtra: Bool { didSet { defaults.set(showMenuBarExtra, forKey: Key.showMenuBarExtra) } }
+    /// The keys that open Quick Heron from any app.
+    public var quickShortcut: QuickShortcut { didSet { defaults.set(quickShortcut.rawValue, forKey: Key.quickShortcut) } }
     /// The voice an older build kept in `UserDefaults`, if the owner ever chose one and it is still a voice the core
     /// accepts. Nil when there is nothing to carry over.
     public func legacyVoice() -> AgentVoice? {
@@ -60,6 +63,7 @@ public final class DisplayPreferences {
         appearance = AppearanceChoice(rawValue: defaults.string(forKey: Key.appearance) ?? "") ?? AppearanceChoice(rawValue: d["appearance"]!)!
         textSize = TextSizeChoice(rawValue: defaults.string(forKey: Key.textSize) ?? "") ?? .m
         showMenuBarExtra = defaults.object(forKey: Key.showMenuBarExtra) as? Bool ?? true
+        quickShortcut = QuickShortcut(rawValue: defaults.string(forKey: Key.quickShortcut) ?? "") ?? .controlOptionH
     }
 
     /// `~/Library/Application Support/Heron/avatar.png`, the picture for the `image` avatar style.

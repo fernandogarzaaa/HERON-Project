@@ -49,11 +49,13 @@ final class Runtime {
                     VMHost.shared.coreChanged(endpoint)
                     model.coreStatus = .restarted; model.dismissedRestartBanner = false
                     model.chat.coreWentAway()
+                    model.quick.chat.coreWentAway()
                 case .stopped(let details):
                     ComputerUseApp.coreStopped()
                     VMHost.shared.coreStopped()
                     model.coreStatus = .stopped(details: details)
                     model.chat.coreWentAway()
+                    model.quick.chat.coreWentAway()
                 }
             }
         }
@@ -70,22 +72,24 @@ struct HeronApp: App {
     @State private var model: AppModel
     /// Sparkle, when this build carries a public update key (AppUpdates.swift).
     private let updates: AppUpdates?
+    private let quickPanel: QuickPanel
 
     init() {
         let runtime = Runtime()
         let poster = UserNotificationPoster()
-        let model = AppModel(client: runtime.client, notifier: poster, watchProbe: SystemWatchProbe(),
+        let model = AppModel(client: runtime.client, notifier: poster, watchProbe: SystemWatchProbe(), quickSource: SystemQuickSource(),
                              urlOpener: URLOpener { NSWorkspace.shared.open($0) })
         poster?.onOffer = { id, answer in Task { await model.answerNotification(suggestion: id, answer) } }
         runtime.start(model: model)
         TalkHotKeyInstaller.install { Task { await model.voice.toggle() } }
         _model = State(initialValue: model)
         updates = AppUpdates.startIfConfigured()
+        quickPanel = QuickPanel(model: model)
     }
 
     var body: some Scene {
         Window("Heron", id: "main") {
-            RootView(model: model)
+            RootView(model: model).modifier(MainWindowOpener(panel: quickPanel))
         }
         .defaultSize(width: 1180, height: 760)
         .commands {

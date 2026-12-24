@@ -77,6 +77,7 @@ private struct GeneralTab: View {
                 Toggle("Show Heron in the menu bar", isOn: Bindable(model.preferences).showMenuBarExtra)
                 Text("The menu bar item keeps Heron, and its schedules, running when you close the window.").font(HeronFont.callout).foregroundStyle(theme.ink2)
             }
+            QuickSettings(quick: model.quick)
             group("Conversations") {
                 Picker("Delete old conversations", selection: Binding(get: { model.settings.conversationExpiryDays },
                                                                      set: { days in Task { await model.settings.setConversationExpiry(days: days) } })) {

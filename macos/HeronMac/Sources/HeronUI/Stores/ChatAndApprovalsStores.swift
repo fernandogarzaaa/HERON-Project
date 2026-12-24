@@ -508,6 +508,12 @@ public final class ChatStore {
         }
     }
 
+    /// Puts `items` with the next message, in place of what was there.
+    func share(_ items: [SharedItem]) {
+        attachments = items
+        attachmentError = nil
+    }
+
     public func removeAttachment(_ id: UUID) {
         attachments.removeAll { $0.id == id }
         attachmentError = nil
