@@ -66,7 +66,7 @@ final class FigureCanvas: PlatformView {
     private var last: CFTimeInterval = 0
 
     init(look: AgentLook, mood: AvatarMood, framing: AvatarFraming, voice: (any AvatarVoice)?, still: Bool) {
-        stage = AvatarStage(look: look, mood: mood, framing: framing)
+        stage = AvatarStage(look: look, mood: mood, framing: framing, light: framing == .portrait)
         self.framing = framing
         stage.voice = voice
         self.still = still
@@ -81,6 +81,7 @@ final class FigureCanvas: PlatformView {
         picture.isPlaying = false
         addSubview(picture)
         stage.step(1, still: true)
+        stage.onReady = { [weak self] in self?.stale = true }
         listen()
     }
 

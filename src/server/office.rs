@@ -10,9 +10,18 @@ use crate::looks::Look;
 use crate::team::{Status, Team};
 use std::collections::HashSet;
 
-/// Three.js (MIT) and the office itself, as one script. The page puts it in an inline element, so the
-/// page's content policy stays as strict as it was: no script is ever loaded from an address.
-const SCENE_JS: &str = concat!(include_str!("../../assets/office/three.min.js"), "\n", include_str!("../../assets/office/office.js"));
+/// Three.js (MIT), the characters and the office itself, as one script. The page puts it in an inline element, so
+/// the page's content policy stays as strict as it was: no script is ever loaded from an address. The characters'
+/// shapes, movement and surface pictures are the ones the Mac and iPhone apps draw.
+const SCENE_JS: &str = concat!(
+    include_str!("../../assets/office/three.min.js"),
+    "\nglobalThis.HeronPictures = ",
+    include_str!("../../shared/HeronAvatar/Characters/pictures.json"),
+    ";\n",
+    include_str!("../../shared/HeronAvatar/Characters/characters.js"),
+    include_str!("../../assets/office/figure.js"),
+    include_str!("../../assets/office/office.js"),
+);
 
 /// How long a finished run shows as done, and a failed one as failed.
 const DONE: Duration = Duration::from_secs(20);

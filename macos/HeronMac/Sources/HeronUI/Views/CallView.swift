@@ -157,7 +157,7 @@ struct CallView: View {
     /// The 3D character, unless the owner gave Heron another kind of picture or this Mac can't draw one.
     @ViewBuilder private var agent: some View {
         if style == .figure, let look = model.callLook, AvatarPicture.image(look: look, pixels: 64) != nil {
-            CallFigure(look: look, mood: mood, framing: .full, voice: call)
+            CallFigure(look: look, mood: mood, framing: .call, voice: call)
         } else {
             AvatarView(style: style == .figure ? .ripple : style, state: call.phase.avatar, name: model.callName, size: 220,
                        image: style == .image ? NSImage(contentsOf: DisplayPreferences.avatarImageURL) : nil)

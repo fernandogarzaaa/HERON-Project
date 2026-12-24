@@ -85,8 +85,12 @@ final class OfficeStage {
         }
     }
 
-    init(night: Bool, still: Bool) {
+    /// Bodies are there at once, for a still picture. Otherwise they are built away from the main thread and appear when ready.
+    private let drawsAtOnce: Bool
+
+    init(night: Bool, still: Bool, drawsAtOnce: Bool = false) {
         self.night = night
+        self.drawsAtOnce = drawsAtOnce
         self.still = still
         room = OfficeRoom(rows: 2, night: night)
         let lens = SCNCamera()
@@ -111,6 +115,7 @@ final class OfficeStage {
         light.zFar = 40
         sun.light = light
         scene.rootNode.addChildNode(sun)
+        AvatarCharacter.light(scene)
         settle()
         view = aim
         if !still { view.zoom = 0.72; view.yaw = 0.95 }
@@ -198,7 +203,8 @@ final class OfficeStage {
     }
 
     private func makeBody(_ look: AgentLook, id: String) -> OfficeCharacter {
-        let body = OfficeCharacter(look, night: night)
+        let body = OfficeCharacter(look, now: drawsAtOnce)
+        body.onReady = { [weak self] in self?.stale = true }
         body.root.name = "agent:" + id
         body.root.simdScale = SIMD3(repeating: Self.size)
         scene.rootNode.addChildNode(body.root)
