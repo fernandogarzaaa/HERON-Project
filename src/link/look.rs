@@ -34,6 +34,8 @@ pub fn only_owner_text() -> String {
 pub const NO_VISION: &str = "This model can't see images, so no camera frame was taken.";
 /// Said when the provider refused the image.
 pub const VISION_REJECTED: &str = "The selected model can't see images. The picture was not used.";
+/// The same for the picture of a page Heron checked.
+pub const NO_PAGE_PICTURE: &str = "The selected model can't see pictures, so the picture of the page was left out. Its text and errors are still there.";
 /// Said when the app did not post a frame in time.
 pub const NO_FRAME: &str = "The camera did not send a frame.";
 /// The tool's result text; the frame follows in its own message.
@@ -219,7 +221,7 @@ pub fn drop_frames(messages: &mut [Message]) -> bool {
         let note = crate::util::wrap_untrusted("camera", VISION_REJECTED);
         // A camera frame is a message of its own. A shared picture came with the owner's words, which stay.
         let frame_only = m.text().starts_with("<untrusted_content source=\"camera\">");
-        m.content = Some(if frame_only { note } else { format!("{}\n\n{note}", m.text()) });
+        m.content = Some(if m.text().contains(crate::browser::page_check::PICTURE) { NO_PAGE_PICTURE.into() } else if frame_only { note } else { format!("{}\n\n{note}", m.text()) });
         dropped = true;
     }
     dropped

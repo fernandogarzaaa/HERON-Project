@@ -7,7 +7,9 @@ mod team;
 mod office;
 mod auth;
 mod chat;
+mod computers;
 mod copies;
+mod look_after;
 mod memory;
 mod approvals;
 mod voice;
@@ -164,12 +166,14 @@ fn build(app: Arc<App>, token: String, loopback_only: bool, http: crate::oauth::
     crate::calls::attach(&app);
     let mut state = ServerState::new(app, token, loopback_only, http);
     Arc::get_mut(&mut state).expect("the state is not shared yet").installs = installs;
+    look_after::start(&state);
     let api = Router::new()
         // Connector directory is metadata only. Creating registrations or
         // storing API keys never activates a remote tool or exposes a key.
         .merge(settings::routes())
         .merge(chat::routes())
         .merge(copies::routes())
+        .merge(computers::routes())
         .merge(memory::routes())
         .merge(agents::routes())
         .merge(accounts::routes())

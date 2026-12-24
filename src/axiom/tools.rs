@@ -26,10 +26,12 @@ const SMALL_SERVER: usize = 15;
 
 /// Always described: what ordinary requests use, and what the system prompt tells the model to call.
 /// `offer_work` is here because no request asks for it: Heron uses it when it notices something.
+/// `other_computer` is offered only once the owner added a computer, and its description names them.
 const CORE: &[&str] = &[
     "read_file", "write_file", "edit_file", "list_dir", "search_files", "find_files", "shell", "web_search", "web_fetch", "remember", "recall", "search_knowledge", "task_add", "task_list",
     "schedule_add", "use_skill", "delegate", "run_program", "create_document", "describe_self", "offer_work",
     crate::context_arch::READ_TOOL,
+    crate::computers::TOOL,
 ];
 
 /// Longest summary of a tool that is not described.
@@ -64,6 +66,7 @@ const HINTS: &[(&str, &[&str])] = &[
     ("update_persona", &["persona", "personality", "tone", "character", "voice", "behave", "formal", "casual"]),
     ("request_evolution", &["evolve", "evolution", "improve", "yourself", "upgrade", "feature"]),
     ("camera_look", &["look", "camera", "webcam", "see", "hold", "holding", "pointing"]),
+    ("page_check", &["page", "webpage", "website", "frontend", "css", "html", "button", "layout", "style", "localhost"]),
     ("draft_email", &["email", "mail", "draft", "reply", "write"]),
 ];
 

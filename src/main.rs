@@ -56,6 +56,11 @@ enum Cmd {
         #[command(subcommand)]
         action: Option<CopyCmd>,
     },
+    /// Your other computers, where Heron can run commands over your own ssh
+    Computer {
+        #[command(subcommand)]
+        action: Option<ComputerCmd>,
+    },
     /// Start the app in your browser, with the scheduler running
     Serve {
         #[arg(long)]
@@ -102,6 +107,14 @@ enum Cmd {
     Inbox,
     /// Show the audit log of tool actions
     Audit,
+    /// Look up a package in its public registry before installing it
+    Slopguard {
+        /// Package name, with an optional version (name@1.2.3 or name==1.2.3)
+        name: String,
+        /// npm, pypi or crates
+        #[arg(long, default_value = "npm")]
+        registry: String,
+    },
     /// Show recent runs and the changes each one made
     Runs,
     /// Save a meeting transcript and read it back
@@ -181,6 +194,24 @@ enum LimitChoice {
 }
 
 #[derive(Subcommand)]
+enum ComputerCmd {
+    /// List them (default)
+    List,
+    /// Add one that you can already reach with ssh and a key
+    Add {
+        /// What you and Heron call it
+        name: String,
+        /// user@host, user@host:port, or a name from your ssh configuration
+        address: String,
+        /// The folder there that commands start in, such as '~/shop'
+        #[arg(long, default_value = "")]
+        folder: String,
+    },
+    /// Take one away
+    Remove { name: String },
+}
+
+#[derive(Subcommand)]
 enum CopyCmd {
     /// List the copies (default)
     List,
@@ -217,6 +248,22 @@ enum CopyCmd {
         /// The pull request's title (default: the conversation's title)
         #[arg(short, long)]
         title: Option<String>,
+    },
+    /// Let Heron look after the copy's pull request: it fixes failing checks and review comments
+    ///
+    /// Heron does this while its app or `heron serve` is open. Without --push you look at each fix
+    /// first. Run it again after you had a look, to let Heron go on.
+    LookAfter {
+        id: String,
+        /// Send fixes without asking first
+        #[arg(long)]
+        push: bool,
+        /// Merge it once every check has passed and nothing is open: merge, squash or rebase
+        #[arg(long, value_name = "HOW", value_parser = merge_method)]
+        merge: Option<heron::pull_request::Method>,
+        /// Stop looking after it
+        #[arg(long, conflicts_with_all = ["push", "merge"])]
+        off: bool,
     },
     /// Throw the copy away
     Discard {
@@ -531,6 +578,9 @@ fn project_copies(app: &App, action: CopyCmd) -> Result<()> {
                     Err(e) => format!("{e:#}"),
                 };
                 println!("{}  {}\n    {} · {what}", &c.session_id[..8], store.session_title(&c.session_id), c.path.display());
+                if let Some(w) = heron::pull_request::of(store, &c.session_id)? {
+                    println!("    {}{}{}", w.url, if w.on && !w.ended() { " · looked after" } else { "" }, if w.note.is_empty() { String::new() } else { format!("\n    {}", w.note) });
+                }
             }
         }
         CopyCmd::Show { id, patch } => {
@@ -579,6 +629,16 @@ fn project_copies(app: &App, action: CopyCmd) -> Result<()> {
                 println!("{line}");
             }
         }
+        CopyCmd::LookAfter { id, push, merge, off } => {
+            let w = heron::pull_request::look_after(store, &store.resolve_session(&id)?, !off, push, merge)?;
+            if off {
+                println!("Heron leaves {} alone now.", w.url);
+            } else {
+                println!("Heron looks after {}.", w.url);
+                println!("{}", if push { "It sends fixes on its own." } else { "It asks you to look at each fix first." });
+                println!("{}", if merge.is_some() { "It merges once every check has passed and nothing is open." } else { "It does not merge." });
+            }
+        }
         CopyCmd::Discard { id, yes } => {
             if let Some(kept) = pc::discard(store, &store.resolve_session(&id)?, yes)? {
                 println!("Thrown away. To get it back: git branch recovered {}", &kept[..10]);
@@ -588,6 +648,34 @@ fn project_copies(app: &App, action: CopyCmd) -> Result<()> {
         }
     }
     Ok(())
+}
+
+async fn computers(app: &App, action: ComputerCmd) -> Result<()> {
+    use heron::computers as pc;
+    match action {
+        ComputerCmd::List => {
+            let all = pc::all(&app.store)?;
+            if all.is_empty() {
+                println!("No other computers. `heron computer add mini me@mini.local --folder ~/shop` adds one.");
+            }
+            for c in all {
+                println!("{}  {}  {}", c.name, c.address, if c.folder.is_empty() { "~" } else { &c.folder });
+            }
+        }
+        ComputerCmd::Add { name, address, folder } => {
+            let said = pc::add(&app.store, &name, &address, &folder).await?;
+            println!("Added {name}. It answered: {}", said.replace('\n', ", "));
+        }
+        ComputerCmd::Remove { name } => {
+            pc::remove(&app.store, &name)?;
+            println!("Removed {name}. Heron no longer runs commands there.");
+        }
+    }
+    Ok(())
+}
+
+fn merge_method(how: &str) -> std::result::Result<heron::pull_request::Method, String> {
+    serde_json::from_value(serde_json::json!(how)).map_err(|_| "use merge, squash or rebase".to_string())
 }
 
 fn confirm(question: &str) -> Result<bool> {
@@ -1087,11 +1175,13 @@ async fn main() {
         let said = info.payload().downcast_ref::<String>().map(String::as_str).or_else(|| info.payload().downcast_ref::<&str>().copied()).unwrap_or("");
         if is_broken_pipe_print(said) {
             heron::browser::kill_now();
+            heron::tools::dev_server::kill_all();
             std::process::exit(0);
         }
         usual(info);
     }));
     let outcome = real_main().await;
+    heron::tools::dev_server::kill_all();
     heron::browser::shutdown().await; // never leave a browser running behind us
     if let Err(e) = outcome {
         eprintln!("{}", style().red(&format!("error: {e:#}")));
@@ -1390,6 +1480,7 @@ async fn real_main() -> Result<()> {
             let agent = app.agent(Arc::new(TerminalApprover));
             turn(&app, &agent, &mut session, &text).await.map(|_| ())
         }
+        Cmd::Computer { action } => computers(&app, action.unwrap_or(ComputerCmd::List)).await,
         Cmd::Copy { action } => project_copies(&app, action.unwrap_or(CopyCmd::List)),
         Cmd::Serve { port, no_open, print_endpoint } => {
             let cfg = app.cfg();
@@ -1514,6 +1605,25 @@ async fn real_main() -> Result<()> {
                 println!("{}  {:<8} {:<40} {:>10} bytes  {:<10} {}", fmt_ts(row.ts), row.decision, row.host, row.bytes, row.surface, row.agent);
             }
             Ok(())
+        }
+        Cmd::Slopguard { name, registry } => {
+            use heron::slopguard::{check_all, install_targets, Local, Registry, Verdict};
+            let registry = Registry::parse(&registry).ok_or_else(|| anyhow::anyhow!("unknown registry {registry:?}: use npm, pypi or crates"))?;
+            // Read as an install command, so a version is split off the same way.
+            let install = match registry {
+                Registry::Npm => "npm install",
+                Registry::PyPi => "pip install",
+                Registry::Crates => "cargo add",
+            };
+            let home = heron::toolchain::user_home();
+            let targets = install_targets(&format!("{install} '{name}'"), &Local { workspace: &app.workspace, home: &home });
+            let result = check_all(&targets).await?.pop().ok_or_else(|| anyhow::anyhow!("{name} is not a name in a public registry"))?;
+            println!("{}", result.explain());
+            std::process::exit(match result.verdict {
+                Verdict::Safe => 0,
+                Verdict::Suspicious => 1,
+                Verdict::Hallucinated => 2,
+            });
         }
         Cmd::Audit => {
             let (checked, altered) = app.store.verify_audit()?;

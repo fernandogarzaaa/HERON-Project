@@ -1,6 +1,7 @@
 //! Tool abstraction and registry. A tool declares its own risk per call so the
 //! policy layer can decide without knowing tool internals.
 
+pub mod dev_server;
 pub mod fs;
 pub mod mail_draft;
 pub mod offload;
@@ -193,11 +194,12 @@ impl ToolRegistry {
     /// All built-in tools.
     pub fn builtin() -> Self {
         let mut r = Self::new();
-        for t in fs::tools().into_iter().chain(shell::tools()).chain(web::tools()).chain(personal::tools()).chain(office::tools()).chain(crate::meeting::tools()).chain(crate::calls::tool::tools()).chain(crate::vm::tools()) {
+        for t in fs::tools().into_iter().chain(shell::tools()).chain(dev_server::tools()).chain(web::tools()).chain(personal::tools()).chain(office::tools()).chain(crate::meeting::tools()).chain(crate::calls::tool::tools()).chain(crate::vm::tools()) {
             r.register(Arc::new(t));
         }
         r.register(Arc::new(crate::evolution::tool::tool()));
         r.register(Arc::new(offload::tool()));
+        r.register(Arc::new(crate::computers::tool()));
         r.register(Arc::new(crate::link::look::tool()));
         // An email draft opens in the Mac's mail app, which only a Mac has. Heron never sends it.
         #[cfg(target_os = "macos")]
