@@ -1,6 +1,6 @@
-# Parts of Heron AI made by others
+# Parts of Heron made by others
 
-These parts keep their own licenses. The [Heron AI License](LICENSE) does not change them.
+These parts keep their own licenses. The [license](LICENSE) does not change them.
 
 | Part | Where it is | License |
 |---|---|---|
@@ -13,7 +13,7 @@ These parts keep their own licenses. The [Heron AI License](LICENSE) does not ch
 
 The text of the Apache License 2.0 is in [LICENSE-APACHE](LICENSE-APACHE).
 
-Attendee, the meeting server for video calls, is not part of Heron AI. The setup script downloads it
+Attendee, the meeting server for video calls, is not part of Heron. The setup script downloads it
 to your computer, where its own license (Elastic License 2.0) applies.
 
 ## Sparkle

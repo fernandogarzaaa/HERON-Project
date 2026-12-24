@@ -1,11 +1,12 @@
-Heron AI License
+Heron Pro License
 Version 1.0, 24 December 2026
 
 Copyright (c) 2026 Fernando Garza. All rights reserved.
 
-"Heron AI" means the programs in this repository, their source code, their
-documentation, and the apps built from them. "I" and "me" mean the copyright
-holder named above. "You" means the person or company using Heron AI.
+"Heron" means the programs in this repository, their source code, their
+documentation, and the apps built from them. It is sold as Heron Pro. "I" and
+"me" mean the copyright holder named above. "You" means the person or company
+using Heron.
 
 This source code is public so that anyone can read it. It is not open source.
 
@@ -16,7 +17,7 @@ search it, or check what it does and how safe it is. This needs no purchase.
 
 2. Using
 
-You may run Heron AI only if one of these is true:
+You may run Heron only if one of these is true:
 
   a. you bought it, from me or from a store that I sell it through;
   b. you are inside a free trial that I offer;
@@ -24,8 +25,8 @@ You may run Heron AI only if one of these is true:
      this repository, or in writing. A copy that was free to use when I
      published it stays free to use in that version.
 
-A purchase lets you use Heron AI on as many computers and phones as it says
-when you buy it. If you may run Heron AI, you may also build it from this
+A purchase lets you use Heron on as many computers and phones as it says
+when you buy it. If you may run Heron, you may also build it from this
 source code, unchanged, for your own use.
 
 3. What you may not do
@@ -33,7 +34,7 @@ source code, unchanged, for your own use.
 Unless I agree in writing, or the law where you live allows it whatever this
 license says, you may not:
 
-  a. give, sell, rent, lend or publish Heron AI or any part of it, changed or
+  a. give, sell, rent, lend or publish Heron or any part of it, changed or
      not, or offer it to others as a service;
   b. make a changed version of it or use its code in another program;
   c. remove or get around its purchase check, or help someone else do that;
@@ -45,7 +46,7 @@ adds nothing to it.
 
 4. Your own work
 
-What you make with Heron AI, and everything you keep in it, is yours. When a
+What you make with Heron, and everything you keep in it, is yours. When a
 trial ends or this license ends, you may still open, read, export and delete
 your own data with it.
 
@@ -58,18 +59,18 @@ It does not cover what was added or changed afterwards.
 
 6. Parts made by others
 
-Heron AI contains parts that other people made. Each stays under its own
+Heron contains parts that other people made. Each stays under its own
 license, and nothing here limits the rights those licenses give you. See
 THIRD_PARTY_NOTICES.md.
 
 7. If you break these rules
 
-Your right to use Heron AI ends if you break these rules and do not put it
+Your right to use Heron ends if you break these rules and do not put it
 right within 30 days of hearing from me about it.
 
 8. No warranty
 
-Heron AI is provided as it is, without warranty of any kind, express or
+Heron is provided as it is, without warranty of any kind, express or
 implied, including fitness for a particular purpose. As far as the law allows,
 I am not liable for any damage that comes from using it or from not being able
 to use it. Nothing here takes away rights that the law gives you as a consumer.
