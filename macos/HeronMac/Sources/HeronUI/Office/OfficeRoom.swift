@@ -1,5 +1,6 @@
 import SceneKit
 import simd
+import HeronAvatar
 import HeronCore
 
 /// The room: a dolls' house with two walls, open towards the viewer. Everything in it is made here from simple shapes.
@@ -44,7 +45,7 @@ final class OfficeRoom {
         waits = b.waits
         blocks = b.blocks
         paths = OfficePaths(low: v2(Self.left, Self.back), high: v2(Self.right, front), blocks: b.blocks)
-        node.addChildNode(b.shape.node(OfficeLight.clay(night: night)))
+        node.addChildNode(b.shape.node(OfficeLight.clay(night: night, lamps: night ? Builder.lamps.map { v3($0.x, 2.5, $0.y) } : [])))
 
         mat.simdPosition = v3(4.55, 0.045, line + 1.85)
         mat.opacity = 0
@@ -83,7 +84,7 @@ final class OfficeRoom {
         let sheet = OfficeLight.flat(.white)
         sheet.diffuse.mipFilter = .linear
         sheet.diffuse.maxAnisotropy = 8
-        if night { sheet.multiply.contents = OfficeColor(0xC9D2DC).nsColor }
+        if night { sheet.multiply.contents = OfficeColor(0xC9D2DC).platformColor }
         paper.materials = [sheet]
         board.geometry = paper
         board.simdPosition = v3(Self.table.x, 1.75, Self.back + 0.1)
@@ -137,23 +138,12 @@ final class OfficeRoom {
 
     private func addLamps() {
         for lamp in Builder.lamps {
-            let light = SCNLight()
-            light.type = .omni
-            light.color = OfficeColor(0xFFC98A).nsColor
-            light.intensity = 900
-            light.attenuationStartDistance = 0.4
-            light.attenuationEndDistance = 6
-            light.attenuationFalloffExponent = 2
             let bulb = SCNSphere(radius: 0.12)
             bulb.materials = [OfficeLight.flat(OfficeColor(0xFFE3B5))]
             let glow = SCNNode(geometry: bulb)
             glow.simdPosition = v3(lamp.x, 2.7, lamp.y)
             glow.castsShadow = false
-            let source = SCNNode()
-            source.light = light
-            source.simdPosition = v3(lamp.x, 2.5, lamp.y)
             node.addChildNode(glow)
-            node.addChildNode(source)
         }
     }
 
@@ -419,14 +409,14 @@ enum OfficePictures {
     static func sky(night: Bool) -> CGImage? {
         draw(1024, 256) { c in
             c.scaleBy(x: 2, y: 2)
-            let top = OfficeColor(night ? 0x0F1B34 : 0x8FC7EA).nsColor, low = OfficeColor(night ? 0x3B4C78 : 0xDDF0F7).nsColor
+            let top = OfficeColor(night ? 0x0F1B34 : 0x8FC7EA).platformColor, low = OfficeColor(night ? 0x3B4C78 : 0xDDF0F7).platformColor
             NSGradient(starting: top, ending: low)?.draw(in: CGRect(x: 0, y: 0, width: 512, height: 128), angle: 90)
             if night {
                 for i in 0..<70 {
                     NSColor.white.withAlphaComponent(0.3 + CGFloat(i * 37 % 60) / 100).setFill()
                     CGRect(x: i * 149 % 512, y: i * 61 % 84, width: 2, height: 2).insetBy(dx: 0.2, dy: 0.2).fill()
                 }
-                OfficeColor(0xF4EFD8).nsColor.setFill()
+                OfficeColor(0xF4EFD8).platformColor.setFill()
                 NSBezierPath(ovalIn: CGRect(x: 108, y: 22, width: 24, height: 24)).fill()
             } else {
                 NSColor.white.withAlphaComponent(0.85).setFill()
@@ -444,13 +434,13 @@ enum OfficePictures {
             for x in stride(from: CGFloat(0), through: 512, by: 8) { hills.line(to: CGPoint(x: x, y: 98 - sin(x / 38) * 9 - sin(x / 17) * 4)) }
             hills.line(to: CGPoint(x: 512, y: 128))
             hills.close()
-            OfficeColor(night ? 0x24344C : 0xA8CDBB).nsColor.setFill()
+            OfficeColor(night ? 0x24344C : 0xA8CDBB).platformColor.setFill()
             hills.fill()
         }
     }
 
     static func board(_ board: OfficeNow.Board?) -> CGImage? {
-        let ink = OfficeColor(0x26323D).nsColor, quiet = OfficeColor(0x6A7885).nsColor, green = OfficeColor(0x3FA277).nsColor
+        let ink = OfficeColor(0x26323D).platformColor, quiet = OfficeColor(0x6A7885).platformColor, green = OfficeColor(0x3FA277).platformColor
         func text(_ s: String, _ size: CGFloat, _ color: NSColor, bold: Bool = false, in box: CGRect, _ align: NSTextAlignment = .left) {
             let style = NSMutableParagraphStyle()
             style.alignment = align
@@ -460,7 +450,7 @@ enum OfficePictures {
                 .draw(with: box, options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine])
         }
         return draw(1024, 536) { _ in
-            OfficeColor(0xFBFAF6).nsColor.setFill()
+            OfficeColor(0xFBFAF6).platformColor.setFill()
             CGRect(x: 0, y: 0, width: 1024, height: 536).fill()
             guard let board, !board.tasks.isEmpty else {
                 text(board == nil ? "No team at work" : "Planning…", 52, ink, bold: true, in: CGRect(x: 60, y: 205, width: 904, height: 66), .center)
@@ -486,10 +476,10 @@ enum OfficePictures {
                     tick.stroke()
                 } else {
                     box.lineWidth = 5
-                    OfficeColor(0x93A1AD).nsColor.setStroke()
+                    OfficeColor(0x93A1AD).platformColor.setStroke()
                     box.stroke()
                 }
-                text(task.title, 36, ok ? OfficeColor(0x8996A1).nsColor : ink, in: CGRect(x: 110, y: y - 23, width: 620, height: 48))
+                text(task.title, 36, ok ? OfficeColor(0x8996A1).platformColor : ink, in: CGRect(x: 110, y: y - 23, width: 620, height: 48))
                 text(task.state == "review" ? "in review" : task.owner, 30, quiet, in: CGRect(x: 744, y: y - 19, width: 232, height: 40), .right)
             }
         }
