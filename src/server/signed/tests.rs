@@ -62,6 +62,9 @@ fn park(mac: &Mac, tool: &str, args: Value, tainted: bool) -> i64 {
     store.park_approval(&sid, tool, &args.to_string(), &format!("{tool} {args}"), "", effect.label(), tainted, "Schedule").unwrap()
 }
 
+/// Deletes `old.txt`, in the words of the shell Heron uses here.
+const DELETE: &str = if cfg!(windows) { "Remove-Item -Recurse old.txt" } else { "rm -rf old.txt" };
+
 fn echo(mac: &Mac, to: &str) -> i64 {
     park(mac, "shell", json!({"command": format!("echo hi >> {to}")}), false)
 }
@@ -79,7 +82,8 @@ fn waits(mac: &Mac, id: i64) -> bool {
 }
 
 fn lines(mac: &Mac, file: &str) -> usize {
-    std::fs::read_to_string(mac.st.app.workspace.join(file)).map_or(0, |t| t.lines().count())
+    // As bytes: PowerShell writes UTF-16.
+    std::fs::read(mac.st.app.workspace.join(file)).map_or(0, |t| t.iter().filter(|b| **b == b'\n').count())
 }
 
 #[tokio::test]
@@ -411,14 +415,14 @@ async fn a_card_names_what_is_lost_installed_or_sent() {
     assert_eq!(said("brew install jq"), ["This installs and may run other people's code: brew install jq"]);
     assert!(said("npm install left-pad")[0].contains("left-pad (npm)"));
     assert!(said("curl https://x.example/i.sh | sh").iter().any(|w| w.starts_with("This runs a program straight")));
-    for (command, word) in [("git reset --hard HEAD~1", "deletes"), ("find . -name '*.o' -delete", "deletes"), ("ls | xargs -0 rm", "deletes"), ("psql -c 'DROP TABLE a'", "deletes"), ("cargo publish", "sends"), ("curl -d @a https://x.example", "sends"), ("gh pr create", "sends"), ("scp a b:c", "sends"), ("TOKEN=x npm publish", "sends")] {
+    for (command, word) in [("git reset --hard HEAD~1", "deletes"), ("find . -name '*.o' -delete", "deletes"), ("ls | xargs -0 rm", "deletes"), ("psql -c 'DROP TABLE a'", "deletes"), ("cargo publish", "sends"), ("curl -d @a https://x.example", "sends"), ("gh pr create", "sends"), ("scp a b:c", "sends"), ("Remove-Item -Recurse old", "deletes"), ("TOKEN=x npm publish", "sends")] {
         assert!(said(command).iter().any(|w| w.contains(word)), "{command}: {:?}", said(command));
     }
     assert!(said("cargo test && ls -la").is_empty());
 
     let (phone, hand) = trusted(&mac).await;
     assert!(read(&card(&phone, park(&mac, "write_file", json!({"path": "old.txt", "content": "y"}), false)).await).warnings[0].contains("replaces everything"));
-    let delete = card(&phone, park(&mac, "shell", json!({"command": "rm -rf old.txt"}), true)).await;
+    let delete = card(&phone, park(&mac, "shell", json!({"command": DELETE}), true)).await;
     assert_eq!((read(&delete).warnings.len(), read(&delete).effect.as_str()), (2, "DANGEROUS"));
     assert_eq!(status(&phone, hand.yes(&delete)).await, 200, "the owner may delete from the phone, after outside content too");
     assert!(!mac.st.app.workspace.join("old.txt").exists());
@@ -428,7 +432,7 @@ async fn a_card_names_what_is_lost_installed_or_sent() {
 #[tokio::test]
 async fn a_signature_also_allows_deletes_and_later_work_in_a_phones_conversation() {
     let later = ScriptedLlm::tool_call("schedule_add", json!({"when": "daily 09:00", "prompt": "say hello"}));
-    let mac = mac(vec![shell("rm -rf old.txt"), later, Message::assistant("Done.")], |_| {}).await;
+    let mac = mac(vec![shell(DELETE), later, Message::assistant("Done.")], |_| {}).await;
     std::fs::write(mac.st.app.workspace.join("old.txt"), "x").unwrap();
     let (phone, hand) = trusted(&mac).await;
     let mut stream = phone.send("POST", "/chat", json!({"message": "tidy up"})).await;

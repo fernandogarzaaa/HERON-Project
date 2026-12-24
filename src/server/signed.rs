@@ -413,7 +413,7 @@ fn command_warnings(command: &str, folder: &std::path::Path, out: &mut Vec<Strin
         let first = rest.iter().find(|w| !w.starts_with('-')).copied().unwrap_or_default();
         let has = |any: &[&str]| rest.iter().any(|w| any.contains(w));
         let lower = part.to_lowercase();
-        let deletes = matches!(program.as_str(), "rm" | "rmdir" | "unlink" | "shred" | "trash" | "dropdb" | "truncate")
+        let deletes = matches!(program.as_str(), "rm" | "rmdir" | "rd" | "ri" | "del" | "erase" | "remove-item" | "clear-content" | "unlink" | "shred" | "trash" | "dropdb" | "truncate")
             || (program == "git" && (has(&["clean", "--hard", "-D"]) || (first == "stash" && has(&["drop", "clear"])) || (has(&["checkout", "restore"]) && has(&["--", ".", "restore"]))))
             || (program == "find" && has(&["-delete", "rm"]))
             || (matches!(program.as_str(), "docker" | "podman" | "kubectl") && has(&["rm", "rmi", "prune", "delete"]))
@@ -421,7 +421,7 @@ fn command_warnings(command: &str, folder: &std::path::Path, out: &mut Vec<Strin
         let installs = matches!(program.as_str(), "brew" | "apt" | "apt-get" | "dnf" | "yum" | "port" | "snap" | "winget" | "choco" | "gem" | "go" | "mas" | "npm" | "pnpm" | "yarn" | "bun" | "pip" | "pip3" | "uv" | "cargo" | "installer")
             && has(&["install", "add", "i", "-pkg"])
             || (program == "pacman" && rest.iter().any(|w| w.starts_with("-S")))
-            || matches!(program.as_str(), "npx" | "bunx" | "uvx");
+            || matches!(program.as_str(), "npx" | "bunx" | "uvx" | "install-module" | "install-package");
         let sends = (matches!(program.as_str(), "git" | "docker" | "podman") && has(&["push"]))
             || (matches!(program.as_str(), "npm" | "pnpm" | "yarn" | "cargo" | "twine" | "gem" | "vsce") && has(&["publish", "upload", "push"]))
             || (program == "gh" && has(&["create", "comment", "merge", "upload", "edit", "close", "review", "api"]))
