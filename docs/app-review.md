@@ -16,6 +16,8 @@ October 16, 2026. Read them again when that date on Apple's page changes.
 - [ ] 5.1.1 The privacy answers in App Store Connect match PrivacyInfo.xcprivacy and docs/privacy.html.
 - [ ] 2.3.6 The age questions are answered, with No for social media, for chat between people and for free web browsing.
 - [ ] 5.2.1 A lawyer has looked at the name, or its owner accepts the risk.
+- [ ] 5.1.1(i) A lawyer has checked the sentence in docs/privacy.html that Cloudflare and Apple protect data as well as the policy does. Neither agreement has been checked for it, nor whether Cloudflare's covers the free plan.
+- [ ] 2.3 The build reaches the Mac through the relay, as the description says. Without the relay, the description has to change back.
 - [ ] The trader question for the EU is answered. A trader's address, phone and email are shown in the store there.
 - [ ] The relay was up all day, and stays up while Apple looks.
 
