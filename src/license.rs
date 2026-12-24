@@ -186,13 +186,14 @@ pub fn blocks(store: &Store) -> bool {
     !state(store).works()
 }
 
-/// New AI work was refused because Heron is not bought, or no longer is.
+/// New AI work was refused because Heron is not bought, or no longer is. A paired phone can read this,
+/// and Apple allows no outside price or shop link there, so it names neither.
 #[derive(Debug, Clone, PartialEq)]
-pub struct LicenseNeeded(String);
+pub struct LicenseNeeded;
 
 impl std::fmt::Display for LicenseNeeded {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "{} To go on, open Settings › General in the Mac app, or run `heron license`.", self.0)
+        write!(f, "{PRODUCT} needs a license before it can start new work. To go on, open Settings › General in the Mac app, or run `heron license`.")
     }
 }
 
@@ -200,12 +201,11 @@ impl std::error::Error for LicenseNeeded {}
 
 /// Whether new AI work may start.
 pub fn check(store: &Store) -> std::result::Result<(), LicenseNeeded> {
-    let state = state(store);
-    if state.works() { Ok(()) } else { Err(LicenseNeeded(state.message())) }
+    if blocks(store) { Err(LicenseNeeded) } else { Ok(()) }
 }
 
-/// What a schedule shows while it waits.
-pub const JOB_WAITING: &str = "Waiting for you: this runs once Heron is bought.";
+/// What a schedule shows while it waits, on a paired phone too.
+pub const JOB_WAITING: &str = "Waiting for you: Heron needs a license to run this. See Settings › General on your computer.";
 
 /// The inbox note for a purchase that ended, once.
 pub fn note_when_ended(store: &Store) -> Option<(String, String)> {

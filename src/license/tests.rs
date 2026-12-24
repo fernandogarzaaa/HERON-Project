@@ -62,7 +62,8 @@ fn nothing_is_held_while_heron_is_not_sold() {
 async fn new_work_waits_until_heron_is_bought() {
     let (store, _) = sold().await;
     assert_eq!(state(&store), State::ToBuy);
-    assert!(check(&store).unwrap_err().to_string().contains(PRICE));
+    let said = check(&store).unwrap_err().to_string();
+    assert!(!said.contains(PRICE) && !JOB_WAITING.contains(PRICE), "a phone can read these: {said}");
     assert!(blocks(&store));
     assert!(note_when_ended(&store).is_none(), "someone who never bought is not told that a purchase ended");
 }

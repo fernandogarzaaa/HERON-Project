@@ -1,6 +1,6 @@
 # Buying Heron
 
-Heron is sold as Heron Pro: one purchase, for the Mac and iPhone apps. The shop is **not switched on yet**. Until it is, Heron is free and nothing described here holds anything back.
+Heron is sold as Heron Pro: one purchase, for the Mac and iPhone apps. The shop is **not switched on yet**, and stays off until Apple has approved an iPhone version with this purchase, and a way to restore it, inside. Until it is, Heron is free and nothing described here holds anything back.
 
 The name and the price are written once, at the top of `src/license.rs`. The license for the code is in [LICENSE](../LICENSE).
 
@@ -42,6 +42,8 @@ heron license remove      take the key off this computer, to use it on another
 `state` is `not_sold`, `early`, `to_buy`, `bought` or `ended`. Show `message` as it is. While the state is `not_sold`, show nothing.
 
 A route that starts AI work answers `402` with `{"error": "<a sentence for the person>", "code": "license_needed"}` when it has to wait. In the event stream the `error` event has the same `code`.
+
+Keep the price and the shop's address out of every text a paired phone can read: errors, notifications, inbox notes and schedule results. Apple does not allow them in the iPhone app. Only `message`, `price` and `buy_url` above carry them, and the phone must not show those.
 
 A key is added with `POST /api/license/activate {"key": "…"}` and removed with `POST /api/license/remove`, both only from this computer. The iPhone app never asks for a key, because Apple does not allow it. A purchase made in the iPhone app is reported by the paired phone and saved with `license::apple_purchase`. No route calls that yet.
 

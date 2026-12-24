@@ -2441,7 +2441,8 @@ use super::voice::MAX_SPEAK_CHARS;
             assert_eq!(refused.status, 402, "{path}");
             let said = refused.json().await;
             assert_eq!(said["code"], "license_needed");
-            assert!(said["error"].as_str().unwrap().contains("$50"), "{said}");
+            let error = said["error"].as_str().unwrap();
+            assert!(error.contains("license") && !error.contains('$') && !error.contains("http"), "a phone can read this: {said}");
         }
         // Everything already here stays open.
         assert_eq!(h.send("GET", &format!("/sessions/{sid}"), Value::Null).await.status, 200);
