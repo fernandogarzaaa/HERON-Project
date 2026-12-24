@@ -9,6 +9,8 @@ use super::voice::MAX_SPEAK_CHARS;
     use std::collections::VecDeque;
     use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader, DuplexStream};
 
+    mod plugins;
+
     #[test]
     fn switching_provider_drops_the_old_cli_s_model() {
         let mut cfg = Config::default();
