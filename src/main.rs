@@ -72,7 +72,13 @@ enum Cmd {
         /// token, and exit when stdin closes
         #[arg(long)]
         print_endpoint: bool,
+        /// For a Heron that stays on, on a Linux server: this computer only, a link that survives a
+        /// restart, and no start without a sandbox and an encrypted vault. See `heron link`
+        #[arg(long, conflicts_with = "print_endpoint")]
+        server: bool,
     },
+    /// Print the private link to a Heron started with `heron serve --server`
+    Link,
     /// Run only the scheduler (reminders and recurring jobs)
     Daemon,
     /// Create a starter config file
@@ -1199,6 +1205,7 @@ async fn run_standalone(cfg: &Config, command: &Cmd) -> Option<Result<()>> {
         Cmd::Backup { to } => backup(cfg, to.as_deref()),
         Cmd::Restore { file } => restore(cfg, file),
         Cmd::Providers => providers(cfg).await,
+        Cmd::Link => link(cfg),
         Cmd::Service { action } => service_cmd(cfg, action),
         Cmd::Eval { neural } => {
             if *neural && !heron::embed::neural_built_in() {
@@ -1407,6 +1414,34 @@ fn service_cmd(cfg: &Config, action: &ServiceCmd) -> Result<()> {
     }
 }
 
+/// A server is on the internet and works while nobody watches, so what is optional on a desk is not here.
+fn ready_for_server(cfg: &Config) -> Result<()> {
+    use heron::{file_vault, sandbox};
+    cfg.ensure_home()?;
+    if sandbox::active(cfg) == sandbox::Kind::None {
+        bail!("Heron does not run as a server without a sandbox for its commands. On Debian or Ubuntu, install bubblewrap (packaging/server/setup.sh does this), and do not set the sandbox to off.");
+    }
+    if cfg!(target_os = "linux") {
+        let Some(key) = file_vault::key_file() else {
+            bail!("Heron does not run as a server without an encrypted vault for its keys. Set {} (packaging/server/setup.sh does this).", file_vault::KEY_FILE_ENV);
+        };
+        file_vault::FileVault::open(&cfg.home, &key)?.check()?;
+    }
+    Ok(())
+}
+
+/// `heron link`: the address and token of the Heron on this server.
+fn link(cfg: &Config) -> Result<()> {
+    if !cfg.home.join("server.token").exists() {
+        bail!("No Heron has run here with `heron serve --server` yet.");
+    }
+    let port = cfg.server.port;
+    println!("http://127.0.0.1:{port}/?token={}", heron::server::kept_token(&cfg.home)?);
+    println!("\nKeep this link private. It opens on this server only. To use it from your own computer, leave this running there:");
+    println!("  ssh -N -L {port}:127.0.0.1:{port} you@this-server");
+    Ok(())
+}
+
 /// `heron backup [--to <file>]`.
 fn backup(cfg: &Config, to: Option<&std::path::Path>) -> Result<()> {
     cfg.ensure_home()?;
@@ -1427,6 +1462,9 @@ async fn real_main() -> Result<()> {
         return done;
     }
 
+    if matches!(command, Cmd::Serve { server: true, .. }) {
+        ready_for_server(&cfg)?;
+    }
     let uses_app_folder = matches!(command, Cmd::Serve { .. } | Cmd::Daemon | Cmd::McpServe);
     let workspace = match cli.workspace {
         Some(w) => w,
@@ -1482,8 +1520,14 @@ async fn real_main() -> Result<()> {
         }
         Cmd::Computer { action } => computers(&app, action.unwrap_or(ComputerCmd::List)).await,
         Cmd::Copy { action } => project_copies(&app, action.unwrap_or(CopyCmd::List)),
-        Cmd::Serve { port, no_open, print_endpoint } => {
+        Cmd::Serve { port, no_open, print_endpoint, server } => {
             let cfg = app.cfg();
+            if server {
+                let started = heron::server::start_server(app.clone(), port.unwrap_or(cfg.server.port)).await?;
+                // The link holds the token, and a server keeps this output in its log.
+                println!("Heron is running on port {}. For its private link, run: heron link", started.port);
+                return started.task.await?;
+            }
             if print_endpoint {
                 // The Mac app's core: loopback whatever the config says, a free port, the app
                 // attached to show notifications, and one line on stdout for the app to read
@@ -1643,7 +1687,7 @@ async fn real_main() -> Result<()> {
             // The rules are reloaded before each call, so a revoke or a "never" on another core holds.
             heron::mcp::serve_app(tokio::io::BufReader::new(tokio::io::stdin()), tokio::io::stdout(), &app, &ctx).await
         }
-        Cmd::Init | Cmd::Doctor { .. } | Cmd::Providers | Cmd::Eval { .. } | Cmd::Backup { .. } | Cmd::Restore { .. } | Cmd::Service { .. } => unreachable!(),
+        Cmd::Init | Cmd::Doctor { .. } | Cmd::Providers | Cmd::Eval { .. } | Cmd::Backup { .. } | Cmd::Restore { .. } | Cmd::Service { .. } | Cmd::Link => unreachable!(),
     }
 }
 

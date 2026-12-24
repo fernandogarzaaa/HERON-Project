@@ -284,7 +284,7 @@ fn writable_extras(home: &Path) -> Vec<PathBuf> {
 
 /// Folders a command must not even read (the Linux sandbox).
 fn hidden(cfg: &Config, home: &Path, workspace: &Path) -> Vec<PathBuf> {
-    let mut v = existing([".ssh", ".aws", ".gnupg", ".kube", ".docker", ".config/gcloud", ".netrc", ".git-credentials"].iter().map(|d| home.join(d)).chain([cfg.home.clone()]));
+    let mut v = existing([".ssh", ".aws", ".gnupg", ".kube", ".docker", ".config/gcloud", ".netrc", ".git-credentials"].iter().map(|d| home.join(d)).chain([cfg.home.clone()]).chain(crate::file_vault::key_folder()));
     // Never hide the folder we are working in (or one of its parents).
     v.retain(|p| !workspace.starts_with(p));
     v

@@ -53,6 +53,13 @@ jobs:
       - name: Linux installer smoke test
         if: runner.os == 'Linux'
         run: bash tests/linux-install-smoke.sh
+      - name: Linux server smoke test
+        if: runner.os == 'Linux'
+        # Installs the service on this throwaway machine, checks it and removes it.
+        run: cargo build --locked --bin heron && sudo bash tests/linux-server-smoke.sh target/debug/heron
+      - name: Notification relay tests
+        if: runner.os == 'Linux'
+        run: node --test packaging/push-relay/worker.test.mjs
       - name: Full history for the upgrade test
         if: runner.os == 'macOS' && github.event_name == 'pull_request'
         run: git fetch --unshallow

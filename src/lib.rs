@@ -30,6 +30,7 @@ mod credential_transaction;
 pub mod egress;
 pub mod email_bot;
 pub mod embed;
+pub mod file_vault;
 pub mod grant_usage;
 pub mod eval;
 pub mod evolution;

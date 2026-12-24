@@ -1,0 +1,38 @@
+[Unit]
+Description=Heron, a personal AI agent
+After=network-online.target
+Wants=network-online.target
+# A Heron that cannot start is left stopped after 5 tries, with the reason in the log.
+StartLimitIntervalSec=300
+StartLimitBurst=5
+
+[Service]
+User=heron
+Group=heron
+WorkingDirectory=/var/lib/heron/work
+Environment=HOME=/var/lib/heron
+Environment=HERON_HOME=/var/lib/heron/.heron
+Environment=HERON_VAULT_KEY_FILE=/etc/heron/vault.key
+Environment=PATH=/var/lib/heron/.local/bin:/usr/local/bin:/usr/bin:/bin
+ExecStart=/usr/local/bin/heron --workspace /var/lib/heron/work serve --server --no-open
+Restart=always
+RestartSec=5
+
+# Heron can write only in its own folder. Its commands run in bubblewrap inside this, which is why
+# namespaces stay allowed.
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+ReadWritePaths=/var/lib/heron
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectClock=yes
+ProtectKernelModules=yes
+UMask=0077
+# One runaway command must not take the server down with it.
+MemoryMax=85%
+TasksMax=2048
+OOMPolicy=continue
+
+[Install]
+WantedBy=multi-user.target

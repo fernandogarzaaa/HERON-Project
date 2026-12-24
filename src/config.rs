@@ -1298,6 +1298,9 @@ impl Config {
 
     /// Where secrets are kept on this computer, for display.
     pub fn secret_storage(&self) -> &'static str {
+        if cfg!(not(any(target_os = "macos", windows))) && crate::file_vault::key_file().is_some() {
+            return "an encrypted vault in the Heron folder";
+        }
         vault::NAME
     }
 
@@ -1305,12 +1308,12 @@ impl Config {
     ///
     /// Config::store_secret intentionally has a file fallback for legacy model
     /// keys. Connector/web-login credentials MUST NOT use that fallback:
-    /// on Linux, until a native Secret Service or encrypted vault backend is
-    /// implemented, storing a new connector API key is refused.
+    /// on Linux without the encrypted vault (`HERON_VAULT_KEY_FILE`, see
+    /// `file_vault.rs`), storing a new connector API key is refused.
     pub fn store_vault_only_secret(&self, name: &str, value: &str) -> Result<()> {
         let _one_at_a_time = LEGACY_SECRETS_WRITE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         if !self.vault_available() {
-            anyhow::bail!("Secure connector vault is not available on this OS. A native Secret Service or encrypted vault must be configured first.");
+            anyhow::bail!("Secure connector vault is not available on this OS. An encrypted vault must be configured first (HERON_VAULT_KEY_FILE, see docs/features/cloud-bots.md).");
         }
         let _file_lock = self.lock_legacy_secrets_file()?;
         self.ensure_home()?;
@@ -1367,7 +1370,7 @@ impl Config {
 
     /// Whether vault-only entries can be written here: an OS vault, or (tests only) the test vault.
     pub(crate) fn vault_available(&self) -> bool {
-        (cfg!(any(target_os = "macos", windows)) && crate::test_isolation::may_write_vault()) || self.test_vault_enrolled()
+        (cfg!(any(target_os = "macos", windows)) && crate::test_isolation::may_write_vault()) || crate::file_vault::key_file().is_some() || self.test_vault_enrolled()
     }
 
     /// Whether this home uses the in-memory test vault. Always false outside tests.
@@ -1797,7 +1800,7 @@ fn vault_usable(home: &Path) -> bool {
         return true;
     }
     let _ = home;
-    cfg!(any(target_os = "macos", windows))
+    cfg!(any(target_os = "macos", windows)) || crate::file_vault::key_file().is_some()
 }
 
 /// Run one credential-store call and give up if it has not answered. The Security framework waits
@@ -1918,9 +1921,15 @@ mod vault_backend {
 
 #[cfg(not(any(target_os = "macos", windows)))]
 mod vault {
+    use crate::file_vault::FileVault;
     use std::path::Path;
 
     pub const NAME: &str = "an owner-only file in the Heron folder";
+
+    /// The encrypted vault, when the owner set one up (a Heron on a server).
+    fn file_vault(home: &Path) -> Option<Result<FileVault, String>> {
+        Some(FileVault::open(home, &crate::file_vault::key_file()?).map_err(|e| format!("{e:#}")))
+    }
 
     pub fn get(home: &Path, name: &str) -> Option<String> {
         crate::test_isolation::refuse_real_data_dir(home);
@@ -1928,8 +1937,7 @@ mod vault {
         if super::test_vault::enrolled(home) {
             return super::test_vault::read(home, name).ok().flatten();
         }
-        let _ = (home, name);
-        None
+        get_checked(home, name).ok().flatten()
     }
     pub fn set(home: &Path, name: &str, value: &str) -> bool {
         set_verified(home, name, value).is_ok()
@@ -1940,8 +1948,10 @@ mod vault {
         if super::test_vault::enrolled(home) {
             return super::test_vault::read(home, name);
         }
-        let _ = (home, name);
-        Err("Secure OS vault is not available on this platform.".into())
+        match file_vault(home) {
+            Some(vault) => Ok(vault?.read(name).map_err(|e| format!("{e:#}"))?.filter(|v| !v.is_empty())),
+            None => Err("Secure OS vault is not available on this platform.".into()),
+        }
     }
     pub fn set_verified(home: &Path, name: &str, value: &str) -> Result<(), String> {
         crate::test_isolation::refuse_real_data_dir(home);
@@ -1949,8 +1959,10 @@ mod vault {
         if super::test_vault::enrolled(home) {
             return super::test_vault::write(home, name, value);
         }
-        let _ = (home, name, value);
-        Err("Secure OS vault is not available on this platform.".into())
+        match file_vault(home) {
+            Some(vault) => vault?.write(name, value).map_err(|e| format!("{e:#}")),
+            None => Err("Secure OS vault is not available on this platform.".into()),
+        }
     }
     pub fn delete(home: &Path, name: &str) -> Result<(), String> {
         crate::test_isolation::refuse_real_data_dir(home);
@@ -1958,8 +1970,10 @@ mod vault {
         if super::test_vault::enrolled(home) {
             return super::test_vault::delete(home, name);
         }
-        let _ = (home, name);
-        Ok(())
+        match file_vault(home) {
+            Some(vault) => vault?.delete(name).map_err(|e| format!("{e:#}")),
+            None => Ok(()),
+        }
     }
 }
 
