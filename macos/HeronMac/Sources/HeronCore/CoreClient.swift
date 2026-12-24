@@ -23,6 +23,12 @@ public final class CoreClient: CoreClientProtocol, Sendable {
         self.base = URL(string: "http://127.0.0.1:\(endpoint.port)")!
     }
 
+    /// Looking at a plugin downloads it, and connecting an app waits for the service, so both get longer than a local answer.
+    public func plugins(_ request: PluginsRequest) async throws -> Data {
+        let wire = request.wire
+        return try await send(wire.method, wire.path, query: wire.query, body: wire.body, timeout: 180)
+    }
+
     public func intelligence(_ request: IntelligenceRequest) async throws -> Data {
         let wire = request.wire
         let body = try wire.body.map { try JSONSerialization.jsonObject(with: JSONEncoder().encode($0)) as? [String: Any] } ?? nil
