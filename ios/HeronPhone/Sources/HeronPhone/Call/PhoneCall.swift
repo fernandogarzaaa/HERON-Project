@@ -80,27 +80,44 @@ final class PhoneCall: AvatarVoice {
 
     // MARK: The call
 
+    // In small steps on purpose: Swift 6.4's optimizer stops on them in one function.
     func start(_ agent: String) async {
         guard !isOn, !isConnecting, model.mayTalk() else { return }
-        (self.agent, isConnecting, isSmall, note, lines, session, hearing, isMuted, hasAnswered, cutIn) = (agent, true, false, nil, [], nil, "", false, false, false)
-        defer { isConnecting = false }
+        clear(for: agent)
+        let isOpen = await openSound()
+        isConnecting = false
+        if isOpen { begin() }
+    }
+
+    private func clear(for agent: String) {
+        self.agent = agent
+        (isConnecting, isSmall, isMuted, hasAnswered, cutIn) = (true, false, false, false, false)
+        (note, session, hearing) = (nil, nil, "")
+        lines = []
+    }
+
+    /// False when there will be no call. `note` then says why.
+    private func openSound() async -> Bool {
         do {
-            let recognizer = try await Self.recognizer()
-            let ears = CallEars(recognizer: recognizer,
-                                onWords: { [weak self] words in Task { @MainActor in self?.hears(words) } },
-                                onUtterance: { [weak self] phrase in Task { @MainActor in self?.takes(phrase) } },
-                                onProblem: { [weak self] why in Task { @MainActor in self?.note = why } })
-            try await sound.open(hear: { ears.hear($0) }) { [weak self] in Task { @MainActor in self?.end("Your call ended because something else needed the sound.") } }
-            ears.open()
-            self.ears = ears
+            try await listen()
+            return true
         } catch {
             // The demo has nothing to hear, so it also shows a call on a phone that can't.
-            guard model.isDemo, (try? await sound.open(hear: nil) { }) != nil else {
-                sound.close()
-                note = (error as? Off)?.errorDescription ?? "The microphone could not be opened. Try again."
-                return
-            }
+            if model.isDemo, await openSilently() { return true }
+            sound.close()
+            note = (error as? Off)?.errorDescription ?? "The microphone could not be opened. Try again."
+            return false
         }
+    }
+
+    private func openSilently() async -> Bool {
+        do {
+            try await sound.open(hear: nil) { }
+            return true
+        } catch { return false }
+    }
+
+    private func begin() {
         (isOn, startedAt, lastSound) = (true, .now, .now)
         watch = Task { [weak self] in
             while !Task.isCancelled {
@@ -112,6 +129,18 @@ final class PhoneCall: AvatarVoice {
         say("Hi, it's \(name). I'm listening.")
         // Nothing can be heard in the demo here, so it goes on with something said for you.
         if ears == nil { takes(HeardPhrase(words: "What are you working on?")) }
+    }
+
+    /// Opens the microphone and the ears.
+    private func listen() async throws {
+        let recognizer = try await Self.recognizer()
+        let ears = CallEars(recognizer: recognizer,
+                            onWords: { [weak self] words in Task { @MainActor in self?.hears(words) } },
+                            onUtterance: { [weak self] phrase in Task { @MainActor in self?.takes(phrase) } },
+                            onProblem: { [weak self] why in Task { @MainActor in self?.note = why } })
+        try await sound.open(hear: { ears.hear($0) }) { [weak self] in Task { @MainActor in self?.end("Your call ended because something else needed the sound.") } }
+        ears.open()
+        self.ears = ears
     }
 
     /// Ends the call and the talking. Work the agent was asked to do goes on in its conversation.

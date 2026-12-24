@@ -29,6 +29,8 @@ final class LakeWorld {
         var x: Float = 0, y: Float = 1.95, z: Float = 0
         /// How much of the world fits in the part of the screen that is free.
         var tall: Float = 5.85
+        /// How much must fit from side to side.
+        var wide: Float = 2.7
         var turn: Float = 0
         /// How much of the screen is free, from the top. Nil is all of it.
         var free: Float?
@@ -237,9 +239,6 @@ final class LakeWorld {
         surface.diffuse.contents = OfficeColor(rgb: (a + b) / 2).platformColor
     }
 
-    /// A quarter of the shadow's points.
-    func easeShadow() { key.shadowMapSize = CGSize(width: 1024, height: 1024) }
-
     // MARK: What it shows
 
     func show(sky: LakeSky, heron look: AgentLook, mood: LakeMood, bots: [LakeBot]) {
@@ -314,12 +313,12 @@ final class LakeWorld {
 
     /// At one character, in the top `free` points of the screen.
     func look(at id: String, free: CGFloat) {
-        if let at = place(id) { aim = Aim(x: at.x, y: 1.24, z: at.y, tall: 2.9, turn: at.x < 0 ? -0.2 : 0.08, free: Float(free)) } else { aim = Aim(x: 0, y: 1.2, z: 0, tall: 3.5, turn: -0.06, free: Float(free)) }
+        if let at = place(id) { aim = Aim(x: at.x, y: 1.24, z: at.y, tall: 2.9, wide: 1.5, turn: at.x < 0 ? -0.2 : 0.08, free: Float(free)) } else { aim = Aim(x: 0, y: 1.2, z: 0, tall: 3.5, wide: 1.5, turn: -0.06, free: Float(free)) }
     }
 
     /// Face to face, for a call.
     func face(_ id: String, free: CGFloat) {
-        if let at = place(id) { aim = Aim(x: at.x, y: 1.16, z: at.y, tall: 1.9, turn: 0, free: Float(free)) } else { aim = Aim(x: 0, y: 1.16, z: 0, tall: 2.3, turn: 0.08, free: Float(free)) }
+        if let at = place(id) { aim = Aim(x: at.x, y: 1.16, z: at.y, tall: 1.9, wide: 1.5, turn: 0, free: Float(free)) } else { aim = Aim(x: 0, y: 1.16, z: 0, tall: 2.3, wide: 1.5, turn: 0.08, free: Float(free)) }
     }
 
     private func place(_ id: String) -> SIMD2<Float>? {
@@ -338,7 +337,7 @@ final class LakeWorld {
 
     private func point() {
         let h = Float(size.height), w = Float(size.width), free = max(80, nowFree)
-        let tall = max(now.tall * h / free, (now.tall > 4 ? 2.7 : 1.5) * h / w)
+        let tall = max(now.tall * h / free, now.wide * h / w)
         let far = tall / 2 / tan(LakeLens.half), y = now.y - (h - free) / 2 / h * tall
         let target = SIMD3<Float>(now.x, y, now.z)
         let level = cos(LakeLens.lift) * far
@@ -445,14 +444,14 @@ final class LakeWorld {
     private func moveCamera(_ dt: Float) {
         let whole = Float(size.height)
         if nowFree == 0 { nowFree = whole }
-        let goal = SIMD8<Float>(aim.x, aim.y, aim.z, aim.tall, aim.turn, aim.free ?? whole, 0, 0)
-        var at = SIMD8<Float>(now.x, now.y, now.z, now.tall, now.turn, nowFree, 0, 0)
+        let goal = SIMD8<Float>(aim.x, aim.y, aim.z, aim.tall, aim.turn, aim.free ?? whole, aim.wide, 0)
+        var at = SIMD8<Float>(now.x, now.y, now.z, now.tall, now.turn, nowFree, now.wide, 0)
         if still { (at, speed) = (goal, .zero) } else {
             let k: Float = 7.5, off = at - goal, push = (speed + off * k) * dt, left = exp(-k * dt)
             at = goal + (off + push) * left
             speed = (speed - push * k) * left
         }
-        (now.x, now.y, now.z, now.tall, now.turn, nowFree) = (at[0], at[1], at[2], at[3], at[4], at[5])
+        (now.x, now.y, now.z, now.tall, now.turn, nowFree, now.wide) = (at[0], at[1], at[2], at[3], at[4], at[5], at[6])
         // The free part is in points, the rest in metres.
         var off = at - goal
         off[5] /= max(1, whole)
