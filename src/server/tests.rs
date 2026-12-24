@@ -1149,6 +1149,9 @@ use super::voice::MAX_SPEAK_CHARS;
         assert_eq!(h.send("POST", "/bills/nope/mark", json!({"said": "mine"})).await.status, 404);
         assert_eq!(h.send("POST", "/bills", json!({"days": 0})).await.status, 400);
         assert_eq!(h.json("POST", "/bills", json!({"on": true, "days": 7})).await["on"], true);
+        assert_eq!(h.send("POST", "/bills", json!({"forget": true})).await.status, 400, "it would find them again");
+        h.json("POST", "/bills", json!({"on": false, "forget": true})).await;
+        assert!(money::list(store).is_empty());
     }
 
     #[tokio::test]

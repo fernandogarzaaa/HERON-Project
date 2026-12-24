@@ -310,7 +310,9 @@ impl Bill {
                 ((today - day).num_days() <= LATE_CHARGE_DAYS).then(|| Event { what: Happens::Renews, day: day.to_string(), amount: amount.clone(), before: None, guessed: true })
             };
             next = next.or(renews).or_else(guess);
-            events.extend(next.clone());
+            // A plain monthly payment comes round all the time. It is on its row, and no news.
+            let routine = |e: &Event| e.what == Happens::Renews && matches!(every, Some(Every::Week | Every::Month));
+            events.extend(next.clone().filter(|e| !routine(e)));
             events.extend(self.dearer(new_price, &charges, today).filter(|_| subscription));
         } else if let (Some(ended), Some(last)) = (self.ended, last) {
             // The mail about a last charge may cross the one that ends it.
@@ -350,10 +352,8 @@ impl Bill {
     fn time_to_tell(&self, e: &Event, view: &View, now: i64, days: u8) -> bool {
         let early = matches!(e.what, Happens::TrialEnds) || (e.what == Happens::Renews && view.every == Some(Every::Year));
         let lead = if early { EARLY_DAYS.max(days.into()) } else { days.into() };
-        // A plain monthly renewal is no news; it is on the page.
-        let news = e.what != Happens::Renews || view.every.is_none_or(|x| matches!(x, Every::Year | Every::Quarter));
         let close = e.what == Happens::Dearer || e.what == Happens::ChargedAfterEnd || e.date().is_some_and(|d| (d - day_of(now)).num_days() <= lead);
-        news && close && !self.hidden && !self.told.contains(&e.key())
+        close && !self.hidden && !self.told.contains(&e.key())
     }
 }
 
@@ -477,13 +477,23 @@ pub fn forget_origin(store: &Store, origin: &str) -> Result<()> {
     run::start_over(store)
 }
 
+/// Remove every row and start over, as the owner asked.
+pub fn forget_all(store: &Store) -> Result<()> {
+    store.kv_delete(ITEMS)?;
+    run::start_over(store)
+}
+
 /// What the subscriptions come to in a month, for each currency. Bills that vary are left out.
 pub fn a_month(bills: &[Bill], now: i64) -> Vec<Money> {
     let mut sums: Vec<Money> = vec![];
     for b in bills.iter().filter(|b| b.counts() && !b.closed() && !b.is_new()) {
         let v = b.view(now);
         // Nothing expected any more: it seems to have stopped.
-        let (true, Some(_), Some(m), Some(every)) = (v.subscription, &v.next, v.amount, v.every) else { continue };
+        let (true, Some(next), Some(m), Some(every)) = (v.subscription, &v.next, v.amount, v.every) else { continue };
+        // A free trial costs nothing yet.
+        if next.what == Happens::TrialEnds {
+            continue;
+        }
         let cents = every.a_month(m.cents);
         match sums.iter_mut().find(|s| s.currency == m.currency) {
             Some(s) => s.cents += cents,

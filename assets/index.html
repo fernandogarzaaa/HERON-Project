@@ -72,6 +72,7 @@ nav [data-view="chat"]{--i:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.o
 nav [data-view="agents"]{--i:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Ccircle cx='9' cy='8' r='3.2'/%3E%3Cpath d='M3 19a6 6 0 0 1 12 0M16 5.2a3.2 3.2 0 0 1 0 5.8M17.5 13.6A6 6 0 0 1 21 19'/%3E%3C/svg%3E")}
 nav [data-view="calls"]{--i:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Crect x='3' y='6' width='12' height='12' rx='2'/%3E%3Cpath d='M15 11l6-3.5v9L15 13'/%3E%3C/svg%3E")}
 nav [data-view="followups"]{--i:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M4 8h13l-3.5-3.5M20 16H7l3.5 3.5'/%3E%3C/svg%3E")}
+nav [data-view="bills"]{--i:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M6 3h12v18l-3-2-3 2-3-2-3 2zM9 8h6M9 12h6'/%3E%3C/svg%3E")}
 nav [data-view="office"]{--i:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M4 20V5a1 1 0 0 1 1-1h8a1 1 0 0 1 1 1v15M14 9h5a1 1 0 0 1 1 1v10M2.5 20h19M8 8h2M8 12h2M8 16h2M17 13h.01M17 16.5h.01'/%3E%3C/svg%3E")}
 nav [data-view="onboarding"]{--i:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Ccircle cx='12' cy='12' r='9'/%3E%3Ccircle cx='12' cy='10' r='3'/%3E%3Cpath d='M6.5 18a6 6 0 0 1 11 0'/%3E%3C/svg%3E")}
 nav [data-view="awareness"]{--i:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12z'/%3E%3Ccircle cx='12' cy='12' r='3'/%3E%3C/svg%3E")}
@@ -567,6 +568,7 @@ td,.meta,.note,#hint,.usage{font-variant-numeric:tabular-nums}
     <button data-view="agents">Agents</button>
     <button data-view="calls">Calls</button>
     <button data-view="followups">Follow-ups</button>
+    <button data-view="bills">Bills</button>
     <button data-view="office">Office</button>
     <button data-view="onboarding">Getting to know you</button>
     <button data-view="awareness">Awareness <span class="count" id="offers-n" hidden></span></button>
@@ -652,6 +654,26 @@ td,.meta,.note,#hint,.usage{font-variant-numeric:tabular-nums}
       <p class="st" id="fu-note" role="status"></p>
       <button type="button" class="btn quiet" id="fu-forget" hidden>Remove what came from my mail</button>
       <div class="fail" id="fu-err" role="alert" hidden></div>
+    </div>
+  </div></section>
+
+  <section class="view page" id="v-bills" hidden><div class="col">
+    <h2>Bills</h2>
+    <p>Your subscriptions and regular bills, found in your mail: what renews, what costs more and what is due. Heron never pays, cancels or sends anything itself.</p>
+    <div id="bl-near-part"><h3 class="part">Needs a look</h3><div id="bl-near"></div></div>
+    <div id="bl-new-part"><h3 class="part">Is this yours?</h3><div id="bl-new"></div></div>
+    <h3 class="part">Subscriptions</h3>
+    <p class="st" id="bl-total"></p>
+    <div id="bl-subs"></div>
+    <div id="bl-bills-part"><h3 class="part">Bills</h3><div id="bl-bills"></div></div>
+    <details id="bl-old" hidden><summary>Cancelled</summary><div id="bl-ended"></div></details>
+    <h3 class="part">Mail</h3>
+    <div class="src">
+      <label class="pick"><input type="checkbox" id="bl-on"><div>Look for bills in my mail<span>Heron looks through your mail for subjects such as “receipt”, “invoice” and “renewal”, up to 13 months back. The lines about money go to your AI model. Heron keeps the company, the price, the days and one sentence from each mail, not the mail.</span></div></label>
+      <label class="field"><span>Tell me before a bill is due</span><select id="bl-days"></select></label>
+      <p class="st" id="bl-note" role="status"></p>
+      <button type="button" class="btn quiet" id="bl-forget" hidden>Remove all bills</button>
+      <div class="fail" id="bl-err" role="alert" hidden></div>
     </div>
   </div></section>
 
@@ -1476,7 +1498,7 @@ $('#undo').onclick = () => undoLast(false);
 $('#modes').onclick = async e => { const m = e.target.dataset.mode; if (!m) return; if (m === 'yolo' && !confirm('Unrestricted means Heron changes files and runs commands without asking. Continue?')) return; await api('/mode', { method: 'POST', body: { mode: m } }); refreshState(); };
 
 // ----- views -----
-const loaders = { agents: loadAgents, office: loadOffice, calls: loadCalls, followups: loadFollowUps, onboarding: loadOnboarding, awareness: loadAwareness, memory: loadMemory, tasks: loadTasks, reminders: loadReminders, activity: loadActivity, settings: loadSettings, plugins: loadPlugins, usage: loadUsage };
+const loaders = { agents: loadAgents, office: loadOffice, calls: loadCalls, followups: loadFollowUps, bills: loadBills, onboarding: loadOnboarding, awareness: loadAwareness, memory: loadMemory, tasks: loadTasks, reminders: loadReminders, activity: loadActivity, settings: loadSettings, plugins: loadPlugins, usage: loadUsage };
 function show(name) {
   if (name !== 'office') closeOffice();
   document.querySelectorAll('.view').forEach(v => v.hidden = v.id !== 'v-' + name);
@@ -1753,6 +1775,74 @@ const saveFollowUps = async body => { say($('#fu-err'), ''); try { drawFollowUps
 $('#fu-mail').onchange = e => saveFollowUps({ mail: e.target.checked });
 $('#fu-forget').onclick = () => saveFollowUps({ forget_mail: true });
 $('#fu-wait').onchange = e => saveFollowUps({ wait_days: Number(e.target.value) });
+
+// ----- bills -----
+const bl = { typed: new Map() };
+const blDay = d => new Date(d + 'T12:00:00').toLocaleDateString([], { month: 'short', day: 'numeric', year: d.slice(0, 4) === String(new Date().getFullYear()) ? undefined : 'numeric' });
+const blMoney = m => { try { return new Intl.NumberFormat([], { style: 'currency', currency: m.currency }).format(m.cents / 100); } catch (e) { return `${m.currency} ${(m.cents / 100).toFixed(2)}`; } };
+const blEvery = { week: ' a week', month: ' a month', quarter: ' every 3 months', year: ' a year' };
+async function loadBills() { drawBills(await api('/bills')); }
+function drawBills(d) {
+  // What someone may only have made up stands apart until the owner says it is theirs.
+  const live = d.bills.filter(b => !b.ended && !b.is_new), near = d.bills.filter(b => b.events.length && !b.is_new), rest = live.filter(b => !b.events.length);
+  near.sort((a, b) => a.events[0].day.localeCompare(b.events[0].day)); rest.sort((a, b) => a.name.localeCompare(b.name));
+  const fill = (id, rows, none) => { $('#bl-' + id).replaceChildren(...rows.map(bill)); if (!rows.length && none) $('#bl-' + id).append(el('p', 'blank', none)); const part = $(`#bl-${id}-part`); if (part) part.hidden = !rows.length; };
+  fill('near', near); fill('new', d.bills.filter(b => b.is_new && !b.ended));
+  fill('subs', rest.filter(b => b.subscription), near.some(b => b.subscription && !b.ended) ? 'The others are listed above.' : d.on ? 'None found yet.' : 'Turn on the switch below, and Heron looks for them.');
+  fill('bills', rest.filter(b => !b.subscription));
+  const ended = d.bills.filter(b => b.ended && !near.includes(b)); $('#bl-old').hidden = !ended.length; fill('ended', ended);
+  say($('#bl-total'), d.a_month.length ? `About ${d.a_month.map(blMoney).join(' and ')} a month.` : '');
+  $('#bl-on').checked = d.on; $('#bl-on').disabled = !d.on && !d.can_read_mail; $('#bl-forget').hidden = d.on || !d.bills.length;
+  $('#bl-days').replaceChildren(...[...new Set([1, 2, 3, 5, 7, 14, d.days])].sort((a, b) => a - b).map(n => option(String(n), n === 1 ? '1 day' : `${n} days`, String(d.days))));
+  say($('#bl-note'), !d.can_read_mail ? 'Connect your mail under “Getting to know you” first.' : !d.on ? '' : d.note || (d.looked_at ? `Last looked ${fmtTime(d.looked_at)}.` : 'Heron looks for the first time within a few minutes.'));
+}
+function billNews(e) {
+  const price = e.amount ? `, ${blMoney(e.amount)}` : '', day = blDay(e.day);
+  if (e.what === 'dearer') return `Goes from ${blMoney(e.before)} to ${blMoney(e.amount)} on ${day}.`.replace('Goes', e.day < new Date().toLocaleDateString('en-CA') ? 'Went' : 'Goes');
+  return { renews: `Renews ${e.guessed ? 'about' : 'on'} ${day}${price}.`, trial_ends: `The free trial ends on ${day}${price ? `, then ${blMoney(e.amount)}` : ''}.`, due: `Due ${day}${price}.`, charged_after_end: `Charged you on ${day}, after you cancelled${price}.` }[e.what];
+}
+function bill(b) {
+  const box = el('div', 'src'), err = el('div', 'fail'), row = el('div', 'row'), id = '/bills/' + b.id, has = what => b.events.some(e => e.what === what);
+  err.hidden = true; err.setAttribute('role', 'alert'); box.setAttribute('role', 'group'); box.setAttribute('aria-label', b.name);
+  const button = (name, quiet, fn, waits) => { const x = el('button', 'btn' + (quiet ? ' quiet' : ''), name); x.type = 'button'; x.onclick = async () => { x.disabled = true; if (waits) x.textContent = waits; say(err, ''); try { await fn(); } catch (e) { say(err, e.message); x.disabled = false; x.textContent = name; } }; return x; };
+  const mark = said => async () => { await api(id + '/mark', { method: 'POST', body: { said } }); await loadBills(); };
+  const draft = async () => { bl.typed.delete(b.id); await api(id + '/draft', { method: 'POST', body: {} }); await loadBills(); };
+  box.append(el('h4', '', b.name + (b.amount && b.subscription ? `, ${blMoney(b.amount)}${blEvery[b.every] || ''}` : '')));
+  for (const e of b.events) box.append(el('p', 'st due', billNews(e)));
+  const facts = [];
+  if (!b.events.length && b.next) facts.push(billNews(b.next));
+  if (b.last_paid) facts.push(`Last paid ${blDay(b.last_paid)}.`);
+  if (b.ended) facts.push(`Cancelled ${fmtTime(b.ended)}.`); else if (b.asked_to_cancel) facts.push(`You asked them to cancel on ${fmtTime(b.asked_to_cancel)}.`);
+  facts.push(`Mail from ${b.address}.`); box.append(el('p', 'st', facts.join(' ')));
+  if (b.is_new || b.events.length) box.append(el('p', 'said', `“${b.quote}”`));
+  if (b.is_new) {
+    box.append(el('p', '', 'This is the first mail Heron has from this sender. If you don’t know it, don’t call, click or pay anything in that mail.'));
+    row.append(button('It’s mine', false, mark('mine')), button('Not mine', true, mark('not_mine')));
+  } else if (b.ended) {
+    if (has('charged_after_end')) row.append(button('I’ve dealt with it', false, mark('settled')));
+    row.append(button('It’s still active', true, mark('resumed')));
+  } else {
+    if (has('due')) row.append(button('I paid it', false, mark('settled')));
+    if (b.asked_to_cancel) row.append(button('It’s cancelled', false, mark('ended')), button('I’m keeping it', true, mark('resumed')));
+    else if (b.subscription && !b.draft) row.append(button('Draft a cancellation', has('due') || !b.events.length, draft, 'Writing…'));
+    if (b.events.length && !has('due') && !b.asked_to_cancel) row.append(button('Keep it', true, mark('settled')));
+    if (b.subscription && !b.asked_to_cancel) row.append(button('Already cancelled', true, mark('ended')));
+    row.append(button('Not mine', true, mark('not_mine')));
+    if (b.draft && !b.asked_to_cancel) {
+      const l = el('label', 'field nudge'), t = el('textarea'), send = el('div', 'row'); t.rows = 6; t.value = bl.typed.get(b.id) ?? b.draft; t.oninput = () => bl.typed.set(b.id, t.value);
+      l.append(el('span', '', 'Your cancellation. Change it as you like; you send it.'), t);
+      box.append(el('p', '', b.where_to_cancel || `${b.write_to ? '' : 'Nobody reads the address this mail came from, so look up their support address. '}Some companies cancel only in your account on their website. Go there yourself, not through a link in a mail.`));
+      if (b.write_to) send.append(button('Open in Mail', false, async () => { const a = el('a'); a.href = `mailto:${encodeURIComponent(b.write_to).replace('%40', '@')}?subject=${encodeURIComponent(`Cancel my ${b.name} subscription`)}&body=${encodeURIComponent(t.value)}`; a.click(); await loadBills(); }));
+      const copy = button('Copy', !!b.write_to, async () => { try { await navigator.clipboard.writeText(t.value); copy.textContent = 'Copied'; } catch (e) { t.select(); } copy.disabled = false; });
+      send.append(copy, button('I sent it', true, mark('asked_to_cancel')), button('Write another', true, draft, 'Writing…')); box.append(l, send);
+    }
+  }
+  box.append(row, err); return box;
+}
+const saveBills = async body => { say($('#bl-err'), ''); try { drawBills(await api('/bills', { method: 'POST', body })); } catch (e) { say($('#bl-err'), e.message); loadBills().catch(() => {}); } };
+$('#bl-on').onchange = e => saveBills({ on: e.target.checked });
+$('#bl-days').onchange = e => saveBills({ days: Number(e.target.value) });
+$('#bl-forget').onclick = () => { if (confirm('Remove all bills and subscriptions Heron found?')) saveBills({ forget: true }); };
 
 // ----- onboarding -----
 const SOURCES = {

@@ -3,7 +3,7 @@ import Observation
 import HeronCore
 
 public enum Destination: String, CaseIterable, Sendable, Identifiable, Hashable {
-    case today, chat, inbox, memory, tasks, schedules, followUps, activity, agents, office, sessions, runs, evolution, calls, plugins
+    case today, chat, inbox, memory, tasks, schedules, followUps, bills, activity, agents, office, sessions, runs, evolution, calls, plugins
     public var id: String { rawValue }
     public var title: String {
         switch self {
@@ -21,6 +21,7 @@ public enum Destination: String, CaseIterable, Sendable, Identifiable, Hashable 
         case .tasks: "checklist"
         case .schedules: "clock"
         case .followUps: "arrow.left.arrow.right"
+        case .bills: "creditcard"
         case .activity: "list.bullet.rectangle"
         case .agents: "person.2"
         case .office: "building.2"
@@ -32,10 +33,10 @@ public enum Destination: String, CaseIterable, Sendable, Identifiable, Hashable 
         }
     }
     /// The sidebar's two groups, in the order of `allCases`, so the ⌘ digits still count down the sidebar.
-    public static let everyday: [Destination] = [.today, .chat, .inbox, .memory, .tasks, .schedules, .followUps]
+    public static let everyday: [Destination] = [.today, .chat, .inbox, .memory, .tasks, .schedules, .followUps, .bills]
     public static let behindTheScenes: [Destination] = allCases.filter { !everyday.contains($0) }
     /// Pages reached from the sidebar and the Go menu only.
-    private static let unnumbered: Set<Destination> = [.followUps, .office, .sessions, .evolution, .calls, .plugins]
+    private static let unnumbered: Set<Destination> = [.followUps, .bills, .office, .sessions, .evolution, .calls, .plugins]
     /// ⌘1 to ⌘9 for nine of the pages.
     public var shortcutDigit: Int? {
         guard !Self.unnumbered.contains(self) else { return nil }
@@ -87,6 +88,8 @@ public final class AppModel {
     public let calls: CallsStore
     /// Who owes what, from calls and mail.
     public let followUps: FollowUpsStore
+    /// Bills and subscriptions, from mail.
+    public let bills: BillsStore
     public let office: OfficeStore
     /// Sessions other AI tools left unfinished on this Mac.
     public let inherit: InheritStore
@@ -190,6 +193,7 @@ public final class AppModel {
         teams = TeamsStore(client: client)
         calls = CallsStore(client: client)
         followUps = FollowUpsStore(client: client)
+        bills = BillsStore(client: client)
         office = OfficeStore(client: client)
         inherit = InheritStore(client: client)
         copies = CopiesStore(client: client)
@@ -629,6 +633,7 @@ public final class AppModel {
         case .tasks: await tasks.load()
         case .schedules: await schedules.load()
         case .followUps: await followUps.load()
+        case .bills: await bills.load()
         case .activity: await activity.load()
         case .agents:
             await agents.load()

@@ -12,6 +12,8 @@ public protocol CoreClientProtocol: Sendable {
     func calls(_ request: CallRequest) async throws -> Data
     /// Who owes what (`FollowUpRequest` names the routes).
     func followUps(_ request: FollowUpRequest) async throws -> Data
+    /// Bills and subscriptions (`BillRequest` names the routes).
+    func bills(_ request: BillRequest) async throws -> Data
     /// The agents' office and their looks.
     func office(_ request: OfficeRequest) async throws -> Data
     /// Sessions other AI tools keep on this Mac (`InheritRequest` names the routes).
@@ -333,6 +335,10 @@ public extension CoreClientProtocol {
 
     func followUps(_ request: FollowUpRequest) async throws -> Data {
         throw CoreError.failed("This client does not keep follow-ups.")
+    }
+
+    func bills(_ request: BillRequest) async throws -> Data {
+        throw CoreError.failed("This client does not keep bills.")
     }
 
     func inherit(_ request: InheritRequest) async throws -> Data {

@@ -47,6 +47,9 @@ async fn list(State(st): super::S) -> super::ApiResult {
 
 #[derive(Deserialize)]
 struct Change {
+    /// Remove every bill. Only with the switch off.
+    #[serde(default)]
+    forget: bool,
     on: Option<bool>,
     days: Option<u8>,
 }
@@ -59,6 +62,13 @@ async fn set(State(st): super::S, Json(b): Json<Change>) -> super::ApiResult {
     if now.on != was.on {
         store.audit("bills", "bills.mail", if now.on { "on" } else { "off" }, "user-local", "");
         money::run::look_soon(store)?;
+    }
+    if b.forget {
+        if now.on {
+            return Err(super::bad("Turn off the mail switch first."));
+        }
+        money::forget_all(store)?;
+        store.audit("bills", "bills.forget", "", "user-local", "");
     }
     list(State(st)).await
 }

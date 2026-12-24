@@ -100,7 +100,8 @@ fn a_dearer_charge_is_seen_in_any_order_and_a_cheaper_one_is_not() {
         }
         let v = only(&store).view(now);
         assert_eq!((&v.amount, v.every, v.last_paid.as_deref()), (&usd(1499), Some(Every::Month), Some("2026-12-05")));
-        let [dearer, renews] = v.events.as_slice() else { panic!("{:?}", v.events) };
+        let [dearer] = v.events.as_slice() else { panic!("a monthly renewal is no news: {:?}", v.events) };
+        let renews = v.next.as_ref().unwrap();
         assert_eq!((dearer.what, &dearer.before, &dearer.amount), (Happens::Dearer, &usd(1299), &usd(1499)));
         assert_eq!((renews.what, renews.day.as_str(), renews.guessed), (Happens::Renews, "2027-01-05", true));
     }
