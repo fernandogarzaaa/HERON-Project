@@ -36,6 +36,35 @@ impl Store {
     }
 
 
+    // ---------- spending ----------
+
+    /// Add one paid model call for that day and bot. None: its price is not known.
+    pub fn record_spending(&self, day: &str, bot: &str, micros: Option<u64>) -> Result<()> {
+        self.db().execute(
+            "INSERT INTO spending(day, bot, micros, unpriced) VALUES (?1,?2,?3,?4)
+             ON CONFLICT(day, bot) DO UPDATE SET micros=micros+?3, unpriced=unpriced+?4",
+            params![day, bot, micros.unwrap_or(0) as i64, micros.is_none() as i64],
+        )?;
+        Ok(())
+    }
+
+
+    /// Dollars spent from `since` (YYYY-MM-DD) on, by one bot or by all.
+    pub fn spent(&self, since: &str, bot: Option<&str>) -> Result<f64> {
+        let micros: i64 = self.read().query_row("SELECT COALESCE(SUM(micros), 0) FROM spending WHERE day>=?1 AND (?2 IS NULL OR bot=?2)", params![since, bot], |r| r.get(0))?;
+        Ok(micros as f64 / 1e6)
+    }
+
+
+    /// Per bot from `since` on: (bot, dollars, calls without a price), most expensive first.
+    pub fn spending_by_bot(&self, since: &str) -> Result<Vec<(String, f64, u64)>> {
+        let db = self.read();
+        let mut st = db.prepare("SELECT bot, SUM(micros), SUM(unpriced) FROM spending WHERE day>=? GROUP BY bot ORDER BY SUM(micros) DESC, bot")?;
+        let v = st.query_map([since], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)? as f64 / 1e6, r.get::<_, i64>(2)? as u64)))?.collect::<rusqlite::Result<_>>()?;
+        Ok(v)
+    }
+
+
     // ---------- kv ----------
 
     pub fn kv_get(&self, k: &str) -> Option<String> {

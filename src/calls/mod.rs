@@ -675,7 +675,7 @@ impl Calls {
     async fn answer(&self, app: &Arc<App>, call: &Call) -> Result<()> {
         let (llm, model) = Self::model(app, &call.agent_id)?;
         let request = ChatRequest { messages: vec![Message::system(answer_rules(app, call)), Message::user(answer_prompt(call))], tools: vec![], model, max_tokens: Some(400) };
-        let reply = llm.chat(request, &|_| {}).await?.message.content.unwrap_or_default();
+        let reply = crate::spending::as_bot(call.agent_id.clone(), llm.chat(request, &|_| {})).await?.message.content.unwrap_or_default();
         let Some(reply) = tidy_reply(&reply) else { return Ok(()) };
         self.tell(app, &call.id, &reply, "agent").await
     }
@@ -843,7 +843,7 @@ impl Calls {
         let meeting = call.meeting_id.clone().context("There is nothing to write notes from.")?;
         let (llm, model) = Self::model(app, &call.agent_id)?;
         let request = ChatRequest { messages: vec![Message::system(NOTES_RULES), Message::user(notes_prompt(&call))], tools: vec![], model, max_tokens: Some(3000) };
-        let reply = llm.chat(request, &|_| {}).await?.message.content.unwrap_or_default();
+        let reply = crate::spending::as_bot(call.agent_id.clone(), llm.chat(request, &|_| {})).await?.message.content.unwrap_or_default();
         let (notes, tasks) = read_notes(&reply);
         if notes.is_empty() {
             bail!("the model wrote nothing");
