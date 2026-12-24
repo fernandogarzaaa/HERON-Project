@@ -17,10 +17,24 @@ struct VoiceOptions: Equatable {
     func voices(for engine: VoiceEngine) -> [VoiceChoice] {
         guard engines.contains(engine) else { return [] }
         if let listing {
-            let choices = listing.voices(for: engine.rawValue).filter { $0.id != "owner" }
+            let choices = listing.voices(for: engine.rawValue).filter { $0.id != "owner" && $0.installed }
             if !choices.isEmpty { return choices }
         }
         return VoiceCatalog.voices(for: engine).map { VoiceChoice(engine: engine.rawValue, id: $0, name: $0) }
+    }
+
+    /// An engine's voices with one heading for each accent. Voices without an accent in their id come under no heading.
+    func groups(for engine: VoiceEngine) -> [VoiceGroup] {
+        var groups: [VoiceGroup] = []
+        for choice in voices(for: engine) {
+            let title = engine == .kokoro ? VoiceGroup.accent(of: choice.id) : ""
+            if let index = groups.firstIndex(where: { $0.title == title }) {
+                groups[index].voices.append(choice)
+            } else {
+                groups.append(VoiceGroup(title: title, voices: [choice]))
+            }
+        }
+        return groups
     }
 
     /// Why this voice's engine can't speak, in the core's words. Nil when it can, or the core didn't say.
@@ -33,14 +47,35 @@ struct VoiceOptions: Equatable {
     }
 }
 
+/// Voices that speak with one accent.
+struct VoiceGroup: Equatable, Identifiable {
+    var title: String
+    var voices: [VoiceChoice]
+    var id: String { title }
+
+    /// The accent a Kokoro id starts with: `bf_emma` is British.
+    static func accent(of id: String) -> String {
+        switch id.first {
+        case "a": "American"
+        case "b": "British"
+        case "e": "Spanish"
+        case "f": "French"
+        case "h": "Hindi"
+        case "i": "Italian"
+        case "j": "Japanese"
+        case "p": "Portuguese"
+        case "z": "Chinese"
+        default: ""
+        }
+    }
+}
+
 /// Settings › Voice, and the same pickers in the agent editor.
 struct VoicePickers: View {
     @Binding var voice: AgentVoice
     var options: VoiceOptions
-    /// Speaks "Hi, I'm <name>." in the voice that is saved. Nil leaves the preview button out.
-    var onPreview: (() -> Void)?
-    /// False while the chosen voice is not the saved one: the core speaks only saved voices.
-    var canPreview = true
+    /// Speaks "Hi, I'm <name>." in the chosen voice, saved or not. Nil leaves the preview button out.
+    var onPreview: ((AgentVoice) -> Void)?
     var isSpeaking = false
     @Environment(\.heronTheme) private var theme
 
@@ -49,7 +84,7 @@ struct VoicePickers: View {
     private var engineNote: String {
         switch engine {
         case .system: "The Mac's own voice."
-        case .kokoro: "Kokoro is the default. Heron starts on af_heart."
+        case .kokoro: "Made on this Mac. Voices from other languages read English with their accent."
         case .pocket: "Pocket is optional. It is used only when you choose it."
         }
     }
@@ -64,18 +99,21 @@ struct VoicePickers: View {
             .accessibilityLabel("Voice engine")
             HStack(spacing: Spacing.s2) {
                 Picker("Voice", selection: Binding(get: { voice.voiceID }, set: { voice.voiceID = $0 })) {
-                    ForEach(options.voices(for: engine), id: \.id) { choice in
-                        Text(choice.name).tag(choice.id)
+                    ForEach(options.groups(for: engine)) { group in
+                        Section(group.title) {
+                            ForEach(group.voices, id: \.id) { choice in
+                                Text(choice.name).tag(choice.id)
+                            }
+                        }
                     }
                 }
                 .accessibilityLabel("Voice")
                 if let onPreview {
-                    Button(action: onPreview) {
+                    Button { onPreview(voice) } label: {
                         Label(isSpeaking ? "Speaking" : "Preview", systemImage: "play.fill")
                     }
                     .buttonStyle(HButtonStyle(.secondary))
-                    .disabled(!canPreview || isSpeaking)
-                    .help(canPreview ? "Hear \"Hi, I'm …\" in this voice" : "Save the voice to hear it")
+                    .help("Hear \"Hi, I'm …\" in this voice")
                     .accessibilityLabel("Preview voice")
                 }
             }
@@ -111,7 +149,7 @@ struct VoiceTab: View {
                 .fixedSize(horizontal: false, vertical: true)
             VoicePickers(voice: Binding(get: { store.voice }, set: { next in Task { await store.setVoice(next) } }),
                          options: VoiceOptions(listing: store.voiceListing),
-                         onPreview: { Task { await model.audio.preview(agentName: model.agentName) } },
+                         onPreview: { voice in Task { await model.audio.preview(agentName: model.agentName, voice: voice) } },
                          isSpeaking: model.audio.isSpeaking)
             if let line = model.audio.voiceLine {
                 Text(line)
@@ -142,7 +180,7 @@ struct VoiceTab: View {
         VStack(alignment: .leading, spacing: Spacing.s2) {
             Text("Pronunciation (espeak-ng)").font(HeronFont.subLabel).foregroundStyle(theme.ink3)
             if store.espeakPath.isEmpty {
-                Text("Optional. espeak-ng helps Kokoro say names and unusual words. Heron checks only the usual install places, never your PATH, and asks before using what it finds.")
+                Text("Optional. Heron knows how English words sound. espeak-ng helps with names and unusual words. Heron checks only the usual install places, never your PATH, and asks before using what it finds.")
                     .font(HeronFont.callout).foregroundStyle(theme.ink2).fixedSize(horizontal: false, vertical: true)
             } else {
                 Text("Using espeak-ng at \(store.espeakPath).").font(HeronFont.callout).foregroundStyle(theme.ink2)

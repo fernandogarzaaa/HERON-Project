@@ -16,8 +16,14 @@ public struct PreviewSandboxRequest: Sendable, Equatable {
 public struct PreviewSpeakRequest: Sendable, Equatable {
     public var text: String
     public var agent: String?
+    /// The voice asked for instead of the saved one.
+    public var voice: AgentVoice?
 
-    public init(text: String, agent: String?) { self.text = text; self.agent = agent }
+    public init(text: String, agent: String?, voice: AgentVoice? = nil) {
+        self.text = text
+        self.agent = agent
+        self.voice = voice
+    }
 }
 
 /// One `POST /api/voice/played` the preview client took (a test hook).
@@ -1393,9 +1399,9 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
 
     public func voices() async throws -> VoiceListing { with { $0.voiceListing } }
 
-    public func speak(text: String, agent: String?) async throws -> AsyncThrowingStream<Data, Error> {
+    public func speak(text: String, agent: String?, voice: AgentVoice?) async throws -> AsyncThrowingStream<Data, Error> {
         let speech = with { d -> PreviewSpeech in
-            d.speakRequests.append(PreviewSpeakRequest(text: text, agent: agent))
+            d.speakRequests.append(PreviewSpeakRequest(text: text, agent: agent, voice: voice))
             return d.speech
         }
         switch speech {

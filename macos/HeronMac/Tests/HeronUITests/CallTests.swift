@@ -1,0 +1,206 @@
+import HeronCore
+import XCTest
+@testable import HeronUI
+
+/// A voice call: when a phrase is over, what interrupts the agent, and what the call sends and stops.
+@MainActor
+final class CallTests: XCTestCase {
+    private let now = Date(timeIntervalSince1970: 1_798_100_000)
+
+    override func tearDown() {
+        TestDefaults.removeAll()
+        super.tearDown()
+    }
+
+    private struct Phone {
+        var model: AppModel
+        var preview: PreviewCoreClient
+        var capture: FakeTalkCapture
+        var speaker: FakePlaybackEngine
+    }
+
+    private func phone() async throws -> Phone {
+        let preview = PreviewCoreClient(endpoint: CoreEndpoint(port: 1, token: "t", backgroundOwner: true, version: "test"), now: now)
+        try await preview.acceptRiskNotice(version: 3)
+        let capture = FakeTalkCapture()
+        let speaker = FakePlaybackEngine()
+        let audio = AudioOut(client: preview, engine: speaker, system: FakeSystemVoice())
+        let model = AppModel(client: preview, preferences: DisplayPreferences(defaults: TestDefaults.make()),
+                             audio: audio, capture: capture, now: { self.now })
+        return Phone(model: model, preview: preview, capture: capture, speaker: speaker)
+    }
+
+    private func waitUntil(_ what: String, file: StaticString = #filePath, line: UInt = #line, _ condition: () -> Bool) async {
+        for _ in 0..<2_500 {
+            if condition() { return }
+            try? await Task.sleep(nanoseconds: 2_000_000)
+        }
+        XCTFail("Timed out waiting for \(what)", file: file, line: line)
+    }
+
+    // MARK: Words
+
+    func test_aPhraseEndsAfterAPauseAndLaterWhenItSoundsUnfinished() {
+        var phrase = PhraseEnd()
+        XCTAssertFalse(phrase.isOver(atMs: 10_000), "silence is not a phrase")
+        phrase.heard("What's on today", atMs: 1_000)
+        phrase.heard("What's on today", atMs: 1_500)
+        XCTAssertFalse(phrase.isOver(atMs: 1_000 + PhraseEnd.pauseMs - 1))
+        XCTAssertTrue(phrase.isOver(atMs: 1_000 + PhraseEnd.pauseMs), "hearing the same again does not make it longer")
+        phrase.heard("What's on today and", atMs: 2_000)
+        XCTAssertFalse(phrase.isOver(atMs: 2_000 + PhraseEnd.pauseMs))
+        XCTAssertTrue(phrase.isOver(atMs: 2_000 + PhraseEnd.unfinishedPauseMs))
+        phrase.reset()
+        XCTAssertFalse(phrase.isOver(atMs: 60_000))
+    }
+
+    func test_onlyRealWordsInterrupt() {
+        let said = ["You have two meetings today.", "Please wait for the first at nine."]
+        func cuts(_ words: String, echoCancelled: Bool = true) -> Bool { CallWords.interrupt(words, over: said, echoCancelled: echoCancelled) }
+        XCTAssertTrue(cuts("Actually"))
+        XCTAssertTrue(cuts("Stop!"))
+        XCTAssertTrue(cuts("wait"), "also when the agent has just said it")
+        XCTAssertFalse(cuts("Yeah, okay"))
+        XCTAssertFalse(cuts("two meetings today"), "the agent's own words")
+        XCTAssertFalse(cuts(""))
+        XCTAssertFalse(cuts("two meanings to day", echoCancelled: false), "a misheard echo")
+        XCTAssertFalse(cuts("wait", echoCancelled: false))
+        XCTAssertTrue(cuts("can you move that to Friday", echoCancelled: false))
+    }
+
+    func test_goodbyeHangsUp() {
+        XCTAssertTrue(CallWords.hangsUp("Goodbye, Mango!", agent: "Mango"))
+        XCTAssertTrue(CallWords.hangsUp("hang up", agent: "Mango"))
+        XCTAssertFalse(CallWords.hangsUp("Say goodbye to Ada for me", agent: "Mango"))
+        XCTAssertFalse(CallWords.hangsUp("Mango", agent: "Mango"))
+    }
+
+    func test_aYesIsToldFromAnotherRequest() {
+        XCTAssertTrue(CallWords.isAssent("Sure, go ahead."))
+        XCTAssertTrue(CallWords.isAssent("yes please"))
+        XCTAssertFalse(CallWords.isAssent("yes but send it to Ada"))
+        XCTAssertFalse(CallWords.isAssent(""))
+    }
+
+    // MARK: The call
+
+    func test_aCallSaysHelloHearsPhraseAfterPhraseAndHangsUp() async throws {
+        let phone = try await phone()
+        let call = phone.model.call
+        await phone.model.startCall()
+        XCTAssertTrue(call.isOn)
+        XCTAssertTrue(phone.model.voice.isOnCall)
+        await waitUntil("the hello") { phone.preview.speakRequests.first?.text.hasPrefix("Hi, it's") == true && !phone.model.audio.isSpeaking }
+        phone.capture.hearSoFar("What's on")
+        await waitUntil("the caption") { call.hearing == "What's on" }
+        XCTAssertEqual(call.phase, .hearing)
+        phone.capture.hear(HeardPhrase(words: "What's on today?"))
+        await waitUntil("the first phrase") { phone.preview.sentUtterances.count == 1 }
+        phone.capture.hear(HeardPhrase(words: "And tomorrow?"))
+        await waitUntil("the second phrase") { phone.preview.sentUtterances.count == 2 }
+        XCTAssertEqual(phone.preview.sentUtterances.map(\.0.text), ["What's on today?", "And tomorrow?"])
+        XCTAssertTrue(phone.preview.sentUtterances.allSatisfy { $0.0.isCall && $0.0.source == .talk && !$0.0.interrupted })
+        phone.capture.hear(HeardPhrase(words: "Goodbye"))
+        await waitUntil("the end") { !call.isOn }
+        XCTAssertFalse(phone.capture.started, "the microphone is closed")
+        XCTAssertEqual(phone.preview.sentUtterances.count, 2, "goodbye is for the call, not the agent")
+    }
+
+    func test_talkingOverTheAnswerStopsItAndSaysSo() async throws {
+        let phone = try await phone()
+        let call = phone.model.call
+        await phone.model.startCall()
+        await waitUntil("the hello") { phone.preview.speakRequests.count == 1 && !phone.model.audio.isSpeaking }
+        call.answering(run: "r1", session: "talk", agent: nil)
+        XCTAssertEqual(call.phase, .thinking)
+        phone.speaker.holdPlayback()
+        phone.model.audio.enqueue("You have two meetings today.")
+        await waitUntil("the answer") { phone.model.audio.saying != nil }
+        XCTAssertEqual(call.phase, .speaking)
+        phone.capture.hearSoFar("yeah")
+        await waitUntil("the nod") { call.hearing == "yeah" }
+        XCTAssertTrue(phone.model.audio.isSpeaking, "a nod does not stop it")
+        phone.capture.hearSoFar("yeah but move")
+        await waitUntil("silence") { !phone.model.audio.isSpeaking }
+        phone.capture.hear(HeardPhrase(words: "Yeah but move the first one"))
+        await waitUntil("the phrase") { phone.preview.sentUtterances.count == 1 }
+        XCTAssertTrue(phone.preview.sentUtterances[0].0.interrupted)
+    }
+
+    func test_aSpokenYesNeitherApprovesNorEndsWhatWaits() async throws {
+        let phone = try await phone()
+        await phone.model.startCall()
+        await waitUntil("the hello") { phone.preview.speakRequests.count == 1 && !phone.model.audio.isSpeaking }
+        phone.model.approvals.add(ApprovalRequest(id: "a1", tool: "send_email", summary: "Email Ada", risk: "external", detail: "", alwaysRule: nil, canAlways: false, canSession: false,
+                                                      tainted: true, outsideSource: nil, reason: nil, sessionID: "talk"))
+        phone.capture.hear(HeardPhrase(words: "Sure, go ahead"))
+        await waitUntil("the answer") { phone.preview.speakRequests.last?.text == "That one needs a click on your screen." }
+        XCTAssertEqual(phone.model.approvals.live.map(\.id), ["a1"])
+        XCTAssertTrue(phone.preview.sentUtterances.isEmpty)
+    }
+
+    func test_aYesRightAfterTheAnswerIsHeard() async throws {
+        let phone = try await phone()
+        await phone.model.startCall()
+        await waitUntil("the hello") { phone.preview.speakRequests.count == 1 && !phone.model.audio.isSpeaking }
+        XCTAssertTrue(phone.model.call.takes(HeardPhrase(words: "Yes"), name: "Heron"))
+    }
+
+    func test_anAnswerThatEndedBeforeItWasKnownIsNotWaitedFor() async throws {
+        let phone = try await phone()
+        await phone.model.startCall()
+        phone.model.call.ended(run: "r1")
+        phone.model.call.answering(run: "r1", session: "talk", agent: nil)
+        await waitUntil("listening") { phone.model.call.phase == .listening }
+    }
+
+    func test_muteReachesTheMicrophoneAndADeniedOneStartsNoCall() async throws {
+        let phone = try await phone()
+        await phone.model.startCall()
+        phone.model.call.setMuted(true)
+        XCTAssertTrue(phone.model.call.isMuted)
+        XCTAssertEqual(phone.capture.muteChanges, [true])
+        phone.model.call.hangUp()
+        XCTAssertFalse(phone.model.call.isMuted, "the next call starts unmuted")
+        phone.capture.readiness = .microphoneDenied
+        await phone.model.startCall()
+        XCTAssertFalse(phone.model.call.isOn)
+        XCTAssertEqual(phone.model.voice.block, .microphoneDenied)
+    }
+
+    // MARK: Voices
+
+    func test_aVoiceIsHeardBeforeItIsSavedAndMissingOnesAreNotOffered() async throws {
+        let phone = try await phone()
+        let emma = AgentVoice(engine: "kokoro", voiceID: "bf_emma")
+        await phone.model.audio.preview(agentName: "Mango", agent: "mango", voice: emma)
+        XCTAssertEqual(phone.preview.speakRequests, [PreviewSpeakRequest(text: "Hi, I'm Mango.", agent: "mango", voice: emma)])
+        let options = VoiceOptions(listing: VoiceListing(engines: [VoiceEngineStatus(id: "kokoro", available: true, reason: nil)], voices: [
+            VoiceChoice(engine: "kokoro", id: "af_heart", name: "Heart"), VoiceChoice(engine: "kokoro", id: "bf_emma", name: "Emma"),
+            VoiceChoice(engine: "kokoro", id: "am_puck", name: "Puck"), VoiceChoice(engine: "kokoro", id: "bm_lewis", name: "Lewis", installed: false),
+        ]))
+        XCTAssertEqual(options.groups(for: .kokoro).map(\.title), ["American", "British"])
+        XCTAssertEqual(options.groups(for: .kokoro).map { $0.voices.map(\.id) }, [["af_heart", "am_puck"], ["bf_emma"]])
+    }
+
+    func test_theCallGivesItsAgentAnotherVoice() async throws {
+        let phone = try await phone()
+        let mango = try await phone.preview.addAgent(name: "Mango")
+        await phone.model.startCall(with: mango)
+        XCTAssertEqual(phone.model.callName, "Mango")
+        let emma = AgentVoice(engine: "kokoro", voiceID: "bf_emma")
+        await phone.model.setCallVoice(emma)
+        XCTAssertEqual(phone.model.callVoice, emma)
+        XCTAssertNotEqual(phone.model.settings.voice, emma, "Heron keeps its own")
+    }
+
+    func test_theWireCarriesTheCallOnlyWhenThereIsOne() {
+        var spoken = SpokenUtterance(text: "Hi", source: .talk, startMs: 1, endMs: 2)
+        XCTAssertNil(CoreWire.utteranceBody(spoken, sessionID: nil, agent: nil)["call"])
+        spoken.isCall = true
+        spoken.interrupted = true
+        let body = CoreWire.utteranceBody(spoken, sessionID: nil, agent: nil)
+        XCTAssertEqual(body["call"] as? Bool, true)
+        XCTAssertEqual(body["interrupted"] as? Bool, true)
+    }
+}

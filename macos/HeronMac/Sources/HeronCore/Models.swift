@@ -104,11 +104,14 @@ public struct VoiceChoice: Sendable, Equatable, Hashable {
     public var engine: String
     public var id: String
     public var name: String
+    /// False when its files are not on this Mac, so the Mac's own voice would speak instead.
+    public var installed: Bool
 
-    public init(engine: String, id: String, name: String) {
+    public init(engine: String, id: String, name: String, installed: Bool = true) {
         self.engine = engine
         self.id = id
         self.name = name
+        self.installed = installed
     }
 
     public var voice: AgentVoice { AgentVoice(engine: engine, voiceID: id) }
@@ -403,6 +406,10 @@ public struct SpokenUtterance: Sendable, Equatable {
     public var evidence: UtteranceEvidence?
     /// What was in the message box when Talk heard this. Hands-free phrases carry nothing.
     public var attachments: [SharedItem] = []
+    /// Said on a voice call: the agent answers in a few spoken sentences, and a new question ends its last answer.
+    public var isCall = false
+    /// The owner talked over the last answer, so they may not have heard its end.
+    public var interrupted = false
 
     public init(text: String, source: UtteranceSource, startMs: Int64, endMs: Int64, heronSpeaking: Bool = false, lastPlaybackEndMs: Int64? = nil,
                 evidence: UtteranceEvidence? = nil) {

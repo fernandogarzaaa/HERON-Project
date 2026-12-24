@@ -47,6 +47,8 @@ mod kani_proofs;
 #[cfg(test)]
 mod invariants;
 pub mod kokoro;
+#[cfg(feature = "pronounce")]
+mod pronounce;
 pub mod link;
 pub mod llm;
 pub mod login_broker;

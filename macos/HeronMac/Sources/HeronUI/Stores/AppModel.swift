@@ -94,6 +94,8 @@ public final class AppModel {
     /// Persistent-run continuity: context pressure, handoffs, and the feedback loop.
     public let organism: OrganismStore
     public let voice: VoiceStore
+    /// A voice call with an agent.
+    public let call: CallStore
     /// Heron's voice: what is said aloud, and the one place that stops it.
     public let audio: AudioOut
     /// Agent Link: the switch, Pause, "Not now", presence and hands-free listening, and the alerts Heron says on its own.
@@ -192,6 +194,7 @@ public final class AppModel {
         self.audio = voiceOut
         self.link = link ?? AgentLinkStore.system(client: client, audio: voiceOut, shared: shared)
         voice = VoiceStore(capture: capture ?? SystemTalkCapture(shared: shared))
+        call = CallStore(voice: voice, audio: voiceOut, client: client, now: now)
         self.urlOpener = urlOpener
         settings = SettingsStore(client: client)
         browserHandoff = BrowserHandoffStore(client: client)
@@ -217,13 +220,27 @@ public final class AppModel {
         chat.spokenEvidence = { [weak self] phrase in await self?.link.identity.evidence(for: phrase) }
         // A Talk press or a stop command ends Heron's speech at once.
         voice.onTalkPress = { [weak voiceOut] in voiceOut?.stop() }
-        voice.onStop = { [weak voiceOut] in voiceOut?.stop() }
-        voice.onReplyStarted = { [weak self] runID in self?.replyIsSpoken(runID: runID) }
+        voice.onStop = { [weak self, weak voiceOut] in
+            voiceOut?.stop()
+            self?.call.stopHeard()
+        }
+        voice.onReplyStarted = { [weak self] runID in
+            guard let self else { return }
+            if let verdict = self.voice.lastVerdict { self.call.answering(run: runID, session: verdict.sessionID, agent: verdict.agentID) }
+            self.replyIsSpoken(runID: runID)
+        }
         // Hands-free listening gives the microphone to Talk while it is open, and a "not now" heard in Talk mutes alerts too.
         voice.onOpenChanged = { [weak self] open in
             self?.link.talkOpened(open)
             self?.talkOpened(open)
+            // Nobody listens any more, so what is still being written is not read out either.
+            if !open, let self, self.call.isOn {
+                self.call.closed()
+                self.spokenRuns = self.spokenRuns.intersection(self.deskRuns)
+            }
         }
+        voice.onWords = { [weak self] words in self?.call.hears(words) }
+        voice.onProblem = { [weak self] reason in self?.call.failed(reason) }
         voiceOut.onVoice = { [weak self] agent, isSpeaking in
             guard let self else { return }
             self.report(agent, isSpeaking ? .speaking : agent == self.listeningAgent ? .listening : .idle)
@@ -237,7 +254,20 @@ public final class AppModel {
         self.link.listener.onRiskNotice = { [weak self] in self?.chat.requestRiskNotice() }
         voice.onUtterance = { [weak self] phrase in
             guard let self else { return }
-            await self.voice.apply(phrase.words, chat: self.chat, approvalWaiting: !self.approvals.live.isEmpty, startedAtMs: phrase.startMs)
+            guard self.call.isOn else {
+                await self.voice.apply(phrase.words, chat: self.chat, approvalWaiting: !self.approvals.live.isEmpty, startedAtMs: phrase.startMs)
+                return
+            }
+            guard self.call.takes(phrase, name: self.callName) else { return }
+            if self.waitingForClick, CallWords.isAssent(phrase.words) {
+                self.audio.enqueue("That one needs a click on your screen.", agent: self.call.agentID)
+                return
+            }
+            await self.call.inOrder {
+                guard self.call.isOn else { return }
+                await self.voice.apply(phrase.words, chat: self.chat, approvalWaiting: !self.approvals.live.isEmpty,
+                                       startedAtMs: phrase.startMs, interrupted: self.call.takeCutIn())
+            }
         }
     }
 
@@ -414,7 +444,12 @@ public final class AppModel {
         switch event.kind {
         case .text(let chunk): replyGrew(event.runID, by: chunk)
         // The words before a step are said while it runs.
-        case .toolStart, .approval: sayStream(event.runID, flush: true)
+        case .toolStart: sayStream(event.runID, flush: true)
+        case .approval:
+            sayStream(event.runID, flush: true)
+            call.asks(run: event.runID)
+        case .runEnd:
+            if let run = event.runID { call.ended(run: run) }
         case .teamSaid(_, let speaker, let text):
             if settings.readRepliesAloud, !link.isLocked, event.sessionID == chat.currentSessionID { audio.enqueue(text, agent: speaker) }
         case .done(let text, _): replyFinished(event, text: text)
@@ -441,6 +476,41 @@ public final class AppModel {
             chat.handle(event)
             approvals.handle(event)
         }
+    }
+
+    // MARK: Calls
+
+    private var waitingForClick: Bool { chat.liveApproval != nil || !approvals.live.isEmpty }
+
+    /// The name of the agent on the call.
+    public var callName: String {
+        guard call.agentID != NamedAgent.defaultID else { return agentName }
+        return agents.agents.first { $0.id == call.agentID }?.name ?? agentName
+    }
+
+    /// Calls `agent`, or whoever the composer is set to. Its answers land in the conversation the core keeps for what is said.
+    public func startCall(with agent: NamedAgent? = nil) async {
+        if let agent { chat.select(agent) }
+        if agents.agents.isEmpty { await agents.load() }
+        if settings.voiceListing == nil { await settings.loadVoice() }
+        let id = chat.selectedAgentID
+        await call.start(agent: id, name: id == NamedAgent.defaultID ? agentName : chat.selectedAgentName)
+    }
+
+    /// The voice the agent on the call speaks with.
+    public var callVoice: AgentVoice {
+        agents.agents.first { $0.id == call.agentID && !$0.isDefault }?.voice ?? settings.voice
+    }
+
+    /// Gives the agent on the call another voice, from its next words on.
+    public func setCallVoice(_ voice: AgentVoice) async {
+        if call.agentID == NamedAgent.defaultID {
+            await settings.setVoice(voice)
+            if let error = settings.voiceError { return call.failed(error) }
+        } else if let reason = await agents.setVoice(voice, of: call.agentID) {
+            return call.failed(reason)
+        }
+        await audio.preview(agentName: callName, agent: call.agentID)
     }
 
     // MARK: Speech

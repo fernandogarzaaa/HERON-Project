@@ -67,6 +67,10 @@ public final class AudioOut: PlaybackTiming {
     public private(set) var stopCount = 0
     /// An agent's voice began (true) or ended.
     @ObservationIgnored public var onVoice: (@MainActor (_ agent: String, _ isSpeaking: Bool) -> Void)?
+    /// The sentence being said now. nil while Heron is silent.
+    public private(set) var saying: String?
+    /// The last few sentences that were begun, the one being said included: what may be heard back through the microphone.
+    @ObservationIgnored public private(set) var recentlySaid: [String] = []
     @ObservationIgnored private var speaker: String? {
         didSet {
             guard speaker != oldValue else { return }
@@ -102,9 +106,11 @@ public final class AudioOut: PlaybackTiming {
     /// The sentence a voice preview speaks.
     public static func sampleLine(for name: String) -> String { "Hi, I'm \(name)." }
 
-    /// Speaks the sample line in `agent`'s saved voice (nil is Heron's own). Returns when it has been said.
-    public func preview(agentName name: String, agent: String? = nil) async {
-        await speak(Self.sampleLine(for: name), agent: agent)
+    /// Speaks the sample line in `agent`'s saved voice (nil is Heron's own), or in `voice` before it is chosen. Returns when
+    /// it has been said. Trying the next voice ends the last one.
+    public func preview(agentName name: String, agent: String? = nil, voice: AgentVoice? = nil) async {
+        if voice != nil, isSpeaking { stop() }
+        await enqueue(Self.sampleLine(for: name), agent: agent, voice: voice)?.value
     }
 
     // MARK: Speaking
@@ -118,19 +124,19 @@ public final class AudioOut: PlaybackTiming {
     /// Starts speaking `text` after whatever is being said, and returns at once.
     /// With `ahead` the first sentence is made while earlier speech still plays, so a reply that comes in pieces has no gaps.
     @discardableResult
-    public func enqueue(_ text: String, agent: String? = nil, ahead: Bool = false) -> Task<Void, Never>? {
+    public func enqueue(_ text: String, agent: String? = nil, voice: AgentVoice? = nil, ahead: Bool = false) -> Task<Void, Never>? {
         let sentences = SentenceSplitter.split(SpokenText.plain(text), limit: Self.maxSpokenCharacters)
         guard !sentences.isEmpty else { return nil }
         let gen = generation
         let previous = tail
-        let first = ahead && queued < 3 ? startRender(sentences[0], agent: agent) : nil
+        let first = ahead && queued < 3 ? startRender(sentences[0], agent: agent, voice: voice) : nil
         let id = UUID()
         queued += 1
         let task = Task { [weak self] in
             await previous?.value
             guard let self else { return }
             if self.generation == gen, !Task.isCancelled {
-                await self.play(sentences, first: first, agent: agent, generation: gen)
+                await self.play(sentences, first: first, agent: agent, voice: voice, generation: gen)
             }
             self.finished(id: id, generation: gen)
         }
@@ -152,6 +158,7 @@ public final class AudioOut: PlaybackTiming {
         for task in renders.values { task.cancel() }
         renders.removeAll()
         isSpeaking = false
+        saying = nil
         speaker = nil
         activeSince = nil
         guard wasActive else { return }
@@ -174,27 +181,30 @@ public final class AudioOut: PlaybackTiming {
         queued = max(0, queued - 1)
         guard queued == 0 else { return }
         isSpeaking = false
+        saying = nil
         speaker = nil
         activeSince = nil
         engine.idle()
     }
 
-    private func play(_ sentences: [String], first: Task<[Float]?, Never>?, agent: String?, generation gen: Int) async {
+    private func play(_ sentences: [String], first: Task<[Float]?, Never>?, agent: String?, voice: AgentVoice?, generation gen: Int) async {
         do { try engine.start() } catch { return }
         isSpeaking = true
         speaker = agent ?? NamedAgent.defaultID
         if activeSince == nil { activeSince = clock() }
         var lastReport: Task<Void, Never>?
-        var upcoming: Task<[Float]?, Never>? = first ?? startRender(sentences[0], agent: agent)
+        var upcoming: Task<[Float]?, Never>? = first ?? startRender(sentences[0], agent: agent, voice: voice)
         for index in sentences.indices {
             guard let current = upcoming else { break }
-            upcoming = index + 1 < sentences.count ? startRender(sentences[index + 1], agent: agent) : nil
+            upcoming = index + 1 < sentences.count ? startRender(sentences[index + 1], agent: agent, voice: voice) : nil
             let rendered = await current.value
             guard gen == generation, !Task.isCancelled else {
                 upcoming?.cancel()
                 break
             }
             guard let samples = rendered, !samples.isEmpty else { continue }
+            saying = sentences[index]
+            recentlySaid = recentlySaid.suffix(2) + [sentences[index]]
             let start = clock()
             let completed = await playBuffer(samples)
             let end = max(clock(), start)
@@ -231,11 +241,11 @@ public final class AudioOut: PlaybackTiming {
 
     // MARK: Rendering
 
-    private func startRender(_ text: String, agent: String?) -> Task<[Float]?, Never> {
+    private func startRender(_ text: String, agent: String?, voice: AgentVoice?) -> Task<[Float]?, Never> {
         let id = UUID()
         let task = Task { [weak self] () -> [Float]? in
             guard let self else { return nil }
-            let samples = await self.render(text, agent: agent)
+            let samples = await self.render(text, agent: agent, voice: voice)
             self.renders[id] = nil
             return samples
         }
@@ -244,9 +254,9 @@ public final class AudioOut: PlaybackTiming {
     }
 
     /// One sentence as samples: the core's voice, or the Mac's with the reason.
-    private func render(_ text: String, agent: String?) async -> [Float]? {
+    private func render(_ text: String, agent: String?, voice: AgentVoice?) async -> [Float]? {
         do {
-            let stream = try await client.speak(text: text, agent: agent)
+            let stream = try await client.speak(text: text, agent: agent, voice: voice)
             var decoder = PCMDecoder()
             var samples: [Float] = []
             for try await chunk in stream { samples.append(contentsOf: decoder.decode(chunk)) }

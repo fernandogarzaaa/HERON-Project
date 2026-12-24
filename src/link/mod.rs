@@ -23,7 +23,7 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 pub use addressing::{Dropped, Screened, Stop};
-pub use verdict::{Enrollment, Evidence, Reason, Source, Span, UtteranceInput, Verdict, VerdictFn};
+pub use verdict::{Enrollment, Evidence, Manner, Reason, Source, Span, UtteranceInput, Verdict, VerdictFn};
 
 /// The channel spoken turns run under.
 pub const ROOM: &str = "room";
@@ -44,6 +44,22 @@ pub const SPOKEN_MARK: &str = "[spoken]";
 /// What the model is told on a spoken turn.
 pub const SPEAKING: &str = "\n# Speaking\nThis was said out loud, and your reply is read aloud in your own voice. Talk the way a person does: the answer first, then one to three short sentences. \
 No lists, headings, tables, code or web addresses. When something is better read than heard, say the gist and that the rest is on screen. Before work that takes a while, say in a few words what you are about to do.\n";
+
+/// What the model is told instead on a turn of a live call.
+pub const ON_A_CALL: &str = "\n# Live call\nYou are on a live voice call. This was said out loud, and your reply is read aloud in your own voice as you write it. Talk the way a person does on the phone: one to three short sentences, the answer first. \
+No lists, headings, tables, markdown, code or web addresses. Ask at most one question, and only if you need the answer. When something is better read than heard, say the gist and that the rest is on screen. Before work that takes a while, say in a few words what you are about to do.\n";
+
+/// Added when the person began to speak before the last answer was over.
+pub const CUT_OFF: &str = "They cut your last answer off, so they may not have heard the end of it. Go with what they say now, and do not start that answer over unless they ask.\n";
+
+/// What the model is told about how to answer a turn. Empty for a typed one.
+pub fn speaking(store: &Store, session: &Session, input: &str) -> String {
+    if !is_spoken(store, &session.id, input) {
+        return String::new();
+    }
+    let how = if session.manner.call { ON_A_CALL } else { SPEAKING };
+    format!("{how}{}", if session.manner.interrupted { CUT_OFF } else { "" })
+}
 
 /// Whether this turn was said out loud.
 pub fn is_spoken(store: &Store, session: &str, input: &str) -> bool {
@@ -222,6 +238,10 @@ struct WireUtterance {
     heron_speaking: bool,
     #[serde(default)]
     evidence: Option<WireEvidence>,
+    #[serde(default)]
+    call: bool,
+    #[serde(default)]
+    interrupted: bool,
 }
 
 /// Read and check a `POST /api/voice/utterance` body. The error is the message for a 400.
@@ -272,6 +292,8 @@ pub fn parse_utterance(body: &Value) -> std::result::Result<UtteranceInput, Stri
         last_playback_end_ms: wire.last_playback_end_ms,
         heron_speaking: wire.heron_speaking,
         evidence,
+        // Hands-free words are never a call.
+        manner: if source == Source::Talk { Manner { call: wire.call, interrupted: wire.interrupted } } else { Manner::default() },
     })
 }
 
@@ -959,5 +981,28 @@ mod tests {
         for heard in [Session::create_talk(&store, "").unwrap(), Session::create_desk(&store, "").unwrap()] {
             assert!(is_spoken(&store, &heard.id, "hello"));
         }
+        let mut talk = Session::create_talk(&store, "").unwrap();
+        assert_eq!(speaking(&store, &talk, "hello"), SPEAKING);
+        talk.manner = Manner { call: true, interrupted: true };
+        assert_eq!(speaking(&store, &talk, "hello"), format!("{ON_A_CALL}{CUT_OFF}"));
+        let mut typed = Session::load(&store, &typed).unwrap();
+        typed.manner = talk.manner;
+        assert_eq!(speaking(&store, &typed, "hello"), "", "a typed turn is never a call");
+        assert_eq!(Session::load(&store, &talk.id).unwrap().manner, Manner::default(), "each turn says it anew");
+    }
+
+    #[test]
+    fn only_talk_can_be_a_call() {
+        let body = |source: &str, extra: Value| {
+            let mut body = serde_json::json!({"text": "hi", "source": source, "utterance": {"start_ms": 1, "end_ms": 2}, "heron_speaking": false});
+            body.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+            parse_utterance(&body)
+        };
+        let both = serde_json::json!({"call": true, "interrupted": true});
+        assert_eq!(body("talk", both.clone()).unwrap().manner, Manner { call: true, interrupted: true });
+        assert_eq!(body("talk", serde_json::json!({"call": true})).unwrap().manner, Manner { call: true, interrupted: false });
+        assert_eq!(body("talk", serde_json::json!({})).unwrap().manner, Manner::default());
+        assert_eq!(body("desk", both).unwrap().manner, Manner::default());
+        assert!(body("talk", serde_json::json!({"call": "yes"})).is_err());
     }
 }

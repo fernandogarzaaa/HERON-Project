@@ -129,6 +129,14 @@ impl EventBus {
         (text, self.0.next_seq.load(Ordering::SeqCst) - 1)
     }
 
+    /// What a run has streamed of the message it is in the middle of. A finished message is followed
+    /// by its `usage`, and is saved then.
+    pub fn unfinished_text(&self, run_id: &str) -> String {
+        let ring = self.0.ring.lock().unwrap_or_else(|e| e.into_inner());
+        let this: Vec<_> = ring.iter().rev().filter(|e| e.run_id == run_id).take_while(|e| !matches!(e.kind(), "usage" | "session")).collect();
+        this.iter().rev().filter(|e| e.kind() == "text").filter_map(|e| e.json["text"].as_str()).collect()
+    }
+
     /// The last thing each conversation did, of the events kept. Bookkeeping (usage, notices, the end
     /// marker after an outcome) is passed over.
     pub fn latest(&self) -> std::collections::HashMap<String, Arc<BusEvent>> {
