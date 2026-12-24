@@ -447,9 +447,10 @@ fn credential_decision(risk: Effect, decision: &str) -> &str {
 /// query goes to the search provider, not to an address the page chose. Everything else that changes
 /// or sends something is then asked about each time.
 /// A user message the owner typed. A spoken turn in the owner's conversation is not: its words came
-/// through a microphone, so an address in it is not one the owner gave.
+/// through a microphone, so an address in it is not one the owner gave. Nor is a shared job, which
+/// someone else wrote.
 fn typed_by_owner(msg: &Message) -> bool {
-    msg.role == "user" && !msg.text().starts_with(crate::link::SPOKEN_MARK)
+    msg.role == "user" && ![crate::link::SPOKEN_MARK, crate::share::MARK].iter().any(|mark| msg.text().starts_with(mark))
 }
 
 pub fn may_grant_for_conversation(tool: &str, effect: Effect, tainted: bool) -> bool {
@@ -797,10 +798,13 @@ impl Agent {
             // Memory gets a fixed share of the prompt however large it grows: who the user is first, then
             // what is relevant to this message, each band stopping when its budget is spent. Only
             // confirmed memories are rendered: unconfirmed ones were taken from outside content.
-            let core = if shared_room { vec![] } else { self.memory.core(40).unwrap_or_default() };
+            // Where someone else's words steer the conversation, memories and tasks wait for `recall` and
+            // `task_list`, which ask the owner first.
+            let kept_back = shared_room || crate::show::borrowed(&self.store, &session.id);
+            let core = if kept_back { vec![] } else { self.memory.core(40).unwrap_or_default() };
             // Confirmed memories only, chosen in the query: unconfirmed ones are not rendered, and must not
             // use up the twelve places either.
-            let relevant = if shared_room { vec![] } else { self.memory.search_filtered(input, 12, Some(true)).await.unwrap_or_default() };
+            let relevant = if kept_back { vec![] } else { self.memory.search_filtered(input, 12, Some(true)).await.unwrap_or_default() };
             let mut seen = vec![];
             let (mut core_budget, mut relevant_budget) = (MEMORY_CORE_CHARS, MEMORY_RELEVANT_CHARS);
             if !core.is_empty() {
@@ -830,9 +834,9 @@ impl Agent {
                 blocks.push(PromptBlock { source: PromptSource::RelevantConfirmed, text });
             }
             if core.is_empty() && !relevant.iter().any(|m| m.confirmed) {
-                blocks.push(PromptBlock { source: PromptSource::CoreMemories, text: "\n(No memories yet.)\n".into() });
+                blocks.push(PromptBlock { source: PromptSource::CoreMemories, text: if kept_back { "\n(Not shown in this conversation.)\n" } else { "\n(No memories yet.)\n" }.into() });
             }
-            let tasks = if shared_room { vec![] } else { self.store.list_tasks(Some("open")).unwrap_or_default() };
+            let tasks = if kept_back { vec![] } else { self.store.list_tasks(Some("open")).unwrap_or_default() };
             if !tasks.is_empty() {
                 let mut text = format!("\n# Open tasks ({})\n", tasks.len());
                 for t in tasks.iter().take(8) {
@@ -1033,6 +1037,11 @@ impl Agent {
         crate::permissions::check_workspace(&self.workspace, &self.cfg)?;
         // Before anything is written: no turn runs until the risk notice is accepted (B2).
         crate::risk_notice::check(&self.store)?;
+        // An agent that someone else wrote brings their words into every prompt.
+        if self.depth == 0 && crate::agents::runs_borrowed(&self.store, &session.id) {
+            session.tainted.store(true, std::sync::atomic::Ordering::SeqCst);
+            crate::show::mark_borrowed(&self.store, &session.id)?;
+        }
         let before = session.messages.len();
         repair_transcript(&mut session.messages);
         if session.persist && session.messages.len() != before {
@@ -1393,7 +1402,8 @@ impl Agent {
             let tainted = ctx.tainted.load(std::sync::atomic::Ordering::SeqCst);
             let args_hash = crate::journal::args_hash(&args);
             let gate = if risk.mutates() { crate::journal::pending_ask_again(&ctx.store, &ctx.cfg.home, &ctx.session_id, name, &args_hash) } else { None };
-            let verdict = self.policy.decide_narrowed(&Call { tool: name, summary: &summary, effect: risk, read_target: target.as_deref() }, ctx, narrowing.as_ref());
+            let call_seen = Call { tool: name, summary: &summary, effect: risk, read_target: target.as_deref() };
+            let verdict = self.policy.decide_narrowed(&call_seen, ctx, narrowing.as_ref());
             let deny = |decision: &str, reason: &str, shown: String| {
                 self.audit(&ctx.session_id, name, &audit_args, decision, reason, tainted);
                 note_network(&ctx.store, &ctx.session_id, &args, &summary, risk, false, 0);
@@ -1418,7 +1428,7 @@ impl Agent {
                         deny("denied-by-policy", text, format!("blocked: {text}"));
                         return Done::clean(format!("Permission denied: {text} Do not retry or work around this; tell the user."), Settled::Refused);
                     }
-                    let detail = format!("{GATE_DETAIL}\n\n{}", tool.detail(&args, ctx));
+                    let detail = format!("{}{GATE_DETAIL}\n\n{}", crate::share::card_note(&call_seen, ctx), tool.detail(&args, ctx));
                     let req = ApprovalRequest { tool: name.into(), summary: reveal(&summary).into_owned(), risk, detail: reveal(&detail).into_owned(), tainted, args: args.clone(), session_id: ctx.session_id.clone(), always_rule: None, once_only: false };
                     if let Approval::Deny(reason) = self.approver.approve(&req).await {
                         let reason = reason.unwrap_or_else(|| "the user declined this action".into());
@@ -1441,7 +1451,9 @@ impl Agent {
                     let shown = reveal(&summary);
                     // A rule the owner cannot read in full is never offered as a standing one.
                     let standing = if once_only || shown != summary { None } else { always_rule(name, &summary, target.as_deref()) };
-                    let req = ApprovalRequest { tool: name.into(), summary: shown.into_owned(), risk, detail: reveal(&tool.detail(&args, ctx)).into_owned(), tainted, args: args.clone(), session_id: ctx.session_id.clone(), always_rule: standing, once_only };
+                    let borrowed = crate::share::card_note(&call_seen, ctx);
+                    let detail = format!("{borrowed}{}", tool.detail(&args, ctx));
+                    let req = ApprovalRequest { tool: name.into(), summary: shown.into_owned(), risk, detail: reveal(&detail).into_owned(), tainted, args: args.clone(), session_id: ctx.session_id.clone(), always_rule: standing, once_only };
                     match self.approver.approve(&req).await {
                         Approval::Once => "approved",
                         Approval::Always => {
@@ -1480,6 +1492,7 @@ impl Agent {
                 }
             };
             if decision != "allowed" {
+                crate::share::note_opened(&call_seen, ctx);
                 if let Some(surface) = self.approver.approval_surface() {
                     crate::capability_gate::note_approval_surface(&ctx.session_id, surface);
                 }
@@ -1803,7 +1816,8 @@ impl Agent {
     async fn learn_here(&self, session: &Session, user: &str, assistant: &str) -> Vec<String> {
         // Learning costs a model call of its own, so it is among the first things to stop when the
         // allowance runs low.
-        if !self.cfg.agent.auto_memory || self.depth > 0 || !crate::usage::Budget::now(&self.store, &self.cfg).background_allowed() {
+        // Nor is anything learned where someone else's words steer the conversation.
+        if !self.cfg.agent.auto_memory || self.depth > 0 || crate::show::borrowed(&self.store, &session.id) || !crate::usage::Budget::now(&self.store, &self.cfg).background_allowed() {
             return vec![];
         }
         // Once outside content is in the conversation the reply may repeat what a web page or email
@@ -3694,6 +3708,7 @@ pub(crate) mod tests {
             account: None,
             identity: Default::default(),
             look: None,
+            borrowed: false,
         };
         crate::agents::save(store, &agent).unwrap();
         store.kv_set(&format!("session_agent:{}", session.id), "mango").unwrap();

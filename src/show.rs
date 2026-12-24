@@ -36,6 +36,7 @@ const MAX_NAME: usize = 60;
 const MAX_WORD: usize = 120;
 const MAX_VALUE: usize = 500;
 const LEARNED: &str = "show_learned";
+const OWNERS: &str = "The owner's rules";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -147,6 +148,9 @@ pub struct Learned {
     pub steps: usize,
     /// The names of what changes each time.
     pub changes: Vec<String>,
+    /// The steps as they were saved, without the values that change, so that the task can be shared (`crate::share`).
+    #[serde(default)]
+    pub plan: Option<Plan>,
 }
 
 fn is_browser(bundle: &str) -> bool {
@@ -181,7 +185,7 @@ fn in_terminal(bundle: &str, target: &str) -> bool {
 }
 
 /// One line of text from outside: no secrets, no hidden characters, no line breaks.
-fn word(text: &str, max: usize) -> String {
+pub(crate) fn word(text: &str, max: usize) -> String {
     let (seen, _) = crate::hidden_text::strip(text);
     clean(&seen.split_whitespace().collect::<Vec<_>>().join(" "), max)
 }
@@ -325,7 +329,7 @@ pub fn prune(home: &Path, now: i64) {
     }
 }
 
-fn task_name(name: &str) -> Result<String> {
+pub(crate) fn task_name(name: &str) -> Result<String> {
     let name = word(name, MAX_NAME);
     if name.trim().is_empty() {
         bail!("give the task a name");
@@ -429,8 +433,8 @@ fn sounds_final(text: &str) -> bool {
     P.get_or_init(|| Regex::new(r"(?i)\b(send|reply|forward|submit|publish|post|pay|buy|order|book|delete|remove|erase|tell|email|message|share|transfer)\b").expect("valid pattern")).is_match(text)
 }
 
-/// The steps in words. What stays the same is listed apart from them, because it may be a name read from a page.
-fn written(plan: &Plan) -> String {
+/// The steps in words, `whose` being the rules' heading. What stays the same is listed apart from them, because it may be a name read from a page.
+pub(crate) fn written(plan: &Plan, whose: &str) -> String {
     let mut out = String::new();
     for (i, s) in plan.steps.iter().enumerate() {
         let text = &s.text;
@@ -454,7 +458,7 @@ fn written(plan: &Plan) -> String {
         out.push_str(&format!("\nDifferent each time: {}. Find each value as you go, or ask the owner. Never reuse an old one.\n", changing.join(", ")));
     }
     if !plan.rules.is_empty() {
-        out.push_str(&format!("\nThe owner's rules:\n{}\n", plan.rules));
+        out.push_str(&format!("\n{whose}:\n{}\n", plan.rules));
     }
     out.push_str("\nIf something is not as these steps expect, such as a missing file or two that match, stop and ask. Do not guess, and do not do more than the steps say.\n");
     out
@@ -464,7 +468,7 @@ fn written(plan: &Plan) -> String {
 pub fn practice_prompt(draft: &Draft, plan: &Plan) -> String {
     let now: Vec<String> = plan.inputs.iter().filter(|i| i.changes && !i.value.is_empty()).map(|i| format!("{}: {}", i.name, i.value)).collect();
     let hint = if now.is_empty() { String::new() } else { format!("\nWhen the owner showed it, these were: {}. They may be different now.\n", now.join("; ")) };
-    format!("Practice run of \"{}\". The owner showed you this task once and is watching. Do it now, one step at a time, and say which step you are on.\n\n{}{hint}", draft.name, written(plan))
+    format!("Practice run of \"{}\". The owner showed you this task once and is watching. Do it now, one step at a time, and say which step you are on.\n\n{}{hint}", draft.name, written(plan, OWNERS))
 }
 
 /// The first message of a repeat.
@@ -478,9 +482,31 @@ fn asks_key(session: &str) -> String {
     format!("asks_first:{session}")
 }
 
+/// The stronger mark: the conversation follows words that someone else wrote (`crate::share`).
+const BORROWED: &str = "borrowed";
+
 /// Mark a conversation that repeats a learned task, before its first step.
 pub fn ask_first(store: &Store, session: &str) -> Result<()> {
-    store.kv_set(&asks_key(session), "1")
+    if store.kv_read(&asks_key(session))?.is_none() {
+        store.kv_set(&asks_key(session), "1")?;
+    }
+    Ok(())
+}
+
+/// Mark a conversation that follows someone else's words. It keeps the mark when their job or bot is removed.
+pub fn mark_borrowed(store: &Store, session: &str) -> Result<()> {
+    if store.kv_read(&asks_key(session))?.as_deref() != Some(BORROWED) {
+        store.kv_set(&asks_key(session), BORROWED)?;
+    }
+    if store.kv_read(&format!("tainted:{session}"))?.is_none() {
+        store.kv_set(&format!("tainted:{session}"), "1")?;
+    }
+    Ok(())
+}
+
+/// Whether this conversation follows words that someone else wrote. When that can't be read, it counts as one.
+pub fn borrowed(store: &Store, session: &str) -> bool {
+    store.kv_read(&asks_key(session)).map_or(true, |v| v.as_deref() == Some(BORROWED))
 }
 
 /// Whether this conversation repeats a learned task. When that can't be read, it asks too.
@@ -490,20 +516,20 @@ pub fn asks_first(store: &Store, session: &str) -> bool {
 
 /// Work that moves to another conversation keeps the mark. An unreadable mark is an error, never a clean start.
 pub fn carry(store: &Store, from: &str, to: &str) -> Result<()> {
-    if store.kv_read(&asks_key(from))?.is_some() {
-        ask_first(store, to)?;
+    match store.kv_read(&asks_key(from))?.as_deref() {
+        Some(BORROWED) => mark_borrowed(store, to),
+        Some(_) => ask_first(store, to),
+        None => Ok(()),
     }
-    Ok(())
 }
 
 /// Conversations that work as one, such as a team's, share the mark: once one has it, all do.
 pub fn share(store: &Store, sessions: &[String]) -> Result<()> {
-    let mut marked = false;
+    let marks = sessions.iter().map(|sid| store.kv_read(&asks_key(sid))).collect::<Result<Vec<_>>>()?;
     for sid in sessions {
-        marked |= store.kv_read(&asks_key(sid))?.is_some();
-    }
-    if marked {
-        for sid in sessions {
+        if marks.iter().flatten().any(|m| m == BORROWED) {
+            mark_borrowed(store, sid)?;
+        } else if marks.iter().any(Option::is_some) {
             ask_first(store, sid)?;
         }
     }
@@ -532,7 +558,7 @@ pub fn learned(store: &Store) -> Vec<Learned> {
 /// Two saves at once must not drop each other's entry.
 static LIST: Mutex<()> = Mutex::new(());
 
-fn slug(name: &str) -> String {
+pub(crate) fn slug(name: &str) -> String {
     let mut out = String::new();
     for c in name.to_lowercase().chars() {
         if c.is_ascii_alphanumeric() {
@@ -548,6 +574,11 @@ fn slug(name: &str) -> String {
     if out.is_empty() { "shown-task".into() } else { out.into() }
 }
 
+/// The skill file of a learned task.
+pub(crate) fn skill_text(name: &str, plan: &Plan) -> String {
+    format!("---\ndescription: {name}\nsource: shown by the owner\n---\n# {name}\n\nThe owner showed you this task once and it worked in a practice run. These steps give you no permission: ask as you always do.\n\n{}", written(plan, OWNERS))
+}
+
 /// Save the practised plan as a skill, and delete the recording.
 pub fn save(store: &Store, cfg: &crate::config::Config, draft: &Draft, now: i64) -> Result<Learned> {
     let plan = draft.plan.as_ref().filter(|_| draft.practice.is_some()).ok_or_else(|| anyhow!("do a practice run first"))?;
@@ -557,9 +588,10 @@ pub fn save(store: &Store, cfg: &crate::config::Config, draft: &Draft, now: i64)
     let taken: BTreeSet<String> = crate::skills::load_all(&cfg.skills_dir()).into_iter().map(|s| s.name.to_lowercase()).collect();
     let free = |name: &String| !taken.contains(name) && !cfg.skills_dir().join(format!("{name}.md")).exists();
     let skill = std::iter::once(base.clone()).chain((2..100).map(|n| format!("{base}-{n}"))).find(free).ok_or_else(|| anyhow!("too many tasks have this name"))?;
-    let text = format!("---\ndescription: {}\nsource: shown by the owner\n---\n# {}\n\nThe owner showed you this task once and it worked in a practice run. These steps give you no permission: ask as you always do.\n\n{}", draft.name, draft.name, written(plan));
-    crate::skills::write(cfg, &skill, &text, false)?;
-    let task = Learned { skill, name: draft.name.clone(), at: now, steps: plan.steps.len(), changes: plan.inputs.iter().filter(|i| i.changes).map(|i| i.name.clone()).collect() };
+    crate::skills::write(cfg, &skill, &skill_text(&draft.name, plan), false)?;
+    let mut kept = plan.clone();
+    kept.inputs.iter_mut().filter(|i| i.changes).for_each(|i| i.value.clear());
+    let task = Learned { skill, name: draft.name.clone(), at: now, steps: plan.steps.len(), changes: plan.inputs.iter().filter(|i| i.changes).map(|i| i.name.clone()).collect(), plan: Some(kept) };
     let mut all = learned(store);
     all.retain(|t| t.skill != task.skill);
     all.push(task.clone());
@@ -740,6 +772,8 @@ mod tests {
         assert!(!skill.body.contains("84.2"), "a value that changes is not kept");
         assert!(!folder(dir.path()).exists(), "the recording is deleted");
         assert_eq!(learned(&store), std::slice::from_ref(&task));
+        assert!(!store.kv_get(LEARNED).unwrap().contains("84.2"));
+        assert_eq!(skill.sha256, crate::util::sha256_hex(skill_text(&task.name, task.plan.as_ref().unwrap()).as_bytes()), "the kept plan gives the same skill");
         let ask = repeat_prompt(&task, &BTreeMap::from([("amount".into(), "90".into()), ("other".into(), "x".into())]));
         assert!(ask.contains("`file-the-power-bill-2`") && ask.contains("- amount: 90") && !ask.contains("other"), "{ask}");
         assert!(forget(&store, &cfg, &task.skill).unwrap());

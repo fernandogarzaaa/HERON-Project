@@ -14,6 +14,7 @@ mod memory;
 mod approvals;
 mod voice;
 mod settings;
+mod share;
 mod show;
 mod schedules;
 mod agents;
@@ -186,6 +187,7 @@ fn build(app: Arc<App>, token: String, loopback_only: bool, http: crate::oauth::
         .merge(schedules::routes())
         .merge(watchers::routes())
         .merge(observe::routes())
+        .merge(share::routes())
         .merge(show::routes())
         .merge(connectors::routes())
         .merge(apps_api::routes())

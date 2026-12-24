@@ -1742,6 +1742,7 @@ impl AppRules {
                 Some("user" | "team")
             )
             && ctx.store.kv_get(&unasked_key(&ctx.session_id)).is_none()
+            && !crate::show::borrowed(&ctx.store, &ctx.session_id)
             && !crate::egress::gate::holds_secret(ctx)
     }
 }

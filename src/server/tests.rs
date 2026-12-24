@@ -1,6 +1,8 @@
     #[cfg(unix)]
     mod look_after;
     #[cfg(unix)]
+    mod share;
+    #[cfg(unix)]
     mod show;
     use super::*;
 use super::channels::TELEGRAM_CREDENTIAL_TRANSITION;

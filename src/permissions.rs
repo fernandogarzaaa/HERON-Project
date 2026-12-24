@@ -626,6 +626,11 @@ impl Policy {
         if crate::show::holds(tool, effect, &ctx.store, &ctx.session_id) {
             return Verdict::Ask;
         }
+        // 4e. A conversation that follows words someone else wrote: work for later is refused, every command asks, and
+        //     so does the first look at the owner's memories, mail, conversations and other folders.
+        if let Some(verdict) = crate::share::verdict(call, ctx) {
+            return verdict;
+        }
         // 5. Secrets are shown only with the user's say-so, each time. That covers
         //    reading one and acting on one: a command that copies a credential
         //    must ask in every mode, Auto and Yolo included.
@@ -638,7 +643,7 @@ impl Policy {
         //    The one exception (owner decision D2): adding a task (`task_add` via `own_state_write`),
         //    in Auto and unrestricted mode or in an unattended run. `remember` asks: a memory written
         //    here can be recalled in a later clean turn.
-        let own_state_ok = own_state_write(tool, effect) && (matches!(mode, Mode::Auto | Mode::Yolo) || unattended_run(ctx));
+        let own_state_ok = own_state_write(tool, effect) && !crate::show::borrowed(&ctx.store, &ctx.session_id) && (matches!(mode, Mode::Auto | Mode::Yolo) || unattended_run(ctx));
         if tainted && (effect.mutates() || effect.sends_out()) && !own_state_ok {
             return Verdict::Ask;
         }

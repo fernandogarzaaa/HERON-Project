@@ -5465,6 +5465,7 @@ mod tests {
             account: None,
             identity: Default::default(),
             look: None,
+            borrowed: false,
         };
         crate::agents::save(&app.store, &agent).unwrap();
         app.store.kv_set(&format!("session_agent:{}", session.id), "mango").unwrap();

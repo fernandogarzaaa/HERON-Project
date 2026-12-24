@@ -425,6 +425,8 @@ pub(super) enum RunStage {
 pub(super) enum Turn {
     /// The owner typed it, or approved the work.
     Typed,
+    /// The owner started a job that someone else wrote (`share.rs`): its words are not the owner's.
+    Borrowed,
     /// Runs under the `room` policy.
     Spoken,
     /// Heron, looking after the conversation's pull request (`look_after.rs`).
@@ -497,7 +499,7 @@ pub(super) async fn run_chat_turn(st: Arc<super::ServerState>, mut session: Sess
     let sink = st.app.sink_for(&sid, &run_id);
     let frame = crate::agent::RunFrame::new(crate::agent::turn_run_id(&run_id), st.app.folder_for(&sid).unwrap_or_else(|_| st.app.workspace.clone()), st.app.store.clone(), sink.clone());
     st.app.snapshot_run(&run_id);
-    let turned = super::inherit::run_turn(&st, &agent, &mut session, &message, &sink, &run_id, matches!(turn, Turn::Typed | Turn::Spoken));
+    let turned = super::inherit::run_turn(&st, &agent, &mut session, &message, &sink, &run_id, matches!(turn, Turn::Typed | Turn::Borrowed | Turn::Spoken));
     let outcome = crate::agent::in_run(frame, turned).await;
     if turn == Turn::PullRequest {
         // Before the conversation is free, so nothing written after this can go out with the fix.
@@ -515,7 +517,7 @@ pub(super) async fn run_chat_turn(st: Arc<super::ServerState>, mut session: Sess
         hold_waiting(&st, &sid, &run_id);
     }
     st.app.publish_outcome(&sid, &run_id, outcome.as_deref());
-    // Nothing is learned from a spoken turn or from a pull request's findings: neither is the owner's typing.
+    // Nothing is learned from a spoken turn, a pull request's findings or a shared job: none is the owner's typing.
     if let (Ok(text), Turn::Typed | Turn::SelfStarted) = (&outcome, turn) {
         let learned = agent.learn(&session, &message, text).await;
         if !learned.is_empty() {
