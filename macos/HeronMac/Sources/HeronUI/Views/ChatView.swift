@@ -528,8 +528,6 @@ struct ErrorCardView: View {
             Button("Stop the current reply") { Task { await model.chat.stop() } }.buttonStyle(HButtonStyle(.secondary))
         case .chooseFolder:
             Button("Choose folder…") { model.openSettings(.general); openSettings() }.buttonStyle(HButtonStyle(.secondary))
-        case .license:
-            Button("See license") { model.openSettings(.general); openSettings() }.buttonStyle(HButtonStyle(.primary))
         case .showCause:
             Button("Show the cause") { model.openSettings(.permissions); openSettings() }.buttonStyle(HButtonStyle(.secondary))
         }

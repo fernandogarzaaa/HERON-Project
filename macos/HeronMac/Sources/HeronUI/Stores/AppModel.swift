@@ -102,7 +102,6 @@ public final class AppModel {
     /// Agent Link: the switch, Pause, "Not now", presence and hands-free listening, and the alerts Heron says on its own.
     public let link: AgentLinkStore
     public let settings: SettingsStore
-    public let license: LicenseStore
     /// "Heron needs you in the browser": a run waiting for the owner on a CAPTCHA, a code, a passkey or a sign-in.
     public let browserHandoff: BrowserHandoffStore
     /// Settings › Permissions › Saved logins.
@@ -199,7 +198,6 @@ public final class AppModel {
         voice = VoiceStore(capture: capture ?? SystemTalkCapture(shared: shared))
         self.urlOpener = urlOpener
         settings = SettingsStore(client: client)
-        license = LicenseStore(client: client)
         browserHandoff = BrowserHandoffStore(client: client)
         savedLogins = SavedLoginsStore(client: client)
         settings.installer.openURL = { [urlOpener] in urlOpener.open($0) }

@@ -8,9 +8,6 @@ fn failed(e: anyhow::Error) -> super::ApiError {
     if e.downcast_ref::<crate::risk_notice::RiskNoticeNotAccepted>().is_some() {
         return super::ApiError(StatusCode::PRECONDITION_REQUIRED, "risk_notice_not_accepted".into());
     }
-    if e.downcast_ref::<crate::license::LicenseNeeded>().is_some() {
-        return e.into();
-    }
     let msg = format!("{e:#}");
     if msg == "unknown_call" {
         return super::ApiError(StatusCode::NOT_FOUND, "That call is not on this computer.".into());

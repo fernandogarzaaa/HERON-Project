@@ -266,7 +266,9 @@ pub(super) async fn voice_utterance(State(st): super::S, Json(body): Json<Value>
     if team {
         return Ok(Json(json!({"draft": input.text})).into_response());
     }
-    super::may_start(&st.app.store)?;
+    if crate::risk_notice::blocks(&st.app.store) {
+        return Err(super::ApiError(StatusCode::PRECONDITION_REQUIRED, "risk_notice_not_accepted".into()));
+    }
     let now = crate::link::clock::now_ms();
     let enrollment = crate::link::current_enrollment(&st.app.store, &st.app.cfg().home);
     let mut routed = crate::link::route_utterance(&st.app.store, &input, enrollment.as_ref(), now, link, crate::link::verdict::verdict).map_err(utterance_error)?;

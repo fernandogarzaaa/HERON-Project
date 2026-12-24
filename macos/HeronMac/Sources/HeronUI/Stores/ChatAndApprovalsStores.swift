@@ -32,7 +32,6 @@ public enum ChatErrorAction: Equatable, Sendable {
     case stopReply
     case chooseFolder
     case showCause
-    case license
 }
 
 /// An error under a reply: a `dangerSoft` card with a title, text and actions. The text comes from the
@@ -53,11 +52,6 @@ public struct ChatErrorCard: Equatable, Sendable {
     public static let coreStopped = ChatErrorCard(title: "Heron's core isn't running",
                                                   text: "It stopped and didn't start again. Your message is kept in the box. Try again, or restart the core from the card at the top of the window.",
                                                   actions: [.tryAgain])
-
-    /// Heron is not bought, or the purchase ended. `message` is the core's sentence.
-    public static func licenseNeeded(_ message: String) -> ChatErrorCard {
-        ChatErrorCard(title: "New work waits until Heron is bought", text: message, actions: [.license])
-    }
 
     /// The card for a failed reply. The core says what failed in `code`; the message text is shown, never
     /// searched, so a hint inside it ("If OpenCode is logged out: …") can't turn into the wrong card.
@@ -87,8 +81,6 @@ public struct ChatErrorCard: Equatable, Sendable {
         case "risk_notice_not_accepted":
             return ChatErrorCard(title: "Read the risk notice first",
                                  text: "Heron starts nothing until you accept the current risk notice.", actions: [])
-        case "license_needed":
-            return .licenseNeeded(message)
         case "session_busy":
             return ChatErrorCard(title: "Heron is still working on this conversation",
                                  text: "Your message is kept in the box. Send it when Heron finishes, or stop the current reply.",
@@ -611,8 +603,6 @@ public final class ChatStore {
             composerError = ChatErrorCard.from(message: "", code: "session_busy", provider: nil, version: nil)
         } catch CoreError.riskNoticeNotAccepted {
             needsRiskNotice = true
-        } catch CoreError.licenseNeeded(let message) {
-            composerError = .licenseNeeded(message)
         } catch CoreError.coreStopped {
             coreWentAway()
             composerError = .coreStopped
@@ -642,8 +632,6 @@ public final class ChatStore {
             if currentSessionID == id { composer = "" }
         } catch CoreError.riskNoticeNotAccepted {
             needsRiskNotice = true
-        } catch CoreError.licenseNeeded(let message) {
-            composerError = .licenseNeeded(message)
         } catch CoreError.coreStopped {
             coreWentAway()
             composerError = .coreStopped

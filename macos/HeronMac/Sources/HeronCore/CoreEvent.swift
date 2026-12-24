@@ -95,8 +95,6 @@ public enum CoreError: Error, Sendable, Equatable {
     case sessionBusy
     /// `428 risk_notice_not_accepted`: open the risk notice.
     case riskNoticeNotAccepted
-    /// `402 license_needed`: Heron is not bought. The text is the core's sentence for the owner.
-    case licenseNeeded(String)
     /// `409` on `POST /api/risk-notice`: the register changed while the screen was open.
     case riskNoticeOutdated
     case notFound
@@ -109,7 +107,7 @@ public enum CoreError: Error, Sendable, Equatable {
 extension CoreError: LocalizedError {
     public var errorDescription: String? {
         switch self {
-        case .failed(let message), .licenseNeeded(let message): message
+        case .failed(let message): message
         case .notFound: "That item no longer exists."
         case .sessionBusy: "Heron is still working on this conversation."
         case .riskNoticeNotAccepted: "Accept the risk notice first."

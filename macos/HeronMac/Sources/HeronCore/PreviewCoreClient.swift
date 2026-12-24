@@ -86,7 +86,6 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
     private var callsHook: (@Sendable (CallRequest) async throws -> Data?)?
     private var inheritHook: (@Sendable (InheritRequest) async throws -> Data?)?
     private var copiesHook: (@Sendable (CopyRequest) async throws -> Data?)?
-    private var licenseHook: (@Sendable (LicenseRequest) async throws -> Data?)?
     private var slowProposal = false
     private var slowDrafts: [Int: IntelligenceExecution] = [:]
     private var slowPending: Set<Int> = []
@@ -336,11 +335,6 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
         lock.withLock { copiesHook = hook }
     }
 
-    /// Tests: answers license requests before the preview does. Returning nil falls through to it.
-    public func interceptLicense(_ hook: (@Sendable (LicenseRequest) async throws -> Data?)?) {
-        lock.withLock { licenseHook = hook }
-    }
-
     /// Tests and proofs: a model proposal answers 202 like a core whose model is slow, and the draft only
     /// appears in the task's executions after `finishSlowProposal()`.
     public func setSlowProposal(_ on: Bool) { lock.withLock { slowProposal = on } }
@@ -421,12 +415,6 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
         if let hook = lock.withLock({ copiesHook }), let data = try await hook(request) { return data }
         guard request == .list else { throw CoreError.failed("The preview has no project copies.") }
         return Data(#"{"copies":[]}"#.utf8)
-    }
-
-    public func license(_ request: LicenseRequest) async throws -> Data {
-        if let hook = lock.withLock({ licenseHook }), let data = try await hook(request) { return data }
-        guard request == .show else { throw CoreError.failed("The preview sells nothing.") }
-        return Data(#"{"state":"not_sold","works":true,"message":"","name":"","price":"","buy_url":"","test":false,"source":null,"key_hint":null}"#.utf8)
     }
 
     public func evolution(_ request: EvolutionRequest) async throws -> Data {

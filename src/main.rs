@@ -32,14 +32,6 @@ struct Cli {
 }
 
 #[derive(Subcommand)]
-enum LicenseCmd {
-    /// Use a license key on this computer
-    Activate,
-    /// Take the key off this computer, to use it on another
-    Remove,
-}
-
-#[derive(Subcommand)]
 enum Cmd {
     /// Interactive chat in the terminal (default)
     Chat {
@@ -115,11 +107,6 @@ enum Cmd {
     Inbox,
     /// Show the audit log of tool actions
     Audit,
-    /// Show whether Heron is bought, or add or remove a license key
-    License {
-        #[command(subcommand)]
-        action: Option<LicenseCmd>,
-    },
     /// Look up a package in its public registry before installing it
     Slopguard {
         /// Package name, with an optional version (name@1.2.3 or name==1.2.3)
@@ -1616,26 +1603,6 @@ async fn real_main() -> Result<()> {
         Cmd::Egress => {
             for row in app.store.egress_log(50)?.iter().rev() {
                 println!("{}  {:<8} {:<40} {:>10} bytes  {:<10} {}", fmt_ts(row.ts), row.decision, row.host, row.bytes, row.surface, row.agent);
-            }
-            Ok(())
-        }
-        Cmd::License { action } => {
-            match action {
-                // Asked for, not an argument: arguments stay in the shell's history.
-                Some(LicenseCmd::Activate) => {
-                    print!("License key: ");
-                    std::io::stdout().flush()?;
-                    let mut key = String::new();
-                    std::io::stdin().read_line(&mut key)?;
-                    heron::license::activate(&app.store, &key).await?;
-                }
-                Some(LicenseCmd::Remove) => heron::license::remove(&app.store).await?,
-                None => {}
-            }
-            let info = heron::license::describe(&app.store);
-            println!("{}", info["message"].as_str().unwrap_or_default());
-            if let (Some(url), true) = (info["buy_url"].as_str().filter(|u| !u.is_empty()), info["source"].is_null()) {
-                println!("Buy it: {url}\nThen add the key: heron license activate");
             }
             Ok(())
         }
