@@ -171,7 +171,7 @@ private struct PastCallCard: View {
         VStack(alignment: .leading, spacing: Spacing.s2) {
             Text("Who promised what").font(HeronFont.subLabel).foregroundStyle(theme.ink3)
             ForEach(promises) { item in
-                (Text((item.isMine ? "You" : item.who) + ": ").fontWeight(.semibold) + Text(item.what + (item.dueText.map { ", by \($0)" } ?? "")))
+                (Text((item.isMine ? "You" : item.maybeMe ? "\(item.who) (you?)" : item.who) + ": ").fontWeight(.semibold) + Text(item.what + (item.dueText.map { ", by \($0)" } ?? "")))
                     .foregroundStyle(theme.ink).fixedSize(horizontal: false, vertical: true)
             }
             Text("Follow-ups has these, with a nudge or a start.").font(HeronFont.callout).foregroundStyle(theme.ink3)

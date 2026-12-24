@@ -9,17 +9,17 @@ final class FollowUpsStoreTests: XCTestCase {
     }
 
     private nonisolated static func row(_ id: String, _ side: String, at: Int, due: Bool, call: String = "null") -> String {
-        #"{"id":"\#(id)","side":"\#(side)","kind":"promise","who":"Sam","address":"sam@example.com","what":"the price list","quote":"I will send the price list","due":"2026-12-31","place":"Prices & plans","call":\#(call),"at":\#(at),"state":"open","is_due":\#(due),"quiet_until":null,"draft":"Hi Sam?","session_id":null}"#
+        #"{"id":"\#(id)","side":"\#(side)","maybe_me":false,"kind":"promise","who":"Sam","address":"sam@example.com","what":"the price list","quote":"I will send the price list","due":"2026-12-31","place":"Prices & plans","call":\#(call),"at":\#(at),"state":"open","is_due":\#(due),"quiet_until":null,"draft":"Hi Sam?","session_id":null}"#
     }
     private nonisolated static var list: Data {
         let rows = [row("new", "theirs", at: 30, due: false), row("old", "theirs", at: 10, due: false, call: "\"c1\""), row("late", "theirs", at: 20, due: true), row("mine", "mine", at: 5, due: false, call: "\"c1\"")]
-        return Data(#"{"open":[\#(rows.joined(separator: ","))],"closed":[],"me":["Ana"],"mail":true,"wait_days":5,"can_read_mail":true,"looked_at":1,"note":""}"#.utf8)
+        return Data(#"{"open":[\#(rows.joined(separator: ","))],"closed":[],"me":["Ana"],"mail":true,"wait_days":5,"can_read_mail":true,"has_mail":true,"looked_at":1,"note":""}"#.utf8)
     }
 
     func test_eachRequestNamesItsRouteAndBody() {
         XCTAssertEqual(FollowUpRequest.close("a/b", state: "done").wire.path, "/follow-ups/a%2Fb/close")
         XCTAssertEqual(FollowUpRequest.settings(mail: true, waitDays: nil).wire.body, .object(["mail": .bool(true)]), "only what changed is sent")
-        XCTAssertEqual(FollowUpRequest.me(name: "Sam", false).wire.body, .object(["name": .string("Sam"), "me": .bool(false)]))
+        XCTAssertEqual(FollowUpRequest.me(call: "c1", name: "Sam", false).wire.body, .object(["call": .string("c1"), "name": .string("Sam"), "me": .bool(false)]))
         XCTAssertEqual(Destination.followUps.title, "Follow-ups")
         XCTAssertNil(Destination.followUps.shortcutDigit)
     }

@@ -58,6 +58,9 @@ struct FollowUpsView: View {
             }
             .fixedSize()
             if let note { Text(note).font(HeronFont.callout).foregroundStyle(theme.ink2).fixedSize(horizontal: false, vertical: true) }
+            if !list.mail && list.hasMail {
+                Button("Remove what came from my mail") { Task { await store.forgetMail() } }.buttonStyle(HButtonStyle(.secondary))
+            }
             if let error = store.settingsError { Text(error).font(HeronFont.callout).foregroundStyle(theme.danger) }
         }
         .frame(maxWidth: .infinity, alignment: .leading).heronCard()
@@ -88,7 +91,7 @@ private struct FollowUpCard: View {
     private var status: String {
         var parts: [String] = []
         if let due = item.dueText { parts.append("Due \(due).") } else if item.isDue && !item.isMine { parts.append("No answer yet.") }
-        if item.isMine && !item.address.isEmpty { parts.append("To \(item.who).") }
+        if !item.address.isEmpty { parts.append(item.isMine ? "To \(item.who), \(item.address)." : "\(item.address).") }
         parts.append("\(item.place), \(moment(item.at))")
         if let until = item.quietUntil { parts[parts.count - 1] += ". Quiet until \(moment(until))" }
         return parts.joined(separator: " ")
@@ -105,8 +108,14 @@ private struct FollowUpCard: View {
                 .overlay(alignment: .leading) { Rectangle().fill(theme.outside).frame(width: 2) }
                 .accessibilityLabel("The words it came from: \(item.quote)")
             if !item.isMine && !item.draft.isEmpty { nudge }
+            if item.maybeMe {
+                Text("Was this you? Someone in the call had your name.").foregroundStyle(theme.ink)
+            }
             HStack(spacing: Spacing.s2) {
-                if item.isMine {
+                if item.maybeMe {
+                    Button("Yes, that was me") { Task { await store.setMe(item, true) } }.buttonStyle(HButtonStyle(.primary))
+                    Button("No") { Task { await store.setMe(item, false) } }.buttonStyle(HButtonStyle(.secondary))
+                } else if item.isMine {
                     Button(item.sessionId == nil ? "Start on it" : "Open the conversation") { Task { await model.startFollowUp(item) } }
                         .buttonStyle(HButtonStyle(.primary))
                 } else if item.draft.isEmpty {
@@ -117,7 +126,7 @@ private struct FollowUpCard: View {
                 Button("In a week") { Task { await store.later(item, days: 7) } }.buttonStyle(HButtonStyle(.secondary))
                 Menu("More") {
                     Button(item.kind == "reply" ? "No answer needed" : "Not a promise") { Task { await store.drop(item) } }
-                    if item.call != nil {
+                    if item.call != nil && !item.maybeMe {
                         Button(item.isMine ? "That wasn't me" : "That was me") { Task { await store.setMe(item, !item.isMine) } }
                     }
                 }

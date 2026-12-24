@@ -4,8 +4,10 @@ import Foundation
 public enum FollowUpRequest: Sendable, Equatable {
     case list
     case settings(mail: Bool?, waitDays: Int?)
-    /// Says that a speaker in calls is the owner, or is not.
-    case me(name: String, Bool)
+    /// Says that a speaker in one call was the owner, or was not.
+    case me(call: String, name: String, Bool)
+    /// Removes what came from mail, once the switch is off.
+    case forgetMail
     /// `done`, or `dropped` when it never was one.
     case close(String, state: String)
     case later(String, days: Int)
@@ -23,7 +25,8 @@ public enum FollowUpRequest: Sendable, Equatable {
             if let mail { body["mail"] = .bool(mail) }
             if let waitDays { body["wait_days"] = .number(Double(waitDays)) }
             return ("POST", "/follow-ups", .object(body))
-        case let .me(name, isMe): return ("POST", "/follow-ups/me", .object(["name": .string(name), "me": .bool(isMe)]))
+        case .forgetMail: return ("POST", "/follow-ups", .object(["forget_mail": .bool(true)]))
+        case let .me(call, name, isMe): return ("POST", "/follow-ups/me", .object(["call": .string(call), "name": .string(name), "me": .bool(isMe)]))
         case let .close(id, state): return ("POST", item(id, "/close"), .object(["state": .string(state)]))
         case let .later(id, days): return ("POST", item(id, "/later"), .object(["days": .number(Double(days))]))
         case .draft(let id): return ("POST", item(id, "/draft"), nothing)
@@ -37,6 +40,8 @@ public struct FollowUp: Sendable, Equatable, Decodable, Identifiable {
     public var id: String
     /// `mine` or `theirs`.
     public var side: String
+    /// The speaker has a name the owner goes by. Anyone can join under it, so only the owner can say.
+    public var maybeMe: Bool
     /// `reply` or `promise`.
     public var kind: String
     public var who: String
@@ -82,6 +87,8 @@ public struct FollowUpList: Sendable, Equatable, Decodable {
     public var mail = false
     public var waitDays = 3
     public var canReadMail = false
+    /// Something that came from mail is kept.
+    public var hasMail = false
     public var lookedAt = 0
     public var note = ""
 
@@ -91,7 +98,7 @@ public struct FollowUpList: Sendable, Equatable, Decodable {
 private struct FollowUpStarted: Decodable { var sessionId: String }
 
 public extension CoreClientProtocol {
-    /// Any request that answers with the whole list: `list`, `settings` and `me`.
+    /// Any request that answers with the whole list: `list`, `settings`, `forgetMail` and `me`.
     func followUpList(_ request: FollowUpRequest = .list) async throws -> FollowUpList {
         try CoreWire.decoder().decode(FollowUpList.self, from: try await followUps(request))
     }

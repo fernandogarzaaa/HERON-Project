@@ -111,13 +111,13 @@ async fn sign_in<S: AsyncRead + AsyncWrite + Unpin>(stream: S, username: &str, p
 
 async fn session<S: AsyncRead + AsyncWrite + Unpin>(stream: S, username: &str, password: &str, limit: usize) -> Result<Vec<Email>> {
     let mut c = sign_in(stream, username, password).await?;
-    let emails = newest_in(&mut c, "INBOX", limit).await.context("could not open the inbox")?;
+    let emails = newest_in(&mut c, "INBOX", limit, false).await.context("could not open the inbox")?;
     let _ = c.command("LOGOUT").await;
     Ok(emails)
 }
 
-/// The newest `limit` messages of one folder, newest first. Read-only.
-async fn newest_in<S: AsyncRead + AsyncWrite + Unpin>(c: &mut Conn<S>, folder: &str, limit: usize) -> Result<Vec<Email>> {
+/// The newest `limit` messages of one folder, newest first. Read-only. With `own`, what a message quotes is left out.
+async fn newest_in<S: AsyncRead + AsyncWrite + Unpin>(c: &mut Conn<S>, folder: &str, limit: usize, own: bool) -> Result<Vec<Email>> {
     let examined = c.command(&format!("EXAMINE {folder}")).await?;
     let exists: usize = examined.iter().find_map(|u| u.text.strip_suffix(" EXISTS").and_then(|t| t.trim_start_matches("* ").parse().ok())).unwrap_or(0);
     let mut emails = vec![];
@@ -133,7 +133,7 @@ async fn newest_in<S: AsyncRead + AsyncWrite + Unpin>(c: &mut Conn<S>, folder: &
             if header.is_empty() {
                 continue;
             }
-            emails.push(parse_email(&header, &body));
+            emails.push(parse_as(&header, &body, own));
         }
     }
     emails.sort_by_key(|e| -e.ts);
@@ -176,7 +176,7 @@ async fn sent_session<S: AsyncRead + AsyncWrite + Unpin>(stream: S, username: &s
     let mut out = SentMail::default();
     if limit > 0 {
         let folder = sent_folder(&c.command("LIST \"\" \"*\"").await?).context("this mailbox has no Sent folder Heron can find")?;
-        out.sent = newest_in(&mut c, &folder, limit).await.context("could not read the Sent folder")?;
+        out.sent = newest_in(&mut c, &folder, limit, true).await.context("could not read the Sent folder")?;
     }
     if !waiting.is_empty() {
         c.command("EXAMINE INBOX").await.context("could not open the inbox")?;
@@ -482,18 +482,25 @@ fn param(content_type: &str, name: &str) -> String {
         .unwrap_or_default()
 }
 
-fn decode_part(content_type: &str, encoding: &str, body: &[u8]) -> String {
+fn decode_part(content_type: &str, encoding: &str, body: &[u8], own: bool) -> String {
     let bytes = match encoding.trim().to_lowercase().as_str() {
         "base64" => decode_b64(body),
         "quoted-printable" => decode_qp(body, false),
         _ => body.to_vec(),
     };
     let text = to_text(&bytes, &param(content_type, "charset"));
-    if content_type.to_lowercase().contains("html") { crate::tools::web::html_to_text(text.as_bytes()) } else { text }
+    if !content_type.to_lowercase().contains("html") {
+        return text;
+    }
+    crate::tools::web::html_to_text(if own { crate::followups::read::before_quote(&text) } else { &text }.as_bytes())
 }
 
 /// Best-effort readable text from a (possibly truncated) MIME body.
 pub fn body_text(content_type: &str, encoding: &str, body: &[u8]) -> String {
+    body_as(content_type, encoding, body, false)
+}
+
+fn body_as(content_type: &str, encoding: &str, body: &[u8], own: bool) -> String {
     let boundary = param(content_type, "boundary");
     let text = if content_type.to_lowercase().starts_with("multipart/") && !boundary.is_empty() {
         let raw = String::from_utf8_lossy(body);
@@ -504,7 +511,7 @@ pub fn body_text(content_type: &str, encoding: &str, body: &[u8]) -> String {
             let ct = header_value(head, "Content-Type");
             let lower = ct.to_lowercase();
             if lower.starts_with("multipart/") {
-                let inner = body_text(&ct, "", content.as_bytes());
+                let inner = body_as(&ct, "", content.as_bytes(), own);
                 if !inner.trim().is_empty() && best.is_none() {
                     best = Some((false, inner));
                 }
@@ -513,7 +520,7 @@ pub fn body_text(content_type: &str, encoding: &str, body: &[u8]) -> String {
             if !(lower.starts_with("text/") || lower.is_empty()) {
                 continue;
             }
-            let decoded = decode_part(&ct, &header_value(head, "Content-Transfer-Encoding"), content.as_bytes());
+            let decoded = decode_part(&ct, &header_value(head, "Content-Transfer-Encoding"), content.as_bytes(), own);
             let plain = !lower.contains("html");
             // Prefer the plain-text alternative over HTML.
             // (An empty part is no alternative at all: some senders include a blank text/plain next to the real HTML.)
@@ -526,7 +533,7 @@ pub fn body_text(content_type: &str, encoding: &str, body: &[u8]) -> String {
         }
         best.map(|(_, t)| t).unwrap_or_default()
     } else if content_type.is_empty() || content_type.to_lowercase().starts_with("text/") {
-        decode_part(content_type, encoding, body)
+        decode_part(content_type, encoding, body, own)
     } else {
         String::new()
     };
@@ -536,6 +543,10 @@ pub fn body_text(content_type: &str, encoding: &str, body: &[u8]) -> String {
 }
 
 pub fn parse_email(headers: &str, body: &[u8]) -> Email {
+    parse_as(headers, body, false)
+}
+
+fn parse_as(headers: &str, body: &[u8], own: bool) -> Email {
     let date = header_value(headers, "Date");
     let ts = chrono::DateTime::parse_from_rfc2822(date.split(" (").next().unwrap_or(&date).trim()).map(|d| d.timestamp()).unwrap_or(0);
     let subject = decode_header(&header_value(headers, "Subject"));
@@ -549,7 +560,7 @@ pub fn parse_email(headers: &str, body: &[u8]) -> Email {
         sender: sender_address(&header_value(headers, "From")).unwrap_or_default(),
         auth_results: header_values(headers, "Authentication-Results"),
         to: decode_header(&header_value(headers, "To")),
-        text: body_text(&header_value(headers, "Content-Type"), &header_value(headers, "Content-Transfer-Encoding"), body),
+        text: body_as(&header_value(headers, "Content-Type"), &header_value(headers, "Content-Transfer-Encoding"), body, own),
         from,
         subject,
         date,
@@ -865,6 +876,14 @@ mod tests {
         let seen = server.await.unwrap();
         assert!(seen.contains(&"EXAMINE \"[Gmail]/Gesendet\"".to_string()), "{seen:?}");
         assert!(!seen.iter().any(|c| c.starts_with("SELECT") || c.contains("DELETE") || c.contains("STORE")), "read-only: {seen:?}");
+    }
+
+    #[test]
+    fn only_a_sent_mail_loses_what_it_quotes_in_html() {
+        let headers = "Content-Type: text/html; charset=utf-8\r\nContent-Transfer-Encoding: base64\r\n\r\n";
+        let body = base64::Engine::encode(&base64::engine::general_purpose::STANDARD, "<p>Mine</p><blockquote type=\"cite\"><p>Theirs</p></blockquote>");
+        assert_eq!(parse_as(headers, body.as_bytes(), true).text.trim(), "Mine");
+        assert!(body_text("text/html", "", b"<p>Mine</p><div class=\"gmail_quote\">Theirs</div>").contains("Theirs"), "the inbox is read as before");
     }
 
     #[test]

@@ -31,8 +31,9 @@ The Mac's Mail app gives Heron the inbox only, so it adds no sent mail yet.
    transcript and drops the row when it is not there.
 2. **Code decides who.** In a call it is the speaker of the line with the quote. In mail it is the sender or the
    recipient. The model's opinion is not used.
-3. **Yours only comes from you.** Mail others send can only add something *they* promised. In a call, a line is
-   yours once the owner says which speaker they are.
+3. **Yours only comes from you.** Mail others send can only add something *they* promised. What
+   a sent mail quotes or passes on is cut off first, and words that also stand in somebody else's mail are dropped.
+   In a call, a line is yours once the owner says so for that call. A name used before is only a guess to confirm.
 4. **Reading has no tools.** The model that reads mail or a transcript has none, and gets the text as outside
    content.
 5. **Heron never sends.** A nudge is text to edit, copy or open in the mail app.

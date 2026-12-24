@@ -414,7 +414,7 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
     public func followUps(_ request: FollowUpRequest) async throws -> Data {
         if let hook = lock.withLock({ followUpsHook }), let data = try await hook(request) { return data }
         guard request == .list else { throw CoreError.failed("The preview has no follow-ups.") }
-        return Data(#"{"open":[],"closed":[],"me":[],"mail":false,"wait_days":3,"can_read_mail":false,"looked_at":0,"note":""}"#.utf8)
+        return Data(#"{"open":[],"closed":[],"me":[],"mail":false,"wait_days":3,"can_read_mail":false,"has_mail":false,"looked_at":0,"note":""}"#.utf8)
     }
 
     public func inherit(_ request: InheritRequest) async throws -> Data {

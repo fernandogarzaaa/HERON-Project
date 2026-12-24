@@ -7,7 +7,7 @@ use crate::app::App;
 use crate::llm::{ChatRequest, Llm, Message};
 use crate::oauth::{AccountRef, Provider, ProviderHttp};
 use crate::store::Store;
-use crate::util::now_ts;
+use crate::util::{now_ts, redact_secrets};
 use anyhow::{bail, Context, Result};
 use std::collections::HashSet;
 
@@ -24,6 +24,8 @@ const MAX_FAILS: u32 = 3;
 const EVERY: i64 = 30 * 60;
 /// Older mail is history.
 const LOOK_BACK: i64 = 14 * super::DAY;
+/// How far back a sentence is looked for in other people's mail.
+const COMPARE_BACK: i64 = 90 * super::DAY;
 /// Mails in one model call. The rest wait for the next pass.
 const MAX_MAILS: usize = 12;
 /// A mail to more people than this asks nobody in particular.
@@ -69,6 +71,10 @@ pub(super) fn start_over(store: &Store) -> Result<()> {
     store.kv_delete(PEOPLE)
 }
 
+pub(super) fn knows_people(store: &Store) -> bool {
+    store.kv_get(PEOPLE).is_some_and(|p| !p.is_empty())
+}
+
 /// Look again at the next tick, as after the switch is turned on.
 pub fn look_soon(store: &Store) -> Result<()> {
     store.kv_delete(LAST)
@@ -80,13 +86,15 @@ fn sent_mail(origin: &str, m: crate::oauth::Sent, me: &[String]) -> Option<Mail>
     if to.len() > MAX_TO || m.text.trim().is_empty() {
         return None;
     }
+    // People mail themselves and others passwords and codes. The model needs none of them.
+    let (subject, text) = (redact_secrets(&m.subject), redact_secrets(&m.text));
     let who = match to.len() - 1 {
         0 => name.clone(),
         1 => format!("{name} and 1 other"),
         n => format!("{name} and {n} others"),
     };
     let who = crate::util::preview(&crate::hidden_text::strip(&who).0, 80);
-    Some(Mail { sent: true, origin: origin.into(), reference: m.id, thread: m.thread, who, address: address.clone(), subject: m.subject, text: m.text, at: m.at })
+    Some(Mail { sent: true, origin: origin.into(), reference: m.id, thread: m.thread, who, address: address.clone(), subject, text, at: m.at })
 }
 
 /// A stored inbox mail, when a person the owner writes to sent it.
@@ -101,9 +109,9 @@ fn received_mail(store: &Store, k: &crate::store::KnowledgeItem, people: &HashSe
         Some((_, preview)) => preview,
         None => k.body.split_once("\n\n")?.1,
     };
-    let text = read::own_words(text);
+    let text = redact_secrets(&read::own_words(text));
     let who = crate::util::preview(&crate::hidden_text::strip(&crate::mail::sender_display(from)).0, 80);
-    (!text.is_empty()).then(|| Mail { sent: false, origin: k.source.clone(), reference: k.reference.clone(), thread: String::new(), who, address, subject: k.title.clone(), text, at: k.ts })
+    (!text.is_empty()).then(|| Mail { sent: false, origin: k.source.clone(), reference: k.reference.clone(), thread: String::new(), who, address, subject: redact_secrets(&k.title), text, at: k.ts })
 }
 
 impl App {
@@ -211,6 +219,7 @@ impl App {
                 found = self.ask_about_mail(&mails, now).await?;
             }
         }
+        self.drop_others_words(&mut found, now);
         // 4. Who has answered, the rows just found included, so an answered mail never shows as waiting.
         for account in &accounts {
             let origin = account.mail_source();
@@ -236,9 +245,11 @@ impl App {
             Some(a) => crate::oauth::connected_accounts(&cfg, a.provider).is_ok_and(|all| all.contains(&a)),
             None => cfg.sources.email.is_some(),
         });
-        if super::settings(store).mail {
-            super::add(store, found)?;
+        // Switched off meanwhile: nothing of this pass is kept.
+        if !super::settings(store).mail {
+            return Ok(String::new());
         }
+        super::add(store, found)?;
         if held.is_none() {
             remember(store, READ, mails.iter().map(|m| mark(&m.origin, &m.reference)).collect(), KEEP_READ)?;
         }
@@ -248,6 +259,19 @@ impl App {
             (true, Some(why)) => why.into(),
             (true, None) => String::new(),
         })
+    }
+
+    /// Leave out what the owner seems to have written when the same words stand in a mail somebody else
+    /// sent: they were quoted or passed on, in a way no mark gave away.
+    fn drop_others_words(&self, found: &mut Vec<FollowUp>, now: i64) {
+        let from_sent = |f: &FollowUp| f.side == Side::Mine || f.kind == Kind::Reply;
+        if !found.iter().any(from_sent) {
+            return;
+        }
+        let me = crate::sources::owner_emails(&self.cfg());
+        let mut others = crate::sources::mail_between(&self.store, now - COMPARE_BACK, now, 2000);
+        others.retain(|k| crate::mail::sender_address(crate::brief::mail_from(&k.body)).is_none_or(|a| !me.contains(&a)));
+        found.retain(|f| !from_sent(f) || !others.iter().any(|k| read::holds(&redact_secrets(&k.body), &f.quote)));
     }
 
     async fn mailbox_sent(&self, limit: usize, waiting: &[String]) -> Result<crate::mail::SentMail> {
@@ -377,6 +401,10 @@ impl App {
         let request = ChatRequest { messages: vec![Message::user(read::nudge_prompt(&f, now_ts()))], tools: vec![], model: None, max_tokens: Some(500) };
         let reply = self.llm.chat(request, &|_| {}).await?;
         let draft = read::tidy_draft(reply.message.text()).context("The AI model wrote nothing. Try again.")?;
+        // Its words come from somebody else's, so nothing to open, call or pay goes out under the owner's name.
+        if crate::proactive::parse::carries_target(&draft) {
+            bail!("The draft had a link, an address or a number in it, so Heron left it out. Try again, or write it yourself.");
+        }
         super::change(&self.store, id, |f| f.draft = draft)
     }
 }

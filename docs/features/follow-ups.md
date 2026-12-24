@@ -6,8 +6,9 @@ row shows the exact words it came from.
 ## Where they come from
 
 - **Calls.** When an agent leaves a call, Heron looks for promises while it writes the notes.
-  What someone said is listed under their name. The first time, press **That was me** on
-  something you said. After that, Heron knows you by that name.
+  What someone said is listed under their name. Press **That was me** on
+  something you said. In later calls Heron asks "Was this you?" when it sees that name, because
+  anyone can join a call under it.
 - **Mail.** Off until you turn on **Look for follow-ups in my mail**. Heron then looks every
   half hour, while it is running, at the mail you sent and at mail from people you have
   written to. It works with Google, Microsoft and mailboxes added with an app password. The
@@ -41,6 +42,10 @@ instructions.
 - The model that reads them has no tools and can't do anything.
 - A row counts only if its words really stand in the mail or the transcript.
 - Mail from others can never add something to your own list.
+- Quoted and forwarded mail is cut off, and a sentence that also stands in a mail someone else
+  sent you is not taken for yours.
+- Passwords and keys Heron recognises are taken out before the model reads a mail.
 - Mail that failed its sender check is left out.
 
-Disconnecting a mail account removes everything that came from it.
+Disconnecting a mail account removes everything that came from it. After you turn the mail
+switch off, **Remove what came from my mail** clears the rest.

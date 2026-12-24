@@ -1122,7 +1122,9 @@ use super::voice::MAX_SPEAK_CHARS;
         assert_eq!(h.json("POST", &format!("/follow-ups/{}/close", theirs.id), json!({"state": "done"})).await["state"], "done");
         assert_eq!(h.send("POST", "/follow-ups", json!({"wait_days": 0})).await.status, 400);
         assert_eq!(h.json("POST", "/follow-ups", json!({"mail": true, "wait_days": 7})).await["wait_days"], 7);
-        assert_eq!(h.json("POST", "/follow-ups/me", json!({"name": "Sam", "me": true})).await["me"], json!(["Sam"]));
+        assert_eq!(h.json("POST", "/follow-ups/me", json!({"call": "c1", "name": "Sam", "me": true})).await["me"], json!(["Sam"]));
+        assert_eq!(h.send("POST", "/follow-ups", json!({"forget_mail": true})).await.status, 400, "the switch is on");
+        assert_eq!(h.json("POST", "/follow-ups", json!({"mail": false, "forget_mail": true})).await["has_mail"], json!(false));
     }
 
     #[tokio::test]
