@@ -93,12 +93,16 @@ struct ReplyText: View {
 
 struct CodeBox: View {
     let text: String
+    /// Break long lines instead of scrolling sideways, so nothing is out of sight.
+    var wraps = false
 
     var body: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            Text(text.trimmingCharacters(in: .newlines)).font(.footnote.monospaced()).padding(12)
+        Group {
+            if wraps { words.frame(maxWidth: .infinity, alignment: .leading) } else { ScrollView(.horizontal, showsIndicators: false) { words } }
         }
         .background(Look.raised, in: .rect(cornerRadius: 12))
     }
+
+    private var words: some View { Text(text.trimmingCharacters(in: .newlines)).font(.footnote.monospaced()).padding(12) }
 }
 #endif

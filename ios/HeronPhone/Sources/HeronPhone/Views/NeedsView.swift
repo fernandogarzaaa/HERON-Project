@@ -25,7 +25,7 @@ struct NeedsView: View {
     }
 }
 
-/// One thing to answer. The computer says whether the phone may allow it.
+/// One thing to answer, shown whole: nobody should allow what they could not read. The computer says whether the phone may allow it.
 struct NeedCard: View {
     let model: PhoneModel
     let need: Need
@@ -33,8 +33,8 @@ struct NeedCard: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             Label { Text(need.title(who: model.who(need))).font(.headline) } icon: { Image(systemName: symbol).foregroundStyle(Look.waiting) }
-            Text(need.summary).font(need.tool == "shell" ? .callout.monospaced() : .callout).lineLimit(6)
-            if !need.detail.isEmpty && need.detail != need.summary { CodeBox(text: String(need.detail.prefix(4000))) }
+            Text(need.summary).font(need.tool == "shell" ? .callout.monospaced() : .callout)
+            if !need.detail.isEmpty && need.detail != need.summary { CodeBox(text: need.detail, wraps: true) }
             if need.tainted {
                 Label("Heron read something from outside before asking this.", systemImage: "exclamationmark.circle")
                     .font(.subheadline).foregroundStyle(Look.outside)
