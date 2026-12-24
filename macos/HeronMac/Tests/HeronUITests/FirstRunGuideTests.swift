@@ -151,6 +151,51 @@ final class FirstRunGuideTests: XCTestCase {
         XCTAssertTrue(prompt.contains("Don't open, move, rename or delete anything"))
     }
 
+    /// The app routes events by the page that is open, and the guide is not a page: its question must not land in the Inbox.
+    func testTheQuestionOfTheFirstJobShowsInTheGuide() async throws {
+        let (model, client, _) = try await makeModel()
+        XCTAssertTrue(model.showsSetup)
+        XCTAssertEqual(model.selection, .today)
+        model.firstJob.pick(.week)
+        model.firstJob.words = "Gym"
+        let stream = client.events(since: nil)
+        await model.firstJob.start()
+        var asked = false
+        for await event in stream {
+            model.route(event)
+            if case .approval = event.kind {
+                asked = model.chat.liveApproval != nil
+                XCTAssertTrue(model.approvals.live.isEmpty)
+                await model.firstJob.answer(.once)
+            }
+            if case .runEnd = event.kind { break }
+        }
+        await model.firstJob.settle()
+        XCTAssertTrue(asked)
+        XCTAssertEqual(model.firstJob.phase, .caught)
+    }
+
+    // MARK: Finding the way
+
+    func testTheWayAroundShowsOnceAfterTheGuide() async throws {
+        let (model, _, defaults) = try await makeModel()
+        await model.finishFirstRun()
+        XCTAssertTrue(model.showsWayAround)
+        XCTAssertTrue(DisplayPreferences(defaults: defaults).sawWayAround)
+        model.showsWayAround = false
+        await model.finishFirstRun()
+        XCTAssertFalse(model.showsWayAround, "once is enough; the Help menu has it")
+        XCTAssertTrue(Destination.everyday.allSatisfy { WayAroundView.about($0) != nil }, "every everyday page is explained")
+    }
+
+    func testAskingOnTodayOpensANewConversationWithTheWords() async throws {
+        let (model, _, _) = try await makeModel()
+        await model.ask("What is on today?")
+        XCTAssertEqual(model.selection, .chat)
+        XCTAssertEqual(model.chat.messages.first?.text, "What is on today?")
+        XCTAssertEqual(model.chat.composer, "")
+    }
+
     // MARK: Later
 
     func testStepsLeftOpenStayOnToday() async throws {
@@ -213,6 +258,14 @@ final class FirstRunGuideTests: XCTestCase {
         model.firstRun.step = .next
         try draw("8-next")
         try draw("9-phone", opened: .phone)
+        for dark in [false, true] {
+            let theme = HeronTheme.resolve(theme: .dusk, accent: .system, isDark: dark)
+            let view = WayAroundView(agentName: "Heron", onStart: {}, onClose: {})
+                .environment(\.colorScheme, dark ? .dark : .light).environment(\.heronTheme, theme).environment(\.heronSnapshotMode, true)
+            let png = try Snapshot.pngData(try Snapshot.render(view, width: 640, height: 0))
+            pictures.append(png)
+            if let dir { try png.write(to: dir.appendingPathComponent("way-around-\(dark ? "dark" : "light").png")) }
+        }
         XCTAssertEqual(Set(pictures).count, pictures.count, "each page looks different")
     }
 }

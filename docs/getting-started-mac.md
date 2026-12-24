@@ -86,7 +86,9 @@ Nothing is reset.
 
 ## 4. Ask for something else
 
-In the chat, type:
+Type in the box on Today or at the bottom of Chat and press Return, or press
+**Talk** (Control-Option-T from any app) and say it. **Find Your Way Around** in
+the Help menu shows this and what each page is for. For example, type:
 
 > List the files in my working folder.
 

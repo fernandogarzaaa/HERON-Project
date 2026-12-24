@@ -17,6 +17,7 @@ public final class DisplayPreferences {
         public static let showMenuBarExtra = "showMenuBarExtra"
         public static let ownerName = "ownerName"
         public static let setupLeftovers = "setupLeftovers"
+        public static let sawWayAround = "sawWayAround"
     }
 
     /// Where an older build kept Heron's voice. It lives in the core's settings now (`voice_engine`, `voice_id`);
@@ -38,6 +39,8 @@ public final class DisplayPreferences {
     public var ownerName: String { didSet { defaults.set(ownerName, forKey: Key.ownerName) } }
     /// The optional setup steps the guide left for later, which Today keeps offering.
     public var setupLeftovers: [NextStep] { didSet { defaults.set(setupLeftovers.map(\.rawValue), forKey: Key.setupLeftovers) } }
+    /// "Find your way around" has been shown.
+    public var sawWayAround: Bool { didSet { defaults.set(sawWayAround, forKey: Key.sawWayAround) } }
     /// The voice an older build kept in `UserDefaults`, if the owner ever chose one and it is still a voice the core
     /// accepts. Nil when there is nothing to carry over.
     public func legacyVoice() -> AgentVoice? {
@@ -66,6 +69,7 @@ public final class DisplayPreferences {
         appearance = AppearanceChoice(rawValue: defaults.string(forKey: Key.appearance) ?? "") ?? AppearanceChoice(rawValue: d["appearance"]!)!
         textSize = TextSizeChoice(rawValue: defaults.string(forKey: Key.textSize) ?? "") ?? .m
         showMenuBarExtra = defaults.object(forKey: Key.showMenuBarExtra) as? Bool ?? true
+        sawWayAround = defaults.bool(forKey: Key.sawWayAround)
         ownerName = defaults.string(forKey: Key.ownerName) ?? ""
         setupLeftovers = (defaults.stringArray(forKey: Key.setupLeftovers) ?? []).compactMap(NextStep.init(rawValue:))
     }

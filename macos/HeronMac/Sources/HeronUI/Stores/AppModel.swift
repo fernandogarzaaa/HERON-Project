@@ -120,6 +120,8 @@ public final class AppModel {
     public private(set) var state: CoreState?
     /// True until the first bootstrap says the user is onboarded.
     public private(set) var needsFirstRun = true
+    /// "Find your way around" is open.
+    public var showsWayAround = false { didSet { if showsWayAround { preferences.sawWayAround = true } } }
     public private(set) var hasBootstrapped = false
     /// "Run setup again" (Settings › General): the setup steps show over the main window for someone already onboarded.
     /// The core's `onboarded` flag is not touched, so quitting mid-way leaves nothing half-reset.
@@ -330,6 +332,7 @@ public final class AppModel {
         }
         await loadedPersona
         hasBootstrapped = true
+        if state != nil, !needsFirstRun, !showsRiskNoticeSheet, !preferences.sawWayAround { showsWayAround = true }
         if needsFirstRun {
             firstRun.greet(today.userFirstName, known: false)
             await firstRun.load()
@@ -384,6 +387,7 @@ public final class AppModel {
         needsFirstRun = false
         isRerunningSetup = false
         selection = destination
+        showsWayAround = destination == .today && !preferences.sawWayAround
         await refreshState()
         await loadAll()
     }
@@ -496,7 +500,8 @@ public final class AppModel {
         }
         switch event.kind {
         case .approval:
-            if selection == .chat, chat.isStartingTurn || event.sessionID == chat.currentSessionID {
+            // The guide's first job is asked about in the guide.
+            if selection == .chat || showsSetup, chat.isStartingTurn || event.sessionID == chat.currentSessionID {
                 // A held approval that turns out not to be this conversation's comes back through `onOtherApproval`.
                 chat.handle(event)
             } else {
@@ -797,6 +802,13 @@ public final class AppModel {
     }
 
     /// "Prep my day": a new conversation titled "Prep · Tue 18 Nov" that sends the D6 prompt.
+    /// What is typed on Today starts a conversation of its own. If it can't be sent, the words wait in Chat's box.
+    public func ask(_ words: String) async {
+        newConversation()
+        chat.composer = words
+        await chat.send()
+    }
+
     public func prepMyDay() async {
         chat.startNewConversation()
         selection = .chat
