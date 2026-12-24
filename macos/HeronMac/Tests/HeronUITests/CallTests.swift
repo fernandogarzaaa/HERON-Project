@@ -255,6 +255,12 @@ final class CallTests: XCTestCase {
         ]))
         XCTAssertEqual(options.groups(for: .kokoro).map(\.title), ["American", "British"])
         XCTAssertEqual(options.groups(for: .kokoro).map { $0.voices.map(\.id) }, [["af_heart", "am_puck"], ["bf_emma"]])
+        XCTAssertNil(options.missing(emma))
+        XCTAssertEqual(options.missing(AgentVoice(engine: "kokoro", voiceID: "bm_lewis"))?.name, "Lewis", "a saved one is still shown")
+        let none = VoiceOptions(listing: VoiceListing(engines: [VoiceEngineStatus(id: "system", available: true, reason: nil), VoiceEngineStatus(id: "kokoro", available: true, reason: nil)],
+                                                      voices: [VoiceChoice(engine: "kokoro", id: "bm_lewis", name: "Lewis", installed: false)]))
+        XCTAssertEqual(none.engines, [.system], "an engine without a voice is not offered")
+        XCTAssertTrue(none.voices(for: .kokoro).isEmpty)
     }
 
     func test_theCallGivesItsAgentAnotherVoice() async throws {

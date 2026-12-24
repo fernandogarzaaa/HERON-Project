@@ -10,7 +10,9 @@ struct VoiceOptions: Equatable {
     var engines: [VoiceEngine] {
         guard let listing else { return VoiceEngine.allCases }
         let available = listing.availableEngines
-        return VoiceEngine.allCases.filter { available.contains($0.rawValue) }
+        return VoiceEngine.allCases.filter { engine in
+            available.contains(engine.rawValue) && (engine == .system || listing.voices(for: engine.rawValue).contains { $0.id != "owner" && $0.installed })
+        }
     }
 
     /// The voices of an available engine. The owner's own cloned voice is not offered: nothing records one yet.
@@ -18,7 +20,7 @@ struct VoiceOptions: Equatable {
         guard engines.contains(engine) else { return [] }
         if let listing {
             let choices = listing.voices(for: engine.rawValue).filter { $0.id != "owner" && $0.installed }
-            if !choices.isEmpty { return choices }
+            if !choices.isEmpty || engine != .system { return choices }
         }
         return VoiceCatalog.voices(for: engine).map { VoiceChoice(engine: engine.rawValue, id: $0, name: $0) }
     }
@@ -37,13 +39,22 @@ struct VoiceOptions: Equatable {
         return groups
     }
 
+    /// The saved voice when it can't speak here though its engine can: its file is not on this Mac. The picker still shows it,
+    /// so the owner sees what is chosen, but doesn't offer it.
+    func missing(_ voice: AgentVoice) -> VoiceChoice? {
+        guard let listing, let engine = VoiceEngine(rawValue: voice.engine), engines.contains(engine),
+              !voices(for: engine).contains(where: { $0.id == voice.voiceID }) else { return nil }
+        return listing.voices(for: voice.engine).first { $0.id == voice.voiceID }
+            ?? VoiceChoice(engine: voice.engine, id: voice.voiceID, name: voice.voiceID, installed: false)
+    }
+
     /// Why this voice's engine can't speak, in the core's words. Nil when it can, or the core didn't say.
     func reason(for voice: AgentVoice) -> String? { listing?.reason(for: voice.engine) }
 
     /// True when the voice's own engine is one the picker doesn't offer.
     func isUnavailable(_ voice: AgentVoice) -> Bool {
-        guard let listing else { return false }
-        return !listing.availableEngines.contains(voice.engine)
+        guard listing != nil else { return false }
+        return !engines.contains { $0.rawValue == voice.engine }
     }
 }
 
@@ -99,6 +110,9 @@ struct VoicePickers: View {
             .accessibilityLabel("Voice engine")
             HStack(spacing: Spacing.s2) {
                 Picker("Voice", selection: Binding(get: { voice.voiceID }, set: { voice.voiceID = $0 })) {
+                    if let missing = options.missing(voice) {
+                        Text("\(missing.name), not on this Mac").tag(missing.id).selectionDisabled()
+                    }
                     ForEach(options.groups(for: engine)) { group in
                         Section(group.title) {
                             ForEach(group.voices, id: \.id) { choice in
@@ -120,6 +134,12 @@ struct VoicePickers: View {
             Text(engineNote)
                 .font(HeronFont.callout)
                 .foregroundStyle(theme.ink2)
+            if options.missing(voice) != nil {
+                Text("This voice is not on this Mac, so the Mac's voice speaks instead. Choose another one.")
+                    .font(HeronFont.callout)
+                    .foregroundStyle(theme.ink2)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
             if options.isUnavailable(voice) {
                 Text("Using the Mac's voice: \(options.reason(for: voice) ?? "this voice can't speak on this Mac").")
                     .font(HeronFont.callout)
@@ -127,6 +147,8 @@ struct VoicePickers: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
         }
+        // Until the core has said which voices are here, nothing can be picked.
+        .disabled(options.listing == nil)
     }
 
     private func selectEngine(_ next: VoiceEngine) {
