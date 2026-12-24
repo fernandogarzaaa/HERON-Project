@@ -1,4 +1,4 @@
-//! Schema steps. Format 15 is the current database. Old steps are never edited.
+//! Schema steps. Format 16 is the current database. Old steps are never edited.
 
 use super::*;
 
@@ -10,7 +10,7 @@ pub const SCHEMA_VERSION: i64 = STEPS.len() as i64;
 pub(super) type Step = fn(&Connection) -> Result<()>;
 
 /// One entry per data format, in order. Step N takes a database from format N-1 to format N.
-pub(super) const STEPS: &[Step] = &[to_v1, to_v2, to_v3, to_v4, to_v5, to_v6, to_v7, to_v8, to_v9, to_v10, super::intelligence::migrate, to_v12, to_v13, super::organism::to_v14, super::evolution::to_v15];
+pub(super) const STEPS: &[Step] = &[to_v1, to_v2, to_v3, to_v4, to_v5, to_v6, to_v7, to_v8, to_v9, to_v10, super::intelligence::migrate, to_v12, to_v13, super::organism::to_v14, super::evolution::to_v15, super::artifacts::migrate];
 
 /// Format 1: what Heron 0.1.0 shipped.
 pub(super) const SCHEMA_V1: &str = r#"

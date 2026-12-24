@@ -106,6 +106,7 @@ impl ServerState {
         }
     }
 }
+mod artifacts;
 mod ask_rules_api;
 mod intelligence_api;
 mod memory_review_api;
@@ -175,6 +176,7 @@ fn build(app: Arc<App>, token: String, loopback_only: bool, http: crate::oauth::
         .merge(settings::routes())
         .merge(chat::routes())
         .merge(copies::routes())
+        .merge(artifacts::routes())
         .merge(computers::routes())
         .merge(memory::routes())
         .merge(agents::routes())

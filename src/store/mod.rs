@@ -17,6 +17,7 @@ mod kv;
 pub mod waiting;
 mod organism;
 mod evolution;
+pub mod artifacts;
 mod intelligence;
 #[cfg(test)]
 mod invariants;
@@ -1749,7 +1750,7 @@ mod upgrade_tests {
         let s = Store::in_memory().unwrap();
         let text = shape(&s.db()).join("\n");
         let fingerprint: String = Sha256::digest(text.as_bytes()).iter().take(8).map(|b| format!("{b:02x}")).collect();
-        assert_eq!((SCHEMA_VERSION, fingerprint.as_str()), (15, "a69e518e73316e26"), "the schema is now:\n{text}");
+        assert_eq!((SCHEMA_VERSION, fingerprint.as_str()), (16, "9d437ceefdc79793"), "the schema is now:\n{text}");
     }
 
     fn parked(s: &Store, n: usize) -> i64 {
