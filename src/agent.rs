@@ -1128,7 +1128,8 @@ impl Agent {
             let has_images = messages.iter().any(|m| !m.images.is_empty());
             let request = ChatRequest { messages, tools: offered.tools.clone(), model, max_tokens: budget.reply_tokens(self.cfg.llm.max_tokens) };
             let on_delta = move |t: &str| s(Event::Text(t.to_string()));
-            let resp = match self.llm.chat(if has_images { request.clone() } else { request }, &on_delta).await {
+            let (answered, cut) = crate::llm::cut::watch(self.llm.chat(if has_images { request.clone() } else { request }, &on_delta)).await;
+            let resp = match answered {
                 Ok(resp) => resp,
                 // The provider cannot take the camera frame: drop it, say so, and ask again once
                 // without it. Settings › Model shows the note.
@@ -1164,6 +1165,10 @@ impl Agent {
             let text = resp.message.text().to_string();
             self.push(session, resp.message);
             if calls.is_empty() {
+                // Half an answer must not pass for a whole one.
+                if cut && self.depth == 0 {
+                    sink(Event::Notice(crate::llm::cut::NOTICE.into()));
+                }
                 return Ok(text);
             }
 
@@ -1186,6 +1191,10 @@ impl Agent {
             for (call, mut result) in calls.iter().zip(results) {
                 let name = call.function.name.as_str();
                 opened_app |= name == crate::connect::tool::NAME;
+                // The call was cut off mid-arguments: "invalid JSON" would only have it sent again.
+                if cut && crate::llm::cut::is_unreadable_arguments(&result) {
+                    result = crate::llm::cut::incomplete_call(name);
+                }
                 let input: Value = serde_json::from_str(&call.function.arguments).unwrap_or(Value::Null);
                 let found = repeats.observe(max_repeats, name, &input, !crate::repeat::is_failure(name, &result), &result);
                 stop = stop.or(found);
@@ -2842,6 +2851,56 @@ pub(crate) mod tests {
         let out = agent.run_turn(&mut s, "go", &null_sink()).await.unwrap();
         assert!(out.contains("ran out of steps"));
         assert!(llm.requests.lock().unwrap().last().unwrap().tools.is_empty());
+    }
+
+    /// A scripted model whose first reply the provider cut at the length limit.
+    struct CutFirst(Arc<ScriptedLlm>, std::sync::atomic::AtomicBool);
+
+    #[async_trait::async_trait]
+    impl crate::llm::Llm for CutFirst {
+        async fn chat(&self, req: ChatRequest, on_delta: crate::llm::DeltaFn<'_>) -> Result<crate::llm::ChatResponse> {
+            if !self.1.swap(true, std::sync::atomic::Ordering::SeqCst) {
+                crate::llm::cut::mark();
+            }
+            self.0.chat(req, on_delta).await
+        }
+    }
+
+    fn cut_first(script: Vec<Message>, ws: &std::path::Path) -> (Agent, Arc<ScriptedLlm>) {
+        let (mut agent, llm) = agent_with(ScriptedLlm::new(script), Mode::Auto, Arc::new(DenyAll), ws);
+        agent.llm = Arc::new(CutFirst(llm.clone(), Default::default()));
+        (agent, llm)
+    }
+
+    #[tokio::test]
+    async fn an_answer_cut_at_the_length_limit_says_so() {
+        let ws = tempfile::tempdir().unwrap();
+        let (agent, _) = cut_first(vec![Message::assistant("Once upon a time there was a"), Message::assistant("whole answer")], ws.path());
+        let mut s = Session::create(&agent.store, "").unwrap();
+        let (sink, events) = recording_sink();
+        assert_eq!(agent.run_turn(&mut s, "tell me a story", &sink).await.unwrap(), "Once upon a time there was a");
+        assert_eq!(notices(&events), vec![crate::llm::cut::NOTICE.to_string()]);
+        // A reply that finished on its own carries no such notice.
+        let (sink, events) = recording_sink();
+        agent.run_turn(&mut s, "and then?", &sink).await.unwrap();
+        assert!(notices(&events).is_empty(), "{:?}", notices(&events));
+    }
+
+    #[tokio::test]
+    async fn a_call_cut_mid_arguments_is_not_run_and_the_model_is_told_why() {
+        let ws = tempfile::tempdir().unwrap();
+        let mut half = ScriptedLlm::tool_call("write_file", json!({}));
+        half.tool_calls[0].function.arguments = r#"{"path":"long.md","content":"line one\nline tw"#.into();
+        let mut bad = ScriptedLlm::tool_call("write_file", json!({}));
+        bad.tool_calls[0].function.arguments = "{not json".into();
+        let (agent, llm) = cut_first(vec![half, bad, Message::assistant("done")], ws.path());
+        let mut s = Session::create(&agent.store, "").unwrap();
+        agent.run_turn(&mut s, "write a long file", &null_sink()).await.unwrap();
+        assert!(!ws.path().join("long.md").exists());
+        let results: Vec<String> = llm.requests.lock().unwrap().last().unwrap().messages.iter().filter(|m| m.role == "tool").map(|m| m.text().to_string()).collect();
+        assert_eq!(results[0], crate::llm::cut::incomplete_call("write_file"));
+        // Arguments that are simply wrong, in a reply that was not cut, keep the old message.
+        assert!(results[1].contains("were not a valid JSON object"), "{}", results[1]);
     }
 
     /// The clock and retrieved memories sit after the instructions, so a prompt cache can reuse them.

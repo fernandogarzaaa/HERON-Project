@@ -120,6 +120,7 @@ impl HttpLlm {
     }
 
     async fn chat_once(&self, model: &str, req: &ChatRequest, on_delta: DeltaFn<'_>) -> Result<ChatResponse, CallError> {
+        super::cut::clear();
         let body = self.chat_body(model, req);
         let resp = self.post("/chat/completions").json(&body).send().await.map_err(|e| CallError::retryable(format!("network error: {e}")))?;
         let status = resp.status();
@@ -242,6 +243,9 @@ impl StreamAccumulator {
         // Non-streaming shape (some servers ignore `stream`): choices[0].message
         if choice.get("finish_reason").map(|f| !f.is_null()).unwrap_or(false) || choice.get("message").is_some() {
             self.done = true;
+        }
+        if choice.get("finish_reason").and_then(|f| f.as_str()) == Some("length") {
+            super::cut::mark();
         }
         let delta = choice.get("delta").or_else(|| choice.get("message"));
         let Some(delta) = delta else { return Ok(()) };

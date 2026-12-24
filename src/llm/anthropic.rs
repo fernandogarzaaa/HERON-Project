@@ -302,6 +302,7 @@ impl AnthropicLlm {
     }
 
     async fn chat_once(&self, model: &str, req: &ChatRequest, on_delta: DeltaFn<'_>) -> Result<ChatResponse, CallError> {
+        super::cut::clear();
         let body = self.request_body(model, req);
         let resp = self.post().json(&body).send().await.map_err(|e| CallError::retryable(format!("network error: {e}")))?;
         let status = resp.status();
@@ -492,6 +493,9 @@ impl AnthropicAccumulator {
                 if v.get("delta").and_then(|d| d.get("stop_reason")).and_then(|s| s.as_str()).is_some() {
                     self.done = true;
                 }
+                if v.get("delta").and_then(|d| d.get("stop_reason")).and_then(|s| s.as_str()) == Some("max_tokens") {
+                    super::cut::mark();
+                }
                 Ok(())
             }
             Some("message_stop") => {
@@ -608,6 +612,9 @@ impl AnthropicAccumulator {
         }
         if v.get("stop_reason").and_then(|s| s.as_str()).is_some() || v.get("content").is_some() {
             self.done = true;
+        }
+        if v.get("stop_reason").and_then(|s| s.as_str()) == Some("max_tokens") {
+            super::cut::mark();
         }
         let Some(content) = v.get("content").and_then(|c| c.as_array()) else { return Ok(()) };
         for (i, block) in content.iter().enumerate() {
