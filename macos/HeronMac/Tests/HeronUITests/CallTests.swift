@@ -110,7 +110,7 @@ final class CallTests: XCTestCase {
         let phone = try await phone()
         let call = phone.model.call
         await phone.model.startCall()
-        await waitUntil("the hello") { phone.preview.speakRequests.count == 1 && !phone.model.audio.isSpeaking }
+        await waitUntil("the hello") { phone.preview.speakRequests.count == 2 && !phone.model.audio.isSpeaking }
         call.answering(run: "r1", session: "talk", agent: nil)
         XCTAssertEqual(call.phase, .thinking)
         phone.speaker.holdPlayback()
@@ -130,7 +130,7 @@ final class CallTests: XCTestCase {
     func test_aSpokenYesNeitherApprovesNorEndsWhatWaits() async throws {
         let phone = try await phone()
         await phone.model.startCall()
-        await waitUntil("the hello") { phone.preview.speakRequests.count == 1 && !phone.model.audio.isSpeaking }
+        await waitUntil("the hello") { phone.preview.speakRequests.count == 2 && !phone.model.audio.isSpeaking }
         phone.model.approvals.add(ApprovalRequest(id: "a1", tool: "send_email", summary: "Email Ada", risk: "external", detail: "", alwaysRule: nil, canAlways: false, canSession: false,
                                                       tainted: true, outsideSource: nil, reason: nil, sessionID: "talk"))
         phone.capture.hear(HeardPhrase(words: "Sure, go ahead"))
@@ -142,7 +142,7 @@ final class CallTests: XCTestCase {
     func test_aYesRightAfterTheAnswerIsHeard() async throws {
         let phone = try await phone()
         await phone.model.startCall()
-        await waitUntil("the hello") { phone.preview.speakRequests.count == 1 && !phone.model.audio.isSpeaking }
+        await waitUntil("the hello") { phone.preview.speakRequests.count == 2 && !phone.model.audio.isSpeaking }
         XCTAssertTrue(phone.model.call.takes(HeardPhrase(words: "Yes"), name: "Heron"))
     }
 

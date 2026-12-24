@@ -49,7 +49,27 @@ enum CallWords {
         let own = Set(said.flatMap(tokens))
         if stops.contains(heard.joined(separator: " ")), echoCancelled || !heard.allSatisfy(own.contains) { return true }
         let new = heard.filter { !own.contains($0) && !nods.contains($0) }
-        return new.count >= (echoCancelled ? 1 : newWordsWithoutEchoCancelling)
+        if echoCancelled { return !new.isEmpty }
+        let run = said.flatMap(tokens).joined()
+        return new.filter { word in !run.contains(word) && !own.contains { isMisheard(word, as: $0) } }.count >= newWordsWithoutEchoCancelling
+    }
+
+    /// Whether `heard` is most likely `said` heard back wrong, as "meanings" is for "meetings": long words of about the same
+    /// length, at most two letters apart.
+    private static func isMisheard(_ heard: String, as said: String) -> Bool {
+        let a = Array(heard), b = Array(said)
+        guard min(a.count, b.count) >= 5, abs(a.count - b.count) <= 2 else { return false }
+        var row = Array(0...b.count)
+        for i in a.indices {
+            var diagonal = row[0]
+            row[0] = i + 1
+            for j in b.indices {
+                let next = min(row[j + 1] + 1, row[j] + 1, diagonal + (a[i] == b[j] ? 0 : 1))
+                diagonal = row[j + 1]
+                row[j + 1] = next
+            }
+        }
+        return row[b.count] <= 2
     }
 
     /// "Sure, go ahead": a yes and nothing else. While an approval is on screen it can't be the answer, and sending it on would
