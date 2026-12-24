@@ -28,6 +28,10 @@ public protocol HeronLink: Sendable {
     /// Send a message and return the conversation it went to. Without `session` a new one starts.
     func send(_ text: String, session: String?, agent: String?) async throws -> String
     func stop(_ session: String) async throws
+    /// The call from an agent that rings now.
+    func ringing() async throws -> Ringing?
+    /// Take a call or put it away. Only the first device that does so gets through.
+    func endRing(_ id: String, _ how: Ringing.End) async throws -> Opening
     /// Say how to notify this phone, or with nil that it takes no notifications.
     func notify(at address: PushAddress?) async throws
     /// The app goes out of sight: let go of what costs something to keep.
@@ -39,6 +43,8 @@ public protocol HeronLink: Sendable {
 
 public extension HeronLink {
     func rest() async {}
+    func ringing() async throws -> Ringing? { nil }
+    func endRing(_ id: String, _ how: Ringing.End) async throws -> Opening { throw LinkError.refused("This call is already over.") }
 }
 
 public enum LinkError: LocalizedError, Equatable {
@@ -287,6 +293,13 @@ public actor ComputerLink: HeronLink {
     }
 
     public func stop(_ session: String) async throws { _ = try await call("/cancel", body: JSONEncoder().encode(["session_id": session])) }
+
+    public func ringing() async throws -> Ringing? { try await get(Ringing?.self, "/ring") }
+
+    public func endRing(_ id: String, _ how: Ringing.End) async throws -> Opening {
+        guard id.allSatisfy({ $0.isASCII && $0.isHexDigit }) else { throw LinkError.refused("This call is already over.") }
+        return try Wire.decode(Opening.self, try await call("/ring/\(id)", body: JSONEncoder().encode(["how": how.rawValue])))
+    }
 
     public func notify(at address: PushAddress?) async throws {
         if let address {

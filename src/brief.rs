@@ -200,11 +200,86 @@ pub fn mail_to_triage(store: &Store, agent: &AgentConfig, clock: &Clock) -> Vec<
     if !agent.watch_urgent_mail {
         return Vec::new();
     }
+    recent_mail(store, clock).into_iter().filter(|item| !speak_first::was_spoken(store, &urgent_key(item))).take(SPEAK_MAIL_CAP).collect()
+}
+
+/// Mail young enough to be news, newest first.
+pub fn recent_mail(store: &Store, clock: &Clock) -> Vec<KnowledgeItem> {
     mail_between(store, clock.now.saturating_sub(SPEAK_MAIL_WITHIN_SECS), clock.now.saturating_add(3600), QUERY_LIMIT)
-        .into_iter()
-        .filter(|item| !speak_first::was_spoken(store, &urgent_key(item)))
-        .take(SPEAK_MAIL_CAP)
-        .collect()
+}
+
+/// Longer events are a kind of day ("Office", "On call"), not a meeting.
+const MEETING_AT_MOST_SECS: i64 = 4 * 60 * 60;
+/// How long a meeting counts whose end the calendar didn't say.
+const MEETING_GUESS_SECS: i64 = 60 * 60;
+
+/// Whether the calendar has a meeting now, or one about to start.
+pub fn in_meeting(store: &Store, clock: &Clock) -> bool {
+    events_between(store, clock.now.saturating_sub(MEETING_AT_MOST_SECS), clock.now.saturating_add(120), QUERY_LIMIT).iter().map(Span::from_item).any(|s| {
+        let end = s.end.unwrap_or(s.start.saturating_add(MEETING_GUESS_SECS));
+        !s.all_day && end.saturating_sub(s.start) <= MEETING_AT_MOST_SECS && clock.now < end
+    })
+}
+
+/// How many events, and how many tasks, the morning call names.
+const CALL_NAMES: usize = 3;
+
+/// What Heron says when the owner takes the morning call: the day, what is left of it, and what waits.
+/// Titles are other people's words, so they are cut to one short line each. No model is asked.
+pub fn morning_call(store: &Store, name: &str, clock: &Clock) -> String {
+    let at = |ts: i64, form: &str| Local.timestamp_opt(ts, 0).earliest().map(|t| t.format(form).to_string()).unwrap_or_default();
+    let hello = match clock.minutes {
+        0..=719 => "Good morning",
+        720..=1079 => "Good afternoon",
+        _ => "Good evening",
+    };
+    let mut say = vec![format!("{hello}, it's {name}. Today is {}.", at(clock.now, "%A, %B %-d"))];
+    let events = events_between(store, clock.day_start, clock.day_end.saturating_sub(1), QUERY_LIMIT);
+    let (whole, timed): (Vec<Span>, Vec<Span>) = events.iter().map(Span::from_item).partition(|s| s.all_day);
+    let ahead: Vec<&Span> = timed.iter().filter(|s| s.start >= clock.now).collect();
+    if ahead.is_empty() {
+        say.push(if timed.is_empty() { "Your calendar is clear." } else { "Nothing more is in your calendar today." }.into());
+    } else {
+        let named: Vec<String> = ahead.iter().take(CALL_NAMES).map(|s| format!("{} at {}", spoken(&s.title), at(s.start, "%-I:%M %p"))).collect();
+        let more = ahead.len().saturating_sub(CALL_NAMES);
+        say.push(format!("You have {}{}: {}.", count(ahead.len(), "event"), if ahead.len() == timed.len() { "" } else { " left" }, listed(named, more)));
+    }
+    if !whole.is_empty() {
+        say.push(format!("All day: {}.", listed(whole.iter().take(CALL_NAMES).map(|s| spoken(&s.title)).collect(), whole.len().saturating_sub(CALL_NAMES))));
+    }
+    let tasks = store.list_tasks(Some("open")).unwrap_or_default();
+    let due: Vec<_> = tasks.iter().filter(|t| due_by(t.due.as_deref(), &clock.day)).collect();
+    if !due.is_empty() {
+        let named = due.iter().take(CALL_NAMES).map(|t| spoken(&t.title)).collect();
+        say.push(format!("{} due: {}.", if due.len() == 1 { "1 task is".into() } else { format!("{} tasks are", due.len()) }, listed(named, due.len().saturating_sub(CALL_NAMES))));
+    }
+    // From six in the evening on, which is when most people stop looking.
+    let done = store.finished_jobs(60).unwrap_or_default().iter().filter(|j| j.at >= clock.day_start - 6 * 3600 && j.at <= clock.now).count();
+    if done > 0 {
+        say.push(format!("I finished {} since yesterday evening.", count(done, "job")));
+    }
+    match store.pending_approvals().map(|p| p.len()).unwrap_or(0) {
+        0 => {}
+        1 => say.push("1 thing is waiting for your answer on the screen.".into()),
+        n => say.push(format!("{n} things are waiting for your answer on the screen.")),
+    }
+    say.push("What would you like to start with?".into());
+    say.join(" ")
+}
+
+fn count(n: usize, one: &str) -> String {
+    if n == 1 { format!("1 {one}") } else { format!("{n} {one}s") }
+}
+
+/// "a, b and c", or "a, b, c and 2 more".
+fn listed(mut names: Vec<String>, more: usize) -> String {
+    if more > 0 {
+        names.push(format!("{more} more"));
+    }
+    match names.split_last() {
+        Some((last, rest)) if !rest.is_empty() => format!("{} and {last}", rest.join(", ")),
+        _ => names.join(""),
+    }
 }
 
 /// The once-only key of one mail: the `alerts` fingerprint of its source and reference.

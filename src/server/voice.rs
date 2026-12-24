@@ -363,6 +363,9 @@ pub(super) async fn take_utterance(st: Arc<super::ServerState>, body: Value, tur
     let enrollment = crate::link::current_enrollment(&st.app.store, &st.app.cfg().home);
     let mut routed = crate::link::route_utterance(&st.app.store, &input, enrollment.as_ref(), now, link, crate::link::verdict::verdict).map_err(utterance_error)?;
     st.app.link.talked(now);
+    if input.manner.call {
+        st.app.rings.on_call(crate::util::now_ts());
+    }
     // On a call a new turn takes the place of the spoken answer still being given. Work typed in that
     // conversation goes on, and this turn is told it is busy.
     if input.manner.call && super::chat::stop_run(&st, &routed.session.id, true).await {

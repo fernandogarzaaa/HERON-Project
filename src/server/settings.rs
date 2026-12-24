@@ -68,6 +68,9 @@ pub(super) async fn get_settings(State(st): super::S) -> super::ApiResult {
         "rule_notices": st.app.policy.rule_notices().into_iter().map(|(rule, notice)| json!({"rule": rule, "notice": notice})).collect::<Vec<_>>(),
         "mcp": st.app.mcp_status, "mcp_changed": st.app.mcp_pending.keys().collect::<Vec<_>>(),
     });
+    for (key, value) in [("call_morning", json!(cfg.agent.call_morning)), ("call_morning_at", json!(cfg.agent.call_morning_at)), ("call_weekends", json!(cfg.agent.call_weekends)), ("call_waiting", json!(cfg.agent.call_waiting)), ("call_mail", json!(cfg.agent.call_mail))] {
+        settings[key] = value;
+    }
     settings["browser_minimized"] = json!(cfg.agent.browser_minimized);
     settings["model_context_limit"] = json!(cfg.agent.model_context_limit);
     settings["handoff_threshold"] = json!(cfg.agent.handoff_threshold);
@@ -118,6 +121,7 @@ pub(crate) fn save_settings(app: &App, body: &Value) -> std::result::Result<bool
     let mode = text("mode").map(|v| Mode::parse(&v)).transpose()?;
     let chosen: &[&str] = if mode.is_some() { &["permissions.mode"] } else { &[] };
     let mut restart_browser = false;
+    let before = app.cfg().agent.clone();
     app.update_config_choosing(ConfigChange::try_edit(|cfg| {
         restart_browser = body.get("browser_visible").and_then(|v| v.as_bool()).is_some_and(|v| v != cfg.agent.browser_visible)
             || body.get("browser_minimized").and_then(|v| v.as_bool()).is_some_and(|v| v != cfg.agent.browser_minimized);
@@ -127,6 +131,7 @@ pub(crate) fn save_settings(app: &App, body: &Value) -> std::result::Result<bool
         // on) cannot both be saved.
         super::voice::check_voice_settings(app, body, &cfg.agent).map_err(|e| anyhow::anyhow!(e.1))
     }).setting_mode(mode), chosen)?;
+    crate::owner_call::settings_changed(&app.store, &before, &app.cfg().agent, &crate::brief::Clock::local_now())?;
     app.policy.set_local_review(app.cfg().agent.local_reviewer);
     // Turning Agent Link off deletes the face and voice templates, so turning it on again starts
     // with enrollment.
@@ -320,6 +325,17 @@ pub(super) fn apply_settings(body: &Value, cfg: &mut Config) -> std::result::Res
     if let Some(v) = body.get("watch_urgent_mail").and_then(|v| v.as_bool()) {
         cfg.agent.watch_urgent_mail = v;
     }
+    if let Some(v) = text("call_morning_at") {
+        if crate::brief::parse_hm(&v).is_none() {
+            return Err(super::bad("call_morning_at must be HH:MM in 24-hour form, such as 08:00."));
+        }
+        cfg.agent.call_morning_at = v;
+    }
+    let on = |k: &str, now: bool| body.get(k).and_then(Value::as_bool).unwrap_or(now);
+    cfg.agent.call_morning = on("call_morning", cfg.agent.call_morning);
+    cfg.agent.call_weekends = on("call_weekends", cfg.agent.call_weekends);
+    cfg.agent.call_waiting = on("call_waiting", cfg.agent.call_waiting);
+    cfg.agent.call_mail = on("call_mail", cfg.agent.call_mail);
     if let Some(v) = text("quiet_hours") {
         if !v.is_empty() && crate::alerts::parse_quiet(&v).is_none() {
             return Err(super::bad("quiet_hours must be empty or HH:MM-HH:MM, such as 22:00-07:00."));

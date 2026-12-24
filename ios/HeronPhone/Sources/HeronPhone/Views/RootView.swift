@@ -26,6 +26,7 @@ public struct RootView: View {
         Group {
             if model.chosen == nil { PairView(model: model) } else { LakeHome(model: model, call: call, page: $page, showsNeeds: $showsNeeds).modifier(Around(model: model)) }
         }
+        .overlay { if let ringing = model.ringing, showsRinging { RingingView(model: model, ringing: ringing) { pickUp(await model.answerRing()) } } }
         .tint(Look.accent)
         .onChange(of: phase, initial: true) { _, now in
             if now == .active { model.resume() } else if now == .background {
@@ -46,8 +47,16 @@ public struct RootView: View {
                 if target.kind == .needs {
                     await model.refresh()
                     showsNeeds = true
+                } else if target.kind == .call || target.kind == .missed {
+                    pickUp(await model.answer(target))
                 } else if target.session != nil { page = .conversation }
             }
+        }
+        .onChange(of: isClear, initial: true) { _, clear in notifier.ringsInApp = clear }
+        .onChange(of: notifier.rang) { _, target in
+            guard target != nil else { return }
+            notifier.rang = nil
+            Task { await model.loadRinging() }
         }
         .onChange(of: model.chosen) {
             call.end(nil)
@@ -62,6 +71,19 @@ public struct RootView: View {
         }
         .modifier(PairQuestion(model: model, offered: $offered))
         .sheet(isPresented: $offersFace) { ApproveSetup(model: model) }
+    }
+
+    /// Nothing covers the lake.
+    private var isClear: Bool { page == nil && !showsNeeds && !offersFace && offered == nil }
+
+    /// Under a sheet the ringing could not be seen, so the notification does it there. Without notifications it waits behind.
+    private var showsRinging: Bool { !call.isOn && !call.isConnecting && !model.asksAI && (isClear || notifier.token == nil) }
+
+    /// The owner took a call: whoever called speaks first.
+    private func pickUp(_ opening: Opening?) {
+        guard let opening else { return }
+        (page, showsNeeds, offersFace) = (nil, false, false)
+        Task { await call.start(opening.agent, opening: opening.text) }
     }
 
     /// Once for each computer, when nothing else is on screen.

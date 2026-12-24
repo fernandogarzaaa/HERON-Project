@@ -24,6 +24,10 @@ What was said is in the conversation "Heard at the desk" in the sidebar.
 A call works best with headphones. Heron takes its own voice out of what the microphone hears, and
 says so on the call when the Mac can't do that.
 
+## Heron can call you
+
+See [heron-calls-you.md](heron-calls-you.md).
+
 ## What a call may do
 
 The same as Talk. The words count as outside content, so every change asks, and only a click on the

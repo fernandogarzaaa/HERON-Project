@@ -240,6 +240,25 @@ public struct Need: Decodable, Equatable, Identifiable, Sendable {
     }
 }
 
+/// An agent calls the owner.
+public struct Ringing: Decodable, Equatable, Identifiable, Sendable {
+    public enum End: String, Sendable { case answered, declined, later }
+
+    public var id: String
+    public var agentId: String
+    public var name: String
+    /// Why it rings, in a few words.
+    public var why: String
+    /// How long it still rings.
+    public var secs: Int
+}
+
+/// What the agent says first when its call is taken. Without a text it says its usual hello.
+public struct Opening: Decodable, Equatable, Sendable {
+    public var agent: String
+    public var text: String
+}
+
 /// One event from the computer. Only the fields its `type` has are set.
 public struct HeronEvent: Decodable, Equatable, Sendable {
     public struct Agent: Decodable, Equatable, Sendable { public var id: String; public var name: String }

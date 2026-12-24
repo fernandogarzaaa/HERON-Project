@@ -80,7 +80,8 @@ final class PhoneCall: AvatarVoice {
 
     // MARK: The call
 
-    func start(_ agent: String) async {
+    /// `opening` is what the agent says first when it was the one who called.
+    func start(_ agent: String, opening: String? = nil) async {
         guard !isOn, !isConnecting, model.mayTalk() else { return }
         (self.agent, isConnecting, isSmall, note, lines, session, hearing, isMuted, hasAnswered, cutIn) = (agent, true, false, nil, [], nil, "", false, false, false)
         defer { isConnecting = false }
@@ -109,7 +110,10 @@ final class PhoneCall: AvatarVoice {
                 self?.endIfQuiet()
             }
         }
-        say("Hi, it's \(name). I'm listening.")
+        let hello = opening.flatMap { $0.isEmpty ? nil : $0 }
+        // It also stays on screen, because it is longer than a hello.
+        if let hello { _ = add(hello, mine: false) }
+        say(hello ?? "Hi, it's \(name). I'm listening.")
         // Nothing can be heard in the demo here, so it goes on with something said for you.
         if ears == nil { takes(HeardPhrase(words: "What are you working on?")) }
     }
