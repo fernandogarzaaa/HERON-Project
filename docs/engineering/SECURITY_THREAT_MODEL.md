@@ -72,6 +72,24 @@ network egress) or T4 (browser subresource interception). Tests:
 `web_fetch_exceptions_require_explicit_true_values`,
 `redirect_cannot_escape_origin_safety_policy`, and `ssrf_guard`.
 
+## Connected apps and plugins
+
+How they work is in [features/plugins.md](../features/plugins.md). What an app returns, the
+descriptions of its tools, and the text of a plugin HERON did not write are outside content: they
+mark the conversation, so every later change or send asks.
+
+One switch loosens this, by the owner's decision of 2026-12-22. It is per app and off at first. With
+it on, a tool the service marks as read-only runs without asking, also after outside content. It is
+offered only for services in HERON's own list, at the listed address, where a look-up asks the owner's
+own account. It applies only to turns the owner typed and to their teams: never in a conversation from
+an outside channel, a schedule, an automation or a turn HERON started, since an email someone else sent
+can set those off, nor in a conversation that holds a credential. It stops when the app's tools change until the owner has looked at them.
+
+What remains: a page with hidden instructions can make an agent put words from the conversation into a
+search in an app that has the switch on. Those words reach that service, in the owner's account. A
+service that marks a tool as read-only when it is not would also be believed; the owner can set any
+tool to Never, or leave the switch off so that each use asks.
+
 ## Chat stream backpressure
 
 Every event from every session, including background runs and Telegram turns, goes onto one
