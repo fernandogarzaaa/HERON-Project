@@ -11,6 +11,7 @@ use sha2::Digest;
 
 const KEY: &str = "phones";
 const PORT: &str = "phones:port";
+const CODE: &str = "phones:code";
 /// How long a pairing code works.
 pub const CODE_SECS: i64 = 300;
 /// Wrong codes before the waiting one is thrown away.
@@ -137,56 +138,55 @@ pub fn set_port(store: &Store, port: u16) -> Result<()> {
     store.kv_set(PORT, &port.to_string())
 }
 
-/// The one pairing code that is waiting to be scanned. Only in memory: it ends with Heron.
-#[derive(Default)]
-pub struct Pairing(Option<Code>);
-
+/// The one pairing code that is waiting to be scanned. Saved, so `heron phone pair` can make one for
+/// a Heron that runs as a service; only its SHA-256 is.
+#[derive(Serialize, Deserialize)]
 struct Code {
     hash: String,
     until: i64,
     tries: u8,
 }
 
-impl Pairing {
-    /// A new code. It replaces the one before it.
-    pub fn start(&mut self, now: i64) -> (String, i64) {
-        let code = crate::server::new_token();
-        let until = now + CODE_SECS;
-        self.0 = Some(Code { hash: hash(&code), until, tries: 0 });
-        (code, until)
-    }
+fn read_code(saved: Option<&str>) -> Option<Code> {
+    serde_json::from_str(saved?).ok()
+}
 
-    pub fn stop(&mut self) {
-        self.0 = None;
-    }
+/// A new code. It replaces the one before it.
+pub fn start_code(store: &Store, now: i64) -> Result<(String, i64)> {
+    let code = crate::server::new_token();
+    let until = now + CODE_SECS;
+    store.kv_set(CODE, &serde_json::to_string(&Code { hash: hash(&code), until, tries: 0 })?)?;
+    Ok((code, until))
+}
 
-    pub fn waiting(&self, now: i64) -> bool {
-        self.0.as_ref().is_some_and(|c| now < c.until)
-    }
+pub fn stop_code(store: &Store) -> Result<()> {
+    store.kv_set(CODE, "")
+}
 
-    /// Whether `code` is the waiting one. A right code is used up, and so is one guessed at too often.
-    pub fn take(&mut self, code: &str, now: i64) -> bool {
-        let Some(waiting) = self.0.as_mut() else { return false };
-        if now >= waiting.until {
-            self.0 = None;
-            return false;
+pub fn code_waits(store: &Store, now: i64) -> bool {
+    read_code(store.kv_get(CODE).as_deref()).is_some_and(|c| now < c.until)
+}
+
+/// Whether `given` is the waiting code. A right code is used up, and so is one guessed at too often.
+pub fn take_code(store: &Store, given: &str, now: i64) -> Result<bool> {
+    let mut right = false;
+    store.kv_update(CODE, |saved| {
+        let Some(mut code) = read_code(saved.as_deref()).filter(|c| now < c.until) else { return String::new() };
+        right = same(&code.hash, &hash(given));
+        code.tries += 1;
+        if right || code.tries >= MAX_TRIES {
+            return String::new();
         }
-        if same(&waiting.hash, &hash(code)) {
-            self.0 = None;
-            return true;
-        }
-        waiting.tries += 1;
-        if waiting.tries >= MAX_TRIES {
-            self.0 = None;
-        }
-        false
-    }
+        serde_json::to_string(&code).unwrap_or_default()
+    })?;
+    Ok(right)
 }
 
 /// Where a phone may find this computer: its name on the local network, then its addresses. A
 /// Tailscale address is among them when Tailscale runs, which is how the phone gets here from away.
-pub fn hosts() -> Vec<String> {
-    let mut hosts: Vec<String> = local_name().into_iter().collect();
+/// `outside` is the name the owner gave a computer that is reached over the internet (`phone_host`).
+pub fn hosts(outside: Option<&str>) -> Vec<String> {
+    let mut hosts: Vec<String> = outside.map(str::to_string).into_iter().chain(local_name()).collect();
     for ip in addresses() {
         if usable(ip) && !hosts.contains(&ip.to_string()) {
             hosts.push(ip.to_string());
@@ -316,27 +316,30 @@ mod tests {
 
     #[test]
     fn a_code_works_once_for_five_minutes_and_not_after_five_guesses() {
-        let mut pairing = Pairing::default();
-        assert!(!pairing.take("", 0), "nothing is waiting");
-        let (code, until) = pairing.start(100);
+        let store = Store::in_memory().unwrap();
+        let start = |now| start_code(&store, now).unwrap();
+        let take = |code: &str, now| take_code(&store, code, now).unwrap();
+        assert!(!take("", 0), "nothing is waiting");
+        let (code, until) = start(100);
         assert_eq!(until, 100 + CODE_SECS);
-        assert!(!pairing.take("wrong", 101));
-        assert!(pairing.take(&code, 102));
-        assert!(!pairing.take(&code, 103), "used up");
+        assert!(!take("wrong", 101));
+        assert!(!store.kv_get(CODE).unwrap().contains(&code), "the code itself is never saved");
+        assert!(take(&code, 102));
+        assert!(!take(&code, 103), "used up");
 
-        let (late, until) = pairing.start(100);
-        assert!(pairing.waiting(until - 1) && !pairing.waiting(until));
-        assert!(!pairing.take(&late, until));
+        let (late, until) = start(100);
+        assert!(code_waits(&store, until - 1) && !code_waits(&store, until));
+        assert!(!take(&late, until));
 
-        let (guessed, _) = pairing.start(100);
+        let (guessed, _) = start(100);
         for _ in 0..MAX_TRIES {
-            assert!(!pairing.take("wrong", 101));
+            assert!(!take("wrong", 101));
         }
-        assert!(!pairing.take(&guessed, 101), "too many guesses end the code");
+        assert!(!take(&guessed, 101), "too many guesses end the code");
 
-        let (old, _) = pairing.start(100);
-        let (new, _) = pairing.start(100);
-        assert!(!pairing.take(&old, 101) && pairing.take(&new, 101), "a new code replaces the old one");
+        let (old, _) = start(100);
+        let (new, _) = start(100);
+        assert!(!take(&old, 101) && take(&new, 101), "a new code replaces the old one");
     }
 
     #[test]
@@ -350,6 +353,7 @@ mod tests {
         for (ip, want) in [("127.0.0.1", false), ("169.254.3.4", false), ("0.0.0.0", false), ("192.168.1.20", true), ("100.101.102.103", true)] {
             assert_eq!(usable(ip.parse().unwrap()), want, "{ip}");
         }
-        assert!(!hosts().iter().any(|h| h.starts_with("127.") || h.starts_with("169.254.")));
+        assert_eq!(hosts(Some("heron.example.com")).first().map(String::as_str), Some("heron.example.com"));
+        assert!(!hosts(None).iter().any(|h| h.starts_with("127.") || h.starts_with("169.254.")));
     }
 }

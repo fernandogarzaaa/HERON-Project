@@ -23,10 +23,9 @@ struct Open {
     task: tokio::task::JoinHandle<()>,
 }
 
-/// The door, and the code waiting to be scanned.
+/// The door phones come in by.
 pub(super) struct Door {
     open: tokio::sync::Mutex<Option<Open>>,
-    pairing: Mutex<phones::Pairing>,
     /// Why the door could not be opened, for the Mac to show.
     problem: Mutex<Option<String>>,
     /// The ids of phones as they are removed, so their open replies end at once.
@@ -35,12 +34,19 @@ pub(super) struct Door {
 
 impl Default for Door {
     fn default() -> Self {
-        Door { open: Default::default(), pairing: Default::default(), problem: Default::default(), gone: tokio::sync::broadcast::channel(16).0 }
+        Door { open: Default::default(), problem: Default::default(), gone: tokio::sync::broadcast::channel(16).0 }
     }
 }
 
-fn pairing(st: &super::ServerState) -> std::sync::MutexGuard<'_, phones::Pairing> {
-    st.phones.pairing.lock().unwrap_or_else(|e| e.into_inner())
+fn code_waits(st: &super::ServerState) -> bool {
+    phones::code_waits(&st.app.store, crate::util::now_ts())
+}
+
+/// How often the door is checked, for a code made by `heron phone pair` or one that ran out.
+const LOOK_EVERY: Duration = Duration::from_secs(3);
+
+fn hosts(st: &super::ServerState) -> Vec<String> {
+    phones::hosts(st.app.cfg().server.phone_host.as_deref())
 }
 
 fn set_problem(st: &super::ServerState, problem: Option<String>) {
@@ -54,9 +60,7 @@ async fn open(st: &Arc<super::ServerState>) -> Result<(u16, String)> {
         return Ok((open.port, open.fingerprint.clone()));
     }
     let any = std::net::Ipv4Addr::UNSPECIFIED;
-    // A phone's key never crosses a network readable, whatever `allow_plain_http` says for the owner's own bind.
-    let server = crate::config::ServerConfig { allow_plain_http: false, ..st.app.cfg().server.clone() };
-    let tls = crate::server_tls::prepare(&server, &st.app.cfg().home, any.into())?.ok_or_else(|| anyhow::anyhow!("HTTPS is not available"))?;
+    let tls = crate::server_tls::prepare_for_phones(&st.app.cfg().server, &st.app.cfg().home)?;
     // Tests are reached from this computer only.
     let bind = if cfg!(test) { std::net::Ipv4Addr::LOCALHOST } else { any };
     let listener = match phones::port(&st.app.store) {
@@ -84,7 +88,7 @@ async fn open(st: &Arc<super::ServerState>) -> Result<(u16, String)> {
 /// Close the door when no phone is paired and no code is waiting.
 async fn close_if_unused(st: &Arc<super::ServerState>) {
     let mut door = st.phones.open.lock().await;
-    let used = phones::list(&st.app.store).is_ok_and(|p| !p.is_empty()) || pairing(st).waiting(crate::util::now_ts());
+    let used = phones::list(&st.app.store).is_ok_and(|p| !p.is_empty()) || code_waits(st);
     if !used {
         if let Some(open) = door.take() {
             open.task.abort();
@@ -92,7 +96,8 @@ async fn close_if_unused(st: &Arc<super::ServerState>) {
     }
 }
 
-/// At startup: open the door again when phones are paired. Heron starts either way.
+/// At startup: open the door again when phones are paired, and from then on whenever a code waits. Heron
+/// starts either way.
 pub(super) async fn resume(st: &Arc<super::ServerState>) {
     let paired = match phones::list(&st.app.store) {
         Ok(phones) => !phones.is_empty(),
@@ -107,6 +112,29 @@ pub(super) async fn resume(st: &Arc<super::ServerState>) {
             set_problem(st, Some(format!("{e:#}")));
         }
     }
+    let watched = Arc::downgrade(st);
+    let mut known = ids(st);
+    tokio::spawn(async move {
+        loop {
+            tokio::time::sleep(LOOK_EVERY).await;
+            let Some(st) = watched.upgrade() else { return };
+            // `heron phone remove` runs in a program of its own.
+            let now = ids(&st);
+            for gone in known.iter().filter(|id| !now.contains(id)) {
+                let _ = st.phones.gone.send(gone.clone());
+            }
+            known = now;
+            if !code_waits(&st) {
+                close_if_unused(&st).await;
+            } else if let Err(e) = open(&st).await {
+                set_problem(&st, Some(format!("{e:#}")));
+            }
+        }
+    });
+}
+
+fn ids(st: &super::ServerState) -> Vec<String> {
+    phones::list(&st.app.store).unwrap_or_default().into_iter().map(|p| p.id).collect()
 }
 
 fn phone_json(p: &Phone) -> Value {
@@ -119,7 +147,7 @@ async fn list_phones(State(st): super::S) -> super::ApiResult {
     let open = st.phones.open.lock().await.as_ref().filter(|o| !o.task.is_finished()).map(|o| (o.port, o.fingerprint.clone()));
     let problem = st.phones.problem.lock().unwrap_or_else(|e| e.into_inner()).clone();
     let list: Vec<Value> = phones::list(&st.app.store)?.iter().map(phone_json).collect();
-    Ok(Json(json!({"on": open.is_some(), "port": open.as_ref().map(|o| o.0), "fingerprint": open.map(|o| o.1), "hosts": phones::hosts(), "pairing": pairing(&st).waiting(crate::util::now_ts()), "problem": problem, "phones": list})))
+    Ok(Json(json!({"on": open.is_some(), "port": open.as_ref().map(|o| o.0), "fingerprint": open.map(|o| o.1), "hosts": hosts(&st), "pairing": code_waits(&st), "problem": problem, "phones": list})))
 }
 
 /// A new code for the phone to scan. It replaces one still waiting.
@@ -127,33 +155,26 @@ async fn start_pairing(State(st): super::S) -> super::ApiResult {
     if phones::list(&st.app.store)?.len() >= phones::MAX_PHONES {
         return Err(super::bad(&format!("{} phones are already paired. Remove one first.", phones::MAX_PHONES)));
     }
-    let hosts = phones::hosts();
+    let hosts = hosts(&st);
     if hosts.is_empty() {
         return Err(super::bad("This computer is not on a network, so a phone can't reach it."));
     }
     // The code comes first, so a door that is about to close for want of use stays open.
-    let (code, until) = pairing(&st).start(crate::util::now_ts());
+    let (code, until) = phones::start_code(&st.app.store, crate::util::now_ts())?;
     let (port, fingerprint) = match open(&st).await {
         Ok(open) => open,
         Err(e) => {
-            pairing(&st).stop();
+            phones::stop_code(&st.app.store)?;
             set_problem(&st, Some(format!("{e:#}")));
             return Err(e.into());
         }
     };
     set_problem(&st, None);
-    let later = Arc::downgrade(&st);
-    tokio::spawn(async move {
-        tokio::time::sleep(Duration::from_secs(phones::CODE_SECS as u64 + 1)).await;
-        if let Some(st) = later.upgrade() {
-            close_if_unused(&st).await;
-        }
-    });
     Ok(Json(json!({"link": phones::link(&hosts, port, &fingerprint, &code), "until": until})))
 }
 
 async fn stop_pairing(State(st): super::S) -> super::ApiResult {
-    pairing(&st).stop();
+    phones::stop_code(&st.app.store)?;
     close_if_unused(&st).await;
     Ok(Json(json!({"ok": true})))
 }
@@ -235,7 +256,7 @@ struct PairBody {
 
 /// Trade the scanned code for a key of the phone's own.
 async fn pair(State(st): super::S, Json(b): Json<PairBody>) -> super::ApiResult {
-    if !pairing(&st).take(&b.code, crate::util::now_ts()) {
+    if !phones::take_code(&st.app.store, &b.code, crate::util::now_ts())? {
         return Err(super::ApiError(StatusCode::UNAUTHORIZED, "This code is no longer good. Show a new one on the Mac and scan it.".into()));
     }
     let (phone, key) = phones::add(&st.app.store, &b.name)?;
@@ -246,7 +267,7 @@ async fn pair(State(st): super::S, Json(b): Json<PairBody>) -> super::ApiResult 
 
 /// Who the phone reached, and every address it may use next time.
 async fn hello(State(st): super::S, axum::Extension(phone): axum::Extension<Phone>) -> super::ApiResult {
-    Ok(Json(json!({"computer": phones::computer_name(), "version": env!("CARGO_PKG_VERSION"), "hosts": phones::hosts(), "phone": phone_json(&phone), "ready": !crate::risk_notice::blocks(&st.app.store)})))
+    Ok(Json(json!({"computer": phones::computer_name(), "version": env!("CARGO_PKG_VERSION"), "hosts": hosts(&st), "phone": phone_json(&phone), "ready": !crate::risk_notice::blocks(&st.app.store)})))
 }
 
 async fn chat(State(st): super::S, Json(body): Json<super::chat::ChatBody>) -> std::result::Result<Response, super::ApiError> {
@@ -339,7 +360,7 @@ mod tests {
         crate::risk_notice::accept_current(&app.store).unwrap();
         let (_, st) = super::super::build(app, "mac-token".into(), true, crate::oauth::ProviderHttp::Live, crate::install::Installs::real());
         // Held open for the test, as a waiting code would.
-        let _ = pairing(&st).start(crate::util::now_ts());
+        phones::start_code(&st.app.store, crate::util::now_ts()).unwrap();
         let (port, _) = open(&st).await.unwrap();
         let pem = std::fs::read(dir.path().join("home/tls/cert.pem")).unwrap();
         let web = reqwest::Client::builder()
@@ -361,7 +382,7 @@ mod tests {
         }
 
         async fn pair(&self) -> Paired<'_> {
-            let (code, _) = pairing(&self.st).start(crate::util::now_ts());
+            let (code, _) = phones::start_code(&self.st.app.store, crate::util::now_ts()).unwrap();
             let made = self.call("POST", "/pair", "", json!({"code": code, "name": "My phone"})).await;
             assert_eq!(made.status(), 200);
             let made: Value = made.json().await.unwrap();
@@ -484,6 +505,34 @@ mod tests {
         resume(&mac.st).await;
         assert_eq!(mac.st.phones.open.lock().await.as_ref().map(|o| (o.port, o.fingerprint.clone())), Some((first.port, first.fingerprint)));
         assert_eq!(phone.send("GET", "/phone", Value::Null).await.status(), 200);
+    }
+
+    /// `heron phone` runs beside the Heron that serves, and only the saved code and list join them.
+    #[tokio::test]
+    async fn the_door_follows_what_another_program_saved() {
+        let mac = mac(vec![], |_| {}).await;
+        let store = &mac.st.app.store;
+        let phone = mac.pair().await;
+        resume(&mac.st).await;
+        let mut stream = phone.send("GET", "/events", Value::Null).await;
+        phones::remove(store, &phone.id).unwrap();
+        let ended = tokio::time::timeout(LOOK_EVERY * 3, async { while let Ok(Some(_)) = stream.chunk().await {} }).await;
+        assert!(ended.is_ok(), "a phone removed elsewhere is put out");
+        let is_open = |want: bool| {
+            let st = mac.st.clone();
+            async move {
+                for _ in 0..100 {
+                    if st.phones.open.lock().await.is_some() == want {
+                        return true;
+                    }
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                }
+                false
+            }
+        };
+        assert!(is_open(false).await, "no phone and no code: the door closes");
+        phones::start_code(store, crate::util::now_ts()).unwrap();
+        assert!(is_open(true).await, "a code made elsewhere opens it");
     }
 
     /// At the Mac everything is allowed here; a phone's message still asks, and is marked as a phone's.

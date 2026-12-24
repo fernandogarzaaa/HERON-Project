@@ -57,6 +57,18 @@ pub fn prepare(server: &crate::config::ServerConfig, home: &Path, ip: IpAddr) ->
     Ok(Some(Tls { acceptor: TlsAcceptor::from(Arc::new(config)), fingerprint }))
 }
 
+/// How the door for phones is served: always HTTPS, because a phone's key never crosses a network
+/// readable, whatever `allow_plain_http` says for the owner's own bind.
+pub fn prepare_for_phones(server: &crate::config::ServerConfig, home: &Path) -> Result<Tls> {
+    let server = crate::config::ServerConfig { allow_plain_http: false, ..server.clone() };
+    prepare(&server, home, std::net::Ipv4Addr::UNSPECIFIED.into())?.context("HTTPS is not available")
+}
+
+/// The fingerprint a phone has to find at the door.
+pub fn phone_fingerprint(server: &crate::config::ServerConfig, home: &Path) -> Result<String> {
+    prepare_for_phones(server, home).map(|t| t.fingerprint)
+}
+
 /// The line `heron serve` prints for pairing a phone.
 pub fn pairing_line(fingerprint: &str) -> String {
     format!("HTTPS is on. To pair your phone, enter this certificate fingerprint (SHA-256) with the address, port and token:\n  {fingerprint}")
