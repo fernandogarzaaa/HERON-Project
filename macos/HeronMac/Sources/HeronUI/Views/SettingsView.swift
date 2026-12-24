@@ -412,6 +412,7 @@ private struct UsageTab: View {
                         }.padding(.horizontal, Spacing.s4).padding(.vertical, 10)
                     }
                 }
+                if let spending = usage.spending { SpendingSection(store: model.settings, spending: spending) }
                 if let axiom = usage.axiom { tokenSaver(axiom) }
             } else {
                 SkeletonRows(count: 3)

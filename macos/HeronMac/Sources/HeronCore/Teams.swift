@@ -4,7 +4,9 @@ import Foundation
 public enum TeamRequest: Sendable, Equatable {
     case teams, team(String)
     case plan([TeamPick])
-    case start(goal: String, [TeamPick], TeamRoles?)
+    case start(goal: String, [TeamPick], TeamRoles?, copy: TeamCopy? = nil)
+    /// One step: a key makes a working account. An empty model lets Heron pick one.
+    case connectKey(String, provider: String, model: String)
     case accounts, addAccount(ModelAccountDraft), removeAccount(String), checkAccount(String)
     case signIn(String, method: String), signInStatus(String), signInCode(String, String), cancelSignIn(String)
     case startSkillCheck(String), skillCheck(String)
@@ -19,12 +21,18 @@ public enum TeamRequest: Sendable, Equatable {
         case .teams: return ("GET", "/teams", nil)
         case .team(let id): return ("GET", team(id), nil)
         case .plan(let picks): return ("POST", "/teams/plan", .object(["members": .array(picks.map(\.json))]))
-        case let .start(goal, picks, roles):
+        case let .start(goal, picks, roles, copy):
             var body: [String: IntelligenceJSON] = ["goal": .string(goal), "members": .array(picks.map(\.json))]
             if let roles { body["roles"] = roles.json }
+            if let copy {
+                body["copy"] = .bool(true)
+                if let folder = copy.folder { body["folder"] = .string(folder) }
+            }
             return ("POST", "/teams", .object(body))
         case .accounts: return ("GET", "/accounts", nil)
         case .addAccount(let draft): return ("POST", "/accounts", draft.json)
+        case let .connectKey(key, provider, model):
+            return ("POST", "/accounts/key", .object(["key": .string(key), "provider": .string(provider), "model": .string(model)]))
         case .removeAccount(let id): return ("DELETE", account(id), nil)
         case .checkAccount(let id): return ("POST", account(id, "/check"), nothing)
         case let .signIn(id, method): return ("POST", account(id, "/login"), .object(["method": .string(method)]))
@@ -35,6 +43,14 @@ public enum TeamRequest: Sendable, Equatable {
         case .skillCheck(let id): return ("GET", account(id, "/skill-check"), nil)
         }
     }
+}
+
+/// A team that works in its own copy of a project, which stays as it is until the owner brings the changes in.
+public struct TeamCopy: Sendable, Equatable {
+    /// A folder in the git project. Nil is Heron's working folder.
+    public var folder: String?
+
+    public init(folder: String? = nil) { self.folder = folder }
 }
 
 /// Who the owner puts on a team: a named agent, or a model account on its own.
@@ -233,6 +249,8 @@ public struct ModelAccounts: Sendable, Equatable, Decodable {
         public var baseUrl: String
         /// Where the owner makes a key. Empty when none is needed.
         public var keyPage: String
+        /// How this provider's keys begin, where that names it for certain. nil from an older core.
+        public var keyStarts: [String]?
     }
     public struct SignInMethod: Sendable, Equatable, Decodable, Identifiable {
         public var id: String
@@ -282,6 +300,15 @@ public struct ModelAccountDraft: Sendable, Equatable {
         if !key.isEmpty { fields["key"] = .string(key) }
         return .object(fields)
     }
+}
+
+/// What came of a key.
+public struct ConnectedKey: Sendable, Equatable, Decodable {
+    /// The account, which has answered once. nil when the owner has to choose one of `models` first.
+    public var account: ModelAccount?
+    public var models: [String]
+    /// Heron had no model before and uses this one now.
+    public var main: Bool
 }
 
 public struct ModelAccountCheck: Sendable, Equatable, Decodable {
@@ -340,10 +367,13 @@ public extension CoreClientProtocol {
     func team(id: String) async throws -> TeamInfo { try await teams(.team(id), as: TeamInfo.self) }
     func planTeam(_ picks: [TeamPick]) async throws -> TeamPlan { try await teams(.plan(picks), as: TeamPlan.self) }
     /// Returns the team chat's id. The run's events arrive on `events(since:)`.
-    func startTeam(goal: String, picks: [TeamPick], roles: TeamRoles?) async throws -> String {
-        try await teams(.start(goal: goal, picks, roles), as: TeamStartAnswer.self).sessionId
+    func startTeam(goal: String, picks: [TeamPick], roles: TeamRoles?, copy: TeamCopy? = nil) async throws -> String {
+        try await teams(.start(goal: goal, picks, roles, copy: copy), as: TeamStartAnswer.self).sessionId
     }
     func modelAccounts() async throws -> ModelAccounts { try await teams(.accounts, as: ModelAccounts.self) }
+    func connectModelKey(_ key: String, provider: String, model: String = "") async throws -> ConnectedKey {
+        try await teams(.connectKey(key, provider: provider, model: model), as: ConnectedKey.self)
+    }
     func checkModelAccount(id: String) async throws -> ModelAccountCheck { try await teams(.checkAccount(id), as: ModelAccountCheck.self) }
     func startModelSignIn(account: String, method: String) async throws -> ModelSignIn { try await teams(.signIn(account, method: method), as: ModelSignIn.self) }
     func modelSignIn(account: String) async throws -> ModelSignIn { try await teams(.signInStatus(account), as: ModelSignIn.self) }

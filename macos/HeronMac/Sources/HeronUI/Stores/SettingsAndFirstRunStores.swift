@@ -167,6 +167,8 @@ public final class SettingsStore {
     public private(set) var usage: UsageReport?
     /// Why the token saver could not be switched, shown under its toggle in Settings › Usage.
     public private(set) var axiomError: String?
+    /// Why the spending limits could not be saved, shown beside their button in Settings › Usage.
+    public private(set) var spendingError: String?
     /// Whether the Rust toolchain a sandboxed command reaches is still the one the owner trusted (`GET /api/toolchain`).
     public private(set) var toolchain: ToolchainStatus?
     /// Why the toolchain could not be read or trusted, in the core's words, shown inline in Settings › Permissions › Sandbox.
@@ -272,6 +274,19 @@ public final class SettingsStore {
             axiomError = nil
         } catch {
             axiomError = describe(error)
+        }
+    }
+
+    // MARK: Spending limits (Settings › Usage)
+
+    func saveSpending(_ draft: SpendingDraft) async {
+        do {
+            usage = try await client.setSpending(try draft.change())
+            spendingError = nil
+        } catch let problem as SpendingDraft.Problem {
+            spendingError = problem.sentence
+        } catch {
+            spendingError = describe(error)
         }
     }
 

@@ -298,6 +298,8 @@ td select{padding:4px 8px;border:1px solid var(--line);border-radius:6px;backgro
 .agent form{margin-top:12px}
 .page #t-new{margin-top:20px}
 .src h4+.grid2{margin-top:10px}
+#u-bots td{vertical-align:middle;overflow-wrap:normal}
+#u-bots input{font:inherit;width:100%;max-width:120px;padding:5px 9px;border:1px solid var(--line);border-radius:8px;background:var(--paper);color:var(--ink)}
 .page h3.part{font-size:17px;margin:34px 0 8px}
 .page h3.part+p{color:var(--ink2);margin:0 0 12px;max-width:68ch}
 .empty .offer:last-child{margin-bottom:34px}
@@ -435,7 +437,7 @@ td.m{font:12.5px/1.5 var(--mono)}
   .composer form:has(#add:not([hidden])) textarea{flex-basis:100%}
   .composer form:has(#add:not([hidden])) #attach{display:none}
   .waits .link{min-height:32px}
-  .composer textarea,.field input,.field select,.field textarea,.inline input,.inline select{font-size:16px}
+  .composer textarea,#u-bots input,.field input,.field select,.field textarea,.inline input,.inline select{font-size:16px}
   .col{padding:20px 16px 32px}
   .empty h2{font-size:28px}
   .lake{height:140px;margin-bottom:16px}
@@ -595,6 +597,7 @@ td,.meta,.note,#hint,.usage{font-variant-numeric:tabular-nums}
       <label class="field"><span>What should the team do?</span><textarea id="t-goal" rows="3" placeholder="e.g. Add a dark mode to the site in this folder, with tests"></textarea></label>
       <div role="group" aria-labelledby="t-who"><b id="t-who">Who is on the team</b><div id="t-picks"></div></div>
       <div id="t-roles"></div>
+      <div class="owncopy" id="t-copy"></div>
       <button class="btn" id="t-go">Start the team</button>
       <div class="fail" id="t-err" role="alert" hidden></div>
     </form>
@@ -604,6 +607,18 @@ td,.meta,.note,#hint,.usage{font-variant-numeric:tabular-nums}
     <h3 class="part">Model accounts</h3>
     <p>A subscription you sign in to, or an API key. Heron keeps keys in this computer’s password store and never shows them again.</p>
     <div id="m-list"></div>
+    <form class="src" id="k-add">
+      <h4>Connect with an API key</h4>
+      <p class="st">Paste a key. Heron checks it, picks a good model and tells you when it works.</p>
+      <div class="grid2">
+        <label class="field"><span>Provider</span><select id="k-provider"></select><small id="k-page"></small></label>
+        <label class="field"><span>API key</span><input id="k-key" type="password" autocomplete="off" required></label>
+        <label class="field" id="k-model-row" hidden><span>Model</span><select id="k-model"></select><small>Choose the model to use.</small></label>
+      </div>
+      <button class="btn" id="k-go">Connect</button>
+      <div class="st" id="k-note" role="status"></div>
+      <div class="fail" id="k-err" role="alert" hidden></div>
+    </form>
     <form class="src" id="m-add">
       <h4>Add an account</h4>
       <div class="grid2">
@@ -769,8 +784,21 @@ td,.meta,.note,#hint,.usage{font-variant-numeric:tabular-nums}
     <p class="note" id="u-pace"></p>
     <h3>This month by model</h3>
     <div id="u-models"></div>
-    <h3>Your limits</h3>
-    <p class="note">Set a limit and Heron paces itself. With a quarter left it takes fewer steps and keeps answers short. Near the end it uses its cheapest model and stops everything it does on its own. It never refuses to answer you.</p>
+    <h3 id="u-money-title">Spending limits</h3>
+    <p class="note">In US dollars, for models you pay for by use. Heron tells you when 80% of a limit is spent. When all of it is spent, Heron stops and says so, until the next day or month begins or you raise the limit. Subscriptions and models on this computer are not counted and not stopped.</p>
+    <form id="u-money" aria-labelledby="u-money-title">
+      <div class="grid2">
+        <label class="field"><span>Everything, per day</span><input id="u-usd-day" inputmode="decimal" autocomplete="off" placeholder="No limit"></label>
+        <label class="field"><span>Everything, per month</span><input id="u-usd-month" inputmode="decimal" autocomplete="off" placeholder="No limit"></label>
+      </div>
+      <table id="u-bots"><thead><tr><th>Bot</th><th>Spent this month</th><th>Limit per month</th></tr></thead><tbody></tbody></table>
+      <div id="u-prices"></div>
+      <p class="note" id="u-money-note"></p>
+      <button class="btn">Save spending limits</button><span class="saved" id="u-money-saved" role="status"></span>
+      <div class="fail" id="u-money-err" role="alert" hidden></div>
+    </form>
+    <h3>Token limits</h3>
+    <p class="note">Set a limit and Heron paces itself. With a quarter left it takes fewer steps and keeps answers short. Near the end it uses its cheapest model and stops everything it does on its own. A token limit never stops Heron from answering you.</p>
     <div class="grid2">
       <label class="field"><span>Per day</span><input id="u-day" inputmode="numeric" autocomplete="off" placeholder="No limit"><small>Tokens. Leave empty for no limit.</small></label>
       <label class="field"><span>Per month</span><input id="u-month" inputmode="numeric" autocomplete="off" placeholder="No limit"><small>Tokens. Leave empty for no limit.</small></label>
@@ -1242,12 +1270,16 @@ $('#later').onclick = () => { add('next'); input.focus(); };
 // `seen` is what the copy changed. Every button acts on exactly that: Heron refuses when the files changed since.
 let copy = null; const copyNext = { on: false, folder: '' };
 const count = (n, one, many) => n === 1 ? `1 ${one}` : `${n} ${many}`, projectName = c => c.project.split(/[\\/]/).filter(Boolean).pop() || c.project;
+// The choice to work in a copy, kept in `next`.
+function copyChoice(next, note) {
+  const pick = el('label', 'pick'), on = el('input'), words = el('div', '', 'Work in its own copy of a project'), folder = el('input'), field = el('label', 'field');
+  on.type = 'checkbox'; on.checked = next.on; words.append(el('span', '', note)); pick.append(on, words);
+  folder.type = 'text'; folder.placeholder = state.workspace || ''; folder.value = next.folder; folder.oninput = () => { next.folder = folder.value; }; field.append(el('span', '', 'Folder of a git project'), folder); field.hidden = !on.checked;
+  on.onchange = () => { next.on = on.checked; field.hidden = !on.checked; if (on.checked) folder.focus(); }; return [pick, field];
+}
 function renderOwnCopy(box) {
   api('/copies').then(({ copies }) => {
-    const pick = el('label', 'pick'), on = el('input'), words = el('div', '', 'Work in its own copy of a project'), folder = el('input'), field = el('label', 'field');
-    on.type = 'checkbox'; on.checked = copyNext.on; words.append(el('span', '', 'The project stays as it is until you bring the changes in, and several conversations can work on it at once.')); pick.append(on, words);
-    folder.type = 'text'; folder.placeholder = state.workspace || ''; folder.value = copyNext.folder; folder.oninput = () => { copyNext.folder = folder.value; }; field.append(el('span', '', 'Folder of a git project'), folder); field.hidden = !on.checked;
-    on.onchange = () => { copyNext.on = on.checked; field.hidden = !on.checked; if (on.checked) folder.focus(); }; box.append(pick, field);
+    box.append(...copyChoice(copyNext, 'The project stays as it is until you bring the changes in, and several conversations can work on it at once.'));
     if (copies.length) {
       const list = el('ul', 'list'), order = { waiting: 0, working: 1, idle: 2 }; list.setAttribute('aria-label', 'Conversations with a copy');
       for (const c of copies.sort((a, b) => order[a.doing] - order[b.doing])) { const li = el('li'), what = el('div'), open = el('button', 'btn quiet', 'Open'); what.style.flex = '1'; what.append(el('b', '', c.title || 'New conversation'), el('span', '', `${projectName(c)}, ${fmtTime(c.created_at)}`)); what.title = c.path;
@@ -1506,7 +1538,7 @@ async function loadAgents() {
   for (const t of teams.teams) { const open = el('button', 'btn quiet', 'Open'); open.onclick = () => openSession(t.session_id);
     const li = row([el('b', '', t.title || 'Team')], `${{ working: 'Working', waiting: 'Waiting for you', done: 'Finished', stopped: 'Stopped' }[t.status]} · ${t.members.map(m => m.name).join(', ')}`); if (t.status === 'waiting') li.querySelector('.meta').classList.add('due'); li.append(open); list.append(li); }
   if (!teams.teams.length) blank(list, 'No team chats yet. Start one below.');
-  renderAgentRows(); renderAccounts(); renderKinds(); renderPicks(); loadLooks();
+  renderAgentRows(); renderAccounts(); renderKinds(); renderKeyProviders(); renderPicks(); renderTeamCopy(); loadLooks();
 }
 const candidates = () => [...ag.agents.map(a => ({ key: 'agent:' + a.id, pick: { agent: a.id }, name: a.name, note: `${a.model || ag.accounts.find(x => x.id === a.account)?.model || 'its default model'} · ${ag.accounts.find(x => x.id === a.account)?.name || 'Heron’s provider'}` })),
   { key: 'account:' + HERON_MODEL, pick: { account: HERON_MODEL }, name: 'Heron’s model', note: state.model || '' },
@@ -1537,10 +1569,12 @@ async function renderRoles() {
     sel.onchange = () => { ag.roles[role] = Number(sel.value); explain(); }; explain(); const td = el('td'); td.append(sel); tr.append(who, td, why); tb.append(tr); }
   t.append(tb); box.append(t, el('p', 'note', `Heron chose from published scores (read on ${plan.benchmarks_read}) and its own check, and keeps the reviewer apart from the builder. You can change any role.`));
 }
+const teamCopy = { on: false, folder: '' };
+function renderTeamCopy() { $('#t-copy').replaceChildren(...copyChoice(teamCopy, 'All its bots share the copy. The project stays as it is until you bring the changes in.')); }
 $('#t-new').onsubmit = async e => { e.preventDefault(); const goal = $('#t-goal').value.trim(), err = $('#t-err'); say(err, ''); if (!goal) { say(err, 'Say what the team should do.'); $('#t-goal').focus(); return; }
   if (busy && !team) { say(err, 'Heron is still replying in another conversation. Stop it first, or wait.'); return; }
   $('#t-go').disabled = true;
-  try { const r = await api('/teams', { method: 'POST', body: { goal, members: chosen(), ...(ag.roles ? { roles: ag.roles } : {}) } }); $('#t-goal').value = ''; await openSession(r.session_id); }
+  try { const r = await api('/teams', { method: 'POST', body: { goal, members: chosen(), ...(ag.roles ? { roles: ag.roles } : {}), ...(teamCopy.on ? { copy: true, folder: teamCopy.folder.trim() || null } : {}) } }); $('#t-goal').value = ''; teamCopy.on = false; renderTeamCopy(); await openSession(r.session_id); }
   catch (er) { say(err, er.message === 'risk_notice_not_accepted' ? 'Accept Heron’s risk notice first.' : er.message); } finally { $('#t-go').disabled = false; } };
 const senses = a => a.senses && [{ yes: 'Sees pictures', no: 'Can’t see pictures', maybe: 'May see pictures' }[a.senses.see], a.senses.hear === 'yes' ? 'hears recordings' : 'reads what recordings say'].join(', ');
 function renderAgentRows() {
@@ -1600,6 +1634,20 @@ function kindChanged() {
   const page = $('#m-key-page'); page.replaceChildren(); if (p?.key_page) { const a = el('a', '', 'Get a key'); a.href = p.key_page; a.target = '_blank'; a.rel = 'noopener noreferrer'; page.append(a); }
 }
 $('#m-kind').onchange = kindChanged;
+// One step: the key alone. A key that names its provider picks it in the list.
+function keyChanged() {
+  const p = ag.presets.find(x => x.id === $('#k-provider').value), page = $('#k-page'); page.replaceChildren(); $('#k-model-row').hidden = true; $('#k-model').replaceChildren(); say($('#k-err'), '');
+  if (p) { const a = el('a', '', 'Get a key'); a.href = p.key_page; a.target = '_blank'; a.rel = 'noopener noreferrer'; page.append(a); }
+}
+function renderKeyProviders() { const sel = $('#k-provider'), was = sel.value; sel.replaceChildren(...ag.presets.filter(p => p.key_page).map(p => option(p.id, p.name, was))); if (sel.value !== was) keyChanged(); }
+$('#k-provider').onchange = keyChanged;
+$('#k-key').oninput = () => { const key = $('#k-key').value.trim(), p = ag.presets.find(x => x.key_starts.some(s => key.startsWith(s))); if (p) $('#k-provider').value = p.id; keyChanged(); };
+$('#k-add').onsubmit = async e => { e.preventDefault(); const go = $('#k-go'), note = $('#k-note'), err = $('#k-err'); say(err, ''); go.disabled = true; note.textContent = 'Checking the key…';
+  try {
+    const r = await api('/accounts/key', { method: 'POST', body: { provider: $('#k-provider').value, key: $('#k-key').value, model: $('#k-model').value } }); note.textContent = '';
+    if (!r.account) { if (!r.models.length) throw new Error('This key opens no models.'); $('#k-model').replaceChildren(...r.models.map(m => option(m, m))); $('#k-model-row').hidden = false; $('#k-model').focus(); }
+    else { $('#k-key').value = ''; keyChanged(); await loadAgents(); note.textContent = `${r.account.name} works, with ${r.account.model}.` + (r.main ? ' Heron uses it from now on.' : ''); if (r.main) refreshState().catch(() => {}); }
+  } catch (er) { note.textContent = ''; say(err, er.message); } go.disabled = false; };
 $('#m-add').onsubmit = async e => { e.preventDefault(); const err = $('#m-err'); say(err, ''); const [kind, id] = $('#m-kind').value.split(':'), p = ag.presets.find(x => x.id === id) || { provider: 'http' };
   const body = { name: $('#m-name').value.trim() || $('#m-kind').selectedOptions[0].textContent.replace(/ \(.*/, ''), provider: kind === 'cli' ? id : p.provider, model: $('#m-model').value.trim(), base_url: kind === 'cli' ? '' : $('#m-url').value.trim(), separate_login: $('#m-separate').checked, ...(kind === 'key' && $('#m-key').value ? { key: $('#m-key').value } : {}) };
   try { await api('/accounts', { method: 'POST', body }); for (const f of ['name', 'model', 'key']) $('#m-' + f).value = ''; ag.picked = null; await loadAgents(); } catch (er) { say(err, er.message); } };
@@ -1879,15 +1927,37 @@ $('#rem-watch').onclick = () => { $('#rem-what').value = 'Look at the new email.
 const mayText = a => !a ? 'Read only' : a.includes('shell') ? 'May edit files and run commands' : 'May edit files';
 
 const tok = n => n >= 1e6 ? (n / 1e6).toFixed(n >= 1e7 ? 0 : 1).replace(/\.0$/, '') + 'M' : n >= 1e4 ? Math.round(n / 1e3) + 'k' : Number(n).toLocaleString();
+const usd = n => n > 0 && n < .01 ? 'under $0.01' : '$' + n.toFixed(2);
+function renderSpending(m) {
+  const show = n => n === null ? '' : String(n), rows = $('#u-bots tbody'); rows.replaceChildren(); $('#u-usd-day').value = show(m.day_limit); $('#u-usd-month').value = show(m.month_limit);
+  const box = (label, value, data) => { const i = el('input'); i.inputMode = 'decimal'; i.autocomplete = 'off'; i.placeholder = 'No limit'; i.value = value; i.setAttribute('aria-label', label); Object.assign(i.dataset, data); return i; };
+  for (const b of m.bots) { const tr = el('tr'), td = el('td'); td.append(box(`Limit per month for ${b.name}, in dollars`, show(b.limit), { bot: b.id })); tr.append(el('td', '', b.name), el('td', 'n', usd(b.month)), td); rows.append(tr); }
+  const prices = $('#u-prices'), known = Object.fromEntries(m.own_prices.map(p => [p.model, p])), names = [...m.unpriced, ...Object.keys(known)]; prices.replaceChildren();
+  if (names.length) { prices.append(el('p', 'note', 'Heron does not know these models’ prices. Enter what your provider charges for a million tokens. With a limit set, a model without a price does not run.'));
+    for (const name of names) { const g = el('div', 'grid2'); for (const [side, text] of [['input', 'sent to it'], ['output', 'written by it']]) { const f = el('label', 'field'), i = box('', show(known[name]?.[side] ?? null), { model: name, side }); i.removeAttribute('aria-label'); i.placeholder = 'Dollars'; f.append(el('span', '', `${name}, ${text}`), i); g.append(f); } prices.append(g); } }
+  $('#u-money-note').textContent = `Amounts are estimates from the providers’ prices as published on ${new Date(m.prices_read + 'T12:00').toLocaleDateString([], { year: 'numeric', month: 'long', day: 'numeric' })}. Your provider’s bill is what counts, and a reply already being written is finished.` + (m.unpriced_calls ? ` ${m.unpriced_calls} ${m.unpriced_calls === 1 ? 'call' : 'calls'} this month had no known price and ${m.unpriced_calls === 1 ? 'is' : 'are'} left out.` : '');
+}
+// Empty is no limit. A comma counts as the decimal point: many people write amounts that way.
+function dollars(input) { const v = input.value.trim().replace(/^\$/, '').replace(',', '.'); if (!v) return null; if (!/^\d+(\.\d+)?$/.test(v)) { input.focus(); throw new Error('Enter an amount in dollars, such as 20 or 4.50, or leave it empty.'); } return Number(v); }
+$('#u-money').onsubmit = async e => { e.preventDefault(); const err = $('#u-money-err'), saved = $('#u-money-saved'); say(err, ''); saved.textContent = '';
+  try {
+    const body = { day: dollars($('#u-usd-day')), month: dollars($('#u-usd-month')), bots: {}, prices: {} }, typed = {};
+    for (const i of document.querySelectorAll('#u-bots input')) body.bots[i.dataset.bot] = dollars(i);
+    for (const i of document.querySelectorAll('#u-prices input')) (typed[i.dataset.model] ||= {})[i.dataset.side] = dollars(i);
+    for (const [name, p] of Object.entries(typed)) { if ((p.input === null) !== (p.output === null)) throw new Error(`Enter both prices for ${name}, or neither.`); body.prices[name] = p.input === null ? null : p; }
+    await api('/usage/spending', { method: 'POST', body }); await loadUsage(); saved.textContent = 'Saved'; setTimeout(() => { saved.textContent = ''; }, 1800);
+  } catch (er) { say(err, er.message); } };
 async function loadUsage() {
   const u = await api('/usage'), b = u.budget, tiles = $('#u-tiles'); tiles.replaceChildren();
   const tile = (title, big, small, w) => { const t = el('div', 'tile'); t.append(el('h4', '', title), el('b', '', big), el('small', '', small));
     if (w && w.limit) { const m = el('div', 'meter' + (w.left === 0 ? ' out' : w.left / w.limit <= .25 ? ' low' : '')), bar = el('i'); bar.style.width = Math.min(100, Math.round(w.used / w.limit * 100)) + '%'; m.append(bar); m.setAttribute('role', 'progressbar'); m.setAttribute('aria-valuenow', Math.round(w.used / w.limit * 100)); m.setAttribute('aria-label', title + ' used'); t.append(m); }
     tiles.append(t); };
   const win = w => w.limit ? `${tok(w.left)} left of ${tok(w.limit)}` : 'No limit set';
-  tile('Today', tok(b.today.used), win(b.today), b.today);
+  tile('Today', tok(b.today.used), win(b.today), b.today); const m = u.spending;
   tile('This month', tok(b.month.used), win(b.month), b.month);
   tile('Heading for', tok(b.projected_month), b.month.limit ? (b.limit_reached_on ? `Limit reached around ${new Date(b.limit_reached_on + 'T12:00').toLocaleDateString([], { month: 'short', day: 'numeric' })}` : 'Within your monthly limit') : 'by the end of this month, at the recent pace');
+  const paid = (used, limit) => [usd(used), limit === null ? 'estimate' : `of ${usd(limit)} (estimate)`, limit === null ? null : { used, limit: limit || 1, left: Math.max(0, limit - used) }];
+  tile('Spent today', ...paid(m.today, m.day_limit)); tile('Spent this month', ...paid(m.month, m.month_limit)); renderSpending(m);
   if (u.provider && u.provider.credits_bought > 0) tile(u.provider.name + ' credit', '$' + u.provider.credits_left.toFixed(2), `left of $${u.provider.credits_bought.toFixed(2)} bought`, { used: u.provider.credits_used, limit: u.provider.credits_bought, left: u.provider.credits_left });
   else if (u.provider) tile(u.provider.name + ' credit', 'None', 'No credit bought on this account, so only free models will answer.');
   if (u.axiom) { $('#u-axiom').checked = u.axiom.enabled; if (u.axiom.enabled || u.axiom.saved_month > 0) tile('Saved by AXIOM', tok(Math.max(0, u.axiom.saved_month)), `this month, about ${tok(Math.max(0, u.axiom.saved_today))} today (estimate)`); }

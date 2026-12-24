@@ -93,6 +93,7 @@ pub mod slack_bot;
 pub mod snapshot;
 pub mod sources;
 pub mod speech;
+pub mod spending;
 pub mod store;
 pub mod teams_bot;
 pub mod team;

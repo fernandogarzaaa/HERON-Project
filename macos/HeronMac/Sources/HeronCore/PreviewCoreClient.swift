@@ -1367,6 +1367,25 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
             return d.usage
         }
     }
+    public func setSpending(_ change: SpendingChange) async throws -> UsageReport {
+        with { d in
+            guard var spending = d.usage.spending else { return d.usage }
+            spending.dayLimit = change.day
+            spending.monthLimit = change.month
+            for index in spending.bots.indices {
+                if let limit = change.bots[spending.bots[index].id] { spending.bots[index].limit = limit }
+            }
+            for (model, price) in change.prices {
+                spending.ownPrices.removeAll { $0.model == model }
+                if let price {
+                    spending.unpriced.removeAll { $0 == model }
+                    spending.ownPrices.append(Spending.OwnPrice(model: model, input: price.input, output: price.output))
+                }
+            }
+            d.usage.spending = spending
+            return d.usage
+        }
+    }
 
     // MARK: Sandbox
 

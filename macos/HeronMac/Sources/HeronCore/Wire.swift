@@ -785,13 +785,13 @@ public enum CoreWire {
     public static func usage(_ data: Data) throws -> UsageReport {
         struct Window: Decodable { var used: Int }
         struct Budget: Decodable { var month: Window }
-        struct DTO: Decodable { var budget: Budget; var models: [[JSONScalar]]; var axiom: TokenSaver? }
+        struct DTO: Decodable { var budget: Budget; var models: [[JSONScalar]]; var axiom: TokenSaver?; var spending: Spending? }
         let d = try decode(DTO.self, data)
         let rows = d.models.compactMap { m -> UsageDay? in
             guard m.count >= 3, case .string(let name) = m[0], case .int(let input) = m[1], case .int(let output) = m[2] else { return nil }
             return UsageDay(day: "This month", model: name, promptTokens: input, completionTokens: output)
         }
-        return UsageReport(days: rows, monthTokens: d.budget.month.used, axiom: d.axiom)
+        return UsageReport(days: rows, monthTokens: d.budget.month.used, axiom: d.axiom, spending: d.spending)
     }
 
     /// A JSON string or integer, for the core's tuples (`["model", 10, 20, 3]`).

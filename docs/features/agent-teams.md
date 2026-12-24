@@ -15,6 +15,14 @@ A model account is a provider, a model, and a way to pay for it:
   side by side.
 - **An API key**, for the listed providers or any OpenAI-compatible address. The
   key goes to the system's password store and is never shown or sent back.
+  "Connect with an API key" takes the key alone: Heron asks the provider for its
+  models, picks a good one for a middling price, has it answer once, and saves the
+  account. A key that does not work is not saved, and a key that plainly belongs to
+  another provider is not sent. If Heron had no model yet, it uses this one from
+  then on (`POST /api/accounts/key`).
+
+API keys are paid for by use. You can [limit what they may cost](spending-limits.md),
+for each bot and in total.
 
 ## Agents
 
@@ -69,9 +77,11 @@ read it. The whole run is one entry to undo.
 computer stands in, the chat says so, and the bot returns to its own account once
 the limit is over.
 
-**Its own copy of the project.** `POST /api/teams` with `"copy": true` gives the whole
-team one [copy of the project](project-copies.md), so several teams can work at once
-and your files stay as they are. The copy belongs to the team chat: look at the
-changes and bring them in with `heron copy`, using the chat's id. It starts from the
-last commit, and Heron says in the chat when files you have not committed are missing.
+**Its own copy of the project.** Tick "Work in its own copy of a project" when
+you start a team, and pick the project's folder. The whole team gets one
+[copy of the project](project-copies.md), so several teams can work at once and
+your files stay as they are. The copy belongs to the team chat: look at the
+changes there and bring them in, or use `heron copy` with the chat's id. It
+starts from the last commit, and Heron says in the chat when files you have not
+committed are missing.
 If a copy can't be made, the team does not start and you are told why.

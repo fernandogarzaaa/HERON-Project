@@ -1498,11 +1498,14 @@ public struct UsageReport: Sendable, Equatable {
     public var monthTokens: Int
     /// AXIOM, the built-in token saver. nil from a core that came before it.
     public var axiom: TokenSaver?
+    /// Money spent and its limits. nil from a core that came before them.
+    public var spending: Spending?
 
-    public init(days: [UsageDay], monthTokens: Int, axiom: TokenSaver? = nil) {
+    public init(days: [UsageDay], monthTokens: Int, axiom: TokenSaver? = nil, spending: Spending? = nil) {
         self.days = days
         self.monthTokens = monthTokens
         self.axiom = axiom
+        self.spending = spending
     }
 }
 
