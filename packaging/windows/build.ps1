@@ -14,6 +14,8 @@ New-Item -ItemType Directory -Force $out | Out-Null
 Copy-Item "target\release\heron.exe" "$out\Heron.exe"
 Copy-Item "target\release\heron.exe" "$out\heron-cli.exe"
 Copy-Item "LICENSE" "$out\LICENSE.txt"
+Copy-Item "LICENSE-APACHE" "$out\LICENSE-APACHE.txt"
+Copy-Item "THIRD_PARTY_NOTICES.md" "$out\THIRD_PARTY_NOTICES.md"
 Compress-Archive -Path "$out\*" -DestinationPath "dist\Heron-windows-x64.zip"
 Write-Host "Built dist\Heron-windows-x64.zip"
 
