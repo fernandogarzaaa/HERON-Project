@@ -891,7 +891,12 @@ impl Agent {
     pub async fn run_turn(&self, session: &mut Session, input: &str, sink: &EventSink) -> Result<String> {
         let bound = self.on_account(&session.id)?;
         let agent = bound.as_ref().unwrap_or(self);
-        let result = agent.run_turn_here(session, input, sink).await;
+        let result = if self.depth == 0 {
+            let bot = crate::spending::bot_of(&self.store, &session.id, &agent.cfg);
+            crate::spending::as_bot(bot, agent.run_turn_here(session, input, sink)).await
+        } else {
+            agent.run_turn_here(session, input, sink).await
+        };
         if let (0, Err(e)) = (self.depth, &result) {
             // Remembered, so the next piece of work can go to an account that still has room.
             if let Some(until) = crate::accounts::limit_from_error(&format!("{e:#}"), chrono::Local::now()) {
@@ -1095,6 +1100,9 @@ impl Agent {
                 u.cache_creation_tokens += resp.usage.cache_creation_tokens;
                 u.cache_read_tokens += resp.usage.cache_read_tokens;
                 sink(Event::Usage(u.clone()));
+            }
+            for warning in crate::spending::news(&self.store) {
+                sink(Event::Notice(warning));
             }
             let calls = resp.message.tool_calls.clone();
             // A step spent only on loading tools is what AXIOM cost, not work the user asked for.
