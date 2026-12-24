@@ -38,6 +38,7 @@ final class OfficeCanvas: NSView {
     var onPick: (String?) -> Void = { _ in }
     private let picture = SCNView()
     private var tags: [String: OfficeTagView] = [:]
+    private let bubble = OfficeBubbleView()
     private var theme = HeronTheme.resolve(theme: .dusk, accent: .system, isDark: false)
     private var link: CADisplayLink?
     private var last: CFTimeInterval = 0
@@ -59,6 +60,8 @@ final class OfficeCanvas: NSView {
         picture.isPlaying = false
         picture.setAccessibilityElement(false)
         addSubview(picture)
+        bubble.isHidden = true
+        addSubview(bubble)
         NotificationCenter.default.addObserver(self, selector: #selector(visibilityChanged), name: NSWindow.didChangeOcclusionStateNotification, object: nil)
     }
 
@@ -159,6 +162,22 @@ final class OfficeCanvas: NSView {
             view.isHidden = false
             if view.frame != box { view.frame = box }
         }
+        placeBubble(over: all.first { !$0.bubble.isEmpty })
+    }
+
+    /// One agent speaks at a time. Its words are over its name, and over everything else.
+    private func placeBubble(over tag: OfficeStage.Tag?) {
+        guard let tag, let name = tags[tag.id], !name.isHidden else {
+            bubble.isHidden = true
+            return
+        }
+        bubble.show(tag.bubble, theme: theme)
+        let size = bubble.fittingSize, middle = name.frame.midX
+        let x = min(max(4, middle - size.width / 2), max(4, bounds.width - size.width - 4))
+        bubble.frame = CGRect(x: x, y: max(4, name.frame.minY - size.height - 2), width: size.width, height: size.height)
+        bubble.point(at: middle - x)
+        if bubble.isHidden || subviews.last !== bubble { addSubview(bubble) }
+        bubble.isHidden = false
     }
 
     private func addTag(_ id: String) -> OfficeTagView {
@@ -227,7 +246,8 @@ final class OfficeCanvas: NSView {
         let image = NSImage(size: bounds.size)
         image.lockFocusFlipped(true)
         scene.draw(in: bounds, from: .zero, operation: .copy, fraction: 1, respectFlipped: true, hints: nil)
-        for view in tags.values.sorted(by: { $0.frame.minY < $1.frame.minY }) where !view.isHidden {
+        let names: [NSView] = tags.values.sorted { $0.frame.minY < $1.frame.minY }
+        for view in names + [bubble] where !view.isHidden {
             NSGraphicsContext.saveGraphicsState()
             let move = NSAffineTransform()
             move.translateX(by: view.frame.minX, yBy: view.frame.minY)
@@ -237,6 +257,51 @@ final class OfficeCanvas: NSView {
         }
         image.unlockFocus()
         return image
+    }
+}
+
+/// What an agent says to another one, in a speech bubble. It is small talk for the eye, so VoiceOver passes it by and
+/// clicks go through it.
+@MainActor
+final class OfficeBubbleView: NSView {
+    private static let tail: CGFloat = 7
+    private var text = "", words = NSAttributedString(), fits = NSSize.zero, tip: CGFloat = 0
+    private var theme = HeronTheme.resolve(theme: .dusk, accent: .system, isDark: false)
+
+    override var isFlipped: Bool { true }
+    override var fittingSize: NSSize { fits }
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+    func show(_ text: String, theme: HeronTheme) {
+        guard text != self.text || theme != self.theme || fits == .zero else { return }
+        self.text = text
+        self.theme = theme
+        setAccessibilityElement(false)
+        let style = NSMutableParagraphStyle()
+        style.alignment = .center
+        words = NSAttributedString(string: text, attributes: [.font: NSFont.systemFont(ofSize: 13), .foregroundColor: NSColor(theme.surface), .paragraphStyle: style])
+        let box = words.boundingRect(with: NSSize(width: 170, height: 400), options: [.usesLineFragmentOrigin])
+        fits = NSSize(width: box.width.rounded(.up) + 26, height: box.height.rounded(.up) + 16 + Self.tail)
+        needsDisplay = true
+    }
+
+    /// Where the tail points, measured from the left.
+    func point(at x: CGFloat) {
+        let x = min(max(18, x), max(18, fits.width - 18))
+        if x != tip { tip = x; needsDisplay = true }
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        let body = CGRect(x: 0, y: 0, width: bounds.width, height: bounds.height - Self.tail)
+        NSColor(theme.ink).setFill()
+        NSBezierPath(roundedRect: body, xRadius: 14, yRadius: 14).fill()
+        let tail = NSBezierPath()
+        tail.move(to: CGPoint(x: tip - 7, y: body.maxY - 1))
+        tail.line(to: CGPoint(x: tip, y: bounds.maxY))
+        tail.line(to: CGPoint(x: tip + 7, y: body.maxY - 1))
+        tail.close()
+        tail.fill()
+        words.draw(with: body.insetBy(dx: 12, dy: 8), options: [.usesLineFragmentOrigin])
     }
 }
 
@@ -281,8 +346,9 @@ final class OfficeTagView: NSView {
         name = NSAttributedString(string: tag.name, attributes: [.font: NSFont.systemFont(ofSize: 12, weight: .semibold), .foregroundColor: NSColor(ink), .paragraphStyle: style])
         let wide = min(180, max(says.size().width, name.size().width).rounded(.up) + 2)
         fits = NSSize(width: wide + 18, height: tag.says.isEmpty ? 23 : 38)
-        let free = tag.state == .listening ? "With the team" : "Free"
-        setAccessibilityLabel("\(tag.name): \(tag.says.isEmpty ? free : tag.says)\(tag.outside ? ". Has read outside content" : "")")
+        // A free agent's line is its title, which alone would not say that it is free.
+        let doing = tag.state == .idle ? (tag.says.isEmpty ? "Free" : "Free. " + tag.says) : tag.says.isEmpty ? "With the team" : tag.says
+        setAccessibilityLabel("\(tag.name): \(doing)\(tag.outside ? ". Has read outside content" : "")")
         needsDisplay = true
     }
 

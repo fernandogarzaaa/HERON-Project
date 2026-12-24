@@ -77,6 +77,7 @@ struct OfficeView: View {
                             .buttonStyle(HButtonStyle(.secondary)).lineLimit(1)
                     }
                 }
+                if agent.saved { character(agent) }
                 if agent.saved {
                     LookEditor(store: store.looks, agent: agent.id, look: agent.look) { look in Task { await store.wear(look) } }
                         .id(agent.id)
@@ -94,6 +95,23 @@ struct OfficeView: View {
         .shadow(color: .black.opacity(0.14), radius: 14, y: 4)
         .accessibilityElement(children: .contain)
         .accessibilityLabel(agent.name)
+    }
+
+    /// What the agent is known for, and how it chats when it is free. Both are for fun and change nothing it may do.
+    private func character(_ agent: OfficeNow.Agent) -> some View {
+        VStack(alignment: .leading, spacing: Spacing.s2) {
+            SectionLabel("Known for")
+            Text(OfficeWords.known(agent.rank)).font(HeronFont.callout).foregroundStyle(theme.ink2).fixedSize(horizontal: false, vertical: true)
+            if let manner = agent.manner {
+                Picker("Small talk", selection: Binding(get: { manner }, set: { new in Task { await store.setManner(new) } })) {
+                    ForEach(OfficeWords.manners, id: \.id) { Text($0.name).tag($0.id) }
+                }
+                .fixedSize()
+                if let failure = store.mannerFailure, failure.agent == agent.id {
+                    Text("That was not saved. \(failure.text)").font(HeronFont.callout).foregroundStyle(theme.danger)
+                }
+            }
+        }
     }
 
     /// The request opens in the same sheet as in the chat, with everything it would do shown before the buttons.

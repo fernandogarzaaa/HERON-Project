@@ -75,11 +75,13 @@ struct TodayView: View {
                        empty: EmptyStateView(title: "Nothing to show yet", text: "Today fills in once Heron has loaded your calendar and tasks.")) {
             let now = Date()
             VStack(alignment: .leading, spacing: Spacing.s5) {
-                LakeView(scene: lake, hour: snapshotMode ? 13 : Calendar.current.component(.hour, from: now), waiting: model.waitingCount > 0)
+                LakeView(scene: lake, hour: snapshotMode ? 13 : Calendar.current.component(.hour, from: now), waiting: model.waitingCount > 0,
+                         day: model.lake.day)
                 VStack(alignment: .leading, spacing: Spacing.s1) {
                     Text(today.greeting(now: now)).font(HeronFont.large).foregroundStyle(theme.ink).accessibilityAddTraits(.isHeader)
                     Text(today.subtitle(now: now)).foregroundStyle(theme.ink2)
                 }
+                if let day = model.lake.day { LakePanel(store: model.lake, day: day) }
                 OffersPanel(model: model)
                 prepCard
                 HStack(alignment: .top, spacing: Spacing.s5) {
@@ -89,6 +91,9 @@ struct TodayView: View {
                 }
             }
         }
+        .task { await model.lake.watch() }
+        // Heron was fishing all along, and now it has one.
+        .onChange(of: model.lake.finished) { if !reduceMotion { lake.catchFish() } }
     }
 
     private var prepCard: some View {

@@ -24,6 +24,8 @@ final class OfficeRoom {
     private(set) var seats: [OfficeSpot] = []
     private(set) var rests: [OfficeSpot] = []
     private(set) var waits: [OfficeSpot] = []
+    /// Where two free agents chat, turned to each other: `coffee`, `pond` and `lounge`. A room can lack some of them.
+    private(set) var chats: [String: [OfficeSpot]] = [:]
     private(set) var blocks: [OfficeBlock] = []
     let paths: OfficePaths
 
@@ -43,6 +45,7 @@ final class OfficeRoom {
         seats = b.seats
         rests = b.rests
         waits = b.waits
+        chats = b.chats
         blocks = b.blocks
         paths = OfficePaths(low: v2(Self.left, Self.back), high: v2(Self.right, front), blocks: b.blocks)
         node.addChildNode(b.shape.node(OfficeLight.clay(night: night, lamps: night ? Builder.lamps.map { v3($0.x, 2.5, $0.y) } : [])))
@@ -182,6 +185,7 @@ final class OfficeRoom {
         let night: Bool, rows: Int, line: Float, front: Float
         let shape = OfficeShape()
         var desks: [Desk] = [], seats: [OfficeSpot] = [], rests: [OfficeSpot] = [], waits: [OfficeSpot] = [], blocks: [OfficeBlock] = []
+        var chats: [String: [OfficeSpot]] = [:]
 
         private var wood: OfficeColor { OfficeColor(night ? 0xA98564 : 0xE7CFAC) }
         private var darkWood: OfficeColor { OfficeColor(night ? 0x86684D : 0xCDAE86) }
@@ -386,6 +390,8 @@ final class OfficeRoom {
             rests.append(.stand(px - 0.15, pz - 1.25, yaw: 0.2))
             rests.append(.stand(left + 0.95, line - 0.5, yaw: 0.6 - quarter))
             rests.append(.stand(-3.1, lz - 0.75, yaw: -1.3))
+            func pair(_ x: Float, _ z: Float) -> [OfficeSpot] { [.stand(x - 0.52, z, yaw: quarter), .stand(x + 0.52, z, yaw: -quarter)] }
+            chats = ["coffee": pair(2.1, back + 1.3), "pond": pair(px + 0.1, pz - 1.35), "lounge": pair(-3.1, lz + 0.1)]
         }
     }
 }

@@ -80,6 +80,7 @@ public final class AppModel {
     /// Agents in video calls.
     public let calls: CallsStore
     public let office: OfficeStore
+    public let lake: LakeStore
     /// How Heron and the agents look.
     public let looks: LooksStore
     /// Sessions other AI tools left unfinished on this Mac.
@@ -189,6 +190,7 @@ public final class AppModel {
         let looks = LooksStore(client: client)
         self.looks = looks
         office = OfficeStore(client: client, looks: looks)
+        lake = LakeStore(client: client, now: now)
         inherit = InheritStore(client: client)
         copies = CopiesStore(client: client)
         phones = PhonesStore(client: client)

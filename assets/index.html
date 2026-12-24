@@ -1121,7 +1121,7 @@ function lake(hour) {
   box.day = (d, art) => liveLake(box, sky, d, art);
   return box;
 }
-// ----- the living lake: the season, the weather and the visitors (GET /api/lake), drawn from shared/HeronAvatar/Lake -----
+// ----- the living lake: the season, the weather and the visitors (GET /api/lake), drawn from shared/HeronLake/Lake -----
 const rgbOf = h => [1, 3, 5].map(i => parseInt(h.slice(i, i + 2), 16)), blend = (a, b, k) => a.map((v, i) => v + (b[i] - v) * k), cssOf = c => `rgb(${c.map(Math.round)})`;
 const lakePath = d => d.replace(/O ?(\S+) (\S+) (\S+) (\S+)/g, (_, x, y, a, b) => `M${x - a} ${y}a${a} ${b} 0 1 0 ${2 * a} 0a${a} ${b} 0 1 0 ${-2 * a} 0Z`);
 // The hour dims a picture, except for a lit window.
@@ -1130,7 +1130,7 @@ const GLOW = '#FFE9C4', lakeArtAt = (shapes, lit) => shapes.map(([c, d, w]) => [
 const lakeDice = (i, k) => { const v = Math.sin(i * 127.1 + k * 311.7) * 43758.5453; return v - Math.floor(v); };
 function liveLake(box, sky, day, art) {
   const put = (name, html) => { $('.' + name, box).innerHTML = html; }, air = art.air[day.weather], land = art.land[day.season], light = art.light[sky], dull = rgbOf(art.dull[sky]), fixed = v => v.toFixed(1), lakeArt = shapes => lakeArtAt(shapes, .3 + .7 * light);
-  // The hour gives the colours, the season tints the land, and the weather greys all of it. LakeDay.swift does the same sums.
+  // The hour gives the colours, the season tints the land, and the weather greys all of it. LakeColors.swift does the same sums.
   box.removeAttribute('style'); const css = getComputedStyle(box), own = name => rgbOf(css.getPropertyValue(name).trim()), tint = (name, k, much) => blend(own(name), rgbOf(land[k]).map(v => v * light), much);
   const now = { sky1: [own('--sky1'), .75], sky2: [own('--sky2'), .65], sun: [own('--sun'), .5], far: [tint('--far', 0, .62), .45], near: [tint('--near', 1, .68), .4], w1: [own('--w1'), .5], w2: [own('--w2'), .4], reed: [tint('--reed', 2, .6), .15] };
   const mixed = Object.fromEntries(Object.entries(now).map(([k, [c, much]]) => [k, blend(c, dull, air.grey * much)])); for (const [k, c] of Object.entries(mixed)) box.style.setProperty('--' + k, cssOf(c));
@@ -2346,7 +2346,7 @@ function officeTalk() {
 }
 function endTalk() { clearTimeout(oTalk?.timer); oTalk = null; }
 function startTalk() {
-  const next = oData.talk; if (!next || oTalk || next.id === oSaid || document.hidden) return;
+  const next = oData.talk; if (!next || oTalk || next.id === oSaid || document.hidden || still.matches) return;
   oSaid = next.id; const talk = oTalk = { ...next, turn: -1, tries: 0 };
   const step = (ms, then) => { talk.timer = setTimeout(() => { if (oTalk === talk && office) then(); }, ms); };
   // They speak once both have arrived, or not at all when the way is too long.

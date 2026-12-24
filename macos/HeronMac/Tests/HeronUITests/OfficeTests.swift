@@ -116,6 +116,92 @@ final class OfficeTests: XCTestCase {
         XCTAssertEqual(model.office.now.hearing(model.agents.voices).agents[3].state, .idle)
     }
 
+    /// Three free agents and a talk between two of them.
+    private func chatting(id: Int = 1) -> OfficeNow {
+        OfficeNow(agents: ["juno", "ada", "mango"].map { OfficeNow.Agent(id: $0, name: $0.capitalized) },
+                  talk: .init(id: id, place: "pond", lines: [.init(agent: "juno", says: "The fish waved at me."), .init(agent: "ada", says: "Wave back!")]))
+    }
+
+    func test_twoFreeAgentsMeetSayOneLineEachAndPart() throws {
+        let stage = OfficeStage(night: false, still: false)
+        let pond = try XCTUnwrap(stage.room.chats["pond"]), now = chatting()
+        stage.update(now)
+        XCTAssertEqual(stage.whereabouts(of: "juno")?.spot, pond[0])
+        XCTAssertEqual(stage.whereabouts(of: "ada")?.spot, pond[1])
+        var said: [String] = []
+        for _ in 0..<(30 * 30) {
+            stage.frame(1 / 30)
+            let bubbles = stage.tags().filter { !$0.bubble.isEmpty }
+            XCTAssertLessThanOrEqual(bubbles.count, 1, "one speaks at a time")
+            if let line = bubbles.first?.bubble, said.last != line {
+                XCTAssertEqual(stage.whereabouts(of: "juno")?.walks, false, "nobody speaks on the way")
+                said.append(line)
+            }
+        }
+        XCTAssertEqual(said, ["The fish waved at me.", "Wave back!"])
+        XCTAssertFalse(pond.contains(try XCTUnwrap(stage.whereabouts(of: "juno")?.spot)), "they go on resting")
+        stage.update(now)
+        XCTAssertNotEqual(stage.whereabouts(of: "juno")?.spot, pond[0], "a talk is shown once")
+    }
+
+    func test_workAndTheOwnerComeBeforeSmallTalk() throws {
+        let stage = OfficeStage(night: false, still: false)
+        let pond = try XCTUnwrap(stage.room.chats["pond"])
+        var now = chatting()
+        stage.update(now)
+        now.agents[0].state = .waiting
+        stage.update(now)
+        XCTAssertTrue(stage.room.waits.contains(try XCTUnwrap(stage.whereabouts(of: "juno")?.spot)))
+        XCTAssertFalse(pond.contains(try XCTUnwrap(stage.whereabouts(of: "ada")?.spot)), "the other one does not wait")
+
+        stage.update(chatting(id: 2))
+        XCTAssertEqual(stage.whereabouts(of: "ada")?.spot, pond[1])
+        stage.select("ada")
+        XCTAssertNotEqual(stage.whereabouts(of: "ada")?.spot, pond[1], "who is chosen turns to the owner")
+
+        let calm = OfficeStage(night: false, still: true)
+        calm.update(chatting())
+        XCTAssertFalse(pond.contains(try XCTUnwrap(calm.whereabouts(of: "juno")?.spot)), "Reduce Motion: nobody walks over")
+    }
+
+    func test_theChatPlacesAreFreeAndCanBeReached() {
+        let room = OfficeRoom(rows: 3, night: false)
+        XCTAssertEqual(Set(room.chats.keys), ["coffee", "pond", "lounge"])
+        for (place, pair) in room.chats {
+            XCTAssertEqual(pair.count, 2)
+            XCTAssertEqual(simd_distance(pair[0].at, pair[1].at), 1.04, accuracy: 0.1, place)
+            for spot in pair {
+                XCTAssertTrue(room.paths.isOpen(spot.at), "\(place) is inside the furniture")
+                XCTAssertFalse(room.paths.way(from: room.waits[0].from, to: spot.from).isEmpty, place)
+            }
+        }
+    }
+
+    func test_ranksAndMannersAreReadAndAMannerIsSaved() async throws {
+        let (client, model) = try await makeModel()
+        let sent = Sent()
+        client.interceptOffice { request in
+            if case .manner = request { await sent.add(request); throw CoreError.failed("disk full") }
+            return Data(#"""
+            {"agents":[{"id":"juno","name":"Juno","look":{},"saved":true,"state":"idle","team":false,"outside":false,"manner":"dry",
+              "rank":{"kind":"email","kind_name":"Email","level":2,"title":"Letter opener","jobs":4,"next":6}}],
+             "board":null,"talk":{"id":7,"place":"coffee","lines":[{"agent":"juno","says":"Hi."},{"agent":"heron","says":"Hello."}]}}
+            """#.utf8)
+        }
+        await model.office.load()
+        let juno = try XCTUnwrap(model.office.now.agents.first)
+        XCTAssertEqual(OfficeWords.tag(juno), "Letter opener")
+        XCTAssertEqual(OfficeWords.known(juno.rank), "Letter opener. Level 2 at email, with 4 finished. 2 more to level 3.")
+        XCTAssertEqual(OfficeWords.known(nil), "New here. The first finished job brings a first level.")
+        XCTAssertEqual(model.office.now.talk?.lines.count, 2)
+        model.office.pickedID = "juno"
+        await model.office.setManner("calm")
+        let asked = await sent.all
+        XCTAssertEqual(asked, [.manner(agent: "juno", "calm")])
+        XCTAssertEqual(model.office.now.agents.first?.manner, "dry", "what was not saved is put back")
+        XCTAssertEqual(model.office.mannerFailure?.agent, "juno")
+    }
+
     func test_reducedMotionPutsEveryoneInPlaceAndThenStaysStill() async throws {
         let (_, model) = try await makeModel()
         await model.office.load()
@@ -154,7 +240,7 @@ final class OfficeTests: XCTestCase {
             case .describe:
                 await sent.add(request)
                 return Data(##"{"look":{"body":"fox","color":"#b5452c","wear":"cape"},"note":"Gold is kept for what waits for you."}"##.utf8)
-            case .wear:
+            case .wear, .manner:
                 await sent.add(request)
                 return Data("{}".utf8)
             }

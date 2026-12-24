@@ -1,5 +1,8 @@
+// Made by scripts/embed-lake.sh from Lake/lake.json. Change that file, not this one.
+enum LakeFile {
+    static let pictures = ###"""
 {
-  "about": "What a season, the weather and the visitors look like on the lake, for the browser, the Mac app and the iPhone app. Run scripts/embed-characters.sh after a change. A shape is [colour, path] or [colour, path, line width]; a path has M L Q C Z, and O x y rx ry for an oval. Pictures stand on the water at 0 0 and face left. No gold and no violet: they mean something else in Heron.",
+  "about": "What a season, the weather and the visitors look like on the lake, for the browser, the Mac app and the iPhone app. Run scripts/embed-lake.sh after a change. A shape is [colour, path] or [colour, path, line width]; a path has M L Q C Z, and O x y rx ry for an oval. Pictures stand on the water at 0 0 and face left. No gold and no violet: they mean something else in Heron.",
   "land": {
     "spring": ["#A9C6A0", "#7FAE78", "#5D8B4E", 0],
     "summer": ["#7FAE8C", "#4F8C62", "#3C7440", 0],
@@ -49,4 +52,6 @@
     "deer": [["#8F6A48", "M-13 -20 L-14 0 M-8 -20 L-7 0 M8 -20 L9 0 M12 -20 L14 0", 2.6], ["#B98A5E", "O 0 -23 16 8"], ["#EFE4D2", "O 2 -18.500 11 3"], ["#F7F0E3", "O 16 -25 3 3.4"], ["#B98A5E", "M-14 -20 L-22 -42 L-14 -43 L-5 -27 Z"], ["#B98A5E", "M-13 -45 L-6 -49 L-9 -42 Z"], ["#B98A5E", "O -20 -43 7 5"], ["#D9BC98", "O -25 -41.500 4 3"], ["#1E2731", "O -28 -42.500 1.3 1.1 O -20 -44.500 1.1 1.1"], ["#8F6A48", "M-17 -47 Q-19 -55 -14 -61 M-17 -53 L-23 -58 M-14 -47 Q-11 -54 -5 -58", 1.8], ["#F7F0E3", "O -5 -26 1.2 1.2 O 1 -27 1.2 1.2 O 7 -26 1.2 1.2"]],
     "owl": [["#8C6E58", "O 0 -9 7 9.500"], ["#E3D2B8", "O -0.500 -7 4.600 6.500"], ["#8C6E58", "O 0 -18 7.500 6.200"], ["#6E5444", "M-7 -21 L-8 -27 L-3 -23 Z M7 -21 L8 -27 L3 -23 Z"], ["#6E5444", "O 6.500 -9 2.500 7"], ["#F7F0E3", "O -3 -18.500 3 3 O 3 -18.500 3 3"], ["#1E2731", "O -3 -18.500 1.500 1.500 O 3 -18.500 1.500 1.500"], ["#D9743A", "M-1.200 -16.500 L1.200 -16.500 L0 -13.800 Z"]]
   }
+}
+"""###
 }

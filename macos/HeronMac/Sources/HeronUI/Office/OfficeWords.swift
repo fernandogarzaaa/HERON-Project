@@ -3,7 +3,7 @@ import HeronCore
 
 /// What the office says about an agent.
 enum OfficeWords {
-    /// The small line above a name. Empty while the agent is free.
+    /// The small line above a name. A free agent has its title there, if it earned one.
     static func tag(_ a: OfficeNow.Agent) -> String {
         switch a.state {
         case .waiting: wants(a)
@@ -13,9 +13,17 @@ enum OfficeWords {
         case .done: "Done"
         case .error: "Stopped by a problem"
         case .listening: a.voice == .listening ? "Listening to you" : ""
-        case .idle: ""
+        case .idle: a.rank?.title ?? ""
         }
     }
+
+    /// What an agent is known for, on its card.
+    static func known(_ rank: OfficeNow.Rank?) -> String {
+        guard let r = rank else { return "New here. The first finished job brings a first level." }
+        return "\(r.title). Level \(r.level) at \(r.kindName.lowercased()), with \(r.jobs) finished. \(max(1, r.next - r.jobs)) more to level \(r.level + 1)."
+    }
+
+    static let manners: [(id: String, name: String)] = [("cheerful", "Cheerful"), ("dry", "Dry"), ("calm", "Calm"), ("curious", "Curious"), ("careful", "Careful")]
 
     /// The sentence on an agent's card.
     static func sentence(_ a: OfficeNow.Agent) -> String {

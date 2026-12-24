@@ -1207,6 +1207,23 @@ use super::voice::MAX_SPEAK_CHARS;
         assert_eq!(h.app.store.kv_get("manner:mango"), None);
     }
 
+    #[test]
+    fn every_app_draws_the_same_lake() {
+        // Git may check text out with other line ends on Windows.
+        let plain = |text: &str| text.replace("\r\n", "\n");
+        let pictures = plain(include_str!("../../shared/HeronLake/Lake/lake.json"));
+        assert!(plain(include_str!("../../shared/HeronLake/Sources/HeronLake/LakeFile.swift")).contains(&pictures), "run scripts/embed-lake.sh");
+        let art: Value = serde_json::from_str(&pictures).unwrap();
+        let has = |part: &str, names: &[&str]| names.iter().all(|n| art[part].get(n).is_some());
+        for part in ["land", "island"] {
+            assert!(has(part, &["spring", "summer", "autumn", "winter", "dry", "rainy"]), "{part}");
+        }
+        assert!(has("air", &["clear", "clouds", "rain", "snow", "fog", "rainbow"]) && has("grown", &["lilies", "lantern", "boat", "hut", "balloon", "rod"]));
+        assert!(has("visitors", &["duck", "duckling", "otter", "turtle", "deer", "owl"]));
+        // Gold means "waiting for you" and violet "outside content", so nothing on the lake wears them.
+        assert!(!pictures.contains("#E3A81C") && !pictures.contains("#8E78C8"));
+    }
+
     #[tokio::test]
     async fn the_lake_follows_the_day_and_the_owners_choices() {
         let h = harness(scripted(vec![]), true, |_| {}).await;

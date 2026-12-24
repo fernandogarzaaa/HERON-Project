@@ -15,6 +15,8 @@ final class OfficeStage {
         var id: String
         var name: String
         var says: String
+        /// What it says to another agent right now. Empty most of the time.
+        var bubble = ""
         var state: OfficeNow.State
         var outside: Bool
         var chosen: Bool
@@ -42,6 +44,17 @@ final class OfficeStage {
     private var base: Float = 24
     private let sun = SCNNode()
     private var confetti: [Bit] = []
+    private var chat: Chat?
+    private var lastTalk: Int?
+
+    /// Two free agents on their way to each other, then talking in turns.
+    private struct Chat {
+        var talk: OfficeNow.Talk
+        var began: Float
+        /// Whose line it is. -1 while they walk, and 2 for the quiet moment after both.
+        var turn = -1
+        var next: Float
+    }
 
     private struct View {
         var yaw: Float = 0.5, pitch: Float = 0.62, zoom: Float = 1
@@ -172,12 +185,17 @@ final class OfficeStage {
             let p: Person
             if let known = people.first(where: { $0.id == agent.id }) {
                 p = known
-                let before = p.agent.state, wasHeard = p.agent.voice != nil
+                let before = p.agent.state, wasHeard = p.agent.voice != nil, knownFor = p.agent.rank
                 p.agent = agent
                 if before != agent.state {
                     p.since = time
                     // Going quiet after speaking is not a finished run.
                     if agent.state == .done && before != .idle && !wasHeard { celebrate(p) }
+                }
+                if let rank = agent.rank, knownFor.map({ $0.kind == rank.kind && $0.level < rank.level }) ?? true {
+                    // A new level is a small party.
+                    celebrate(p)
+                    p.showsOffUntil = time + 3.2
                 }
                 if p.dressed != agent.look {
                     p.dressed = agent.look
@@ -198,6 +216,7 @@ final class OfficeStage {
             place(p)
         }
         if let picked, !people.contains(where: { $0.id == picked }) { select(nil) }
+        followTalk(next.talk)
         room.show(next.board)
         stale = true
     }
@@ -244,6 +263,8 @@ final class OfficeStage {
             if !stands(p, in: room.seats) { send(p, to: free(room.seats, for: p).first ?? desk) }
         } else if isAtDeskWork(state) {
             send(p, to: desk)
+        } else if let spot = chatSpot(of: p) {
+            send(p, to: spot)
         } else if state == .done, p.spot != nil {
             p.movesAt = time + 6
         } else if !stands(p, in: room.rests) {
@@ -257,7 +278,7 @@ final class OfficeStage {
     }
 
     private func rest(_ p: Person) {
-        let open = free(room.rests, for: p).filter { $0 != p.spot }
+        let open = free(room.rests, for: p).filter { $0 != p.spot && !crowds(p, $0) }
         p.movesAt = time + Float.random(in: 22...62)
         guard !open.isEmpty else { return send(p, to: room.desks[p.desk].spot) }
         // The first place is always the same for the same agent.
@@ -285,6 +306,70 @@ final class OfficeStage {
         p.path = path
     }
 
+    // MARK: Small talk
+
+    /// 0 for who speaks first in the talk going on, 1 for who answers, nil for everyone else.
+    private func side(of p: Person) -> Int? { chat?.talk.lines.firstIndex { $0.agent == p.id } }
+
+    /// The place a talk was given, or another when the room has none like it.
+    private func pair(for talk: OfficeNow.Talk) -> [OfficeSpot]? {
+        let pair = room.chats[talk.place] ?? room.chats.min { $0.key < $1.key }?.value
+        return pair?.count == 2 ? pair : nil
+    }
+
+    private func chatSpot(of p: Person) -> OfficeSpot? {
+        guard p.agent.state == .idle, let chat, let side = side(of: p) else { return nil }
+        return pair(for: chat.talk)?[side]
+    }
+
+    /// Whether a spot is too near to two agents who chat.
+    private func crowds(_ p: Person, _ spot: OfficeSpot) -> Bool {
+        guard let chat, side(of: p) == nil else { return false }
+        return pair(for: chat.talk)?.contains { simd_distance($0.at, spot.at) < 1.05 } ?? false
+    }
+
+    private func canChat(_ line: OfficeNow.Talk.Line) -> Bool {
+        people.contains { $0.id == line.agent && $0.agent.state == .idle && $0.agent.voice == nil && $0.id != picked }
+    }
+
+    /// Starts a talk that was not shown yet. One that is going on ends when either of the two has something to do.
+    private func followTalk(_ talk: OfficeNow.Talk?) {
+        if let chat, !chat.talk.lines.allSatisfy(canChat) { endTalk() }
+        guard let talk, chat == nil, !still, talk.id != lastTalk, talk.lines.count == 2, talk.lines.allSatisfy(canChat), pair(for: talk) != nil else { return }
+        lastTalk = talk.id
+        chat = Chat(talk: talk, began: time, next: time)
+        for p in people where side(of: p) != nil { place(p) }
+        for p in people where p.agent.state == .idle && side(of: p) == nil {
+            if let spot = p.spot, stands(p, in: room.rests), crowds(p, spot) { rest(p) }
+        }
+    }
+
+    private func endTalk() {
+        guard let ended = chat else { return }
+        chat = nil
+        for p in people where p.agent.state == .idle && ended.talk.lines.contains(where: { $0.agent == p.id }) { place(p) }
+        stale = true
+    }
+
+    /// They speak once both have arrived, or not at all when the way is too long.
+    private func converse() {
+        guard var c = chat, time >= c.next else { return }
+        if c.turn < 0, people.contains(where: { side(of: $0) != nil && !$0.path.isEmpty }) {
+            if time > c.began + 15 { endTalk() }
+            return
+        }
+        c.turn += 1
+        guard c.turn < 3 else { return endTalk() }
+        c.next = time + (c.turn < 2 ? 2.6 + Float(c.talk.lines[c.turn].says.count) * 0.045 : 0.9)
+        chat = c
+    }
+
+    /// What an agent says to another one right now.
+    private func bubble(of p: Person) -> String {
+        guard let chat, let side = side(of: p), side == chat.turn else { return "" }
+        return chat.talk.lines[side].says
+    }
+
     // MARK: Choosing, and the camera
 
     /// `card` is the share of the view's width the open card covers.
@@ -298,6 +383,8 @@ final class OfficeStage {
             aim.zoom = max(aim.zoom, min(2.1, base / 12))
             aim.shift = Float(card) / 2
         }
+        // Whoever is chosen has the owner's attention now.
+        if let chat, !chat.talk.lines.allSatisfy(canChat) { endTalk() }
         stale = true
     }
 
@@ -387,6 +474,7 @@ final class OfficeStage {
         SCNTransaction.animationDuration = 0
         let speaker = people.first { $0.agent.team && [.working, .thinking, .talking].contains($0.agent.state) }
         for p in people { live(p, dt, speaker) }
+        converse()
         if let picked, let p = people.first(where: { $0.id == picked }) { aim.at = v3(p.at.x, 0.75, p.at.y) }
         let k: Float = still ? 1 : 1 - exp(-5 * dt)
         view.yaw += (aim.yaw - view.yaw) * k
@@ -416,7 +504,8 @@ final class OfficeStage {
 
     private func live(_ p: Person, _ dt: Float, _ speaker: Person?) {
         let state = p.agent.state, free = state == .idle || state == .done
-        if free && !still && p.path.isEmpty && time > p.movesAt && p.id != picked { rest(p) }
+        let chats = side(of: p) != nil
+        if free && !still && !chats && p.path.isEmpty && time > p.movesAt && p.id != picked { rest(p) }
         guard let spot = p.spot else { return }
         var target = spot.yaw, walking = false
         var left = dt * (state == .waiting ? 2.3 : 1.55)
@@ -439,7 +528,8 @@ final class OfficeStage {
             else if pose == .talk && p.agent.team { target = spot.yaw + sin(time * 0.6) * 0.35 }
             else if free && p.id == picked && !spot.sits { target = view.yaw }
             if pose == .type && !spot.sits { pose = .stand }
-            if time < p.showsOffUntil && free { pose = .cheer }
+            if chats { pose = bubble(of: p).isEmpty ? .listen : .talk }
+            else if time < p.showsOffUntil && free { pose = .cheer }
         } else {
             pose = .walk
         }
@@ -505,8 +595,8 @@ final class OfficeStage {
             let at = lens.project(v3(p.at.x, 1.85, p.at.y))
             let point = CGPoint(x: CGFloat((at.x + 1) / 2) * size.width, y: CGFloat((1 - at.y) / 2) * size.height)
             let seen = point.x >= 0 && point.x <= size.width && point.y >= 0 && point.y <= size.height + 40
-            return Tag(id: p.id, name: p.agent.name, says: OfficeWords.tag(p.agent), state: p.agent.state, outside: p.agent.outside,
-                       chosen: p.id == picked, point: seen ? point : nil, near: -at.z)
+            return Tag(id: p.id, name: p.agent.name, says: OfficeWords.tag(p.agent), bubble: bubble(of: p), state: p.agent.state,
+                       outside: p.agent.outside, chosen: p.id == picked, point: seen ? point : nil, near: -at.z)
         }
     }
 

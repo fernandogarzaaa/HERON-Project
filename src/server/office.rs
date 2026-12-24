@@ -33,7 +33,7 @@ const QUIET: Duration = Duration::from_secs(120);
 const TEAM_DAYS: i64 = 2 * 24 * 3600;
 
 /// What the seasons, the weather and the visitors look like, for the page to draw.
-const LAKE_PICTURES: &str = include_str!("../../shared/HeronAvatar/Lake/lake.json");
+const LAKE_PICTURES: &str = include_str!("../../shared/HeronLake/Lake/lake.json");
 
 /// How many characters an office shows (`MAX` in office.js, `OfficeStage.most`).
 const SHOWN: usize = 12;
