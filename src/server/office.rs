@@ -32,6 +32,9 @@ const QUIET: Duration = Duration::from_secs(120);
 /// How far back a team that waits for the owner, or its board, is still shown.
 const TEAM_DAYS: i64 = 2 * 24 * 3600;
 
+/// What the seasons, the weather and the visitors look like, for the page to draw.
+const LAKE_PICTURES: &str = include_str!("../../shared/HeronAvatar/Lake/lake.json");
+
 /// How many characters an office shows (`MAX` in office.js, `OfficeStage.most`).
 const SHOWN: usize = 12;
 
@@ -238,6 +241,10 @@ pub(super) async fn get_lake(State(st): super::S) -> super::ApiResult {
     Ok(Json(crate::lake::now(&st.app.store, &st.app.cfg(), &crate::brief::Clock::local_now(), &going)?))
 }
 
+async fn lake_pictures() -> Response {
+    ([(header::CONTENT_TYPE, "application/json")], LAKE_PICTURES).into_response()
+}
+
 /// Change some of the owner's choices about the lake and the small talk.
 async fn set_lake(State(st): super::S, Json(b): Json<Value>) -> super::ApiResult {
     let mut choices = json!(crate::lake::choices(&st.app.store));
@@ -260,5 +267,5 @@ async fn scene() -> Response {
 }
 
 pub(super) fn routes() -> Router<Arc<super::ServerState>> {
-    Router::new().route("/office", get(get_office)).route("/office/manner/{id}", post(set_manner)).route("/lake", get(get_lake).post(set_lake)).route("/jobs/finished", get(finished)).route("/office/scene.js", get(scene))
+    Router::new().route("/office", get(get_office)).route("/office/manner/{id}", post(set_manner)).route("/lake", get(get_lake).post(set_lake)).route("/lake/pictures", get(lake_pictures)).route("/jobs/finished", get(finished)).route("/office/scene.js", get(scene))
 }

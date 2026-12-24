@@ -176,7 +176,10 @@
       stand(2.05, Z0 + 1.2, 0.4, 'sip'), stand(px + 1.65, pz - 0.25, -Math.PI / 2 + 0.35), stand(-3.0, Z0 + 0.55, 2.7), stand(-3.35, lz + 0.75, -1.9, 'sip'), stand(px - 0.15, pz - 1.25, 0.2), stand(X0 + 0.95, front - 0.5, -Math.PI / 2 + 0.6), stand(-3.1, lz - 0.75, -1.3),
     ];
     const waits = [[0, 0.1], [-0.85, -0.2], [0.85, -0.2], [-0.42, -0.95], [0.42, -0.95], [0, -1.35]].map(([x, z]) => stand(wx + x, wz + z, 0.42));
-    return { group: g, P, desks, seats, idle, waits, block, bounds: { x0: X0, x1: X1, z0: Z0, z1: Z1, h: H }, water, ripples, mat, steam, hands, paper, boardMap };
+    // Two free agents who chat stand here, turned to each other.
+    const pair = (x, z, half = 0.52) => [stand(x - half, z, Math.PI / 2), stand(x + half, z, -Math.PI / 2)];
+    const chats = { coffee: pair(2.1, Z0 + 1.3), pond: pair(px + 0.1, pz - 1.35), lounge: pair(-3.1, lz + 0.1) };
+    return { group: g, P, desks, seats, idle, waits, chats, block, bounds: { x0: X0, x1: X1, z0: Z0, z1: Z1, h: H }, water, ripples, mat, steam, hands, paper, boardMap };
   }
 
   // ---------- walking ----------
@@ -232,6 +235,10 @@
 .o-tag span{max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--muted)}
 .o-tag span:empty{display:none}
 .o-tag b{font-weight:600}
+.o-tag i{position:absolute;bottom:calc(100% + 9px);left:50%;transform:translateX(-50%);width:max-content;max-width:190px;font-style:normal;font-size:14px;line-height:1.3;text-align:center;padding:8px 12px;border-radius:15px;background:var(--ink);color:var(--surface);z-index:2}
+.o-tag i[hidden]{display:none}
+.o-tag i:after{content:'';position:absolute;left:50%;top:calc(100% - 6px);width:10px;height:10px;margin-left:-5px;background:inherit;transform:rotate(45deg);border-radius:0 0 3px}
+.o-tag:has(i:not([hidden])){z-index:3}
 .o-tag[data-state=waiting]{background:var(--talon-soft);border-color:var(--talon);color:var(--talon-ink)}
 .o-tag[data-state=waiting] span{color:inherit}
 .o-tag[data-state=error]{border-color:var(--danger)}
@@ -301,7 +308,7 @@
     }
 
     function person(a) {
-      const p = { id: a.id, spot: null, path: [], state: null, since: 0, x: 0, z: 0, yaw: 0, mood: null, look: null, tag: document.createElement('button') }; p.tag.type = 'button'; p.tag.className = 'o-tag'; p.name = document.createElement('b'); p.says = document.createElement('span'); p.tag.append(p.says, p.name); p.tag.onclick = () => onPick(p.id); tags.append(p.tag);
+      const p = { id: a.id, spot: null, path: [], state: null, since: 0, x: 0, z: 0, yaw: 0, mood: null, look: null, tag: document.createElement('button') }; p.tag.type = 'button'; p.tag.className = 'o-tag'; p.name = document.createElement('b'); p.says = document.createElement('span'); p.bubble = document.createElement('i'); p.bubble.hidden = true; p.tag.append(p.bubble, p.says, p.name); p.tag.onclick = () => onPick(p.id); tags.append(p.tag);
       p.halo = new T.Mesh(new T.RingGeometry(0.36, 0.43, 40), new T.MeshBasicMaterial({ transparent: true, opacity: 0, depthWrite: false })); p.halo.rotation.x = -Math.PI / 2; p.halo.position.y = 0.055; scene.add(p.halo); people.set(a.id, p); return p;
     }
     function dress(p, look, desk) {
@@ -323,6 +330,7 @@
       else if (p.voice && p.spot) { /* speaks or listens where it already is */ }
       else if (p.team && TEAM_WORK.has(st)) { if (!R.seats.includes(p.spot)) send(p, free(R.seats, p)[0] || R.desks[p.desk]); }
       else if (DESK_WORK.has(st)) send(p, R.desks[p.desk]);
+      else if (p.chat) { const s = R.chats[p.chat.place][p.chat.side]; if (p.spot !== s) send(p, s); }
       else if (st === 'done' && p.spot) { p.move = t + 6; }
       else if (!p.spot || !R.idle.includes(p.spot)) rest(p);
     }
@@ -334,20 +342,21 @@
       const used = new Set([...people.values()].map(p => p.desk)); let speaker = null;
       for (const a of shown) {
         const p = people.get(a.id) || person(a); if (p.desk == null || p.desk >= R.desks.length) { p.desk = R.desks.findIndex((_, i) => !used.has(i)); used.add(p.desk); }
-        dress(p, { ...DEFAULT, ...a.look }, p.desk); p.team = a.team || null; p.outside = !!a.outside;
+        dress(p, { ...DEFAULT, ...a.look }, p.desk); p.team = a.team || null; p.chat = a.state === 'idle' ? a.chat || null : null; p.outside = !!a.outside;
         if (p.state !== a.state) { const had = p.state; p.state = a.state; p.since = t; if (a.state === 'done' && had && had !== 'idle' && !p.voice) burst(p); } p.voice = a.voice || null;
         if (p.team && ['working', 'thinking', 'talking'].includes(a.state)) speaker = p;
-        place(p); p.name.textContent = a.name; const says = { working: a.doing || 'Working', thinking: 'Thinking…', talking: a.doing || 'Writing a reply', waiting: a.doing || 'Needs your OK', done: 'Done', listening: a.doing || '', error: a.doing || 'Stopped by a problem' }[a.state] || '';
+        place(p); p.name.textContent = a.name; const says = { working: a.doing || 'Working', thinking: 'Thinking…', talking: a.doing || 'Writing a reply', waiting: a.doing || 'Needs your OK', done: 'Done', listening: a.doing || '', error: a.doing || 'Stopped by a problem' }[a.state] || a.title || '';
         p.says.textContent = says; p.tag.dataset.state = a.state; p.tag.classList.toggle('outside', p.outside); p.tag.classList.toggle('on', p.id === picked); p.tag.setAttribute('aria-label', `${a.name}: ${says || (a.state === 'listening' ? 'With the team' : 'Free')}${p.outside ? '. Has read outside content' : ''}`);
       }
-      people.forEach(p => { p.watch = p.state === 'listening' ? speaker : null; }); drawBoard(R, next.board); dirty = true;
+      people.forEach(p => { p.watch = p.state === 'listening' ? speaker : p.chat ? people.get(p.chat.with) || null : null; p.bubble.hidden = !p.chat?.says; if (p.chat?.says && p.bubble.textContent !== p.chat.says) p.bubble.textContent = p.chat.says; }); drawBoard(R, next.board); dirty = true;
     }
 
     const mood = { working: 'type', thinking: 'think', talking: 'talk', listening: 'listen', waiting: 'wave', error: 'slump', done: 'cheer' };
     function live(p, dt) {
       let kind = mood[p.state] || p.spot?.how || (p.spot?.sit ? 'sit' : 'stand'), walking = false, target = p.spot.yaw;
       if (p.state === 'done' && t - p.since > 4) kind = 'stand';
-      if ((p.state === 'idle' || p.state === 'done') && !still && !p.path.length && t > p.move) rest(p);
+      if ((p.state === 'idle' || p.state === 'done') && !p.chat && !still && !p.path.length && t > p.move) rest(p);
+      if (p.chat && !p.path.length) kind = p.chat.says ? 'talk' : 'listen'; else if (p.cheer > t) kind = 'cheer';
       let left = dt * (p.state === 'waiting' ? 2.3 : 1.55);
       while (p.path.length && left > 0) { const [x, z] = p.path[0], dx = x - p.x, dz = z - p.z, d = Math.hypot(dx, dz); walking = true; if (d > 0.02) target = Math.atan2(dx, dz); if (d <= left) { p.x = x; p.z = z; left -= d; p.path.shift(); } else { p.x += dx / d * left; p.z += dz / d * left; left = 0; } }
       if (!walking && p.watch && p.watch !== p) target = Math.atan2(p.watch.x - p.x, p.watch.z - p.z);
@@ -366,6 +375,9 @@
       for (base = 12; base < 80; base += 0.5) { put(v, base); let ok = true; for (const x of [b.x0, b.x1]) for (const z of [b.z0, b.z1]) for (const y of [-0.3, x === b.x0 || z === b.z0 ? b.h : 0]) { if (x === b.x1 && z === b.z1 && y > 0) continue; corner.set(x, y, z).project(camera); if (Math.abs(corner.x) > 0.96 || corner.y > 0.93 || corner.y < -0.95) ok = false; } if (ok) break; }
       if (!picked) Object.assign(aim, home()); dirty = true;
     }
+    function cheer(id) { const p = people.get(id); if (p && !still) { p.cheer = t + 3.2; burst(p); } dirty = true; }
+    /** Both have arrived and can talk. */
+    const ready = (...ids) => ids.every(id => { const p = people.get(id); return p && p.chat && !p.path.length; });
     function select(id) { picked = id && people.has(id) ? id : null; if (picked) aim.zoom = Math.max(aim.zoom, Math.min(2.1, base / 12)); else { Object.assign(aim, home()); aim.zoom = 1; } people.forEach(p => p.tag.classList.toggle('on', p.id === picked)); dirty = true; }
 
     const v3 = new T.Vector3(), one = new T.Vector3(1, 1, 1), m4 = new T.Matrix4(), q4 = new T.Quaternion(), e3 = new T.Euler();
@@ -405,7 +417,7 @@
     const size = new ResizeObserver(() => { if (R && host.clientWidth) fit(); wake(); }); size.observe(host); off.push(() => size.disconnect());
 
     figures.ready.then(() => { dirty = true; }); update({ agents: [], board: null }); Object.assign(view, aim, still ? {} : { zoom: 0.72, yaw: 0.95 }); wake();
-    return { update, select, frame, resize: fit, get alive() { return !!raf; }, destroy() { alive = false; cancelAnimationFrame(raf); off.forEach(f => f()); [...people.values()].forEach(drop); dispose(scene); env.dispose(); renderer.dispose(); renderer.forceContextLoss(); canvas.remove(); tags.remove(); } };
+    return { update, select, cheer, ready, frame, resize: fit, get alive() { return !!raf; }, destroy() { alive = false; cancelAnimationFrame(raf); off.forEach(f => f()); [...people.values()].forEach(drop); dispose(scene); env.dispose(); renderer.dispose(); renderer.forceContextLoss(); canvas.remove(); tags.remove(); } };
   }
 
   /** One character on a turntable, for choosing a look. Returns { set(look), destroy() }. */
