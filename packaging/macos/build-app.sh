@@ -8,6 +8,7 @@
 #   --unsigned  ad-hoc signature only (Apple silicon needs one to run). No identity, no notarization.
 #   --sign      Developer ID signature with the hardened runtime, then notarize and staple the app
 #               and the DMG. Needs CODESIGN_IDENTITY, ASC_KEY_PATH, ASC_KEY_ID and ASC_ISSUER_ID.
+#               NOTARY_TIMEOUT (default 90m) limits each wait for Apple. See docs/apple-signing.md.
 #   --self-signed  signs the app, heron-cli and Sparkle's code with the one stable self-signed
 #               certificate (CODESIGN_IDENTITY, made by make-signing-cert.sh), hardened runtime and
 #               entitlements as in --sign, but no timestamp and no notarization. The designated
@@ -53,6 +54,11 @@ if [ "$MODE" = sign ]; then
     exit 2
   fi
   [ -f "$ASC_KEY_PATH" ] || { echo "ASC_KEY_PATH ($ASC_KEY_PATH) is not a file" >&2; exit 2; }
+  # Apple notarizes only Developer ID signatures, so any other certificate would fail an hour from now.
+  identities=$(security find-identity -v -p codesigning)
+  matching=$(grep -F -- "$CODESIGN_IDENTITY" <<<"$identities" || true)
+  grep -q '"Developer ID Application: ' <<<"$matching" \
+    || { echo "--sign needs a valid 'Developer ID Application' certificate and its private key in the keychain; CODESIGN_IDENTITY names none" >&2; exit 2; }
 fi
 
 VERSION=$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)
@@ -277,6 +283,18 @@ sign_sparkle() {
   codesign "$@" "$v/Updater.app"
   codesign "$@" "$fw"
 }
+# A Developer ID signature needs Apple's timestamp server, and on a very busy Mac codesign can fail once with
+# errSecInternalComponent and work a moment later. Try again before giving up a long build.
+codesign() {
+  local try
+  case " $* " in *" --timestamp "*) ;; *) command codesign "$@"; return ;; esac
+  for try in 1 2 3 4; do
+    if command codesign "$@"; then return 0; fi
+    echo "codesign failed (try $try of 4)" >&2
+    [ "$try" = 4 ] || sleep $((try * 10))
+  done
+  return 1
+}
 case "$MODE" in
   unsigned)
     # Ad-hoc, so the app runs on Apple silicon. The virtualization entitlement has to be on this
@@ -315,9 +333,30 @@ if [ "$MODE" = selfsigned ]; then
     || { echo "The designated requirement is not certificate-based; grants would not survive an update" >&2; exit 1; }
 fi
 
+# notarize FILE: FILE is a zip, dmg or pkg. notarytool's exit status is not documented, so read the verdict
+# itself, and print Apple's log when it is anything but Accepted.
 notarize() {
-  # $1: a file notarytool accepts (zip, dmg or pkg)
-  xcrun notarytool submit "$1" --key "$ASC_KEY_PATH" --key-id "$ASC_KEY_ID" --issuer "$ASC_ISSUER_ID" --wait
+  local auth=(--key "$ASC_KEY_PATH" --key-id "$ASC_KEY_ID" --issuer "$ASC_ISSUER_ID")
+  local result id status
+  echo "Notarizing $1"
+  result=$(mktemp)
+  xcrun notarytool submit "$1" "${auth[@]}" --wait --timeout "${NOTARY_TIMEOUT:-90m}" \
+    --output-format plist > "$result" || true
+  id=$(plutil -extract id raw -o - "$result" 2>/dev/null || true)
+  status=$(plutil -extract status raw -o - "$result" 2>/dev/null || true)
+  if [ "$status" = Accepted ]; then
+    rm -f "$result"
+    echo "Apple accepted $1 (submission $id)"
+    return 0
+  fi
+  echo "Apple did not accept $1 (status: ${status:-none}, submission: ${id:-none})" >&2
+  cat "$result" >&2
+  rm -f "$result"
+  case "$status" in
+    Invalid|Rejected) xcrun notarytool log "$id" "${auth[@]}" >&2 || true ;;
+    *) [ -z "$id" ] || echo "Apple may still be checking it. The first submissions of a new account can take a day or two; try again later." >&2 ;;
+  esac
+  return 1
 }
 
 # 5. Notarize the app (--sign only), then staple the ticket to it.
@@ -326,6 +365,8 @@ if [ "$MODE" = sign ]; then
   notarize "$ZIP"
   rm -f "$ZIP"
   xcrun stapler staple "$APP"
+  # What Gatekeeper will say on someone else's Mac.
+  spctl --assess --type execute --verbose=2 "$APP"
 fi
 
 # 6. Disk image with the usual "drag the app onto Applications" layout.
@@ -342,6 +383,7 @@ if [ "$MODE" = sign ]; then
   codesign --force --timestamp --sign "$CODESIGN_IDENTITY" "$DMG"
   notarize "$DMG"
   xcrun stapler staple "$DMG"
+  spctl --assess --type open --context context:primary-signature --verbose=2 "$DMG"
 fi
 
 # 7. The Sparkle update archive: the app alone, symlinks kept (Sparkle's recommended ditto form).
