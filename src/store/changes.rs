@@ -63,7 +63,7 @@ pub(crate) const ALREADY_RAN: &str = "It has already run, so it can't be taken b
 
 fn read_row(conn: &Connection, table: RowTable, id: i64) -> Result<Option<RowJson>> {
     let mut st = conn.prepare(&format!("SELECT * FROM {} WHERE id=?", table.name()))?;
-    let names: Vec<String> = st.column_names().into_iter().map(str::to_string).collect();
+    let names: Vec<String> = st.column_names().map(str::to_string).collect();
     let row = st
         .query_row([id], |r| {
             let mut out = Map::new();
@@ -126,7 +126,7 @@ fn row_blocked(conn: &Connection, table: RowTable, id: i64, before: Option<&RowJ
 }
 
 fn write_row(conn: &Connection, table: RowTable, id: i64, row: &RowJson, exists: bool) -> Result<()> {
-    let known: HashSet<String> = conn.prepare(&format!("SELECT * FROM {} LIMIT 0", table.name()))?.column_names().into_iter().map(str::to_string).collect();
+    let known: HashSet<String> = conn.prepare(&format!("SELECT * FROM {} LIMIT 0", table.name()))?.column_names().map(str::to_string).collect();
     let cols: Vec<(&String, Sql)> = row.iter().filter(|(k, _)| k.as_str() != "id" && known.contains(*k)).map(|(k, v)| (k, sql_value(v))).collect();
     let mut values: Vec<Sql> = cols.iter().map(|(_, v)| v.clone()).collect();
     let sql = if exists {

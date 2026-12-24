@@ -68,6 +68,8 @@ public final class AppModel {
     public let tasks: TasksStore
     public let schedules: SchedulesStore
     public let activity: ActivityStore
+    /// What Heron changed, with Undo.
+    public let changes: ChangesStore
     /// Whether Heron looks for work to offer, and from what.
     public let offers: OffersStore
     /// Watching the apps and the screen of this Mac.
@@ -177,6 +179,7 @@ public final class AppModel {
         tasks = TasksStore(client: client, now: now)
         schedules = SchedulesStore(client: client)
         activity = ActivityStore(client: client)
+        changes = ChangesStore(client: client)
         agents = AgentsStore(client: client)
         teams = TeamsStore(client: client)
         calls = CallsStore(client: client)
@@ -608,6 +611,14 @@ public final class AppModel {
     public func go(_ destination: Destination) {
         selection = destination
         Task { await load(destination) }
+    }
+
+    /// Opens the undo timeline, at one job when its run id is given.
+    public func showChanges(run: String? = nil) {
+        changes.run = run
+        if run != nil { changes.onlyUndoable = false }
+        activity.filter = .changes
+        go(.activity)
     }
 
     public func load(_ destination: Destination) async {

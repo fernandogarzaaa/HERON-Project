@@ -86,6 +86,7 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
     private var callsHook: (@Sendable (CallRequest) async throws -> Data?)?
     private var inheritHook: (@Sendable (InheritRequest) async throws -> Data?)?
     private var copiesHook: (@Sendable (CopyRequest) async throws -> Data?)?
+    private var changesHook: (@Sendable (ChangeRequest) async throws -> Data?)?
     private var slowProposal = false
     private var slowDrafts: [Int: IntelligenceExecution] = [:]
     private var slowPending: Set<Int> = []
@@ -335,6 +336,11 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
         lock.withLock { copiesHook = hook }
     }
 
+    /// Tests: answers change-timeline requests before the preview does. Returning nil falls through to it.
+    public func interceptChanges(_ hook: (@Sendable (ChangeRequest) async throws -> Data?)?) {
+        lock.withLock { changesHook = hook }
+    }
+
     /// Tests and proofs: a model proposal answers 202 like a core whose model is slow, and the draft only
     /// appears in the task's executions after `finishSlowProposal()`.
     public func setSlowProposal(_ on: Bool) { lock.withLock { slowProposal = on } }
@@ -415,6 +421,12 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
         if let hook = lock.withLock({ copiesHook }), let data = try await hook(request) { return data }
         guard request == .list else { throw CoreError.failed("The preview has no project copies.") }
         return Data(#"{"copies":[]}"#.utf8)
+    }
+
+    public func changes(_ request: ChangeRequest) async throws -> Data {
+        if let hook = lock.withLock({ changesHook }), let data = try await hook(request) { return data }
+        guard case .list = request else { throw CoreError.failed("The preview has nothing to undo.") }
+        return Data(#"{"changes":[],"next":null}"#.utf8)
     }
 
     public func evolution(_ request: EvolutionRequest) async throws -> Data {
