@@ -26,13 +26,12 @@ final class SpeechCollector: NSObject, AVSpeechSynthesizerDelegate, @unchecked S
         if already { next.resume(throwing: CancellationError()) }
     }
 
-    /// On the main thread, where the synthesizer is at home.
-    func speak(_ text: String) {
+    /// On the main thread, where the synthesizer is at home. The caller builds it, after checking that it may.
+    func speak(_ text: String, with synthesizer: AVSpeechSynthesizer) {
         lock.lock()
         let skip = cancelled || finished
         lock.unlock()
         if skip { return }
-        let synthesizer = AVSpeechSynthesizer()
         synthesizer.delegate = self
         lock.lock()
         self.synthesizer = synthesizer
