@@ -1339,6 +1339,13 @@ impl App {
     /// Publish how a run ended: `done {text, title}` or `error {message, code}`. `run_end` follows
     /// separately, after anything the run still reports (`learned`).
     pub fn publish_outcome(&self, session_id: &str, run_id: &str, outcome: std::result::Result<&str, &anyhow::Error>) {
+        // A job is work, not only an answer. Counted first, so whoever hears `done` finds it counted.
+        if outcome.is_ok() && self.events.did_work(run_id) {
+            let agent = crate::agents::session_agent(&self.store, session_id);
+            if let Err(e) = self.store.finish_job(run_id, session_id, &agent) {
+                eprintln!("heron: could not count a finished job: {e:#}");
+            }
+        }
         let json = match outcome {
             Ok(text) => serde_json::json!({"type": "done", "text": text, "title": self.store.session_title(session_id)}),
             Err(e) => crate::events::error_json(e),

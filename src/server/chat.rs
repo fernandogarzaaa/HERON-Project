@@ -445,6 +445,8 @@ pub(super) enum Turn {
     Phone,
     /// Runs under the `room` policy.
     Spoken,
+    /// Said on a paired phone's call: the `room` policy, held at the phone's ceiling as well.
+    PhoneCall,
     /// Heron, looking after the conversation's pull request (`look_after.rs`).
     PullRequest,
     /// Heron started it by itself: `App::self_started_policy` and a token allowance apply.
@@ -495,13 +497,16 @@ pub(super) async fn run_chat(st: Arc<super::ServerState>, session: Session, mess
 
 /// The turn's policy is built here, after the rules are reloaded.
 pub(super) async fn run_chat_turn(st: Arc<super::ServerState>, mut session: Session, message: String, run_id: String, stage: Arc<Mutex<RunStage>>, turn: Turn) {
-    let spoken = turn == Turn::Spoken;
+    let spoken = matches!(turn, Turn::Spoken | Turn::PhoneCall);
     let sid = session.id.clone();
     // Rules another Heron on this home revoked or added since this one last looked apply from here.
     st.app.reload_rules();
     let mut agent = st.app.agent(Arc::new(WebApprover { state: st.clone(), session_id: sid.clone(), run_id: run_id.clone(), bot: None }));
     if spoken {
         agent.policy = st.app.channel_policy(crate::link::ROOM);
+    }
+    if turn == Turn::PhoneCall {
+        agent.policy.set_mode(crate::permissions::cap_mode(agent.policy.mode(), st.app.channel_policy(crate::permissions::PHONE_CALL).mode()));
     }
     if turn == Turn::Phone {
         st.phones.note_run(&run_id);
@@ -521,7 +526,7 @@ pub(super) async fn run_chat_turn(st: Arc<super::ServerState>, mut session: Sess
     let sink = st.app.sink_for(&sid, &run_id);
     let frame = crate::agent::RunFrame::new(crate::agent::turn_run_id(&run_id), st.app.folder_for(&sid).unwrap_or_else(|_| st.app.workspace.clone()), st.app.store.clone(), sink.clone());
     st.app.snapshot_run(&run_id);
-    let turned = super::inherit::run_turn(&st, &agent, &mut session, &message, &sink, &run_id, matches!(turn, Turn::Typed | Turn::Phone | Turn::Spoken));
+    let turned = super::inherit::run_turn(&st, &agent, &mut session, &message, &sink, &run_id, matches!(turn, Turn::Typed | Turn::Phone | Turn::Spoken | Turn::PhoneCall));
     let outcome = crate::agent::in_run(frame, turned).await;
     if turn == Turn::PullRequest {
         // Before the conversation is free, so nothing written after this can go out with the fix.
@@ -599,15 +604,17 @@ pub(super) async fn approve(State(st): super::S, Json(b): Json<ApproveBody>) -> 
     settle(&st, b)
 }
 
-/// The same from a paired phone: no, or yes to this one call when a phone may allow it.
-pub(super) fn approve_from_phone(st: &Arc<super::ServerState>, b: ApproveBody) -> super::ApiResult {
+/// The same from a paired phone: no, or yes to this one call when a phone may allow it. `confirmed` is
+/// whether the phone proved that its owner was there.
+pub(super) fn approve_from_phone(st: &Arc<super::ServerState>, phone: &crate::phones::Phone, confirmed: bool, b: ApproveBody) -> super::ApiResult {
     if b.decision != "deny" {
         // An id is never reused and its call never changes, so the check still holds when it is taken.
         let call = st.approvals.lock().unwrap().get(&b.id).map(|p| (p.session_id.clone(), p.call.clone()));
         if let Some((sid, call)) = call {
-            if b.decision != "once" || !super::approvals::phone_may_allow(st, &sid, &call) {
-                return Err(super::auth::approve_at_the_mac());
+            if b.decision != "once" {
+                return Err(super::ApiError(StatusCode::FORBIDDEN, "A phone can allow this once. For more, answer at the Mac.".into()));
             }
+            super::approvals::phone_allows(st, phone, confirmed, &sid, &call)?;
         }
     }
     settle(st, b)

@@ -241,6 +241,13 @@ fn router(st: Arc<super::ServerState>) -> Router {
         .route("/phone/push", post(take_push).delete(no_push))
         .route("/today", get(super::watchers::get_today))
         .route("/office", get(super::office::get_office))
+        .route("/jobs/finished", get(super::office::finished))
+        .route("/looks", get(super::looks::list))
+        .route("/looks/{id}", post(super::looks::wear))
+        .route("/looks/{id}/describe", post(super::looks::describe))
+        .route("/voices", get(super::voice::list_voices))
+        .route("/voice/speak", get(super::voice::voice_speak))
+        .route("/voice/utterance", post(utterance))
         .route("/sessions", get(super::chat::list_sessions))
         .route("/sessions/{id}", get(super::chat::get_session))
         .route("/events", get(events))
@@ -294,10 +301,10 @@ async fn pair(State(st): super::S, Json(b): Json<PairBody>) -> super::ApiResult 
     if !phones::take_code(&st.app.store, &b.code, crate::util::now_ts())? {
         return Err(super::ApiError(StatusCode::UNAUTHORIZED, "This code is no longer good. Show a new one on the Mac and scan it.".into()));
     }
-    let (phone, key) = phones::add(&st.app.store, &b.name)?;
+    let (phone, keys) = phones::add(&st.app.store, &b.name)?;
     st.app.store.audit("", "phone.pair", &phone.name, "user-local", &phone.id);
     st.app.events.publish("", "", json!({"type": "phone_paired", "id": phone.id, "name": phone.name}));
-    Ok(Json(json!({"id": phone.id, "key": key, "computer": phones::computer_name()})))
+    Ok(Json(json!({"id": phone.id, "key": keys.key, "approve_key": keys.approve, "computer": phones::computer_name()})))
 }
 
 /// Who the phone reached, and every address it may use next time.
@@ -325,8 +332,19 @@ async fn chat(State(st): super::S, Json(body): Json<super::chat::ChatBody>) -> s
     super::chat::send_message(&st, body, super::chat::Turn::Phone)
 }
 
-async fn approve(State(st): super::S, Json(b): Json<super::chat::ApproveBody>) -> super::ApiResult {
-    super::chat::approve_from_phone(&st, b)
+/// One phrase of a call held on the phone. The microphone is the phone's, so it is never the desk's.
+async fn utterance(State(st): super::S, Json(mut body): Json<Value>) -> std::result::Result<Response, super::ApiError> {
+    body["source"] = json!("talk");
+    super::voice::take_utterance(st, body, super::chat::Turn::PhoneCall).await
+}
+
+/// Whether the phone sent the key it gives out only after its owner's face, finger or passcode.
+fn confirmed(phone: &Phone, headers: &header::HeaderMap) -> bool {
+    headers.get("x-heron-approve").and_then(|v| v.to_str().ok()).is_some_and(|key| phone.confirms(key))
+}
+
+async fn approve(State(st): super::S, axum::Extension(phone): axum::Extension<Phone>, headers: header::HeaderMap, Json(b): Json<super::chat::ApproveBody>) -> super::ApiResult {
+    super::chat::approve_from_phone(&st, &phone, confirmed(&phone, &headers), b)
 }
 
 /// What is waiting for the owner, each with whether the phone may allow it.
@@ -338,15 +356,15 @@ async fn parked(State(st): super::S) -> super::ApiResult {
         .iter()
         .map(|p| {
             let mut v = json!(p);
-            v["phone_may_allow"] = json!(super::approvals::AskedCall::parked(p).is_some_and(|call| super::approvals::phone_may_allow(&st, &p.session_id, &call)));
+            v["phone_may_allow"] = json!(super::approvals::AskedCall::parked(p).is_some_and(|call| super::approvals::paired_phone_may_allow(&st, &p.session_id, &call)));
             v
         })
         .collect();
     Ok(Json(json!(list)))
 }
 
-async fn answer_parked(State(st): super::S, Path(id): Path<i64>, Json(b): Json<Value>) -> super::ApiResult {
-    super::approvals::answer(&st, true, id, &b).await
+async fn answer_parked(State(st): super::S, axum::Extension(phone): axum::Extension<Phone>, headers: header::HeaderMap, Path(id): Path<i64>, Json(b): Json<Value>) -> super::ApiResult {
+    super::approvals::answer(&st, super::approvals::From::Phone(&phone, confirmed(&phone, &headers)), id, &b).await
 }
 
 async fn live(State(st): super::S) -> super::ApiResult {
@@ -355,7 +373,7 @@ async fn live(State(st): super::S) -> super::ApiResult {
         .into_iter()
         .map(|(mut event, call)| {
             let sid = event["session_id"].as_str().unwrap_or_default().to_string();
-            event["phone_may_allow"] = json!(super::approvals::phone_may_allow(&st, &sid, &call));
+            event["phone_may_allow"] = json!(super::approvals::paired_phone_may_allow(&st, &sid, &call));
             event
         })
         .collect();
@@ -397,6 +415,7 @@ mod tests {
         mac: &'a Mac,
         id: String,
         key: String,
+        approve_key: String,
     }
 
     async fn mac(replies: Vec<Message>, tweak: impl FnOnce(&mut Config)) -> Mac {
@@ -437,13 +456,18 @@ mod tests {
             let made = self.call("POST", "/pair", "", json!({"code": code, "name": "My phone"})).await;
             assert_eq!(made.status(), 200);
             let made: Value = made.json().await.unwrap();
-            Paired { mac: self, id: made["id"].as_str().unwrap().into(), key: made["key"].as_str().unwrap().into() }
+            Paired { mac: self, id: made["id"].as_str().unwrap().into(), key: made["key"].as_str().unwrap().into(), approve_key: made["approve_key"].as_str().unwrap().into() }
         }
     }
 
     impl Paired<'_> {
         async fn send(&self, method: &str, path: &str, body: Value) -> reqwest::Response {
             self.mac.call(method, path, &self.key, body).await
+        }
+
+        /// An answer after the owner showed their face.
+        async fn confirm(&self, path: &str, body: Value) -> reqwest::Response {
+            self.mac.web.post(format!("{}{path}", self.mac.base)).header("x-heron-token", &self.key).header("x-heron-approve", &self.approve_key).json(&body).send().await.unwrap()
         }
 
         async fn json(&self, method: &str, path: &str, body: Value) -> Value {
@@ -466,7 +490,7 @@ mod tests {
                     let Some(data) = part.lines().find_map(|l| l.strip_prefix("data:")) else { continue };
                     let event: Value = serde_json::from_str(data.trim()).unwrap();
                     if event["type"] == "approval" {
-                        let said = self.send("POST", "/approve", json!({"id": event["id"], "decision": answer})).await.status().as_u16();
+                        let said = self.confirm("/approve", json!({"id": event["id"], "decision": answer})).await.status().as_u16();
                         answers.push(said);
                         if said != 200 {
                             assert_eq!(self.send("POST", "/approve", json!({"id": event["id"], "decision": "deny"})).await.status(), 200, "a phone may always say no");
@@ -516,7 +540,7 @@ mod tests {
     async fn the_door_serves_a_paired_phone_and_only_what_is_meant_for_one() {
         let mac = mac(vec![], |_| {}).await;
         let phone = mac.pair().await;
-        for path in ["/phone", "/today", "/office", "/sessions", "/approvals", "/approvals/live"] {
+        for path in ["/phone", "/today", "/office", "/jobs/finished", "/looks", "/voices", "/sessions", "/approvals", "/approvals/live"] {
             assert_eq!(phone.send("GET", path, Value::Null).await.status(), 200, "{path}");
             for key in ["", "mac-token", "x"] {
                 assert_eq!(mac.call("GET", path, key, Value::Null).await.status(), 401, "{path} with {key:?}");
@@ -630,7 +654,7 @@ mod tests {
         let _open = phone.send("POST", "/chat", json!({"message": "write a"})).await;
         wait_for("told about the question", || got.lock().unwrap().len() == 1).await;
         let id = phone.json("GET", "/approvals/live", Value::Null).await[0]["id"].clone();
-        phone.json("POST", "/approve", json!({"id": id, "decision": "once"})).await;
+        assert_eq!(phone.confirm("/approve", json!({"id": id, "decision": "once"})).await.status(), 200);
         wait_for("told about the end", || got.lock().unwrap().len() == 2).await;
         let sent = got.lock().unwrap().clone();
         assert!(!json!(sent).to_string().contains("Secret") && !json!(sent).to_string().contains("a.txt"), "only sealed: {sent:?}");
@@ -677,13 +701,31 @@ mod tests {
         assert!(!mac.st.app.workspace.join("b.txt").exists());
     }
 
+    /// The owner decided that their own phone may allow anything, once, when their face was seen.
     #[tokio::test]
-    async fn a_command_asked_for_from_the_phone_is_allowed_only_at_the_mac() {
-        let mac = mac(vec![ScriptedLlm::tool_call("shell", json!({"command": "echo hi > made.txt"})), Message::assistant("It waits.")], |c| c.permissions.mode = "yolo".into()).await;
+    async fn a_command_runs_after_a_confirmed_yes_from_the_phone_and_not_before() {
+        let shell = |to: &str| ScriptedLlm::tool_call("shell", json!({"command": format!("echo hi > {to}")}));
+        let mac = mac(vec![shell("made.txt"), Message::assistant("Done."), shell("more.txt"), Message::assistant("It waits.")], |c| c.permissions.mode = "yolo".into()).await;
         let phone = mac.pair().await;
-        let (events, answers) = phone.chat(json!({"message": "run it"}), "once").await;
-        assert_eq!(answers, [403], "{events:?}");
+        let mut stream = phone.send("POST", "/chat", json!({"message": "run it"})).await;
+        wait_for("it asks", || !mac.st.approvals.lock().unwrap().is_empty()).await;
+        let ask = phone.json("GET", "/approvals/live", Value::Null).await[0].clone();
+        assert_eq!(ask["phone_may_allow"], true);
+        assert!(ask["detail"].as_str().unwrap().contains("echo hi > made.txt") || ask["summary"].as_str().unwrap().contains("echo hi > made.txt"), "the phone shows the command: {ask}");
+        let yes = json!({"id": ask["id"], "decision": "once"});
+        assert_eq!(phone.send("POST", "/approve", yes.clone()).await.status(), 403, "no face, no yes");
         assert!(!mac.st.app.workspace.join("made.txt").exists());
+        assert_eq!(phone.confirm("/approve", yes).await.status(), 200);
+        while let Ok(Some(_)) = stream.chunk().await {}
+        assert!(mac.st.app.workspace.join("made.txt").exists());
+        assert!(mac.st.app.store.audit_log(50).unwrap().iter().any(|r| r.tool == "phone.approve" && r.result.contains("My phone")), "the activity log says which phone");
+
+        // The limit in Settings still stands above any yes.
+        mac.st.app.store.set_channel_ceiling(crate::permissions::PHONE_CALL, "readonly").unwrap();
+        let sid = mac.st.app.store.create_session("job", "schedule").unwrap();
+        let id = mac.st.app.store.park_approval(&sid, "shell", "{\"command\":\"true\"}", "true", "", Effect::ProcessExec.label(), false, "Schedule").unwrap();
+        assert_eq!(phone.json("GET", "/approvals", Value::Null).await[0]["phone_may_allow"], false);
+        assert_eq!(phone.confirm(&format!("/approvals/{id}"), json!({"action": "approve"})).await.status(), 403);
     }
 
     /// A conversation begun at the Mac has the Mac's standing, so a raised phone ceiling does not reach it.
@@ -695,6 +737,32 @@ mod tests {
         let sid = mac.st.app.store.create_session("At the Mac", "user").unwrap();
         let (_, answers) = phone.chat(json!({"message": "write a", "session_id": sid}), "deny").await;
         assert_eq!(answers.len(), 1, "it asked");
+    }
+
+    #[tokio::test]
+    async fn finished_work_is_counted_and_an_answer_alone_is_not() {
+        let mac = mac(vec![write("a.txt"), Message::assistant("Written."), Message::assistant("Hello.")], |_| {}).await;
+        let phone = mac.pair().await;
+        phone.chat(json!({"message": "write a"}), "once").await;
+        phone.chat(json!({"message": "hi"}), "once").await;
+        let jobs = phone.json("GET", "/jobs/finished", Value::Null).await;
+        assert_eq!((jobs["total"].as_i64(), jobs["by_agent"]["heron"].as_i64(), jobs["latest"].as_array().unwrap().len()), (Some(1), Some(1), 1), "{jobs}");
+        assert_eq!(jobs["latest"][0]["agent"], "heron");
+    }
+
+    /// Words said on a call are never the owner's typing, wherever the ceiling for phones stands.
+    #[tokio::test]
+    async fn a_call_from_the_phone_asks_before_it_changes_anything() {
+        let mac = mac(vec![write("a.txt"), Message::assistant("It waits.")], |c| c.permissions.mode = "yolo".into()).await;
+        mac.st.app.store.set_channel_ceiling(crate::permissions::PHONE_CALL, "yolo").unwrap();
+        let phone = mac.pair().await;
+        let said = json!({"text": "write a", "source": "desk", "call": true, "utterance": {"start_ms": 1, "end_ms": 2}, "heron_speaking": false});
+        let mut stream = phone.send("POST", "/voice/utterance", said).await;
+        assert_eq!(stream.status(), 200);
+        let first = String::from_utf8(stream.chunk().await.unwrap().unwrap().to_vec()).unwrap();
+        assert!(first.contains("\"verdict\""), "{first}");
+        wait_for("it asks", || !mac.st.approvals.lock().unwrap().is_empty()).await;
+        assert!(!mac.st.app.workspace.join("a.txt").exists());
     }
 
     #[tokio::test]
@@ -719,12 +787,14 @@ mod tests {
         let command = park("shell", json!({"command": "true"}), Effect::ProcessExec, false);
         let list = phone.json("GET", "/approvals", Value::Null).await;
         let may = |id: i64| list.as_array().unwrap().iter().find(|a| a["id"] == id).unwrap()["phone_may_allow"].as_bool().unwrap();
-        assert_eq!((may(file), may(outside), may(command)), (true, false, false));
-        for id in [outside, command] {
-            assert_eq!(phone.send("POST", &format!("/approvals/{id}"), json!({"action": "approve"})).await.status(), 403);
+        assert_eq!((may(file), may(outside), may(command)), (true, true, true));
+        for id in [file, outside, command] {
+            assert_eq!(phone.send("POST", &format!("/approvals/{id}"), json!({"action": "approve"})).await.status(), 403, "not without the owner's face");
         }
-        phone.json("POST", &format!("/approvals/{file}"), json!({"action": "approve"})).await;
-        assert!(mac.st.app.workspace.join("later.txt").exists());
+        for (id, made) in [(file, "later.txt"), (outside, "outside.txt")] {
+            assert_eq!(phone.confirm(&format!("/approvals/{id}"), json!({"action": "approve"})).await.status(), 200);
+            assert!(mac.st.app.workspace.join(made).exists());
+        }
         assert_eq!(phone.json("POST", &format!("/approvals/{command}"), json!({"action": "dismiss"})).await["dismissed"], true);
     }
 

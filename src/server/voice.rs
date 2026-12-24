@@ -259,6 +259,11 @@ pub(super) async fn link_pause(State(st): super::S, Json(body): Json<Value>) -> 
 /// spoken answer still being given in that conversation is stopped, with what it had said kept.
 /// `interrupted: true` tells the agent its last answer was cut off. Both are read for Talk only.
 pub(super) async fn voice_utterance(State(st): super::S, Json(body): Json<Value>) -> std::result::Result<Response, super::ApiError> {
+    take_utterance(st, body, super::chat::Turn::Spoken).await
+}
+
+/// [`voice_utterance`], for the kind of turn it is.
+pub(super) async fn take_utterance(st: Arc<super::ServerState>, body: Value, turn: super::chat::Turn) -> std::result::Result<Response, super::ApiError> {
     let input = crate::link::parse_utterance(&body).map_err(|e| super::bad(&e))?;
     let link = crate::link::LinkConfig::from_agent(&st.app.cfg().agent);
     if !link.admits(input.source) {
@@ -319,7 +324,7 @@ pub(super) async fn voice_utterance(State(st): super::S, Json(body): Json<Value>
     routed.session.shared = shared;
     routed.session.manner = input.manner;
     let first = json!({"type": "verdict", "verdict": routed.verdict.label(), "reason": routed.verdict.reason(), "session_id": routed.session.id, "agent_id": routed.agent_id});
-    Ok(super::chat::launch_run(&st, routed.session, routed.message, super::chat::Turn::Spoken, Some(first)))
+    Ok(super::chat::launch_run(&st, routed.session, routed.message, turn, Some(first)))
 }
 
 /// The one camera frame a `look_request` asked for: raw JPEG, at most 2 MB, once per id, within 5 s.

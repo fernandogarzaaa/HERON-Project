@@ -17,6 +17,7 @@ mod kv;
 pub mod waiting;
 mod organism;
 mod evolution;
+pub mod finished;
 mod intelligence;
 #[cfg(test)]
 mod invariants;
@@ -568,6 +569,7 @@ impl Store {
 
     fn delete_session_in(tx: &rusqlite::Transaction, id: &str) -> Result<()> {
         tx.execute("UPDATE job_runs SET session_id=NULL WHERE session_id=?", [id])?;
+        tx.execute("UPDATE finished_jobs SET session_id=NULL WHERE session_id=?", [id])?;
         tx.execute("DELETE FROM session_projects WHERE session_id=?", [id])?;
         tx.execute("DELETE FROM sessions WHERE id=?", [id])?;
         for flag in [SessionFlag::Pinned, SessionFlag::Archived] {
@@ -1749,7 +1751,7 @@ mod upgrade_tests {
         let s = Store::in_memory().unwrap();
         let text = shape(&s.db()).join("\n");
         let fingerprint: String = Sha256::digest(text.as_bytes()).iter().take(8).map(|b| format!("{b:02x}")).collect();
-        assert_eq!((SCHEMA_VERSION, fingerprint.as_str()), (15, "a69e518e73316e26"), "the schema is now:\n{text}");
+        assert_eq!((SCHEMA_VERSION, fingerprint.as_str()), (16, "65091a9ec459eab1"), "the schema is now:\n{text}");
     }
 
     fn parked(s: &Store, n: usize) -> i64 {

@@ -175,28 +175,64 @@ impl AskedCall {
 /// Whether another device may allow this call, once: the kind of call must be one a phone may allow,
 /// and the call is decided again under the phone ceiling, so one the ceiling would refuse
 /// (read-only, say) cannot be let through by a tap on the phone.
-pub(super) fn phone_may_allow(st: &super::ServerState, session_id: &str, asked: &AskedCall) -> bool {
-    crate::telegram::remote_approvable(asked.risk, asked.tainted, &asked.args) && {
-        let ctx = st.app.agent(Arc::new(crate::permissions::DenyAll)).tool_ctx(session_id);
-        ctx.tainted.store(asked.tainted, std::sync::atomic::Ordering::SeqCst);
-        let call = crate::permissions::Call { tool: &asked.tool, summary: &asked.summary, effect: asked.risk, read_target: None };
-        !matches!(st.app.channel_policy(crate::permissions::PHONE_CALL).decide(&call, &ctx), crate::permissions::Verdict::Deny(_))
+fn device_may_allow(st: &super::ServerState, session_id: &str, asked: &AskedCall) -> bool {
+    crate::telegram::remote_approvable(asked.risk, asked.tainted, &asked.args) && paired_phone_may_allow(st, session_id, asked)
+}
+
+/// Whether a paired phone may allow this call, once. The owner decided (2026-12-24) that it may be any
+/// call, email and commands included, because the phone shows all of it and asks for their face each
+/// time. What the phone ceiling refuses stays refused.
+pub(super) fn paired_phone_may_allow(st: &super::ServerState, session_id: &str, asked: &AskedCall) -> bool {
+    !matches!(under_phone_ceiling(st, session_id, asked), crate::permissions::Verdict::Deny(_))
+}
+
+fn under_phone_ceiling(st: &super::ServerState, session_id: &str, asked: &AskedCall) -> crate::permissions::Verdict {
+    let ctx = st.app.agent(Arc::new(crate::permissions::DenyAll)).tool_ctx(session_id);
+    ctx.tainted.store(asked.tainted, std::sync::atomic::Ordering::SeqCst);
+    let call = crate::permissions::Call { tool: &asked.tool, summary: &asked.summary, effect: asked.risk, read_target: None };
+    st.app.channel_policy(crate::permissions::PHONE_CALL).decide(&call, &ctx)
+}
+
+/// A yes from a paired phone, checked and noted in the activity log.
+pub(super) fn phone_allows(st: &super::ServerState, phone: &crate::phones::Phone, confirmed: bool, session_id: &str, asked: &AskedCall) -> std::result::Result<(), super::ApiError> {
+    let no = |why: &str| Err(super::ApiError(StatusCode::FORBIDDEN, why.into()));
+    if !confirmed {
+        return no("Confirm this with Face ID, Touch ID or your passcode in the Heron app.");
     }
+    if !paired_phone_may_allow(st, session_id, asked) {
+        return no("The limit you set for phones, in Settings › Permissions, does not allow this. Answer it at the Mac.");
+    }
+    st.app.store.audit(session_id, "phone.approve", &asked.summary, "once", &format!("{} on {}", asked.tool, phone.name));
+    Ok(())
+}
+
+/// Where an answer to a parked call comes from.
+pub(super) enum From<'a> {
+    Mac,
+    /// Another device with the Mac's own token.
+    Device,
+    Phone(&'a crate::phones::Phone, bool),
 }
 
 pub(super) async fn answer_approval(State(st): super::S, peer: Option<axum::Extension<ConnectInfo<std::net::SocketAddr>>>, Path(id): Path<i64>, Json(b): Json<Value>) -> super::ApiResult {
     let remote = super::auth::from_another_device(&st, peer.map(|p| p.0).as_ref());
-    answer(&st, remote, id, &b).await
+    answer(&st, if remote { From::Device } else { From::Mac }, id, &b).await
 }
 
-/// Allow or dismiss a parked call. `remote` is an answer from another device.
-pub(super) async fn answer(st: &Arc<super::ServerState>, remote: bool, id: i64, b: &Value) -> super::ApiResult {
+/// Allow or dismiss a parked call.
+pub(super) async fn answer(st: &Arc<super::ServerState>, from: From<'_>, id: i64, b: &Value) -> super::ApiResult {
     match b.get("action").and_then(|a| a.as_str()) {
         // Carried out on its own task: a client that stops waiting (a timeout, a closed window) must
         // not cancel the action halfway and leave it marked as running.
         Some("approve") => {
-            if remote && !st.app.store.get_approval(id).is_some_and(|p| AskedCall::parked(&p).is_some_and(|call| phone_may_allow(st, &p.session_id, &call))) {
-                return Err(super::auth::approve_at_the_mac());
+            if !matches!(from, From::Mac) {
+                let asked = st.app.store.get_approval(id).and_then(|p| AskedCall::parked(&p).map(|call| (p.session_id, call)));
+                let Some((sid, call)) = asked else { return Err(super::auth::approve_at_the_mac()) };
+                match from {
+                    From::Phone(phone, confirmed) => phone_allows(st, phone, confirmed, &sid, &call)?,
+                    _ if !device_may_allow(st, &sid, &call) => return Err(super::auth::approve_at_the_mac()),
+                    _ => {}
+                }
             }
             if let Some(tx) = crate::telegram::take_phone_turn(&st.app, id) {
                 // The turn was stopped (`stop`, `off`) and its task is gone: nobody is waiting, so

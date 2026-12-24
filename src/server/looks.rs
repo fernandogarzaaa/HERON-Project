@@ -20,14 +20,14 @@ fn whose(st: &ServerState, id: &str) -> std::result::Result<(String, Look), ApiE
     agent.map(|a| (a.name.clone(), a.look())).ok_or_else(|| ApiError(StatusCode::NOT_FOUND, "That agent is not on this computer.".into()))
 }
 
-async fn list(State(st): S) -> ApiResult {
+pub(super) async fn list(State(st): S) -> ApiResult {
     let mut rows = vec![row("heron", "Heron", looks::heron(&st.app.store))];
     rows.extend(crate::agents::list(&st.app.store)?.iter().map(|a| row(&a.id, &a.name, a.look())));
     Ok(Json(json!({"looks": rows})))
 }
 
 /// Save a look. Null goes back to the first one.
-async fn wear(State(st): S, Path(id): Path<String>, Json(b): Json<Value>) -> ApiResult {
+pub(super) async fn wear(State(st): S, Path(id): Path<String>, Json(b): Json<Value>) -> ApiResult {
     let Some(look) = agents::agent_look_field(&b)? else { return Err(bad("Say which look.")) };
     whose(&st, &id)?;
     if id == "heron" {
@@ -41,7 +41,7 @@ async fn wear(State(st): S, Path(id): Path<String>, Json(b): Json<Value>) -> Api
 
 /// Turn the owner's words into a look to try on. It starts from `look` when one is sent, or from the saved
 /// one, and saves nothing.
-async fn describe(State(st): S, Path(id): Path<String>, Json(b): Json<Value>) -> ApiResult {
+pub(super) async fn describe(State(st): S, Path(id): Path<String>, Json(b): Json<Value>) -> ApiResult {
     let words = b["words"].as_str().unwrap_or("").trim();
     if words.is_empty() {
         return Err(bad("Describe the look you want."));

@@ -28,6 +28,10 @@ pub struct Phone {
     pub name: String,
     /// SHA-256 of the phone's key, in hex. Never sent to a client.
     key_hash: String,
+    /// SHA-256 of the second key, which the phone gives out only after its owner's face, finger or
+    /// passcode, and sends only with a yes. Empty for a phone that has none, which can't say yes.
+    #[serde(default)]
+    approve_hash: String,
     pub added: i64,
     pub last_seen: i64,
     /// Where it takes notifications, once it said so.
@@ -51,6 +55,19 @@ impl std::fmt::Debug for PushTo {
 
 fn hash(secret: &str) -> String {
     sha2::Sha256::digest(secret.as_bytes()).iter().map(|b| format!("{b:02x}")).collect()
+}
+
+impl Phone {
+    /// Whether this is the key the phone holds behind Face ID.
+    pub fn confirms(&self, key: &str) -> bool {
+        !self.approve_hash.is_empty() && same(&self.approve_hash, &hash(key))
+    }
+}
+
+/// The keys of a new phone. They are never stored or shown again.
+pub struct Keys {
+    pub key: String,
+    pub approve: String,
 }
 
 /// Equal without stopping at the first difference.
@@ -92,11 +109,11 @@ fn change<T>(store: &Store, edit: impl FnOnce(&mut Vec<Phone>) -> Result<T>) -> 
     out
 }
 
-/// Save a new phone. Returns it with its key, which is never stored or shown again.
-pub fn add(store: &Store, name: &str) -> Result<(Phone, String)> {
-    let key = crate::server::new_token();
+/// Save a new phone. Returns it with its keys.
+pub fn add(store: &Store, name: &str) -> Result<(Phone, Keys)> {
+    let keys = Keys { key: crate::server::new_token(), approve: crate::server::new_token() };
     let now = crate::util::now_ts();
-    let phone = Phone { id: uuid::Uuid::new_v4().simple().to_string(), name: clean_name(name), key_hash: hash(&key), added: now, last_seen: now, push: None };
+    let phone = Phone { id: uuid::Uuid::new_v4().simple().to_string(), name: clean_name(name), key_hash: hash(&keys.key), approve_hash: hash(&keys.approve), added: now, last_seen: now, push: None };
     let saved = phone.clone();
     change(store, move |phones| {
         if phones.len() >= MAX_PHONES {
@@ -105,7 +122,7 @@ pub fn add(store: &Store, name: &str) -> Result<(Phone, String)> {
         phones.push(saved);
         Ok(())
     })?;
-    Ok((phone, key))
+    Ok((phone, keys))
 }
 
 /// Remove a phone, so its key stops working. False when it was not there.
@@ -317,8 +334,9 @@ mod tests {
     #[test]
     fn a_phone_is_known_by_its_key_until_it_is_removed() {
         let store = Store::in_memory().unwrap();
-        let (one, key_one) = add(&store, "  inan's\niPhone ").unwrap();
-        let (two, key_two) = add(&store, "").unwrap();
+        let (one, Keys { key: key_one, approve }) = add(&store, "  inan's\niPhone ").unwrap();
+        let (two, Keys { key: key_two, .. }) = add(&store, "").unwrap();
+        assert!(one.confirms(&approve) && !one.confirms(&key_one) && !two.confirms(&approve) && by_key(&store, &approve).is_none(), "each key does its own thing");
         assert_eq!((one.name.as_str(), two.name.as_str()), ("inan'siPhone", "iPhone"));
         assert_eq!(by_key(&store, &key_one).unwrap().id, one.id);
         assert!(by_key(&store, "").is_none() && by_key(&store, &one.key_hash).is_none(), "the saved hash is not a key");
@@ -334,7 +352,7 @@ mod tests {
         let store = Store::in_memory().unwrap();
         let (_, key) = add(&store, "a").unwrap();
         store.kv_set(KEY, "damaged").unwrap();
-        assert!(by_key(&store, &key).is_none());
+        assert!(by_key(&store, &key.key).is_none());
         assert!(add(&store, "b").is_err() && remove(&store, "x").is_err());
         assert_eq!(store.kv_get(KEY).as_deref(), Some("damaged"));
     }
