@@ -34,8 +34,21 @@ final class SignedYesTests: XCTestCase {
         let card = try ApprovalCard(f.approve.card, for: need, computer: f.computer, phone: f.phone)
         XCTAssertEqual(card.message, f.approve.message)
         XCTAssertEqual([card.tool, card.text, card.who, card.nonce], ["tool", "text", "who", "nonce"].map { said[$0] as? String })
+        XCTAssertEqual(card.says, said["says"] as? String)
+        XCTAssertNotNil(card.says)
         XCTAssertEqual(card.warnings, said["warnings"] as? [String])
         XCTAssertTrue(try P256.Signing.PublicKey(x963Representation: f.public).isValidSignature(try .init(derRepresentation: f.approve.signature), for: card.message))
+    }
+
+    func testACardWithOtherWordsAsksAgain() throws {
+        let f = try fixture()
+        var said = try XCTUnwrap(JSONSerialization.jsonObject(with: f.approve.card) as? [String: Any])
+        let id = try XCTUnwrap(said["id"] as? String)
+        let need = Need(kind: said["kind"] as? String == "parked" ? .parked(try XCTUnwrap(Int(id))) : .live(id), tool: "shell", summary: "", phoneMayAllow: false)
+        let card = try ApprovalCard(f.approve.card, for: need, computer: f.computer, phone: f.phone)
+        XCTAssertTrue(card.shows(card))
+        said["says"] = "something else"
+        XCTAssertFalse(card.shows(try ApprovalCard(JSONSerialization.data(withJSONObject: said), for: need, computer: f.computer, phone: f.phone)))
     }
 
     func testACardForSomethingElseIsRefused() throws {
@@ -48,7 +61,7 @@ final class SignedYesTests: XCTestCase {
         XCTAssertThrowsError(try ApprovalCard(f.approve.card, for: need, computer: String(repeating: "CD", count: 32), phone: f.phone))
         XCTAssertThrowsError(try ApprovalCard(f.approve.card, for: need, computer: f.computer, phone: "another"))
         var newer = said
-        newer["v"] = 2
+        newer["v"] = 3
         XCTAssertThrowsError(try ApprovalCard(JSONSerialization.data(withJSONObject: newer), for: need, computer: f.computer, phone: f.phone))
     }
 }

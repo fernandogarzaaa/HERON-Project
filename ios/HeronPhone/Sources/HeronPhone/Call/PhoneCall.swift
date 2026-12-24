@@ -235,7 +235,7 @@ final class PhoneCall: AvatarVoice {
             if let ready = reply.next(flush: true) { say(ready) }
             say("I need your OK for that. It's on your screen.")
             onAsk?(agent)
-        case "error": note = event.problem ?? "\(name) could not finish this answer."
+        case "error": note = event.message ?? "\(name) could not finish this answer."
         default: break
         }
     }
