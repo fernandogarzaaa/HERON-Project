@@ -115,7 +115,7 @@ public actor DemoLink: HeronLink {
     }
 
     public func say(_ said: Said) -> AsyncThrowingStream<HeronEvent, Error> {
-        let lines = ["This is the demo, so I only have a few lines to say.", "With your own computer paired, you can ask me anything on a call.", "I can also start on a job while we talk."]
+        let lines = ["I can start on a job while we talk.", "With your own computer paired, you can ask me anything on a call.", "This is the demo, so I only have a few lines to say."]
         let line = lines[abs(said.text.count) % lines.count]
         return AsyncThrowingStream { out in
             var first = HeronEvent("verdict", session: "demo-call")
