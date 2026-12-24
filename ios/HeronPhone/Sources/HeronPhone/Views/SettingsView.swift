@@ -33,10 +33,19 @@ struct SettingsView: View {
                     Text("Swipe to forget a computer. That removes its key from this phone. If you lose this phone, remove it on the computer: Settings, then Phone.")
                 }
                 if !model.aiAllowed.isEmpty {
-                    Section("Reads what you write") { Text(model.aiAllowed.joined(separator: ", ")) }
+                    Section {
+                        Text(model.aiAllowed.formatted(.list(type: .and)))
+                        Button("Stop sending", role: .destructive) { model.stopAI() }
+                    } header: { Text("Reads what you write") } footer: {
+                        Text("After this, nothing you write or say here goes to your computer's AI until you allow it again. What was sent already stays where it is.")
+                    }
                 }
                 Section("Another computer") {
                     PairButtons(model: model) { dismiss() }.listRowBackground(Color.clear).listRowInsets(EdgeInsets())
+                }
+                Section {
+                    Link(destination: Web.privacy) { Label("Privacy policy", systemImage: "hand.raised") }
+                    Link(destination: Web.help) { Label("Get help", systemImage: "questionmark.circle") }
                 }
             }
             .navigationTitle("Your computer").navigationBarTitleDisplayMode(.inline)
@@ -109,6 +118,7 @@ struct Around: ViewModifier {
                 Text("Who reads what you write").font(Look.panelTitle)
                 Text("What you write and say to your agents goes to your computer. Your computer sends it on to \(names), whose AI writes the answers.")
                 Text("What your agents read for you, such as files or mail, goes there too. You chose this AI on your computer, and you can change it there.").font(.subheadline).foregroundStyle(Look.ink2)
+                Link("Privacy policy", destination: Web.privacy).font(.subheadline)
                 Button("Allow") { model.allowAI() }.buttonStyle(WideButton())
                 Button("Not now") { model.asksAI = false }.buttonStyle(WideButton(quiet: true))
             }
