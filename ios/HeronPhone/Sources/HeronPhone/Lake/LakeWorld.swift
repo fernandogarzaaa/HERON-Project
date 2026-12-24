@@ -1,5 +1,6 @@
 #if os(iOS)
 import HeronAvatar
+import Observation
 import SceneKit
 import UIKit
 
@@ -33,6 +34,10 @@ final class LakeWorld {
         var free: Float?
     }
 
+    /// Says when the camera is on its way, for the views that must keep up with it. It changes only at both ends of a move.
+    @Observable
+    final class Pace { fileprivate(set) var isMoving = false }
+
     private struct Mate {
         var bot: LakeBot
         let slot: Int
@@ -61,8 +66,12 @@ final class LakeWorld {
     private var heronMood = LakeMood.idle
     private(set) var time: Float = 0
 
-    private var aim = Aim(), now = Aim()
+    private var aim = Aim() { didSet { isStale = true } }
+    private var now = Aim()
     private var nowFree: Float = 0
+    /// How fast each number of the camera changes, in the order of `moveCamera`.
+    private var speed = SIMD8<Float>.zero
+    let pace = Pace()
     private var size = CGSize(width: 390, height: 844)
     private var eye = SIMD3<Float>(0, 3, 10), forward = SIMD3<Float>(0, 0, -1), right = SIMD3<Float>(1, 0, 0), up = SIMD3<Float>(0, 1, 0)
 
@@ -77,6 +86,10 @@ final class LakeWorld {
     private var leap: (at: Float, x: Float, z: Float, way: Float)?
 
     var still = false
+    /// Something changed that must be drawn, also when everything stands still.
+    var isStale = true
+    /// Gets someone new ready for the graphics chip before they are seen, so nothing stops when they are.
+    var warm: ((SCNNode) -> Void)?
     /// Whose legs the gold ring is around.
     var waiting: String?
     /// Whose sound the mouth follows on a call, and who speaks.
@@ -195,7 +208,16 @@ final class LakeWorld {
             self.splash(-0.6, 0.5, 30, 1.15)
             self.onSplash?()
         }
+        ready(heron)
         scene.rootNode.addChildNode(heron.root)
+    }
+
+    private func ready(_ one: LakeCharacter) {
+        one.onReady = { [weak self, weak one] in
+            guard let self, let one else { return }
+            self.isStale = true
+            self.warm?(one.root)
+        }
     }
 
     private func light() {
@@ -214,6 +236,9 @@ final class LakeWorld {
         let a = OfficeColor(sky.colors[5]).rgb, b = OfficeColor(sky.colors[6]).rgb
         surface.diffuse.contents = OfficeColor(rgb: (a + b) / 2).platformColor
     }
+
+    /// A quarter of the shadow's points.
+    func easeShadow() { key.shadowMapSize = CGSize(width: 1024, height: 1024) }
 
     // MARK: What it shows
 
@@ -246,8 +271,10 @@ final class LakeWorld {
                 }
             } else if let slot = Self.slots.indices.first(where: { n in !mates.contains { $0.slot == n } }) {
                 let mate = Mate(bot: bot, slot: slot, home: home(slot, night: night), body: LakeCharacter(bot.look, rich: false))
+                ready(mate.body)
                 stand(mate)
                 mates.append(mate)
+                warm?(mate.home)
             }
         }
     }
@@ -414,15 +441,23 @@ final class LakeWorld {
 
     private func toward(_ k: Float, _ dt: Float) -> Float { still ? 1 : 1 - exp(-k * dt) }
 
+    /// The camera starts gently, and keeps its speed when it is sent elsewhere on the way: a spring that never swings over.
     private func moveCamera(_ dt: Float) {
-        let k = toward(4.6, dt)
-        now.x += (aim.x - now.x) * k
-        now.y += (aim.y - now.y) * k
-        now.z += (aim.z - now.z) * k
-        now.tall += (aim.tall - now.tall) * k
-        now.turn += (aim.turn - now.turn) * k
-        if nowFree == 0 { nowFree = Float(size.height) }
-        nowFree += ((aim.free ?? Float(size.height)) - nowFree) * k
+        let whole = Float(size.height)
+        if nowFree == 0 { nowFree = whole }
+        let goal = SIMD8<Float>(aim.x, aim.y, aim.z, aim.tall, aim.turn, aim.free ?? whole, 0, 0)
+        var at = SIMD8<Float>(now.x, now.y, now.z, now.tall, now.turn, nowFree, 0, 0)
+        if still { (at, speed) = (goal, .zero) } else {
+            let k: Float = 7.5, off = at - goal, push = (speed + off * k) * dt, left = exp(-k * dt)
+            at = goal + (off + push) * left
+            speed = (speed - push * k) * left
+        }
+        (now.x, now.y, now.z, now.tall, now.turn, nowFree) = (at[0], at[1], at[2], at[3], at[4], at[5])
+        // The free part is in points, the rest in metres.
+        var off = at - goal
+        off[5] /= max(1, whole)
+        let moves = (off * off).sum() > 0.0001
+        if pace.isMoving != moves { pace.isMoving = moves }
         point()
     }
 

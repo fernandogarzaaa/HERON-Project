@@ -13,7 +13,7 @@ struct PairView: View {
 
     var body: some View {
         ZStack(alignment: .bottom) {
-            LakeStage(world: world, sky: sky, still: still, version: world == nil ? 0 : 1) { if $0 != nil { world?.greet("heron") } }
+            LakeStage(world: world, sky: sky, still: still) { if $0 != nil { world?.greet("heron") } }
                 .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { tall = $0 }
             VStack(alignment: .leading, spacing: 14) {
                 Text("Hello, I'm Heron.").font(Look.title)
