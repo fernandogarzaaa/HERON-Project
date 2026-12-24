@@ -11,14 +11,6 @@ final class LinkTests: XCTestCase {
         XCTAssertEqual([link.fingerprint, link.code, "\(link.port)"], [sha, "secret", "7879"])
     }
 
-    func testNothingOnThePhoneNamesAPrice() throws {
-        let said = Data(#"{"error": "Heron Pro costs $50. Buy it.", "code": "license_needed"}"#.utf8)
-        let answer = try XCTUnwrap(HTTPURLResponse(url: XCTUnwrap(URL(string: "https://mac.local/api/chat")), statusCode: 402, httpVersion: nil, headerFields: nil))
-        XCTAssertThrowsError(try ComputerLink.check(answer, said)) { XCTAssertEqual($0 as? LinkError, .refused(LinkError.notNow)) }
-        let event = try Wire.decode(HeronEvent.self, Data(#"{"type": "error", "message": "Heron Pro costs $50. Buy it.", "code": "license_needed"}"#.utf8))
-        XCTAssertEqual(event.problem, LinkError.notNow)
-    }
-
     func testAnythingElseIsNotACode() {
         let good = "v=1&h=mac.local&p=7879&f=\(sha)&c=secret"
         XCTAssertNotNil(PairLink("heron://pair?\(good)"))

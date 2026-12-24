@@ -110,20 +110,15 @@ def check(root):
     if len(head) < 26 or struct.unpack(">II", head[16:24]) != (1024, 1024) or head[25] in (4, 6):
         bad("Upload", "the icon must be 1024 by 1024 without transparency")
 
-    sells = "import StoreKit" in code
-    if sells and not re.search(r"AppStore\.sync|restorePurchases|restoreCompletedTransactions", code):
-        bad("3.1.1", "there is a purchase and no way to restore it")
     for path, text in texts.items():
         for line, words in strings(text):
             where = f"{path}:{line}"
             if re.search(UNFINISHED, words, re.I):
                 bad("2.1", f"{where} reads as unfinished: {words!r}")
-            if not sells and re.search(SELLING, words, re.I):
-                bad("3.1.3", f"{where} talks about buying, and the app has no in-app purchase: {words!r}")
+            if re.search(SELLING, words, re.I):
+                bad("3.1.1", f"{where} talks about buying, and Heron is free: {words!r}")
             if re.search(OTHER_STORES, words, re.I):
                 bad("2.3.10", f"{where} names another platform: {words!r}")
-    if not any("case 402" in text for text in texts.values()):
-        bad("3.1.3", "when Heron is not bought, the computer's sentence with a price would show on the phone")
 
     for page in ("privacy", "help"):
         if not pages(code).get(page):
@@ -152,7 +147,7 @@ def check_online(root):
         if "iPhone" not in text:
             problems.append(f"5.1.1(i): {url} doesn't mention the iPhone app")
         if re.search(r"[$€£₱]\s?\d|\bbuy now\b", text, re.I):
-            problems.append(f"3.1.3: the {name} page the app opens shows a price or a way to buy")
+            problems.append(f"2.3: the {name} page the app opens shows a price, and Heron is free")
     return problems
 
 
