@@ -48,6 +48,10 @@ public enum LinkError: LocalizedError, Equatable {
     case busy
     case refused(String)
 
+    /// Said when Heron is not bought. The computer's own sentence names a price, and Apple's rule 3.1.3 allows no
+    /// word in the app about buying anywhere else.
+    static let notNow = "Your computer can't start this now. Open Heron there to go on."
+
     public var errorDescription: String? {
         switch self {
         case .unreachable: "Your computer doesn't answer. Check that it is awake and online, and that Heron is open there."
@@ -156,12 +160,13 @@ public actor ComputerLink: HeronLink {
         return found
     }
 
-    private static func check(_ response: URLResponse, _ body: Data) throws {
+    static func check(_ response: URLResponse, _ body: Data) throws {
         let status = (response as? HTTPURLResponse)?.statusCode ?? 0
         guard !(200..<300).contains(status) else { return }
         let why = (try? Wire.decode(Refusal.self, body))?.error
         switch status {
         case 401: throw LinkError.notPaired(why ?? "This phone is not paired with this computer.")
+        case 402: throw LinkError.refused(LinkError.notNow)
         case 409: throw response.url?.path == "/api/chat" ? LinkError.busy : LinkError.refused(why ?? "This changed. Look at it again.")
         case 428: throw LinkError.refused("Open Heron on your computer and read its notice first.")
         default: throw LinkError.refused(why ?? "Your computer answered with an error (\(status)).")

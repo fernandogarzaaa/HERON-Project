@@ -22,6 +22,7 @@ struct PairView: View {
                 Text("Get \(AppName.text) on your computer first. Then open Settings there, then Phone, and choose Pair a phone.").font(.subheadline).foregroundStyle(Look.ink2)
                 PairButtons(model: model)
                 Button("Look around first") { model.choose(PhoneModel.demoID) }.buttonStyle(WideButton(quiet: true))
+                Link("Privacy policy", destination: Web.privacy).font(.footnote).frame(maxWidth: .infinity, minHeight: 44)
             }
             .padding(24)
             .background(Look.window, in: .rect(topLeadingRadius: 28, topTrailingRadius: 28))

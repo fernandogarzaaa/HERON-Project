@@ -147,7 +147,7 @@ enum PhoneVoice {
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { done in
                 collector.begin(done)
-                DispatchQueue.main.async { collector.speak(text) }
+                DispatchQueue.main.async { collector.speak(text, with: AVSpeechSynthesizer()) }
             }
         } onCancel: { collector.cancel() }
     }

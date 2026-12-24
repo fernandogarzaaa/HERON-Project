@@ -50,6 +50,11 @@ jobs:
         # Exercise the real OS backend with disposable, profile-isolated keys.
         # Keep this required: a locked/unavailable backend is not a passing gate.
         run: cargo test --locked --lib -- --ignored --exact config::tests::connector_vault_live_round_trip oauth::tests::reconnecting_the_same_account_keeps_its_data_vault_live
+      - name: What Apple would refuse in the iPhone app
+        if: runner.os == 'Linux'
+        run: |
+          python3 packaging/ios/review_check.py
+          python3 -m unittest discover -s packaging/ios
       - name: Linux installer smoke test
         if: runner.os == 'Linux'
         run: bash tests/linux-install-smoke.sh

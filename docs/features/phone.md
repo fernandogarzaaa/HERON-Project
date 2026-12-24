@@ -48,7 +48,7 @@ old numbers. The Watch talks to the iPhone only. Forgetting a computer or choosi
 
 What you write or say goes to your computer and from there to the AI service you set up. Before the first
 message the app names that service and asks. Nothing is sent before you agree, and it asks again when a new
-service is added.
+service is added. "Stop sending" in the app's Settings takes your yes back.
 
 ## Pair a phone
 
@@ -153,6 +153,8 @@ The widgets (`HeronWidgets`), the Watch app (`HeronWatch`) and its watch face wi
 with it, so Xcode needs the watchOS platform (Settings, Components). What they show is in the `HeronGlance` part of
 `ios/HeronPhone`. On a real device each needs an app ID with the app group: `.widgets`, `.watch` and `.watch.widgets`
 after the app's own.
+
+Before an upload to Apple, go through [app-review.md](../app-review.md).
 
 The name people see is `APP_NAME` in `ios/Heron/Signing.xcconfig`.
 
