@@ -156,7 +156,7 @@ pub(super) async fn answer_approval(State(st): super::S, peer: Option<axum::Exte
                     let risk = crate::permissions::Effect::ALL.into_iter().find(|e| e.label() == p.risk);
                     let args = serde_json::from_str(&p.args).unwrap_or(Value::Null);
                     risk.is_some_and(|risk| {
-                        crate::telegram::remote_approvable(risk, p.tainted, &args) && {
+                        !crate::tools::card::is_cut(&p.detail) && crate::telegram::remote_approvable(&p.tool, risk, p.tainted, &args) && {
                             // The call is decided again under the phone ceiling: a parked call the ceiling
                             // would refuse (read-only, say) cannot be let through by a tap on the phone.
                             let ctx = st.app.agent(Arc::new(crate::permissions::DenyAll)).tool_ctx(&p.session_id);
@@ -196,6 +196,8 @@ pub(super) async fn answer_approval(State(st): super::S, peer: Option<axum::Exte
         {
             Ok(result) => Ok(Json(json!({"result": result}))),
             // As for `/api/chat` (Q15): the request stays waiting until the notice is accepted.
+            // It waits again, with a card that says what it would do now.
+            Err(e) if e.downcast_ref::<crate::app::ApprovalChanged>().is_some() => Err(super::ApiError(StatusCode::CONFLICT, e.to_string())),
             Err(e) if e.downcast_ref::<crate::risk_notice::RiskNoticeNotAccepted>().is_some() => Err(super::ApiError(StatusCode::PRECONDITION_REQUIRED, "risk_notice_not_accepted".into())),
             Err(e) => Err(e.into()),
         }

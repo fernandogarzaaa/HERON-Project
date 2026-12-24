@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Approvals show the whole action: every argument of a connected tool, all of an edit, and the files a command uses. If a file changes or the action becomes riskier while a request waits, Heron does nothing and asks again with what it would do now. Each conversation has its own requests, and the runs of one job share theirs.
+- Reminders, jobs and automations asked for from a phone or a chat account are allowed at your computer. A phone can still allow notes, tasks and files in the working folder.
+- Tasks worded by outside content are marked "from outside content". Heron counts them but does not follow them as its own notes. Editing the title or notes yourself removes the mark.
+- What a command brings from the internet, or another computer prints, counts as outside content, as a web page does. So changes and sends after it ask first.
+- Commands that only read are recognised option by option, and one that reads outside the working folder or reaches a file that looks like a secret asks, as reading that file does. Some harmless commands with unusual options now ask too.
+- Fixed: saving Settings in the browser could change how scheduled reminders run. It now shows the saved choice, "Ask for approval" included, and changes it only when you do.
 - Heron looks up every package before it installs one. If `npm install`, `pip install`, `cargo add` or a similar command names a package that does not exist, the command does not run, because models invent names and attackers register them. An install now asks every time, in every mode, and names the packages; a new, little-used or lookalike package is pointed out. Private registries, lockfiles and local paths are left alone. `heron slopguard <name>` checks one by hand (docs/slopguard.md).
 - Heron can work on your other computers over your own `ssh`. Add one with `heron computer add`, and Heron can run commands and change files there; nothing is installed on it. Each command asks and shows where it runs, and it ends when you stop the reply or Heron ends.
 - Heron can look after a pull request it opened (`heron copy look-after`). It works on failing checks, review comments and conflicts in the copy's own conversation, and with your leave sends the fixes (`--push`) and merges when everything passed (`--merge`). It is off until you turn it on. Changes made after reading GitHub still ask, fixes to CI files are always shown to you first, and comments from people who may not change the repository are not read. Publishing a copy again now updates its pull request.

@@ -1,6 +1,6 @@
 //! File tools: read, write, edit, list, search. Writes are checkpointed so they can be undone.
 
-use super::{arg_str, opt_bool, opt_i64, opt_str, schema, FnTool, ToolCtx};
+use super::{arg_str, card, opt_bool, opt_i64, opt_str, schema, FnTool, ToolCtx};
 use crate::config::Config;
 use crate::permissions::{classify_path, resolve_path, stricter, unresolvable, without_data_volume, Effect, ReadRoots};
 use crate::util::preview;
@@ -945,19 +945,23 @@ pub(crate) fn shown(path: &Path, ctx: &ToolCtx) -> String {
     path.strip_prefix(&ctx.workspace).map(|p| p.display().to_string()).unwrap_or_else(|_| path.display().to_string())
 }
 
+/// A change is shown whole, with the version of the file it was written for.
 fn write_detail(args: &Value, ctx: &ToolCtx) -> String {
     let path = resolve_path(&ctx.workspace, &path_summary(args));
     let content = args.get("content").and_then(|c| c.as_str()).unwrap_or("");
-    let head: String = content.lines().take(12).collect::<Vec<_>>().join("\n");
-    format!("{} {} ({} bytes)\n{}{}", if path.exists() { "Replace the contents of" } else { "Create" }, shown(&path, ctx), content.len(), head, if content.lines().count() > 12 { "\n…" } else { "" })
+    let what = match card::version(&path) {
+        Some(version) => format!("Replace the contents of {} (now at version {version})", shown(&path, ctx)),
+        None => format!("Create {}", shown(&path, ctx)),
+    };
+    format!("{what} ({} bytes)\n{}", content.len(), card::whole(content))
 }
 
 fn edit_detail(args: &Value, ctx: &ToolCtx) -> String {
     let path = resolve_path(&ctx.workspace, &path_summary(args));
-    let fmt = |key: &str, sign: char| {
-        args.get(key).and_then(|c| c.as_str()).unwrap_or("").lines().take(10).map(|l| format!("{sign} {l}")).collect::<Vec<_>>().join("\n")
-    };
-    format!("Edit {}\n{}\n{}", shown(&path, ctx), fmt("old_string", '-'), fmt("new_string", '+'))
+    let part = |key: &str, sign: char| card::marked(args.get(key).and_then(|c| c.as_str()).unwrap_or(""), sign);
+    let every = if super::opt_bool(args, "replace_all") { ", everywhere this text appears" } else { "" };
+    let version = card::version(&path).map(|v| format!(" (now at version {v})")).unwrap_or_default();
+    format!("Edit {}{version}{every}\n{}\n{}", shown(&path, ctx), part("old_string", '-'), part("new_string", '+'))
 }
 
 pub fn tools() -> Vec<FnTool> {

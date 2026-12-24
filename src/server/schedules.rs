@@ -28,6 +28,10 @@ pub(super) async fn update_task(State(st): super::S, Path(id): Path<i64>, Json(b
     if !updated {
         return Err(super::ApiError(StatusCode::NOT_FOUND, "That task is no longer on the list.".into()));
     }
+    // The owner's own words, or words the owner has read and kept.
+    if title.is_some() || s("notes").is_some() {
+        st.app.store.set_task_outside(id, false)?;
+    }
     Ok(Json(json!({"updated": true})))
 }
 

@@ -27,10 +27,15 @@ impl Store {
 
     #[allow(clippy::too_many_arguments)]
     pub fn park_approval(&self, session_id: &str, tool: &str, args: &str, summary: &str, detail: &str, risk: &str, tainted: bool, origin: &str) -> Result<i64> {
-        // The same request from the same piece of work is kept once. Compared after opening,
-        // because the stored text is encrypted with a fresh nonce.
-        if let Some(found) = self.pending_approvals().ok().and_then(|rows| rows.into_iter().find(|row| row.tool == tool && row.origin == origin && row.args == args)) {
-            return Ok(found.id);
+        // The same request from the same piece of work is kept once: one conversation, or the runs of
+        // one job. Another conversation has its own folder and may hold outside content, and a card
+        // that reads differently is another question. Compared after opening, because the stored
+        // text is encrypted with a fresh nonce.
+        let same = |row: &ParkedApproval| row.tool == tool && row.origin == origin && row.tainted == tainted && row.risk == risk && row.args == args && row.detail == detail;
+        for row in self.pending_approvals().unwrap_or_default().into_iter().filter(same) {
+            if row.session_id == session_id || self.same_job(&row.session_id, session_id)? {
+                return Ok(row.id);
+            }
         }
         let db = self.db();
         db.execute(
@@ -71,6 +76,23 @@ impl Store {
     /// while the request is still new: one that is running or already answered is left as it is.
     pub fn dismiss_approval(&self, id: i64) -> Result<bool> {
         Ok(self.db().execute("UPDATE approvals SET status='dismissed' WHERE id=? AND status='new'", [id])? == 1)
+    }
+
+
+    /// Whether two conversations are runs of the same scheduled job.
+    fn same_job(&self, a: &str, b: &str) -> Result<bool> {
+        Ok(self.read().query_row(
+            "SELECT EXISTS(SELECT 1 FROM job_runs a JOIN job_runs b ON a.schedule_id=b.schedule_id WHERE a.session_id=? AND b.session_id=?)",
+            [a, b],
+            |r| r.get(0),
+        )?)
+    }
+
+
+    /// Put a claimed request back to waiting with a new card, when what it would do has changed.
+    pub fn ask_again(&self, id: i64, risk: &str, summary: &str, detail: &str) -> Result<bool> {
+        let (summary, detail) = (self.seal_text(summary), self.seal_text(detail));
+        Ok(self.db().execute("UPDATE approvals SET status='new', risk=?, summary=?, detail=?, result=NULL WHERE id=? AND status='running'", params![risk, summary, detail, id])? == 1)
     }
 
 

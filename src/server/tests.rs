@@ -5642,11 +5642,31 @@ use super::voice::MAX_SPEAK_CHARS;
     }
 
     #[tokio::test]
+    async fn later_work_is_allowed_at_the_mac_only() {
+        let h = harness(
+            scripted(vec![ScriptedLlm::tool_call("schedule_add", json!({"when": "daily 09:00", "prompt": "run make deploy"})), Message::assistant("Waiting.")]),
+            true,
+            |c| {
+                c.server.bind = "0.0.0.0".into();
+                c.permissions.mode = "yolo".into();
+                c.permissions.daemon_mode = "auto".into();
+            },
+        )
+        .await;
+        h.json("POST", "/ask", json!({"message": "every morning, deploy"})).await;
+        let id = h.app.store.pending_approvals().unwrap().into_iter().find(|a| a.tool == "schedule_add").expect("parked").id;
+        // With a LAN bind, a harness connection counts as another device.
+        assert_eq!(h.send("POST", &format!("/approvals/{id}"), json!({"action": "approve"})).await.status, 403);
+        assert!(h.app.store.list_schedules().unwrap().is_empty());
+        assert_eq!(h.app.store.get_approval(id).unwrap().status, "new");
+    }
+
+    #[tokio::test]
     async fn parked_approval_waits_for_the_risk_notice() {
         let h = harness(scripted(vec![]), false, |_| {}).await;
         let sid = h.app.store.create_session("⏰ stretch", "schedule").unwrap();
         let args = json!({"path": "later.txt", "content": "carried out"});
-        let id = h.app.store.park_approval(&sid, "write_file", &args.to_string(), "write later.txt", "write later.txt", crate::permissions::Effect::WorkspaceWrite.label(), false, "stretch").unwrap();
+        let id = h.app.store.park_approval(&sid, "write_file", &args.to_string(), "write later.txt", "", crate::permissions::Effect::WorkspaceWrite.label(), false, "stretch").unwrap();
         let approve = format!("/approvals/{id}");
         if crate::risk_notice::required() {
             let refused = h.send("POST", &approve, json!({"action": "approve"})).await;
