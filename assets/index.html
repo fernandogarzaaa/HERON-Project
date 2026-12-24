@@ -606,6 +606,7 @@ td,.meta,.note,#hint,.usage{font-variant-numeric:tabular-nums}
       <label class="field"><span>What should the team do?</span><textarea id="t-goal" rows="3" placeholder="e.g. Add a dark mode to the site in this folder, with tests"></textarea></label>
       <div role="group" aria-labelledby="t-who"><b id="t-who">Who is on the team</b><div id="t-picks"></div></div>
       <div id="t-roles"></div>
+      <div class="owncopy" id="t-copy"></div>
       <button class="btn" id="t-go">Start the team</button>
       <div class="fail" id="t-err" role="alert" hidden></div>
     </form>
@@ -1244,12 +1245,16 @@ $('#later').onclick = () => { add('next'); input.focus(); };
 // `seen` is what the copy changed. Every button acts on exactly that: Heron refuses when the files changed since.
 let copy = null; const copyNext = { on: false, folder: '' };
 const count = (n, one, many) => n === 1 ? `1 ${one}` : `${n} ${many}`, projectName = c => c.project.split(/[\\/]/).filter(Boolean).pop() || c.project;
+// The choice to work in a copy, kept in `next`.
+function copyChoice(next, note) {
+  const pick = el('label', 'pick'), on = el('input'), words = el('div', '', 'Work in its own copy of a project'), folder = el('input'), field = el('label', 'field');
+  on.type = 'checkbox'; on.checked = next.on; words.append(el('span', '', note)); pick.append(on, words);
+  folder.type = 'text'; folder.placeholder = state.workspace || ''; folder.value = next.folder; folder.oninput = () => { next.folder = folder.value; }; field.append(el('span', '', 'Folder of a git project'), folder); field.hidden = !on.checked;
+  on.onchange = () => { next.on = on.checked; field.hidden = !on.checked; if (on.checked) folder.focus(); }; return [pick, field];
+}
 function renderOwnCopy(box) {
   api('/copies').then(({ copies }) => {
-    const pick = el('label', 'pick'), on = el('input'), words = el('div', '', 'Work in its own copy of a project'), folder = el('input'), field = el('label', 'field');
-    on.type = 'checkbox'; on.checked = copyNext.on; words.append(el('span', '', 'The project stays as it is until you bring the changes in, and several conversations can work on it at once.')); pick.append(on, words);
-    folder.type = 'text'; folder.placeholder = state.workspace || ''; folder.value = copyNext.folder; folder.oninput = () => { copyNext.folder = folder.value; }; field.append(el('span', '', 'Folder of a git project'), folder); field.hidden = !on.checked;
-    on.onchange = () => { copyNext.on = on.checked; field.hidden = !on.checked; if (on.checked) folder.focus(); }; box.append(pick, field);
+    box.append(...copyChoice(copyNext, 'The project stays as it is until you bring the changes in, and several conversations can work on it at once.'));
     if (copies.length) {
       const list = el('ul', 'list'), order = { waiting: 0, working: 1, idle: 2 }; list.setAttribute('aria-label', 'Conversations with a copy');
       for (const c of copies.sort((a, b) => order[a.doing] - order[b.doing])) { const li = el('li'), what = el('div'), open = el('button', 'btn quiet', 'Open'); what.style.flex = '1'; what.append(el('b', '', c.title || 'New conversation'), el('span', '', `${projectName(c)}, ${fmtTime(c.created_at)}`)); what.title = c.path;
@@ -1507,7 +1512,7 @@ async function loadAgents() {
   for (const t of teams.teams) { const open = el('button', 'btn quiet', 'Open'); open.onclick = () => openSession(t.session_id);
     const li = row([el('b', '', t.title || 'Team')], `${{ working: 'Working', waiting: 'Waiting for you', done: 'Finished', stopped: 'Stopped' }[t.status]} · ${t.members.map(m => m.name).join(', ')}`); if (t.status === 'waiting') li.querySelector('.meta').classList.add('due'); li.append(open); list.append(li); }
   if (!teams.teams.length) blank(list, 'No team chats yet. Start one below.');
-  renderAgentRows(); renderAccounts(); renderKinds(); renderPicks();
+  renderAgentRows(); renderAccounts(); renderKinds(); renderPicks(); renderTeamCopy();
 }
 const candidates = () => [...ag.agents.map(a => ({ key: 'agent:' + a.id, pick: { agent: a.id }, name: a.name, note: `${a.model || ag.accounts.find(x => x.id === a.account)?.model || 'its default model'} · ${ag.accounts.find(x => x.id === a.account)?.name || 'Heron’s provider'}` })),
   { key: 'account:' + HERON_MODEL, pick: { account: HERON_MODEL }, name: 'Heron’s model', note: state.model || '' },
@@ -1538,10 +1543,12 @@ async function renderRoles() {
     sel.onchange = () => { ag.roles[role] = Number(sel.value); explain(); }; explain(); const td = el('td'); td.append(sel); tr.append(who, td, why); tb.append(tr); }
   t.append(tb); box.append(t, el('p', 'note', `Heron chose from published scores (read on ${plan.benchmarks_read}) and its own check, and keeps the reviewer apart from the builder. You can change any role.`));
 }
+const teamCopy = { on: false, folder: '' };
+function renderTeamCopy() { $('#t-copy').replaceChildren(...copyChoice(teamCopy, 'All its bots share the copy. The project stays as it is until you bring the changes in.')); }
 $('#t-new').onsubmit = async e => { e.preventDefault(); const goal = $('#t-goal').value.trim(), err = $('#t-err'); say(err, ''); if (!goal) { say(err, 'Say what the team should do.'); $('#t-goal').focus(); return; }
   if (busy && !team) { say(err, 'Heron is still replying in another conversation. Stop it first, or wait.'); return; }
   $('#t-go').disabled = true;
-  try { const r = await api('/teams', { method: 'POST', body: { goal, members: chosen(), ...(ag.roles ? { roles: ag.roles } : {}) } }); $('#t-goal').value = ''; await openSession(r.session_id); }
+  try { const r = await api('/teams', { method: 'POST', body: { goal, members: chosen(), ...(ag.roles ? { roles: ag.roles } : {}), ...(teamCopy.on ? { copy: true, folder: teamCopy.folder.trim() || null } : {}) } }); $('#t-goal').value = ''; teamCopy.on = false; renderTeamCopy(); await openSession(r.session_id); }
   catch (er) { say(err, er.message === 'risk_notice_not_accepted' ? 'Accept Heron’s risk notice first.' : er.message); } finally { $('#t-go').disabled = false; } };
 const senses = a => a.senses && [{ yes: 'Sees pictures', no: 'Can’t see pictures', maybe: 'May see pictures' }[a.senses.see], a.senses.hear === 'yes' ? 'hears recordings' : 'reads what recordings say'].join(', ');
 function renderAgentRows() {

@@ -6,24 +6,41 @@ import HeronCore
 struct NewCopyChoice: View {
     @Bindable var store: CopiesStore
     let workspace: String
+
+    var body: some View {
+        CopyChoice(isOn: $store.startsInCopy, folder: $store.folder, workspace: workspace,
+                   note: "Choose any folder of a git project. The project stays as it is until you bring the changes in, and several conversations can work on it at once.",
+                   alignment: .center)
+    }
+}
+
+/// The choice to work in a copy of a git project, and which project.
+struct CopyChoice: View {
+    @Binding var isOn: Bool
+    /// Nil is Heron's working folder.
+    @Binding var folder: URL?
+    let workspace: String
+    let note: String
+    var alignment: HorizontalAlignment = .leading
     @Environment(\.heronTheme) private var theme
 
     var body: some View {
-        VStack(spacing: Spacing.s1) {
+        VStack(alignment: alignment, spacing: Spacing.s1) {
             HStack(spacing: Spacing.s3) {
-                HCheckbox(isOn: $store.startsInCopy, label: "Work in its own copy of a project")
-                if store.startsInCopy {
-                    Button(store.folder?.lastPathComponent ?? (workspace as NSString).lastPathComponent, action: choose)
+                HCheckbox(isOn: $isOn, label: "Work in its own copy of a project")
+                if isOn {
+                    Button(folder?.lastPathComponent ?? (workspace as NSString).lastPathComponent, action: choose)
                         .buttonStyle(HButtonStyle(.secondary))
-                        .help(store.folder?.path ?? workspace)
+                        .help(folder?.path ?? workspace)
                         .accessibilityLabel("Project folder")
-                        .accessibilityValue(store.folder?.path ?? workspace)
+                        .accessibilityValue(folder?.path ?? workspace)
                 }
             }
-            if store.startsInCopy {
-                Text("Choose any folder of a git project. The project stays as it is until you bring the changes in, and several conversations can work on it at once.")
+            if isOn {
+                Text(note)
                     .font(HeronFont.callout).foregroundStyle(theme.ink2)
-                    .multilineTextAlignment(.center).frame(maxWidth: 420)
+                    .multilineTextAlignment(alignment == .center ? .center : .leading).frame(maxWidth: 420, alignment: alignment == .center ? .center : .leading)
+                    .fixedSize(horizontal: false, vertical: true)
             }
         }
     }
@@ -33,8 +50,8 @@ struct NewCopyChoice: View {
         panel.canChooseDirectories = true
         panel.canChooseFiles = false
         panel.prompt = "Choose"
-        panel.directoryURL = store.folder ?? URL(fileURLWithPath: (workspace as NSString).expandingTildeInPath)
-        if panel.runModal() == .OK { store.folder = panel.url }
+        panel.directoryURL = folder ?? URL(fileURLWithPath: (workspace as NSString).expandingTildeInPath)
+        if panel.runModal() == .OK { folder = panel.url }
     }
 }
 
