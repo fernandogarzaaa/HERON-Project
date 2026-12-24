@@ -110,7 +110,7 @@ final class PhoneModelTests: XCTestCase {
 
     private func signing(_ link: SigningLink, _ signer: OpenSigner) async -> PhoneModel {
         let settings = UserDefaults(suiteName: "heron-tests-\(UUID().uuidString)")!
-        let model = PhoneModel(vault: MemoryVault([computer("one", String(repeating: "AB", count: 32))]), signer: signer, settings: settings) { _ in link }
+        let model = PhoneModel(vault: MemoryVault([computer("one", String(repeating: "AB", count: 32))]), signer: signer, settings: settings, connect: { _ in link })
         model.resume()
         await until("connected") { model.status == .awake }
         return model
@@ -171,7 +171,7 @@ final class PhoneModelTests: XCTestCase {
     }
 
     func testAPhoneTheComputerRemovedSaysSoAndStopsTrying() async {
-        let model = PhoneModel(vault: MemoryVault([computer("one")])) { _ in RemovedLink() }
+        let model = PhoneModel(vault: MemoryVault([computer("one")]), connect: { _ in RemovedLink() })
         model.resume()
         await until("told") { model.status == .notPaired("Pair it again.") }
         XCTAssertEqual(model.computers.count, 1, "the owner decides whether to forget it")
