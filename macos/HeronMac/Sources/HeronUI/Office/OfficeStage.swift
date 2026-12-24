@@ -1,5 +1,6 @@
 import SceneKit
 import simd
+import HeronAvatar
 import HeronCore
 
 /// The whole scene: the room, the agents in it and the camera. It is told what each agent is doing and never decides that
@@ -119,7 +120,7 @@ final class OfficeStage {
 
     private func settle() {
         scene.rootNode.addChildNode(room.node)
-        sun.light?.color = OfficeColor(night ? 0xB9CCF2 : 0xFFF3DF).nsColor
+        sun.light?.color = OfficeColor(night ? 0xB9CCF2 : 0xFFF3DF).platformColor
         sun.light?.intensity = CGFloat((night ? 0.9 : 1.75) / Float.pi * 1000)
         let middle = v3(0, 0, (OfficeRoom.back + room.front) / 2)
         sun.simdPosition = v3(5.5, 12, room.front + 3)
@@ -451,7 +452,7 @@ final class OfficeStage {
             : p.agent.outside && state != .idle ? .violet : p.id == picked ? .chosen : nil
         p.halo.isHidden = ring == nil
         p.halo.simdPosition = v3(p.at.x, 0.055, p.at.y)
-        if let ring { p.halo.geometry?.firstMaterial?.diffuse.contents = ring.nsColor }
+        if let ring { p.halo.geometry?.firstMaterial?.diffuse.contents = ring.platformColor }
     }
 
     // MARK: Confetti
