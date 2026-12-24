@@ -815,4 +815,17 @@ mod tests {
         assert_eq!(fp.redact("nothing here"), "nothing here");
         assert!(!format!("{:?}", fp.seen).contains(CANARY));
     }
+
+    #[test]
+    fn a_secret_used_again_is_not_the_first_to_be_forgotten() {
+        let secret = |n: usize| Secret::new(format!("made-up-{n:03}"));
+        let mut typed = Fingerprints::default();
+        (0..64).for_each(|n| typed.remember(&secret(n)));
+        typed.remember(&secret(0));
+        typed.remember(&secret(64));
+        assert_eq!(typed.redact("made-up-001"), "made-up-001", "the oldest one makes room");
+        for n in [0, 2, 64] {
+            assert!(!typed.redact(secret(n).expose()).contains("made-up"), "{n}");
+        }
+    }
 }

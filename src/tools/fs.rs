@@ -866,6 +866,7 @@ async fn search_files(args: &Value, ctx: &ToolCtx) -> Result<String> {
     tokio::task::spawn_blocking(move || {
         let mut out = String::new();
         let mut hits = 0usize;
+        let mut left_out = false;
         'files: for entry in walker(&root, scope.clone()).flatten() {
             let p = entry.path();
             if !p.is_file() {
@@ -889,7 +890,9 @@ async fn search_files(args: &Value, ctx: &ToolCtx) -> Result<String> {
             for (i, line) in text.lines().enumerate() {
                 if re.is_match(line) {
                     if !checked && crate::login_import::looks_like_export(&rel.to_string_lossy(), &bytes) {
-                        break; // saved passwords
+                        out.push_str(&format!("[{} left out: it holds saved passwords]\n", rel.display()));
+                        left_out = true;
+                        break;
                     }
                     checked = true;
                     out.push_str(&format!("{}:{}: {}\n", rel.display(), i + 1, preview(line, 240)));
@@ -901,7 +904,7 @@ async fn search_files(args: &Value, ctx: &ToolCtx) -> Result<String> {
                 }
             }
         }
-        if hits == 0 { "no matches".to_string() } else { out }
+        if hits == 0 && !left_out { "no matches".to_string() } else { out }
     })
     .await
     .map_err(|e| anyhow!("search failed: {e}"))

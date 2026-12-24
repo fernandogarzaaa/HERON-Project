@@ -698,7 +698,7 @@ mod tests {
         assert!(err.contains("Passwords page") && !err.contains("s3cret"), "{err}");
         assert!(tool("read_file")(&serde_json::json!({"path": "prices.csv"}), &ctx).await.unwrap().contains("Shop,3"));
         let found = tool("search_files")(&serde_json::json!({"pattern": "Shop"}), &ctx).await.unwrap();
-        assert!(found.contains("prices.csv") && !found.contains("s3cret"), "{found}");
+        assert!(found.contains("prices.csv") && found.contains("export.csv left out") && !found.contains("s3cret"), "{found}");
     }
 
     #[test]
