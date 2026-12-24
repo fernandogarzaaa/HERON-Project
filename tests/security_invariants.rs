@@ -1421,3 +1421,44 @@ fn tainted_sessions_cannot_mint_auto_approval_for_restricted_effects() {
     let missing_auto = token_for_execution(&policy, None, &call, &args, &missing, "allowed", None);
     assert!(missing_auto.is_err(), "a session with no origin is not the desktop: {missing_auto:?}");
 }
+
+/// Undo belongs to the owner. The model has no tool for it, and a command Heron runs can't reach it
+/// through `heron changes --undo` either: the sandbox closes Heron's home to every command.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_command_heron_runs_cannot_undo_a_change() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dunce::canonicalize(dir.path()).unwrap();
+    let (home, ws) = (root.join("home"), root.join("ws"));
+    std::fs::create_dir_all(&ws).unwrap();
+    let cfg = Config { home: home.clone(), ..Default::default() };
+    cfg.ensure_home().unwrap();
+    // A copy in the working folder, so the command can start the program itself.
+    std::fs::copy(env!("CARGO_BIN_EXE_heron"), ws.join("heron")).unwrap();
+    std::fs::write(ws.join("go.sh"), format!("./heron --version && HERON_HOME='{}' ./heron changes --undo 1\n", home.display())).unwrap();
+    if heron::sandbox::active(&cfg) == heron::sandbox::Kind::None {
+        assert!(!heron::sandbox::required(), "macOS runs no command without its sandbox");
+        eprintln!("this computer has no sandbox; skipping");
+        return;
+    }
+    let store = Store::open(&home.join("heron.db")).unwrap();
+    let task = store.add_task("Pay rent", "", 2, None).unwrap();
+    let left = store.row_json(heron::store::RowTable::Tasks, task).unwrap();
+    store.kv_set("change:1", &serde_json::json!({"back": [{"kind": "row", "table": "tasks", "id": task, "before": null, "left": left}]}).to_string()).unwrap();
+    let ctx = ToolCtx {
+        workspace: ws,
+        memory: heron::memory::Memory::new(store.clone(), None),
+        store: store.clone(),
+        session_id: store.create_session("", "user").unwrap(),
+        cfg: Arc::new(cfg),
+        tainted: Default::default(),
+        seen_urls: Default::default(),
+    };
+    let said = match ToolRegistry::builtin().get("shell").unwrap().call(&serde_json::json!({"command": "sh go.sh"}), &ctx).await {
+        Ok(out) => out,
+        Err(e) => format!("{e:#}"),
+    };
+    assert!(said.contains(env!("CARGO_PKG_VERSION")), "the program itself ran: {said}");
+    assert!(!said.contains("took back"), "{said}");
+    assert_eq!(store.list_tasks(None).unwrap().len(), 1);
+}

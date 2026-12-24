@@ -99,11 +99,16 @@ pub fn save_notes(store: &Store, id: &str, notes: &str) -> Result<Meeting> {
     Ok(meeting)
 }
 
-/// Put earlier notes back, which may be none at all.
-pub(crate) fn put_notes_back(store: &Store, id: &str, notes: &str) -> Result<()> {
-    let Some(mut meeting) = get(store, id)? else { bail!("no meeting {id}") };
+/// Put earlier notes back, which may be none at all, only while they are still `left`. The write
+/// happens only if nothing about the meeting changed since it was read here.
+pub(crate) fn put_notes_back(store: &Store, id: &str, left: &str, notes: &str) -> Result<bool> {
+    let Some(text) = store.kv_read(&key(id))? else { return Ok(false) };
+    let mut meeting: Meeting = serde_json::from_str(&text)?;
+    if meeting.notes != left {
+        return Ok(false);
+    }
     meeting.notes = notes.to_string();
-    store.kv_set(&key(id), &serde_json::to_string(&meeting)?)
+    store.kv_replace(&key(id), &text, &serde_json::to_string(&meeting)?)
 }
 
 /// The transcript and notes, wrapped so a model treats them as data.

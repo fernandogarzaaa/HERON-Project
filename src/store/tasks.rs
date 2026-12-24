@@ -83,6 +83,7 @@ impl Store {
             if !pinned { Self::delete_session_in(&tx, &session)?; }
         }
         tx.execute("DELETE FROM tasks WHERE id=?", [id])?;
+        crate::changes::row_deleted(&tx, crate::store::RowTable::Tasks, id)?;
         tx.commit()?;
         Ok(Some(removed))
     }

@@ -359,3 +359,60 @@ async fn the_undo_note_goes_with_its_journal_row() {
 fn the_model_has_no_undo_tool() {
     assert!(!ToolRegistry::builtin().names().iter().any(|n| n.contains("undo") || n.contains("change")));
 }
+
+fn kept(b: &Bench) -> String {
+    b.ctx.store.kv_with_prefix("change:").unwrap().into_iter().map(|(_, v)| v).collect()
+}
+
+#[tokio::test]
+async fn what_the_owner_deletes_leaves_no_text_in_the_undo_notes() {
+    let b = bench();
+    let s = &b.ctx.store;
+    b.call("task_add", json!({"title": "Secret surprise"})).await.unwrap();
+    b.call("task_add", json!({"title": "Pay rent"})).await.unwrap();
+    let id = s.list_tasks(None).unwrap().into_iter().find(|t| t.title == "Secret surprise").unwrap().id;
+    b.call("task_update", json!({"id": id, "priority": 1})).await.unwrap();
+    assert!(kept(&b).contains("Secret surprise"));
+    s.delete_task(id).unwrap().unwrap();
+    assert!(!kept(&b).contains("Secret surprise"));
+    let list = b.all();
+    assert_eq!(list.iter().map(|c| c.title.as_str()).collect::<Vec<_>>(), ["Added or changed a task", "Added the task “Pay rent”", "Added or changed a task"]);
+    assert!(matches!(list[0].state, State::Never(_)));
+    assert!(b.undo(list[1].row.id).undone, "another task is not touched");
+
+    b.call("schedule_add", json!({"name": "Quiet plan", "when": "every monday at 8am", "prompt": "Plan"})).await.unwrap();
+    assert!(kept(&b).contains("Quiet plan"));
+    let job = s.list_schedules().unwrap()[0].id;
+    assert!(s.remove_schedule(job).unwrap());
+    assert!(!kept(&b).contains("Quiet plan"));
+}
+
+#[tokio::test]
+async fn deleting_a_conversation_clears_its_undo_notes_but_a_memory_can_still_go_back() {
+    let b = bench();
+    let s = &b.ctx.store;
+    b.call("write_file", json!({"path": "a.md", "content": "one"})).await.unwrap();
+    b.call("task_add", json!({"title": "Secret surprise"})).await.unwrap();
+    let m = crate::meeting::save(s, "Kickoff", "Ana: hello").unwrap();
+    b.call("save_meeting_notes", json!({"id": m.id, "notes": "Ana says hello"})).await.unwrap();
+    b.call("remember", json!({"content": "Likes ferries"})).await.unwrap();
+    s.delete_session(&b.ctx.session_id).unwrap();
+    let text = kept(&b);
+    assert!(!text.contains("Secret surprise") && !text.contains("Ana says hello") && !text.contains("a.md"), "{text}");
+    let list = b.all();
+    assert_eq!(list[0].state, State::Available);
+    for c in &list[1..] {
+        assert_eq!(c.state, State::Never(NO_COPY.into()), "{}: its copy went with the conversation, it was not undone", c.title);
+    }
+}
+
+#[test]
+fn meeting_notes_edited_in_between_are_kept() {
+    let b = bench();
+    let s = &b.ctx.store;
+    let m = crate::meeting::save(s, "Kickoff", "Ana: hello").unwrap();
+    crate::meeting::save_notes(s, &m.id, "the owner's").unwrap();
+    assert!(!crate::meeting::put_notes_back(s, &m.id, "Heron's", "").unwrap());
+    assert_eq!(crate::meeting::get(s, &m.id).unwrap().unwrap().notes, "the owner's");
+    assert!(crate::meeting::put_notes_back(s, &m.id, "the owner's", "").unwrap());
+}

@@ -26,6 +26,7 @@ Activity › Changes lists everything Heron changed, by day and by job, with **U
 - Two changes to one file go back newest first. **Undo all** on a job does that by itself, and lists anything it left alone.
 - Undo first shows what would happen. Nothing changes until the second press.
 - Only the owner can undo, on this computer. The model has no undo tool, and a paired phone can't call these routes.
+- Deleting a task, a reminder or a conversation yourself also deletes the earlier text kept for undoing it. The change stays in the list, without its text.
 - Every undo is itself written to the activity log.
 
 ## How it works

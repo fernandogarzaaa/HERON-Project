@@ -18,6 +18,7 @@ use crate::run_diff::{compare, FileDiff};
 use crate::store::{ChangeRow, PutBack, RowJson, RowTable, SavedFile, Store};
 use crate::tools::fs::{self, Undo};
 use anyhow::Result;
+use rusqlite::{Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::sync::Mutex;
@@ -120,6 +121,41 @@ pub fn note_memory(store: &Store, newest: i64, id: i64, reworded: bool) {
         Ok(None) => {}
         Err(e) => eprintln!("heron: how to undo a memory could not be saved: {e:#}"),
     }
+}
+
+// ---------- letting go of the owner's text ----------
+
+/// Rewrite the notes `ids` name through `keep`, dropping the parts it refuses. A note stays as a mark
+/// that something happened, so the change is still listed, without the text.
+fn let_go(conn: &Connection, ids: Vec<i64>, keep: impl Fn(&Back, bool) -> bool) -> Result<()> {
+    for id in ids {
+        let text: Option<String> = conn.query_row("SELECT v FROM kv WHERE k=?", [key(id)], |r| r.get(0)).optional()?;
+        let Some(mut rec) = text.and_then(|t| serde_json::from_str::<Record>(&t).ok()) else { continue };
+        let (parts, undone) = (rec.back.len(), rec.undone.is_some());
+        rec.back.retain(|b| keep(b, undone));
+        if rec.back.len() < parts {
+            conn.execute("UPDATE kv SET v=? WHERE k=?", rusqlite::params![serde_json::to_string(&rec)?, key(id)])?;
+        }
+    }
+    Ok(())
+}
+
+/// The owner deleted a task or reminder: what the notes kept of it goes too, in the caller's
+/// transaction. When Heron deletes one, the text stays, because the owner may want it back.
+pub(crate) fn row_deleted(conn: &Connection, table: RowTable, id: i64) -> Result<()> {
+    if crate::journal::current_entry().is_some() {
+        return Ok(());
+    }
+    let ids = conn.prepare("SELECT CAST(substr(k, 8) AS INTEGER) FROM kv WHERE k>='change:' AND k<'change;'")?.query_map([], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
+    // A row Heron deleted, and nobody took back, is another one that had the same number.
+    let_go(conn, ids, |b, undone| !matches!(b, Back::Row { table: t, id: i, left, .. } if *t == table && *i == id && (left.is_some() || undone)))
+}
+
+/// A conversation was deleted, and its saved files with it: its notes keep no text either. A memory's
+/// note has none, so a memory can still be taken back.
+pub(crate) fn session_deleted(conn: &Connection, session: &str) -> Result<()> {
+    let ids = conn.prepare("SELECT id FROM effects WHERE session_id=?")?.query_map([session], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
+    let_go(conn, ids, |b, _| !matches!(b, Back::Row { .. } | Back::Notes { .. } | Back::File { .. }))
 }
 
 // ---------- the list ----------
@@ -517,10 +553,7 @@ fn put_back(cfg: &Config, store: &Store, back: &Back) -> Result<Option<String>> 
             crate::persona::restore(cfg, store, *before, crate::persona::Requester::settings())?;
             None
         }
-        Back::Notes { meeting, before, .. } => {
-            crate::meeting::put_notes_back(store, meeting, before)?;
-            None
-        }
+        Back::Notes { meeting, before, left } => (!crate::meeting::put_notes_back(store, meeting, left, before)?).then(|| crate::store::ROW_CHANGED.into()),
         Back::Reworded { .. } => Some(NO_COPY.into()),
     })
 }

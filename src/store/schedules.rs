@@ -286,6 +286,7 @@ impl Store {
         for execution in ready { self.cancel_execution_in(&tx, &execution)?; }
         tx.execute("DELETE FROM trigger_receipts WHERE trigger_id=?", [id])?;
         let removed = tx.execute("DELETE FROM schedules WHERE id=?", [id])? > 0;
+        crate::changes::row_deleted(&tx, crate::store::RowTable::Schedules, id)?;
         tx.commit()?;
         Ok(removed)
     }

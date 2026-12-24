@@ -585,6 +585,7 @@ impl Store {
         for key in ["grants", "egress-gate:secret-read", "session_from", "script_only", "session_account", "session_covering", "team", "team_member", "waiting", "copy_of"] {
             tx.execute("DELETE FROM kv WHERE k=?", [format!("{key}:{id}")])?;
         }
+        crate::changes::session_deleted(tx, id)?;
         for table in ["approvals", "checkpoints", "suggestions"] {
             tx.execute(&format!("DELETE FROM {table} WHERE session_id=?"), [id])?;
         }

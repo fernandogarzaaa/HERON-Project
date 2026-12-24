@@ -89,6 +89,8 @@ public protocol CoreClientProtocol: Sendable {
     func deleteTask(id: Int) async throws                                    // DELETE /api/tasks/{id}
     func schedules() async throws -> [ScheduleItem]                          // GET /api/schedules
     func runSchedule(id: Int) async throws                                   // POST /api/schedules/{id}/run
+    /// `GET /api/schedules/{id}/dry-run`: what each step would do. Nothing runs.
+    func dryRunSchedule(id: Int) async throws -> ScheduleDryRun
     /// `GET /api/schedules/{id}/runs?limit=`: the newest runs first, each with the conversation it wrote to (nil once deleted).
     func scheduleRuns(id: Int, limit: Int) async throws -> [ScheduleRun]
     func setScheduleEnabled(id: Int, enabled: Bool) async throws             // POST /api/schedules/{id}

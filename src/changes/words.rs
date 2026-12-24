@@ -81,6 +81,14 @@ pub fn title(tool: &str, summary: &str) -> String {
     let what = summary.trim();
     let with = |lead: &str, alone: &str| if what.is_empty() { alone.to_string() } else { format!("{lead} {what}") };
     match tool {
+        // How to undo these is gone, and what named them with it.
+        "write_file" | "edit_file" | "create_document" | "create_slides" => "Created or changed a file".into(),
+        "remember" => "Saved a memory".into(),
+        "task_add" | "task_update" => "Added or changed a task".into(),
+        "schedule_add" | "schedule_remove" | "save_automation" => "Set up or removed a reminder".into(),
+        "save_skill" => "Saved a skill".into(),
+        "update_persona" => "Changed Heron's character or tone".into(),
+        "save_meeting_notes" => "Saved meeting notes".into(),
         "forget" => "Forgot a memory".into(),
         "draft_email" => with("Drafted an email:", "Drafted an email"),
         "shell" | "vm_exec" => with("Ran", "Ran a command"),
