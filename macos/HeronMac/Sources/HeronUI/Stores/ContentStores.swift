@@ -366,6 +366,36 @@ public final class SchedulesStore {
         await loadHistory(scheduleID: s.id)
     }
 
+    /// The schedule whose dry run is open, and its report once it is in.
+    public private(set) var dryRunOpenID: Int?
+    public private(set) var dryRun: ScheduleDryRun?
+    public private(set) var dryRunError: String?
+
+    public func toggleDryRun(_ s: ScheduleItem) async {
+        dryRun = nil
+        dryRunError = nil
+        if dryRunOpenID == s.id { dryRunOpenID = nil; return }
+        dryRunOpenID = s.id
+        do {
+            let report = try await client.dryRunSchedule(id: s.id)
+            // A slow answer for a panel that was closed, or moved to another schedule, is dropped.
+            if dryRunOpenID == s.id { dryRun = report }
+        } catch {
+            if dryRunOpenID == s.id { dryRunError = describe(error) }
+        }
+    }
+
+    /// The report in a sentence or two, for the top of the panel.
+    public static func dryRunSummary(_ r: ScheduleDryRun) -> String {
+        var parts: [String] = []
+        if let at = r.endsAt, let why = r.ends { parts.append("Goes no further than \u{201C}\(at)\u{201D}. \(why)") }
+        if r.wouldAsk > 0 { parts.append("\(r.wouldAsk) step\(r.wouldAsk == 1 ? " waits" : "s wait") for your approval.") }
+        if r.wouldRefuse > 0 { parts.append("\(r.wouldRefuse) step\(r.wouldRefuse == 1 ? " is" : "s are") not allowed.") }
+        if parts.isEmpty { parts.append("Every step could go ahead without asking you.") }
+        if r.usesModel { parts.append("A real run also calls the AI model.") }
+        return parts.joined(separator: " ")
+    }
+
     public func runNow(_ s: ScheduleItem) async { try? await client.runSchedule(id: s.id); await load() }
     public func setEnabled(_ s: ScheduleItem, _ enabled: Bool) async { try? await client.setScheduleEnabled(id: s.id, enabled: enabled); await load() }
     public func remove(_ s: ScheduleItem) async { try? await client.deleteSchedule(id: s.id); await load() }

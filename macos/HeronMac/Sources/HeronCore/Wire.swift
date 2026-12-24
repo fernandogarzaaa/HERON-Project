@@ -334,14 +334,26 @@ public enum CoreWire {
     public static func schedules(_ data: Data) throws -> [ScheduleItem] {
         struct DTO: Decodable {
             var id: Int; var name: String; var cron: String; var prompt: String; var enabled: Bool
-            var nextRun: Int?; var lastRun: Int?; var lastResult: String?; var allow: String; var lastTokens: Int; var trigger: String?
+            var nextRun: Int?; var lastRun: Int?; var lastResult: String?; var allow: String; var lastTokens: Int; var trigger: String?; var outline: String?
             var page: PageWatchDTO?
         }
         return try decode([DTO].self, data).map {
             ScheduleItem(id: $0.id, name: $0.name, prompt: $0.prompt, trigger: triggerText(trigger: $0.trigger, cron: $0.cron, nextRun: $0.nextRun),
                          enabled: $0.enabled, nextRun: $0.nextRun.map(date), lastRun: $0.lastRun.map(date), lastResult: $0.lastResult,
-                         tokens: $0.lastTokens, heldReason: nil, permissionsNote: permissionsNote(allow: $0.allow), page: $0.page?.watch)
+                         tokens: $0.lastTokens, heldReason: nil, permissionsNote: permissionsNote(allow: $0.allow), page: $0.page?.watch, hasSteps: $0.outline != nil)
         }
+    }
+
+    /// `GET /api/schedules/{id}/dry-run`.
+    public static func scheduleDryRun(_ data: Data) throws -> ScheduleDryRun {
+        struct Check: Decodable { var decision: ScheduleDryRunStep.Decision }
+        struct Step: Decodable { var id: String; var depth: Int; var what: String; var input: String?; var check: Check?; var onlyIf: String?; var reached: Bool }
+        struct DTO: Decodable { var steps: [Step]; var endsAt: String?; var ends: String?; var wouldAsk: Int; var wouldRefuse: Int; var usesModel: Bool }
+        let r = try decode(DTO.self, data)
+        let steps = r.steps.enumerated().map { i, s in
+            ScheduleDryRunStep(id: i, stepID: s.id, depth: s.depth, what: s.what, input: s.input, decision: s.check?.decision, onlyIf: s.onlyIf, reached: s.reached)
+        }
+        return ScheduleDryRun(steps: steps, endsAt: r.endsAt, ends: r.ends, wouldAsk: r.wouldAsk, wouldRefuse: r.wouldRefuse, usesModel: r.usesModel)
     }
 
     /// `GET /api/schedules/{id}/runs`. `finished_at` and `session_id` are null (or missing) for a run still going and for a

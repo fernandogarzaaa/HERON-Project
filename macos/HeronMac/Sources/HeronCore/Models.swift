@@ -863,8 +863,10 @@ public struct ScheduleItem: Sendable, Equatable, Identifiable {
     public var permissionsNote: String
     /// Set when this schedule watches a web page.
     public var page: PageWatch?
+    /// A saved automation, whose steps a dry run can list. False for a plain request.
+    public var hasSteps: Bool
 
-    public init(id: Int, name: String, prompt: String, trigger: String, enabled: Bool, nextRun: Date?, lastRun: Date?, lastResult: String?, tokens: Int, heldReason: String?, permissionsNote: String, page: PageWatch? = nil) {
+    public init(id: Int, name: String, prompt: String, trigger: String, enabled: Bool, nextRun: Date?, lastRun: Date?, lastResult: String?, tokens: Int, heldReason: String?, permissionsNote: String, page: PageWatch? = nil, hasSteps: Bool = false) {
         self.id = id
         self.name = name
         self.prompt = prompt
@@ -877,6 +879,57 @@ public struct ScheduleItem: Sendable, Equatable, Identifiable {
         self.heldReason = heldReason
         self.permissionsNote = permissionsNote
         self.page = page
+        self.hasSteps = hasSteps
+    }
+}
+
+/// One step of a dry run: what it would do.
+public struct ScheduleDryRunStep: Sendable, Equatable, Identifiable {
+    public enum Decision: String, Sendable, Decodable { case allowed, asks, refused }
+
+    /// The step's place in the report: a step in a loop is listed more than once.
+    public var id: Int
+    public var stepID: String
+    /// How deep inside branches and loops the step is.
+    public var depth: Int
+    public var what: String
+    public var input: String?
+    /// What the job's permissions say. Nil for a step that uses no tool.
+    public var decision: Decision?
+    /// `"check" is yes`, when only a real run can tell whether the step comes up.
+    public var onlyIf: String?
+    /// False when an earlier step would already have ended the run.
+    public var reached: Bool
+
+    public init(id: Int, stepID: String, depth: Int = 0, what: String, input: String? = nil, decision: Decision? = nil, onlyIf: String? = nil, reached: Bool = true) {
+        self.id = id
+        self.stepID = stepID
+        self.depth = depth
+        self.what = what
+        self.input = input
+        self.decision = decision
+        self.onlyIf = onlyIf
+        self.reached = reached
+    }
+}
+
+/// `GET /api/schedules/{id}/dry-run`: what each step of a saved automation would do, with nothing done.
+public struct ScheduleDryRun: Sendable, Equatable {
+    public var steps: [ScheduleDryRunStep]
+    /// The step no run gets past, and why.
+    public var endsAt: String?
+    public var ends: String?
+    public var wouldAsk: Int
+    public var wouldRefuse: Int
+    public var usesModel: Bool
+
+    public init(steps: [ScheduleDryRunStep], endsAt: String? = nil, ends: String? = nil, wouldAsk: Int = 0, wouldRefuse: Int = 0, usesModel: Bool = false) {
+        self.steps = steps
+        self.endsAt = endsAt
+        self.ends = ends
+        self.wouldAsk = wouldAsk
+        self.wouldRefuse = wouldRefuse
+        self.usesModel = usesModel
     }
 }
 
