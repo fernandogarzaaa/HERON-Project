@@ -71,7 +71,7 @@ private struct GeneralTab: View {
                 Toggle("Keep working while I'm away", isOn: Binding(get: { model.keepWorking.isOn }, set: { on in Task { await model.keepWorking.set(on) } }))
                 Text("Your agents, bot teams and schedules go on after you close the window. The Mac stays awake while it is plugged in, and the screen can turn off.")
                     .font(HeronFont.callout).foregroundStyle(theme.ink2)
-                Text("It can't work while the Mac sleeps: with a MacBook's lid closed (unless it is plugged in and uses an external display), or on battery. Teams pause then and go on when the Mac wakes. After a restart they go on once you sign in. Quitting Heron stops everything.")
+                Text("It can't work while the Mac sleeps: with a MacBook's lid closed (unless it is plugged in and uses an external display), or on battery. Teams pause then and go on when the Mac wakes. After a restart they go on once you sign in. Quitting Heron stops them.")
                     .font(HeronFont.callout).foregroundStyle(theme.ink2)
                 if model.keepWorking.isOn { awayNotes }
                 if let error = model.keepWorking.error {
