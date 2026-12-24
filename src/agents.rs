@@ -329,9 +329,7 @@ pub fn set_look(store: &Store, id: &str, look: Option<crate::looks::Look>) -> Re
     if id == "heron" {
         bail!("default_agent");
     }
-    if let Some(look) = &look {
-        look.validate()?;
-    }
+    let look = look.map(crate::looks::Look::checked).transpose()?;
     let mut agents = load(store)?;
     let Some(agent) = agents.iter_mut().find(|agent| agent.id == id) else { bail!("unknown_agent") };
     agent.look = look;

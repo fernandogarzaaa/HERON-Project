@@ -91,6 +91,8 @@ public final class AppModel {
     /// Bills and subscriptions, from mail.
     public let bills: BillsStore
     public let office: OfficeStore
+    /// How Heron and the agents look.
+    public let looks: LooksStore
     /// Sessions other AI tools left unfinished on this Mac.
     public let inherit: InheritStore
     /// Conversations with their own copy of a project.
@@ -194,7 +196,9 @@ public final class AppModel {
         calls = CallsStore(client: client)
         followUps = FollowUpsStore(client: client)
         bills = BillsStore(client: client)
-        office = OfficeStore(client: client)
+        let looks = LooksStore(client: client)
+        self.looks = looks
+        office = OfficeStore(client: client, looks: looks)
         inherit = InheritStore(client: client)
         copies = CopiesStore(client: client)
         askRules = AskRulesStore(client: client)
@@ -349,7 +353,8 @@ public final class AppModel {
         async let g: Void = agents.load()
         async let h: Void = runs.load()
         async let i: Void = offers.load()
-        _ = await (a, b, c, d, e, f, g, h, i)
+        async let j: Void = looks.load()
+        _ = await (a, b, c, d, e, f, g, h, i, j)
         await carryVoiceToCore()
         await settings.loadVoice()
         await link.load()
@@ -638,6 +643,7 @@ public final class AppModel {
         case .agents:
             await agents.load()
             await teams.load()
+            await looks.load()
         case .office:
             // The page asks who is there itself. Requests that came before it opened are fetched here.
             await approvals.load()

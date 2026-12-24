@@ -4,6 +4,7 @@
 mod accounts;
 mod calls;
 mod team;
+mod looks;
 mod office;
 mod auth;
 mod chat;
@@ -185,6 +186,7 @@ fn build(app: Arc<App>, token: String, loopback_only: bool, http: crate::oauth::
         .merge(calls::routes())
         .merge(followups::routes())
         .merge(money::routes())
+        .merge(looks::routes())
         .merge(office::routes())
         .merge(schedules::routes())
         .merge(watchers::routes())

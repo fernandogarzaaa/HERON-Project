@@ -854,7 +854,7 @@ impl Agent {
             }
             // Names only, which the owner chose. What a service says about itself stays out of the
             // prompt until an agent opens it.
-            let apps: Vec<String> = if shared_room { vec![] } else { self.tools.apps().map(|hub| hub.ready().into_iter().map(|app| app.name).collect()).unwrap_or_default() };
+            let apps: Vec<String> = if shared_room { vec![] } else { self.tools.apps().map(|hub| hub.ready().iter().map(|app| app.full_name()).collect()).unwrap_or_default() };
             if !apps.is_empty() {
                 blocks.push(PromptBlock { source: PromptSource::ConnectedSources, text: format!("\n# Connected apps\nThe user connected: {}. When a request concerns one of them, call `open_connector` with its name first; its tools are then yours to use.\n", apps.join(", ")) });
             }
