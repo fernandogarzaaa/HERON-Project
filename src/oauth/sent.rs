@@ -52,19 +52,19 @@ pub(crate) async fn answered(app: &App, http: &ProviderHttp, account: &AccountRe
 }
 
 /// Under the account's lock, so two readers never renew the same sign-in at once.
-async fn token(app: &App, http: &ProviderHttp, account: &AccountRef) -> Result<String> {
+pub(super) async fn token(app: &App, http: &ProviderHttp, account: &AccountRef) -> Result<String> {
     let lock = sync_lock(account);
     let _guard = lock.lock().await;
     Ok(access_token_with_generation(&app.cfg(), http, account).await?.0)
 }
 
-fn header(message: &Value, name: &str) -> String {
+pub(super) fn header(message: &Value, name: &str) -> String {
     let headers = message["payload"]["headers"].as_array().into_iter().flatten();
     headers.filter(|h| h["name"].as_str().is_some_and(|n| n.eq_ignore_ascii_case(name))).find_map(|h| h["value"].as_str()).unwrap_or_default().to_string()
 }
 
 /// The first readable text part of a Gmail message.
-fn gmail_text(part: &Value, kind: &str, depth: usize) -> Option<String> {
+pub(super) fn gmail_text(part: &Value, kind: &str, depth: usize) -> Option<String> {
     if part["mimeType"].as_str() == Some(kind) {
         let raw = part["body"]["data"].as_str()?.trim_end_matches('=');
         let bytes = URL_SAFE_NO_PAD.decode(raw).ok()?;

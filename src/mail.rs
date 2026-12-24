@@ -201,6 +201,53 @@ async fn sent_session<S: AsyncRead + AsyncWrite + Unpin>(stream: S, username: &s
     Ok(out)
 }
 
+/// Mail found by its subject, and whether there is more of it.
+#[derive(Debug, Default, PartialEq)]
+pub struct About {
+    pub mails: Vec<Email>,
+    pub more: bool,
+}
+
+/// Bytes of one mail read in full. A receipt's amounts often stand below a long header in HTML.
+const WHOLE_BYTES: usize = 120_000;
+
+async fn about_session<S: AsyncRead + AsyncWrite + Unpin>(stream: S, username: &str, password: &str, words: &[&str], since: i64, room: usize, known: impl Fn(&str) -> bool) -> Result<About> {
+    let mut c = sign_in(stream, username, password).await?;
+    c.command("EXAMINE INBOX").await.context("could not open the inbox")?;
+    // OR takes two keys, so more are nested.
+    let any = words.iter().map(|w| format!("SUBJECT {}", quote(w))).reduce(|all, one| format!("OR {one} {all}")).unwrap_or_else(|| "ALL".into());
+    let day = chrono::DateTime::from_timestamp(since, 0).unwrap_or_default().format("%-d-%b-%Y");
+    let found = c.command(&format!("SEARCH SINCE {day} {any}")).await.context("could not search the inbox")?;
+    let mut numbers: Vec<u32> = found.iter().filter_map(|u| u.text.strip_prefix("* SEARCH")).flat_map(str::split_whitespace).filter_map(|n| n.parse().ok()).collect();
+    numbers.sort_unstable();
+    let mut out = About::default();
+    // The newest hundred, by what they are called. Only new ones are read.
+    let newest = &numbers[numbers.len().saturating_sub(100)..];
+    let mut new = vec![];
+    if !newest.is_empty() {
+        let set = newest.iter().map(u32::to_string).collect::<Vec<_>>().join(",");
+        for item in c.command(&format!("FETCH {set} (BODY.PEEK[HEADER.FIELDS ({HEADER_FIELDS})])")).await.context("could not read messages")? {
+            let number = item.text.strip_prefix("* ").and_then(|t| t.split(' ').next()?.parse::<u32>().ok());
+            let (Some(number), Some((_, raw))) = (number, item.literals.first()) else { continue };
+            let head = String::from_utf8_lossy(raw).to_string();
+            if !known(&parse_email(&head, b"").id) {
+                new.push((number, head));
+            }
+        }
+    }
+    new.sort_by_key(|(n, _)| std::cmp::Reverse(*n));
+    out.more = new.len() > room;
+    for (number, head) in new.into_iter().take(room) {
+        let fetched = c.command(&format!("FETCH {number} (BODY.PEEK[TEXT]<0.{WHOLE_BYTES}>)")).await.context("could not read a message")?;
+        let body = fetched.into_iter().flat_map(|u| u.literals).map(|(_, d)| d).next().unwrap_or_default();
+        let mut mail = parse_email(&head, b"");
+        mail.text = whole_text(&header_value(&head, "Content-Type"), &header_value(&head, "Content-Transfer-Encoding"), &body);
+        out.mails.push(mail);
+    }
+    let _ = c.command("LOGOUT").await;
+    Ok(out)
+}
+
 trait Wire: AsyncRead + AsyncWrite + Unpin + Send {}
 impl<T: AsyncRead + AsyncWrite + Unpin + Send> Wire for T {}
 
@@ -238,6 +285,14 @@ pub async fn fetch_recent(host: &str, port: u16, tls: bool, username: &str, pass
 pub async fn fetch_sent(host: &str, port: u16, tls: bool, username: &str, password: &str, limit: usize, waiting: &[String]) -> Result<SentMail> {
     let work = async { sent_session(connect(host, port, tls).await?, username, password, limit, waiting).await };
     tokio::time::timeout(Duration::from_secs(60), work).await.map_err(|_| anyhow!("the mail server took too long to answer"))?
+}
+
+/// Mail in the inbox since `since` with one of `words` in its subject: up to `room` that `known` has not
+/// seen, the newest first and with their whole text. Read-only.
+#[allow(clippy::too_many_arguments)]
+pub async fn fetch_about(host: &str, port: u16, tls: bool, username: &str, password: &str, words: &[&str], since: i64, room: usize, known: impl Fn(&str) -> bool) -> Result<About> {
+    let work = async { about_session(connect(host, port, tls).await?, username, password, words, since, room, known).await };
+    tokio::time::timeout(Duration::from_secs(120), work).await.map_err(|_| anyhow!("the mail server took too long to answer"))?
 }
 
 /// The people in a `To` value, as (name, address).
@@ -494,6 +549,11 @@ fn decode_part(content_type: &str, encoding: &str, body: &[u8]) -> String {
 
 /// Best-effort readable text from a (possibly truncated) MIME body.
 pub fn body_text(content_type: &str, encoding: &str, body: &[u8]) -> String {
+    whole_text(content_type, encoding, body).chars().take(EXCERPT_CHARS).collect()
+}
+
+/// As [`body_text`], with everything that was fetched.
+fn whole_text(content_type: &str, encoding: &str, body: &[u8]) -> String {
     let boundary = param(content_type, "boundary");
     let text = if content_type.to_lowercase().starts_with("multipart/") && !boundary.is_empty() {
         let raw = String::from_utf8_lossy(body);
@@ -504,7 +564,7 @@ pub fn body_text(content_type: &str, encoding: &str, body: &[u8]) -> String {
             let ct = header_value(head, "Content-Type");
             let lower = ct.to_lowercase();
             if lower.starts_with("multipart/") {
-                let inner = body_text(&ct, "", content.as_bytes());
+                let inner = whole_text(&ct, "", content.as_bytes());
                 if !inner.trim().is_empty() && best.is_none() {
                     best = Some((false, inner));
                 }
@@ -531,8 +591,7 @@ pub fn body_text(content_type: &str, encoding: &str, body: &[u8]) -> String {
         String::new()
     };
     let cleaned = text.lines().map(str::trim_end).filter(|l| !l.starts_with('>')).collect::<Vec<_>>().join("\n");
-    let collapsed = cleaned.split("\n\n").map(str::trim).filter(|p| !p.is_empty()).collect::<Vec<_>>().join("\n\n");
-    collapsed.chars().take(EXCERPT_CHARS).collect()
+    cleaned.split("\n\n").map(str::trim).filter(|p| !p.is_empty()).collect::<Vec<_>>().join("\n\n")
 }
 
 pub fn parse_email(headers: &str, body: &[u8]) -> Email {
@@ -873,5 +932,49 @@ mod tests {
         assert_eq!(of(&["* LIST () \"/\" INBOX", "* LIST () \"/\" \"Sent Items\""]).as_deref(), Some("\"Sent Items\""));
         assert_eq!(of(&["* LIST (\\Noselect \\Sent) \"/\" Sent"]), None);
         assert_eq!(of(&["* LIST () \"/\" INBOX", "* LIST () \"/\" Presents"]), None);
+    }
+
+    /// A mailbox with two receipts; the amounts of the second stand far down its HTML.
+    #[tokio::test]
+    async fn mail_about_money_is_searched_by_subject_and_read_whole() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = tokio::spawn(async move {
+            let (sock, _) = listener.accept().await.unwrap();
+            let mut s = BufReader::new(sock);
+            s.get_mut().write_all(b"* OK ready\r\n").await.unwrap();
+            let mut seen = vec![];
+            loop {
+                let mut line = String::new();
+                if s.read_line(&mut line).await.unwrap_or(0) == 0 {
+                    break;
+                }
+                let (tag, cmd) = line.trim_end().split_once(' ').unwrap();
+                seen.push(cmd.to_string());
+                let head = |n: u32| {
+                    let h = format!("From: Streamly <billing@streamly.test>\r\nSubject: Receipt\r\nMessage-ID: <r{n}@streamly.test>\r\nContent-Type: text/html\r\n\r\n");
+                    format!("* {n} FETCH (BODY[HEADER.FIELDS (FROM)] {{{}}}\r\n{h})\r\n", h.len())
+                };
+                let body = format!("<p>{}</p><p>Total $12.99</p>", "Hello there. ".repeat(700));
+                let reply = match cmd {
+                    c if c.starts_with("SEARCH") => "* SEARCH 3 8 9\r\n".to_string(),
+                    c if c.contains("HEADER") => [3, 8, 9].map(head).concat(),
+                    c if c.starts_with("FETCH") => format!("* 9 FETCH (BODY[TEXT]<0> {{{}}}\r\n{body})\r\n", body.len()),
+                    _ => String::new(),
+                };
+                s.get_mut().write_all(format!("{reply}{tag} OK done\r\n").as_bytes()).await.unwrap();
+                if cmd.starts_with("LOGOUT") {
+                    break;
+                }
+            }
+            seen
+        });
+        let found = fetch_about("127.0.0.1", port, false, "me@example.com", "pass", &["receipt", "invoice", "bill"], 1_766_000_000, 1, |id| id == "<r8@streamly.test>").await.unwrap();
+        assert!(found.more, "one more waits");
+        assert_eq!((found.mails.len(), found.mails[0].id.as_str(), found.mails[0].sender.as_str()), (1, "<r9@streamly.test>", "billing@streamly.test"));
+        assert!(found.mails[0].text.contains("Total $12.99"));
+        let seen = server.await.unwrap();
+        assert!(seen.contains(&"SEARCH SINCE 17-Dec-2025 OR SUBJECT \"bill\" OR SUBJECT \"invoice\" SUBJECT \"receipt\"".to_string()), "{seen:?}");
+        assert!(!seen.iter().any(|c| c.starts_with("SELECT") || c.contains("STORE") || c.contains("BODY[")), "read-only: {seen:?}");
     }
 }

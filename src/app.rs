@@ -2282,7 +2282,8 @@ impl App {
         // Suggestion cards read mail and calendar, which sync here too, so they run with Awareness off.
         let cards = self.cards_enabled();
         let follow_ups = crate::followups::active(&self.store);
-        if (!self.cfg().agent.ambient_context && !cards && !follow_ups) || self.paused() || !self.own_background_work() {
+        let money = crate::money::settings(&self.store).on;
+        if (!self.cfg().agent.ambient_context && !cards && !follow_ups && !money) || self.paused() || !self.own_background_work() {
             return;
         }
         if !self.cfg().agent.ambient_context {
@@ -2292,7 +2293,7 @@ impl App {
             if cards {
                 let _ = self.card_tick().await;
             }
-            self.follow_ups_quietly().await;
+            self.mail_watch_quietly().await;
             let _ = self.announce_cards();
             return;
         }
@@ -2306,13 +2307,16 @@ impl App {
         if cards {
             let _ = self.card_tick().await;
         }
-        self.follow_ups_quietly().await;
+        self.mail_watch_quietly().await;
         let _ = self.announce_cards();
     }
 
-    async fn follow_ups_quietly(&self) {
+    async fn mail_watch_quietly(&self) {
         if let Err(e) = self.follow_up_tick().await {
             eprintln!("heron: the follow-ups could not be looked at: {e:#}");
+        }
+        if let Err(e) = self.money_tick().await {
+            eprintln!("heron: the bills could not be looked at: {e:#}");
         }
     }
 

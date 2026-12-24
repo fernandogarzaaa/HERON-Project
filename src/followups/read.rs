@@ -100,7 +100,7 @@ fn tidy_what(v: &Value) -> Option<String> {
     ((3..=MAX_WHAT).contains(&text.chars().count()) && !text.contains(char::is_control) && !carries_target(&text)).then_some(text)
 }
 
-fn tidy_quote(v: &Value) -> Option<String> {
+pub(crate) fn tidy_quote(v: &Value) -> Option<String> {
     let text = crate::hidden_text::strip(v.as_str()?).0.split_whitespace().collect::<Vec<_>>().join(" ");
     let words = plain(&text);
     // Chinese, Japanese and Thai put no spaces between words.
@@ -109,7 +109,7 @@ fn tidy_quote(v: &Value) -> Option<String> {
 }
 
 /// The quote stands in the text, as whole words where words have spaces between them.
-fn stands_in(quote: &str, text: &str) -> bool {
+pub(crate) fn stands_in(quote: &str, text: &str) -> bool {
     let (quote, text) = (plain(quote), plain(text));
     if quote.split(' ').count() < MIN_QUOTE_WORDS {
         return text.contains(&quote);

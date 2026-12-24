@@ -32,13 +32,13 @@ const MAX_TO: usize = 8;
 const MAX_CHECKS: usize = 40;
 /// A promise older than this is not offered as a card.
 const OFFER_FOR: i64 = 7 * super::DAY;
-const MAILBOX: &str = "email";
+pub(crate) const MAILBOX: &str = "email";
 
-fn lines(store: &Store, key: &str) -> Vec<String> {
+pub(crate) fn lines(store: &Store, key: &str) -> Vec<String> {
     store.kv_get(key).unwrap_or_default().lines().filter(|l| !l.is_empty()).map(str::to_string).collect()
 }
 
-fn remember(store: &Store, key: &str, new: Vec<String>, keep: usize) -> Result<()> {
+pub(crate) fn remember(store: &Store, key: &str, new: Vec<String>, keep: usize) -> Result<()> {
     if new.is_empty() {
         return Ok(());
     }
@@ -53,7 +53,7 @@ fn remember(store: &Store, key: &str, new: Vec<String>, keep: usize) -> Result<(
     Ok(())
 }
 
-fn mark(origin: &str, reference: &str) -> String {
+pub(crate) fn mark(origin: &str, reference: &str) -> String {
     format!("{origin} {}", reference.replace(['\r', '\n'], " "))
 }
 
@@ -134,7 +134,7 @@ impl App {
     }
 
     /// Whether the model may be called for work nobody is waiting for. Some(why) when not.
-    fn follow_ups_held(&self) -> Option<&'static str> {
+    pub(crate) fn background_model_held(&self) -> Option<&'static str> {
         if crate::llm::is_demo(&self.cfg()) || self.blocks_unattended_model(false) {
             Some("Heron has no AI model it may use by itself.")
         } else if crate::risk_notice::blocks(&self.store) {
@@ -206,7 +206,7 @@ impl App {
         let mut held = None;
         let mut found = vec![];
         if !mails.is_empty() {
-            held = self.follow_ups_held();
+            held = self.background_model_held();
             if held.is_none() {
                 found = self.ask_about_mail(&mails, now).await?;
             }

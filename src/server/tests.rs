@@ -1126,6 +1126,30 @@ use super::voice::MAX_SPEAK_CHARS;
     }
 
     #[tokio::test]
+    async fn bills_are_marked_by_the_owner_and_nothing_is_sent() {
+        use crate::money::{self, tests::a_fact, Every, What};
+        let h = harness(scripted(vec![]), true, |_| {}).await;
+        let (store, now) = (&h.app.store, crate::util::now_ts());
+        money::add(store, vec![a_fact("Streamly", What::Charge, 1299, Some(Every::Month), None, now - 86_400), a_fact("Shop", What::Charge, 500, None, None, now)]).unwrap();
+        let list = h.json("GET", "/bills", Value::Null).await;
+        assert_eq!((list["bills"].as_array().unwrap().len(), &list["on"], &list["can_read_mail"], &list["a_month"]), (1, &json!(false), &json!(false), &json!([])));
+        let b = &list["bills"][0];
+        assert_eq!((&b["is_new"], &b["amount"], &b["next"]["what"], &b["write_to"]), (&json!(true), &json!({"cents": 1299, "currency": "USD"}), &json!("renews"), &json!("billing@streamly.test")));
+        let id = b["id"].as_str().unwrap();
+        assert_eq!(h.send("POST", &format!("/bills/{id}/draft"), json!({})).await.status, 400, "the owner says first that it is theirs");
+        assert_eq!(h.json("POST", &format!("/bills/{id}/mark"), json!({"said": "mine"})).await["is_new"], false);
+        assert_eq!(h.json("GET", "/bills", Value::Null).await["a_month"], json!([{"cents": 1299, "currency": "USD"}]));
+        assert!(h.json("POST", &format!("/bills/{id}/mark"), json!({"said": "asked_to_cancel"})).await["asked_to_cancel"].is_i64());
+        assert!(h.json("POST", &format!("/bills/{id}/mark"), json!({"said": "ended"})).await["ended"].is_i64());
+        assert_eq!(h.send("POST", &format!("/bills/{id}/draft"), json!({})).await.status, 400);
+        h.json("POST", &format!("/bills/{id}/mark"), json!({"said": "not_mine"})).await;
+        assert_eq!(h.json("GET", "/bills", Value::Null).await["bills"], json!([]));
+        assert_eq!(h.send("POST", "/bills/nope/mark", json!({"said": "mine"})).await.status, 404);
+        assert_eq!(h.send("POST", "/bills", json!({"days": 0})).await.status, 400);
+        assert_eq!(h.json("POST", "/bills", json!({"on": true, "days": 7})).await["on"], true);
+    }
+
+    #[tokio::test]
     async fn calls_never_give_the_meeting_servers_key_back() {
         let h = harness(scripted(vec![]), true, |_| {}).await;
         let empty = h.json("GET", "/calls", Value::Null).await;

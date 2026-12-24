@@ -2243,6 +2243,7 @@ pub(crate) mod tests {
             ("read_meeting", json!({"id": "m"}), LocalRead),
             ("save_meeting_notes", json!({"id": "m", "notes": "n"}), LocalStateWrite),
             ("list_follow_ups", json!({}), LocalRead),
+            ("list_bills", json!({}), LocalRead),
             ("join_call", json!({"link": "https://meet.google.com/abc-defg-hij"}), ExternalWrite),
             ("request_evolution", json!({"capability": "export a calendar", "why": "there is no ics tool"}), LocalStateWrite),
         ];

@@ -24,6 +24,7 @@ mod organism;
 mod evolution;
 mod followups;
 mod inherit;
+mod money;
 mod providers;
 mod watchers;
 mod vm;
@@ -183,6 +184,7 @@ fn build(app: Arc<App>, token: String, loopback_only: bool, http: crate::oauth::
         .merge(team::routes())
         .merge(calls::routes())
         .merge(followups::routes())
+        .merge(money::routes())
         .merge(office::routes())
         .merge(schedules::routes())
         .merge(watchers::routes())

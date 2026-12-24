@@ -1,0 +1,84 @@
+//! Mail about money, for `crate::money`: found by the words in its subject and read in full. Read-only,
+//! with the access the account already gave for reading mail.
+
+use super::sent::{gmail_text, header, token};
+use super::*;
+use crate::mail::{dmarc_pass, sender_address, About, Email};
+use crate::money::read::{LOOK_BACK_DAYS, SUBJECT_WORDS};
+
+/// Results looked at in one search.
+const FOUND: usize = 100;
+
+/// Up to `room` mails that `known` has not seen, the newest first.
+pub(crate) async fn bills(app: &App, http: &ProviderHttp, account: &AccountRef, room: usize, known: impl Fn(&str) -> bool) -> Result<About> {
+    let token = token(app, http, account).await?;
+    match account.provider {
+        Provider::Google => google(http, &token, room, known).await,
+        Provider::Microsoft => microsoft(http, &token, room, known).await,
+    }
+}
+
+async fn google(http: &ProviderHttp, token: &str, room: usize, known: impl Fn(&str) -> bool) -> Result<About> {
+    let words = SUBJECT_WORDS.map(|w| format!("subject:{w}")).join(" ");
+    // Braces mean "any of these". Gmail leaves out spam and trash by itself.
+    let query = format!("newer_than:{LOOK_BACK_DAYS}d -in:sent -in:drafts {{{words}}}");
+    let list = get_json(http, token, GMAIL_MESSAGES, &[("maxResults", &FOUND.to_string()), ("q", &query)]).await?;
+    let new: Vec<String> = list["messages"].as_array().into_iter().flatten().map(|m| string(m, "id")).filter(|id| !id.is_empty() && id.bytes().all(|c| c.is_ascii_alphanumeric()) && !known(id)).collect();
+    let mut out = About { more: new.len() > room, mails: vec![] };
+    for id in new.into_iter().take(room) {
+        let message = get_json(http, token, &format!("{GMAIL_MESSAGES}/{id}"), &[("format", "full")]).await?;
+        let Some(ts) = message["internalDate"].as_str().and_then(|v| v.parse::<i64>().ok()).map(|v| v / 1000) else { continue };
+        let from = header(&message, "From");
+        let mut mail = Email { id, sender: sender_address(&from).unwrap_or_default(), from, to: String::new(), subject: preview(&header(&message, "Subject"), 250), date: String::new(), ts, text: String::new(), auth_results: headers(&message["payload"]["headers"], "Authentication-Results") };
+        // One that failed its sender check is given back without its text, so it is marked as read and left.
+        if dmarc_pass(&mail.auth_results, &["mx.google.com"], &mail.sender) != Some(false) {
+            mail.text = gmail_text(&message["payload"], "text/plain", 5).or_else(|| gmail_text(&message["payload"], "text/html", 5)).unwrap_or_else(|| string(&message, "snippet"));
+        } else {
+            mail.sender.clear();
+        }
+        out.mails.push(mail);
+    }
+    Ok(out)
+}
+
+fn headers(all: &Value, name: &str) -> Vec<String> {
+    all.as_array().into_iter().flatten().filter(|h| h["name"].as_str().is_some_and(|n| n.eq_ignore_ascii_case(name))).filter_map(|h| h["value"].as_str().map(str::to_string)).collect()
+}
+
+/// Microsoft writes its results without naming itself first, so only a clear failure is read from them.
+fn microsoft_failed(message: &Value) -> bool {
+    headers(&message["internetMessageHeaders"], "Authentication-Results").first().is_some_and(|h| h.to_lowercase().split([';', ' ']).any(|w| w.trim() == "dmarc=fail"))
+}
+
+async fn microsoft(http: &ProviderHttp, token: &str, room: usize, known: impl Fn(&str) -> bool) -> Result<About> {
+    let words = SUBJECT_WORDS.map(|w| format!("subject:{w}")).join(" OR ");
+    let search = format!("\"{words}\"");
+    let mut new: Vec<(i64, String)> = vec![];
+    // These two only: a search over everything also looks in junk and deleted mail.
+    for folder in ["inbox", "archive"] {
+        let url = format!("https://graph.microsoft.com/v1.0/me/mailFolders/{folder}/messages");
+        let list = match get_json(http, token, &url, &[("$search", &search), ("$top", &FOUND.to_string()), ("$select", "id,receivedDateTime")]).await {
+            Ok(list) => list,
+            // Not every mailbox has an archive.
+            Err(_) if folder == "archive" => continue,
+            Err(e) => return Err(e),
+        };
+        let oldest = now_ts() - LOOK_BACK_DAYS * 86_400;
+        let found = list["value"].as_array().into_iter().flatten().map(|m| (parse_time(&string(m, "receivedDateTime")), string(m, "id")));
+        new.extend(found.filter(|(ts, id)| *ts >= oldest && !id.is_empty() && !known(id)));
+    }
+    new.sort_by_key(|(ts, _)| std::cmp::Reverse(*ts));
+    let mut out = About { more: new.len() > room, mails: vec![] };
+    for (ts, id) in new.into_iter().take(room) {
+        // The id goes into the address, so it is encoded: it may hold `/`.
+        let part: String = url::form_urlencoded::byte_serialize(id.as_bytes()).collect();
+        let message = get_json(http, token, &format!("https://graph.microsoft.com/v1.0/me/messages/{part}"), &[("$select", "id,subject,from,body,bodyPreview,internetMessageHeaders")]).await?;
+        let sender = message["from"]["emailAddress"]["address"].as_str().and_then(sender_address).filter(|_| !microsoft_failed(&message)).unwrap_or_default();
+        let name = string(&message["from"]["emailAddress"], "name").replace(['<', '>', '"'], "");
+        let whole = string(&message["body"], "content");
+        let text = if message["body"]["contentType"].as_str() == Some("html") { crate::tools::web::html_to_text(whole.as_bytes()) } else { whole };
+        let text = if text.trim().is_empty() { string(&message, "bodyPreview") } else { text };
+        out.mails.push(Email { id, from: format!("{name} <{sender}>"), sender, to: String::new(), subject: preview(&string(&message, "subject"), 250), date: String::new(), ts, text, auth_results: vec![] });
+    }
+    Ok(out)
+}
