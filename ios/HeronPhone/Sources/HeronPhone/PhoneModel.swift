@@ -61,7 +61,7 @@ public final class PhoneModel {
 
     /// Save a newly paired computer and switch to it. One paired again replaces its old self.
     func keep(_ made: Computer) throws {
-        let list = computers.filter { $0.fingerprint != made.fingerprint } + [made]
+        let list = [made] + computers.filter { $0.fingerprint != made.fingerprint }
         try vault.save(list)
         computers = list
         choose(made.id)
@@ -69,6 +69,11 @@ public final class PhoneModel {
 
     public func choose(_ id: String) {
         pause()
+        // The chosen computer goes first, because the app opens the first one next time.
+        if let i = computers.firstIndex(where: { $0.id == id }), i > 0 {
+            computers.insert(computers.remove(at: i), at: 0)
+            try? vault.save(computers)
+        }
         chosen = id
         link = id == Self.demoID ? DemoLink() : computers.first { $0.id == id }.map(connect)
         (status, today, workers, conversations, needs, answering) = (.connecting, Today(), [], [], [], [])

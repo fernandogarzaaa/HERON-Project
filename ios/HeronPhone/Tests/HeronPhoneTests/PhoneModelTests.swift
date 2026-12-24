@@ -36,13 +36,23 @@ final class PhoneModelTests: XCTestCase {
         try model.keep(computer("one"))
         try model.keep(computer("two", "B"))
         try model.keep(computer("one-again"))
-        XCTAssertEqual(vault.load().map(\.id), ["two", "one-again"])
+        XCTAssertEqual(vault.load().map(\.id), ["one-again", "two"])
         XCTAssertEqual(model.chosen, "one-again")
         model.forget("one-again")
         XCTAssertEqual(model.chosen, "two")
         model.forget("two")
         XCTAssertNil(model.chosen)
         XCTAssertTrue(vault.load().isEmpty)
+    }
+
+    func testTheAppOpensTheComputerChosenLast() throws {
+        let vault = MemoryVault([computer("one"), computer("two", "B"), computer("three", "C")])
+        let model = PhoneModel(vault: vault)
+        XCTAssertEqual(model.chosen, "one")
+        model.choose("three")
+        XCTAssertEqual(PhoneModel(vault: vault).chosen, "three")
+        model.choose(PhoneModel.demoID)
+        XCTAssertEqual(vault.load().map(\.id), ["three", "one", "two"], "looking at the demo changes nothing")
     }
 
     func testAMessageStartsAConversationAndTheReplyArrives() async {
