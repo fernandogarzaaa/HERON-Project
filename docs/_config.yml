@@ -1,0 +1,13 @@
+# The public site is only the pages below. The other files in docs/ are notes for people who work on
+# Heron. They stay readable on GitHub, but are not built into web pages.
+title: Heron Pro
+exclude:
+  - "*.md"
+  - audits
+  - designs
+  - engineering
+  - evals
+  - features
+  - reviews
+  - screenshots
+  - spikes
