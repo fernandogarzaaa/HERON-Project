@@ -21,6 +21,9 @@ pub const MAX_PHONES: usize = 10;
 /// `last_seen` is written at most this often.
 const SEEN_EVERY_SECS: i64 = 300;
 const MAX_NAME_CHARS: usize = 40;
+/// How long a phone's new key waits for its six numbers, and how often they may be typed wrong.
+pub const KEY_WAITS_SECS: i64 = 300;
+const MAX_TYPED: u8 = 3;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Phone {
@@ -28,15 +31,17 @@ pub struct Phone {
     pub name: String,
     /// SHA-256 of the phone's key, in hex. Never sent to a client.
     key_hash: String,
-    /// SHA-256 of the second key, which the phone gives out only after its owner's face, finger or
-    /// passcode, and sends only with a yes. Empty for a phone that has none, which can't say yes.
-    #[serde(default)]
-    approve_hash: String,
     pub added: i64,
     pub last_seen: i64,
     /// Where it takes notifications, once it said so.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub push: Option<PushTo>,
+    /// The key that signs a yes. None: off.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    approve_key: Option<ApproveKey>,
+    /// A new key that waits for its six numbers. The one in use stays until then.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    waiting_key: Option<WaitingKey>,
 }
 
 /// How to notify a phone: its address at the relay, and the key only it can open the message with.
@@ -57,17 +62,56 @@ fn hash(secret: &str) -> String {
     sha2::Sha256::digest(secret.as_bytes()).iter().map(|b| format!("{b:02x}")).collect()
 }
 
+/// The key a phone made in its Secure Enclave, which signs only after its owner's face or finger.
+/// It counts once the owner typed the phone's six numbers at the Mac.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+struct ApproveKey {
+    /// The public half, 65 bytes (x963) in base64.
+    public: String,
+    added: i64,
+}
+
+/// A key whose six numbers were not typed yet.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+struct WaitingKey {
+    key: ApproveKey,
+    digits: String,
+    tries: u8,
+}
+
+/// Whether a phone may say yes to more than the small things, with a signature.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Approving {
+    Off,
+    /// Its key waits for the six numbers.
+    Waiting,
+    On,
+}
+
 impl Phone {
-    /// Whether this is the key the phone holds behind Face ID.
-    pub fn confirms(&self, key: &str) -> bool {
-        !self.approve_hash.is_empty() && same(&self.approve_hash, &hash(key))
+    pub fn approving(&self, now: i64) -> Approving {
+        match (&self.waiting_key, &self.approve_key) {
+            (Some(w), _) if now < w.key.added + KEY_WAITS_SECS => Approving::Waiting,
+            (_, Some(_)) => Approving::On,
+            _ => Approving::Off,
+        }
+    }
+
+    /// The key whose signature counts as the owner's yes. None unless the phone is on.
+    pub fn signing_key(&self, now: i64) -> Option<&str> {
+        self.approve_key.as_ref().filter(|_| self.approving(now) == Approving::On).map(|k| k.public.as_str())
     }
 }
 
-/// The keys of a new phone. They are never stored or shown again.
-pub struct Keys {
-    pub key: String,
-    pub approve: String,
+/// What the owner's typing at the Mac came to.
+#[derive(Debug, PartialEq)]
+pub enum Typed {
+    Right,
+    /// With the tries that are left. At none, the phone starts again.
+    Wrong(u8),
+    /// No key waits, or it waited too long.
+    Nothing,
 }
 
 /// Equal without stopping at the first difference.
@@ -109,11 +153,11 @@ fn change<T>(store: &Store, edit: impl FnOnce(&mut Vec<Phone>) -> Result<T>) -> 
     out
 }
 
-/// Save a new phone. Returns it with its keys.
-pub fn add(store: &Store, name: &str) -> Result<(Phone, Keys)> {
-    let keys = Keys { key: crate::server::new_token(), approve: crate::server::new_token() };
+/// Save a new phone. Returns it with its key, which is never stored or shown again.
+pub fn add(store: &Store, name: &str) -> Result<(Phone, String)> {
+    let key = crate::server::new_token();
     let now = crate::util::now_ts();
-    let phone = Phone { id: uuid::Uuid::new_v4().simple().to_string(), name: clean_name(name), key_hash: hash(&keys.key), approve_hash: hash(&keys.approve), added: now, last_seen: now, push: None };
+    let phone = Phone { id: uuid::Uuid::new_v4().simple().to_string(), name: clean_name(name), key_hash: hash(&key), added: now, last_seen: now, push: None, approve_key: None, waiting_key: None };
     let saved = phone.clone();
     change(store, move |phones| {
         if phones.len() >= MAX_PHONES {
@@ -122,7 +166,7 @@ pub fn add(store: &Store, name: &str) -> Result<(Phone, Keys)> {
         phones.push(saved);
         Ok(())
     })?;
-    Ok((phone, keys))
+    Ok((phone, key))
 }
 
 /// Remove a phone, so its key stops working. False when it was not there.
@@ -146,12 +190,40 @@ pub fn by_key(store: &Store, key: &str) -> Option<Phone> {
     found
 }
 
+fn change_one<T>(store: &Store, id: &str, edit: impl FnOnce(&mut Phone) -> T) -> Result<T> {
+    change(store, |phones| Ok(edit(phones.iter_mut().find(|p| p.id == id).ok_or_else(|| anyhow::anyhow!("that phone is no longer paired"))?)))
+}
+
+/// Keep a phone's new key until the owner types its six numbers. A key in use stays in the record.
+pub fn wait_for_digits(store: &Store, id: &str, public: String, digits: String, now: i64) -> Result<()> {
+    change_one(store, id, |p| p.waiting_key = Some(WaitingKey { key: ApproveKey { public, added: now }, digits, tries: 0 }))
+}
+
+/// The owner typed what their phone shows. The right numbers turn the key on, in place of an older one.
+pub fn type_digits(store: &Store, id: &str, digits: &str, now: i64) -> Result<Typed> {
+    change_one(store, id, |p| {
+        let Some(mut waiting) = p.waiting_key.take().filter(|w| now < w.key.added + KEY_WAITS_SECS) else { return Typed::Nothing };
+        if same(&waiting.digits, digits) {
+            p.approve_key = Some(waiting.key);
+            return Typed::Right;
+        }
+        waiting.tries += 1;
+        let left = MAX_TYPED.saturating_sub(waiting.tries);
+        if left > 0 {
+            p.waiting_key = Some(waiting);
+        }
+        Typed::Wrong(left)
+    })
+}
+
+/// The phone can sign no yes any more, until a key is set up again.
+pub fn stop_approving(store: &Store, id: &str) -> Result<()> {
+    change_one(store, id, |p| (p.approve_key, p.waiting_key) = (None, None))
+}
+
 /// Save how to notify a phone, or that it takes no notifications.
 pub fn set_push(store: &Store, id: &str, push: Option<PushTo>) -> Result<()> {
-    change(store, |phones| {
-        phones.iter_mut().find(|p| p.id == id).ok_or_else(|| anyhow::anyhow!("that phone is no longer paired"))?.push = push;
-        Ok(())
-    })
+    change_one(store, id, |p| p.push = push)
 }
 
 /// The relay says this address is no longer good. One the phone gave since then stays.
@@ -332,11 +404,39 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_new_key_counts_only_after_its_numbers_and_leaves_the_old_one_until_then() {
+        let store = Store::in_memory().unwrap();
+        let (phone, _) = add(&store, "a").unwrap();
+        let now = 1_000;
+        let state = |at| list(&store).unwrap()[0].approving(at);
+        let key = |at| list(&store).unwrap()[0].signing_key(at).map(String::from);
+        assert_eq!((state(now), type_digits(&store, &phone.id, "", now).unwrap()), (Approving::Off, Typed::Nothing));
+        wait_for_digits(&store, &phone.id, "one".into(), "000123".into(), now).unwrap();
+        assert_eq!((state(now), key(now)), (Approving::Waiting, None));
+        assert_eq!(type_digits(&store, &phone.id, "123", now).unwrap(), Typed::Wrong(2));
+        assert_eq!(type_digits(&store, &phone.id, "000123", now).unwrap(), Typed::Right);
+        assert_eq!((state(now), key(now).as_deref()), (Approving::On, Some("one")));
+
+        // Three wrong tries throw the new key away, and so do five minutes.
+        wait_for_digits(&store, &phone.id, "two".into(), "555555".into(), now).unwrap();
+        assert_eq!((state(now), key(now)), (Approving::Waiting, None));
+        assert_eq!([(); 3].map(|_| type_digits(&store, &phone.id, "000000", now).unwrap()), [Typed::Wrong(2), Typed::Wrong(1), Typed::Wrong(0)]);
+        assert_eq!(type_digits(&store, &phone.id, "555555", now).unwrap(), Typed::Nothing);
+        assert_eq!(key(now).as_deref(), Some("one"));
+        wait_for_digits(&store, &phone.id, "two".into(), "555555".into(), now).unwrap();
+        assert_eq!(state(now + KEY_WAITS_SECS), Approving::On);
+        assert_eq!(type_digits(&store, &phone.id, "555555", now + KEY_WAITS_SECS).unwrap(), Typed::Nothing);
+
+        stop_approving(&store, &phone.id).unwrap();
+        assert_eq!((state(now), key(now)), (Approving::Off, None));
+        assert!(stop_approving(&store, "nobody").is_err());
+    }
+
+    #[test]
     fn a_phone_is_known_by_its_key_until_it_is_removed() {
         let store = Store::in_memory().unwrap();
-        let (one, Keys { key: key_one, approve }) = add(&store, "  inan's\niPhone ").unwrap();
-        let (two, Keys { key: key_two, .. }) = add(&store, "").unwrap();
-        assert!(one.confirms(&approve) && !one.confirms(&key_one) && !two.confirms(&approve) && by_key(&store, &approve).is_none(), "each key does its own thing");
+        let (one, key_one) = add(&store, "  inan's\niPhone ").unwrap();
+        let (two, key_two) = add(&store, "").unwrap();
         assert_eq!((one.name.as_str(), two.name.as_str()), ("inan'siPhone", "iPhone"));
         assert_eq!(by_key(&store, &key_one).unwrap().id, one.id);
         assert!(by_key(&store, "").is_none() && by_key(&store, &one.key_hash).is_none(), "the saved hash is not a key");
@@ -352,7 +452,7 @@ mod tests {
         let store = Store::in_memory().unwrap();
         let (_, key) = add(&store, "a").unwrap();
         store.kv_set(KEY, "damaged").unwrap();
-        assert!(by_key(&store, &key.key).is_none());
+        assert!(by_key(&store, &key).is_none());
         assert!(add(&store, "b").is_err() && remove(&store, "x").is_err());
         assert_eq!(store.kv_get(KEY).as_deref(), Some("damaged"));
     }

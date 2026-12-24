@@ -3135,6 +3135,18 @@ use super::voice::MAX_SPEAK_CHARS;
         assert!(h.app.store.pending_approvals().unwrap().iter().any(|a| a.id == id), "the refused request stays waiting for the Mac");
     }
 
+    #[tokio::test]
+    async fn the_old_door_never_allows_a_command() {
+        let h = harness(scripted(vec![]), true, |c| c.server.bind = "0.0.0.0".into()).await;
+        let sid = h.app.store.create_session("job", "phone").unwrap();
+        let id = h.app.store.park_approval(&sid, "shell", &json!({"command": "echo hi > made.txt"}).to_string(), "echo hi > made.txt", "", crate::permissions::Effect::ProcessExec.label(), false, "Phone").unwrap();
+        assert_eq!(h.send("POST", &format!("/approvals/{id}"), json!({"action": "approve"})).await.status, 403);
+        for path in ["/approvals/ask-yes", "/approvals/yes", "/phones/x/approving"] {
+            assert_eq!(h.send("POST", path, json!({"kind": "parked", "id": id})).await.status, 403, "{path}");
+        }
+        assert!(!h.app.workspace.join("made.txt").exists());
+    }
+
     /// A phone ask is its own origin, so the Auto-mode egress gate covers it like Telegram.
     #[tokio::test]
     async fn a_phone_ask_session_is_gated_like_the_other_outside_channels() {
@@ -5791,7 +5803,7 @@ use super::voice::MAX_SPEAK_CHARS;
         let h = harness(scripted(vec![]), false, |_| {}).await;
         let sid = h.app.store.create_session("slack room", "channel").unwrap();
         let id = h.app.store.park_approval(&sid, "task_add", "{\"title\":\"t\"}", "t", "", "state", false, "slack").unwrap();
-        let (tx, rx) = tokio::sync::oneshot::channel::<bool>();
+        let (tx, rx) = tokio::sync::oneshot::channel::<Option<&'static str>>();
         h.app.phone_waits.lock().unwrap().insert(id, tx);
         drop(rx); // the stopped turn's task is gone
         let refused = h.send("POST", &format!("/approvals/{id}"), json!({"action": "approve"})).await;
@@ -6374,6 +6386,7 @@ use super::voice::MAX_SPEAK_CHARS;
             cfg: h.app.cfg(),
             tainted: Default::default(),
             seen_urls: Default::default(),
+            from_phone: false,
         };
         let frame = crate::agent::RunFrame::new("run-api".into(), ws.clone(), h.app.store.clone(), crate::agent::null_sink());
         crate::agent::in_run(frame, async {
@@ -6405,6 +6418,7 @@ use super::voice::MAX_SPEAK_CHARS;
             cfg: h.app.cfg(),
             tainted: Default::default(),
             seen_urls: Default::default(),
+            from_phone: false,
         };
         let frame = crate::agent::RunFrame::new("run-diff-api".into(), ws.clone(), h.app.store.clone(), crate::agent::null_sink());
         crate::agent::in_run(frame, async {

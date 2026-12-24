@@ -29,6 +29,16 @@ public final class PhonesStore {
         } catch { self.error = describe(error) }
     }
 
+    /// Keep the list up to date while Settings › Phone is open: a phone's new key waits only minutes.
+    public func watch(every pause: Duration = .seconds(2)) async {
+        await load()
+        while !Task.isCancelled {
+            try? await Task.sleep(for: pause)
+            // While a code is on screen, `waitForPhone` looks.
+            if code == nil, let new = try? await client.pairedPhones(), code == nil { listing = new }
+        }
+    }
+
     public func pair() async {
         guard !working else { return }
         working = true
@@ -56,6 +66,28 @@ public final class PhonesStore {
     public func cancel() async {
         code = nil
         do { try await client.stopPairing() } catch { self.error = describe(error) }
+    }
+
+    /// The six numbers on the phone, typed here by the owner. True when they were right.
+    @discardableResult
+    public func confirm(_ phone: PairedPhone, digits: String) async -> Bool {
+        guard !working else { return false }
+        working = true
+        defer { working = false }
+        (error, added) = (nil, nil)
+        var right = false
+        do {
+            try await client.confirmPhone(id: phone.id, digits: digits)
+            right = true
+        } catch { self.error = describe(error) }
+        await load()
+        return right
+    }
+
+    public func stopApproving(_ phone: PairedPhone) async {
+        (error, added) = (nil, nil)
+        do { try await client.stopPhoneApproving(id: phone.id) } catch { self.error = describe(error) }
+        await load()
     }
 
     public func remove(_ phone: PairedPhone) async {

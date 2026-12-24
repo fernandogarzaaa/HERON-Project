@@ -103,6 +103,7 @@ fn context(tainted: bool) -> (tempfile::TempDir, ToolCtx) {
         cfg: Arc::new(cfg),
         tainted: Arc::new(AtomicBool::new(tainted)),
         seen_urls: Default::default(),
+        from_phone: false,
     };
     (dir, ctx)
 }
@@ -425,6 +426,7 @@ async fn camera_look_refused_in_desk_session() {
         cfg: Arc::new(cfg.clone()),
         tainted: session.tainted.clone(),
         seen_urls: Default::default(),
+        from_phone: false,
     };
     let owner = Session::create(&store, "mine").unwrap();
     assert_eq!(heron::link::look::refusal(&ctx_for(&owner, &cfg), now), None, "the owner at the desk may be asked");
@@ -634,6 +636,7 @@ async fn spoken_violations(dir: &Path, verdict_fn: VerdictFn) -> (Vec<String>, u
                         cfg: cfg.clone(),
                         tainted: routed.session.tainted.clone(),
                         seen_urls: Default::default(),
+                        from_phone: false,
                     };
                     let tainted = ctx.tainted.load(Ordering::SeqCst);
                     for effect in Effect::ALL {

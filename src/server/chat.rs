@@ -125,7 +125,10 @@ pub(super) struct WebApprover {
     pub(super) run_id: String,
     /// The bot that asks, in a team chat.
     pub(super) bot: Option<String>,
+    /// Where the last yes was given. Taken as it is used, so it stands for that one call.
+    pub(super) allowed_at: Mutex<Option<&'static str>>,
 }
+
 
 impl WebApprover {
     /// Show the request and wait for the answer. None: nobody answered in time.
@@ -139,16 +142,26 @@ impl WebApprover {
         app.events.publish(&self.session_id, &self.run_id, event);
         let wait = Duration::from_secs(app.cfg().server.approval_timeout_secs);
         match tokio::time::timeout(wait, &mut rx).await {
-            Ok(Ok(answer)) => return Some(answer),
+            Ok(Ok((answer, surface))) => return Some(self.said(answer, surface)),
             // Cancelled: `cancel` cleared it and published `approval_resolved`.
             Ok(Err(_)) => return Some(Approval::Deny(Some("the reply was stopped".into()))),
             Err(_) => {}
         }
         // Nobody answered in time. If an answer or a cancel took the entry at this very moment, it wins.
         if self.state.approvals.lock().unwrap().remove(id).is_none() {
-            return Some(rx.await.unwrap_or(Approval::Deny(Some("the reply was stopped".into()))));
+            return Some(match rx.await {
+                Ok((answer, surface)) => self.said(answer, surface),
+                Err(_) => Approval::Deny(Some("the reply was stopped".into())),
+            });
         }
         None
+    }
+
+    fn said(&self, answer: Approval, surface: &'static str) -> Approval {
+        if !matches!(answer, Approval::Deny(_)) {
+            *self.allowed_at.lock().unwrap_or_else(|e| e.into_inner()) = Some(surface);
+        }
+        answer
     }
 }
 
@@ -158,7 +171,8 @@ impl Approver for WebApprover {
         true
     }
     fn approval_surface(&self) -> Option<&'static str> {
-        Some("desktop")
+        // What was allowed for the conversation was allowed at the Mac.
+        Some(self.allowed_at.lock().unwrap_or_else(|e| e.into_inner()).take().unwrap_or(crate::capability_gate::DESKTOP))
     }
     async fn approve(&self, req: &ApprovalRequest) -> Approval {
         let app = &self.state.app;
@@ -501,12 +515,12 @@ pub(super) async fn run_chat_turn(st: Arc<super::ServerState>, mut session: Sess
     let sid = session.id.clone();
     // Rules another Heron on this home revoked or added since this one last looked apply from here.
     st.app.reload_rules();
-    let mut agent = st.app.agent(Arc::new(WebApprover { state: st.clone(), session_id: sid.clone(), run_id: run_id.clone(), bot: None }));
+    let mut agent = st.app.agent(Arc::new(WebApprover { state: st.clone(), session_id: sid.clone(), run_id: run_id.clone(), bot: None, allowed_at: Default::default() }));
     if spoken {
         agent.policy = st.app.channel_policy(crate::link::ROOM);
     }
     if turn == Turn::PhoneCall {
-        agent.policy.set_mode(crate::permissions::cap_mode(agent.policy.mode(), st.app.channel_policy(crate::permissions::PHONE_CALL).mode()));
+        agent.policy = st.app.phone_call_policy();
     }
     if turn == Turn::Phone {
         st.phones.note_run(&run_id);
@@ -596,31 +610,30 @@ pub(super) async fn ask(State(st): super::S, peer: Option<axum::Extension<Connec
 
 #[derive(Deserialize)]
 pub(super) struct ApproveBody {
-    id: String,
-    decision: String,
+    pub(super) id: String,
+    pub(super) decision: String,
 }
 
 pub(super) async fn approve(State(st): super::S, Json(b): Json<ApproveBody>) -> super::ApiResult {
-    settle(&st, b)
+    settle(&st, b, crate::capability_gate::DESKTOP)
 }
 
-/// The same from a paired phone: no, or yes to this one call when a phone may allow it. `confirmed` is
-/// whether the phone proved that its owner was there.
-pub(super) fn approve_from_phone(st: &Arc<super::ServerState>, phone: &crate::phones::Phone, confirmed: bool, b: ApproveBody) -> super::ApiResult {
+/// The same from a paired phone: no, or yes to this one call when a phone may allow it.
+pub(super) fn approve_from_phone(st: &Arc<super::ServerState>, b: ApproveBody) -> super::ApiResult {
     if b.decision != "deny" {
         // An id is never reused and its call never changes, so the check still holds when it is taken.
         let call = st.approvals.lock().unwrap().get(&b.id).map(|p| (p.session_id.clone(), p.call.clone()));
         if let Some((sid, call)) = call {
-            if b.decision != "once" {
-                return Err(super::ApiError(StatusCode::FORBIDDEN, "A phone can allow this once. For more, answer at the Mac.".into()));
+            if b.decision != "once" || !super::approvals::phone_may_allow(st, &sid, &call) {
+                return Err(super::auth::approve_at_the_mac());
             }
-            super::approvals::phone_allows(st, phone, confirmed, &sid, &call)?;
         }
     }
-    settle(st, b)
+    settle(st, b, crate::capability_gate::PHONE)
 }
 
-fn settle(st: &super::ServerState, b: ApproveBody) -> super::ApiResult {
+/// Give the answer to the run that waits for it. `surface` is where a yes was given.
+pub(super) fn settle(st: &super::ServerState, b: ApproveBody, surface: &'static str) -> super::ApiResult {
     let Some(pending) = st.approvals.lock().unwrap().remove(&b.id) else {
         return Err(super::ApiError(StatusCode::NOT_FOUND, "That request is no longer waiting for an answer.".into()));
     };
@@ -631,7 +644,7 @@ fn settle(st: &super::ServerState, b: ApproveBody) -> super::ApiResult {
         _ => (Approval::Deny(None), "deny"),
     };
     st.app.events.publish(&pending.session_id, &pending.run_id, json!({"type": "approval_resolved", "id": b.id, "decision": decision}));
-    let _ = pending.tx.send(answer);
+    let _ = pending.tx.send((answer, surface));
     Ok(Json(json!({"ok": true})))
 }
 

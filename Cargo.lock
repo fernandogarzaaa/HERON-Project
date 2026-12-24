@@ -1393,6 +1393,7 @@ dependencies = [
  "regex",
  "reqwest",
  "rhai",
+ "ring",
  "rusqlite",
  "rustls-native-certs",
  "rustyline",

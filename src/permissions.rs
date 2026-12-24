@@ -268,6 +268,8 @@ pub struct Policy {
     review: RwLock<bool>,
     /// A spoken turn's policy (see [`Policy::spoken`]): every change and every send asks, once only.
     spoken: bool,
+    /// A phone's turn (see [`Policy::for_phone`]): each question is answered for its one call.
+    phone: bool,
 }
 
 /// The four tools that read files. Their "always" answer is a folder grant, never the whole tool.
@@ -348,7 +350,7 @@ impl Narrowing {
 impl Policy {
     pub fn new(mode: Mode, allow: &[String], deny: &[String]) -> Self {
         let (rejected, kept): (Vec<String>, Vec<String>) = allow.iter().cloned().partition(|r| unloadable(r).is_some());
-        Policy { mode: RwLock::new(mode), allow: RwLock::new(compile(&kept)), deny: RwLock::new(compile(deny)), ask: RwLock::new(vec![]), rejected: RwLock::new(rejected), standing: vec![], review: RwLock::new(false), spoken: false }
+        Policy { mode: RwLock::new(mode), allow: RwLock::new(compile(&kept)), deny: RwLock::new(compile(deny)), ask: RwLock::new(vec![]), rejected: RwLock::new(rejected), standing: vec![], review: RwLock::new(false), spoken: false, phone: false }
     }
 
     /// The same policy, with ask rules loaded. An ask rule forces [`Verdict::Ask`] in every mode.
@@ -379,15 +381,27 @@ impl Policy {
         self.spoken
     }
 
+    /// The same policy, for a turn the owner asked for from a phone. What it allows is unchanged, but
+    /// every question stands for one call: nothing granted at the computer for the rest of a
+    /// conversation answers it, reads included.
+    pub fn for_phone(mut self) -> Self {
+        self.phone = true;
+        self
+    }
+
+    pub fn is_for_phone(&self) -> bool {
+        self.phone
+    }
+
     /// Step 4c: this policy is a spoken turn's and the effect changes or sends.
     pub fn spoken_turn_asks(&self, effect: Effect) -> bool {
         self.spoken && (effect.mutates() || effect.sends_out())
     }
 
     /// Whether an Ask for this call is once only: an ask rule matches it ([`Policy::once_only_narrowed`])
-    /// or the spoken-turn rule covers it. A conversation grant or an "always" rule never answers it.
+    /// or the spoken-turn rule covers it, or a phone's turn asks it. A conversation grant or an "always" rule never answers it.
     pub fn once_only_call(&self, tool: &str, summary: &str, effect: Effect, narrowing: Option<&Narrowing>) -> bool {
-        self.spoken_turn_asks(effect) || self.once_only_narrowed(tool, summary, narrowing)
+        self.phone || self.spoken_turn_asks(effect) || self.once_only_narrowed(tool, summary, narrowing)
     }
 
     /// Turn the local reviewer on or off. Off is the default, and then `decide` is unchanged.
@@ -935,6 +949,7 @@ pub(crate) fn test_ctx(tainted: bool) -> ToolCtx {
         cfg: Arc::new(Config::default()),
         tainted: Arc::new(std::sync::atomic::AtomicBool::new(tainted)),
         seen_urls: Default::default(),
+        from_phone: false,
     }
 }
 

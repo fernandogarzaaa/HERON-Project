@@ -45,9 +45,33 @@ Apple takes notifications only from the holder of the app's push key, so they go
 A phone's messages run under the phone ceiling in Settings › Permissions (ask unless you change it), never at
 the Mac's own mode. In a conversation that began at the Mac they are held at ask whatever the ceiling is.
 
-Saying yes asks for Face ID, Touch ID or your passcode. From the phone you can allow, once, a local note or a
-file in the working folder, and only when Heron read nothing from outside first. Commands, email and everything
-else are allowed at the Mac; on the phone you can only refuse them. Team chats can be read on the phone and
+Every yes on the phone is for one call, once. "Always" and "for this conversation" are answered at the Mac, and
+such an answer given there doesn't answer a question from a phone's own conversation.
+
+- **From the start** a phone can allow a local note or a file in the working folder, when Heron read nothing from
+  outside first. Everything else it can only refuse.
+- **With Face ID** it can also allow commands, email, deletes, installs, publishing and later work, also after
+  Heron read something from outside. You switch this on in the app, and then type the six numbers the iPhone shows
+  in Settings, Phone, on the Mac. What a rule or a limit refuses stays refused, and anything the phone can't show in
+  full (over 8,000 characters, or with hidden characters) is allowed at the Mac.
+
+### Allowing with Face ID
+
+The iPhone makes a key in its Secure Enclave that works only after Face ID and never leaves it. The six numbers
+are taken from that key, this computer's certificate and the phone's id, so typing them at the Mac says that this
+key is yours. They wait five minutes and take three tries.
+
+For each question Heron draws up a card with the whole call: every argument, the folder, the file it would touch,
+who asked, and a plain sentence for what came from outside and for what it deletes, installs or sends. The
+iPhone shows that card and signs exactly its bytes. A card is for one call and one phone, is good once, for two
+minutes, and not after a restart. Heron checks the call against the card again just before it runs. If anything
+changed, nothing runs and the phone says "This changed. Look at it again."
+
+Each signed yes is in the activity log with the phone's name and the card's SHA-256, and the Mac shows "Allowed
+on your iPhone". A phone has 20 of them an hour. Five signatures that are not right switch it off. "Switch off
+Face ID" in Settings, Phone does the same; to switch it on again, begin again on the iPhone.
+
+Team chats can be read on the phone and
 written to at the Mac. A phone can't change settings, rules, agents or schedules.
 
 ## How it connects
@@ -64,6 +88,15 @@ certificate changes, pair again. `[server] bind` is not needed and stays as it i
 | `POST /api/phones/pair` | A new code: `{"link": "heron://pair?...", "until": <seconds>}`. |
 | `DELETE /api/phones/pair` | Ends the code. |
 | `DELETE /api/phones/{id}` | Removes a phone. |
+| `POST /api/phones/{id}/approving` | `{"digits": "123456"}` confirms the phone's key. `{"on": false}` switches it off. |
+
+| Route, at the phone's door | What it does |
+|---|---|
+| `POST /api/phone/approve-key` | The phone's public key (`public`) and a signature made with it (`proof`). It then waits for its six numbers. |
+| `POST /api/approvals/ask-yes` | `{"kind": "live" or "parked", "id"}` gives the card to sign, as base64 of its JSON bytes. |
+| `POST /api/approvals/yes` | `{"nonce", "signature"}`, over `heron-approve-v1`, a zero byte and the card's bytes. |
+
+`tests/fixtures/phone_approval.json` holds one key, its six numbers and one signed card, for checking both sides.
 
 ## Build the app
 

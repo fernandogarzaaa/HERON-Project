@@ -471,7 +471,8 @@ impl Approver for TelegramApprover {
 
 /// Take the phone turn that is waiting on this parked approval, if one is. The desktop
 /// approval handler calls this so the phone cannot answer the same request.
-pub fn take_phone_turn(app: &App, id: i64) -> Option<oneshot::Sender<bool>> {
+/// It takes where the owner said yes, or none for a no.
+pub fn take_phone_turn(app: &App, id: i64) -> Option<oneshot::Sender<Option<&'static str>>> {
     app.phone_waits.lock().unwrap_or_else(|e| e.into_inner()).remove(&id)
 }
 
@@ -493,19 +494,25 @@ impl TelegramApprover {
         }
         let wait = Duration::from_secs(self.bot.app.cfg().server.approval_timeout_secs);
         match tokio::time::timeout(wait, rx).await {
-            Ok(Ok(true)) => {
-                self.bot.app.store.audit(&req.session_id, &req.tool, "", "approved-at-mac", "once");
-                let _ = self.bot.app.store.resolve_approval(id, "approved", Some("Approved at the Mac; ran in the bot's turn"));
-                crate::capability_gate::note_approval_surface(&req.session_id, "desktop");
+            Ok(Ok(Some(surface))) => {
+                close_approved(&self.bot.app, id, req, surface);
+                crate::capability_gate::note_approval_surface(&req.session_id, surface);
                 Approval::Once
             }
-            Ok(Ok(false)) => Approval::Deny(Some("denied at the Mac".into())),
+            Ok(Ok(None)) => Approval::Deny(Some("denied at the Mac".into())),
             _ => {
                 take_phone_turn(&self.bot.app, id);
                 Approval::Deny(Some(crate::permissions::PARKED_FOR_LATER.into()))
             }
         }
     }
+}
+
+/// Note where the owner allowed a call that a bot's turn waited for, and close its request.
+pub(crate) fn close_approved(app: &App, id: i64, req: &ApprovalRequest, surface: &str) {
+    let (decision, said) = if surface == crate::capability_gate::DESKTOP { ("approved-at-mac", "Approved at the Mac; ran in the bot's turn") } else { ("approved-on-phone", "Approved on the owner's phone; ran in the bot's turn") };
+    app.store.audit(&req.session_id, &req.tool, "", decision, "once");
+    let _ = app.store.resolve_approval(id, "approved", Some(said));
 }
 
 const PHONE_APPROVAL_SECS: i64 = 600;
@@ -1750,7 +1757,7 @@ mod tests {
         let id = parked[0].id;
         let tx = take_phone_turn(&app, id).expect("the phone turn is waiting on the Mac");
         assert!(app.store.claim_approval(id).unwrap());
-        tx.send(true).unwrap();
+        tx.send(Some("desktop")).unwrap();
         assert!(matches!(task.await.unwrap(), Approval::Once));
         assert!(app.store.pending_approvals().unwrap().is_empty());
         assert!(app.store.audit_log(5).unwrap().iter().any(|row| row.decision == "approved-at-mac"));
@@ -1812,7 +1819,7 @@ mod tests {
         assert_eq!(event["parked_id"], id);
         let tx = take_phone_turn(&app, id).unwrap();
         assert!(app.store.claim_approval(id).unwrap());
-        tx.send(true).unwrap();
+        tx.send(Some("desktop")).unwrap();
         assert!(matches!(task.await.unwrap(), Approval::Once));
         let row = app.store.get_approval(id).unwrap();
         assert_eq!(row.status, "approved", "an approved ask is not left running");
@@ -1861,7 +1868,7 @@ mod tests {
         let id = app.store.pending_approvals().unwrap()[0].id;
         let tx = take_phone_turn(&app, id).unwrap();
         assert!(app.store.dismiss_approval(id).unwrap());
-        tx.send(false).unwrap();
+        tx.send(None).unwrap();
         assert!(matches!(task.await.unwrap(), Approval::Deny(Some(reason)) if reason == "denied at the Mac"));
         assert!(app.store.pending_approvals().unwrap().is_empty());
     }

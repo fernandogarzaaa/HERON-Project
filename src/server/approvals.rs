@@ -153,65 +153,56 @@ pub(super) fn live_approvals(st: &super::ServerState) -> Vec<(Value, AskedCall)>
 /// The call an approval is about, as far as a phone's answer depends on it.
 #[derive(Clone)]
 pub(super) struct AskedCall {
-    tool: String,
-    summary: String,
-    risk: crate::permissions::Effect,
-    tainted: bool,
-    args: Value,
+    pub(super) session_id: String,
+    pub(super) tool: String,
+    pub(super) summary: String,
+    /// Heron's own words about it, for a request that is not a tool's call.
+    pub(super) detail: String,
+    pub(super) risk: crate::permissions::Effect,
+    pub(super) tainted: bool,
+    pub(super) args: Value,
 }
 
 impl AskedCall {
     pub(super) fn of(req: &ApprovalRequest) -> Self {
-        AskedCall { tool: req.tool.clone(), summary: req.summary.clone(), risk: req.risk, tainted: req.tainted, args: req.args.clone() }
+        AskedCall { session_id: req.session_id.clone(), tool: req.tool.clone(), summary: req.summary.clone(), detail: req.detail.clone(), risk: req.risk, tainted: req.tainted, args: req.args.clone() }
     }
 
     /// None when the saved risk is one this Heron does not know.
     pub(super) fn parked(p: &crate::store::ParkedApproval) -> Option<Self> {
         let risk = crate::permissions::Effect::ALL.into_iter().find(|e| e.label() == p.risk)?;
-        Some(AskedCall { tool: p.tool.clone(), summary: p.summary.clone(), risk, tainted: p.tainted, args: serde_json::from_str(&p.args).unwrap_or(Value::Null) })
+        Some(AskedCall { session_id: p.session_id.clone(), tool: p.tool.clone(), summary: p.summary.clone(), detail: p.detail.clone(), risk, tainted: p.tainted, args: serde_json::from_str(&p.args).unwrap_or(Value::Null) })
     }
 }
 
 /// Whether another device may allow this call, once: the kind of call must be one a phone may allow,
 /// and the call is decided again under the phone ceiling, so one the ceiling would refuse
-/// (read-only, say) cannot be let through by a tap on the phone.
-fn device_may_allow(st: &super::ServerState, session_id: &str, asked: &AskedCall) -> bool {
-    crate::telegram::remote_approvable(asked.risk, asked.tainted, &asked.args) && paired_phone_may_allow(st, session_id, asked)
-}
-
-/// Whether a paired phone may allow this call, once. The owner decided (2026-12-24) that it may be any
-/// call, email and commands included, because the phone shows all of it and asks for their face each
-/// time. What the phone ceiling refuses stays refused.
-pub(super) fn paired_phone_may_allow(st: &super::ServerState, session_id: &str, asked: &AskedCall) -> bool {
-    !matches!(under_phone_ceiling(st, session_id, asked), crate::permissions::Verdict::Deny(_))
-}
-
-fn under_phone_ceiling(st: &super::ServerState, session_id: &str, asked: &AskedCall) -> crate::permissions::Verdict {
-    let ctx = st.app.agent(Arc::new(crate::permissions::DenyAll)).tool_ctx(session_id);
-    ctx.tainted.store(asked.tainted, std::sync::atomic::Ordering::SeqCst);
-    let call = crate::permissions::Call { tool: &asked.tool, summary: &asked.summary, effect: asked.risk, read_target: None };
-    st.app.channel_policy(crate::permissions::PHONE_CALL).decide(&call, &ctx)
-}
-
-/// A yes from a paired phone, checked and noted in the activity log.
-pub(super) fn phone_allows(st: &super::ServerState, phone: &crate::phones::Phone, confirmed: bool, session_id: &str, asked: &AskedCall) -> std::result::Result<(), super::ApiError> {
-    let no = |why: &str| Err(super::ApiError(StatusCode::FORBIDDEN, why.into()));
-    if !confirmed {
-        return no("Confirm this with Face ID, Touch ID or your passcode in the Heron app.");
+/// (read-only, say) cannot be let through by a tap on the phone. Everything else a phone allows only
+/// with a signature ([`super::signed`]).
+pub(super) fn phone_may_allow(st: &super::ServerState, session_id: &str, asked: &AskedCall) -> bool {
+    crate::telegram::remote_approvable(asked.risk, asked.tainted, &asked.args) && {
+        let ctx = st.app.agent(Arc::new(crate::permissions::DenyAll)).tool_ctx(session_id);
+        ctx.tainted.store(asked.tainted, std::sync::atomic::Ordering::SeqCst);
+        let call = crate::permissions::Call { tool: &asked.tool, summary: &asked.summary, effect: asked.risk, read_target: None };
+        !matches!(st.app.channel_policy(crate::permissions::PHONE_CALL).decide(&call, &ctx), crate::permissions::Verdict::Deny(_))
     }
-    if !paired_phone_may_allow(st, session_id, asked) {
-        return no("The limit you set for phones, in Settings › Permissions, does not allow this. Answer it at the Mac.");
-    }
-    st.app.store.audit(session_id, "phone.approve", &asked.summary, "once", &format!("{} on {}", asked.tool, phone.name));
-    Ok(())
+}
+
+/// [`phone_may_allow`] for a parked call, as it was asked and as it would run now.
+fn phone_may_allow_parked(st: &super::ServerState, id: i64) -> bool {
+    let Some(p) = st.app.store.get_approval(id) else { return false };
+    let Some(asked) = AskedCall::parked(&p) else { return false };
+    let now = st.app.call_now(&p.session_id, &p.tool, &asked.args, st.app.taint_of_parked(&p)).ok().flatten();
+    now.is_some_and(|now| crate::telegram::remote_approvable(now.effect, now.tainted, &asked.args)) && phone_may_allow(st, &p.session_id, &asked)
 }
 
 /// Where an answer to a parked call comes from.
-pub(super) enum From<'a> {
+pub(super) enum From {
     Mac,
-    /// Another device with the Mac's own token.
+    /// Another device: one with the Mac's own token, or a paired phone. It has only its key to show.
     Device,
-    Phone(&'a crate::phones::Phone, bool),
+    /// A paired phone, with a signature that [`super::signed`] checked, for the call as it is now.
+    Signed(crate::app::CallNow),
 }
 
 pub(super) async fn answer_approval(State(st): super::S, peer: Option<axum::Extension<ConnectInfo<std::net::SocketAddr>>>, Path(id): Path<i64>, Json(b): Json<Value>) -> super::ApiResult {
@@ -220,20 +211,22 @@ pub(super) async fn answer_approval(State(st): super::S, peer: Option<axum::Exte
 }
 
 /// Allow or dismiss a parked call.
-pub(super) async fn answer(st: &Arc<super::ServerState>, from: From<'_>, id: i64, b: &Value) -> super::ApiResult {
+pub(super) async fn answer(st: &Arc<super::ServerState>, from: From, id: i64, b: &Value) -> super::ApiResult {
+    use crate::app::By;
     match b.get("action").and_then(|a| a.as_str()) {
         // Carried out on its own task: a client that stops waiting (a timeout, a closed window) must
         // not cancel the action halfway and leave it marked as running.
         Some("approve") => {
-            if !matches!(from, From::Mac) {
-                let asked = st.app.store.get_approval(id).and_then(|p| AskedCall::parked(&p).map(|call| (p.session_id, call)));
-                let Some((sid, call)) = asked else { return Err(super::auth::approve_at_the_mac()) };
-                match from {
-                    From::Phone(phone, confirmed) => phone_allows(st, phone, confirmed, &sid, &call)?,
-                    _ if !device_may_allow(st, &sid, &call) => return Err(super::auth::approve_at_the_mac()),
-                    _ => {}
+            let (by, surface) = match from {
+                From::Mac => (By::Mac, crate::capability_gate::DESKTOP),
+                From::Device if !phone_may_allow_parked(st, id) => return Err(super::auth::approve_at_the_mac()),
+                From::Device => (By::Phone, crate::capability_gate::PHONE),
+                From::Signed(now) => {
+                    let surface = crate::capability_gate::signed_on_phone(now.tainted);
+                    (By::Signed(now), surface)
                 }
-            }
+            };
+            let signed = matches!(by, By::Signed(_));
             if let Some(tx) = crate::telegram::take_phone_turn(&st.app, id) {
                 // The turn was stopped (`stop`, `off`) and its task is gone: nobody is waiting, so
                 // nothing will run. Say so, and close the ask instead of leaving it waiting.
@@ -242,10 +235,10 @@ pub(super) async fn answer(st: &Arc<super::ServerState>, from: From<'_>, id: i64
                     return Err(super::bad("That reply was stopped, so nothing ran."));
                 }
                 if !st.app.store.claim_approval(id)? {
-                    let _ = tx.send(false);
+                    let _ = tx.send(None);
                     return Err(super::bad("That request is no longer waiting."));
                 }
-                if tx.send(true).is_err() {
+                if tx.send(Some(surface)).is_err() {
                     let _ = st.app.store.resolve_approval(id, "dismissed", Some("The reply was stopped, so nothing ran."));
                     return Err(super::bad("That reply was stopped, so nothing ran."));
                 }
@@ -253,7 +246,7 @@ pub(super) async fn answer(st: &Arc<super::ServerState>, from: From<'_>, id: i64
             }
             match tokio::spawn({
             let app = st.app.clone();
-            async move { app.run_parked(id).await }
+            async move { app.run_parked_by(id, by).await }
         })
         .await
         .unwrap_or_else(|e| Err(anyhow::anyhow!("the approved action stopped unexpectedly: {e}")))
@@ -261,16 +254,17 @@ pub(super) async fn answer(st: &Arc<super::ServerState>, from: From<'_>, id: i64
             Ok(result) => Ok(Json(json!({"result": result}))),
             // As for `/api/chat` (Q15): the request stays waiting until the notice is accepted.
             Err(e) if e.downcast_ref::<crate::risk_notice::RiskNoticeNotAccepted>().is_some() => Err(super::ApiError(StatusCode::PRECONDITION_REQUIRED, "risk_notice_not_accepted".into())),
+            Err(e) if e.downcast_ref::<crate::app::NotAsShown>().is_some() => Err(if signed { super::signed::changed() } else { super::auth::approve_at_the_mac() }),
             Err(e) => Err(e.into()),
         }
         }
         Some("dismiss") => {
             if let Some(tx) = crate::telegram::take_phone_turn(&st.app, id) {
                 if !st.app.store.dismiss_approval(id)? {
-                    let _ = tx.send(false);
+                    let _ = tx.send(None);
                     return Err(super::bad("That request is no longer waiting."));
                 }
-                let _ = tx.send(false);
+                let _ = tx.send(None);
                 return Ok(Json(json!({"dismissed": true})));
             }
             // Dismiss is a claim, as approve is: a request already running or answered is left as it is.
