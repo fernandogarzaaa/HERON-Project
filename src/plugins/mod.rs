@@ -155,8 +155,8 @@ async fn look(home: &Path, source: &str, wanted: &str) -> Result<Seen> {
     let place = Place::parse(source)?;
     let (files, commit) = fetch::fetch(&place, home).await?;
     let folder = match &place {
-        Place::GitHub { folder, .. } => folder.clone(),
-        _ => String::new(),
+        Place::GitHub { folder, .. } | Place::Zip(_, folder) => folder.clone(),
+        Place::Folder(_) => String::new(),
     };
     let (name, listed) = match read::collection(&files) {
         Some(collection) if folder.is_empty() => collection,

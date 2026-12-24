@@ -9,7 +9,7 @@ mod budget;
 mod http;
 mod oauth;
 
-pub(crate) use http::{is_loopback, plain_line, public_client};
+pub(crate) use http::{is_loopback, plain_line, public_client, unasked_key};
 pub use http::{needs_client_id, needs_sign_in, AppRules, AppTools, HttpMcpClient, ToolNote};
 pub use oauth::Pending as SignIn;
 
@@ -520,6 +520,20 @@ pub(crate) fn store_app_key(client: &HttpMcpClient, key: &str) -> Result<()> {
 /// Forget an app's sign-in or key.
 pub(crate) fn forget_app(cfg: &crate::config::Config, token_name: &str) -> Result<()> {
     oauth::forget(cfg, token_name)
+}
+
+/// An app's saved sign-in or key, to put back when a new one is refused.
+pub(crate) struct Saved(Option<oauth::TokenSet>);
+
+pub(crate) fn saved_app(cfg: &crate::config::Config, token_name: &str) -> Result<Saved> {
+    Ok(Saved(oauth::load(cfg, token_name)?))
+}
+
+pub(crate) fn put_back(cfg: &crate::config::Config, token_name: &str, saved: Saved) -> Result<()> {
+    match saved.0 {
+        Some(token) => oauth::store(cfg, token_name, &token),
+        None => oauth::forget(cfg, token_name),
+    }
 }
 
 /// Whether an app has a sign-in or key saved.

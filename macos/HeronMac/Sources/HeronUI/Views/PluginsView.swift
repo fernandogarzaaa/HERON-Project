@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 import UniformTypeIdentifiers
 import HeronCore
@@ -17,12 +18,17 @@ struct PluginsView: View {
             VStack(alignment: .leading, spacing: Spacing.s5) {
                 Text(PluginsCopy.intro).foregroundStyle(theme.ink2).fixedSize(horizontal: false, vertical: true)
                 if !store.hasVault { Text(PluginsCopy.noVault).foregroundStyle(theme.ink2).fixedSize(horizontal: false, vertical: true) }
+                if let notice = store.notice { Text(notice).foregroundStyle(theme.danger).fixedSize(horizontal: false, vertical: true) }
                 if !store.connected.isEmpty || !store.installed.isEmpty { yours }
                 ways
                 appsToConnect
             }
         }
         .task { await store.load() }
+        // A sign-in finished in the browser after its window here was closed shows up on coming back.
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            if store.step == nil { Task { await store.load() } }
+        }
         .sheet(isPresented: Binding(get: { store.step != nil }, set: { if !$0 { store.close() } })) {
             PluginsSheet(store: store)
         }
@@ -316,7 +322,7 @@ private struct AppStep: View {
             option("Agents may use this app", "Switch it off to keep the sign-in and stop every agent from using it.", isOn: app.state != "off") {
                 await store.setEnabled(app.id, $0)
             }
-            tools("Looks things up", detail.tools.filter(\.looksOnly), asks: app.lookups ? "Allowed" : "Asks you")
+            tools("Looks things up", detail.tools.filter(\.looksOnly), asks: app.lookups && detail.pin.isEmpty ? "Allowed" : "Asks you")
             tools("Sends or changes things", detail.tools.filter { !$0.looksOnly }, asks: "Asks you")
             Button("Disconnect") { confirmsDisconnect = true }.buttonStyle(HButtonStyle(.secondary))
                 .confirmationDialog("Disconnect \(app.name)?", isPresented: $confirmsDisconnect, titleVisibility: .visible) {
@@ -329,7 +335,7 @@ private struct AppStep: View {
     private var changedTools: some View {
         VStack(alignment: .leading, spacing: Spacing.s2) {
             Text("Its tools changed since you connected it").fontWeight(.semibold).foregroundStyle(theme.ink)
-            Text("The new ones are marked below. Until you accept them, every use asks you, look-ups too.")
+            Text("What is new or different is marked below. It may also have dropped some. Until you accept them, every use asks you, look-ups too.")
                 .foregroundStyle(theme.ink2).fixedSize(horizontal: false, vertical: true)
             Button("Accept these tools") { Task { await store.acceptTools(app.id, pin: detail.pin) } }.buttonStyle(HButtonStyle(.primary))
         }
@@ -362,10 +368,10 @@ private struct AppStep: View {
                             VStack(alignment: .leading, spacing: 2) {
                                 HStack(spacing: Spacing.s2) {
                                     Text(tool.title).foregroundStyle(theme.ink)
-                                    if tool.changed { HTag("New", tone: .waiting) }
+                                    if tool.changed { HTag("New or changed", tone: .waiting) }
                                 }
                                 if !tool.about.isEmpty {
-                                    Text(tool.about).font(HeronFont.callout).foregroundStyle(theme.ink2).lineLimit(3).fixedSize(horizontal: false, vertical: true)
+                                    Text(tool.about).font(HeronFont.callout).foregroundStyle(theme.ink2).lineLimit(tool.changed ? nil : 3).fixedSize(horizontal: false, vertical: true)
                                 }
                             }
                             Spacer()

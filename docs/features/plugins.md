@@ -16,10 +16,13 @@ offers a remote MCP address over HTTPS, and Find an app also searches the public
 *   **Nothing loads until it is needed.** An agent sees one short tool, `open_connector`, that names
     your apps. An app's tools join the conversation only when an agent opens it.
     From then on they are described in full, and AXIOM does not leave them out.
-*   **Everything asks first.** For each tool you can choose Asks you or Never.
+*   **Everything asks first.** You can also set any tool to Never.
 *   **Look-ups without asking.** Apps in HERON's list where a look-up stays in your own account have a
     switch for this, off at first. It covers only tools the service marks as read-only. Sending or
-    changing anything still asks.
+    changing anything still asks. It applies while you are talking with HERON or a team. Schedules,
+    automations and pull request fixes still ask, and so does a conversation from your phone or a room.
+*   **Switching off counts at once.** An app you switch off or disconnect gets nothing more, not even a
+    call that was already waiting for your approval.
 *   **Changed tools.** HERON remembers the tools an app had when you connected it. If they change, the
     page says so, and every use asks until you have looked at them.
 *   **Work HERON starts by itself** never uses connected apps.
@@ -34,7 +37,8 @@ from a GitHub address, a folder or a zip file, in the format used by plugins for
 
 *   **You see it all first.** Before anything is added, HERON shows every skill in full, the apps the
     plugin suggests, and what it left out. What is saved is the text you saw. A plugin from GitHub is
-    held at one exact commit and never updates by itself.
+    held at one exact commit and never updates by itself. If a collection names one exact commit for a
+    plugin, look in the collection again to find a newer one.
 *   **A plugin runs nothing.** Its programs, hooks and local servers are left out.
 *   **A plugin connects nothing.** You connect each suggested app yourself, or don't.
 *   **Its words are outside content.** When an agent loads a skill from a plugin HERON did not write,

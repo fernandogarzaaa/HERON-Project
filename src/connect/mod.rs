@@ -9,7 +9,8 @@
 //! * Every call goes through the ordinary approval gate. The one switch is per app: its look-ups may
 //!   run without asking (the owner's decision, 2026-12-22), offered only where a look-up stays in the owner's own
 //!   account, and only for tools the service marks as read-only. It never applies in a conversation
-//!   that came from outside the desk or that holds a credential.
+//!   that came from outside the desk or that holds a credential, nor in a job or anything else that
+//!   runs without the owner having just asked for it.
 //! * The tools an app offered when it was connected are pinned. If they change, every call needs a
 //!   fresh approval and the switch stops working until the owner has looked at them.
 
@@ -32,11 +33,13 @@ use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
 
 const FILE: &str = "connections.json";
-const FILE_BYTES: u64 = 4 * 1024 * 1024;
+const FILE_BYTES: u64 = 24 * 1024 * 1024;
 const VERSION: u32 = 1;
 const MAX_APPS: usize = 64;
 const SIGN_IN_TTL: Duration = Duration::from_secs(600);
 const MAX_SIGN_INS: usize = 16;
+/// Words the app's own addresses use (`server::apps_api`), so no app may have them as its id.
+const RESERVED: &[&str] = &["connect", "directory", "sign-ins"];
 /// How long one app may take to answer and list its tools.
 const OPEN_LIMIT: Duration = Duration::from_secs(45);
 
@@ -291,9 +294,10 @@ impl Hub {
         let client = crate::mcp::app_client(&token_name(id), &app.endpoint, &app.client_id, &self.home)?;
         match Self::fetch(&app, client).await {
             Ok(live) => {
-                live.rules.changed.store(live.fingerprint != app.pin, Ordering::SeqCst);
-                self.signed_out.lock().unwrap_or_else(|e| e.into_inner()).remove(id);
-                self.live.write().unwrap_or_else(|e| e.into_inner()).insert(id.to_string(), live);
+                let app = self.admit(id, live)?;
+                if !app.enabled {
+                    bail!("{} is switched off. The user can switch it on under Plugins.", app.name);
+                }
                 Ok(app)
             }
             Err(err) if crate::mcp::needs_sign_in(&err) => {
@@ -304,6 +308,44 @@ impl Hub {
         }
     }
 
+    /// Take in an app that answered, under the owner's choices as they are saved now: they may have
+    /// changed while the app was being contacted. The list is read while no one else can see or change
+    /// the open apps, and every choice is saved before it is applied to them, so none is missed.
+    fn admit(&self, id: &str, live: Live) -> Result<Connection> {
+        let mut open = self.live.write().unwrap_or_else(|e| e.into_inner());
+        let app = self.get(id)?;
+        live.rules.changed.store(live.fingerprint != app.pin, Ordering::SeqCst);
+        *live.rules.free.write().unwrap_or_else(|e| e.into_inner()) = app.free();
+        self.signed_out.lock().unwrap_or_else(|e| e.into_inner()).remove(id);
+        let old = if app.enabled { open.insert(id.to_string(), live) } else { open.remove(id) };
+        if let Some(old) = old {
+            old.client.close();
+        }
+        Ok(app)
+    }
+
+    /// Take an open app's tools away. A call that still waits for an approval is refused.
+    fn drop_live(&self, id: &str) -> Option<Live> {
+        let live = self.live.write().unwrap_or_else(|e| e.into_inner()).remove(id)?;
+        live.client.close();
+        Some(live)
+    }
+
+    /// The connection an open app uses now.
+    fn client_of(&self, id: &str) -> Option<Arc<HttpMcpClient>> {
+        self.read_live().get(id).map(|live| live.client.clone())
+    }
+
+    /// Open the apps that own the tools `wanted` picks. For a call that was approved, or written into
+    /// an automation, before HERON was restarted.
+    pub async fn open_for(&self, wanted: impl Fn(&str) -> bool) {
+        for app in self.ready() {
+            if !self.is_open(&app.id) && app.tools.iter().any(|t| wanted(&t.full_name)) {
+                let _ = self.open(&app.id).await;
+            }
+        }
+    }
+
     fn is_open(&self, id: &str) -> bool {
         self.read_live().get(id).is_some_and(|app| !app.rules.signed_out.load(Ordering::SeqCst))
     }
@@ -311,7 +353,7 @@ impl Hub {
     /// The service refused the saved sign-in. Its tools go away until the owner signs in again.
     fn note_signed_out(&self, id: &str) {
         self.signed_out.lock().unwrap_or_else(|e| e.into_inner()).insert(id.to_string());
-        self.live.write().unwrap_or_else(|e| e.into_inner()).remove(id);
+        self.drop_live(id);
     }
 
     // ---- connecting ----
@@ -351,7 +393,7 @@ impl Hub {
                 bail!("An app with that name or address is already connected.");
             }
             let base = id_from_name(&app.name);
-            let used = |id: &str| apps.iter().any(|a| a.id == id) || catalog::find(id).is_some() || self.taken.iter().any(|t| t == id);
+            let used = |id: &str| apps.iter().any(|a| a.id == id) || catalog::find(id).is_some() || self.taken.iter().any(|t| t == id) || RESERVED.contains(&id);
             app.id = (1..100).map(|n| if n == 1 { base.clone() } else { format!("{base}-{n}") }).find(|id| valid_id(id) && !used(id)).ok_or_else(|| anyhow!("Give the app another name."))?;
         }
         if self.taken.contains(&app.id) {
@@ -371,15 +413,32 @@ impl Hub {
         let _one = self.change.lock().await;
         let known = self.get(&app.id).is_ok();
         let client = crate::mcp::app_client(&token_name(&app.id), &app.endpoint, &app.client_id, &self.home)?;
+        // The open connection must not save a renewed sign-in over a new one.
+        let old = self.client_of(&app.id);
+        let _held = match &old {
+            Some(old) => Some(old.hold_refresh().await),
+            None => None,
+        };
+        let mut before = None;
         if !key.is_empty() {
+            if known {
+                before = Some(crate::mcp::saved_app(&self.cfg(), &token_name(&app.id))?);
+            }
             crate::mcp::store_app_key(&client, key)?;
         } else if !known {
             // Nothing left over from an earlier connection may sign this one in.
             crate::mcp::forget_app(&self.cfg(), &token_name(&app.id))?;
         }
-        match Self::fetch(&app, client.clone()).await {
-            Ok(live) => Ok(Started::Connected(Box::new(self.keep(app, live)?))),
-            Err(err) if crate::mcp::needs_sign_in(&err) => {
+        let answer = match Self::fetch(&app, client.clone()).await {
+            Ok(live) => return Ok(Started::Connected(Box::new(self.keep(app, live)?))),
+            Err(err) => err,
+        };
+        // A key that did not work does not cost the owner the sign-in that did.
+        if let Some(before) = before {
+            crate::mcp::put_back(&self.cfg(), &token_name(&app.id), before)?;
+        }
+        match answer {
+            err if crate::mcp::needs_sign_in(&err) => {
                 if !key.is_empty() {
                     if !known {
                         let _ = crate::mcp::forget_app(&self.cfg(), &token_name(&app.id));
@@ -400,7 +459,7 @@ impl Hub {
                 attempts.insert(attempt.clone(), Attempt { started: Instant::now(), state: pending.state().to_string(), phase: Phase::Waiting(Box::new((pending, client, app))) });
                 Ok(Started::SignIn { url, attempt })
             }
-            Err(err) => {
+            err => {
                 if !known && !key.is_empty() {
                     let _ = crate::mcp::forget_app(&self.cfg(), &token_name(&app.id));
                 }
@@ -411,24 +470,22 @@ impl Hub {
 
     /// Save an app that answered, with the tools it offered as the ones the owner is shown.
     fn keep(&self, mut app: Connection, live: Live) -> Result<Connection> {
-        let known = self.get(&app.id).ok();
-        // Signing in again is not a review: tools that changed meanwhile still wait for one.
-        let changed = known.as_ref().is_some_and(|k| !k.pin.is_empty() && k.pin != live.fingerprint);
-        if !changed {
-            app.tools = live.notes.clone();
-            app.pin = live.fingerprint.clone();
-        }
-        app.enabled = true;
+        let id = app.id.clone();
+        (app.tools, app.pin) = (live.notes.clone(), live.fingerprint.clone());
         self.update(|apps| {
+            if let Some(known) = apps.iter().find(|a| a.id == app.id) {
+                // The owner's choices as they are now, not as they were when the sign-in began.
+                (app.enabled, app.lookups, app.connected_at) = (known.enabled, known.lookups, known.connected_at);
+                // Signing in again is not a review: tools that changed meanwhile still wait for one.
+                if !known.pin.is_empty() && known.pin != app.pin {
+                    (app.tools, app.pin) = (known.tools.clone(), known.pin.clone());
+                }
+            }
             apps.retain(|a| a.id != app.id);
-            apps.push(app.clone());
+            apps.push(app);
             Ok(())
         })?;
-        live.rules.changed.store(changed, Ordering::SeqCst);
-        *live.rules.free.write().unwrap_or_else(|e| e.into_inner()) = app.free();
-        self.signed_out.lock().unwrap_or_else(|e| e.into_inner()).remove(&app.id);
-        self.live.write().unwrap_or_else(|e| e.into_inner()).insert(app.id.clone(), live);
-        Ok(app)
+        self.admit(&id, live)
     }
 
     /// The browser came back from the service. Returns the app's name, or a sentence for the owner.
@@ -462,7 +519,16 @@ impl Hub {
     async fn redeem(&self, app: Connection, client: Arc<HttpMcpClient>, pending: &crate::mcp::SignIn, code: &str, state: &str, iss: Option<&str>) -> Result<Connection> {
         let _one = self.change.lock().await;
         let known = self.get(&app.id).is_ok();
-        client.finish_oauth(&self.cfg(), pending, code, state, iss).await?;
+        {
+            // The connection this sign-in replaces may not save its own over it.
+            let old = self.client_of(&app.id);
+            let _held = match &old {
+                Some(old) => Some(old.hold_refresh().await),
+                None => None,
+            };
+            client.finish_oauth(&self.cfg(), pending, code, state, iss).await?;
+            self.drop_live(&app.id);
+        }
         let kept = match Self::fetch(&app, client).await {
             Ok(live) => self.keep(app.clone(), live),
             Err(err) => Err(err),
@@ -492,7 +558,7 @@ impl Hub {
             Ok(())
         })?;
         if !on {
-            self.live.write().unwrap_or_else(|e| e.into_inner()).remove(id);
+            self.drop_live(id);
         }
         Ok(app)
     }
@@ -505,8 +571,10 @@ impl Hub {
             app.lookups = on;
             Ok(())
         })?;
-        if let Some(live) = self.read_live().get(id) {
-            *live.rules.free.write().unwrap_or_else(|e| e.into_inner()) = app.free();
+        // Read again while no one else can: of two changes at once, the one saved last counts.
+        let open = self.live.write().unwrap_or_else(|e| e.into_inner());
+        if let Some(live) = open.get(id) {
+            *live.rules.free.write().unwrap_or_else(|e| e.into_inner()) = self.get(id).map(|app| app.free()).unwrap_or_default();
         }
         Ok(app)
     }
@@ -550,6 +618,11 @@ impl Hub {
     pub async fn disconnect(&self, id: &str) -> Result<Connection> {
         let _one = self.change.lock().await;
         let app = self.get(id)?;
+        // First of all, so that no call still under way can save a renewed sign-in afterwards.
+        let live = self.drop_live(id);
+        if let Some(live) = &live {
+            drop(live.client.hold_refresh().await);
+        }
         crate::mcp::forget_app(&self.cfg(), &token_name(id))?;
         self.update(|apps| {
             apps.retain(|a| a.id != id);
@@ -557,7 +630,6 @@ impl Hub {
         })?;
         self.signed_out.lock().unwrap_or_else(|e| e.into_inner()).remove(id);
         self.attempts.lock().unwrap_or_else(|e| e.into_inner()).retain(|_, a| !matches!(&a.phase, Phase::Waiting(w) if w.2.id == id));
-        let live = self.live.write().unwrap_or_else(|e| e.into_inner()).remove(id);
         if let Some(live) = live {
             tokio::spawn(async move {
                 let _ = live.client.shutdown().await;

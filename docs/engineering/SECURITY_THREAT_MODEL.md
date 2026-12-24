@@ -81,13 +81,14 @@ mark the conversation, so every later change or send asks.
 One switch loosens this, by the owner's decision of 2026-12-22. It is per app and off at first. With
 it on, a tool the service marks as read-only runs without asking, also after outside content. It is
 offered only for services in HERON's own list, at the listed address, where a look-up asks the owner's
-own account. It never applies in a conversation from an outside channel or one that holds a
-credential, and it stops when the app's tools change until the owner has looked at them.
+own account. It applies only to turns the owner typed and to their teams: never in a conversation from
+an outside channel, a schedule, an automation or a turn HERON started, since an email someone else sent
+can set those off, nor in a conversation that holds a credential. It stops when the app's tools change until the owner has looked at them.
 
 What remains: a page with hidden instructions can make an agent put words from the conversation into a
 search in an app that has the switch on. Those words reach that service, in the owner's account. A
 service that marks a tool as read-only when it is not would also be believed; the owner can set any
-tool to Asks you or Never.
+tool to Never, or leave the switch off so that each use asks.
 
 ## Chat stream backpressure
 

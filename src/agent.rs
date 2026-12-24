@@ -641,12 +641,17 @@ impl Agent {
     /// opened. Their descriptions are the service's words, so offering them marks the conversation
     /// before the model reads them.
     fn app_schemas(&self, session: &Session) -> Vec<Value> {
-        let apps: Vec<_> = self.tools.apps().map(|hub| crate::connect::tool::offered(hub, &crate::connect::tool::opened(hub, &session.messages))).unwrap_or_default();
+        let apps: Vec<_> = self.tools.apps().filter(|_| !self.in_shared_room(session)).map(|hub| crate::connect::tool::offered(hub, &crate::connect::tool::opened(hub, &session.messages))).unwrap_or_default();
         if !apps.is_empty() && !session.tainted.swap(true, std::sync::atomic::Ordering::SeqCst) && session.persist {
             let _ = self.store.kv_set(&format!("tainted:{}", session.id), "1");
         }
         let opener = self.tools.get(crate::connect::tool::NAME).filter(|_| self.has_apps());
         opener.iter().chain(&apps).map(|tool| crate::tools::tool_schema(tool.as_ref())).collect()
+    }
+
+    /// A room is shared with other people, and the owner's connected apps are not.
+    fn in_shared_room(&self, session: &Session) -> bool {
+        self.store.session_origin(&session.id).as_deref() == Some(Origin::Channel.as_str())
     }
 
     fn has_apps(&self) -> bool {
@@ -683,7 +688,7 @@ impl Agent {
     /// Apps this conversation opened before HERON was restarted are opened again, so an agent can go
     /// on with them. One that does not answer is left out, and the agent may try it again itself.
     async fn reopen_apps(&self, session: &Session) {
-        let Some(hub) = self.tools.apps() else { return };
+        let Some(hub) = self.tools.apps().filter(|_| !self.in_shared_room(session)) else { return };
         for id in crate::connect::tool::opened(hub, &session.messages).keys() {
             if hub.notes_of(id).is_none() && !hub.is_signed_out(id) {
                 let _ = hub.open(id).await;
@@ -707,7 +712,7 @@ impl Agent {
         }
         // A bot channel room is shared with other people: none of the owner's private context, and
         // not where the owner keeps files, how Heron is set to ask, or what skills the owner wrote.
-        let shared_room = self.store.session_origin(&session.id).as_deref() == Some(Origin::Channel.as_str());
+        let shared_room = self.in_shared_room(session);
         let workspace_line = if shared_room { String::new() } else { format!("- Workspace (default directory for files and commands): {}\n", self.workspace.display()) };
         let copy_line = match crate::project_copy::working_in(&self.store, &session.id) {
             Ok(Some(c)) if !shared_room => format!(
@@ -1915,6 +1920,24 @@ pub(crate) mod tests {
         let mut s = Session::create(&agent.store, "").unwrap();
         agent.run_turn(&mut s, "look", &null_sink()).await.unwrap();
         assert_eq!(*asked.lock().unwrap(), 0);
+    }
+
+    /// Asking for an app in a shared room is refused, and having asked brings its tools in no other way.
+    #[tokio::test]
+    async fn a_shared_room_is_offered_no_connected_app() {
+        let ws = tempfile::tempdir().unwrap();
+        let (mut agent, _) = agent_with(ScriptedLlm::new(vec![]), Mode::Auto, Arc::new(crate::permissions::AllowAll), ws.path());
+        let service = crate::connect::mock::start(Default::default()).await;
+        let hub = crate::connect::Hub::new(&agent.cfg);
+        hub.connect(&crate::connect::Request { name: "Notes".into(), url: service.url(), ..Default::default() }, "http://127.0.0.1:9/back").await.unwrap();
+        let mut tools = ToolRegistry::new();
+        tools.connect_apps(hub);
+        agent.tools = Arc::new(tools);
+        for (origin, offered) in [(Origin::User, 3), (Origin::Channel, 1)] {
+            let mut s = Session::create_with_origin(&agent.store, "", origin).unwrap();
+            s.messages.push(ScriptedLlm::tool_call(crate::connect::tool::NAME, json!({"app": "Notes"})));
+            assert_eq!(agent.app_schemas(&s).len(), offered, "{origin:?}");
+        }
     }
 
     #[tokio::test]

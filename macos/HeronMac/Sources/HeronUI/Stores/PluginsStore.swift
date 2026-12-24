@@ -54,6 +54,8 @@ public final class PluginsStore {
     public private(set) var suggested: [PluginSuggestion] = []
     public private(set) var step: Step?
     public private(set) var error: String?
+    /// What went wrong with something on the page itself, with no sheet open to say it in.
+    public private(set) var notice: String?
     public private(set) var isWorking = false
     /// What the public directory answered for the words in `search`; nil until it is asked.
     public private(set) var found: [FoundApp]?
@@ -101,8 +103,10 @@ public final class PluginsStore {
             offered = plugins.offered
             suggested = plugins.suggested
             loadState = .loaded
+            notice = nil
         } catch {
-            loadState = .failed(describe(error))
+            // A page that is already there stays, so there is something to try again from.
+            if loadState == .loaded { notice = describe(error) } else { loadState = .failed(describe(error)) }
         }
     }
 
@@ -127,6 +131,8 @@ public final class PluginsStore {
         waiting?.cancel()
         waiting = nil
         error = nil
+        // What the last step asked for may still be under way. It no longer holds this one up.
+        isWorking = false
         step = next
     }
 
@@ -140,9 +146,12 @@ public final class PluginsStore {
         guard !isWorking else { return }
         let mine = turn
         isWorking = true
-        defer { isWorking = false }
         error = nil
         do { try await body { self.turn == mine } } catch { if turn == mine { self.error = describe(error) } }
+        if turn == mine { isWorking = false } else if step == nil {
+            // The sheet was closed before the answer came. What it changed still shows on the page.
+            await load()
+        }
     }
 
     // MARK: Apps
@@ -173,7 +182,7 @@ public final class PluginsStore {
             default:
                 guard let url = URL(string: answer.url), Self.mayOpen(url) else { throw CoreError.failed(PluginsCopy.badSignInAddress(target.name)) }
                 show(.signIn(target, url))
-                guard open(url) else { error = SourceCopy.browserWouldNotOpen; return }
+                if !open(url) { error = SourceCopy.browserWouldNotOpen }
                 let attempt = answer.attempt
                 waiting = Task { [weak self] in await self?.waitForSignIn(target, attempt) }
             }
@@ -186,7 +195,7 @@ public final class PluginsStore {
     }
 
     public func openSignInAgain() {
-        if case .signIn(_, let url) = step { _ = open(url) }
+        if case .signIn(_, let url) = step, open(url), waiting != nil { error = nil }
     }
 
     private func waitForSignIn(_ target: AppTarget, _ attempt: String) async {
@@ -198,7 +207,9 @@ public final class PluginsStore {
             case "waiting": continue
             case "connected":
                 do { try await showApp(now.id, fresh: true) { self.turn == mine } } catch { self.error = describe(error) }
-            default: error = now.message
+            default:
+                error = now.message
+                waiting = nil
             }
             return
         }
@@ -211,7 +222,11 @@ public final class PluginsStore {
 
     public func openApp(_ id: String) async {
         await work { try await showApp(id, fresh: false, $0) }
-        if step == nil, let error { loadState = .failed(error) }
+        if step == nil, let message = error {
+            error = nil
+            await load()
+            notice = message
+        }
     }
 
     /// Change one setting of the app on screen, then show it as the core now has it.

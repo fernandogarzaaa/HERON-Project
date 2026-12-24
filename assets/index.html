@@ -1940,7 +1940,11 @@ function sheet(title, lead) {
   return { box, foot, live: () => d.open && turn === sheetTurn, add: (...n) => box.append(...n), end: (...n) => { foot.append(...n, button('Close', true, () => d.close())); box.append(fail, foot); },
     fail: m => { fail.textContent = m; fail.hidden = !m; if (m) fail.scrollIntoView({ block: 'nearest' }); } };
 }
-$('#sheet').onclose = () => { sheetTurn++; if (!$('#v-plugins').hidden) loadPlugins().catch(() => {}); };
+// A key that was typed does not stay behind in a closed dialog.
+$('#sheet').onclose = () => { if ($('#sheet').open) return; sheetTurn++; $('#sheet-in').replaceChildren(); refreshPlugins(); };
+function refreshPlugins() { if (!$('#v-plugins').hidden && !$('#sheet').open) loadPlugins().catch(() => {}); }
+// A sign-in finished in another tab after its dialog here was closed shows up on coming back.
+document.addEventListener('visibilitychange', () => { if (!document.hidden) refreshPlugins(); });
 async function working(s, btn, text, fn) {
   const old = btn.textContent; btn.disabled = true; btn.textContent = text; s.fail('');
   try { await fn(); } catch (e) { if (s.live()) s.fail(e.message); } finally { btn.disabled = false; btn.textContent = old; }
@@ -1963,7 +1967,7 @@ function connectApp(app, needsKey) {
     try {
       const r = await api('/apps/connect', { method: 'POST', body });
       if (r.status !== 'sign_in') page?.close();
-      if (!s.live()) { page?.close(); return; }
+      if (!s.live()) { page?.close(); refreshPlugins(); return; }
       if (r.status === 'connected') return openApp(r.app.id, true);
       if (r.status === 'needs_key') { connectApp(app, true); return; }
       if (page) { page.opener = null; page.location = r.url; }
@@ -1993,23 +1997,24 @@ function customApp(found) {
 $('#p-custom').onclick = () => customApp();
 
 async function openApp(id, fresh) {
-  let d; try { d = await api('/apps/' + id); } catch (e) { return alert(e.message); }
+  const turn = sheetTurn; let d; try { d = await api('/apps/' + id); } catch (e) { return alert(e.message); }
+  if (turn !== sheetTurn) return;
   const a = d.app, s = sheet(fresh ? `${a.name} is connected` : a.name, fresh ? 'Every agent can use it from now on. Just ask for something in it.' : a.about || a.url);
   const save = body => api(`/apps/${id}/settings`, { method: 'POST', body });
   const toggle = (label, note, on, set) => { const l = el('label', 'switch'), i = el('input'), t = el('div'); i.type = 'checkbox'; i.checked = on; t.append(el('b', '', label), el('small', '', note)); l.append(i, t); i.onchange = async () => { s.fail(''); try { await set(i.checked); } catch (e) { i.checked = !i.checked; s.fail(e.message); } }; return l; };
   if (a.state === 'sign_in') s.add(el('p', '', `${a.name} no longer accepts Heron’s sign-in.`), button('Sign in again', false, () => connectApp(a)));
-  if (d.pin) { const f = el('div', 'offer wait'); f.append(el('h3', '', 'Its tools changed since you connected it'), el('p', 'why', 'The new ones are marked below. Until you accept them, every use asks you, look-ups too.'));
-    const ok = button('Accept these tools', false, () => working(s, ok, 'Saving…', async () => { await api(`/apps/${id}/accept`, { method: 'POST', body: { pin: d.pin } }); openApp(id); })); f.append(ok); s.add(f); }
+  if (d.pin) { const f = el('div', 'offer wait'); f.append(el('h3', '', 'Its tools changed since you connected it'), el('p', 'why', 'What is new or different is marked below. It may also have dropped some. Until you accept them, every use asks you, look-ups too.'));
+    const ok = button('Accept these tools', false, () => working(s, ok, 'Saving…', async () => { await api(`/apps/${id}/accept`, { method: 'POST', body: { pin: d.pin } }); if (s.live()) openApp(id); else refreshPlugins(); })); f.append(ok); s.add(f); }
   if (a.lookups_offered && a.lookup_count) s.add(toggle('Look things up without asking', `Agents may search and read in ${a.name} on their own. Sending or changing anything there still asks you.`, a.lookups, async on => { await save({ lookups: on }); if (s.live()) await openApp(id); $('#sheet .switch input')?.focus(); }));
   s.add(toggle('Agents may use this app', 'Switch it off to keep the sign-in and stop every agent from using it.', a.state !== 'off', async on => { await save({ enabled: on }); }));
   for (const [title, list] of [['Looks things up', d.tools.filter(t => t.looks_only)], ['Sends or changes things', d.tools.filter(t => !t.looks_only)]]) {
     if (!list.length) continue; const ul = el('ul', 'list'); s.add(el('h3', '', title), ul);
-    for (const t of list) { const li = el('li'), b = el('div', 'body'), sel = el('select'); b.append(el('b', '', t.title)); if (t.changed) b.append(' ', el('span', 'kind', 'New')); if (t.about) b.append(el('span', 'meta', t.about.length > 200 ? t.about.slice(0, 199) + '…' : t.about));
-      for (const [v, text] of [['ask', t.looks_only && a.lookups ? 'Allowed' : 'Asks you'], ['never', 'Never']]) { const o = el('option', '', text); o.value = v; sel.append(o); }
+    for (const t of list) { const li = el('li'), b = el('div', 'body'), sel = el('select'); b.append(el('b', '', t.title)); if (t.changed) b.append(' ', el('span', 'kind', 'New or changed')); if (t.about) b.append(el('span', 'meta', t.about.length > 200 && !t.changed ? t.about.slice(0, 199) + '…' : t.about));
+      for (const [v, text] of [['ask', t.looks_only && a.lookups && !d.pin ? 'Allowed' : 'Asks you'], ['never', 'Never']]) { const o = el('option', '', text); o.value = v; sel.append(o); }
       sel.value = t.setting; sel.setAttribute('aria-label', `When agents want to use ${t.title}`); sel.onchange = async () => { s.fail(''); try { await api(`/apps/${id}/tools`, { method: 'POST', body: { tool: t.name, setting: sel.value } }); t.setting = sel.value; } catch (e) { sel.value = t.setting; s.fail(e.message); } };
       li.append(b, sel); ul.append(li); }
   }
-  const off = button('Disconnect', true, () => { if (off.dataset.sure) return working(s, off, 'Disconnecting…', async () => { await api('/apps/' + id, { method: 'DELETE' }); $('#sheet').close(); }); off.dataset.sure = '1'; off.textContent = `Disconnect ${a.name} and forget its sign-in`; });
+  const off = button('Disconnect', true, () => { if (off.dataset.sure) return working(s, off, 'Disconnecting…', async () => { await api('/apps/' + id, { method: 'DELETE' }); if (s.live()) $('#sheet').close(); else refreshPlugins(); }); off.dataset.sure = '1'; off.textContent = `Disconnect ${a.name} and forget its sign-in`; });
   s.end(off);
 }
 
@@ -2025,7 +2030,7 @@ async function reviewPlugin(source, plugin) {
   const v = sheet(r.installed ? `Update ${r.name}` : `Add ${r.name}`, r.about);
   if (!r.own) v.add(el('p', 'note', `${r.author ? 'By ' + r.author + '. ' : ''}From ${r.source}${r.commit ? ', version ' + r.commit.slice(0, 7) : ''}. Heron did not write or check it. Read what it tells your agents to do.`));
   pluginParts(v, r, true);
-  v.end(r.installed && r.same ? el('p', 'note', 'You already have exactly this.') : (() => { const b = button(r.installed ? 'Update' : 'Add', false, () => working(v, b, 'Adding…', async () => { openPlugin(await api('/plugins/install', { method: 'POST', body: { source, plugin: plugin || '', check: r.check } }), true); })); return b; })());
+  v.end(r.installed && r.same ? el('p', 'note', 'You already have exactly this.') : (() => { const b = button(r.installed ? 'Update' : 'Add', false, () => working(v, b, 'Adding…', async () => { const added = await api('/plugins/install', { method: 'POST', body: { source, plugin: plugin || '', check: r.check } }); if (v.live()) openPlugin(added, true); else refreshPlugins(); })); return b; })());
 }
 function pluginParts(s, p, review) {
   if (p.skills.length) s.add(el('h3', '', 'What it teaches your agents'));
@@ -2040,8 +2045,8 @@ function pluginParts(s, p, review) {
 function openPlugin(p, fresh) {
   const s = sheet(fresh ? `${p.name} is added` : p.name, fresh ? 'Every agent knows these ways of working now, and uses one when your request fits.' : p.about);
   pluginParts(s, p, false);
-  const flip = button(p.enabled ? 'Switch off' : 'Switch on', true, () => working(s, flip, 'Saving…', async () => { openPlugin(await api(`/plugins/${p.id}/enabled`, { method: 'POST', body: { enabled: !p.enabled } })); }));
-  const gone = button('Remove', true, () => { if (gone.dataset.sure) return working(s, gone, 'Removing…', async () => { await api('/plugins/' + p.id, { method: 'DELETE' }); $('#sheet').close(); }); gone.dataset.sure = '1'; gone.textContent = `Remove ${p.name}`; });
+  const flip = button(p.enabled ? 'Switch off' : 'Switch on', true, () => working(s, flip, 'Saving…', async () => { const now = await api(`/plugins/${p.id}/enabled`, { method: 'POST', body: { enabled: !p.enabled } }); if (s.live()) openPlugin(now); else refreshPlugins(); }));
+  const gone = button('Remove', true, () => { if (gone.dataset.sure) return working(s, gone, 'Removing…', async () => { await api('/plugins/' + p.id, { method: 'DELETE' }); if (s.live()) $('#sheet').close(); else refreshPlugins(); }); gone.dataset.sure = '1'; gone.textContent = `Remove ${p.name}`; });
   const more = p.source && !fresh ? [button('Look for an update', true, () => reviewPlugin(p.source))] : [];
   s.end(flip, gone, ...more);
 }

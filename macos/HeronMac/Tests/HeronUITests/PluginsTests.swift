@@ -38,6 +38,28 @@ final class PluginsTests: XCTestCase {
         XCTAssertFalse(detail.app.lookups, "look-ups ask until the owner switches them on")
     }
 
+    func testASignInFinishesEvenWhenTheBrowserDidNotOpenAtFirst() async throws {
+        let store = PluginsStore(client: PreviewCoreClient(), open: { _ in false })
+        store.pollInterval = .milliseconds(5)
+        await store.load()
+        await store.connect(AppTarget(try XCTUnwrap(store.apps.first { $0.id == "linear" })))
+        XCTAssertNotNil(store.error, "the owner is told, and can open the page again")
+        for _ in 0..<200 {
+            if case .app = store.step { break }
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        XCTAssertEqual(try detail(store).app.id, "linear")
+    }
+
+    func testAnAppThatIsGoneLeavesThePageUsable() async throws {
+        let (store, _, _) = await loaded()
+        await store.openApp("gone")
+        XCTAssertEqual(store.loadState, .loaded)
+        XCTAssertEqual(store.notice, "That app is not connected.")
+        await store.openApp("notion")
+        XCTAssertEqual(try detail(store).app.id, "notion")
+    }
+
     func testAKeyIsSentOnceAndAWrongOneIsExplained() async throws {
         let (store, _, _) = await loaded()
         let github = AppTarget(try XCTUnwrap(store.apps.first { $0.id == "github" }))

@@ -27,7 +27,8 @@ pub enum Place {
     /// default branch).
     GitHub { owner: String, repo: String, folder: String, at: String },
     Folder(std::path::PathBuf),
-    Zip(std::path::PathBuf),
+    /// A zip file, and a folder in it ("" for the top).
+    Zip(std::path::PathBuf, String),
 }
 
 fn word(text: &str) -> bool {
@@ -54,8 +55,13 @@ impl Place {
         let expanded = raw.strip_prefix("~/").and_then(|rest| dirs::home_dir().map(|home| home.join(rest)));
         if path.is_absolute() || expanded.is_some() {
             let path = expanded.unwrap_or_else(|| path.to_path_buf());
-            let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
-            return Ok(if matches!(ext.as_str(), "zip" | "plugin") { Place::Zip(path) } else { Place::Folder(path) });
+            let zip = |path: &Path| matches!(path.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase().as_str(), "zip" | "plugin");
+            // One plugin of a zipped collection is shown as a path that goes on inside the zip.
+            if let Some(file) = path.ancestors().skip(1).find(|p| zip(p) && p.is_file()) {
+                let folder = path.strip_prefix(file)?.to_string_lossy().replace('\\', "/");
+                return Ok(Place::Zip(file.to_path_buf(), inside(&folder)?));
+            }
+            return Ok(if zip(&path) { Place::Zip(path, String::new()) } else { Place::Folder(path) });
         }
         let short = raw.strip_prefix("https://github.com/").or_else(|| raw.strip_prefix("https://www.github.com/")).or_else(|| raw.strip_prefix("github.com/")).unwrap_or(raw);
         if short.contains("://") {
@@ -90,7 +96,8 @@ impl Place {
         match self {
             Place::GitHub { owner, repo, folder, at } if folder.is_empty() && at.is_empty() => format!("https://github.com/{owner}/{repo}"),
             Place::GitHub { owner, repo, folder, at } => format!("https://github.com/{owner}/{repo}/tree/{}/{folder}", if at.is_empty() { "HEAD" } else { at }).trim_end_matches('/').to_string(),
-            Place::Folder(path) | Place::Zip(path) => path.display().to_string(),
+            Place::Zip(path, folder) if !folder.is_empty() => format!("{}/{folder}", path.display()),
+            Place::Folder(path) | Place::Zip(path, _) => path.display().to_string(),
         }
     }
 }
@@ -239,7 +246,7 @@ pub async fn fetch(place: &Place, home: &Path) -> Result<(Files, String)> {
             .await??;
             Ok((files, String::new()))
         }
-        Place::Zip(path) => {
+        Place::Zip(path, _) => {
             let path = path.clone();
             let files = tokio::task::spawn_blocking(move || {
                 let mut bytes = Vec::new();
@@ -278,7 +285,7 @@ mod tests {
         assert_eq!(Place::parse("https://github.com/acme/tools/tree/main/plugins/sales").unwrap(), gh("plugins/sales", "main"));
         // An absolute path is written differently on Windows.
         let here = std::env::temp_dir();
-        assert!(matches!(Place::parse(here.join("x.plugin").to_str().unwrap()).unwrap(), Place::Zip(_)));
+        assert!(matches!(Place::parse(here.join("x.plugin").to_str().unwrap()).unwrap(), Place::Zip(_, _)));
         assert!(matches!(Place::parse(here.join("x").to_str().unwrap()).unwrap(), Place::Folder(_)));
         for bad in ["", "acme", "https://evil.example/acme/tools", "https://github.com/acme/tools/tree/main/../../x", "acme/..", "acme/tools/settings", "https://github.com/ac me/tools"] {
             assert!(Place::parse(bad).is_err(), "{bad}");
@@ -294,6 +301,16 @@ mod tests {
         }
         zip.finish().unwrap();
         out.into_inner()
+    }
+
+    #[test]
+    fn a_plugin_inside_a_zipped_collection_is_found_again_by_its_shown_path() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("all.zip");
+        std::fs::write(&file, zip_of(&[("sales/skills/a/SKILL.md", "hello")])).unwrap();
+        let place = Place::Zip(file.clone(), "plugins/sales".into());
+        assert_eq!(Place::parse(&place.shown()).unwrap(), place);
+        assert!(Place::parse(&format!("{}/../../etc", file.display())).is_err());
     }
 
     #[test]

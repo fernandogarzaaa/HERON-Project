@@ -154,6 +154,8 @@ pub struct HttpMcpClient {
     skills: AtomicBool,
     home: PathBuf,
     expires_at: Mutex<i64>,
+    /// The owner disconnected the app, switched it off or signed in anew: this client calls nothing more.
+    closed: AtomicBool,
 }
 
 impl std::fmt::Debug for HttpMcpClient {
@@ -709,7 +711,27 @@ impl HttpMcpClient {
             skills: AtomicBool::new(false),
             home: home.to_path_buf(),
             expires_at: Mutex::new(0),
+            closed: AtomicBool::new(false),
         }))
+    }
+
+    /// Refuse every later call. A call may have waited for an approval while the owner disconnected
+    /// the app, and must not go out afterwards.
+    pub(crate) fn close(&self) {
+        self.closed.store(true, Ordering::SeqCst);
+    }
+
+    /// Wait for a refresh that is under way, and hold back the next one. Whoever holds this may
+    /// replace or forget the saved sign-in without an old one being written over it.
+    pub(crate) async fn hold_refresh(&self) -> tokio::sync::MutexGuard<'_, ()> {
+        self.refreshing.lock().await
+    }
+
+    fn ensure_open(&self) -> Result<()> {
+        if self.closed.load(Ordering::SeqCst) {
+            bail!("the user closed the connection to this app, so nothing was sent");
+        }
+        Ok(())
     }
 
     /// Load this server's saved token, if it has one, and agree on a protocol version.
@@ -1006,6 +1028,7 @@ impl HttpMcpClient {
     /// Get a new access token in place of `used`. False when there is nothing to refresh with.
     async fn refresh_access(&self, used: Option<String>) -> Result<bool> {
         let _one = self.refreshing.lock().await;
+        self.ensure_open()?;
         if used.is_some() && self.token_now() != used {
             return Ok(true); // another call refreshed it while this one waited
         }
@@ -1157,6 +1180,7 @@ impl HttpMcpClient {
     }
 
     async fn call_method(&self, method: &str, params: Value) -> Result<Value> {
+        self.ensure_open()?;
         let exp = *self.expires_at.lock().unwrap_or_else(|e| e.into_inner());
         let used = self.token_now();
         if exp > 0
@@ -1699,15 +1723,25 @@ pub struct AppRules {
     pub signed_out: AtomicBool,
 }
 
+/// Set while a turn runs in the owner's conversation that the owner did not type.
+pub(crate) fn unasked_key(session_id: &str) -> String {
+    format!("unasked_turn:{session_id}")
+}
+
 impl AppRules {
-    /// A look-up may run on the switch only while the conversation is the owner's own, at the desk,
-    /// and holds no credential that the look-up could carry out.
+    /// A look-up may run on the switch only while the owner's own conversation, or their team's, does
+    /// what the owner just asked, and it holds no credential that the look-up could carry out. Jobs,
+    /// and turns HERON starts by itself, ask: an email someone else sent can set those off.
     fn may_look(&self, tool: &str, ctx: &ToolCtx) -> bool {
         self.free
             .read()
             .unwrap_or_else(|e| e.into_inner())
             .contains(tool)
-            && !crate::egress::gate::from_outside_channel(ctx)
+            && matches!(
+                ctx.store.session_origin(&ctx.session_id).as_deref(),
+                Some("user" | "team")
+            )
+            && ctx.store.kv_get(&unasked_key(&ctx.session_id)).is_none()
             && !crate::egress::gate::holds_secret(ctx)
     }
 }
@@ -1851,6 +1885,10 @@ pub struct ToolNote {
     pub name: String,
     pub title: String,
     pub about: String,
+    /// Names everything the service says about the tool, its inputs too, so a change is noticed that
+    /// the words above do not show.
+    #[serde(default)]
+    pub digest: String,
     /// The service says this tool only looks things up.
     pub looks_only: bool,
 }
@@ -1910,7 +1948,8 @@ pub(super) async fn app_tools(
             full_name: full_name.clone(),
             name: name.to_string(),
             title: crate::util::preview(&plain_line(&crate::hidden_text::strip(title).0), 80),
-            about: crate::util::preview(&plain_line(&about), 200),
+            about: crate::util::preview(&plain_line(&about), 900),
+            digest: fingerprint_remote(std::slice::from_ref(tool), &[]),
             looks_only: hint("readOnlyHint") == Some(true) && hint("destructiveHint") != Some(true),
         });
         let mut schema = tool

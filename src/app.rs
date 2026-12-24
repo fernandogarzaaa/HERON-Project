@@ -432,6 +432,8 @@ fn proactive_confidence(value: &serde_json::Value) -> Option<f64> {
 fn proactive_deny_rules(existing: &[String]) -> Vec<String> {
     let mut deny = existing.to_vec();
     deny.push("mcp__*:*".to_string());
+    // Opening a connected app already contacts the service with the owner's sign-in.
+    deny.push(format!("{}:*", crate::connect::tool::NAME));
     deny
 }
 
@@ -1914,6 +1916,9 @@ impl App {
             ctx.tainted = session.tainted.clone();
             note_owner_urls(&session.seen_urls, &job.workflow, opts.imported);
             ctx.seen_urls = session.seen_urls.clone();
+            if let Some(hub) = self.tools.apps() {
+                hub.open_for(|tool| job.workflow.contains(&format!("\"{tool}\""))).await;
+            }
             let host = JobHost { app: self, agent: &agent, ctx, session: tokio::sync::Mutex::new(session), extra_tokens: Default::default(), attended, held: &held, refused: &refused };
             let record = crate::workflow::run(&host, &workflow, event.as_deref()).await;
             let extra = *host.extra_tokens.lock().unwrap();
@@ -2096,6 +2101,10 @@ impl App {
             }
             anyhow::bail!("Heron cannot do this: {reason}")
         };
+        // A connected app's tools are there only while it is open, and a restart closes it.
+        if let Some(hub) = self.tools.apps() {
+            hub.open_for(|tool| tool == parked.tool).await;
+        }
         let prepared = (|| -> Result<_> {
             let tool = self.tools.get(&parked.tool).ok_or_else(|| anyhow::anyhow!("The tool '{}' is no longer available.", parked.tool))?;
             let args: serde_json::Value = serde_json::from_str(&parked.args)?;
@@ -5306,6 +5315,7 @@ mod tests {
             crate::permissions::decide_for(&policy, "mcp__social__post", "Publish to social media", Effect::NetworkEgress, false),
             Verdict::Deny(_)
         ));
+        assert!(matches!(crate::permissions::decide_for(&policy, "open_connector", "Notion", Effect::LocalRead, false), Verdict::Deny(_)));
     }
 
     #[test]
