@@ -90,6 +90,7 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
     private var officeHook: (@Sendable (OfficeRequest) async throws -> Data?)?
     private var teamsHook: (@Sendable (TeamRequest) async throws -> Data?)?
     private var callsHook: (@Sendable (CallRequest) async throws -> Data?)?
+    private var practiceHook: (@Sendable (PracticeRequest) async throws -> Data?)?
     private var inheritHook: (@Sendable (InheritRequest) async throws -> Data?)?
     private var copiesHook: (@Sendable (CopyRequest) async throws -> Data?)?
     private var slowProposal = false
@@ -331,6 +332,11 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
         lock.withLock { callsHook = hook }
     }
 
+    /// Tests: answers practice requests before the preview does. Returning nil falls through to it.
+    public func interceptPractice(_ hook: (@Sendable (PracticeRequest) async throws -> Data?)?) {
+        lock.withLock { practiceHook = hook }
+    }
+
     /// Tests: answers session-inheritance requests before the preview does. Returning nil falls through to it.
     public func interceptInherit(_ hook: (@Sendable (InheritRequest) async throws -> Data?)?) {
         lock.withLock { inheritHook = hook }
@@ -416,6 +422,12 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
         if let hook = lock.withLock({ callsHook }), let data = try await hook(request) { return data }
         guard request == .calls else { throw CoreError.failed("The preview joins no calls.") }
         return Data(#"{"server":{"address":"http://localhost:8000","has_key":false},"calls":[]}"#.utf8)
+    }
+
+    public func practice(_ request: PracticeRequest) async throws -> Data {
+        if let hook = lock.withLock({ practiceHook }), let data = try await hook(request) { return data }
+        guard request == .room else { throw CoreError.failed("The preview has nobody to practice with.") }
+        return Data(#"{"kinds":[],"people":[],"practices":[]}"#.utf8)
     }
 
     public func inherit(_ request: InheritRequest) async throws -> Data {

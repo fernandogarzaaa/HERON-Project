@@ -50,7 +50,7 @@ private struct CallClock: View {
 }
 
 /// Words over the picture, readable on any sky.
-private struct OnPicture: ViewModifier {
+struct OnPicture: ViewModifier {
     func body(content: Content) -> some View {
         content.foregroundStyle(.white)
             .padding(.horizontal, Spacing.s3).padding(.vertical, Spacing.s2)
@@ -59,7 +59,7 @@ private struct OnPicture: ViewModifier {
 }
 
 /// The agent on the call as its 3D character, which listens, thinks and says every word along with its voice.
-private struct CallFigure: View {
+struct CallFigure: View {
     let look: AgentLook
     let mood: AvatarMood
     let framing: AvatarFraming
@@ -77,7 +77,7 @@ private struct CallFigure: View {
 }
 
 /// Where the character is: by the lake, at this hour, out of focus as behind someone on a video call.
-private struct CallBackdrop: View {
+struct CallBackdrop: View {
     @Environment(\.heronSnapshotMode) private var snapshotMode
 
     var body: some View {

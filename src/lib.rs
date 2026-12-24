@@ -68,6 +68,7 @@ pub mod pocket;
 pub mod recipes;
 pub mod persona;
 pub mod profile_card;
+pub mod practice;
 pub mod proactive;
 pub mod proactivity_events;
 pub mod project_copy;
