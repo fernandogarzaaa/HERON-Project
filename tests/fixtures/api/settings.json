@@ -9,6 +9,11 @@
   "browser": "Google Chrome",
   "browser_minimized": false,
   "browser_visible": false,
+  "call_mail": false,
+  "call_morning": false,
+  "call_morning_at": "08:00",
+  "call_waiting": false,
+  "call_weekends": false,
   "channel_ceilings": {
     "phone-call": "ask",
     "room": "ask",
