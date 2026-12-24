@@ -18,7 +18,7 @@ const RETRIES: [Duration; 2] = [Duration::from_secs(5), Duration::from_secs(60)]
 const DAY_SECS: i64 = 24 * 60 * 60;
 
 /// What a phone is told. The words are the owner's own, so they leave this computer only sealed.
-#[derive(Clone, Debug, PartialEq, serde::Serialize)]
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize)]
 struct Note {
     /// `needs` (Heron waits for an answer), `done` (a job given from a phone ended) or `notice`.
     kind: &'static str,
@@ -28,6 +28,11 @@ struct Note {
     session: String,
     /// The iPhone's interruption level: `passive`, `active` or `time-sensitive`.
     level: &'static str,
+    /// How many agents work and how many questions wait, for the phone's widgets. Left out when they could not be counted.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    working: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    waiting: Option<usize>,
 }
 
 /// How a note may interrupt: during quiet hours only an urgent one lights the phone up.
@@ -136,9 +141,12 @@ async fn send(st: Arc<super::ServerState>, web: reqwest::Client, relay: url::Url
 }
 
 /// Tell every phone that takes notifications.
-fn tell(st: &Arc<super::ServerState>, web: &reqwest::Client, note: Note) {
+fn tell(st: &Arc<super::ServerState>, web: &reqwest::Client, mut note: Note) {
     let Some(relay) = relay(&st.app.cfg()) else { return };
     let all = phones::list(&st.app.store).unwrap_or_default();
+    if all.iter().any(|p| p.push.is_some()) {
+        (note.working, note.waiting) = super::office::counts(st, (note.kind == "done").then_some(note.session.as_str())).ok().unzip();
+    }
     for phone in all.clone() {
         // Two phones of one name can't be told apart here, so then both hear it.
         if super::signed::is_its_own_yes(&phone, &note.title, &note.body) && all.iter().filter(|p| p.name == phone.name).count() == 1 {
@@ -160,7 +168,7 @@ fn who(st: &super::ServerState, sid: &str) -> String {
 }
 
 fn needs(st: &super::ServerState, sid: &str, event: &Value) -> Note {
-    Note { kind: "needs", title: format!("{} needs your answer", who(st, sid)), body: text(event, "summary"), session: sid.into(), level: level(Priority::High, false) }
+    Note { kind: "needs", title: format!("{} needs your answer", who(st, sid)), body: text(event, "summary"), session: sid.into(), level: level(Priority::High, false), ..Note::default() }
 }
 
 /// What an event is worth telling a phone about, right away.
@@ -171,7 +179,7 @@ fn note_for(st: &super::ServerState, e: &crate::events::BusEvent) -> Option<Note
         "approval_parked" if !st.phones.was_told(e.json["id"].as_str().unwrap_or_default()) => Some(needs(st, &e.session_id, &e.json)),
         "done" | "error" if st.phones.asked_from_phone(&e.run_id) => {
             let (title, body) = if e.kind() == "done" { (format!("{} is done", who(st, &e.session_id)), "text") } else { (format!("{} could not finish", who(st, &e.session_id)), "message") };
-            Some(Note { kind: "done", title, body: text(&e.json, body), session: e.session_id.clone(), level: level(Priority::Normal, quiet) })
+            Some(Note { kind: "done", title, body: text(&e.json, body), session: e.session_id.clone(), level: level(Priority::Normal, quiet), ..Note::default() })
         }
         "notification" => {
             let priority = match e.json["priority"].as_str() {
@@ -179,7 +187,7 @@ fn note_for(st: &super::ServerState, e: &crate::events::BusEvent) -> Option<Note
                 Some("low") => Priority::Low,
                 _ => Priority::Normal,
             };
-            Some(Note { kind: "notice", title: text(&e.json, "title"), body: text(&e.json, "body"), session: String::new(), level: level(priority, quiet) })
+            Some(Note { kind: "notice", title: text(&e.json, "title"), body: text(&e.json, "body"), session: String::new(), level: level(priority, quiet), ..Note::default() })
         }
         _ => None,
     }
@@ -218,16 +226,16 @@ pub(super) fn start(st: &Arc<super::ServerState>) -> Result<()> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
 
     const KEY: [u8; 32] = [7; 32];
 
     fn note(body: &str) -> Note {
-        Note { kind: "done", title: "Heron is done".into(), body: body.into(), session: "s1".into(), level: "active" }
+        Note { kind: "done", title: "Heron is done".into(), body: body.into(), session: "s1".into(), level: "active", working: Some(3), waiting: Some(12) }
     }
 
-    fn open(sealed: &str, key: &[u8]) -> Option<Value> {
+    pub(in crate::server) fn open(sealed: &str, key: &[u8]) -> Option<Value> {
         use aes_gcm::aead::{Aead, KeyInit, Payload};
         let bytes = base64::engine::general_purpose::STANDARD.decode(sealed).unwrap();
         let cipher = aes_gcm::Aes256Gcm::new_from_slice(key).unwrap();
@@ -240,6 +248,9 @@ mod tests {
         let sealed = seal(&note("The invoice is written."), "phone-1", &KEY).unwrap();
         let read = open(&sealed, &KEY).unwrap();
         assert_eq!((read["body"].as_str(), read["session"].as_str(), read["computer"].as_str()), (Some("The invoice is written."), Some("s1"), Some("phone-1")));
+        assert_eq!((read["working"].as_u64(), read["waiting"].as_u64()), (Some(3), Some(12)));
+        let uncounted = open(&seal(&Note { working: None, waiting: None, ..note("x") }, "phone-1", &KEY).unwrap(), &KEY).unwrap();
+        assert!(uncounted.get("working").is_none() && uncounted.get("waiting").is_none(), "not counted is not none");
         assert!(open(&sealed, &[8; 32]).is_none());
         assert_ne!(sealed, seal(&note("The invoice is written."), "phone-1", &KEY).unwrap());
         for long in ["\u{1F426}".repeat(5000), "\"\\".repeat(5000), "word ".repeat(5000)] {

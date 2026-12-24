@@ -670,6 +670,11 @@ pub(super) mod tests {
         let sent = got.lock().unwrap().clone();
         assert!(!json!(sent).to_string().contains("Secret") && !json!(sent).to_string().contains("a.txt"), "only sealed: {sent:?}");
         assert_eq!(sent[0]["collapse"], sent[1]["collapse"], "the end replaces the question");
+        let counts = |i: usize| {
+            let note = super::super::phone_push::tests::open(sent[i]["box"].as_str().unwrap(), &[7; 32]).unwrap();
+            (note["working"].as_u64(), note["waiting"].as_u64())
+        };
+        assert_eq!([counts(0), counts(1)], [(Some(0), Some(1)), (Some(0), Some(0))], "for the widgets: first a question, then nothing");
         assert_eq!((sent[0]["address"].as_str(), sent[0]["urgent"].as_bool()), (Some("phone-at-relay"), Some(true)));
 
         phone.json("DELETE", "/phone/push", Value::Null).await;

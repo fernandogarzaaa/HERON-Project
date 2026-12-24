@@ -29,6 +29,21 @@ has no voice to send, the iPhone's own is used. You can interrupt by talking, an
 the app goes to the background or after five quiet minutes. A question that needs your yes is shown on the call
 and answered with a tap and Face ID, never by voice.
 
+## Widgets and Apple Watch
+
+- **The lake** (small): who needs you, how many work, or Heron asleep when all is quiet.
+- **Your team** (medium): up to three agents, and whether each needs you, works or rests.
+- **What needs you**: numbers only, for the Lock Screen and the watch face.
+- **The Watch app**: the lake, your team, and what kind of question waits.
+
+They never hold job titles, commands or file names. "Your team" has your agents' names; whether iOS covers those
+while the phone is locked is up to Settings, Face ID & Passcode. Nothing can be allowed from a widget or the Watch: a
+widget opens the question in the app, and "Answer on iPhone" has the app show that question first when you open it.
+
+They show what the app last heard, from its own talks with the computer, from the numbers in a notification, and from
+the short moments iOS gives the app out of sight. After an hour without news they say "Open to update" and show no
+old numbers. The Watch talks to the iPhone only. Forgetting a computer or choosing another removes what they had.
+
 ## Which AI gets your words
 
 What you write or say goes to your computer and from there to the AI service you set up. Before the first
@@ -63,7 +78,7 @@ Mac must be awake with Heron open.
 
 ## Notifications
 
-The phone is told when Heron waits for your answer, when a job you gave from the phone is done, and what Heron would also notify you about at the Mac. A question answered at the Mac within 15 seconds is not sent. During quiet hours (`quiet_hours`) ordinary news arrives without a sound; questions and urgent news still sound.
+Each notification also carries how many agents work and how many questions wait, sealed with the rest, for the widgets. The phone is told when Heron waits for your answer, when a job you gave from the phone is done, and what Heron would also notify you about at the Mac. A question answered at the Mac within 15 seconds is not sent. During quiet hours (`quiet_hours`) ordinary news arrives without a sound; questions and urgent news still sound.
 
 Apple takes notifications only from the holder of the app's push key, so they go through a relay. Heron seals each one with a key that only your phone has: the relay and Apple see that something was sent, when, and how long it was, and not what it says. Heron's own relay is `heron-relay.heronpro.workers.dev`. Name another with `push_relay` under `[server]`, or set it to `""` to send nothing. Nothing goes there until you allow notifications on a paired phone.
 
@@ -133,6 +148,11 @@ simulator. For a real phone, put your team in `ios/Heron/Signing.local.xcconfig`
 ```
 DEVELOPMENT_TEAM = ABCDE12345
 ```
+
+The widgets (`HeronWidgets`), the Watch app (`HeronWatch`) and its watch face widget (`HeronWatchWidgets`) are built
+with it, so Xcode needs the watchOS platform (Settings, Components). What they show is in the `HeronGlance` part of
+`ios/HeronPhone`. On a real device each needs an app ID with the app group: `.widgets`, `.watch` and `.watch.widgets`
+after the app's own.
 
 The name people see is `APP_NAME` in `ios/Heron/Signing.xcconfig`.
 

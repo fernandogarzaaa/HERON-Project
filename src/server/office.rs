@@ -117,6 +117,19 @@ fn team_states(team: &Team, now: Option<Activity>, busy: bool) -> Vec<Activity> 
 }
 
 pub(super) async fn get_office(State(st): super::S) -> super::ApiResult {
+    Ok(Json(office(&st)?))
+}
+
+/// How many agents work right now and how many questions wait, for a phone's widgets. A run ends a moment after
+/// it says so, so `over` names a conversation that no longer counts.
+pub(super) fn counts(st: &super::ServerState, over: Option<&str>) -> Result<(usize, usize)> {
+    let office = office(st)?;
+    let works = |a: &&Value| matches!(a["state"].as_str(), Some("working" | "talking" | "thinking" | "listening")) && !(over.is_some() && a["session_id"].as_str() == over);
+    let working = office["agents"].as_array().map_or(0, |agents| agents.iter().filter(works).count());
+    Ok((working, st.approvals.lock().unwrap().len() + st.app.store.pending_approvals()?.len()))
+}
+
+fn office(st: &super::ServerState) -> Result<Value> {
     let store = &st.app.store;
     let last = st.app.events.latest();
     let running: HashSet<String> = st.running.lock().unwrap().keys().cloned().collect();
@@ -195,7 +208,7 @@ pub(super) async fn get_office(State(st): super::S) -> super::ApiResult {
                 "team": a.as_ref().is_some_and(|a| a.team), "outside": a.as_ref().is_some_and(|a| a.outside)})
         })
         .collect();
-    Ok(Json(json!({"agents": rows, "board": board})))
+    Ok(json!({"agents": rows, "board": board}))
 }
 
 /// What the agents have finished: how much each did, and the latest conversations with finished work.

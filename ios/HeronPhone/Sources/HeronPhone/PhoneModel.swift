@@ -63,6 +63,11 @@ public final class PhoneModel {
     /// What went wrong last, for the screen to say.
     public var problem: String?
 
+    /// When the chosen computer last said who works and what waits.
+    public private(set) var heardAt: Date?
+    /// The need to show first, asked for on the Watch.
+    var askedFor: String?
+
     /// Whether this phone's signed yes counts at the chosen computer.
     public private(set) var approving = Approving.off
     /// The six digits to type at the computer, while it waits for them.
@@ -141,6 +146,7 @@ public final class PhoneModel {
         (openID, transcript, sending, live, lastSeq, pushRelay) = (nil, nil, nil, [:], nil, nil)
         (finished, knowsFinished, looks, steps, catches, reply, given) = (Finished(), false, [:], [:], [], nil, [:])
         (approving, digits) = (.off, nil)
+        (heardAt, askedFor) = (nil, nil)
         (ai, asksAI, allowedAI) = (nil, false, Set(settings.stringArray(forKey: Self.aiKey(id)) ?? []))
     }
 
@@ -271,6 +277,7 @@ public final class PhoneModel {
         if let v = got.3 { self.needs = v }
         if let v = got.4 { self.looks = v }
         await loadFinished()
+        if got.1 != nil, got.3 != nil, isCurrent(link) { heardAt = .now }
         if let openID { await load(openID) }
     }
 
@@ -289,12 +296,12 @@ public final class PhoneModel {
 
     private func loadNeeds() async {
         guard let link, let now = try? await link.needs(), isCurrent(link) else { return }
-        needs = now
+        (needs, heardAt) = (now, .now)
     }
 
     private func loadWorkers() async {
         guard let link, let now = try? await link.workers(), isCurrent(link) else { return }
-        workers = now
+        (workers, heardAt) = (now, .now)
     }
 
     /// Reads the count again. What was added since the last time are jobs that just finished.
