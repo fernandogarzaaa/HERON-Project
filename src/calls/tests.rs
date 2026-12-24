@@ -205,7 +205,9 @@ async fn a_call_from_joining_to_the_notes() {
         heard.lock().unwrap().push(format!("{agent}: {text}"));
         Some(vec![0.1; mpeg::SAMPLE_RATE * 25])
     });
-    let s = set(&["The delivery is on Friday.", r#"{"notes": "Sam asked about delivery.", "tasks": ["Send Sam the invoice"]}"#], speak).await;
+    let s = set(&["The delivery is on Friday.", r#"{"notes": "Sam asked about delivery.", "tasks": ["Send Sam the invoice"], "promises": [
+        {"what": "the signed contract", "quote": "I will send the signed contract", "due": null},
+        {"what": "pay the invoice", "quote": "Nova will pay the invoice today", "due": null}]}"#], speak).await;
     s.app.store.add_task("a private task", "", 2, None).unwrap();
     let agent = crate::agents::create(&s.app.store, "Nova", "Be brief.", "auto", vec![]).unwrap();
     let call = s.join(&agent.id).await;
@@ -250,10 +252,13 @@ async fn a_call_from_joining_to_the_notes() {
 
     s.calls.say(&call.id, "One moment please.").await.unwrap();
     s.room.lock().unwrap().written.push(json!({"id": "m1", "text": "Nova, please leave", "sender_name": "Ana", "timestamp_ms": 9000}));
+    s.room.lock().unwrap().said.push(words_said("Sam", "Fine, I will send the signed contract.", 8000));
     s.until("leaves and finishes", |s| s.call(&call.id).phase == Phase::Done).await;
     let done = s.call(&call.id);
     assert_eq!(s.room.lock().unwrap().of("leave").len(), 1);
     assert_eq!(done.notes, "Sam asked about delivery.");
+    let promises = crate::followups::list(&s.app.store);
+    assert_eq!(promises.iter().map(|f| (f.who.as_str(), f.what.as_str())).collect::<Vec<_>>(), [("Sam", "the signed contract")], "a promise nobody said is left out");
     assert!(done.forgotten && !s.room.lock().unwrap().of("delete_data").is_empty());
     assert!(done.link.is_empty(), "the link and its passcode are not kept");
     let meeting = crate::meeting::get(&s.app.store, done.meeting_id.as_deref().unwrap()).unwrap().unwrap();

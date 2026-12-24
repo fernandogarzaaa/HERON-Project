@@ -2281,12 +2281,18 @@ impl App {
         // here too would run every trigger and proactive message twice.
         // Suggestion cards read mail and calendar, which sync here too, so they run with Awareness off.
         let cards = self.cards_enabled();
-        if (!self.cfg().agent.ambient_context && !cards) || self.paused() || !self.own_background_work() {
+        let follow_ups = crate::followups::active(&self.store);
+        if (!self.cfg().agent.ambient_context && !cards && !follow_ups) || self.paused() || !self.own_background_work() {
             return;
         }
         if !self.cfg().agent.ambient_context {
-            crate::sources::sync_due(self).await;
-            let _ = self.card_tick().await;
+            if cards || crate::followups::settings(&self.store).mail {
+                crate::sources::sync_due(self).await;
+            }
+            if cards {
+                let _ = self.card_tick().await;
+            }
+            self.follow_ups_quietly().await;
             let _ = self.announce_cards();
             return;
         }
@@ -2300,7 +2306,14 @@ impl App {
         if cards {
             let _ = self.card_tick().await;
         }
+        self.follow_ups_quietly().await;
         let _ = self.announce_cards();
+    }
+
+    async fn follow_ups_quietly(&self) {
+        if let Err(e) = self.follow_up_tick().await {
+            eprintln!("heron: the follow-ups could not be looked at: {e:#}");
+        }
     }
 
     /// Turn observations into lasting insights with the fast model. Opt-in, at most every six hours,
@@ -2367,13 +2380,13 @@ impl App {
         (self.store.kv_get(&Self::budget_key()).and_then(|v| v.parse().ok()).unwrap_or(0), self.cfg().agent.background_tokens_per_day)
     }
 
-    fn background_budget_left(&self) -> bool {
+    pub(crate) fn background_budget_left(&self) -> bool {
         let (used, limit) = self.background_budget();
         // Work nobody asked for stops first when the user's overall allowance is running low.
         (limit == 0 || used < limit) && crate::usage::Budget::now(&self.store, &self.cfg()).background_allowed()
     }
 
-    fn spend_background(&self, usage: &Usage) {
+    pub(crate) fn spend_background(&self, usage: &Usage) {
         let (used, _) = self.background_budget();
         let _ = self.store.kv_set(&Self::budget_key(), &(used + usage.prompt_tokens + usage.completion_tokens).to_string());
         let mut total = self.usage.lock().unwrap();
@@ -2953,7 +2966,7 @@ fn record_json(record: &crate::workflow::RunRecord, session_id: &std::sync::Mute
     value.to_string()
 }
 
-fn is_risk_notice_refusal(e: &anyhow::Error) -> bool {
+pub(crate) fn is_risk_notice_refusal(e: &anyhow::Error) -> bool {
     e.chain().any(|c| c.downcast_ref::<crate::risk_notice::RiskNoticeNotAccepted>().is_some())
 }
 

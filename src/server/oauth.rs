@@ -484,6 +484,7 @@ pub(super) async fn disconnect_source(State(st): super::S, Path(name): Path<Stri
     if name == "calendar_local" || name == "mail_local" {
         st.app.store.kv_delete(&name)?;
     }
+    crate::followups::forget_origin(&st.app.store, &name)?;
     let items = st.app.store.clear_knowledge(&name)?;
     let memories = st.app.store.delete_memories_by_source(&name)?;
     Ok(Json(json!({"removed_items": items, "removed_memories": memories})))

@@ -38,6 +38,7 @@ pub mod hermes;
 pub mod hidden_text;
 pub mod events;
 mod fieldcrypt;
+pub mod followups;
 pub mod job_opts;
 pub mod inherit;
 pub mod job_pool;
