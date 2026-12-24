@@ -1376,12 +1376,13 @@ impl App {
     }
 
     /// Best-effort desktop notification: `notify_command` if configured, else a `notification` event
-    /// on the bus, which a native app shows and which paired phones are told about. The event
+    /// on the bus when a native app shows it or a phone is paired, else nothing beyond the Inbox entry. The event
     /// carries what the notice is about and its priority ([`crate::alerts::priority_of`]); quiet
     /// hours are not checked here.
     pub(crate) fn notify(&self, cfg: &Config, title: &str, body: &str, kind: crate::brief::NoticeKind, priority: crate::alerts::Priority) {
         match self.delivery(cfg) {
             Delivery::Command => notify_with_command(&cfg.agent.notify_command, title, body),
+            Delivery::InboxOnly if !crate::phones::list(&self.store).is_ok_and(|p| !p.is_empty()) => {}
             Delivery::NativeApp | Delivery::InboxOnly => {
                 self.events.publish(
                     "",
@@ -3598,6 +3599,9 @@ mod tests {
         app.notify_other(&app.cfg(), "Digest", "All done.");
         let published = drain(&mut bus).await;
         assert!(published.is_empty(), "nothing goes on the bus without an app to show it: {published:?}");
+        crate::phones::add(&app.store, "iPhone").unwrap();
+        app.notify_other(&app.cfg(), "Digest", "All done.");
+        assert_eq!(drain(&mut bus).await.len(), 1, "a paired phone is told");
         app.attach_native_app();
         assert_eq!(app.delivery(&app.cfg()), Delivery::NativeApp);
         set_notify_command(&app, "true");
