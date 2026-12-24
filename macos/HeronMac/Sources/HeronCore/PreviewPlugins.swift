@@ -68,12 +68,17 @@ final class PreviewPlugins: @unchecked Sendable {
                     AppTool(name: "search", title: "Search", about: "Search your pages.", looksOnly: true, setting: setting("search")),
                     AppTool(name: "create_page", title: "Create a page", about: "Create a page.", looksOnly: false, setting: setting("create_page")),
                 ]))
-            case let .connect(id, name, url, key, _):
+            case let .connect(id, name, url, key, _, signInAt):
                 if let app = apps.first(where: { $0.id == id }) {
                     if app.signIn == "browser" { return try encode(AppConnect(status: "sign_in", url: "https://example.com/authorize", attempt: id)) }
                     if app.signIn == "key" && key != "good-key" { throw CoreError.failed("\(app.name) did not accept that key.") }
                     _ = try change(id) { $0.state = "connected"; $0.toolCount = 2; $0.lookupCount = 1 }
                     return try encode(AppConnect(status: "connected", app: apps.first { $0.id == id }))
+                }
+                if url.contains("elsewhere") {
+                    let site = "login.example.net"
+                    if signInAt == site { return try encode(AppConnect(status: "sign_in", url: "https://\(site)/authorize", attempt: "notion")) }
+                    return try encode(AppConnect(status: "other_site", message: "\(name) wants you to sign in at \(site).", site: site))
                 }
                 if key.isEmpty { return try encode(AppConnect(status: "needs_key", message: "\(name) needs a key.")) }
                 let app = AppCard(id: "custom", name: name, category: "Yours", url: url, state: "connected", toolCount: 2, lookupCount: 1)

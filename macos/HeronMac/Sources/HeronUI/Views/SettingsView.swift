@@ -21,6 +21,7 @@ public struct SettingsView: View {
             .task { await model.settings.load(); await model.persona.load() }
         }
         .environment(\.heronURLOpener, model.urlOpener)
+        .environment(\.agentFaces, model.looks.shown)
     }
 }
 
@@ -170,6 +171,7 @@ private struct AppearanceTab: View {
     var body: some View {
         VStack(alignment: .leading, spacing: Spacing.s5) {
             AppearancePickers(preferences: model.preferences, agentName: model.agentName)
+            if model.preferences.avatarStyle == .figure { HeronLookSection(model: model) }
             VStack(alignment: .leading, spacing: Spacing.s2) {
                 SectionLabel("Light or dark")
                 Picker("Light or dark", selection: Bindable(model.preferences).appearance) {

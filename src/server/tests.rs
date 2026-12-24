@@ -1199,20 +1199,63 @@ use super::voice::MAX_SPEAK_CHARS;
         h.json("POST", "/agents", json!({"name": "Mango"})).await;
         let first = in_office(&h.json("GET", "/office", Value::Null).await, "mango");
         assert_eq!((first["state"].as_str(), &first["look"]), (Some("idle"), &h.json("GET", "/agents", Value::Null).await[1]["look"]));
-        let look = json!({"body": "cat", "color": "rose", "outfit": "sky", "skin": "s2", "hat": "party", "glasses": "round", "desk": "duck"});
+        let look = json!({"body": "cat", "color": "rose", "outfit": "sky", "skin": "s2", "hair": "short", "hat": "party", "glasses": "round", "face": "none", "wear": "tie", "mark": "star", "build": "small", "desk": "duck"});
         assert_eq!(h.json("POST", "/agents/mango", json!({"look": look})).await["look"], look);
         assert_eq!(h.json("POST", "/agents/mango", json!({"instructions": "Hi"})).await["look"], look, "an edit that does not mention the look keeps it");
-        for bad in [json!({"look": {"body": "dragon"}}), json!({"look": "cat"}), json!({"look": {"hat": 3}})] {
+        for bad in [json!({"look": {"body": "unicorn"}}), json!({"look": "cat"}), json!({"look": {"hat": 3}})] {
             assert_eq!(h.send("POST", "/agents/mango", bad).await.status, 400);
         }
         assert_eq!(in_office(&h.json("GET", "/office", Value::Null).await, "mango")["look"], look);
         assert_eq!(h.json("POST", "/agents/mango", json!({"look": null})).await["look"], first["look"]);
+        h.json("POST", "/agents/mango", json!({"identity": {"title": "Gardener", "personality": "", "expertise": []}})).await;
+        assert_eq!(in_office(&h.json("GET", "/office", Value::Null).await, "mango")["title"], "Gardener");
         // Heron can be dressed here, and nothing else about it can be changed here.
         h.json("POST", "/agents/heron", json!({"look": {"hat": "tophat"}})).await;
         assert_eq!(h.send("POST", "/agents/heron", json!({"look": {"hat": "cap"}, "instructions": "x"})).await.status, 409);
         assert_eq!(h.json("GET", "/agents", Value::Null).await[0]["look"]["hat"], "tophat");
         let scene = h.send("GET", "/office/scene.js", Value::Null).await;
         assert_eq!(scene.status, 200);
+    }
+
+    #[tokio::test]
+    async fn a_look_can_be_described_in_words_and_is_only_saved_when_kept() {
+        let answer = |text: &str| Message::assistant(text);
+        let llm = Arc::new(ScriptedLlm::new(vec![
+            answer(r##"{"look": {"body": "fox", "color": "#E3A81C", "outfit": "reed", "wear": "cape", "glasses": "round"}, "note": ""}"##),
+            answer(r#"{"look": {"hat": "crown"}, "note": "There are no jewels, so it is a plain crown."}"#),
+            answer("I would rather not."),
+        ]));
+        let h = harness(llm.clone(), true, |_| {}).await;
+        h.json("POST", "/agents", json!({"name": "Mango", "instructions": "SECRET PLAN"})).await;
+        let before = h.json("GET", "/looks", Value::Null).await;
+        assert_eq!((before["looks"][0]["id"].as_str(), before["looks"][0]["look"]["wear"].as_str(), before["looks"][1]["name"].as_str()), (Some("heron"), Some("scarf"), Some("Mango")));
+
+        let fox = h.json("POST", "/looks/mango/describe", json!({"words": "a golden fox with a green cape"})).await;
+        assert_eq!((fox["look"]["body"].as_str(), fox["look"]["wear"].as_str(), fox["note"].as_str()), (Some("fox"), Some("cape"), Some("")));
+        assert_eq!(fox["look"]["color"], "#e3cc1c", "gold is kept for waiting");
+        assert_eq!(h.json("GET", "/looks", Value::Null).await, before, "it is only tried on");
+        // "And a crown" goes on from what is being tried on.
+        let king = h.json("POST", "/looks/mango/describe", json!({"words": "and a crown", "look": fox["look"]})).await;
+        assert_eq!((king["look"]["body"].as_str(), king["look"]["hat"].as_str()), (Some("fox"), Some("crown")));
+        assert!(king["note"].as_str().unwrap().contains("plain crown"));
+        assert_eq!(h.send("POST", "/looks/mango/describe", json!({"words": "x"})).await.status, 502);
+        {
+            let requests = llm.requests.lock().unwrap();
+            assert!(requests.iter().all(|r| r.tools.is_empty() && !r.messages.iter().any(|m| m.text().contains("SECRET PLAN"))));
+            assert!(requests[0].messages[0].text().contains("a golden fox with a green cape"));
+        }
+
+        assert_eq!(h.json("POST", "/looks/mango", json!({"look": king["look"]})).await["look"], king["look"]);
+        assert_eq!(h.json("GET", "/looks", Value::Null).await["looks"][1]["look"], king["look"]);
+        assert_eq!(h.json("GET", "/agents", Value::Null).await[1]["instructions"], "SECRET PLAN");
+        assert_eq!(h.json("POST", "/looks/mango", json!({"look": null, "instructions": "x"})).await["look"], before["looks"][1]["look"]);
+        assert_eq!(h.json("GET", "/agents", Value::Null).await[1]["instructions"], "SECRET PLAN", "nothing but the look changes here");
+        h.json("POST", "/looks/heron", json!({"look": {"wear": "none"}})).await;
+        assert_eq!(h.json("GET", "/looks", Value::Null).await["looks"][0]["look"]["wear"], "none");
+        for (path, body, status) in [("/looks/mango", json!({}), 400), ("/looks/mango", json!({"look": {"hat": "saucepan"}}), 400), ("/looks/nobody", json!({"look": null}), 404), ("/looks/nobody/describe", json!({"words": "x"}), 404), ("/looks/mango/describe", json!({"words": " "}), 400), ("/looks/mango/describe", json!({"words": "x".repeat(601)}), 400)] {
+            assert_eq!(h.send("POST", path, body).await.status, status, "{path}");
+        }
+        assert_eq!(llm.requests.lock().unwrap().len(), 3, "a refused request never reaches the model");
     }
 
     #[tokio::test]
@@ -5820,6 +5863,21 @@ use super::voice::MAX_SPEAK_CHARS;
     }
 
     #[tokio::test]
+    async fn a_server_beyond_loopback_speaks_https_and_still_knows_who_is_calling() {
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = Config { home: dir.path().join("home"), ..Default::default() };
+        let app = Arc::new(App::assemble(cfg, dir.path().join("ws"), Store::in_memory().unwrap(), scripted(vec![])).await.unwrap());
+        let started = start_endpoint(app, "0.0.0.0", 0).await.unwrap();
+        assert!(started.url.starts_with("https://127.0.0.1:"), "{}", started.url);
+        let pem = std::fs::read(dir.path().join("home/tls/cert.pem")).unwrap();
+        let client = reqwest::Client::builder().no_proxy().add_root_certificate(reqwest::Certificate::from_pem(&pem).unwrap()).resolve("heron.local", std::net::SocketAddr::from(([127, 0, 0, 1], started.port))).build().unwrap();
+        let url = format!("https://heron.local:{}/api/state", started.port);
+        assert_eq!(client.get(&url).header("x-heron-token", &started.token).send().await.unwrap().status(), 200);
+        assert_eq!(client.get(&url).send().await.unwrap().status(), 401, "and the token is still needed");
+        started.task.abort();
+    }
+
+    #[tokio::test]
     async fn print_endpoint_line_has_port_token_and_owner() {
         let dir = tempfile::tempdir().unwrap();
         let cfg = Config { home: dir.path().join("home"), ..Default::default() };
@@ -5982,6 +6040,30 @@ use super::voice::MAX_SPEAK_CHARS;
             })
             .unwrap();
         (schedule, job_session, auto_session)
+    }
+
+    #[tokio::test]
+    async fn a_dry_run_lists_each_step_and_does_none_of_them() {
+        let h = harness(scripted(vec![]), true, |_| {}).await;
+        let steps = json!([
+            {"id": "files", "do": "tool", "tool": "list_dir", "args": {"path": "."}},
+            {"id": "save", "do": "tool", "tool": "write_file", "args": {"path": "dry.md", "content": "{{ steps.files.out }}"}},
+            {"id": "tell", "do": "notify", "text": "Tidied."},
+        ]);
+        let id = h.app.store.add_automation_off("tidy", "0 9 * * *", None, &steps.to_string(), "").unwrap();
+        let body = h.json("GET", &format!("/schedules/{id}/dry-run"), Value::Null).await;
+        let of = |key: &str| body["steps"].as_array().unwrap().iter().map(|s| s[key].clone()).collect::<Vec<_>>();
+        assert_eq!(of("id"), ["files", "save", "tell"], "{body}");
+        assert_eq!(of("reached"), [true, true, false], "{body}");
+        assert_eq!(body["steps"][1]["check"]["decision"], "asks");
+        assert_eq!((&body["ends_at"], &body["would_ask"]), (&json!("save"), &json!(1)));
+        assert!(!h.app.workspace.join("dry.md").exists());
+        assert!(h.app.store.inbox(true, 10).unwrap().is_empty());
+        assert!(h.app.store.get_schedule(id).unwrap().last_run.is_none());
+
+        assert_eq!(h.send("GET", "/schedules/99999/dry-run", Value::Null).await.status, 404);
+        let plain = h.app.store.add_schedule("ask", "0 9 * * *", "summarize my day", i64::MAX - 1, "").unwrap();
+        assert_eq!(h.send("GET", &format!("/schedules/{plain}/dry-run"), Value::Null).await.status, 400);
     }
 
     #[tokio::test]

@@ -71,7 +71,7 @@ public final class CoreClient: CoreClientProtocol, Sendable {
     public func office(_ request: OfficeRequest) async throws -> Data {
         let wire = request.wire
         let body = try wire.body.map { try JSONSerialization.jsonObject(with: JSONEncoder().encode($0)) as? [String: Any] } ?? nil
-        return try await send(wire.method, wire.path, body: body)
+        return try await send(wire.method, wire.path, body: body, timeout: request.timeout)
     }
 
     public func evolution(_ request: EvolutionRequest) async throws -> Data {
@@ -441,6 +441,7 @@ public final class CoreClient: CoreClientProtocol, Sendable {
     public func scheduleRuns(id: Int, limit: Int) async throws -> [ScheduleRun] {
         try CoreWire.scheduleRuns(try await send("GET", "/schedules/\(id)/runs", query: [URLQueryItem(name: "limit", value: String(limit))]))
     }
+    public func dryRunSchedule(id: Int) async throws -> ScheduleDryRun { try CoreWire.scheduleDryRun(try await send("GET", "/schedules/\(id)/dry-run")) }
     public func runSchedule(id: Int) async throws { try await send("POST", "/schedules/\(id)/run", body: [:]) }
 
     /// The core has no route to pause or resume one schedule: `POST /api/schedules/{id}` accepts only `may`
