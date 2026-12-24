@@ -5974,6 +5974,28 @@ use super::voice::MAX_SPEAK_CHARS;
     }
 
     #[tokio::test]
+    async fn a_page_watch_is_previewed_made_listed_and_paused() {
+        let h = harness(scripted(vec![]), true, |_| {}).await;
+        let url = "https://api-shop.example/lamp";
+        crate::app::test_pages::serve(url, Ok("<title>Desk lamp</title><h1>Desk lamp, brushed steel</h1><p>Our price: $60.00</p><p>Free delivery over $35</p>"));
+        let seen = h.json("POST", "/page-watches/look", json!({"url": url})).await;
+        assert_eq!((seen["title"].as_str(), seen["prices"][0]["shown"].as_str(), seen["prices"][1]["amount"].as_f64()), (Some("Desk lamp"), Some("$60.00"), Some(35.0)), "{seen}");
+        let made = h.json("POST", "/page-watches", json!({"url": url, "when": {"kind": "price_at_most", "amount": "50.00", "currency": "$"}, "price": seen["prices"][0]["pick"], "every": 360})).await;
+        let id = made["id"].as_i64().unwrap_or_else(|| panic!("{made}"));
+        h.app.check_page_now(id).await.unwrap();
+        let list = h.json("GET", "/schedules", Value::Null).await;
+        let row = list.as_array().unwrap().iter().find(|r| r["id"] == id).unwrap();
+        assert_eq!(row["trigger"], "When the price at api-shop.example is $50.00 or less");
+        assert_eq!((row["page"]["shows"].as_str(), row["page"]["how_often"].as_str(), row["page"]["once"].as_bool(), row["page"]["tells_only"].as_bool()), (Some("$60.00"), Some("every 6 hours"), Some(true), Some(true)));
+        h.json("POST", &format!("/schedules/{id}"), json!({"enabled": false})).await;
+        assert!(!h.app.store.get_schedule(id).unwrap().enabled);
+        for bad in [json!({"url": url}), json!({"url": "http://127.0.0.1/", "when": {"kind": "changes"}}), json!({"url": url, "when": {"kind": "changes"}, "every": 1}), json!({"url": url, "when": {"kind": "says", "text": ""}}), json!({"url": url, "when": {"kind": "price_at_most", "amount": "cheap"}}), json!({"url": url, "when": {"kind": "changes"}, "may": "everything"})] {
+            assert_eq!(h.send("POST", "/page-watches", bad.clone()).await.status, 400, "{bad}");
+        }
+        assert_eq!(h.app.store.list_schedules().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
     async fn schedule_runs_route_keeps_old_fields() {
         let h = harness(scripted(vec![]), true, |_| {}).await;
         let (schedule, _, _) = seed_runs(&h);

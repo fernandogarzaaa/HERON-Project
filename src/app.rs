@@ -17,6 +17,9 @@ use std::sync::{Arc, Mutex, RwLock};
 
 /// Suggestion cards from mail and calendar (docs/designs/heron-proactive-onboarding.md).
 mod cards;
+mod pages;
+#[cfg(test)]
+pub(crate) use pages::test_pages;
 
 /// The lock on `background.lock`. A lock belongs to the open file, not to this handle: a child process
 /// that another thread starts holds a copy of every open file between `fork` and `exec`, and the lock
@@ -1981,6 +1984,10 @@ impl App {
     /// Run a job right now, whatever its schedule (the "Run now" button). The user is there, so the
     /// run is attended and never held.
     pub async fn run_now(&self, id: i64) -> Result<()> {
+        // For a page watch, "now" means looking at the page now.
+        if self.store.get_schedule(id).is_some_and(|job| job.cron.starts_with(crate::page_watch::PREFIX)) {
+            return self.check_page_now(id).await;
+        }
         self.start_job(id, None, true).await
     }
 
@@ -2030,6 +2037,10 @@ impl App {
         for job in self.store.triggers().unwrap_or_default() {
             if crate::intelligence::runner::trigger_task(&job).is_some() {
                 fired += crate::intelligence::runner::run_trigger(self, &job).await;
+                continue;
+            }
+            // Page watches have their own times (see `pages.rs`).
+            if job.cron.starts_with(crate::page_watch::PREFIX) {
                 continue;
             }
             let key = format!("trigger_cursor:{}", job.id);

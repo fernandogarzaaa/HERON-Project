@@ -285,6 +285,8 @@ impl Store {
         let ready = tx.prepare("SELECT e.id FROM trigger_receipts r JOIN executions e ON e.id=r.execution_id WHERE r.trigger_id=? AND e.phase='ready'")?.query_map([id], |r| r.get::<_, String>(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
         for execution in ready { self.cancel_execution_in(&tx, &execution)?; }
         tx.execute("DELETE FROM trigger_receipts WHERE trigger_id=?", [id])?;
+        // Ids are used again, so what a page watch remembered must not outlive it.
+        tx.execute("DELETE FROM kv WHERE k=?", [crate::page_watch::state::key(id)])?;
         let removed = tx.execute("DELETE FROM schedules WHERE id=?", [id])? > 0;
         tx.commit()?;
         Ok(removed)

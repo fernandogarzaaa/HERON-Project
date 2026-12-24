@@ -87,7 +87,6 @@
 
 ### Gaps in the core, surfaced rather than hidden
 
-*   **A single schedule can't be paused or resumed.** `POST /api/schedules/{id}` accepts only `may`. `setScheduleEnabled` throws a plain-words error instead of sending a request the core answers with 400. Pause and Resume on a schedule row therefore do nothing visible until the core grows the route (the store ignores the error, as U4a wrote it). A follow-up for the core, not this unit.
 *   **`/api/chat` has no title field.** `sendMessage(title:)` is accepted and not sent, so "Prep my day" is titled by the core from the message, not "Prep · Tue 18 Nov".
 
 ### The core process and the runtime client

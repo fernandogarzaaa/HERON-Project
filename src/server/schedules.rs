@@ -50,6 +50,9 @@ pub(super) async fn list_schedules(State(st): super::S) -> super::ApiResult {
             let workflow = if s.workflow.is_empty() { None } else { serde_json::from_str::<Value>(&s.workflow).ok().and_then(|w| crate::workflow::Workflow::parse(&w).ok()) };
             let mut v = json!(s);
             v["trigger"] = json!(trigger);
+            if let Some(page) = st.app.page_summary(&s) {
+                v["page"] = page;
+            }
             v["outline"] = json!(workflow.as_ref().map(|w| w.describe()));
             v["uses_model"] = json!(workflow.as_ref().map(|w| w.uses_model()));
             v.as_object_mut().map(|o| o.remove("workflow"));
@@ -72,6 +75,10 @@ pub(super) async fn add_schedule(State(st): super::S, Json(b): Json<Value>) -> s
             if trigger.starts_with("@email") && st.app.cfg().sources.email.is_none() {
                 return Err(super::bad("Connect your email first (under Getting to know you), then Heron can react to new messages."));
             }
+            if let Some(watch) = crate::page_watch::Watch::of(&trigger) {
+                crate::permissions::check_url(&watch.url).await?;
+                crate::tools::personal::room_for_a_watch(&st.app.store).map_err(|e| super::bad(&e.to_string()))?;
+            }
             st.app.store.add_trigger(&name, &trigger, prompt, allow)?
         }
         None => {
@@ -92,9 +99,53 @@ pub(super) fn grants_for(may: &str) -> Option<&'static str> {
     }
 }
 
+/// What Heron sees on a page, before a watch is made for it.
+pub(super) async fn look_at_page(State(st): super::S, Json(b): Json<Value>) -> super::ApiResult {
+    let url = b.get("url").and_then(|u| u.as_str()).map(str::trim).filter(|u| !u.is_empty()).ok_or_else(|| super::bad("Paste the page's link."))?;
+    Ok(Json(st.app.preview_page(url).await.map_err(|e| super::bad(&e.to_string()))?))
+}
+
+/// Watch a page. Without a `prompt`, Heron only tells the owner; with one, it does that as a
+/// triggered job, with the page as outside content.
+pub(super) async fn add_page_watch(State(st): super::S, Json(b): Json<Value>) -> super::ApiResult {
+    let s = |k: &str| b.get(k).and_then(|v| v.as_str()).map(str::trim).unwrap_or("");
+    let mut when = b.get("when").cloned().unwrap_or(Value::Null);
+    // An amount as the owner typed it: "49,90" or "$1,299".
+    if let Some(typed) = when.get("amount").and_then(|a| a.as_str()) {
+        when["amount"] = json!(crate::page_watch::price::typed(typed).ok_or_else(|| super::bad("Type an amount, like 50 or 49.90."))?.amount);
+    }
+    let when: crate::page_watch::When = serde_json::from_value(when).map_err(|_| super::bad("Say what should happen on the page."))?;
+    let price = match b.get("price") {
+        None | Some(Value::Null) => None,
+        Some(pick) => Some(serde_json::from_value(pick.clone()).map_err(|_| super::bad("Pick one of the prices on the page."))?),
+    };
+    let watch = crate::page_watch::Watch {
+        url: s("url").to_string(),
+        once: b.get("once").and_then(|o| o.as_bool()).unwrap_or_else(|| when.once_by_default()),
+        price: price.filter(|_| when.about_price()),
+        every: b.get("every").and_then(|e| e.as_u64()).map_or(crate::page_watch::DEFAULT_EVERY, |e| e.min(u64::from(u32::MAX)) as u32),
+        when,
+    };
+    let trigger = watch.trigger().map_err(|e| super::bad(&e.to_string()))?;
+    crate::permissions::check_url(&watch.url).await.map_err(|e| super::bad(&e.to_string()))?;
+    crate::tools::personal::room_for_a_watch(&st.app.store).map_err(|e| super::bad(&e.to_string()))?;
+    let allow = grants_for(if s("may").is_empty() { "read" } else { s("may") }).ok_or_else(|| super::bad("Unknown permission level for this watch."))?;
+    let name = if s("name").is_empty() { crate::util::preview(&watch.describe(), 80) } else { crate::util::preview(s("name"), 80) };
+    let id = st.app.store.add_trigger(&name, &trigger, s("prompt"), allow)?;
+    // The first look sets what later ones are compared with.
+    let app = st.app.clone();
+    tokio::spawn(async move {
+        let _ = app.check_page_now(id).await;
+    });
+    Ok(Json(json!({"id": id})))
+}
+
 /// Change what a job may do while unattended. Only the user can do this, here.
 pub(super) async fn update_schedule(State(st): super::S, Path(id): Path<i64>, Json(b): Json<Value>) -> super::ApiResult {
     if let Some(enabled) = b.get("enabled").and_then(|v| v.as_bool()) {
+        if enabled && st.app.store.get_schedule(id).is_some_and(|s| !s.enabled && s.cron.starts_with(crate::page_watch::PREFIX)) {
+            crate::tools::personal::room_for_a_watch(&st.app.store).map_err(|e| super::bad(&e.to_string()))?;
+        }
         if !st.app.store.set_schedule_enabled(id, enabled)? {
             return Err(super::ApiError(StatusCode::NOT_FOUND, "That job no longer exists.".into()));
         }
@@ -206,6 +257,8 @@ pub(super) fn routes() -> Router<Arc<super::ServerState>> {
         .route("/schedules/{id}", post(update_schedule).delete(delete_schedule))
         .route("/schedules/{id}/run", post(run_schedule))
         .route("/schedules/{id}/runs", get(schedule_runs))
+        .route("/page-watches", post(add_page_watch))
+        .route("/page-watches/look", post(look_at_page))
         .route("/recipes", get(super::recipes_api::list_recipes))
         .route("/recipes/preview", post(super::recipes_api::preview_recipe))
         .route("/recipes/dry-run", post(super::recipes_api::dry_run_recipe))

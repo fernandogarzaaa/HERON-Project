@@ -286,6 +286,8 @@ pub struct ScheduleItemWire {
     pub last_run: Option<i64>,
     pub last_result: Option<String>,
     pub last_tokens: i64,
+    /// The watched page and its state, for a page watch only (`App::page_summary`).
+    pub page: Option<serde_json::Value>,
 }
 
 #[derive(Serialize, JsonSchema)]

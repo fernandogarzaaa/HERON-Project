@@ -328,8 +328,10 @@ public final class SchedulesStore {
 
     public init(client: any CoreClientProtocol) { self.client = client }
 
-    public var active: [ScheduleItem] { schedules.filter(\.enabled) }
-    public var held: [ScheduleItem] { schedules.filter { !$0.enabled } }
+    public var active: [ScheduleItem] { schedules.filter { $0.enabled && $0.page == nil } }
+    public var held: [ScheduleItem] { schedules.filter { !$0.enabled && $0.page == nil } }
+    /// Watched web pages, on or off: a finished one still shows what it saw.
+    public var pages: [ScheduleItem] { schedules.filter { $0.page != nil } }
 
     public func load() async {
         loadState = .loading
@@ -366,6 +368,7 @@ public final class SchedulesStore {
 
     public func runNow(_ s: ScheduleItem) async { try? await client.runSchedule(id: s.id); await load() }
     public func setEnabled(_ s: ScheduleItem, _ enabled: Bool) async { try? await client.setScheduleEnabled(id: s.id, enabled: enabled); await load() }
+    public func remove(_ s: ScheduleItem) async { try? await client.deleteSchedule(id: s.id); await load() }
 }
 
 // MARK: Runs

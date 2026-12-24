@@ -861,8 +861,10 @@ public struct ScheduleItem: Sendable, Equatable, Identifiable {
     public var heldReason: String?
     /// "May only read and look things up".
     public var permissionsNote: String
+    /// Set when this schedule watches a web page.
+    public var page: PageWatch?
 
-    public init(id: Int, name: String, prompt: String, trigger: String, enabled: Bool, nextRun: Date?, lastRun: Date?, lastResult: String?, tokens: Int, heldReason: String?, permissionsNote: String) {
+    public init(id: Int, name: String, prompt: String, trigger: String, enabled: Bool, nextRun: Date?, lastRun: Date?, lastResult: String?, tokens: Int, heldReason: String?, permissionsNote: String, page: PageWatch? = nil) {
         self.id = id
         self.name = name
         self.prompt = prompt
@@ -874,6 +876,7 @@ public struct ScheduleItem: Sendable, Equatable, Identifiable {
         self.tokens = tokens
         self.heldReason = heldReason
         self.permissionsNote = permissionsNote
+        self.page = page
     }
 }
 
