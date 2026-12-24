@@ -687,7 +687,7 @@ impl Store {
             .query_map(args, |r| {
                 Ok(ParkedApproval {
                     id: r.get(0)?, ts: r.get(1)?, session_id: r.get(2)?, tool: r.get(3)?, args: r.get(4)?, summary: r.get(5)?, detail: r.get(6)?,
-                    risk: r.get(7)?, tainted: r.get::<_, i64>(8)? != 0, origin: r.get(9)?, status: r.get(10)?, result: r.get(11)?,
+                    risk: r.get(7)?, tainted: r.get::<_, i64>(8)? != 0, origin: r.get(9)?, status: r.get(10)?, result: r.get(11)?, card: String::new(),
                 })
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -698,6 +698,7 @@ impl Store {
             if let Some(result) = row.result.as_mut() {
                 *result = self.open_text(result);
             }
+            row.name_card();
             row
         }).collect())
     }

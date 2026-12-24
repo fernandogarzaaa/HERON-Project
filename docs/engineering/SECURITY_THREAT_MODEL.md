@@ -143,6 +143,8 @@ not replace per-client rate limits or a complete denial-of-service analysis.
 | T5 | One browser and one "last seen" table for all conversations. | Element numbers from one conversation could be used in another. |
 | T6 | A page listing many addresses can signal a few bits by which the user approves. | Low-bandwidth leak with user approval. |
 | T7 | Command classification is pattern based. | A cleverly written command may be rated lower than it deserves; the sandbox is the real boundary where it exists. |
+| T14 | Where Heron has no network filter (Linux and Windows), a command's output counts as outside content when the command names a program that fetches. A script that fetches under another name is not noticed. What `git log` and `git show` print from other people's commits counts as part of the working folder, like its files. | Text from elsewhere may be read as the project's own. |
+| T15 | An approval follows the files a command names, not the ones that those files use in turn (`make`, `npm test`). | A build step changed while the question waits runs as it is then. |
 | T8 | The activity log is hash-chained but lives in the same database. | Someone who can rewrite the database can rewrite the whole chain. |
 | T9 | The local API's own endpoints (the buttons in the app) are not subject to the permission mode. | By design they are the user's direct actions; a program that steals the launch token can use them. |
 | T10 | Installers are unsigned. | A user cannot verify who built them. |

@@ -579,12 +579,14 @@ public struct ParkedApproval: Sendable, Equatable, Identifiable {
     /// What Heron was doing at the time (the job or suggestion title).
     public var origin: String
     public var status: String
+    /// The core's name for what this card says. A yes sends it back, so it counts for this card only.
+    public var card: String
 
     public var isHighRisk: Bool {
         ["sensitive", "sensitive-write", "DANGEROUS", "refused", "forbidden", "external", "egress"].contains(risk)
     }
 
-    public init(id: Int, timestamp: Date, sessionID: String, tool: String, summary: String, detail: String, risk: String, tainted: Bool, origin: String, status: String) {
+    public init(id: Int, timestamp: Date, sessionID: String, tool: String, summary: String, detail: String, risk: String, tainted: Bool, origin: String, status: String, card: String = "") {
         self.id = id
         self.timestamp = timestamp
         self.sessionID = sessionID
@@ -595,6 +597,7 @@ public struct ParkedApproval: Sendable, Equatable, Identifiable {
         self.tainted = tainted
         self.origin = origin
         self.status = status
+        self.card = card
     }
 }
 

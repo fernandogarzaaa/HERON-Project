@@ -677,7 +677,7 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
         lock.withLock { liveRequests.values.sorted { $0.id < $1.id } }
     }
 
-    public func answerParked(id: Int, action: ParkedAction) async throws {
+    public func answerParked(id: Int, card: String, action: ParkedAction) async throws {
         try with { d in
             guard let i = d.parked.firstIndex(where: { $0.id == id }) else { throw CoreError.notFound }
             d.parked[i].status = action == .approve ? "approved" : "dismissed"

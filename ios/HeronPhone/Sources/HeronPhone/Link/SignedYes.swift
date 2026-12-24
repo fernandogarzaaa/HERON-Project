@@ -97,6 +97,15 @@ public struct EnclaveSigner: Signer {
         }
     }
 
+    #if targetEnvironment(simulator)
+    /// A simulator has no passcode, and no key that only a face can use. There the face is asked for beside the key.
+    private static let kept = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
+    private static let uses: SecAccessControlCreateFlags = .privateKeyUsage
+    #else
+    private static let kept = kSecAttrAccessibleWhenPasscodeSetThisDeviceOnly
+    private static let uses: SecAccessControlCreateFlags = [.privateKeyUsage, .biometryCurrentSet]
+    #endif
+
     public init() {}
 
     public var isAvailable: Bool { SecureEnclave.isAvailable && LAContext().canEvaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, error: nil) }
@@ -118,14 +127,19 @@ public struct EnclaveSigner: Signer {
 
     public func make(for computer: Computer) async throws -> SigningKey? {
         guard isAvailable else { throw Problem.noFace }
-        guard let lock = SecAccessControlCreateWithFlags(nil, kSecAttrAccessibleWhenPasscodeSetThisDeviceOnly, [.privateKeyUsage, .biometryCurrentSet], nil) else { throw Problem.noFace }
+        guard let lock = SecAccessControlCreateWithFlags(nil, Self.kept, Self.uses, nil) else { throw Problem.noFace }
         let context = Self.context("Let this phone allow things on \(computer.name)")
         defer { context.invalidate() }
+        #if targetEnvironment(simulator)
+        guard await Self.asked(context) else { return nil }
+        let key = try SecureEnclave.P256.Signing.PrivateKey(accessControl: lock)
+        #else
         let key = try SecureEnclave.P256.Signing.PrivateKey(accessControl: lock, authenticationContext: context)
+        #endif
         let open = key.publicKey.x963Representation
         guard let proof = try Self.sign(SigningKey.message(publicKey: open, computer: computer), with: key) else { return nil }
         forget(computer.id)
-        let new = item(computer.id).merging([kSecValueData: key.dataRepresentation, kSecAttrAccessible: kSecAttrAccessibleWhenPasscodeSetThisDeviceOnly]) { $1 }
+        let new = item(computer.id).merging([kSecValueData: key.dataRepresentation, kSecAttrAccessible: Self.kept]) { $1 }
         let status = SecItemAdd(new as CFDictionary, nil)
         guard status == errSecSuccess else { throw KeychainVault.Failed(status: status) }
         return SigningKey(publicKey: open, proof: proof)
@@ -136,7 +150,12 @@ public struct EnclaveSigner: Signer {
         // A context of its own each time, so one look at the phone never answers two questions.
         let context = Self.context(why)
         defer { context.invalidate() }
+        #if targetEnvironment(simulator)
+        guard await Self.asked(context) else { return nil }
+        let key = try SecureEnclave.P256.Signing.PrivateKey(dataRepresentation: kept)
+        #else
         let key = try SecureEnclave.P256.Signing.PrivateKey(dataRepresentation: kept, authenticationContext: context)
+        #endif
         return try Self.sign(message, with: key)
     }
 
@@ -149,6 +168,12 @@ public struct EnclaveSigner: Signer {
         context.touchIDAuthenticationAllowableReuseDuration = 0
         return context
     }
+
+    #if targetEnvironment(simulator)
+    private static func asked(_ context: LAContext) async -> Bool {
+        (try? await context.evaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, localizedReason: context.localizedReason)) ?? false
+    }
+    #endif
 
     /// Nil when the owner closed the question.
     private static func sign(_ message: Data, with key: SecureEnclave.P256.Signing.PrivateKey) throws -> Data? {

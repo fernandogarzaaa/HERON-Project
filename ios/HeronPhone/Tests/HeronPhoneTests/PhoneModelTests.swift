@@ -110,7 +110,7 @@ final class PhoneModelTests: XCTestCase {
 
     private func signing(_ link: SigningLink, _ signer: OpenSigner) async -> PhoneModel {
         let settings = UserDefaults(suiteName: "heron-tests-\(UUID().uuidString)")!
-        let model = PhoneModel(vault: MemoryVault([computer("one", String(repeating: "AB", count: 32))]), signer: signer, settings: settings) { _ in link }
+        let model = PhoneModel(vault: MemoryVault([computer("one", String(repeating: "AB", count: 32))]), signer: signer, settings: settings, connect: { _ in link })
         model.resume()
         await until("connected") { model.status == .awake }
         return model
@@ -151,6 +151,19 @@ final class PhoneModelTests: XCTestCase {
         XCTAssertTrue(after)
     }
 
+    func testTheYesToAnAICanBeTakenBack() async {
+        let model = await signing(SigningLink(), OpenSigner())
+        let unasked = await model.send("Hello")
+        XCTAssertFalse(unasked)
+        model.allowAI()
+        XCTAssertEqual(model.aiAllowed, ["Anthropic"])
+        model.stopAI()
+        XCTAssertTrue(model.aiAllowed.isEmpty)
+        let stopped = await model.send("Hello")
+        XCTAssertFalse(stopped, "nothing goes out after the yes was taken back")
+        XCTAssertTrue(model.asksAI)
+    }
+
     func testAFinishedJobIsCaughtOnceWithTheHatItEarned() async throws {
         let model = await demo()
         XCTAssertTrue(model.catches.isEmpty, "jobs from before the app opened are only in the book")
@@ -171,7 +184,7 @@ final class PhoneModelTests: XCTestCase {
     }
 
     func testAPhoneTheComputerRemovedSaysSoAndStopsTrying() async {
-        let model = PhoneModel(vault: MemoryVault([computer("one")])) { _ in RemovedLink() }
+        let model = PhoneModel(vault: MemoryVault([computer("one")]), connect: { _ in RemovedLink() })
         model.resume()
         await until("told") { model.status == .notPaired("Pair it again.") }
         XCTAssertEqual(model.computers.count, 1, "the owner decides whether to forget it")

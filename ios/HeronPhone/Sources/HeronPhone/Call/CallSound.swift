@@ -49,7 +49,7 @@ final class CallSound: @unchecked Sendable {
                     if hear == nil {
                         try session.setCategory(.playback, mode: .spokenAudio)
                     } else {
-                        try session.setCategory(.playAndRecord, mode: .voiceChat, options: [.defaultToSpeaker, .allowBluetooth])
+                        try session.setCategory(.playAndRecord, mode: .voiceChat, options: [.defaultToSpeaker, .allowBluetoothHFP])
                     }
                     try session.setActive(true)
                     (self.hear, self.lost, rebuilds) = (hear, lost, 0)
@@ -147,7 +147,7 @@ enum PhoneVoice {
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { done in
                 collector.begin(done)
-                DispatchQueue.main.async { collector.speak(text) }
+                DispatchQueue.main.async { collector.speak(text, with: AVSpeechSynthesizer()) }
             }
         } onCancel: { collector.cancel() }
     }

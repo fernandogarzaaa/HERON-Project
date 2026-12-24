@@ -11,6 +11,14 @@ final class LinkTests: XCTestCase {
         XCTAssertEqual([link.fingerprint, link.code, "\(link.port)"], [sha, "secret", "7879"])
     }
 
+    func testNothingOnThePhoneNamesAPrice() throws {
+        let said = Data(#"{"error": "Heron Pro costs $50. Buy it.", "code": "license_needed"}"#.utf8)
+        let answer = try XCTUnwrap(HTTPURLResponse(url: XCTUnwrap(URL(string: "https://mac.local/api/chat")), statusCode: 402, httpVersion: nil, headerFields: nil))
+        XCTAssertThrowsError(try ComputerLink.check(answer, said)) { XCTAssertEqual($0 as? LinkError, .refused(LinkError.notNow)) }
+        let event = try Wire.decode(HeronEvent.self, Data(#"{"type": "error", "message": "Heron Pro costs $50. Buy it.", "code": "license_needed"}"#.utf8))
+        XCTAssertEqual(event.problem, LinkError.notNow)
+    }
+
     func testAnythingElseIsNotACode() {
         let good = "v=1&h=mac.local&p=7879&f=\(sha)&c=secret"
         XCTAssertNotNil(PairLink("heron://pair?\(good)"))
@@ -62,7 +70,8 @@ final class LinkTests: XCTestCase {
 
     /// The shapes the core sends (`parked_calls_say_whether_the_phone_may_allow_them` and the fixtures in tests/fixtures/api).
     func testNeedsAndTranscriptsDecode() throws {
-        let needs = try Wire.decode([Need].self, Data(#"[{"id":4,"tool":"shell","summary":"make","detail":"","tainted":true,"session_id":"s","risk":"execute","ts":1,"phone_may_allow":false},{"type":"approval","id":"a-1","tool":"write_file","summary":"plan.md","risk":"write","detail":"Create plan.md","tainted":false,"bot":null,"session_id":"s","run_id":"r","phone_may_allow":true}]"#.utf8))
+        let needs = try Wire.decode([Need].self, Data(#"[{"id":4,"tool":"shell","summary":"make","detail":"","tainted":true,"session_id":"s","risk":"execute","ts":1,"phone_may_allow":false,"card":"c1"},{"type":"approval","id":"a-1","tool":"write_file","summary":"plan.md","risk":"write","detail":"Create plan.md","tainted":false,"bot":null,"session_id":"s","run_id":"r","phone_may_allow":true}]"#.utf8))
+        XCTAssertEqual(needs.map(\.card), ["c1", ""], "a yes says which card it is for")
         XCTAssertEqual(needs.map(\.kind), [.parked(4), .live("a-1")])
         XCTAssertEqual(needs.map(\.phoneMayAllow), [false, true])
         XCTAssertEqual(needs[0].title(who: "Willow"), "Willow wants to run a command")

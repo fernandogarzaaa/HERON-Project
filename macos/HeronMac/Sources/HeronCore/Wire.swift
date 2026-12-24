@@ -205,11 +205,11 @@ public enum CoreWire {
     public static func parkedApprovals(_ data: Data) throws -> [ParkedApproval] {
         struct DTO: Decodable {
             var id: Int; var ts: Int; var sessionId: String; var tool: String; var summary: String; var detail: String
-            var risk: String; var tainted: Bool; var origin: String; var status: String
+            var risk: String; var tainted: Bool; var origin: String; var status: String; var card: String
         }
         return try decode([DTO].self, data).map {
             ParkedApproval(id: $0.id, timestamp: date($0.ts), sessionID: $0.sessionId, tool: $0.tool, summary: $0.summary, detail: $0.detail,
-                           risk: $0.risk, tainted: $0.tainted, origin: $0.origin, status: $0.status)
+                           risk: $0.risk, tainted: $0.tainted, origin: $0.origin, status: $0.status, card: $0.card)
         }
     }
 

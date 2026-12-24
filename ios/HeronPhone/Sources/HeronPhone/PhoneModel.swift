@@ -1,4 +1,5 @@
 import Foundation
+import OSLog
 import HeronAvatar
 import HeronPush
 import Observation
@@ -105,7 +106,12 @@ public final class PhoneModel {
     public var busy: Bool { workers.contains(where: \.isBusy) }
 
     /// What went wrong, in words for the owner.
-    static func describe(_ error: Error) -> String { (error as? LocalizedError)?.errorDescription ?? "Something went wrong. Try again." }
+    static func describe(_ error: Error) -> String {
+        if let words = (error as? LocalizedError)?.errorDescription { return words }
+        let what = error as NSError
+        Logger(subsystem: "app.heron.phone", category: "problem").error("\(what.domain, privacy: .public) \(what.code)")
+        return "Something went wrong. Try again."
+    }
 
     // MARK: Computers
 
@@ -346,7 +352,7 @@ public final class PhoneModel {
             follow(event.approving ?? .off)
             await loadNeeds()
         case "error":
-            if id == openID { problem = event.message ?? "Heron could not finish this reply." }
+            if id == openID { problem = event.problem ?? "Heron could not finish this reply." }
         case "run_end":
             if id == openID { await load(id) }
             live[id] = nil
@@ -434,6 +440,13 @@ public final class PhoneModel {
         allowedAI.formUnion(ai ?? [])
         settings.set(allowedAI.sorted(), forKey: Self.aiKey(chosen))
         asksAI = false
+    }
+
+    /// Take the yes back. The next words ask again before they go anywhere.
+    public func stopAI() {
+        guard let chosen else { return }
+        allowedAI = []
+        settings.removeObject(forKey: Self.aiKey(chosen))
     }
 
     /// Whether words may go to the computer's AI. Asks when the owner has not said so.
