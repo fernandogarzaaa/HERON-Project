@@ -1,0 +1,91 @@
+//! Showing Heron a task over the API: check, steps, practice, save, repeat and forget.
+
+use super::*;
+use crate::permissions::Mode;
+
+const STEPS: &str = r#"{"steps":[{"text":"Write [[amount]] to costs.txt","how":"files"}],"inputs":[{"name":"amount","value":"84.20","changes":true}]}"#;
+
+fn actions() -> Value {
+    json!([
+        {"did": "click", "app": "Mail", "bundle": "com.apple.mail", "window": "Inbox", "target": "Your December bill"},
+        {"did": "type", "app": "Shop", "bundle": "com.test.shop", "window": "Sign in", "target": "Password", "value": "hunter2"},
+        {"did": "type", "app": "Numbers", "bundle": "com.apple.Numbers", "window": "Costs", "target": "Amount", "value": "84.20"},
+    ])
+}
+
+async fn live(h: &Harness) -> Value {
+    for _ in 0..500 {
+        let live = h.json("GET", "/approvals/live", Value::Null).await;
+        if live != json!([]) {
+            return live[0].clone();
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    panic!("nothing asked");
+}
+
+#[tokio::test]
+async fn a_shown_task_is_checked_practised_saved_repeated_and_forgotten() {
+    let model = Arc::new(ScriptedLlm::new(vec![
+        Message::assistant(STEPS),
+        ScriptedLlm::tool_call("write_file", json!({"path": "costs.txt", "content": "90"})),
+        Message::assistant("Step 1 is done."),
+        Message::assistant("Repeating."),
+    ]));
+    let h = harness(model.clone(), true, |_| {}).await;
+    // Even when the owner lets Heron do everything, a practice run asks.
+    h.app.policy.set_mode(Mode::Yolo);
+
+    let seen = h.json("POST", "/show", json!({"name": "File the power bill", "actions": actions()})).await;
+    let lines = seen["recording"]["lines"].as_array().unwrap();
+    assert_eq!((lines.len(), &lines[1]["private"]), (3, &json!(true)));
+    assert!(!seen.to_string().contains("hunter2"), "{seen}");
+    assert!(model.requests.lock().unwrap().is_empty(), "nothing is sent before the owner has checked it");
+    assert_eq!(h.send("POST", "/show/practice", json!({"steps": [{"text": "x", "how": "files"}]})).await.status, 409);
+    assert_eq!(h.send("POST", "/show/save", Value::Null).await.status, 409);
+
+    let written = h.json("POST", "/show/steps", json!({"keep": [3]})).await;
+    assert_eq!(written["recording"]["lines"].as_array().unwrap().len(), 1);
+    let asked = model.requests.lock().unwrap()[0].messages[0].text().to_string();
+    assert!(asked.contains("84.20") && !asked.contains("December bill"), "{asked}");
+    assert!(model.requests.lock().unwrap()[0].tools.is_empty());
+
+    let plan = written["recording"]["plan"].clone();
+    let run = h.json("POST", "/show/practice", plan.clone()).await;
+    let sid = run["session_id"].as_str().unwrap();
+    let ask = live(&h).await;
+    assert_eq!((ask["session_id"].as_str(), ask["tool"].as_str()), (Some(sid), Some("write_file")));
+    assert_eq!(h.json("GET", "/show", Value::Null).await["recording"]["practice"], "running");
+    assert_eq!(h.send("POST", "/show/save", Value::Null).await.status, 409);
+    assert_eq!(h.send("POST", "/show/practice", plan).await.status, 409);
+    h.json("POST", "/approve", json!({"id": ask["id"], "decision": "once"})).await;
+    idle(&h, sid).await;
+    assert_eq!(h.json("GET", "/show", Value::Null).await["recording"]["practice"], "done");
+
+    let saved = h.json("POST", "/show/save", Value::Null).await;
+    assert_eq!((&saved["recording"], &saved["learned"][0]["changes"]), (&Value::Null, &json!(["amount"])));
+    let skill = saved["learned"][0]["skill"].as_str().unwrap();
+    let again = h.json("POST", &format!("/show/learned/{skill}/run"), json!({"values": {"amount": "91.10"}})).await;
+    let sid = again["session_id"].as_str().unwrap();
+    idle(&h, sid).await;
+    assert!(said(&h, sid)[0].contains("- amount: 91.10"));
+
+    assert_eq!(h.json("DELETE", &format!("/show/learned/{skill}"), Value::Null).await["learned"], json!([]));
+    assert_eq!(h.send("POST", &format!("/show/learned/{skill}/run"), json!({})).await.status, 404);
+}
+
+#[tokio::test]
+async fn a_recording_can_be_discarded_and_bad_ones_are_refused() {
+    let h = harness(scripted(vec![Message::assistant("I can't")]), true, |_| {}).await;
+    for bad in [json!({"name": "x"}), json!({"name": "x", "actions": []}), json!({"name": " ", "actions": actions()}), json!({"name": "x", "actions": [{"did": "film"}]})] {
+        assert_eq!(h.send("POST", "/show", bad.clone()).await.status, 400, "{bad}");
+    }
+    h.json("POST", "/show", json!({"name": "x", "actions": actions()})).await;
+    assert_eq!(h.send("POST", "/show/steps", json!({"keep": []})).await.status, 400);
+    assert_eq!(h.json("GET", "/show", Value::Null).await["recording"]["lines"].as_array().unwrap().len(), 3, "a refused check deletes nothing");
+    // The model gave no steps: the recording stays for another try.
+    assert_eq!(h.send("POST", "/show/steps", json!({"keep": [1, 3]})).await.status, 502);
+    assert_eq!(h.json("GET", "/show", Value::Null).await["recording"]["lines"].as_array().unwrap().len(), 2);
+    assert_eq!(h.json("DELETE", "/show", Value::Null).await["recording"], Value::Null);
+    assert_eq!(h.send("POST", "/show/steps", json!({"keep": [1]})).await.status, 404);
+}

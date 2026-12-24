@@ -82,6 +82,7 @@ pub mod senses;
 pub mod service;
 pub mod server;
 pub mod session_search;
+pub mod show;
 pub mod skills;
 pub mod slopguard;
 pub mod slack_bot;

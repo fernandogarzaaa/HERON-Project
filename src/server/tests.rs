@@ -1,5 +1,7 @@
     #[cfg(unix)]
     mod look_after;
+    #[cfg(unix)]
+    mod show;
     use super::*;
 use super::channels::TELEGRAM_CREDENTIAL_TRANSITION;
 use super::voice::MAX_SPEAK_CHARS;

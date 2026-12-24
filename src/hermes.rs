@@ -9,7 +9,6 @@ use crate::store::Store;
 use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
 use std::fs;
-use std::io::Write;
 use std::path::{Path, PathBuf};
 
 const KEY: &str = "hermes_proposals";
@@ -257,17 +256,7 @@ fn write_skill(cfg: &Config, name: &str, body: &str) -> Result<()> {
     if !skill_name_ok(name) {
         bail!("that skill name is not usable");
     }
-    crate::skills::validate_skill_size(body)?;
-    cfg.ensure_home()?;
-    let dir = cfg.skills_dir();
-    let _lock = crate::skills::lock_skill_writes(&cfg.home)?;
-    let root = crate::skills::validate_skills_root(&dir)?;
-    let filename = std::ffi::OsString::from(format!("{name}.md"));
-    let _existed = crate::skills::validate_entry_capacity(&dir, &filename)?;
-    let mut file = crate::skills::open_skill_for_write(&dir, &filename, &root)?;
-    file.write_all(body.as_bytes())?;
-    file.sync_all()?;
-    Ok(())
+    crate::skills::write(cfg, name, body, true)
 }
 
 #[cfg(test)]

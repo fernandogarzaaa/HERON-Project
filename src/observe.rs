@@ -122,7 +122,7 @@ struct Window {
 }
 
 /// Credentials, card numbers and one-time codes, out.
-fn clean(text: &str, max: usize) -> String {
+pub(crate) fn clean(text: &str, max: usize) -> String {
     static P: OnceLock<[Regex; 2]> = OnceLock::new();
     let [card, code] = P.get_or_init(|| {
         [

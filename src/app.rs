@@ -2265,7 +2265,11 @@ impl App {
     pub(crate) async fn observer_tick(&self) {
         // Before the switches are looked at: what was recorded is deleted on time whatever is on or paused.
         let home = self.cfg().home.clone();
-        let _ = tokio::task::spawn_blocking(move || crate::observe::Log::existing(&home).map(|l| l.prune(crate::util::now_ts()))).await;
+        let _ = tokio::task::spawn_blocking(move || {
+            let now = crate::util::now_ts();
+            crate::show::prune(&home, now);
+            crate::observe::Log::existing(&home).map(|l| l.prune(now))
+        }).await;
         // Another Heron on this home (the app and a terminal `heron serve`) does this work; doing it
         // here too would run every trigger and proactive message twice.
         // Suggestion cards read mail and calendar, which sync here too, so they run with Awareness off.
