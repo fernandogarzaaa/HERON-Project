@@ -7,6 +7,8 @@ public enum ApprovalCopy {
     public static func title(_ r: ApprovalRequest) -> String {
         switch r.tool {
         case "write_file", "edit_file": return "Create a file in your working folder?"
+        case "create_artifact": return "Keep a new artifact?"
+        case "update_artifact": return "Change an artifact?"
         case "shell", "run_command": return "Run a command on this Mac?"
         case "send_email": return "Send an email?"
         case "draft_email": return "Open an email draft in your mail app?"
@@ -37,6 +39,10 @@ public enum ApprovalCopy {
         if r.tool == "draft_email" {
             return [Impact(symbol: "envelope", text: "Opens a draft in your mail app. Heron doesn't send it."),
                     Impact(symbol: "hand.tap", text: "Nothing is sent until you press Send there. Close the draft to throw it away.")]
+        }
+        if r.tool == "create_artifact" || r.tool == "update_artifact" {
+            return [Impact(symbol: "square.on.square", text: "Heron keeps it under Artifacts. No file is changed."),
+                    Impact(symbol: "arrow.uturn.backward", text: r.tool == "create_artifact" ? "You can delete it afterwards." : "The version before it is kept, and you can restore it.")]
         }
         switch r.risk {
         case "write", "state":

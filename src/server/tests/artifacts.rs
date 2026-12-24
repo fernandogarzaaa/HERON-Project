@@ -53,3 +53,19 @@ async fn an_artifacts_marks_follow_it_into_another_conversation() {
         h.app.store.delete_session(&sid).unwrap();
     }
 }
+
+#[tokio::test]
+async fn an_outside_artifact_a_helper_reads_marks_the_conversation_that_sent_it() {
+    let script = vec![
+        ScriptedLlm::tool_call("delegate", json!({"task": "read artifact 1"})),
+        ScriptedLlm::tool_call("read_artifact", json!({"id": 1})),
+        Message::assistant("It says x."),
+        Message::assistant("Done."),
+    ];
+    let h = harness(scripted(script), true, |_| {}).await;
+    let draft = crate::store::artifacts::Draft { title: "t", content: "x", preview: "x", outside: true, secret: false, by_owner: false, run_id: "" };
+    h.app.store.create_artifact("document", "s", None, &draft).unwrap();
+    let ran = h.send("POST", "/chat", json!({"message": "have a helper read it"})).await.text().await;
+    let session = h.app.store.list_sessions(10, true).unwrap().into_iter().find(|s| s.title.contains("have a helper")).expect("the owner's conversation");
+    assert!(h.app.store.kv_get(&format!("tainted:{}", session.id)).is_some(), "{ran}");
+}
