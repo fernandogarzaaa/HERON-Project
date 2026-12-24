@@ -397,6 +397,8 @@ pub fn remove(store: &Store, id: &str) -> Result<bool> {
         return Ok(false);
     }
     store_all(store, &agents)?;
+    crate::levels::forget(store, id)?;
+    crate::small_talk::forget(store, id)?;
     Ok(true)
 }
 

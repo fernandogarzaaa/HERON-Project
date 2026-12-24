@@ -29,20 +29,25 @@ pub(super) fn to_v16(conn: &Connection) -> Result<()> {
 }
 
 impl Store {
-    /// Count a run as a finished job of `agent`. A run counts once.
-    pub fn finish_job(&self, run_id: &str, session_id: &str, agent: &str) -> Result<()> {
+    /// Count a run as a finished job of `agent`. A run counts once. True when this call counted it.
+    pub fn finish_job(&self, run_id: &str, session_id: &str, agent: &str) -> Result<bool> {
         if self.session_origin(session_id).is_none_or(|o| NOT_JOBS.contains(&o.as_str())) {
-            return Ok(());
+            return Ok(false);
         }
-        self.db().execute("INSERT OR IGNORE INTO finished_jobs(run_id, session_id, agent, ts) VALUES (?,?,?,?)", params![run_id, session_id, agent, now_ts()])?;
-        Ok(())
+        let added = self.db().execute("INSERT OR IGNORE INTO finished_jobs(run_id, session_id, agent, ts) VALUES (?,?,?,?)", params![run_id, session_id, agent, now_ts()])?;
+        Ok(added > 0)
     }
 
     /// How many jobs each agent finished.
     pub fn finished_by_agent(&self) -> Result<std::collections::BTreeMap<String, i64>> {
+        self.finished_since(0)
+    }
+
+    /// How many jobs each agent finished since `ts`.
+    pub fn finished_since(&self, ts: i64) -> Result<std::collections::BTreeMap<String, i64>> {
         let db = self.read();
-        let mut st = db.prepare("SELECT agent, COUNT(*) FROM finished_jobs GROUP BY agent")?;
-        let counts = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<_>>()?;
+        let mut st = db.prepare("SELECT agent, COUNT(*) FROM finished_jobs WHERE ts>=? GROUP BY agent")?;
+        let counts = st.query_map([ts], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<_>>()?;
         Ok(counts)
     }
 
@@ -71,6 +76,8 @@ mod tests {
         for (run, sid, agent) in [("r1", &menu, "willow"), ("r1", &menu, "willow"), ("r2", &menu, "willow"), ("r3", &own, "heron")] {
             s.finish_job(run, sid, agent).unwrap();
         }
+        assert!(!s.finish_job("r1", &menu, "willow").unwrap() && !s.finish_job("r9", &own, "heron").unwrap());
+        assert_eq!((s.finished_since(0).unwrap()["willow"], s.finished_since(now_ts() + 60).unwrap().len()), (2, 0));
         assert_eq!(s.finished_by_agent().unwrap().into_iter().collect::<Vec<_>>(), [("willow".to_string(), 2)]);
         let jobs = s.finished_jobs(10).unwrap();
         assert_eq!(jobs.iter().map(|j| (j.title.as_str(), j.agent.as_str())).collect::<Vec<_>>(), [("Fix the menu", "willow")]);

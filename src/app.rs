@@ -1362,7 +1362,11 @@ impl App {
         // A job is work, not only an answer. Counted first, so whoever hears `done` finds it counted.
         if outcome.is_ok() && self.events.did_work(run_id) {
             let agent = crate::agents::session_agent(&self.store, session_id);
-            if let Err(e) = self.store.finish_job(run_id, session_id, &agent) {
+            let counted = self.store.finish_job(run_id, session_id, &agent).and_then(|new| match self.events.work_kind(run_id) {
+                Some(kind) if new => crate::levels::add(&self.store, &agent, kind, crate::util::now_ts()),
+                _ => Ok(()),
+            });
+            if let Err(e) = counted {
                 eprintln!("heron: could not count a finished job: {e:#}");
             }
         }

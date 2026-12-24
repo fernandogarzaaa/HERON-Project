@@ -399,6 +399,18 @@ fn push_mail(out: &mut Vec<Notice>, store: &Store, clock: &Clock) {
     }
 }
 
+/// When each meeting of the day starts and ends, once each however many calendars hold it. An event with no end
+/// takes an hour, and a whole-day event is not a meeting.
+pub(crate) fn meetings_of_day(store: &Store, clock: &Clock) -> Vec<(i64, i64)> {
+    let mut seen = std::collections::HashSet::new();
+    events_between(store, clock.day_start, clock.day_end.saturating_sub(1), QUERY_LIMIT)
+        .iter()
+        .map(Span::from_item)
+        .filter(|e| !e.all_day && seen.insert((e.start, e.title.clone())))
+        .map(|e| (e.start, e.end.unwrap_or(e.start.saturating_add(3600))))
+        .collect()
+}
+
 struct Span {
     source: String,
     reference: String,
@@ -502,7 +514,7 @@ fn conflict_key(day: &str, a: &Span, b: &Span) -> String {
     }
 }
 
-fn due_by(due: Option<&str>, day: &str) -> bool {
+pub(crate) fn due_by(due: Option<&str>, day: &str) -> bool {
     due.map(|d| d.get(..10).unwrap_or(d) <= day)
         .unwrap_or(false)
 }

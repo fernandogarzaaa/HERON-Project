@@ -4,8 +4,9 @@
 //! falls behind the live channel, gets `resync` and is disconnected.
 
 use crate::agent::Event;
+use crate::levels::Kind;
 use serde_json::{json, Value};
-use std::collections::{HashSet, VecDeque};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use tokio::sync::broadcast;
@@ -60,10 +61,20 @@ impl Item {
     }
 }
 
+/// What one run has done so far.
+#[derive(Default)]
+struct Worked {
+    /// It used a tool and got something back.
+    any: bool,
+    /// The calls under way, by id, with what each says about the kind of work.
+    calls: HashMap<String, (Kind, u32)>,
+    kinds: BTreeMap<Kind, u32>,
+}
+
 struct Shared {
     ring: Mutex<VecDeque<Arc<BusEvent>>>,
-    /// The runs under way that used a tool and got something back.
-    worked: Mutex<HashSet<String>>,
+    /// What the runs under way have done with their tools.
+    worked: Mutex<HashMap<String, Worked>>,
     tx: broadcast::Sender<Arc<BusEvent>>,
     next_seq: AtomicU64,
     /// The first `seq` this bus issues.
@@ -107,22 +118,47 @@ impl EventBus {
         EventBus(Arc::new(Shared { ring: Mutex::new(VecDeque::new()), worked: Default::default(), tx, next_seq: AtomicU64::new(first), first }))
     }
 
-    fn worked(&self) -> std::sync::MutexGuard<'_, HashSet<String>> {
+    fn worked(&self) -> std::sync::MutexGuard<'_, HashMap<String, Worked>> {
         self.0.worked.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     /// Whether a run that has not ended yet used a tool and got something back.
     pub fn did_work(&self, run_id: &str) -> bool {
-        self.worked().contains(run_id)
+        self.worked().get(run_id).is_some_and(|w| w.any)
+    }
+
+    /// What kind of work a run that has not ended yet has mostly done.
+    pub fn work_kind(&self, run_id: &str) -> Option<Kind> {
+        self.worked().get(run_id).and_then(|w| crate::levels::main_kind(&w.kinds))
+    }
+
+    fn note_work(&self, run_id: &str, json: &Value) {
+        let call = json["id"].to_string();
+        match json["type"].as_str() {
+            Some("tool_start") => {
+                if let Some(kind) = crate::levels::kind_of(json["name"].as_str().unwrap_or(""), json["summary"].as_str().unwrap_or("")) {
+                    self.worked().entry(run_id.to_string()).or_default().calls.insert(call, kind);
+                }
+            }
+            Some("tool_end") => {
+                let mut runs = self.worked();
+                let run = runs.entry(run_id.to_string()).or_default();
+                let kind = run.calls.remove(&call);
+                if json["ok"] == true {
+                    run.any = true;
+                    if let Some((kind, weight)) = kind {
+                        *run.kinds.entry(kind).or_default() += weight;
+                    }
+                }
+            }
+            Some("run_end") => _ = self.worked().remove(run_id),
+            _ => {}
+        }
     }
 
     /// Publish one event and return its `seq`.
     pub fn publish(&self, session_id: &str, run_id: &str, json: Value) -> u64 {
-        match json["type"].as_str() {
-            Some("tool_end") if json["ok"] == true => _ = self.worked().insert(run_id.to_string()),
-            Some("run_end") => _ = self.worked().remove(run_id),
-            _ => {}
-        }
+        self.note_work(run_id, &json);
         // Numbering, the ring and the live channel change together under the ring lock, so every
         // subscriber sees events in `seq` order and none falls between its backlog and its live feed.
         let mut ring = self.0.ring.lock().unwrap_or_else(|e| e.into_inner());

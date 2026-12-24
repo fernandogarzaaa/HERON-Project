@@ -1187,6 +1187,46 @@ use super::voice::MAX_SPEAK_CHARS;
     }
 
     #[tokio::test]
+    async fn a_finished_job_raises_a_level_and_never_a_permission() {
+        let h = harness(scripted(vec![write("notes.md", "x"), Message::assistant("Written.")]), true, |c| c.permissions.mode = "yolo".into()).await;
+        h.json("POST", "/agents", json!({"name": "Mango", "identity": {"title": "", "personality": "Calm and organized.", "expertise": []}})).await;
+        let before = h.json("GET", "/office", Value::Null).await;
+        assert_eq!((&in_office(&before, "heron")["rank"], in_office(&before, "mango")["manner"].as_str()), (&Value::Null, Some("calm")));
+        let rules = h.app.policy.allow_rules();
+        h.chat(json!({"message": "write my notes"})).await.all().await;
+        let rank = in_office(&h.json("GET", "/office", Value::Null).await, "heron")["rank"].clone();
+        assert_eq!(rank, json!({"kind": "writing", "kind_name": "Writing", "level": 1, "title": "Note taker", "jobs": 1, "next": 3}));
+        assert_eq!(h.app.policy.allow_rules(), rules);
+
+        assert_eq!(h.json("POST", "/office/manner/mango", json!({"manner": "dry"})).await["manner"], "dry");
+        assert_eq!(in_office(&h.json("GET", "/office", Value::Null).await, "mango")["manner"], "dry");
+        for (id, manner, status) in [("mango", "rude", 400), ("nobody", "dry", 404)] {
+            assert_eq!(h.send("POST", &format!("/office/manner/{id}"), json!({"manner": manner})).await.status, status);
+        }
+        h.json("DELETE", "/agents/mango", Value::Null).await;
+        assert_eq!(h.app.store.kv_get("manner:mango"), None);
+    }
+
+    #[tokio::test]
+    async fn the_lake_follows_the_day_and_the_owners_choices() {
+        let h = harness(scripted(vec![]), true, |_| {}).await;
+        let empty = h.json("GET", "/lake", Value::Null).await;
+        assert_eq!((empty["weather"].as_str(), &empty["choices"]), (Some("clear"), &json!({"place": null, "cheerful": false, "small_talk": true})), "{empty}");
+        for i in 0..6 {
+            h.app.store.add_task(&format!("SECRET {i}"), "", 2, Some("2020-01-01")).unwrap();
+        }
+        let full = h.json("POST", "/lake", json!({"place": "rain_from_may"})).await;
+        assert_eq!((full["weather"].as_str(), full["place"].as_str()), (Some("rain"), Some("rain_from_may")));
+        assert!(!full.to_string().contains("SECRET"), "only counts leave: {full}");
+        let bright = h.json("POST", "/lake", json!({"cheerful": true})).await;
+        assert_eq!((bright["weather"].as_str(), bright["choices"]["place"].as_str()), (Some("clear"), Some("rain_from_may")), "the other choices stay");
+        for bad in [json!({"place": "moon"}), json!({"cheerful": 3}), json!({"rainbows": true}), json!([])] {
+            assert_eq!(h.send("POST", "/lake", bad).await.status, 400);
+        }
+        assert_eq!(h.json("GET", "/lake", Value::Null).await, bright);
+    }
+
+    #[tokio::test]
     async fn a_look_can_be_described_in_words_and_is_only_saved_when_kept() {
         let answer = |text: &str| Message::assistant(text);
         let llm = Arc::new(ScriptedLlm::new(vec![
