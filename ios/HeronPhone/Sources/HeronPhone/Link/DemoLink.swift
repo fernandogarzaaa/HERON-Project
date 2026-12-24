@@ -79,7 +79,7 @@ public actor DemoLink: HeronLink {
     public func card(for need: Need) throws -> ApprovalCard { throw LinkError.refused("The demo has nothing to sign.") }
     public func allow(_ card: ApprovalCard, signature: Data) {}
 
-    public func speak(_ text: String, agent: String) -> Data? { nil }
+    public func speak(_ text: String, agent: String) -> Data? { DemoVoices.sound(text, voice: DemoVoices.first[agent] ?? "af_heart") }
 
     public func answer(_ need: Need, allow: Bool) {
         asks.removeAll { $0.id == need.id }
