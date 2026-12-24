@@ -19,11 +19,26 @@ only that key's SHA-256. Up to ten phones can be paired, and one phone can be pa
 
 "Look around first" shows the app with made-up data and no computer.
 
+### A Heron without the Mac app
+
+On a server, `heron phone pair` shows the code in the terminal while `heron serve` runs. `heron phone` lists the phones and `heron phone remove <name>` removes one. Tell the phone where the server is with `phone_host` in `config.toml`, and let port 7879 through:
+
+```toml
+[server]
+phone_host = "heron.example.com"
+```
+
 ## Away from home
 
 At home the phone finds the Mac on your own network. To reach it from anywhere, install Tailscale on both and
 sign in with the same account, then open Heron on the phone once at home so it learns the new address. The
 Mac must be awake with Heron open.
+
+## Notifications
+
+The phone is told when Heron waits for your answer, when a job you gave from the phone is done, and what Heron would also notify you about at the Mac. A question answered at the Mac within 15 seconds is not sent. During quiet hours (`quiet_hours`) ordinary news arrives without a sound; questions and urgent news still sound.
+
+Apple takes notifications only from the holder of the app's push key, so they go through a relay. Heron seals each one with a key that only your phone has: the relay and Apple see that something was sent, when, and how long it was, and not what it says. Name the relay with `push_relay` under `[server]`. Nothing is sent without one, and there is no public one yet.
 
 ## What a phone may do
 
@@ -59,4 +74,4 @@ simulator. For a real phone, put your team in `ios/Heron/Signing.local.xcconfig`
 DEVELOPMENT_TEAM = ABCDE12345
 ```
 
-Not there yet: notifications, voice calls, the 3D characters, and team chats from the phone.
+Not there yet: voice calls, the 3D characters, and team chats from the phone.
