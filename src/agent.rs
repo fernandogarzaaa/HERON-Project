@@ -395,6 +395,12 @@ fn tool_limit(name: &str, configured_secs: u64) -> Duration {
 
 /// A mutating call outside any run frame. Outside tests, the first in a process is audited, so a
 /// caller that opens no frame shows up in the audit log.
+/// Put a call that was never run on the activity track, so a step spent on it is not invisible.
+fn not_a_call(name: &str, call_id: &str, sink: &EventSink) {
+    sink(Event::ToolStart { id: call_id.into(), name: name.into(), summary: String::new(), risk: Effect::LocalRead });
+    sink(Event::ToolEnd { id: call_id.into(), name: name.into(), ok: false, preview: crate::slips::NOT_A_CALL.into() });
+}
+
 fn note_no_run_frame(agent: &Agent, session_id: &str) {
     #[cfg(not(test))]
     {
@@ -1352,7 +1358,10 @@ impl Agent {
             let name = call.function.name.as_str();
             let args: Value = match serde_json::from_str(&call.function.arguments) {
                 Ok(v @ Value::Object(_)) => v,
-                _ => return Done::clean(format!("Error: arguments for '{name}' were not a valid JSON object. Call the tool again with valid JSON."), Settled::Failed),
+                _ => {
+                    not_a_call(name, &call.id, sink);
+                    return Done::clean(format!("Error: arguments for '{name}' were not a valid JSON object. Call the tool again with valid JSON."), Settled::Failed);
+                }
             };
 
             // Computer use's tool lock: while this session's driving permit is live, only the permit's tools run.
@@ -1379,10 +1388,22 @@ impl Agent {
                 return Done::clean(text, settled);
             }
             let Some(tool) = self.tools.get(name) else {
-                let text = format!("Error: unknown tool '{name}'. Available tools: {}", self.tools.names().join(", "));
+                let text = crate::slips::unknown_tool(name, &self.tools.names());
                 self.sense_limitation(ctx.tainted.load(std::sync::atomic::Ordering::SeqCst), name, &text);
+                not_a_call(name, &call.id, sink);
                 return Done::clean(text, Settled::Failed);
             };
+            // A call that leaves out a field the tool cannot work without is refused here, before
+            // the permission check, so the owner is never asked to approve something that cannot
+            // run. A connected app's tools are left to the app, which wrote their descriptions.
+            if !tool.outside_description() && !name.starts_with("mcp__") {
+                let schema = tool.parameters();
+                let missing = crate::slips::missing_fields(&schema, &args);
+                if !missing.is_empty() {
+                    not_a_call(name, &call.id, sink);
+                    return Done::clean(crate::slips::missing_text(name, &missing, &schema), Settled::Failed);
+                }
+            }
 
             // "Look at this" is refused before any card when the turn is not the owner's, the owner
             // is not at the desk, or the model cannot see images.
@@ -1545,8 +1566,14 @@ impl Agent {
             let (ok, raw) = match outcome {
                 Ok(t) => (true, t),
                 Err(e) => {
-                    let text = format!("{e:#}");
+                    let mut text = format!("{e:#}");
                     self.sense_limitation(ctx.tainted.load(std::sync::atomic::Ordering::SeqCst), name, &text);
+                    // A file name that is nearly right: say which names are there.
+                    if matches!(name, "read_file" | "edit_file" | "list_dir") && crate::slips::is_missing_file(&text) {
+                        if let Some(near) = args.get("path").and_then(|p| p.as_str()).and_then(|p| crate::slips::nearby_files(&ctx.workspace, p)) {
+                            text = format!("{text}. {near}");
+                        }
+                    }
                     (false, text)
                 }
             };
@@ -1583,7 +1610,9 @@ impl Agent {
                     let _ = crate::runs::note(&ctx.store, &run.run_id, &ctx.session_id, name, &summary);
                 }
             }
-            sink(Event::ToolEnd { id: call.id.clone(), name: name.into(), ok, preview: preview(&text, 200) });
+            // A command that ran and ended with an error is shown as failed, not as done.
+            let shown_ok = ok && !(name == "shell" && crate::repeat::is_failure(name, &raw));
+            sink(Event::ToolEnd { id: call.id.clone(), name: name.into(), ok: shown_ok, preview: preview(&text, 200) });
             Done { text, settled: if ok { Settled::Ran } else { Settled::Failed }, outside }
         })
     }
@@ -2901,6 +2930,79 @@ pub(crate) mod tests {
         assert_eq!(results[0], crate::llm::cut::incomplete_call("write_file"));
         // Arguments that are simply wrong, in a reply that was not cut, keep the old message.
         assert!(results[1].contains("were not a valid JSON object"), "{}", results[1]);
+    }
+
+    fn ends(events: &Mutex<Vec<Event>>) -> Vec<(String, bool, String)> {
+        events.lock().unwrap().iter().filter_map(|e| if let Event::ToolEnd { name, ok, preview, .. } = e { Some((name.clone(), *ok, preview.clone())) } else { None }).collect()
+    }
+
+    fn tool_results(llm: &ScriptedLlm) -> Vec<String> {
+        llm.requests.lock().unwrap().last().unwrap().messages.iter().filter(|m| m.role == "tool").map(|m| m.text().to_string()).collect()
+    }
+
+    #[tokio::test]
+    async fn a_call_missing_a_required_field_never_reaches_the_owner() {
+        let ws = tempfile::tempdir().unwrap();
+        let approver = Answers::new(Approval::Once, true);
+        let script = vec![ScriptedLlm::tool_call("write_file", json!({"path": "a.md"})), ScriptedLlm::tool_call("write_file", json!({"path": "a.md", "content": "hi"})), Message::assistant("done")];
+        let (agent, llm) = agent_with(ScriptedLlm::new(script), Mode::Ask, approver.clone(), ws.path());
+        let mut s = Session::create(&agent.store, "").unwrap();
+        let (sink, events) = recording_sink();
+        agent.run_turn(&mut s, "write a note", &sink).await.unwrap();
+        // Asked once, for the call that could work, and that one ran.
+        assert_eq!(approver.asked().len(), 1);
+        assert_eq!(approver.asked()[0].args["content"], "hi");
+        assert_eq!(std::fs::read_to_string(ws.path().join("a.md")).unwrap(), "hi");
+        let results = tool_results(&llm);
+        assert!(results[0].starts_with("Error: 'write_file' was called without 'content'") && results[0].contains("Nothing was run"), "{}", results[0]);
+        // The step it cost is on the track, as a failure.
+        assert_eq!(ends(&events)[0], ("write_file".to_string(), false, crate::slips::NOT_A_CALL.to_string()));
+        assert!(ends(&events)[1].1);
+    }
+
+    #[tokio::test]
+    async fn calls_that_were_never_run_show_on_the_track() {
+        let ws = tempfile::tempdir().unwrap();
+        let mut unreadable = ScriptedLlm::tool_call("read_file", json!({}));
+        unreadable.tool_calls[0].function.arguments = "{not json".into();
+        let script = vec![unreadable, ScriptedLlm::tool_call("create_file", json!({"path": "a.md", "content": "x"})), Message::assistant("sorry")];
+        let (agent, llm) = agent_with(ScriptedLlm::new(script), Mode::Auto, Arc::new(DenyAll), ws.path());
+        let mut s = Session::create(&agent.store, "").unwrap();
+        let (sink, events) = recording_sink();
+        agent.run_turn(&mut s, "go", &sink).await.unwrap();
+        assert_eq!(ends(&events), vec![("read_file".to_string(), false, crate::slips::NOT_A_CALL.to_string()), ("create_file".to_string(), false, crate::slips::NOT_A_CALL.to_string())]);
+        let results = tool_results(&llm);
+        assert!(results[1].starts_with("Error: unknown tool 'create_file'. Did you mean ") && results[1].contains("'write_file'"), "{}", results[1]);
+        assert!(!ws.path().join("a.md").exists());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_command_that_ends_with_an_error_is_shown_as_failed() {
+        let ws = tempfile::tempdir().unwrap();
+        let script = vec![ScriptedLlm::tool_call("shell", json!({"command": "echo fine"})), ScriptedLlm::tool_call("shell", json!({"command": "echo broke; exit 3"})), Message::assistant("done")];
+        let (agent, llm) = agent_with(ScriptedLlm::new(script), Mode::Yolo, Arc::new(AllowAll), ws.path());
+        let mut s = Session::create(&agent.store, "").unwrap();
+        let (sink, events) = recording_sink();
+        agent.run_turn(&mut s, "run them", &sink).await.unwrap();
+        let ends = ends(&events);
+        assert!(ends[0].1, "{ends:?}");
+        assert!(!ends[1].1 && ends[1].2.contains("exit code 3"), "{ends:?}");
+        // The model still gets the command's own output, unchanged.
+        assert!(tool_results(&llm)[1].contains("broke") && !tool_results(&llm)[1].starts_with("Error:"));
+    }
+
+    #[tokio::test]
+    async fn a_file_that_is_not_there_gets_the_names_that_are() {
+        let ws = tempfile::tempdir().unwrap();
+        std::fs::write(ws.path().join("meeting.md"), "notes").unwrap();
+        let script = vec![ScriptedLlm::tool_call("read_file", json!({"path": "meeting.txt"})), ScriptedLlm::tool_call("read_file", json!({"path": "nothing-like-it.bin"})), Message::assistant("done")];
+        let (agent, llm) = agent_with(ScriptedLlm::new(script), Mode::Auto, Arc::new(DenyAll), ws.path());
+        let mut s = Session::create(&agent.store, "").unwrap();
+        agent.run_turn(&mut s, "read it", &null_sink()).await.unwrap();
+        let results = tool_results(&llm);
+        assert!(results[0].starts_with("Error: cannot read") && results[0].ends_with("There is no 'meeting.txt'. Did you mean 'meeting.md'?"), "{}", results[0]);
+        assert!(results[1].starts_with("Error: cannot read") && !results[1].contains("Did you mean"), "{}", results[1]);
     }
 
     /// The clock and retrieved memories sit after the instructions, so a prompt cache can reuse them.
