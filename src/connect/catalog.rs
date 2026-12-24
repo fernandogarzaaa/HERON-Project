@@ -29,20 +29,35 @@ pub struct Entry {
     /// Looking something up asks only the owner's own account there. A public search service is not
     /// one of these: what is looked up reaches someone else, so it always asks.
     pub own_account: bool,
+    /// The site that signs the owner in, where that is not the service's own.
+    #[serde(skip)]
+    pub sign_in_site: &'static str,
+}
+
+impl Entry {
+    /// Whether look-ups there may run without asking, if the owner says so.
+    pub fn offers_lookups(&self) -> bool {
+        self.own_account && !super::lookups::of(self.id).is_empty()
+    }
+
+    /// The sites this service answers and signs in at.
+    fn sites(&self) -> impl Iterator<Item = String> {
+        [super::site::of_url(self.url), Some(self.sign_in_site.to_string())].into_iter().flatten().filter(|site| !site.is_empty())
+    }
 }
 
 const fn app(id: &'static str, name: &'static str, category: &'static str, url: &'static str, about: &'static str) -> Entry {
-    Entry { id, name, about, category, url, sign_in: SignIn::Browser, key_url: "", own_account: true }
+    Entry { id, name, about, category, url, sign_in: SignIn::Browser, key_url: "", own_account: true, sign_in_site: "" }
 }
 
 const fn open(id: &'static str, name: &'static str, category: &'static str, url: &'static str, about: &'static str) -> Entry {
-    Entry { id, name, about, category, url, sign_in: SignIn::Open, key_url: "", own_account: false }
+    Entry { id, name, about, category, url, sign_in: SignIn::Open, key_url: "", own_account: false, sign_in_site: "" }
 }
 
 pub const CATALOG: &[Entry] = &[
     app("notion", "Notion", "Work", "https://mcp.notion.com/mcp", "Search, read and write your pages and databases."),
     app("linear", "Linear", "Work", "https://mcp.linear.app/mcp", "Find, create and update issues and projects."),
-    app("todoist", "Todoist", "Work", "https://ai.todoist.net/mcp", "See and change your tasks and projects."),
+    Entry { sign_in_site: "todoist.com", ..app("todoist", "Todoist", "Work", "https://ai.todoist.net/mcp", "See and change your tasks and projects.") },
     app("monday", "monday.com", "Work", "https://mcp.monday.com/mcp", "Work with your boards, items and updates."),
     app("airtable", "Airtable", "Work", "https://mcp.airtable.com/mcp", "Read and update records in your bases."),
     app("miro", "Miro", "Work", "https://mcp.miro.com/", "Read your boards and add to them."),
@@ -57,10 +72,11 @@ pub const CATALOG: &[Entry] = &[
         sign_in: SignIn::Key,
         key_url: "https://github.com/settings/personal-access-tokens",
         own_account: true,
+        sign_in_site: "",
     },
     app("sentry", "Sentry", "Building", "https://mcp.sentry.dev/mcp", "Look into errors and issues in your apps."),
     app("vercel", "Vercel", "Building", "https://mcp.vercel.com", "Check your projects, deployments and logs."),
-    app("netlify", "Netlify", "Building", "https://netlify-mcp.netlify.app/mcp", "Create, deploy and manage your sites."),
+    app("netlify", "Netlify", "Building", "https://mcp.netlify.com/mcp", "Create, deploy and manage your sites."),
     app("supabase", "Supabase", "Building", "https://mcp.supabase.com/mcp", "Work with your databases and projects."),
     app("neon", "Neon", "Building", "https://mcp.neon.tech/mcp", "Work with your Postgres databases."),
     app("prisma", "Prisma", "Building", "https://mcp.prisma.io/mcp", "Manage your Prisma Postgres databases."),
@@ -73,7 +89,7 @@ pub const CATALOG: &[Entry] = &[
     app("close", "Close", "Customers", "https://mcp.close.com/mcp", "Work with your leads and deals."),
     app("stripe", "Stripe", "Money", "https://mcp.stripe.com", "Look up payments and customers, and make changes you approve."),
     app("paypal", "PayPal", "Money", "https://mcp.paypal.com/http", "Work with invoices, orders and transactions."),
-    app("ramp", "Ramp", "Money", "https://ramp-mcp-remote.ramp.com/mcp", "Look into your company's spending."),
+    app("ramp", "Ramp", "Money", "https://mcp.ramp.com/mcp", "Look into your company's spending."),
     open("huggingface", "Hugging Face", "Research", "https://huggingface.co/mcp", "Search public models, datasets and papers."),
     open("deepwiki", "DeepWiki", "Research", "https://mcp.deepwiki.com/mcp", "Ask questions about any public GitHub project."),
     open("exa", "Exa", "Research", "https://mcp.exa.ai/mcp", "Search the web for research."),
@@ -81,6 +97,19 @@ pub const CATALOG: &[Entry] = &[
 
 pub fn find(id: &str) -> Option<&'static Entry> {
     CATALOG.iter().find(|entry| entry.id == id)
+}
+
+/// The listed service a host belongs to, by its site.
+pub fn at_site(host: &str) -> Option<&'static Entry> {
+    let site = super::site::of(host);
+    CATALOG.iter().find(|entry| entry.sites().any(|own| own == site))
+}
+
+/// The listed service whose name or id this is, or could be taken for.
+pub fn named_like(name: &str) -> Option<&'static Entry> {
+    let plain = |text: &str| text.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect::<String>();
+    let wanted = plain(name);
+    CATALOG.iter().find(|entry| plain(entry.name) == wanted || plain(entry.id) == wanted)
 }
 
 /// The entry that answers at this address's host. A plugin names its apps by address, often an older
