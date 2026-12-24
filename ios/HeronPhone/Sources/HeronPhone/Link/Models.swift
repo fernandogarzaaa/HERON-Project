@@ -256,6 +256,11 @@ public struct HeronEvent: Decodable, Equatable, Sendable {
     public var agentId: String?
     public var ok: Bool?
     public var approving: Approving?
+    /// What kind of error it is.
+    public var code: String?
+
+    /// What went wrong, in words this app may show.
+    public var problem: String? { code == "license_needed" ? LinkError.notNow : message }
 
     public init(_ type: String, seq: Int? = nil, session: String? = nil, text: String? = nil, name: String? = nil, summary: String? = nil) {
         (self.type, self.seq, sessionId, self.text, self.name, self.summary) = (type, seq, session, text, name, summary)
