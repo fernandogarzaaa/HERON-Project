@@ -292,7 +292,7 @@ public actor ComputerLink: HeronLink {
         if let address {
             _ = try await call("/phone/push", body: JSONEncoder().encode(address))
         } else {
-            _ = try await Self.fetch(Self.request(try await address(), "/phone/push", method: "DELETE", key: computer.key), session)
+            _ = try await Self.fetch(Self.request(try await self.address(), "/phone/push", method: "DELETE", key: computer.key), session)
         }
     }
 
