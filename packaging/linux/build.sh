@@ -11,7 +11,7 @@ mkdir -p "$OUT"
 cp target/release/heron "$OUT/"
 cp packaging/icons/256x256.png "$OUT/heron.png"
 cp packaging/linux/install.sh "$OUT/install.sh"
-cp LICENSE "$OUT/LICENSE"
+cp LICENSE LICENSE-APACHE THIRD_PARTY_NOTICES.md "$OUT/"
 chmod +x "$OUT/install.sh"
 tar -C dist -czf dist/Heron-linux-x64.tar.gz Heron-linux-x64
 echo "Built dist/Heron-linux-x64.tar.gz"

@@ -77,6 +77,7 @@ nav [data-view="awareness"]{--i:url("data:image/svg+xml,%3Csvg xmlns='http://www
 nav [data-view="memory"]{--i:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M9 4a3 3 0 0 0-3 3 3 3 0 0 0-2 5 3 3 0 0 0 2 5 3 3 0 0 0 6 1V5a2 2 0 0 0-3-1zM15 4a3 3 0 0 1 3 3 3 3 0 0 1 2 5 3 3 0 0 1-2 5 3 3 0 0 1-6 1'/%3E%3C/svg%3E")}
 nav [data-view="tasks"]{--i:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M4 6l1.5 1.5L8 5M4 12l1.5 1.5L8 11M4 18l1.5 1.5L8 17M11 6h9M11 12h9M11 18h9'/%3E%3C/svg%3E")}
 nav [data-view="reminders"]{--i:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Ccircle cx='12' cy='12' r='9'/%3E%3Cpath d='M12 7v5l3 2'/%3E%3C/svg%3E")}
+nav [data-view="plugins"]{--i:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M9 3v5M15 3v5M6 8h12v3a6 6 0 0 1-12 0zM12 17v4'/%3E%3C/svg%3E")}
 nav [data-view="usage"]{--i:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M5 20V12M10 20V6M15 20v-9M20 20V4'/%3E%3C/svg%3E")}
 nav [data-view="activity"]{--i:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Crect x='3' y='4' width='18' height='16' rx='2'/%3E%3Cpath d='M7 9h.01M7 13h.01M7 17h.01M10 9h7M10 13h7M10 17h7'/%3E%3C/svg%3E")}
 nav [data-view="settings"]{--i:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M4 7h9M17 7h3M4 17h3M11 17h9'/%3E%3Ccircle cx='15' cy='7' r='2'/%3E%3Ccircle cx='9' cy='17' r='2'/%3E%3C/svg%3E")}
@@ -466,6 +467,29 @@ summary:hover{color:var(--slate)}
 details.sec{padding-bottom:16px}
 .savebar{position:sticky;bottom:0;display:flex;align-items:center;gap:4px 12px;flex-wrap:wrap;margin:16px 0 0;padding:12px 0;background:linear-gradient(transparent,var(--paper) 14px)}
 .savebar .fail{margin:0;flex:1 1 100%}
+/* plugins and connected apps */
+.cards{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,300px),1fr));gap:10px;margin:0 0 20px}
+.card{display:flex;gap:12px;align-items:flex-start;min-width:0;border:1px solid var(--line);background:var(--surface);border-radius:10px;padding:12px 14px}
+.card .txt{flex:1;min-width:0}
+.card b{display:block;font-weight:600;overflow-wrap:anywhere}
+.card p{margin:1px 0 0;color:var(--muted);font-size:13.5px;line-height:1.4;overflow-wrap:anywhere}
+.card .btn{padding:5px 12px;font-size:14px;flex:none}
+.card .now{color:var(--ok)}.card .due{color:var(--danger)}
+.glyph{flex:none;width:34px;height:34px;border-radius:8px;background:var(--slate-soft);color:var(--slate);font:600 17px/34px var(--serif);text-align:center}
+.sheet{width:min(680px,calc(100vw - 32px));max-height:min(86vh,900px);padding:0;border:1px solid var(--line);border-radius:14px;background:var(--paper);color:var(--ink)}
+.sheet::backdrop{background:rgba(0,0,0,.4)}
+.sheet .in{padding:22px 24px 24px}
+.sheet h2{font-size:24px;margin:0 0 4px}
+.sheet h3{font:600 16px/1.3 var(--sans);margin:22px 0 8px}
+.sheet .lead{color:var(--muted);margin:0 0 14px;max-width:60ch;overflow-wrap:anywhere}
+.sheet .foot{display:flex;gap:8px;flex-wrap:wrap;margin-top:20px}
+.sheet .switch{display:flex;gap:10px;align-items:flex-start;padding:12px 14px;border:1px solid var(--line);background:var(--surface);border-radius:10px;margin:0 0 10px}
+.sheet .switch input{width:18px;height:18px;margin-top:3px;accent-color:var(--slate);flex:none}
+.sheet .switch small{display:block;color:var(--muted);font-size:13.5px}
+.sheet .list select{padding:4px 8px;border:1px solid var(--line);border-radius:6px;background:var(--surface);flex:none}
+.sheet details{border-bottom:1px solid var(--line);padding:9px 0}
+.sheet summary{cursor:pointer;overflow-wrap:anywhere}
+.sheet pre{margin:8px 0 0;padding:10px 12px;background:var(--surface);border:1px solid var(--line);border-radius:8px;font:12.5px/1.5 var(--mono);white-space:pre-wrap;overflow-wrap:anywhere;max-height:260px;overflow:auto}
 /* small things that make it feel right */
 html{-webkit-text-size-adjust:100%}
 body{touch-action:manipulation;-webkit-tap-highlight-color:transparent}
@@ -543,6 +567,7 @@ td,.meta,.note,#hint,.usage{font-variant-numeric:tabular-nums}
     <button data-view="memory">Memory</button>
     <button data-view="tasks">Tasks</button>
     <button data-view="reminders">Reminders <span class="count" id="unread" hidden></span></button>
+    <button data-view="plugins">Plugins</button>
     <button data-view="usage">Usage</button>
     <button data-view="activity">Activity log</button>
     <button data-view="settings">Settings</button>
@@ -743,6 +768,20 @@ td,.meta,.note,#hint,.usage{font-variant-numeric:tabular-nums}
     <ul class="list" id="inbox-list"></ul>
   </div></section>
 
+  <section class="view page" id="v-plugins" hidden><div class="col" style="max-width:980px">
+    <h2>Plugins</h2>
+    <p>Connect the apps you use, and add ready-made ways of working. Every agent and team in Heron can then use them, and still asks you before it sends or changes anything.</p>
+    <p class="note" id="p-vault" hidden></p>
+    <div id="p-mine"></div>
+    <h3>Ways of working</h3>
+    <div class="cards" id="p-offered"></div>
+    <form class="inline" id="p-from"><input id="p-source" aria-label="Where the plugin is" placeholder="GitHub address, folder or zip file" autocomplete="off" spellcheck="false"><button class="btn quiet">Look at it</button></form>
+    <p class="note" id="p-suggested"></p>
+    <h3>Apps to connect</h3>
+    <div class="inline"><input id="p-q" type="search" aria-label="Find an app" placeholder="Find an app"><button type="button" class="btn quiet" id="p-custom">Add by address</button></div>
+    <div id="p-apps"></div>
+  </div></section>
+
   <section class="view page" id="v-usage" hidden><div class="col">
     <h2>Usage</h2>
     <p>How many tokens Heron has used, how many are left of the limits you set, and where this month is heading. Tokens are what your AI model provider counts and charges for.</p>
@@ -847,6 +886,8 @@ td,.meta,.note,#hint,.usage{font-variant-numeric:tabular-nums}
       <div class="savebar"><div class="fail" id="s-err" role="alert" hidden></div><button class="btn">Save settings</button><span class="saved" id="s-saved" role="status"></span></div>
     </form>
   </div></section>
+
+  <dialog class="sheet" id="sheet" aria-labelledby="sheet-h"><div class="in" id="sheet-in"></div></dialog>
 
   <div class="composer" id="composer">
     <div class="waits" id="waits" role="group" aria-label="Messages waiting for Heron"></div>
@@ -1406,7 +1447,7 @@ $('#undo').onclick = () => undoLast(false);
 $('#modes').onclick = async e => { const m = e.target.dataset.mode; if (!m) return; if (m === 'yolo' && !confirm('Unrestricted means Heron changes files and runs commands without asking. Continue?')) return; await api('/mode', { method: 'POST', body: { mode: m } }); refreshState(); };
 
 // ----- views -----
-const loaders = { agents: loadAgents, office: loadOffice, calls: loadCalls, onboarding: loadOnboarding, awareness: loadAwareness, memory: loadMemory, tasks: loadTasks, reminders: loadReminders, activity: loadActivity, settings: loadSettings, usage: loadUsage };
+const loaders = { agents: loadAgents, office: loadOffice, calls: loadCalls, onboarding: loadOnboarding, awareness: loadAwareness, memory: loadMemory, tasks: loadTasks, reminders: loadReminders, activity: loadActivity, settings: loadSettings, plugins: loadPlugins, usage: loadUsage };
 function show(name) {
   if (name !== 'office') closeOffice();
   document.querySelectorAll('.view').forEach(v => v.hidden = v.id !== 'v-' + name);
@@ -1839,6 +1880,178 @@ $('#rem-watch').onclick = () => { $('#rem-what').value = 'Look at the new email.
 const mayText = a => !a ? 'Read only' : a.includes('shell') ? 'May edit files and run commands' : 'May edit files';
 
 const tok = n => n >= 1e6 ? (n / 1e6).toFixed(n >= 1e7 ? 0 : 1).replace(/\.0$/, '') + 'M' : n >= 1e4 ? Math.round(n / 1e3) + 'k' : Number(n).toLocaleString();
+// ----- plugins and connected apps -----
+let apps = [], pluginList = null, sheetTurn = 0;
+const plural = (n, one, many) => `${n} ${n === 1 ? one : many || one + 's'}`;
+const button = (text, quiet, fn) => { const b = el('button', 'btn' + (quiet ? ' quiet' : ''), text); b.type = 'button'; b.onclick = fn; return b; };
+const appStates = { connected: ['Connected', 'now'], off: ['Switched off', ''], sign_in: ['Sign in again', 'due'] };
+
+async function loadPlugins() {
+  const [a, p] = await Promise.all([api('/apps'), api('/plugins')]);
+  apps = a.apps; pluginList = p; drawPlugins();
+  $('#p-vault').hidden = a.vault; $('#p-vault').textContent = a.vault ? '' : 'This computer has no keychain Heron can use, so only apps without a sign-in can be connected here.';
+}
+function card(name, about, action, status) {
+  const c = el('div', 'card'), g = el('span', 'glyph', [...name][0]?.toUpperCase() || '?'), t = el('div', 'txt'); g.setAttribute('aria-hidden', 'true');
+  t.append(el('b', '', name)); if (status) t.append(el('p', status[1], status[0])); if (about) t.append(el('p', '', about));
+  action.setAttribute('aria-label', `${action.textContent} ${name}`); c.append(g, t, action); return c;
+}
+function drawPlugins() {
+  const mine = $('#p-mine'); mine.replaceChildren();
+  const connected = apps.filter(x => x.state !== 'not_added');
+  if (connected.length || pluginList.installed.length) {
+    const cards = el('div', 'cards'); mine.append(el('h3', '', 'Yours'), cards);
+    for (const x of connected) cards.append(card(x.name, x.changed ? 'Its tools changed. Look at them before agents use it.' : x.lookups ? 'Looks things up without asking.' : 'Asks before every use.', button('Open', true, () => openApp(x.id)), appStates[x.state]));
+    for (const x of pluginList.installed) cards.append(card(x.name, plural(x.skills.length, 'way') + ' of working' + (x.apps.length ? `, ${plural(x.apps.length, 'app')} suggested` : ''), button('Open', true, () => openPlugin(x)), x.enabled ? ['Added', 'now'] : ['Switched off', '']));
+  }
+  const offered = $('#p-offered'); offered.replaceChildren(...pluginList.offered.map(x => card(x.name, x.about, button('Add', true, () => reviewPlugin('heron:' + x.id)))));
+  offered.hidden = !pluginList.offered.length;
+  const s = $('#p-suggested'); s.replaceChildren('Heron reads plugins made for Claude too. ');
+  for (const x of pluginList.suggested) { const b = el('button', 'ghost', 'Browse ' + x.name.toLowerCase()); b.type = 'button'; b.onclick = () => reviewPlugin(x.source); s.append(b); }
+  drawApps();
+}
+function drawApps() {
+  const q = $('#p-q').value.trim().toLowerCase(), box = $('#p-apps'); box.replaceChildren();
+  const left = apps.filter(x => x.state === 'not_added' && (x.name + ' ' + x.about + ' ' + x.category).toLowerCase().includes(q));
+  for (const group of new Set(left.map(x => x.category))) {
+    const cards = el('div', 'cards'); box.append(el('p', 'offers-h', group), cards);
+    for (const x of left.filter(x => x.category === group)) cards.append(card(x.name, x.about, button('Connect', true, () => connectApp(x))));
+  }
+  if (!left.length) box.append(el('p', 'blank', q ? `Heron has no app called “${$('#p-q').value.trim()}” in its own list.` : 'Every app in the list is connected.'));
+  if (q) box.append(button('Search the public directory', true, e => searchDirectory(e.target, $('#p-q').value.trim())));
+}
+$('#p-q').oninput = drawApps;
+async function searchDirectory(btn, q) {
+  btn.disabled = true; btn.textContent = 'Searching…';
+  try {
+    const { found } = await api('/apps/directory?q=' + encodeURIComponent(q)), cards = el('div', 'cards');
+    btn.replaceWith(el('p', 'offers-h', 'From the public directory. Anyone can publish there, and Heron has not checked these.'), found.length ? cards : el('p', 'blank', 'Nothing there by that name.'));
+    for (const f of found) cards.append(card(f.name, `${f.about} Published by ${f.publisher}.`, button('Connect', true, () => customApp(f))));
+  } catch (e) { btn.disabled = false; btn.textContent = 'Search the public directory'; btn.after(el('div', 'fail', e.message)); }
+}
+
+// One dialog for every step. Each opening gets a number, so an answer that comes late to a dialog
+// that has moved on is dropped.
+function sheet(title, lead) {
+  const d = $('#sheet'), box = $('#sheet-in'), turn = ++sheetTurn; box.replaceChildren();
+  const h = el('h2', '', title); h.id = 'sheet-h'; box.append(h); if (lead) box.append(el('p', 'lead', lead));
+  if (!d.open) d.showModal(); d.scrollTop = 0;
+  const foot = el('div', 'foot'), fail = el('div', 'fail'); fail.hidden = true; fail.setAttribute('role', 'alert');
+  return { box, foot, live: () => d.open && turn === sheetTurn, add: (...n) => box.append(...n), end: (...n) => { foot.append(...n, button('Close', true, () => d.close())); box.append(fail, foot); },
+    fail: m => { fail.textContent = m; fail.hidden = !m; if (m) fail.scrollIntoView({ block: 'nearest' }); } };
+}
+// A key that was typed does not stay behind in a closed dialog.
+$('#sheet').onclose = () => { if ($('#sheet').open) return; sheetTurn++; $('#sheet-in').replaceChildren(); refreshPlugins(); };
+function refreshPlugins() { if (!$('#v-plugins').hidden && !$('#sheet').open) loadPlugins().catch(() => {}); }
+// A sign-in finished in another tab after its dialog here was closed shows up on coming back.
+document.addEventListener('visibilitychange', () => { if (!document.hidden) refreshPlugins(); });
+async function working(s, btn, text, fn) {
+  const old = btn.textContent; btn.disabled = true; btn.textContent = text; s.fail('');
+  try { await fn(); } catch (e) { if (s.live()) s.fail(e.message); } finally { btn.disabled = false; btn.textContent = old; }
+}
+function labelled(label, note, type) { const l = el('label', 'field'), i = el('input'); i.type = type || 'text'; i.autocomplete = 'off'; i.spellcheck = false; l.append(el('span', '', label), i); if (note) l.append(el('small', '', note)); return [l, i]; }
+const link = (text, url) => { const a = el('a', '', text); a.href = url; a.target = '_blank'; a.rel = 'noopener noreferrer'; return a; };
+
+function connectApp(app, needsKey) {
+  const custom = !app.id, key = app.sign_in === 'key' || needsKey;
+  const s = sheet(`Connect ${app.name}`, app.about);
+  s.add(el('p', '', key ? `Heron needs a key you make in ${app.name}. It is kept in this computer’s keychain, and no agent ever sees it.` : app.sign_in === 'open' ? 'There is nothing to sign in to. What agents look up there is sent to that service.' : `${app.name} opens in your browser and asks you to allow Heron. The sign-in is kept in this computer’s keychain, and no agent ever sees it.`));
+  s.add(el('p', 'note', 'Agents can then use it when a task calls for it. Each use asks you first.'));
+  let keyField, clientField;
+  if (key) { let l; [l, keyField] = labelled('Key', '', 'password'); if (app.key_url) l.append(link(`Make a key in ${app.name}`, app.key_url)); s.add(l); }
+  if (needsKey) { let l; [l, clientField] = labelled('Or a client ID', `Only if ${app.name} gave you one for apps like Heron.`); s.add(l); }
+  const go = button('Connect', false, () => working(s, go, 'Connecting…', async () => {
+    const body = { ...(custom ? { name: app.name, url: app.url } : { id: app.id }), key: keyField?.value || '', client_id: clientField?.value || '' };
+    // Opened now, while this is still the click: a browser blocks a window that opens later.
+    const page = key && keyField.value ? null : window.open('', '_blank');
+    try {
+      const r = await api('/apps/connect', { method: 'POST', body });
+      if (r.status !== 'sign_in') page?.close();
+      if (!s.live()) { page?.close(); refreshPlugins(); return; }
+      if (r.status === 'connected') return openApp(r.app.id, true);
+      if (r.status === 'needs_key') { connectApp(app, true); return; }
+      if (page) { page.opener = null; page.location = r.url; }
+      await waitForSignIn(app, r);
+    } catch (e) { page?.close(); throw e; }
+  }));
+  s.end(go); (keyField || go).focus();
+}
+async function waitForSignIn(app, r) {
+  const s = sheet(`Finish in your browser`, `Allow Heron in the ${app.name} window that opened. This page goes on by itself.`);
+  const p = el('p'); p.append(link(`Open ${app.name} again`, r.url)); s.add(p); s.end();
+  while (s.live()) {
+    await new Promise(done => setTimeout(done, 1500));
+    if (!s.live()) return;
+    const now = await api('/apps/sign-ins/' + r.attempt).catch(() => ({ status: 'waiting' }));
+    if (!s.live() || now.status === 'waiting') continue;
+    if (now.status === 'connected') return openApp(now.id, true);
+    s.fail(now.message); s.foot.prepend(button('Try again', false, () => connectApp(app))); return;
+  }
+}
+function customApp(found) {
+  const s = sheet('Add an app by its address', 'For an app or service that offers an MCP address, such as one your team runs. Heron does not know who runs it, so connect only what you trust.');
+  const [n, name] = labelled('Name'), [u, url] = labelled('Address', 'It starts with https://'); name.value = found?.name || ''; url.value = found?.url || ''; name.maxLength = 40; s.add(n, u);
+  s.end(button('Continue', false, () => { if (!name.value.trim() || !url.value.trim()) return s.fail('Give it a name and its address.'); connectApp({ name: name.value.trim(), url: url.value.trim(), about: url.value.trim(), sign_in: found?.needs_key ? 'key' : 'browser' }); }));
+  name.focus();
+}
+$('#p-custom').onclick = () => customApp();
+
+async function openApp(id, fresh) {
+  const turn = sheetTurn; let d; try { d = await api('/apps/' + id); } catch (e) { return alert(e.message); }
+  if (turn !== sheetTurn) return;
+  const a = d.app, s = sheet(fresh ? `${a.name} is connected` : a.name, fresh ? 'Every agent can use it from now on. Just ask for something in it.' : a.about || a.url);
+  const save = body => api(`/apps/${id}/settings`, { method: 'POST', body });
+  const toggle = (label, note, on, set) => { const l = el('label', 'switch'), i = el('input'), t = el('div'); i.type = 'checkbox'; i.checked = on; t.append(el('b', '', label), el('small', '', note)); l.append(i, t); i.onchange = async () => { s.fail(''); try { await set(i.checked); } catch (e) { i.checked = !i.checked; s.fail(e.message); } }; return l; };
+  if (a.state === 'sign_in') s.add(el('p', '', `${a.name} no longer accepts Heron’s sign-in.`), button('Sign in again', false, () => connectApp(a)));
+  if (d.pin) { const f = el('div', 'offer wait'); f.append(el('h3', '', 'Its tools changed since you connected it'), el('p', 'why', 'What is new or different is marked below. It may also have dropped some. Until you accept them, every use asks you, look-ups too.'));
+    const ok = button('Accept these tools', false, () => working(s, ok, 'Saving…', async () => { await api(`/apps/${id}/accept`, { method: 'POST', body: { pin: d.pin } }); if (s.live()) openApp(id); else refreshPlugins(); })); f.append(ok); s.add(f); }
+  if (a.lookups_offered && a.lookup_count) s.add(toggle('Look things up without asking', `Agents may search and read in ${a.name} on their own. Sending or changing anything there still asks you.`, a.lookups, async on => { await save({ lookups: on }); if (s.live()) await openApp(id); $('#sheet .switch input')?.focus(); }));
+  s.add(toggle('Agents may use this app', 'Switch it off to keep the sign-in and stop every agent from using it.', a.state !== 'off', async on => { await save({ enabled: on }); }));
+  for (const [title, list] of [['Looks things up', d.tools.filter(t => t.looks_only)], ['Sends or changes things', d.tools.filter(t => !t.looks_only)]]) {
+    if (!list.length) continue; const ul = el('ul', 'list'); s.add(el('h3', '', title), ul);
+    for (const t of list) { const li = el('li'), b = el('div', 'body'), sel = el('select'); b.append(el('b', '', t.title)); if (t.changed) b.append(' ', el('span', 'kind', 'New or changed')); if (t.about) b.append(el('span', 'meta', t.about.length > 200 && !t.changed ? t.about.slice(0, 199) + '…' : t.about));
+      for (const [v, text] of [['ask', t.looks_only && a.lookups && !d.pin ? 'Allowed' : 'Asks you'], ['never', 'Never']]) { const o = el('option', '', text); o.value = v; sel.append(o); }
+      sel.value = t.setting; sel.setAttribute('aria-label', `When agents want to use ${t.title}`); sel.onchange = async () => { s.fail(''); try { await api(`/apps/${id}/tools`, { method: 'POST', body: { tool: t.name, setting: sel.value } }); t.setting = sel.value; } catch (e) { sel.value = t.setting; s.fail(e.message); } };
+      li.append(b, sel); ul.append(li); }
+  }
+  const off = button('Disconnect', true, () => { if (off.dataset.sure) return working(s, off, 'Disconnecting…', async () => { await api('/apps/' + id, { method: 'DELETE' }); if (s.live()) $('#sheet').close(); else refreshPlugins(); }); off.dataset.sure = '1'; off.textContent = `Disconnect ${a.name} and forget its sign-in`; });
+  s.end(off);
+}
+
+async function reviewPlugin(source, plugin) {
+  const s = sheet('Looking at the plugin', source.startsWith('heron:') ? '' : source); s.add(el('p', 'note', 'Nothing is added yet.'));
+  let r; try { r = await api('/plugins/inspect', { method: 'POST', body: { source, plugin: plugin || '' } }); } catch (e) { if (s.live()) { s.end(); s.fail(e.message); } return; }
+  if (!s.live()) return;
+  if (r.kind === 'collection') {
+    const c = sheet(r.name, `${plural(r.plugins.length, 'plugin')}. Look at one before you add it.`), ul = el('ul', 'list'); c.add(ul);
+    for (const x of r.plugins) { const li = el('li'), b = el('div', 'body'); b.append(el('b', '', x.name), el('span', 'meta', x.about)); li.append(b); if (x.available) li.append(button('Look', true, () => reviewPlugin(source, x.name))); else li.append(el('span', 'note', 'Kept elsewhere')); ul.append(li); }
+    return c.end();
+  }
+  const v = sheet(r.installed ? `Update ${r.name}` : `Add ${r.name}`, r.about);
+  if (!r.own) v.add(el('p', 'note', `${r.author ? 'By ' + r.author + '. ' : ''}From ${r.source}${r.commit ? ', version ' + r.commit.slice(0, 7) : ''}. Heron did not write or check it. Read what it tells your agents to do.`));
+  pluginParts(v, r, true);
+  v.end(r.installed && r.same ? el('p', 'note', 'You already have exactly this.') : (() => { const b = button(r.installed ? 'Update' : 'Add', false, () => working(v, b, 'Adding…', async () => { const added = await api('/plugins/install', { method: 'POST', body: { source, plugin: plugin || '', check: r.check } }); if (v.live()) openPlugin(added, true); else refreshPlugins(); })); return b; })());
+}
+function pluginParts(s, p, review) {
+  if (p.skills.length) s.add(el('h3', '', 'What it teaches your agents'));
+  for (const k of p.skills) { if (!review) { const d = el('p'); d.append(el('b', '', k.name), ' ' + k.about); s.add(d); continue; }
+    const d = el('details'), h = el('summary'); h.append(el('b', '', k.name), ' ' + k.about); d.append(h, el('pre', '', k.text)); for (const f of k.files) d.append(el('p', 'note', f.name), el('pre', '', f.text)); s.add(d); }
+  if (p.apps.length) { const ul = el('ul', 'list'); s.add(el('h3', '', 'Apps it works with'), ul);
+    for (const a of p.apps) { const have = apps.find(x => a.id ? x.id === a.id && x.state !== 'not_added' : x.url === a.url), known = apps.find(x => x.id === a.id), li = el('li'), b = el('div', 'body'); b.append(a.name); li.append(b);
+      if (have) li.append(el('span', 'note', 'Connected')); else if (!review) li.append(button('Connect', true, () => known ? connectApp(known) : customApp(a))); ul.append(li); }
+    if (review) s.add(el('p', 'note', 'Adding the plugin connects none of these. You choose each one afterwards.')); }
+  if (p.skipped.length) { const ul = el('ul'); s.add(el('h3', '', 'What Heron leaves out'), ul); for (const x of p.skipped) ul.append(el('li', '', x)); }
+}
+function openPlugin(p, fresh) {
+  const s = sheet(fresh ? `${p.name} is added` : p.name, fresh ? 'Every agent knows these ways of working now, and uses one when your request fits.' : p.about);
+  pluginParts(s, p, false);
+  const flip = button(p.enabled ? 'Switch off' : 'Switch on', true, () => working(s, flip, 'Saving…', async () => { const now = await api(`/plugins/${p.id}/enabled`, { method: 'POST', body: { enabled: !p.enabled } }); if (s.live()) openPlugin(now); else refreshPlugins(); }));
+  const gone = button('Remove', true, () => { if (gone.dataset.sure) return working(s, gone, 'Removing…', async () => { await api('/plugins/' + p.id, { method: 'DELETE' }); if (s.live()) $('#sheet').close(); else refreshPlugins(); }); gone.dataset.sure = '1'; gone.textContent = `Remove ${p.name}`; });
+  const more = p.source && !fresh ? [button('Look for an update', true, () => reviewPlugin(p.source))] : [];
+  s.end(flip, gone, ...more);
+}
+$('#p-from').onsubmit = e => { e.preventDefault(); const v = $('#p-source').value.trim(); if (v) reviewPlugin(v); };
+
 async function loadUsage() {
   const u = await api('/usage'), b = u.budget, tiles = $('#u-tiles'); tiles.replaceChildren();
   const tile = (title, big, small, w) => { const t = el('div', 'tile'); t.append(el('h4', '', title), el('b', '', big), el('small', '', small));
