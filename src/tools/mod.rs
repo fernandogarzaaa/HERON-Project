@@ -184,6 +184,9 @@ impl Tool for FnTool {
 #[derive(Default)]
 pub struct ToolRegistry {
     tools: Vec<Arc<dyn Tool>>,
+    /// The apps the owner connected. Their tools come and go while HERON runs, so they are asked for
+    /// each time and never listed here.
+    apps: Option<Arc<crate::connect::Hub>>,
 }
 
 impl ToolRegistry {
@@ -213,7 +216,24 @@ impl ToolRegistry {
     }
 
     pub fn get(&self, name: &str) -> Option<Arc<dyn Tool>> {
-        self.tools.iter().find(|t| t.name() == name).cloned()
+        self.tools.iter().find(|t| t.name() == name).cloned().or_else(|| self.apps.as_ref()?.tool(name))
+    }
+
+    /// Let agents open the owner's connected apps.
+    pub fn connect_apps(&mut self, hub: Arc<crate::connect::Hub>) {
+        self.register(Arc::new(crate::connect::tool::OpenConnector(hub.clone())));
+        self.apps = Some(hub);
+    }
+
+    pub fn apps(&self) -> Option<&Arc<crate::connect::Hub>> {
+        self.apps.as_ref()
+    }
+
+    /// Every name a program may call: the registered tools, and those of the apps that are open.
+    pub fn callable_names(&self) -> Vec<String> {
+        let mut names = self.names();
+        names.extend(self.apps.iter().flat_map(|hub| hub.tool_names()));
+        names
     }
 
     pub fn names(&self) -> Vec<String> {
@@ -227,11 +247,13 @@ impl ToolRegistry {
 
     /// OpenAI-format tool definitions.
     pub fn schemas(&self) -> Vec<Value> {
-        self.tools
-            .iter()
-            .map(|t| json!({"type": "function", "function": {"name": t.name(), "description": t.description(), "parameters": t.parameters()}}))
-            .collect()
+        self.tools.iter().map(|t| tool_schema(t.as_ref())).collect()
     }
+}
+
+/// One tool as the model is shown it.
+pub fn tool_schema(tool: &dyn Tool) -> Value {
+    json!({"type": "function", "function": {"name": tool.name(), "description": tool.description(), "parameters": tool.parameters()}})
 }
 
 // ---- argument helpers ----

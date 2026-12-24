@@ -3,7 +3,8 @@ name = "heron"
 version = "0.4.1"
 edition = "2021"
 description = "Heron — a local-first, private, proactive personal AI agent"
-license = "Apache-2.0"
+license-file = "LICENSE"
+publish = false
 repository = "https://github.com/fernandogarzaaa/HERON-Project"
 
 [lib]
