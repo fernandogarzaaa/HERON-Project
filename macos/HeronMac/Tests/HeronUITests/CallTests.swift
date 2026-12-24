@@ -1,4 +1,6 @@
+import AppKit
 import HeronCore
+import SwiftUI
 import XCTest
 @testable import HeronUI
 
@@ -202,5 +204,41 @@ final class CallTests: XCTestCase {
         let body = CoreWire.utteranceBody(spoken, sessionID: nil, agent: nil)
         XCTAssertEqual(body["call"] as? Bool, true)
         XCTAssertEqual(body["interrupted"] as? Bool, true)
+    }
+
+    // MARK: Pictures
+
+    /// Writes pictures for a reviewer when `HERON_PROOF_DIR` names a folder, and skips without it.
+    func test_renderTheCall() async throws {
+        guard let path = ProcessInfo.processInfo.environment["HERON_PROOF_DIR"], !path.isEmpty else { throw XCTSkip("HERON_PROOF_DIR is not set") }
+        let dir = URL(fileURLWithPath: path, isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let phone = try await phone()
+        let mango = try await phone.preview.addAgent(name: "Mango")
+        await phone.model.settings.load()
+        await phone.model.startCall()
+        await waitUntil("the hello") { phone.preview.speakRequests.count == 2 && !phone.model.audio.isSpeaking }
+        phone.capture.hearSoFar("What's on my calendar")
+        await waitUntil("the caption") { phone.model.call.hearing == "What's on my calendar" }
+        try write(CallView(model: phone.model), "1-call-heron", size: WindowMinimum.main, to: dir)
+        try write(CallBar(model: phone.model), "2-bar", size: CGSize(width: 900, height: 48), to: dir)
+        phone.model.call.hangUp()
+        phone.speaker.holdPlayback()
+        await phone.model.startCall(with: mango)
+        await waitUntil("Mango's hello") { phone.model.audio.saying != nil }
+        try write(CallView(model: phone.model), "3-call-agent-speaking", size: WindowMinimum.main, to: dir)
+        phone.model.call.hangUp()
+    }
+
+    private func write(_ view: some View, _ name: String, size: CGSize, to dir: URL) throws {
+        for dark in [false, true] {
+            let theme = HeronTheme.resolve(theme: .dusk, accent: .system, isDark: dark)
+            let page = view.environment(\.colorScheme, dark ? .dark : .light).environment(\.heronTheme, theme).environment(\.heronSnapshotMode, true)
+                .frame(width: size.width, height: size.height).background(theme.window)
+            let rep = NSBitmapImageRep(cgImage: try Snapshot.renderHosted(page, size: size, dark: dark))
+            let png = try XCTUnwrap(rep.representation(using: .png, properties: [:]))
+            XCTAssertGreaterThan(png.count, 2_000, "it drew something")
+            try png.write(to: dir.appendingPathComponent("\(name)-\(dark ? "dark" : "light").png"))
+        }
     }
 }
