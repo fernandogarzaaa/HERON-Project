@@ -1,5 +1,5 @@
 import Foundation
-import HeronPush
+@testable import HeronPush
 import XCTest
 @testable import HeronPhone
 
