@@ -104,6 +104,35 @@ final class FirstRunGuideTests: XCTestCase {
         }
     }
 
+    // MARK: Buying
+
+    private nonisolated static func license(_ state: String, works: Bool) -> Data {
+        Data(#"{"state":"\#(state)","works":\#(works),"message":"Heron Pro costs $50, once, for Mac and iPhone, and you can get your money back for 30 days. Buy it to start your first job.","name":"Heron Pro","price":"$50","buy_url":"https://shop.example/heron","test":false,"source":null,"key_hint":null}"#.utf8)
+    }
+
+    func testTheFirstJobWaitsForThePurchaseAndOpensWithTheKey() async throws {
+        let (model, client, _) = try await makeModel()
+        XCTAssertFalse(model.firstJobNeedsPurchase, "nothing is known yet, so nothing is asked")
+        client.interceptLicense { request in
+            if case .activate = request { return Self.license("bought", works: true) }
+            return Self.license("to_buy", works: false)
+        }
+        await model.license.load()
+        XCTAssertTrue(model.firstJobNeedsPurchase)
+        model.license.key = "HERON-1"
+        await model.license.add()
+        XCTAssertFalse(model.firstJobNeedsPurchase)
+    }
+
+    func testNobodyIsAskedToBuyWhatAlreadyWorks() async throws {
+        for (state, works) in [("not_sold", true), ("early", true), ("bought", true), ("ended", true)] {
+            let (model, client, _) = try await makeModel()
+            client.interceptLicense { _ in Self.license(state, works: works) }
+            await model.license.load()
+            XCTAssertFalse(model.firstJobNeedsPurchase, state)
+        }
+    }
+
     // MARK: The first job
 
     func testAJobThatSavesAFileIsTheFirstCatch() async throws {
@@ -280,6 +309,16 @@ final class FirstRunGuideTests: XCTestCase {
         model.teams.key = "sk-proj-1"
         await model.teams.connectKey()
         try draw("3-key-works")
+        client.interceptLicense { _ in Self.license("to_buy", works: false) }
+        await model.license.load()
+        model.firstRun.step = .hello
+        try draw("1-hello-to-buy")
+        model.firstRun.step = .job
+        try draw("4-buy")
+        model.firstRun.step = .next
+        try draw("8-next-to-buy")
+        client.interceptLicense(nil)
+        await model.license.load()
         model.firstRun.step = .job
         try draw("4-jobs")
         model.firstJob.pick(.week)

@@ -22,6 +22,15 @@ public struct FirstRunView: View {
     private var store: FirstRunStore { model.firstRun }
     private var job: FirstJobStore { model.firstJob }
 
+    /// Buying comes right before the first job. A job that already runs or ended is never covered by it.
+    private var asksToBuy: Bool {
+        guard store.step == .job, model.firstJobNeedsPurchase else { return false }
+        switch job.phase {
+        case .choosing, .telling, .failed: return true
+        case .working, .caught, .answered, .refused, .parked: return false
+        }
+    }
+
     public var body: some View {
         ZStack(alignment: .trailing) {
             GuideLakeView(scene: scene, look: model.looks.shown.heron, covered: panelWidth + Spacing.s5 * 2)
@@ -48,6 +57,8 @@ public struct FirstRunView: View {
         .animation(Motion.animation(Motion.slow, reduceMotion: reduceMotion), value: job.phase)
         .animation(Motion.animation(Motion.slow, reduceMotion: reduceMotion), value: opened)
         .task { await model.looks.load() }
+        // Again once the core has started, and at each step: a purchase can end or come in at any time.
+        .task(id: "\(store.step.rawValue) \(store.notice != nil)") { await model.license.load() }
         .task(id: job.needsSettling) { await job.settle() }
         // The same question, in the same sheet, as everywhere else in the app.
         .sheet(item: Binding(get: { model.chat.liveApproval }, set: { _ in })) { request in
@@ -90,6 +101,8 @@ public struct FirstRunView: View {
         case .model:
             s.line = store.wantsAPIKey ? "One key opens the door." : "I need an AI to think with."
             s.mood = .thinking
+        case .job where asksToBuy:
+            s.line = "Then we can start."
         case .job:
             switch job.phase {
             case .choosing: s.line = "What shall I do first?"
@@ -117,7 +130,7 @@ public struct FirstRunView: View {
         case .hello: hello
         case .risks: loadingRisks
         case .model: connect
-        case .job: jobPage
+        case .job: if asksToBuy { buy } else { jobPage }
         case .next: next
         }
     }
@@ -137,6 +150,10 @@ public struct FirstRunView: View {
     private var hello: some View {
         VStack(alignment: .leading, spacing: Spacing.s5) {
             heading("Nice to meet you", "Heron does jobs for you on this Mac. In a few minutes you will have your first one finished.")
+            if model.firstJobNeedsPurchase, let license = model.license.license {
+                Text("Setting up and looking around is free. \(license.name) costs \(license.price), once, before your first job.")
+                    .foregroundStyle(theme.ink2).fixedSize(horizontal: false, vertical: true)
+            }
             VStack(alignment: .leading, spacing: Spacing.s2) {
                 SectionLabel("What should I call you?")
                 TextField("Your first name", text: Bindable(store).ownerName).textFieldStyle(.roundedBorder).controlSize(.large)
@@ -223,6 +240,21 @@ public struct FirstRunView: View {
             Button("Back") { store.useAnAppInstead() }.buttonStyle(HButtonStyle(.secondary))
             Spacer()
             Button("Continue") { store.continueWithKey() }.buttonStyle(HButtonStyle(.primary)).disabled(!model.hasWorkingKey)
+        }
+    }
+
+    // MARK: Buying
+
+    /// The same purchase and key box as Settings › General. Once the key is in, the jobs take this page's place.
+    private var buy: some View {
+        VStack(alignment: .leading, spacing: Spacing.s4) {
+            heading("Before your first job", "Buy on the web page that opens, then paste the key from your email here.")
+            LicenseSection(store: model.license)
+            HStack {
+                Button("Look around first") { Task { await store.continueToNext() } }.buttonStyle(HButtonStyle(.link))
+                Spacer()
+                if model.license.working { ProgressView().controlSize(.small).accessibilityLabel("Checking the key") }
+            }
         }
     }
 
@@ -375,6 +407,9 @@ public struct FirstRunView: View {
                     }
                 }
                 HStack {
+                    if model.firstJobNeedsPurchase, let license = model.license.license {
+                        Button("Buy \(license.name)…") { store.step = .job }.buttonStyle(HButtonStyle(.link))
+                    }
                     Spacer()
                     Button("Go to Heron") { Task { await model.finishFirstRun() } }.buttonStyle(HButtonStyle(.primary)).keyboardShortcut(.defaultAction)
                 }

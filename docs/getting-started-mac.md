@@ -76,7 +76,9 @@ The first time Heron opens, it takes you through five short steps.
    Limit what it may spend in Settings › Usage.
 4. **Your first job.** Pick one, or type your own: plan your week, make sense of
    a folder, or write a first draft. Heron shows what it does and asks before it
-   saves the result as a file in your working folder. You can skip this.
+   saves the result as a file in your working folder. You can skip this. Once
+   Heron is on sale, a page to buy it and add your key comes just before
+   ([license.md](license.md)). Until then you won't see that page.
 5. **What's next.** Connect email and calendar, pair your iPhone, dress Heron,
    or add a second bot. None is needed. What you leave stays on Today until you
    do it or put it away.
