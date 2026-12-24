@@ -1,8 +1,8 @@
 //! The text of a document, in blocks that know where they stand in it.
 //!
 //! PDFs and Office files come from anywhere, and their parsers are large. They run in a process of
-//! their own ([`read_apart`]) that is given the bytes on stdin and has a time limit, so a file that
-//! hangs, crashes or fills its memory costs that file only.
+//! their own ([`read_apart`]) that is given the bytes on stdin and has limits on its time and its
+//! memory, so a file that hangs, crashes or grows without end costs that file only.
 
 use serde::{Deserialize, Serialize};
 use std::io::{Cursor, Read, Write};
@@ -21,6 +21,8 @@ pub const MAX_DOCUMENT_BYTES: u64 = 40_000_000;
 const MAX_CHARS: usize = 3_000_000;
 /// The most an Office file may unpack to. A small file can hold gigabytes of zeros.
 const MAX_UNPACKED: u64 = 300_000_000;
+/// The most memory the reading process may use, in bytes.
+pub const CHILD_MEMORY: usize = 1_000_000_000;
 const CHILD_LIMIT: Duration = Duration::from_secs(60);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -319,11 +321,20 @@ fn unzip(bytes: &[u8]) -> Result<Zip<'_>, Unread> {
         return Err(Unread::Locked);
     }
     let mut zip = zip::ZipArchive::new(Cursor::new(bytes)).map_err(|_| Unread::Damaged)?;
-    let mut size = 0u64;
+    // Unpacked once to count, because the sizes a file declares can be wrong.
+    let mut room = MAX_UNPACKED;
     for i in 0..zip.len() {
-        size = size.saturating_add(zip.by_index_raw(i).map_err(|_| Unread::Damaged)?.size());
+        let Ok(mut entry) = zip.by_index(i) else { continue };
+        if entry.size() > room {
+            return Err(Unread::Damaged);
+        }
+        // An entry that breaks off is judged by the reader that needs it.
+        let mut buffer = [0u8; 64 * 1024];
+        while let Ok(n @ 1..) = entry.read(&mut buffer) {
+            room = room.checked_sub(n as u64).ok_or(Unread::Damaged)?;
+        }
     }
-    if size > MAX_UNPACKED { Err(Unread::Damaged) } else { Ok(zip) }
+    Ok(zip)
 }
 
 fn part(zip: &mut Zip, name: &str) -> Option<String> {

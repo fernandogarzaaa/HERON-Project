@@ -44,6 +44,13 @@ fn marks() -> &'static Regex {
     MARKS.get_or_init(|| Regex::new(r"(?i)([ \t]*)\[(f\d{1,6}(?:\s*[,;]\s*f?\d{1,6})*)\]").unwrap())
 }
 
+/// `[1]` that the model wrote itself, perhaps from a document, would look like one of the numbers
+/// Heron gives. It becomes `(1)`. The words of a link keep theirs.
+fn plain_numbers(text: &str) -> std::borrow::Cow<'_, str> {
+    static NUMBERS: OnceLock<Regex> = OnceLock::new();
+    NUMBERS.get_or_init(|| Regex::new(r"\\?\[(\d{1,6})\\?\](\(?)").unwrap()).replace_all(text, |m: &regex::Captures| if m[2].is_empty() { format!("({})", &m[1]) } else { m[0].to_string() })
+}
+
 /// Whether all of a text is one mark, in its brackets or without them.
 pub fn is_mark(text: &str) -> bool {
     text.trim().trim_matches(['[', ']']).strip_prefix(['f', 'F']).is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
@@ -85,7 +92,7 @@ pub fn cited(home: &Path, session: &str, text: &str) -> Option<(String, Vec<Sour
                 out.push_str(part);
                 continue;
             }
-            out.push_str(&marks().replace_all(part, |m: &regex::Captures| {
+            out.push_str(&marks().replace_all(&plain_numbers(part), |m: &regex::Captures| {
                 let numbers: Vec<usize> = m[2]
                     .split([',', ';'])
                     .filter_map(|n| n.trim().trim_start_matches(['f', 'F']).parse().ok())

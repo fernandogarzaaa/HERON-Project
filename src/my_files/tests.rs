@@ -127,6 +127,11 @@ fn an_answer_names_the_file_and_the_place() {
     assert_eq!(plain(&desk.cfg.home, "s1", "Hold it [f1]."), "Hold it [1].\n\nFrom your files:\n[1] Home/manual.pdf, page 2");
 
     // Code keeps its text, and so does a conversation that never saw a file.
+    assert_eq!(
+        desk.cited(r"The letter says [1] and \[1\], see [2](https://example.com). Hold it [f1].").unwrap().0,
+        "The letter says (1) and (1), see [2](https://example.com). Hold it [1].",
+        "a number Heron did not give never looks like a source"
+    );
     assert_eq!(desk.cited("Use `x[f1]` here [f1]\n```\na[f1]\n```\n").unwrap().0, "Use `x[f1]` here [1]\n```\na[f1]\n```\n");
     assert_eq!(cited(&desk.cfg.home, "another", "See [f1]."), None);
 

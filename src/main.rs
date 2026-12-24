@@ -15,6 +15,10 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
+/// Counts only in the process that reads a document.
+#[global_allocator]
+static MEMORY: heron::memory_cap::Capped = heron::memory_cap::Capped::new();
+
 #[derive(Parser)]
 #[command(name = "heron", version, about = "Heron — a local-first personal AI agent", long_about = None)]
 struct Cli {
@@ -1430,6 +1434,7 @@ async fn real_main() -> Result<()> {
     let cli = Cli::parse();
     // Before the settings are read: it handles a file from anywhere and needs none of them.
     if let Some(Cmd::ReadDocument { kind }) = &cli.command {
+        MEMORY.limit(heron::my_files::extract::CHILD_MEMORY);
         return heron::my_files::extract::child_main(kind);
     }
     let mut cfg = Config::load()?.with_cli_overrides(cli.mode.as_deref(), cli.model.as_deref())?;
