@@ -110,6 +110,8 @@ mod ask_rules_api;
 mod intelligence_api;
 mod memory_review_api;
 mod persona_api;
+mod apps_api;
+mod plugins_api;
 mod recipes_api;
 type S = State<Arc<ServerState>>;
 type ApiResult = std::result::Result<Json<Value>, ApiError>;
@@ -184,6 +186,8 @@ fn build(app: Arc<App>, token: String, loopback_only: bool, http: crate::oauth::
         .merge(watchers::routes())
         .merge(observe::routes())
         .merge(connectors::routes())
+        .merge(apps_api::routes())
+        .merge(plugins_api::routes())
         .merge(voice::routes())
         .merge(approvals::routes())
         .merge(channels::routes())
@@ -200,6 +204,7 @@ fn build(app: Arc<App>, token: String, loopback_only: bool, http: crate::oauth::
         .route("/", get(|| async { ([(header::CACHE_CONTROL, "no-store"), (header::HeaderName::from_static("content-security-policy"), "default-src 'self'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'")], Html(INDEX_HTML)) }))
         // OAuth provider redirects cannot carry Heron\'s API bearer token; the callback is
         // authenticated by an unguessable, single-use state and a loopback Host check.
+        .route("/oauth/callback/connector", get(apps_api::callback))
         .route("/oauth/callback/{provider}", get(oauth::oauth_callback))
         .route("/hooks/{name}", post(schedules::trigger_hook))
         .nest("/api", api)
