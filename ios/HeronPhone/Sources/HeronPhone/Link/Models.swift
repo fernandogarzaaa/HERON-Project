@@ -10,10 +10,18 @@ public struct Hello: Decodable, Equatable, Sendable {
     public var ready: Bool
     /// Where notifications go through. Nil when the computer sends none.
     public var pushRelay: URL?
+    /// Whether this phone's signed yes counts at the computer.
+    public var approving: Approving?
     /// The companies whose AI reads what is written here. Nil from a computer too old to say.
     public var ai: [String]?
     /// The way in when none of the addresses answers.
     public var relay: Relay?
+}
+
+/// How far the owner is with letting this phone allow things. `waiting` is for six digits to be typed at the computer.
+public enum Approving: String, Decodable, Sendable {
+    case off, waiting, on
+    public init(from decoder: Decoder) throws { self = Approving(rawValue: try decoder.singleValueContainer().decode(String.self)) ?? .off }
 }
 
 /// A server that carries the phone's sealed connection to the computer. It can't read it.
@@ -184,8 +192,10 @@ public struct Need: Decodable, Equatable, Identifiable, Sendable {
     /// Heron read something from outside before asking.
     public var tainted: Bool
     public var sessionId: String
-    /// The computer decides what a phone may allow. Anything else is allowed at the computer.
+    /// A small thing the computer lets a phone allow as it is.
     public var phoneMayAllow: Bool
+    /// The computer takes a yes that the owner signed with their face.
+    public var phoneMaySign = false
 
     public var id: String {
         switch kind {
@@ -194,11 +204,11 @@ public struct Need: Decodable, Equatable, Identifiable, Sendable {
         }
     }
 
-    enum CodingKeys: String, CodingKey { case id, tool, summary, detail, tainted, sessionId, phoneMayAllow }
+    enum CodingKeys: String, CodingKey { case id, tool, summary, detail, tainted, sessionId, phoneMayAllow, phoneMaySign }
 
-    public init(kind: Kind, tool: String, summary: String, detail: String = "", tainted: Bool = false, sessionId: String = "", phoneMayAllow: Bool) {
+    public init(kind: Kind, tool: String, summary: String, detail: String = "", tainted: Bool = false, sessionId: String = "", phoneMayAllow: Bool, phoneMaySign: Bool = false) {
         (self.kind, self.tool, self.summary, self.detail) = (kind, tool, summary, detail)
-        (self.tainted, self.sessionId, self.phoneMayAllow) = (tainted, sessionId, phoneMayAllow)
+        (self.tainted, self.sessionId, self.phoneMayAllow, self.phoneMaySign) = (tainted, sessionId, phoneMayAllow, phoneMaySign)
     }
 
     public init(from decoder: Decoder) throws {
@@ -210,6 +220,7 @@ public struct Need: Decodable, Equatable, Identifiable, Sendable {
         tainted = try c.decode(Bool.self, forKey: .tainted)
         sessionId = try c.decodeIfPresent(String.self, forKey: .sessionId) ?? ""
         phoneMayAllow = try c.decodeIfPresent(Bool.self, forKey: .phoneMayAllow) ?? false
+        phoneMaySign = try c.decodeIfPresent(Bool.self, forKey: .phoneMaySign) ?? false
     }
 
     /// What is asked, in plain words. `who` is the agent that asks.
@@ -241,6 +252,7 @@ public struct HeronEvent: Decodable, Equatable, Sendable {
     /// On a call, who took what was said.
     public var agentId: String?
     public var ok: Bool?
+    public var approving: Approving?
 
     public init(_ type: String, seq: Int? = nil, session: String? = nil, text: String? = nil, name: String? = nil, summary: String? = nil) {
         (self.type, self.seq, sessionId, self.text, self.name, self.summary) = (type, seq, session, text, name, summary)

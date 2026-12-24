@@ -62,6 +62,10 @@ public final class PhoneModel {
     /// What went wrong last, for the screen to say.
     public var problem: String?
 
+    /// Whether this phone's signed yes counts at the chosen computer.
+    public private(set) var approving = Approving.off
+    /// The six digits to type at the computer, while it waits for them.
+    public private(set) var digits: String?
     /// The companies whose AI reads along at the chosen computer. Nil until it said so.
     private var ai: [String]?
     private var allowedAI: Set<String> = []
@@ -69,7 +73,7 @@ public final class PhoneModel {
     public var asksAI = false
 
     @ObservationIgnored private let vault: any ComputerVault
-    @ObservationIgnored private let approvals: any ApproveKeys
+    @ObservationIgnored private let signer: any Signer
     @ObservationIgnored private let settings: UserDefaults
     @ObservationIgnored private var knowsFinished = false
     /// Conversations started from the lake, and who works in them.
@@ -88,9 +92,9 @@ public final class PhoneModel {
     /// The computers that know how to notify this phone, since the app started.
     @ObservationIgnored private var enrolled: Set<String> = []
 
-    public init(vault: any ComputerVault = KeychainVault(), pushKeys: any PushKeys = KeychainPushKeys(), approvals: any ApproveKeys = KeychainApproveKeys(), settings: UserDefaults = .standard,
+    public init(vault: any ComputerVault = KeychainVault(), pushKeys: any PushKeys = KeychainPushKeys(), signer: any Signer = EnclaveSigner(), settings: UserDefaults = .standard,
                 register: @escaping @Sendable (URL, String) async throws -> String = PushRelay.register, connect: @escaping @Sendable (Computer) -> any HeronLink = { ComputerLink($0) }) {
-        (self.vault, self.pushKeys, self.approvals, self.settings) = (vault, pushKeys, approvals, settings)
+        (self.vault, self.pushKeys, self.signer, self.settings) = (vault, pushKeys, signer, settings)
         (self.register, self.connect) = (register, connect)
         do { computers = try vault.load() } catch { problem = Self.describe(error) }
         if let first = computers.first { choose(first.id) }
@@ -106,14 +110,12 @@ public final class PhoneModel {
     // MARK: Computers
 
     public func pair(_ code: PairLink, phoneName: String) async throws {
-        let made = try await ComputerLink.pair(code, phoneName: phoneName)
-        if let secret = made.approval { try approvals.save(secret, for: made.computer.id) }
-        try keep(made.computer)
+        try keep(try await ComputerLink.pair(code, phoneName: phoneName))
     }
 
     /// Save a newly paired computer and switch to it. One paired again replaces its old self.
     func keep(_ made: Computer) throws {
-        for old in computers where old.fingerprint == made.fingerprint && old.id != made.id { approvals.forget(old.id) }
+        for old in computers where old.fingerprint == made.fingerprint && old.id != made.id { signer.forget(old.id) }
         let list = [made] + computers.filter { $0.fingerprint != made.fingerprint }
         try vault.save(list)
         computers = list
@@ -132,6 +134,7 @@ public final class PhoneModel {
         (status, today, workers, conversations, needs, answering) = (.connecting, Today(), [], [], [], [])
         (openID, transcript, sending, live, lastSeq, pushRelay) = (nil, nil, nil, [:], nil, nil)
         (finished, knowsFinished, looks, steps, catches, reply, given) = (Finished(), false, [:], [:], [], nil, [:])
+        (approving, digits) = (.off, nil)
         (ai, asksAI, allowedAI) = (nil, false, Set(settings.stringArray(forKey: Self.aiKey(id)) ?? []))
     }
 
@@ -146,7 +149,7 @@ public final class PhoneModel {
             }
             computers = left
             pushKeys.forget(id)
-            approvals.forget(id)
+            signer.forget(id)
             settings.removeObject(forKey: Self.aiKey(id))
             enrolled.remove(id)
             // Without this it would go on sending what this phone can no longer read.
@@ -202,6 +205,7 @@ public final class PhoneModel {
             await refresh()
             status = .awake
             pushRelay = hello.pushRelay
+            follow(hello.approving ?? .off)
             ai = hello.ai ?? ["the AI your computer uses"]
             if !aiToAllow.isEmpty { asksAI = true }
             Task { await enrol() }
@@ -336,6 +340,9 @@ public final class PhoneModel {
         case "approval", "approval_resolved", "approval_parked":
             await loadNeeds()
             await loadWorkers()
+        case "phone_approving":
+            follow(event.approving ?? .off)
+            await loadNeeds()
         case "error":
             if id == openID { problem = event.message ?? "Heron could not finish this reply." }
         case "run_end":
@@ -468,19 +475,63 @@ public final class PhoneModel {
 
     // MARK: Answering
 
-    /// Answer something Heron stopped at. A yes needs a secret that the phone gives out only for the owner's face, finger or passcode.
-    public func answer(_ need: Need, allow: Bool) async {
+    private func follow(_ now: Approving) {
+        approving = now
+        if now != .waiting { digits = nil }
+        guard now == .waiting, digits == nil, let computer = computers.first(where: { $0.id == chosen }) else { return }
+        digits = signer.publicKey(for: computer.id).map { SigningKey.digits(publicKey: $0, computer: computer) }
+    }
+
+    /// Whether this phone can sign with a face or a finger at all.
+    public var canSign: Bool { !isDemo && signer.isAvailable }
+
+    /// Make a key that only the owner's face can use, and offer it to the computer. The owner then types `digits` there.
+    public func startApproving() async {
+        guard let link, let computer = computers.first(where: { $0.id == chosen }) else { return }
+        do {
+            guard let key = try await signer.make(for: computer) else { return }
+            try await link.offer(key)
+            guard isCurrent(link) else { return }
+            (approving, digits) = (.waiting, SigningKey.digits(publicKey: key.publicKey, computer: computer))
+        } catch { if isCurrent(link) { problem = Self.describe(error) } }
+    }
+
+    /// The exact action behind a need, as the computer will run it. What is shown before a signed yes is this and nothing else.
+    public func card(for need: Need) async -> ApprovalCard? {
+        guard let link else { return nil }
+        do { return try await link.card(for: need) } catch {
+            if isCurrent(link) { problem = Self.describe(error) }
+            await loadNeeds()
+            return nil
+        }
+    }
+
+    /// Say yes to exactly what a card shows. The signature itself brings up Face ID. True when the computer took it.
+    public func allow(_ need: Need, _ card: ApprovalCard) async -> Bool {
+        guard let link, let chosen, !answering.contains(need.id) else { return false }
+        answering.insert(need.id)
+        defer { answering.remove(need.id) }
+        var taken = false
+        do {
+            guard let signature = try await signer.sign(card.message, for: chosen, why: card.reason) else { return false }
+            try await link.allow(card, signature: signature)
+            taken = true
+            if isCurrent(link) { needs.removeAll { $0.id == need.id } }
+        } catch { if isCurrent(link) { problem = Self.describe(error) } }
+        await loadNeeds()
+        return taken
+    }
+
+    /// Say no, or yes to a small thing the computer lets a phone allow as it is. A yes asks for the owner first; `confirm` does that.
+    public func answer(_ need: Need, allow: Bool, confirm: () async -> Bool = { true }) async {
         guard let link, !answering.contains(need.id), !allow || need.phoneMayAllow else { return }
         answering.insert(need.id)
         defer { answering.remove(need.id) }
+        if allow {
+            guard await confirm() else { return }
+        }
         do {
-            var secret: String?
-            // The demo has nothing to protect, and may run on a phone without a passcode.
-            if allow, !isDemo, let chosen {
-                secret = try await approvals.read(for: chosen, why: need.title(who: who(need)))
-                guard secret != nil else { return }
-            }
-            try await link.answer(need, allow: allow, approval: secret)
+            try await link.answer(need, allow: allow)
             if isCurrent(link) { needs.removeAll { $0.id == need.id } }
         } catch { if isCurrent(link) { problem = Self.describe(error) } }
         await loadNeeds()

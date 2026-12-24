@@ -75,9 +75,13 @@ public actor DemoLink: HeronLink {
         return Fitting(look: made, note: "The demo has no AI, so this look is a surprise.")
     }
 
+    public func offer(_ key: SigningKey) {}
+    public func card(for need: Need) throws -> ApprovalCard { throw LinkError.refused("The demo has nothing to sign.") }
+    public func allow(_ card: ApprovalCard, signature: Data) {}
+
     public func speak(_ text: String, agent: String) -> Data? { nil }
 
-    public func answer(_ need: Need, allow: Bool, approval: String?) {
+    public func answer(_ need: Need, allow: Bool) {
         asks.removeAll { $0.id == need.id }
         let id = need.sessionId
         guard allow else { return say(id, "All right, I left it alone.") }

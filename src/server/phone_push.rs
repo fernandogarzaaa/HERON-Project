@@ -256,7 +256,7 @@ mod tests {
             c.server.push_relay = Some(r.into());
             relay(&c).is_some()
         };
-        assert!(relay(&Config::default()).is_none());
+        assert_eq!(relay(&Config::default()).unwrap().host_str(), Some("heron-relay.heronpro.workers.dev"));
         assert_eq!([with("https://push.example.com"), with("http://127.0.0.1:9"), with("http://push.example.com"), with("push.example.com")], [true, true, false, false]);
     }
 }

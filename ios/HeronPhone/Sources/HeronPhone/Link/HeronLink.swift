@@ -9,8 +9,13 @@ public protocol HeronLink: Sendable {
     func conversations() async throws -> [Conversation]
     func transcript(_ id: String) async throws -> Transcript
     func needs() async throws -> [Need]
-    /// `approval` is the secret that a yes needs. The Keychain gives it out for the owner's face only.
-    func answer(_ need: Need, allow: Bool, approval: String?) async throws
+    func answer(_ need: Need, allow: Bool) async throws
+    /// Offer the computer the key this phone will sign with. It counts once the six digits are typed there.
+    func offer(_ key: SigningKey) async throws
+    /// The exact action behind a need, to show and to sign.
+    func card(for need: Need) async throws -> ApprovalCard
+    /// Send the signed yes. It works once.
+    func allow(_ card: ApprovalCard, signature: Data) async throws
     func finished() async throws -> Finished
     /// How every agent looks, by id.
     func looks() async throws -> [String: AgentLook]
@@ -82,11 +87,11 @@ public actor ComputerLink: HeronLink {
 
     // MARK: Pairing
 
-    private struct Paired: Decodable { var id: String; var key: String; var computer: String; var approveKey: String?; var relay: Relay? }
+    private struct Paired: Decodable { var id: String; var key: String; var computer: String; var relay: Relay? }
     private struct Refusal: Decodable { var error: String? }
 
-    /// Trade the scanned code for two keys of this phone's own: one to talk to the computer, and one that a yes needs.
-    public static func pair(_ link: PairLink, phoneName: String) async throws -> (computer: Computer, approval: String?) {
+    /// Trade the scanned code for a key of this phone's own.
+    public static func pair(_ link: PairLink, phoneName: String) async throws -> Computer {
         let session = session(link.fingerprint)
         defer { session.finishTasksAndInvalidate() }
         // The code works once, so it goes to one address that is known to answer.
@@ -96,20 +101,18 @@ public actor ComputerLink: HeronLink {
         let body = try JSONEncoder().encode(["code": link.code, "name": phoneName])
         let data = try await fetch(request(host, "/pair", key: "", body: body), session)
         let made = try Wire.decode(Paired.self, data)
-        let computer = Computer(id: made.id, name: made.computer, hosts: link.hosts, port: link.port, fingerprint: link.fingerprint, key: made.key, relay: made.relay)
-        return (computer, made.approveKey)
+        return Computer(id: made.id, name: made.computer, hosts: link.hosts, port: link.port, fingerprint: link.fingerprint, key: made.key, relay: made.relay)
     }
 
     // MARK: Requests
 
-    static func request(_ address: Address, _ path: String, query: [URLQueryItem] = [], method: String? = nil, key: String, approval: String? = nil, body: Data? = nil) -> URLRequest {
+    static func request(_ address: Address, _ path: String, query: [URLQueryItem] = [], method: String? = nil, key: String, body: Data? = nil) -> URLRequest {
         var parts = URLComponents()
         (parts.scheme, parts.host, parts.port, parts.path) = ("https", address.host, address.port, "/api" + path)
         if !query.isEmpty { parts.queryItems = query }
         // Hosts are checked when a link is read and when the computer sends new ones.
         var request = URLRequest(url: parts.url ?? URL(string: "https://invalid.invalid")!)
         if !key.isEmpty { request.setValue(key, forHTTPHeaderField: "x-heron-token") }
-        if let approval { request.setValue(approval, forHTTPHeaderField: "x-heron-approve") }
         if let body {
             request.httpMethod = "POST"
             request.httpBody = body
@@ -159,7 +162,7 @@ public actor ComputerLink: HeronLink {
         let why = (try? Wire.decode(Refusal.self, body))?.error
         switch status {
         case 401: throw LinkError.notPaired(why ?? "This phone is not paired with this computer.")
-        case 409: throw LinkError.busy
+        case 409: throw response.url?.path == "/api/chat" ? LinkError.busy : LinkError.refused(why ?? "This changed. Look at it again.")
         case 428: throw LinkError.refused("Open Heron on your computer and read its notice first.")
         default: throw LinkError.refused(why ?? "Your computer answered with an error (\(status)).")
         }
@@ -175,8 +178,8 @@ public actor ComputerLink: HeronLink {
         return data
     }
 
-    private func call(_ path: String, approval: String? = nil, body: Data? = nil) async throws -> Data {
-        let request = Self.request(try await address(), path, key: computer.key, approval: approval, body: body)
+    private func call(_ path: String, body: Data? = nil) async throws -> Data {
+        let request = Self.request(try await address(), path, key: computer.key, body: body)
         do { return try await Self.fetch(request, session) } catch LinkError.unreachable {
             // The phone may have changed networks. Only a question is safe to ask twice.
             good = nil
@@ -203,10 +206,10 @@ public actor ComputerLink: HeronLink {
         return try await live + parked
     }
 
-    public func answer(_ need: Need, allow: Bool, approval: String?) async throws {
+    public func answer(_ need: Need, allow: Bool) async throws {
         switch need.kind {
-        case .live(let id): _ = try await call("/approve", approval: approval, body: JSONEncoder().encode(["id": id, "decision": allow ? "once" : "deny"]))
-        case .parked(let id): _ = try await call("/approvals/\(id)", approval: approval, body: JSONEncoder().encode(["action": allow ? "approve" : "dismiss"]))
+        case .live(let id): _ = try await call("/approve", body: JSONEncoder().encode(["id": id, "decision": allow ? "once" : "deny"]))
+        case .parked(let id): _ = try await call("/approvals/\(id)", body: JSONEncoder().encode(["action": allow ? "approve" : "dismiss"]))
         }
     }
 
@@ -219,6 +222,27 @@ public actor ComputerLink: HeronLink {
             if let id = event.sessionId { return id }
         }
         throw LinkError.unreachable
+    }
+
+    public func offer(_ key: SigningKey) async throws {
+        _ = try await call("/phone/approve-key", body: JSONEncoder().encode(["public": key.publicKey.base64EncodedString(), "proof": key.proof.base64EncodedString()]))
+    }
+
+    private struct LiveAsk: Encodable { var kind = "live"; var id: String }
+    private struct ParkedAsk: Encodable { var kind = "parked"; var id: Int }
+    private struct Answered: Decodable { var card: Data }
+
+    public func card(for need: Need) async throws -> ApprovalCard {
+        let body = switch need.kind {
+        case .live(let id): try JSONEncoder().encode(LiveAsk(id: id))
+        case .parked(let id): try JSONEncoder().encode(ParkedAsk(id: id))
+        }
+        let bytes = try Wire.decode(Answered.self, try await call("/approvals/ask-yes", body: body)).card
+        return try ApprovalCard(bytes, for: need, computer: computer.fingerprint, phone: computer.id)
+    }
+
+    public func allow(_ card: ApprovalCard, signature: Data) async throws {
+        _ = try await call("/approvals/yes", body: JSONEncoder().encode(["nonce": card.nonce, "signature": signature.base64EncodedString()]))
     }
 
     public func finished() async throws -> Finished { try await get(Finished.self, "/jobs/finished") }

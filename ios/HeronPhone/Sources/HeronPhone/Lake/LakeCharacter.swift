@@ -4,7 +4,9 @@ import SceneKit
 
 /// What someone on the lake is doing.
 enum LakeMood: Equatable, Sendable {
-    case idle, listening, thinking, working, waiting, talking, cheering, waving, asleep, upset
+    case idle, listening, thinking, working, fishing, waiting, talking, asleep, upset
+    /// The computer can't be reached, so nobody knows.
+    case away
 }
 
 /// Someone who lives on the lake. This is the one file that knows how a character is drawn.
@@ -12,24 +14,31 @@ enum LakeMood: Equatable, Sendable {
 final class LakeCharacter {
     /// The feet are at its origin and it faces +z.
     let root = SCNNode()
-    let look: AgentLook
-    private let body: OfficeCharacter
+    private let body: AvatarCharacter
     private let page = LakeProps.page()
-    private(set) var mood = LakeMood.idle
-    private var since: Float = 0
-    /// When the dive for a finished page began.
-    private var diveAt: Float?
-    private var hasHit = false
+    private var mood = LakeMood.idle
+    private var since: Float = 0, time: Float = 0
     /// The water breaks under the dive.
     var onSplash: (() -> Void)?
 
-    init(_ look: AgentLook, night: Bool) {
-        self.look = look
-        body = OfficeCharacter(look, night: night)
-        root.addChildNode(body.root)
+    /// `rich` draws every feather, for the one closest to the camera.
+    init(_ look: AgentLook, rich: Bool) {
+        body = AvatarCharacter(look: look, light: !rich)
+        root.addChildNode(body.node)
         page.isHidden = true
-        page.simdPosition = SIMD3(0, 0.62, 0.36)
-        body.root.addChildNode(page)
+        page.simdPosition = SIMD3(0, 0.55, 0.42)
+        root.addChildNode(page)
+        body.onMoment = { [weak self] moment in
+            guard let self, moment == .splash else { return }
+            self.page.isHidden = false
+            self.onSplash?()
+        }
+    }
+
+    /// A new look grows in its place with a small pop.
+    var look: AgentLook {
+        get { body.look }
+        set { body.look = newValue }
     }
 
     var holdsPage: Bool {
@@ -37,63 +46,41 @@ final class LakeCharacter {
         set { page.isHidden = !newValue }
     }
 
-    func show(_ mood: LakeMood, at time: Float) {
+    func show(_ mood: LakeMood) {
         guard mood != self.mood else { return }
         (self.mood, since) = (mood, time)
     }
 
     /// Plunge into the water, and come up with a page.
-    func dive(at time: Float, still: Bool) {
-        if still { holdsPage = true } else { (diveAt, hasHit) = (time, false) }
+    func dive(still: Bool) {
+        if still { holdsPage = true } else { body.react(.plunge) }
     }
 
-    func step(time: Float, dt: Float, still: Bool, mouth: AvatarMouth?) {
-        var pose = pose(for: time - since)
-        var lean: Float = 0, up: Float = 0, turn: Float = 0
-        if let start = diveAt {
-            let m = time - start
-            // A look at the water, the plunge, up again, and joy.
-            if m < 0.55 {
-                (pose, lean, turn) = (.think, -0.12 * ease(m / 0.4), -0.9 * ease(m / 0.5))
-            } else if m < 1.05 {
-                let f = ease((m - 0.55) / 0.3)
-                (pose, lean, up, turn) = (.cheer, -0.12 + 1.35 * f, -0.18 * f, -0.9)
-            } else if m < 1.55 {
-                let f = ease((m - 1.05) / 0.45)
-                (pose, lean, up, turn) = (.cheer, 1.23 * (1 - f), -0.18 * (1 - f), -0.9 * (1 - f))
-            } else if m < 4 {
-                pose = .cheer
-            } else {
-                diveAt = nil
-            }
-            if m > 0.86, !hasHit {
-                hasHit = true
-                holdsPage = true
-                onSplash?()
-            }
-        }
-        body.root.simdOrientation = simd_quatf(angle: turn, axis: SIMD3(0, 1, 0)) * simd_quatf(angle: lean, axis: SIMD3(1, 0, 0))
-        body.root.simdPosition = SIMD3(0, up, 0)
-        body.step(pose, seated: false, time: time, dt: dt, still: still, mouth: mouth)
+    func celebrate() { body.react(.celebrate) }
+    func greet() { body.react(.wave) }
+
+    /// `voice` is what its mouth follows on a call. `eye` is where the camera is, as a turn from straight ahead.
+    func step(_ dt: Float, still: Bool, voice: (any AvatarVoice)?, eye: Float?, at clock: CFTimeInterval) {
+        time += dt
+        body.voice = voice
+        body.eye = eye
+        body.state = state
+        body.step(dt, still: still, at: clock)
     }
 
-    private func ease(_ x: Float) -> Float {
-        let c = max(0, min(1, x))
-        return c * c * (3 - 2 * c)
-    }
-
-    private func pose(for age: Float) -> OfficePose {
+    private var state: AvatarCharacter.State {
         switch mood {
-        case .idle: .stand
-        case .listening: .listen
-        case .thinking: .think
-        case .working: .type
+        case .idle: .idle
+        case .listening: .listening
+        case .thinking: .thinking
+        case .working: .working
+        case .fishing: .fishing
         // A wave now and then, not all the time.
-        case .waiting: age.truncatingRemainder(dividingBy: 7) < 1.9 ? .wave : .stand
-        case .talking: .talk
-        case .cheering: .cheer
-        case .waving: .wave
-        case .asleep, .upset: .slump
+        case .waiting: (time - since).truncatingRemainder(dividingBy: 7) < 2 ? .waiting : .listening
+        case .talking: .speaking
+        case .asleep: .sleeping
+        case .upset: .error
+        case .away: .unreachable
         }
     }
 }
