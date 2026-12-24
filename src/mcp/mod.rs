@@ -437,29 +437,10 @@ impl Tool for McpTool {
 }
 
 /// A call as the owner is asked about it: whose tool, which one, and everything it would be sent.
-/// Short values come first, so that who gets a message is not below the message. Nothing is left out,
-/// and a value cannot pass for a line of the card: its own lines are indented.
+/// Short values come first, so that who gets a message is not below the message. Text too long for any
+/// screen says how much is missing, and a value cannot pass for a line of the card: its own lines are indented.
 pub(crate) fn call_card(whose: &str, tool: &str, args: &Value) -> String {
-    let mut lines = vec![plain_line(whose), format!("Tool: {}", plain_line(tool))];
-    let Some(fields) = args.as_object() else {
-        return format!("{}\n\n{args}", lines.join("\n"));
-    };
-    lines.push(String::new());
-    let mut shown: Vec<(&String, String)> = fields
-        .iter()
-        .map(|(name, value)| (name, value.as_str().map_or_else(|| serde_json::to_string_pretty(value).unwrap_or_default(), str::to_string)))
-        .collect();
-    shown.sort_by_key(|(_, value)| value.len());
-    for (name, value) in shown {
-        let name = plain_line(name);
-        if value.len() <= 200 && !value.contains(['\n', '\r', '\u{2028}', '\u{2029}']) {
-            lines.push(format!("{name}: {value}"));
-        } else {
-            lines.push(format!("{name} ({} characters):", value.chars().count()));
-            lines.extend(value.split(['\n', '\r', '\u{2028}', '\u{2029}']).map(|line| format!("    {line}")));
-        }
-    }
-    lines.join("\n")
+    format!("{}\nTool: {}\n\n{}", plain_line(whose), plain_line(tool), crate::tools::card::fields(args))
 }
 
 pub(crate) fn sanitize(s: &str) -> String {

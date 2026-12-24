@@ -14,8 +14,8 @@ final class DemoVoicesTests: XCTestCase {
 
     /// A line changed in the demo without a new recording would fall back to the phone's own voice.
     func test_theDemoSpeaksItsOwnAnswers() async throws {
-        let demo = DemoLink()
-        for worker in await demo.workers() {
+        let demo: any HeronLink = DemoLink()
+        for worker in try await demo.workers() {
             for sentence in SentenceSplitter.split("Hi, it's \(worker.name). I'm listening.") {
                 let sound = try await demo.speak(sentence, agent: worker.id)
                 XCTAssertNotNil(sound, sentence)
