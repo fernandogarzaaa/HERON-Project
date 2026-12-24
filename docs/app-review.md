@@ -11,8 +11,8 @@ October 16, 2026. Read them again when that date on Apple's page changes.
 - [ ] 2.4.1 The build ran on an iPad too. Reviewers often use one, also for iPhone apps.
 - [ ] 2.1 A video of pairing with a Mac and of a yes with Face ID is linked in the notes for the reviewer. The demo can't show these two.
 - [ ] 2.1 The notes for the reviewer below match the build, and the contact's phone number and email are right.
-- [ ] 2.3 The description, pictures and keywords show only what this build does, with no price in the pictures.
-- [ ] 3.1.3(b) If Heron is on sale anywhere, the app offers the same purchase inside it. If it is not on sale yet, nothing in the app or its texts speaks of buying.
+- [ ] 2.3 The description, pictures and keywords show only what this build does.
+- [ ] 2.3 Heron is free on the Mac and the iPhone. The price is set to free, and no text, picture or linked page names a price.
 - [ ] 5.1.1 The privacy answers in App Store Connect match PrivacyInfo.xcprivacy and docs/privacy.html.
 - [ ] 2.3.6 The age questions are answered as below, and the age is set to 16+ or higher.
 - [ ] 5.2.1 A lawyer has looked at the name, or its owner accepts the risk.
@@ -23,7 +23,8 @@ October 16, 2026. Read them again when that date on Apple's page changes.
 
 ## Notes for the reviewer
 
-> Heron Pro is a companion to the Heron assistant that runs on the user's own Mac. There is no account and no sign-in.
+> Heron Pro is a companion to the Heron assistant that runs on the user's own Mac. Both are free, and nothing is sold
+> in the app or outside it. There is no account and no sign-in.
 >
 > To review it without a Mac, tap "Look around first" on the first screen. This opens a built-in demo with made-up
 > data. Nothing leaves the phone. In it you can tap a character to see its job, answer the question that waits
@@ -64,7 +65,7 @@ messages and mail from their own computer, and answers from the AI they chose.
 | Sexual content or nudity | Infrequent | The same |
 | Graphic sexual content, graphic violence, cartoon violence | None | Not offered |
 | Dating and relationships | No | The agents are for work, not a romantic companion |
-| Gambling, simulated gambling, loot boxes, contests | None | Hats are earned with finished jobs and never sold |
+| Gambling, simulated gambling, loot boxes, contests | None | Hats are earned with finished jobs, and nothing is sold |
 
 By Apple's table these answers give 13+. Set it to 16+ by hand: the owner chooses the AI, so its answers can't be
 filtered by the app. The privacy page says Heron is not for children under 13.

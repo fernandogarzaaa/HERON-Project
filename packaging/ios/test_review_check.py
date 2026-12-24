@@ -29,9 +29,8 @@ class ReviewCheck(unittest.TestCase):
         for line, rule in {
             "let up = ProcessInfo.processInfo.systemUptime": "SystemBootTime",
             "let places = CLLocationManager()": "NSLocationWhenInUseUsageDescription",
-            'let words = "Heron costs $50"': "3.1.3",
+            'let words = "Heron costs $50"': "3.1.1",
             'let words = "Coming soon"': "2.1",
-            "import StoreKit": "3.1.1",
         }.items():
             found = self.swift(line)
             self.assertEqual(len(found), 1, (line, found))

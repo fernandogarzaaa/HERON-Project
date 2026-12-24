@@ -352,7 +352,7 @@ public final class PhoneModel {
             follow(event.approving ?? .off)
             await loadNeeds()
         case "error":
-            if id == openID { problem = event.problem ?? "Heron could not finish this reply." }
+            if id == openID { problem = event.message ?? "Heron could not finish this reply." }
         case "run_end":
             if id == openID { await load(id) }
             live[id] = nil
