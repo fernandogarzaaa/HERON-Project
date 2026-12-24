@@ -1780,11 +1780,9 @@ impl App {
         status
     }
 
-    async fn job_work(&self, job: &crate::store::Schedule, run: Option<i64>, event: Option<String>, attended: bool) -> RunStatus {
-        // Checked before anything is written: no session row, no run record.
-        if self.refuse_before_notice(job) {
-            return RunStatus::RiskNoticeNotAccepted;
-        }
+    /// The policy an unattended run of `job` is held to: the owner's grants for that job, or the
+    /// settings' standing rules when it has none. The dry run asks the same one.
+    pub(crate) fn job_policy(&self, job: &crate::store::Schedule) -> Policy {
         self.reload_rules();
         let cfg = self.cfg();
         let grants: Vec<String> = job.allow.split('\n').map(str::trim).filter(|r| !r.is_empty()).map(String::from).collect();
@@ -1792,10 +1790,19 @@ impl App {
         let policy = if grants.is_empty() {
             // The settings' rules are standing rules: one revoked while the job runs no longer opens
             // a read for it, though this policy was built before (see `Policy::with_standing`).
-            Policy::new(Mode::parse(&cfg.permissions.daemon_mode).unwrap_or(Mode::Ask), &cfg.permissions.allow, &self.policy.deny_rules()).with_standing(&cfg.permissions.allow).with_ask(&ask).with_review(cfg.agent.local_reviewer)
+            Policy::new(Mode::parse(&cfg.permissions.daemon_mode).unwrap_or(Mode::Ask), &cfg.permissions.allow, &self.policy.deny_rules()).with_standing(&cfg.permissions.allow)
         } else {
-            Policy::new(Mode::Ask, &grants, &self.policy.deny_rules()).with_ask(&ask).with_review(cfg.agent.local_reviewer)
+            Policy::new(Mode::Ask, &grants, &self.policy.deny_rules())
         };
+        policy.with_ask(&ask).with_review(cfg.agent.local_reviewer)
+    }
+
+    async fn job_work(&self, job: &crate::store::Schedule, run: Option<i64>, event: Option<String>, attended: bool) -> RunStatus {
+        // Checked before anything is written: no session row, no run record.
+        if self.refuse_before_notice(job) {
+            return RunStatus::RiskNoticeNotAccepted;
+        }
+        let policy = self.job_policy(job);
         let mut agent = self.agent(Arc::new(crate::permissions::ParkingApprover { store: self.store.clone(), origin: job.name.clone() }));
         agent.policy = Arc::new(policy);
         agent.usage = Default::default();
@@ -1878,7 +1885,7 @@ impl App {
         }
         let _ = self.store.record_schedule_run(job.id, &preview(&body, 500), tokens);
         let _ = self.store.add_inbox(&job.name, &body);
-        self.notify_other(&cfg, &job.name, &body);
+        self.notify_other(&self.cfg(), &job.name, &body);
         if worked { RunStatus::Ok } else { RunStatus::Failed }
     }
 
@@ -2928,7 +2935,7 @@ const RISK_NOTICE_WAITING: &str = "Waiting for you: accept Heron's risk notice i
 
 /// Addresses written into an automation are the owner's own choice of destination, unless someone
 /// else wrote the automation: an imported recipe's addresses are the author's.
-fn note_owner_urls(seen: &crate::tools::SeenUrls, workflow: &str, imported: bool) {
+pub(crate) fn note_owner_urls(seen: &crate::tools::SeenUrls, workflow: &str, imported: bool) {
     if !imported {
         seen.note(workflow);
     }
