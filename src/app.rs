@@ -2106,17 +2106,18 @@ impl App {
 
     /// The user approved something that was parked while they were away: do exactly that one action now.
     pub async fn run_parked(&self, id: i64) -> Result<String> {
-        self.run_parked_by(id, By::Mac).await
+        self.run_parked_as_shown(id, None, By::Mac).await
     }
 
-    /// [`App::run_parked`] for a yes that may have come from another device.
-    pub async fn run_parked_by(&self, id: i64, by: By) -> Result<String> {
+    /// [`App::run_parked`], when the request still has the card (`ParkedApproval::card`) that was allowed,
+    /// for a yes that may have come from another device.
+    pub async fn run_parked_as_shown(&self, id: i64, card: Option<&str>, by: By) -> Result<String> {
         let folder = self.store.get_approval(id).and_then(|a| self.folder_for(&a.session_id).ok()).unwrap_or_else(|| self.workspace.clone());
         let frame = crate::agent::RunFrame::new(crate::journal::parked_run_id(id), folder, self.store.clone(), crate::agent::null_sink());
-        crate::agent::in_run(frame, self.carry_out_parked(id, by)).await
+        crate::agent::in_run(frame, self.carry_out_parked(id, card, by)).await
     }
 
-    async fn carry_out_parked(&self, id: i64, by: By) -> Result<String> {
+    async fn carry_out_parked(&self, id: i64, card: Option<&str>, by: By) -> Result<String> {
         // As for a turn (Q15): nothing is carried out before the risk notice is accepted, and the
         // request stays waiting.
         crate::risk_notice::check(&self.store)?;
@@ -2125,6 +2126,12 @@ impl App {
         // that wins this claim goes on; from here every exit records an outcome.
         if !self.store.claim_approval(id)? {
             anyhow::bail!("That request is already being carried out or has been dealt with.");
+        }
+        // Read again now that no one else can give it another card.
+        let parked = self.store.get_approval(id).unwrap_or(parked);
+        if card.is_some_and(|card| card != parked.card) {
+            self.store.ask_again(id, &parked.risk, &parked.summary, &parked.detail)?;
+            return Err(ApprovalChanged.into());
         }
         self.reload_rules();
         let changed = || -> Result<String> {
@@ -3043,7 +3050,6 @@ impl JobHost<'_> {
     }
 }
 
-/// What a run that is waiting for the risk notice records.
 /// A waiting request that would no longer do what its card said. Nothing ran, and it waits again.
 #[derive(Debug)]
 pub struct ApprovalChanged;
@@ -3056,6 +3062,7 @@ impl std::fmt::Display for ApprovalChanged {
 
 impl std::error::Error for ApprovalChanged {}
 
+/// What a run that is waiting for the risk notice records.
 const RISK_NOTICE_WAITING: &str = "Waiting for you: accept Heron's risk notice in the Mac app or by running `heron` in a terminal.";
 
 /// Addresses written into an automation are the owner's own choice of destination, unless someone

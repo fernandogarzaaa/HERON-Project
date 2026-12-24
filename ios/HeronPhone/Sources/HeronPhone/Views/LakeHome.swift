@@ -151,7 +151,10 @@ struct LakeHome: View {
             case .connecting, .listening, .hearing, .muted: .listening
             }
         }
-        guard model.status == .awake else { return id == "heron" ? .idle : .away }
+        guard model.status == .awake else {
+            // Heron naps while the computer can't be reached. Nobody knows what the others do.
+            return id != "heron" ? .away : model.status == .connecting ? .idle : .asleep
+        }
         return switch worker?.state {
         case .waiting: .waiting
         // Heron looks for the answer in the water.
@@ -160,7 +163,7 @@ struct LakeHome: View {
         case .thinking: .thinking
         case .listening: .listening
         case .error: .upset
-        case .done, .idle, nil: id == "heron" && sky == .night ? .asleep : .idle
+        case .done, .idle, nil: .idle
         }
     }
 
@@ -205,8 +208,9 @@ struct LakeHome: View {
         panel = .ask(id)
     }
 
-    /// A question that was answered elsewhere leaves the screen.
+    /// A question of the one on screen takes its place there, and one that was answered elsewhere leaves.
     private func checkPanel() {
+        if case .bot(let id) = panel, !model.needs(of: id).isEmpty { return openAsk(id) }
         guard case .ask(let id) = panel, model.needs(of: id).isEmpty else { return }
         panel = .bot(id)
     }
@@ -323,7 +327,7 @@ struct LakeHome: View {
             ZStack {
                 ForEach(bots.filter { world?.here.contains($0.id) == true }) { bot in
                     let at = world?.spot(bot.id, up: 1.72) ?? .zero
-                    mark(bot).position(x: min(max(at.x, 60), max(60, size.width - 60)), y: at.y - 16)
+                    mark(bot).position(x: min(max(at.x, 84), max(84, size.width - 84)), y: at.y - 16)
                 }
                 if !model.needs(of: "heron").isEmpty, let at = world?.spot("heron", up: 2.25) { waits("Heron", "heron").position(x: at.x, y: at.y - 16) }
             }
@@ -391,7 +395,7 @@ struct LakeHome: View {
                     .transition(still ? .opacity : .move(edge: .bottom).combined(with: .opacity))
             } else if model.status != .awake, model.status != .connecting {
                 AwayNote(model: model).padding(.horizontal, 14).padding(.bottom, 10)
-            } else { quests }
+            } else if !typing { quests }
             writing
         }
         .background(alignment: .bottom) { if panel != nil { Look.window.padding(.top, 60).ignoresSafeArea() } }

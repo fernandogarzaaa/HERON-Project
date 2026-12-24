@@ -110,6 +110,8 @@ final class PhoneCall: AvatarVoice {
             }
         }
         say("Hi, it's \(name). I'm listening.")
+        // Nothing can be heard in the demo here, so it goes on with something said for you.
+        if ears == nil { takes(HeardPhrase(words: "What are you working on?")) }
     }
 
     /// Ends the call and the talking. Work the agent was asked to do goes on in its conversation.
@@ -139,11 +141,16 @@ final class PhoneCall: AvatarVoice {
     }
 
     private static func recognizer() async throws -> SFSpeechRecognizer {
+        #if targetEnvironment(simulator)
+        // Its microphone is the Mac's, and without the Mac's own permission opening it ends the app.
+        throw Off(errorDescription: "The simulator has no microphone. Call from a real iPhone.")
+        #else
         guard await AVAudioApplication.requestRecordPermission() else { throw Off(errorDescription: "\(AppName.text) can't use the microphone. Turn it on in the Settings app, under \(AppName.text).") }
         let answer = await withCheckedContinuation { (done: CheckedContinuation<SFSpeechRecognizerAuthorizationStatus, Never>) in SFSpeechRecognizer.requestAuthorization { done.resume(returning: $0) } }
         guard answer == .authorized else { throw Off(errorDescription: "\(AppName.text) can't turn speech into words. Turn on Speech Recognition in the Settings app, under \(AppName.text).") }
         guard let made = SFSpeechRecognizer(), made.supportsOnDeviceRecognition else { throw Off(errorDescription: "This phone can't recognize speech by itself in your language, so calls don't work here.") }
         return made
+        #endif
     }
 
     // MARK: Hearing

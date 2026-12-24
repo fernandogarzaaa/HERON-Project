@@ -1132,7 +1132,7 @@ async fn api_approval_waits_on_the_bus_then_parks_on_timeout() {
     assert_eq!(api.status_of_post("/approve", json!({"id": live["id"], "decision": "once"})).await, 404);
 
     // The parked request is answered on its own route, and then the action is done.
-    api.post_json(&format!("/approvals/{parked_id}"), json!({"action": "approve"})).await;
+    api.post_json(&format!("/approvals/{parked_id}"), json!({"action": "approve", "card": waiting[0]["card"]})).await;
     assert_eq!(std::fs::read_to_string(ws.join("parked.txt")).unwrap(), "later");
     assert!(api.get_json("/approvals").await.as_array().unwrap().is_empty());
 }

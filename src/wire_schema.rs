@@ -177,6 +177,7 @@ pub struct ParkedApprovalWire {
     pub tainted: bool,
     pub origin: String,
     pub status: String,
+    pub card: String,
 }
 
 #[derive(Serialize, JsonSchema)]

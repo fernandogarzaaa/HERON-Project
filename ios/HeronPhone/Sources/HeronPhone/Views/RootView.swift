@@ -93,7 +93,8 @@ enum Owner {
     static let way: String? = {
         let context = LAContext()
         guard context.canEvaluatePolicy(.deviceOwnerAuthentication, error: nil) else { return nil }
-        _ = context.canEvaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, error: nil)
+        // Not set up means that the phone asks for its passcode.
+        guard context.canEvaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, error: nil) else { return "your passcode" }
         return switch context.biometryType {
         case .faceID: "Face ID"
         case .touchID: "Touch ID"
