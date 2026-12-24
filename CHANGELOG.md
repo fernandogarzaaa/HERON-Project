@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Call your agents. Press Call (Shift-Command-C) in the Mac app and talk: the agent answers out loud when you pause, stops when you talk over it, and the call shrinks to a bar while you do other things. A spoken "yes" still approves nothing ([docs/features/voice-calls.md](docs/features/voice-calls.md)).
+- Call your agents. Press Call (Shift-Command-C) in the Mac app and talk: the agent answers out loud when you pause, stops when you talk over it, and your agent is on the call as its 3D character with its mouth moving to its words, and the call shrinks to a bar while you do other things. A spoken "yes" still approves nothing ([docs/features/voice-calls.md](docs/features/voice-calls.md)).
 - All 54 Kokoro voices now work in the Apple silicon app, for Heron and for each agent, and you can hear one before you save it. Before, every voice but Heart fell back to the Mac's own. Words are pronounced from a built-in dictionary instead of letter by letter.
 - Talk and calls keep working when you connect or remove headphones.
 - Heron has a 3D avatar that moves with what it is doing, and your agents' faces show on the Agents page and in team chats. Change how Heron or an agent looks by describing it ("a red fox with round glasses and a green cape"): you see it on the character first, and keep it or undo it. There are seven new characters (dog, fox, bear, rabbit, owl, dragon and frog), any colour, and hair, clothes, more hats and body shapes. The other avatar styles stay in the Mac app's Settings › Appearance. See [docs/features/avatars.md](docs/features/avatars.md).

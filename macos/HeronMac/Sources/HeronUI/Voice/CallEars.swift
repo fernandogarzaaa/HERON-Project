@@ -23,6 +23,10 @@ final class CallEars: @unchecked Sendable {
     private var request: SFSpeechAudioBufferRecognitionRequest?
     private var audioStart = AudioStart()
     private var muted = false
+    private var loudness: Float = 0
+
+    /// How loud the last moment was, 0 to 1. The avatar on a call listens to it.
+    var level: Float { lock.withLock { muted ? 0 : loudness } }
 
     /// Everything below is touched only on this queue.
     private let queue = DispatchQueue(label: "app.heron.call.ears")
@@ -70,7 +74,18 @@ final class CallEars: @unchecked Sendable {
         let feed = lock.withLock { muted ? nil : request.map { ($0, audioStart) } }
         guard let (request, start) = feed else { return }
         start.mark(buffer)
+        measure(buffer)
         request.append(buffer)
+    }
+
+    private func measure(_ buffer: AVAudioPCMBuffer) {
+        guard let channel = buffer.floatChannelData?[0], buffer.frameLength > 0 else { return }
+        var sum: Float = 0
+        for i in 0..<Int(buffer.frameLength) { sum += channel[i] * channel[i] }
+        let decibels = 10 * log10(sum / Float(buffer.frameLength) + 1e-9)
+        // From a quiet room to a voice close by.
+        let now = max(0, min(1, (decibels + 50) / 35))
+        lock.withLock { loudness = now }
     }
 
     /// Muting drops the phrase under way: what the owner did not finish is not sent.

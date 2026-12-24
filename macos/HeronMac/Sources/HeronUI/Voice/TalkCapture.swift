@@ -69,10 +69,13 @@ public protocol TalkCapture: Sendable {
     func stop()
     /// Why the echo canceller is off while this capture listens. Nil while it is on.
     var echoCancellationProblem: String? { get }
+    /// How loud the microphone is now, 0 to 1. 0 while muted or closed.
+    var level: Float { get }
 }
 
 public extension TalkCapture {
     var echoCancellationProblem: String? { nil }
+    var level: Float { 0 }
     func startCall(onWords: @escaping @Sendable (String) -> Void, onUtterance: @escaping @Sendable (HeardPhrase) -> Void,
                    onProblem: @escaping @Sendable (String) -> Void) throws { throw VoiceSessionError.unavailable }
     func setMuted(_ on: Bool) {}
@@ -166,6 +169,9 @@ public final class VoiceStore {
         await open(call: true)
         return microphoneIsOn && isOnCall
     }
+
+    /// How loud the microphone is now, 0 to 1.
+    public var level: Float { microphoneIsOn ? capture.level : 0 }
 
     public func endCall() {
         if isOnCall { end() }

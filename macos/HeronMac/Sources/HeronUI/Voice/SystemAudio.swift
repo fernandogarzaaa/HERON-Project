@@ -88,6 +88,9 @@ public final class SharedAudioEngine: @unchecked Sendable {
         dropped.forEach { $0(false) }
     }
 
+    /// How long the open output takes to be heard.
+    public var outputDelay: TimeInterval { lifecycle.withLock { engine?.outputNode.presentationLatency ?? 0 } }
+
     // MARK: Capture
 
     /// Opens the microphone on this engine with voice processing on. `handler` gets each buffer, on an audio thread.
@@ -227,6 +230,7 @@ public final class SystemPlaybackEngine: PlaybackEngine, @unchecked Sendable {
     public func schedule(_ samples: [Float], finished: @escaping @Sendable (Bool) -> Void) { shared.schedule(samples, finished: finished) }
     public func stop() { shared.stopPlayback() }
     public func idle() { shared.idle() }
+    public var delay: TimeInterval { shared.outputDelay }
 }
 
 /// The Mac's voice, rendered with `AVSpeechSynthesizer.write` into samples at 24 kHz. They are played by the shared

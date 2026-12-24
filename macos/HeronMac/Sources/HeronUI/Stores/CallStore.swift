@@ -1,5 +1,6 @@
 import Foundation
 import Observation
+import HeronAvatar
 import HeronCore
 
 /// A voice call with one agent. The microphone stays open from the first word to the last: the owner speaks, the agent answers
@@ -7,7 +8,7 @@ import HeronCore
 /// outside content, every change asks on screen, and nothing said approves anything.
 @MainActor
 @Observable
-public final class CallStore {
+public final class CallStore: AvatarVoice {
     public enum Phase: Equatable, Sendable {
         case connecting, listening, hearing, thinking, speaking, muted
     }
@@ -53,6 +54,11 @@ public final class CallStore {
         if run != nil { return .thinking }
         return isMuted ? .muted : .listening
     }
+
+    // MARK: What the avatar follows
+
+    public func mouth(at time: CFTimeInterval) -> AvatarMouth? { audio.mouth(at: time) }
+    public var ownerLevel: Float? { isOn ? voice.level : nil }
 
     // MARK: The call
 

@@ -67,6 +67,42 @@ final class HeronAvatarTests: XCTestCase {
         XCTAssertEqual(AvatarMood.waiting.pose, .wave)
     }
 
+    // MARK: Speech
+
+    /// Sound a syllable at a time: a vowel for a tenth of a second or two, then silence.
+    private func syllables(_ levels: [Float], tone: Float = 220) -> [Float] {
+        levels.flatMap { level in
+            (0..<4_800).map { i in level * sin(2 * .pi * tone * Float(i) / 24_000) } + [Float](repeating: 0, count: 4_800)
+        }
+    }
+
+    func test_theMouthOpensOnSoundAndClosesInPauses() {
+        let motion = SpeechMotion(samples: syllables([0.3, 0.3, 0.3]), rate: 24_000)
+        XCTAssertEqual(motion.duration, 1.2, accuracy: 0.03)
+        for syllable in 0..<3 {
+            XCTAssertGreaterThan(motion.mouth(at: Double(syllable) * 0.4 + 0.12).open, 0.7)
+            XCTAssertLessThan(motion.mouth(at: Double(syllable) * 0.4 + 0.36).open, 0.1)
+        }
+        XCTAssertEqual(motion.mouth(at: -1), .closed)
+        XCTAssertEqual(motion.mouth(at: 60), .closed)
+        let quiet = SpeechMotion(samples: syllables([0.03, 0.03, 0.03]), rate: 24_000)
+        XCTAssertGreaterThan(quiet.mouth(at: 0.12).open, 0.7, "a quiet voice moves its mouth as much")
+    }
+
+    func test_aHissKeepsTheMouthNearlyClosedAndWeightShows() {
+        var hiss = syllables([0.3, 0.3])
+        for i in 9_600..<14_400 { hiss[i] = i % 4 < 2 ? 0.3 : -0.3 }
+        let mixed = SpeechMotion(samples: hiss, rate: 24_000)
+        XCTAssertLessThan(mixed.mouth(at: 0.52).open, mixed.mouth(at: 0.12).open * 0.6)
+        let weighty = SpeechMotion(samples: syllables([0.12, 0.12, 0.4, 0.12]), rate: 24_000)
+        XCTAssertGreaterThan(weighty.mouth(at: 0.95).stress, 0.5)
+    }
+
+    func test_nothingInTheSoundIsNoMovement() {
+        XCTAssertEqual(SpeechMotion(samples: [], rate: 24_000).frames, [])
+        XCTAssertEqual(SpeechMotion(samples: [Float](repeating: 0, count: 2_400), rate: 24_000).frames.map(\.open).max(), 0)
+    }
+
     /// Every choice of every part, on every body that could wear it, makes a shape without a broken number in it.
     func test_everyChoiceHasGeometry() async throws {
         let parts: [(WritableKeyPath<AgentLook, String>, [String])] = [

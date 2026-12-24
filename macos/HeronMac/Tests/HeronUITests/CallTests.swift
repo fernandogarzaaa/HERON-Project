@@ -1,5 +1,7 @@
 import AppKit
+import HeronAvatar
 import HeronCore
+import QuartzCore
 import SwiftUI
 import XCTest
 @testable import HeronUI
@@ -170,6 +172,24 @@ final class CallTests: XCTestCase {
         XCTAssertEqual(phone.model.voice.block, .microphoneDenied)
     }
 
+    func test_theMouthFollowsWhatIsHeardAndRestsWhenSilent() async throws {
+        let phone = try await phone()
+        let call = phone.model.call
+        await phone.model.startCall()
+        await waitUntil("the hello") { phone.preview.speakRequests.count == 2 && !phone.model.audio.isSpeaking }
+        XCTAssertNil(call.mouth(at: CACurrentMediaTime()), "silent")
+        phone.speaker.holdPlayback()
+        phone.model.audio.enqueue("You have two meetings today.")
+        await waitUntil("the answer") { phone.model.audio.saying != nil }
+        XCTAssertNotNil(call.mouth(at: CACurrentMediaTime()))
+        XCTAssertEqual(call.mouth(at: CACurrentMediaTime() + 3_600), .closed, "after the sentence")
+        phone.model.audio.stop()
+        XCTAssertNil(call.mouth(at: CACurrentMediaTime()), "interrupted")
+        XCTAssertEqual(call.ownerLevel, 0)
+        call.hangUp()
+        XCTAssertNil(call.ownerLevel)
+    }
+
     // MARK: Voices
 
     func test_aVoiceIsHeardBeforeItIsSavedAndMissingOnesAreNotOffered() async throws {
@@ -215,6 +235,8 @@ final class CallTests: XCTestCase {
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         let phone = try await phone()
         let mango = try await phone.preview.addAgent(name: "Mango")
+        let looks = #"{"looks":[{"id":"heron","name":"Heron","look":{}},{"id":"mango","name":"Mango","look":{"body":"fox","color":"clay"}}]}"#
+        phone.preview.interceptOffice { _ in Data(looks.utf8) }
         await phone.model.settings.load()
         await phone.model.startCall()
         await waitUntil("the hello") { phone.preview.speakRequests.count == 2 && !phone.model.audio.isSpeaking }

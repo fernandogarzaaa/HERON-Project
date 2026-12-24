@@ -1,3 +1,4 @@
+import QuartzCore
 import SceneKit
 import simd
 
@@ -32,6 +33,8 @@ final class AvatarStage {
     let camera = SCNNode()
     private(set) var look: AgentLook
     private(set) var mood: AvatarMood
+    /// Whose sound the mouth follows.
+    weak var voice: (any AvatarVoice)?
     private var body: OfficeCharacter
     private let lens = SCNCamera()
     private let sun = SCNLight()
@@ -103,14 +106,15 @@ final class AvatarStage {
         return changed
     }
 
-    /// Moves on by a moment. `still` puts the character in its pose at once.
-    func step(_ dt: Float, still: Bool) {
+    /// Moves on by a moment. `still` puts the character in its pose at once. `clock` is when it will be seen, for the voice.
+    func step(_ dt: Float, still: Bool, at clock: CFTimeInterval = CACurrentMediaTime()) {
         time += dt
+        let mouth = voice.map { $0.mouth(at: clock) ?? .closed }
         SCNTransaction.begin()
         SCNTransaction.animationDuration = 0
         // A cheer is news for a moment only. A still picture keeps it.
         let over = !still && mood == .done && time - since > 3
-        body.step(over ? .stand : mood.pose, seated: false, time: time, dt: dt, still: still)
+        body.step(over ? .stand : mood.pose, seated: false, time: time, dt: dt, still: still, mouth: mouth)
         SCNTransaction.commit()
     }
 }

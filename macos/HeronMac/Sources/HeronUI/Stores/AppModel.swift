@@ -1,5 +1,6 @@
 import Foundation
 import Observation
+import HeronAvatar
 import HeronCore
 
 public enum Destination: String, CaseIterable, Sendable, Identifiable, Hashable {
@@ -498,9 +499,13 @@ public final class AppModel {
         if let agent { chat.select(agent) }
         if agents.agents.isEmpty { await agents.load() }
         if settings.voiceListing == nil { await settings.loadVoice() }
+        if looks.look(of: chat.selectedAgentID) == nil { await looks.load() }
         let id = chat.selectedAgentID
         await call.start(agent: id, name: id == NamedAgent.defaultID ? agentName : chat.selectedAgentName)
     }
+
+    /// How the agent on the call looks. nil for one that has no 3D character.
+    var callLook: AgentLook? { looks.look(of: call.agentID) ?? (call.agentID == NamedAgent.defaultID ? looks.shown.heron : nil) }
 
     /// The voice the agent on the call speaks with.
     public var callVoice: AgentVoice {

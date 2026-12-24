@@ -1,5 +1,6 @@
 import AppKit
 import SwiftUI
+import HeronAvatar
 import HeronCore
 
 extension CallStore.Phase {
@@ -22,6 +23,16 @@ extension CallStore.Phase {
         case .listening, .hearing, .muted: .idle
         }
     }
+
+    /// What the character on the call does.
+    var mood: AvatarMood {
+        switch self {
+        case .connecting, .muted: .idle
+        case .listening, .hearing: .listening
+        case .thinking: .thinking
+        case .speaking: .speaking
+        }
+    }
 }
 
 /// How long the call has gone on, ticking.
@@ -38,7 +49,69 @@ private struct CallClock: View {
     }
 }
 
-/// A voice call, over the whole window: who is on it, whose turn it is, what was just said, and mute, voice and hang up.
+/// Words over the picture, readable on any sky.
+private struct OnPicture: ViewModifier {
+    func body(content: Content) -> some View {
+        content.foregroundStyle(.white)
+            .padding(.horizontal, Spacing.s3).padding(.vertical, Spacing.s2)
+            .background(.black.opacity(0.58), in: RoundedRectangle(cornerRadius: 10))
+    }
+}
+
+/// The agent on the call as its 3D character, which listens, thinks and says every word along with its voice.
+private struct CallFigure: View {
+    let look: AgentLook
+    let mood: AvatarMood
+    let framing: AvatarFraming
+    let voice: any AvatarVoice
+    @Environment(\.heronSnapshotMode) private var snapshotMode
+
+    var body: some View {
+        // A picture of the page can't hold the live 3D view.
+        if snapshotMode, let still = AvatarPicture.image(look: look, mood: mood, framing: framing, pixels: 1024) {
+            Image(decorative: still, scale: 2).resizable().scaledToFit()
+        } else {
+            AvatarFigure(look: look, mood: mood, framing: framing, voice: voice)
+        }
+    }
+}
+
+/// Where the character is: by the lake, at this hour, out of focus as behind someone on a video call.
+private struct CallBackdrop: View {
+    @Environment(\.heronSnapshotMode) private var snapshotMode
+
+    var body: some View {
+        let hour = snapshotMode ? 13 : Calendar.current.component(.hour, from: .now)
+        let lake = LakeSky.at(hour: hour).palette
+        Canvas { context, size in
+            let shore = size.height * 0.62
+            func fill(_ path: Path, _ colors: [Color], from top: CGFloat, to bottom: CGFloat) {
+                context.fill(path, with: .linearGradient(Gradient(colors: colors), startPoint: CGPoint(x: 0, y: top), endPoint: CGPoint(x: 0, y: bottom)))
+            }
+            func hills(_ height: CGFloat, waves: CGFloat, shift: CGFloat) -> Path {
+                Path { path in
+                    path.move(to: CGPoint(x: 0, y: shore))
+                    for x in stride(from: 0, through: size.width + 12, by: 12) {
+                        path.addLine(to: CGPoint(x: x, y: shore - height * (0.55 + 0.45 * sin(x / size.width * waves + shift))))
+                    }
+                    path.addLine(to: CGPoint(x: size.width + 12, y: shore))
+                    path.closeSubpath()
+                }
+            }
+            fill(Path(CGRect(origin: .zero, size: size)), [lake.skyTop, lake.skyLow], from: 0, to: shore)
+            let sun = size.height * 0.16
+            context.fill(Path(ellipseIn: CGRect(x: size.width * 0.17, y: size.height * 0.12, width: sun, height: sun)), with: .color(lake.sun.opacity(0.85)))
+            fill(hills(size.height * 0.2, waves: 7, shift: 0.6), [lake.far, lake.far], from: 0, to: shore)
+            fill(hills(size.height * 0.1, waves: 11, shift: 2.4), [lake.near, lake.near], from: 0, to: shore)
+            fill(Path(CGRect(x: 0, y: shore, width: size.width, height: size.height - shore)), [lake.waterTop, lake.waterLow], from: shore, to: size.height)
+        }
+        .blur(radius: 14, opaque: true)
+        .accessibilityHidden(true)
+    }
+}
+
+/// A voice call, over the whole window, as a video call looks: the agent fills the picture, its words are written below it,
+/// and mute, voice and hang up are at hand.
 struct CallView: View {
     @Bindable var model: AppModel
     @Environment(\.heronTheme) private var theme
@@ -47,58 +120,81 @@ struct CallView: View {
     private var call: CallStore { model.call }
 
     var body: some View {
-        VStack(spacing: Spacing.s6) {
-            HStack {
-                Spacer()
-                Button { call.isMinimized = true } label: { Label("Keep talking in a bar", systemImage: "arrow.down.right.and.arrow.up.left") }
-                    .labelStyle(.iconOnly).buttonStyle(HButtonStyle(.secondary))
-                    .help("Keep talking while you use the rest of Heron (Esc)")
-                    .keyboardShortcut(.cancelAction)
-                    .disabled(call.isConnecting)
-            }
-            Spacer(minLength: 0)
-            AvatarView(style: style, state: call.phase.avatar, name: model.callName, size: 168, image: style == .image ? NSImage(contentsOf: DisplayPreferences.avatarImageURL) : nil)
-                .accessibilityHidden(true)
-            VStack(spacing: Spacing.s1) {
-                Text(model.callName).font(HeronFont.large).foregroundStyle(theme.ink)
-                HStack(spacing: Spacing.s2) {
-                    Text(call.phase.line)
-                    if let since = call.startedAt { CallClock(since: since).foregroundStyle(theme.ink3) }
+        ZStack {
+            CallBackdrop()
+            agent
+            VStack(spacing: Spacing.s3) {
+                HStack(alignment: .top) {
+                    who
+                    Spacer()
+                    Button { call.isMinimized = true } label: { Label("Keep talking in a bar", systemImage: "arrow.down.right.and.arrow.up.left") }
+                        .labelStyle(.iconOnly).buttonStyle(HButtonStyle(.secondary))
+                        .help("Keep talking while you use the rest of Heron (Esc)")
+                        .keyboardShortcut(.cancelAction)
+                        .disabled(call.isConnecting)
                 }
-                .font(HeronFont.body).foregroundStyle(theme.ink2)
+                Spacer(minLength: 0)
+                captions
+                notes
+                controls
+                Text("Audio stays on this Mac and is not saved. \(LiveVoiceSession.outsideContentLine).")
+                    .font(HeronFont.foot).multilineTextAlignment(.center).modifier(OnPicture())
             }
-            captions
-            notes
-            Spacer(minLength: 0)
-            controls
-            Text("Audio stays on this Mac and is not saved. \(LiveVoiceSession.outsideContentLine).")
-                .font(HeronFont.foot).foregroundStyle(theme.ink3).multilineTextAlignment(.center)
+            .padding(Spacing.s4)
         }
-        .padding(Spacing.s6)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(theme.surface)
+        .clipped()
         .animation(reduceMotion ? Motion.crossfade : Motion.std, value: call.phase)
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Call with \(model.callName)")
     }
 
-    /// The heron and the owner's own picture are Heron's. Another agent shows its first letter.
-    private var style: AvatarStyle { call.agentID == NamedAgent.defaultID ? model.preferences.avatarStyle : .monogram }
+    /// Something of this agent's that waits for a click on the screen has it wave.
+    private var mood: AvatarMood {
+        call.phase != .speaking && !model.approvals.live.isEmpty ? .waiting : call.phase.mood
+    }
 
-    /// What is being said now, or was said last. The whole answer is in the conversation.
-    private var captions: some View {
-        VStack(spacing: Spacing.s2) {
-            if let saying = model.audio.saying {
-                Text(saying).font(HeronFont.title3).foregroundStyle(theme.ink)
-            } else if !call.hearing.isEmpty {
-                Text(call.hearing).font(HeronFont.title3).foregroundStyle(theme.ink2)
-            } else if !call.lastHeard.isEmpty {
-                Text("You: \(call.lastHeard)").font(HeronFont.callout).foregroundStyle(theme.ink3)
-            }
+    /// The 3D character, unless the owner gave Heron another kind of picture or this Mac can't draw one.
+    @ViewBuilder private var agent: some View {
+        if style == .figure, let look = model.callLook, AvatarPicture.image(look: look, pixels: 64) != nil {
+            CallFigure(look: look, mood: mood, framing: .full, voice: call)
+        } else {
+            AvatarView(style: style == .figure ? .ripple : style, state: call.phase.avatar, name: model.callName, size: 220,
+                       image: style == .image ? NSImage(contentsOf: DisplayPreferences.avatarImageURL) : nil)
+                .accessibilityHidden(true)
         }
-        .multilineTextAlignment(.center)
-        .lineLimit(4)
-        .frame(maxWidth: 520, minHeight: 88, alignment: .top)
+    }
+
+    private var style: AvatarStyle {
+        if call.agentID == NamedAgent.defaultID { return model.preferences.avatarStyle }
+        return model.callLook == nil ? .monogram : .figure
+    }
+
+    private var who: some View {
+        VStack(alignment: .leading, spacing: Spacing.s1) {
+            Text(model.callName).font(HeronFont.title2)
+            HStack(spacing: Spacing.s2) {
+                Text(call.phase.line)
+                if let since = call.startedAt { CallClock(since: since) }
+            }
+            .font(HeronFont.callout)
+        }
+        .modifier(OnPicture())
+    }
+
+    /// What is being said now, or was said last, as subtitles. The whole answer is in the conversation.
+    @ViewBuilder private var captions: some View {
+        if let line = caption {
+            Text(line).font(HeronFont.title3).multilineTextAlignment(.center).lineLimit(3)
+                .modifier(OnPicture())
+                .frame(maxWidth: 620)
+        }
+    }
+
+    private var caption: String? {
+        if let saying = model.audio.saying { return saying }
+        if !call.hearing.isEmpty { return "You: \(call.hearing)" }
+        return call.lastHeard.isEmpty ? nil : "You: \(call.lastHeard)"
     }
 
     @ViewBuilder private var notes: some View {
@@ -125,7 +221,13 @@ struct CallView: View {
         }
         .font(HeronFont.callout)
         .fixedSize(horizontal: false, vertical: true)
-        .frame(maxWidth: 520)
+        .padding(hasNotes ? Spacing.s3 : 0)
+        .background(theme.surface, in: RoundedRectangle(cornerRadius: 10))
+        .frame(maxWidth: 560)
+    }
+
+    private var hasNotes: Bool {
+        !model.approvals.live.isEmpty || call.problem != nil || model.voice.sendError != nil || model.voice.echoLine != nil || model.audio.voiceLine != nil
     }
 
     private var controls: some View {
@@ -141,6 +243,8 @@ struct CallView: View {
                 .buttonStyle(HButtonStyle(.danger))
         }
         .disabled(call.isConnecting)
+        .padding(Spacing.s2)
+        .background(theme.surface.opacity(0.94), in: RoundedRectangle(cornerRadius: 14))
     }
 }
 
@@ -180,7 +284,12 @@ struct CallBar: View {
 
     var body: some View {
         HStack(spacing: Spacing.s3) {
-            Image(systemName: "phone.fill").foregroundStyle(theme.accent).accessibilityHidden(true)
+            if let look = model.callLook, AvatarPicture.image(look: look, pixels: 64) != nil {
+                CallFigure(look: look, mood: call.phase.mood, framing: .portrait, voice: call)
+                    .frame(width: 40, height: 40).background(theme.surface).clipShape(Circle())
+            } else {
+                Image(systemName: "phone.fill").foregroundStyle(theme.accent).accessibilityHidden(true)
+            }
             Text("On a call with \(model.callName)").font(HeronFont.body.weight(.semibold)).foregroundStyle(theme.ink)
             if let since = call.startedAt { CallClock(since: since).foregroundStyle(theme.ink3) }
             Text(call.phase.line).foregroundStyle(theme.ink2).lineLimit(1)

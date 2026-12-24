@@ -13,6 +13,10 @@ out loud in its own voice, and you can cut in at any time.
 - Escape shrinks the call to a bar, so you can use the rest of Heron. "Goodbye" or **Hang up** ends it.
   Work you asked for goes on.
 
+A call looks like a video call. The agent is there as its 3D character: it looks at you while you
+talk, thinks, waves when something needs your click, and its beak or mouth follows its voice. Change
+how it looks by describing it ([avatars.md](avatars.md)). With Reduce Motion on, it holds still.
+
 What was said is in the conversation "Heard at the desk" in the sidebar.
 
 A call works best with headphones. Heron takes its own voice out of what the microphone hears, and
@@ -46,6 +50,8 @@ their spelling. espeak-ng (Settings › Voice) does better on names. Intel Macs 
 - "Stop" answers `{"stop": true}` and leaves the run going: the app ends it with `POST /api/cancel`.
 - In the Mac app: `CallStore` is the call, `CallEars` hears it, and `CallWords` decides when a phrase
   is over and what interrupts.
+- The mouth comes from the sound: `SpeechMotion` in `shared/HeronAvatar` turns samples into how open,
+  how wide and how stressed each 60th of a second is. `AvatarVoice` hands it to `AvatarFigure`.
 - `src/pronounce.rs` turns English into Kokoro's sounds (cargo feature `pronounce`, part of `kokoro`).
   The voices and their checksums are in `packaging/macos/kokoro.sha256`.
 - Licences: Kokoro's weights and misaki's dictionaries are Apache-2.0, misaki-rs is MIT. The notice

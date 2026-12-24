@@ -22,7 +22,7 @@ public final class OfficeCharacter {
     private struct Joints {
         var y: Float = 0, lean: Float = 0, hx: Float = 0, hy: Float = 0, hz: Float = 0
         var lx: Float = 0.05, rx: Float = 0.05, lz: Float = 0.12, rz: Float = 0.12
-        var ll: Float = 0, lr: Float = 0, hop: Float = 0, open: Float = 0
+        var ll: Float = 0, lr: Float = 0, hop: Float = 0, open: Float = 0, wide: Float = 0
     }
     private var now = Joints()
 
@@ -89,7 +89,8 @@ public final class OfficeCharacter {
         if let jaw = top.jaw { beak = joint(head, jaw.at.x, jaw.at.y, jaw.at.z, jaw.shape, clay) }
     }
 
-    public func step(_ pose: OfficePose, seated: Bool, time: Float, dt: Float, still: Bool) {
+    /// `mouth` is what a voice that can be heard does now. Without one, a talking mouth just moves.
+    public func step(_ pose: OfficePose, seated: Bool, time: Float, dt: Float, still: Bool, mouth heard: AvatarMouth? = nil) {
         let t = time + seed
         func s(_ f: Float) -> Float { still ? 0 : sin(t * f) }
         var p = Joints()
@@ -127,6 +128,10 @@ public final class OfficeCharacter {
             let lift = max(0, s(0.8))
             p.rx = -1.45 - lift * 0.65; p.rz = -0.32; p.hx = -lift * 0.12
         }
+        if let heard, !still {
+            if pose == .talk { p.hx += heard.stress * 0.13 }
+            if pose != .cheer { p.open = heard.open }
+        }
         let speed: Float = pose == .walk || pose == .type ? 22 : 10
         let k = still ? 1 : 1 - exp(-speed * dt), ky = still ? 1 : 1 - exp(-9 * dt)
         now.y += (p.y - now.y) * ky
@@ -141,7 +146,9 @@ public final class OfficeCharacter {
         now.ll += (p.ll - now.ll) * k
         now.lr += (p.lr - now.lr) * k
         now.hop += (p.hop - now.hop) * k
-        now.open += (p.open - now.open) * k
+        // Lips are quicker than limbs.
+        now.open += (p.open - now.open) * (heard == nil || still ? k : 1 - exp(-45 * dt))
+        now.wide += ((still ? 0 : heard?.wide ?? 0) - now.wide) * k
 
         let ax = v3(1, 0, 0), az = v3(0, 0, 1)
         hips.simdPosition = v3(0, now.y + now.hop, 0)
@@ -157,7 +164,7 @@ public final class OfficeCharacter {
         }
         let lid: Float = blink < 0 && !still ? 0.12 : pose == .slump ? 0.5 : 1.25
         for eye in eyes { eye.simdScale = v3(1, lid, 0.5) }
-        mouth?.simdScale = v3(grin, 0.22 + now.open * 0.85, 0.4)
+        mouth?.simdScale = v3(grin * (1 + now.wide * 0.3), 0.22 + now.open * 0.85, 0.4)
         beak?.simdOrientation = simd_quatf(angle: now.open * 0.3, axis: ax)
         let glad = wags && (pose == .wave || pose == .cheer || pose == .talk)
         tail?.simdOrientation = OfficeShape.rotation(0, s(glad ? 13 : 1.7) * 0.4, s(1.1) * 0.25)

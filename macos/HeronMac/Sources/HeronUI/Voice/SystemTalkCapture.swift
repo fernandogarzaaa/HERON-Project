@@ -49,6 +49,8 @@ public final class SystemTalkCapture: TalkCapture, @unchecked Sendable {
         }
     }
 
+    public var level: Float { lock.withLock { ears }?.level ?? 0 }
+
     public func setMuted(_ on: Bool) { lock.withLock { ears }?.setMuted(on) }
 
     /// The microphone, on the engine Heron speaks on when there is one. Returns the engine that was opened just for it.

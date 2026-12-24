@@ -1,6 +1,8 @@
 import Foundation
 import NaturalLanguage
 import Observation
+import QuartzCore
+import HeronAvatar
 import HeronCore
 
 /// The speaker side of the app's one audio engine (agent-link.md §4). Everything Heron says goes through here,
@@ -15,6 +17,23 @@ public protocol PlaybackEngine: AnyObject, Sendable {
     func stop()
     /// Nothing more to say for now. The engine may let go of the speaker.
     func idle()
+    /// Seconds from playing a sound to hearing it. Wireless headphones take a noticeable moment.
+    var delay: TimeInterval { get }
+}
+
+public extension PlaybackEngine {
+    var delay: TimeInterval { 0 }
+}
+
+/// One sentence as sound, and what a mouth does while it is said.
+struct SpokenAudio: Sendable {
+    let samples: [Float]
+    let motion: SpeechMotion
+
+    /// Worked out away from the main thread, before the sentence plays.
+    static func make(_ samples: [Float]) async -> SpokenAudio {
+        await Task.detached(priority: .userInitiated) { SpokenAudio(samples: samples, motion: SpeechMotion(samples: samples, rate: 24_000)) }.value
+    }
 }
 
 /// The Mac's own voice, rendered to samples instead of played, so it goes through the same engine as Kokoro's.
@@ -51,7 +70,7 @@ public protocol PlaybackTiming: AnyObject {
 /// is what gives each sentence its own span and its own report, which a single byte stream could not.
 @MainActor
 @Observable
-public final class AudioOut: PlaybackTiming {
+public final class AudioOut: PlaybackTiming, AvatarVoice {
     /// How long after Heron falls silent its voice can still be heard back, in milliseconds (the room, the echo).
     public static let echoMarginMs: Int64 = 500
     /// A reply longer than this is read to the end of the sentence it reaches. The rest stays on screen.
@@ -71,6 +90,8 @@ public final class AudioOut: PlaybackTiming {
     public private(set) var saying: String?
     /// The last few sentences that were begun, the one being said included: what may be heard back through the microphone.
     @ObservationIgnored public private(set) var recentlySaid: [String] = []
+    /// The sentence being heard, for the avatar's mouth, and when its sound began.
+    @ObservationIgnored private var heard: (motion: SpeechMotion, from: CFTimeInterval)?
     @ObservationIgnored private var speaker: String? {
         didSet {
             guard speaker != oldValue else { return }
@@ -91,7 +112,7 @@ public final class AudioOut: PlaybackTiming {
     @ObservationIgnored private var queued = 0
     @ObservationIgnored private var tail: Task<Void, Never>?
     @ObservationIgnored private var running: [UUID: Task<Void, Never>] = [:]
-    @ObservationIgnored private var renders: [UUID: Task<[Float]?, Never>] = [:]
+    @ObservationIgnored private var renders: [UUID: Task<SpokenAudio?, Never>] = [:]
     /// Host time the current stretch of speech began. Nil while Heron is silent.
     @ObservationIgnored private var activeSince: Int64?
 
@@ -159,6 +180,7 @@ public final class AudioOut: PlaybackTiming {
         renders.removeAll()
         isSpeaking = false
         saying = nil
+        heard = nil
         speaker = nil
         activeSince = nil
         guard wasActive else { return }
@@ -172,6 +194,8 @@ public final class AudioOut: PlaybackTiming {
         let from = startMs - Self.echoMarginMs
         return spans.contains { $0.endMs >= from && $0.startMs <= endMs }
     }
+
+    public func mouth(at time: CFTimeInterval) -> AvatarMouth? { heard.map { $0.motion.mouth(at: time - $0.from) } }
 
     // MARK: One item
 
@@ -187,13 +211,13 @@ public final class AudioOut: PlaybackTiming {
         engine.idle()
     }
 
-    private func play(_ sentences: [String], first: Task<[Float]?, Never>?, agent: String?, voice: AgentVoice?, generation gen: Int) async {
+    private func play(_ sentences: [String], first: Task<SpokenAudio?, Never>?, agent: String?, voice: AgentVoice?, generation gen: Int) async {
         do { try engine.start() } catch { return }
         isSpeaking = true
         speaker = agent ?? NamedAgent.defaultID
         if activeSince == nil { activeSince = clock() }
         var lastReport: Task<Void, Never>?
-        var upcoming: Task<[Float]?, Never>? = first ?? startRender(sentences[0], agent: agent, voice: voice)
+        var upcoming: Task<SpokenAudio?, Never>? = first ?? startRender(sentences[0], agent: agent, voice: voice)
         for index in sentences.indices {
             guard let current = upcoming else { break }
             upcoming = index + 1 < sentences.count ? startRender(sentences[index + 1], agent: agent, voice: voice) : nil
@@ -202,11 +226,13 @@ public final class AudioOut: PlaybackTiming {
                 upcoming?.cancel()
                 break
             }
-            guard let samples = rendered, !samples.isEmpty else { continue }
+            guard let spoken = rendered, !spoken.samples.isEmpty else { continue }
             saying = sentences[index]
             recentlySaid = recentlySaid.suffix(2) + [sentences[index]]
             let start = clock()
-            let completed = await playBuffer(samples)
+            heard = (spoken.motion, CACurrentMediaTime() + engine.delay)
+            let completed = await playBuffer(spoken.samples)
+            if gen == generation { heard = nil }
             let end = max(clock(), start)
             record(PlaybackSpan(startMs: start, endMs: end))
             lastReport = report(sentences[index], start: start, end: end, after: lastReport)
@@ -241,13 +267,14 @@ public final class AudioOut: PlaybackTiming {
 
     // MARK: Rendering
 
-    private func startRender(_ text: String, agent: String?, voice: AgentVoice?) -> Task<[Float]?, Never> {
+    private func startRender(_ text: String, agent: String?, voice: AgentVoice?) -> Task<SpokenAudio?, Never> {
         let id = UUID()
-        let task = Task { [weak self] () -> [Float]? in
+        let task = Task { [weak self] () -> SpokenAudio? in
             guard let self else { return nil }
             let samples = await self.render(text, agent: agent, voice: voice)
+            let spoken: SpokenAudio? = if let samples { await SpokenAudio.make(samples) } else { nil }
             self.renders[id] = nil
-            return samples
+            return spoken
         }
         renders[id] = task
         return task
