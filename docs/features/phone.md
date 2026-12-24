@@ -4,9 +4,36 @@ The app is a window onto the Heron on your computer. The work, your accounts and
 On the phone you can:
 
 - talk to Heron or one of your agents, and go on with a conversation you began on the computer,
+- call Heron or an agent and talk,
 - see who is working on what, and open it,
 - give the computer a new job, which goes on after you close the app,
 - answer what is waiting for you.
+
+## The lake
+
+Home is a lake. Heron and your agents stand in it as the 3D characters they have at the Mac, and each does only
+what it is really doing: at work, waiting for you, or at rest. Tap one to see its job, talk to it or call it.
+
+- **Catches.** When a job finishes, the one who did it brings it out of the water and it goes into the catch book.
+  Only jobs that ran to their end count, and jobs from before are in the book without a show.
+- **Outfits.** Hats are earned at counts of finished jobs. You can also describe a new look, see it, and then
+  choose it. A look is the same at the Mac.
+- Allowing or refusing something earns nothing, and a day without jobs loses nothing.
+- Vibration can be switched off in Settings, and with Reduce Motion the lake is calm.
+
+## Calls
+
+Open someone on the lake and choose Call. Speech is turned into words on the iPhone, the words go to your
+computer as any message does, and the answer is spoken in the voice that agent has at the Mac. When the computer
+has no voice to send, the iPhone's own is used. You can interrupt by talking, and read along. The call ends when
+the app goes to the background or after five quiet minutes. A question that needs your yes is shown on the call
+and answered with a tap and Face ID, never by voice.
+
+## Which AI gets your words
+
+What you write or say goes to your computer and from there to the AI service you set up. Before the first
+message the app names that service and asks. Nothing is sent before you agree, and it asks again when a new
+service is added.
 
 ## Pair a phone
 
@@ -107,4 +134,6 @@ simulator. For a real phone, put your team in `ios/Heron/Signing.local.xcconfig`
 DEVELOPMENT_TEAM = ABCDE12345
 ```
 
-Not there yet: voice calls, the 3D characters, and team chats from the phone.
+The name people see is `APP_NAME` in `ios/Heron/Signing.xcconfig`.
+
+Not there yet: choosing a voice and writing in team chats from the phone.
