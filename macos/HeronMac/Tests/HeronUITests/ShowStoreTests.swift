@@ -16,6 +16,7 @@ final class ShowStoreTests: XCTestCase {
         private var allowed = true
         private var asked = 0
         private var paused = false
+        private var gone = false
 
         var prompts: Int { lock.withLock { asked } }
         var isPaused: Bool { lock.withLock { paused } }
@@ -27,9 +28,10 @@ final class ShowStoreTests: XCTestCase {
         var canSee: Bool { lock.withLock { allowed } }
         var canHear: Bool { true }
         func requestAccess() { lock.withLock { asked += 1 } }
-        func start(exclude: [String]) -> Bool { lock.withLock { tape = ShowTape(exclude: exclude); return true } }
+        func start(limits: ShowLimits) -> Bool { lock.withLock { tape = ShowTape(limits: limits); return true } }
         func pause(_ on: Bool) { lock.withLock { paused = on } }
-        func status() -> (ShowTape.Status, isFull: Bool) { lock.withLock { (tape.status, isFull: tape.isFull) } }
+        func progress() -> ShowProgress { lock.withLock { ShowProgress(status: tape.status, end: gone ? .away : nil) } }
+        func leave() { lock.withLock { gone = true } }
         func stop() -> [ShownAction] { lock.withLock { let out = tape.actions; tape = ShowTape(); return out } }
     }
 
@@ -110,6 +112,17 @@ final class ShowStoreTests: XCTestCase {
         XCTAssertEqual(store.recording?.lines.count, 1)
         guard case .record("Bill", let actions)? = core.requests.first else { return XCTFail("the tape was sent once") }
         XCTAssertEqual(actions.map(\.target), ["Save"])
+    }
+
+    func test_aShowingStopsWhenTheScreenLocks() async {
+        let (store, probe, _) = makeStore()
+        store.name = "Bill"
+        await store.start()
+        probe.click("Save")
+        probe.leave()
+        await store.tick()
+        XCTAssertFalse(store.isShowing)
+        XCTAssertTrue(store.note?.contains("locked") ?? false)
     }
 
     func test_aTapeTheCoreDidNotTakeCanBeSentAgainAndAnEmptyOneIsNotSent() async {

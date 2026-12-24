@@ -6,20 +6,23 @@ import HeronCore
 /// Follows the mouse and the keyboard while the owner shows Heron a task, and looks up the names of what was clicked. It only
 /// listens, on a thread of its own, and only between Start and Stop. It lives in the app target so no test can make one.
 ///
-/// A field that is a password field, or can't be told not to be one, gives no text. macOS sends no keys at all while
-/// Secure Input is on, which password fields turn on.
+/// `ShowKeys` decides which field a key belongs to, and `ShowTape` what is kept. macOS sends no keys at all while Secure Input
+/// is on, which password fields turn on.
 final class SystemShowProbe: ShowProbe, @unchecked Sendable {
     /// Guards everything below it.
     private let lock = NSLock()
     private var tape = ShowTape()
-    private var exclude: [String] = []
+    private var limits = ShowLimits()
+    private var keys = ShowKeys()
     private var on = false
     private var paused = false
     private var port: CFMachPort?
     /// A mouse button that is down, and what is under it.
     private var pressed: (at: CGPoint, spot: ShownSpot, role: String)?
-    /// Keys that arrive just after a password field may still belong to it.
-    private var secretUntil = Date.distantPast
+    /// Fields that were password fields earlier in this showing. "Show password" turns them into ordinary ones.
+    private var secrets: [AXUIElement] = []
+    /// The site of the element looked up last: finding it takes many questions, and most keys land where the last one did.
+    private var lastHost: (of: AXUIElement, host: String)?
 
     private let system: AXUIElement = {
         let el = AXUIElementCreateSystemWide()
@@ -35,14 +38,16 @@ final class SystemShowProbe: ShowProbe, @unchecked Sendable {
         if !canHear { _ = CGRequestListenEventAccess() }
     }
 
-    func start(exclude: [String]) -> Bool {
+    func start(limits: ShowLimits) -> Bool {
         lock.withLock {
             guard !on else { return false }
             guard port != nil || listen() else { return false }
-            tape = ShowTape(exclude: exclude)
-            self.exclude = exclude
+            tape = ShowTape(limits: limits)
+            self.limits = limits
+            keys = ShowKeys()
             pressed = nil
-            secretUntil = .distantPast
+            secrets = []
+            lastHost = nil
             paused = false
             on = true
             if let port { CGEvent.tapEnable(tap: port, enable: true) }
@@ -59,17 +64,30 @@ final class SystemShowProbe: ShowProbe, @unchecked Sendable {
         }
     }
 
-    func status() -> (ShowTape.Status, isFull: Bool) {
+    func progress() -> ShowProgress {
+        if Self.isAway() { return ShowProgress(status: .recording, end: .away) }
         // Looked up outside the lock: another app may be slow to answer.
         let window = Self.front()
         let secure = IsSecureEventInputEnabled()
         return lock.withLock {
             if on, !paused, let window {
-                if secure { tape.hush(ShownSpot(window: window, isSecret: true)) } else { tape.look(at: window) }
+                // No keys are heard now, so this is the only sign that a private field is in use.
+                if secure || limits.leavesOut(window) { keys.sawSecret(at: Self.now()) }
+                if secure { tape.hush(ShownSpot(window: window, isSecret: true), at: Self.now()) } else { tape.look(at: window) }
             }
-            return (tape.status, isFull: tape.isFull)
+            return ShowProgress(status: tape.status, end: tape.isFull ? .full : nil)
         }
     }
+
+    /// The screen is locked or asleep, or another person is using the Mac.
+    private static func isAway() -> Bool {
+        guard let session = CGSessionCopyCurrentDictionary() as? [String: Any] else { return true }
+        return session["CGSSessionScreenIsLocked"] as? Bool == true || session[kCGSessionOnConsoleKey as String] as? Bool == false
+            || CGDisplayIsAsleep(CGMainDisplayID()) != 0
+    }
+
+    /// Seconds since the Mac started, not counting sleep: the clock of `CGEvent.timestamp`.
+    private static func now() -> TimeInterval { TimeInterval(clock_gettime_nsec_np(CLOCK_UPTIME_RAW)) / 1_000_000_000 }
 
     func stop() -> [ShownAction] {
         lock.withLock {
@@ -78,6 +96,8 @@ final class SystemShowProbe: ShowProbe, @unchecked Sendable {
             if let port { CGEvent.tapEnable(tap: port, enable: false) }
             let out = tape.actions
             tape = ShowTape()
+            secrets = []
+            lastHost = nil
             return out
         }
     }
@@ -107,7 +127,7 @@ final class SystemShowProbe: ShowProbe, @unchecked Sendable {
     }
 
     private func heard(_ type: CGEventType, _ event: CGEvent) {
-        let (listening, exclude) = lock.withLock { (on && !paused, self.exclude) }
+        let (listening, limits) = lock.withLock { (on && !paused, self.limits) }
         guard listening else { return }
         switch type {
         case .tapDisabledByTimeout:
@@ -115,7 +135,7 @@ final class SystemShowProbe: ShowProbe, @unchecked Sendable {
         case .leftMouseDown, .rightMouseDown:
             // The second press of a double click says nothing new.
             guard event.getIntegerValueField(.mouseEventClickState) <= 1 else { return keep { $0.pressed = nil } }
-            let found = under(event.location, exclude: exclude)
+            let found = under(event.location, limits: limits)
             keep { me in
                 me.pressed = nil
                 guard let found else { return }
@@ -126,7 +146,7 @@ final class SystemShowProbe: ShowProbe, @unchecked Sendable {
             let to = event.location
             let moved = hypot(to.x - from.at.x, to.y - from.at.y) > 8
             // A menu item is often chosen by letting go on it, and it may be gone after a plain click.
-            let end = moved ? under(to, exclude: exclude) : nil
+            let end = moved ? under(to, limits: limits) : nil
             keep { me in
                 me.pressed = nil
                 if !moved {
@@ -137,7 +157,7 @@ final class SystemShowProbe: ShowProbe, @unchecked Sendable {
                     me.tape.drag(from.spot, to: end.spot)
                 }
             }
-        case .keyDown: key(event, exclude: exclude)
+        case .keyDown: key(event, limits: limits)
         default: break
         }
     }
@@ -153,8 +173,13 @@ final class SystemShowProbe: ShowProbe, @unchecked Sendable {
         "AXWindow", "AXToolbar", "AXGrowArea", "AXGroup", "AXMenuBarItem",
     ]
 
-    private func key(_ event: CGEvent, exclude: [String]) {
-        guard let spot = focus(exclude: exclude) else { return }
+    private func key(_ event: CGEvent, limits: ShowLimits) {
+        let front = Self.front()
+        let element = Self.element(system, "AXFocusedUIElement")
+        let field = element.flatMap { focus($0, limits: limits) }
+        let after = Self.element(system, "AXFocusedUIElement")
+        let stayed = element.map { before in after.map { CFEqual(before, $0) } ?? false } ?? false
+        let pressed = TimeInterval(event.timestamp) / 1_000_000_000, now = Self.now()
         let command = event.flags.contains(.maskCommand), control = event.flags.contains(.maskControl)
         var length = 0
         var units = [UniChar](repeating: 0, count: 8)
@@ -162,17 +187,16 @@ final class SystemShowProbe: ShowProbe, @unchecked Sendable {
         let text = String(decoding: units.prefix(length), as: UTF16.self)
         let code = Int(event.getIntegerValueField(.keyboardEventKeycode))
         keep { me in
-            var spot = spot
-            if spot.isSecret { me.secretUntil = Date().addingTimeInterval(0.5) } else if Date() < me.secretUntil { spot.isSecret = true }
+            guard let spot = me.keys.spot(pressed: pressed, field: field, front: front, stayed: stayed, now: now, limits: limits) else { return }
             if command || control {
                 guard let name = Self.shortcut(text, event.flags) else { return }
-                me.tape.key(name, in: spot)
+                me.tape.key(name, in: spot, at: now)
             } else if code == kVK_Return || code == kVK_ANSI_KeypadEnter {
-                me.tape.key("Return", in: spot)
+                me.tape.key("Return", in: spot, at: now)
             } else if code == kVK_Delete {
-                me.tape.backspace(in: spot)
+                me.tape.backspace(in: spot, at: now)
             } else if !text.isEmpty, text.unicodeScalars.allSatisfy({ !CharacterSet.controlCharacters.contains($0) && !(0xF700...0xF8FF).contains($0.value) }) {
-                me.tape.type(text, in: spot)
+                me.tape.type(text, in: spot, at: now)
             }
         }
     }
@@ -190,27 +214,56 @@ final class SystemShowProbe: ShowProbe, @unchecked Sendable {
     // MARK: Looking up names
 
     /// What is at a point on the screen. Nil for Heron's own windows.
-    private func under(_ point: CGPoint, exclude: [String]) -> (spot: ShownSpot, role: String)? {
+    private func under(_ point: CGPoint, limits: ShowLimits) -> (spot: ShownSpot, role: String)? {
         var found: AXUIElement?
         guard AXUIElementCopyElementAtPosition(system, Float(point.x), Float(point.y), &found) == .success, let element = found else {
             return Self.front().map { (ShownSpot(window: $0), "") }
         }
         guard let window = Self.window(of: element) else { return nil }
         // Nothing more is read from a window that is left out.
-        guard !ShowTape.leavesOut(window, exclude: exclude) else { return (ShownSpot(window: window), "") }
-        return (ShownSpot(window: window, name: Self.name(of: element)), Self.string(element, "AXRole"))
+        let host = self.host(of: element, in: window)
+        guard !limits.leavesOut(window, host: host) else { return (ShownSpot(window: window, host: host), "") }
+        return (ShownSpot(window: window, name: Self.name(of: element), host: host), Self.string(element, "AXRole"))
     }
 
-    /// The field that takes the keys. Nil while Heron itself has them.
-    private func focus(exclude: [String]) -> ShownSpot? {
-        guard let front = Self.front() else { return nil }
-        guard !ShowTape.leavesOut(front, exclude: exclude) else { return ShownSpot(window: front, isSecret: true) }
-        guard !IsSecureEventInputEnabled(), let element = Self.element(system, "AXFocusedUIElement") else { return ShownSpot(window: front, isSecret: true) }
+    /// The field that takes the keys, with its own window: a small pop-up can have the keys while another app is in front.
+    /// Nil when its window can't be found.
+    private func focus(_ element: AXUIElement, limits: ShowLimits) -> ShownSpot? {
+        guard let window = Self.window(of: element) else { return nil }
+        let host = self.host(of: element, in: window)
+        guard !limits.leavesOut(window, host: host), !IsSecureEventInputEnabled() else { return ShownSpot(window: window, isSecret: true, host: host) }
         var subrole: CFTypeRef?
         let result = AXUIElementCopyAttributeValue(element, "AXSubrole" as CFString, &subrole)
         let known = result == .success || result == .noValue || result == .attributeUnsupported
-        guard known, subrole as? String != "AXSecureTextField" else { return ShownSpot(window: front, isSecret: true) }
-        return ShownSpot(window: front, name: Self.name(of: element))
+        let secure = subrole as? String == "AXSecureTextField"
+        let wasSecure = lock.withLock {
+            let was = secrets.contains { CFEqual($0, element) }
+            if secure, !was { secrets.append(element) }
+            return was
+        }
+        guard known, !secure, !wasSecure else { return ShownSpot(window: window, isSecret: true, host: host) }
+        return ShownSpot(window: window, name: Self.name(of: element), host: host)
+    }
+
+    /// The site of the web page around an element. Empty outside a browser, and for the browser's own fields.
+    private func host(of element: AXUIElement, in window: FrontWindow) -> String {
+        guard ShowLimits.isBrowser(window.bundle) else { return "" }
+        if let last = lock.withLock({ lastHost }), CFEqual(last.of, element) { return last.host }
+        var next: AXUIElement? = element
+        var hosts: [String] = []
+        for _ in 0..<40 {
+            guard let here = next else { break }
+            if Self.string(here, "AXRole") == "AXWebArea" {
+                var value: CFTypeRef?
+                if AXUIElementCopyAttributeValue(here, "AXURL" as CFString, &value) == .success, let url = value as? URL, let host = url.host {
+                    hosts.append(host)
+                }
+            }
+            next = Self.element(here, "AXParent")
+        }
+        let host = hosts.joined(separator: " ")
+        lock.withLock { lastHost = (element, host) }
+        return host
     }
 
     private static func front() -> FrontWindow? {
@@ -275,7 +328,7 @@ final class SystemShowProbe: ShowProbe, @unchecked Sendable {
                 let words = string(child, "AXValue")
                 if !words.isEmpty { return words }
             } else if depth < 2 {
-                let words = words(in: child, depth: depth + 1)
+                let words = Self.words(in: child, depth: depth + 1)
                 if !words.isEmpty { return words }
             }
         }

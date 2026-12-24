@@ -51,9 +51,12 @@ const EXCLUDED: &[&str] = &[
     "com.1password.1password", "com.agilebits.onepassword7", "com.bitwarden.desktop", "com.lastpass.lastpass",
     "com.apple.keychainaccess", "com.apple.passwords", "com.apple.systempreferences",
 ];
+/// Other password managers, by a part of the app's id: their small pop-up windows are apps of their own.
+const PASSWORD_MANAGERS: &[&str] = &["1password", "bitwarden", "lastpass", "dashlane", "keepass", "enpass", "nordpass", "strongbox", "protonpass", "proton.pass"];
 /// In a window title these mean a private window, or a site whose contents are nobody's business.
 const PRIVATE_TITLES: &[&str] = &[
-    "private browsing", "incognito", "inprivate", "bank", "health", "patient", "pharmacy", "1password", "bitwarden", "lastpass", "paypal",
+    "private browsing", "incognito", "inprivate", "navigation privée", "navegación privada", "navegação privada", "navigazione privata",
+    "incógnito", "inkognito", "privates surfen", "privates fenster", "プライベート", "シークレット", "시크릿", "无痕", "無痕", "隐身", "bank", "health", "patient", "pharmacy", "1password", "bitwarden", "lastpass", "paypal",
 ];
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -89,6 +92,7 @@ impl Settings {
     pub fn excludes(&self, bundle: &str, app: &str, title: &str) -> bool {
         let (bundle, app, title) = (bundle.to_lowercase(), app.to_lowercase(), title.to_lowercase());
         EXCLUDED.contains(&bundle.as_str())
+            || PASSWORD_MANAGERS.iter().any(|w| bundle.contains(w))
             || self.exclude.iter().any(|x| x.eq_ignore_ascii_case(&bundle))
             || bundle.contains("bank")
             || app.contains("bank")

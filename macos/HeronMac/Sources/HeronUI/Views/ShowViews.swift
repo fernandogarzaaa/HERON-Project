@@ -69,12 +69,14 @@ struct ShowView: View {
                     Button("Start showing") { Task { await store.start() } }.buttonStyle(HButtonStyle(.primary))
                 }
             }
+            HCheckbox(isOn: Bindable(store).skipsBrowsers, label: "Leave out my web browsers this time")
             if store.missingSight { permission("Heron needs Accessibility to read the names of buttons and windows.", pane: "Privacy_Accessibility") }
             if store.missingHearing { permission("Heron needs Input Monitoring to follow your clicks and typing. You may need to reopen Heron.", pane: "Privacy_ListenEvent") }
             VStack(alignment: .leading, spacing: Spacing.s2) {
                 SectionLabel("What Heron records")
                 line("What you click and type, and the names of the apps, windows and buttons. No video, no pictures of your screen and no sound.")
-                line("Never what you type in password fields, and nothing in password managers, System Settings, or bank, health and private browser windows, as far as Heron can tell.")
+                line("Never what you type in password fields or a terminal, and nothing in password managers or System Settings.")
+                line("Heron also leaves out bank, health, sign-in and private browser windows when it recognises them. It can miss one.")
                 line("Only from Start to Stop, and for \(store.maxMinutes) minutes at most. You check everything before it goes to your AI model, and the recording is deleted when you save the task, or after 24 hours.")
             }
         }
@@ -136,9 +138,11 @@ struct ShowView: View {
         let gone = store.dropped.contains(seen.n)
         return HStack(alignment: .top, spacing: Spacing.s3) {
             VStack(alignment: .leading, spacing: 2) {
-                Text(seen.text).foregroundStyle(gone || seen.isPrivate ? theme.ink3 : theme.ink).strikethrough(gone).lineLimit(4)
+                Text(seen.text).foregroundStyle(gone || seen.isPrivate ? theme.ink3 : theme.ink).strikethrough(gone)
+                    .fixedSize(horizontal: false, vertical: true)
                 if !seen.app.isEmpty {
-                    Text([seen.app, seen.window].filter { !$0.isEmpty }.joined(separator: " · ")).font(HeronFont.callout).foregroundStyle(theme.ink2).lineLimit(1)
+                    Text([seen.app, seen.window].filter { !$0.isEmpty }.joined(separator: " · ")).font(HeronFont.callout).foregroundStyle(theme.ink2)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
             }
             Spacer(minLength: Spacing.s2)
@@ -188,7 +192,7 @@ private struct ShowStepsView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: Spacing.s3) {
             Text("Here's how I'd do it: \(recording.name)").font(HeronFont.title3).foregroundStyle(theme.ink)
-            Text("Change any step in your own words. A name in double brackets, like [[amount]], stands for a value listed below.")
+            Text("Change any step in your own words. A name in double brackets, like [[amount]], stands for a value listed below. The steps come partly from words Heron saw on your screen, so check that each one is something you want.")
                 .foregroundStyle(theme.ink2).fixedSize(horizontal: false, vertical: true)
             steps
             Button("Add a step") { store.addStep() }.buttonStyle(HButtonStyle(.link))
@@ -251,6 +255,9 @@ private struct ShowStepsView: View {
                             Text(input.name).foregroundStyle(theme.ink)
                             TextField("Value", text: Binding(get: { input.value }, set: { store.setInput(input.name, value: $0) }))
                                 .textFieldStyle(.plain).font(HeronFont.callout).foregroundStyle(theme.ink2).accessibilityLabel("Value of \(input.name)")
+                            if store.wasRead(input) {
+                                Text("Heron read this on your screen. Check that it's right.").font(HeronFont.foot).foregroundStyle(theme.ink2)
+                            }
                         }
                         Picker("When repeated", selection: Binding(get: { input.changes }, set: { store.setInput(input.name, changes: $0) })) {
                             Text("Changes each time").tag(true)

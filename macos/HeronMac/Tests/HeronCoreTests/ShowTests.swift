@@ -8,33 +8,33 @@ final class ShowTests: XCTestCase {
 
     func test_typingInOneFieldIsOneLineAndBackspaceTakesItBack() {
         var tape = ShowTape()
-        for letter in ["8", "4", ".", "3"] { tape.type(letter, in: spot("Amount")) }
-        tape.backspace(in: spot("Amount"))
-        tape.type("2", in: spot("Amount"))
-        tape.type("x", in: spot("Note"))
-        tape.backspace(in: spot("Note"))
-        tape.backspace(in: spot("Note"))
-        tape.key("⌘S", in: spot("Amount"))
+        for letter in ["8", "4", ".", "3"] { tape.type(letter, in: spot("Amount"), at: 0) }
+        tape.backspace(in: spot("Amount"), at: 0)
+        tape.type("2", in: spot("Amount"), at: 0)
+        tape.type("x", in: spot("Note"), at: 0)
+        tape.backspace(in: spot("Note"), at: 0)
+        tape.backspace(in: spot("Note"), at: 0)
+        tape.key("⌘S", in: spot("Amount"), at: 0)
         XCTAssertEqual(tape.actions.map(\.value), ["84.2", "⌘S"], "nothing is taken back from another field")
         XCTAssertEqual(tape.actions.map(\.did), [.type, .key])
     }
 
     func test_nothingTypedInAPasswordFieldIsHeld() {
         var tape = ShowTape()
-        for letter in ["h", "u", "n", "t"] { tape.type(letter, in: spot("Password", secret: true)) }
-        tape.key("⌘V", in: spot("Password", secret: true))
+        for letter in ["h", "u", "n", "t"] { tape.type(letter, in: spot("Password", secret: true), at: 0) }
+        tape.key("⌘V", in: spot("Password", secret: true), at: 0)
         XCTAssertEqual(tape.actions.map(\.did), [.secret], "said once")
         XCTAssertEqual(tape.actions[0].value + tape.actions[0].target, "")
         XCTAssertEqual(tape.status, .password)
-        tape.type("a", in: spot("Name"))
+        tape.type("a", in: spot("Name"), at: 0)
         XCTAssertEqual(tape.status, .recording)
     }
 
     func test_aWindowThatIsLeftOutLeavesNoName() {
-        var tape = ShowTape(exclude: ["com.test.diary"])
+        var tape = ShowTape(limits: ShowLimits(exclude: ["com.test.diary"]))
         tape.click(spot("Transfer", app: "Safari", title: "Example Bank"))
         tape.click(spot("A link", app: "Safari", title: ""))
-        tape.type("dear diary", in: spot("Body", app: "Diary", title: "Monday"))
+        tape.type("dear diary", in: spot("Body", app: "Diary", title: "Monday"), at: 0)
         XCTAssertEqual(tape.actions, [ShownAction(did: .hidden)])
         XCTAssertEqual(tape.status, .leftOut)
         tape.drag(spot("bill.pdf", app: "Finder", title: "Downloads"), to: spot("Vault", app: "Diary", title: "Monday"))
@@ -42,6 +42,78 @@ final class ShowTests: XCTestCase {
         XCTAssertEqual(tape.actions.last?.value, "")
         tape.look(at: FrontWindow(app: "Finder", bundle: "com.apple.finder", title: ""))
         XCTAssertEqual(tape.status, .recording)
+    }
+
+    func test_nothingTypedInATerminalIsHeld() {
+        var tape = ShowTape()
+        for (app, name) in [("ghostty", ""), ("vscode", "Terminal 1, zsh"), ("vscode", "")] { tape.type("hunter2", in: spot(name, app: app), at: 0) }
+        XCTAssertEqual(tape.actions.map(\.did), [.secret, .secret])
+        XCTAssertFalse(tape.actions.contains { $0.value.contains("hunter2") })
+        XCTAssertEqual(tape.status, .terminal)
+        tape.type("todo", in: spot("Search", app: "vscode"), at: 0)
+        XCTAssertEqual(tape.actions.last?.value, "todo")
+    }
+
+    func test_whatWasTypedJustBeforeAPrivateFieldGoesToo() {
+        var tape = ShowTape()
+        tape.type("S", in: spot("Name"), at: 1)
+        tape.type("a", in: spot("Name"), at: 1.2)
+        tape.type("h", in: spot("Name"), at: 4.5)
+        tape.type("u", in: spot("Other"), at: 4.8)
+        tape.hush(spot("", secret: true), at: 5)
+        tape.hush(spot("", secret: true), at: 5.1)
+        XCTAssertEqual(tape.actions.map(\.value), ["Sa…", ""])
+    }
+
+    func test_pagesOfBanksAndSignInsAreLeftOut() {
+        let limits = ShowLimits(), window = FrontWindow(app: "Safari", bundle: "com.apple.Safari", title: "Welcome")
+        for host in ["www.mybank.example", "accounts.example.com", "shop.example login.pay.example", "PAYPAL.com"] { XCTAssertTrue(limits.leavesOut(window, host: host), host) }
+        for host in ["", "shop.example", "blog.login-tips.example"] { XCTAssertFalse(limits.leavesOut(window, host: host), host) }
+        XCTAssertTrue(ShowLimits(skipsBrowsers: true).leavesOut(window))
+        XCTAssertTrue(limits.leavesOut(FrontWindow(app: "KeePassXC", bundle: "org.keepassxc.keepassxc", title: "x")))
+    }
+
+    // MARK: Which field a key belongs to
+
+    private let front = FrontWindow(app: "Safari", bundle: "com.apple.Safari", title: "Shop")
+
+    func test_aLateOrMovedLookupIsNotTrusted() throws {
+        var keys = ShowKeys()
+        let field = ShownSpot(window: front, name: "Search")
+        func judge(_ pressed: Double, stayed: Bool = true, now: Double) -> ShownSpot? {
+            keys.spot(pressed: pressed, field: field, front: front, stayed: stayed, now: now, limits: ShowLimits())
+        }
+        XCTAssertEqual(judge(10, now: 10.02), field)
+        for late in [judge(10, now: 10.3), judge(10, stayed: false, now: 10.02), judge(11, now: 10)] {
+            let spot = try XCTUnwrap(late)
+            XCTAssertTrue(spot.isUnsure)
+            var tape = ShowTape()
+            tape.type("h", in: spot, at: 10)
+            XCTAssertEqual(tape.actions.map(\.did), [.secret])
+        }
+        // Return often moves the focus. What was typed before it stays.
+        var tape = ShowTape()
+        tape.type("shoes", in: field, at: 10)
+        tape.key("Return", in: try XCTUnwrap(judge(10.1, stayed: false, now: 10.12)), at: 10.12)
+        XCTAssertEqual(tape.actions.map(\.value), ["shoes", "Return"])
+    }
+
+    func test_keysRightAfterAPrivateFieldAreNotTrusted() {
+        var keys = ShowKeys()
+        let field = ShownSpot(window: front, name: "Search")
+        func isSecret(_ pressed: Double, _ field: ShownSpot?, front: FrontWindow?) -> Bool? {
+            keys.spot(pressed: pressed, field: field, front: front, stayed: true, now: pressed + 0.01, limits: ShowLimits())?.isSecret
+        }
+        // Seen by the look each second, while macOS holds the keys back.
+        keys.sawSecret(at: 20)
+        XCTAssertEqual(isSecret(20.3, field, front: front), true)
+        XCTAssertEqual(isSecret(20.6, field, front: front), false)
+        // A pop-up of a password manager over another app, and a field nobody can find.
+        let popup = ShownSpot(window: FrontWindow(app: "1Password", bundle: "com.1password.1password", title: "Quick Access"), name: "Search")
+        XCTAssertEqual(isSecret(30, popup, front: front), true)
+        XCTAssertEqual(isSecret(30.3, field, front: front), true, "still held")
+        XCTAssertEqual(isSecret(40, nil, front: front), true)
+        XCTAssertNil(isSecret(50, nil, front: nil), "Heron's own window")
     }
 
     func test_aTapeHasAnEnd() {

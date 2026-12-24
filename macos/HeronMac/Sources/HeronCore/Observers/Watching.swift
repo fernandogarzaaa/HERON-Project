@@ -130,11 +130,14 @@ public enum WatchExclusions {
         "com.1password.1password", "com.agilebits.onepassword7", "com.bitwarden.desktop", "com.lastpass.lastpass",
         "com.apple.keychainaccess", "com.apple.passwords", "com.apple.systempreferences",
     ]
-    static let titles = ["private browsing", "incognito", "inprivate", "bank", "health", "patient", "pharmacy", "1password", "bitwarden", "lastpass", "paypal"]
+    /// Other password managers, by a part of the app's id: their small pop-up windows are apps of their own.
+    static let passwordManagers = ["1password", "bitwarden", "lastpass", "dashlane", "keepass", "enpass", "nordpass", "strongbox", "protonpass", "proton.pass"]
+    static let titles = ["private browsing", "incognito", "inprivate", "navigation privée", "navegación privada", "navegação privada", "navigazione privata",
+                         "incógnito", "inkognito", "privates surfen", "privates fenster", "プライベート", "シークレット", "시크릿", "无痕", "無痕", "隐身", "bank", "health", "patient", "pharmacy", "1password", "bitwarden", "lastpass", "paypal"]
 
     public static func excludes(_ window: FrontWindow, extra: [String]) -> Bool {
         let bundle = window.bundle.lowercased(), title = window.title.lowercased()
-        return bundles.contains(bundle) || extra.contains { $0.lowercased() == bundle } || bundle.contains("bank")
+        return bundles.contains(bundle) || passwordManagers.contains { bundle.contains($0) } || extra.contains { $0.lowercased() == bundle } || bundle.contains("bank")
             || window.app.lowercased().contains("bank") || titles.contains { title.contains($0) }
     }
 }

@@ -143,6 +143,7 @@ async fn repeat(State(st): super::S, Path(skill): Path<String>, Json(b): Json<Va
     };
     let task = show::learned(&st.app.store).into_iter().find(|t| t.skill == skill).ok_or_else(unknown)?;
     let session = Session::create_with_origin(&st.app.store, &task.name, Origin::User)?;
+    show::ask_first(&st.app.store, &session.id)?;
     let sid = session.id.clone();
     let run_id = start_run(&st, session, show::repeat_prompt(&task, &values));
     Ok(Json(json!({"session_id": sid, "run_id": run_id})))

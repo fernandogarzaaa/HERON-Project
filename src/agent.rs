@@ -1377,9 +1377,9 @@ impl Agent {
                 // Already allowed for this conversation by the user (never for risky actions, never once
                 // outside content is present, never for an ask rule or a spoken turn's change, and never
                 // for anything chained after the approved command).
-                Verdict::Ask if !self.policy.once_only_call(name, &summary, risk, narrowing.as_ref()) && !crate::egress::gate::holds(self.policy.mode_narrowed(narrowing.as_ref()), risk, ctx) && may_grant_for_conversation(name, risk, tainted) && session_grant(ctx, name, &summary, target.as_deref()) => "approved-for-conversation",
+                Verdict::Ask if !self.policy.once_only_call(name, &summary, risk, narrowing.as_ref()) && !crate::egress::gate::holds(self.policy.mode_narrowed(narrowing.as_ref()), risk, ctx) && !crate::show::holds(risk, &ctx.store, &ctx.session_id) && may_grant_for_conversation(name, risk, tainted) && session_grant(ctx, name, &summary, target.as_deref()) => "approved-for-conversation",
                 Verdict::Ask => {
-                    let once_only = self.policy.once_only_call(name, &summary, risk, narrowing.as_ref()) || crate::egress::gate::holds(self.policy.mode_narrowed(narrowing.as_ref()), risk, ctx);
+                    let once_only = self.policy.once_only_call(name, &summary, risk, narrowing.as_ref()) || crate::egress::gate::holds(self.policy.mode_narrowed(narrowing.as_ref()), risk, ctx) || crate::show::holds(risk, &ctx.store, &ctx.session_id);
                     let shown = reveal(&summary);
                     // A rule the owner cannot read in full is never offered as a standing one.
                     let standing = if once_only || shown != summary { None } else { always_rule(name, &summary, target.as_deref()) };

@@ -30,11 +30,16 @@ async fn a_shown_task_is_checked_practised_saved_repeated_and_forgotten() {
         Message::assistant(STEPS),
         ScriptedLlm::tool_call("write_file", json!({"path": "costs.txt", "content": "90"})),
         Message::assistant("Step 1 is done."),
-        Message::assistant("Repeating."),
+        ScriptedLlm::tool_call("shell", json!({"command": "touch paid"})),
+        Message::assistant("Stopped."),
+        ScriptedLlm::tool_call("use_skill", json!({"name": "file-the-power-bill"})),
+        ScriptedLlm::tool_call("shell", json!({"command": "touch paid"})),
+        Message::assistant("Stopped."),
     ]));
     let h = harness(model.clone(), true, |_| {}).await;
     // Even when the owner lets Heron do everything, a practice run asks.
     h.app.policy.set_mode(Mode::Yolo);
+    h.app.policy.add_allow("shell:*").unwrap();
 
     let seen = h.json("POST", "/show", json!({"name": "File the power bill", "actions": actions()})).await;
     let lines = seen["recording"]["lines"].as_array().unwrap();
@@ -67,8 +72,18 @@ async fn a_shown_task_is_checked_practised_saved_repeated_and_forgotten() {
     let skill = saved["learned"][0]["skill"].as_str().unwrap();
     let again = h.json("POST", &format!("/show/learned/{skill}/run"), json!({"values": {"amount": "91.10"}})).await;
     let sid = again["session_id"].as_str().unwrap();
+    // Neither the mode nor a standing rule lets a repeat run a command unasked.
+    let ask = live(&h).await;
+    assert_eq!((ask["session_id"].as_str(), ask["tool"].as_str()), (Some(sid), Some("shell")));
+    h.json("POST", "/approve", json!({"id": ask["id"], "decision": "deny"})).await;
     idle(&h, sid).await;
     assert!(said(&h, sid)[0].contains("- amount: 91.10"));
+    // The same when the task is asked for by name in another conversation.
+    let mut chat = h.chat(json!({"message": "File the power bill"})).await;
+    let ask = chat.until("approval").await.pop().unwrap();
+    assert_eq!(ask["tool"], "shell");
+    h.json("POST", "/approve", json!({"id": ask["id"], "decision": "deny"})).await;
+    chat.all().await;
 
     assert_eq!(h.json("DELETE", &format!("/show/learned/{skill}"), Value::Null).await["learned"], json!([]));
     assert_eq!(h.send("POST", &format!("/show/learned/{skill}/run"), json!({})).await.status, 404);

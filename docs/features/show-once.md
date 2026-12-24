@@ -20,16 +20,18 @@ From then on, press **Do it again** on the page or ask for the task by name in a
 |---|---|
 | The names of the apps, windows, buttons and fields you use | Video, pictures of the screen, sound |
 | What you type in ordinary fields, and shortcuts | What you type in password fields, or in a field Heron can't identify |
-| What you drag, and where to | Anything in password managers, Keychain Access or System Settings |
-| | Bank, health and private browser windows, and apps on your own leave-out list |
+| What you drag, and where to | What you type in a terminal, because a password there has no password field |
+| | Anything in the password managers Heron knows, Keychain Access or System Settings, and apps on your own leave-out list |
 
-Card numbers, codes and passwords that Heron recognises elsewhere are taken out as well, but it can miss some, which is why you check the lines first. Private and bank windows are recognised by their titles, so Heron can miss one that doesn't say what it is.
+**Left out when Heron recognises it:** bank, health, sign-in and private browser windows. Heron goes by the window's title and the site's address, so it can miss one. Some browsers don't say which windows are private. If you use one, tick **Leave out my web browsers this time** before you start.
+
+If you type fast in an app that answers slowly, Heron can't be sure which field a key was meant for, and leaves it out. A showing also stops when the screen locks. Card numbers, codes and passwords that Heron recognises elsewhere are taken out as well, but it can miss some, which is why you check the lines first.
 
 The recording is encrypted on your Mac. It is deleted when you save the task, when you discard it, or after 24 hours. The practice run is an ordinary conversation and stays in your chat history until you delete it.
 
 ## What a learned task may do
 
-Saving a task gives Heron no permission. A repeat asks under your usual permission settings, and a practice run always asks. You sign in yourself. If something looks different from what the steps expect, Heron is told to stop and ask.
+Saving a task gives Heron no permission. A repeat asks each time before it runs a command, sends or submits something, or does anything hard to undo, whatever your permission mode and standing rules say. Changes to files in the working folder follow your usual settings and can be undone. A practice run asks before every change. You sign in yourself. If something looks different from what the steps expect, Heron is told to stop and ask.
 
 A learned task is a skill in `~/.heron/skills`. Values that change each time are not kept in it.
 

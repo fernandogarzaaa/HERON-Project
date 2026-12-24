@@ -32,11 +32,96 @@ public struct ShownSpot: Sendable, Equatable {
     public var name: String
     /// A password field, or one that can't be told not to be one.
     public var isSecret: Bool
+    /// The key may have been meant for another field.
+    public var isUnsure = false
+    /// The sites of the web page it is on and of the frames in between, with spaces. Used to leave pages out, and never kept.
+    public var host: String
 
-    public init(window: FrontWindow, name: String = "", isSecret: Bool = false) {
+    public init(window: FrontWindow, name: String = "", isSecret: Bool = false, host: String = "") {
         self.window = window
         self.name = name
         self.isSecret = isSecret
+        self.host = host
+    }
+}
+
+/// What is left out of a showing, checked before a name is read or a key is kept. The core checks again.
+public struct ShowLimits: Sendable, Equatable {
+    /// The owner's own list, by bundle id.
+    public var exclude: [String]
+    /// The owner wants no browser in this showing.
+    public var skipsBrowsers: Bool
+
+    public init(exclude: [String] = [], skipsBrowsers: Bool = false) {
+        self.exclude = exclude
+        self.skipsBrowsers = skipsBrowsers
+    }
+
+    static let browsers = ["safari", "chrome", "chromium", "firefox", "edgemac", "brave", "thebrowser", "opera", "vivaldi", "duckduckgo", "orion"]
+    static let terminals = ["com.apple.terminal", "iterm", "ghostty", "warp", "kitty", "alacritty", "wezterm", "hyper", "tabby", "raphaelamorim", "termius", "royaltsx"]
+    /// Editors with a terminal inside.
+    static let editors = ["vscode", "vscodium", "todesktop", "cursor", "windsurf", "jetbrains", "android.studio", "dev.zed"]
+    static let sites = ["bank", "health", "patient", "pharmacy", "paypal"]
+    static let signIns: Set<String> = ["login", "signin", "auth", "accounts", "sso", "idp"]
+
+    public static func isBrowser(_ bundle: String) -> Bool { has(bundle, browsers) }
+
+    private static func has(_ bundle: String, _ parts: [String]) -> Bool {
+        let bundle = bundle.lowercased()
+        return parts.contains { bundle.contains($0) }
+    }
+
+    /// Whether nothing may be read from this window. Without a title, a private browser window can't be told from another.
+    public func leavesOut(_ window: FrontWindow, host: String = "") -> Bool {
+        if WatchExclusions.excludes(window, extra: exclude) { return true }
+        if Self.isBrowser(window.bundle), skipsBrowsers || window.title.trimmingCharacters(in: .whitespaces).isEmpty { return true }
+        return host.lowercased().split(separator: " ").contains { site in
+            Self.sites.contains { site.contains($0) } || Self.signIns.contains(String(site.prefix { $0 != "." }))
+        }
+    }
+
+    /// A password typed in a terminal is typed in no password field, so nothing typed there is kept. In an editor only a
+    /// field that has a name, and not a terminal's, is known to be something else.
+    public static func isTerminal(_ spot: ShownSpot) -> Bool {
+        has(spot.window.bundle, terminals)
+            || (has(spot.window.bundle, editors) && (spot.name.trimmingCharacters(in: .whitespaces).isEmpty || spot.name.lowercased().contains("terminal")))
+    }
+}
+
+/// Decides which field a key belongs to. Keys are heard a moment after they were pressed, and the field is looked up then,
+/// so a key counts only when the same field was in use before and after the lookup, and the lookup was quick.
+public struct ShowKeys: Sendable {
+    /// Longer than this after the key was pressed, the field in use may be another one.
+    static let slowest: TimeInterval = 0.1
+    /// Keys this soon after a private field may still belong to it.
+    static let hold: TimeInterval = 0.5
+
+    private var secretUntil: TimeInterval = -.infinity
+
+    public init() {}
+
+    /// Something private is in use now. Also called while macOS holds the keys back, when none are heard.
+    public mutating func sawSecret(at now: TimeInterval) { secretUntil = max(secretUntil, now + Self.hold) }
+
+    /// - Parameters:
+    ///   - pressed: when the key was pressed, and `now` when its field was known, both on one clock.
+    ///   - field: the field in use, with the window that holds it. Nil when it could not be found.
+    ///   - front: the window in front, which is another app's while a small pop-up has the keys.
+    ///   - stayed: the same field was still in use after the lookup.
+    /// - Returns: the field, marked when it is private or not certain. Nil when the key went to Heron itself.
+    public mutating func spot(pressed: TimeInterval, field: ShownSpot?, front: FrontWindow?, stayed: Bool, now: TimeInterval, limits: ShowLimits) -> ShownSpot? {
+        guard var spot = field ?? front.map({ ShownSpot(window: $0, isSecret: true) }) else { return nil }
+        // The window that is left out is the one to name, so that nothing of it is kept.
+        if let front, limits.leavesOut(front) { spot = ShownSpot(window: front, isSecret: true) }
+        if spot.isSecret || limits.leavesOut(spot.window, host: spot.host) {
+            sawSecret(at: now)
+            spot.isSecret = true
+        } else if pressed < secretUntil {
+            spot.isSecret = true
+        } else if !stayed || now - pressed > Self.slowest || pressed > now {
+            spot.isUnsure = true
+        }
+        return spot
     }
 }
 
@@ -44,68 +129,83 @@ public struct ShownSpot: Sendable, Equatable {
 public struct ShowTape: Sendable {
     static let maxActions = 900
     static let maxTyped = 1_000
+    /// Typing this shortly before a private field may have been meant for it.
+    static let recall: TimeInterval = 1
 
     /// What the pill says.
-    public enum Status: Sendable, Equatable { case recording, password, leftOut }
+    public enum Status: Sendable, Equatable { case recording, password, terminal, leftOut }
 
     public private(set) var actions: [ShownAction] = []
     public private(set) var status: Status = .recording
-    private let exclude: [String]
+    /// When each character of an action was typed, by the action's place in `actions`.
+    private var typedAt: [Int: [TimeInterval]] = [:]
+    private let limits: ShowLimits
 
-    public init(exclude: [String] = []) { self.exclude = exclude }
+    public init(limits: ShowLimits = ShowLimits()) { self.limits = limits }
 
     /// Longer than one task: the showing stops here.
     public var isFull: Bool { actions.count >= Self.maxActions }
-
-    /// Whether nothing may be read from this window. Without a title, a private browser window can't be told from another.
-    public static func leavesOut(_ window: FrontWindow, exclude: [String]) -> Bool {
-        let bundle = window.bundle.lowercased()
-        let browsers = ["safari", "chrome", "chromium", "firefox", "edgemac", "brave", "thebrowser", "opera", "vivaldi", "duckduckgo", "orion"]
-        return WatchExclusions.excludes(window, extra: exclude)
-            || (window.title.trimmingCharacters(in: .whitespaces).isEmpty && browsers.contains { bundle.contains($0) })
-    }
 
     public mutating func click(_ spot: ShownSpot, menu: Bool = false) { add(menu ? .menu : .click, spot) }
 
     public mutating func drag(_ from: ShownSpot, to: ShownSpot) {
         // Where it was dropped may be a window that is left out.
-        add(.drag, from, value: Self.leavesOut(to.window, exclude: exclude) ? "" : to.name)
+        add(.drag, from, value: leavesOut(to) ? "" : to.name)
     }
 
     /// A shortcut, or Return.
-    public mutating func key(_ name: String, in spot: ShownSpot) {
-        if spot.isSecret { hush(spot) } else { add(.key, spot, value: name) }
+    public mutating func key(_ name: String, in spot: ShownSpot, at now: TimeInterval) {
+        guard !spot.isSecret else { return hush(spot, at: now) }
+        // Return and many shortcuts move the focus on, so only the field's name is in doubt.
+        var spot = spot
+        if spot.isUnsure { spot.name = "" }
+        add(.key, spot, value: name)
     }
 
-    public mutating func type(_ text: String, in spot: ShownSpot) {
-        guard !spot.isSecret else { return hush(spot) }
-        if let last = typing(in: spot) {
-            if actions[last].value.count < Self.maxTyped { actions[last].value += text }
-            status = .recording
-        } else {
-            add(.type, spot, value: text)
+    public mutating func type(_ text: String, in spot: ShownSpot, at now: TimeInterval) {
+        guard !spot.isSecret, !spot.isUnsure, !ShowLimits.isTerminal(spot) else { return hush(spot, at: now) }
+        if typing(in: spot) == nil {
+            let before = actions.count
+            add(.type, spot)
+            guard actions.count > before, actions.last?.did == .type else { return }
         }
+        status = .recording
+        let last = actions.count - 1
+        guard actions[last].value.count < Self.maxTyped else { return }
+        let was = actions[last].value.count
+        actions[last].value += text
+        typedAt[last, default: []] += Array(repeating: now, count: max(actions[last].value.count - was, 0))
     }
 
-    public mutating func backspace(in spot: ShownSpot) {
-        guard !spot.isSecret else { return hush(spot) }
+    public mutating func backspace(in spot: ShownSpot, at now: TimeInterval) {
+        guard !spot.isSecret, !spot.isUnsure, !ShowLimits.isTerminal(spot) else { return hush(spot, at: now) }
         guard let last = typing(in: spot) else { return }
-        actions[last].value = String(actions[last].value.dropLast())
-        if actions[last].value.isEmpty { actions.removeLast() }
+        takeBack(1, from: last)
     }
 
-    /// Something private is being typed: only that much is kept, once.
-    public mutating func hush(_ spot: ShownSpot) {
-        guard !Self.leavesOut(spot.window, exclude: exclude) else { return hide() }
-        status = .password
-        let line = ShownAction(did: .secret, app: spot.window.app, bundle: spot.window.bundle, window: spot.window.title)
+    /// Something private is being typed: only that much is kept, once. What was typed just before goes too.
+    public mutating func hush(_ spot: ShownSpot, at now: TimeInterval) {
+        while spot.isSecret, let last = actions.indices.last, actions[last].did == .type {
+            let late = (typedAt[last] ?? []).filter { $0 > now - Self.recall }.count
+            guard late > 0 else { break }
+            takeBack(late, from: last)
+            // Cut short, and it shows. An empty one is gone, and the one before it is looked at.
+            if last < actions.count {
+                if !actions[last].value.hasSuffix("…") { actions[last].value += "…"; typedAt[last]?.append(-.infinity) }
+                break
+            }
+        }
+        guard !leavesOut(spot) else { return hide() }
+        let terminal = ShowLimits.isTerminal(spot)
+        status = terminal ? .terminal : .password
+        let line = ShownAction(did: .secret, app: spot.window.app, bundle: spot.window.bundle, window: terminal ? "" : spot.window.title)
         if actions.last != line { append(line) }
     }
 
     /// What the pill shows while nothing is happening.
-    public mutating func look(at window: FrontWindow?) {
-        status = window.map { Self.leavesOut($0, exclude: exclude) } == true ? .leftOut : .recording
-    }
+    public mutating func look(at window: FrontWindow) { status = limits.leavesOut(window) ? .leftOut : .recording }
+
+    private func leavesOut(_ spot: ShownSpot) -> Bool { limits.leavesOut(spot.window, host: spot.host) }
 
     private mutating func hide() {
         status = .leftOut
@@ -113,19 +213,41 @@ public struct ShowTape: Sendable {
         if actions.last != line { append(line) }
     }
 
+    private mutating func takeBack(_ count: Int, from last: Int) {
+        actions[last].value = String(actions[last].value.dropLast(count))
+        typedAt[last] = Array((typedAt[last] ?? []).dropLast(count))
+        if actions[last].value.isEmpty {
+            actions.removeLast()
+            typedAt[last] = nil
+        }
+    }
+
     private func typing(in spot: ShownSpot) -> Int? {
         guard let last = actions.last, last.did == .type, last.bundle == spot.window.bundle, last.window == spot.window.title,
-              last.target == spot.name, !Self.leavesOut(spot.window, exclude: exclude) else { return nil }
+              last.target == spot.name, !leavesOut(spot) else { return nil }
         return actions.count - 1
     }
 
     private mutating func add(_ did: ShownAction.Did, _ spot: ShownSpot, value: String = "") {
-        guard !Self.leavesOut(spot.window, exclude: exclude) else { return hide() }
+        guard !leavesOut(spot) else { return hide() }
         status = .recording
         append(ShownAction(did: did, app: spot.window.app, bundle: spot.window.bundle, window: spot.window.title, target: spot.name, value: value))
     }
 
     private mutating func append(_ action: ShownAction) { if !isFull { actions.append(action) } }
+}
+
+/// How a showing is going, for the pill.
+public struct ShowProgress: Sendable, Equatable {
+    /// Why it has to stop.
+    public enum End: Sendable, Equatable { case full, away }
+    public var status: ShowTape.Status
+    public var end: End?
+
+    public init(status: ShowTape.Status, end: End? = nil) {
+        self.status = status
+        self.end = end
+    }
 }
 
 /// What hears the mouse and the keyboard during a showing. The app target has the real one, so no test can listen.
@@ -137,11 +259,11 @@ public protocol ShowProbe: Sendable {
     /// Shows macOS's own prompts for what is missing.
     func requestAccess()
     /// Starts a new tape. False when macOS doesn't allow it.
-    func start(exclude: [String]) -> Bool
+    func start(limits: ShowLimits) -> Bool
     /// While paused nothing is heard.
     func pause(_ on: Bool)
-    /// What the pill says now, and whether the tape is full.
-    func status() -> (ShowTape.Status, isFull: Bool)
+    /// Asked every second.
+    func progress() -> ShowProgress
     /// Stops listening and hands over the tape, which is then empty.
     func stop() -> [ShownAction]
 }

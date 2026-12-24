@@ -17,6 +17,8 @@ public final class ShowStore {
 
     // The showing
     public var name = ""
+    /// Some browsers don't say which window is private, so the owner can leave them all out.
+    public var skipsBrowsers = false
     public private(set) var phase: Phase = .off
     public private(set) var elapsed = 0
     public private(set) var status: ShowTape.Status = .recording
@@ -82,7 +84,7 @@ public final class ShowStore {
         let exclude: [String]
         do { exclude = try await client.watching().exclude } catch { self.error = describe(error); return }
         guard phase == .off else { return }
-        guard probe.start(exclude: exclude) else { error = "macOS didn't let Heron listen. Check Input Monitoring in System Settings, then reopen Heron."; return }
+        guard probe.start(limits: ShowLimits(exclude: exclude, skipsBrowsers: skipsBrowsers)) else { error = "macOS didn't let Heron listen. Check Input Monitoring in System Settings, then reopen Heron."; return }
         elapsed = 0
         status = .recording
         phase = .recording
@@ -110,11 +112,13 @@ public final class ShowStore {
     public func tick() async {
         guard phase == .recording, let probe else { return }
         elapsed += 1
-        let now = probe.status()
-        status = now.0
+        let now = probe.progress()
+        status = now.status
         if elapsed >= maxMinutes * 60 {
             await stop(note: "I stopped after \(maxMinutes) minutes. Check what I saw, or show it again in a shorter version.")
-        } else if now.isFull {
+        } else if now.end == .away {
+            await stop(note: "I stopped because the screen was locked or the Mac went to sleep.")
+        } else if now.end == .full {
             await stop(note: "I stopped because that was a lot for one task. Check what I saw, or show a shorter part of it.")
         }
     }
@@ -184,6 +188,13 @@ public final class ShowStore {
         if let changes { plan?.inputs[i].changes = changes }
     }
 
+    /// The value came from a window or a page, not from the owner's own typing or this page.
+    public func wasRead(_ input: ShownInput) -> Bool {
+        guard !input.value.isEmpty, let lines = recording?.lines else { return false }
+        let holding = lines.filter { $0.text.contains(input.value) || $0.window.contains(input.value) }
+        return !holding.isEmpty && !holding.contains { $0.text.hasPrefix("Typed") }
+    }
+
     // MARK: Practice, saving and repeating
 
     /// Starts the practice run. The conversation it runs in, or nil with the reason in `error`.
@@ -245,6 +256,7 @@ public final class ShowStore {
         switch status {
         case .recording: return "Showing Heron"
         case .password: return "Not recording: password"
+        case .terminal: return "Not recording: terminal"
         case .leftOut: return "Not recording this window"
         }
     }
