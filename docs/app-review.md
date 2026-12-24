@@ -14,7 +14,7 @@ October 16, 2026. Read them again when that date on Apple's page changes.
 - [ ] 2.3 The description, pictures and keywords show only what this build does, with no price in the pictures.
 - [ ] 3.1.3(b) If Heron is on sale anywhere, the app offers the same purchase inside it. If it is not on sale yet, nothing in the app or its texts speaks of buying.
 - [ ] 5.1.1 The privacy answers in App Store Connect match PrivacyInfo.xcprivacy and docs/privacy.html.
-- [ ] 2.3.6 The age questions are answered, with No for social media, for chat between people and for free web browsing.
+- [ ] 2.3.6 The age questions are answered as below, and the age is set to 16+ or higher.
 - [ ] 5.2.1 A lawyer has looked at the name, or its owner accepts the risk.
 - [ ] 5.1.1(i) A lawyer has checked the sentence in docs/privacy.html that Cloudflare and Apple protect data as well as the policy does. Neither agreement has been checked for it, nor whether Cloudflare's covers the free plan.
 - [ ] 2.3 The build reaches the Mac through the relay, as the description says. Without the relay, the description has to change back.
@@ -42,3 +42,29 @@ October 16, 2026. Read them again when that date on Apple's page changes.
 >
 > Permissions: the camera scans the pairing code. The microphone and speech recognition are used on calls, and
 > speech is recognized on the phone. Face ID confirms approvals. Notifications are optional.
+
+## Answers for App Store Connect
+
+**Copyright:** `2026 Fernando Garza`, as in LICENSE. Apple adds the sign itself.
+
+**Content rights:** Yes, the app shows third-party content, and we have the rights. It shows the owner their own
+messages and mail from their own computer, and answers from the AI they chose.
+
+**Age questions.** Apple asks to count what an AI assistant may say
+([news](https://developer.apple.com/news/?id=ks775ehf), [definitions](https://developer.apple.com/help/app-store-connect/reference/app-information/age-ratings-values-and-definitions/)).
+
+| Question | Answer | Why |
+|---|---|---|
+| Parental controls, age assurance | No | The app has neither |
+| Unrestricted web access | No | A link in a reply opens in the browser, not in the app |
+| User-generated content, social media, messaging, shared location, advertising | No | One person and their own agents |
+| Profanity, horror, mature themes, alcohol or drugs, weapons, realistic violence | Infrequent | An AI's answer may touch them when asked |
+| Medical information | Infrequent | The same |
+| Health or wellness topics | Yes | The same |
+| Sexual content or nudity | Infrequent | The same |
+| Graphic sexual content, graphic violence, cartoon violence | None | Not offered |
+| Dating and relationships | No | The agents are for work, not a romantic companion |
+| Gambling, simulated gambling, loot boxes, contests | None | Hats are earned with finished jobs and never sold |
+
+By Apple's table these answers give 13+. Set it to 16+ by hand: the owner chooses the AI, so its answers can't be
+filtered by the app. The privacy page says Heron is not for children under 13.
