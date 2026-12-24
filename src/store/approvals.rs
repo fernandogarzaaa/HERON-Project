@@ -69,6 +69,11 @@ impl Store {
     }
 
 
+    #[cfg(test)]
+    pub(crate) fn set_approval_ts(&self, id: i64, ts: i64) {
+        self.db().execute("UPDATE approvals SET ts=? WHERE id=?", params![ts, id]).unwrap();
+    }
+
     /// Requests that were being carried out when Heron last stopped. Whether they finished is not
     /// known, so they are neither repeated nor reported as done: the user is told and decides. The
     /// ones in `skip` are left `running`: another live process is carrying them out.

@@ -71,7 +71,8 @@ public final class CallStore: AvatarVoice {
     // MARK: The call
 
     /// Opens the microphone and lets the agent say hello, which also gets its voice ready for the first answer.
-    func start(agent: String, name: String) async {
+    /// `opening` is what it says instead when it was the one who called.
+    func start(agent: String, name: String, opening: String? = nil) async {
         guard !isOn, !isConnecting else { return }
         agentID = agent
         isConnecting = true
@@ -90,7 +91,7 @@ public final class CallStore: AvatarVoice {
                 self?.hangUpIfQuiet()
             }
         }
-        audio.enqueue("Hi, it's \(name). I'm listening.", agent: agent)
+        audio.enqueue(opening ?? "Hi, it's \(name). I'm listening.", agent: agent)
     }
 
     /// Ends the call and the talking. Work the agent was asked to do goes on in its conversation.

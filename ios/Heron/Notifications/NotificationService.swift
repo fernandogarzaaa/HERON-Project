@@ -10,7 +10,7 @@ final class NotificationService: UNNotificationServiceExtension {
     override func didReceive(_ request: UNNotificationRequest, withContentHandler show: @escaping (UNNotificationContent) -> Void) {
         (self.show, plain) = (show, request.content)
         guard let box = PushNote.box(in: request.content.userInfo),
-              let note = PushNote.open(box, keys: KeychainPushKeys().all()), note.isFresh(),
+              let note = PushNote.open(box, keys: KeychainPushKeys().all())?.now(), note.isFresh(),
               let content = request.content.mutableCopy() as? UNMutableNotificationContent else { return show(request.content) }
         content.title = note.title
         content.body = note.body
@@ -20,6 +20,10 @@ final class NotificationService: UNNotificationServiceExtension {
         case "time-sensitive": content.interruptionLevel = .timeSensitive
         case "passive": (content.interruptionLevel, content.sound) = (.passive, nil)
         default: content.interruptionLevel = .active
+        }
+        if note.kind == .call {
+            content.categoryIdentifier = RingingNote.category
+            content.sound = UNNotificationSound(named: UNNotificationSoundName(RingingNote.sound))
         }
         show(content)
     }

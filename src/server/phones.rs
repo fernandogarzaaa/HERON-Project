@@ -14,7 +14,7 @@ const FIRST_PORT: u16 = 7879;
 /// app's own work orders (computer use, virtual machines, speech) are not among them.
 const PHONE_EVENTS: &[&str] = &[
     "text", "tool_start", "tool_end", "notice", "message_taken", "model", "usage", "session", "run_end", "done", "error", "cancelled", "waiting", "approval", "approval_resolved", "approval_parked", "learned", "notification", "team_message",
-    "team_said", "team_tasks", "team_turn", "agent_voice", "phone_paired", "phone_removed", "phone_approving",
+    "team_said", "team_tasks", "team_turn", "agent_voice", "phone_paired", "phone_removed", "phone_approving", "ring", "ring_end",
 ];
 
 struct Open {
@@ -263,6 +263,8 @@ fn router(st: Arc<super::ServerState>) -> Router {
         .route("/voices", get(super::voice::list_voices))
         .route("/voice/speak", get(super::voice::voice_speak))
         .route("/voice/utterance", post(utterance))
+        .route("/ring", get(super::owner_call::ringing))
+        .route("/ring/{id}", post(super::owner_call::end_at_phone))
         .route("/sessions", get(super::chat::list_sessions))
         .route("/sessions/{id}", get(super::chat::get_session))
         .route("/events", get(events))

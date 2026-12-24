@@ -82,13 +82,14 @@ final class PhoneCall: AvatarVoice {
 
     // MARK: The call
 
+    /// `opening` is what the agent says first when it was the one who called.
     // In small steps on purpose: Swift 6.4's optimizer stops on them in one function.
-    func start(_ agent: String) async {
+    func start(_ agent: String, opening: String? = nil) async {
         guard !isOn, !isConnecting, model.mayTalk() else { return }
         clear(for: agent)
         let isOpen = await openSound()
         isConnecting = false
-        if isOpen, isGivenUp { closeSound() } else if isOpen { begin() }
+        if isOpen, isGivenUp { closeSound() } else if isOpen { begin(opening) }
     }
 
     private func clear(for agent: String) {
@@ -120,7 +121,7 @@ final class PhoneCall: AvatarVoice {
         } catch { return false }
     }
 
-    private func begin() {
+    private func begin(_ opening: String?) {
         (isOn, startedAt, lastSound) = (true, .now, .now)
         watch = Task { [weak self] in
             while !Task.isCancelled {
@@ -129,7 +130,10 @@ final class PhoneCall: AvatarVoice {
                 self?.endIfQuiet()
             }
         }
-        say("Hi, it's \(name). I'm listening.")
+        let hello = opening.flatMap { $0.isEmpty ? nil : $0 }
+        // It also stays on screen, because it is longer than a hello.
+        if let hello { _ = add(hello, mine: false) }
+        say(hello ?? "Hi, it's \(name). I'm listening.")
         // Nothing can be heard in the demo here, so it goes on with something said for you.
         if ears == nil { takes(HeardPhrase(words: "What are you working on?")) }
     }

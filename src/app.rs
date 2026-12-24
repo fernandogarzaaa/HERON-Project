@@ -61,6 +61,8 @@ pub struct App {
     pub played: crate::link::addressing::PlayedStore,
     /// Who is at the desk, what Heron spoke first, and Agent Link's pause. In memory only.
     pub link: crate::link::LinkState,
+    /// Heron calling the owner.
+    pub rings: crate::owner_call::Desk,
     /// The saved "always allow" list as this program last read or wrote it (see
     /// [`App::persist_rules`]).
     rules_seen: Mutex<Vec<String>>,
@@ -853,7 +855,7 @@ impl App {
         store.set_live_policy(&policy);
         let config_seen = Mutex::new(ConfigSeen { allow: config_rules.allow, nevers, ..Default::default() });
         let home = cfg.home.clone();
-        let app = App { cfg: RwLock::new(Arc::new(cfg)), store, llm, memory, tools: Arc::new(registry), policy, workspace, mcp_status, mcp_pending, usage: Default::default(), telegram_task: Default::default(), phone_waits: Default::default(), background: Default::default(), events: EventBus::for_process(), native_app: AtomicBool::new(false), played: Default::default(), link: Default::default(), rules_seen: Mutex::new(saved), config_seen, runs: Default::default(), #[cfg(test)] test_hooks: Default::default() };
+        let app = App { cfg: RwLock::new(Arc::new(cfg)), store, llm, memory, tools: Arc::new(registry), policy, workspace, mcp_status, mcp_pending, usage: Default::default(), telegram_task: Default::default(), phone_waits: Default::default(), background: Default::default(), events: EventBus::for_process(), native_app: AtomicBool::new(false), played: Default::default(), link: Default::default(), rings: Default::default(), rules_seen: Mutex::new(saved), config_seen, runs: Default::default(), #[cfg(test)] test_hooks: Default::default() };
         // "Look at this": the look broker asks the Mac app for a frame through this core's event bus.
         let bus = app.events.clone();
         crate::link::look::broker(&home).set_publisher(move |event| {
@@ -1400,6 +1402,11 @@ impl App {
         } else {
             Delivery::InboxOnly
         }
+    }
+
+    /// Whether the Mac app is there.
+    pub(crate) fn has_native_app(&self) -> bool {
+        self.native_app.load(Ordering::SeqCst)
     }
 
     /// Best-effort desktop notification: `notify_command` if configured, else a `notification` event
@@ -2742,6 +2749,7 @@ impl App {
         jobs.start_due(self);
         self.deliver_daemon_notices();
         self.speak_first_tick(&crate::brief::Clock::local_now()).await;
+        self.ring_tick(&crate::brief::Clock::local_now()).await;
         if let Err(e) = crate::link::archive_idle_sessions(&self.store, crate::util::now_ts(), &self.runs) {
             eprintln!("heron: idle conversations heard at the desk could not be archived: {e:#}");
         }
@@ -2868,24 +2876,45 @@ impl App {
         for alert in crate::brief::spoken_meetings(&self.store, &cfg.agent, clock) {
             self.speak_first_at(&alert, &presence, clock);
         }
-        let model = BackgroundTriage { app: self };
         let mut undecided = 0;
         for item in crate::brief::mail_to_triage(&self.store, &cfg.agent, clock) {
-            let fingerprint = crate::brief::mail_fingerprint(&item);
-            // A slow model must not hold up the scheduler: one new mail a tick, the rest on later ticks.
-            if !crate::link::triage::decided(&self.store, &fingerprint) {
-                if undecided >= TRIAGE_PER_TICK {
-                    continue;
-                }
-                undecided += 1;
-            }
-            let (sender, dmarc_pass) = self.store.mail_auth(item.id);
-            let (known, urgent_sender) = crate::link::triage::sender_standing(&self.store, sender.as_deref(), &cfg.agent.urgent_senders, item.id, item.ts);
-            let mail = crate::link::triage::Mail { fingerprint, sender, subject: item.title.clone(), body: crate::brief::mail_text(&item.body).to_string(), dmarc_pass, known, urgent_sender };
-            if crate::link::triage::triage(&self.store, &model, &mail, Some(cfg.fast_model().to_string())).await {
+            if self.is_urgent(&item, false, &mut undecided).await {
                 self.speak_first_at(&crate::brief::urgent_alert(&item), &presence, clock);
             }
         }
+    }
+
+    /// Whether smart triage finds a mail urgent. One nobody has looked at yet costs a model call, and
+    /// `undecided` counts those: past [`TRIAGE_PER_TICK`] the mail waits for a later tick. With
+    /// `only_known`, a mail from a stranger is never urgent.
+    async fn is_urgent(&self, item: &crate::store::KnowledgeItem, only_known: bool, undecided: &mut usize) -> bool {
+        let cfg = self.cfg();
+        let fingerprint = crate::brief::mail_fingerprint(item);
+        let (sender, dmarc_pass) = self.store.mail_auth(item.id);
+        let (known, urgent_sender) = crate::link::triage::sender_standing(&self.store, sender.as_deref(), &cfg.agent.urgent_senders, item.id, item.ts);
+        if only_known && !known {
+            return false;
+        }
+        // A slow model must not hold up the scheduler: one new mail a tick, the rest on later ticks.
+        if !crate::link::triage::decided(&self.store, &fingerprint) {
+            if *undecided >= TRIAGE_PER_TICK {
+                return false;
+            }
+            *undecided += 1;
+        }
+        let mail = crate::link::triage::Mail { fingerprint, sender, subject: item.title.clone(), body: crate::brief::mail_text(&item.body).to_string(), dmarc_pass, known, urgent_sender };
+        crate::link::triage::triage(&self.store, &BackgroundTriage { app: self }, &mail, Some(cfg.fast_model().to_string())).await
+    }
+
+    /// The first mail worth calling the owner about. A stranger's never is: anyone can write "urgent".
+    pub(crate) async fn first_urgent(&self, mail: Vec<crate::store::KnowledgeItem>) -> Option<crate::store::KnowledgeItem> {
+        let mut undecided = 0;
+        for item in mail {
+            if self.is_urgent(&item, true, &mut undecided).await {
+                return Some(item);
+            }
+        }
+        None
     }
 }
 

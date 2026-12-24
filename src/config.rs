@@ -427,6 +427,17 @@ pub struct AgentConfig {
     pub watch_calendar_conflicts: bool,
     /// A note when a mail subject says urgent. Off until the owner turns it on.
     pub watch_urgent_mail: bool,
+    /// Heron calls in the morning, at `call_morning_at`, and says what the day holds. Off until the
+    /// owner turns it on. It never calls a model by itself.
+    pub call_morning: bool,
+    /// Local time `HH:MM` for the morning call. Default `08:00`.
+    pub call_morning_at: String,
+    /// The morning call rings on Saturdays and Sundays too.
+    pub call_weekends: bool,
+    /// Heron calls when an action has waited 10 minutes for the owner's yes. Off until turned on.
+    pub call_waiting: bool,
+    /// Heron calls about an urgent mail from someone the owner has mail from. Off until turned on.
+    pub call_mail: bool,
     /// Local quiet hours for the phone, `HH:MM-HH:MM`. Empty means the phone is not held.
     /// A high alert is still sent. The window may cross midnight (`22:00-07:00`).
     pub quiet_hours: String,
@@ -694,6 +705,11 @@ impl Default for AgentConfig {
             watch_next_meeting: false,
             watch_calendar_conflicts: false,
             watch_urgent_mail: false,
+            call_morning: false,
+            call_morning_at: "08:00".into(),
+            call_weekends: false,
+            call_waiting: false,
+            call_mail: false,
             quiet_hours: String::new(),
             local_reviewer: false,
             wake_word: false,
@@ -2031,6 +2047,11 @@ morning_brief_at = "08:00"
 watch_next_meeting = false           # a note before the next event; calendar text stays data
 watch_calendar_conflicts = false
 watch_urgent_mail = false            # a note when the subject says urgent; the message is not opened
+call_morning = false                 # Heron calls at call_morning_at and says what the day holds; never calls a model by itself
+call_morning_at = "08:00"
+call_weekends = false
+call_waiting = false                 # Heron calls when an action has waited 10 minutes for your yes
+call_mail = false                    # Heron calls about an urgent mail from someone you have mail from
 quiet_hours = ""                     # phone hold, HH:MM-HH:MM, may cross midnight; empty = off. High alerts still send
 local_reviewer = false               # when true, an allowed change or send becomes an ask. It cannot allow more
 wake_word = false                    # opt-in. The phrase is matched on this computer and never approves

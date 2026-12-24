@@ -17,6 +17,8 @@ public protocol CoreClientProtocol: Sendable {
     /// Conversations with their own copy of a project (`CopyRequest` names the routes). Throws `CopyRefusal` when the core refuses.
     func copies(_ request: CopyRequest) async throws -> Data
     func phones(_ request: PhoneRequest) async throws -> Data
+    /// Calls from Heron to the owner (`/api/ring`), and when it may make them.
+    func incomingCalls(_ request: IncomingCallRequest) async throws -> Data
     /// Connected apps and plugins (`/api/apps`, `/api/plugins`).
     func plugins(_ request: PluginsRequest) async throws -> Data
     /// What the endpoint line said. `backgroundOwner == false` shows the "another Heron" banner.
@@ -349,6 +351,9 @@ public extension CoreClientProtocol {
 
     func phones(_ request: PhoneRequest) async throws -> Data {
         throw CoreError.failed("This client can't pair phones.")
+    }
+    func incomingCalls(_ request: IncomingCallRequest) async throws -> Data {
+        throw CoreError.failed("This client can't be called.")
     }
 }
 

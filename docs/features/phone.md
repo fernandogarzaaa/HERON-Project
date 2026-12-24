@@ -35,6 +35,10 @@ What you write or say goes to your computer and from there to the AI service you
 message the app names that service and asks. Nothing is sent before you agree, and it asks again when a new
 service is added. "Stop sending" in the app's Settings takes your yes back.
 
+An agent can call you too, for a morning call or when something can't wait. You turn that on at the Mac
+([heron-calls-you.md](heron-calls-you.md)). It comes as a notification that rings for up to 28 seconds: hold it
+for Answer and In 10 minutes, or tap it to answer. It is not a phone call, so Focus and the silent switch count as they do for any other app.
+
 ## Pair a phone
 
 1. On the Mac, open Settings, then Phone, and choose "Pair a phone".

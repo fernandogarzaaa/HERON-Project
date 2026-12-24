@@ -20,7 +20,8 @@ const DAY_SECS: i64 = 24 * 60 * 60;
 /// What a phone is told. The words are the owner's own, so they leave this computer only sealed.
 #[derive(Clone, Debug, PartialEq, serde::Serialize)]
 struct Note {
-    /// `needs` (Heron waits for an answer), `done` (a job given from a phone ended) or `notice`.
+    /// `needs` (Heron waits for an answer), `done` (a job given from a phone ended), `notice`, `call`
+    /// (Heron calls: the phone rings), or `missed_call` or `call_over`, which take the ringing one's place.
     kind: &'static str,
     title: String,
     body: String,
@@ -28,6 +29,18 @@ struct Note {
     session: String,
     /// The iPhone's interruption level: `passive`, `active` or `time-sensitive`.
     level: &'static str,
+    /// The call it is about.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    ring: String,
+    /// When it is no longer worth showing, in seconds. 0: after a day.
+    #[serde(skip)]
+    until: i64,
+}
+
+impl Note {
+    fn new(kind: &'static str, title: String, body: String, session: &str, level: &'static str) -> Note {
+        Note { kind, title, body, session: session.into(), level, ring: String::new(), until: 0 }
+    }
 }
 
 /// How a note may interrupt: during quiet hours only an urgent one lights the phone up.
@@ -71,8 +84,9 @@ fn seal(note: &Note, computer: &str, key: &[u8]) -> Result<String> {
 /// Later news about the same thing replaces the earlier. Apple sees this value, so it says nothing.
 fn collapse(note: &Note, key: &str) -> Option<String> {
     use sha2::Digest;
-    let digest = sha2::Sha256::digest(format!("{key}:{}", note.session));
-    (!note.session.is_empty()).then(|| digest[..16].iter().map(|b| format!("{b:02x}")).collect())
+    let about = if note.ring.is_empty() { &note.session } else { &note.ring };
+    let digest = sha2::Sha256::digest(format!("{key}:{about}"));
+    (!about.is_empty()).then(|| digest[..16].iter().map(|b| format!("{b:02x}")).collect())
 }
 
 enum Sent {
@@ -111,14 +125,14 @@ async fn send(st: Arc<super::ServerState>, web: reqwest::Client, relay: url::Url
         Ok(sealed) => sealed,
         Err(e) => return eprintln!("heron: a notification for {} was not sent: {e:#}", phone.name),
     };
-    let mut body = json!({"address": to.address, "box": sealed, "urgent": note.level != "passive", "expires": crate::util::now_ts() + DAY_SECS});
+    let mut body = json!({"address": to.address, "box": sealed, "urgent": note.level != "passive", "expires": if note.until > 0 { note.until } else { crate::util::now_ts() + DAY_SECS }});
     if let Some(c) = collapse(&note, &to.key) {
         body["collapse"] = json!(c);
     }
     let mut waits = RETRIES.iter();
     let sent = loop {
         match (post(&web, &relay, &body).await, waits.next()) {
-            (Sent::Later(_), Some(wait)) => tokio::time::sleep(*wait).await,
+            (Sent::Later(_), Some(wait)) if note.until == 0 || crate::util::now_ts() + (wait.as_secs() as i64) < note.until => tokio::time::sleep(*wait).await,
             (sent, _) => break sent,
         }
     };
@@ -135,11 +149,11 @@ async fn send(st: Arc<super::ServerState>, web: reqwest::Client, relay: url::Url
     }
 }
 
-/// Tell every phone that takes notifications.
-fn tell(st: &Arc<super::ServerState>, web: &reqwest::Client, note: Note) {
+/// Tell every phone that takes notifications, but not the one named `but`.
+fn tell(st: &Arc<super::ServerState>, web: &reqwest::Client, note: Note, but: &str) {
     let Some(relay) = relay(&st.app.cfg()) else { return };
     let all = phones::list(&st.app.store).unwrap_or_default();
-    for phone in all.clone() {
+    for phone in all.clone().into_iter().filter(|p| p.id != but) {
         // Two phones of one name can't be told apart here, so then both hear it.
         if super::signed::is_its_own_yes(&phone, &note.title, &note.body) && all.iter().filter(|p| p.name == phone.name).count() == 1 {
             continue;
@@ -160,7 +174,7 @@ fn who(st: &super::ServerState, sid: &str) -> String {
 }
 
 fn needs(st: &super::ServerState, sid: &str, event: &Value) -> Note {
-    Note { kind: "needs", title: format!("{} needs your answer", who(st, sid)), body: text(event, "summary"), session: sid.into(), level: level(Priority::High, false) }
+    Note::new("needs", format!("{} needs your answer", who(st, sid)), text(event, "summary"), sid, level(Priority::High, false))
 }
 
 /// What an event is worth telling a phone about, right away.
@@ -171,7 +185,7 @@ fn note_for(st: &super::ServerState, e: &crate::events::BusEvent) -> Option<Note
         "approval_parked" if !st.phones.was_told(e.json["id"].as_str().unwrap_or_default()) => Some(needs(st, &e.session_id, &e.json)),
         "done" | "error" if st.phones.asked_from_phone(&e.run_id) => {
             let (title, body) = if e.kind() == "done" { (format!("{} is done", who(st, &e.session_id)), "text") } else { (format!("{} could not finish", who(st, &e.session_id)), "message") };
-            Some(Note { kind: "done", title, body: text(&e.json, body), session: e.session_id.clone(), level: level(Priority::Normal, quiet) })
+            Some(Note::new("done", title, text(&e.json, body), &e.session_id, level(Priority::Normal, quiet)))
         }
         "notification" => {
             let priority = match e.json["priority"].as_str() {
@@ -179,7 +193,21 @@ fn note_for(st: &super::ServerState, e: &crate::events::BusEvent) -> Option<Note
                 Some("low") => Priority::Low,
                 _ => Priority::Normal,
             };
-            Some(Note { kind: "notice", title: text(&e.json, "title"), body: text(&e.json, "body"), session: String::new(), level: level(priority, quiet) })
+            Some(Note::new("notice", text(&e.json, "title"), text(&e.json, "body"), "", level(priority, quiet)))
+        }
+        "ring" => {
+            let until = crate::util::now_ts() + e.json["secs"].as_i64().unwrap_or(crate::owner_call::RING_SECS);
+            Some(Note { ring: text(&e.json, "id"), until, ..Note::new("call", format!("{} is calling", text(&e.json, "name")), text(&e.json, "why"), "", "time-sensitive") })
+        }
+        // It takes the place of the ringing one, without a sound.
+        "ring_end" => {
+            let (kind, body) = match e.json["how"].as_str() {
+                Some("missed") => ("missed_call", "Missed call. Tap to call back."),
+                Some("answered") => ("call_over", "Answered on another device."),
+                Some("later") => ("call_over", "Calling again in 10 minutes."),
+                _ => ("call_over", "Declined on another device."),
+            };
+            Some(Note { ring: text(&e.json, "id"), ..Note::new(kind, format!("{} called", text(&e.json, "name")), body.into(), "", "passive") })
         }
         _ => None,
     }
@@ -206,11 +234,11 @@ pub(super) fn start(st: &Arc<super::ServerState>) -> Result<()> {
                     let (Some(st), Some(id)) = (later.upgrade(), e.json["id"].as_str()) else { return };
                     if st.approvals.lock().unwrap().contains_key(id) {
                         st.phones.told(id);
-                        tell(&st, &web, needs(&st, &e.session_id, &e.json));
+                        tell(&st, &web, needs(&st, &e.session_id, &e.json), "");
                     }
                 });
             } else if let Some(note) = note_for(&st, &e) {
-                tell(&st, &web, note);
+                tell(&st, &web, note, e.json["by"].as_str().unwrap_or_default());
             }
         }
     });
@@ -224,7 +252,7 @@ mod tests {
     const KEY: [u8; 32] = [7; 32];
 
     fn note(body: &str) -> Note {
-        Note { kind: "done", title: "Heron is done".into(), body: body.into(), session: "s1".into(), level: "active" }
+        Note::new("done", "Heron is done".into(), body.into(), "s1", "active")
     }
 
     fn open(sealed: &str, key: &[u8]) -> Option<Value> {
@@ -252,6 +280,17 @@ mod tests {
     #[test]
     fn quiet_hours_keep_ordinary_news_quiet_and_let_questions_through() {
         assert_eq!((level(Priority::Normal, true), level(Priority::Normal, false), level(Priority::High, true)), ("passive", "active", "time-sensitive"));
+    }
+
+    /// The quiet note must land on the ringing one, and Apple may not learn which call it was.
+    #[test]
+    fn the_end_of_a_call_replaces_the_ringing() {
+        let about = |kind, ring: &str| Note { ring: ring.into(), ..Note::new(kind, "Heron is calling".into(), String::new(), "", "passive") };
+        let (rings, over) = (collapse(&about("call", "r1"), "k").unwrap(), collapse(&about("call_over", "r1"), "k").unwrap());
+        assert_eq!(rings, over);
+        assert_ne!(Some(rings), collapse(&about("call", "r2"), "k"));
+        let read = open(&seal(&about("call", "r1"), "phone-1", &KEY).unwrap(), &KEY).unwrap();
+        assert_eq!((read["kind"].as_str(), read["ring"].as_str(), read.get("until")), (Some("call"), Some("r1"), None));
     }
 
     #[test]
