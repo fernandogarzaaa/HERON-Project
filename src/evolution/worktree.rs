@@ -70,6 +70,12 @@ pub fn planned_commands(files: &[String]) -> Vec<Vec<String>> {
     if files.iter().any(|f| f.replace('\\', "/").starts_with("macos/HeronMac/") || f.contains("macos/HeronMac/")) {
         commands.push(vec!["swift".into(), "test".into(), "--package-path".into(), "macos/HeronMac".into()]);
     }
+    if files.iter().any(|f| f.replace('\\', "/").contains("shared/HeronAvatar/")) {
+        for package in ["shared/HeronAvatar", "macos/HeronMac"] {
+            commands.push(vec!["swift".into(), "test".into(), "--package-path".into(), package.into()]);
+        }
+        commands.dedup();
+    }
     commands
 }
 

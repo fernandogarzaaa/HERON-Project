@@ -77,7 +77,7 @@ public final class CoreClient: CoreClientProtocol, Sendable {
     public func office(_ request: OfficeRequest) async throws -> Data {
         let wire = request.wire
         let body = try wire.body.map { try JSONSerialization.jsonObject(with: JSONEncoder().encode($0)) as? [String: Any] } ?? nil
-        return try await send(wire.method, wire.path, body: body)
+        return try await send(wire.method, wire.path, body: body, timeout: request.timeout)
     }
 
     public func evolution(_ request: EvolutionRequest) async throws -> Data {

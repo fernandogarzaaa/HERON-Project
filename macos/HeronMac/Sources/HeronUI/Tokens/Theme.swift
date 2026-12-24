@@ -25,9 +25,9 @@ public enum AppearanceChoice: String, CaseIterable, Sendable, Identifiable {
 }
 
 public enum AvatarStyle: String, CaseIterable, Sendable, Identifiable {
-    case ripple, heron, monogram, image
+    case figure, ripple, heron, monogram, image
     public var id: String { rawValue }
-    public var title: String { rawValue.capitalized }
+    public var title: String { self == .figure ? "3D" : rawValue.capitalized }
 }
 
 /// Settings › Appearance › Text size (S, M, L, XL).
