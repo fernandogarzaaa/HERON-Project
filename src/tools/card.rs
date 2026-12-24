@@ -66,11 +66,6 @@ pub fn fields(args: &Value) -> String {
     all.join("\n")
 }
 
-/// The card of a tool from a connected server: whose tool it is, and every argument.
-pub fn outside_tool(server_and_tool: &str, args: &Value) -> String {
-    format!("{server_and_tool}\n{}", fields(args))
-}
-
 /// A short name for what `path` holds now. None when it is not a file.
 pub fn version(path: &Path) -> Option<String> {
     let meta = std::fs::metadata(path).ok().filter(|m| m.is_file())?;

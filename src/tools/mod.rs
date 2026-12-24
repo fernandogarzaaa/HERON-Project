@@ -94,6 +94,13 @@ impl SeenUrls {
         }
     }
 
+    /// Whether every address in a piece of text has been seen, of whatever kind it is.
+    pub fn covers(&self, text: &str) -> bool {
+        text.split(|c: char| c.is_whitespace() || "\"'<>`()[]{}|,".contains(c))
+            .filter(|word| word.contains("://") || word.starts_with("//"))
+            .all(|word| self.contains(word) || self.contains(word.trim_end_matches(['.', ',', ';', ':', '!', '?', '*', '_'])))
+    }
+
     pub fn contains(&self, raw: &str) -> bool {
         Self::key(raw).map(|k| self.0.lock().unwrap_or_else(|e| e.into_inner()).contains(&k)).unwrap_or(false)
     }
