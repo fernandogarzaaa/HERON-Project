@@ -1,4 +1,4 @@
-use super::read::{about_money, domain, facts, gist, Mail};
+use super::read::{about_money, domain, facts, flat_html, gist, Mail};
 use super::*;
 use crate::app::App;
 use crate::llm::{Message, ScriptedLlm};
@@ -21,7 +21,7 @@ pub(crate) fn a_fact(name: &str, what: What, cents: i64, every: Option<Every>, d
     Found {
         name: name.into(),
         address: format!("billing@{slug}.test"),
-        fact: Fact { what, amount: usd(cents).filter(|m| m.cents > 0), before: None, every, day: day.map(Into::into), at, quote: format!("Your {name} plan costs this"), subject: "Your receipt".into(), origin: "gmail:x".into(), reference: format!("{slug}{what:?}{at}") },
+        fact: Fact { what, amount: usd(cents).filter(|m| m.cents > 0), before: None, every, day: day.map(Into::into), at, quote: format!("Your {name} plan costs this"), subject: "Your receipt".into(), origin: "gmail:x".into(), reference: format!("{slug}{what:?}{at}"), checked: true },
     }
 }
 
@@ -40,7 +40,7 @@ fn only(store: &Store) -> Bill {
 }
 
 fn mail(subject: &str, text: &str) -> Mail {
-    Mail { origin: "gmail:x".into(), reference: subject.into(), sender: "Streamly".into(), address: "no-reply@mail.streamly.test".into(), subject: subject.into(), text: text.into(), at: noon("2026-12-01") }
+    Mail { origin: "gmail:x".into(), reference: subject.into(), sender: "Streamly".into(), address: "no-reply@mail.streamly.test".into(), subject: subject.into(), text: text.into(), at: noon("2026-12-01"), checked: true }
 }
 
 #[test]
@@ -130,7 +130,7 @@ fn a_bill_is_due_until_it_is_paid() {
     let b = only(&store);
     let v = b.view(now);
     assert_eq!((v.subscription, v.events[0].what, v.events[0].day.as_str()), (false, Happens::Due, "2026-12-28"));
-    assert!(settle(&store, &b.id, now).unwrap().view(now).events.is_empty(), "the owner paid it");
+    assert!(settle(&store, &b.id, false, now).unwrap().view(now).events.is_empty(), "the owner paid it");
     // The next one counts again, and a receipt closes it.
     add(&store, vec![a_fact("Power Co", What::Due, 9500, None, Some("2027-01-28"), noon("2027-01-10"))]).unwrap();
     let later = noon("2027-01-20");
@@ -175,6 +175,44 @@ fn rows_this_version_cannot_read_are_left_and_a_source_can_be_forgotten() {
     assert_eq!(list(&store).len(), 1);
     forget_origin(&store, "gmail:x").unwrap();
     assert!(list(&store).is_empty());
+}
+
+#[test]
+fn a_name_that_is_not_the_senders_own_stays_a_question_and_says_where_it_is_from() {
+    let store = Store::in_memory().unwrap();
+    let from = |address: &str, name: &str, day: &str| Found { address: address.into(), ..charge(name, 49900, day) };
+    add(&store, vec![from("pay@shop-x.test", "PayPal", "2026-11-05"), from("pay@shop-x.test", "PayPal", "2026-12-05")]).unwrap();
+    assert!(only(&store).is_new());
+    add(&store, vec![from("a@mail.streamly.test", "Streamly Premium", "2026-11-05"), from("a@mail.streamly.test", "Streamly Premium", "2026-12-05")]).unwrap();
+    assert!(!list(&store).iter().find(|b| b.name.starts_with("Streamly")).unwrap().is_new());
+    // At a mail service anyone can join, another address is another sender.
+    let store = Store::in_memory().unwrap();
+    add(&store, vec![from("coach@gmail.com", "Yoga", "2026-11-05"), from("other@gmail.com", "Yoga", "2026-12-05")]).unwrap();
+    assert_eq!(list(&store).len(), 2);
+}
+
+#[test]
+fn an_unchecked_mail_cannot_end_a_subscription() {
+    let (store, now) = (Store::in_memory().unwrap(), noon("2026-12-20"));
+    let mut ends = a_fact("Streamly", What::Cancelled, 0, None, None, noon("2026-12-15"));
+    ends.fact.checked = false;
+    add(&store, vec![charge("Streamly", 1299, "2026-11-05"), charge("Streamly", 1299, "2026-12-05"), ends]).unwrap();
+    let b = only(&store);
+    assert!(b.ended.is_none() && b.view(now).next.is_some());
+    assert_eq!(b.view(now).events.iter().map(|e| e.what).collect::<Vec<_>>(), [Happens::SaysCancelled]);
+    assert!(settle(&store, &b.id, true, now).unwrap().view(now).events.is_empty(), "the owner said it is active");
+}
+
+#[test]
+fn html_becomes_its_words_whatever_it_is_built_of() {
+    let html = "<html><head><title>x</title><style>p{color:red}</style></head><body><p>Hi &amp; hello</p><!-- <p>no</p> --><table><tr><td>Total</td><td>&euro;9,99 &#8369;5</td></tr></table>1 < 2<script>if (a<b) evil()</script><p>Bye</p></body></html>";
+    let words: Vec<String> = flat_html(html).lines().map(|l| l.split_whitespace().collect::<Vec<_>>().join(" ")).filter(|l| !l.is_empty()).collect();
+    assert_eq!(words, ["Hi & hello", "Total €9,99 ₱5", "1 < 2", "Bye"]);
+    for tag in ["<ul><li>", "<blockquote>", "<div>", "<table><tr><td>", "<script>", "<", "</", "<!--"] {
+        let started = std::time::Instant::now();
+        assert!(gist(&flat_html(&(tag.repeat(100_000) + "<p>Total $5.00"))).len() <= 1600 * 4);
+        assert!(started.elapsed().as_secs() < 10, "{tag}");
+    }
 }
 
 const GMAIL: &str = "https://gmail.googleapis.com/gmail/v1/users/me/messages";
@@ -281,6 +319,20 @@ async fn a_model_that_gives_no_list_is_asked_three_times_and_then_left() {
         r.tick().await;
     }
     assert_eq!(r.asked(), 3);
+}
+
+#[tokio::test]
+async fn a_mail_that_stopped_heron_twice_is_left() {
+    let (text, reply) = trial();
+    let r = rig(Provider::Google, &[&reply]).await;
+    r.received("m1", "Your trial", &text, "dmarc=pass header.from=streamly.test", now_ts() - 3600);
+    let left = format!("{} m1", r.account.mail_source());
+    // As a pass that never came back leaves it, twice.
+    r.app.store.kv_set("money:reading", &left).unwrap();
+    r.app.store.kv_set("money:left", &left).unwrap();
+    r.tick().await;
+    assert_eq!((r.asked(), list(&r.app.store).len()), (0, 0));
+    assert!(r.app.store.kv_get("money:reading").is_none());
 }
 
 #[tokio::test]

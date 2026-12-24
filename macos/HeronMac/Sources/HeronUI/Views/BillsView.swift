@@ -95,6 +95,7 @@ private struct BillCard: View {
     @Environment(\.heronTheme) private var theme
 
     private var isBusy: Bool { store.busy.contains(bill.id) }
+    private var saysCancelled: Bool { bill.has("says_cancelled") }
     private var isDrafting: Bool { !bill.draft.isEmpty && bill.askedToCancel == nil && bill.ended == nil && !bill.isNew }
 
     private var status: String {
@@ -119,7 +120,7 @@ private struct BillCard: View {
                     .accessibilityLabel("The words it came from: \(quote)")
             }
             if bill.isNew {
-                Text("This is the first mail Heron has from this sender. If you don't know it, don't call, click or pay anything in that mail.")
+                Text("Heron has not seen enough mail to be sure of this sender, so check the address. If you don't know it, don't call, click or pay anything in that mail.")
                     .foregroundStyle(theme.ink).fixedSize(horizontal: false, vertical: true)
             }
             if isDrafting { cancellation }
@@ -143,17 +144,21 @@ private struct BillCard: View {
             if bill.has("charged_after_end") { say("I've dealt with it", .settled, .primary) }
             say("It's still active", .resumed)
         } else {
-            if bill.has("due") { say("I paid it", .settled, .primary) }
+            if saysCancelled {
+                say("Yes, it's cancelled", .ended, .primary)
+                say("No, it's active", .active)
+            }
+            if bill.has("due") { say("I paid it", .settled, saysCancelled ? .secondary : .primary) }
             if bill.askedToCancel != nil {
                 say("It's cancelled", .ended, .primary)
                 say("I'm keeping it", .resumed)
             } else if bill.subscription && bill.draft.isEmpty {
                 Button(isBusy ? "Working…" : "Draft a cancellation") { Task { await store.writeCancellation(bill) } }
-                    .buttonStyle(HButtonStyle(bill.events.isEmpty || bill.has("due") ? .secondary : .primary))
+                    .buttonStyle(HButtonStyle(bill.events.isEmpty || bill.has("due") || saysCancelled ? .secondary : .primary))
             }
-            if !bill.events.isEmpty && !bill.has("due") && bill.askedToCancel == nil { say("Keep it", .settled) }
+            if !bill.events.isEmpty && !bill.has("due") && !saysCancelled && bill.askedToCancel == nil { say("Keep it", .settled) }
             Menu("More") {
-                if bill.subscription && bill.askedToCancel == nil {
+                if bill.subscription && bill.askedToCancel == nil && !saysCancelled {
                     Button("Already cancelled") { Task { await store.mark(bill, .ended) } }
                 }
                 Button("Not mine") { Task { await store.mark(bill, .notMine) } }

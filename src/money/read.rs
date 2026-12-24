@@ -31,6 +31,89 @@ pub struct Mail {
     pub subject: String,
     pub text: String,
     pub at: i64,
+    /// The owner's mail server confirmed the sender.
+    pub checked: bool,
+}
+
+/// Characters of HTML looked at in one mail.
+const MAX_HTML: usize = 400_000;
+
+/// The words of an HTML mail, a block or a table row to a line. One pass without nesting, so a mail
+/// built to be hard to lay out costs no more than any other.
+pub fn flat_html(html: &str) -> String {
+    let end = html.char_indices().nth(MAX_HTML).map_or(html.len(), |(i, _)| i);
+    let mut rest = &html[..end];
+    let mut out = String::new();
+    while let Some(open) = rest.find('<') {
+        out.push_str(&rest[..open]);
+        let tag = &rest[open + 1..];
+        let closing = tag.starts_with('/');
+        let name = tag[usize::from(closing)..].split(|c: char| !c.is_ascii_alphanumeric()).next().unwrap_or("").to_ascii_lowercase();
+        let comment = tag.starts_with("!--");
+        // A lone "<" is text.
+        if name.is_empty() && !tag.starts_with(['!', '?']) {
+            out.push('<');
+            rest = tag;
+            continue;
+        }
+        let Some(close) = (if comment { tag.find("-->").map(|i| i + 2) } else { tag.find('>') }) else {
+            rest = "";
+            break;
+        };
+        rest = &tag[close + 1..];
+        // What these hold is no text, whatever it looks like, up to where they close.
+        if !closing && ["script", "style", "title"].contains(&name.as_str()) {
+            let ends = |i: usize| rest.get(i + 2..i + 2 + name.len()).is_some_and(|n| n.eq_ignore_ascii_case(&name));
+            rest = rest.match_indices("</").map(|(i, _)| i).find(|i| ends(*i)).map_or("", |i| &rest[i..]);
+            continue;
+        }
+        match name.as_str() {
+            "p" | "div" | "br" | "tr" | "table" | "li" | "ul" | "ol" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6" | "hr" | "section" | "blockquote" => out.push('\n'),
+            "td" | "th" => out.push(' '),
+            _ => {}
+        }
+    }
+    out.push_str(rest);
+    static R: OnceLock<Regex> = OnceLock::new();
+    let entity = R.get_or_init(|| Regex::new(r"&(#[0-9]{1,7}|#[xX][0-9a-fA-F]{1,6}|[a-zA-Z]{2,8});").expect("valid pattern"));
+    entity
+        .replace_all(&out, |c: &regex::Captures| {
+            let code = match &c[1] {
+                "nbsp" => Some(' '),
+                "amp" => Some('&'),
+                "lt" => Some('<'),
+                "gt" => Some('>'),
+                "quot" => Some('"'),
+                "apos" | "rsquo" => Some('\''),
+                "euro" => Some('€'),
+                "pound" => Some('£'),
+                "yen" => Some('¥'),
+                n => n.strip_prefix('#').and_then(|n| n.strip_prefix(['x', 'X']).map_or_else(|| n.parse().ok(), |h| u32::from_str_radix(h, 16).ok())).and_then(char::from_u32),
+            };
+            code.map_or_else(|| c[0].to_string(), String::from)
+        })
+        .into_owned()
+}
+
+/// Mail services anyone can have an address at. There, only the whole address is one sender.
+fn anyone_can_join(domain: &str) -> bool {
+    let label = domain.split('.').next().unwrap_or("");
+    ["gmail", "googlemail", "outlook", "hotmail", "live", "msn", "yahoo", "ymail", "rocketmail", "icloud", "aol", "proton", "protonmail", "gmx", "yandex", "zohomail", "fastmail", "tutanota", "tuta", "naver", "hanmail", "rediffmail"].contains(&label)
+        || ["me.com", "mac.com", "pm.me", "hey.com", "mail.com", "mail.ru", "web.de", "t-online.de", "qq.com", "163.com", "126.com", "daum.net", "libero.it", "orange.fr", "free.fr", "laposte.net", "comcast.net", "att.net", "verizon.net"].contains(&domain)
+}
+
+/// What stands for one sender: the company's domain, or the whole address where anyone can have one.
+pub fn sender_key(address: &str) -> String {
+    let domain = domain(address);
+    if anyone_can_join(&domain) { address.to_lowercase() } else { domain }
+}
+
+/// The name begins with the domain's own word, as "Netflix Premium" does at netflix.com.
+pub fn name_fits(name: &str, address: &str) -> bool {
+    let joined = |s: &str| s.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect::<String>();
+    let domain = domain(address);
+    let label = joined(domain.split('.').next().unwrap_or(""));
+    label.len() >= 3 && !anyone_can_join(&domain) && joined(name).starts_with(&label)
 }
 
 /// The part of an address that names the company: `netflix.com` for `info@mail.netflix.com`.
@@ -205,7 +288,7 @@ pub fn facts(reply: &str, mails: &[Mail]) -> Option<Vec<Found>> {
         out.push(Found {
             name: name(&v["name"], m, &format!("{}\n{text}", m.sender)),
             address: m.address.clone(),
-            fact: Fact { what, amount, before, every, day, at: m.at, quote, subject: crate::util::preview(&crate::hidden_text::strip(&m.subject).0, 150), origin: m.origin.clone(), reference: m.reference.clone() },
+            fact: Fact { checked: m.checked, what, amount, before, every, day, at: m.at, quote, subject: crate::util::preview(&crate::hidden_text::strip(&m.subject).0, 150), origin: m.origin.clone(), reference: m.reference.clone() },
         });
     }
     Some(out)

@@ -82,6 +82,8 @@ enum Said {
     NotMine,
     /// Paid, or kept as it is.
     Settled,
+    /// It is not cancelled, whatever a mail said.
+    Active,
     /// They sent the cancellation.
     AskedToCancel,
     /// It is cancelled.
@@ -100,7 +102,8 @@ async fn mark(State(st): super::S, Path(id): Path<String>, Json(b): Json<Mark>) 
     let bill = match b.said {
         Said::Mine => money::change(store, &id, |b| b.mine = true),
         Said::NotMine => money::change(store, &id, |b| b.hidden = true),
-        Said::Settled => money::settle(store, &id, now),
+        Said::Settled => money::settle(store, &id, false, now),
+        Said::Active => money::settle(store, &id, true, now),
         Said::AskedToCancel => money::change(store, &id, |b| b.asked_to_cancel = Some(now)),
         Said::Ended => money::change(store, &id, |b| {
             b.ended = Some(now);

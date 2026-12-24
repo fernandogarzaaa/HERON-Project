@@ -4,7 +4,7 @@ import Foundation
 public enum BillRequest: Sendable, Equatable {
     /// What the owner says about a row.
     public enum Said: String, Sendable {
-        case mine, notMine = "not_mine", settled, askedToCancel = "asked_to_cancel", ended, resumed
+        case mine, notMine = "not_mine", settled, active, askedToCancel = "asked_to_cancel", ended, resumed
     }
 
     case list
@@ -42,7 +42,7 @@ public struct BillMoney: Sendable, Equatable, Decodable {
 
 /// Something about a bill that may need the owner.
 public struct BillEvent: Sendable, Equatable, Decodable {
-    /// `renews`, `trial_ends`, `due`, `dearer` or `charged_after_end`.
+    /// `renews`, `trial_ends`, `due`, `dearer`, `charged_after_end` or `says_cancelled`.
     public var what: String
     /// YYYY-MM-DD.
     public var day: String
@@ -58,6 +58,7 @@ public struct BillEvent: Sendable, Equatable, Decodable {
         case "trial_ends": return "The free trial ends on \(on)" + (amount.map { ", then \($0.text)." } ?? ".")
         case "due": return "Due \(on)\(price)."
         case "charged_after_end": return "Charged you on \(on), after you cancelled\(price)."
+        case "says_cancelled": return "A mail from \(on) says this is cancelled, but Heron could not check who sent it. Is it?"
         default:
             let past = BillDay.date(day).map { $0 < Calendar.current.startOfDay(for: now) } ?? false
             guard let before, let amount else { return "Costs more from \(on)." }

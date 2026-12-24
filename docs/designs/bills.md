@@ -28,10 +28,15 @@ Mail is outside content, and fake renewal notices are a common trick.
 2. Mail that failed DMARC is left out. Google and mailboxes with a known server name give a full
    answer; for Microsoft only a clear failure is read; the Mac's Mail app gives none.
 3. A name with a link, an address or a phone number is replaced by the sender's domain.
-4. A sender with mail from less than one week is "Is this yours?". It is not in the monthly sum, and
-   the server refuses to draft for it.
-5. A draft with a link or phone number in it is thrown away. The address shown is the sender's own.
-6. Nothing here pays, cancels or sends, and there is no route or tool for it.
+4. A sender with mail from less than one week, or a name that does not begin with the sender's domain, is
+   "Is this yours?" until the owner says so. It is not in the monthly sum, and the server refuses to
+   draft for it. Every notice names the domain until then.
+5. Rows join by domain, and by the whole address at mail services anyone can join.
+6. Only a mail that passed DMARC ends a row. Any other "cancelled" becomes a question.
+7. HTML is made into text in one pass without nesting (`flat_html`), at most 400,000 characters. A mail
+   that was being read when Heron stopped, twice in a row, is not read again.
+8. A draft with a link or phone number in it is thrown away. The address shown is the sender's own.
+9. Nothing here pays, cancels or sends, and there is no route or tool for it.
 
 ## Data
 

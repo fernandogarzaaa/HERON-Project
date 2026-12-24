@@ -19,8 +19,9 @@ the days and one sentence from each mail. It does not keep the mail.
 
 - **Needs a look**: a bill that is due, a yearly or quarterly renewal or the end of a free trial in the next 30 days, a price
   that went up, and a charge that came after you cancelled.
-- **Is this yours?**: a sender Heron has only one mail from. Fake renewal notices look like this, so
-  nothing is drafted until you press **It's mine**.
+- **Is this yours?**: a sender Heron can't be sure of yet. Either it has mail from less than a week, or the
+  name in the mail is not the one in its address. Fake renewal notices look like this, so nothing is
+  drafted until you press **It's mine**.
 - **Subscriptions** and **Bills**, with what the subscriptions come to in a month.
 
 A day marked "about" is counted on from your last payment. No mail named it.
@@ -48,6 +49,8 @@ is on the page but is not announced.
 - The model that reads the mail has no tools. A price or a day counts only if it stands in the mail.
 - Heron compares the prices itself. The model does not decide what went up.
 - Mail that failed its sender check is left out.
+- When a mail says something is cancelled and its sender could not be checked, Heron asks you.
+- Until you press **It's mine**, each reminder also says where the mail came from.
 - No link or phone number from a mail reaches a notice or a draft.
 
 Disconnecting a mail account removes what came from it. **Remove all bills** removes everything, once

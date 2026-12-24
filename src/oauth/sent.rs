@@ -64,7 +64,7 @@ pub(super) fn header(message: &Value, name: &str) -> String {
 }
 
 /// The first readable text part of a Gmail message.
-pub(super) fn gmail_text(part: &Value, kind: &str, depth: usize) -> Option<String> {
+fn gmail_text(part: &Value, kind: &str, depth: usize) -> Option<String> {
     if part["mimeType"].as_str() == Some(kind) {
         let raw = part["body"]["data"].as_str()?.trim_end_matches('=');
         let bytes = URL_SAFE_NO_PAD.decode(raw).ok()?;

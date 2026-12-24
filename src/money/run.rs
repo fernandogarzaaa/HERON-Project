@@ -18,6 +18,10 @@ const KEEP_READ: usize = 3000;
 const LAST: &str = "money:last";
 const STATUS: &str = "money:status";
 const FAILS: &str = "money:failures";
+/// The mail whose text is being worked on. One still here at the next pass stopped Heron, or was cut off.
+const READING: &str = "money:reading";
+/// The one that was left behind the time before.
+const LEFT: &str = "money:left";
 const MAX_FAILS: u32 = 3;
 const EVERY: i64 = 60 * 60;
 /// Mails in one model call.
@@ -49,6 +53,7 @@ pub fn happens(e: &Event) -> &'static str {
         Happens::Due => "due",
         Happens::Dearer => "costs more",
         Happens::ChargedAfterEnd => "charged after it was cancelled",
+        Happens::SaysCancelled => "a mail that Heron could not check says it was cancelled",
     }
 }
 
@@ -62,14 +67,18 @@ fn told_line(b: &Bill, e: &Event) -> String {
         (Happens::Due, _) => format!("{} is due on {day}{price}", b.name),
         (Happens::Dearer, Some(was)) => format!("{} goes from {} to {}", b.name, was.text(), e.amount.as_ref().map(|m| m.text()).unwrap_or_default()),
         (Happens::Dearer, None) => format!("{} costs more{price}", b.name),
+        (Happens::SaysCancelled, _) => format!("{}: a mail says it is cancelled, but Heron could not check who sent it", b.name),
         (Happens::ChargedAfterEnd, _) => format!("{} charged you on {day}, after you cancelled{price}", b.name),
     };
-    if b.is_new() { format!("{line}. Heron has not seen this sender before, so check that it is yours") } else { line }
+    // The name is the mail's own word. Whose mail it is stands beside it until the owner has said.
+    let from = if b.mine { String::new() } else { format!(" (mail from {})", read::sender_key(&b.address)) };
+    if b.is_new() { format!("{line}{from}. Check that this one is yours") } else { format!("{line}{from}") }
 }
 
-fn mail(origin: &str, m: crate::mail::Email) -> Mail {
+fn mail(origin: &str, m: crate::mail::Email, server: &str) -> Mail {
+    let checked = crate::mail::dmarc_pass(&m.auth_results, &[server], &m.sender) == Some(true);
     let sender = crate::util::preview(&crate::hidden_text::strip(&crate::mail::sender_display(&m.from)).0, 80);
-    Mail { origin: origin.into(), reference: m.id, sender, address: m.sender, subject: redact_secrets(&m.subject), text: redact_secrets(&read::gist(&m.text)), at: m.ts }
+    Mail { origin: origin.into(), reference: m.id, sender, address: m.sender, subject: redact_secrets(&m.subject), text: redact_secrets(&read::gist(&m.text)), at: m.ts, checked }
 }
 
 /// Mail of the Mac's Mail app that looks like a bill by its subject.
@@ -81,7 +90,7 @@ fn local_mail(store: &Store, k: &crate::store::KnowledgeItem) -> Option<Mail> {
     let from = crate::brief::mail_from(&k.body);
     let address = crate::mail::sender_address(from)?;
     let text = k.body.split_once("\n\n")?.1.to_string();
-    Some(mail(LOCAL, crate::mail::Email { id: k.reference.clone(), from: from.into(), to: String::new(), subject: k.title.clone(), date: String::new(), ts: k.ts, text, sender: address, auth_results: vec![] }))
+    Some(mail(LOCAL, crate::mail::Email { id: k.reference.clone(), from: from.into(), to: String::new(), subject: k.title.clone(), date: String::new(), ts: k.ts, text, sender: address, auth_results: vec![] }, ""))
 }
 
 impl App {
@@ -114,7 +123,11 @@ impl App {
     async fn money_mail(&self, http: &ProviderHttp, now: i64) -> Result<String> {
         let store = &self.store;
         let cfg = self.cfg();
+        self.give_up_on_a_mail_left_twice()?;
         let known: HashSet<String> = lines(store, READ).into_iter().collect();
+        let reading = |origin: &str, id: &str| {
+            let _ = store.kv_set(READING, &mark(origin, id));
+        };
         let mut trouble = vec![];
         let mut accounts: Vec<AccountRef> = vec![];
         for provider in Provider::ALL {
@@ -135,10 +148,10 @@ impl App {
         let (mut mails, mut more) = (vec![], false);
         for account in &accounts {
             let origin = account.mail_source();
-            match crate::oauth::bills(self, http, account, room, |id| known.contains(&mark(&origin, id))).await {
+            match crate::oauth::bills(self, http, account, room, |id| known.contains(&mark(&origin, id)), |id| reading(&origin, id)).await {
                 Ok(found) => {
                     more |= found.more;
-                    mails.extend(found.mails.into_iter().map(|m| mail(&origin, m)));
+                    mails.extend(found.mails.into_iter().map(|m| mail(&origin, m, "mx.google.com")));
                 }
                 Err(_) => trouble.push(account.provider.name().to_string()),
             }
@@ -147,13 +160,13 @@ impl App {
             let read = async {
                 let password = cfg.secret("email_password").context("The saved email password is missing.")?;
                 let since = now - read::LOOK_BACK_DAYS * super::DAY;
-                crate::mail::fetch_about(&email.host, email.port, email.tls, &email.username, &password, &read::SUBJECT_WORDS, since, room, |id| known.contains(&mark(MAILBOX, id))).await
+                crate::mail::fetch_about(&email.host, email.port, email.tls, &email.username, &password, &read::SUBJECT_WORDS, since, room, |id| known.contains(&mark(MAILBOX, id)), |id| reading(MAILBOX, id)).await
             };
             match read.await {
                 Ok(found) => {
                     more |= found.more;
                     let fair = found.mails.into_iter().filter(|m| crate::mail::dmarc_pass(&m.auth_results, &[email.authserv_id.as_str()], &m.sender) != Some(false));
-                    mails.extend(fair.map(|m| mail(MAILBOX, m)));
+                    mails.extend(fair.map(|m| mail(MAILBOX, m, &email.authserv_id)));
                 }
                 Err(_) => trouble.push("your mailbox".into()),
             }
@@ -165,6 +178,7 @@ impl App {
             // An account Heron reads itself has the same mail.
             mails.extend(fresh.filter_map(|k| local_mail(store, k)).filter(|m| !own.iter().any(|(a, at)| *a == m.address && (at - m.at).abs() < 120)));
         }
+        store.kv_delete(READING)?;
         mails.sort_by_key(|m| std::cmp::Reverse(m.at));
         more |= mails.len() > room;
         mails.truncate(room);
@@ -198,6 +212,18 @@ impl App {
             (true, true) => "Heron is still going through older mail.".into(),
             (true, false) => String::new(),
         })
+    }
+
+    /// A mail that was being read when Heron stopped, twice in a row, is not read again.
+    fn give_up_on_a_mail_left_twice(&self) -> Result<()> {
+        let Some(left) = self.store.kv_get(READING) else { return self.store.kv_delete(LEFT) };
+        if self.store.kv_get(LEFT).as_deref() == Some(&left) {
+            remember(&self.store, READ, vec![left], KEEP_READ)?;
+            self.store.kv_delete(LEFT)?;
+        } else {
+            self.store.kv_set(LEFT, &left)?;
+        }
+        self.store.kv_delete(READING)
     }
 
     /// One model call without tools. Mail that fails three times in a row is given up, so it is not paid for for ever.
@@ -255,6 +281,7 @@ impl App {
                 Happens::Due => "A bill is due".into(),
                 Happens::Dearer => "A subscription costs more".into(),
                 Happens::ChargedAfterEnd => "You were charged after cancelling".into(),
+                Happens::SaysCancelled => "Is this subscription cancelled?".into(),
             },
             all => format!("{} bills and subscriptions to look at", all.len()),
         };

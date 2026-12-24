@@ -123,6 +123,9 @@ pub struct Fact {
     /// The mail source and message.
     pub origin: String,
     pub reference: String,
+    /// The owner's mail server confirmed who sent it.
+    #[serde(default)]
+    pub checked: bool,
 }
 
 /// A fact with what is needed to find its row.
@@ -174,6 +177,8 @@ pub enum Happens {
     Dearer,
     /// Money was taken after it was cancelled.
     ChargedAfterEnd,
+    /// A mail says it is cancelled, and nothing confirms who sent it.
+    SaysCancelled,
 }
 
 /// Something that may need the owner.
@@ -250,11 +255,12 @@ impl Bill {
         !self.hidden && (self.every().is_some() || self.facts.iter().any(|f| f.what != What::Charge))
     }
 
-    /// One mail is all Heron has from this sender, and the owner has not said they know it.
+    /// The owner has not said they know it, and it has not proved itself: one mail only, or a name that is
+    /// not the sender's own. Anyone can write "PayPal" from a domain of theirs.
     pub fn is_new(&self) -> bool {
         let (first, last) = (self.facts.iter().map(|f| f.at).min(), self.facts.iter().map(|f| f.at).max());
         // Two mails on the same day may be one trick.
-        !self.mine && first.zip(last).is_none_or(|(a, b)| b - a < EARLY_DAYS * DAY)
+        !self.mine && (first.zip(last).is_none_or(|(a, b)| b - a < EARLY_DAYS * DAY) || !read::name_fits(&self.name, &self.address))
     }
 
     /// Where a cancellation could go. Empty when nobody reads that address.
@@ -314,6 +320,9 @@ impl Bill {
             let routine = |e: &Event| e.what == Happens::Renews && matches!(every, Some(Every::Week | Every::Month));
             events.extend(next.clone().filter(|e| !routine(e)));
             events.extend(self.dearer(new_price, &charges, today).filter(|_| subscription));
+            if let Some(f) = self.newest(|f| f.what == What::Cancelled && !f.checked).filter(|c| now - c.at <= NEWS_DAYS * DAY && !self.facts.iter().any(|f| f.at > c.at && matches!(f.what, What::Renews | What::Trial))) {
+                events.push(Event { what: Happens::SaysCancelled, day: day_of(f.at).to_string(), amount: None, before: None, guessed: false });
+            }
         } else if let (Some(ended), Some(last)) = (self.ended, last) {
             // The mail about a last charge may cross the one that ends it.
             if last.at > ended + DAY && Self::charged_on(last) > day_of(ended) {
@@ -352,7 +361,7 @@ impl Bill {
     fn time_to_tell(&self, e: &Event, view: &View, now: i64, days: u8) -> bool {
         let early = matches!(e.what, Happens::TrialEnds) || (e.what == Happens::Renews && view.every == Some(Every::Year));
         let lead = if early { EARLY_DAYS.max(days.into()) } else { days.into() };
-        let close = e.what == Happens::Dearer || e.what == Happens::ChargedAfterEnd || e.date().is_some_and(|d| (d - day_of(now)).num_days() <= lead);
+        let close = matches!(e.what, Happens::Dearer | Happens::ChargedAfterEnd | Happens::SaysCancelled) || e.date().is_some_and(|d| (d - day_of(now)).num_days() <= lead);
         close && !self.hidden && !self.told.contains(&e.key())
     }
 }
@@ -432,8 +441,8 @@ pub fn add(store: &Store, found: Vec<Found>) -> Result<()> {
     }
     edit(store, |items| {
         for Found { name, address, fact } in found {
-            let domain = read::domain(&address);
-            let row = items.iter().position(|b| read::domain(&b.address) == domain && same_name(&b.name, &name));
+            let sender = read::sender_key(&address);
+            let row = items.iter().position(|b| read::sender_key(&b.address) == sender && same_name(&b.name, &name));
             let row = match row {
                 Some(i) => &mut items[i],
                 None => {
@@ -448,9 +457,9 @@ pub fn add(store: &Store, found: Vec<Found>) -> Result<()> {
                 row.address = address;
             }
             // Mail is not read in order, so a newer mail may be here already.
-            let (what, at) = (fact.what, fact.at);
+            let (what, at, checked) = (fact.what, fact.at, fact.checked);
             let again = |f: &Fact| matches!(f.what, What::Renews | What::Trial);
-            if what == What::Cancelled && !row.facts.iter().any(|f| f.at > at && again(f)) {
+            if what == What::Cancelled && checked && !row.facts.iter().any(|f| f.at > at && again(f)) {
                 row.ended = Some(row.ended.unwrap_or(at).min(at));
             } else if again(&fact) && row.ended.is_some_and(|end| at > end) {
                 row.ended = None;
@@ -504,10 +513,11 @@ pub fn a_month(bills: &[Bill], now: i64) -> Vec<Money> {
     sums
 }
 
-/// The owner has dealt with what a row shows now: paid it, or keeps it at the new price.
-pub fn settle(store: &Store, id: &str, now: i64) -> Result<Bill> {
+/// The owner has dealt with what a row shows now: paid it, or keeps it at the new price. With `active`,
+/// they answered only the question whether it is cancelled.
+pub fn settle(store: &Store, id: &str, active: bool, now: i64) -> Result<Bill> {
     change(store, id, |b| {
-        let keys: Vec<String> = b.view(now).events.iter().map(Event::key).collect();
+        let keys: Vec<String> = b.view(now).events.iter().filter(|e| (e.what == Happens::SaysCancelled) == active).map(Event::key).collect();
         b.settled.extend(keys);
         let extra = b.settled.len().saturating_sub(40);
         b.settled.drain(..extra);

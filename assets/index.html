@@ -1799,7 +1799,7 @@ function drawBills(d) {
 function billNews(e) {
   const price = e.amount ? `, ${blMoney(e.amount)}` : '', day = blDay(e.day);
   if (e.what === 'dearer') return `Goes from ${blMoney(e.before)} to ${blMoney(e.amount)} on ${day}.`.replace('Goes', e.day < new Date().toLocaleDateString('en-CA') ? 'Went' : 'Goes');
-  return { renews: `Renews ${e.guessed ? 'about' : 'on'} ${day}${price}.`, trial_ends: `The free trial ends on ${day}${price ? `, then ${blMoney(e.amount)}` : ''}.`, due: `Due ${day}${price}.`, charged_after_end: `Charged you on ${day}, after you cancelled${price}.` }[e.what];
+  return { renews: `Renews ${e.guessed ? 'about' : 'on'} ${day}${price}.`, trial_ends: `The free trial ends on ${day}${price ? `, then ${blMoney(e.amount)}` : ''}.`, due: `Due ${day}${price}.`, charged_after_end: `Charged you on ${day}, after you cancelled${price}.`, says_cancelled: `A mail from ${day} says this is cancelled, but Heron could not check who sent it. Is it?` }[e.what];
 }
 function bill(b) {
   const box = el('div', 'src'), err = el('div', 'fail'), row = el('div', 'row'), id = '/bills/' + b.id, has = what => b.events.some(e => e.what === what);
@@ -1816,17 +1816,18 @@ function bill(b) {
   facts.push(`Mail from ${b.address}.`); box.append(el('p', 'st', facts.join(' ')));
   if (b.is_new || b.events.length) box.append(el('p', 'said', `“${b.quote}”`));
   if (b.is_new) {
-    box.append(el('p', '', 'This is the first mail Heron has from this sender. If you don’t know it, don’t call, click or pay anything in that mail.'));
+    box.append(el('p', '', 'Heron has not seen enough mail to be sure of this sender, so check the address. If you don’t know it, don’t call, click or pay anything in that mail.'));
     row.append(button('It’s mine', false, mark('mine')), button('Not mine', true, mark('not_mine')));
   } else if (b.ended) {
     if (has('charged_after_end')) row.append(button('I’ve dealt with it', false, mark('settled')));
     row.append(button('It’s still active', true, mark('resumed')));
   } else {
+    const said = has('says_cancelled'); if (said) row.append(button('Yes, it’s cancelled', false, mark('ended')), button('No, it’s active', true, mark('active')));
     if (has('due')) row.append(button('I paid it', false, mark('settled')));
     if (b.asked_to_cancel) row.append(button('It’s cancelled', false, mark('ended')), button('I’m keeping it', true, mark('resumed')));
-    else if (b.subscription && !b.draft) row.append(button('Draft a cancellation', has('due') || !b.events.length, draft, 'Writing…'));
-    if (b.events.length && !has('due') && !b.asked_to_cancel) row.append(button('Keep it', true, mark('settled')));
-    if (b.subscription && !b.asked_to_cancel) row.append(button('Already cancelled', true, mark('ended')));
+    else if (b.subscription && !b.draft) row.append(button('Draft a cancellation', said || has('due') || !b.events.length, draft, 'Writing…'));
+    if (b.events.length && !has('due') && !said && !b.asked_to_cancel) row.append(button('Keep it', true, mark('settled')));
+    if (b.subscription && !said && !b.asked_to_cancel) row.append(button('Already cancelled', true, mark('ended')));
     row.append(button('Not mine', true, mark('not_mine')));
     if (b.draft && !b.asked_to_cancel) {
       const l = el('label', 'field nudge'), t = el('textarea'), send = el('div', 'row'); t.rows = 6; t.value = bl.typed.get(b.id) ?? b.draft; t.oninput = () => bl.typed.set(b.id, t.value);

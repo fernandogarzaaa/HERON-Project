@@ -211,7 +211,8 @@ pub struct About {
 /// Bytes of one mail read in full. A receipt's amounts often stand below a long header in HTML.
 const WHOLE_BYTES: usize = 120_000;
 
-async fn about_session<S: AsyncRead + AsyncWrite + Unpin>(stream: S, username: &str, password: &str, words: &[&str], since: i64, room: usize, known: impl Fn(&str) -> bool) -> Result<About> {
+#[allow(clippy::too_many_arguments)]
+async fn about_session<S: AsyncRead + AsyncWrite + Unpin>(stream: S, username: &str, password: &str, words: &[&str], since: i64, room: usize, known: impl Fn(&str) -> bool, reading: impl Fn(&str)) -> Result<About> {
     let mut c = sign_in(stream, username, password).await?;
     c.command("EXAMINE INBOX").await.context("could not open the inbox")?;
     // OR takes two keys, so more are nested.
@@ -241,7 +242,8 @@ async fn about_session<S: AsyncRead + AsyncWrite + Unpin>(stream: S, username: &
         let fetched = c.command(&format!("FETCH {number} (BODY.PEEK[TEXT]<0.{WHOLE_BYTES}>)")).await.context("could not read a message")?;
         let body = fetched.into_iter().flat_map(|u| u.literals).map(|(_, d)| d).next().unwrap_or_default();
         let mut mail = parse_email(&head, b"");
-        mail.text = whole_text(&header_value(&head, "Content-Type"), &header_value(&head, "Content-Transfer-Encoding"), &body, false);
+        reading(&mail.id);
+        mail.text = whole_text(&header_value(&head, "Content-Type"), &header_value(&head, "Content-Transfer-Encoding"), &body, Html::Flat, MAX_NESTED);
         out.mails.push(mail);
     }
     let _ = c.command("LOGOUT").await;
@@ -288,10 +290,10 @@ pub async fn fetch_sent(host: &str, port: u16, tls: bool, username: &str, passwo
 }
 
 /// Mail in the inbox since `since` with one of `words` in its subject: up to `room` that `known` has not
-/// seen, the newest first and with their whole text. Read-only.
+/// seen, the newest first and with their whole text. `reading` is told each one before its text is worked on. Read-only.
 #[allow(clippy::too_many_arguments)]
-pub async fn fetch_about(host: &str, port: u16, tls: bool, username: &str, password: &str, words: &[&str], since: i64, room: usize, known: impl Fn(&str) -> bool) -> Result<About> {
-    let work = async { about_session(connect(host, port, tls).await?, username, password, words, since, room, known).await };
+pub async fn fetch_about(host: &str, port: u16, tls: bool, username: &str, password: &str, words: &[&str], since: i64, room: usize, known: impl Fn(&str) -> bool, reading: impl Fn(&str)) -> Result<About> {
+    let work = async { about_session(connect(host, port, tls).await?, username, password, words, since, room, known, reading).await };
     tokio::time::timeout(Duration::from_secs(120), work).await.map_err(|_| anyhow!("the mail server took too long to answer"))?
 }
 
@@ -537,7 +539,21 @@ fn param(content_type: &str, name: &str) -> String {
         .unwrap_or_default()
 }
 
-fn decode_part(content_type: &str, encoding: &str, body: &[u8], own: bool) -> String {
+/// How the HTML of a mail becomes text.
+#[derive(Clone, Copy, PartialEq)]
+enum Html {
+    /// Laid out as a page.
+    Page,
+    /// The same, up to the first thing it quotes.
+    Own,
+    /// Its words in order. It costs the same however the mail is built, so it is the one for whole mails.
+    Flat,
+}
+
+/// Parts inside parts that are looked into.
+const MAX_NESTED: u8 = 6;
+
+fn decode_part(content_type: &str, encoding: &str, body: &[u8], html: Html) -> String {
     let bytes = match encoding.trim().to_lowercase().as_str() {
         "base64" => decode_b64(body),
         "quoted-printable" => decode_qp(body, false),
@@ -547,7 +563,11 @@ fn decode_part(content_type: &str, encoding: &str, body: &[u8], own: bool) -> St
     if !content_type.to_lowercase().contains("html") {
         return text;
     }
-    crate::tools::web::html_to_text(if own { crate::followups::read::before_quote(&text) } else { &text }.as_bytes())
+    match html {
+        Html::Page => crate::tools::web::html_to_text(text.as_bytes()),
+        Html::Own => crate::tools::web::html_to_text(crate::followups::read::before_quote(&text).as_bytes()),
+        Html::Flat => crate::money::read::flat_html(&text),
+    }
 }
 
 /// Best-effort readable text from a (possibly truncated) MIME body.
@@ -556,11 +576,11 @@ pub fn body_text(content_type: &str, encoding: &str, body: &[u8]) -> String {
 }
 
 fn body_as(content_type: &str, encoding: &str, body: &[u8], own: bool) -> String {
-    whole_text(content_type, encoding, body, own).chars().take(EXCERPT_CHARS).collect()
+    whole_text(content_type, encoding, body, if own { Html::Own } else { Html::Page }, MAX_NESTED).chars().take(EXCERPT_CHARS).collect()
 }
 
 /// As [`body_as`], with everything that was fetched.
-fn whole_text(content_type: &str, encoding: &str, body: &[u8], own: bool) -> String {
+fn whole_text(content_type: &str, encoding: &str, body: &[u8], html: Html, depth: u8) -> String {
     let boundary = param(content_type, "boundary");
     let text = if content_type.to_lowercase().starts_with("multipart/") && !boundary.is_empty() {
         let raw = String::from_utf8_lossy(body);
@@ -571,7 +591,7 @@ fn whole_text(content_type: &str, encoding: &str, body: &[u8], own: bool) -> Str
             let ct = header_value(head, "Content-Type");
             let lower = ct.to_lowercase();
             if lower.starts_with("multipart/") {
-                let inner = whole_text(&ct, "", content.as_bytes(), own);
+                let inner = if depth > 0 { whole_text(&ct, "", content.as_bytes(), html, depth - 1) } else { String::new() };
                 if !inner.trim().is_empty() && best.is_none() {
                     best = Some((false, inner));
                 }
@@ -580,7 +600,7 @@ fn whole_text(content_type: &str, encoding: &str, body: &[u8], own: bool) -> Str
             if !(lower.starts_with("text/") || lower.is_empty()) {
                 continue;
             }
-            let decoded = decode_part(&ct, &header_value(head, "Content-Transfer-Encoding"), content.as_bytes(), own);
+            let decoded = decode_part(&ct, &header_value(head, "Content-Transfer-Encoding"), content.as_bytes(), html);
             let plain = !lower.contains("html");
             // Prefer the plain-text alternative over HTML.
             // (An empty part is no alternative at all: some senders include a blank text/plain next to the real HTML.)
@@ -593,7 +613,7 @@ fn whole_text(content_type: &str, encoding: &str, body: &[u8], own: bool) -> Str
         }
         best.map(|(_, t)| t).unwrap_or_default()
     } else if content_type.is_empty() || content_type.to_lowercase().starts_with("text/") {
-        decode_part(content_type, encoding, body, own)
+        decode_part(content_type, encoding, body, html)
     } else {
         String::new()
     };
@@ -988,7 +1008,7 @@ mod tests {
             }
             seen
         });
-        let found = fetch_about("127.0.0.1", port, false, "me@example.com", "pass", &["receipt", "invoice", "bill"], 1_766_000_000, 1, |id| id == "<r8@streamly.test>").await.unwrap();
+        let found = fetch_about("127.0.0.1", port, false, "me@example.com", "pass", &["receipt", "invoice", "bill"], 1_766_000_000, 1, |id| id == "<r8@streamly.test>", |_| {}).await.unwrap();
         assert!(found.more, "one more waits");
         assert_eq!((found.mails.len(), found.mails[0].id.as_str(), found.mails[0].sender.as_str()), (1, "<r9@streamly.test>", "billing@streamly.test"));
         assert!(found.mails[0].text.contains("Total $12.99"));

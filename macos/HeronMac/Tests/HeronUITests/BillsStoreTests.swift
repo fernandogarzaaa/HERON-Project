@@ -46,6 +46,8 @@ final class BillsStoreTests: XCTestCase {
         let dearer = try XCTUnwrap(store.near.first?.events.first)
         XCTAssertTrue(dearer.text(now: try XCTUnwrap(BillDay.date("2026-12-24"))).hasPrefix("Goes from"))
         XCTAssertTrue(dearer.text(now: try XCTUnwrap(BillDay.date("2026-12-30"))).hasPrefix("Went from"))
+        let question = BillEvent(what: "says_cancelled", day: "2026-12-20", amount: nil, before: nil, guessed: false)
+        XCTAssertTrue(question.text().hasSuffix("Is it?"))
     }
 
     func test_aMailLinkCannotCarryMoreThanItSays() async throws {
