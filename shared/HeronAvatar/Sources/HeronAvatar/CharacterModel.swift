@@ -128,6 +128,7 @@ final class CharacterScript {
             if leaves[name] == nil {
                 var leaf = CharacterModel.Part(bone: "", material: "")
                 add(made["leaves"][name], to: &leaf)
+                if light { Self.trim(&leaf) }
                 leaves[name] = leaf
             }
             let key = part(tufts)
@@ -169,6 +170,15 @@ final class CharacterScript {
             part.paint.append(SIMD4<Float>(paint[i * 3], paint[i * 3 + 1], paint[i * 3 + 2], 1))
         }
         for corner in read(shape["indices"], as: UInt32.self) { part.corners.append(first + corner) }
+    }
+
+    /// Gives a leaf the outline of a feather. A light character is drawn small, where edges cut out of a picture would flicker
+    /// and edges of the shape itself are smooth.
+    private static func trim(_ leaf: inout CharacterModel.Part) {
+        for i in leaf.places.indices {
+            let along: Float = min(1, max(0, leaf.places[i].y)), bulge: Float = sin(Float.pi * (0.15 + 0.85 * along))
+            leaf.places[i].x *= max(0.12, bulge.squareRoot())
+        }
     }
 
     /// Adds one leaf for every feather or tuft: twelve numbers say how it lies, three how it is coloured.

@@ -34,6 +34,16 @@ public enum AvatarPicture {
         return Task.isCancelled ? nil : image(look: look, mood: mood, framing: framing, pixels: pixels)
     }
 
+    private static func shrunk(_ picture: CGImage, to side: Int) -> CGImage? {
+        if picture.width == side { return picture }
+        guard let space = CGColorSpace(name: CGColorSpace.sRGB),
+              let context = CGContext(data: nil, width: side, height: side, bitsPerComponent: 8, bytesPerRow: 0, space: space,
+                                      bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return picture }
+        context.interpolationQuality = .high
+        context.draw(picture, in: CGRect(x: 0, y: 0, width: side, height: side))
+        return context.makeImage()
+    }
+
     private static func side(_ pixels: Int) -> Int { min(1024, max(16, pixels)) }
     /// Single feathers can't be seen in a small picture.
     private static func isLight(_ side: Int) -> Bool { side <= 300 }
@@ -57,12 +67,15 @@ public enum AvatarPicture {
         renderer.scene = stage.scene
         renderer.pointOfView = stage.camera
         renderer.autoenablesDefaultLighting = false
-        let drawn = renderer.snapshot(atTime: 0, with: size, antialiasingMode: .multisampling4X)
+        // A small picture is drawn larger and then shrunk, so fur and feathers stay smooth.
+        let large = isLight(side) ? CGSize(width: side * 2, height: side * 2) : size
+        let drawn = renderer.snapshot(atTime: 0, with: large, antialiasingMode: .multisampling4X)
         #if canImport(AppKit)
-        let picture = drawn.cgImage(forProposedRect: nil, context: nil, hints: nil)
+        let whole = drawn.cgImage(forProposedRect: nil, context: nil, hints: nil)
         #else
-        let picture = drawn.cgImage
+        let whole = drawn.cgImage
         #endif
+        let picture = whole.flatMap { shrunk($0, to: side) }
         if let picture { kept.setObject(picture, forKey: key(look, mood, framing, side)) }
         return picture
     }

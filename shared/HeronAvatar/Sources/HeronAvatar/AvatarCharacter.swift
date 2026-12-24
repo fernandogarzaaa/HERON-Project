@@ -40,7 +40,7 @@ public final class AvatarCharacter {
     public enum Moment: String, Sendable { case splash, rise }
 
     /// The browser's characters have this size in the office too.
-    static let tall: Float = 0.76
+    nonisolated static let tall: Float = 0.76
 
     public let node = SCNNode()
     public var state: State = .idle
@@ -114,7 +114,7 @@ public final class AvatarCharacter {
         inner.simdScale = model.stretch * Self.tall
         for (part, shape) in zip(model.parts, CharacterShapes.of(model, look: look, light: light)) {
             guard let bone = named[part.bone], let own = shape.copy() as? SCNGeometry else { continue }
-            let bends = part.bone == "body", material = CharacterSurface.material(part.material, bends: bends, film: film)
+            let bends = part.bone == "body", material = CharacterSurface.material(part.material, bends: bends, film: film, cuts: !light)
             if bends {
                 material.setValue(NSValue(scnVector4: SCNVector4(model.low, model.high, model.chest, 0)), forKey: "heronNeck")
                 bending.append(material)

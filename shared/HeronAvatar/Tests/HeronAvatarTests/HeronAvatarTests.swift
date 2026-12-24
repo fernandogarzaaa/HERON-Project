@@ -59,7 +59,7 @@ final class HeronAvatarTests: XCTestCase {
     }
 
     func test_aStillFigureIsInItsPoseAtOnceAndACheerPasses() async throws {
-        let stage = AvatarStage(look: AgentLook(), mood: .idle, framing: .full)
+        let stage = AvatarStage(look: AgentLook(), mood: .idle, framing: .full, light: true)
         XCTAssertFalse(stage.show(look: AgentLook(), mood: .idle), "nothing new is nothing to draw")
         XCTAssertTrue(stage.show(look: AgentLook(), mood: .done))
         for _ in 0..<30 { stage.step(1 / 30, still: false) }
@@ -145,7 +145,7 @@ final class HeronAvatarTests: XCTestCase {
     func test_everyPoseAndReactionMovesTheBody() async throws {
         let model = try XCTUnwrap(CharacterWorkshop.shared.model(AgentLook(), light: true)), motion = try XCTUnwrap(CharacterMotion(model))
         func step(_ pose: String, _ time: Float, still: Bool = false, mouth: AvatarMouth? = nil) -> [CharacterMotion.Joint] {
-            motion.step(pose, seated: false, time: time, dt: 1 / 30, still: still, mouth: mouth, owner: nil, eye: nil)
+            motion.step(pose, seated: pose == "sit", time: time, dt: 1 / 30, still: still, mouth: mouth, owner: nil, eye: nil)
             return motion.joints
         }
         let start = step("stand", 0, still: true)
