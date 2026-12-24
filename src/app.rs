@@ -5713,7 +5713,9 @@ mod tests {
         app.store.kv_set(&format!("grants:{}", session.id), &serde_json::to_string(&[format!("read:{}/**", tmp.0.join("talk").display())]).unwrap()).unwrap();
         let cmd = format!("cat {}", q(&granted));
         let args = json!({"command": cmd});
-        let park = || app.store.park_approval(&session.id, "shell", &args.to_string(), &cmd, "", "exec", false, "a job").unwrap();
+        // As a turn parks it, with what the call does now. A card that says less than that is shown again instead of run.
+        let risk = app.tools.get("shell").unwrap().risk(&args, &app.agent(Arc::new(DenyAll)).tool_ctx(&session.id));
+        let park = || app.store.park_approval(&session.id, "shell", &args.to_string(), &cmd, "", risk.label(), false, "a job").unwrap();
         // The positive control: while the conversation is clean its grant reaches the sandbox.
         let before = park();
         let out = app.run_parked(before).await.unwrap();
