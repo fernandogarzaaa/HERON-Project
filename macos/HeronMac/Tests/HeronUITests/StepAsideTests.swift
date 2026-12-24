@@ -201,10 +201,15 @@ final class StepAsideTests: XCTestCase {
         XCTAssertEqual(preview.sentUtterances.last?.utterance.overlapsPlayback, true)
         rig.engine.releaseHeld()
         await waitUntil("Heron to finish") { !rig.audio.isSpeaking }
+        // Shorter than the margin, and begun just before Heron finished: still over its voice.
+        rig.clock.now = 3_050
+        rig.capture.hear(HeardPhrase(words: "heron no", startMs: 2_900))
+        await waitUntil("the short phrase") { preview.sentUtterances.count == 2 }
+        XCTAssertEqual(preview.sentUtterances.last?.utterance.overlapsPlayback, true)
         // Answered 100 ms after Heron fell silent: inside the margin, but not over its voice.
         rig.clock.now = 4_000
         rig.capture.hear(HeardPhrase(words: "yes please", startMs: 3_100))
-        await waitUntil("the quick answer") { preview.sentUtterances.count == 2 }
+        await waitUntil("the quick answer") { preview.sentUtterances.count == 3 }
         XCTAssertEqual(preview.sentUtterances.last?.utterance.heronSpeaking, true)
         XCTAssertEqual(preview.sentUtterances.last?.utterance.overlapsPlayback, false)
     }
