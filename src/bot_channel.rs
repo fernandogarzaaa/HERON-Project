@@ -687,12 +687,11 @@ impl Approver for OwnerApprover {
         let _ = app.store.add_inbox(&format!("A {} request is waiting for your approval", self.surface.label()), &format!("Someone in {} asked Heron for something that needs your approval ({}). Open Approvals to allow or deny it.", self.surface.label(), req.tool));
         let wait = Duration::from_secs(app.cfg().server.approval_timeout_secs);
         match tokio::time::timeout(wait, rx).await {
-            Ok(Ok(true)) => {
-                app.store.audit(&req.session_id, &req.tool, "", "approved-at-mac", "once");
-                let _ = app.store.resolve_approval(id, "approved", Some("Approved at the Mac; ran in the bot's turn"));
+            Ok(Ok(Some(surface))) => {
+                crate::telegram::close_approved(app, id, req, surface);
                 Approval::Once
             }
-            Ok(Ok(false)) => Approval::Deny(Some("the owner denied it".into())),
+            Ok(Ok(None)) => Approval::Deny(Some("the owner denied it".into())),
             _ => {
                 app.phone_waits.lock().unwrap_or_else(|e| e.into_inner()).remove(&id);
                 Approval::Deny(Some(crate::permissions::PARKED_FOR_LATER.into()))
@@ -1444,7 +1443,7 @@ pub(crate) mod tests {
         assert_eq!(parked[0].tool, "remember");
         assert!(rec.posts.lock().unwrap().iter().all(|(_, _, t)| !t.to_lowercase().contains("allow")), "no approval is offered in the room");
         let tx = app.phone_waits.lock().unwrap().remove(&parked[0].id).expect("the turn waits on the Mac");
-        tx.send(false).unwrap();
+        tx.send(None).unwrap();
         until("the turn answers", || !rec.posts.lock().unwrap().is_empty()).await;
         let policy = channel_policy(&app);
         assert!(policy.once_only("read_file", "notes.txt"), "even a local read asks in a room");
@@ -1595,7 +1594,7 @@ pub(crate) mod tests {
         assert!(pairing_code(&store, Surface::Email).is_err(), "email allows senders by address instead");
     }
 
-    fn phone_wait(app: &App, id: i64) -> oneshot::Sender<bool> {
+    fn phone_wait(app: &App, id: i64) -> oneshot::Sender<Option<&'static str>> {
         app.phone_waits.lock().unwrap().remove(&id).expect("the turn waits on the Mac")
     }
 
@@ -1622,7 +1621,7 @@ pub(crate) mod tests {
         .expect("an approval_parked event is published");
         assert!(event["id"].as_str().is_some_and(|id| !id.is_empty()), "the Mac drops an event with no id: {event}");
         assert_eq!(event["parked_id"], parked);
-        phone_wait(&app, parked).send(false).unwrap();
+        phone_wait(&app, parked).send(None).unwrap();
     }
 
     #[tokio::test]
@@ -1650,7 +1649,7 @@ pub(crate) mod tests {
         assert!(transcript.iter().all(|m| !m.text().contains("hi there")), "the friend's words are not in the parked conversation: {transcript:?}");
         assert_eq!(app.store.pending_approvals().unwrap().len(), 1, "one parked ask, for the first turn");
         let id = app.store.pending_approvals().unwrap()[0].id;
-        phone_wait(&app, id).send(false).unwrap();
+        phone_wait(&app, id).send(None).unwrap();
         until("the first turn finishes", || rec.posts.lock().unwrap().len() >= 2).await;
         assert_eq!(rec.posts.lock().unwrap()[1].2, "hello friend");
         assert_eq!(app.store.kv_get("bot:slack:session:C1:100.1").as_deref(), Some(session_id.as_str()), "still one conversation for the room");
@@ -1680,7 +1679,7 @@ pub(crate) mod tests {
         until("the third is answered", || !rec.posts.lock().unwrap().is_empty()).await;
         assert_eq!(rec.posts.lock().unwrap()[0].2, "third answered");
         for p in app.store.pending_approvals().unwrap() {
-            phone_wait(&app, p.id).send(false).unwrap();
+            phone_wait(&app, p.id).send(None).unwrap();
         }
     }
 
@@ -1697,7 +1696,7 @@ pub(crate) mod tests {
         let id = app.store.pending_approvals().unwrap()[0].id;
         let tx = phone_wait(&app, id);
         assert!(app.store.claim_approval(id).unwrap());
-        tx.send(true).unwrap();
+        tx.send(Some("desktop")).unwrap();
         until("the reply is posted", || !rec.posts.lock().unwrap().is_empty()).await;
         let row = app.store.get_approval(id).unwrap();
         assert_eq!(row.status, "approved", "the Approvals list must not show it as running for ever");
@@ -1751,7 +1750,7 @@ pub(crate) mod tests {
         let after = Gateway::new(app.clone(), Surface::Slack, "T1", rec.clone()).unwrap();
         let _outbox = after.start_outbox();
         let id = app.store.pending_approvals().unwrap()[0].id;
-        phone_wait(&app, id).send(true).unwrap();
+        phone_wait(&app, id).send(Some("desktop")).unwrap();
         until("the reply is posted", || !rec.posts.lock().unwrap().is_empty()).await;
         assert_eq!(rec.posts.lock().unwrap()[0].2, "ok");
         let notes = app.store.inbox(false, 20).unwrap();

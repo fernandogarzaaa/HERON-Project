@@ -240,7 +240,7 @@ final class OfficeTests: XCTestCase {
         for dark in [false, true] {
             let theme = HeronTheme.resolve(theme: .dusk, accent: .system, isDark: dark)
             for picked in [nil, "mango", "ada", "juno"] as [String?] {
-                let canvas = OfficeCanvas(night: dark, still: false)
+                let canvas = OfficeCanvas(night: dark, still: false, drawsAtOnce: true)
                 canvas.frame = CGRect(x: 0, y: 0, width: 1200, height: 760)
                 let window = NSWindow(contentRect: canvas.frame, styleMask: [.borderless], backing: .buffered, defer: false)
                 window.contentView = canvas

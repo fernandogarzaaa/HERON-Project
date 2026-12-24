@@ -1,0 +1,501 @@
+#if os(iOS)
+import HeronAvatar
+import SceneKit
+import UIKit
+
+/// The camera's numbers. It looks down a little, and the painted horizon follows from that (`LakePainter.horizon`).
+enum LakeLens {
+    static let half: Float = 18 * .pi / 180
+    static let lift: Float = 0.17
+}
+
+/// One of the owner's bots, as the lake shows it.
+struct LakeBot: Equatable, Identifiable {
+    var id: String
+    var look: AgentLook
+    var mood: LakeMood
+}
+
+/// Heron in the lake, each bot on a home of its own, the light, the ripples and the splashes. Units are about metres.
+@MainActor
+final class LakeWorld {
+    /// Height of the water.
+    static let water: Float = 0.17
+    private static let heronSize: Float = 1.35, botSize: Float = 1.12
+
+    /// Where the camera looks.
+    private struct Aim: Equatable {
+        var x: Float = 0, y: Float = 1.95, z: Float = 0
+        /// How much of the world fits in the part of the screen that is free.
+        var tall: Float = 5.85
+        var turn: Float = 0
+        /// How much of the screen is free, from the top. Nil is all of it.
+        var free: Float?
+    }
+
+    private struct Mate {
+        var bot: LakeBot
+        let slot: Int
+        var home: SCNNode
+        let body: LakeCharacter
+    }
+
+    private struct Slot { let home: LakeProps.Home; let at: SIMD2<Float>; let stand: SIMD2<Float>; let face: Float }
+    private static let slots = [
+        Slot(home: .raft, at: SIMD2(-1.18, -3.3), stand: SIMD2(0.34, 0.12), face: 0.22),
+        Slot(home: .dock, at: SIMD2(1.34, -2.7), stand: .zero, face: -0.22),
+        Slot(home: .pad, at: SIMD2(0.22, -9.2), stand: .zero, face: 0),
+        Slot(home: .pad, at: SIMD2(-2.7, -11.5), stand: .zero, face: 0.12),
+        Slot(home: .pad, at: SIMD2(3.0, -11.0), stand: .zero, face: -0.12),
+    ]
+    static var most: Int { slots.count }
+
+    let scene = SCNScene()
+    let camera = SCNNode()
+    private let key = SCNLight(), back = SCNLight()
+    /// How bright the room that shines in the characters is by itself.
+    private let shine: CGFloat
+    private var sky: LakeSky
+    let heron: LakeCharacter
+    private var mates: [Mate] = []
+    private var heronMood = LakeMood.idle
+    private(set) var time: Float = 0
+
+    private var aim = Aim(), now = Aim()
+    private var nowFree: Float = 0
+    private var size = CGSize(width: 390, height: 844)
+    private var eye = SIMD3<Float>(0, 3, 10), forward = SIMD3<Float>(0, 0, -1), right = SIMD3<Float>(1, 0, 0), up = SIMD3<Float>(0, 1, 0)
+
+    private let surface = SCNMaterial(), gold: SCNNode
+    private struct Ring { let node: SCNNode; var age: Float = 9, life: Float = 1, size: Float = 1 }
+    private var rings: [Ring] = []
+    private struct Drop { let node: SCNNode; var at = SIMD3<Float>(0, -9, 0), speed = SIMD3<Float>.zero }
+    private var drops: [Drop] = []
+    private var nextDrop = 0
+    private var later: [(at: Float, what: () -> Void)] = []
+    private let fish = LakeProps.fish()
+    private var leap: (at: Float, x: Float, z: Float, way: Float)?
+
+    var still = false
+    /// Whose legs the gold ring is around.
+    var waiting: String?
+    /// Whose sound the mouth follows on a call, and who speaks.
+    weak var voice: (any AvatarVoice)?
+    var speaker: String?
+    /// Something touched the water, for the buzz in the hand.
+    var onSplash: (() -> Void)?
+
+    init(heron look: AgentLook, sky: LakeSky) {
+        self.sky = sky
+        heron = LakeCharacter(look, rich: true)
+        AvatarCharacter.light(scene)
+        shine = scene.lightingEnvironment.intensity
+        gold = Self.ringNode(OfficeColor(0xEDB92B), inner: 0.94)
+        scene.background.contents = UIColor.clear
+        key.castsShadow = true
+        key.shadowMode = .forward
+        key.shadowSampleCount = 12
+        key.shadowRadius = 4
+        key.shadowBias = 2
+        key.shadowMapSize = CGSize(width: 2048, height: 2048)
+        key.shadowColor = UIColor.black
+        lamp(key, from: SIMD3(5, 8.8, 8.8))
+        lamp(back, from: SIMD3(-2.6, 3, -3.4))
+        let lens = SCNCamera()
+        lens.fieldOfView = CGFloat(LakeLens.half * 2 * 180 / .pi)
+        lens.projectionDirection = .vertical
+        (lens.zNear, lens.zFar) = (0.5, 80)
+        camera.camera = lens
+        scene.rootNode.addChildNode(camera)
+        addWater()
+        placeHeron()
+        light()
+        step(0.001)
+    }
+
+    // MARK: Building
+
+    private func lamp(_ light: SCNLight, from place: SIMD3<Float>) {
+        light.type = .directional
+        let node = SCNNode()
+        node.light = light
+        node.simdPosition = place
+        node.simdLook(at: SIMD3(0, 0.8, -2.2))
+        scene.rootNode.addChildNode(node)
+    }
+
+    private static func ringNode(_ color: OfficeColor, inner: CGFloat) -> SCNNode {
+        let tube = SCNTube(innerRadius: inner, outerRadius: 1, height: 0.001)
+        tube.radialSegmentCount = 64
+        let paint = OfficeLight.flat(color)
+        paint.writesToDepthBuffer = false
+        tube.materials = [paint]
+        let node = SCNNode(geometry: tube)
+        node.castsShadow = false
+        node.opacity = 0
+        return node
+    }
+
+    private func addWater() {
+        // The water hides what stands under it, most of all close to the legs.
+        let fade = UIGraphicsImageRenderer(size: CGSize(width: 128, height: 128)).image { context in
+            let colors = [UIColor(white: 1, alpha: 0.88), UIColor(white: 1, alpha: 0.7), UIColor(white: 1, alpha: 0)].map(\.cgColor)
+            guard let shade = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(), colors: colors as CFArray, locations: [0, 0.45, 1]) else { return }
+            context.cgContext.drawRadialGradient(shade, startCenter: CGPoint(x: 64, y: 64), startRadius: 6, endCenter: CGPoint(x: 64, y: 64), endRadius: 64, options: .drawsBeforeStartLocation)
+        }
+        surface.lightingModel = .constant
+        surface.transparent.contents = fade
+        surface.writesToDepthBuffer = false
+        flat(surface, 3.4, 3, SIMD3(0, Self.water, 0), order: 1, opacity: 1)
+        let shade = SCNMaterial()
+        shade.lightingModel = .shadowOnly
+        shade.writesToDepthBuffer = false
+        flat(shade, 14, 22, SIMD3(0, Self.water + 0.002, -6), order: 2, opacity: 0.2)
+
+        for _ in 0..<16 {
+            let node = Self.ringNode(.white, inner: 0.93)
+            node.renderingOrder = 3
+            scene.rootNode.addChildNode(node)
+            rings.append(Ring(node: node))
+        }
+        gold.renderingOrder = 4
+        scene.rootNode.addChildNode(gold)
+
+        let bead = SCNSphere(radius: 0.022)
+        bead.segmentCount = 8
+        bead.materials = [OfficeLight.flat(OfficeColor(0xDCEFFA))]
+        for _ in 0..<56 {
+            let node = SCNNode(geometry: bead)
+            node.castsShadow = false
+            node.isHidden = true
+            node.opacity = 0.85
+            scene.rootNode.addChildNode(node)
+            drops.append(Drop(node: node))
+        }
+        fish.isHidden = true
+        scene.rootNode.addChildNode(fish)
+    }
+
+    private func flat(_ material: SCNMaterial, _ w: CGFloat, _ d: CGFloat, _ at: SIMD3<Float>, order: Int, opacity: CGFloat) {
+        let plane = SCNPlane(width: w, height: d)
+        plane.materials = [material]
+        let node = SCNNode(geometry: plane)
+        node.simdEulerAngles = SIMD3(-.pi / 2, 0, 0)
+        node.simdPosition = at
+        node.renderingOrder = order
+        node.opacity = opacity
+        node.castsShadow = false
+        scene.rootNode.addChildNode(node)
+    }
+
+    private func placeHeron() {
+        heron.root.simdScale = SIMD3(repeating: Self.heronSize)
+        heron.onSplash = { [weak self] in
+            guard let self else { return }
+            self.splash(-0.6, 0.5, 30, 1.15)
+            self.onSplash?()
+        }
+        scene.rootNode.addChildNode(heron.root)
+    }
+
+    private func light() {
+        let (color, strength, behind, room): (UInt32, Float, UInt32, CGFloat) = switch sky {
+        case .dawn: (0xFFD9C2, 2.4, 0xA9CCFF, 0.60)
+        case .day: (0xFFF3E0, 2.8, 0xBFE0FF, 0.72)
+        case .dusk: (0xFFB48A, 2.5, 0x8FA8E8, 0.50)
+        case .night: (0xBFD6FF, 1.5, 0x7FB0FF, 0.34)
+        }
+        key.color = OfficeColor(color).platformColor
+        key.intensity = CGFloat(strength / .pi * 1000)
+        back.color = OfficeColor(behind).platformColor
+        back.intensity = CGFloat(2 / Float.pi * 1000)
+        scene.lightingEnvironment.intensity = shine * room / 0.62
+        // As the painted water is about where Heron stands.
+        let a = OfficeColor(sky.colors[5]).rgb, b = OfficeColor(sky.colors[6]).rgb
+        surface.diffuse.contents = OfficeColor(rgb: (a + b) / 2).platformColor
+    }
+
+    // MARK: What it shows
+
+    func show(sky: LakeSky, heron look: AgentLook, mood: LakeMood, bots: [LakeBot]) {
+        let night = sky == .night, turned = night != (self.sky == .night)
+        if sky != self.sky {
+            self.sky = sky
+            light()
+        }
+        heronMood = mood
+        if look != heron.look {
+            heron.look = look
+            sprinkle(.zero)
+        }
+        let shown = Array(bots.prefix(Self.slots.count))
+        for gone in mates where !shown.contains(where: { $0.id == gone.bot.id }) { gone.home.removeFromParentNode() }
+        mates.removeAll { mate in !shown.contains { $0.id == mate.bot.id } }
+        for bot in shown {
+            if let i = mates.firstIndex(where: { $0.bot.id == bot.id }) {
+                if mates[i].bot.look != bot.look {
+                    mates[i].body.look = bot.look
+                    mates[i].body.celebrate()
+                    sprinkle(Self.slots[mates[i].slot].at)
+                }
+                mates[i].bot = bot
+                if turned {
+                    mates[i].home.removeFromParentNode()
+                    mates[i].home = home(mates[i].slot, night: night)
+                    stand(mates[i])
+                }
+            } else if let slot = Self.slots.indices.first(where: { n in !mates.contains { $0.slot == n } }) {
+                let mate = Mate(bot: bot, slot: slot, home: home(slot, night: night), body: LakeCharacter(bot.look, rich: false))
+                stand(mate)
+                mates.append(mate)
+            }
+        }
+    }
+
+    private func home(_ slot: Int, night: Bool) -> SCNNode {
+        let place = Self.slots[slot], home = LakeProps.home(place.home, night: night)
+        home.simdPosition = SIMD3(place.at.x, Self.water, place.at.y)
+        scene.rootNode.addChildNode(home)
+        return home
+    }
+
+    private func stand(_ mate: Mate) {
+        let place = Self.slots[mate.slot]
+        mate.body.root.simdPosition = SIMD3(place.stand.x, 0.075, place.stand.y)
+        mate.body.root.simdEulerAngles = SIMD3(0, place.face, 0)
+        mate.body.root.simdScale = SIMD3(repeating: Self.botSize)
+        mate.home.addChildNode(mate.body.root)
+    }
+
+    /// Who stands on the lake.
+    var here: [String] { mates.map(\.bot.id) }
+
+    private func body(_ id: String) -> LakeCharacter { mates.first { $0.bot.id == id }?.body ?? heron }
+
+    func greet(_ id: String) { if !still { body(id).greet() } }
+    func celebrate(_ id: String) { if !still { body(id).celebrate() } }
+
+    /// The page in Heron's beak goes to the book.
+    func letGo() { heron.holdsPage = false }
+
+    /// Heron catches a finished job.
+    func dive() { heron.dive(still: still) }
+
+    // MARK: Looking
+
+    func lookAtAll() { aim = Aim() }
+
+    /// At one character, in the top `free` points of the screen.
+    func look(at id: String, free: CGFloat) {
+        if let at = place(id) { aim = Aim(x: at.x, y: 1.24, z: at.y, tall: 2.9, turn: at.x < 0 ? -0.2 : 0.08, free: Float(free)) } else { aim = Aim(x: 0, y: 1.2, z: 0, tall: 3.5, turn: -0.06, free: Float(free)) }
+    }
+
+    /// Face to face, for a call.
+    func face(_ id: String, free: CGFloat) {
+        if let at = place(id) { aim = Aim(x: at.x, y: 1.16, z: at.y, tall: 1.9, turn: 0, free: Float(free)) } else { aim = Aim(x: 0, y: 1.16, z: 0, tall: 2.3, turn: 0.08, free: Float(free)) }
+    }
+
+    private func place(_ id: String) -> SIMD2<Float>? {
+        mates.first { $0.bot.id == id }.map { let s = Self.slots[$0.slot]; return s.at + s.stand }
+    }
+
+    /// Where the camera is, for the painted hills.
+    var pan: Double { Double(now.x) }
+
+    func fit(_ size: CGSize) {
+        guard size.width > 0, size.height > 0 else { return }
+        if nowFree == 0 || nowFree == Float(self.size.height) { nowFree = Float(size.height) }
+        self.size = size
+        point()
+    }
+
+    private func point() {
+        let h = Float(size.height), w = Float(size.width), free = max(80, nowFree)
+        let tall = max(now.tall * h / free, (now.tall > 4 ? 2.7 : 1.5) * h / w)
+        let far = tall / 2 / tan(LakeLens.half), y = now.y - (h - free) / 2 / h * tall
+        let target = SIMD3<Float>(now.x, y, now.z)
+        let level = cos(LakeLens.lift) * far
+        eye = target + SIMD3<Float>(sin(now.turn) * level, sin(LakeLens.lift) * far, cos(now.turn) * level)
+        forward = simd_normalize(target - eye)
+        right = simd_normalize(simd_cross(forward, SIMD3(0, 1, 0)))
+        up = simd_cross(right, forward)
+        camera.simdPosition = eye
+        camera.simdLook(at: target)
+    }
+
+    /// Where a point of the world is on the screen.
+    private func project(_ p: SIMD3<Float>) -> CGPoint {
+        let d = p - eye, deep = max(0.1, simd_dot(d, forward)), k = Float(size.height) / 2 / tan(LakeLens.half) / deep
+        return CGPoint(x: size.width / 2 + CGFloat(simd_dot(d, right) * k), y: size.height / 2 - CGFloat(simd_dot(d, up) * k))
+    }
+
+    /// Where someone is on the screen, `up` above their feet.
+    func spot(_ id: String, up: Float) -> CGPoint {
+        guard let mate = mates.first(where: { $0.bot.id == id }) else { return project(SIMD3(0, up, 0)) }
+        return project(mate.body.root.simdWorldPosition + SIMD3(0, up, 0))
+    }
+
+    /// Who is under a finger.
+    func who(at point: CGPoint) -> String? {
+        let everyone = mates.map(\.bot.id) + ["heron"]
+        let near = everyone.map { id -> (String, CGFloat) in
+            let middle = spot(id, up: id == "heron" ? 1 : 0.8), top = spot(id, up: 1.4)
+            let reach = max(34, abs(top.y - spot(id, up: 0.8).y) * 2.2)
+            return (id, hypot(middle.x - point.x, (middle.y - point.y) * 0.7) / reach)
+        }
+        return near.min { $0.1 < $1.1 }.flatMap { $0.1 < 1 ? $0.0 : nil }
+    }
+
+    /// A tap on the water makes a fish jump there. False when there is no water under the finger.
+    func tapWater(_ point: CGPoint) -> Bool {
+        let k = tan(LakeLens.half) / Float(size.height) * 2
+        let x = Float(point.x - size.width / 2) * k, y = Float(size.height / 2 - point.y) * k
+        let ray = forward + right * x + up * y
+        guard ray.y < -0.001 else { return false }
+        let hit = eye + ray * ((Self.water - eye.y) / ray.y)
+        guard hit.z > -16 else { return false }
+        jump(SIMD2(hit.x, hit.z))
+        return true
+    }
+
+    // MARK: Water
+
+    private func ring(_ x: Float, _ z: Float, _ size: Float = 1, life: Float = 2.4) {
+        guard !still, let i = rings.indices.max(by: { rings[$0].age / rings[$0].life < rings[$1].age / rings[$1].life }) else { return }
+        rings[i].node.simdPosition = SIMD3(x, Self.water + 0.004, z)
+        (rings[i].age, rings[i].life, rings[i].size) = (0, life, size)
+    }
+
+    private func splash(_ x: Float, _ z: Float, _ count: Int = 22, _ power: Float = 1) {
+        guard !still else { return }
+        for _ in 0..<count {
+            let a = Float.random(in: 0..<(2 * .pi)), out = Float.random(in: 0.25...1) * power
+            drops[nextDrop].at = SIMD3(x + cos(a) * 0.06, Self.water + 0.02, z + sin(a) * 0.06)
+            drops[nextDrop].speed = SIMD3(cos(a) * out, Float.random(in: 1.6...3.2) * power, sin(a) * out)
+            drops[nextDrop].node.simdScale = SIMD3(repeating: Float.random(in: 0.5...1.6))
+            nextDrop = (nextDrop + 1) % drops.count
+        }
+        for i in 0..<3 { later.append((time + Float(i) * 0.17, { [weak self] in self?.ring(x, z, 1 + Float(i) * 0.3, life: 1.6) })) }
+    }
+
+    private func sprinkle(_ at: SIMD2<Float>) {
+        ring(at.x, at.y, 1.9, life: 1.6)
+        for side: Float in [-0.8, 0.8] { splash(at.x + side, at.y + 0.7, 9, 0.7) }
+    }
+
+    private func jump(_ at: SIMD2<Float>? = nil) {
+        guard !still, leap == nil else { return }
+        let way: Float = Bool.random() ? 1 : -1
+        let x = at.map { $0.x - way * 0.35 } ?? -way * 0.1 + Float.random(in: -0.6...0.6)
+        let z = at?.y ?? Float.random(in: -4.6 ... -1.6)
+        leap = (time, x, z, way)
+        splash(x, z, 6, 0.45)
+    }
+
+    // MARK: Time
+
+    /// Moves on by a moment. `clock` is when it will be seen, for the voice.
+    func step(_ dt: Float, at clock: CFTimeInterval = CACurrentMediaTime()) {
+        time += dt
+        SCNTransaction.begin()
+        SCNTransaction.animationDuration = 0
+        let due = later.filter { $0.at <= time }
+        later.removeAll { $0.at <= time }
+        for one in due { one.what() }
+        moveCamera(dt)
+        moveCharacters(dt, clock)
+        if !still {
+            moveWater(dt)
+            moveFish(dt)
+        }
+        moveGold(dt)
+        SCNTransaction.commit()
+    }
+
+    private func toward(_ k: Float, _ dt: Float) -> Float { still ? 1 : 1 - exp(-k * dt) }
+
+    private func moveCamera(_ dt: Float) {
+        let k = toward(4.6, dt)
+        now.x += (aim.x - now.x) * k
+        now.y += (aim.y - now.y) * k
+        now.z += (aim.z - now.z) * k
+        now.tall += (aim.tall - now.tall) * k
+        now.turn += (aim.turn - now.turn) * k
+        if nowFree == 0 { nowFree = Float(size.height) }
+        nowFree += ((aim.free ?? Float(size.height)) - nowFree) * k
+        point()
+    }
+
+    private func moveCharacters(_ dt: Float, _ clock: CFTimeInterval) {
+        heron.show(heronMood)
+        heron.step(dt, still: still, voice: speaker == "heron" ? voice : nil, eye: atan2(eye.x, eye.z), at: clock)
+        for i in mates.indices {
+            let place = Self.slots[mates[i].slot], b = still ? 0 : time + place.at.x * 3
+            let home = mates[i].home, body = mates[i].body
+            home.simdPosition = SIMD3(place.at.x, Self.water + 0.014 * sin(b * 1.25), place.at.y)
+            home.simdEulerAngles = SIMD3(0.010 * sin(b * 0.9), 0, 0.012 * sin(b * 1.25))
+            let from = SIMD2(eye.x - place.at.x, eye.z - place.at.y)
+            body.show(mates[i].bot.mood)
+            body.step(dt, still: still, voice: speaker == mates[i].bot.id ? voice : nil, eye: atan2(from.x, from.y) - place.face, at: clock)
+        }
+    }
+
+    private func moveWater(_ dt: Float) {
+        let beat = Int(time / 2.3)
+        if beat != Int((time - dt) / 2.3) {
+            if waiting == nil { ring(0, 0, 0.85, life: 3) }
+            if !mates.isEmpty {
+                let at = Self.slots[mates[beat % mates.count].slot].at
+                ring(at.x, at.y, 1.5, life: 3.4)
+            }
+        }
+        for i in rings.indices {
+            rings[i].age += dt
+            let f = rings[i].age / rings[i].life
+            guard f < 1 else {
+                rings[i].node.opacity = 0
+                continue
+            }
+            let s = 0.12 + rings[i].size * (1 - pow(1 - f, 2.2))
+            rings[i].node.simdScale = SIMD3(s, 1, s)
+            rings[i].node.opacity = CGFloat(0.6 * pow(1 - f, 1.4))
+        }
+        for i in drops.indices where drops[i].at.y > -5 {
+            drops[i].speed.y -= 7.4 * dt
+            drops[i].at += drops[i].speed * dt
+            if drops[i].at.y < Self.water { drops[i].at.y = -9 }
+            drops[i].node.isHidden = drops[i].at.y < 0
+            drops[i].node.simdPosition = drops[i].at
+        }
+    }
+
+    private func moveFish(_ dt: Float) {
+        if leap == nil, waiting == nil, Float.random(in: 0...1) < dt / 9 { jump() }
+        guard let l = leap else { return }
+        let f = (time - l.at) / 0.85
+        guard f < 1 else {
+            fish.isHidden = true
+            leap = nil
+            splash(l.x + l.way * 0.7, l.z, 7, 0.5)
+            return
+        }
+        fish.isHidden = false
+        fish.simdPosition = SIMD3(l.x + l.way * f * 0.7, Self.water + sin(f * .pi) * 0.5, l.z)
+        // Its nose goes along the arc.
+        let steep = atan(cos(f * .pi) * 2.1)
+        fish.simdOrientation = simd_quatf(angle: l.way * .pi / 2, axis: SIMD3(0, 1, 0)) * simd_quatf(angle: -steep, axis: SIMD3(1, 0, 0))
+    }
+
+    private func moveGold(_ dt: Float) {
+        gold.opacity += ((waiting == nil ? 0 : 0.95) - gold.opacity) * CGFloat(toward(6, dt))
+        guard let waiting else { return }
+        if let mate = mates.first(where: { $0.bot.id == waiting }) {
+            gold.simdPosition = mate.body.root.simdWorldPosition + SIMD3(0, 0.012, 0.02)
+        } else {
+            gold.simdPosition = SIMD3(0, Self.water + 0.008, 0)
+        }
+        let s = 0.42 + (still ? 0 : 0.015 * sin(time * 2))
+        gold.simdScale = SIMD3(s, 1, s)
+    }
+}
+#endif

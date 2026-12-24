@@ -11,7 +11,7 @@ struct PhoneTab: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: Spacing.s4) {
-            Text("With Heron on your iPhone you can talk to it, give this Mac jobs and answer what is waiting, wherever you are. From the phone you can allow only notes and files in the working folder. Everything else is allowed here.")
+            Text("With Heron on your iPhone you can talk to it, give this Mac jobs and answer what is waiting, wherever you are. From the phone you can allow notes and files in the working folder. For commands, email and the rest, switch on allowing with Face ID in the app on the iPhone, then type its six numbers here.")
                 .foregroundStyle(theme.ink2).fixedSize(horizontal: false, vertical: true)
             if let code = store.code { pairing(code) } else {
                 Button("Pair a phone") { Task { await store.pair() } }.buttonStyle(HButtonStyle(.primary)).disabled(store.working)
@@ -20,13 +20,16 @@ struct PhoneTab: View {
             if let problem = store.error ?? store.listing?.problem {
                 Text(problem).font(HeronFont.callout).foregroundStyle(theme.danger).fixedSize(horizontal: false, vertical: true)
             }
-            ForEach(store.listing?.phones ?? []) { row($0) }
+            ForEach(store.listing?.phones ?? []) { phone in
+                row(phone)
+                if phone.approving == .waiting { PhoneNumbersField(store: store, phone: phone) }
+            }
             if let listing = store.listing, !listing.reachableFromAway {
                 Text("Your phone can reach this Mac on your own network now. To reach it from anywhere, install Tailscale on both and sign in with the same account. Then open Heron on the phone once at home, so it learns the new address.")
                     .font(HeronFont.callout).foregroundStyle(theme.ink2).fixedSize(horizontal: false, vertical: true)
             }
         }
-        .task { await store.load() }
+        .task { await store.watch() }
         .confirmationDialog("Remove \(removing?.name ?? "this phone")?", isPresented: Binding(get: { removing != nil }, set: { if !$0 { removing = nil } }), presenting: removing) { phone in
             Button("Remove", role: .destructive) { Task { await store.remove(phone) } }
         } message: { _ in Text("It can no longer reach Heron. To use it again, pair it again.") }
@@ -63,9 +66,14 @@ struct PhoneTab: View {
             Image(systemName: "iphone").foregroundStyle(theme.ink2).accessibilityHidden(true)
             VStack(alignment: .leading) {
                 Text(phone.name).foregroundStyle(theme.ink)
+                if phone.approving == .on { Text("Can allow everything with Face ID").font(HeronFont.callout).foregroundStyle(theme.ink2) }
                 Text("Last here \(Date(timeIntervalSince1970: phone.lastSeen).formatted(.relative(presentation: .named)))").font(HeronFont.callout).foregroundStyle(theme.ink2)
             }
             Spacer()
+            if phone.approving == .on {
+                Button("Switch off Face ID") { Task { await store.stopApproving(phone) } }.buttonStyle(HButtonStyle(.secondary))
+                    .help("This phone can then allow only notes and files in the working folder")
+            }
             Button("Remove…") { removing = phone }.buttonStyle(HButtonStyle(.secondary))
         }
     }
@@ -80,5 +88,33 @@ struct PhoneTab: View {
         let picture = NSImage(size: rep.size)
         picture.addRepresentation(rep)
         return picture
+    }
+}
+
+/// Where the owner types the numbers a phone shows for its new key, so a key that isn't theirs is never taken.
+private struct PhoneNumbersField: View {
+    let store: PhonesStore
+    let phone: PairedPhone
+    @State private var digits = ""
+    @Environment(\.heronTheme) private var theme
+
+    private var ready: Bool { digits.filter(\.isNumber).count == 6 && !store.working }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: Spacing.s2) {
+            Text("Type the six numbers on your iPhone").foregroundStyle(theme.ink)
+            HStack {
+                TextField("Six numbers", text: $digits).textFieldStyle(.roundedBorder).monospacedDigit().frame(width: 120)
+                    .accessibilityLabel("The six numbers on \(phone.name)").onSubmit(confirm)
+                Button("Confirm", action: confirm).buttonStyle(HButtonStyle(.primary)).disabled(!ready)
+            }
+            Text("Then \(phone.name) can allow everything you can allow here, with Face ID each time. If you did not ask for this on your iPhone, don't type anything.")
+                .font(HeronFont.callout).foregroundStyle(theme.ink2).fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    private func confirm() {
+        guard ready else { return }
+        Task { if await !store.confirm(phone, digits: digits) { digits = "" } }
     }
 }

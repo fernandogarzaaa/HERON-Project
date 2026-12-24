@@ -1,3 +1,5 @@
+import CryptoKit
+import HeronAvatar
 import XCTest
 @testable import HeronPhone
 
@@ -7,6 +9,35 @@ final class MemoryVault: ComputerVault, @unchecked Sendable {
     init(_ kept: [Computer] = []) { self.kept = kept }
     func load() -> [Computer] { lock.withLock { kept } }
     func save(_ computers: [Computer]) { lock.withLock { kept = computers } }
+}
+
+/// Signs without asking anyone, and counts.
+final class OpenSigner: Signer, @unchecked Sendable {
+    private let lock = NSLock()
+    private var keys: [String: P256.Signing.PrivateKey] = [:]
+    let isAvailable = true
+    var stops = false
+    func publicKey(for computer: String) -> Data? { lock.withLock { keys[computer]?.publicKey.x963Representation } }
+    func make(for computer: Computer) throws -> SigningKey? {
+        let key = P256.Signing.PrivateKey(), open = key.publicKey.x963Representation
+        lock.withLock { keys[computer.id] = key }
+        return SigningKey(publicKey: open, proof: try key.signature(for: SigningKey.message(publicKey: open, computer: computer)).derRepresentation)
+    }
+    func sign(_ message: Data, for computer: String, why: String) throws -> Data? { stops ? nil : try lock.withLock { keys[computer] }?.signature(for: message).derRepresentation }
+    func forget(_ computer: String) { lock.withLock { keys[computer] = nil } }
+}
+
+/// What a test's computer doesn't say, nobody answers.
+extension HeronLink {
+    func offer(_ key: SigningKey) async throws { throw LinkError.unreachable }
+    func card(for need: Need) async throws -> ApprovalCard { throw LinkError.unreachable }
+    func allow(_ card: ApprovalCard, signature: Data) async throws { throw LinkError.unreachable }
+    func finished() async throws -> Finished { throw LinkError.unreachable }
+    func looks() async throws -> [String: AgentLook] { throw LinkError.unreachable }
+    func wear(_ look: AgentLook, agent: String) async throws { throw LinkError.unreachable }
+    func describe(_ words: String, agent: String, from look: AgentLook) async throws -> Fitting { throw LinkError.unreachable }
+    func speak(_ text: String, agent: String) async throws -> Data? { throw LinkError.unreachable }
+    func say(_ said: Said) async throws -> AsyncThrowingStream<HeronEvent, Error> { throw LinkError.unreachable }
 }
 
 @MainActor
@@ -69,15 +100,74 @@ final class PhoneModelTests: XCTestCase {
 
     func testYesNeedsTheOwnerAndNoDoesNot() async throws {
         let model = await demo()
-        let may = try XCTUnwrap(model.needs.first(where: \.phoneMayAllow))
-        let mayNot = try XCTUnwrap(model.needs.first { !$0.phoneMayAllow })
-        await model.answer(may, allow: true) { false }
-        XCTAssertEqual(model.needs.count, 2, "not confirmed, so nothing was sent")
-        await model.answer(mayNot, allow: true) { XCTFail("the phone may not allow this"); return true }
-        XCTAssertEqual(model.needs.count, 2)
-        await model.answer(may, allow: true) { true }
-        await model.answer(mayNot, allow: false) { XCTFail("no needs no face"); return false }
+        let need = try XCTUnwrap(model.needs.first)
+        XCTAssertEqual(model.needs(of: "willow"), [need])
+        await model.answer(need, allow: true) { false }
+        XCTAssertEqual(model.needs.count, 1, "not confirmed, so nothing was sent")
+        await model.answer(need, allow: false) { XCTFail("no needs no face"); return false }
         XCTAssertTrue(model.needs.isEmpty)
+    }
+
+    private func signing(_ link: SigningLink, _ signer: OpenSigner) async -> PhoneModel {
+        let settings = UserDefaults(suiteName: "heron-tests-\(UUID().uuidString)")!
+        let model = PhoneModel(vault: MemoryVault([computer("one", String(repeating: "AB", count: 32))]), signer: signer, settings: settings) { _ in link }
+        model.resume()
+        await until("connected") { model.status == .awake }
+        return model
+    }
+
+    func testAYesIsSignedForExactlyWhatTheCardSays() async throws {
+        let link = SigningLink(), signer = OpenSigner()
+        let model = await signing(link, signer)
+        await model.startApproving()
+        XCTAssertEqual(model.approving, .waiting)
+        let digits = await link.digits
+        XCTAssertEqual(model.digits, digits, "both sides show the same six numbers")
+        let need = try XCTUnwrap(model.needs.first)
+        await model.answer(need, allow: true) { XCTFail("a passcode is not enough for this"); return true }
+        XCTAssertEqual(model.needs.count, 1)
+        let drawn = await model.card(for: need)
+        let card = try XCTUnwrap(drawn)
+        signer.stops = true
+        let stopped = await model.allow(need, card)
+        XCTAssertFalse(stopped, "the owner closed Face ID")
+        signer.stops = false
+        let taken = await model.allow(need, card)
+        XCTAssertTrue(taken)
+        XCTAssertTrue(model.needs.isEmpty)
+    }
+
+    func testNothingIsWrittenToAnAIBeforeTheOwnerAllowedIt() async {
+        let model = await signing(SigningLink(), OpenSigner())
+        XCTAssertTrue(model.asksAI)
+        XCTAssertEqual(model.aiToAllow, ["Anthropic"])
+        model.asksAI = false
+        let sent = await model.send("Hello")
+        XCTAssertFalse(sent)
+        XCTAssertTrue(model.asksAI, "asked again")
+        model.allowAI()
+        XCTAssertFalse(model.asksAI)
+        let after = await model.send("Hello")
+        XCTAssertTrue(after)
+    }
+
+    func testAFinishedJobIsCaughtOnceWithTheHatItEarned() async throws {
+        let model = await demo()
+        XCTAssertTrue(model.catches.isEmpty, "jobs from before the app opened are only in the book")
+        await model.answer(try XCTUnwrap(model.needs.first), allow: true)
+        await until("caught") { !model.catches.isEmpty }
+        let done = try XCTUnwrap(model.catches.first)
+        XCTAssertEqual(done.job.agent, "willow")
+        XCTAssertEqual(done.hat, Hats.of("willow").first { $0.jobs == 25 })
+        model.shown(done)
+        XCTAssertTrue(model.catches.isEmpty)
+    }
+
+    func testTwoComputersWithOneNameAreToldApart() {
+        var one = computer("one"), two = computer("two", "B")
+        (one.name, two.name) = ("Mac", "Mac")
+        let model = PhoneModel(vault: MemoryVault([one, two, computer("three", "C")]))
+        XCTAssertEqual(model.computers.map(model.label), ["Mac (one.local)", "Mac (two.local)", "three"])
     }
 
     func testAPhoneTheComputerRemovedSaysSoAndStopsTrying() async {
@@ -101,4 +191,34 @@ private final class RemovedLink: HeronLink {
     func stop(_ session: String) async throws { throw no }
     func notify(at address: PushAddress?) async throws { throw no }
     func events(since: Int?) -> AsyncThrowingStream<HeronEvent, Error> { AsyncThrowingStream { $0.finish(throwing: no) } }
+}
+
+/// A computer with one question that needs a signed yes. It checks the signature as the real one does.
+private actor SigningLink: HeronLink {
+    private var key: Data?
+    private var waits = true
+    private(set) var digits: String?
+    private let me = Computer(id: "one", name: "one", hosts: ["one.local"], port: 7879, fingerprint: String(repeating: "AB", count: 32), key: "k")
+
+    func hello() -> Hello { Hello(computer: "one", hosts: [], ready: true, ai: ["Anthropic"]) }
+    func today() -> Today { Today() }
+    func workers() -> [Worker] { [] }
+    func conversations() -> [Conversation] { [] }
+    func transcript(_ id: String) -> Transcript { Transcript(id: id, title: "", messages: [], busy: false, team: false) }
+    func needs() -> [Need] { waits ? [Need(kind: .parked(4), tool: "shell", summary: "rm old.txt", phoneMayAllow: false, phoneMaySign: true)] : [] }
+    func answer(_ need: Need, allow: Bool) throws { throw LinkError.refused("Only with a signature.") }
+    func send(_ text: String, session: String?, agent: String?) -> String { "s" }
+    func stop(_ session: String) {}
+    func notify(at address: PushAddress?) {}
+    nonisolated func events(since: Int?) -> AsyncThrowingStream<HeronEvent, Error> { AsyncThrowingStream { _ in } }
+
+    func offer(_ key: SigningKey) { (self.key, digits) = (key.publicKey, SigningKey.digits(publicKey: key.publicKey, computer: me)) }
+    func card(for need: Need) throws -> ApprovalCard {
+        let said: [String: Any] = ["v": 1, "computer": me.fingerprint, "phone": me.id, "kind": "parked", "id": "4", "nonce": "bm9uY2U=", "until": 9_999_999_999, "tool": "shell", "tainted": false, "who": "Heron", "text": "command: rm old.txt", "warnings": ["This deletes or throws away: rm old.txt"]]
+        return try ApprovalCard(JSONSerialization.data(withJSONObject: said), for: need, computer: me.fingerprint, phone: me.id)
+    }
+    func allow(_ card: ApprovalCard, signature: Data) throws {
+        guard let key, try P256.Signing.PublicKey(x963Representation: key).isValidSignature(.init(derRepresentation: signature), for: Data("heron-approve-v1\0".utf8) + card.bytes) else { throw LinkError.refused("Not signed by this phone.") }
+        waits = false
+    }
 }

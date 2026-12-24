@@ -8,22 +8,43 @@ public enum PhoneRequest: Sendable, Equatable {
     case startPairing
     case stopPairing
     case remove(id: String)
+    /// The six numbers the phone shows for its new key. With them the phone may allow with a signature.
+    case confirm(id: String, digits: String)
+    case stopApproving(id: String)
 
-    var wire: (method: String, path: String) {
+    var wire: (method: String, path: String, body: [String: PhoneAnswer]?) {
         switch self {
-        case .list: ("GET", "/phones")
-        case .startPairing: ("POST", "/phones/pair")
-        case .stopPairing: ("DELETE", "/phones/pair")
-        case .remove(let id): ("DELETE", "/phones/" + (id.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? ""))
+        case .list: ("GET", "/phones", nil)
+        case .startPairing: ("POST", "/phones/pair", nil)
+        case .stopPairing: ("DELETE", "/phones/pair", nil)
+        case .remove(let id): ("DELETE", Self.path(id), nil)
+        case .confirm(let id, let digits): ("POST", Self.path(id) + "/approving", ["digits": .text(digits)])
+        case .stopApproving(let id): ("POST", Self.path(id) + "/approving", ["on": .flag(false)])
+        }
+    }
+
+    private static func path(_ id: String) -> String { "/phones/" + (id.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? "") }
+}
+
+enum PhoneAnswer: Equatable, Sendable {
+    case text(String), flag(Bool)
+    var json: Any {
+        switch self {
+        case .text(let text): text
+        case .flag(let on): on
         }
     }
 }
 
 public struct PairedPhone: Decodable, Equatable, Identifiable, Sendable {
+    /// Whether the phone may allow with a signature. While it waits, its six numbers are to be typed here.
+    public enum Approving: String, Decodable, Sendable { case off, waiting, on }
+
     public var id: String
     public var name: String
     public var added: Double
     public var lastSeen: Double
+    public var approving: Approving?
 }
 
 public struct PhoneListing: Decodable, Equatable, Sendable {
@@ -52,5 +73,7 @@ public extension CoreClientProtocol {
     func pairedPhones() async throws -> PhoneListing { try CoreWire.decode(PhoneListing.self, try await phones(.list)) }
     func pairingCode() async throws -> PairingCode { try CoreWire.decode(PairingCode.self, try await phones(.startPairing)) }
     func stopPairing() async throws { _ = try await phones(.stopPairing) }
+    func confirmPhone(id: String, digits: String) async throws { _ = try await phones(.confirm(id: id, digits: digits)) }
+    func stopPhoneApproving(id: String) async throws { _ = try await phones(.stopApproving(id: id)) }
     func removePhone(id: String) async throws { _ = try await phones(.remove(id: id)) }
 }

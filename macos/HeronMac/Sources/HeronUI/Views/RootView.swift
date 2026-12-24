@@ -145,6 +145,9 @@ struct MainView: View {
                     if let url = block.settingsURL { opener.open(url) }
                 }, onDismiss: { model.voice.dismissBlock() })
             }
+            if let note = model.call.endedNote {
+                BannerView(kind: .info, text: note, onDismiss: { model.call.dismissEndedNote() })
+            }
             if let waiting = model.browserHandoff.waiting {
                 BannerView(kind: .warning,
                            text: "\(BrowserHandoffCopy.title). \(BrowserHandoffCopy.body(waiting))"

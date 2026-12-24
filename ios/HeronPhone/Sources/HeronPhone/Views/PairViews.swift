@@ -1,69 +1,109 @@
 #if os(iOS)
+import HeronAvatar
 import SwiftUI
 import VisionKit
 
 /// The first screen: scan the code on the computer, paste it, or look around without one.
 struct PairView: View {
     let model: PhoneModel
-    @State private var scans = false
+    @State private var world: LakeWorld?
+    @State private var tall: CGFloat = 0
+    @Environment(\.accessibilityReduceMotion) private var still
+    private let sky = LakeSky.now
 
     var body: some View {
-        VStack(spacing: 0) {
-            LakeView(waiting: false).frame(height: 300).ignoresSafeArea(edges: .top)
+        ZStack(alignment: .bottom) {
+            LakeStage(world: world, sky: sky, still: still, version: world == nil ? 0 : 1) { if $0 != nil { world?.greet("heron") } }
+                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { tall = $0 }
             VStack(alignment: .leading, spacing: 14) {
                 Text("Hello, I'm Heron.").font(Look.title)
-                Text("I work on your computer. Pair this phone with it, and you can talk to me and give me things to do from anywhere.")
-                Text("On your computer, open Heron, then Settings, then Phone, and choose Pair a phone.").foregroundStyle(Look.ink2)
-                Spacer(minLength: 0)
-                PairButtons(model: model, scans: $scans)
+                Text("I live on your computer. Pair this phone with it, and you can give me jobs, call me and answer my questions from anywhere.")
+                Text("Get \(AppName.text) on your computer first. Then open Settings there, then Phone, and choose Pair a phone.").font(.subheadline).foregroundStyle(Look.ink2)
+                PairButtons(model: model)
                 Button("Look around first") { model.choose(PhoneModel.demoID) }.buttonStyle(WideButton(quiet: true))
             }
             .padding(24)
+            .background(Look.window, in: .rect(topLeadingRadius: 28, topTrailingRadius: 28))
+            .background(alignment: .bottom) { Look.window.frame(height: 60).offset(y: 60) }
+            .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).minY } action: { world?.look(at: "heron", free: max(160, $0)) }
         }
         .foregroundStyle(Look.ink)
-        .background(Look.window)
+        .preferredColorScheme(sky.isDark ? .dark : .light)
+        .onAppear {
+            guard world == nil else { return }
+            let made = LakeWorld(heron: AgentLook(), sky: sky)
+            made.look(at: "heron", free: max(160, tall * 0.45))
+            world = made
+        }
+        .modifier(Around(model: model))
+    }
+}
+
+/// Asks before this phone gives itself to a computer, whichever way the code came in. Nil when there is nothing to ask.
+struct PairQuestion: ViewModifier {
+    let model: PhoneModel
+    @Binding var offered: PairLink?
+    var done: () -> Void = {}
+
+    func body(content: Content) -> some View {
+        content.confirmationDialog("Pair with this computer?", isPresented: Binding { offered != nil } set: { if !$0 { offered = nil } }, titleVisibility: .visible, presenting: offered) { link in
+            Button("Pair") {
+                Task {
+                    do {
+                        try await model.pair(link, phoneName: UIDevice.current.name)
+                        done()
+                    } catch { model.problem = PhoneModel.describe(error) }
+                }
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: { Text(words($0)) }
+    }
+
+    private func words(_ link: PairLink) -> String {
+        var out = ["Only go on if you just showed this code on your own computer."]
+        let far = link.farHosts
+        out.append(far.isEmpty ? "It is on your own network, at \(link.hosts[0])." : "It is outside your own network, at \(far.joined(separator: ", ")).")
+        if !model.isDemo, let id = model.chosen, let now = model.computers.first(where: { $0.id == id }), now.fingerprint != link.fingerprint {
+            out.append("This adds another computer and shows it. \(model.label(now)) stays paired.")
+        }
+        return out.joined(separator: "\n\n")
     }
 }
 
 /// Scan or paste the code from the computer.
 struct PairButtons: View {
     let model: PhoneModel
-    @Binding var scans: Bool
-    @State private var pairing = false
-    @State private var problem: String?
     var done: () -> Void = {}
+    @State private var scans = false
+    @State private var offered: PairLink?
+    @State private var problem: String?
 
     var body: some View {
         VStack(spacing: 10) {
-            Button { scans = true } label: { Label(pairing ? "Pairing" : "Scan the code", systemImage: "qrcode.viewfinder") }
-                .buttonStyle(WideButton())
+            Button { scans = true } label: { Label("Scan the code", systemImage: "qrcode.viewfinder") }.buttonStyle(WideButton())
             // For a phone without a free camera, and for the simulator.
-            PasteButton(payloadType: String.self) { if let text = $0.first { pair(text) } }
+            PasteButton(payloadType: String.self) { if let text = $0.first { read(text) } }
                 .buttonBorderShape(.roundedRectangle(radius: 14)).tint(Look.ink2)
             if let problem { Text(problem).font(.footnote).foregroundStyle(Look.danger).frame(maxWidth: .infinity, alignment: .leading) }
         }
-        .disabled(pairing)
-        .sheet(isPresented: $scans) {
+        .modifier(PairQuestion(model: model, offered: $offered, done: done))
+        // The question can only come up once the camera is gone.
+        .sheet(isPresented: $scans, onDismiss: {
+            offered = scanned
+            scanned = nil
+        }) {
             ScanView { text in
+                scanned = PairLink(text)
                 scans = false
-                pair(text)
             }
         }
     }
 
-    private func pair(_ text: String) {
-        guard let link = PairLink(text) else {
-            problem = "That is not a pairing code from Heron. On your computer, open Heron, then Settings, then Phone."
-            return
-        }
-        (pairing, problem) = (true, nil)
-        Task {
-            do {
-                try await model.pair(link, phoneName: UIDevice.current.name)
-                done()
-            } catch { problem = PhoneModel.describe(error) }
-            pairing = false
-        }
+    @State private var scanned: PairLink?
+
+    private func read(_ text: String) {
+        offered = PairLink(text)
+        problem = offered == nil ? "That is not a pairing code. On your computer, open \(AppName.text), then Settings, then Phone." : nil
     }
 }
 
@@ -78,7 +118,7 @@ struct ScanView: View {
                 if DataScannerViewController.isSupported && DataScannerViewController.isAvailable {
                     Scanner(found: found).ignoresSafeArea(edges: .bottom)
                 } else {
-                    ContentUnavailableView("The camera can't be used", systemImage: "camera", description: Text("Allow Heron to use the camera in Settings, or copy the code on your computer and paste it here."))
+                    ContentUnavailableView("The camera can't be used", systemImage: "camera", description: Text("Allow \(AppName.text) to use the camera in Settings, or copy the code on your computer and paste it here."))
                 }
             }
             .navigationTitle("Scan the code").navigationBarTitleDisplayMode(.inline)
@@ -117,51 +157,6 @@ struct ScanView: View {
                 }
             }
         }
-    }
-}
-
-/// The paired computers: switch, add and forget.
-struct ComputersView: View {
-    let model: PhoneModel
-    @State private var scans = false
-    @Environment(\.dismiss) private var dismiss
-
-    var body: some View {
-        NavigationStack {
-            List {
-                Section {
-                    ForEach(model.computers) { computer in
-                        row(computer.id, computer.name, computer.hosts.first ?? "")
-                            .swipeActions { Button("Forget", role: .destructive) { model.forget(computer.id) } }
-                    }
-                    row(PhoneModel.demoID, "Demo computer", "Made up, to look around")
-                } footer: {
-                    Text("Forgetting a computer removes its key from this phone. If you lose this phone, remove it on the computer: Settings, then Phone.")
-                }
-                Section("Another computer") {
-                    PairButtons(model: model, scans: $scans) { dismiss() }.listRowBackground(Color.clear).listRowInsets(EdgeInsets())
-                }
-            }
-            .navigationTitle("Computers").navigationBarTitleDisplayMode(.inline)
-            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
-        }
-    }
-
-    private func row(_ id: String, _ name: String, _ more: String) -> some View {
-        Button {
-            if model.chosen != id { model.choose(id) }
-            dismiss()
-        } label: {
-            HStack {
-                VStack(alignment: .leading) {
-                    Text(name).foregroundStyle(Look.ink)
-                    Text(more).font(.footnote).foregroundStyle(Look.ink2)
-                }
-                Spacer()
-                if model.chosen == id { Image(systemName: "checkmark").foregroundStyle(Look.accent) }
-            }
-        }
-        .accessibilityAddTraits(model.chosen == id ? .isSelected : [])
     }
 }
 #endif

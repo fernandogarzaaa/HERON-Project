@@ -95,9 +95,12 @@ async fn post(web: &reqwest::Client, relay: &url::Url, body: &Value) -> Sent {
     }
 }
 
-/// Where notifications go. HTTPS only, except to this computer itself.
+/// The relay used when the owner names no other. Phones that took no notifications never reach it.
+pub(super) const RELAY: &str = "https://heron-relay.heronpro.workers.dev";
+
+/// Where notifications go. HTTPS only, except to this computer itself. An empty `push_relay` turns them off.
 pub(super) fn relay(cfg: &Config) -> Option<url::Url> {
-    let url = url::Url::parse(cfg.server.push_relay.as_deref()?.trim()).ok()?;
+    let url = url::Url::parse(cfg.server.push_relay.as_deref().unwrap_or(RELAY).trim()).ok()?;
     let here = matches!(url.host_str(), Some("127.0.0.1" | "localhost"));
     (url.scheme() == "https" || (here && url.scheme() == "http")).then_some(url)
 }
@@ -253,7 +256,7 @@ mod tests {
             c.server.push_relay = Some(r.into());
             relay(&c).is_some()
         };
-        assert!(relay(&Config::default()).is_none());
+        assert_eq!(relay(&Config::default()).unwrap().host_str(), Some("heron-relay.heronpro.workers.dev"));
         assert_eq!([with("https://push.example.com"), with("http://127.0.0.1:9"), with("http://push.example.com"), with("push.example.com")], [true, true, false, false]);
     }
 }

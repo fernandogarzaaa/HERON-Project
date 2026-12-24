@@ -100,7 +100,7 @@ private struct CallBackdrop: View {
             }
             fill(Path(CGRect(origin: .zero, size: size)), [lake.skyTop, lake.skyLow], from: 0, to: shore)
             let sun = size.height * 0.16
-            context.fill(Path(ellipseIn: CGRect(x: size.width * 0.17, y: size.height * 0.12, width: sun, height: sun)), with: .color(lake.sun.opacity(0.85)))
+            context.fill(Path(ellipseIn: CGRect(x: size.width * 0.72, y: size.height * 0.14, width: sun, height: sun)), with: .color(lake.sun.opacity(0.85)))
             fill(hills(size.height * 0.2, waves: 7, shift: 0.6), [lake.far, lake.far], from: 0, to: shore)
             fill(hills(size.height * 0.1, waves: 11, shift: 2.4), [lake.near, lake.near], from: 0, to: shore)
             fill(Path(CGRect(x: 0, y: shore, width: size.width, height: size.height - shore)), [lake.waterTop, lake.waterLow], from: shore, to: size.height)
@@ -157,7 +157,7 @@ struct CallView: View {
     /// The 3D character, unless the owner gave Heron another kind of picture or this Mac can't draw one.
     @ViewBuilder private var agent: some View {
         if style == .figure, let look = model.callLook, AvatarPicture.image(look: look, pixels: 64) != nil {
-            CallFigure(look: look, mood: mood, framing: .full, voice: call)
+            CallFigure(look: look, mood: mood, framing: .call, voice: call)
         } else {
             AvatarView(style: style == .figure ? .ripple : style, state: call.phase.avatar, name: model.callName, size: 220,
                        image: style == .image ? NSImage(contentsOf: DisplayPreferences.avatarImageURL) : nil)

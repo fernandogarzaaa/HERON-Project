@@ -3,7 +3,7 @@
 <plist version="1.0">
 <dict>
 	<key>CFBundleDisplayName</key>
-	<string>Heron</string>
+	<string>$(APP_NAME)</string>
 	<key>HeronGroup</key>
 	<string>group.$(HERON_PHONE_ID)</string>
 	<key>NSExtension</key>

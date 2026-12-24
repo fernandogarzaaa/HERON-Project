@@ -70,7 +70,7 @@ public final class CoreClient: CoreClientProtocol, Sendable {
 
     public func phones(_ request: PhoneRequest) async throws -> Data {
         let wire = request.wire
-        return try await send(wire.method, wire.path)
+        return try await send(wire.method, wire.path, body: wire.body?.mapValues(\.json))
     }
 
     /// The core asks the shop, which can take a while on a slow network.
@@ -701,6 +701,12 @@ public final class CoreClient: CoreClientProtocol, Sendable {
     // MARK: Speech
 
     public func voices() async throws -> VoiceListing { try CoreWire.voices(try await send("GET", "/voices")) }
+
+    public func voicePacks() async throws -> VoicePackListing { try CoreWire.voicePacks(try await send("GET", "/voices/packs")) }
+    public func downloadVoices(_ want: VoiceWant) async throws -> VoicePackListing {
+        try CoreWire.voicePacks(try await send("POST", "/voices/packs", body: want.body))
+    }
+    public func cancelVoiceDownload() async throws { try await send("DELETE", "/voices/packs") }
 
     /// Starts the request and returns once the headers are in, so a `503 {"reason"}` is thrown here as
     /// `SpeechUnavailable` and the caller can speak with the Mac's voice. The body is read as it arrives.

@@ -98,8 +98,11 @@ file_sha() {
 [ "$(pin_sha af_heart.bin)" = "$(const_sha KOKORO_HEART_SHA256)" ] \
   || { echo "$KOKORO_PINS and KOKORO_HEART_SHA256 in src/speech.rs differ" >&2; exit 1; }
 
-# Download, in one go, every pinned file the cache has no good copy of. A .bin is a voice, the .onnx the model.
-KOKORO_FILES=$(awk 'NF { print $2 }' "$KOKORO_PINS")
+# The app comes with the model and a starter set of voices; people download the rest in Settings
+# (src/voice_packs.rs, which reads the same list). Download, in one go, every one of these files the
+# cache has no good copy of. A .bin is a voice, the .onnx the model.
+KOKORO_FILES=$(cat packaging/macos/kokoro-starter.txt)
+[ -n "$KOKORO_FILES" ] || { echo "packaging/macos/kokoro-starter.txt is empty" >&2; exit 1; }
 mkdir -p "$KOKORO_CACHE"
 KOKORO_WANTED=""
 for file in $KOKORO_FILES; do

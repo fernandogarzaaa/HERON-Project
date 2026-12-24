@@ -12,17 +12,23 @@ final class PhonesTests: XCTestCase {
         var names: [String] = ["Old phone"]
         var asked: [PhoneRequest] = []
         var until = 100
-        func answer(_ request: PhoneRequest) -> Data {
+        var approving = "off"
+        func answer(_ request: PhoneRequest) throws -> Data {
             asked.append(request)
             if request == .startPairing { return Data(#"{"link":"heron://pair?v=1","until":\#(until)}"#.utf8) }
-            let phones = names.map { #"{"id":"\#($0)","name":"\#($0)","added":1,"last_seen":2}"# }.joined(separator: ",")
+            if case .confirm(_, let digits) = request {
+                guard digits == "012345" else { throw CoreError.failed("Those are not the numbers on the iPhone.") }
+                approving = "on"
+            }
+            if case .stopApproving = request { approving = "off" }
+            let phones = names.map { #"{"id":"\#($0)","name":"\#($0)","added":1,"last_seen":2,"approving":"\#(approving)"}"# }.joined(separator: ",")
             return Data(#"{"on":true,"port":7879,"fingerprint":"AB","hosts":["mac.local","100.101.2.3"],"pairing":true,"problem":null,"phones":[\#(phones)]}"#.utf8)
         }
     }
 
     private func store() -> (PhonesStore, Core) {
         let core = Core(), client = PreviewCoreClient()
-        client.interceptPhones { core.answer($0) }
+        client.interceptPhones { try core.answer($0) }
         return (PhonesStore(client: client), core)
     }
 
@@ -56,6 +62,28 @@ final class PhonesTests: XCTestCase {
         XCTAssertEqual(store.listing?.reachableFromAway, true)
     }
 
+    func test_thePhonesNumbersAreConfirmedHereAndItCanBeSwitchedOff() async throws {
+        let (store, core) = store()
+        core.approving = "waiting"
+        await store.load()
+        let phone = try XCTUnwrap(store.listing?.phones.first)
+        XCTAssertEqual(phone.approving, .waiting)
+        let wrong = await store.confirm(phone, digits: "999999")
+        XCTAssertFalse(wrong)
+        XCTAssertNotNil(store.error)
+        XCTAssertEqual(store.listing?.phones.first?.approving, .waiting)
+        let right = await store.confirm(phone, digits: "012345")
+        XCTAssertTrue(right)
+        XCTAssertNil(store.error)
+        XCTAssertEqual(store.listing?.phones.first?.approving, .on)
+        await store.stopApproving(phone)
+        XCTAssertEqual(store.listing?.phones.first?.approving, .off)
+        let sent = PhoneRequest.confirm(id: "a/b", digits: "012345").wire
+        XCTAssertEqual([sent.method, sent.path], ["POST", "/phones/a%2Fb/approving"])
+        XCTAssertEqual(sent.body, ["digits": .text("012345")])
+        XCTAssertEqual(PhoneRequest.stopApproving(id: "a").wire.body, ["on": .flag(false)])
+    }
+
     func test_thePictureReadsAsTheLink() throws {
         let link = "heron://pair?v=1&h=mac.local&p=7879&f=\(String(repeating: "AB", count: 32))&c=\(String(repeating: "c", count: 64))"
         let filter = CIFilter(name: "CIQRCodeGenerator", parameters: ["inputMessage": Data(link.utf8), "inputCorrectionLevel": "M"])
@@ -72,10 +100,11 @@ final class PhonesTests: XCTestCase {
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         let core = Core(), client = PreviewCoreClient()
         core.until = Int(Date.now.timeIntervalSince1970) + 300
-        client.interceptPhones { core.answer($0) }
+        client.interceptPhones { try core.answer($0) }
         let model = AppModel(client: client, preferences: DisplayPreferences(defaults: TestDefaults.make()), userFirstName: "Sam")
-        await model.phones.load()
-        for (name, dark) in [("list", false), ("code", true)] {
+        for (name, dark) in [("list", false), ("numbers", false), ("code", true)] {
+            core.approving = name == "numbers" ? "waiting" : "on"
+            await model.phones.load()
             if name == "code" { await model.phones.pair() }
             let theme = HeronTheme.resolve(theme: .dusk, accent: .system, isDark: dark)
             let content = SettingsTabContent(model: model, tab: .phone)

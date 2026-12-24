@@ -10,9 +10,10 @@ public struct Computer: Codable, Equatable, Identifiable, Sendable {
     public var port: Int
     public var fingerprint: String
     public var key: String
+    public var relay: Relay?
 
-    public init(id: String, name: String, hosts: [String], port: Int, fingerprint: String, key: String) {
-        (self.id, self.name, self.hosts, self.port, self.fingerprint, self.key) = (id, name, hosts, port, fingerprint, key)
+    public init(id: String, name: String, hosts: [String], port: Int, fingerprint: String, key: String, relay: Relay? = nil) {
+        (self.id, self.name, self.hosts, self.port, self.fingerprint, self.key, self.relay) = (id, name, hosts, port, fingerprint, key, relay)
     }
 }
 

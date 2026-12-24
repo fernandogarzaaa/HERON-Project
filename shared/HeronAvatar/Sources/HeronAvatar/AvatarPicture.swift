@@ -1,5 +1,6 @@
 import SceneKit
 import Metal
+import SwiftUI
 #if canImport(AppKit)
 import AppKit
 #else
@@ -16,27 +17,95 @@ public enum AvatarPicture {
     }()
     private static let device = MTLCreateSystemDefaultDevice()
 
-    /// A square picture with a clear background, `pixels` wide. nil on a computer that can't draw in 3D.
+    /// False on a computer that can't draw in 3D.
+    public static var canDraw: Bool { device != nil }
+
+    /// The picture if it has been drawn before, without a wait.
+    public static func ready(look: AgentLook, mood: AvatarMood = .idle, framing: AvatarFraming = .portrait, pixels: Int) -> CGImage? {
+        kept.object(forKey: key(look, mood, framing, side(pixels)))
+    }
+
+    /// The same picture as `image`, but the shapes are built away from the main thread.
+    public static func load(look: AgentLook, mood: AvatarMood = .idle, framing: AvatarFraming = .portrait, pixels: Int) async -> CGImage? {
+        if let known = ready(look: look, mood: mood, framing: framing, pixels: pixels) { return known }
+        guard canDraw else { return nil }
+        let light = isLight(side(pixels))
+        _ = await Task.detached(priority: .userInitiated) { CharacterWorkshop.shared.model(look, light: light) }.value
+        return Task.isCancelled ? nil : image(look: look, mood: mood, framing: framing, pixels: pixels)
+    }
+
+    private static func shrunk(_ picture: CGImage, to side: Int) -> CGImage? {
+        if picture.width == side { return picture }
+        guard let space = CGColorSpace(name: CGColorSpace.sRGB),
+              let context = CGContext(data: nil, width: side, height: side, bitsPerComponent: 8, bytesPerRow: 0, space: space,
+                                      bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return picture }
+        context.interpolationQuality = .high
+        context.draw(picture, in: CGRect(x: 0, y: 0, width: side, height: side))
+        return context.makeImage()
+    }
+
+    private static func side(_ pixels: Int) -> Int { min(1024, max(16, pixels)) }
+    /// Single feathers can't be seen in a small picture.
+    private static func isLight(_ side: Int) -> Bool { side <= 300 }
+
+    private static func key(_ look: AgentLook, _ mood: AvatarMood, _ framing: AvatarFraming, _ side: Int) -> NSString {
+        var look = look
+        look.desk = ""
+        return "\(look)|\(mood.rawValue)|\(framing.rawValue)|\(side)" as NSString
+    }
+
+    /// A square picture with a clear background, `pixels` wide. nil on a computer that can't draw in 3D. A new look can take
+    /// half a second: use `load` or `AvatarStill` where that would hold up the screen.
     public static func image(look: AgentLook, mood: AvatarMood = .idle, framing: AvatarFraming = .portrait, pixels: Int) -> CGImage? {
-        let side = min(1024, max(16, pixels))
-        let key = "\(look)|\(mood.rawValue)|\(framing.rawValue)|\(side)" as NSString
-        if let known = kept.object(forKey: key) { return known }
+        if let known = ready(look: look, mood: mood, framing: framing, pixels: pixels) { return known }
         guard let device else { return nil }
-        let size = CGSize(width: side, height: side)
-        let stage = AvatarStage(look: look, mood: mood, framing: framing)
+        let side = side(pixels), size = CGSize(width: side, height: side)
+        let stage = AvatarStage(look: look, mood: mood, framing: framing, light: isLight(side), now: true)
         stage.fit(size)
         stage.step(1, still: true)
         let renderer = SCNRenderer(device: device, options: nil)
         renderer.scene = stage.scene
         renderer.pointOfView = stage.camera
         renderer.autoenablesDefaultLighting = false
-        let drawn = renderer.snapshot(atTime: 0, with: size, antialiasingMode: .multisampling4X)
+        // A small picture is drawn larger and then shrunk, so fur and feathers stay smooth.
+        let large = isLight(side) ? CGSize(width: side * 2, height: side * 2) : size
+        let drawn = renderer.snapshot(atTime: 0, with: large, antialiasingMode: .multisampling4X)
         #if canImport(AppKit)
-        let picture = drawn.cgImage(forProposedRect: nil, context: nil, hints: nil)
+        let whole = drawn.cgImage(forProposedRect: nil, context: nil, hints: nil)
         #else
-        let picture = drawn.cgImage
+        let whole = drawn.cgImage
         #endif
-        if let picture { kept.setObject(picture, forKey: key) }
+        let picture = whole.flatMap { shrunk($0, to: side) }
+        if let picture { kept.setObject(picture, forKey: key(look, mood, framing, side)) }
         return picture
+    }
+}
+
+/// A still picture of a character that appears as soon as it is drawn. It is decoration, so say who it is in words beside it.
+public struct AvatarStill: View {
+    private struct Wish: Hashable {
+        let look: AgentLook, mood: AvatarMood, framing: AvatarFraming, pixels: Int
+    }
+
+    private let wish: Wish
+    @State private var drawn: (wish: Wish, picture: CGImage)?
+
+    /// `pixels` is how wide the picture is made. Give the view a frame of its own.
+    public init(look: AgentLook, mood: AvatarMood = .idle, framing: AvatarFraming = .portrait, pixels: Int) {
+        wish = Wish(look: look, mood: mood, framing: framing, pixels: pixels)
+    }
+
+    public var body: some View {
+        ZStack {
+            // The last picture stays until the next one is ready.
+            if let picture = AvatarPicture.ready(look: wish.look, mood: wish.mood, framing: wish.framing, pixels: wish.pixels) ?? drawn?.picture {
+                Image(decorative: picture, scale: 2).resizable().interpolation(.high)
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .task(id: wish) {
+            if let picture = await AvatarPicture.load(look: wish.look, mood: wish.mood, framing: wish.framing, pixels: wish.pixels) { drawn = (wish, picture) }
+        }
+        .accessibilityHidden(true)
     }
 }

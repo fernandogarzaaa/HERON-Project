@@ -20,7 +20,10 @@ fn installs(command: &str, ctx: &ToolCtx) -> Vec<slopguard::InstallTarget> {
 
 fn risk(args: &Value, ctx: &ToolCtx) -> Effect {
     let command = summary(args);
-    let effect = classify_shell(&command);
+    let effect = match classify_shell(&command) {
+        Effect::LocalRead => read_effect(&command, ctx),
+        other => other,
+    };
     // An install fetches and runs code by a name the model chose, so it asks every time: no standing
     // rule covers it.
     if effect == Effect::Forbidden || installs(&command, ctx).is_empty() {
@@ -30,6 +33,16 @@ fn risk(args: &Value, ctx: &ToolCtx) -> Effect {
     }
 }
 
+/// A command that only reads, by what it reads. The Mac's sandbox closes secrets and the owner's
+/// other folders to every command. Elsewhere nothing does, so it is asked about as `read_file` is.
+fn read_effect(command: &str, ctx: &ToolCtx) -> Effect {
+    let effect = crate::shell_read::reach(command, ctx);
+    if effect != Effect::ProcessExec && crate::sandbox::active(&ctx.cfg) == crate::sandbox::Kind::Seatbelt {
+        return Effect::LocalRead;
+    }
+    effect
+}
+
 /// What the approval shows: the command, that a server keeps running, and the packages an install names.
 fn detail(args: &Value, ctx: &ToolCtx) -> String {
     let command = summary(args);
@@ -37,6 +50,9 @@ fn detail(args: &Value, ctx: &ToolCtx) -> String {
     let mut text = command;
     if super::opt_bool(args, "keep_running") {
         text.push_str("\n\nThis keeps running after the reply, until it is stopped or has not been used for 30 minutes.");
+    }
+    if let Some(files) = super::card::files_named(&summary(args), ctx) {
+        text.push_str(&format!("\n\n{files}"));
     }
     if !packages.is_empty() {
         text.push_str(&format!("\n\nInstalls {}. Heron looks each one up first, and does not run the command if one does not exist.", packages.join(", ")));
@@ -99,11 +115,61 @@ pub(super) struct Started {
     user_home: std::path::PathBuf,
 }
 
+/// Programs that print what another computer sent.
+const NETWORK_CLIENTS: &[&str] = &[
+    "curl", "wget", "gh", "glab", "ssh", "scp", "sftp", "rsync", "ftp", "nc", "ncat", "netcat", "telnet", "xh", "aria2c", "lynx", "w3m", "npx", "bunx", "uvx",
+    "iwr", "irm", "invoke-webrequest", "invoke-restmethod",
+];
+/// Programs that do so with some of their subcommands.
+const NETWORK_SUBCOMMANDS: &[(&[&str], &[&str])] = &[
+    (&["git"], &["fetch", "pull", "clone", "ls-remote", "submodule", "push"]),
+    (&["npm", "pnpm", "yarn", "bun"], &["install", "i", "ci", "add", "update", "up", "upgrade", "view", "info", "show", "search", "audit", "outdated", "exec", "dlx", "x", "create", "init"]),
+    (&["pip", "pip3", "uv", "pipx", "poetry"], &["install", "download", "index", "search", "add", "sync", "run", "tool"]),
+];
+
+/// Whether `command` names a program that fetches. For a computer without the network filter, which
+/// sees what really happens.
+fn names_network_client(command: &str) -> bool {
+    let words: Vec<String> = command
+        .split(|c: char| c.is_whitespace() || "|;&()<>`{}$".contains(c))
+        .map(|w| w.trim_matches(['"', '\'']).rsplit(['/', '\\']).next().unwrap_or("").to_lowercase())
+        .map(|w| w.strip_suffix(".exe").map(str::to_string).unwrap_or(w))
+        .collect();
+    words.iter().enumerate().any(|(i, word)| {
+        NETWORK_CLIENTS.contains(&word.as_str())
+            || NETWORK_SUBCOMMANDS.iter().any(|(programs, subs)| programs.contains(&word.as_str()) && words[i + 1..].iter().any(|w| subs.contains(&w.as_str())))
+    }) || command.contains("http://") || command.contains("https://")
+}
+
+/// Whether what a command printed may be another computer's words: it reached a host through the
+/// network filter, or, where there is no filter, it names a program that fetches.
+pub(super) fn may_print_outside_text(command: &str, filter: Option<&crate::egress::ProxyLog>) -> bool {
+    filter.map_or_else(|| names_network_client(command), crate::egress::ProxyLog::reached_any)
+}
+
+type Fetched = std::sync::Mutex<std::collections::HashSet<(String, String)>>;
+
+/// Calls that have run and whose output may be outside text, by conversation and arguments, until the
+/// agent takes the note.
+fn fetched() -> std::sync::MutexGuard<'static, std::collections::HashSet<(String, String)>> {
+    static FETCHED: std::sync::OnceLock<Fetched> = std::sync::OnceLock::new();
+    FETCHED.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner())
+}
+
+pub(super) fn note_outside_output(ctx: &ToolCtx, args: &Value) {
+    fetched().insert((ctx.session_id.clone(), crate::journal::args_hash(args)));
+}
+
+/// Whether the call that just ran printed what may be outside text. Asked once per call.
+pub(crate) fn take_outside_output(session_id: &str, args: &Value) -> bool {
+    fetched().remove(&(session_id.to_string(), crate::journal::args_hash(args)))
+}
+
 async fn run(args: &Value, ctx: &ToolCtx) -> Result<String> {
     let command = arg_str(args, "command")?;
     let package_note = check_installs(command, ctx).await?;
     if super::opt_bool(args, "keep_running") {
-        let mut text = super::dev_server::start(command, opt_i64(args, "timeout_secs"), ctx).await?;
+        let mut text = super::dev_server::start(command, args, ctx).await?;
         push_note(&mut text, package_note);
         return Ok(text);
     }
@@ -119,6 +185,11 @@ async fn run(args: &Value, ctx: &ToolCtx) -> Result<String> {
         _ => anyhow::bail!("shell_backend must be \"host\" or \"vm\", so Heron will not run this on the host"),
     }
     let Started { mut child, proxy, in_sandbox, sandboxed, scan_cut, toolchain, user_home } = start(command, ctx, None).await?;
+    let note_outside = || {
+        if may_print_outside_text(command, proxy.as_ref().map(|p| p.log()).as_ref()) {
+            note_outside_output(ctx, args);
+        }
+    };
     let pid = child.id();
     #[cfg(unix)]
     let mut group = GroupGuard(pid.and_then(|p| i32::try_from(p).ok()));
@@ -163,6 +234,7 @@ async fn run(args: &Value, ctx: &ToolCtx) -> Result<String> {
             }
             push_note(&mut text, sandbox_note(proxy.as_ref(), scan_cut));
             push_note(&mut text, package_note);
+            note_outside();
             return Ok(text);
         }
     };
@@ -198,6 +270,7 @@ async fn run(args: &Value, ctx: &ToolCtx) -> Result<String> {
     }
     push_note(&mut text, sandbox_note(proxy.as_ref(), scan_cut));
     push_note(&mut text, package_note);
+    note_outside();
     Ok(text)
 }
 
@@ -286,6 +359,9 @@ pub(super) async fn start(command: &str, ctx: &ToolCtx, port: Option<u16>) -> Re
         }
         if let Some(proxy) = &proxy {
             cmd.envs(crate::egress::proxy_env(proxy.port));
+        }
+        if classify_shell(command) == Effect::LocalRead {
+            cmd.envs(crate::shell_read::GIT_SETTINGS);
         }
         if let Some(port) = port {
             cmd.env("PORT", port.to_string()).env("BROWSER", "none");
@@ -493,7 +569,7 @@ pub(crate) mod tests {
             std::env::set_var(k, v);
         }
         let store = Store::in_memory().unwrap();
-        let ctx = ToolCtx { workspace: dunce::canonicalize(ws.path()).unwrap(), memory: Memory::new(store.clone(), None), store, session_id: "t".into(), cfg: Arc::new(cfg.clone()), tainted: Default::default(), seen_urls: Default::default() };
+        let ctx = ToolCtx { workspace: dunce::canonicalize(ws.path()).unwrap(), memory: Memory::new(store.clone(), None), store, session_id: "t".into(), cfg: Arc::new(cfg.clone()), tainted: Default::default(), seen_urls: Default::default(), from_phone: false };
         let seen = run(&json!({"command": "env"}), &ctx).await.unwrap();
         for secret in ["sk-model-secret", "aws-secret", "ghp_secret", "needed-by-the-build"] {
             assert!(!seen.contains(secret), "a command could read {secret}");
@@ -527,7 +603,7 @@ pub(crate) mod tests {
         let ws = tempfile::tempdir().unwrap();
         let cfg = Config::default();
         let store = Store::in_memory().unwrap();
-        let ctx = ToolCtx { workspace: dunce::canonicalize(ws.path()).unwrap(), memory: Memory::new(store.clone(), None), store, session_id: "t".into(), cfg: Arc::new(cfg), tainted: Default::default(), seen_urls: Default::default() };
+        let ctx = ToolCtx { workspace: dunce::canonicalize(ws.path()).unwrap(), memory: Memory::new(store.clone(), None), store, session_id: "t".into(), cfg: Arc::new(cfg), tainted: Default::default(), seen_urls: Default::default(), from_phone: false };
         // About 50 MB of output; only a bounded part is kept, and the command still finishes normally.
         let out = run(&json!({"command": "head -c 50000000 /dev/zero | tr '\\0' 'x'; echo; echo finished"}), &ctx).await.unwrap();
         assert!(out.len() < 5 * 1024 * 1024, "kept {} bytes", out.len());
@@ -554,7 +630,7 @@ pub(crate) mod tests {
         std::fs::create_dir_all(&outside).unwrap();
         let store = Store::in_memory().unwrap();
         let workspace = dunce::canonicalize(ws.path()).unwrap();
-        let ctx = ToolCtx { workspace: workspace.clone(), memory: Memory::new(store.clone(), None), store, session_id: "t".into(), cfg: Arc::new(cfg.clone()), tainted: Default::default(), seen_urls: Default::default() };
+        let ctx = ToolCtx { workspace: workspace.clone(), memory: Memory::new(store.clone(), None), store, session_id: "t".into(), cfg: Arc::new(cfg.clone()), tainted: Default::default(), seen_urls: Default::default(), from_phone: false };
         let sh = |command: String| {
             let ctx = ctx.clone();
             async move { run(&json!({"command": command}), &ctx).await.unwrap() }
@@ -674,7 +750,7 @@ pub(crate) mod tests {
 
     fn test_ctx(cfg: &Config, workspace: &std::path::Path, session: &str) -> ToolCtx {
         let store = Store::in_memory().unwrap();
-        ToolCtx { workspace: workspace.to_path_buf(), memory: Memory::new(store.clone(), None), store, session_id: session.into(), cfg: Arc::new(cfg.clone()), tainted: Default::default(), seen_urls: Default::default() }
+        ToolCtx { workspace: workspace.to_path_buf(), memory: Memory::new(store.clone(), None), store, session_id: session.into(), cfg: Arc::new(cfg.clone()), tainted: Default::default(), seen_urls: Default::default(), from_phone: false }
     }
 
     /// A temporary folder inside the home folder (the user roots are what the profile denies), removed
@@ -750,7 +826,7 @@ pub(crate) mod tests {
         std::fs::create_dir_all(root.join("ws")).unwrap();
         let store = Store::in_memory().unwrap();
         let cfg = Config { home: root.join("heron-home"), ..Default::default() };
-        let ctx = ToolCtx { workspace: root.join("ws"), memory: Memory::new(store.clone(), None), store, session_id: "t".into(), cfg: Arc::new(cfg), tainted: Default::default(), seen_urls: Default::default() };
+        let ctx = ToolCtx { workspace: root.join("ws"), memory: Memory::new(store.clone(), None), store, session_id: "t".into(), cfg: Arc::new(cfg), tainted: Default::default(), seen_urls: Default::default(), from_phone: false };
         (dir, ctx)
     }
 
@@ -1904,6 +1980,7 @@ mod vm_target {
             cfg: Arc::new(cfg),
             tainted: Arc::new(AtomicBool::new(tainted)),
             seen_urls: Default::default(),
+            from_phone: false,
         }
     }
 
@@ -1965,5 +2042,15 @@ mod vm_target {
         assert_eq!(ctx.store.kv_get("tainted:vm").as_deref(), Some("1"));
         assert_eq!(crate::vm::default_guest_network(), crate::vm::GuestNetwork::None);
         assert!(crate::vm::shell_output_is_untrusted("shell", "vm"));
+    }
+
+    #[test]
+    fn programs_that_fetch_are_known_by_name() {
+        for c in ["curl example.com", "/usr/bin/curl x", "cd a && git pull", "gh issue view 4", "git -C a fetch", "npm install x", "X=1 wget y", "python3 -c 'open(\"https://x\")'", "ssh mini ls"] {
+            assert!(names_network_client(c), "{c}");
+        }
+        for c in ["git status", "git log -3", "cargo build", "ls -la", "npm test", "cat curl.md"] {
+            assert!(!names_network_client(c), "{c}");
+        }
     }
 }

@@ -200,6 +200,57 @@ pub(super) async fn list_voices(State(st): super::S) -> super::ApiResult {
     Ok(Json(json!({"engines": engines, "voices": voices})))
 }
 
+/// The voices that can be downloaded, by accent, and how the download is going.
+pub(super) async fn voice_packs(State(st): super::S) -> super::ApiResult {
+    let status = tokio::task::spawn_blocking(move || st.voice_packs.status(&st.app.cfg().home)).await;
+    Ok(Json(status.map_err(|e| anyhow::anyhow!("reading the voices stopped: {e}"))?))
+}
+
+/// One of the two: `pack` is a pack's id or `all`, `voice_id` a single Kokoro voice.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct DownloadBody {
+    pack: Option<String>,
+    voice_id: Option<String>,
+}
+
+/// Start a download the owner asked for. No tool calls this route, so a model never starts one.
+pub(super) async fn download_voices(State(st): super::S, Json(body): Json<DownloadBody>) -> std::result::Result<(StatusCode, Json<Value>), super::ApiError> {
+    use crate::voice_packs::{StartError, Want};
+    let want = match (body.pack, body.voice_id) {
+        (Some(pack), None) if pack == "all" => Want::All,
+        (Some(pack), None) => Want::Pack(pack),
+        (None, Some(id)) => Want::Voice(id),
+        _ => return Err(super::bad("Say which voices to download.")),
+    };
+    let name = format!("{want:?}");
+    let (state, runtime) = (st.clone(), tokio::runtime::Handle::current());
+    // Finding out what is missing reads files.
+    let started = tokio::task::spawn_blocking(move || {
+        let _runtime = runtime.enter();
+        state.voice_packs.start(&state.app.cfg().home, want)
+    })
+    .await
+    .map_err(|e| anyhow::anyhow!("reading the voices stopped: {e}"))?;
+    match started {
+        Ok(()) => {
+            st.app.store.audit("voices", "voices.download", &name, "user-local", "");
+            Ok((StatusCode::ACCEPTED, voice_packs(State(st)).await?))
+        }
+        Err(StartError::Busy) => Err(super::ApiError(StatusCode::CONFLICT, "Voices are already downloading. Wait for that or cancel it.".into())),
+        Err(StartError::Unknown) => Err(super::ApiError(StatusCode::NOT_FOUND, "Heron does not know these voices.".into())),
+        Err(StartError::Unavailable) => Err(super::ApiError(StatusCode::CONFLICT, "Kokoro voices need a Mac with Apple silicon.".into())),
+    }
+}
+
+pub(super) async fn cancel_voices(State(st): super::S) -> std::result::Result<StatusCode, super::ApiError> {
+    if st.voice_packs.cancel() {
+        Ok(StatusCode::NO_CONTENT)
+    } else {
+        Err(super::ApiError(StatusCode::NOT_FOUND, "No voices are downloading.".into()))
+    }
+}
+
 /// The Mac app reports each sentence it spoke, whatever engine spoke it. The last few are kept in
 /// memory so Heron's own voice, heard back through the microphone, is not taken for the owner's.
 pub(super) async fn voice_played(State(st): super::S, Json(body): Json<Value>) -> std::result::Result<StatusCode, super::ApiError> {
@@ -310,14 +361,10 @@ pub(super) async fn take_utterance(st: Arc<super::ServerState>, body: Value, tur
     let enrollment = crate::link::current_enrollment(&st.app.store, &st.app.cfg().home);
     let mut routed = crate::link::route_utterance(&st.app.store, &input, enrollment.as_ref(), now, link, crate::link::verdict::verdict).map_err(utterance_error)?;
     st.app.link.talked(now);
-    // On a call a new turn takes the place of the answer still being given. Only of a spoken one:
-    // work the owner typed in that conversation goes on, and this turn is told it is busy.
-    if input.manner.call {
-        let sid = routed.session.id.clone();
-        let last = routed.session.messages.iter().rfind(|m| m.role == "user").map(|m| m.text().to_string()).unwrap_or_default();
-        if crate::link::is_spoken(&st.app.store, &sid, &last) && super::chat::stop_run(&st, &sid, true).await {
-            routed.session = crate::agent::Session::load(&st.app.store, &sid)?;
-        }
+    // On a call a new turn takes the place of the spoken answer still being given. Work typed in that
+    // conversation goes on, and this turn is told it is busy.
+    if input.manner.call && super::chat::stop_run(&st, &routed.session.id, true).await {
+        routed.session = crate::agent::Session::load(&st.app.store, &routed.session.id)?;
     }
     routed.session.shared = shared;
     routed.session.manner = input.manner;
@@ -392,4 +439,5 @@ pub(super) fn routes() -> Router<Arc<super::ServerState>> {
         .route("/voice/look/{id}", post(post_look).layer(axum::extract::DefaultBodyLimit::max(crate::link::look::MAX_FRAME_BYTES + 1)))
         .route("/link/enrollment", post(post_enrollment).get(get_enrollment).delete(delete_enrollment))
         .route("/voices", get(list_voices))
+        .route("/voices/packs", get(voice_packs).post(download_voices).delete(cancel_voices))
 }

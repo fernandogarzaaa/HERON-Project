@@ -108,23 +108,3 @@ public final class SystemTalkCapture: TalkCapture, @unchecked Sendable {
         }
     }
 }
-
-/// When the recognizer's audio began on the host clock. Segment timestamps count from the request's first buffer.
-final class AudioStart: @unchecked Sendable {
-    private let lock = NSLock()
-    private var startMs: Int64?
-
-    /// The first buffer arrives once it has been recorded, so its length is taken off.
-    func mark(_ buffer: AVAudioPCMBuffer) {
-        lock.withLock {
-            guard startMs == nil else { return }
-            let lengthMs = Int64(Double(buffer.frameLength) / max(buffer.format.sampleRate, 1) * 1_000)
-            startMs = HostClock.nowMs() - lengthMs
-        }
-    }
-
-    func hostMs(after offset: TimeInterval?) -> Int64? {
-        guard let offset else { return nil }
-        return lock.withLock { startMs.map { $0 + Int64(offset * 1_000) } }
-    }
-}

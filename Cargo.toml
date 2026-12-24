@@ -68,6 +68,8 @@ rustls-native-certs = "0.8"
 # A self-signed certificate for a `[server] bind` beyond this computer, so a phone can reach Heron over HTTPS and pin it.
 rcgen = { version = "0.13", default-features = false, features = ["ring", "pem"] }
 sha2 = "0.10"
+# Checks what a phone signed (P-256). The HTTPS code above already builds it.
+ring = "0.17"
 zeroize = "1"
 hmac = "0.12"
 ed25519-dalek = { version = "2", default-features = false, features = ["std"] }

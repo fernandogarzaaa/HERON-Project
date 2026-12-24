@@ -2347,4 +2347,29 @@ mod wal_pool_tests {
         let said = format!("{err:#}");
         assert!(said.contains("database"), "{said}");
     }
+
+    #[test]
+    fn a_waiting_request_belongs_to_one_piece_of_work() {
+        let s = Store::in_memory().unwrap();
+        let park = |sid: &str, detail: &str, tainted| s.park_approval(sid, "shell", "{\"command\":\"./deploy.sh\"}", "./deploy.sh", detail, "exec", tainted, "user").unwrap();
+        let (a, b) = (s.create_session("a", "user").unwrap(), s.create_session("b", "user").unwrap());
+        let first = park(&a, "", false);
+        assert_eq!(first, park(&a, "", false), "asked twice in one conversation");
+        let marked = park(&a, "", true);
+        assert_ne!(first, marked, "outside content arrived in between");
+        assert!(s.get_approval(marked).unwrap().tainted);
+        assert_ne!(first, park(&a, "another card", false));
+        assert_ne!(first, park(&b, "", false), "another conversation");
+    }
+
+    #[test]
+    fn a_changed_request_waits_again_with_its_new_card() {
+        let s = Store::in_memory().unwrap();
+        let id = s.park_approval("a", "write_file", "{}", "old", "old card", "write", false, "user").unwrap();
+        assert!(!s.ask_again(id, "exec", "new", "new card").unwrap(), "only the one who claimed it");
+        assert!(s.claim_approval(id).unwrap());
+        assert!(s.ask_again(id, "exec", "new", "new card").unwrap());
+        let row = s.get_approval(id).unwrap();
+        assert_eq!((row.status.as_str(), row.risk.as_str(), row.summary.as_str(), row.detail.as_str()), ("new", "exec", "new", "new card"));
+    }
 }

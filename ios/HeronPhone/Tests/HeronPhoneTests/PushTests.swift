@@ -37,6 +37,15 @@ final class PushTests: XCTestCase {
     private let box = "AAECAwQFBgcICQoLY6OCGXNt+3NXkIv5hzwf2M0clPpxFhtUNPRDmNm+AWmxGGaM8qpVjtScrMMu19Rdh0c5C/b5xLQTIND1gvo77SM/bpzzPWvkSVnLnELnSvDacOf+ZE5CkNOwF3h2DzJjxME2My4KcjSuTj8lXi9D8/JjArKsizqXEzI22+UU2DxhuWS3S8p5YY6PyPNZ2GUUvq+quG9BMR2bNH8d5T+xBanUABa9qElFl8KjZxg="
     private let key = Data(repeating: 7, count: 32)
 
+    func testAnOldNotificationIsNoNews() {
+        var note = PushNote(kind: .needs, title: "", body: "", level: "active", computer: "one")
+        XCTAssertTrue(note.isFresh(), "an older computer doesn't say when")
+        note.at = Date.now.timeIntervalSince1970 - 60
+        XCTAssertTrue(note.isFresh())
+        note.at = Date.now.timeIntervalSince1970 - 90_000
+        XCTAssertFalse(note.isFresh())
+    }
+
     func testOnlyThePairedComputersKeyOpensANotification() throws {
         let note = try XCTUnwrap(PushNote.open(box, keys: ["other": Data(repeating: 1, count: 32), "mac-1": key]))
         XCTAssertEqual([note.kind.rawValue, note.title, note.body, note.session, note.level, note.computer], ["needs", "Willow needs your answer", "npm install sharp", "s1", "time-sensitive", "mac-1"])

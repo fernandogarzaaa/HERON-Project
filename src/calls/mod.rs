@@ -866,7 +866,8 @@ impl Calls {
             return Ok(call);
         }
         let (text, notes) = (suggestion.text.clone(), format!("Suggested in the {} call {} joined.", call.place.name(), call.agent_name));
-        let task = app.store.add_task(&text, &notes, 2, None)?;
+        // Worded from what the people in the call said.
+        let task = app.store.add_task_from(&text, &notes, 2, None, true)?;
         app.store.audit("calls", "call.task", id, "user-local", &text);
         change(&app.store, id, |c| {
             if let Some(s) = c.suggestions.iter_mut().find(|s| s.text == text) {
